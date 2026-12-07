@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-06"
-  content_hash: "b556ac993ed45ab46bafe71929471efa75c520c1c84612a3fb21a269dcc188ef"
+  updated: "2026-12-07"
+  content_hash: "2f75b0e5c13ba7181a12ba5390501dd10ff33e68e380199292598caad0d36877"
 ---
 
 # Plan Manager
@@ -47,10 +47,11 @@ of that section holds.
 
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
-0.33.29 or later, whose `review-inputs` and `round-comment` commands build and
-post each review round, and Git 2.45 or later, the first Git that can turn off
+0.33.32 or later, whose `review-inputs` and `round-comment` commands build and
+post each review round and whose `record` command posts each record comment,
+and Git 2.45 or later, the first Git that can turn off
 lazy fetches: before the first write of a run, run `docks-kit --version` and
-`git --version`. When docks-kit is older than 0.33.29, stop and tell the user to
+`git --version`. When docks-kit is older than 0.33.32, stop and tell the user to
 run `docks-kit update`; when Git is older than 2.45, stop and tell the user to
 upgrade Git. These checks cover every plan of the run. Never copy a helper into
 the project or recreate it when the command is unavailable. Use the contract's
@@ -149,8 +150,8 @@ review is done, also on a resume, only once the record comment of that round
 follows its pass response and, for Plan pass item 3 filed through a pending
 response, the receipt of its follow-up issue; a legacy response that holds its
 follow-up URL needs only the record. When plan review is otherwise done, post
-the missing record comment of that round, with no new response and no new
-filing.
+the missing record comment of that round with `docks-kit plan record`, with no
+new response and no new filing.
 
 ### 5. Implement
 
@@ -303,21 +304,20 @@ you dispatch nothing, when HEAD is not `$head`, the merge base with
 `origin/<default>` is not `$base`, a given commit is not readable, the checkout
 holds an uncommitted or untracked file, or the candidate holds a path or a tree
 that it does not support. It writes the full, focus, and delta patches, the
-plan copy, and `previous.md` into the inputs folder that it prints, and prints
-the line counts and the delta facts. Name the base-instructions folder in every
-dispatch, because the reviewer reads instruction files only from it. A `panel`
+plan copy, the plan diff `plan.diff`, and `previous.md` into the inputs folder
+that it prints, and prints the line counts and the delta facts. Name the
+base-instructions folder in every dispatch, because the reviewer reads
+instruction files only from it. A `panel`
 round gives each lens its focus diff, and a `delta` round gives its reviewer
 the delta diff, `previous.md`, and the rejection and repair record files of
 the previous round that exist, instead of the full diff; write those files
 from your response to that round before the dispatch. When the plan changed
 after its last plan pass by edits that need no plan-review round, give every
-reviewer of the round the plan diff too: the contract's Plan pass patch from the
-blob of the pass's `Reviewed export:` line to the blob that
-`git hash-object --no-filters -w` prints for the plan copy of the round, which
-must exit 1 with a complete patch. Write it again right before the post, and
-post nothing when either run fails that check or the two patches differ. State
-in each dispatch that the plan diff
-is required.
+reviewer of the round the plan diff `plan.diff` that `review-inputs` writes,
+from the export of the latest plan pass to the plan copy. State in each
+dispatch that the plan diff is required and whether its `plan diff sections:`
+line reads `exempt only: yes`; `round-comment` builds the plan diff again and
+posts nothing when it differs.
 
 Dispatch the three lens reviewers of a `panel` round in one message, so they
 run at the same time. In each dispatch message, name each changed path that is
@@ -399,8 +399,8 @@ done
 only once the record comment of the landing round follows its pass response and,
 for Code pass item 4 filed through a pending response, the receipt of its
 follow-up issue; a legacy response that holds its follow-up URL needs only the
-record. Before the gate, post a missing record comment of that round, with no
-new response and no new filing.
+record. Before the gate, post a missing record comment of that round with
+`docks-kit plan record`, with no new response and no new filing.
 
 ## Landing and reporting
 

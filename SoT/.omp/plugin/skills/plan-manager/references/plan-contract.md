@@ -655,11 +655,13 @@ each dispatch:
 The full diff holds the candidate since the merge base with the default branch.
 When the plan changed after its last plan pass by edits that need no round
 (Phases and review comments), each code-review round until the next plan pass
-also gets the plan diff: the patch from the blob of the pass's `Reviewed
-export:` line to the blob of the round's plan copy, written as the currency
-check of Plan pass writes its patch. Write it again right before the round
-comment, and post nothing when its bytes differ from the patch that the
-reviewers got. State in each dispatch whether the plan diff is required; a
+also gets the plan diff `plan.diff` that `review-inputs` writes: the patch from
+the blob of the pass's `Reviewed export:` line to the blob of the round's plan
+copy, written as the currency check of Plan pass writes its patch, with a
+`plan diff sections:` line that names the changed sections and whether only
+Verification Results, Open questions, and Status cells changed (`exempt only`).
+`round-comment` builds it again and posts nothing when the latest plan pass or
+the patch differs from the inputs. State in each dispatch whether the plan diff is required; a
 required plan diff that a reviewer cannot read blocks the round. The
 `spec-and-tests` lens of a `panel` round, or the one reviewer of a `full` or
 `delta` round, checks each edit in it against the edits that need no round and
@@ -802,7 +804,7 @@ the filing check of Follow-up issues before any write; when it stops, stop.
 When that check passes, the review evidence of round `<k>` is verified and
 current, and a gated plan holds the pass response, and for a
 pending-response filing its receipt, but not its record comment, post the
-record comment; post no new
+record comment with `record`; post no new
 response and file nothing again. A current `plan=pass` whose evidence is
 verified and current but whose pass response is missing resumes round `<k>`
 only when that check passes: apply Plan pass to it. A `repair` or `blocked`
@@ -905,7 +907,7 @@ the filing check of Follow-up issues before any write; when it stops, stop.
 When that check passes, that round reviewed the current head on the current
 base tip, and a gated plan holds the pass response, and for a
 pending-response filing its receipt, but not its record comment, post the
-record comment before the
+record comment with `record` before the
 gate; post no new response and file nothing again. A raw `code=pass` without both lines continues the
 loop once that check passes. Apply Code pass to that round only when the landing
 currency check of Phases and review comments passes and that round reviewed the
@@ -1096,9 +1098,11 @@ later; the gate 6 replay of `land-check` on a gated plan also needs Git 2.45.
 The `review-inputs` and `round-comment` commands need docks-kit 0.33.20 or
 later and Git 2.45 or later, because they read Git objects with lazy fetches
 turned off. A code filing before round 3, in `follow-up` and in `dispositions`,
-needs docks-kit 0.33.28 or later.
-By run type: every run needs docks-kit 0.33.29 and Git 2.45, because each review
-round runs `review-inputs` and `round-comment`, a code pass can file in any
+needs docks-kit 0.33.28 or later. The `record` command and the plan diff of
+`review-inputs` need docks-kit 0.33.32 or later.
+By run type: every run needs docks-kit 0.33.32 and Git 2.45, because each review
+round runs `review-inputs` and `round-comment`, each record comes from `record`,
+a code pass can file in any
 round, and the gate takes the Steps edits that need no plan-review round. A run
 checks its minimums before its first write: it runs `docks-kit --version` and
 `git --version`, and when either is older, it stops and names the tool to
@@ -1124,8 +1128,9 @@ is `#<n> · <status> · <title> · <url>`.
 | `dispositions <n> --export <file> --head <sha> --export-blob <oid> --round <K> --list` or `... --results <file>` | With `--list`: `closes: <identities>`, `row <id>: <command>` per mapped row, the run instruction, and the results header. With `--results`: `row <id>: pass` or `row <id>: fail (status <s>)`, then `<id> fixed: <rows>`, `<id> open: <rows>`, or `<id> rejected: <evidence>` per ID and rejected part; exit 0 only when none is open (Disposition gate). It runs no row; a failed input check refuses |
 | `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate of Merge without the question, in order, in one call; the reviewed export decides gatedness, and gate 6 runs the partial filing check and the replay of the gate row only for a gated plan, and the linked-issue read for both. Before `land-check`, run the full filing check of Follow-up issues, its historical condition included. Then `land-check: all gates hold; ...` (exit 0) after it records the host, repository, default branch, head, and base for `land-confirm`. On stderr: `land-check: gate <i> <name> failed: <reason>; <action>` with the action of Gates that differ, or `land-check: refused: <reason>; ask the merge question` (exit 1). It sends no merge |
 | `land-confirm --pr <pr> --merge <sha> --base <sha> --head <sha>` | `check <i> <name>: ok` per landing check after a 200 merge, against the record that `land-check` wrote for that pull request, head, and base, then `land-confirm: the landing holds` (exit 0). On stderr, a failure or a missing record ends with `report a landing deviation and run no later step` (exit 1) |
-| `review-inputs <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> [--head <sha> --base <sha> [--prev <sha>] --instructions <folder>]` | Writes the inputs of a round for the `--repo` target into a folder named by the SHA-256 of its record, and prints its paths and the delta facts: plan, the export, its blob and local ref, and the plan diff from round k-1; code, with no fetch, the full, focus, and delta patches of the given commits, the plan copy, and the SHA-256 of each base-instructions file; both, `previous.md`. Git reads fetch no missing object. A refusal creates no review inputs, and an identical rerun leaves the folder unchanged |
+| `review-inputs <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> [--head <sha> --base <sha> [--prev <sha>] --instructions <folder>]` | Writes the inputs of a round for the `--repo` target into a folder named by the SHA-256 of its record, and prints its paths and the delta facts: plan, the export, its blob and local ref, and the plan diff from round k-1; code, with no fetch, the full, focus, and delta patches of the given commits, the plan copy, the plan diff from the blob of the latest plan pass with its changed sections (`plan diff: none (...)` without one), and the SHA-256 of each base-instructions file; both, `previous.md`. Git reads fetch no missing object. A refusal creates no review inputs, and an identical rerun leaves the folder unchanged |
 | `round-comment <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> --inputs <folder> --block <file>... [--response <file>] [--instructions <folder>]` | Checks the inputs, the commits, the rebuilt base-instructions folder, the blocks, and the response; with the host credential pinned, reads the plan and its comments page by page and then once more, and from that last read checks the sole assignee and that the body equals the dispatched export; joins their exact bytes with the evidence line; reads the comment with the grammar of Disposition gate; runs the comment check; posts. Prints `round-comment: refused: <reason>` (exit 1, nothing posted), `round-comment: posted ... comment <id>` (exit 0), or `round-comment: unknown: ...` (exit 3: reconcile with the issue comments before any retry) |
+| `record <n> --repo <host>/<owner>/<repo> --phase <plan\|code> --round <k> [--file <record>] [--print]` | Builds the record comment of the pass of round `<k>` of a gated plan from the plan, its comments, and the reviewed export of the latest plan pass in the object store, with the readers of Disposition gate, and checks it as the gate reads it. Refuses a `--file` record or a record comment of the window that differs, naming the first differing line. Prints the record (`--print`), `record: posted the record of <phase> round <k> of plan #<n> as comment <id>` (exit 0, posted once as `round-comment` posts, or found in the window), `record: refused: <reason>` (exit 1, nothing posted), or `record: unknown: ...` (exit 3: reconcile with the comments before any retry) |
 
 With `show --body`, only the body goes to stdout; all metadata lines go to stderr.
 Render a body for the user only when they name the plan and ask to see it.
@@ -1592,7 +1597,7 @@ implements the plan, and before each gate run check that
 `git hash-object --no-filters` of that file prints `<oid>`, the Git blob ID
 of the reviewed export, as Plan pass computes it. That file is a regular file
 of at most 262,144 bytes. Right after each pass
-response, or after its receipt when the pass files through a pending response, post its record comment: a comment whose whole body is field lines,
+response, or after its receipt when the pass files through a pending response, post its record comment with `record`, which builds it from the plan and its comments and checks it as the disposition gate reads it: a comment whose whole body is field lines,
 each a whole line at column 0 in its exact form with plain values, and
 nothing else. For a plan pass it holds `Plan pass: item <i>, round <k>`; for
 the code pass that lands, `Landing: Code pass item <i>, reviewed head <sha>`,

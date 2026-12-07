@@ -205,6 +205,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
           `focus text-and-safety ${folder}/text-and-safety.diff (full patch)`,
           `delta ${folder}/delta.diff (2 lines)`,
           `plan ${folder}/plan.md`,
+          "plan diff: none (no plan pass)",
           `previous ${folder}/previous.md`,
           "delta facts: half no, base tip same",
           "",
@@ -212,6 +213,104 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       );
       for (const name of readdirSync(folder))
         expect(statSync(join(folder, name)).mode & 0o777, name).toBe(0o600);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A plan pass of round 1 on the export `body()`, stored by a plan round unless `store` is false, and then the live
+  // body `edited`. Returns the blob of the export.
+  function passedPlan(
+    context: PlanCliContext,
+    number: number,
+    edited: string,
+    store = true,
+  ): string {
+    if (store) inputsFolder(reviewInputs(context, number, "plan", 1));
+    const blob = blobId(context, body());
+    context.addIssueComment(
+      number,
+      `### Plan review round 1\n\nplan-review: pass\n\nReviewed export: plan-review round 1 blob ${blob}\n`,
+    );
+    context.updateIssue(number, (entry) => {
+      entry.body = edited;
+    });
+    return blob;
+  }
+
+  // A code round 1 of plan `number` on a new candidate.
+  function codeRoundOne(context: PlanCliContext, number: number): PlanResult {
+    const { base, head } = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
+    return codeInputs(context, number, 1, { head, base }, baseInstructions(context, number, 1));
+  }
+
+  const RESULTS_EDIT = (text: string): string => text.replace("Not run.", "Rows pass.");
+  const STATUS_EDIT = (text: string): string =>
+    text.replace("| local | planned |", "| local | in-flight |");
+
+  it.each([
+    {
+      label: "an exempt plan diff",
+      edited: STATUS_EDIT(RESULTS_EDIT(body())),
+      lines: 4,
+      sections: "Steps (Status cells only), Verification Results; exempt only: yes",
+    },
+    {
+      label: "a plan diff with a Research edit",
+      edited: body().replace("loses mixed-case records", "loses records"),
+      lines: 2,
+      sections: "Research; exempt only: no",
+    },
+  ])(
+    "writes $label",
+    ({ edited, lines, sections }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const blob = passedPlan(context, number, edited);
+      const result = codeRoundOne(context, number);
+      const folder = inputsFolder(result);
+      const written = readFileSync(join(folder, "plan.diff"), "utf8");
+      // The patch from the export of the plan pass to the plan copy, as git writes it between the two blobs.
+      const expected = spawnSync("git", ["diff", blob, blobId(context, edited)], {
+        cwd: context.scratch,
+        env: context.env,
+        encoding: "utf8",
+      });
+      expect(expected.status, expected.stderr).toBe(0);
+      expect(written).toBe(expected.stdout);
+      expect(result.stdout).toContain(
+        `plan ${folder}/plan.md\nplan diff ${folder}/plan.diff (${lines} lines, from plan-review round 1 blob ${blob})\nplan diff sections: ${sections}\n`,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "writes no plan diff for the reviewed export",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      passedPlan(context, number, body());
+      const result = codeRoundOne(context, number);
+      const folder = inputsFolder(result);
+      expect(result.stdout).toContain(
+        `plan ${folder}/plan.md\nplan diff: none (the plan copy is the export of plan-review round 1)\n`,
+      );
+      expect(existsSync(join(folder, "plan.diff"))).toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a plan diff without its export",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const blob = passedPlan(context, number, RESULTS_EDIT(body()), false);
+      refuse(
+        codeRoundOne(context, number),
+        `${REFUSED}the export of plan-review round 1, blob ${blob}, is not in the object store; store it with git hash-object -w`,
+      );
+      expect(inputsFolders(context)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );

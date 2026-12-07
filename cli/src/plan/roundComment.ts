@@ -31,6 +31,13 @@ import {
 } from "./roundGit";
 import { OBJECT_ID } from "./objectId";
 import {
+  codePlanDiff,
+  latestPlanPass,
+  recordedPlanPass,
+  samePlanPass,
+  type PlanPass,
+} from "./planPass";
+import {
   commentSource,
   postedComment,
   postRoundComment,
@@ -119,14 +126,23 @@ function commentArguments(
   };
 }
 
+/** A code round as its inputs record it, with the plan pass that its plan diff starts at. */
+interface ReviewedCodeRound extends CodeRound {
+  readonly planPass: PlanPass | undefined;
+}
+
+// The record line of a plan diff file.
+const PLAN_DIFF_LINE = /^file [0-9a-f]{64} plan\.diff /;
+
 /**
  * The checks of a code round against its commits (T5.2): the local state (`localStateMatches`), the patches built
- * again, each released once it is hashed, and the rebuilt base-instructions folder. Returns the round, or undefined
- * when anything differs.
+ * again, each released once it is hashed, the plan diff built again from the recorded plan pass to the plan copy
+ * `copy`, and the rebuilt base-instructions folder. Returns the round, or undefined when anything differs.
  */
 const checkCodeInputs = Effect.fn("plan.roundComment.checkCodeInputs")(function* (
   options: CommentArguments,
   record: InputsRecord,
+  copy: Buffer,
 ) {
   const head = record.fields.get("head") ?? "";
   const base = record.fields.get("base") ?? "";
@@ -140,7 +156,9 @@ const checkCodeInputs = Effect.fn("plan.roundComment.checkCodeInputs")(function*
     !BRANCH_NAME.test(defaultBranch)
   )
     return undefined;
-  const round: CodeRound = { head, base, tip, prev, defaultBranch };
+  const planPass = recordedPlanPass(record.fields.get("plan-pass") ?? "");
+  if (planPass === "invalid") return undefined;
+  const round: ReviewedCodeRound = { head, base, tip, prev, defaultBranch, planPass };
   if (!(yield* localStateMatches(PREFIX, round))) return undefined;
   // Only the record line of each rebuilt patch is kept, so no patch outlives its digest.
   const rebuilt: Array<string> = [];
@@ -149,6 +167,12 @@ const checkCodeInputs = Effect.fn("plan.roundComment.checkCodeInputs")(function*
   });
   const recorded = new Set(record.files);
   if (!rebuilt.every((line) => recorded.has(line))) return undefined;
+  const planDiff = yield* codePlanDiff(PREFIX, planPass, copy);
+  const planDiffKept =
+    planDiff.kind === "patch"
+      ? recorded.has(fileLine(planDiff.file))
+      : !record.files.some((line) => PLAN_DIFF_LINE.test(line));
+  if (!planDiffKept) return undefined;
   const given = options.instructions ?? { bytes: "", shown: "" };
   const instructions = yield* instructionFiles(
     PREFIX,
@@ -215,14 +239,14 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       input: exported,
     })).stdout.trim();
     let evidence: RoundEvidence;
-    let reviewed: CodeRound | undefined;
+    let reviewed: ReviewedCodeRound | undefined;
     if (kind === "plan") {
       const recordedBlob = inputs.record.fields.get("blob");
       if (recordedBlob === undefined) return yield* refused(CHANGED);
       if (blob !== recordedBlob) return yield* refused(CHANGED);
       evidence = { kind, blob };
     } else {
-      reviewed = yield* checkCodeInputs(options, inputs.record);
+      reviewed = yield* checkCodeInputs(options, inputs.record, exported);
       if (reviewed === undefined) return yield* refused(CHANGED);
       evidence = { kind, head: reviewed.head, tip: reviewed.tip, planCopy: blob };
     }
@@ -280,6 +304,12 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
     if (!Buffer.from(read.facts.body, "utf8").equals(exported))
       return yield* refusedInWindow(CHANGED);
     if (reviewed !== undefined && read.facts.defaultBranch !== reviewed.defaultBranch)
+      return yield* refusedInWindow(CHANGED);
+    // The plan diff starts at the latest plan pass of the inputs; a later plan pass makes it stale.
+    if (
+      reviewed !== undefined &&
+      !samePlanPass(yield* attempt(() => latestPlanPass(commentSource(read))), reviewed.planPass)
+    )
       return yield* refusedInWindow(CHANGED);
     const posted = (id: string) =>
       printLine(

@@ -22,6 +22,7 @@ import { ULTRA_LINE, post, postUltra, withGoal } from "../../lib/plan/grantFixtu
 import {
   GH_STUB_DIR,
   PLAN_CLI_HOST_SUPPORTED,
+  REVIEW_TARGET,
   type PlanCliContext,
   type PlanResult,
   planCliContext,
@@ -2901,6 +2902,158 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         ),
       });
       listed(list(tab));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+});
+
+// `docks-kit plan record`: the record comment of a pass, built from the plan and its comments with the readers of the
+// disposition gate. Each case stores the reviewed export in the object store, as `review-inputs --kind plan` does.
+describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
+  const RECORD_REFUSED = "record: refused: ";
+
+  // A gated plan with `thread`, its reviewed export stored by its blob ID.
+  function stored(options: GateOptions = {}): Gate {
+    const g = gate(planCliContext(), options);
+    expect(g.context.git("hash-object", "--no-filters", "-w", g.exportFile)).toBe(g.S);
+    return g;
+  }
+
+  function record(
+    g: Gate,
+    phase: "plan" | "code",
+    round: number,
+    ...extra: ReadonlyArray<string>
+  ): PlanResult {
+    return g.context.runWithEnv(
+      {},
+      "record",
+      String(g.number),
+      "--repo",
+      REVIEW_TARGET,
+      "--phase",
+      phase,
+      "--round",
+      String(round),
+      ...extra,
+    );
+  }
+
+  // The `--input` mutation requests of the fake gh: one per post.
+  const postCalls = (g: Gate): number =>
+    g.context.loadState().calls.filter((call) => call.includes("--input")).length;
+
+  // The thread of `passedThread` without its code record.
+  const unrecorded = (values: Values): Array<Entry> => passedThread(values).slice(0, 5);
+
+  it(
+    "prints the code record of a gated plan",
+    () => {
+      const g = stored({ thread: unrecorded });
+      const result = record(g, "code", 1, "--print");
+      expect(result.status, result.stderr).toBe(0);
+      // `#41/extra` is a rejected part that only the Dispositions list names, beside the inventory IDs.
+      expect(result.stdout).toBe(`${codeRecord(g.R, g.S)}\n`);
+      expect(postCalls(g)).toBe(0);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "posts the code record once",
+    () => {
+      const g = stored({ thread: unrecorded });
+      // The fake gh dates a posted comment by its own clock; set it past the thread, so that the record follows the
+      // comments that the harness dated by their IDs, as on GitHub.
+      g.context.updateState((state) => {
+        state.clock = 1_000;
+      });
+      const first = record(g, "code", 1);
+      expect(first.status, first.stderr).toBe(0);
+      const id = /as comment (\d+)$/m.exec(first.stdout)?.[1];
+      expect(first.stdout).toBe(
+        `record: posted the record of code round 1 of plan #${g.number} as comment ${id}\n`,
+      );
+      // A second run finds the record in the window and posts nothing.
+      const second = record(g, "code", 1);
+      expect(second.status, second.stderr).toBe(0);
+      expect(second.stdout).toBe(first.stdout);
+      expect(postCalls(g)).toBe(1);
+      // The disposition gate takes the posted record.
+      listed(list(g));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The record of #426 code round 2 lacked a Reopened line; neither a record file nor a posted record may lack one.
+  it.each([
+    {
+      label: "a record file",
+      thread: unrecorded,
+      args: (g: Gate): Array<string> => {
+        const file = join(g.context.scratch, ".git", "record.txt");
+        writeFileSync(file, `${codeRecord(g.R, g.S, [REOPENED[0]])}\n`);
+        return ["--file", file];
+      },
+      reason: (): string => "the record file differs",
+    },
+    {
+      label: "a posted record",
+      thread: (values: Values): Array<Entry> => [
+        ...unrecorded(values),
+        codeRecord(values.R, values.S, [REOPENED[0]]),
+      ],
+      args: (): Array<string> => [],
+      reason: (g: Gate): string => `comment ${g.posted[5]} differs from the record`,
+    },
+  ])(
+    "refuses $label that differs",
+    ({ thread, args, reason }) => {
+      const g = stored({ thread });
+      refuse(
+        record(g, "code", 1, ...args(g)),
+        `${RECORD_REFUSED}${reason(g)} at line 4, where the record reads ${REOPENED[1]}`,
+      );
+      expect(postCalls(g)).toBe(0);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "prints a plan record with its follow-up issue",
+    () => {
+      // The plan part of `filingThread`: the review of round 3, its pending response, and the receipt.
+      const g = stored({ thread: (values) => filingThread(values).slice(0, 3) });
+      const result = record(g, "plan", 3, "--print");
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe(`Plan pass: item 3, round 3\n${FOLLOW_UP}\n`);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses an ungated plan",
+    () => {
+      const g = stored({
+        text: (number) => planText(number, { goal: "Fix the parser." }),
+        thread: unrecorded,
+      });
+      refuse(
+        record(g, "code", 1),
+        `${RECORD_REFUSED}plan #${g.number} closes no other issue in its reviewed Goal, so it takes no record comment`,
+      );
+      expect(postCalls(g)).toBe(0);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "is listed by plan --help",
+    () => {
+      refuse(
+        planCliContext().run("--help"),
+        "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up|dispositions|land-check|land-confirm|review-inputs|round-comment|record> ...",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );

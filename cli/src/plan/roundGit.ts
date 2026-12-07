@@ -211,6 +211,45 @@ export interface CodePatches {
   readonly deltaLines: number | undefined;
 }
 
+// The diff of two plan blobs (contract, Plan pass): no replace objects, no relative paths, no external diff, and no text
+// conversion, with the exit status that tells a change.
+const BLOB_DIFF = [
+  "--no-replace-objects",
+  "-c",
+  "diff.relative=false",
+  "diff",
+  "--no-relative",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--exit-code",
+];
+
+/**
+ * The patch from the stored blob `old` to the stored blob `now` with its numstat line count, the plan delta of a plan
+ * round and the plan diff of a code round; undefined when the blobs read the same. A diff that reports a change with an
+ * empty patch did not run to its end, so it refuses.
+ */
+export const blobPatch = Effect.fn("plan.roundGit.blobPatch")(function* (
+  prefix: string,
+  old: string,
+  now: string,
+) {
+  const git = roundGit(prefix);
+  const changed = yield* git([...BLOB_DIFF, old, now], { encoding: "latin1", accepted: [0, 1] });
+  if (changed.status === 0) return undefined;
+  if (changed.stdout === "")
+    return yield* refusal(
+      `git diff of blobs ${old} and ${now} reported a change with an empty patch`,
+      prefix,
+    );
+  const numstat = (yield* git([...BLOB_DIFF, "--numstat", old, now], { accepted: [1] })).stdout;
+  const counts = /^(\d+)\t(\d+)\t/.exec(numstat);
+  return {
+    bytes: Buffer.from(changed.stdout, "latin1"),
+    lines: counts ? Number(counts[1]) + Number(counts[2]) : 0,
+  };
+});
+
 /**
  * The full, focus, and delta patches of the commits (contract, Code-review rounds) and their line counts, after the
  * tree and path checks (D2): no gitlink in the base, head, or previous tree, and no changed path that is not UTF-8 or

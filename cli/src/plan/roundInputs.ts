@@ -2,7 +2,8 @@
  * `docks-kit plan review-inputs` (contract, Review loop item 1): the inputs of a plan-review or code-review round in a
  * folder of the review folder that the SHA-256 of its record names. Plan rounds get the export, its blob and local ref,
  * and the plan diff from round k-1; code rounds get the full, focus, and delta patches of the commits that the manager
- * gives, the plan copy, and the digests of the base-instructions folder. Both get the review blocks of round k-1. It
+ * gives, the plan copy, the plan diff from the export of the latest plan pass, and the digests of the base-instructions
+ * folder. Both get the review blocks of round k-1. It
  * fetches nothing, and every git call reads objects with lazy fetches turned off.
  */
 import { Effect } from "effect";
@@ -22,6 +23,7 @@ import {
 import { priorReview, reviewedHead, reviewPart, type ReviewKind } from "./reviews";
 import {
   asRoundRefusal,
+  blobPatch,
   checkDefaultBranch,
   checkoutClean,
   checkRoundCommits,
@@ -31,6 +33,7 @@ import {
   type InputFile,
 } from "./roundGit";
 import { OBJECT_ID } from "./objectId";
+import { blobStored, codePlanDiff, latestPlanPass, planPassLine, type PlanDiff } from "./planPass";
 import { commentSource, readRoundIssue } from "./roundPost";
 import { instructionFiles, recordHeader, reviewFolder, writeInputs } from "./roundRecord";
 import { PlanProcess, roundChildDeadline } from "./services";
@@ -153,36 +156,12 @@ const planInputs = Effect.fn("plan.roundInputs.planInputs")(function* (
       : yield* attempt(() => planRoundReceipt(prior.body, round - 1)).pipe(
           Effect.catchTag("PlanRefusal", () => Effect.undefined),
         );
-  let delta: InputFile | undefined;
-  if (
-    old !== undefined &&
-    (yield* git(["cat-file", "-e", old], { accepted: [0, 1] })).status === 0
-  ) {
-    const type = (yield* git(["cat-file", "-t", old])).stdout.trim();
-    const diff = [
-      "--no-replace-objects",
-      "-c",
-      "diff.relative=false",
-      "diff",
-      "--no-relative",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--exit-code",
-    ];
-    const changed =
-      type === "blob"
-        ? yield* git([...diff, old, oid], { encoding: "latin1", accepted: [0, 1] })
-        : undefined;
-    if (changed?.status === 1) {
-      const numstat = (yield* git([...diff, "--numstat", old, oid], { accepted: [1] })).stdout;
-      const lines = /^(\d+)\t(\d+)\t/.exec(numstat);
-      delta = {
-        name: "delta.diff",
-        bytes: Buffer.from(changed.stdout, "latin1"),
-        lines: lines ? Number(lines[1]) + Number(lines[2]) : 0,
-      };
-    }
-  }
+  const patch =
+    old !== undefined && (yield* blobStored(PREFIX, old))
+      ? yield* blobPatch(PREFIX, old, oid)
+      : undefined;
+  const delta: InputFile | undefined =
+    patch === undefined ? undefined : { name: "delta.diff", ...patch };
   const previous =
     prior !== undefined && old !== undefined
       ? { name: "previous.md", bytes: Buffer.from(reviewPart(prior.body), "utf8") }
@@ -204,6 +183,26 @@ const planInputs = Effect.fn("plan.roundInputs.planInputs")(function* (
   );
   yield* printPlanInputs(folder, { blob: oid, ref }, delta?.lines, previous !== undefined);
 });
+
+/** The output lines of the plan diff of a code round in the inputs folder `folder` (one character per byte). */
+function planDiffLines(folder: string, planDiff: PlanDiff): Array<string> {
+  switch (planDiff.kind) {
+    case "noPass":
+      return ["plan diff: none (no plan pass)"];
+    case "same":
+      return [
+        `plan diff: none (the plan copy is the export of plan-review round ${planDiff.pass.round})`,
+      ];
+    case "patch": {
+      const { pass, file, sections } = planDiff;
+      const names = sections.names.length === 0 ? "none" : sections.names.join(", ");
+      return [
+        `plan diff ${folder}/plan.diff (${file.lines} lines, from plan-review round ${pass.round} blob ${pass.blob})`,
+        `plan diff sections: ${names}; exempt only: ${sections.exemptOnly ? "yes" : "no"}`,
+      ];
+    }
+  }
+}
 
 /** The code round: the checks of the commits, the checkout, and the trees, then the patches and the folder digests. */
 const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
@@ -243,9 +242,14 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
     prior !== undefined && reviewed !== undefined
       ? { name: "previous.md", bytes: Buffer.from(reviewPart(prior.body), "utf8") }
       : undefined;
+  // The plan diff from the export of the latest plan pass to the plan copy (contract, Code-review rounds).
+  const copy = Buffer.from(read.facts.body, "utf8");
+  const pass = yield* attempt(() => latestPlanPass(commentSource(read)));
+  const planDiff = yield* codePlanDiff(PREFIX, pass, copy);
   const inputs = [
     ...files,
-    { name: "plan.md", bytes: Buffer.from(read.facts.body, "utf8") },
+    { name: "plan.md", bytes: copy },
+    ...(planDiff.kind === "patch" ? [planDiff.file] : []),
     ...(previous === undefined ? [] : [previous]),
   ];
   const reviews = yield* reviewFolder(PREFIX);
@@ -261,6 +265,7 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
       `tip ${commits.tip}`,
       `prev ${prev ?? "-"}`,
       `default ${defaultBranch}`,
+      planPassLine(pass),
     ],
     inputs,
     instructions.value,
@@ -279,6 +284,7 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
       : `delta ${folder}/delta.diff (${patches.deltaLines} lines)`,
   );
   yield* printBytes(`plan ${folder}/plan.md`);
+  for (const line of planDiffLines(folder, planDiff)) yield* printBytes(line);
   yield* printBytes(previous === undefined ? "previous: none" : `previous ${folder}/previous.md`);
   if (patches.deltaLines !== undefined && reviewed !== undefined)
     yield* printLine(
