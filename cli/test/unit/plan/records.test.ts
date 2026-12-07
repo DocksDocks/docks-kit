@@ -324,6 +324,17 @@ describe("plan records", () => {
     ]);
   });
 
+  it("shared-path advice reads a comma inside a code span as part of the path", () => {
+    // Split at every comma, the two quoted paths would share their first part, `` `src/a ``.
+    const rows = [
+      FIRST_ROW,
+      "| 2 | parse_dates | Parse dates | `src/a,b.mjs` | - | local | planned | Dates parse |",
+      "| 3 | format_dates | Format dates | `src/a,c.mjs` | - | local | planned | Dates format |",
+    ].join("\n");
+    const { advice } = normalizePlan(body().replace(FIRST_ROW, rows));
+    expect(advice.filter((message) => message.includes(" share "))).toStrictEqual([]);
+  });
+
   it("effect advice asks only for a non-local step that is not done or skipped", () => {
     // A done or skipped step does not run again; its ask reminder only adds noise to show and step output.
     const rows = [

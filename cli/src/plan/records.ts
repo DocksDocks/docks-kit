@@ -289,14 +289,14 @@ export function blankFencedRegions(text: string, strictInfo = false): string {
     .join("\n");
 }
 
-/**
- * The text of a single-backtick code span as CommonMark reads it: when the content begins and ends with a U+0020 space
- * and is not all spaces, one U+0020 goes from each end; a no-break space or a tab stays. Other text stays as it is.
- */
+// The content of a code span as CommonMark reads it: when it begins and ends with a U+0020 space and is not all spaces,
+// one U+0020 goes from each end; a no-break space or a tab stays.
+const spanContent = (content: string): string =>
+  /^ (?=.* $)(?! *$)/.test(content) ? content.slice(1, -1) : content;
+
+/** The text of a single-backtick code span as CommonMark reads it (`spanContent`). Other text stays as it is. */
 export function unquoteCode(value: string): string {
-  if (!/^`[^`]+`$/.test(value)) return value;
-  const content = value.slice(1, -1);
-  return /^ (?=.* $)(?! *$)/.test(content) ? content.slice(1, -1) : content;
+  return /^`[^`]+`$/.test(value) ? spanContent(value.slice(1, -1)) : value;
 }
 
 export const token = (value: string): string => unquoteCode(value.trim()).trim().toLowerCase();
@@ -435,15 +435,32 @@ export const dependencyStep = <S extends StepRef>(
 ): S | undefined =>
   steps.find((step) => step.display === entry) ?? steps.find((step) => step.id === stepId(entry));
 
-// The paths of a Files cell. A backticked path reads as a CommonMark code span (`unquoteCode`), so it keeps every other
-// character inside its backticks: two paths that differ only in a no-break space at an end stay two paths.
-export const filePaths = (cell: string): Set<string> =>
-  new Set(
-    cell
-      .split(",")
-      .map((part) => unquoteCode(part.trim()))
-      .filter((part) => part && part !== "-"),
-  );
+/**
+ * The paths of a Files cell, read by the code spans of the cell (`codeSpans`). The cell splits only at commas outside
+ * every span, so a comma inside backticks belongs to its path. A part that is exactly one span, of any backtick run,
+ * reads as the span's content (`spanContent`): `` `src/a,b.ts` `` and ``` ``src/a,b.ts`` ``` name one path, and two paths
+ * that differ only in a no-break space at an end stay two paths.
+ */
+export function filePaths(cell: string): Set<string> {
+  const spans = codeSpans(cell);
+  const paths = new Set<string>();
+  const addPart = (from: number, to: number): void => {
+    const part = cell.slice(from, to);
+    const start = from + part.length - part.trimStart().length;
+    const end = to - (part.length - part.trimEnd().length);
+    const span = spans.find((candidate) => candidate.start === start && candidate.end === end);
+    const path = span ? spanContent(span.text) : cell.slice(start, end);
+    if (path && path !== "-") paths.add(path);
+  };
+  let from = 0;
+  for (let comma = cell.indexOf(","); comma >= 0; comma = cell.indexOf(",", comma + 1)) {
+    if (spans.some((span) => span.start < comma && comma < span.end)) continue;
+    addPart(from, comma);
+    from = comma + 1;
+  }
+  addPart(from, cell.length);
+  return paths;
+}
 
 // A blank line in Markdown is empty or holds only spaces and tabs; a no-break space is text.
 export const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
@@ -798,10 +815,9 @@ type FindingList =
   | { readonly kind: "unique"; readonly text: string }
   | { readonly kind: "duplicate" };
 
-// The finding list of `plan` under `heading`. The list readers of the gate skip blank lines, empty or of spaces and
-// tabs only, so such a separator is no list content; a no-break space line is.
-function findingList(plan: ParsedPlan, heading: string): FindingList {
-  const research = plan.sections.get("Research") ?? "";
+// The finding list under `heading` in the Research text `research`. The list readers of the gate skip blank lines,
+// empty or of spaces and tabs only, so such a separator is no list content; a no-break space line is.
+function findingList(research: string, heading: string): FindingList {
   const { count, first, end } = subsectionSpan(
     blankFencedRegions(research, true).split("\n"),
     heading,
@@ -818,6 +834,12 @@ function sameFindingList(was: FindingList, now: FindingList): boolean {
   return was.kind === "absent" && now.kind === "absent";
 }
 
+// Whether the Research texts `before` and `after` hold the same finding inventory and Dispositions list.
+const sameFindingLists = (before: string, after: string): boolean =>
+  FINDING_LISTS.every((heading) =>
+    sameFindingList(findingList(before, heading), findingList(after, heading)),
+  );
+
 /**
  * Whether `after` keeps the finding inventory and the Dispositions list of `before`: both absent, or each line that is
  * not blank as written and in order. A Research edit that keeps both changes no disposition that the gate replays, so
@@ -825,32 +847,85 @@ function sameFindingList(was: FindingList, now: FindingList): boolean {
  * included, needs the round of Goal or Steps.
  */
 export function keepsFindingLists(before: ParsedPlan, after: ParsedPlan): boolean {
-  return FINDING_LISTS.every((heading) =>
-    sameFindingList(findingList(before, heading), findingList(after, heading)),
+  return sameFindingLists(
+    before.sections.get("Research") ?? "",
+    after.sections.get("Research") ?? "",
   );
+}
+
+const SECTION_HEADING = /^ {0,3}##[ \t]+([^\n]+)$/;
+
+// The Research section of `body` as written, from its heading to the next section heading, both found as the plan
+// commands find them (`sectionMap`, outside the fences of `blankFencedRegions`) but without their refusals, so this
+// reader refuses no body.
+function rawResearch(body: string): string {
+  const scan = blankFencedRegions(body).split("\n");
+  const start = scan.findIndex(
+    (line) => SECTION_HEADING.exec(line)?.[1].trim().toLowerCase() === "research",
+  );
+  if (start < 0) return "";
+  const end = scan.findIndex((line, index) => index > start && SECTION_HEADING.test(line));
+  return body
+    .split("\n")
+    .slice(start + 1, end < 0 ? undefined : end)
+    .join("\n");
+}
+
+/** The change of the finding lists from the issue body before an edit to the published body (`findingListChange`). */
+export interface FindingListChange {
+  /** The Research section differs as written. */
+  readonly researchChanged: boolean;
+  /** Both finding lists keep each line that is not blank, as written and in order. */
+  readonly listsKept: boolean;
+}
+
+/**
+ * The finding lists of the issue body `before` and the published body `after`, read as the disposition gate reads them:
+ * a CRLF line end reads as LF, as in `parseRawPlan`, and every other byte stays, trailing spaces included, so a write
+ * that trims the hard-break spaces of a list item changes the list. The Research section comes from `rawResearch`, so a
+ * plan that `plan edit` takes is never refused here.
+ */
+export function findingListChange(before: string, after: string): FindingListChange {
+  const was = rawResearch(before.replaceAll("\r\n", "\n"));
+  const now = rawResearch(after.replaceAll("\r\n", "\n"));
+  return { researchChanged: was !== now, listsKept: sameFindingLists(was, now) };
 }
 
 // The sections of a parent that keep a plan-review round after its plan pass; any other parent edit skips it.
 const PARENT_REVIEWED_SECTIONS: ReadonlyArray<string> = ["Goal", "Acceptance", "Do not touch"];
 const PASSED_ADVICE = "plan review passed before this edit";
 
+/** The context of `postPassAdvice`. */
+export interface PostPassOptions {
+  /** The edited plan is a parent. */
+  readonly parent: boolean;
+  /** The finding lists from the issue body before the edit to the published body (`findingListChange`). */
+  readonly lists: FindingListChange;
+}
+
 /**
- * The advice lines of an edit after a plan pass (contract, Phases and review comments), without the `advice: ` prefix:
- * `changed` holds the sections of `plannedWorkChanges` after the exemptions of the delegation line, and `parent` tells
- * whether the edited plan is a parent. A Steps edit needs no round when `noRoundStepsEdit` holds; a change to a finding
- * list needs the round of Goal or Steps, also in a parent; a parent keeps that round only for Goal, Acceptance, Do not
- * touch, a finding list, and another Steps edit; any other Research edit gets one round before landing.
+ * The advice lines of an edit after a plan pass (contract, Phases and review comments), without the `advice: ` prefix;
+ * call it only after a plan pass. `changedWork` holds the sections of `plannedWorkChanges` after the exemptions of the
+ * delegation line. When the raw Research section changed and a finding list did not stay, Research counts as changed
+ * even when the normalized reading of `changedWork` misses it, as when a write trims hard-break spaces. A Steps edit needs
+ * no round when `noRoundStepsEdit` holds; a change to a finding list needs the round of Goal or Steps, also in a parent;
+ * a parent keeps that round only for Goal, Acceptance, Do not touch, a finding list, and another Steps edit; any other
+ * Research edit gets one round before landing.
  */
 export function postPassAdvice(
-  changed: ReadonlyArray<string>,
+  changedWork: ReadonlyArray<string>,
   before: ParsedPlan,
   after: ParsedPlan,
-  parent: boolean,
+  { parent, lists }: PostPassOptions,
 ): ReadonlyArray<string> {
+  const changed =
+    lists.researchChanged && !lists.listsKept && !changedWork.includes("Research")
+      ? PLANNED_WORK_SECTIONS.filter((name) => name === "Research" || changedWork.includes(name))
+      : changedWork;
   if (changed.length === 0) return [];
   const stepsExempt = changed.includes("Steps") && noRoundStepsEdit(before, after);
   // The gate replays both finding lists, so a change to either keeps the round of Goal or Steps, in a parent too.
-  const listsKept = keepsFindingLists(before, after);
+  const { listsKept } = lists;
   const roundAdvice = (sections: ReadonlyArray<string>): string =>
     `${PASSED_ADVICE}; changed sections: ${sections.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`;
   const reviewed = changed.filter(

@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-07 - docks-kit 0.33.30: Files paths keep their commas, and edit advice reads the lists as published
+
+### Fixed
+
+- `docks-kit plan edit` and the gate of `land-check` and `dispositions` read a
+  comma inside a backticked Files path as part of that path, so replacing
+  `src/a,b.ts` with `src/a, b.ts` is a changed path that needs a plan-review
+  round. A path in two backticks names the same file as in one.
+- After a plan pass, `docks-kit plan edit` compares the finding inventory and
+  the Dispositions list of the published body as the disposition gate reads
+  them, so an edit that drops the hard-break spaces of a list item gets the
+  advice of a list change.
+
 ## 2026-12-06 - docks-kit 0.33.29: plan findings block or note, and edits after a pass skip a round
 
 ### Changed

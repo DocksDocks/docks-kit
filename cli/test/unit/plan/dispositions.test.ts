@@ -1308,6 +1308,22 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  // A comma inside backticks belongs to the path, so a space after it names another file: not an added path.
+  it(
+    "refuses a Files path changed at a quoted comma",
+    () => {
+      const g = gate(planCliContext(), {
+        text: (n) => planText(n).replace("| src/parser.mjs |", "| `src/a,b.ts` |"),
+        live: (text) => text.replace("| `src/a,b.ts` |", "| `src/a, b.ts` |"),
+      });
+      refused(
+        list(g),
+        "the plan changed after its reviewed export in Steps; review those edits first",
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it(
     "plan dispositions takes a Research edit that keeps the finding inventory and refuses a changed Dispositions line",
     () => {
@@ -1349,6 +1365,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
       },
       SPAWN_TIMEOUT_MS,
     );
+
+  // The list readers keep trailing spaces, so a live body that drops the hard-break spaces of an item changes the list
+  // that the reviewer read; `plan edit` gives that edit the advice of a list change.
+  it(
+    "refuses hard-break spaces dropped from a finding list",
+    () => {
+      const item = "- `#41-2` The parser keeps the order of the records.";
+      const g = gate(planCliContext(), {
+        text: (n) => planText(n).replace(item, `${item}  `),
+        live: (text) => text.replace(`${item}  `, item),
+      });
+      refused(
+        list(g),
+        "the plan changed after its reviewed export in Research; review those edits first",
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
   it(
     "plan dispositions takes a Research subsection appended after the Dispositions list",

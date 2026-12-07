@@ -47,6 +47,7 @@ import {
   contractVersion,
   dependencyStep,
   delegationLinesRemovedOnly,
+  findingListChange,
   hasClosingKeyword,
   headerStrip,
   isPhaseLabel,
@@ -551,6 +552,9 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     seenIds.add(row.id);
   }
   if (started) yield* attempt(() => refuseFrozenChanges(issue, parsed, incoming));
+  // The finding lists as the disposition gate reads them, from the body before the edit to the body that it publishes;
+  // read before the write, by a reader that refuses no plan.
+  const lists = findingListChange(issue.body, body);
   yield* files.writeFile(fileBytes, body);
   const owners = yield* writeIssueIfUnchanged(issue, { body });
   // The grant reads after the write trust only the owner set that the write stored: the viewer is the sole owner only
@@ -567,8 +571,8 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   yield* printLine(headerStrip(issue, status));
   yield* printLine(`changed: ${changes.length} line(s)`);
   for (const line of changes) yield* printLine(line);
-  let changedWork =
-    reviewVerdicts(issue).plan === "pass" ? plannedWorkChanges(parsed, incomingPlan) : [];
+  const passed = reviewVerdicts(issue).plan === "pass";
+  let changedWork = passed ? plannedWorkChanges(parsed, incomingPlan) : [];
   // The removal of a child's delegation line after a parent event ended its grant only removes authority (contract,
   // Authority events), so it needs no plan-review round. The parent is read only for such an edit.
   if (changedWork.includes("Goal") && delegationLinesRemovedOnly(parsed, incomingPlan)) {
@@ -576,14 +580,15 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     if (grant.line.startsWith("grant: ended by parent "))
       changedWork = changedWork.filter((name) => name !== "Goal");
   }
-  const extra = [
-    ...postPassAdvice(
-      changedWork,
-      parsed,
-      incomingPlan,
-      isParentPlan({ issue, parsed: incomingPlan }),
-    ),
-  ];
+  // Post-pass advice only follows a plan pass, so an edit of a draft gets none.
+  const extra: Array<string> = passed
+    ? [
+        ...postPassAdvice(changedWork, parsed, incomingPlan, {
+          parent: isParentPlan({ issue, parsed: incomingPlan }),
+          lists,
+        }),
+      ]
+    : [];
   // With more than one live delegation line, `show` reads no grant. The advice reads the grant events once.
   const delegationLines = liveDelegationLines(incomingPlan.sections.get("Goal") ?? "");
   if (delegationLines.length > 1) {
