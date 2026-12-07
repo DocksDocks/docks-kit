@@ -623,7 +623,7 @@ interface SourceMapInspection {
  * `sections` field as an index map, whose sections a debugger reads in place of the flat fields, so that finding comes
  * alone.
  */
-function inspectSourceMap(map: unknown, bundleId: string): SourceMapInspection {
+export function inspectSourceMap(map: unknown, bundleId: string): SourceMapInspection {
   if (typeof map === "object" && map !== null && "sections" in map) {
     return {
       findings: ["the map has a sections field: build:bundle writes no index map"],
@@ -707,11 +707,6 @@ function inspectSourceMap(map: unknown, bundleId: string): SourceMapInspection {
   if (!listsMain) findings.push(`no ${MAIN_SOURCE} source`);
   if (withoutText > 0) findings.push(`${withoutText} cli/src source(s) without text`);
   return { findings, dependencies, firstParty };
-}
-
-/** The findings of the source map check (`inspectSourceMap`); none for a map of the bundle that build:bundle wrote. */
-export function sourceMapFindings(map: unknown, bundleId: string): ReadonlyArray<string> {
-  return inspectSourceMap(map, bundleId).findings;
 }
 
 /**

@@ -82,11 +82,11 @@ retry:
     astra:
       - anthropic/claude-fable-5-2:medium
     reviewer:
-      - anthropic/claude-opus-5-5:high
+      - anthropic/claude-sonnet-5-5:xhigh
     code_reviewer:
-      - anthropic/claude-opus-5-5:high
+      - anthropic/claude-sonnet-5-5:xhigh
     plan_reviewer:
-      - anthropic/claude-opus-5-5:high
+      - anthropic/claude-sonnet-5-5:xhigh
     web:
       - web/exa
       - web/perplexity

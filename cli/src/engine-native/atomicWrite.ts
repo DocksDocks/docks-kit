@@ -21,7 +21,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { Cause, Effect, Exit, FileSystem } from "effect";
 
-import { nodeError, pathExists, readTextKeepingBom } from "./fileText";
+import { nodeError } from "./fileText";
 import { processExited } from "./processes";
 import { mutationRegion } from "./signalGuard";
 
@@ -199,18 +199,3 @@ export const replaceFile = (
       yield* removeStaleTemporariesOf(file);
     }),
   );
-
-/**
- * Replace `path` through `replaceFile` only when its content differs. Gives
- * false when the file already holds `content`, else true. When it holds
- * `content`, it still removes the temporary files that killed writes of
- * `path` left, because no `replaceFile` call does it.
- */
-export const replaceTextIfChanged = Effect.fnUntraced(function* (path: string, content: string) {
-  if ((yield* pathExists(path)) && (yield* readTextKeepingBom(path)) === content) {
-    yield* removeStaleTemporariesOf(yield* writeTarget(path));
-    return false;
-  }
-  yield* replaceFile(path, content);
-  return true;
-});

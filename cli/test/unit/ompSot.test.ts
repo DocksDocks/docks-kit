@@ -135,9 +135,9 @@ describe("SoT omp tree", () => {
     expect(config["modelTags"]).toHaveProperty(["code_reviewer", "hidden"], true);
     expect(config["modelTags"]).toHaveProperty(["plan_reviewer", "hidden"], true);
     const chains = (config["retry"] as Record<string, unknown>)["fallbackChains"];
-    expect(chains).toHaveProperty("reviewer", ["anthropic/claude-opus-5-5:high"]);
-    expect(chains).toHaveProperty("code_reviewer", ["anthropic/claude-opus-5-5:high"]);
-    expect(chains).toHaveProperty("plan_reviewer", ["anthropic/claude-opus-5-5:high"]);
+    expect(chains).toHaveProperty("reviewer", ["anthropic/claude-sonnet-5-5:xhigh"]);
+    expect(chains).toHaveProperty("code_reviewer", ["anthropic/claude-sonnet-5-5:xhigh"]);
+    expect(chains).toHaveProperty("plan_reviewer", ["anthropic/claude-sonnet-5-5:xhigh"]);
     const task = config["task"] as Record<string, unknown>;
     expect(task["agentModelOverrides"]).toEqual({
       reviewer: "@reviewer",
