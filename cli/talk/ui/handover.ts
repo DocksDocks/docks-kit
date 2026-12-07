@@ -33,9 +33,6 @@ import {
   shownName,
 } from "./views";
 
-/** omp caps the reply of a side turn at 4 KiB (F7); the template stays inside it too. */
-export const MAX_HANDOVER_BYTES = 4096;
-
 /**
  * A host error for a notice (#260 H4): one line without terminal controls,
  * and each tab a space, so the notice shows it as plain text. The draft

@@ -42,16 +42,13 @@ import {
 } from "../../../talk/transport/endpoint";
 import { PROTOCOL_VERSION } from "../../../talk/transport/handshake";
 import {
-  ENTRY_NAME,
   type RegistryEntry,
-  TEMPORARY_NAME,
   TalkEntryRejected,
   TalkRegistry,
   decodeEntry,
   encodeEntry,
   entryFault,
   entryFileName,
-  isTalkName,
   readObserved,
   sessionKey,
   temporaryFileName,
@@ -111,39 +108,8 @@ describe("E5 names", () => {
 
   it("makes a fresh temporary name of the pattern each time", () => {
     const first = temporaryFileName();
-    expect(first).toMatch(TEMPORARY_NAME);
     expect(first).toMatch(/^\.[0-9a-f]{16}\.tmp$/);
     expect(temporaryFileName()).not.toBe(first);
-  });
-
-  it("owns only the three patterns, never the omp daemon names", () => {
-    expect(isTalkName(entryFileName(INSTANCE, SESSION))).toBe(true);
-    expect(isTalkName("4242-fedcba9876543210.sock")).toBe(true);
-    expect(isTalkName(".fedcba9876543210.tmp")).toBe(true);
-    for (const foreign of [
-      "daemon",
-      "daemon.sock",
-      "daemon.db",
-      "daemon.lock",
-      "token",
-      "handover.json",
-      "units",
-      "modules",
-      "foreign.txt",
-      // The #249 socket pattern, without the owner process id.
-      "fedcba9876543210.sock",
-      "4242-0123456789ABCDEF.sock",
-      "0-fedcba9876543210.sock",
-      "04242-fedcba9876543210.sock",
-      "-fedcba9876543210.sock",
-      "4242-fedcba987654321.sock",
-      "0123456789abcdef.entry",
-      `${INSTANCE}-${sha16(SESSION)}.entry.bak`,
-    ]) {
-      expect(isTalkName(foreign), foreign).toBe(false);
-    }
-    expect(ENTRY_NAME.test(`${INSTANCE}-${sha16(SESSION)}.entry`)).toBe(true);
-    expect(SOCKET_NAME.test("4242-fedcba9876543210.sock")).toBe(true);
   });
 
   it("makes socket names that carry the owner process id", () => {

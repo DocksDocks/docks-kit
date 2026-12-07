@@ -19,11 +19,7 @@ import { Deferred, Effect, Fiber, FileSystem, Layer } from "effect";
 import { systemError } from "effect/PlatformError";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import {
-  replaceFile,
-  replaceTextIfChanged,
-  type ReplaceFileOptions,
-} from "../../src/engine-native/atomicWrite";
+import { replaceFile, type ReplaceFileOptions } from "../../src/engine-native/atomicWrite";
 import { errorMessage } from "../../src/engine-native/errorText";
 import { nodeError } from "../../src/engine-native/fileText";
 
@@ -257,8 +253,7 @@ describe("replaceFile", () => {
  * Long name: `<target>.<pid>.<16 hex>.tmp`. Short name, when the long name
  * passes 255 bytes: `.<tag>.<pid>.<16 hex>.tmp`, where `tag` is the first 16
  * hex of sha256(basename(target)). `replaceFile` removes them after a
- * successful rename; `replaceTextIfChanged` also removes them when the target
- * already holds the wanted bytes.
+ * successful rename.
  */
 describe("replaceFile temporary files of a killed write", () => {
   const liveProcesses: Array<ChildProcess> = [];
@@ -307,17 +302,6 @@ describe("replaceFile temporary files of a killed write", () => {
     leftover(`settings.json.${exitedPid()}.${unique()}.tmp`);
 
     await replace(file, '{"a":1}');
-
-    expect(readFileSync(file, "utf8")).toBe('{"a":1}');
-    expect(readdirSync(sandbox)).toEqual(["settings.json"]);
-  });
-
-  it("removes the temporary file of a dead writer on the no-change path of replaceTextIfChanged", async () => {
-    const file = join(sandbox, "settings.json");
-    writeFileSync(file, '{"a":1}');
-    leftover(`settings.json.${exitedPid()}.${unique()}.tmp`);
-
-    expect(await run(replaceTextIfChanged(file, '{"a":1}'))).toBe(false);
 
     expect(readFileSync(file, "utf8")).toBe('{"a":1}');
     expect(readdirSync(sandbox)).toEqual(["settings.json"]);

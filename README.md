@@ -13,8 +13,8 @@ Supported harness: **Oh My Pi (`omp`)**.
 ```bash
 git clone https://github.com/DocksDocks/docks-kit.git ~/projects/docks-kit
 cd ~/projects/docks-kit
-./docks-kit sync            # deploy the omp SoT
 ./docks-kit sync --dry-run  # preview the sync without a write
+./docks-kit sync            # deploy the omp SoT
 ./docks-kit toolchain       # doctor view: verified-version floors for external tools
 ```
 
@@ -88,7 +88,10 @@ The rule identifies GitHub Actions, not immutable workflow contents. A local
 pass or a targeted `probe.yml` run cannot authorize a merge.
 
 For local feedback, run `bun run test:changed origin/main` or `bun run test:since`.
-The latter uses local file timestamps. Neither replaces the full gate.
+The latter reruns a test file when a file that it loaded in its recorded run
+is newer or was deleted, when it failed in its last run, or when it has no
+record yet; with no saved run, it runs the full suite. Neither replaces the
+full gate.
 
 ### Key flags (`docks-kit sync`)
 
