@@ -1120,9 +1120,6 @@ test('dispatch names that collide stop the names and transcripts commands', () =
 //   answer of `judgments`. rate is agreed / answers, or null with no answers. An answer that `judgments` does not
 //   give fails: `judgments-second.json answers <finding> and <known>, which judgments.json does not answer`, or
 //   `... answers <finding>, which judgments.json does not answer` for an adjudication.
-// - A key file `<dir>/<caseId>.key.json` holds a list, or { known: [...] }. A key file whose known defects are not
-//   a list of items with a string id fails with `the known defects of <caseId> must be a list of items with a string
-//   id`. readKnown, `report --keys`, and the loop command of step 3 read key files only through one reader.
 //
 // Changed exports:
 // - parseTranscript(entries, source, model): with `model`, seconds run from the first user message to the last
@@ -1179,7 +1176,10 @@ test('dispatch names that collide stop the names and transcripts commands', () =
 //   It reads `<ws>/judgments-second.json` when it exists and gives renderReport `agreement: judgeAgreement(...)`.
 // - pairsCommand(ws, casesDir, { keys } = {}) and readKnown(casesDir, caseId, split, keys): with `keys`, a case
 //   without inline `known` reads `<keys>/<case>.key.json` and never the key file next to the case file. A missing
-//   key fails with `<key file> is missing and <case file> has no known defects`, as today.
+//   key fails with `<key file> is missing and <case file> has no known defects`, as today. A key file holds a list,
+//   or { known: [...] }; known defects that are not a list of items with a string id fail with `the known defects
+//   of <caseId> must be a list of items with a string id`. readKnown, `report --keys`, and the loop command of step 3
+//   read key files only through one private reader.
 // - main: `pairs <ws> --cases <dir> [--keys <dir>]` and `report <ws> [--keys <dir>] [--configs <name,...>]`.
 
 // The effort changes before the first assistant message are setup: every message shows the last of them. The requested
