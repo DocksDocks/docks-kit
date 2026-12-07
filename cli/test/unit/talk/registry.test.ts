@@ -42,6 +42,7 @@ import {
 } from "../../../talk/transport/endpoint";
 import { PROTOCOL_VERSION } from "../../../talk/transport/handshake";
 import {
+  ENTRY_NAME,
   type RegistryEntry,
   TalkEntryRejected,
   TalkRegistry,
@@ -110,6 +111,47 @@ describe("E5 names", () => {
     const first = temporaryFileName();
     expect(first).toMatch(/^\.[0-9a-f]{16}\.tmp$/);
     expect(temporaryFileName()).not.toBe(first);
+  });
+
+  // The omp daemon keeps these names in the same folder, so neither pattern may take them.
+  const ompNames = [
+    "daemon",
+    "daemon.sock",
+    "daemon.db",
+    "daemon.lock",
+    "token",
+    "handover.json",
+    "units",
+    "modules",
+    "foreign.txt",
+  ];
+
+  it("ENTRY_NAME takes the entry file name and refuses its near misses and the omp names", () => {
+    const cases: ReadonlyArray<readonly [name: string, owned: boolean]> = [
+      [entryFileName(INSTANCE, SESSION), true],
+      ["0123456789abcdef.entry", false],
+      [`${INSTANCE}-${sha16(SESSION)}.entry.bak`, false],
+      [`${INSTANCE.toUpperCase()}-${sha16(SESSION)}.entry`, false],
+      [`${INSTANCE}-${sha16(SESSION).slice(1)}.entry`, false],
+      ...ompNames.map((name) => [name, false] as const),
+    ];
+    for (const [name, owned] of cases) expect(ENTRY_NAME.test(name), name).toBe(owned);
+  });
+
+  it("SOCKET_NAME takes the socket name and refuses its near misses and the omp names", () => {
+    const cases: ReadonlyArray<readonly [name: string, owned: boolean]> = [
+      ["4242-fedcba9876543210.sock", true],
+      // The #249 socket pattern, without the owner process id.
+      ["fedcba9876543210.sock", false],
+      ["4242-0123456789ABCDEF.sock", false],
+      ["0-fedcba9876543210.sock", false],
+      ["04242-fedcba9876543210.sock", false],
+      ["-fedcba9876543210.sock", false],
+      ["4242-fedcba987654321.sock", false],
+      ["4242-fedcba9876543210.sock.bak", false],
+      ...ompNames.map((name) => [name, false] as const),
+    ];
+    for (const [name, owned] of cases) expect(SOCKET_NAME.test(name), name).toBe(owned);
   });
 
   it("makes socket names that carry the owner process id", () => {
