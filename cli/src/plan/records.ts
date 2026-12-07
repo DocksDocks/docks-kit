@@ -205,6 +205,8 @@ export interface ParsedPlan {
   readonly sections: Map<string, string>;
   readonly malformedSteps: ReadonlyArray<{ readonly line: number; readonly cells: number }>;
   readonly steps: Array<Step>;
+  // The Steps section without the rows of its table, read by the parse that read `steps`; undefined without a table.
+  readonly stepsFrame: string | undefined;
   readonly acceptance: Array<Array<string>>;
 }
 
@@ -287,8 +289,14 @@ export function blankFencedRegions(text: string, strictInfo = false): string {
     .join("\n");
 }
 
+/**
+ * The text of a single-backtick code span as CommonMark reads it: when the content begins and ends with a U+0020 space
+ * and is not all spaces, one U+0020 goes from each end; a no-break space or a tab stays. Other text stays as it is.
+ */
 export function unquoteCode(value: string): string {
-  return /^`[^`]+`$/.test(value) ? value.slice(1, -1) : value;
+  if (!/^`[^`]+`$/.test(value)) return value;
+  const content = value.slice(1, -1);
+  return /^ (?=.* $)(?! *$)/.test(content) ? content.slice(1, -1) : content;
 }
 
 export const token = (value: string): string => unquoteCode(value.trim()).trim().toLowerCase();
@@ -427,14 +435,18 @@ export const dependencyStep = <S extends StepRef>(
 ): S | undefined =>
   steps.find((step) => step.display === entry) ?? steps.find((step) => step.id === stepId(entry));
 
-// The paths of a Files cell.
+// The paths of a Files cell. A backticked path reads as a CommonMark code span (`unquoteCode`), so it keeps every other
+// character inside its backticks: two paths that differ only in a no-break space at an end stay two paths.
 export const filePaths = (cell: string): Set<string> =>
   new Set(
     cell
       .split(",")
-      .map((part) => unquoteCode(part.trim()).trim())
+      .map((part) => unquoteCode(part.trim()))
       .filter((part) => part && part !== "-"),
   );
+
+// A blank line in Markdown is empty or holds only spaces and tabs; a no-break space is text.
+export const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
 
 // Steps that edit the same path need a Depends order, or parallel work collides (#78).
 function sharedFilesAdvice(rows: ReadonlyArray<ReadonlyArray<string>>): Array<string> {
@@ -568,9 +580,17 @@ export function parseRawPlan(text: string): ParsedPlan {
 
 function parsedSections(body: string, strictInfo = false): ParsedPlan {
   const sections = sectionMap(body, strictInfo);
-  const steps = table(sections.get("Steps") ?? "", STEPS_HEADER, strictInfo).rows;
+  const stepsTable = table(sections.get("Steps") ?? "", STEPS_HEADER, strictInfo);
+  const steps = stepsTable.rows;
+  const first = stepsTable.end - steps.length;
   return {
     sections,
+    stepsFrame:
+      stepsTable.start < 0
+        ? undefined
+        : [...stepsTable.lines.slice(0, first), ...stepsTable.lines.slice(stepsTable.end)].join(
+            "\n",
+          ),
     malformedSteps: steps
       .map((row, index) => ({ line: index + 1, cells: row.length }))
       .filter((row) => row.cells !== 8),
@@ -702,8 +722,41 @@ function stepsWithoutStatus(plan: ParsedPlan): string {
 }
 
 /**
+ * Whether the Steps edit from `before` to `after` needs no plan-review round (contract, Phases and review comments):
+ * each row of `before` stays at its index with its Id, display, Task, Done when, Depends, and Effect and a superset of
+ * its Files paths, each other row follows them with Effect `local`, in any Status, and an Id that differs from every
+ * Id before it as `plan edit` normalizes Ids, and the Steps text outside the table rows stays as it is. The advice and
+ * the gate replay both read it; an appended step may have any Status, because the next code round reviews its work.
+ */
+function noRoundStepsEdit(before: ParsedPlan, after: ParsedPlan): boolean {
+  if (before.malformedSteps.length > 0 || after.malformedSteps.length > 0) return false;
+  if (before.stepsFrame === undefined || before.stepsFrame !== after.stepsFrame) return false;
+  if (after.steps.length < before.steps.length) return false;
+  const kept = before.steps.every((was, index) => {
+    const now = after.steps[index];
+    const paths = filePaths(now.files);
+    return (
+      now.id === was.id &&
+      now.display === was.display &&
+      now.task === was.task &&
+      now.doneWhen === was.doneWhen &&
+      now.depends === was.depends &&
+      now.effect === was.effect &&
+      [...filePaths(was.files)].every((path) => paths.has(path))
+    );
+  });
+  if (!kept) return false;
+  const ids = new Set(before.steps.map((step) => stepId(step.id)));
+  for (const row of after.steps.slice(before.steps.length)) {
+    if (row.effect !== "local" || ids.has(stepId(row.id))) return false;
+    ids.add(stepId(row.id));
+  }
+  return true;
+}
+
+/**
  * The sections of reviewed work that differ from `before` to `after`: `plannedWorkChanges` with each Steps row compared
- * without its Status cell, and without Goal when `goalExempt`.
+ * without its Status cell, without a Steps edit that needs no round, and without Goal when `goalExempt`.
  */
 export function reviewedWorkChanges(
   before: ParsedPlan,
@@ -711,9 +764,121 @@ export function reviewedWorkChanges(
   goalExempt: boolean,
 ): Array<string> {
   return plannedWorkChanges(before, after).filter((name) => {
-    if (name === "Steps") return stepsWithoutStatus(before) !== stepsWithoutStatus(after);
+    if (name === "Steps")
+      return (
+        stepsWithoutStatus(before) !== stepsWithoutStatus(after) && !noRoundStepsEdit(before, after)
+      );
     return !(goalExempt && name === "Goal");
   });
+}
+
+// A heading of level 1 to 3 at column 0 ends a Research subsection; the gate's pre-parse checks refuse every other
+// heading there.
+const SUBSECTION_END = /^#{1,3}(?:[ \t]|$)/;
+
+/**
+ * The heading count of `heading` in the fence-blanked `scan`, and the line range of the subsection after the first one,
+ * to the next heading of level 1 to 3.
+ */
+export function subsectionSpan(
+  scan: ReadonlyArray<string>,
+  heading: string,
+): { readonly count: number; readonly first: number; readonly end: number | undefined } {
+  const starts = scan.flatMap((line, index) => (line.trimEnd() === heading ? [index] : []));
+  const first = (starts[0] ?? -1) + 1;
+  const end = scan.findIndex((line, index) => index >= first && SUBSECTION_END.test(line));
+  return { count: starts.length, first, end: end < 0 ? undefined : end };
+}
+
+const FINDING_LISTS: ReadonlyArray<string> = ["### Finding inventory", "### Dispositions"];
+
+/** A finding list of Research: no heading, one heading with its lines that are not blank, or an ambiguous list. */
+type FindingList =
+  | { readonly kind: "absent" }
+  | { readonly kind: "unique"; readonly text: string }
+  | { readonly kind: "duplicate" };
+
+// The finding list of `plan` under `heading`. The list readers of the gate skip blank lines, empty or of spaces and
+// tabs only, so such a separator is no list content; a no-break space line is.
+function findingList(plan: ParsedPlan, heading: string): FindingList {
+  const research = plan.sections.get("Research") ?? "";
+  const { count, first, end } = subsectionSpan(
+    blankFencedRegions(research, true).split("\n"),
+    heading,
+  );
+  if (count === 0) return { kind: "absent" };
+  if (count > 1) return { kind: "duplicate" };
+  const lines = research.split("\n").slice(first, end);
+  return { kind: "unique", text: lines.filter((line) => !isBlank(line)).join("\n") };
+}
+
+// Whether two readings of a finding list agree; a duplicate heading makes a list ambiguous, so it never agrees.
+function sameFindingList(was: FindingList, now: FindingList): boolean {
+  if (was.kind === "unique" && now.kind === "unique") return was.text === now.text;
+  return was.kind === "absent" && now.kind === "absent";
+}
+
+/**
+ * Whether `after` keeps the finding inventory and the Dispositions list of `before`: both absent, or each line that is
+ * not blank as written and in order. A Research edit that keeps both changes no disposition that the gate replays, so
+ * it needs its plan-review round only when a later step relies on it; any other change to a list, a duplicate heading
+ * included, needs the round of Goal or Steps.
+ */
+export function keepsFindingLists(before: ParsedPlan, after: ParsedPlan): boolean {
+  return FINDING_LISTS.every((heading) =>
+    sameFindingList(findingList(before, heading), findingList(after, heading)),
+  );
+}
+
+// The sections of a parent that keep a plan-review round after its plan pass; any other parent edit skips it.
+const PARENT_REVIEWED_SECTIONS: ReadonlyArray<string> = ["Goal", "Acceptance", "Do not touch"];
+const PASSED_ADVICE = "plan review passed before this edit";
+
+/**
+ * The advice lines of an edit after a plan pass (contract, Phases and review comments), without the `advice: ` prefix:
+ * `changed` holds the sections of `plannedWorkChanges` after the exemptions of the delegation line, and `parent` tells
+ * whether the edited plan is a parent. A Steps edit needs no round when `noRoundStepsEdit` holds; a change to a finding
+ * list needs the round of Goal or Steps, also in a parent; a parent keeps that round only for Goal, Acceptance, Do not
+ * touch, a finding list, and another Steps edit; any other Research edit gets one round before landing.
+ */
+export function postPassAdvice(
+  changed: ReadonlyArray<string>,
+  before: ParsedPlan,
+  after: ParsedPlan,
+  parent: boolean,
+): ReadonlyArray<string> {
+  if (changed.length === 0) return [];
+  const stepsExempt = changed.includes("Steps") && noRoundStepsEdit(before, after);
+  // The gate replays both finding lists, so a change to either keeps the round of Goal or Steps, in a parent too.
+  const listsKept = keepsFindingLists(before, after);
+  const roundAdvice = (sections: ReadonlyArray<string>): string =>
+    `${PASSED_ADVICE}; changed sections: ${sections.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`;
+  const reviewed = changed.filter(
+    (name) =>
+      !(name === "Steps" && stepsExempt) &&
+      (!parent ||
+        name === "Steps" ||
+        PARENT_REVIEWED_SECTIONS.includes(name) ||
+        (name === "Research" && !listsKept)),
+  );
+  if (parent)
+    return reviewed.length > 0
+      ? [roundAdvice(reviewed)]
+      : [
+          `${PASSED_ADVICE}; the parent keeps its Goal, Acceptance, and Do not touch, so it needs no plan-review round`,
+        ];
+  const advice: Array<string> = [];
+  if (reviewed.some((name) => name !== "Research" || !listsKept))
+    advice.push(roundAdvice(reviewed));
+  else if (reviewed.includes("Research"))
+    advice.push(
+      `${PASSED_ADVICE}; changed sections: Research; review the Research edits that a later step relies on in one plan-review round before the landing pull request`,
+    );
+  if (stepsExempt)
+    advice.push(
+      `${PASSED_ADVICE}; the Steps edit only adds Files paths or appended local steps, so it needs no plan-review round; the next code-review round checks the plan diff`,
+    );
+  return advice;
 }
 
 // Whether the edit only removes every live delegation line from Goal, with the Mode line and all other Goal text

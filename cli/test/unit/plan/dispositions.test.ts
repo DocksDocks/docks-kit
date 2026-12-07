@@ -1285,6 +1285,115 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
   );
 
   it(
+    "plan dispositions takes an added Files path and an appended local step marked done after the reviewed export and refuses a changed Done when",
+    () => {
+      const exempt = gate(planCliContext(), {
+        live: (text) =>
+          text
+            .replace("| src/parser.mjs |", "| src/parser.mjs, src/format.mjs |")
+            .replace(
+              STEPS[1],
+              `${STEPS[1]}\n| 3 | add_format | Add the format | src/format.mjs | 1 | local | done | \`pass_a\` passes |`,
+            ),
+      });
+      listed(list(exempt));
+      const doneWhen = gate(planCliContext(), {
+        live: (text) => text.replace("| `fail_c` fails |", "| `fail_c` and `pass_b` fail |"),
+      });
+      refused(
+        list(doneWhen),
+        "the plan changed after its reviewed export in Steps; review those edits first",
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "plan dispositions takes a Research edit that keeps the finding inventory and refuses a changed Dispositions line",
+    () => {
+      const locator = gate(planCliContext(), {
+        live: (text) =>
+          text.replace(
+            "The parser loses mixed-case records.",
+            "The parser (`src/parser.mjs`) loses mixed-case records.",
+          ),
+      });
+      listed(list(locator));
+      const disposition = gate(planCliContext(), {
+        live: (text) => text.replace("- `#41-3` rejected: D2", "- `#41-3` rejected: D4"),
+      });
+      refused(
+        list(disposition),
+        "the plan changed after its reviewed export in Research; review those edits first",
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The list readers read a no-break space line as text, so a live edit that adds one changes a finding list.
+  const spaceLines: Array<[name: string, edit: (text: string) => string]> = [
+    [
+      "the Dispositions list",
+      (text) => text.replace("- `#41-3` rejected: D2", "\u00a0\n- `#41-3` rejected: D2"),
+    ],
+    ["the finding inventory", (text) => text.replace("- `#41-2`", "\u00a0\n- `#41-2`")],
+  ];
+  for (const [name, live] of spaceLines)
+    it(
+      `plan dispositions refuses a no-break space line added to ${name}`,
+      () => {
+        refused(
+          list(gate(planCliContext(), { live })),
+          "the plan changed after its reviewed export in Research; review those edits first",
+        );
+      },
+      SPAWN_TIMEOUT_MS,
+    );
+
+  it(
+    "plan dispositions takes a Research subsection appended after the Dispositions list",
+    () => {
+      // The blank line before the new heading separates the subsections; it is no line of the Dispositions list.
+      const appended = gate(planCliContext(), {
+        live: (text) =>
+          text.replace(
+            "- `#41/extra` rejected: D3",
+            "- `#41/extra` rejected: D3\n\n### Notes\n\nThe parser reads each record once.",
+          ),
+      });
+      listed(list(appended));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // An appended step is a new step only when its Id, as `plan edit` normalizes it, differs from every Id before it.
+  const repeatedIds: Array<[name: string, appended: string]> = [
+    [
+      // `plan edit` reads `fix-parser` as the Id `fix_parser`.
+      "an appended local step whose ID repeats an existing one",
+      "| 3 | fix-parser | Fix the parser again | src/format.mjs | 1 | local | planned | `pass_a` passes |",
+    ],
+    [
+      "two appended local steps that share a new ID",
+      "| 3 | add_format | Add the format | src/format.mjs | 1 | local | planned | `pass_a` passes |\n| 4 | add-format | Add the format again | src/format.mjs | 1 | local | planned | `pass_a` passes |",
+    ],
+  ];
+  for (const [name, appended] of repeatedIds)
+    it(
+      `plan dispositions refuses ${name}`,
+      () => {
+        const repeated = gate(planCliContext(), {
+          live: (text) => text.replace(STEPS[1], `${STEPS[1]}\n${appended}`),
+        });
+        refused(
+          list(repeated),
+          "the plan changed after its reviewed export in Steps; review those edits first",
+        );
+      },
+      SPAWN_TIMEOUT_MS,
+    );
+
+  it(
     "refuses while a live Acceptance edit awaits review",
     () => {
       const g = gate(planCliContext(), {

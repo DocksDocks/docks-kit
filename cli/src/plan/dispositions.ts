@@ -21,6 +21,8 @@ import {
   codeSpans,
   contractVersion,
   delegationLinesRemovedOnly,
+  isBlank,
+  keepsFindingLists,
   LEGACY_MARKER,
   MARKER,
   parseIssueNumber,
@@ -29,6 +31,7 @@ import {
   reviewedWorkChanges,
   STEPS_HEADER,
   strictFenceScan,
+  subsectionSpan,
   token,
   type CodeSpan,
   type ParsedPlan,
@@ -42,7 +45,6 @@ import {
   FOLLOW_UP_FIELD,
   followUpUrl,
   inlineFollowUps,
-  isBlank,
   isField,
   LANDING_FIELD,
   lineBreakCharacter,
@@ -109,8 +111,6 @@ const PLAIN_ID = new RegExp(`^${ROW}$`);
 const DISPOSITION = new RegExp(
   String.raw`^- \x60([^\x60]+)\x60 (?:fixed: (${ROW}(?:, ${ROW})*)|rejected: (\S.*))$`,
 );
-// A heading of level 1 to 3 at column 0 ends a Research subsection; the pre-parse checks refuse every other heading.
-const SUBSECTION_END = /^#{1,3}(?:[ \t]|$)/;
 // The variables that point git at another repository, work tree, or index than the one of the working folder, or at
 // other configuration than the repository reads, so that the `core.worktree` lookup and the later commands agree.
 const GIT_OVERRIDES = [
@@ -751,12 +751,10 @@ function checkCodeRecord(
 function subsection(research: string, heading: string): Array<string> {
   const raw = research.split("\n");
   const scan = blankFencedRegions(research, true).split("\n");
-  const starts = scan.flatMap((line, index) => (line.trimEnd() === heading ? [index] : []));
-  if (starts.length === 0) refused(`the reviewed export has no ${heading}`);
-  if (starts.length > 1) refused(`the reviewed export has ${starts.length} ${heading} headings`);
-  const first = starts[0] + 1;
-  const end = scan.findIndex((line, index) => index >= first && SUBSECTION_END.test(line));
-  const lines = raw.slice(first, end < 0 ? undefined : end);
+  const { count, first, end } = subsectionSpan(scan, heading);
+  if (count === 0) refused(`the reviewed export has no ${heading}`);
+  if (count > 1) refused(`the reviewed export has ${count} ${heading} headings`);
+  const lines = raw.slice(first, end);
   lines.forEach((line, index) => {
     if (holdsFence(line) || (line.trim() !== "" && scan[first + index].trim() === ""))
       refused(`the reviewed export holds a fence in ${heading}: line ${index + 1}`);
@@ -1073,14 +1071,16 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
     return yield* refusal(
       `the gate row calls ${CHECKOUT_LAUNCHER}, which only the checkout of docks-kit holds; call the installed docks-kit`,
     );
-  // d. No edit of reviewed work after the reviewed export, except a delegation line removal after a parent event ended
-  // the grant.
+  // d. No edit of reviewed work after the reviewed export, except a Steps edit that needs no round, a Research edit
+  // that keeps the finding lists, and a delegation line removal after a parent event ended the grant.
   let changes = reviewedWorkChanges(exported, live, false);
   if (changes.includes("Goal") && delegationLinesRemovedOnly(exported, live)) {
     const grant = yield* readGrantState(issue, exported.sections.get("Goal") ?? "");
     if (grant.line.startsWith("grant: ended by parent "))
       changes = reviewedWorkChanges(exported, live, true);
   }
+  if (changes.includes("Research") && keepsFindingLists(exported, live))
+    changes = changes.filter((name) => name !== "Research");
   if (changes.length > 0)
     return yield* refusal(
       `the plan changed after its reviewed export in ${changes.join(", ")}; review those edits first`,

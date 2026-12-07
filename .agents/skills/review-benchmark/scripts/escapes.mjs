@@ -20,12 +20,12 @@ const FINDING =
   /^-\s+(?:\[(goal_fit|research_gap|security_risk)\]\s*|(goal_fit|research_gap|security_risk)\s*[-:]\s*)(.+)$/i;
 // A copy of `PLAN_KIND`, `RATED_PLAN_FINDING`, `BEFORE_RATING`, `KIND_SPAN`, `AFTER_KIND`, `PLAN_KINDS`, and
 // `ratedPlanFinding` of cli/src/plan/reviews.ts, the source: the provenance check of the draw covers only the files of
-// `DRAW_CODE`, so the draw code imports nothing else. A rated plan finding,
-// `- [SEVERITY] <kind> - <rest>`: the severity and the kind read through `*`, `_`, backticks, and quote and list
-// markers in any nesting order; a kind is a whole token; `rest` is the raw text after the prefix.
+// `DRAW_CODE`, so the draw code imports nothing else. A rated plan finding, `- [SEVERITY] <kind> - <rest>`, where a V2
+// plan finding has the severity `blocking`: the severity and the kind read through `*`, `_`, backticks, and quote and
+// list markers in any nesting order; a kind is a whole token; `rest` is the raw text after the prefix.
 const PLAN_KIND = String.raw`(goalfit|researchgap|securityrisk)(?=[\s:]|$)`;
 const RATED_PLAN_FINDING = new RegExp(
-  String.raw`^\s*(?:>\s*|(?:[-+]|\d+[.)])\s+)*\[(critical|high|medium|low)\]\s*${PLAN_KIND}`,
+  String.raw`^\s*(?:>\s*|(?:[-+]|\d+[.)])\s+)*\[(blocking|critical|high|medium|low)\]\s*${PLAN_KIND}`,
   'i',
 );
 // Before the `[` of the rating, a rated line holds only white space, marks, and quote and list markers.

@@ -100,10 +100,18 @@ export function checkResponse(text: string, round: number): void {
     fail(`the response holds a filing or archive record line: line ${record}`);
 }
 
-/** What the evidence line of a round names: the export blob of a plan round, the head and base tip of a code round. */
+/**
+ * What the evidence line of a round names: the export blob of a plan round; the head, the base tip, and the blob of the
+ * plan copy of a code round.
+ */
 export type RoundEvidence =
   | { readonly kind: "plan"; readonly blob: string }
-  | { readonly kind: "code"; readonly head: string; readonly tip: string };
+  | {
+      readonly kind: "code";
+      readonly head: string;
+      readonly tip: string;
+      readonly planCopy: string;
+    };
 
 /** The round comment of the blocks, the evidence line, and the response (T5.4), with the line of each part. */
 function assemble(
@@ -144,7 +152,7 @@ export const roundCommentBody = Effect.fn("plan.roundBlocks.roundCommentBody")(f
     blocks,
     evidence.kind === "plan"
       ? `Reviewed export: plan-review round ${round} blob ${evidence.blob}`
-      : `Reviewed head: ${evidence.head} base tip ${evidence.tip}`,
+      : `Reviewed head: ${evidence.head} base tip ${evidence.tip} plan copy ${evidence.planCopy}`,
     response,
   );
   const parsed = parseReviewComment(body);
@@ -170,7 +178,11 @@ export const roundCommentBody = Effect.fn("plan.roundBlocks.roundCommentBody")(f
       Effect.mapError(asMisread),
     );
     const record = reviewedHead(body);
-    if (record?.index !== evidenceLine || record.baseTip !== evidence.tip)
+    if (
+      record?.index !== evidenceLine ||
+      record.baseTip !== evidence.tip ||
+      record.planCopy !== evidence.planCopy
+    )
       return yield* misread("the Reviewed head line is not the inserted one");
   }
   return { body, verdict };

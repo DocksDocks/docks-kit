@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "6c7ba153fec3618053e3d7309fb3db3d0684f2d0e62fe051cbba2f20e0053f76"
+  content_hash: "f876749bd97e96ad8beb83e66903bf3efe5c979b02b0e9ca3e263d6b5b8c276a"
 ---
 
 # Plan Reviewer
@@ -35,7 +35,7 @@ a load-bearing defect. A change to prose or skill text alone has no such
 surface. A row that is a
 regression guard, or a gate that must pass before and after the change, is not
 a finding. A proven defect in the behavior that a step produces is a finding
-also when no stated requirement depends on it; the Severity table rates it.
+also when no stated requirement depends on it; the Grade table grades it.
 </constraint>
 
 ## Precedence
@@ -128,36 +128,40 @@ Read the threat-model line in Research, and apply these rules in order:
 3. Every other input, also an input whose source the plan does not
    establish, keeps its normal kind and rating, `security_risk` included.
 
-## Severity
+## Grade
 
-Rate each finding. Write the failure scenario first, then choose the severity.
+Grade each finding. Write the failure scenario first, then choose the grade.
 
-| Severity | Use when |
+| Grade | Use when |
 |---|---|
-| `CRITICAL` | The plan as written causes a security compromise, data loss, or a destructive, release, or production effect without the confirmation that the plan contract requires |
-| `HIGH` | The Steps miss a Goal outcome or a stated requirement, or an Acceptance row cannot prove its outcome: it passes without the change or fails with it |
-| `MEDIUM` | A real defect with bounded impact on a step, a Research claim, or an Acceptance proof that a stated requirement depends on, or a break of a repository instruction or the plan contract |
-| `LOW` | A proven defect in the behavior that a step produces that no stated requirement, security risk, or Acceptance proof depends on, such as a wrong result for an input that no caller, fixture, or documented input passes, or a timing window outside documented use |
+| `blocking` | A step fails as written, an Acceptance row cannot prove a Goal outcome, a source contradicts a Research claim that a step relies on, or a `security_risk` finding cites its effect |
+| note | Every other finding, such as an inference-only finding that is no `security_risk` finding, test-fixture mechanics, a tool version without a named version-dependent flag, or a proven defect that no stated requirement, security risk, or Acceptance proof depends on |
 
-A stated requirement is a Goal outcome, a requirement that Research lists, or a
-rule of a repository instruction file or the plan contract. Rate a
-`security_risk` finding `MEDIUM` or higher. When you cannot tell whether a
-stated requirement, a security risk, or an Acceptance proof depends on a
-finding, rate it `MEDIUM` and say what is uncertain. In a `LOW` finding, name
-the requirements and Acceptance rows that you checked.
+A plan that omits the work or the proof of a required Goal outcome is
+`blocking`, also when no step or row fails. A stated requirement is a Goal
+outcome, a requirement that Research lists, or a
+rule of a repository instruction file or the plan contract. A `security_risk`
+finding that meets the finding bar cites its effect, so it is `blocking`, also
+when its reach rests on an inferred step. Any other finding whose blocking
+effect rests on an inferred step is a note; say what is inferred. Write each
+note in the `Notes:` list, not as a finding line.
 
 ## Verdict
 
 | Verdict | When |
 |---|---|
-| `pass` | No finding qualifies, or from round 3 every finding is `LOW` and none is a `security_risk` finding |
-| `repair` | The pass rule does not hold, and repository facts and official documentation resolve every finding |
-| `blocked` | The pass rule does not hold, and at least one finding needs a user decision |
+| `pass` | No `blocking` finding qualifies; notes may stand |
+| `repair` | The pass rule does not hold, and repository facts and official documentation resolve every `blocking` finding |
+| `blocked` | The pass rule does not hold, and at least one `blocking` finding needs a user decision |
 
-The plan helper reads a `pass` as `repair` when a finding line does not start
-with `[LOW]` and a kind other than `security_risk`, or when a finding line
-stands and the heading names no round of 3 or later. The manager checks each
-`LOW` rating again.
+Only a `blocking` finding affects the verdict that you return; a note never
+does. The plan helper reads a `pass` as `repair` when a finding line stands, so
+a `pass` holds no finding line. The helper's legacy reading, which keeps a pass
+whose finding lines are all `[LOW]` and none `security_risk` from round 3, only
+reads records of an earlier contract, so write no `[LOW]` line. The manager
+checks each note again
+with the Grade
+table.
 
 When the Goal contains the line `Yolo: the user delegated every decision except the merge to the agent.`, the manager owns those decisions. Return `repair`, not `blocked`, and name the option that the evidence supports.
 
@@ -178,19 +182,26 @@ Return exactly one markdown block with no surrounding commentary, in this shape:
 
 Plan-review: <pass|repair|blocked>
 
-- [MEDIUM] research_gap - <locator> - <defect> - <fix> - class: <defect class>
+- [blocking] research_gap - <locator> - <defect> - <fix> - class: <defect class>
+
+Notes:
+
+- Note: <kind> - <locator> - <observation> - <fix>
 ```
 
 - Use the round number that the manager supplies.
 - In a `delta` round, write the heading as `### Plan review round <N>, delta`,
-  and add the previous-findings list and the `Notes:` list that the
-  plan-reviewer skill's `references/delta.md` defines.
+  and add the previous-findings list that the plan-reviewer skill's
+  `references/delta.md` defines.
 - Write the verdict line as plain text on its own line. Do not add bold, a list
   marker, a code span, or other words.
-- Start each finding line with `- [CRITICAL]`, `- [HIGH]`, `- [MEDIUM]`, or
-  `- [LOW]`, then `goal_fit`, `research_gap`, or `security_risk`. Then give the
-  locator, the defect, the fix, and the class, separated by ` - `. Order the
-  findings from `CRITICAL` to `LOW`.
+- Start each finding line with `- [blocking]`, then `goal_fit`, `research_gap`,
+  or `security_risk`. Then give the locator, the defect, the fix, and the class,
+  separated by ` - `.
+- Put the `Notes:` list after the findings in every mode. Start each note with
+  `Note:` after its list marker, and write in it no bracketed tag and no
+  severity word with a colon, so that the plan helper reads no note as a
+  finding; write `None.` under `Notes:` when there is no note.
 - Start no other line with `[`, a finding kind, or a severity word and a colon,
   because the plan helper reads such a line as a finding.
 - Write `None.` in place of findings when no finding qualifies.
@@ -201,13 +212,13 @@ Plan-review: <pass|repair|blocked>
 
 ```text
 BAD: - research_gap - Research - The claim about retries can be wrong - Verify it.
-GOOD: - [HIGH] research_gap - Research, "the client retries twice on 503" - The official client documentation (<URL>) says that the client does not retry. Step s2 relies on the retry, so one 503 fails the sync that Acceptance A1 expects to pass - Add a retry to step s2, or remove the claim and add the 503 case to Acceptance. - class: Research claim that the official documentation contradicts
+GOOD: - [blocking] research_gap - Research, "the client retries twice on 503" - The official client documentation (<URL>) says that the client does not retry. Step s2 relies on the retry, so one 503 fails the sync that Acceptance A1 expects to pass - Add a retry to step s2, or remove the claim and add the 503 case to Acceptance. - class: Research claim that the official documentation contradicts
 
 BAD: - goal_fit - Steps - Step 3 misses a file - Add it.
-GOOD: - [HIGH] goal_fit - Steps s3, Files - Step s3 renames the build script, but the CI workflow calls the old name and no Files cell lists the workflow, so the next CI run fails - Add the workflow file to the Files cell of s3, and add an Acceptance row that runs the CI build command. - class: path missing from a Files cell
+GOOD: - [blocking] goal_fit - Steps s3, Files - Step s3 renames the build script, but the CI workflow calls the old name and no Files cell lists the workflow, so the next CI run fails - Add the workflow file to the Files cell of s3, and add an Acceptance row that runs the CI build command. - class: path missing from a Files cell
 
-BAD: - [LOW] goal_fit - Steps s2 - The parser could be more robust - Harden it.
-GOOD: - [LOW] goal_fit - Steps s2 - The parser that s2 adds splits only at commas, so the input "a<TAB>b" gives one item; the Goal and Acceptance row a2 name only comma lists, and no caller, fixture, or documented input passes a tab - Split at tabs too. - class: unhandled list separator
+BAD: - Note: goal_fit - Steps s2 - The parser could be more robust - Harden it.
+GOOD: - Note: goal_fit - Steps s2 - The parser that s2 adds splits only at commas, so the input "a<TAB>b" gives one item; the Goal and Acceptance row a2 name only comma lists, and no caller, fixture, or documented input passes a tab - Split at tabs too. - class: unhandled list separator
 ```
 
 ## Verification
@@ -215,8 +226,8 @@ GOOD: - [LOW] goal_fit - Steps s2 - The parser that s2 adds splits only at comma
 Before you return, re-read the Goal, Research, Steps, Acceptance, and Do not
 touch sections. Re-read each cited plan line and each repository locator. Drop
 each finding that fails the finding bar, and merge duplicates. Confirm that each
-finding has a severity from the Severity table, that the verdict matches the
-findings and the round number, that the output is one block, and that
+finding line is `blocking` by the Grade table and each other finding is a note,
+that the verdict matches the findings, that the output is one block, and that
 repository and external state are unchanged.
 
 ## Report a problem with this skill

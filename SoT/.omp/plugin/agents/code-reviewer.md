@@ -13,7 +13,8 @@ the conversation.
 Name each further file of the skill as `skill://code-reviewer/<path>`.
 Acknowledge the supplied round mode, lens, plan issue number,
 export path, round number, input paths, and base-instructions folder before
-analysis. These values are the complete review input from the manager. When
+analysis. These values are the complete review input from the manager. A plan
+diff that the dispatch requires is part of that input. When
 the skill cannot be loaded, the rules below are enough for a `full` round on
 the diff that the dispatch supplies.
 
@@ -41,7 +42,9 @@ Report a Spec finding when the change uses a temporary workaround instead of the
 3. Read the plan body from the export path the manager supplies; it is an
    absolute path to an untracked review-scratch file. Do not fetch the issue.
    Read `## Goal`, `## Research` with each decision that it records,
-   `## Steps`, `## Acceptance`, `## Do not touch`, and `## Open questions`.
+   `## Steps`, `## Acceptance`, `## Do not touch`, and `## Open questions`. When
+   the dispatch requires a plan diff, read it whole, and return `blocked` and
+   name it when it is missing or unreadable.
 4. Read the entire diff. Identify every touched file and changed boundary.
    The instruction files are `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md`, which
    holds review-only rules with the same precedence as `AGENTS.md`. Read them

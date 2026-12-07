@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "481c77b3da8b128b95c75b60ff4a6dd315db3453d7e53fcc93e0c530e4c1ceec"
+  content_hash: "b556ac993ed45ab46bafe71929471efa75c520c1c84612a3fb21a269dcc188ef"
 ---
 
 # Plan Manager
@@ -47,14 +47,14 @@ of that section holds.
 
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
-0.33.28 or later, whose `review-inputs` and `round-comment` commands build and
+0.33.29 or later, whose `review-inputs` and `round-comment` commands build and
 post each review round, and Git 2.45 or later, the first Git that can turn off
 lazy fetches: before the first write of a run, run `docks-kit --version` and
-`git --version`. When docks-kit is older than 0.33.28, stop and tell the user
-to run `docks-kit update`; when Git is older than 2.45, stop and tell the user
-to upgrade Git. These checks cover every plan of the run. Never copy a helper
-into the project or recreate it when the command is unavailable.
-Use the contract's command and refusal lists for arguments and recovery.
+`git --version`. When docks-kit is older than 0.33.29, stop and tell the user to
+run `docks-kit update`; when Git is older than 2.45, stop and tell the user to
+upgrade Git. These checks cover every plan of the run. Never copy a helper into
+the project or recreate it when the command is unavailable. Use the contract's
+command and refusal lists for arguments and recovery.
 
 ## Six phases
 
@@ -130,8 +130,9 @@ questions and `ask`, unless a grant answers it (the contract's Delegated
 decisions; its Grant check reads the `grant:` line of `show <n>`).
 Never implement a repaired plan that has not passed review.
 
-After each plan pass, apply the contract's Plan pass: it checks the rating of
-each open finding and completes the pass only when all stay `LOW`.
+After each plan pass, apply the contract's Plan pass: it checks each note with
+the Grade table of the `plan-reviewer` skill and completes the pass only when no
+`blocking` finding stays open.
 
 A plan-only run stops after the pass, at planned. Report the issue and verdict.
 When the pass completed with open findings, the final report also holds the
@@ -308,7 +309,15 @@ dispatch, because the reviewer reads instruction files only from it. A `panel`
 round gives each lens its focus diff, and a `delta` round gives its reviewer
 the delta diff, `previous.md`, and the rejection and repair record files of
 the previous round that exist, instead of the full diff; write those files
-from your response to that round before the dispatch.
+from your response to that round before the dispatch. When the plan changed
+after its last plan pass by edits that need no plan-review round, give every
+reviewer of the round the plan diff too: the contract's Plan pass patch from the
+blob of the pass's `Reviewed export:` line to the blob that
+`git hash-object --no-filters -w` prints for the plan copy of the round, which
+must exit 1 with a complete patch. Write it again right before the post, and
+post nothing when either run fails that check or the two patches differ. State
+in each dispatch that the plan diff
+is required.
 
 Dispatch the three lens reviewers of a `panel` round in one message, so they
 run at the same time. In each dispatch message, name each changed path that is
@@ -377,18 +386,21 @@ Then run the contract's Teardown for an exit without a merge.
 
 Done when: the contract's Code pass finds code review done for the current
 reviewed head. On a resume, the filing check of the contract's Follow-up
-issues runs before any write; when it stops, the run stops. Code pass reads
-the `Reviewed head:` line of the trusted round comment: a passing round with
-the current head and the current base tip, the default-branch tip of a new
-fetch, but no `Landing:` line resumes under Code pass; a missing line, or one
-that names another head or another base tip, needs a fresh round on the
-current head, also when an update from the default branch left the head
-unchanged. For a gated plan, code review is done only once the record comment
-of the landing round follows its pass response and, for Code pass item 4 filed
-through a pending response, the receipt of its follow-up issue; a legacy
-response that holds its follow-up URL needs only the record. Before the gate,
-post a missing record comment of that round, with no new response and no new
-filing.
+issues runs before any write; when it stops, the run stops. After the contract's
+landing currency check passes, Code pass reads the `Reviewed head:` line of the
+trusted round comment: a passing round with the current head and the current
+base tip, the default-branch tip of a new fetch, but no `Landing:` line resumes
+under Code pass; a missing line, or one that names another head or another base
+tip, needs a fresh round on the current head, also when an update from the
+default branch left the head unchanged. When the latest plan pass is newer than
+the latest code round of the loop, a recovery or an adoption runs a fresh code
+round and applies Code pass to no older round. For a gated plan, code review is
+done
+only once the record comment of the landing round follows its pass response and,
+for Code pass item 4 filed through a pending response, the receipt of its
+follow-up issue; a legacy response that holds its follow-up URL needs only the
+record. Before the gate, post a missing record comment of that round, with no
+new response and no new filing.
 
 ## Landing and reporting
 

@@ -40,7 +40,8 @@ Every finding line in it is a previous finding.
    it is a `Security` finding on a delta hunk at any severity, a `HIGH` or
    `CRITICAL` finding on a delta hunk, or a break of behavior that passed at
    the previous reviewed head. Write each other observation under `## Notes`,
-   never a `Security` finding.
+   never a `Security` finding. A `Spec` finding on the plan diff (`SKILL.md`,
+   Round modes) also counts as a new finding.
 
 The manager runs its self-review and commits its fixes before round 1, so the
 delta hunks repair findings of the previous round. Review a hunk that repairs

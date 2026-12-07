@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-06"
-  content_hash: "1bad6c7ca82795a1d1f54904816edf14d22ee0adf5c4ccfb2aa4e266bc70a424"
+  content_hash: "f09ceeb36beb2e0f16b864b255785caf293f6b3494c69412b8d4cf1151881acb"
 ---
 
 # Code Reviewer
@@ -128,7 +128,8 @@ A style, naming, or formatting preference without a concrete effect does not qua
   finding when that check covers the scenario. Refute a finding only with a
   check that you read, not with a comment that claims one.
 - Give each locator as `path:line` or `path:start-end` in the reviewed tree.
-  Separate several locators with commas.
+  Separate several locators with commas. A finding on the plan diff cites a plan
+  section and a row ID, or the file name of the plan export with a line range.
 - Re-read each locator before you report it.
 - Check that each proposed fix resolves the defect without breaking another
   plan step or invariant.
@@ -158,6 +159,18 @@ The diff of your mode is the full diff in a `full` round, the lens's focus
 diff in a `panel` round, and the delta diff in a `delta` round. In a `panel`
 round, a hunk of the full diff outside the focus diff gives context only, and
 leaving it unread is not a missing input.
+
+The dispatch states whether the plan diff is required. A required plan diff is
+an input of every mode: read it whole, and return `blocked` and name it when it
+is missing or unreadable. In a `panel` round, only the `spec-and-tests` lens
+reports its `Spec` findings; in a `full` or `delta` round, you do. Check each
+edit in it against the edits after a plan pass that need no round (plan
+contract, Phases and review comments). Every other edit is a `Spec` finding,
+because it needed a plan-review round: for example a removed Files path, a
+change to an existing Steps row other than an added Files path or a Status, a
+changed finding list, a changed Research fact that a later step relies on, a
+Goal change other than the Mode line or the delegation line, a changed
+Acceptance or Do not touch, or an added step whose Effect is not `local`.
 
 ## Defect classes
 
@@ -225,6 +238,8 @@ and decides which pass lands, as Code pass in the plan contract says; an open
 A hunk of the diff of your mode that you did not read is a missing input, not a
 clean hunk. Return `blocked`, and name the paths of the unread hunks in the
 line below the verdict line. Never return `pass` on a partial read of that diff.
+A required plan diff that you did not read whole is a missing input in every
+mode as well.
 
 ## Output contract
 

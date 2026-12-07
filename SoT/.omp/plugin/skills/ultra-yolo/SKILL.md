@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "9c20a274332cca1b1cd09b4d05f0147fbc4cf41527914071eec8782b4daca985"
+  content_hash: "163c7cf62c84c3aadae7506cd9e70db11ac4b58d21923e6180f9a613241746a5"
 ---
 
 # Ultra-yolo
@@ -32,9 +32,10 @@ docks-kit 0.33.15 or later, and the plan-review verdict and the filing check
 of the contract's Follow-up issues need 0.33.16 or later, the `land-check`
 and `land-confirm` commands need docks-kit 0.33.18 or later, and the
 `review-inputs` and `round-comment` commands need 0.33.20 or later, and a code
-filing before round 3 needs 0.33.28 or later, so this run needs 0.33.28 or
-later; `docks-kit update` installs it. If these files are
-missing, stop and name the missing docks-kit kit plugin.
+filing before round 3 needs 0.33.28 or later, and the gate takes the Steps edits
+that need no plan-review round from 0.33.29 on, so this run needs 0.33.29 or
+later; `docks-kit update` installs it. If these files are missing, stop and name
+the missing docks-kit kit plugin.
 
 <constraint>
 Start only when the user's own message invokes ultra-yolo: `/skill:ultra-yolo`
@@ -97,7 +98,7 @@ with evidence against the finding itself, never because fixes failed.
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version` and `git --version` before
    any `new` and any Startup write; these checks cover every plan of the run.
-   When docks-kit is older than 0.33.28, stop before any write and tell the
+   When docks-kit is older than 0.33.29, stop before any write and tell the
    user to run `docks-kit update`; when Git is older than 2.45, stop before
    any write and tell the user to upgrade Git.
    Then run the hash command check of the contract's Startup, and stop
@@ -129,17 +130,24 @@ with evidence against the finding itself, never because fixes failed.
    make no Goal edit and no post on an existing child that the request
    reaches only through Continuation and that it does not select; a child
    that the run creates gets its Startup post under the parent Grant check.
-   An adopted `code=pass` counts as done only as the contract's Code pass
-   says: with the `Landing:` line for the current reviewed head and the
+   Run the contract's landing currency check first, before any completion record
+   is restored, posted, or counted; when it fails, dispatch a fresh `full` or
+   `panel` round. A confirmed finding that an edit needed a plan-review round
+   lands nothing and files nothing; after that round passes, a fresh code-review
+   round runs (Code pass item 6). When the latest plan pass is newer than the
+   latest code round of the loop, a recovery or an adoption runs a fresh code
+   round and applies Code pass to no older round.
+   An adopted `code=pass` counts as done only as the contract's Code pass says:
+   with the `Landing:` line for the current reviewed head and the
    round's `Reviewed head:` line with that head and the current base tip.
-   When the trusted round comment holds the `Reviewed head:` line with the
-   current head and the current base tip but the `Landing:` line is missing,
-   resume that round: apply the contract's Code pass to it, and post the
-   `Landing:` line only when that pass lands under Code pass; otherwise its
-   findings follow Repairs and the next round. Dispatch a fresh round on the
-   current head when that `Reviewed head:` line is missing or names another
-   head or another base tip, also when an update from the default branch left
-   the head unchanged.
+   When the contract's landing currency check passes and the trusted round
+   comment holds the `Reviewed head:` line with the current head and the current
+   base tip but the `Landing:` line is missing, resume that round: apply the
+   contract's Code pass to it, and post the `Landing:` line only when that pass
+   lands under Code pass; otherwise its findings follow Repairs and the next
+   round. Dispatch a fresh round on the current head when that `Reviewed head:`
+   line is missing or names another head or another base tip, also when an
+   update from the default branch left the head unchanged.
 
 ## Grant events
 
@@ -221,8 +229,10 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    `--round` and `--results` with the values of its gate row and a results
    file of the row statuses that Verification Results recorded. At its gate
    6, only a gated plan runs the partial filing check and the replay; both
-   shapes run the linked-issue read. Its gate 8, the Verified-grant check,
-   stays the last read before the merge.
+   shapes run the linked-issue read. Its gate 8, the Verified-grant check, stays
+   the last read before the merge. Run the contract's landing currency check
+   after the other checks of this step and right before `land-check`; when it
+   fails, do not run `land-check`, and run a fresh `full` or `panel` round.
 2. When it exits 0 after `land-check: all gates hold`, send the REST merge
    of the contract's Merge without the question with `sha=<reviewed-head>`
    and `--include`. Read the status line, and act as its status table says.

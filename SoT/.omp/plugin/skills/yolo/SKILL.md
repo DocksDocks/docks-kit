@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-06"
-  content_hash: "122a100895f1db61f8e54e4bfc0d217da03b4723b99e0f94cc05b7daaae33fba"
+  content_hash: "2a1d2eea8d74083983d73b55d76e101dcaf445a195e101eef53e80c7c293f3ce"
 ---
 
 # Yolo
@@ -30,7 +30,7 @@ same installed docks-kit kit plugin (`docks-kit-omp`):
 Run the helper as `docks-kit plan` from the target
 repository root. Before the first write of the run, run `docks-kit --version`
 and `git --version`; these checks cover every plan of the run. When docks-kit
-is older than 0.33.28, whose `review-inputs` and `round-comment` commands build
+is older than 0.33.29, whose `review-inputs` and `round-comment` commands build
 and post each review round, stop and tell the user to run `docks-kit update`;
 when Git is older than 2.45, stop and tell the user to upgrade Git. If these
 files are missing, stop and name the missing docks-kit kit plugin.
@@ -117,10 +117,12 @@ To adopt a plan:
    missing, keeps the review-loop route of a `repair` or `blocked` verdict,
    and starts a fresh round when the review evidence is missing, invalid, or
    stale, as an edit of step 2 or 4 that needs a round makes it. Run Research
-   first only when `show <n>` does not read planned or ongoing. The earlier
-   pass does not cover an edited body.
-   After that pass, adopt the child that the contract's
-   Yolo runs table names with these steps.
+   first only when `show <n>` does not read planned or ongoing. The earlier pass
+   covers an edited parent body only when the edits leave its Goal, Acceptance,
+   and Do not touch unchanged, apart from the edits of step 2 that need no
+   round, and add only `local` child rows, as the contract's Phases and review
+   comments says. After that pass, adopt the child that the contract's Yolo runs
+   table names with these steps.
 2. Export the plan. Add the yolo delegation line to Goal when Goal has no
    delegation line. When Goal has a live delegation line of another kind, a
    `Delegated:` line or the ultra-yolo line of the contract's Ultra-yolo runs,
@@ -232,7 +234,8 @@ comments says. The helper advises when an edit needs that round.
 | Code `blocked` for unread hunks | Dispatch that reviewer again with the unread paths before you post the round, as the contract's Code-review rounds says |
 | Code `blocked` for another input | Resolve that input, as plan-manager phase 6 says, and review again |
 | Code `pass` with no open finding | Go to Landing |
-| Code `pass` with an open finding, no open `Security` finding, and no confirmed HIGH or CRITICAL finding after the reach and impact check | In any round, land with the one follow-up issue of the code phase, or the issue that an earlier round filed, as the contract's Code pass item 4 says; when it is the first pass of the code loop with reproduced MEDIUM Bug findings in product code, land nothing: repair or reject its findings and review again, as item 5 says; land only on a derived `pass`, after a fresh round when you reject a posted HIGH or CRITICAL finding |
+| Code `pass` with an open finding, no open `Security` finding, no confirmed HIGH or CRITICAL finding after the reach and impact check, and no confirmed finding that an edit needed a plan-review round | In any round, land with the one follow-up issue of the code phase, or the issue that an earlier round filed, as the contract's Code pass item 4 says; when it is the first pass of the code loop with reproduced MEDIUM Bug findings in product code, land nothing: repair or reject its findings and review again, as item 5 says; land only on a derived `pass`, after a fresh round when you reject a posted HIGH or CRITICAL finding |
+| Code `pass` with a confirmed finding that an edit needed a plan-review round | Land nothing and file nothing: run that plan-review round first, then a fresh code-review round against the new plan pass, as the contract's Code pass item 6 says |
 | Code `pass` with an open `Security` finding or a confirmed HIGH or CRITICAL finding | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
 
 Make and record each repair as the contract's Repairs says, in both phases. A

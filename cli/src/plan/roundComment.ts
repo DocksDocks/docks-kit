@@ -209,20 +209,22 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       return yield* refused("a delta block needs a delta patch in the inputs");
     const exported = inputs.exported;
     if (exported === undefined) return yield* refused(CHANGED);
+    // The blob of the plan copy: a plan round's reviewed export, or the plan copy of a code round (`plan copy` in its
+    // footer), which the comment check compares with the issue body.
+    const blob = (yield* roundGit(PREFIX)(["hash-object", "--no-filters", "--stdin"], {
+      input: exported,
+    })).stdout.trim();
     let evidence: RoundEvidence;
     let reviewed: CodeRound | undefined;
     if (kind === "plan") {
       const recordedBlob = inputs.record.fields.get("blob");
       if (recordedBlob === undefined) return yield* refused(CHANGED);
-      const blob = (yield* roundGit(PREFIX)(["hash-object", "--no-filters", "--stdin"], {
-        input: exported,
-      })).stdout.trim();
       if (blob !== recordedBlob) return yield* refused(CHANGED);
       evidence = { kind, blob };
     } else {
       reviewed = yield* checkCodeInputs(options, inputs.record);
       if (reviewed === undefined) return yield* refused(CHANGED);
-      evidence = { kind, head: reviewed.head, tip: reviewed.tip };
+      evidence = { kind, head: reviewed.head, tip: reviewed.tip, planCopy: blob };
     }
     // 3. The manager response (D7).
     if (round === 1 && options.response !== undefined)

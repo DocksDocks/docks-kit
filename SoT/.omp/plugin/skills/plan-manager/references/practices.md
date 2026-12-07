@@ -129,12 +129,13 @@ and record that result with the finding. The work of the sibling starts only
 when each transferred finding has its repair or its rejection. The next round of
 the child is a full plan review of the changed plan, not a `delta` round, and
 each new sibling gets its own plan review. When `<p>` passed plan review before
-the split, review the amended parent again, as the contract says for an edit
-after a plan pass, before any work that depends on the split starts. Otherwise,
-such as when an existing child depends on an area that would move, and for a
-plan without a parent, do not split: record a split proposal, with the areas and
-the reason, in the manager response, and continue the current plan. Do the same
-when the user does not approve the split.
+the split, review the amended parent again before any work that depends on the
+split starts, unless the edit falls under the parent exemption of the contract's
+edits after a plan pass: only `local` child rows added, and Goal, Acceptance,
+and Do not touch unchanged. Otherwise, such as when an existing child depends on
+an area that would move, and for a plan without a parent, do not split: record a
+split proposal, with the areas and the reason, in the manager response, and
+continue the current plan. Do the same when the user does not approve the split.
 
 A plan review can show independent areas in any round. When they cannot split,
 because the round is before round 3 or for a reason above, record the split

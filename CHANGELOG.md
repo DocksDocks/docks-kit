@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-12-06 - docks-kit 0.33.29: plan findings block or note, and edits after a pass skip a round
+
+### Changed
+
+- Plan reviewers grade a finding `blocking` when a step fails as written, the
+  plan omits the work or proof of a required Goal outcome, an Acceptance row
+  cannot prove a Goal outcome, a source contradicts a relied-on Research claim,
+  or a security risk cites its effect. Every other finding is a note: notes
+  never block a pass, but a note whose fix edits reviewed work follows the rules
+  for edits after a pass.
+- After a plan pass, an edit that only adds Files paths or appends local steps
+  inside the Goal needs no plan-review round; the next code-review round checks
+  the plan diff. Research facts that a later step relies on get one round
+  before landing, and a parent skips its re-review when its Goal, Acceptance,
+  and Do not touch stay unchanged and it adds only `local` child rows.
+- `docks-kit plan edit` gives that advice, and the gate of `land-check` and
+  `dispositions` takes those Steps edits and a Research edit that keeps the
+  finding inventory and the Dispositions list. `docks-kit plan round-comment`
+  names the plan copy of a code round in its `Reviewed head:` line, and
+  landing runs a fresh code round when the live plan differs from that copy
+  outside Verification Results, Open questions, and step Status. Plan runs
+  need docks-kit 0.33.29 or later.
+
 ## 2026-12-06 - docks-kit 0.33.28: a code pass lands, and delta rounds verify
 
 ### Changed

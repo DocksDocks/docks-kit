@@ -1,14 +1,59 @@
 import { describe, expect, it } from "vitest";
 
-import { type ReviewKind, type Verdict, parseReviewComment } from "../../../src/plan/reviews";
+import {
+  type ReviewKind,
+  type Verdict,
+  parseReviewComment,
+  ratedPlanFinding,
+  reviewedHead,
+} from "../../../src/plan/reviews";
 import {
   PLAN_CLI_HOST_SUPPORTED,
+  type PlanCliContext,
+  type PlanResult,
   body,
   expectSuccess,
   planCliContext,
   refuse,
 } from "../../lib/plan/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
+
+// Edits after a plan pass (contract, Phases and review comments): the advice lines of `plan edit`.
+const PLAN_PASS = "### Plan review round 1\n\nPlan-review: pass\n\nNone.";
+const FIX_PARSER_ROW =
+  "| 1 | fix_parser | Fix parser | src/parser.mjs | - | local | planned | Records round-trip |";
+const PASSED = "plan review passed before this edit";
+const planRoundAdvice = (sections: string): string =>
+  `${PASSED}; changed sections: ${sections}; review all such edits in one plan-review round before code that depends on them or the next code-review round`;
+const RESEARCH_ROUND_ADVICE = `${PASSED}; changed sections: Research; review the Research edits that a later step relies on in one plan-review round before the landing pull request`;
+const CODE_ROUND_ADVICE = `${PASSED}; the Steps edit only adds Files paths or appended local steps, so it needs no plan-review round; the next code-review round checks the plan diff`;
+const PARENT_ADVICE = `${PASSED}; the parent keeps its Goal, Acceptance, and Do not touch, so it needs no plan-review round`;
+
+// A planned Steps row with Files `src/<id>.mjs` and Effect `effect`.
+const row = (index: number, id: string, effect: string): string =>
+  `| ${index} | ${id} | Run ${id} | src/${id}.mjs | - | ${effect} | planned | ${id} done |`;
+// The row of a parent for child `child`, with Files `-` and Done when `child #<c> finished`.
+const childRow = (index: number, child: number, effect: string): string =>
+  `| ${index} | land_${child} | Land child plan #${child} | - | - | ${effect} | planned | child #${child} finished |`;
+// A plan whose Research holds a finding inventory and a Dispositions list, which the disposition gate replays.
+const LISTS_BODY = body().replace(
+  "The parser loses mixed-case records.",
+  "The parser loses mixed-case records.\n\n### Finding inventory\n\n- `#41-1` The parser keeps the case.\n\n### Dispositions\n\n- `#41-1` fixed: A1",
+);
+
+// A plan whose latest trusted review is a plan-review pass, so that `plan edit` advises on each edit after it.
+function passedPlan(context: PlanCliContext, text = body()): number {
+  const plan = context.createPlan("passed plan", text);
+  context.addIssueComment(plan, PLAN_PASS);
+  return plan;
+}
+
+// The advice lines that an edit after a plan pass prints, without the `advice: ` prefix.
+const advice = (result: PlanResult): Array<string> =>
+  result.stdout
+    .split("\n")
+    .filter((line) => line.startsWith(`advice: ${PASSED}`))
+    .map((line) => line.slice("advice: ".length));
 
 type ReviewCase = readonly [string, { kind: ReviewKind; verdict: Verdict } | undefined];
 
@@ -760,30 +805,251 @@ describe("plan reviews", () => {
   );
 
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "a plan-review pass covers evidence edits, and a Research edit after it advises a new round (#78)",
+    "a plan-review pass covers evidence edits (#78)",
     () => {
       const { addIssueComment, createPlan, edit } = planCliContext();
       // A plan-review pass covers the body that the reviewer read (#78).
       const reviewed = createPlan("reviewed plan");
-      addIssueComment(reviewed, "### Plan review round 1\n\nPlan-review: pass\n\nNone.");
+      addIssueComment(reviewed, PLAN_PASS);
       const resultsEdit = edit(reviewed, (text) => text.replace("Not run.", "Smoke passed."));
       expectSuccess(resultsEdit, "edit verification results after a plan pass");
       expect(resultsEdit.stdout, "evidence edits need no new round").not.toMatch(
         /plan review passed before this edit/,
       );
-      const researchEdit = edit(reviewed, (text) =>
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // Each edit that needs no plan-review round, alone: the next code round checks it in the plan diff.
+  const codeRoundEdits: Array<[name: string, edit: (text: string) => string]> = [
+    [
+      "an added Files path",
+      (text) => text.replace("| src/parser.mjs |", "| src/parser.mjs, src/format.mjs |"),
+    ],
+    [
+      "an appended local step",
+      (text) => text.replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "add_format", "local")}`),
+    ],
+    [
+      // The code round reviews the work of an appended step, so its Status does not matter.
+      "an appended local step marked done",
+      (text) =>
+        text.replace(
+          FIX_PARSER_ROW,
+          `${FIX_PARSER_ROW}\n${row(2, "add_format", "local").replace("| planned |", "| done |")}`,
+        ),
+    ],
+  ];
+  for (const [name, transform] of codeRoundEdits)
+    it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+      `plan edit advises no plan-review round for ${name} after a plan pass`,
+      () => {
+        const context = planCliContext();
+        const plan = passedPlan(context);
+        const edited = context.edit(plan, transform);
+        expectSuccess(edited, `edit Steps after a plan pass: ${name}`);
+        expect(advice(edited)).toStrictEqual([CODE_ROUND_ADVICE]);
+      },
+      SPAWN_TIMEOUT_MS,
+    );
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "plan edit advises one Research round before landing after a plan pass",
+    () => {
+      const context = planCliContext();
+      // The plan holds both finding lists, and the edit keeps them, so the round can wait for landing.
+      const plan = passedPlan(context, LISTS_BODY);
+      const researchEdit = context.edit(plan, (text) =>
         text.replace(
           "The parser loses mixed-case records.",
           "The parser loses mixed-case records.\n\nDecision: keep the old date format.",
         ),
       );
       expectSuccess(researchEdit, "edit research after a plan pass");
-      expect(researchEdit.stdout).toMatch(
-        /^advice: plan review passed before this edit; changed sections: Research; review all such edits in one plan-review round before code that depends on them or the next code-review round$/m,
-      );
+      expect(advice(researchEdit)).toStrictEqual([RESEARCH_ROUND_ADVICE]);
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  // Each edit outside the exemptions of edits after a pass keeps its plan-review round before dependent code.
+  const reviewedEdits: Array<
+    [name: string, text: string, edit: (text: string) => string, sections: string]
+  > = [
+    [
+      "a non-local step",
+      body(),
+      (text) => text.replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "probe_api", "probe")}`),
+      "Steps",
+    ],
+    [
+      "a changed Done when",
+      body(),
+      (text) => text.replace("| Records round-trip |", "| Records and comments round-trip |"),
+      "Steps",
+    ],
+    [
+      "a swap of two Steps rows",
+      body().replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "add_format", "local")}`),
+      (text) =>
+        text.replace(
+          `${FIX_PARSER_ROW}\n${row(2, "add_format", "local")}`,
+          `${row(1, "add_format", "local")}\n${FIX_PARSER_ROW.replace("| 1 |", "| 2 |")}`,
+        ),
+      "Steps",
+    ],
+    [
+      "changed text below the Steps table",
+      body().replace(`${FIX_PARSER_ROW}\n`, `${FIX_PARSER_ROW}\n\nRun the steps in order.\n`),
+      (text) => text.replace("Run the steps in order.", "Run the steps in any order."),
+      "Steps",
+    ],
+    [
+      "a removed Files path",
+      body().replace("| src/parser.mjs |", "| src/parser.mjs, src/format.mjs |"),
+      (text) => text.replace("| src/parser.mjs, src/format.mjs |", "| src/parser.mjs |"),
+      "Steps",
+    ],
+    [
+      // Inside backticks a path keeps its characters, so a trailing no-break space names another file.
+      "a Files path changed inside its backticks",
+      body().replace("| src/parser.mjs |", "| `src/parser.mjs` |"),
+      (text) => text.replace("| `src/parser.mjs` |", "| `src/parser.mjs\u00a0` |"),
+      "Steps",
+    ],
+    [
+      // The gate replays the finding lists, so a change to one cannot wait for landing.
+      "a changed finding list",
+      LISTS_BODY,
+      (text) => text.replace("- `#41-1` fixed: A1", "- `#41-1` rejected: D2"),
+      "Research",
+    ],
+  ];
+  for (const [name, text, transform, sections] of reviewedEdits)
+    it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+      `plan edit advises a plan-review round for ${name} after a plan pass`,
+      () => {
+        const context = planCliContext();
+        const plan = passedPlan(context, text);
+        const edited = context.edit(plan, transform);
+        expectSuccess(edited, `edit after a plan pass: ${name}`);
+        expect(advice(edited)).toStrictEqual([planRoundAdvice(sections)]);
+      },
+      SPAWN_TIMEOUT_MS,
+    );
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "plan edit advises no round for a parent edit that keeps its Goal, Acceptance, and Do not touch",
+    () => {
+      const context = planCliContext();
+      const parent = context.createPlan("parent plan");
+      const first = context.createChild("first child", parent).number;
+      context.updateIssue(parent, (entry) => {
+        entry.body = body().replace(FIX_PARSER_ROW, childRow(1, first, "local"));
+      });
+      context.addIssueComment(parent, PLAN_PASS);
+      const researchEdit = context.edit(parent, (text) =>
+        text.replace(
+          "The parser loses mixed-case records.",
+          "The parser loses mixed-case records in every child.",
+        ),
+      );
+      expectSuccess(researchEdit, "edit the Research of a passed parent");
+      expect(advice(researchEdit)).toStrictEqual([PARENT_ADVICE]);
+      // A split links a sibling with `new --parent`, then appends its row: the edit is read against the new child list.
+      const sibling = context.createChild("sibling child", parent).number;
+      const siblingRow = context.edit(parent, (text) =>
+        text.replace(
+          childRow(1, first, "local"),
+          `${childRow(1, first, "local")}\n${childRow(2, sibling, "local")}`,
+        ),
+      );
+      expectSuccess(siblingRow, "append the row of a linked sibling");
+      expect(advice(siblingRow)).toStrictEqual([PARENT_ADVICE]);
+      const acceptanceEdit = context.edit(parent, (text) =>
+        text
+          .replace("in every child.", "in each child.")
+          .replace("| A1 | node smoke.mjs | Exit 0 |", "| A1 | node smoke.mjs --all | Exit 0 |"),
+      );
+      expectSuccess(acceptanceEdit, "edit Research and Acceptance of a passed parent");
+      expect(advice(acceptanceEdit)).toStrictEqual([planRoundAdvice("Acceptance")]);
+      const third = context.createChild("third child", parent).number;
+      const probeRow = context.edit(parent, (text) =>
+        text.replace(
+          childRow(2, sibling, "local"),
+          `${childRow(2, sibling, "local")}\n${childRow(3, third, "probe")}`,
+        ),
+      );
+      expectSuccess(probeRow, "append a probe child row");
+      expect(advice(probeRow)).toStrictEqual([planRoundAdvice("Steps")]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The gate replays the finding lists, so the parent exemption covers no change to one, an ambiguous list included.
+  const parentListEdits: Array<[name: string, text: string, edit: (text: string) => string]> = [
+    [
+      "a changed finding list of a parent",
+      LISTS_BODY,
+      (text) => text.replace("- `#41-1` fixed: A1", "- `#41-1` rejected: D2"),
+    ],
+    [
+      "two finding inventory headings added to a parent",
+      body(),
+      (text) =>
+        text.replace(
+          "The parser loses mixed-case records.",
+          "The parser loses mixed-case records.\n\n### Finding inventory\n\n- `#41-1` a\n\n### Finding inventory\n\n- `#41-2` b",
+        ),
+    ],
+  ];
+  for (const [name, text, transform] of parentListEdits)
+    it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+      `plan edit advises a plan-review round for ${name} after a plan pass`,
+      () => {
+        const context = planCliContext();
+        const parent = context.createPlan("parent plan");
+        const child = context.createChild("first child", parent).number;
+        context.updateIssue(parent, (entry) => {
+          entry.body = text.replace(FIX_PARSER_ROW, childRow(1, child, "local"));
+        });
+        context.addIssueComment(parent, PLAN_PASS);
+        const listEdit = context.edit(parent, transform);
+        expectSuccess(listEdit, `edit a passed parent: ${name}`);
+        expect(advice(listEdit)).toStrictEqual([planRoundAdvice("Research")]);
+      },
+      SPAWN_TIMEOUT_MS,
+    );
+
+  it("ratedPlanFinding reads a blocking plan finding and no note line", () => {
+    expect(ratedPlanFinding("- [blocking] goal_fit - a - b")).toStrictEqual({
+      severity: "BLOCKING",
+      kind: "goal_fit",
+      rest: "a - b",
+    });
+    expect(ratedPlanFinding("- Note: goal_fit - a - b")).toBeUndefined();
+  });
+
+  it("reviewedHead reads a Reviewed head line with and without a plan copy", () => {
+    const head = "a".repeat(40);
+    const tip = "b".repeat(40);
+    const copy = "c".repeat(40);
+    const round = (footer: string): string =>
+      `### Code review round 1\n\nCode-review: pass\n\nNone.\n\n${footer}\n`;
+    expect(
+      reviewedHead(round(`Reviewed head: ${head} base tip ${tip} plan copy ${copy}`)),
+    ).toStrictEqual({
+      head,
+      baseTip: tip,
+      planCopy: copy,
+      index: 6,
+    });
+    expect(reviewedHead(round(`Reviewed head: ${head} base tip ${tip}`))).toStrictEqual({
+      head,
+      baseTip: tip,
+      planCopy: undefined,
+      index: 6,
+    });
+  });
 
   // A yolo or ultra-yolo run that adopts a passed plan adds the delegation line and sets the Mode; neither changes
   // reviewed work (#111). Each goal is one case, so the spawns of a case stay near one plan (see spawnTimeout.ts).

@@ -289,8 +289,10 @@ Run this review loop for plan review and for code review:
    independent area: split it from round 3 when that practice allows, and
    otherwise record its split proposal in the manager response to round k.
    Then reproduce each finding that stays in the plan. Fix confirmed defects as
-   Repairs says, and reject the others with evidence. Write the manager
-   response to round k. Then start the next round.
+   Repairs says, and reject the others with evidence. In plan review, apply each
+   graded note of the round with its repair, or reject it with evidence in the
+   `Rejected` list; a note adds no round. Write the manager response to round k.
+   Then start the next round.
 5. When a finding returns after a repair, do not repeat its approach. Research
    the defect class again, pick a different approach, and record it under
    `Redesigned`. When the same finding returns after two different approaches,
@@ -414,22 +416,51 @@ cases: the upper ends of its 90% intervals were 6.06 (plan) and 7.14 (code)
 more escaped known defects per 50 known, against a bound of 2.
 
 A plan pass covers the body that the reviewer read. After `plan=pass`, collect
-the edits that change Goal, Research, Steps, Acceptance, or Do not touch.
-Review them together in one plan-review round, in the `delta` mode when the
-plan reviewer offers it, with a plan diff from the export that the pass
-reviewed. Run that round before the first code that depends on an edit, or
-before the next code-review round when that comes first. In recorded plans,
-one round for each edit after a pass was a main cause of extra rounds, and
-most of those rounds found nothing. A code repair that adds no decision makes
-no such edit (Repairs item 4), so it needs no plan-review round; a plan repair,
-also a correction of Research or a Files cell, keeps this round. These edits
-need no round:
+the edits that change Goal, Steps, Acceptance, or Do not touch, except the edits
+that need no round below. Review them together in one plan-review round, in the
+`delta` mode when the plan reviewer offers it, with a plan diff from the export
+that the pass reviewed. Run that round before the first code that depends on an
+edit, or before the next code-review round when that comes first. Collect each
+new or changed Research fact that a later step relies on, and review those edits
+in one plan-review round before the landing pull request, unless a round of this
+rule covers them. A change to the finding inventory or the Dispositions list
+needs the round of the first rule, because the gate replays both lists. The
+parent edit exemption below does not cover such a change. In
+recorded plans, one round for each edit after a pass was a
+main cause of extra rounds, and most of those rounds found nothing. A code
+repair that adds no decision makes no such edit (Repairs item 4), so it needs no
+plan-review round. These edits need no round, and each code-review round until
+the next plan pass checks them in its plan diff (Code-review rounds):
+
+- An edit that only adds a path to the Files cell of a step, or appends a step
+  with Effect `local`, in any Status, whose Task stays inside the Goal.
+- A Research edit that no later step relies on, such as a corrected locator, and
+  that keeps the finding inventory and the Dispositions list.
+- An edit of a parent that leaves its Goal, Acceptance, and Do not touch
+  unchanged, apart from the Mode-line and delegation-line edits that this list
+  exempts, and adds only `local` child rows, so a parent skips its re-review
+  when its diff since the pass is empty or is such an edit.
 
 - An edit that only sets the Mode line or adds the delegation line (Yolo runs)
   that a yolo invocation decides.
 - An edit to Verification Results or Open questions, and a `step` state change.
 - An edit that only removes the line of a child after a newer parent event
   (Authority events), because it only removes authority.
+
+Landing currency check: before the landing pull request, and before every
+adoption or recovery path that completes code review, compare the live body with
+the kept plan copy whose blob the `Reviewed head:` line of the last posted code
+round names (Code-review rounds); when that line names no plan copy, no kept
+copy has that blob, or the two differ outside Verification Results, Open
+questions, and the Status cells of Steps, run a fresh code-review round. Run it
+before any completion record is restored or posted and before an existing
+`Landing:` line counts. On each merge path, run it after the other checks of
+that path: the gates that read the pull request and CI may follow it, and the
+final grant read comes last. That
+round is a `full` or `panel` round, never a `delta` round. A confirmed finding
+of a code-review round that an edit needed a plan-review round sends that edit
+to a plan-review round before landing, whatever its rating. Until that round
+passes, the pass lands nothing and files nothing under Code pass item 4.
 
 Record user-only decisions in Open questions. Do not invent approval. A grant
 answers some of them (Delegated decisions).
@@ -520,8 +551,10 @@ follows it. A finding record is a line that starts with `[`, with `goal_fit`,
 `low:`, or `severity:`, in any case. A record that does not start with
 `[CRITICAL]`, `[HIGH]`, `[MEDIUM]`, or `[LOW]` and then a kind reads as
 `repair`. So a wrong pass costs a round and never ends plan review early.
-`show <n>` reports the verdict that the helper derives, so a reviewer `pass`
-can read as `plan=repair`; Plan pass decides whether a plan pass completes.
+`show <n>` reports the verdict that the helper derives, so a reviewer `pass` can
+read as `plan=repair`; Plan pass decides whether a plan pass completes. A
+`[blocking]` finding line is a finding record, so it reads as `repair` in every
+round; a note line that starts with `Note:` is no record.
 
 ### Repairs
 
@@ -561,14 +594,15 @@ repair nor a rejection, and a decision without a step each caused extra rounds.
    step, no Research text, and no plan-review round. A code repair that
    rewords an exact change that Research quotes, but changes no rule, leaves
    Research as it is. A repair that needs a path that no Files cell lists is a
-   plan repair: add the path to the Files cell of its step, and review that
-   edit as Phases and review comments says. A plan repair keeps items 1 and
-   2: it edits the plan and cites the plan line. A decision changes what the
-   plan requires: a Goal outcome, a requirement that Research lists, the Task
-   or Done when of a step, an Acceptance row, or Do not touch. When an edit
-   adds a decision, add the step that carries it out, or extend the Task and
-   Done when of a step that is not done yet. The helper keeps a done step
-   done, so a decision that changes done work gets a new step.
+   plan repair: add the path to the Files cell of its step; that edit needs no
+   plan-review round, and the next code-review round checks it, as Phases and
+   review comments says. A plan repair keeps items 1 and 2: it edits the plan
+   and cites the plan line. A decision changes what the plan requires: a Goal
+   outcome, a requirement that Research lists, the Task or Done when of a step,
+   an Acceptance row, or Do not touch. When an edit adds a decision, add the
+   step that carries it out, or extend the Task and Done when of a step that is
+   not done yet. The helper keeps a done step done, so a decision that changes
+   done work gets a new step.
 
 The `plan-manager` skill (phase 6) adds the test rules of a code repair.
 
@@ -585,37 +619,52 @@ nothing; they are only stop checks, and their output feeds no input. Right
 before the post, the inputs built again from the commits, the
 base-instructions folder included, must equal the files that the reviewers
 got; otherwise stop, and post no round comment. Name it in the round comment: put one
-line `Reviewed head: <sha> base tip <sha>`, with the full SHAs of the head and
-of the base tip from which the round's inputs were built, after the last block
-and before the manager response. The helper reads that line as text of the
-last block, so it changes no block and no verdict. Read the record of a
-trusted round comment by one rule, for the delta rule, for an adoption, and
-for a recovery. First count the candidates in the whole comment: a candidate
-is a line that is exactly `Reviewed head: <h> base tip <t>`, where `<h>` and
-`<t>` are each 40 or 64 lowercase hexadecimal characters, as a standalone
-paragraph outside any Markdown container. A blank line or the start of the
-comment comes before a candidate, and a blank line or the end of the comment
-comes after it. A candidate is not in a code fence, does not start with `>`,
-and does not continue a quote paragraph, as a line right below a `>` line with
-no blank line between does. A comment with exactly one candidate has a record
-only when that candidate is the footer: it sits at the end of the review text,
-after the last reviewer block, with only blank lines between it and the end of
-the comment or, when the comment has the heading line
-`#### Manager response to round <j>`, between it and that heading, which is
-the boundary. Write the record that way, with blank lines around it. A comment
-with no candidate, with two or more candidates, or with one candidate that is
-not the footer has no record: no trusted round comment establishes the
-reviewed head of its round, and the next round is a fresh round. A comment
-holds, names, or establishes a `Reviewed head:` line only as this rule reads
-it. Name one mode in each dispatch:
+line `Reviewed head: <sha> base tip <sha> plan copy <oid>`, with the full SHAs
+of the head and of the base tip from which the round's inputs were built and the
+blob ID of the plan copy that `round-comment` checked against the issue body,
+after the last block and before the manager response. The helper reads that line
+as text of the last block, so it changes no block and no verdict. Read the
+record of a trusted round comment by one rule, for the delta rule, for an
+adoption, and for a recovery. First count the candidates in the whole comment: a
+candidate is a line that is exactly `Reviewed head: <h> base tip <t>`,
+optionally followed by ` plan copy <p>`, where `<h>`, `<t>`, and `<p>` are each
+40 or 64 lowercase hexadecimal characters, as a standalone paragraph outside any
+Markdown container. A record without `plan copy` names no plan copy. A blank
+line or the start of the comment comes before a candidate, and a blank line or
+the end of the comment comes after it. A candidate is not in a code fence, does
+not start with `>`, and does not continue a quote paragraph, as a line right
+below a `>` line with no blank line between does. A comment with exactly one
+candidate has a record only when that candidate is the footer: it sits at the
+end of the review text, after the last reviewer block, with only blank lines
+between it and the end of the comment or, when the comment has the heading line
+`#### Manager response to round <j>`, between it and that heading, which is the
+boundary. Write the record that way, with blank lines around it. A comment with
+no candidate, with two or more candidates, or with one candidate that is not the
+footer has no record: no trusted round comment establishes the reviewed head of
+its round, and the next round is a fresh round. A comment holds, names, or
+establishes a `Reviewed head:` line only as this rule reads it. Name one mode in
+each dispatch:
 
 | Mode | Reviewers | Input |
 |---|---|---|
 | `full` | One `code-reviewer` that covers every lens | The full diff, the base-instructions folder, the plan export, the issue number, and the round number |
 | `panel` | Three `code-reviewer` dispatches in one message, one per lens: `correctness`, `spec-and-tests`, `text-and-safety` | The full diff, a focus diff for the lens, the base-instructions folder, the plan export, the issue number, and the round number |
 | `delta` | One `code-reviewer` | The delta diff, the previous round's comment file, the rejection comment file and the repair record file of that round if they exist, the base-instructions folder, the plan export, the issue number, and the round number |
+| Each mode, after edits that need no round | As its mode | The inputs of its mode and the plan diff (below) |
 
 The full diff holds the candidate since the merge base with the default branch.
+When the plan changed after its last plan pass by edits that need no round
+(Phases and review comments), each code-review round until the next plan pass
+also gets the plan diff: the patch from the blob of the pass's `Reviewed
+export:` line to the blob of the round's plan copy, written as the currency
+check of Plan pass writes its patch. Write it again right before the round
+comment, and post nothing when its bytes differ from the patch that the
+reviewers got. State in each dispatch whether the plan diff is required; a
+required plan diff that a reviewer cannot read blocks the round. The
+`spec-and-tests` lens of a `panel` round, or the one reviewer of a `full` or
+`delta` round, checks each edit in it against the edits that need no round and
+reports every other edit as a `Spec` finding.
+
 A focus diff holds the changed paths in the scope of its lens:
 
 | Changed path | Focus diff |
@@ -692,30 +741,36 @@ then applies to each of them.
 
 Apply this rule to every plan-review pass, with or without a grant. An open
 finding is a finding of the pass that the manager does not reject with
-evidence. Before round 3, the helper reads a pass with a finding record as
-`repair`, as the verdict rules in Phases and review comments say. Item 1
-applies only when, right before the pass response, the review evidence of the
-round is verified and current (below): a fresh export has the reviewed bytes
-or differs only by edits that need no round. Item 3 applies only when, right
-before the pass response, a fresh export has the reviewed bytes:
-`git --no-replace-objects hash-object --no-filters <fresh file>` prints the
-`<oid>` of the round's `Reviewed export:` line, and `follow-up` checks the
-same bytes again before it creates the issue. Otherwise post no pass response
-and file nothing, and run a fresh round on the current export.
+evidence. The helper reads a pass with a `[blocking]` finding line as `repair`,
+as the verdict rules in Phases and review comments say. Item 1 applies only
+when, right before the pass response, the review evidence of the round is
+verified and current (below): a fresh export has the reviewed bytes or differs
+only by edits that need no round. Item 3 applies only when, right before the
+pass response, a fresh export has the reviewed bytes: `git --no-replace-objects
+hash-object --no-filters <fresh file>` prints the `<oid>` of the round's
+`Reviewed export:` line, and `follow-up` checks the same bytes again before it
+creates the issue. Otherwise post no pass response and file nothing, and run a
+fresh round on the current export.
 
-1. A pass with no open finding completes.
-2. Before a pass with open findings completes, reproduce each open finding and
-   check its rating with the Severity table of the `plan-reviewer` skill: a
-   finding that a stated requirement, a security risk, or an Acceptance proof
-   depends on is not `LOW`. Record the rating and its evidence for each open
-   finding in the manager response to that round.
-3. From round 3, a pass completes when every open finding stays `LOW` after
-   the check. Do not edit the plan for these findings. List them in one
-   follow-up issue, as Follow-up issues says, and under Open findings in the
-   run summary.
+1. A pass with no open finding completes. Its notes count toward no verdict. A
+   graded note names its finding kind after `Note:`; an observation that a delta
+   round leaves outside its scope names none, and the manager leaves it.
+2. Before a pass completes, check each graded note with the Grade table of the
+   `plan-reviewer` skill. A note that the table grades `blocking` is an open
+   finding; record its grade and its evidence in the manager response to that
+   round.
+3. A `Plan pass: item 3` record, which an earlier contract wrote for a pass
+   whose open findings all stayed `LOW` from round 3, stays valid on an adoption
+   or a recovery, with its filing as Follow-up issues says. No new pass
+   completes under item 3.
 4. Every other pass does not complete. Repair each reproduced finding as
    Repairs says, reject the others with evidence, and start the next round as
    review loop item 4 says.
+
+Apply the graded notes of a pass that completes without a plan-review round. A
+note that changes no reviewed work goes into the code or into Verification
+Results; a note whose fix edits Goal, Research, Steps, Acceptance, or Do not
+touch follows the rules for edits after a pass in Phases and review comments.
 
 The pass response of a pass that completes holds the line
 `Plan pass: item <i>, round <k>`, where `<i>` is the item that completes it
@@ -790,7 +845,9 @@ evidence.
    lists each open finding of the pass once, as Follow-up issues says. When an
    earlier round of the phase filed that issue, the pass reuses it as Follow-up
    issues says, and each open finding that the issue does not hold goes under
-   Open findings in the run summary.
+   Open findings in the run summary. A pass with a confirmed finding that an
+   edit needed a plan-review round does not land under this item and files
+   nothing: it follows item 6.
 5. The first pass of the code loop that holds a finding that the manager
    reproduced as `MEDIUM` `Bug` in product code, a path that is neither a test
    path nor a prose path of the focus table in Code-review rounds, enters item
@@ -817,7 +874,10 @@ evidence.
    `Security` finding follows item 6.
 6. Every other pass does not land: it holds an open `Security` finding or a
    confirmed `HIGH` or `CRITICAL` finding. Fix each reproduced finding as
-   Repairs says and reject the others with evidence. The next round follows
+   Repairs says and reject the others with evidence. For a confirmed finding
+   that an edit needed a plan-review round, run that round before the pass lands
+   or files; after it passes, run a fresh code-review round against the new plan
+   pass instead of applying Code pass to this pass again. The next round follows
    the ceiling and the stall rule of review loop item 5, like every round.
 
 The pass response of a pass that lands holds the line
@@ -828,7 +888,10 @@ the last round of the ceiling, lands nothing: on an adoption or a recovery,
 gated or ungated, that round needs a fresh round on the current head, as
 Code-review rounds says. `show <n>`
 reports only the verdict of the reviewers, so `code=pass` alone does not end
-code review. Code review is done, also on an adoption or a recovery, only when
+code review. On an adoption or a recovery, run the landing currency check of
+Phases and review comments before any record below is posted, restored, or
+counted; when it fails, run a fresh `full` or `panel` round. Code review is
+done, also on an adoption or a recovery, only when
 `show <n>` reports `code=pass`, the trusted pass response of that round holds
 the `Landing:` line for the current reviewed head, the trusted round comment
 of that round holds the `Reviewed head:` line with that head and the current
@@ -844,17 +907,22 @@ base tip, and a gated plan holds the pass response, and for a
 pending-response filing its receipt, but not its record comment, post the
 record comment before the
 gate; post no new response and file nothing again. A raw `code=pass` without both lines continues the
-loop once that check passes. Apply Code pass to that round only when that
-round reviewed the current head on the current base tip. The
-`Reviewed head:` line of the trusted round comment shows which head and base
-tip a round reviewed; a round comment without that line cannot establish them.
-When the round comment has no such line, when the head or the base tip changed
-after that round, also when an update from the default branch left the head
-unchanged, or when the run cannot establish which head the round reviewed,
-dispatch a fresh round on the current head as Code-review rounds says. When
-no trusted round comment establishes the previous reviewed head, that fresh
-round has no previous head: it gets no delta diff, runs as a `full` or `panel`
-round, and keeps the next round number.
+loop once that check passes. Apply Code pass to that round only when the landing
+currency check of Phases and review comments passes and that round reviewed the
+current head on the current base tip. When the latest plan pass is newer than
+the latest code round of the loop, a recovery or an adoption runs a fresh code
+round and applies Code pass to no older round. That round, like every code round
+after a plan pass newer than the previous code round, is a `full` or `panel`
+round, never a `delta`. The `Reviewed head:` line of the
+trusted
+round comment shows which head and base tip a round reviewed; a round comment
+without that line cannot establish them. When the round comment has no such
+line, when the head or the base tip changed after that round, also when an
+update from the default branch left the head unchanged, or when the run cannot
+establish which head the round reviewed, dispatch a fresh round on the current
+head as Code-review rounds says. When no trusted round comment establishes the
+previous reviewed head, that fresh round has no previous head: it gets no delta
+diff, runs as a `full` or `panel` round, and keeps the next round number.
 
 A replay of the recorded loops in #305 bounds the effect of items 4 and 5: at
 most 35% to 47% fewer code rounds.
@@ -1029,16 +1097,15 @@ The `review-inputs` and `round-comment` commands need docks-kit 0.33.20 or
 later and Git 2.45 or later, because they read Git objects with lazy fetches
 turned off. A code filing before round 3, in `follow-up` and in `dispositions`,
 needs docks-kit 0.33.28 or later.
-By run type: every run needs docks-kit 0.33.28 and Git 2.45, because each
-review round runs `review-inputs` and `round-comment` and a code pass can file
-in any round.
-A run checks its minimums before its first write: it runs `docks-kit --version`
-and `git --version`, and when either is older, it stops and names the tool to
-upgrade, docks-kit (`docks-kit update`) or Git. These checks cover every plan
-of the run; a yolo or ultra-yolo run runs them before any `new` and any
-Startup write.
-`<n>` is an issue number, optionally
-prefixed with `#`. The header strip is `#<n> · <status> · <title> · <url>`.
+By run type: every run needs docks-kit 0.33.29 and Git 2.45, because each review
+round runs `review-inputs` and `round-comment`, a code pass can file in any
+round, and the gate takes the Steps edits that need no plan-review round. A run
+checks its minimums before its first write: it runs `docks-kit --version` and
+`git --version`, and when either is older, it stops and names the tool to
+upgrade, docks-kit (`docks-kit update`) or Git. These checks cover every plan of
+the run; a yolo or ultra-yolo run runs them before any `new` and any Startup
+write. `<n>` is an issue number, optionally prefixed with `#`. The header strip
+is `#<n> · <status> · <title> · <url>`.
 
 | Command | Result on stdout |
 |---|---|
@@ -1553,7 +1620,9 @@ head `--head`. It checks each value against the
 round, the head, and the blob ID that it computes from the export bytes, and refuses two records and
 two lines of one field; only `Reopened:` repeats, once per rejected ID or
 part. The helper also refuses while the issue holds an edit of reviewed work
-that no plan review has passed.
+   that no plan review has passed, except a Steps edit that only adds Files
+   paths or appends `local` steps, and a Research edit that keeps the finding
+   inventory and the Dispositions list.
 
 The gate row is no pre-code-review Acceptance: phase 5, every rerun of
 Acceptance before a code pass lands, and the tested-locally Checklist item
@@ -1923,7 +1992,11 @@ reviewed head; otherwise update the branch from the default branch, review it
 in a fresh round on the new base tip, also when the update leaves the head
 unchanged, and check it
 again. On the fallback, that base tip is the tested base. Name the tested base
-in the merge question. The read right before you ask and the read right before
+in the merge question. Right before the reads below, both before you ask and
+before the merge, run the landing currency check of Phases and review comments;
+when it fails, merge nothing and run a fresh `full` or `panel` round. The read
+right before you ask
+and the read right before
 the merge, `gh pr view <url> --json headRefOid,baseRefName,baseRefOid` after a
 new read of the default branch as the Branch check does, must show the
 reviewed head, the default branch, and the tested base. Right before you ask,
@@ -2827,7 +2900,12 @@ question.
 
 ### Merge without the question
 
-Before `land-check`, run the full filing check of Follow-up issues, its
+Run the landing currency check of Phases and review comments right before
+`land-check`, after the filing check below; the gates of `land-check` and its
+final grant read follow it, and when it fails, merge nothing and run a fresh
+`full` or `panel` round. Before `land-check`, run the full filing check of
+Follow-up
+issues, its
 historical condition included. Right before the merge, run `land-check` (Helper
 commands and output) with the reviewed head and the reviewed base, the base of
 the code-review round that passed, the binding of the run, and the export and
