@@ -289,10 +289,12 @@ export function blankFencedRegions(text: string, strictInfo = false): string {
     .join("\n");
 }
 
-// The content of a code span as CommonMark reads it: when it begins and ends with a U+0020 space and is not all spaces,
-// one U+0020 goes from each end; a no-break space or a tab stays.
+// The content of a code span as CommonMark reads it: when it begins and ends with a U+0020 space and holds a character
+// other than U+0020, one U+0020 goes from each end; a no-break space, a tab, or a line separator stays.
 const spanContent = (content: string): string =>
-  /^ (?=.* $)(?! *$)/.test(content) ? content.slice(1, -1) : content;
+  content.startsWith(" ") && content.endsWith(" ") && /[^ ]/.test(content)
+    ? content.slice(1, -1)
+    : content;
 
 /** The text of a single-backtick code span as CommonMark reads it (`spanContent`). Other text stays as it is. */
 export function unquoteCode(value: string): string {
@@ -316,13 +318,18 @@ export function labelNames(labels: ReadonlyArray<NamedLabel> | undefined): Array
 export const contractVersion = (body: string): number =>
   Number(CONTRACT_MARKER.exec(body)?.[1] ?? 0);
 
-function sectionMap(body: string, strictInfo = false): Map<string, string> {
-  // The raw reader (`strictInfo`) takes a heading only at column 0 and ends lines only at LF, so U+2028 and U+2029 end
-  // no heading line.
+// The section headings of `body`, outside its fences. The raw reader (`strictInfo`) takes a heading only at column 0 and
+// ends lines only at LF, so U+2028 and U+2029 end no heading line; the reading of the plan commands takes a heading
+// after up to three spaces, at the start of any line that a multiline pattern sees, after CR, U+2028, or U+2029 too.
+function sectionHeadings(body: string, strictInfo = false) {
   const headingLine = strictInfo
     ? /(?<=^|\n)##[ \t]+([^\n]+)(?=\n|$)/g
     : /^ {0,3}##[ \t]+([^\n]+)$/gm;
-  const headings = [...blankFencedRegions(body, strictInfo).matchAll(headingLine)];
+  return [...blankFencedRegions(body, strictInfo).matchAll(headingLine)];
+}
+
+function sectionMap(body: string, strictInfo = false): Map<string, string> {
+  const headings = sectionHeadings(body, strictInfo);
   const sections = new Map<string, string>();
   headings.forEach((heading, index) => {
     const title = heading[1].trim();
@@ -497,21 +504,19 @@ function sharedFilesAdvice(rows: ReadonlyArray<ReadonlyArray<string>>): Array<st
   return advice;
 }
 
+// A line as a plan write cleans it: U+2014 becomes ` - ` with doubled spaces collapsed, and the end is trimmed.
+const cleanLine = (line: string): string =>
+  (line.includes("\u2014")
+    ? line.replaceAll("\u2014", " - ").replace(/ {2,}/g, " ")
+    : line
+  ).trimEnd();
+
 export function normalizePlan(
   text: string,
   { mode: explicitMode, marker = MARKER }: NormalizeOptions = {},
 ): { body: string; advice: Array<string> } {
   const advice: Array<string> = [];
-  const cleaned = text
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((line) =>
-      (line.includes("\u2014")
-        ? line.replaceAll("\u2014", " - ").replace(/ {2,}/g, " ")
-        : line
-      ).trimEnd(),
-    )
-    .join("\n");
+  const cleaned = text.replace(/\r\n/g, "\n").split("\n").map(cleanLine).join("\n");
   const sections = sectionMap(cleaned);
   const goal = sections.get("Goal") ?? "";
   const goalLines = goal.split("\n");
@@ -815,11 +820,12 @@ type FindingList =
   | { readonly kind: "unique"; readonly text: string }
   | { readonly kind: "duplicate" };
 
-// The finding list under `heading` in the Research text `research`. The list readers of the gate skip blank lines,
-// empty or of spaces and tabs only, so such a separator is no list content; a no-break space line is.
-function findingList(research: string, heading: string): FindingList {
+// The finding list under `heading` in the Research text `research`, outside the fences of `blankFencedRegions` in the
+// reading of the gate (`strictInfo`) or of the plan commands. The list readers of the gate skip blank lines, empty or
+// of spaces and tabs only, so such a separator is no list content; a no-break space line is.
+function findingList(research: string, heading: string, strictInfo: boolean): FindingList {
   const { count, first, end } = subsectionSpan(
-    blankFencedRegions(research, true).split("\n"),
+    blankFencedRegions(research, strictInfo).split("\n"),
     heading,
   );
   if (count === 0) return { kind: "absent" };
@@ -835,9 +841,12 @@ function sameFindingList(was: FindingList, now: FindingList): boolean {
 }
 
 // Whether the Research texts `before` and `after` hold the same finding inventory and Dispositions list.
-const sameFindingLists = (before: string, after: string): boolean =>
+const sameFindingLists = (before: string, after: string, strictInfo: boolean): boolean =>
   FINDING_LISTS.every((heading) =>
-    sameFindingList(findingList(before, heading), findingList(after, heading)),
+    sameFindingList(
+      findingList(before, heading, strictInfo),
+      findingList(after, heading, strictInfo),
+    ),
   );
 
 /**
@@ -850,25 +859,49 @@ export function keepsFindingLists(before: ParsedPlan, after: ParsedPlan): boolea
   return sameFindingLists(
     before.sections.get("Research") ?? "",
     after.sections.get("Research") ?? "",
+    true,
   );
 }
 
-const SECTION_HEADING = /^ {0,3}##[ \t]+([^\n]+)$/;
+// The line breaks that end a line for a multiline pattern besides LF; the plan commands find headings after them too.
+const INNER_BREAK = /[\r\u2028\u2029]/g;
+const countBreaks = (text: string): number => text.match(INNER_BREAK)?.length ?? 0;
+const countLf = (text: string): number => text.split("\n").length - 1;
 
-// The Research section of `body` as written, from its heading to the next section heading, both found as the plan
-// commands find them (`sectionMap`, outside the fences of `blankFencedRegions`) but without their refusals, so this
-// reader refuses no body.
+// The offset in `line` right after its `count`th inner line break (`INNER_BREAK`), or 0 when `count` is 0.
+function afterBreaks(line: string, count: number): number {
+  let offset = 0;
+  let seen = 0;
+  for (const match of line.matchAll(INNER_BREAK)) {
+    if (seen === count) break;
+    seen += 1;
+    offset = match.index + 1;
+  }
+  return offset;
+}
+
+/**
+ * The Research section of `body`, with LF line ends, as written: the plan commands find its heading and the next one
+ * (`sectionHeadings` on the lines that `cleanLine` cleans, so a heading after U+2028, with trailing spaces, or beside an
+ * indented fence reads as they read it), and their offsets cut the original bytes, so a trailing space of a line stays.
+ * Blank lines at the ends go, as in the reading of the gate. Without the refusals of `sectionMap`, it refuses no body.
+ */
 function rawResearch(body: string): string {
-  const scan = blankFencedRegions(body).split("\n");
-  const start = scan.findIndex(
-    (line) => SECTION_HEADING.exec(line)?.[1].trim().toLowerCase() === "research",
-  );
-  if (start < 0) return "";
-  const end = scan.findIndex((line, index) => index > start && SECTION_HEADING.test(line));
-  return body
-    .split("\n")
-    .slice(start + 1, end < 0 ? undefined : end)
-    .join("\n");
+  const raw = body.split("\n");
+  const cleaned = raw.map(cleanLine).join("\n");
+  const headings = sectionHeadings(cleaned);
+  const at = headings.findIndex((heading) => heading[1].trim().toLowerCase() === "research");
+  if (at < 0) return "";
+  const lineOf = (offset: number): number => countLf(cleaned.slice(0, offset));
+  // A heading runs to the end of its line, so the section starts on the next line.
+  const first = lineOf(headings[at].index) + 1;
+  const next = headings[at + 1];
+  if (next === undefined) return trimBlankLinesOnly(raw.slice(first).join("\n"));
+  // The next heading starts a line or follows an inner line break; the text before it on its line stays in Research.
+  const last = lineOf(next.index);
+  const prefix = cleaned.slice(cleaned.lastIndexOf("\n", next.index - 1) + 1, next.index);
+  const kept = raw[last].slice(0, afterBreaks(raw[last], countBreaks(prefix)));
+  return trimBlankLinesOnly([...raw.slice(first, last), kept].join("\n"));
 }
 
 /** The change of the finding lists from the issue body before an edit to the published body (`findingListChange`). */
@@ -880,15 +913,15 @@ export interface FindingListChange {
 }
 
 /**
- * The finding lists of the issue body `before` and the published body `after`, read as the disposition gate reads them:
- * a CRLF line end reads as LF, as in `parseRawPlan`, and every other byte stays, trailing spaces included, so a write
- * that trims the hard-break spaces of a list item changes the list. The Research section comes from `rawResearch`, so a
- * plan that `plan edit` takes is never refused here.
+ * The finding lists of the issue body `before` and the published body `after`: a CRLF line end reads as LF, as in
+ * `parseRawPlan`, and every other byte stays, trailing spaces included, so a write that trims the hard-break spaces of
+ * a list item changes the list, as the disposition gate reads it. The sections, the fences, and the list headings are
+ * found as the plan commands find them (`rawResearch`), so a plan that `plan edit` takes is never refused here.
  */
 export function findingListChange(before: string, after: string): FindingListChange {
   const was = rawResearch(before.replaceAll("\r\n", "\n"));
   const now = rawResearch(after.replaceAll("\r\n", "\n"));
-  return { researchChanged: was !== now, listsKept: sameFindingLists(was, now) };
+  return { researchChanged: was !== now, listsKept: sameFindingLists(was, now, false) };
 }
 
 // The sections of a parent that keep a plan-review round after its plan pass; any other parent edit skips it.
@@ -951,9 +984,24 @@ export function postPassAdvice(
     );
   if (stepsExempt)
     advice.push(
-      `${PASSED_ADVICE}; the Steps edit only adds Files paths or appended local steps, so it needs no plan-review round; the next code-review round checks the plan diff`,
+      stepsScopeKept(before, after)
+        ? `${PASSED_ADVICE}; the Steps edit keeps the existing Steps scope, so it needs no plan-review round; the next code-review round checks the plan diff`
+        : `${PASSED_ADVICE}; the Steps edit only adds Files paths or appended local steps, so it needs no plan-review round; the next code-review round checks the plan diff`,
     );
   return advice;
+}
+
+// Whether a Steps edit that needs no round keeps the scope as it was: the same rows, each with the same Files paths,
+// as when a path is rewrapped in another code span.
+function stepsScopeKept(before: ParsedPlan, after: ParsedPlan): boolean {
+  return (
+    before.steps.length === after.steps.length &&
+    before.steps.every((was, index) => {
+      const paths = filePaths(after.steps[index].files);
+      const wasPaths = filePaths(was.files);
+      return paths.size === wasPaths.size && [...wasPaths].every((path) => paths.has(path));
+    })
+  );
 }
 
 // Whether the edit only removes every live delegation line from Goal, with the Mode line and all other Goal text

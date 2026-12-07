@@ -155,7 +155,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan budgets", () => {
   };
   const twoPaths = (status: string): string =>
     body(status).replace("| src/parser.mjs |", "| src/parser.mjs, src/lexer.mjs |");
-  const advisedEdits: Array<[name: string, change: (text: string) => string]> = [
+  // Each edit from `start` or the default body; a comma inside backticks belongs to its path, so a space after it names
+  // a new path.
+  const advisedEdits: Array<
+    [name: string, change: (text: string) => string, start?: (status: string) => string]
+  > = [
     [
       "an added row",
       (text: string): string =>
@@ -178,12 +182,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan budgets", () => {
       (text: string): string =>
         text.replace("| Records round-trip |", "| Records and dates round-trip |"),
     ],
+    [
+      "a quoted path changed at its comma",
+      (text: string): string => text.replace("| `src/a,b.ts` |", "| `src/a, b.ts` |"),
+      (status: string): string => body(status).replace("| src/parser.mjs |", "| `src/a,b.ts` |"),
+    ],
   ];
   it.each(advisedEdits)(
     "an edit of a started v5 plan advises a child plan for new rows, new paths, and changed Task or Done when: %s",
-    (name, change) => {
+    (name, change, start) => {
       const context = planCliContext();
-      const plan = startedPlan(context);
+      const plan = startedPlan(context, start?.("in-flight"));
       expect(scopeAdvice(context.edit(plan, change)), name).toStrictEqual([SCOPE(plan)]);
     },
     SPAWN_TIMEOUT_MS,
