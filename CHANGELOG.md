@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-07 - docks-kit 0.33.31: the reviewers fall back to Sonnet 5.5
+
+### Changed
+
+- When a reviewer model fails, the `reviewer`, `code_reviewer`, and
+  `plan_reviewer` roles now fall back to `anthropic/claude-sonnet-5-5:xhigh`
+  instead of `anthropic/claude-opus-5-5:high`. A failed review round then
+  draws no Opus 5.5 capacity from the main session. `docks-kit docs omp-models`
+  gives the Artificial Analysis figures for the Sonnet 5.5 levels.
+
 ## 2026-12-07 - docks-kit 0.33.30: Files paths keep their commas, and edit advice reads the lists as published
 
 ### Fixed

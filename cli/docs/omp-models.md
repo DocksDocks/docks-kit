@@ -47,12 +47,13 @@ at high and xhigh.
 For each model that an omp role or retry chain uses, this topic records AA
 rows at `high` and `xhigh` at least. Each set of rows names its Intelligence
 Index version and its capture date. A role or chain change adds the missing
-rows in the same commit. On 2026-11-18, the role map and the retry chains use
-six models, and each has both rows:
+rows in the same commit. On 2026-12-07, the role map and the retry chains use
+seven models, and each has both rows:
 
 | Model | Index version | Capture date |
 |---|---|---|
 | Claude Opus 5.5 | v4.3.2 | 2026-09-29 |
+| Claude Sonnet 5.5 | v5.0.2 | 2026-12-07 |
 | GPT-6 Luna | v4.3.2 | 2026-09-29 |
 | Claude Fable 5.2 | v5.0.1 | 2026-11-12 |
 | GPT-6.1 Terra | v5.0.1 | 2026-11-05, speed re-measured 2026-11-18 |
@@ -207,8 +208,12 @@ same 7 code cases, a Sol review took a median of 342 s and $0.62 on `default`,
 `reviewer` and `security-reviewer` agents ship with omp, and the kit plugin
 `docks-kit-omp` ships `code-reviewer` and `plan-reviewer`.
 `retry.fallbackChains.reviewer`, `.code_reviewer`, and `.plan_reviewer` hold
-`anthropic/claude-opus-5-5:high`, and `retry.fallbackChains.task` holds
-`openai-codex/gpt-6.2-sol:high`; all are cross-vendor fallbacks.
+`anthropic/claude-sonnet-5-5:xhigh`, and `retry.fallbackChains.task` holds
+`openai-codex/gpt-6.2-sol:high`; all are cross-vendor fallbacks. The reviewer
+fallback is Sonnet, not Opus, so a failed review round does not draw on the
+Opus 5.5 capacity of the main session and its `task` agents, and it runs at
+`xhigh`, the Sonnet level that comes closest to Opus 5.5 `high` (Claude
+Sonnet 5.5 below).
 
 The review benchmark of DocksDocks/public#130 ran on 2026-11-05. It used 24
 held-out cases of the `review-benchmark` skill, 2 runs each. The cases came
@@ -391,6 +396,34 @@ role level. The block also set `defaultLevel: high` for a bare
 selector, so no kit role depends on that default. Runs on
 `anthropic/claude-opus-5-5:high` and `:max` after the prune answered with
 exit 0.
+
+### Claude Sonnet 5.5 (Anthropic) - `anthropic/claude-sonnet-5-5`
+
+Source: `https://artificialanalysis.ai`, read on 2026-12-07 at Intelligence
+Index v5.0.2, from the rendered metric tables of
+`/models/comparisons/claude-sonnet-5-5-vs-claude-opus-5-5` and
+`/models/comparisons/gpt-6-2-sol-vs-claude-sonnet-5-5`. v5.0.2 replaces
+Terminal-Bench 4.0 with Terminal-Bench 4.1, so these rows compare only with
+other v5.0.2 figures.
+
+| Level | Index | Cost/task | Time/task min | Speed t/s | TTFT s | TB 4.1 |
+|---|---:|---:|---:|---:|---:|---:|
+| max | 55 | $10.02 | 33.6 | 142 | 254.88 | 65.2% |
+| xhigh | 50 | $4.09 | 14.6 | 140 | 26.92 | 56.6% |
+| high | 41 | $1.64 | 7.0 | 139 | 9.24 | 43.9% |
+| medium | 31 | $0.78 | 3.7 | 137 | 4.37 | 30.3% |
+| low | 26 | $0.51 | 2.5 | 139 | 2.49 | 20.2% |
+
+Price: $2.00 in, $10.00 out, $0.10 cache hit, and $2.50 cache write per 1M
+tokens. Context is 1M. On 2026-12-07, omp 19.4.8 listed `claude-sonnet-5-5`
+with a 1M context window, 128K maximum output, and the levels low, medium,
+high, xhigh, and max.
+
+On the same v5.0.2 pages, Opus 5.5 `high` scores 52 at $3.46 and 9.1 minutes
+per task, and GPT-6.2 Sol `high`, the role model of `code_reviewer` and
+`plan_reviewer`, scores 55 at $0.56. Sonnet 5.5 `xhigh`, the reviewer
+fallback, scores 50: 2 points below Opus 5.5 `high`, at more cost and time per
+task. Sonnet 5.5 `high` scores 41.
 
 ### Claude Fable 5.2 (Anthropic) - `anthropic/claude-fable-5-2`
 
@@ -749,7 +782,7 @@ keeps a block that the user edited.
   `@plan_reviewer` and run GPT-6.2 Sol `high`. The bundled `reviewer` and
   `security-reviewer` resolve `@reviewer` and run GPT-6.1 Terra `high`. All
   four run on the live tier of the main session. A retry can fall back to the
-  role's fallback chain, for the reviewers Opus 5.5 `high`.
+  role's fallback chain, for the reviewers Sonnet 5.5 `xhigh`.
 
 The runtime per-agent measurement from fresh `omp -p` runs on 2026-09-09
 predates this change. It applies to the retired Astra-low `task` configuration,
