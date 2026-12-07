@@ -1120,9 +1120,9 @@ test('dispatch names that collide stop the names and transcripts commands', () =
 //   answer of `judgments`. rate is agreed / answers, or null with no answers. An answer that `judgments` does not
 //   give fails: `judgments-second.json answers <finding> and <known>, which judgments.json does not answer`, or
 //   `... answers <finding>, which judgments.json does not answer` for an adjudication.
-// - readKey(dir, caseId) -> the known list of `<dir>/<caseId>.key.json` (a list, or { known: [...] }), or
-//   undefined when the file does not exist. It fails with `the known defects of <caseId> must be a list of items
-//   with a string id`. readKnown, `report --keys`, and the loop command of step 3 read key files only through it.
+// - A key file `<dir>/<caseId>.key.json` holds a list, or { known: [...] }. A key file whose known defects are not
+//   a list of items with a string id fails with `the known defects of <caseId> must be a list of items with a string
+//   id`. readKnown, `report --keys`, and the loop command of step 3 read key files only through one reader.
 //
 // Changed exports:
 // - parseTranscript(entries, source, model): with `model`, seconds run from the first user message to the last
@@ -1174,8 +1174,8 @@ test('dispatch names that collide stop the names and transcripts commands', () =
 //   <n> findings: <blind ids>` (the first 10 in findings.json order, then `, and <n> more`). The existing test
 //   'report.md lists known-defect ids and no defect text' then needs an adjudication for each finding that it leaves
 //   unjudged;
-//   with `keys`, when the known ids of a case in pairs.json differ from readKey(keys, case) for a case that has a key
-//   there: `pairs.json is out of date for <case>: ...; run score.mjs pairs again`.
+//   with `keys`, when the known ids of a case in pairs.json differ from its key file in `keys` for a case that has a
+//   key there: `pairs.json is out of date for <case>: ...; run score.mjs pairs again`.
 //   It reads `<ws>/judgments-second.json` when it exists and gives renderReport `agreement: judgeAgreement(...)`.
 // - pairsCommand(ws, casesDir, { keys } = {}) and readKnown(casesDir, caseId, split, keys): with `keys`, a case
 //   without inline `known` reads `<keys>/<case>.key.json` and never the key file next to the case file. A missing
@@ -1865,11 +1865,17 @@ test('pairs and report read held-out keys from --keys instead of the cases folde
   put(keys, 'plan-3.key.json', { known: outside });
   put(keys, 'list-1.key.json', outside);
   put(keys, 'bad-1.key.json', { known: [{ title: 'No id' }] });
-  assert.deepEqual(score.readKey(keys, 'plan-3'), outside);
-  assert.deepEqual(score.readKey(keys, 'list-1'), outside);
-  assert.equal(score.readKey(keys, 'code-7'), undefined);
+  // Cases without inline known defects, outside the cases folder that pairs reads.
+  const loose = path.join(path.dirname(ws), 'loose');
+  for (const id of ['list-1', 'bad-1', 'code-9']) put(loose, `${id}.json`, { id, kind: 'plan', split: 'heldout' });
+  assert.deepEqual(score.readKnown(cases, 'plan-3', 'heldout', keys).known, outside);
+  assert.deepEqual(score.readKnown(loose, 'list-1', undefined, keys).known, outside);
   assert.throws(
-    () => score.readKey(keys, 'bad-1'),
+    () => score.readKnown(loose, 'code-9', undefined, keys),
+    new RegExp(`${escapeRegExp(path.join(keys, 'code-9.key.json'))} is missing`),
+  );
+  assert.throws(
+    () => score.readKnown(loose, 'bad-1', undefined, keys),
     /the known defects of bad-1 must be a list of items with a string id/,
   );
   findingsCommand(ws);

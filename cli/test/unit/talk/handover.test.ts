@@ -28,7 +28,6 @@ import {
   HANDOVER_NO_SIDE_TURN,
   HANDOVER_PROMPT,
   HANDOVER_STARTED,
-  MAX_HANDOVER_BYTES,
   OMP_CUT_MARK,
   agentHandoverWaiting,
   safeDiagnostic,
@@ -74,6 +73,9 @@ const replaceText = (node: FakeNode, text: string): void => {
   fire(node, "onEdit", { from: 0, to: length, text, cursor: text.length, len: length });
 };
 
+/** omp caps the reply of a side turn at 4 KiB (F7); the template stays inside it too. */
+const OMP_REPLY_CAP_BYTES = 4096;
+
 describe("handover template (G6)", () => {
   it("asks for the five sections, from this session's view, within a UTF-8 byte budget under omp's 4 KiB cap (C8, S9)", () => {
     for (const section of ["Next task", "Decisions", "Files", "Current state", "Risks"])
@@ -84,7 +86,7 @@ describe("handover template (G6)", () => {
     expect(HANDOVER_PROMPT).toContain("above 4096 bytes");
     expect(HANDOVER_PROMPT).not.toMatch(/3500 characters/u);
     expect(new TextEncoder().encode(HANDOVER_PROMPT).byteLength).toBeLessThanOrEqual(
-      MAX_HANDOVER_BYTES,
+      OMP_REPLY_CAP_BYTES,
     );
   });
 });

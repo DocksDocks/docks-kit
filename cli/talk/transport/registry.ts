@@ -55,9 +55,6 @@ import {
 /** Entry files: `<instance id>-<session key>.entry`. */
 export const ENTRY_NAME = /^[0-9a-f]{16}-[0-9a-f]{16}\.entry$/;
 
-/** Temporary files: `.<16 hex>.tmp`. */
-export const TEMPORARY_NAME = /^\.[0-9a-f]{16}\.tmp$/;
-
 const SESSION_KEY_LENGTH = 16;
 
 /** The session key: the first 16 hex characters of the SHA-256 of the session id. */
@@ -70,10 +67,6 @@ export const entryFileName = (instanceId: string, sessionId: string): string =>
 
 /** A fresh temporary file name. */
 export const temporaryFileName = (): string => `.${randomNameHex()}.tmp`;
-
-/** True for a name of the three talk patterns; talk touches no other name in the folder. */
-export const isTalkName = (name: string): boolean =>
-  ENTRY_NAME.test(name) || SOCKET_NAME.test(name) || TEMPORARY_NAME.test(name);
 
 // --- Entry ---------------------------------------------------------------------
 
