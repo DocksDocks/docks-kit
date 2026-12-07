@@ -920,7 +920,9 @@ describe("plan reviews", () => {
   );
 
   // A results edit that keeps the raw Research section changes no finding list that the gate replays: unchanged
-  // duplicate lists stay ambiguous but unchanged, and CRLF line ends read as LF, as the gate reads them.
+  // duplicate lists stay ambiguous but unchanged, CRLF line ends read as LF, as the gate reads them, and the fences and
+  // the section end read as `plan edit` reads them: a fence closer with a trailing no-break space closes, and the U+2028
+  // before a heading belongs to no list item.
   const quietEdits: Array<[name: string, text: string]> = [
     [
       "beside unchanged duplicate lists",
@@ -930,6 +932,17 @@ describe("plan reviews", () => {
       ),
     ],
     ["of a CRLF plan", LISTS_BODY.replaceAll("\n", "\r\n")],
+    [
+      "after a fence closer that ends in U+00A0",
+      LISTS_BODY.replace(
+        "The parser loses mixed-case records.",
+        "The parser loses mixed-case records.\n\n```text\nexample\n```\u00a0",
+      ),
+    ],
+    [
+      "with U+2028 before the Steps heading",
+      LISTS_BODY.replace("- `#41-1` fixed: A1\n\n## Steps", "- `#41-1` fixed: A1\u2028## Steps"),
+    ],
   ];
   for (const [name, text] of quietEdits)
     it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(

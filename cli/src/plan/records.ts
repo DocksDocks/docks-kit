@@ -446,27 +446,37 @@ export const dependencyStep = <S extends StepRef>(
  * The paths of a Files cell, read by the code spans of the cell (`codeSpans`). The cell splits only at commas outside
  * every span, so a comma inside backticks belongs to its path. A part that is exactly one span, of any backtick run,
  * reads as the span's content (`spanContent`): `` `src/a,b.ts` `` and ``` ``src/a,b.ts`` ``` name one path, and two paths
- * that differ only in a no-break space at an end stay two paths.
+ * that differ only in a no-break space at an end stay two paths. One forward cursor walks the ordered spans for both
+ * the commas and the paths, so the read is linear in the cell.
  */
 export function filePaths(cell: string): Set<string> {
   const spans = codeSpans(cell);
   const paths = new Set<string>();
-  const addPart = (from: number, to: number): void => {
+  // The next comma at or after `from`, or the end of the cell.
+  const commaFrom = (from: number): number => {
+    const comma = cell.indexOf(",", from);
+    return comma < 0 ? cell.length : comma;
+  };
+  // The first span that no part so far holds.
+  let next = 0;
+  let from = 0;
+  for (;;) {
+    let to = commaFrom(from);
+    const first = next;
+    // Each span that starts before the end of the part belongs to it; a comma inside one moves the end past it.
+    while (next < spans.length && spans[next].start < to) {
+      if (spans[next].end > to) to = commaFrom(spans[next].end);
+      next += 1;
+    }
     const part = cell.slice(from, to);
     const start = from + part.length - part.trimStart().length;
     const end = to - (part.length - part.trimEnd().length);
-    const span = spans.find((candidate) => candidate.start === start && candidate.end === end);
-    const path = span ? spanContent(span.text) : cell.slice(start, end);
+    const whole = next - first === 1 && spans[first].start === start && spans[first].end === end;
+    const path = whole ? spanContent(spans[first].text) : cell.slice(start, end);
     if (path && path !== "-") paths.add(path);
-  };
-  let from = 0;
-  for (let comma = cell.indexOf(","); comma >= 0; comma = cell.indexOf(",", comma + 1)) {
-    if (spans.some((span) => span.start < comma && comma < span.end)) continue;
-    addPart(from, comma);
-    from = comma + 1;
+    if (to === cell.length) return paths;
+    from = to + 1;
   }
-  addPart(from, cell.length);
-  return paths;
 }
 
 // A blank line in Markdown is empty or holds only spaces and tabs; a no-break space is text.
@@ -820,18 +830,26 @@ type FindingList =
   | { readonly kind: "unique"; readonly text: string }
   | { readonly kind: "duplicate" };
 
-// The finding list under `heading` in the Research text `research`, outside the fences of `blankFencedRegions` in the
-// reading of the gate (`strictInfo`) or of the plan commands. The list readers of the gate skip blank lines, empty or
-// of spaces and tabs only, so such a separator is no list content; a no-break space line is.
-function findingList(research: string, heading: string, strictInfo: boolean): FindingList {
-  const { count, first, end } = subsectionSpan(
-    blankFencedRegions(research, strictInfo).split("\n"),
-    heading,
-  );
+// A Research text as one finding-list reader reads it: its original lines, and the same lines with fences blanked, on
+// which the reader finds the list headings and their ends.
+interface ResearchText {
+  readonly lines: ReadonlyArray<string>;
+  readonly scan: ReadonlyArray<string>;
+}
+
+// The finding list under `heading`. The list readers of the gate skip blank lines, empty or of spaces and tabs only, so
+// such a separator is no list content; a no-break space line is.
+function findingList({ lines, scan }: ResearchText, heading: string): FindingList {
+  const { count, first, end } = subsectionSpan(scan, heading);
   if (count === 0) return { kind: "absent" };
   if (count > 1) return { kind: "duplicate" };
-  const lines = research.split("\n").slice(first, end);
-  return { kind: "unique", text: lines.filter((line) => !isBlank(line)).join("\n") };
+  return {
+    kind: "unique",
+    text: lines
+      .slice(first, end)
+      .filter((line) => !isBlank(line))
+      .join("\n"),
+  };
 }
 
 // Whether two readings of a finding list agree; a duplicate heading makes a list ambiguous, so it never agrees.
@@ -840,14 +858,17 @@ function sameFindingList(was: FindingList, now: FindingList): boolean {
   return was.kind === "absent" && now.kind === "absent";
 }
 
-// Whether the Research texts `before` and `after` hold the same finding inventory and Dispositions list.
-const sameFindingLists = (before: string, after: string, strictInfo: boolean): boolean =>
+// Whether two Research texts hold the same finding inventory and Dispositions list.
+const sameFindingLists = (before: ResearchText, after: ResearchText): boolean =>
   FINDING_LISTS.every((heading) =>
-    sameFindingList(
-      findingList(before, heading, strictInfo),
-      findingList(after, heading, strictInfo),
-    ),
+    sameFindingList(findingList(before, heading), findingList(after, heading)),
   );
+
+// The Research section of a parsed plan as the disposition gate reads it, with its strict fences.
+const gateResearch = (plan: ParsedPlan): ResearchText => {
+  const research = plan.sections.get("Research") ?? "";
+  return { lines: research.split("\n"), scan: blankFencedRegions(research, true).split("\n") };
+};
 
 /**
  * Whether `after` keeps the finding inventory and the Dispositions list of `before`: both absent, or each line that is
@@ -856,11 +877,7 @@ const sameFindingLists = (before: string, after: string, strictInfo: boolean): b
  * included, needs the round of Goal or Steps.
  */
 export function keepsFindingLists(before: ParsedPlan, after: ParsedPlan): boolean {
-  return sameFindingLists(
-    before.sections.get("Research") ?? "",
-    after.sections.get("Research") ?? "",
-    true,
-  );
+  return sameFindingLists(gateResearch(before), gateResearch(after));
 }
 
 // The line breaks that end a line for a multiline pattern besides LF; the plan commands find headings after them too.
@@ -881,27 +898,45 @@ function afterBreaks(line: string, count: number): number {
 }
 
 /**
- * The Research section of `body`, with LF line ends, as written: the plan commands find its heading and the next one
- * (`sectionHeadings` on the lines that `cleanLine` cleans, so a heading after U+2028, with trailing spaces, or beside an
- * indented fence reads as they read it), and their offsets cut the original bytes, so a trailing space of a line stays.
- * Blank lines at the ends go, as in the reading of the gate. Without the refusals of `sectionMap`, it refuses no body.
+ * The Research section of `body`, with LF line ends, as `plan edit` bounds it: the section headings and the fences are
+ * found on the lines as `cleanLine` cleans them (`sectionHeadings`, `blankFencedRegions`), so a heading after U+2028,
+ * a `##` line with trailing spaces, and a fence closer with a trailing no-break space read as the plan commands read
+ * them. The lines at those positions keep their original bytes, trailing spaces included; the inner line break that
+ * starts the next heading is no Research text, and blank lines at the ends go, as in the reading of the gate. Without
+ * the refusals of `sectionMap`, it refuses no body.
  */
-function rawResearch(body: string): string {
+function editResearch(body: string): ResearchText {
   const raw = body.split("\n");
-  const cleaned = raw.map(cleanLine).join("\n");
+  const cleanedLines = raw.map(cleanLine);
+  const cleaned = cleanedLines.join("\n");
+  const blanked = blankFencedRegions(cleaned).split("\n");
   const headings = sectionHeadings(cleaned);
   const at = headings.findIndex((heading) => heading[1].trim().toLowerCase() === "research");
-  if (at < 0) return "";
+  if (at < 0) return { lines: [], scan: [] };
   const lineOf = (offset: number): number => countLf(cleaned.slice(0, offset));
   // A heading runs to the end of its line, so the section starts on the next line.
   const first = lineOf(headings[at].index) + 1;
   const next = headings[at + 1];
-  if (next === undefined) return trimBlankLinesOnly(raw.slice(first).join("\n"));
-  // The next heading starts a line or follows an inner line break; the text before it on its line stays in Research.
-  const last = lineOf(next.index);
-  const prefix = cleaned.slice(cleaned.lastIndexOf("\n", next.index - 1) + 1, next.index);
-  const kept = raw[last].slice(0, afterBreaks(raw[last], countBreaks(prefix)));
-  return trimBlankLinesOnly([...raw.slice(first, last), kept].join("\n"));
+  const last = next === undefined ? raw.length : lineOf(next.index);
+  const lines = raw.slice(first, last);
+  const scan = blanked.slice(first, last);
+  // A next heading after an inner line break leaves the text before that break in Research.
+  const column =
+    next === undefined ? 0 : next.index - (cleaned.lastIndexOf("\n", next.index - 1) + 1);
+  if (column > 0) {
+    const breaks = countBreaks(cleanedLines[last].slice(0, column));
+    lines.push(raw[last].slice(0, afterBreaks(raw[last], breaks) - 1));
+    scan.push(blanked[last].slice(0, column - 1));
+  }
+  while (lines.length > 0 && isBlank(lines[0])) {
+    lines.shift();
+    scan.shift();
+  }
+  while (lines.length > 0 && isBlank(lines[lines.length - 1])) {
+    lines.pop();
+    scan.pop();
+  }
+  return { lines, scan };
 }
 
 /** The change of the finding lists from the issue body before an edit to the published body (`findingListChange`). */
@@ -915,13 +950,16 @@ export interface FindingListChange {
 /**
  * The finding lists of the issue body `before` and the published body `after`: a CRLF line end reads as LF, as in
  * `parseRawPlan`, and every other byte stays, trailing spaces included, so a write that trims the hard-break spaces of
- * a list item changes the list, as the disposition gate reads it. The sections, the fences, and the list headings are
- * found as the plan commands find them (`rawResearch`), so a plan that `plan edit` takes is never refused here.
+ * a list item changes the list, as the disposition gate reads it. The section, the fences, and the list headings are
+ * found as `plan edit` finds them (`editResearch`), so a plan that `plan edit` takes is never refused here.
  */
 export function findingListChange(before: string, after: string): FindingListChange {
-  const was = rawResearch(before.replaceAll("\r\n", "\n"));
-  const now = rawResearch(after.replaceAll("\r\n", "\n"));
-  return { researchChanged: was !== now, listsKept: sameFindingLists(was, now, false) };
+  const was = editResearch(before.replaceAll("\r\n", "\n"));
+  const now = editResearch(after.replaceAll("\r\n", "\n"));
+  return {
+    researchChanged: was.lines.join("\n") !== now.lines.join("\n"),
+    listsKept: sameFindingLists(was, now),
+  };
 }
 
 // The sections of a parent that keep a plan-review round after its plan pass; any other parent edit skips it.

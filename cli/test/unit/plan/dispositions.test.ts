@@ -1285,7 +1285,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
   );
 
   it(
-    "plan dispositions takes an added Files path and an appended local step marked done after the reviewed export and refuses a changed Done when",
+    "plan dispositions takes an added Files path and an appended local step marked done after the reviewed export",
     () => {
       const exempt = gate(planCliContext(), {
         live: (text) =>
@@ -1297,29 +1297,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
             ),
       });
       listed(list(exempt));
-      const doneWhen = gate(planCliContext(), {
-        live: (text) => text.replace("| `fail_c` fails |", "| `fail_c` and `pass_b` fail |"),
-      });
-      refused(
-        list(doneWhen),
-        "the plan changed after its reviewed export in Steps; review those edits first",
-      );
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  // A comma inside backticks belongs to the path, so a space after it names another file: not an added path.
-  it(
-    "refuses a Files path changed at a quoted comma",
-    () => {
-      const g = gate(planCliContext(), {
-        text: (n) => planText(n).replace("| src/parser.mjs |", "| `src/a,b.ts` |"),
-        live: (text) => text.replace("| `src/a,b.ts` |", "| `src/a, b.ts` |"),
-      });
-      refused(
-        list(g),
-        "the plan changed after its reviewed export in Steps; review those edits first",
-      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1395,27 +1372,45 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // An appended step is a new step only when its Id, as `plan edit` normalizes it, differs from every Id before it.
-  const repeatedIds: Array<[name: string, appended: string]> = [
+  // Each Steps edit after the reviewed export (`text`, or the default) that needs a plan-review round. A comma inside
+  // backticks belongs to the path, so a space after it names another file, not an added path; an appended step is a new
+  // step only when its Id, as `plan edit` normalizes it, differs from every Id before it.
+  const stepsRefusals: Array<
+    [name: string, live: (text: string) => string, text?: (number: number) => string]
+  > = [
+    [
+      "plan dispositions refuses a changed Done when",
+      (text) => text.replace("| `fail_c` fails |", "| `fail_c` and `pass_b` fail |"),
+    ],
+    [
+      "refuses a Files path changed at a quoted comma",
+      (text) => text.replace("| `src/a,b.ts` |", "| `src/a, b.ts` |"),
+      (number) => planText(number).replace("| src/parser.mjs |", "| `src/a,b.ts` |"),
+    ],
     [
       // `plan edit` reads `fix-parser` as the Id `fix_parser`.
-      "an appended local step whose ID repeats an existing one",
-      "| 3 | fix-parser | Fix the parser again | src/format.mjs | 1 | local | planned | `pass_a` passes |",
+      "plan dispositions refuses an appended local step whose ID repeats an existing one",
+      (text) =>
+        text.replace(
+          STEPS[1],
+          `${STEPS[1]}\n| 3 | fix-parser | Fix the parser again | src/format.mjs | 1 | local | planned | \`pass_a\` passes |`,
+        ),
     ],
     [
-      "two appended local steps that share a new ID",
-      "| 3 | add_format | Add the format | src/format.mjs | 1 | local | planned | `pass_a` passes |\n| 4 | add-format | Add the format again | src/format.mjs | 1 | local | planned | `pass_a` passes |",
+      "plan dispositions refuses two appended local steps that share a new ID",
+      (text) =>
+        text.replace(
+          STEPS[1],
+          `${STEPS[1]}\n| 3 | add_format | Add the format | src/format.mjs | 1 | local | planned | \`pass_a\` passes |\n| 4 | add-format | Add the format again | src/format.mjs | 1 | local | planned | \`pass_a\` passes |`,
+        ),
     ],
   ];
-  for (const [name, appended] of repeatedIds)
+  for (const [name, live, text] of stepsRefusals)
     it(
-      `plan dispositions refuses ${name}`,
+      name,
       () => {
-        const repeated = gate(planCliContext(), {
-          live: (text) => text.replace(STEPS[1], `${STEPS[1]}\n${appended}`),
-        });
         refused(
-          list(repeated),
+          list(gate(planCliContext(), { live, text })),
           "the plan changed after its reviewed export in Steps; review those edits first",
         );
       },
