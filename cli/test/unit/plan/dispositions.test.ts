@@ -3057,6 +3057,226 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  // A `record` run of `g` with `args` after the issue number, the code round 1 arguments by default, and `env`.
+  function recordRun(
+    g: Gate,
+    args: ReadonlyArray<string> = ["--phase", "code", "--round", "1"],
+    env?: NodeJS.ProcessEnv,
+  ): PlanResult {
+    return g.context.runWithEnv(
+      { env },
+      "record",
+      String(g.number),
+      "--repo",
+      REVIEW_TARGET,
+      ...args,
+    );
+  }
+
+  // A record file of `g` holding `text`, outside the checkout.
+  const recordFile = (g: Gate, text: string): Array<string> => {
+    const file = join(g.context.scratch, ".git", "record.txt");
+    writeFileSync(file, text);
+    return ["--phase", "code", "--round", "1", "--file", file];
+  };
+
+  // A code review of round 1 that asks for fixes, with the `Reviewed head:` footer.
+  const fixesRequired = (head: string): string =>
+    `### Code review round 1\n\nCode-review: fixes-required\n\n${LOW_FINDING}\n\nReviewed head: ${head} base tip ${head}`;
+
+  interface RecordCommandRefusal {
+    readonly label: string;
+    readonly thread?: (values: Values) => ReadonlyArray<Entry>;
+    readonly live?: (text: string) => string;
+    /** Whether the reviewed export is in the object store; the default stores it. */
+    readonly store?: boolean;
+    readonly arrange?: (g: Gate) => void;
+    readonly args?: (g: Gate) => ReadonlyArray<string>;
+    readonly env?: (g: Gate) => NodeJS.ProcessEnv;
+    readonly reason: (g: Gate) => string;
+  }
+
+  // Each refusal of `record`, from its arguments to the comparison of a record file, on the `passedThread` variants.
+  // A refusal posts nothing.
+  it.each<RecordCommandRefusal>([
+    {
+      label: "Git older than 2.45",
+      thread: unrecorded,
+      env: (g) => {
+        const bin = join(g.context.scratch, ".git", "old-git");
+        mkdirSync(bin);
+        writeFileSync(join(bin, "git"), "#!/bin/sh\necho 'git version 2.44.0'\n", { mode: 0o755 });
+        return {
+          PATH: `${bin}${PATH_DELIMITER}${GH_STUB_DIR}${PATH_DELIMITER}${process.env["PATH"] ?? ""}`,
+        };
+      },
+      reason: () => "record needs Git 2.45 or later, and git reports git version 2.44.0",
+    },
+    {
+      label: "an unknown --phase",
+      thread: unrecorded,
+      args: () => ["--phase", "both", "--round", "1"],
+      reason: () => "invalid --phase: both (use plan or code)",
+    },
+    {
+      label: "a --round with a leading zero",
+      thread: unrecorded,
+      args: () => ["--phase", "code", "--round", "01"],
+      reason: () => "invalid --round: 01",
+    },
+    {
+      label: "a body without a contract marker",
+      thread: unrecorded,
+      live: (text) => text.replace("<!-- plan-contract: v5 -->\n", ""),
+      reason: (g) => `unreadable plan contract: #${g.number}`,
+    },
+    {
+      label: "a plan with another owner",
+      thread: unrecorded,
+      arrange: (g) =>
+        g.context.updateIssue(g.number, (entry) => {
+          entry.assignees = ["someone-else"];
+        }),
+      reason: (g) => `plan #${g.number} is owned by someone-else`,
+    },
+    {
+      label: "a plan without a plan pass",
+      thread: (values) => passedThread(values).slice(3, 5),
+      reason: (g) => `plan #${g.number} has no plan pass`,
+    },
+    {
+      label: "an export not in the object store",
+      thread: unrecorded,
+      store: false,
+      reason: (g) =>
+        `the export of plan-review round 1, blob ${g.S}, is not in the object store; store it with git hash-object -w`,
+    },
+    {
+      label: "a code review that does not pass",
+      thread: (values) => [...passedThread(values).slice(0, 3), fixesRequired(values.R)],
+      reason: () => "code review reads fixes-required, not pass",
+    },
+    {
+      label: "another round than the latest",
+      thread: unrecorded,
+      args: () => ["--phase", "code", "--round", "2"],
+      reason: () => "the latest code review is round 1, not 2",
+    },
+    {
+      label: "a review after the deciding review",
+      thread: (values) => [
+        ...unrecorded(values),
+        `${planReview(values.S, 2)}\n\n#### Manager response to round 1\n\nNo finding to answer.`,
+      ],
+      reason: () => "a later review follows code review round 1",
+    },
+    {
+      label: "two record candidates",
+      thread: (values) => [
+        ...unrecorded(values),
+        codeRecord(values.R, values.S),
+        codeRecord(values.R, values.S),
+      ],
+      reason: () => "code review round 1 has two record candidates",
+    },
+    {
+      label: "a round without one pass response",
+      thread: (values) => passedThread(values).slice(0, 4),
+      reason: () => "code review round 1 has no single completion response",
+    },
+    {
+      label: "a response with two pass lines",
+      thread: (values) => [
+        ...passedThread(values).slice(0, 4),
+        `${codeResponse(values.R)}\n\n${landingLine(values.R)}`,
+      ],
+      reason: () => "the pass response to code round 1 holds 2 pass lines",
+    },
+    {
+      label: "a filing without a receipt",
+      thread: (values) => [
+        ...passedThread(values).slice(0, 3),
+        codeReview(values.R, 1, LOW_FINDING),
+        `#### Manager response to round 1\n\n${landingLine(values.R, 4)}\n\nFollow-up issue: pending\n\nThe open finding stays LOW.`,
+      ],
+      reason: () =>
+        "the pass response to code round 1 files a follow-up issue, and no receipt names its URL",
+    },
+    {
+      label: "a record file with an extra line",
+      thread: unrecorded,
+      args: (g) => recordFile(g, `${codeRecord(g.R, g.S)}\nReopened: none (#41-9)\n`),
+      reason: () => "the record file differs at line 5, where the record ends",
+    },
+    {
+      // A no-break space is text to the gate, which drops only lines of spaces and tabs.
+      label: "a record file with a no-break space",
+      thread: unrecorded,
+      args: (g) => recordFile(g, `${codeRecord(g.R, g.S)}\n\u00a0\n`),
+      reason: () => "the record file differs at line 5, where the record ends",
+    },
+  ])(
+    "refuses $label",
+    ({ thread, live, store, arrange, args, env, reason }) => {
+      const options: GateOptions = { thread, live };
+      const g = store === false ? gate(planCliContext(), options) : stored(options);
+      arrange?.(g);
+      refuse(recordRun(g, args?.(g), env?.(g)), `${RECORD_REFUSED}${reason(g)}`);
+      expect(postCalls(g)).toBe(0);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The gate reads `item 03` as item 3, a filing pass, so the record names its follow-up issue.
+  it(
+    "prints the record of plan pass item 03",
+    () => {
+      const g = stored({
+        thread: (values) => [
+          filingThread(values)[0],
+          `#### Manager response to round 3\n\nPlan pass: item 03, round 3\n\n${FOLLOW_UP}`,
+        ],
+      });
+      const result = recordRun(g, ["--phase", "plan", "--round", "3", "--print"]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe(`Plan pass: item 03, round 3\n${FOLLOW_UP}\n`);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A post that neither its result nor the reconciliation read confirms exits 3, also when an older comment of the
+  // plan, the record of an earlier round on the same head, has the same body.
+  it.each([
+    { label: "an unconfirmed post", thread: unrecorded, round: 1 },
+    {
+      label: "an unconfirmed post beside an old record",
+      thread: (values: Values): Array<Entry> => [
+        ...passedThread(values).slice(0, 5),
+        `${codeRecord(values.R, values.S)}\n`,
+        codeReview(values.R, 2),
+        `#### Manager response to round 2\n\n${landingLine(values.R)}`,
+      ],
+      round: 2,
+    },
+  ])(
+    "reports $label",
+    ({ thread, round }) => {
+      const g = stored({ thread });
+      g.context.updateState((state) => {
+        state.addCommentErrorOnce = "Something went wrong while executing your query.";
+      });
+      const before = g.context.issue(g.number).comments?.length ?? 0;
+      const result = recordRun(g, ["--phase", "code", "--round", String(round)]);
+      expect(result.status, result.stderr).toBe(3);
+      expect(result.stderr).toBe(
+        `record: unknown: the record of code round ${round} may have posted on plan #${g.number}; reconcile with its comments before any retry\n`,
+      );
+      expect(result.stdout).toBe("");
+      expect(g.context.issue(g.number).comments?.length ?? 0).toBe(before);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });
 
 // Git older than 2.45 cannot turn off lazy fetches. This case runs on any Git: its fake git reports 2.44.0, and the

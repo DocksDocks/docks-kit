@@ -362,8 +362,8 @@ export const issueNodes = Effect.fn("plan.issueNodes")(function* (
 });
 
 /**
- * The plan repository of a command that names its target in full (`follow-up`, `review-inputs`, `round-comment`), and
- * the child environment of each of its gh calls, which holds the one token that the command resolved for `host`.
+ * The plan repository of a command that names its target in full (`follow-up`, `review-inputs`, `round-comment`, `record`),
+ * and the child environment of each of its gh calls, which holds the one token that the command resolved for `host`.
  */
 export interface PinnedRepository {
   readonly host: string;

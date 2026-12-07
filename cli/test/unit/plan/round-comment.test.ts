@@ -46,7 +46,9 @@ import {
   planCliContext,
   refuse,
   reviewInputs,
+  sha256,
   shellQuote,
+  storedPlanPass,
 } from "../../lib/plan/harness";
 import type { StubChange } from "../../fixtures/gh-stub/state.ts";
 import {
@@ -70,6 +72,9 @@ const planBlock = (round: number, verdict = "pass", extra = ""): string =>
   `### Plan review round ${round}\n\nplan-review: ${verdict}\n${extra}`;
 const lensBlock = (round: number, lens: string, extra = "", verdict = "pass"): string =>
   `### Code review round ${round}, lens ${lens}\n\ncode-review: ${verdict}\n${extra}`;
+// The block of a full code round 1 that asks for fixes.
+const CODE_BLOCK =
+  "### Code review round 1\n\ncode-review: fixes-required\n\n- [HIGH] Bug - src/a.ts:1 - b drops a record\n";
 const response = (round: number, text = "Noted the findings.\n"): string =>
   `#### Manager response to round ${round}\n\n${text}`;
 
@@ -380,9 +385,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
     },
     {
       label: "full round",
-      blocks: [
-        "### Code review round 1\n\ncode-review: fixes-required\n\n- [HIGH] Bug - src/a.ts:1 - b drops a record\n",
-      ],
+      blocks: [CODE_BLOCK],
     },
   ])(
     "posts a code round with its Reviewed head and plan copy line: $label",
@@ -409,19 +412,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
 
   // A plan pass of round 1 on the stored export `body()`, then a Verification Results edit of the live body, so that
   // a code round gets a plan diff.
-  function passedPlan(context: PlanCliContext, number: number): void {
-    inputsFolder(reviewInputs(context, number, "plan", 1));
-    context.addIssueComment(
-      number,
-      `### Plan review round 1\n\nplan-review: pass\n\nReviewed export: plan-review round 1 blob ${blobId(context, body())}\n`,
-    );
-    context.updateIssue(number, (entry) => {
-      entry.body = body().replace("Not run.", "Rows pass.");
-    });
-  }
-
-  const FULL_BLOCK =
-    "### Code review round 1\n\ncode-review: fixes-required\n\n- [HIGH] Bug - src/a.ts:1 - b drops a record\n";
+  const passedPlan = (context: PlanCliContext, number: number): string =>
+    storedPlanPass(context, number, body().replace("Not run.", "Rows pass."));
 
   it(
     "posts a code round with a plan diff",
@@ -432,7 +424,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       const { folder, rebuilt } = codeRound(context, number);
       expect(existsSync(join(folder, "plan.diff"))).toBe(true);
       expectPosted(
-        roundComment(context, number, "code", 1, folder, [FULL_BLOCK], { instructions: rebuilt }),
+        roundComment(context, number, "code", 1, folder, [CODE_BLOCK], { instructions: rebuilt }),
         context,
         number,
         "code-review",
@@ -457,10 +449,69 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
         `### Plan review round 2\n\nplan-review: pass\n\nReviewed export: plan-review round 2 blob ${copy}\n\n#### Manager response to round 1\n\nNo finding to answer.\n`,
       );
       refuse(
-        roundComment(context, number, "code", 1, folder, [FULL_BLOCK], { instructions: rebuilt }),
+        roundComment(context, number, "code", 1, folder, [CODE_BLOCK], { instructions: rebuilt }),
         CHANGED,
       );
       expect(comments(context, number)).toHaveLength(2);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses inputs without a plan-pass line",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      // No plan pass, so the inputs hold no plan diff and only the missing `plan-pass` line can change the outcome.
+      const { folder, rebuilt } = codeRound(context, number);
+      // The record without its `plan-pass -` line, in a folder named by the digest of that record, as a folder of an
+      // older docks-kit is: every other check of the inputs passes.
+      const record = readFileSync(join(folder, "inputs.txt"), "utf8")
+        .split("\n")
+        .filter((line) => !line.startsWith("plan-pass "))
+        .join("\n");
+      writeFileSync(join(folder, "inputs.txt"), record);
+      const renamed = folder.replace(/[0-9a-f]{64}$/, sha256(record));
+      renameSync(folder, renamed);
+      refuse(
+        roundComment(context, number, "code", 1, renamed, [CODE_BLOCK], { instructions: rebuilt }),
+        CHANGED,
+      );
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a plan diff with an empty patch",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const blob = passedPlan(context, number);
+      const { folder, rebuilt } = codeRound(context, number);
+      const copy = blobId(context, readFileSync(join(folder, "plan.md")));
+      // A git that reports a change of a blob diff with no patch, as a diff cut short would; every other call runs the
+      // real git.
+      const real = spawnSync("sh", ["-c", "command -v git"], {
+        env: context.env,
+        encoding: "utf8",
+      });
+      expect(real.status, real.stderr).toBe(0);
+      const bin = join(context.scratch, ".git", "short-git");
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, "git"),
+        `#!/bin/sh\nfor a in "$@"; do\n  if [ "$a" = --exit-code ]; then\n    for b in "$@"; do [ "$b" = --numstat ] && exec ${shellQuote(real.stdout.trim())} "$@"; done\n    exit 1\n  fi\ndone\nexec ${shellQuote(real.stdout.trim())} "$@"\n`,
+        { mode: 0o755 },
+      );
+      refuse(
+        roundComment(context, number, "code", 1, folder, [CODE_BLOCK], {
+          instructions: rebuilt,
+          env: { PATH: `${bin}${delimiter}${context.env["PATH"] ?? ""}` },
+        }),
+        `${REFUSED}git diff of blobs ${blob} and ${copy} reported a change with an empty patch`,
+      );
       expect(postCalls(context)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,

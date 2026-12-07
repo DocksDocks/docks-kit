@@ -716,3 +716,26 @@ export function blobId(context: PlanCliContext, bytes: string | Uint8Array): str
   expect(result.status, result.stderr).toBe(0);
   return result.stdout.trim();
 }
+
+/**
+ * A plan pass of round 1 on the export `body()` of plan `number`, stored in the object store by a plan round of
+ * `review-inputs` unless `store` is false, and then the live body `edited`, so that a code round gets the plan diff
+ * from that export. Returns the blob of the export.
+ */
+export function storedPlanPass(
+  context: PlanCliContext,
+  number: number,
+  edited: string,
+  store = true,
+): string {
+  if (store) inputsFolder(reviewInputs(context, number, "plan", 1));
+  const blob = blobId(context, body());
+  context.addIssueComment(
+    number,
+    `### Plan review round 1\n\nplan-review: pass\n\nReviewed export: plan-review round 1 blob ${blob}\n`,
+  );
+  context.updateIssue(number, (entry) => {
+    entry.body = edited;
+  });
+  return blob;
+}

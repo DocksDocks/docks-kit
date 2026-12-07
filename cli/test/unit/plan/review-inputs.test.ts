@@ -43,6 +43,7 @@ import {
   reviewInputs,
   sha256,
   shellQuote,
+  storedPlanPass,
 } from "../../lib/plan/harness";
 import {
   ACCESS_DENIED,
@@ -217,26 +218,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // A plan pass of round 1 on the export `body()`, stored by a plan round unless `store` is false, and then the live
-  // body `edited`. Returns the blob of the export.
-  function passedPlan(
-    context: PlanCliContext,
-    number: number,
-    edited: string,
-    store = true,
-  ): string {
-    if (store) inputsFolder(reviewInputs(context, number, "plan", 1));
-    const blob = blobId(context, body());
-    context.addIssueComment(
-      number,
-      `### Plan review round 1\n\nplan-review: pass\n\nReviewed export: plan-review round 1 blob ${blob}\n`,
-    );
-    context.updateIssue(number, (entry) => {
-      entry.body = edited;
-    });
-    return blob;
-  }
-
   // A code round 1 of plan `number` on a new candidate.
   function codeRoundOne(context: PlanCliContext, number: number): PlanResult {
     const { base, head } = codeCandidate(context, { "src/a.ts": "a\n" }, { "src/a.ts": "b\n" });
@@ -260,12 +241,41 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       lines: 2,
       sections: "Research; exempt only: no",
     },
+    {
+      label: "a plan diff with a Steps edit",
+      edited: body().replace("| Fix parser |", "| Fix the parser |"),
+      lines: 2,
+      sections: "Steps; exempt only: no",
+    },
+    {
+      label: "an Open questions plan diff",
+      edited: body().replace("None.", "Ask the owner."),
+      lines: 2,
+      sections: "Open questions; exempt only: yes",
+    },
+    {
+      // An unknown section heading: the raw reader refuses the body, so nothing reads as exempt.
+      label: "a plan diff of an unreadable body",
+      edited: `${body()}\n## Notes\n\nA note.\n`,
+      lines: 4,
+      sections: "unreadable; exempt only: no",
+    },
+    {
+      // A line before the first heading next to a results edit: the patch holds an edit that no exempt part covers.
+      label: "a plan diff before the first heading",
+      edited: RESULTS_EDIT(body()).replace(
+        "<!-- plan-contract: v5 -->\n",
+        "<!-- plan-contract: v5 -->\nDraft.\n",
+      ),
+      lines: 3,
+      sections: "text before the first heading, Verification Results; exempt only: no",
+    },
   ])(
     "writes $label",
     ({ edited, lines, sections }) => {
       const context = planCliContext();
       const number = context.stubPlan();
-      const blob = passedPlan(context, number, edited);
+      const blob = storedPlanPass(context, number, edited);
       const result = codeRoundOne(context, number);
       const folder = inputsFolder(result);
       const written = readFileSync(join(folder, "plan.diff"), "utf8");
@@ -289,7 +299,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     () => {
       const context = planCliContext();
       const number = context.stubPlan();
-      passedPlan(context, number, body());
+      storedPlanPass(context, number, body());
       const result = codeRoundOne(context, number);
       const folder = inputsFolder(result);
       expect(result.stdout).toContain(
@@ -305,7 +315,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     () => {
       const context = planCliContext();
       const number = context.stubPlan();
-      const blob = passedPlan(context, number, RESULTS_EDIT(body()), false);
+      const blob = storedPlanPass(context, number, RESULTS_EDIT(body()), false);
       refuse(
         codeRoundOne(context, number),
         `${REFUSED}the export of plan-review round 1, blob ${blob}, is not in the object store; store it with git hash-object -w`,

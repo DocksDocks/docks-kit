@@ -73,8 +73,8 @@ export class UnknownCreateError extends Schema.TaggedError<
 }) {}
 
 /**
- * `round-comment` sent its post, and neither the mutation result nor one reconciliation read confirmed it, so the comment
- * may exist. The command edge exits 3, so that a caller reconciles with the issue comments before any retry.
+ * `round-comment` or `record` sent its post, and neither the mutation result nor one reconciliation read confirmed it, so
+ * the comment may exist. The command edge exits 3, so that a caller reconciles with the issue comments before any retry.
  */
 export class UnknownPostError extends Schema.TaggedError<
   UnknownPostError,

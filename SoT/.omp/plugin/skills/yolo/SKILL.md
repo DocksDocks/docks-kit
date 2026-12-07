@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-07"
-  content_hash: "074cc9fae188231b29dbe543ca5ad54d6dac82e0202b49c88d9f93122c87583d"
+  content_hash: "3b3125287f7c5b52f9711a8dc2cbe11a515a8b51d0b4f4a266d3ef651771c3b3"
 ---
 
 # Yolo
@@ -211,14 +211,16 @@ previous round in the formats and
 the order that the contract's review loop item 2 and Code-review rounds give:
 a plan round's `Reviewed export:` line, which Plan pass needs, and a code
 round's `Reviewed head:` line. That comment counts as one round of the
-ceiling. Post each record comment through `docks-kit plan record` after the
-pass response, or after its receipt when the pass files a follow-up issue.
-Right before each post, run the publication preflight of
+ceiling. Right before each post, run the publication preflight of
 `../plan-manager/references/github-issue-publication.md` on the exact block and
 response files. When they would make an undisclosed vulnerability, a
 credential location, or another sensitive finding public, post nothing and
 stop the run: that disclosure needs the user's approval, which a yolo run
-never asks for before the merge (the contract's Delegated decisions).
+never asks for before the merge (the contract's Delegated decisions). Post each
+record comment through `docks-kit plan record` after the pass response, or
+after its receipt when the pass files a follow-up issue. The preflight does not
+cover the record comment: `record` builds it only from field lines of comments
+that the run already posted and from the reviewed export.
 
 Run the practices Self-review in code review before code review round 1, and
 dispatch round 1 only after its `Self-review` comment, which is not a round of

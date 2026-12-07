@@ -17,9 +17,10 @@ import {
   parseIssueNumber,
   parseOptions,
   parseRepoTarget,
+  ROUND_NUMBER,
   type RepoTarget,
 } from "./records";
-import type { ReviewKind } from "./reviews";
+import { recordLines, type ReviewKind } from "./reviews";
 import { readText } from "./roundBlocks";
 import { asRoundRefusal } from "./roundGit";
 import {
@@ -40,7 +41,6 @@ const PREFIX = "record: refused: ";
 const USAGE = "record requires an issue, --repo, --phase, and --round";
 const OPTIONS: ReadonlySet<string> = new Set(["--repo", "--phase", "--round", "--file"]);
 const PRINT = "--print";
-const ROUND = /^[1-9][0-9]{0,5}$/;
 
 const refused = (reason: string) => refusal(reason, PREFIX);
 
@@ -78,7 +78,7 @@ function recordArguments(
   if (repo === undefined || phase === undefined || round === undefined) return fail(USAGE);
   if (phase !== "plan" && phase !== "code")
     return fail(`invalid --phase: ${phase} (use plan or code)`);
-  if (!ROUND.test(round)) return fail(`invalid --round: ${round}`);
+  if (!ROUND_NUMBER.test(round)) return fail(`invalid --round: ${round}`);
   return {
     number,
     target: parseRepoTarget(repo),
@@ -88,10 +88,6 @@ function recordArguments(
     print: prints === 1,
   };
 }
-
-// The record lines of a record file: its lines without blank ones, as the gate reads a record comment.
-const fileLines = (text: string): Array<string> =>
-  text.split(/\r?\n/).filter((line) => line.trim() !== "");
 
 /**
  * The record of the pass of `options` on the pinned read `read`: the sole-assignee check, the reviewed export of the
@@ -129,7 +125,7 @@ const buildRecord = Effect.fn("plan.record.buildRecord")(function* (
   );
   if (options.file !== undefined) {
     const text = yield* readText(PREFIX, options.file, "the record file");
-    const difference = recordDifference(fileLines(text), built.lines);
+    const difference = recordDifference(recordLines(text), built.lines);
     if (difference !== undefined) return yield* refused(`the record file differs ${difference}`);
   }
   return { built, body: `${built.lines.join("\n")}\n` };

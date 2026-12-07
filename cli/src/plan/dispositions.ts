@@ -28,6 +28,7 @@ import {
   parseIssueNumber,
   parseRawPlan,
   REPOSITORY_NAME,
+  ROUND_NUMBER,
   reviewedWorkChanges,
   STEPS_HEADER,
   strictFenceScan,
@@ -80,11 +81,18 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
 const FLAG_FORMATS: Readonly<Record<string, RegExp>> = {
   "--head": OBJECT_ID,
   "--export-blob": OBJECT_ID,
-  "--round": /^[1-9][0-9]{0,5}$/,
+  "--round": ROUND_NUMBER,
 };
 // The Plan pass items that complete a plan pass, and the Code pass items that land.
 const COMPLETING_PLAN_ITEMS: ReadonlySet<number> = new Set([1, 3]);
 const LANDING_CODE_ITEMS: ReadonlySet<number> = new Set([1, 4]);
+
+/**
+ * Whether the pass item `item` of a `phase` pass files a follow-up issue: Plan pass item 3 or Code pass item 4, read as
+ * a number, so that the gate and `record` read `item 03` alike.
+ */
+const filesFollowUp = (phase: ReviewKind, item: string): boolean =>
+  Number(item) === (phase === "plan" ? 3 : 4);
 // The record fields that a record holds at most once. `Reopened:` repeats, once per rejected ID or part.
 const SINGLE_FIELDS: ReadonlyArray<readonly [string, RegExp]> = [
   ["Reviewed export", RECEIPT_FIELD],
@@ -695,7 +703,7 @@ function checkPlanRecord(issue: CommentSource, blob: string): void {
     "Plan pass",
     pass[0],
     "plan review",
-    Number(pass[1]) === 3,
+    filesFollowUp("plan", pass[1]),
   );
 }
 
@@ -745,7 +753,7 @@ function checkCodeRecord(
     "Landing",
     landing[0],
     "code review",
-    Number(landing[1]) === 4,
+    filesFollowUp("code", landing[1]),
   );
   return record.lines;
 }
@@ -980,13 +988,13 @@ export function passRecord(
     const pass =
       PLAN_PASS_FIELD.exec(decision) ??
       refused(`the pass response to plan round ${round} holds no Plan pass line`);
-    files = pass[1] === "3";
+    files = filesFollowUp("plan", pass[1]);
     check = (checked) => checkPlanRecord(checked, exported.blob);
   } else {
     const landing =
       LANDING_FIELD.exec(decision) ??
       refused(`the pass response to code round ${round} holds no Landing line`);
-    files = landing[1] === "4";
+    files = filesFollowUp("code", landing[1]);
     const research = exported.plan.sections.get("Research") ?? "";
     const { closures, nameWithOwner } = exported;
     const inventory = findingInventory(research, closures, nameWithOwner);

@@ -17,18 +17,19 @@ import { FileError, LateStartError, SpawnError, type RepositoryInfo } from "./ty
 export const MAX_OUTPUT_MIB = 256;
 // The deadline of each read of `land-check` and `land-confirm`: a read that GitHub does not finish in this time fails.
 export const LANDING_READ_DEADLINE_MS = 120_000;
-// The deadline of each child of `review-inputs` and `round-comment`, a GitHub read or the post: a child that does not
-// finish in this time fails.
+// The deadline of each child of `review-inputs`, `round-comment`, and `record`, a GitHub read or the post: a child that
+// does not finish in this time fails.
 const ROUND_CHILD_DEADLINE_MS = 120_000;
-// The publication window of `round-comment` (D19): the checks after the final read that authorizes the post, both stop
-// checks and the HEAD and tip comparison, and the start of the mutation fit in it, counted from the end of that read.
+// The publication window of `round-comment` and `record` (D19): the checks after the final read that authorizes the
+// post, the stop checks and the HEAD and tip comparison of a code round included, and the start of the mutation fit in
+// it, counted from the end of that read.
 // GitHub's addComment checks neither the assignee nor the checkout, so no order of calls makes the read and the post
 // atomic; a short window bounds how old the authorization can be. 15 s holds four local git calls on a slow disk and
 // stays far below the child deadline, so a stalled git call refuses instead of posting minutes later.
 const ROUND_PUBLICATION_WINDOW_MS = 15_000;
 const NANOS_PER_MILLI = 1_000_000;
 // Test hooks: `PLAN_CLI_ROUND_DEADLINE_MS` replaces the child deadline and `PLAN_CLI_ROUND_WINDOW_MS` the publication
-// window of the round commands, so that a case need not wait for them. No other command reads them.
+// window of the round commands and `record`, so that a case need not wait for them; the other commands read neither.
 const ROUND_DEADLINE_HOOK = "PLAN_CLI_ROUND_DEADLINE_MS";
 const ROUND_WINDOW_HOOK = "PLAN_CLI_ROUND_WINDOW_MS";
 
@@ -39,13 +40,13 @@ const hookedMilliseconds = (hook: string, fallback: number): Effect.Effect<numbe
     return Number.isSafeInteger(value) && value > 0 ? value : fallback;
   });
 
-/** The child deadline of `review-inputs` and `round-comment`: the test hook, or 120 seconds. */
+/** The child deadline of `review-inputs`, `round-comment`, and `record`: the test hook, or 120 seconds. */
 export const roundChildDeadline: Effect.Effect<number> = hookedMilliseconds(
   ROUND_DEADLINE_HOOK,
   ROUND_CHILD_DEADLINE_MS,
 );
 
-/** The publication window of `round-comment` in milliseconds: the test hook, or 15 seconds. */
+/** The publication window of `round-comment` and `record` in milliseconds: the test hook, or 15 seconds. */
 export const roundPublicationWindow: Effect.Effect<number> = hookedMilliseconds(
   ROUND_WINDOW_HOOK,
   ROUND_PUBLICATION_WINDOW_MS,
@@ -63,7 +64,9 @@ export interface ClockReading {
   readonly uptime: number;
 }
 
-/** The publication window of `round-comment` (D19): the clocks at its start and its length in milliseconds. */
+/**
+ * The publication window of `round-comment` and `record` (D19): the clocks at its start and its length in milliseconds.
+ */
 export interface PublicationWindow {
   readonly start: ClockReading;
   readonly milliseconds: number;
@@ -174,7 +177,8 @@ export class PlanProcess extends Context.Service<
     >;
     /**
      * End every later child after `ms` milliseconds; its result then carries the error code `ETIMEDOUT`. The landing
-     * and round commands set it before their first child; the other commands run their children without a deadline.
+     * commands, the round commands, and `record` set it before their first child; the other commands run their children
+     * without a deadline.
      */
     readonly setDeadline: (ms: number) => Effect.Effect<void>;
     /**

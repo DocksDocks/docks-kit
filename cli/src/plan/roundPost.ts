@@ -91,10 +91,20 @@ const confirmedId = (data: unknown, login: string, body: string): string | undef
     : undefined;
 };
 
-/** The trusted comment of the viewer with the exact body `body`, from a pinned read. */
-export const postedComment = (read: PinnedIssue, body: string) =>
+/**
+ * The trusted comment of the viewer with the exact body `body`, from a pinned read, skipping the comments whose IDs
+ * `skip` holds.
+ */
+export const postedComment = (
+  read: PinnedIssue,
+  body: string,
+  skip: ReadonlySet<string> = new Set(),
+) =>
   trustedComments(commentSource(read)).find(
-    (comment) => comment.body === body && comment.author?.login === read.facts.login,
+    (comment) =>
+      comment.body === body &&
+      comment.author?.login === read.facts.login &&
+      !skip.has(comment.fullDatabaseId),
   );
 
 /**
@@ -138,10 +148,13 @@ export const postRoundComment = Effect.fn("plan.roundPost.postRoundComment")(fun
       : undefined;
   const id = confirmedId(response, read.facts.login, body);
   if (id !== undefined) return id;
+  // The reconciliation counts only a comment that the authorizing read did not hold, so an older comment with the same
+  // body, such as the record of an earlier round on the same head, never confirms this post.
+  const held = new Set(read.comments.map((comment) => comment.fullDatabaseId));
   const reconciled = yield* readRoundIssue(pinned, number, prefix, false).pipe(
     Effect.map((again) =>
       again.facts.id === read.facts.id && again.facts.login === read.facts.login
-        ? postedComment(again, body)?.fullDatabaseId
+        ? postedComment(again, body, held)?.fullDatabaseId
         : undefined,
     ),
     Effect.orElseSucceed(() => undefined),
