@@ -48,6 +48,7 @@ import {
   reviewInputs,
   sha256,
   shellQuote,
+  resultsEdit,
   storedPlanPass,
 } from "../../lib/plan/harness";
 import type { StubChange } from "../../fixtures/gh-stub/state.ts";
@@ -413,7 +414,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
   // A plan pass of round 1 on the stored export `body()`, then a Verification Results edit of the live body, so that
   // a code round gets a plan diff.
   const passedPlan = (context: PlanCliContext, number: number): string =>
-    storedPlanPass(context, number, body().replace("Not run.", "Rows pass."));
+    storedPlanPass(context, number, resultsEdit(body()));
 
   it(
     "posts a code round with a plan diff",
