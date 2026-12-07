@@ -899,8 +899,8 @@ describe("plan reviews", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // The advice reads the finding lists without the gate's document grammar, so a plan that `plan edit` takes stays
-  // editable: here an indented fence holds a heading at column 0, which the strict reading takes as an unknown section.
+  // When a body refuses the replay's reader, the advice falls back to the normalized readings and the edit goes on: here
+  // an indented fence holds a heading at column 0, which the strict reading refuses.
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "plan edit takes a Research edit beside an indented fenced heading after a plan pass",
     () => {
@@ -919,10 +919,8 @@ describe("plan reviews", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // A results edit that keeps the raw Research section changes no finding list that the gate replays: unchanged
-  // duplicate lists stay ambiguous but unchanged, CRLF line ends read as LF, as the gate reads them, and the fences and
-  // the section end read as `plan edit` reads them: a fence closer with a trailing no-break space closes, and the U+2028
-  // before a heading belongs to no list item.
+  // A results edit changes no finding list that the replay reads: unchanged duplicate lists stay ambiguous but
+  // unchanged, and CRLF line ends read as LF, as the replay reads them.
   const quietEdits: Array<[name: string, text: string]> = [
     [
       "beside unchanged duplicate lists",
@@ -932,17 +930,6 @@ describe("plan reviews", () => {
       ),
     ],
     ["of a CRLF plan", LISTS_BODY.replaceAll("\n", "\r\n")],
-    [
-      "after a fence closer that ends in U+00A0",
-      LISTS_BODY.replace(
-        "The parser loses mixed-case records.",
-        "The parser loses mixed-case records.\n\n```text\nexample\n```\u00a0",
-      ),
-    ],
-    [
-      "with U+2028 before the Steps heading",
-      LISTS_BODY.replace("- `#41-1` fixed: A1\n\n## Steps", "- `#41-1` fixed: A1\u2028## Steps"),
-    ],
   ];
   for (const [name, text] of quietEdits)
     it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(

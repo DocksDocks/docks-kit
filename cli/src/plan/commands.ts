@@ -51,6 +51,7 @@ import {
   hasClosingKeyword,
   headerStrip,
   isPhaseLabel,
+  keepsFindingLists,
   labelsToRemove,
   LEGACY_MARKER,
   liveDelegationLines,
@@ -102,7 +103,7 @@ import {
   type Authority,
   type GrantState,
 } from "./reviews";
-import { dispositions } from "./dispositions";
+import { dispositions, strictPlan } from "./dispositions";
 import { landCheck, landConfirm } from "./landing";
 import { roundComment } from "./roundComment";
 import { reviewInputs } from "./roundInputs";
@@ -552,9 +553,16 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     seenIds.add(row.id);
   }
   if (started) yield* attempt(() => refuseFrozenChanges(issue, parsed, incoming));
-  // The finding lists as the disposition gate reads them, from the body before the edit to the body that it publishes;
-  // read before the write, by a reader that refuses no plan.
-  const lists = findingListChange(issue.body, body);
+  // The Research case as the disposition replay decides it (its step d), from the body before the edit and the body
+  // that the edit publishes, both read before the write by the replay's reader. When either body refuses that reader,
+  // the gate refuses it too, so the advice keeps the comparison of the normalized readings.
+  const label = `plan #${issue.number}`;
+  const strictBefore = yield* Effect.result(attempt(() => strictPlan(issue.body, label)));
+  const strictAfter = yield* Effect.result(attempt(() => strictPlan(body, label)));
+  const lists =
+    strictBefore._tag === "Success" && strictAfter._tag === "Success"
+      ? findingListChange(strictBefore.success, strictAfter.success)
+      : { researchChanged: false, listsKept: keepsFindingLists(parsed, incomingPlan) };
   yield* files.writeFile(fileBytes, body);
   const owners = yield* writeIssueIfUnchanged(issue, { body });
   // The grant reads after the write trust only the owner set that the write stored: the viewer is the sole owner only
