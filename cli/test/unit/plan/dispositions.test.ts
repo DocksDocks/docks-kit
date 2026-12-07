@@ -154,9 +154,16 @@ const planReview = (digest: string, round = 1): string =>
 const planPassLine = (round = 1): string => `Plan pass: item 1, round ${round}`;
 const planResponse = (round = 1): string =>
   `#### Manager response to round ${round}\n\n${planPassLine(round)}`;
+// The verdicts of a code-review round comment.
+type CodeVerdict = "pass" | "fixes-required" | "blocked";
 // A code review round comment with the `Reviewed head:` footer of the contract's Code-review rounds, `pass` unless
 // `verdict` says otherwise.
-const codeReview = (head: string, round = 1, findings = "None.", verdict = "pass"): string =>
+const codeReview = (
+  head: string,
+  round = 1,
+  findings = "None.",
+  verdict: CodeVerdict = "pass",
+): string =>
   `### Code review round ${round}\n\nCode-review: ${verdict}\n\n${findings}\n\nReviewed head: ${head} base tip ${head}`;
 // The one open LOW finding of a code pass that files a follow-up issue (contract, Code pass item 4).
 const LOW_FINDING =
@@ -1721,15 +1728,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses a Plan pass item 3 record of round 1",
-    () => {
-      // A plan pass that files a follow-up issue counts only from round 3.
+  // A plan pass that files a follow-up issue counts only from round 3; the gate reads the item as a number, so `03` is
+  // a filing item too.
+  it.each(["3", "03"])(
+    "refuses a Plan pass item %s record of round 1",
+    (item) => {
       const earlyPlan = gate(planCliContext(), {
         thread: (values) => [
           planReview(values.S),
-          `#### Manager response to round 1\n\nPlan pass: item 3, round 1\n\n${FOLLOW_UP}`,
-          `Plan pass: item 3, round 1\n${FOLLOW_UP}`,
+          `#### Manager response to round 1\n\nPlan pass: item ${item}, round 1\n\n${FOLLOW_UP}`,
+          `Plan pass: item ${item}, round 1\n${FOLLOW_UP}`,
           ...passedThread(values).slice(3),
         ],
       });
@@ -3210,6 +3218,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
       args: (g) => recordFile(g, `${codeRecord(g.R, g.S)}\n\u00a0\n`),
       reason: () => "the record file differs at line 5, where the record ends",
     },
+    {
+      // A publication window shorter than the 2 s uptime allowance is closed before the first check, so the post never
+      // starts.
+      label: "a post after its publication window",
+      thread: unrecorded,
+      env: () => ({ PLAN_CLI_ROUND_WINDOW_MS: "1" }),
+      reason: () =>
+        "the checks after the authorizing read passed the publication window of 1 ms; nothing was posted",
+    },
   ])(
     "refuses $label",
     ({ thread, live, store, arrange, args, env, reason }) => {
@@ -3251,21 +3268,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
       const result = record(g, args);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toBe(expected(g));
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  // A publication window shorter than the 2 s uptime allowance is closed before the first check, so the post never
-  // starts.
-  it(
-    "refuses a post after its publication window",
-    () => {
-      const g = stored({ thread: unrecorded });
-      refuse(
-        record(g, CODE_ROUND, { PLAN_CLI_ROUND_WINDOW_MS: "1" }),
-        `${RECORD_REFUSED}the checks after the authorizing read passed the publication window of 1 ms; nothing was posted`,
-      );
-      expect(postCalls(g)).toBe(0);
     },
     SPAWN_TIMEOUT_MS,
   );
