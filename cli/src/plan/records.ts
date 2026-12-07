@@ -868,15 +868,42 @@ export interface FindingListChange {
 }
 
 /**
- * The Research case from `before` to `after`, both read by the reader of the disposition replay (`strictPlan`), decided
- * as its step d decides it: `reviewedWorkChanges` tells whether Research changed, and `keepsFindingLists` whether the
- * finding lists stayed. The advice so tells a list change exactly when the replay would refuse it.
+ * How the reader of the disposition replay (`strictPlan`) read the bodies of an edit. The replay reads only the
+ * reviewed export and the published body, never the body before the edit.
  */
-export function findingListChange(before: ParsedPlan, after: ParsedPlan): FindingListChange {
-  return {
-    researchChanged: reviewedWorkChanges(before, after, false).includes("Research"),
-    listsKept: keepsFindingLists(before, after),
-  };
+export type ReplayReading =
+  /** Both bodies read: `before` and `after` are the replay's readings. */
+  | { readonly kind: "read"; readonly before: ParsedPlan; readonly after: ParsedPlan }
+  /** The published body refuses, so the gate refuses it: `before` and `after` are the normalized readings. */
+  | { readonly kind: "publishedRefused"; readonly before: ParsedPlan; readonly after: ParsedPlan }
+  /** Only the body before the edit refuses: no reading shows that the lists stayed. */
+  | { readonly kind: "preEditRefused"; readonly bodiesDiffer: boolean };
+
+/**
+ * The Research case of an edit. When both bodies read, it is decided as step d of the replay decides it:
+ * `reviewedWorkChanges` tells whether Research changed, and `keepsFindingLists` whether the finding lists stayed, so
+ * the advice tells a list change exactly when the replay would refuse it. When the published body refuses, the gate
+ * refuses that body, so the normalized readings decide, as before 0.33.30. When only the body before the edit refuses,
+ * the published body reaches the gate but no reading shows that the lists stayed, so any change of the body counts as a
+ * list change.
+ */
+export function findingListChange(reading: ReplayReading): FindingListChange {
+  switch (reading.kind) {
+    case "read":
+      return {
+        researchChanged: reviewedWorkChanges(reading.before, reading.after, false).includes(
+          "Research",
+        ),
+        listsKept: keepsFindingLists(reading.before, reading.after),
+      };
+    case "publishedRefused":
+      return {
+        researchChanged: false,
+        listsKept: keepsFindingLists(reading.before, reading.after),
+      };
+    case "preEditRefused":
+      return { researchChanged: reading.bodiesDiffer, listsKept: !reading.bodiesDiffer };
+  }
 }
 
 // The sections of a parent that keep a plan-review round after its plan pass; any other parent edit skips it.

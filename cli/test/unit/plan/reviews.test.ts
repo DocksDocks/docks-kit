@@ -1021,6 +1021,14 @@ describe("plan reviews", () => {
       "Research",
     ],
     ["a results edit that drops hard-break spaces", HARD_BREAK_BODY, verificationEdit, "Research"],
+    [
+      // The body before the edit refuses the replay's reader and the published body reads, so no reading shows that the
+      // lists stayed: the edit counts as a list change.
+      "a removed fence that the strict reader refuses",
+      body().replace("Not run.", "Not run.\n\n   ```md\n## Example\n   ```"),
+      (text) => text.replace("\n\n   ```md\n## Example\n   ```", ""),
+      "Research",
+    ],
   ];
   for (const [name, text, transform, sections] of reviewedEdits)
     it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
