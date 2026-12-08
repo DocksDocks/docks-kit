@@ -573,13 +573,15 @@ const keptScenarios = (sockets: ReadonlyArray<Behavior>): Array<Scenario> =>
   );
 
 const freshScenarios = (sockets: ReadonlyArray<Behavior>): Array<Scenario> =>
-  BEHAVIORS.flatMap((fresh) =>
-    [true, false].map((alive) => ({
-      kept: "absent" as const,
-      reread: { kind: "fresh", behavior: fresh } as const,
-      sockets,
-      alive,
-    })),
+  ABSENT_KEPT.flatMap((kept) =>
+    BEHAVIORS.flatMap((fresh) =>
+      [true, false].map((alive) => ({
+        kept,
+        reread: { kind: "fresh", behavior: fresh } as const,
+        sockets,
+        alive,
+      })),
+    ),
   );
 
 const noSocket = (): Array<Scenario> => [...keptScenarios([]), ...freshScenarios([])];
