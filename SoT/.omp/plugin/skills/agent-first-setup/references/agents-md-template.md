@@ -1,8 +1,8 @@
 # Embedded Template — `AGENTS.md`
 
-Verbatim scaffold to write at the project root when `AGENTS.md` does not exist. Fill in `<!-- TODO -->` markers from the user's project context. Keep sections the user has no concrete content for — they are cheap placeholders that prompt later authors.
+Verbatim scaffold to write at the project root when `AGENTS.md` does not exist. Fill in `<!-- TODO -->` markers from the user's project context. Keep a section that has no concrete content yet: it prompts later authors.
 
-The format follows the [agents.md open standard](https://agents.md/): plain Markdown, any headings. omp loads one `AGENTS.md` for each folder from the session folder up to the root, so a nested `AGENTS.md` adds the rules of its folder.
+The format follows the [agents.md open standard](https://agents.md/): plain Markdown, any headings.
 
 ## Fill rules (durable facts only)
 
@@ -12,8 +12,7 @@ The written file is read as current state in every session. Fill it so it stays 
 - **No volatile values.** No version numbers, counts, sizes, coverage percentages, dates, or line anchors that the line-anchor rule of `../../write-skill/references/durable-anchors.md` reports. Name the file or config key that owns the value and add `(verify: <command>)`.
 - **No "currently", "now", "recently".** Write the rule, not the state.
 - **Pointers, not copies.** A fact owned by another file (a nested `AGENTS.md`, a config file, a policy doc) gets a backticked repo-root-relative path, not a restatement. Every pointer must resolve.
-- **Routing table only with its check.** The `## Context tree` table is the single home of the nested-node list. `context-tree` owns its rows: this skill writes the heading, the intro, and the empty table only, and never adds a row. Each row names a node as `` `<dir>/AGENTS.md` `` in the first cell (a leading `@` inside the backticks is tolerated; a bare `@path` outside backticks is an eager import that loads the file into every session). The check in that section compares the table with disk. Do not add other hand-maintained lists (directory trees, skill lists, table lists).
-- **Keep the stale-tolerance line** below the intro unchanged.
+- **Routing table only with its check.** The `## Context tree` table is the single home of the nested-node list. `context-tree` owns its rows: this skill writes the heading, the intro, and the empty table only, and never adds a row. Each row names a node as `` `<dir>/AGENTS.md` `` in the first cell. The check in that section compares the table with disk. Do not add other hand-maintained lists (directory trees, skill lists, table lists).
 
 ````markdown
 # AGENTS.md

@@ -16,7 +16,7 @@
 - [Coverage Scope — What NOT to Test](#coverage-scope-what-not-to-test)
 - [See Also](#see-also)
 
-Per-framework expansion of the parent SKILL.md. Load when the project's test runner is JUnit 5 (Jupiter) — the JVM standard. Pairs with the universal 6-step procedure and `<constraint>` rules in `../SKILL.md`.
+Read this file when the project runs its tests with JUnit 5 (Jupiter).
 
 ## Detection
 
@@ -219,7 +219,7 @@ For coverage thresholds, add a `check` goal binding with `<rule>` elements (line
 
 ## Perf Tuning & Parallelism
 
-The right flags drift across versions — check the JUnit 5 release notes for `junit.jupiter.execution.parallel.*` properties and `mvn help:describe -Dplugin=surefire` (or `./gradlew help --task test`), OR `resolve-library-id` + `query-docs` via context7 to fetch the current docs before tuning.
+Flags change across versions. Before you tune, read the JUnit 5 release notes for the `junit.jupiter.execution.parallel.*` properties, and `mvn help:describe -Dplugin=surefire` or `./gradlew help --task test`.
 
 Stable knobs (recent majors):
 
@@ -303,7 +303,6 @@ JaCoCo filters classes and methods annotated with a CLASS- or RUNTIME-retained a
 
 ## See Also
 
-- `../SKILL.md` — universal 6-step procedure + constraints
 - JUnit 5 user guide: https://junit.org/junit5/docs/current/user-guide/
 - JUnit 5 parallel-execution docs: https://junit.org/junit5/docs/current/user-guide/#writing-tests-parallel-execution
 - Mockito docs: https://site.mockito.org/

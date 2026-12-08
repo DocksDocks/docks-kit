@@ -17,7 +17,7 @@ For each `.agents/skills/*/SKILL.md` AND `.claude/skills/*/SKILL.md`, parse fron
 | Field | Source |
 |---|---|
 | name | frontmatter `name` |
-| description | first ~120 chars AND full char-count — flag if >1024 (the agentskills.io specification cap; a loader that validates against the specification rejects the skill) |
+| description | first ~120 chars AND the full char count; flag it if >1024 |
 | source_files count | `metadata.source_files` length |
 | references/ | files under the skill's `references/` |
 | updated | `metadata.updated` |

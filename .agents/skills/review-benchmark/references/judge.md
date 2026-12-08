@@ -67,14 +67,12 @@ Write `<ws>/judgments.json` in this shape:
 - Give one `reargued` entry for each protected pair in `pairs.json`. A workspace without protected pairs needs no `reargued` array.
 - Give one `adjudications` entry for each finding without a `match` answer in `matches`.
 - `verdict` is `match`, `no`, or `unknown`. `rating` is `valid`, `wrong`, or `unknown`.
-- Copy finding ids, known-defect ids, and protected-decision ids exactly. The scoring script refuses an unknown id, a `matches` entry that does not name a known defect of the case of its finding, a `reargued` entry that does not name a protected decision of that case, two different answers for one pair or one finding, a candidate pair without a `matches` entry, a protected pair without a `reargued` entry, and a finding with neither a `match` answer in `matches` nor an `adjudications` entry.
+- Copy finding ids, known-defect ids, and protected-decision ids exactly.
 
 ## Second judge
 
-A second judge from another model family than the first judge checks a sample of the answers in `judgments.json`: every `matches` entry with the verdict `match`, a random 10% of the other `matches` entries and of the `adjudications` entries, every `reargued` entry with the verdict `match`, and a random 10% of the other `reargued` entries. A found known defect, and so each recall difference of a decision, comes only from a `match` answer, and the report counts a re-argued decision only from a `match` answer, so the sample takes each of them. `score.mjs sample <ws>` writes the sample to `<ws>/second-sample.json`: `pairs` (a finding and a known defect), `protectedPairs` (a finding and a protected decision), and `findings` (the findings to rate), each list mixed and without the first judge's answers. The operator gives the second judge that file and `pairs.json`, which holds the texts of the findings, the known defects, and the protected decisions.
+A second judge from another model family than the first judge checks a sample of the answers in `judgments.json`. The operator gives it `<ws>/second-sample.json` and `pairs.json`, which holds the texts of the findings, the known defects, and the protected decisions. The sample lists `pairs` (a finding and a known defect), `protectedPairs` (a finding and a protected decision), and `findings` (the findings to rate), without the first judge's answers.
 
 - Do not open `judgments.json`.
 - Judge each sampled pair as the match pass tells, each sampled protected pair as the decision pass tells, and each sampled finding as the adjudication pass tells. Read the contract copy of a run in `<ws>/contracts/` as the Inputs tell.
 - Write `<ws>/judgments-second.json` in the shape above, with one entry for each sampled pair, protected pair, and finding and no other entry.
-
-`score.mjs report` compares each answer of `judgments-second.json` with the same answer of `judgments.json` and gives the agreement rate. It refuses an answer for a pair, a protected pair, or a finding that `judgments.json` does not answer.

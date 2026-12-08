@@ -263,7 +263,11 @@ function main(argv: ReadonlyArray<string>): number {
     return 0;
   }
   const stale = staleGeneratedPaths(options.root);
-  for (const path of stale) console.error(`generated payload is stale: ${path}`);
+  for (const path of stale) {
+    console.error(
+      `generated payload is stale: ${path}; run bun cli/scripts/generate-sot-payload.ts`,
+    );
+  }
   return stale.length === 0 ? 0 : 1;
 }
 

@@ -10,16 +10,15 @@ Phase 3 boundary: every proposed agent's domain MUST reference paths from the Ph
 
 ## Per proposed skill (≥3 distinct claims, clear domain)
 
-Determine an agent role:
+Determine an agent role. Each field follows the key table of `agents-builder.md`; this phase decides the values:
 
 | Field | Rule |
 |---|---|
-| name | kebab-case, ≤64 chars, equal to the agent file name; not `main` or `sub` (omp reserves them); not a bundled agent name (`task`, `scout`, `sonic`, `reviewer`, `security-reviewer`) unless the role overrides that agent |
-| description | 3rd person, ≤1024 chars, specific WHAT + WHEN to delegate + scope-exclusion clause; never generic |
+| name | kebab-case, equal to the agent file name |
+| description | 3rd person, specific WHAT + WHEN to delegate + scope-exclusion clause; never generic |
 | tools | minimal omp tool names — read-only agents get `read`/`grep`/`glob`/`bash`; implementation agents add `edit`/`write`; omit the list for the default set |
 | spawns | only for a role that delegates: the child agents it may spawn |
 | autoloadSkills | the Phase 3 skills the agent needs before its first prompt; a subagent gets no `AGENTS.md` |
-| model | never in the agent file; a user pin goes to `task.agentModelOverrides.<agent>` (see `agents-builder.md`) |
 | domain | which Phase 3 skills + references/ it covers (Phase-3 paths only) |
 | scope boundaries | what it must NOT do, and which agent handles that |
 

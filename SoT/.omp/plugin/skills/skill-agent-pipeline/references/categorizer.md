@@ -3,11 +3,7 @@
 Audit every existing skill and propose the full skill-set delta: create / update / split / merge / refresh / rewrite-description.
 
 <constraint>
-CSO identifier rule: every proposed description must start `Use when…`, be ≤1024 characters, and contain ≥5 identifiers specific to THIS project — exported names, config keys, env vars, error types, CLI commands, route patterns, version-specific symptom synonyms. Generic phrases ("module boundaries", "error propagation", "API integration", "database operations") count for nothing. A description failing this is rewritten before approval.
-</constraint>
-
-<constraint>
-YAML rule: generated descriptions are quoted YAML strings by default. If a description contains `: `, `#`, quotes, brackets, CLI flags, route templates, or code punctuation, it MUST still parse as one YAML string. Do not accept unquoted descriptions from proposals.
+CSO identifier rule: every proposed description starts `Use when…`, ends with a `Not for …` clause (name the sibling skill to use instead when one exists), follows the Frontmatter rules of `skills-builder.md` (quoted, ≤1024 characters), and contains ≥5 identifiers specific to THIS project — exported names, config keys, env vars, error types, CLI commands, route patterns, version-specific symptom synonyms. Generic phrases ("module boundaries", "error propagation", "API integration", "database operations") count for nothing. A description failing this is rewritten before approval. Do not accept an unquoted description from a proposal.
 </constraint>
 
 ## Audit each existing skill (6 checks)
@@ -18,7 +14,7 @@ YAML rule: generated descriptions are quoted YAML strings by default. If a descr
 | Staleness | git-delta (source changed since `metadata.updated`, per `source_files`) is a cheap **pre-filter only** — `metadata.updated`/`content_hash` track whether text changed, never whether it matches source. **Phase 2c is authoritative**: refresh/rewrite is set by the content audit, not by git-delta |
 | Coverage | a Phase-1 knowledge area with no skill's `source_files` covering it → new skill |
 | CSO | description not `Use when…` or <5 project identifiers → rewrite-description |
-| Description length | parsed `description` >1024 chars → rewrite-description. Load-bearing, not cosmetic: the agentskills.io specification caps `description` at 1024 chars, and a loader that validates against the specification rejects the skill. Measure the full parsed string, not the truncated preview. |
+| Description length | parsed `description` >1024 chars → rewrite-description. Measure the full parsed string, not the truncated preview. |
 | Deleted source | `source_files` paths that no longer exist → remove from array |
 
 ## Design new skills
@@ -33,7 +29,7 @@ If the plugin skill `skill-maintenance` is available, do NOT create a generic lo
 
 Write this subheading inside `## Research`. Use `####` or lower for every block inside it; never write a `##` heading (the plan helper rejects it).
 
-`Skill Audit` (per skill: 5-check results + action + reason) · `New Skill Proposals` · `Existing Skill Modifications` · `Maintenance Skill` · `Skipped Knowledge Areas`.
+`Skill Audit` (per skill: check results + action + reason) · `New Skill Proposals` · `Existing Skill Modifications` · `Maintenance Skill` · `Skipped Knowledge Areas`.
 
 ## Gotcha
 
@@ -42,4 +38,3 @@ Write this subheading inside `## Research`. Use `####` or lower for every block 
 | Proposing agent-role changes here | Phase 4 owns roles; mixing scopes corrupts the Phase 3 builder's `source_files` |
 | Accepting a description with generic terms | Re-count project identifiers; <5 → rewrite before approval |
 | Creating generic local `skill-maintenance` while the docks-kit kit plugin already ships one | Use the plugin skill `skill-maintenance`; keep local only for project-specific rules |
-| Treating a fresh `metadata.updated` or matching `content_hash` as "accurate" | They prove change, not correctness — Phase 2c re-verifies every claim regardless of date or hash |

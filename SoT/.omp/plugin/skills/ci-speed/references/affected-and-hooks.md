@@ -13,7 +13,6 @@ Use this file to run only the work that a change affects, and to give fast feedb
 - [Changed-file test modes](#changed-file-test-modes)
 - [Prove the skip logic](#prove-the-skip-logic)
 - [Pre-push hooks](#pre-push-hooks)
-- [Sources](#sources)
 
 ## Fetch a merge base
 
@@ -22,7 +21,7 @@ Affected-only tools compare the change with a base commit. The default `actions/
 - Fetch full history cheaply: `fetch-depth: 0` with `filter: blob:none`, or `filter: tree:0` (the Nx docs use it).
 - Do not use `--depth=0`. Some Turborepo docs show it, but git rejects it: "depth 0 is not a positive number".
 - As an alternative, fetch the base branch explicitly.
-- Verify each action major before you copy the snippet: `git ls-remote --tags --refs https://github.com/<owner>/<repo> | sed 's|.*/||' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1`.
+- Read the highest release tag of each action before you copy the snippet, with the `git ls-remote` command in SKILL.md, section BAD / GOOD.
 
 | Tool | Result without a merge base |
 |---|---|
@@ -331,14 +330,3 @@ pre-push:
     tests:
       run: bun x --no-install vitest run --changed origin/main   # import graph only; the full gate or the full-suite workflow runs the full suite
 ```
-
-## Sources
-
-- Checkout and history: https://github.com/actions/checkout, https://github.blog/open-source/git/get-up-to-speed-with-partial-clone-and-shallow-clone/, https://github.com/nrwl/nx-set-shas
-- Nx: https://nx.dev/docs/features/ci-features/affected
-- Turborepo: https://turborepo.com/docs/reference/run
-- pnpm: https://pnpm.io/filtering, https://pnpm.io/cli/list
-- Affected gate: https://nx.dev/docs/reference/inputs, https://turborepo.com/docs/reference/configuration, https://github.com/vercel/turborepo/pull/15007, https://bazel.build/concepts/build-files, https://git-scm.com/docs/git-diff, https://cli.github.com/manual/gh_run_list
-- Changed-file modes: https://vitest.dev/guide/recipes/affected-tests, https://vitest.dev/guide/cli#since-last-run, https://vitest.dev/config/changed, https://vitest.dev/config/forcereruntriggers, https://vitest.dev/config/experimental#experimental-recorddependencies, https://bun.com/docs/test, https://jestjs.io/docs/cli, https://playwright.dev/docs/test-cli
-- Required checks: https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#handling-skipped-but-required-checks, https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions
-- Hooks: https://lefthook.dev/configuration/run, https://lefthook.dev/configuration/parallel, https://typicode.github.io/husky/how-to.html, https://pre-commit.com/, https://git-scm.com/docs/git-push, https://git-scm.com/docs/githooks

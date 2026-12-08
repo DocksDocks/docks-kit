@@ -7,8 +7,8 @@ comment file and repair record file for that round if they exist, the plan
 export, the issue number, and the round number. The repair record lists each
 finding that the manager fixed and each class instance that it repaired.
 
-The previous comment file can hold several lens blocks.
-Every finding line in it is a previous finding.
+Every finding line of the previous comment file is a previous finding, in each
+of its lens blocks.
 
 ## Duties
 
@@ -43,9 +43,7 @@ Every finding line in it is a previous finding.
    never a `Security` finding. A `Spec` finding on the plan diff (`SKILL.md`,
    Round modes) also counts as a new finding.
 
-The manager runs its self-review and commits its fixes before round 1, so the
-delta hunks repair findings of the previous round. Review a hunk that repairs
-no listed finding like every other hunk.
+Review a hunk that repairs no listed finding like every other hunk.
 
 ## Output
 
@@ -62,12 +60,10 @@ with one line per previous finding:
 ```
 
 - Use the round number of the previous round in each line.
-- Do not copy a severity tag into this section, because the helper reads
-  `[CRITICAL]` or `[HIGH]` anywhere in the comment as a standing finding.
+- Do not copy a severity tag into this section.
 - Write `None.` in this section when the previous round had no findings.
 - Put `## Notes` after `## Spec`. Start each note line with `- Note:`, and
-  write in it no bracketed severity and no `Severity` word with a colon, so
-  that the helper reads no note as a finding; write `None.` when there is no
-  note. Notes count toward no verdict.
+  write in it no bracketed severity and no `Severity` word with a colon. Write
+  `None.` when there is no note. Notes count toward no verdict.
 
 The verdict counts the open previous findings and the new findings together.

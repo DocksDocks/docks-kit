@@ -177,6 +177,15 @@ describe("SoT omp tree", () => {
     expect(config["checkpoint"]).toEqual({ enabled: true });
   });
 
+  // The additive merge keeps a deployed key the SoT lacks, so the --fast and
+  // --ultrafast toggles survive sync only while the SoT leaves the tier alone.
+  it("leaves tier.openai to the --fast and --ultrafast toggles", () => {
+    expect(
+      hasPath(ompConfig(), ["tier", "openai"]),
+      "do not ship tier.openai: sync would reset the user's --fast or --ultrafast choice",
+    ).toBe(false);
+  });
+
   // omp retired `providers.webSearchOrder`. It expands the key in memory into
   // `modelRoles.web` plus `retry.fallbackChains.web` and then drops it, and it
   // never writes that expansion back. The kit declares both keys instead. An

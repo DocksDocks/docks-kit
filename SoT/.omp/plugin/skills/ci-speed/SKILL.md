@@ -4,18 +4,16 @@ description: "Use when CI or test runs are slow or costly, or a pull request nee
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-04"
-  content_hash: "e7df01d7ef1956d72f14d7a0de60740c970cd74fb3cc0c6b7d761c5ba865721b"
+  updated: "2026-12-08"
+  content_hash: "46908932b4799c676ce8e8524799afc1207b30a84013c1c02d61d03e883e7f36"
 ---
 
 # CI Speed
 
 This skill makes continuous integration (CI) runs faster and cheaper. It targets two numbers: the wall time of each pull request and the billed runner minutes. Measure both numbers before you change anything.
 
-Pointers here name concepts, not coordinates — if a path or symbol moved, trust the stated purpose and re-locate it (grep the symbol) before acting.
-
 <constraint>
-The manual pull-request workflow of the full CI gate is mandatory before each merge, and it runs only on request. First update the branch until it is up to date with the base. Then a maintainer with push access reviews the changes to the workflows, to the commands that CI runs, and, for an affected-only required gate, to the selector configuration at that exact head and base, and marks the draft pull request ready for review. No full CI runs on open, push, update, label, or schedule, except the default-branch full run that an affected-only required gate needs, and its merge-queue run where a queue is used. A new head or a moved base makes the result stale. A re-run counts only in a repository whose owner opted in to re-runs of failed jobs; otherwise request again with a new ready transition. A missing, skipped, cancelled, timed-out, or failed result never permits a merge, and nobody bypasses the rule. Release workflows keep their own triggers.
+The manual full CI gate is mandatory before each merge, and it runs only on request. Follow [Full CI gate](#full-ci-gate). No full CI runs on open, push, update, label, or schedule, except the default-branch full run that an affected-only required gate needs, and its merge-queue run where a queue is used. A new head or a moved base makes the result stale. A missing, skipped, cancelled, timed-out, or failed result never permits a merge, and nobody bypasses the rule. Release workflows keep their own triggers.
 </constraint>
 
 <constraint>
@@ -23,7 +21,7 @@ Measure before and after each change. Measure each job, and split its time into 
 </constraint>
 
 <constraint>
-A speed change must not lose coverage. The required check must still report. The same test files and the same test count must still run. An affected-only required gate is the one exception: under [its rule](references/affected-and-hooks.md#affected-only-required-gate), the ready review of the exact head and base protects each required suite, the [proof checklist](references/tests.md#proof-checklist) runs its file list and count checks with affected selection disabled, and the full runs catch the failures in the suites that they run. A suite that the gate must run must never be skipped while the required check reports green. Before you keep an isolation change or an affected-only change, prove that it still catches a known failure.
+A speed change must not lose coverage. The required check must still report, and the same test files and test count must still run. The one exception is an affected-only required gate under [its rule](references/affected-and-hooks.md#affected-only-required-gate): the ready review protects each required suite, and the [proof checklist](references/tests.md#proof-checklist) runs its file list and count checks with affected selection disabled. Never skip a suite that the gate must run while the required check reports green. Before you keep an isolation change or an affected-only change, prove that it still catches a known failure.
 </constraint>
 
 <constraint>
@@ -247,7 +245,7 @@ runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
 | The merge box still waits after a passed gate | A new push or a base update made the head stale, a newer run of the workflow replaced the result, or the required context comes from another app | Request again. Require the context with `integration_id` 15368. |
 | Gate runs miss caches that other pull requests saved | A pull request cache is scoped to `refs/pull/<N>/merge` ([docs](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)) | Seed the default-branch cache with a manual dispatch on the default branch |
 | `bun check` or `bun fmt` runs something unexpected | A `package.json` script with the same name runs instead ([check](https://bun.com/docs/runtime/check), [fmt](https://bun.com/docs/format)) | Use `bun check --no-script` and `bun fmt --no-script --check` |
-| `bun lint` prints `Script not found "lint"` | Bun 1.4.5 has no native linter; `bun lint` only runs a `lint` script | Run the linter binary, for example `bun x --no-install oxlint` |
+| `bun lint` prints `Script not found "lint"` | Bun has no native linter; `bun lint` only runs a `lint` script | Run the linter binary, for example `bun x --no-install oxlint` |
 | An `ubuntu-slim` job fails at 15 minutes despite a higher `timeout-minutes` | `ubuntu-slim` terminates jobs at 15 minutes ([docs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#single-cpu-runners), [report](https://github.com/orgs/community/discussions/185983)) | Set `timeout-minutes: 15` or less, or move the job to `ubuntu-latest` |
 | `oxlint --type-aware` reports thousands of findings in dependencies | No `.gitignore` covers `node_modules`, so oxlint lints it | Add `node_modules` and build output to `.gitignore`, or set `ignorePatterns` ([config](https://oxc.rs/docs/guide/usage/linter/config)) |
 | A copied snippet pins an old action major | Doc examples lag behind action releases, and the release marked Latest can be an older major | Read the highest tag with the `git ls-remote` command in [BAD / GOOD](#bad--good) |
@@ -266,8 +264,6 @@ runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
 - [references/checklane.md](references/checklane.md): Checklane runners, the first candidate for private Linux x64 jobs, with owner approval.
 - [references/blacksmith.md](references/blacksmith.md): Blacksmith runners.
 - [references/runner-fallback.md](references/runner-fallback.md): one workflow for a third-party runner (Checklane or Blacksmith) and GitHub-hosted runners, with a manual fallback.
-
-Ideas restated, no text copied: enesgules `optimise-github-actions` (https://github.com/enesgules/stack/tree/main/skills/optimise-github-actions), Owen Gretzinger's CI post (https://x.com/owengretzinger/status/2117003552472355024), and Linear's CI post (https://linear.app/now/ci-bottleneck-reworked).
 
 ## Report a problem with this skill
 

@@ -14,7 +14,6 @@
 - Find the SwiftLint config: the `--config` files that the project's SwiftLint command passes (in CI, a Run Script phase, or a script), or `.swiftlint.yml` when the command passes none.
 - Check `Package.swift` for `SwiftLintBuildToolPlugin` or a SwiftLint package command plugin.
 - Check Xcode targets for a SwiftLint build tool plugin or a Run Script phase.
-- Find `.swift-format` if the project uses `swift-format`. Treat formatting as layout work, not lint coverage.
 - Run `command -v swiftlint` to find a local standalone binary before proposing SwiftLint changes. When it is absent, follow the approval gate in `../SKILL.md` before you install it.
 
 ## Recommended config

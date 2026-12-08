@@ -4,8 +4,8 @@ description: Use when a task creates or ends with worktrees, temporary files or 
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-24"
-  content_hash: "7b0ea0813e53b0731f02a9cbb60ec8e00cde71459f040d03221cf6b05f1c35d0"
+  updated: "2026-12-08"
+  content_hash: "9ef75701ec822ef4eaf941b3a5a4514afe4e528de867861aac9d8582a15a933d"
 ---
 
 # Workspace hygiene
@@ -24,7 +24,7 @@ For each resource, write its path, id, port, or remote name.
 | Class | Create | Remove | Keep when |
 |---|---|---|---|
 | Git worktree | `<data>/agent-worktrees/<repo>/<name>`; reuse a worktree of the same branch | for a worktree that you created: run `git -C <path> status --porcelain --ignored --untracked-files=all` first, then `git worktree remove -- <path>`, then `git worktree prune`; one `--force` only after the commits are on the remote and that status command lists only generated files of the task | its pull request is open; you did not create it; the status command fails, or it lists a file that the task did not produce, such as a `.env` |
-| ovnfs checkout | `ovnfs new --name <name>` in the folder, without `--state` and without `OVNFS_STATE`; pick a new name for the task that ovnfs accepts: 1 to 64 characters from `a-z`, `0-9`, `.`, `_`, and `-`, starting with a letter or a digit; the branch name can give a hint, shortened and with each other character replaced by `-`; work in the path that it prints | `ovnfs rm <name>` when its work is landed, applied, or not needed; never `-f` or `--force` | its pull request is open; `ovnfs rm` refuses, for any reason (name the reason in your final answer); the name may no longer belong to the checkout that you opened; you opened it with `--state` or `OVNFS_STATE` |
+| ovnfs checkout | `ovnfs new --name <name>` in the folder, without `--state` and without `OVNFS_STATE`; pick a new name for the task that ovnfs accepts, for example a short form of the branch name; work in the path that it prints | `ovnfs rm <name>` when its work is landed, applied, or not needed; never `-f` or `--force` | its pull request is open; `ovnfs rm` refuses, for any reason (name the reason in your final answer); the name may no longer belong to the checkout that you opened; you opened it with `--state` or `OVNFS_STATE` |
 | Temporary file or directory | prefer a directory from `scratch_new` or `docks-kit scratch new <label>`, which the kit deletes after 7 idle days; put each temporary file inside it | `scratch_remove`, or `docks-kit scratch remove <path>`; `gio trash` does not work on a `tmpfs` `/tmp` | a later step reads it |
 | Test artifacts (coverage, test results, traces, screenshots, videos) | inside the worktree, git-ignored | removed with the worktree; in the user's checkout, `gio trash -- <path>` | the user asked for them |
 | Server, watcher, test runner, browser | named bash service or async job; single-run tests | `write proc://<id>/kill`; outside omp, `kill <pid>` | the user asked for it |
@@ -72,10 +72,7 @@ Report the other items to the user.
 
 ## Automatic sweep
 
-One time in 12 hours, a main session starts `docks-kit tidy --apply`.
-The sweep removes merged idle worktrees and their containers.
-It stops orphaned processes in agent directories.
-It removes scratch directories that are idle for 7 days.
+A periodic `docks-kit tidy --apply` sweep removes some agent leftovers.
 Do not rely on the sweep for a resource that the task can remove itself.
 
 ## Report a problem with this skill

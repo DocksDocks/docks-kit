@@ -957,7 +957,7 @@ round, directly after Plan pass or Code pass decides that the pass files:
    `Landing: Code pass item 4, reviewed head <sha>`), a blank line,
    `Follow-up issue: pending`, and a blank line. The rating of each open
    finding follows the header, with no other pass line or pending line;
-   item 2 gives the start that `follow-up` accepts. `gh issue comment` prints
+   `follow-up` accepts only this start. `gh issue comment` prints
    its URL; `<c>` is the number after `#issuecomment-`.
 2. Right before the issue, write its body to `<file>` and run, in the plan
    repository:
@@ -967,38 +967,19 @@ round, directly after Plan pass or Code pass decides that the pass files:
    is the round of the pass, and `<oid>` is the blob ID of the round's
    `Reviewed export:` line for a plan pass and `-` for a code pass. The body
    links the plan issue as `<owner>/<repo>#<n>` and lists each open finding
-   with its round, its locator, and its rating. The command resolves the token
-   of `<host>` once with `gh auth token` and gives it to its reads and its
-   create as their only credential, in their environment only. Its
-   paginated read on `<host>` returns on every page the acting login, the
-   repository, the issue URL, the plan body, and every assigned actor with
-   their count, compared on every page, and the pages return every comment; it
-   refuses a page that names another repository or issue URL, or whose login,
-   body, or actors differ from the first page. A final read right after it
-   returns the same facts and comment `<c>` by its node ID, and only that read
-   authorizes the issue: it refuses facts that changed and a comment `<c>` that
-   is gone or changed. It creates the issue in
-   `<host>/<owner>/<repo>` only when the body holds the plan marker, the login
-   is the sole assigned actor, comment `<c>` is an unedited comment of that
-   login that starts with the pending header of item 1 for `<phase>` and `<k>`
-   (line 3 is `Plan pass: item 3, round <k>` for `plan` or
-   `Landing: Code pass item 4, reviewed head <sha>` with a `<sha>` of 40 or 64
-   lowercase hex digits for `code`; line 6 is blank or the end of the comment),
-   split at CRLF, LF, or a bare CR, no later line of it, after trimming, is
-   `Follow-up issue: pending` or a pass line of either phase (a code pass line
-   with such a head), and, for a plan pass, the body bytes, which are
-   the bytes that `export` writes, have the blob ID `<oid>`. It prints the
-   issue URL and exits 0; from docks-kit 0.33.17, output that is not an issue
-   URL (below) exits 3. Exit 1 means that it created nothing; exit 3 means
-   that it started the create and its result is unknown, so an issue may
-   exist. After any exit other than 0, never run it again: stop, report the
-   plan and the exit, and leave the pending response for the filing check,
-   which stops every later reader.
+   with its round, its locator, and its rating. The command reads the plan
+   and its comments with the token of `<host>`. It creates the issue only when
+   those reads agree, the login is the sole assignee, comment `<c>` is an
+   unedited pending response of item 1 for `<phase>` and `<k>`, and, for a
+   plan pass, the body has the blob ID `<oid>`. It prints the issue URL and
+   exits 0. Exit 1 means that it created nothing; exit 3 means that it started
+   the create and its result is unknown, so an issue may exist. After any exit
+   other than 0, never run it again: stop, report the plan and the exit, and
+   leave the pending response for the filing check, which stops every later
+   reader.
 3. In the next tool call, run the comment check and post the receipt: a
    comment whose first line is `Follow-up issue: <url>`, with the URL that
-   `follow-up` printed, and whose second line is `For: <c>`. Before docks-kit
-   0.33.17, first check that the printed URL is an issue URL (below); when it
-   is not, post nothing, stop as after exit 3, and never run it again. For a gated plan,
+   `follow-up` printed, and whose second line is `For: <c>`. For a gated plan,
    post the record comment of the pass after this receipt (Disposition gate).
 
 A filing is resolved when its trusted pending response, whose `fullDatabaseId`
@@ -1078,8 +1059,7 @@ exists, when:
   finding line has no trusted manager response to that round
   (`#### Manager response to round <k>`, in its own comment or after the
   blocks of the next round). The check covers every such round, not only the
-  latest: under docks-kit 0.33.15 or earlier, a filing created its issue
-  before its pass response;
+  latest;
 - a trusted manager response with `Plan pass: item 3` or
   `Landing: Code pass item 4` has no receipt bound to it and holds no
   `Follow-up issue: <url>` line;
@@ -1093,197 +1073,64 @@ in-session final report only.
 
 ## Helper commands and output
 
-Run `docks-kit plan <command>`. The command needs docks-kit 0.26.0 or later, and
-`docks-kit update` installs it. The ultra-yolo grant form of Ultra-yolo runs
-and the body hashes of the `authority:` line need docks-kit 0.33.15 or later.
-The plan-review verdict of `show`, `follow-up`, and the records that Follow-up issues
-checks need docks-kit 0.33.16 or later. The dispositions command needs docks-kit
-0.33.17 or later and Git 2.45 or later, the first Git that can turn off lazy
-fetches. The `land-check` and `land-confirm` commands need docks-kit 0.33.18 or
-later; the gate 6 replay of `land-check` on a gated plan also needs Git 2.45.
-The record of both merge paths, the confirmation that `archive --pr` checks,
-and gate 2 on a re-run attempt need docks-kit 0.33.34 or later, and so does a
-round of 2 or more after a posted response to the round before it. The landing
-files of `land-check`, `land-confirm`, and `archive --pr` sit in the common git
-folder, which Git 2.31 or later finds (`git rev-parse --path-format`):
-`land-confirm` and `archive --pr` refuse an older Git.
-The `review-inputs` and `round-comment` commands need docks-kit 0.33.20 or
-later and Git 2.45 or later, because they read Git objects with lazy fetches
-turned off. A code filing before round 3, in `follow-up` and in `dispositions`,
-needs docks-kit 0.33.28 or later. The `record` command and the plan diff of
-`review-inputs` need docks-kit 0.33.32 or later; `review-inputs` names an edit of
-the text before the first heading from docks-kit 0.33.33 on. `edit` and
-`review-inputs --kind plan` refuse a gated body that the disposition gate
-refuses, and `new`, `edit`, `status`, and `step` refuse a body above 65,536
-characters, from docks-kit 0.33.35 on.
-By run type: every run needs docks-kit 0.33.34 and Git 2.45, because each review
-round runs `review-inputs` and `round-comment`, each record comes from `record`,
-a code pass can file in any
-round, and the gate takes the Steps edits that need no plan-review round. A run
-checks its minimums before its first write: it runs `docks-kit --version` and
-`git --version`, and when either is older, it stops and names the tool to
-upgrade, docks-kit (`docks-kit update`) or Git. These checks cover every plan of
-the run; a yolo or ultra-yolo run runs them before any `new` and any Startup
-write. In the checkout of the docks-kit repository itself, every helper command
-and these checks run through the checkout launcher `./docks-kit`, as the gate
-row does, for the whole run; any other repository runs the installed
-`docks-kit` for the whole run. `<n>` is an issue number, optionally prefixed
-with `#`. The header strip
-is `#<n> · <status> · <title> · <url>`.
+Run `docks-kit plan <command>`. Every run needs docks-kit 0.33.34 or later and
+Git 2.45 or later. Before the first write of a run, run `docks-kit --version`
+and `git --version`. When either is older, stop and name the tool to upgrade:
+docks-kit (`docks-kit update`) or Git. These checks cover every plan of the
+run. A yolo or ultra-yolo run runs them before any `new` and any Startup write.
+In the checkout of the docks-kit repository itself, every helper command and
+these checks run through the checkout launcher `./docks-kit`, as the gate row
+does, for the whole run. Any other repository runs the installed `docks-kit`
+for the whole run.
+
+`<n>` is an issue number, optionally prefixed with `#`. The header strip is
+`#<n> · <status> · <title> · <url>`.
 
 | Command | Result on stdout |
 |---|---|
-| `new --title <t> --goal <g> [--mode <m>] [--label <name>]... [--parent <n>]` | `plan created: #<n> <url>`; assigns @me and labels plan plus drafting; with `--parent`, adds the plan as a sub-issue of `<n>`, an open plan that you own |
-| `show <n> [--body]` | Header strip, then `reviews: plan=<verdict> code=<verdict>`, then one `grant:` line (Delegated decisions, Grant check), then one `authority:` line, `authority: latest comment <id> sha256 <hex>` or `authority: none`, whose `latest comment` field names the latest trusted authority event on the plan issue itself, with the SHA-256 of its body as UTF-8 in lowercase hexadecimal, and is the only source of `Prior event:` (Ultra-yolo runs); only when a linked child grant is in force, the line ends with ` parent comment <id> sha256 <hex>` for the parent event that the child event names; a parent event that ends a child grant shows only in the `grant:` line, then one `child #<c> · <status> · <title>` line per child, then advice; with `--body`, the helper reads the plan issue twice more after its parent and comment reads, and only when those reads show the same body, owners, parent link, and trusted authority events, it sends only these metadata lines to stderr, with no advice, and the body of the first read to stdout; otherwise it exits 1 with `plan #<n> changed while show read it (<what>)` and prints nothing on stdout; the result uses the values that each request returns, and the rechecks only add refusals |
-| `export <n>` | Absolute path to `plan-<n>.md` in the scratch directory |
+| `new --title <t> --goal <g> [--mode <m>] [--label <name>]... [--parent <n>]` | `plan created: #<n> <url>`; with `--parent`, the plan becomes a sub-issue of `<n>`, an open plan that you own |
+| `show <n> [--body]` | Header strip, `reviews: plan=<verdict> code=<verdict>`, the `grant:` line (Grant check), the `authority:` line (Ultra-yolo runs), one `child #<c> · <status> · <title>` line per child, then advice. With `--body`, only the body goes to stdout, and the metadata lines go to stderr |
+| `export <n>` | Absolute path to `plan-<n>.md` in scratch |
 | `edit <n> --file <path>` | Header strip, `changed: <k> line(s)`, `-old` and `+new` lines, then advice |
 | `status <n> <status> [--reason <text>]` | `plan #<n> status: <old> -> <new>` |
 | `step <n> <id> <status>` | `plan #<n> step <id>: <old> -> <new>` |
-| `list [--status <s>]` | `<status>\t#<n>\t<title>`; open first, then closed, each in ascending number order; prints advice when it reaches 500 plans |
-| `archive <n> --pr <pr>` | `plan #<n> finished (closed by <pr-url>)`; waits up to about 60 s for GitHub to close an open plan, closes it as completed when GitHub does not, removes stale phase labels, and posts the archive record; before any write, refuses a pull request with a deviation mark of `land-confirm`, and a merge commit of other than one parent whose current land-check record has no matching confirmation, each with the `land-confirm` run that recovers it (Archive) |
-| `archive <n>` | For a parent: `plan #<n> finished (all <k> children finished)`; claims an unassigned parent before its close, and posts the archive record |
-| `retire <n> --reason <t>` | `plan #<n> retired`; closes as not planned and removes phase labels |
-| `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>`; `plan #<n> is open: <status>` when the plan is already open again; `pull request #<pr> does not close plan #<n>; nothing to reopen` when that pull request does not close the plan |
-| `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan\|code> --round <k> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue; one token of `<host>` for every call, one paginated read whose every page shows the same acting login, repository, issue URL, body, and assigned actors with their count, a final authorization read of those facts and comment `<c>`, then `gh issue create` in `<host>/<owner>/<repo>`, only as Follow-up issues item 2 says; a refusal exits 1 and creates nothing; a create that started and failed exits 3 with `the create result is unknown; do not retry` |
-| `dispositions <n> --export <file> --head <sha> --export-blob <oid> --round <K> --list` or `... --results <file>` | With `--list`: `closes: <identities>`, `row <id>: <command>` per mapped row, the run instruction, and the results header. With `--results`: `row <id>: pass` or `row <id>: fail (status <s>)`, then `<id> fixed: <rows>`, `<id> open: <rows>`, or `<id> rejected: <evidence>` per ID and rejected part; exit 0 only when none is open (Disposition gate). It runs no row; a failed input check refuses |
-| `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate of Merge without the question, in order, in one call; the reviewed export decides gatedness, and gate 6 runs the partial filing check and the replay of the gate row only for a gated plan, and the linked-issue read for both. Before `land-check`, run the full filing check of Follow-up issues, its historical condition included. For `land-confirm`, once gate 1 reads the pull request open it removes the landing files of that pull request, and it records the host, repository, default branch, head, base, and the path `question` once gate 1 holds, and the path `unattended` after gate 8; a stop with another action than `ask the merge question` removes the record, and a gate 1 stop before the open read, as on a merged pull request, leaves every landing file. Then `land-check: all gates hold; ...` (exit 0). On stderr: `land-check: gate <i> <name> failed: <reason>; <action>` with the action of Gates that differ, or `land-check: refused: <reason>; ask the merge question` (exit 1). It sends no merge |
-| `land-confirm --pr <pr> --merge <sha> --base <sha> --head <sha>` | `check <i> <name>: ok` per landing check after a merge, against the record that `land-check` wrote for that pull request, head, and base, then, after it removes the deviation mark of an earlier run and writes the confirmation `land-<pr>.confirmed` that `archive --pr` requires, `land-confirm: the landing holds (<path> path)` (exit 0) with the path of the record. On stderr, every refusal ends with `report a landing deviation and run no later step` (exit 1); a missing record or a failed check writes the deviation mark `land-<pr>.deviation` first, and a malformed flag, a Git older than 2.31, or a landing folder that cannot be found writes none; a run whose four checks hold clears that mark. A landing that holds but whose confirmation cannot be written ends with `run land-confirm again before archive` (exit 1): no deviation and no mark, and one more run can write it; when that run fails the same way, report the write failure and run no later step, as a landing gets at most two runs. The landing files sit in `docks-review` of the common git folder; it needs Git 2.31 or later |
-| `review-inputs <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> [--head <sha> --base <sha> [--prev <sha>] --instructions <folder>]` | Writes the inputs of a round for the `--repo` target into a folder named by the SHA-256 of its record, and prints its paths and the delta facts: plan, the export, its blob and local ref, and the plan diff from round k-1; code, with no fetch, the full, focus, and delta patches of the given commits, the plan copy, the plan diff from the blob of the latest plan pass with its changed sections, written only when the plan copy differs from that export (`plan diff: none (...)` otherwise), and the SHA-256 of each base-instructions file; both, `previous.md`. Git reads fetch no missing object. A code round refuses when the latest plan pass has no stored export or a malformed `Reviewed export:` line. A refusal creates no review inputs, and an identical rerun leaves the folder unchanged |
-| `round-comment <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> --inputs <folder> --block <file>... [--response <file>] [--instructions <folder>]` | Checks the inputs, the commits, the rebuilt base-instructions folder, the blocks, and the response; with the host credential pinned, reads the plan and its comments page by page and then once more, and from that last read checks the sole assignee, that the body equals the dispatched export, and, from round 2, that the response to round k-1 comes either from `--response` or from a trusted comment of its own, never both (review loop item 2); joins their exact bytes with the evidence line; reads the comment with the grammar of Disposition gate; runs the comment check; posts. Prints `round-comment: refused: <reason>` (exit 1, nothing posted), `round-comment: posted ... comment <id>` (exit 0), or `round-comment: unknown: ...` (exit 3: reconcile with the issue comments before any retry) |
-| `record <n> --repo <host>/<owner>/<repo> --phase <plan\|code> --round <k> [--file <record>] [--print]` | Builds the record comment of the pass of round `<k>` of a gated plan from the plan, its comments, and the reviewed export of the latest plan pass in the object store, with the readers of Disposition gate, and checks it as the gate reads it. Refuses a `--file` record or a record comment of the window that differs, naming the first differing line. Prints the record (`--print`), `record: posted the record of <phase> round <k> of plan #<n> as comment <id>` (exit 0, posted once as `round-comment` posts, or found in the window), `record: refused: <reason>` (exit 1, nothing posted), or `record: unknown: ...` (exit 3: reconcile with the comments before any retry) |
+| `list [--status <s>]` | `<status>\t#<n>\t<title>` per plan |
+| `archive <n> --pr <pr>` | `plan #<n> finished (closed by <pr-url>)` (Archive) |
+| `archive <n>` | For a parent: `plan #<n> finished (all <k> children finished)` (Archive) |
+| `retire <n> --reason <t>` | `plan #<n> retired`; closes the plan as not planned |
+| `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>` (Pull requests) |
+| `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan\|code> --round <k> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue (Follow-up issues) |
+| `dispositions <n> --export <file> --head <sha> --export-blob <oid> --round <K> --list` or `... --results <file>` | The rows to run, or the result per row and ID; exit 0 only when no ID is open (Disposition gate) |
+| `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate, then `land-check: all gates hold; ...` (Merge without the question) |
+| `land-confirm --pr <pr> --merge <sha> --base <sha> --head <sha>` | `check <i> <name>: ok` per check, then `land-confirm: the landing holds (<path> path)` (Merge without the question) |
+| `review-inputs <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> [--head <sha> --base <sha> [--prev <sha>] --instructions <folder>]` | The inputs folder of the round, its paths, and the delta facts (review loop, Code-review rounds) |
+| `round-comment <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> --inputs <folder> --block <file>... [--response <file>] [--instructions <folder>]` | `round-comment: posted ... comment <id>` (exit 0), `round-comment: refused: <reason>` (exit 1, nothing posted), or `round-comment: unknown: ...` (exit 3: reconcile with the issue comments before any retry) |
+| `record <n> --repo <host>/<owner>/<repo> --phase <plan\|code> --round <k> [--file <record>] [--print]` | The record comment of the pass of round `<k>` of a gated plan (Disposition gate): `record: posted ...` (exit 0), `record: refused: <reason>` (exit 1, nothing posted), or `record: unknown: ...` (exit 3: reconcile with the comments before any retry) |
 
-With `show --body`, only the body goes to stdout; all metadata lines go to stderr.
 Render a body for the user only when they name the plan and ask to see it.
 After a write, report the header strip and changed lines, not the full body.
 
-Scratch lives at `git rev-parse --git-path docks-review`, with directory mode
-0700. Export writes the body and a `.origin` sidecar containing its sha256 hex
-plus newline, with sidecar mode 0600. The digest detects staleness; it grants no
-permission. Edit validates provenance, normalizes the file, applies the freeze,
-writes the remote body, and then refreshes the sidecar. A failed remote write
-leaves the sidecar unchanged, so the same file stays valid for a retry.
-Re-export after remote changes.
-Keep scratch and machine paths out of durable records. No queue file is tool input.
+Scratch lives at `git rev-parse --git-path docks-review`. The `.origin` sidecar
+of an export detects a stale export; it grants no permission. Re-export after
+remote changes. Keep scratch and machine paths out of durable records. No queue
+file is tool input.
 
 ## Normalization, advice, and refusals
 
-Writes set the v5 marker until work starts. After that, a v5 plan keeps v5, and
-a v3 or v4 plan gets v4. Writes also set canonical heading and token case, lowercase ids with
-hyphens changed to underscores, and trimmed trailing whitespace. U+2014 becomes
-` - ` with doubled spaces collapsed. Missing or unknown Mode becomes plan-only.
-Unknown Effect and Status tokens remain in the record and produce advice. A
-literal pipe inside a table cell is written `\|`. A row that does not parse to
-eight cells is kept verbatim by `status`, and it blocks `edit` and `step`, so a
-rewrite never drops the row. Once work has started, `edit` also refuses while
-the current record holds such a row. A duplicate or unknown `##` heading blocks every body write; a retired `## Review` heading is dropped on the next write. An explicit `--mode` on `new` outranks any Mode line inside `--goal`; otherwise the last unfenced, unindented Mode line in Goal is the decision.
+Writes normalize the record. A missing or unknown Mode becomes plan-only.
+Write a literal pipe inside a table cell as `\|`.
 
-Advice prints `advice: <text>` on stdout and exits 0. It covers absolute machine
-paths, a Research section that is empty or holds only `_Not researched yet._`
-after drafting,
-defaulted Mode, unknown Effect or Status, an unfinished dependency when a step
-moves to in-flight or done, two steps that share a Files path with no Depends
-chain, an `edit` that changes Goal, Research, Steps, Acceptance, or Do not touch
-after a trusted plan pass (in a Goal that holds the yolo delegation line, the
-Mode line and that line do not count), and every non-local Effect of a step
-that is not `done` or `skipped` as an in-session permission reminder. A machine path
-points into a user or root home, a mount, a named temporary or runtime
-directory, a Windows drive, or a network share. Its advice is
-`body contains an absolute machine path: <path>`, once per distinct path.
-URL routes and portable system paths, such as `/usr/bin/env` or a bare `/tmp`,
-get no advice. `show` also advises when a plan is closed as completed while a
-step is not terminal, and names the closer. On a plan that is closed as
-completed, it also advises:
+Advice prints `advice: <text>` on stdout and exits 0. Read each advice line and
+resolve the decision that it exposes. On `split into child plans: <reason>`,
+split as Status, ownership, and frozen state says. When `show` advises
+`run archive <n> again to reopen it safely`, run that retry (Archive). GitHub
+refuses an issue or pull request body above 65,536 characters. Advice is not
+approval.
 
-- on every plan, once per linked child that is not terminal:
-  `plan is closed as completed while child #<c> is <status>; run archive <n> again to reopen it safely`;
-- on a plan whose latest trusted archive record (Archive) says
-  `Archived as parent`, once per Steps
-  row whose Done when is `child #<c> finished` while `<c>` is not a linked
-  sub-issue:
-  `plan names child #<c>, which is not linked; relink it or edit the row; run archive <n> again to reopen it safely`;
-- on such a plan, when no named child is linked and finished:
-  `plan is closed as completed but no child finished; run archive <n> again to reopen it safely`.
-
-For an issue that GitHub left
-closed with reason `REOPENED`, `show` advises
-`GitHub left this issue closed with reason REOPENED and refuses every state change; ask GitHub Support to repair it, and record step results in an issue comment until then`.
-The status of that issue stays `unreadable`. `list` advises when it reaches 500
-plans. The scope advice of a started v5 plan is in Status, ownership, and
-frozen state. `show` and `edit` advise `split into child plans: <reason>` when
-the body passes 50,000 bytes, the Steps table passes 20 rows, or the issue holds
-more than 60 comments. GitHub refuses an issue or pull request body above
-65,536 characters. When a parent event ended a child's grant and the child's Goal
-still holds a delegation line, `show` advises
-`parent #<p> comment <id> ended the grant; remove the delegation line from Goal, with no new event`
-(Authority events). Advice is not approval.
-
-Refusals exit 1. These stderr strings are exact, with angle brackets replaced:
-
-```text
-plan #<n> is owned by <login>
-plan issue changed remotely; re-read and retry
-plan issue body differs after edit
-missing export provenance: <path>.origin does not exist; run `docks-kit plan export <n>` and re-apply the edit
-unreadable export provenance: <path>.origin
-stale export: <path> was exported from a superseded body; run `docks-kit plan export <n>` and re-apply the edit
-step state is frozen once work starts: <detail>
-the disposition gate refuses this body: <reason>
-the plan body holds <count> characters; GitHub takes at most 65536 in an issue body
-plan #<n> is closed; status applies to open plans
-illegal plan status transition: <from> -> <to>
-status <status> requires a filled Research section
-illegal step status transition: <from> -> <to>
-plan #<n> is finished; reopen it before moving step <id> to <status>
-plan status is <status>; expected ongoing
-archive requires an issue and --pr
-archive requires ongoing or finished status, found <status>
-archive refused: non-terminal step <id>
-archive refused: no Steps rows parsed
-archive refused: no child of plan #<n> finished; retire the parent
-archive refused: child #<c> is <status>
-archive refused: plan #<n> has its own landing work; archive it with --pr
-duplicate step id after normalization: <id>
-Steps row <n> has <count> cells; expected 8. Escape a literal pipe as \| so the row is preserved.
-duplicate section heading: <name>
-unknown section heading: <title>; use only <the seven sections> or write it below an existing section as ### or plain text
-archive requires Code-review: pass
-pull request #<pr> merged into <base>; archive requires a merge into <nameWithOwner>:<branch>
-pull request #<pr> has no closing keyword for plan #<n> in its description; ask the owner before you add `Closes #<n>` to the merged pull request, then run archive again
-retire requires a single-line --reason
-cannot retire a <status> plan
-blocked status requires --reason as single-line text
-reserved label namespace: <label>
-parent #<n> is not an open plan
-plan #<n> uses child plans; a partial pull request is not allowed (open a child plan with new --parent <n>)
-pull request #<pr> is not merged
-GitHub has not closed plan #<n> for pull request #<pr> yet; run reopen again once it has
-plan #<n> was closed by <closer> after pull request #<pr> merged; reopen it by hand only if that close was a mistake
-plan #<n> was closed by <closer> before pull request #<pr> merged; reopen it by hand only if that close was a mistake
-plan #<n> changed during the settle wait; run reopen again
-plan #<n> changed during the settle wait; run archive again
-GitHub left plan #<n> closed with reason REOPENED and refuses every state change; ask GitHub Support to repair it
-plan #<n> lacks the plan label; add it with `gh issue edit <n> --add-label plan`
-plan #<n> closed again after the reopen; no comment was posted; run reopen again
-plan #<n> closed again after the reopen; no comment was posted; run archive again
-plan #<n> reopened, but it reads phase labels <labels> and owners <logins>; no comment was posted; <recovery>
-plan #<n> reopened, but its claim did not land; no comment was posted; <recovery>
-the reopen request of plan #<n> failed (<error>); it reads closed with phase labels <labels> and owners <logins>; no comment was posted; <recovery>
-plan #<n> reopened, but its request failed (<error>); it reads open with phase labels <labels> and owners <logins>; no comment was posted; <recovery>
-plan #<n> is open again, but its reopen comment did not post (<error>); <recovery>
-plan #<n> closed again after the reopen, but its reopen comment did not post (<error>); <recovery>
-pull request #<pr> did not land by its own merge: its merge commit is missing, is its head commit, or belongs to another pull request
-archive refused: land-confirm reported a landing deviation for pull request #<pr>; when the landing holds, run land-confirm --pr <pr> --merge <merge-commit> --base <base> --head <head> again, whose pass clears the mark, then run archive again
-archive refused: the land-check record of pull request #<pr> has no matching land-confirm confirmation; run land-confirm --pr <pr> --merge <merge-commit> --base <base> --head <head>, then run archive again
-archive refused: cannot read the landing record: <error>; repair the docks-review folder of the common git folder, then run archive again
-```
-
-GitHub call failures exit 1 and print one of these messages on stderr. `edit`,
-`status`, and `step` print their stdout result only after the write succeeds.
-
-```text
-gh <command> <subcommand> failed: <gh stderr, or exit <code>>
-gh api graphql returned errors: <message>
-```
+Refusals exit 1 with one line on stderr. The line names the cause and, where
+one exists, the recovery. Follow it. A GitHub call failure also exits 1, with a
+`gh <command> <subcommand> failed: ...` or `gh api graphql returned errors: ...`
+line.
 
 A failure can be short-lived, such as
 `GraphQL: Something went wrong while executing your query`. After such a
@@ -1751,14 +1598,10 @@ merge into the default branch closes the issue. For a partial pull request:
    `gh pr view <pr> --repo <owner/repo> --json closingIssuesReferences`. If the
    plan issue is listed, say in the merge question that the merge closes the
    issue and that you will reopen it.
-2. After the merge, run `reopen <n> --pr <pr>`. The helper waits until GitHub
-   records the close by that pull request, then waits 10 s more. One write
-   reopens the plan, claims an unassigned plan, and restores `plan:ongoing` when
-   the plan has no phase label; a second write posts the comment
-   `Reopened: partial pull request #<pr> closed this plan through its linked branch. Work continues.`.
-   When the second write fails, the helper names the comment to post. It
-   prints the status. Never
-   reopen the issue by hand right after the merge.
+2. After the merge, run `reopen <n> --pr <pr>`. It waits for the close by that
+   pull request, reopens the plan, and posts its `Reopened: ...` comment. When
+   the comment fails, it names the comment to post. Never reopen the issue by
+   hand right after the merge.
 3. Run `show <n>` again. Continue only when the status is `ongoing`.
 
 GitHub closes the issue on that merge only while the repository setting "Auto-close
@@ -1769,7 +1612,7 @@ yet. Run `reopen` once more. When it reports the same again and `show <n>`
 reads `ongoing`, the plan is still open, so continue without a reopen.
 
 GitHub can leave an issue closed with reason `REOPENED`. It then refuses every
-state change on the issue, also in the web page (DocksDocks/docks#90). Do not
+state change on the issue, also in the web page. Do not
 retry the reopen. Record the remaining step results in one issue comment,
 report the plan as stuck, and ask the repository owner to contact GitHub
 Support. After GitHub repairs the issue, continue normally.
@@ -2071,134 +1914,48 @@ two targets.
 ### Archive
 
 Run `archive <n> --pr <pr>` after the landing merge, when every step is
-terminal. `<pr>` is the landing pull request. Archive requires terminal steps
-and a trusted latest Code-review pass. It also requires proof from that pull
-request. The pull request merged into the default branch of this repository
-through its own merge: its merge commit is not its head commit, and GitHub
-associates that commit with the pull request, so an indirect merge is no proof.
-Its description carries a GitHub closing keyword for this issue. A title
-or sidebar link is not proof. A merge into another branch is not proof. Archive
-checks the merge, then the base branch, then the description, and names the
-failed check.
+terminal. `<pr>` is the landing pull request. Archive requires terminal steps,
+a trusted latest Code-review pass, and proof from that pull request: it merged
+into the default branch of this repository through its own merge, and its
+description carries a GitHub closing keyword for this issue. An indirect
+merge, a merge into another branch, and a title or sidebar link are not proof.
 For a description without the keyword, ask the repository owner before you edit
 the merged pull request. If the owner approves, add `Closes #<n>` to its
 description, then run archive again. Otherwise, stop and report.
 
 Archive `--pr` also reads the landing files of `land-check` and
-`land-confirm` (Merge without the question), right after the own-merge check
-and before its first read of the plan, which can reopen it; it needs Git 2.31
-or later to find them. It refuses a pull request for which `land-confirm`
-left a deviation mark, on any merge commit, with
-`archive refused: land-confirm reported a landing deviation for pull request #<pr>; when the landing holds, run land-confirm --pr <pr> --merge <merge-commit> --base <base> --head <head> again, whose pass clears the mark, then run archive again`.
-Run `land-confirm` again only when the landing holds: a run whose four checks
-hold removes the mark and writes the confirmation. These runs count toward the
-two runs of a landing; after the second failed run, a further run needs the
-decision of the user. When no run can hold,
+`land-confirm` (Merge without the question). When it refuses for a deviation
+mark or a missing confirmation, run `land-confirm` again only when the landing
+holds. These runs count toward the two runs of a landing; after the second
+failed run, a further run needs the decision of the user. When no run can hold,
 stop and report the deviation; only the user removes the mark.
-For a record of either path and a two-parent merge commit, the pull request's
-own, whose second parent is the head of the record, and for a merge commit of
-more than two parents, it requires the confirmation of that record and that
-commit, and refuses with
-`archive refused: the land-check record of pull request #<pr> has no matching land-confirm confirmation; run land-confirm --pr <pr> --merge <merge-commit> --base <base> --head <head>, then run archive again`
-when there is no matching `land-confirm` confirmation. A record whose head is
-not the second parent of the two-parent merge commit, the record of an earlier
-head that no later `land-check` replaced, counts as no record. A one-parent
-squash or rebase landing, which `land-confirm` cannot prove, a six-line record
-of docks-kit 0.33.33, and a landing without a record archive as before. A
-landing file that cannot be read, or a record of another form, pull request,
-or path, refuses with
-`archive refused: cannot read the landing record: <error>; repair the docks-review folder of the common git folder, then run archive again`.
 
-The plan must be `ongoing` or `finished`. GitHub can leave the plan open after
-the landing merge, for example when the repository turns off its auto-close
-setting (Pull requests). For an open plan, archive first waits up to about
-60 s for GitHub's close. When GitHub does not close the plan, archive closes it
-as completed, with the comment
-`Closed by archive: pull request #<p> merged into <branch> and closes this plan, but GitHub left the plan open.`
-and its archive record (below). Then archive removes
-the phase labels. Do not close the plan by hand. A plan that someone already
-closed as completed archives with the same proof. When archive fails after it
-closed the plan, run the same command again. This rule replaces step 3 of the
-retry steps in Normalization, advice, and refusals.
+The plan must be `ongoing` or `finished`. When GitHub leaves the plan open
+after the landing merge (Pull requests), archive closes it as completed. Do not
+close the plan by hand. When archive fails after it closed the plan, run the
+same command again. This rule replaces step 3 of the retry steps in
+Normalization, advice, and refusals.
 
 A child is terminal when it is closed as completed (`finished`), as not planned
-(`retired`), or as a duplicate. Archive, with or without `--pr`, refuses a plan
-that has a child that is not terminal, such as an open child, with
-`archive refused: child #<c> is <status>`. Archive a parent with `archive <n>`,
-without `--pr`, when every child is terminal, at least one child is finished,
-and every parent step is terminal. When no child finished, archive refuses with
-`archive refused: no child of plan #<n> finished; retire the parent`. The parent
-must be `ongoing` or `finished`. It needs no pull request and no code review.
-It closes an open parent as completed, removes the phase labels, and prints
-`plan #<n> finished (all <k> children finished)`, where `<k>` counts every
-child. On a plan without children, `archive` without `--pr` refuses. On a plan
-with children that is not a parent (Record and mode), it refuses with
-`archive refused: plan #<n> has its own landing work; archive it with --pr`.
+(`retired`), or as a duplicate. Archive refuses a plan with a child that is not
+terminal. Archive a parent with `archive <n>`, without `--pr`, when every child
+is terminal, at least one child is finished, and every parent step is terminal.
+It needs no pull request and no code review. When no child finished, retire the
+parent. A plan with children that is not a parent (Record and mode) archives
+with `--pr`.
 
-Archive posts an archive record as the acting owner. A parent archive posts
-`Archived as parent: children #<a>, #<b>`, in child order, as the comment of its
-close, or alone when the parent was already closed. An `archive --pr` posts
-`Archived with landing pull request #<p>`. When archive closed the plan itself,
-the record is the last line of its close comment, after a blank line; when
-GitHub already closed the plan, archive posts the record as a comment alone.
-`archive <n>` claims an unassigned parent before its close, so its record is
-trusted for the check after the close. That claim refuses a foreign assignee
-with `plan #<n> is owned by <login>` before it writes. An `archive --pr` plan always has one
-assignee, because it needs a trusted code-review pass. Archive skips a record,
-or the `--pr` close comment, only when an identical trusted one comes after the
-latest trusted `Reopened: ...` comment. The record is trusted as
-a review comment is (Phases and review comments), the latest trusted record
-wins, and a later trusted `Reopened: ...` comment ends it. Parent recovery below applies
-only when the latest trusted record says `Archived as parent`. A plan with a
-landing record or no record gets only the open-child rule.
+Archive posts an archive record as the acting owner:
+`Archived as parent: children #<a>, #<b>` or
+`Archived with landing pull request #<p>`. The record is trusted as a review
+comment is (Phases and review comments). The latest trusted record wins, and a
+later trusted `Reopened: ...` comment ends it.
 
-After its own close, archive compares the plan with its read before the close.
-Open work is a child that is not terminal. On a parent archive record, open
-work is also a child added since that read, a child of that read that is no
-longer linked, and child rows that named a finished child before the close and
-name none after it. A state that existed before the close does not count. On open work,
-archive waits for the close to settle, reads the plan again, and reopens it
-through the same path as `reopen`, with the comment
-`Reopened: child #<c> changed while plan #<n> closed; work continues.` Then it
-refuses with `archive refused: child #<c> is <status>`, where `<status>` is
-`unlinked` for a child that is not linked. A close with reason `REOPENED`
-stops it as it stops `reopen` (Pull requests). When the plan changed during
-the wait, archive refuses with
-`plan #<n> changed during the settle wait; run archive again`. When the read
-of the children after the close fails, archive exits 1 with the GitHub call
-failure.
-
-A retry of `archive <n>` or `archive <n> --pr` on a plan that is closed as
-completed does the same safe reopen for the open work that `show` advises on:
-a child that is not terminal on every plan, and on a parent archive record also
-a named child that is not linked or no finished named child. The `--pr` retry checks this
-right after the not-merged, own-merge, and landing-confirmation refusals, before its other refusals. Run the retry
-when `show` advises it (Normalization, advice, and refusals). Each safe reopen,
-by `reopen` or by `archive`, reads the plan right before its write and refuses
-a change since the settle read: the close, the body, the labels, or the owners.
-It adds `plan:ongoing` only when the plan has no phase label, and it never
-replaces the label set. After the reopen, it reads the plan again, before the
-comment. When that read shows a closed plan, someone closed it after the
-write, and it refuses with
-`plan #<n> closed again after the reopen; no comment was posted; run reopen again`
-or the same text with `run archive again`, after the command that ran. The
-rerun reads the new close and decides again: `reopen` reopens after a new close
-by the same pull request and refuses a close by another closer, and `archive`
-reopens a plan closed as completed with open work and refuses a retired plan.
-The comment is posted only when that read shows an open plan with the `plan`
-label, exactly the expected phase label (the one phase label before the
-reopen, or `plan:ongoing`), and the acting login as its single owner.
-Otherwise the helper refuses with
-`plan #<n> reopened, but it reads phase labels <labels> and owners <logins>; no comment was posted; <recovery>`
-and prints no status. The recovery names, in order, the repairs that block the
-comment: another owner to settle by hand, the `plan` label to add, and
-`status <n> <status>` (with `--reason <reason>` for `blocked`) to set the
-phase label and the claim; then the comment to post as the owner. When the
-comment posts, the helper prints the status of that read, such as
-`reopened: blocked`.
-Known limit: a phase label that someone else adds around the write can leave
-two phase labels. The refusal reports it, and `status` repairs it. The write
-removes no label, so no label is lost.
+When open work appears while archive closes the plan, archive reopens the plan
+and refuses. On a plan that is closed as completed with open work, rerun
+archive when `show` advises it (Normalization, advice, and refusals): the rerun
+reopens the plan safely. When a reopen refusal names a recovery, follow it in
+order. A phase label that someone else adds during the write can leave two
+phase labels; `status` repairs it.
 
 ### Teardown
 

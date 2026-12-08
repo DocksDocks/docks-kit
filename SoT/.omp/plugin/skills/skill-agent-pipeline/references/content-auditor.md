@@ -127,11 +127,7 @@ Then a roll-up line — total claims checked / total drift / total skill `line-a
 
 | Gotcha | Fix |
 |---|---|
-| Reporting a skill CLEAN after reading 3 of 40 refs | State claims-checked; CLEAN requires every checkable claim opened |
-| Treating `metadata.updated`="today" or a matching `content_hash` as accuracy | They prove the text changed, not that it matches source — re-verify regardless |
 | Bucketing a heuristic ("prefer early return") as `drifted-description` | Mark it `unverifiable` — only source-anchored assertions get a drift verdict |
-| Auditing a legacy `.claude/agents/*.md` as a live agent | omp does not load it; Phase 1 routes it to `agent-first-setup` (`convert-agent`); audit `.omp/agents/*.md` only |
-| Reading git history to judge staleness | Pre-baseline drift predates every diff — judge against current source only |
 | Using `git blame` output as proof that a rule is accurate | Git history shows where a rule came from (prompt-style provenance), never whether it matches source |
 | Deleting every caps `NEVER` in a sweep | Keep-list items stay; each finding needs a pattern, a reason, and a proposed rewrite, and a removal needs a baseline check |
 

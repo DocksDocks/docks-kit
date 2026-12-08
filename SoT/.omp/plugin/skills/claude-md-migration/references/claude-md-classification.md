@@ -9,10 +9,9 @@
 - [Legacy locations — `./CLAUDE.md` and `./.claude/CLAUDE.md`](#legacy-locations-claudemd-and-claudeclaudemd)
 - [Nested legacy files — `<dir>/CLAUDE.md` and `<dir>/.claude/CLAUDE.md`](#nested-legacy-files-dirclaudemd-and-dirclaudeclaudemd)
 - [What about personal and user-level files?](#what-about-personal-and-user-level-files)
-- [Verification heuristic for the proposed split](#verification-heuristic-for-the-proposed-split)
-- [Sources](#sources)
+- [Duplication tripwire for the proposed split](#duplication-tripwire-for-the-proposed-split)
 
-omp loads one project context file per folder depth, and `AGENTS.md` comes before `CLAUDE.md` at one depth. A `CLAUDE.md` next to an `AGENTS.md` is ignored, and a `.claude/CLAUDE.md` in the session folder loads in place of the `AGENTS.md` of that folder. The migration moves the content of each legacy file into `AGENTS.md` at the same depth and deletes the legacy file:
+The migration moves the content of each legacy file into `AGENTS.md` at the same depth and deletes the legacy file:
 
 - **GENERIC** → moves to `AGENTS.md`; for a nested file, to `<dir>/AGENTS.md`
 - **CLAUDE-SPECIFIC** → the user decides, one section at a time with the omp `ask` tool: drop it, or keep it in the same `AGENTS.md` as the generic sections
@@ -95,7 +94,7 @@ A section can hold generic content and Claude-specific content (typical case: a 
 
 ## Legacy locations — `./CLAUDE.md` and `./.claude/CLAUDE.md`
 
-A root legacy file can be at `./CLAUDE.md`, `./.claude/CLAUDE.md`, or both. omp keeps one project file per depth. Next to a root `AGENTS.md`, omp ignores `./CLAUDE.md`. When a session starts at the root, `./.claude/CLAUDE.md` loads in place of the root `AGENTS.md`. Thus:
+A root legacy file can be at `./CLAUDE.md`, `./.claude/CLAUDE.md`, or both:
 
 - **Detect both.** Classify each one that exists. If both exist, classify the union, so that `AGENTS.md` gets no duplicate or contradicting rule.
 - **Delete both** after their content is written to `AGENTS.md`. Delete last, never first.
@@ -103,32 +102,16 @@ A root legacy file can be at `./CLAUDE.md`, `./.claude/CLAUDE.md`, or both. omp 
 
 ## Nested legacy files — `<dir>/CLAUDE.md` and `<dir>/.claude/CLAUDE.md`
 
-A nested `<dir>/CLAUDE.md` next to `<dir>/AGENTS.md` is ignored by omp. Alone at its depth, it loads. A `<dir>/.claude/CLAUDE.md` loads only when a session starts in `<dir>`, and then in place of `<dir>/AGENTS.md`. Classify a nested file with the same signs, and keep its folder scope: its content goes to `<dir>/AGENTS.md`. The root routing row for that node belongs to `context-tree`; the skill reports that hand-off.
-
-| Content | Destination | Write rule |
-|---|---|---|
-| Stub (`@AGENTS.md` / `@../AGENTS.md` only) | none | `DELETE` (cleanup) |
-| GENERIC | `<dir>/AGENTS.md` | create if missing; else append a `## Migrated from <dir>/CLAUDE.md` section; never overwrite |
-| CLAUDE-SPECIFIC, kept by the user | `<dir>/AGENTS.md` | same as GENERIC |
-| CLAUDE-SPECIFIC, dropped by the user | none | named in the report |
-
-For `<dir>/.claude/CLAUDE.md`, `<dir>` is the parent of `.claude/`. If `CLAUDE.md` and `.claude/CLAUDE.md` both exist in one folder, classify their union, as at the root. Classify files in different folders separately. Never move nested content to the root `AGENTS.md`: the root file loads in every session.
+Classify a nested file with the same signs, and keep its folder scope: its content goes to `<dir>/AGENTS.md`, never to the root `AGENTS.md`, which loads in every session. For `<dir>/.claude/CLAUDE.md`, `<dir>` is the parent of `.claude/`. If `CLAUDE.md` and `.claude/CLAUDE.md` both exist in one folder, classify their union, as at the root. Classify files in different folders separately. The root routing row for that node belongs to `context-tree`; the skill reports that hand-off.
 
 ## What about personal and user-level files?
 
 This skill migrates **project** context files only.
 
-- `CLAUDE.local.md` (any depth) is personal and usually gitignored. omp does not load it. Report it and do not touch it. For personal context in omp, the user can add its name to the `contextFiles.extra` setting, or move the content to `~/.omp/agent/AGENTS.md`.
+- `CLAUDE.local.md` (any depth) is personal. Report it and do not touch it.
 - `~/.claude/CLAUDE.md` and managed-policy files are out of scope. They often hold personal or organization settings that do not belong in the project repository.
 
-## Verification heuristic for the proposed split
+## Duplication tripwire for the proposed split
 
-The primary check is **per-section presence** (the same contract as the Anti-Hallucination block of the skill): after the move, every `^#{1,3}` section of each non-stub legacy file, root and nested, must appear in its approved destination (`AGENTS.md` or `<dir>/AGENTS.md`). A missing section that the user did not drop means content loss: STOP and restore from the Step 5 backup. Pair it with a **net-shrink tripwire**: per legacy file, the moved lines must be at least the source lines minus the dropped import line and the lines of each section that the user dropped. A byte or line percentage floor is NOT the loss check: added headings hide a dropped section.
+The loss check is the per-section presence check of Step 6 of the skill. Add a duplication tripwire: if the moved lines exceed the source by more than ~15%, STOP and check whether a section landed twice (for example from the union of `CLAUDE.md` and `.claude/CLAUDE.md`). The tolerance covers new headings, blank-line changes, and small heading changes.
 
-Secondary duplication tripwire only: if the moved lines exceed the source by more than ~15%, STOP and check whether a section landed twice (for example from the union of `CLAUDE.md` and `.claude/CLAUDE.md`). The tolerance covers new headings, blank-line changes, and small heading changes.
-
-## Sources
-
-- omp docs, `context-files.md`: the providers table (standalone `AGENTS.md` and `CLAUDE.md` at priority 10 by an ancestor walk; `.claude/CLAUDE.md` at priority 80 only in the session folder), the load order and shadowing rules (one project file per folder depth), `@` imports (up to five hops), and `contextFiles.extra` for extra file names. No default loader reads `CLAUDE.local.md`.
-- omp docs, `skills.md` and `task-agent-discovery.md`: project skills in `.agents/skills/`, project agents in `.omp/agents/`, and `.claude/settings.json` as a project settings source. These facts are why the `.claude/` entries are report items for agent-first-setup.
-- <https://code.claude.com/docs/en/settings>: the `.claude/` folder, plugin and marketplace, and tool and permission primitives behind the signs of Claude-specific content.

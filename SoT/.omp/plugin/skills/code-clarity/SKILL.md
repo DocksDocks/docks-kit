@@ -4,8 +4,8 @@ description: "Use when code is hard to understand without narration; improving n
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-03"
-  content_hash: "a0c3c85d5dc1554d441b085e4dced1bf7dc86149beabf13b2ed8ad10440d9486"
+  updated: "2026-12-08"
+  content_hash: "e20ee27316a87c15f1c0dae392a7c6ceca1ee9bf475727ccacd43b889aa8d422"
 ---
 
 # Code Clarity
@@ -133,7 +133,7 @@ Use the project's existing test style. Keep fixtures at the semantic level the
 test needs: a helper named `active_worker` is useful; a generic builder with 14
 optional setters usually hides the scenario. Assert outputs, persisted state,
 or externally visible effects. A mock-call assertion alone does not explain
-the behavior it protects.
+the behavior it protects. Route a behavior that needs a new test to `tests`.
 
 ## BAD / GOOD transformations
 
@@ -181,17 +181,6 @@ Use a narrow-to-broad ladder:
 
 Success is fewer places where a maintainer must guess, not fewer comments,
 shorter files, more abstractions, or a higher raw test count.
-
-## Companion routing
-
-- `refactor`: dead code, duplication, modernization, and structural SOLID work.
-- `code-review`: bugs, security, performance, and general maintainability findings.
-- `code-guardrails`: lint rule setup and one mapped source for constants and values.
-- `type-safety-discipline`: identifier types, external parsing, tagged unions,
-  exhaustiveness, and justified classes/newtypes.
-- `tests`: a behavior needs a test, test-first on request or for code that exists.
-- `solid`: a demonstrated mixed change axis, fat Interface, growing dispatch,
-  or concrete dependency needs a structural pattern.
 
 ## Report a problem with this skill
 

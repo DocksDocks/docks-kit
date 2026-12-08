@@ -1,6 +1,6 @@
 # Source of the vendored bundled agents
 
-These files are byte-for-byte copies from Oh My Pi (omp), tag `v19.4.5`. omp compiles the two agent files into its binary as the bundled agents `reviewer` and `security-reviewer`. The three files of tag `v19.4.5` are byte-for-byte the same as those of tag `v19.4.1`.
+These files are byte-for-byte copies from Oh My Pi (omp), tag `v19.4.5`. omp compiles the two agent files into its binary as the bundled agents `reviewer` and `security-reviewer`.
 
 | File | Source |
 |---|---|

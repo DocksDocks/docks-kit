@@ -2,8 +2,7 @@
 
 The manager may choose the `delta` mode for a re-review after a repair. Use
 this mode only when the dispatch names it. A delta round reviews the repair and
-the parts of the plan that the repair can affect, because earlier rounds
-reviewed the rest of the plan.
+the parts of the plan that the repair can affect.
 
 ## Input
 
@@ -40,9 +39,8 @@ full review and use the full heading.
    false is not unchanged Research for this duty: duty 2 covers it. This limit
    covers only a new finding: an open finding of the previous round, a
    `research_gap` included, stays under duty 1 until the repair resolves it.
-   Write each other observation in the `Notes:` list, never a `security_risk`
-   finding, and without a finding kind after `Note:`, so that the manager does
-   not take it for a graded note.
+   Write each other observation in the `Notes:` list, never as a
+   `security_risk` finding, and without a finding kind after `Note:`.
 4. Do not repeat a finding that the manager rejected with evidence. Mark it
    `rejected`.
 
@@ -72,5 +70,5 @@ Notes:
 
 Write one previous-findings line for each finding of the previous round, where
 `<k>` is that round's number and `<locator>` is the locator of that finding.
-The other output rules of `SKILL.md` (Output Format) apply. That includes the
+The other rules of the Output Format of `SKILL.md` apply, also to the
 `Notes:` list.

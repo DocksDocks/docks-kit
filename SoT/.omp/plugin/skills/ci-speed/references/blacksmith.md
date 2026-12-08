@@ -21,7 +21,7 @@ Read this file when a continuous integration (CI) workflow uses Blacksmith runne
 
 ## What it is
 
-Blacksmith runs each GitHub Actions job in an ephemeral micro virtual machine (microVM) on bare-metal servers. Each runner registers with GitHub as a just-in-time self-hosted runner, so GitHub rules for self-hosted runners apply. The Linux images match GitHub's `actions/runner-images`. The Windows image ships Visual Studio Build Tools, not the full Visual Studio application. Sources: https://docs.blacksmith.sh/blacksmith-runners/overview, https://docs.blacksmith.sh/blacksmith-administration/github-app
+Blacksmith runs each GitHub Actions job in an ephemeral micro virtual machine (microVM) on bare-metal servers. Each runner registers with GitHub as a just-in-time self-hosted runner, so GitHub rules for self-hosted runners apply. The Linux images match GitHub's `actions/runner-images`. The Windows image ships Visual Studio Build Tools, not the full Visual Studio application ([overview](https://docs.blacksmith.sh/blacksmith-runners/overview)).
 
 ## Onboarding
 
@@ -33,7 +33,7 @@ Blacksmith runs each GitHub Actions job in an ephemeral micro virtual machine (m
 6. Warning: by default a pull request job can commit a sticky disk, which allows cache poisoning. Turn on Branch Protection (Settings) before you use sticky disks, the Docker builder, or the git mirror. Keep "Branch Protected Caches" on, so each cache entry stays scoped to its branch (https://docs.blacksmith.sh/blacksmith-caching/dependencies-sticky-disks, https://docs.blacksmith.sh/blacksmith-caching/dependencies-actions).
 7. Warning: in a public repository, a fork pull request runs its own copy of the workflow file, so it can ask for a `blacksmith-` label. GitHub advises against self-hosted runners in public repositories (https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners). In a public repository, require approval for all external contributors in Settings > Actions > General (https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository). Keep both protections of step 6 on.
 
-Read the app permissions page before you approve the vendor (https://docs.blacksmith.sh/blacksmith-administration/github-app). Running jobs needs only the organization permission for self-hosted runners and webhook events. The app also asks for write access: Actions (cancel and re-dispatch runs), Contents, Workflows, and Pull requests (Migration Wizard and [code]smith), and Checks ([code]smith). It asks for no secrets, variables, environments, or administration permission. Sources: https://docs.blacksmith.sh/introduction/quickstart, https://docs.blacksmith.sh/blacksmith-administration/network-allowlisting
+Read the app permissions page before you approve the vendor (https://docs.blacksmith.sh/blacksmith-administration/github-app). Running jobs needs only the organization permission for self-hosted runners and webhook events. The app also asks for write access: Actions (cancel and re-dispatch runs), Contents, Workflows, and Pull requests (Migration Wizard and [code]smith), and Checks ([code]smith). It asks for no secrets, variables, environments, or administration permission.
 
 ## Labels and sizing
 
@@ -67,11 +67,9 @@ Label format: `blacksmith-<N>vcpu-<os>-<version>[-arm]`, where `<N>` is the virt
 - Blacksmith docs show older majors of `actions/cache` and `actions/setup-node`. For a newer major, run `gh cache list -R OWNER/REPO --key <key-prefix>` after one Blacksmith run. An entry from that run means the cache went to GitHub.
 - Other actions can branch on `RUNNER_ENVIRONMENT` like `setup-uv`. Search the source of each third-party action for `RUNNER_ENVIRONMENT`. Print `echo "$RUNNER_ENVIRONMENT"` in one job to see the value.
 
-Sources: https://docs.blacksmith.sh/blacksmith-caching/dependencies-actions, https://github.com/useblacksmith/cache, https://docs.blacksmith.sh/blacksmith-caching/go-build-caching, https://docs.blacksmith.sh/blacksmith-caching/turborepo-build-caching, https://docs.blacksmith.sh/blacksmith-caching/bazel-build-caching, https://docs.blacksmith.sh/blacksmith-caching/docker-container-caching, https://github.com/astral-sh/setup-uv/blob/main/src/utils/inputs.ts
-
 ## Docker builds
 
-Replace the two Docker steps. Remove `cache-from` and `cache-to` (https://docs.blacksmith.sh/blacksmith-caching/docker-builds). Before you copy the snippet, read the highest release tag of each action: `git ls-remote --tags --refs https://github.com/<owner>/<repo> | sed 's|.*/||' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1`.
+Replace the two Docker steps. Remove `cache-from` and `cache-to` (https://docs.blacksmith.sh/blacksmith-caching/docker-builds). Before you copy the snippet, read the highest release tag of each action with the `git ls-remote` command in SKILL.md, section BAD / GOOD.
 
 ```yaml
 - uses: useblacksmith/setup-docker-builder@v2   # replaces docker/setup-buildx-action
@@ -92,7 +90,7 @@ Replace the two Docker steps. Remove `cache-from` and `cache-to` (https://docs.b
 
 ## Sticky disks and checkout
 
-`useblacksmith/stickydisk` (beta; verify: https://github.com/useblacksmith/stickydisk) mounts a disk snapshot per `key` at `path`. It commits the snapshot after the job. Sources: https://github.com/useblacksmith/stickydisk, https://docs.blacksmith.sh/blacksmith-caching/dependencies-sticky-disks
+`useblacksmith/stickydisk` (beta; verify: https://github.com/useblacksmith/stickydisk) mounts a disk snapshot per `key` at `path`. It commits the snapshot after the job.
 
 - Each job gets its own clone of the disk. Two jobs never share a live disk.
 - The docs and the README state different per-job disk limits. Plan for the lower limit.
@@ -101,7 +99,7 @@ Replace the two Docker steps. Remove `cache-from` and `cache-to` (https://docs.b
 - Delete a disk with `useblacksmith/stickydisk-delete`, the dashboard, or `blacksmith stickydisk`.
 - Idle disks expire. Storage is billed. Read the rate on https://www.blacksmith.sh/pricing. Read the use with `blacksmith usage storage`.
 
-`useblacksmith/checkout` (beta; verify: https://github.com/useblacksmith/checkout) is a fork of `actions/checkout`. It keeps a bare mirror of the repository on a sticky disk. It falls back to a normal clone on any failure. It forks an older upstream line, so compare its inputs with `actions/checkout` before the swap. A small shallow clone can gain nothing. The Colocated Git proxy (Settings > Caching) needs no workflow change. Sources: https://github.com/useblacksmith/checkout, https://docs.blacksmith.sh/blacksmith-caching/git-checkout-caching
+`useblacksmith/checkout` (beta; verify: https://github.com/useblacksmith/checkout) is a fork of `actions/checkout`. It keeps a bare mirror of the repository on a sticky disk. It falls back to a normal clone on any failure. It forks an older upstream line, so compare its inputs with `actions/checkout` before the swap. A small shallow clone can gain nothing. The Colocated Git proxy (Settings > Caching) needs no workflow change.
 
 ## Observability
 
@@ -133,10 +131,10 @@ Replace the two Docker steps. Remove `cache-from` and `cache-to` (https://docs.b
 
 ## Cost
 
-- Read the rates on https://www.blacksmith.sh/pricing and https://docs.github.com/en/billing/reference/actions-runner-pricing. Blacksmith lists per-minute rates, for example $0.004 a minute for 2-vCPU Ubuntu x64. Its docs do not state the rounding. Checklane's comparison lists Blacksmith as billed by the minute ([compare](https://checklane.sh/compare/blacksmith)). Confirm the rounding with Blacksmith before you compare short jobs.
-- Free tier: 3,000 x64 2-vCPU minutes a month per organization. Larger sizes use them faster in proportion to vCPUs. Other platforms use them at a conversion rate: 1 arm64 2-vCPU minute = 0.625, 1 Windows 2-vCPU minute = 2, and 1 macOS 6-vCPU minute = 20 x64 2-vCPU minutes ([FAQ](https://docs.blacksmith.sh/blacksmith-runners/overview)).
+- Read the rates on https://www.blacksmith.sh/pricing and https://docs.github.com/en/billing/reference/actions-runner-pricing. Blacksmith lists per-minute rates, and its docs do not state the rounding. Confirm the rounding with Blacksmith before you compare short jobs.
+- Read the free tier and the conversion rates of other platforms in the [FAQ](https://docs.blacksmith.sh/blacksmith-runners/overview). Larger sizes use the free minutes faster.
 - Compare cost per job, not rate alone, and do not trust a headline savings claim. Cost per job is the rate times the billed job minutes that you measure on each runner. A larger size has a higher rate, so it saves money only when it cuts the minutes by a larger factor.
-- For private Linux x64 jobs, compare with Checklane on the same jobs ([checklane.md](checklane.md#cost)). The [RunnersBench evidence](checklane.md#evidence-from-runnersbench) has only 3 samples per runner. It does not choose a winner.
+- For private Linux x64 jobs, compare with Checklane on the same jobs ([checklane.md](checklane.md#cost)).
 - GitHub lists self-hosted runner use as free, and Blacksmith jobs run as self-hosted runners. Read the GitHub billing page again before you compare, because terms change: https://docs.github.com/en/billing/concepts/product-billing/github-actions
 - Flex scheduling (`;scheduling=flex` after the label) costs 40% less, but a job can wait up to 24 hours to start ([flex](https://docs.blacksmith.sh/blacksmith-runners/flex-scheduling)). Never use it for a required check.
 - Read Blacksmith minutes and estimated cost with `blacksmith usage --since 30d`: https://docs.blacksmith.sh/blacksmith-cli/usage
@@ -153,5 +151,3 @@ Replace the two Docker steps. Remove `cache-from` and `cache-to` (https://docs.b
 | RunsOn | https://runs-on.com/ | Runs in your own Amazon Web Services (AWS) account |
 | WarpBuild | https://www.warpbuild.com/docs/ci/what-is-warpbuild | Hosted, or in your own cloud account |
 | actions-runner-controller | https://docs.github.com/en/actions/concepts/runners/actions-runner-controller | Kubernetes operator. You own capacity, images, and security |
-
-BuildJet is not an alternative: it shut down (https://buildjet.com/for-github-actions/blog/we-are-shutting-down).

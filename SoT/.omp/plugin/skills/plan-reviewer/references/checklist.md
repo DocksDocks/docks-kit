@@ -39,8 +39,7 @@ the kind that fits the defect.
   and it names the observable result. A test file that starts the real surface
   and checks its output counts. A unit-test command that only calls internal
   functions does not. A change to prose, a skill text, or a reviewer prompt
-  alone has no driven surface, so it needs no such row. The plan contract
-  (Steps, acceptance, and effects) states it. (`goal_fit`)
+  alone has no driven surface, so it needs no such row. (`goal_fit`)
 - Each command runs as written in the stated environment. The binary, the
   flags, the paths, the working directory, and the runtime exist where the plan
   runs the command, and the expected result is what the command prints or
@@ -100,9 +99,8 @@ the kind that fits the defect.
 - The plan keeps the invariants of the plan contract, which is
   `plan-manager/references/plan-contract.md` in this plugin. Read the contract
   when a step touches one of these areas. (`security_risk` or `goal_fit`)
-  - Ownership: the issue is the canonical plan record, a write refuses a
-    foreign assignee, and the manager owns plan edits, review publication, and
-    lifecycle changes.
+  - Ownership: the issue is the canonical plan record, and the manager owns
+    plan edits, review publication, and lifecycle changes.
   - Publication safety: no secret, credential location, private data, or
     sensitive finding becomes public without the confirmation that the contract
     requires, and machine paths stay out of durable records.

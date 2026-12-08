@@ -9,7 +9,6 @@ The installed `effect` package carries the style rules for its version. The proj
 - [Sources to trust](#sources-to-trust)
 - [Sources to avoid](#sources-to-avoid)
 - [Feedback loop](#feedback-loop)
-- [Official skills](#official-skills)
 
 ## AGENTS.md block
 
@@ -81,13 +80,3 @@ curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/<branch>/package.json | 
 4. **Language Server Protocol (LSP).** A harness with LSP support can start `effect-tsgo tsc --lsp --stdio` for live diagnostics and quick fixes. To confirm it, open a file with a floating Effect and look for `floatingEffect`.
 
 By default, suggestions and messages print in the type check output (`includeSuggestionsInTsc`). They steer the agent, but they do not fail the check.
-
-## Official skills
-
-The Effect team publishes agent skills in https://github.com/Effect-TS/skills (MIT license). Its `effect-ts` skill sets up a repository: it adds an `AGENTS.md` block that points at `node_modules/effect/AGENTS.md` and `node_modules/effect/src`. To install the skills, use the command in the README of that repository. This docks skill uses the same approach. It adds the diagnostics gate, the test gate, and the table of names that do not exist in Effect 4.
-
-## Sources
-
-- https://github.com/Effect-TS/skills/blob/main/skills/effect-ts/SKILL.md
-- https://github.com/Effect-TS/tsgo: `diagnostics` formats, LSP command, `includeSuggestionsInTsc`, exit options
-- https://effect.website/blog/the-one-weird-git-trick-that-makes-coding-agents-more-effect-ive

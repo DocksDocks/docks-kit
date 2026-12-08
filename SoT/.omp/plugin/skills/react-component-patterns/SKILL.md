@@ -9,8 +9,8 @@ paths:
   - "**/*.js"
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-20"
-  content_hash: "78913b03e650651e4a0419221e503c66519405b4429ddd0d090d4ff025a84d5a"
+  updated: "2026-12-08"
+  content_hash: "f70a1873dd7bc94861d70ad438237f39144c10d4bfe14b9b09ead6bb3048f57a"
 ---
 
 # React Component Patterns
@@ -34,7 +34,7 @@ Inventory before invention. Search the repository's components, exports, registr
 </constraint>
 
 <constraint>
-React 19 made `ref` a regular prop on function components — `forwardRef` is no longer needed for new code (slated for deprecation per the React 19 release notes). Wrapping a component in `forwardRef` "for the future" adds noise and breaks devtools display names.
+React 19 made `ref` a regular prop on function components, so new code does not need `forwardRef`. Wrapping a component in `forwardRef` "for the future" adds noise and breaks devtools display names.
 </constraint>
 
 <constraint>
@@ -53,7 +53,7 @@ const filtered = useMemo(() => items.filter(p), [items])
 // or, if cheap: const filtered = items.filter(p)
 ```
 
-This is the single home of the derived-state example. The full anti-pattern → replacement table for effects lives in [`references/effects.md`](references/effects.md).
+The full anti-pattern → replacement table for effects is in [`references/effects.md`](references/effects.md).
 
 ## Decision Tree
 
@@ -91,15 +91,7 @@ This is the single home of the derived-state example. The full anti-pattern → 
 | Compound components with no shared state | Children-as-prop with discriminated `kind` | `composition.md` |
 | `cva` for 2 variants | `clsx` ternary — `cva` earns its keep at 5+ variants | `composition.md` |
 | Server Component forwards Client-Component data (icons, `onSelect`) as a prop | Client owns the import; Server forwards only plain data, JSX, Server Functions, or unchanged `"use client"` exports | `rsc-boundary.md` |
-| Rebuilding a primitive already exported by the repository or registry | Inventory first; extend the existing shadcn/ui, Base UI, Radix, or project-local primitive | SKILL.md constraint (Inventory before invention) |
-| Migrating an established Radix/ARIA/non-shadcn system just to use the default | Preserve the repository convention; migrate only when explicitly requested | SKILL.md constraint (Inventory before invention) |
 | Add `"use client"` to the shared file and leave the Server-Component import | Remove the Server-side import; the Server Component has no business with that data | `rsc-boundary.md` |
-
-## When to Load Each Reference
-
-- **`references/effects.md`** — the long-form effect policy: the 3 acceptable categories (DOM subscription, external system sync, debounced async), full anti-pattern → replacement table, concrete `useSyncExternalStore` and debounced-value implementations, gotchas around `set-state-in-effect`, `useEffectEvent`, and Strict Mode double-invocation.
-- **`references/composition.md`** — the long-form composition guide: full code for all 6 patterns (compound, slot/`asChild`, polymorphic, headless, provider+hook, cva variants), React 19 ref-as-prop migration, and a Common Traps table.
-- **`references/rsc-boundary.md`** — the long-form Next.js Server↔Client serialization guide: serializable-types table (paraphrased from the React docs, with local-guidance rows marked), the NAV_GROUPS-style extraction trap with BAD/GOOD code, the three valid sharing patterns (client-only module, plain-data projection, children slot), decision tree for `"use client"` placement, and gotchas around `"use client"` contagion direction and JSX-element vs component-reference confusion.
 
 ## Companion Skills
 

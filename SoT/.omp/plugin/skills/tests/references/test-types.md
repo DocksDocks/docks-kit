@@ -9,7 +9,6 @@ Use this file in Step 2, when you choose the kind of test for each inventory ite
 - [Property tests](#property-tests)
 - [Differential tests](#differential-tests)
 - [Flaky tests: rule for agents](#flaky-tests-rule-for-agents)
-- [Sources](#sources)
 
 ## Choose a test type
 
@@ -20,7 +19,7 @@ Use this file in Step 2, when you choose the kind of test for each inventory ite
 | A change replaces an implementation and must keep its behavior: a refactor, a port, a rewrite, a dependency swap | Differential test |
 | One input and one output define the behavior | Example-based unit test (Steps 3 and 4) |
 
-Use the test framework and the libraries that the project already has. If the project has no property library or browser driver, ask the user before you add one. The first constraint of this skill forbids a new framework as a side effect.
+Use the test framework and the libraries that the project already has. If the project has no property library or browser driver, ask the user before you add one.
 
 ## End-to-end tests
 
@@ -107,11 +106,3 @@ Do not add a retry flag, a sleep, or a skip to get a pass. This includes runner 
 | Async race | It fails on a slow machine: a missing `await` or a fixed wait | Wait for the condition |
 
 CI retries and quarantine are a policy for the people who own CI. A quarantined test needs an owner and an end date. The `ci-speed` skill describes this policy in `references/tests.md`, section Flaky tests. An agent does not set up a retry or a quarantine to get a pass.
-
-## Sources
-
-- fast-check: https://fast-check.dev/docs/introduction/, https://fast-check.dev/docs/tutorials/quick-start/read-test-reports/
-- Hypothesis: https://hypothesis.readthedocs.io/en/latest/reference/api.html, https://hypothesis.readthedocs.io/en/latest/tutorial/replaying-failures.html
-- proptest: https://proptest-rs.github.io/proptest/intro.html, https://proptest-rs.github.io/proptest/proptest/failure-persistence.html
-- Playwright: https://playwright.dev/docs/actionability, https://playwright.dev/docs/test-assertions, https://playwright.dev/docs/trace-viewer, https://playwright.dev/docs/test-retries
-- Runners: https://nexte.st/docs/features/retries/, https://pytest-rerunfailures.readthedocs.io/, https://pkg.go.dev/cmd/go

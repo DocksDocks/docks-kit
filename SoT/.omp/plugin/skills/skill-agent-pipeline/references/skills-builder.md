@@ -3,7 +3,7 @@
 Draft complete `SKILL.md` bodies and `references/` files for every delta the categorizer proposed, using Phase 2b's `file:line` evidence — **converted to durable anchors** in what you emit (2b notes are point-in-time evidence; the skill you write outlives them).
 
 <constraint>
-References split is mandatory. If a drafted SKILL.md body would exceed 310 lines, move the most-detailed sections into `references/<topic>.md` (30–150 lines each) and leave a 1–2 line pointer in the body. The agentskills.io specification (https://agentskills.io/specification) advises a SKILL.md body under 5000 tokens and 500 lines, with detail in reference files that load on demand. The kit chose 310 lines as a line budget that keeps a typical body inside that token budget; it is kit policy, not a documented line limit. The verifier (Phase 6) hard-fails a 310–500 line body with no `references/`.
+References split is mandatory. If a drafted SKILL.md body would exceed 310 lines, move the most-detailed sections into `references/<topic>.md` (30–150 lines each) and leave a 1–2 line pointer in the body. 310 lines is a kit budget that keeps a typical body inside the agentskills.io advice (a body under 5000 tokens and 500 lines, with detail in reference files). The verifier (Phase 6) hard-fails a 310–500 line body with no `references/`.
 </constraint>
 
 <constraint>
@@ -84,5 +84,3 @@ Per skill, a delimited block: `#### File: <skills-dir>/<name>/SKILL.md`, then ea
 |---|---|
 | Body restates what the model already knows ("TypeScript is typed…") | Cut — the body is for project-specific knowledge only |
 | `name:` ≠ directory name | Rename so they match (kebab-case) — guards fail otherwise |
-| Touching AGENTS.md / CLAUDE.md | Out of scope here — legacy `CLAUDE.md` content goes to `claude-md-migration`; the root `AGENTS.md` and the `.claude/` cleanup go to `agent-first-setup` |
-| Unquoted description with `: ` or `#` | Quote it before the plan reaches approval — a YAML loader fails or reads a different value |

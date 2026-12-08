@@ -11,8 +11,8 @@ paths:
   - "**/*.py"
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-20"
-  content_hash: "f4580affe517c434c2670d1031baad034b4aa9ef4682977e2d7bb103d23cabb5"
+  updated: "2026-12-08"
+  content_hash: "2596aff96a4af2cc7254f1fd194c0beebd524419501d8c56ca628ffda3e36a8b"
 ---
 
 # Type-Safety Discipline
@@ -25,7 +25,6 @@ Primary examples below are in TypeScript. Each concept has a brief equivalency c
 
 ## When to Use
 
-- Writing or modifying any `.ts` / `.tsx` / `.rs` / `.kt` / `.py` file with type annotations.
 - Defining a function signature, struct/class, or exported API.
 - Choosing between object-shape vs sum-type representations: `interface`/`type` (TS), `struct`/`enum` (Rust), `data class`/`sealed interface` (Kotlin), `@dataclass`/tagged union (Python).
 - About to write `class Foo` in TypeScript — verify against § 9 below; the default is a function/closure unless one of three exceptions applies.
@@ -272,17 +271,7 @@ Boundaries get parsers, not casts. Inside the typed core, never use `as` (or equ
 TypeScript `class` is justified in exactly three cases: (a) `Error` subtypes (`class NotFoundError extends Error` — preserves stack + `instanceof`), (b) long-lived stateful objects with invariants + a lifecycle (connection pool, parser, FSM, cache with eviction), (c) framework-mandated shapes (NestJS `@Injectable`, TypeORM/Mikro-ORM entities, `class-validator` DTOs). Default to a top-level function or factory closure for everything else — class instances don't tree-shake well, don't serialize across RSC/JSON/`structuredClone`, and tempt the inheritance hierarchies the `solid` skill flags. Full BAD/GOOD + anti-pattern table in [`references/typescript-class-vs-function.md`](references/typescript-class-vs-function.md).
 </constraint>
 
-Maintenance twin: this three-case gate is restated in `references/typescript-class-vs-function.md` and in the `refactor` skill's `references/solid-analyzer.md` — a change to the case list must land in all three homes in the same commit.
-
-## Decision Tree — When You're Stuck
-
-1. **Tempted to write `any` / `Any` / `object`?** → Use the typed-but-opaque equivalent and narrow. If the shape is dynamic, parse at the boundary.
-2. **Tempted to write `as Foo` / unchecked cast?** → 99% chance there's a type guard, smart-cast, or parser that does it without lying.
-3. **Same state, mode, or kind from a closed set?** → Use a type / enum / `Literal`. For other repeated values and numeric constants, use `code-guardrails`.
-4. **Optional fields with "required when X" rules?** → Discriminated union / sum type.
-5. **Two ID-shaped values flowing through the same function?** → Brand them (TS branded, Rust newtype, Kotlin value class, Python `NewType`).
-6. **`switch` / `match` / `when` over a union?** → Use the exhaustiveness mechanism for your language.
-7. **About to write `class Foo` in TypeScript?** → Check § 9 (constraint) and `references/typescript-class-vs-function.md`. If it's not (a) an `Error` subtype, (b) a long-lived stateful object with invariants, or (c) framework-mandated (Nest, TypeORM, class-validator, etc.), prefer a function or factory closure.
+Maintenance: `references/typescript-class-vs-function.md` and the `refactor` skill's `references/solid-analyzer.md` copy this gate. Change all copies together.
 
 ## Gotchas
 
@@ -294,14 +283,12 @@ Maintenance twin: this three-case gate is restated in `references/typescript-cla
 - **Rust:** Don't reach for `Box<dyn Any>` to escape type errors — it requires runtime downcasting and is rarely the right answer. Use traits or `enum` for polymorphism.
 - **Kotlin:** `lateinit var` is an escape hatch with runtime cost (throws on access if unset). Prefer constructor injection or a nullable that you narrow.
 - **Python:** Don't suppress type errors with `# type: ignore` without a same-line reason. The `lint-no-suppressions` skill applies.
-- **TS:** `class` instances do not cross the React Server Components boundary as props (only built-ins like `Date`/`Map`/`Set` do); they also fail `structuredClone` of their methods and serialize to lossy JSON. If a value travels across `postMessage`, `localStorage`, RSC props, or an `IndexedDB` write, it must NOT be a class instance. See `react-component-patterns/references/rsc-boundary.md`.
+- **TS:** a value that travels across `postMessage`, `localStorage`, RSC props, or an `IndexedDB` write must NOT be a class instance. See `react-component-patterns/references/rsc-boundary.md`.
 - **TS:** "Strategy pattern with a class per strategy" is almost never the right call — a `Record<Key, (input) => Output>` dispatch map gives the same Open/Closed property with less code. The `solid` skill flags this.
 - **TS:** Don't reach for a class because you want private fields. `#private` is class-only syntax — but a factory closure's captured variables are truly private at runtime, and `readonly` enforces immutability on `interface`/`type` shapes.
 
 ## References
 
-- Per-language deep-dives: `references/rust-newtype.md`, `references/kotlin-value-class.md`, `references/python-typing.md`.
-- TypeScript `class` vs function decision: `references/typescript-class-vs-function.md`.
 - TypeScript handbook — `unknown` vs `any`: https://www.typescriptlang.org/docs/handbook/2/everyday-types.html#unknown
 - TypeScript handbook — discriminated unions + `never`: https://www.typescriptlang.org/docs/handbook/2/narrowing.html#discriminated-unions
 - TypeScript 4.9 — `satisfies` operator: https://www.typescriptlang.org/docs/handbook/release-notes/typescript-4-9.html#the-satisfies-operator

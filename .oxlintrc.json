@@ -33,6 +33,83 @@
         "no-new": "off",
         "no-invalid-regexp": "off"
       }
+    },
+    {
+      "files": ["cli/src/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:sqlite",
+                "message": "Only kitDb.ts opens the kit store and only kitLock.ts opens lock files; call withKitDb or the kitLock functions."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "cli/src/engine-native/**/*.ts",
+        "cli/src/commands/**/*.ts",
+        "cli/src/engine.ts",
+        "cli/src/kitHome.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:sqlite",
+                "message": "Only kitDb.ts opens the kit store and only kitLock.ts opens lock files; call withKitDb or the kitLock functions."
+              },
+              {
+                "name": "node:child_process",
+                "message": "Spawn through exec.ts HostProcess (run, capture, captureWithin): it owns argv encoding, the pathless-spawn refusal, and the stop on interrupt."
+              },
+              {
+                "name": "child_process",
+                "message": "Spawn through exec.ts HostProcess (run, capture, captureWithin): it owns argv encoding, the pathless-spawn refusal, and the stop on interrupt."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["cli/src/engine-native/kitDb.ts", "cli/src/engine-native/kitLock.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:child_process",
+                "message": "Spawn through exec.ts HostProcess (run, capture, captureWithin): it owns argv encoding, the pathless-spawn refusal, and the stop on interrupt."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["cli/src/engine-native/exec.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:sqlite",
+                "message": "Only kitDb.ts opens the kit store and only kitLock.ts opens lock files; call withKitDb or the kitLock functions."
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

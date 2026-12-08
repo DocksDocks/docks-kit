@@ -73,7 +73,7 @@ These patterns appear disproportionately in AI-generated code. Each is a finding
 
 ### Smell Baseline (Fowler)
 
-A fixed set of code smells from Martin Fowler's *Refactoring* (chapter 3). The Standards axis applies this baseline to every diff, even when the repo documents no standards. Two rules bind it:
+A fixed set of code smells from Martin Fowler's *Refactoring*. The Standards axis applies this baseline to every diff, even when the repo documents no standards. Two rules bind it:
 
 - **The repo overrides.** A documented repo standard wins. If the repo endorses a pattern that the baseline flags, do not report the smell.
 - **Always a judgement call.** Label each hit as a heuristic ("possible Feature Envy"), never as a hard violation. Skip what tooling already enforces.
@@ -93,7 +93,7 @@ A fixed set of code smells from Martin Fowler's *Refactoring* (chapter 3). The S
 | Middle Man | A class or function that mostly delegates onward | Remove it; call the real target directly |
 | Refused Bequest | A subclass or implementer that ignores or overrides most of what it inherits | Drop the inheritance; use composition |
 
-Severity follows the calibration below (cap MEDIUM). Smell baseline adapted from Matt Pocock's `code-review` skill (MIT): <https://github.com/mattpocock/skills/blob/main/skills/engineering/code-review/SKILL.md>.
+Severity follows the calibration below (cap MEDIUM).
 
 ## Severity Calibration
 

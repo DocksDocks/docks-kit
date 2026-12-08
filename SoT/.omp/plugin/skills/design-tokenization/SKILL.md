@@ -4,14 +4,14 @@ description: "Use when working with colors, Tailwind classes, CSS variables, dar
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-20"
-  content_hash: "b31df25ed836301526853d19e2bc6d7aa5ed0ff8407765d45f3d8c0d3c0e7dc2"
+  updated: "2026-12-08"
+  content_hash: "a3842187d7ca961a3d4efea69758748a418dbf90c24180ce273923845f02f52b"
 ---
 
 # Design Tokenization
 
 <constraint>
-No hex color literals in application code. Every visible color routes through a token — either `var(--token)` or a Tailwind utility that resolves to one (`bg-primary`, its project-convention foreground utility, `bg-whatsapp`). Hex literals belong in exactly one place: the token DEFINITIONS in the canonical stylesheet (`:root` and `.dark` blocks). Anywhere else, hex is a bug.
+No hex color literals in application code. Every visible color routes through a token — either `var(--token)` or a Tailwind utility that resolves to one (`bg-primary`, its project-convention foreground utility, `bg-whatsapp`). Hex literals belong in exactly one place: the token DEFINITIONS in the canonical stylesheet (`:root` and `.dark` blocks). Anywhere else, hex is a bug. Tokenize a color on first use, not later.
 </constraint>
 
 <constraint>
@@ -149,25 +149,12 @@ Need a new color in a component →
 
 ## Audit & Migration Playbook
 
-Four-step procedure. Don't skip the audit — proposing token names without seeing actual usage produces wrong abstractions.
+Four steps. Do not skip the audit: token names proposed without a look at actual usage give wrong abstractions.
 
 1. **Audit (read-only)** — run the four greps in `references/audit-and-greps.md` against the project root. Categorize matches: hex-in-app, generic-palette-as-semantic, brand colors hidden as hex, alpha-modifier tints, unpaired backgrounds.
 2. **Propose** — list every distinct hex, group near-duplicates (within ~3% HSL), and produce a token table classified as semantic or brand. Preserve the existing foreground naming. An audit-only or proposal-only request stops after this table. For an implementation request, continue without a blanket confirmation pause; ask only if no project evidence resolves a materially different naming or brand-identity choice.
 3. **Apply** — add tokens to BOTH `:root` and `.dark` in the canonical stylesheet (see `references/canonical-stylesheet.md` for the full shape). Update `@theme inline`. Replace hex in app code. Add paired foregrounds. Convert alpha tints to X-tint triples. Reuse existing components and tokens rather than creating a parallel theme surface.
 4. **Lock** — gate greps 1 and 2 in pre-commit / CI. Greps 3 and 4 need manual review, so keep them in the audit only. Script in `references/audit-and-greps.md`.
-
-## Common Traps
-
-| Trap | Wrong fix | Right fix |
-|---|---|---|
-| "Save successful" toast | `bg-green-500` | `bg-success`, defined once with the project's paired foreground |
-| WhatsApp share button | `bg-green-500` (same color, but coincidence) | `bg-whatsapp` brand token — different identity |
-| Inline brand color | `style={{ color: '#25D366' }}` | `text-whatsapp`, brand token in stylesheet |
-| Token added to `:root` only | "I'll add the dark variant later" | Edit `:root` AND `.dark` in the same change |
-| Soft "danger zone" panel | `bg-destructive/15` | `bg-destructive-tint` triple |
-| Mixed `text-on-*` and `text-*-foreground` in one project | Add the missing form alongside | Preserve the established convention; migrate only when explicitly requested |
-| Class works in dev but disappears in prod | Re-add `bg-success` to a global stylesheet | Add `@source "../../shared";` for the missing directory |
-| "Just for now, will tokenize later" | One hex literal in a component | Tokenize on first use. Cost is identical; later it's harder. |
 
 ## References
 
@@ -176,7 +163,7 @@ Four-step procedure. Don't skip the audit — proposing token names without seei
 - Tailwind v4 `@source` (automatic source detection + explicit registration): https://tailwindcss.com/docs/detecting-classes-in-source-files
 - shadcn/ui design tokens: https://ui.shadcn.com/docs/theming (uses the `*-foreground` convention)
 - Brandfetch / logo.dev — verify official hex before adding a brand token
-- Companion skills: `accessibility` (semantics, keyboard behavior, and ARIA), `make-interfaces-feel-better` (visual polish), `lint-no-suppressions` (when CI greps feel "annoying" — fix the violation, don't disable)
+- Companion skills: `accessibility` (semantics, keyboard behavior, and ARIA), `make-interfaces-feel-better` (visual polish), `lint-no-suppressions` (fix a CI grep violation; do not disable the grep)
 
 ## Report a problem with this skill
 

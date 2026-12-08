@@ -39,10 +39,6 @@ Prefer ONE node per major folder, not one per subfolder. Roll child conventions 
 
 ## Existing nodes
 
-Do not keep a hand list of a repo's nodes; it drifts as folders land. List them from disk:
-
-```bash
-find . -name AGENTS.md -not -path "*/node_modules/*" -not -path "./AGENTS.md"   # every hit is a node
-```
+Do not keep a hand list of a repo's nodes; it drifts as folders land. List them from disk: each `node:` line of `docks-kit agent-docs agent-first detect` is a node.
 
 Before you scaffold a node, check whether a tool lints every markdown file in that folder (see the hard-skip table). Run that tool on a scratch `AGENTS.md` in the folder; if it fails, the folder cannot host a node.

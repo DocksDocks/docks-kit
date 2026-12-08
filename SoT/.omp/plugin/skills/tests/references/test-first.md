@@ -3,7 +3,7 @@
 Use this order only when the user asks for test-first work.
 
 <constraint>
-TDD is an ORDERING contract, not a label. Production code MUST NOT be written before a failing test that requires it. Tests MUST NOT be modified during the implementation phase to make them pass — modifying the test changes the spec. If the test is wrong, stop and ask the user; do not silently rewrite it.
+TDD is an order, not a label. Write no production code before a failing test that needs it. Do not change a test in the implementation phase to make it pass: a changed test changes the spec. When a test is wrong, stop and ask the user. Do not rewrite it silently.
 </constraint>
 
 ## Contents
@@ -15,8 +15,6 @@ TDD is an ORDERING contract, not a label. Production code MUST NOT be written be
 - [Phase Transitions — Explicit Reporting](#phase-transitions--explicit-reporting)
 - [When the User Asks for TDD But the Project Has No Test Setup](#when-the-user-asks-for-tdd-but-the-project-has-no-test-setup)
 - [When the Test Framework's Failing Baseline Is Ambiguous](#when-the-test-frameworks-failing-baseline-is-ambiguous)
-- [Why This Ordering Matters](#why-this-ordering-matters)
-- [References](#references)
 
 ## When to Use
 
@@ -61,8 +59,7 @@ These run in order. Each phase has an explicit yield point — do not silently s
 1. Run tests. Read each failure.
 2. Fix the *production code*. Tests stay read-only.
 3. Re-run.
-4. Apply the **lint-loop 3-strike rule** — don't loop more than 3 times trying to fix the same failing test on the same file. On the third attempt, stop and ask the user (or revisit the spec). Repeated failure usually means the diagnosis is wrong, not the code.
-5. When all green: report it as "all N tests passing, implementation complete."
+4. When all green: report it as "all N tests passing, implementation complete."
 
 ### Phase 5 — Refactor (only after all green)
 
@@ -72,11 +69,7 @@ These run in order. Each phase has an explicit yield point — do not silently s
 4. If you want to change an assertion, that's a Phase 1 task on a new feature/spec, not a refactor.
 
 <constraint>
-Test assertions are read-only during Phases 3–5; Phase 5 may refactor test structure only. If a test is wrong (typo, contradictory assertion, impossible-to-satisfy spec), STOP and escalate to the user. Do not silently rewrite a test to make it pass — that defeats the purpose of TDD and produces a spec the user did not approve.
-</constraint>
-
-<constraint>
-Phase 2 (failing baseline) is mandatory. A test that passes on first run is broken. Always execute Phase 2 even when you're certain the test will fail — duplicate symbol names, default-value coincidences, and stale module caches routinely produce passing tests for unimplemented features.
+Phase 2 (the failing baseline) is mandatory. A test that passes on its first run is broken. Run Phase 2 also when you are sure that the test fails: a duplicate symbol name, a default value that matches, or a stale module cache can make a test pass before the feature exists.
 </constraint>
 
 ## Common Traps
@@ -141,19 +134,3 @@ Mitigations:
 - Run the test file directly, not the full suite, so import errors surface clearly
 - For TypeScript: run `tsc --noEmit -p .` (or the project's typecheck script) and read the errors for the test file. Do not pass the test file to `tsc` directly: with input files on the command line, `tsc` ignores `tsconfig.json`
 - For Python: run `python -c "import path.to.test_module"` to surface import errors
-
-## Why This Ordering Matters
-
-Test-first is not bureaucracy. The failing baseline (Phase 2) is the only moment in the workflow where you know with certainty that:
-
-1. The test runs in this project's environment (config, paths, mocks all wired)
-2. The test exercises the right module / signature
-3. The test fails because the feature isn't there, not because the test itself is broken
-
-Skip Phase 2 and you cannot distinguish "test passes because feature works" from "test passes because the test is broken." That distinction is what TDD pays you for.
-
-## References
-
-- Kent Beck, "Test-Driven Development By Example" — the canonical sequence
-- Cursor agent best-practices (test-first recipe): https://cursor.com/blog/agent-best-practices — blog URLs drift; re-verify the link resolves before citing it
-- Agentic best-practice applied (model-agnostic): linter-loop 3-strike — stop after the third failed attempt on the same test; the diagnosis is more often wrong than the code

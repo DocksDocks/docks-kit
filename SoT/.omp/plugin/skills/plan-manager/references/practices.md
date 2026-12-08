@@ -546,9 +546,7 @@ plugin.
   `text-and-safety.md` in `../../code-reviewer/references/`. Apply the rules at
   the end of Engineering standards in each.
 
-In the plugin's benchmark, one self-review per lens found more known defects
-than one self-review (0.67 against 0.50 per run) in about the same time, but
-also more wrong findings. Reproduce each finding before you fix it. Fix each
+Reproduce each finding before you fix it. Fix each
 reproduced finding, with `fix-workflow` when the runtime has it, reject a wrong
 one with evidence, and commit the fixes.
 
@@ -595,13 +593,6 @@ under `Repaired`, with that change, and the part that option 3 rejects under
 option 3 rejects whole gets only its `Redesigned` entry and its `Rejected` line,
 and no `Repaired` line. Other stalls, such as failed dispatches, a round
 ceiling, or a red check, keep the approaches of the contract's Stall rule.
-
-Example: in plan #338, a parser of shell lines misread another form in each
-round, and each repair added a case. The redesign that held was an allow list
-that reads only simple commands of literal words and refuses any other syntax
-with a reason that names it (option 1). The same plan moved its capture-flow
-tests from real processes and signals to injected functions and controllable
-promises (option 2), and that teardown class did not return.
 
 ## Run summary
 

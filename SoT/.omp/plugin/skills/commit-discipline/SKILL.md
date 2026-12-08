@@ -4,40 +4,34 @@ description: "Use when splitting work into small reviewable/atomic commits, deci
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-02"
-  content_hash: "77e859d9d8ca2c63dbd5d0a323d4045eb7f074e63bb98cc8403068bdb14c029b"
+  updated: "2026-12-08"
+  content_hash: "1633daeb1ade51552ff1d83a2eebff62d9b918aa5714520d306088d001bc4ccf"
 ---
 
 # Commit & PR Discipline
 
-Generic commit and pull-request hygiene: how to slice work into commits, what a
-commit message owes its future reader, and how to keep a PR reviewable. This is
-the kit's single home for those rules — the specialized splits (security-vs-hygiene
-dependency commits, per-tier fix commits, per-refactoring commits) stay with their
-owning skills and are routed to below, not restated here.
+Commit and pull-request hygiene: how to slice work into commits, what a commit
+message owes its future reader, and how to keep a PR reviewable.
 
 <constraint>
 One logical change per commit. Never mix a refactor with a behavior change, or a
-security patch with hygiene bumps, in the same commit — reverting one must not roll
-back the other, and a reviewer must be able to hold the whole diff as one idea. The
-specialized split rules live with their owners: security-vs-hygiene dependency
-splits in `dep-vuln-workflow`, one-commit-per-tier fix grouping in `fix-workflow`,
-one-refactoring-at-a-time cadence in `refactor` — defer to them in their domains.
+security patch with hygiene bumps, in one commit. A revert of one must not roll
+back the other, and a reviewer must be able to hold the whole diff as one idea.
+In the domains of the table below, follow the split rules of the owner skill.
 </constraint>
 
 <constraint>
-Every commit leaves the tree green (build + tests + lint pass at that commit). A
-red intermediate commit breaks `git bisect` and makes `git revert` unusable — the
-two tools commit atomicity exists to serve. If two changes cannot be separated
-into independently green commits, they are one commit, not two.
+Every commit leaves the tree green: build, tests, and lint pass at that commit.
+A red intermediate commit breaks `git bisect` and `git revert`. When two changes
+cannot be separate green commits, they are one commit.
 </constraint>
 
 <constraint>
-Never rewrite history others may have built on. Never force-push or rewrite any
-history without explicit user confirmation, even on your own PR branch. Once
-confirmed, amend, autosquash, and rebase are limited to your own not-yet-merged
-branch. Push rewritten history only with `git push --force-with-lease` (never
-bare `--force` — it silently discards a collaborator's or CI bot's newer commits).
+Never rewrite history that others can have built on. Never force-push or rewrite
+history without explicit user confirmation, also on your own PR branch. After
+confirmation, amend, autosquash, and rebase only your own unmerged branch. Push
+rewritten history only with `git push --force-with-lease`: a bare `--force`
+discards the newer commits of a collaborator or a CI bot.
 </constraint>
 
 ## When to use / when NOT
@@ -106,8 +100,7 @@ Closes #482
 
 ### Conventional Commits — where the repo uses them
 
-Spec: **v1.0.0** (re-verify: <https://www.conventionalcommits.org>
-— the homepage serves the latest version). Format:
+Spec: [Conventional Commits 1.0.0](https://www.conventionalcommits.org). Format:
 `<type>[optional scope][!]: <description>`, then optional body and footers.
 
 | Type | SemVer effect | Use for |
@@ -148,26 +141,16 @@ Verified: bun test src/session; bun run lint
 - Put the trailer in the last paragraph, alone or with other `Token: value` trailers. Git reads no trailers from a paragraph that also holds a `Closes #482` line, so put that line in a paragraph above. A `Verified:` subject line is not a trailer either. `git interpret-trailers --parse` shows the trailers that git reads.
 - A squash merge writes one new message from the pull request, as the repository settings choose. That message can drop the trailers of the branch commits. Put the `Verified:` line in the pull-request description too, and check that the squash message keeps it.
 
-The docks-kit kit plugin (`docks-kit-omp`) ships the `verify-gate` omp extension. It checks each `git commit` that runs through the bash tool, before
-the command runs. A commit that another tool makes does not pass through the gate. After an upgrade of docks-kit, restart omp:
-omp loads extensions only when a session starts.
-The `DOCKS_VERIFY_GATE` environment variable of omp selects its mode. The gate checks each `bash` command that holds a
-`git commit`. A command whose commits all carry the trailer writes nothing. A `git commit --dry-run` counts as no commit.
-`observe` is the default: the gate allows the command, and a command with a commit without the trailer writes one log line
-for that command to `${XDG_STATE_HOME:-~/.local/state}/docks/verify-gate.jsonl`.
-The line holds metadata only: `time`, `session_id`, `cwd`, `mode`, and `message_sources`, the message sources of its first
-commit without the trailer (for example `-m`, `-F`, `--amend`, or `none`). No line holds the command or the message text.
-`enforce` denies such a command the first two times in a session. The third time, it allows the command, writes one log
-line for that command with `allowed_after_denials`, and starts the count again. A denial count older than seven days
-expires, so the cycle starts again at the first denial.
-When a check fails, for example because the gate cannot write its state folder, or runs past its deadline, the gate allows
-the command. It can then write no log line and count no denial, so a missing log line does not prove a trailer.
-`off` turns off the trailer check only.
+The `verify-gate` omp extension of the docks-kit kit plugin checks each
+`git commit` that runs through the omp bash tool. The `DOCKS_VERIFY_GATE`
+variable sets its mode: `observe` (the default) logs a commit without the
+trailer, `enforce` denies it, and `off` turns the trailer check off. A commit
+that another tool makes does not pass the gate. After a docks-kit upgrade,
+restart omp: omp loads extensions only when a session starts.
 
-In each mode, `off` included, the gate also refuses a `bash` call with a `name` that is not blank when a command word of
-the call matches its tool-command rule: an active tool name of the session other than a few excluded names, or one of a
-few names that it checks also when the session does not list them. Start a service with a shell command, and run tool
-commands without `name`.
+In each mode, the gate also refuses a `bash` call with a `name` when a command
+of the call is a tool command. Start a service with a shell command, and run
+tool commands without `name`.
 
 ## Fixup / autosquash — clean up before review, not after
 
@@ -197,18 +180,13 @@ git push --force-with-lease         # own PR branch; explicit confirmation requi
   their per-commit anchor points.
 
 ## PR hygiene
-Plan-lifecycle branches are excluded from the generic landing guidance below.
-Defer landing them to `plan-manager`, which must obtain fresh explicit user
-approval to "Merge now", or to an `ultra-yolo` run, which merges without that
-approval only when every gate of the plan contract's Ultra-yolo runs holds; do
-not apply generic merge, squash, or rebase advice to those branches.
+Plan-lifecycle branches land through `plan-manager` or an `ultra-yolo` run, as
+the plan contract says. Do not apply the merge, squash, or rebase advice below
+to them.
 
-GitHub's guidance (re-verify:
-<https://docs.github.com/en/pull-requests/concepts/helping-others-review-your-changes>):
-"Small, focused pull requests are easier to review and safer to merge"; when a
-change grows large, split it into smaller PRs "that each serve one purpose". Working heuristic
-(judgment, not a sourced number): if a reviewer can't hold the diff in one
-sitting, or your description needs "also", split.
+Keep each PR small and focused on one purpose. When a change grows large, split
+it into smaller PRs. If a reviewer cannot hold the diff in one sitting, or your
+description needs "also", split.
 
 **Description structure** — it's a briefing, not a commit-log paste:
 
@@ -216,9 +194,8 @@ sitting, or your description needs "also", split.
 2. **Review order** — for multi-file diffs, tell the reviewer where to start
    ("start with the schema change; everything else is fallout").
 3. **Linked issues** — `Closes #N` / `Fixes #N` auto-close the issue only on
-   merge into the repo's default branch; on any other base the keyword is
-   ignored and no link is created, so it fails silently for stacked PRs
-   (verify: GitHub Docs → "Linking a pull request to an issue").
+   merge into the repo's default branch. On any other base, GitHub ignores the
+   keyword and creates no link, so it fails silently for stacked PRs.
 4. **Verification** — what you ran and what it showed (test output, screenshots
    for UI); a reviewer shouldn't have to re-derive your evidence.
 5. **Out of scope** — adjacent work deliberately not done, so review comments
@@ -246,8 +223,8 @@ CI runs, but nobody is summoned.
 
 ## Squash vs merge vs rebase
 
-The three GitHub merge methods (re-verify:
-<https://docs.github.com/en/pull-requests/reference/pull-request-merges>).
+The three GitHub merge methods
+([pull request merges](https://docs.github.com/en/pull-requests/reference/pull-request-merges)).
 Each method, merge commits included, can be allowed or disabled per repo, and a
 merge queue or ruleset can fix the method; follow the repo's configured norm.
 
@@ -283,26 +260,6 @@ git log --oneline @{upstream}..     # each subject: imperative, one idea, no "an
 git rebase --exec '<project build+test+lint>' @{upstream}   # after confirmation; green at every commit
 git diff @{upstream}.. --stat       # size sanity: is this one reviewable unit?
 ```
-
-## Sources
-
-- Conventional Commits v1.0.0 — <https://www.conventionalcommits.org> (spec version,
-  type/SemVer mapping, `!` and `BREAKING CHANGE` footer, footer separators).
-- GitHub Docs, "Helping others review your changes" — small/focused/single-purpose,
-  self-review, review-order guidance.
-- GitHub Docs, "Pull request merges" and "About merge methods on GitHub" —
-  per-repo method settings, squashed-branch re-inclusion caveat, rebase-merge
-  committer/SHA, empty-commit, and signature caveats.
-- GitHub Docs, "Configuring commit squashing for pull requests" — squash
-  default-message behavior
-  (<https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/configuring-commit-squashing-for-pull-requests>).
-- `git-rebase(1)` — `--autosquash`, `rebase.autoSquash`, `--exec`, `--update-refs`;
-  `git-commit(1)` — `--fixup=amend:`/`reword:` (re-verify against your installed
-  Git's man pages).
-- `git-interpret-trailers(1)` — the trailer block is the last paragraph. A
-  paragraph with non-trailer lines counts only when at least 25% of its lines are
-  trailers and one is git-generated or user-configured
-  (<https://git-scm.com/docs/git-interpret-trailers>).
 
 ## Report a problem with this skill
 

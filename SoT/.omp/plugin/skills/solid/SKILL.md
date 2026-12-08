@@ -4,20 +4,20 @@ description: Use when designing a module / service / class with multiple concern
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-20"
-  content_hash: "37547a34c8327e2d7ad4c35b46bd1cd631b0816ddcd5b17378fd6eae1143baae"
+  updated: "2026-12-08"
+  content_hash: "911ea48c55cd4f4f18873744e7e4262807a5cac724eace24a175a4c32b94c105"
 ---
 
 # SOLID — Single Responsibility, Open/Closed, Liskov, Interface Segregation, Dependency Inversion
 
-Five design pressures for keeping modules cohesive, extensible, and substitutable. Originally framed for OO, but each one applies to function-based code (TypeScript modules, Python packages, Go interfaces, Rust traits) — only the implementations change.
+Five design pressures that keep modules cohesive, extensible, and substitutable. Each one applies to function-based code too (TypeScript modules, Python packages, Go interfaces, Rust traits); only the implementations change.
 
 <constraint>
 SOLID describes design pressure, not a checklist. Don't apply a principle until the smell it addresses appears: file > 300 LOC with mixed change axes, switch with 5+ arms, runtime type checks gating behavior, fat interface, hard-coded SDK. Premature application is over-engineering. Wait for the second use-site or a second independent change axis before splitting.
 </constraint>
 
 <constraint>
-Don't add classes / inheritance just to "make SOLID fit." If a codebase is function-first — pure functions, ESM modules, structural types — the principles still apply via discriminated unions, strategy maps, and module splits. Adding an `abstract class FormatterBase` to an otherwise-functional codebase is the opposite of SRP.
+Don't add classes / inheritance just to "make SOLID fit." If a codebase is function-first — pure functions, ESM modules, structural types — the principles still apply via discriminated unions, strategy maps, and module splits. Adding an `abstract class FormatterBase` to an otherwise-functional codebase is the opposite of SRP. Share code by composition (extract a function and call it from both places), not by `extends`.
 </constraint>
 
 <constraint>
@@ -25,7 +25,7 @@ The Strategy Map (the Open/Closed pattern in this skill) is code, not config. Ne
 </constraint>
 
 <constraint>
-Before proposing any structural split, run the three tests from [`references/depth-and-seams.md`](references/depth-and-seams.md): (a) **Deletion test** — would deleting the module concentrate complexity or just scatter it? (b) **The interface IS the test surface** — if tests reach past the interface, the module is the wrong shape. (c) **One adapter = hypothetical seam, two adapters = real seam** — don't introduce an abstraction unless a second adapter (test fake counts when it exists) genuinely varies across it. Use the locked vocabulary (Module / Interface / Depth / Seam / Adapter / Leverage / Locality) — don't drift into "component," "service," "API," "wrapper," "boundary." Vocabulary drift makes reviews longer and conversations looser.
+Before proposing any structural split, run the three tests from [`references/depth-and-seams.md`](references/depth-and-seams.md): (a) **Deletion test** — would deleting the module concentrate complexity or just scatter it? (b) **The interface IS the test surface** — if tests reach past the interface, the module is the wrong shape. (c) **One adapter = hypothetical seam, two adapters = real seam** — don't introduce an abstraction unless a second adapter (test fake counts when it exists) genuinely varies across it. Use the locked vocabulary (Module / Interface / Depth / Seam / Adapter / Leverage / Locality) and do not drift into "component," "service," "API," "wrapper," "boundary."
 </constraint>
 
 ## When to Use
@@ -121,38 +121,17 @@ In codebases without a DI container, **function arguments are the abstraction**.
 
 **Indicators:** a business-logic file imports a concrete SDK directly (`new StripeClient`, `new PrismaClient`, `redis.createClient`); "we can't run this in tests without a real database / API"; "we can't swap providers without rewriting half the codebase."
 
-## Decision Tree
+## Before a new abstraction
 
-| Smell | Fix | Principle |
-|---|---|---|
-| File > 300 LOC, multiple change axes | Split module along change axes | S |
-| Switch with 5+ arms, growing | Strategy Map (`Record<key, fn>`) | O |
-| `instanceof` / duck-type checks gating behavior | Discriminated union + exhaustive switch | L |
-| Interface > 10 methods with mutually-exclusive subsets | Split interface along caller groups | I |
-| Business logic imports concrete SDK | Inject via interface / function parameter | D |
-| About to introduce a new abstraction / interface / wrapper | Run the deletion test + 2-adapter rule first | `references/depth-and-seams.md` |
-| Refactor moves code around without changing depth | Stop — moved depth is not earned depth | `references/depth-and-seams.md` |
-
-## Common Traps
-
-| Wrong fix | Right fix |
-|---|---|
-| Add an `abstract class Formatter` and a subclass per variant | Strategy Map (`Record<string, (x: T) => U>`) — same Open/Closed property, no inheritance tax |
-| Move switch arms to `formatters.json` | Keep them as code; otherwise you lose type safety and exhaustiveness |
-| Wrap every dependency in an interface "for testability" | Wrap only at the seam you actually want to swap (the SDK, the network, the clock) — and only when a second adapter (test fake, alt provider) actually exists |
-| Split a 200-line module into 4 × 50-line modules to "obey SRP" | Leave it; don't split until two genuinely independent change axes share the file |
-| Use `extends` / inheritance to share method implementations | Composition: extract a function, call it from both places |
-| Add a `?` to every optional field "for flexibility" | Discriminated union — the variant carries which fields are required |
+- About to add an abstraction, interface, or wrapper? Run the deletion test and the 2-adapter rule of [`references/depth-and-seams.md`](references/depth-and-seams.md) first.
+- A refactor that moves code without a change in depth earns nothing: moved depth is not earned depth.
 
 ## References
 
-- Companion skill: `react-component-patterns` for React component composition patterns (compound, polymorphic, headless, slots) — distinct from SOLID's structural concerns
+- Companion skill: `react-component-patterns` for React component composition patterns (compound, polymorphic, headless, slots), which are distinct from SOLID's structural concerns
 - Companion skill: `type-safety-discipline` for discriminated-union ergonomics referenced in the L section
-- Per-language deep examples: `references/typescript-solid.md`, `references/rust-solid.md`, `references/python-solid.md`, `references/go-solid.md`
-- Structural vocabulary + the three tests: `references/depth-and-seams.md`
-- Maintenance twin: the `refactor` skill's `references/solid-analyzer.md` carries a condensed copy of this per-principle rubric and of the TypeScript class-justification gate (canonical deep form in `type-safety-discipline`) — sync the twins in the same commit when either changes.
-- Uncle Bob's original SOLID essays: https://blog.cleancoder.com/uncle-bob/2014/05/08/SingleReponsibilityPrinciple.html
-- Depth/seam vocabulary, the three tests, dependency categories, and "replace, don't layer" adapted from Matt Pocock's `codebase-design` skill (MIT; the vocabulary was first part of his `improve-codebase-architecture` skill): https://github.com/mattpocock/skills/blob/main/skills/engineering/codebase-design/SKILL.md
+- Maintenance: the `refactor` skill's `references/solid-analyzer.md` copies this per-principle rubric. Change both together.
+- `references/depth-and-seams.md` adapts Matt Pocock's `codebase-design` skill (MIT); see `THIRD_PARTY_NOTICES`.
 
 ## Report a problem with this skill
 

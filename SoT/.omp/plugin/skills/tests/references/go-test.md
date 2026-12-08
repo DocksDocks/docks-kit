@@ -15,7 +15,7 @@
 - [Coverage Scope — What NOT to Test](#coverage-scope-what-not-to-test)
 - [See Also](#see-also)
 
-Per-framework expansion of the parent SKILL.md. Load when the project's test runner is `go test`. Pairs with the universal 6-step procedure and `<constraint>` rules in `../SKILL.md`.
+Read this file when the project runs its tests with `go test`.
 
 ## Detection
 
@@ -213,7 +213,7 @@ For coverage gates in CI, parse `go tool cover -func=cov.out | tail -1` and comp
 
 ## Perf Tuning & Parallelism
 
-The right flags drift across versions — run `go help test` / `go help testflag` for the version-correct set, OR `resolve-library-id` + `query-docs` via context7 to fetch the current docs before tuning.
+Flags change across versions. Read `go help test` and `go help testflag` before you tune.
 
 Stable knobs (recent majors):
 
@@ -274,7 +274,6 @@ File-level `//go:build` constraints are uncommon for coverage exclusion; prefer 
 
 ## See Also
 
-- `../SKILL.md` — universal 6-step procedure + constraints
 - Go testing docs: https://pkg.go.dev/testing
 - testify: https://github.com/stretchr/testify
 - gomock (`go.uber.org/mock`): https://github.com/uber-go/mock

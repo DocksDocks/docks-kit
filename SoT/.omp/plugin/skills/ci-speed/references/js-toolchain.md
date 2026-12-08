@@ -2,8 +2,6 @@
 
 Use this file to make the continuous integration (CI) install, format, lint, and type check steps fast. Do not lose a check. Measure each step before and after each change.
 
-The tools and modes here are where the tooling scan of the skill's Workflow step 2 starts, not a complete list.
-
 ## Contents
 
 - [Install](#install)
@@ -11,7 +9,6 @@ The tools and modes here are where the tooling scan of the skill's Workflow step
 - [Lint](#lint)
 - [Type check](#type-check)
 - [Job sketches](#job-sketches)
-- [Sources](#sources)
 
 ## Install
 
@@ -26,7 +23,7 @@ The tools and modes here are where the tooling scan of the skill's Workflow step
 - Also cache the `pnpm cache path` directory. The pnpm docs say that a store cache alone may not make the install faster. `npm ci` deletes an existing `node_modules`, so cache `~/.npm`, not `node_modules`.
 - A gate run writes only the cache scope of its pull request. A manual dispatch on the default branch seeds the shared scope. `github-actions.md` explains the cache scope.
 - In jobs without browser tests, set `CYPRESS_INSTALL_BINARY=0` and `PUPPETEER_SKIP_DOWNLOAD=true`. Bun jobs need them too. In the end-to-end (E2E) job, run `cypress install`. Cache the `CYPRESS_CACHE_FOLDER` directory.
-- In a monorepo, install only the packages that the job needs: `pnpm install --filter "<pkg>..."` or `bun install --filter "<pkg>..."`. The Linear engineering team measured a filtered install faster than a `node_modules` cache restore. Measure both on your repository.
+- In a monorepo, install only the packages that the job needs: `pnpm install --filter "<pkg>..."` or `bun install --filter "<pkg>..."`. A filtered install can be faster than a `node_modules` cache restore. Measure both on your repository.
 
 ## Format
 
@@ -56,7 +53,7 @@ Oxlint implements many rules from ESLint core, typescript-eslint, React, Jest, V
 - Warning: oxlint lints `node_modules` when no ignore rule covers it. Add dependencies and build output to `.gitignore` or `ignorePatterns`.
 - ESLint in CI: use `eslint --cache --cache-strategy content --cache-location <path>`. Restore `<path>` with `actions/cache/restore`. A fresh checkout changes file times, so the default `metadata` strategy misses. Warning: the ESLint cache does not track dependencies between files. Do not let `--cache` gate merges on type-aware or import rules. An ESLint run without `--cache` deletes the cache file.
 - `eslint --concurrency <n>|auto` lints files in worker threads. Keep `<n>` at or below the runner core count.
-- Bun 1.4.5 has no native linter. `bun lint` runs the `lint` package script; outside a package, `bun lint --no-script` prints `error: Script not found "lint"` and exits 1. Run the linter by its own binary.
+- Bun has no native linter. `bun lint` runs the `lint` package script; outside a package, `bun lint --no-script` prints `error: Script not found "lint"` and exits 1. Run the linter by its own binary.
 
 ## Type check
 
@@ -99,7 +96,7 @@ diff <(printf '%s\n' "$old_codes") <(printf '%s\n' "$new_codes")
 
 ## Job sketches
 
-Both sketches extend the [full gate](github-actions.md#manual-full-ci-gate). Keep `request`. Add `check` to the aggregate's `needs` and its required-ID check. For runner selection see [runner-fallback.md](runner-fallback.md). Verify the current action major before copying a sketch; a release marked Latest can belong to an older major.
+Both sketches extend the [full gate](github-actions.md#manual-full-ci-gate). Keep `request`. Add `check` to the aggregate's `needs` and its required-ID check. For runner selection see [runner-fallback.md](runner-fallback.md). Read the highest release tag of each action before you copy a sketch, as SKILL.md, section BAD / GOOD, shows.
 
 ```yaml
 # Bun project. package.json has "packageManager": "bun@<version>".
@@ -146,11 +143,3 @@ jobs:
       - run: pnpm exec tsc --noEmit
       - run: pnpm exec vitest run
 ```
-
-## Sources
-
-- Install: https://bun.com/docs/pm/cli/install, https://bun.com/docs/pm/lifecycle, https://bun.com/docs/pm/global-cache, https://bun.com/docs/pm/filter, https://github.com/oven-sh/setup-bun, https://pnpm.io/continuous-integration, https://pnpm.io/cli/install, https://github.com/pnpm/setup, https://github.com/pnpm/action-setup, https://docs.npmjs.com/cli/v11/commands/npm-ci, https://github.com/actions/setup-node, https://github.com/actions/cache/blob/main/examples.md, https://nodejs.org/en/blog/release/v25.0.0
-- Postinstall downloads and filtered installs: https://docs.cypress.io/app/references/advanced-installation, https://pptr.dev/api/puppeteer.configuration, https://linear.app/now/ci-bottleneck-reworked
-- Format: https://bun.com/docs/format, https://bun.com/blog/bun-v1.4.4, https://oxc.rs/docs/guide/usage/formatter, https://prettier.io/docs/cli
-- Lint: https://eslint.org/docs/latest/extend/custom-rules#profile-rule-performance, https://oxc.rs/docs/guide/usage/linter.html, https://oxc.rs/docs/guide/usage/linter/migrate-from-eslint.html, https://github.com/oxc-project/eslint-plugin-oxlint, https://oxc.rs/docs/guide/usage/linter/type-aware.html, https://oxc.rs/docs/guide/usage/linter/ci, https://eslint.org/docs/latest/use/command-line-interface
-- Type check: https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/, https://www.typescriptlang.org/tsconfig/#incremental, https://github.com/microsoft/typescript-go, https://bun.com/docs/runtime/check, https://bun.com/blog/bun-v1.4.3, https://docs.github.com/en/actions/reference/runners/github-hosted-runners

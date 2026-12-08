@@ -13,7 +13,6 @@ Measure each continuous integration (CI) job before you change it. Split each jo
 - [How many runs to compare](#how-many-runs-to-compare)
 - [Failures, timeouts, and cold runs](#failures-timeouts-and-cold-runs)
 - [Report template](#report-template)
-- [Sources](#sources)
 
 ## Three buckets per job
 
@@ -86,7 +85,7 @@ fi
 
 ## Jobs with needs
 
-In one observed public run, a job with `needs:` got its `created_at` when its upstream jobs finished. So its queue time excludes the `needs` wait. The docs do not state this. Check it on your repository:
+A job with `needs:` can get its `created_at` when its upstream jobs finish, so its queue time excludes the `needs` wait. The docs do not state this. Check it on your repository:
 
 ```bash
 # A downstream created_at close to the upstream completed_at confirms the behavior
@@ -134,8 +133,7 @@ Read the per-phase and per-test timings of the runner before you change a test j
 ## Failures, timeouts, and cold runs
 
 - Count every attempt: failed, cancelled, and timed out, re-runs too (add `filter=all` to the jobs query; the default is `latest`). Leave them out of the duration percentiles. Report their count and rate next to the percentiles. They bill minutes too. On the full gate, time attempt 1 only, because a re-run carries forward the result and the first start time of each job that it does not select.
-- A timeout is a failure, not a fast pass. In observed runs, a job that reached `timeout-minutes` reported `cancelled`, with a run time at the limit. So treat a `cancelled` job whose run time is near its limit as a timeout.
-- Example: one portable test job exceeded its 3-minute limit in 20 of 65 attempts. Raise the limit from the measured p90, as in [github-actions.md](github-actions.md#artifacts-and-timeouts). A retry hides the cause.
+- A timeout is a failure, not a fast pass. A job that reaches `timeout-minutes` can report `cancelled`, with a run time at the limit. So treat a `cancelled` job whose run time is near its limit as a timeout. Raise the limit from the measured p90, as in [github-actions.md](github-actions.md#artifacts-and-timeouts). A retry hides the cause.
 - Report cold and warm runs apart. A run is cold after a cache key change, on a new runner image, or when its pull request has no cache yet. Gate runs are rare, so many restore from the base branch only.
 - Local command benchmarks: same inputs, one warm-up run left out, at least 3 warm samples, and the median. Run the commands one after another. Commands that run in parallel in CI need a CI wall-time measure too. A failed or timed-out sample is a failure, not a time.
 
@@ -168,10 +166,3 @@ Why: <one line per slow bucket>
 ### Not done
 - <lever>: <reason, for example unmeasured, needs user approval, or out of scope>
 ```
-
-## Sources
-
-- Jobs and runs REST API: https://docs.github.com/en/rest/actions/workflow-jobs, https://docs.github.com/en/rest/actions/workflow-runs
-- GitHub CLI: https://cli.github.com/manual/gh_run_view, https://cli.github.com/manual/gh_run_list
-- Actions metrics: https://docs.github.com/en/actions/concepts/metrics, https://docs.github.com/en/actions/how-tos/administer/view-metrics
-- Billing: https://docs.github.com/en/billing/reference/actions-runner-pricing, https://docs.github.com/en/billing/concepts/product-billing/github-actions

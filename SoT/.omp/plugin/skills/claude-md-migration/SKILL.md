@@ -4,21 +4,22 @@ description: Use when a project has a legacy CLAUDE.md or .claude/CLAUDE.md, roo
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-06"
-  content_hash: "9036f2432b78c329814def41195220b22fe1699f6a8a02d3b680e9319e094cbc"
+  updated: "2026-12-08"
+  content_hash: "927927d9154a8b5e55044a355eb4c680bbc5710009a8203bae3e66dd35e95e26"
 ---
 
 # CLAUDE.md Migration
 
 Move the content of each legacy `CLAUDE.md` and `.claude/CLAUDE.md` into `AGENTS.md`, then delete the legacy file. `AGENTS.md` is the one home of project instructions for omp.
 
-A legacy file is any `CLAUDE.md` or `.claude/CLAUDE.md` in the project: at the root, or nested in a subfolder (`<dir>/CLAUDE.md`, `<dir>/.claude/CLAUDE.md`). omp loads context files as follows (omp docs, `context-files.md`):
+A legacy file is any `CLAUDE.md` or `.claude/CLAUDE.md` in the project: at the root, or nested in a subfolder (`<dir>/CLAUDE.md`, `<dir>/.claude/CLAUDE.md`). omp keeps one project context file for each folder depth, and `AGENTS.md` comes first:
 
-- omp loads `AGENTS.md` and `CLAUDE.md` by an ancestor walk, and keeps one project context file per folder depth. At one depth, `AGENTS.md` comes before `CLAUDE.md`. Thus omp ignores a `CLAUDE.md` next to an `AGENTS.md`, and its content is lost to omp. A `CLAUDE.md` alone at its depth loads.
-- omp loads `.claude/CLAUDE.md` only from the folder where the session starts, and then it loads it in place of the `AGENTS.md` of that folder. In every other folder, omp does not load it.
-- omp expands `@file` imports in a loaded context file, up to five hops.
+- A `CLAUDE.md` next to an `AGENTS.md` does not load, so its content is lost to omp.
+- A `.claude/CLAUDE.md` loads only in the folder where the session starts, and there it replaces the `AGENTS.md` of that folder.
+- A `CLAUDE.md` alone at its depth loads, but then the project keeps instructions under two file names.
+- omp expands `@file` imports in a loaded context file.
 
-So a `CLAUDE.md` next to an `AGENTS.md` hides its own content. A `.claude/CLAUDE.md` hides the `AGENTS.md` of its folder when a session starts there, and omp does not load its content in other sessions. A `CLAUDE.md` alone at its depth loads, but then the project keeps instructions under two file names. This skill never creates a `CLAUDE.md`.
+This skill never creates a `CLAUDE.md`.
 
 <constraint>
 All paths are RELATIVE to the project working directory at invoke time. Never write to absolute kit paths or to a different project. If `git rev-parse --show-toplevel` succeeds, use that folder as the project root; otherwise use the current working directory.
@@ -73,35 +74,20 @@ The migration of legacy files runs in both layouts.
 
 ### Step 2 — Audit (read-only)
 
-The audit, the write gate of Step 5, and the verification of Step 6 are helpers of the `docks-kit agent-docs` command of the kit CLI. It needs docks-kit 0.26.0 or later; `docks-kit update` installs it. Run the audit from any folder in the project:
+The audit, the write gate of Step 5, and the verification of Step 6 are helpers of the `docks-kit agent-docs` command of the kit CLI. Run the audit from any folder in the project:
 
 ```bash
 docks-kit agent-docs bridge-check audit
 ```
 
-The audit prints these lines:
+Paths in its lines are relative to the project root. React to each line as follows:
 
-| Line | Meaning |
-|---|---|
-| `EXISTS <entry>` or `MISSING <entry>` | four lines, first: `AGENTS.md`, `CLAUDE.md (root)`, `.claude/CLAUDE.md`, `CLAUDE.local.md` |
-| `plugin author: yes (<source>)` or `plugin author: no` | the layout of Step 1 |
-| `legacy skills: .claude/skills` | a root `.claude/skills` folder. omp finds project skills in `.agents/skills/` |
-| `legacy agents: <path>` | a `.claude/agents/*.md` file. omp reads project agents only from `.omp/agents/` |
-| `legacy settings: <path>` | `.claude/settings.json` or `.claude/settings.local.json`. omp reads `.claude/settings.json` as a project settings source |
-| `legacy other: .claude/<name>` | another entry of the root `.claude/` folder, for example `.claude/commands` |
-| `legacy external: <path> -> <target>` | a `.claude`, `.claude/skills`, or `.claude/agents` symlink whose real path is outside the project. The audit lists nothing below it |
-| `legacy: <path>` | a `CLAUDE.md` or `.claude/CLAUDE.md`, root or nested. In git, the list holds tracked and untracked files and skips gitignored files and `node_modules`. The root `CLAUDE.md` and `.claude/CLAUDE.md` are in the list also when git ignores them, because omp can load them |
-| `legacy link: <path>` | a `CLAUDE.md` or `.claude/CLAUDE.md` that is a symlink to the `AGENTS.md` of its folder (for `.claude/CLAUDE.md`: the `AGENTS.md` of the parent folder of `.claude/`). It has no content to migrate |
-| `personal: <path>` | a `CLAUDE.local.md` at any depth. The walk also finds a gitignored file |
-| `ERROR <part>: ...` | a listing or a file that the audit cannot read, for example `ERROR legacy entries: ...` for a `.claude` folder that it cannot read. The cause is on stderr and the exit status is 2. Report it and stop |
-
-Each listing outside git, and the `personal:` walk, skips each `.git`, `node_modules`, `vendor`, `dist`, `build`, `out`, `target`, and `.next` folder. Paths are relative to the project root.
-
-The `legacy:` and `legacy link:` lines are the work of this skill. For each nested hit, record its folder `<dir>`: the folder that holds `CLAUDE.md`, or the parent of `.claude/` for `<dir>/.claude/CLAUDE.md`. Record also whether `<dir>/AGENTS.md` exists.
-
-The `legacy skills`, `legacy agents`, `legacy settings`, `legacy other`, and `legacy external` lines are report items. Do not change them; agent-first-setup cleans up `.claude/` after its own approval gate, and it never changes a `legacy external` entry.
-
-Each `personal:` line is a personal file. omp does not load `CLAUDE.local.md`. Leave it untouched and report it in Step 7.
+- `EXISTS <entry>` and `MISSING <entry>` lines tell whether `AGENTS.md`, the root `CLAUDE.md`, `.claude/CLAUDE.md`, and `CLAUDE.local.md` exist.
+- The `plugin author:` line gives the layout of Step 1.
+- The `legacy:` and `legacy link:` lines are the work of this skill. A `legacy link:` path is a symlink to the `AGENTS.md` of its folder, with no content to migrate. For each nested hit, record its folder `<dir>`: the folder that holds `CLAUDE.md`, or the parent of `.claude/` for `<dir>/.claude/CLAUDE.md`. Record also whether `<dir>/AGENTS.md` exists.
+- The `legacy skills`, `legacy agents`, `legacy settings`, `legacy other`, and `legacy external` lines are report items. Do not change them; agent-first-setup cleans up `.claude/` after its own approval gate, and it never changes a `legacy external` entry.
+- Each `personal:` line is a `CLAUDE.local.md`, which omp does not load. Leave it untouched and report it in Step 7.
+- An `ERROR` line is a listing or a file that the audit cannot read. The cause is on stderr and the exit status is 2. Report it and stop.
 
 ### Step 3 — Classify each legacy file
 
@@ -168,7 +154,7 @@ Apply the approved rows in this order. Write every destination before you delete
    ```bash
    docks-kit agent-docs verify-skill write-gate <dir>/AGENTS.md
    ```
-   The gate prints a `target occupied: <path> ...` line for a symlink, a path with a `..` segment, and a path whose folder resolves outside the project. For each `target occupied:` line, write nothing more, delete no legacy file, report the line, and stop. Write only when the gate prints nothing and exits 0.
+   For each `target occupied:` line, write nothing more, delete no legacy file, report the line, and stop. Write only when the gate prints nothing and exits 0.
 2. **Root `AGENTS.md`**: if it exists, append the approved sections under a `## Migrated from CLAUDE.md` heading; never overwrite it. If it is missing, create it with the approved sections. If no legacy file gives it a section (only stubs and links), create it from `references/agents-md-template.md` and follow the fill rules of the template; leave the `## Context tree` rows to `context-tree`.
 3. **Nested `<dir>/AGENTS.md`**: create it with the approved sections of that folder, or append them under a `## Migrated from <dir>/CLAUDE.md` heading; never overwrite it. Do not add the root routing row; Step 7 hands it to `context-tree`.
 4. **Delete the legacy files**: last, only after steps 2 and 3 succeeded for every file. Delete each path that the table marks `DELETE`, one at a time. Use `git rm` only when git tracks the path, and a plain `rm` otherwise (an untracked or ignored file, or a project outside git). `rm` on a link removes the link only:
@@ -186,18 +172,14 @@ docks-kit agent-docs bridge-check verify --expect <dir>/AGENTS.md
 git status --short
 ```
 
-With no nested `AGENTS.md` written, run `verify` with no `--expect` pair. It only reads, and it prints:
+With no nested `AGENTS.md` written, run `verify` with no `--expect` pair. It only reads. No output means that the migration is complete. React to each line as follows:
 
-| Line | Meaning |
-|---|---|
-| `BROKEN: AGENTS.md missing` | no root `AGENTS.md` |
-| `BROKEN: legacy CLAUDE.md still present: <path>` | a legacy file or link, root or nested (the `legacy:` and `legacy link:` paths of Step 2) |
-| `BROKEN: <path> missing` | an `--expect` path that is not a file |
-| `HANDOFF context-tree: unrouted node <path>`, `HANDOFF context-tree: dead route <path>` | a gap in the root routing, which `context-tree` owns. A row is a table line whose first cell is `<dir>/AGENTS.md` in backticks; a leading `@` inside the backticks is stripped |
-| `VOLATILE time-relative <file>:<line>`, `VOLATILE bare-count <file>:<line>`, `VOLATILE line-anchor <file>:<line> (<path> exists)` | a volatile value in an `AGENTS.md`. Moved text stays verbatim. Fenced blocks and URLs are skipped everywhere; code spans and quoted text are skipped for the time and count rules only |
-| `ERROR <part>: cannot read <file>`, `ERROR <part>: file listing failed (see the message above)` | a file or a listing that the check cannot read. The cause is on stderr, and the exit status is 2. Report it and stop; it is never a pass |
+- A `BROKEN:` line (a missing root `AGENTS.md`, a legacy file or link still present, or a missing `--expect` path): STOP and report; do not claim success.
+- A `HANDOFF context-tree:` line is a gap in the root routing, which `context-tree` owns. Report it.
+- A `VOLATILE` line is a volatile value in an `AGENTS.md`. Moved text stays verbatim: report it.
+- An `ERROR` line is a file or a listing that the check cannot read. The cause is on stderr, and the exit status is 2. Report it and stop; it is never a pass.
 
-No output means that the migration is complete. If a `BROKEN:` line appears, STOP and report; do not claim success. `HANDOFF` and `VOLATILE` lines are report items, not failures. The `.claude/` entries are not part of this check.
+The `.claude/` entries are not part of this check.
 
 Then do the per-section presence check: every `^#{1,3}` section of each non-stub legacy file in `$b` must appear in its approved `AGENTS.md` destination, unless the user dropped it. Per legacy file, the moved lines must be at least the source lines minus the dropped import line and the lines of the dropped sections (net-shrink tripwire). A missing section that the user did not drop means content loss: restore from `$b` and stop.
 
@@ -217,23 +199,14 @@ Then do the per-section presence check: every `^#{1,3}` section of each non-stub
 |---|---|---|
 | `CLAUDE.md` next to `AGENTS.md` left in place because omp loads `AGENTS.md` | omp ignores the `CLAUDE.md`, so its content is lost | Move its content (Steps 3 to 5), then delete it |
 | `.claude/CLAUDE.md` left in place | omp loads it in place of the root `AGENTS.md` when a session starts at the root | Move its content into `AGENTS.md`, then delete it |
-| Claude-specific section dropped without a question | The user loses a rule that they wanted | Ask about each one with `ask` (Step 4) |
 | Claude-specific section written to a new file under `.claude/` | omp does not load it, and the project has two homes for instructions | Keep it in `AGENTS.md` or drop it, as the user decides |
-| `.claude/skills`, `.claude/agents`, or settings files changed by this skill | Outside the scope of this skill | Report them; agent-first-setup cleans them up behind its own gate |
-| `CLAUDE.local.md` deleted or moved | Personal content lost | Report it only; name `contextFiles.extra` and `~/.omp/agent/AGENTS.md` |
-| `git stash push -u` used as the backup | It reverts the working tree | Copy the files to the backup folder outside the repository (Step 5.0) |
-| Existing `AGENTS.md` overwritten | Project rules lost | Append under a `## Migrated from ...` heading |
-| Legacy file deleted before its content is written | Content lost if a later write fails | Write every `AGENTS.md` first; delete the legacy files last |
 | Only `./CLAUDE.md` checked | `.claude/CLAUDE.md` and nested files stay | Use the `legacy:` and `legacy link:` lines of the Step 2 audit |
 | Nested `api/CLAUDE.md` content put in the root `AGENTS.md` | Folder rules load in every session | Move it to `api/AGENTS.md`, at the same depth |
-| Root routing row added by this skill | Two skills own the routing table | Report `HANDOFF context-tree` |
 | `git rm` used for each legacy file in a git repository | It fails for an untracked or ignored file, after its content was appended | Use `git rm` only when `git ls-files --error-unmatch` finds the path, and `rm` otherwise; report which |
-| Backup loop that continues after a failed `cp` | The workflow then writes and deletes with no copy of the original | Stop at the first failed `mkdir`, `cp`, or `cmp`, before any project change (Step 5.0) |
-| `AGENTS.md` that is a symlink to a file outside the project | The append changes a file outside the project | Run the write gate before each write; stop on `target occupied:` |
 
 ## Anti-Hallucination Checks
 
-- Before you report "migrated", confirm `test -f AGENTS.md` succeeds and Step 6 printed no `BROKEN:` line
+- Before you report "migrated", confirm that Step 6 printed no `BROKEN:` line
 - Before you report "no legacy CLAUDE.md", confirm the Step 2 audit printed no `legacy:` line, root or nested
 - Do the per-section presence check of Step 6 against the backup before you report a split
 - `git status --short` at the end must show only paths that this skill touched; examine any other entry before you report "done"

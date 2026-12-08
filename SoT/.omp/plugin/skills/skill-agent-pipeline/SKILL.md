@@ -4,8 +4,8 @@ description: "Use when bootstrapping or auditing a project's skills and agents �
 user-invocable: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-06"
-  content_hash: "6132673028079146b2ddd1c179cdb6c0e3fd910e02ef172f11ea8dfd376cb30e"
+  updated: "2026-12-08"
+  content_hash: "15732154645fa6296872d124ea35ea14daa07156e86645aab85a2d20bff392d6"
 ---
 
 # Skills & Agents Pipeline
@@ -17,7 +17,7 @@ Single-agent sequential. Execute the phases IN ORDER, in THIS context. Before ru
 </constraint>
 
 <constraint>
-One agent format: omp task agents. Phases 4a/4b/5 draft each logical agent as `.omp/agents/<name>.md` with omp frontmatter (`references/agents-builder.md`). omp discovers project agents only in `.omp/agents/` and skips `.claude/agents/`, so Phases 0 and 1 report each `.claude/agents/*.md` as legacy and route it to `agent-first-setup` (`convert-agent`). This pipeline does not read `.codex`. An agent that delegates names its child agents in `spawns`. omp counts subagent generations from the session: N generations need `task.maxRecursionDepth` above N minus 1, or `-1` for no limit, and `0` turns subagents off. omp 19.4 and later default to 1, so only the main session spawns. A profile, an overlay, or a project config can change the value, so confirm it for the launch.
+One agent format: omp task agents. Phases 4a/4b/5 draft each logical agent as `.omp/agents/<name>.md` with omp frontmatter (`references/agents-builder.md`, which also owns the `spawns` and `task.maxRecursionDepth` rules). omp discovers project agents only in `.omp/agents/` and skips `.claude/agents/`, so Phases 0 and 1 report each `.claude/agents/*.md` as legacy and route it to `agent-first-setup` (`convert-agent`). This pipeline does not read `.codex`.
 </constraint>
 
 <constraint>
@@ -82,7 +82,7 @@ Hand phase output to `plan-manager` as you go — never hold all of it in contex
 
 ## Skill description quality (Phase 2a / 3)
 
-Every proposed description starts `Use when…`, ends with a `Not for …` clause (name the sibling skill to use instead when one exists), is valid YAML when parsed as frontmatter, is ≤1024 chars (the agentskills.io specification cap), and carries ≥5 identifiers specific to THIS project — exported names, config keys, env vars, error types, CLI commands, route patterns. Quote descriptions by default. Generic phrases ("module boundaries", "error handling") count for nothing. Every drafted body follows the durable-fact rules in `references/skills-builder.md` § Durable anchors; Phase 6 hard-fails a body that breaks them.
+Every proposed description follows the CSO identifier rule of `references/categorizer.md`: it starts `Use when…`, ends with a `Not for …` clause, is a quoted YAML string of ≤1024 chars, and carries ≥5 identifiers specific to THIS project. Every drafted body follows the durable-fact rules in `references/skills-builder.md` § Durable anchors; Phase 6 hard-fails a body that breaks them.
 
 | | Example |
 |---|---|
@@ -95,58 +95,21 @@ Phases 1–6 are read-only. After Phase 6:
 
 1. Hand the Skills delta + Agents delta + cross-layer summary + every file to create/modify/delete to `plan-manager` for the plan issue.
 2. For an audit-only or plan-only request, report the reviewed plan issue and counts, then stop. For a bootstrap, refresh, or implementation request, give the complete report to the unified `plan-manager`; after it files the report, completes its bounded review, and records the reviewed start checkpoint, continue immediately into Phase 7 without a manual lifecycle prompt.
-3. Run **Phase 7 — Implementation**: write the SKILL.md + `references/` files and the agent files as `.omp/agents/<name>.md` (never a `.claude/agents/` file); for regenerated agents AND any SKILL.md being split into `references/`, back up the original first (`<name>.md.bak`, plus each new `references/*.md` for a split) and copy relocated prose **verbatim** (reformat OK, reword NOT); apply any 1024-char description fixes flagged in Phase 2a; if a stale local `skill-maintenance` was flagged, remove it only after explicit user approval (the plugin skill `skill-maintenance` already covers it). Bump `metadata.updated` only on real content change. If the project documents a `metadata.content_hash` contract and the matching tool exists, sync it after all content changes, not before. Record the Phase 7 check commands and their results (for example the split check below) under `## Verification Results`.
+3. Run **Phase 7 — Implementation**: write the SKILL.md + `references/` files and the agent files as `.omp/agents/<name>.md` (never a `.claude/agents/` file); for regenerated agents AND any SKILL.md being split into `references/`, back up the original first (`<name>.md.bak`, plus each new `references/*.md` for a split) and copy relocated prose **verbatim** (reformat OK, reword NOT); apply any 1024-char description fixes flagged in Phase 2a; if a stale local `skill-maintenance` was flagged, remove it only after explicit user approval (the plugin skill `skill-maintenance` already covers it). Bump `metadata.updated` only on real content change. If the project documents a `metadata.content_hash` contract and the matching tool exists, sync it after all content changes, not before. Record the Phase 7 check commands and their results (for example the split check of the Verification section) under `## Verification Results`.
 4. Do NOT touch `AGENTS.md` / `CLAUDE.md` here. Nested `AGENTS.md` nodes and the root routing table belong to `context-tree`; the content of legacy `CLAUDE.md` files belongs to `claude-md-migration`; a missing root `AGENTS.md` and the `.claude/` cleanup belong to `agent-first-setup`, which is also the one-pass setup.
-
-## References
-
-| Read before running | File |
-|---|---|
-| Phase 1 — profile, enumerate skills/agents, knowledge areas | `references/explorer.md` |
-| Phase 2a — the skill-set delta (create/update/split/merge/refresh) | `references/categorizer.md` |
-| Phase 2c — content-accuracy audit of every existing claim vs current source, plus the prompt-style sub-check (pressure language, history narratives, trigger lists, one-incident rules; keep list) | `references/content-auditor.md` |
-| Phase 2b — codebase pattern extraction with file:line | `references/pattern-scanner.md` |
-| Phase 3 — draft SKILL.md bodies + references/ splits | `references/skills-builder.md` |
-| Phase 4a — map skills → agent roles | `references/role-mapper.md` |
-| Phase 4b — extract per-agent system-prompt content | `references/pattern-extractor.md` |
-| Phase 5 — draft omp task agents (`.omp/agents/<name>.md`) | `references/agents-builder.md` |
-| Phase 6 — validate skills, agents, cross-layer integrity; grade behavioral checks | `references/verifier.md` |
 
 ## Verification (Phase 6 + after any SKILL.md split — fail loud)
 
-Splitting a `SKILL.md` into `references/` is a content transform — guard against silent loss with **per-section presence**, not a byte-percentage (the split adds pointers, so output ≥ input).
-
-```bash
-# before splitting:  cp <skill>/SKILL.md /tmp/skill.before
-# every original section heading must survive across the new SKILL.md + references/
-grep -E '^#{1,3} ' /tmp/skill.before | sed -E 's/^#{1,3} +//' | while IFS= read -r h; do
-  grep -rqF "$h" <skill>/SKILL.md <skill>/references/ || echo "LOST SECTION: $h"
-done
-# line-parity tripwire: relocated content is verbatim, so the sum must not shrink
-before=$(wc -l < /tmp/skill.before)
-after=$(cat <skill>/SKILL.md <skill>/references/*.md | wc -l)
-awk -v b="$before" -v a="$after" 'BEGIN{ if (a < b) print "NET SHRINK after split — content dropped" }'
-```
-
-Any `LOST SECTION` / `NET SHRINK` line ⇒ restore from `/tmp/skill.before`, locate the content; no content loss across the split. Phase 6's verifier (`references/verifier.md`) runs this for every split skill.
+Splitting a `SKILL.md` into `references/` is a content transform: guard against silent loss with **per-section presence**, not a byte-percentage. Before the split, copy the original `SKILL.md` outside the skill folder. After the split, run the check of `references/verifier.md` § SKILL.md split preservation for every split skill. Any `LOST SECTION` / `NET SHRINK` line ⇒ restore the original and locate the content; no content loss across the split.
 
 ## Gotchas
 
 | Gotcha | Consequence | Right move |
 |---|---|---|
-| Reading an explicit agent `tools` list as a hard sandbox | omp adds MCP, extension, and custom tools to every explicit list, so the agent can still call them | Give the agent the smallest omp tool list, and state the extra tools in the report; do not promise a read-only agent from `tools` alone |
-| An agent body that relies on `AGENTS.md` or the chat history | A task subagent gets no `AGENTS.md` context file and no conversation history, so it works without the project rules | Name every source in the body: `autoloadSkills`, a `skill://<name>/references/<file>.md` read, or an explicit file read |
-| A delegating agent with an explicit `tools` list and no `spawns` | Without `task` in `tools`, the agent cannot delegate. With `task` in `tools`, omp sets `spawns: *`, so the agent may spawn any agent | List the child agents in `spawns` to limit the scope; omp then adds `task` while the depth allows it. Nested delegation needs `task.maxRecursionDepth` above the number of generations minus 1 (default 1; `-1` removes the limit; confirm the value of the launch) |
-| An agent named like a bundled agent (`task`, `scout`, `sonic`, `reviewer`, `security-reviewer`) | The project agent replaces the bundled one for every spawn in the project | Pick another name unless the override is the goal, and state the override in the report |
-| Counting `.claude/agents/*.md` files as live agents | omp skips `.claude/agents/`, so those agents never run | Report them as legacy in Phases 0 and 1 and route them to `agent-first-setup` (`convert-agent`) |
-| A pre-existing skill's description exceeds 1024 chars | It breaks the agentskills.io specification cap, and a loader that validates against the specification rejects the skill | Phase 2a flags it `rewrite-description`; Phase 6 hard-fails until fixed |
 | Treating an implementation request as plan-only | Makes the user schedule an internal lifecycle transition | After manager review, continue into Phase 7 automatically; stop only for assessment-only intent or a real blocker |
 | Bumping `metadata.updated` on a no-op regeneration | Timestamp churn; defeats staleness triage | Bump only on real content change; sync hashes only when the current project documents that contract |
 | Declaring a skill accurate from a git-delta or a 5-ref spot-check | Pre-baseline drift and fictional APIs ship unseen | Phase 2c opens EVERY ref/snippet/identifier vs current source and states the count verified; `metadata.updated` is not accuracy evidence |
-| SKILL.md body crossing 310 lines | The agentskills.io specification advises a body under 5000 tokens and 500 lines; 310 lines is the kit line budget inside that advice; the verifier hard-fails 310–500 lines with no `references/` | Split detail into `references/<topic>.md` (30–150 lines) |
 | Unquoted `description:` contains `: ` or `#` | A YAML loader cannot read the description, or reads a cut-off one | Quote every generated description and parse the frontmatter with a YAML parser; `omp skill list --json` lists a project skill with invalid YAML or a description over 1024 chars without a warning |
-| Agent skill-references pointing at pre-split paths | Agents land with broken references | Phase 4–5 must reference Phase 3's proposed paths, not old ones |
-| Editing AGENTS.md / CLAUDE.md from this pipeline | Scope bleed; clobbers project config | Nested nodes and the routing table → `context-tree`; legacy `CLAUDE.md` content → `claude-md-migration`; root `AGENTS.md` and `.claude/` cleanup → `agent-first-setup` |
 
 ## Report a problem with this skill
 

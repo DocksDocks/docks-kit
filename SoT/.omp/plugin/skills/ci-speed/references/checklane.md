@@ -9,12 +9,11 @@
 - [Queue and limits](#queue-and-limits)
 - [Caches](#caches)
 - [Evaluation](#evaluation)
-- [Evidence from RunnersBench](#evidence-from-runnersbench)
 - [Switching back](#switching-back)
 
 Read this file before you propose a third-party runner for a private Linux x64 job. Checklane is the first candidate for those jobs. It is only a candidate. Never install the app, change `runs-on`, buy credit, or switch runners automatically. For one workflow that can use Checklane and GitHub-hosted runners, read [runner-fallback.md](runner-fallback.md). For other operating systems and architectures, read [blacksmith.md](blacksmith.md).
 
-Facts below come from the Checklane docs on 30 November 2026. Prices and limits change, so read the linked page again before you report a number.
+Prices and limits change, so read the linked page again before you report a number.
 
 ## When to evaluate it
 
@@ -60,7 +59,7 @@ A Checklane label has this form, in this order: `checklane[-<size>][-ubuntu-<ver
 
 ## Cost
 
-Sources: [pricing and credit](https://checklane.sh/docs/billing), [free minutes](https://checklane.sh/docs/billing/free-minutes), [GitHub runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing).
+Read the current numbers in [pricing and credit](https://checklane.sh/docs/billing), [free minutes](https://checklane.sh/docs/billing/free-minutes), and [GitHub runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing).
 
 | Topic | Checklane | GitHub-hosted, private repository |
 |---|---|---|
@@ -73,7 +72,6 @@ Sources: [pricing and credit](https://checklane.sh/docs/billing), [free minutes]
 - Compare cost per job, not rate alone. Per job: Checklane cost = vCPUs × billed seconds ÷ 60 × $0.001. GitHub cost = rounded-up minutes × the rate of the runner class.
 - Rounding matters for short jobs. Example at list price: a 25-second job on 2 vCPUs costs about $0.0008 on Checklane and $0.006 on a private `ubuntu-24.04` runner, because GitHub bills a whole minute.
 - Count the included use first. Monthly vCPU-minutes = the sum, over every job, of vCPUs × billed seconds ÷ 60. Do not multiply a median: 60 one-minute jobs and 40 forty-minute jobs on 4 vCPUs use 6,640 vCPU-minutes, while job count × median gives 400. For a forecast, add runs a month × vCPUs × mean billed minutes for each job class. Below 6,000, Checklane compute costs nothing.
-- Cached disks are not available yet. When they come, credit pays for them and free minutes do not ([billing](https://checklane.sh/docs/billing#cached-disk-charges)).
 - Vendor claims, for example "75% less than GitHub", compare paid GitHub rates. They do not apply to free public-repository runners ([pricing](https://checklane.sh/pricing)).
 
 ## Queue and limits
@@ -95,7 +93,7 @@ Warning: in each case GitHub shows the job as queued, not failed. GitHub does no
 
 ## Caches
 
-Sources: [cache security](https://checklane.sh/docs/security/cache-trust), [caching](https://checklane.sh/docs/caching).
+Read [cache security](https://checklane.sh/docs/security/cache-trust) and [caching](https://checklane.sh/docs/caching) for the current rules.
 
 - Keep `actions/cache`. It works without a change. A job reads its own branch, then the default branch, and saves to its own branch, so a pull request run can save entries for itself. A pull request never saves into the default-branch cache.
 - Checklane also keeps some package stores without a step: npm, pnpm, yarn, Go, pip, cargo, and Playwright ([dependency caching](https://checklane.sh/docs/caching/package-folders)). The Bun cache is not in the list, so keep its `actions/cache` step. Every job restores these stores. Checklane saves them only from a successful `push`, `schedule`, or `workflow_dispatch` run on the default branch, from the repository itself.
@@ -112,22 +110,6 @@ Measure the project's own jobs. Use the method in [measure.md](measure.md).
 4. Warm the caches as in [Caches](#caches). Then run the same commit on both runners. Take at least 5 warm runs each. Three runs cannot separate two runners that are close.
 5. Compare per job: exact OS image, vCPUs, cache hits, queue, end-to-end p50 and p90, and cost with each provider's rounding. Check that both runs ran the same tests and passed.
 6. Report the result to the owner. Keep the change only when the owner accepts the measured gain. Otherwise revert the label.
-
-## Evidence from RunnersBench
-
-[RunnersBench report](https://runnersbench.com/report.md), benchmark version 5: medians of 3 samples per runner, lowest to highest in brackets. Both rows are 4-vCPU Ubuntu 24.04 x64.
-
-| Metric | `checklane-4vcpu-ubuntu-2404` | `blacksmith-4vcpu-ubuntu-2404` |
-|---|---|---|
-| Location | London | Phoenix |
-| Queue | 7 s (6 to 7) | 7 s (7 to 8) |
-| Package install | 3.9 s (2.7 to 5.1) | 30.7 s (11.6 to 37.6) |
-| Docker build, no cache | 8.2 s (7.7 to 9.2) | 6.9 s (6.6 to 7.3) |
-| Redis build | 24.7 s (24.5 to 25.1) | 25.3 s (23.4 to 26.5) |
-
-- Three samples per runner, from different regions, do not choose a winner. The Redis ranges overlap. Blacksmith is faster on the uncached Docker build.
-- Treat the report's cost column as the benchmark's own estimate, not an invoice. Compute cost from your own job times as in [Cost](#cost).
-- Checklane cites this report on its own comparison page ([compare](https://checklane.sh/compare/blacksmith)). Read it as vendor-cited evidence.
 
 ## Switching back
 

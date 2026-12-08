@@ -4,8 +4,8 @@ description: "Use when project-local SKILL.md files need validation or refresh a
 user-invocable: false
 metadata:
   pattern: reviewer
-  updated: "2026-12-06"
-  content_hash: "7536feb90f94d703733500bd8acf6eeeab306ba934357276dbc8e6c07b6e7732"
+  updated: "2026-12-08"
+  content_hash: "8ee620249d930930388fb28d59e4164776282c2ddc0b9632834335d0375d7d4f"
 ---
 
 # Skill Maintenance
@@ -22,10 +22,9 @@ necessary. A no-op scan must report "no changes" and leave files untouched.
 </constraint>
 
 <constraint>
-Frontmatter validity is a hard gate. Every maintained `SKILL.md` needs valid YAML
-frontmatter, `name`, `description`, a hyphen-case name no longer than 64 chars,
-and a description string no longer than 1024 chars. Quote descriptions that
-contain `: `, `#`, brackets, quotes, or code-like punctuation.
+Frontmatter validity is a hard gate. Every maintained `SKILL.md` passes the
+frontmatter checks of Verification. Quote descriptions that contain `: `, `#`,
+brackets, quotes, or code-like punctuation.
 </constraint>
 
 <constraint>
@@ -86,15 +85,12 @@ Judge and analyzer prompts, the rubric, and the decision table are in
 
 | Check | omp / agentskills.io rule | Fix |
 |---|---|---|
-| Frontmatter parses as YAML | required | Quote risky scalars; use block scalars for long text |
 | `name` is lowercase hyphen-case | required, max 64 chars, equal to the folder name | Rename folder or frontmatter so they match |
 | Description length | 1-1024 chars | Move detail to body or `references/` |
 | Description trigger quality | omp puts every name and description in the system prompt | Start with concrete "Use when..." triggers |
 | `user-invocable` | omp keeps unknown keys as metadata | Keep boolean in Docks-style project skills |
 | `metadata.source_files` | optional | List repository paths only, with no line range; use it for maintenance targeting |
 | Body length | under 500 lines and 5000 tokens | Split detailed material into `references/` |
-
-Source: https://agentskills.io/specification.
 
 ## Frontmatter Rules
 
@@ -207,11 +203,8 @@ Use the narrowest available command:
 ```bash
 # if the project ships a skill validator/loader-check, run it
 
-# with docks-kit 0.26.0 or later (`docks-kit update` installs it), the
-# `docks-kit skill guard` command of the kit CLI is a portable validator —
-# frontmatter guard (fences, name, 1024-char cap on the parsed description
-# value, block scalars too, unquoted '#', no YAML alias/anchor/tag)
-# + 16-pt score, no project tooling needed (--strict for kit conventions):
+# the `docks-kit skill guard` command of the kit CLI is a portable validator
+# that needs no project tooling (--strict for kit conventions):
 docks-kit skill guard .agents/skills
 
 # full YAML check: the parser command in references/REFERENCES.md
@@ -226,8 +219,8 @@ omp skill list --json
 find .agents/skills .claude/skills -name SKILL.md -maxdepth 3 -print 2>/dev/null
 ```
 
-If the `docks-kit skill` command is absent (docks-kit is not installed, or it is older than 0.26.0),
-fall back to the generic checks — never hard-depend on it.
+If the `docks-kit skill` command is absent, fall back to the generic checks and
+the Compatibility Matrix. Never depend on the command.
 
 ## References
 

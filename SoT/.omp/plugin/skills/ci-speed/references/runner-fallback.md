@@ -14,7 +14,7 @@ Read this file when a workflow can run a job on Checklane or Blacksmith and must
 - The owner approves each vendor, each moved job, and each switch. Never install a vendor app or switch runners automatically.
 - The variable is configuration, not automatic failover. Do not add a picker job, a status-page probe, or a scheduled or push-triggered guard that switches runners. Each of them changes where code runs without the owner.
 
-Before you copy a snippet, read the highest release tag of each action: `git ls-remote --tags --refs https://github.com/<owner>/<repo> | sed 's|.*/||' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1`.
+Before you copy a snippet, read the highest release tag of each action with the `git ls-remote` command in SKILL.md, section BAD / GOOD.
 
 ## Facts that shape the design
 
