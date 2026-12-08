@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-07 - docks-kit 0.33.34: The landing commands confirm a merge-commit landing on both merge paths and accept an infrastructure re-run
+## 2026-12-08 - docks-kit 0.33.34: The landing commands confirm a merge-commit landing on both merge paths and accept an infrastructure re-run
 
 ### Fixed
 

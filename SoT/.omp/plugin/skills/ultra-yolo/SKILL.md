@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-08"
-  content_hash: "a7a99f827678454c05d06e28428c0e751d67d4a5418f7320db2ee1d720910e27"
+  content_hash: "210146bc45de9dadc4168b0228bfbd3bcc519eecec565f4ab341888cf4d8bbf7"
 ---
 
 # Ultra-yolo
@@ -247,7 +247,11 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    before any later step, with the `sha` of the merge response. Continue only
    on exit 0 after `land-confirm: the landing holds (unattended path)`. Exit 1
    with `run land-confirm again before archive` is no deviation: the landing
-   holds and only the local confirmation failed, so run the same command again.
+   holds and only the local confirmation failed, so run the same command once
+   more. When that run fails the same way, report the write failure, not a
+   landing deviation, in the run summary and the final report, and run no
+   later step. A run fails the same way when it exits 1 with a line that ends
+   `run land-confirm again before archive`, whatever error that line names.
    Any other result is a landing deviation: report it in the run summary and
    the final report, and run no later step. When a new read can cure the
    refusal, such as a check 1 or 2 read before GitHub shows the merge, run the
@@ -268,9 +272,10 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    two parents, run `docks-kit plan land-confirm --pr <pr> --merge <oid> --base <reviewed-base> --head <reviewed-head>`
    and continue only on exit 0 after `land-confirm: the landing holds` with
    either path. Exit 1 with `run land-confirm again before archive` is no
-   deviation, as step 3 says: run the same command again. Any other result
-   is a landing deviation, and a rerun clears its mark, as step 3 says. A
-   one-parent squash or rebase landing runs no `land-confirm`.
+   deviation, as step 3 says: run the same command once more, and when that
+   run fails the same way, report the write failure and run no later step.
+   Any other result is a landing deviation, and a rerun clears its mark, as
+   step 3 says. A one-parent squash or rebase landing runs no `land-confirm`.
 5. After the merge, follow yolo Landing step 9 for the steps after the merge,
    the archive, and the parent row, with the filing check on the parent before
    the first parent write. Run the contract's Teardown for this run:
