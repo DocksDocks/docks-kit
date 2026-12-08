@@ -37,7 +37,11 @@ const REVIEW_BENCHMARK_PROJECTS =
 export default defineConfig({
   test: {
     // The root global setups run once per run; the projects do not inherit them.
-    globalSetup: ["cli/test/lib/sharedCliEntry.ts", "cli/test/lib/rootGuard.ts"],
+    globalSetup: [
+      "cli/test/lib/runTmpdir.ts",
+      "cli/test/lib/sharedCliEntry.ts",
+      "cli/test/lib/rootGuard.ts",
+    ],
     // Ceilings and their rationale live in cli/test/lib/spawnTimeout.ts.
     testTimeout: TEST_TIMEOUT_MS,
     projects: [
