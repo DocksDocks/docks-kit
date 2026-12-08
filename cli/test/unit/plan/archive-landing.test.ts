@@ -11,6 +11,7 @@ import {
   planCliContext,
   refuse,
 } from "../../lib/plan/harness";
+import { landedReplies, olderGit, recordedReads } from "../../lib/plan/landConfirm";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 const HEAD = "a1".repeat(20);
@@ -99,67 +100,36 @@ const landedWith = (
 const archive = (context: PlanCliContext, plan: LandedPlan): PlanResult =>
   context.runSkippingWaits("archive", String(plan.number), "--pr", String(plan.pr));
 
-const rerun = (pr: number): string =>
-  `land-confirm --pr ${pr} --merge ${MERGE} --base ${BASE} --head ${HEAD}`;
+const rerun = (pr: number, base = BASE, head = HEAD): string =>
+  `land-confirm --pr ${pr} --merge ${MERGE} --base ${base} --head ${head}`;
 const UNCONFIRMED = (pr: number): string =>
   `archive refused: the land-check record of pull request #${pr} has no matching land-confirm confirmation; run ${rerun(pr)}, then run archive again`;
-const DEVIATION = (pr: number): string =>
-  `archive refused: land-confirm reported a landing deviation for pull request #${pr}; when the landing holds, run ${rerun(pr)} again, whose pass clears the mark, then run archive again`;
+const deviation = (command: string, pr: number): string =>
+  `archive refused: land-confirm reported a landing deviation for pull request #${pr}; when the landing holds, run ${command} again, whose pass clears the mark, then run archive again`;
+const DEVIATION = (pr: number): string => deviation(rerun(pr), pr);
+// Without a current record, the rerun names the reviewed base and head as placeholders.
+const DEVIATION_WITHOUT_RECORD = (pr: number): string =>
+  deviation(rerun(pr, "<reviewed-base>", "<reviewed-head>"), pr);
 const UNREADABLE = (pr: number): string =>
   `archive refused: cannot read the landing record: land-${pr}.record is no land-check record of pull request #${pr}; repair the docks-review folder of the common git folder, then run archive again`;
-
-// The contract's MergedEvent query of land-confirm.
-const MERGED_EVENT_QUERY =
-  "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }";
 
 // Run land-confirm on the landing of pull request `pr`, with the four reads of a landing whose pull request reads
 // `state`.
 function landConfirm(context: PlanCliContext, pr: number, state: "OPEN" | "MERGED"): PlanResult {
-  const nwo = "DocksDocks/fixture";
-  const replies: ReadonlyArray<readonly [Array<string>, unknown]> = [
-    [
-      ["pr", "view", `https://github.com/${nwo}/pull/${pr}`, "--json", "state,mergeCommit"],
-      { state, mergeCommit: state === "MERGED" ? { oid: MERGE } : null },
-    ],
-    [
-      [
-        "api",
-        "graphql",
-        "--hostname",
-        "github.com",
-        "-f",
-        "owner=DocksDocks",
-        "-f",
-        "repo=fixture",
-        "-F",
-        `number=${pr}`,
-        "-f",
-        `query=${MERGED_EVENT_QUERY}`,
-      ],
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              timelineItems: { nodes: [{ mergeRefName: "main", commit: { oid: MERGE } }] },
-            },
-          },
-        },
-      },
-    ],
-    [
-      ["api", "--hostname", "github.com", `repos/${nwo}/compare/${MERGE}...main`],
-      { status: "identical", ahead_by: 0, behind_by: 0, total_commits: 0 },
-    ],
-    [
-      ["api", "--hostname", "github.com", `repos/${nwo}/commits/${MERGE}`],
-      { sha: MERGE, parents: [{ sha: BASE }, { sha: HEAD }] },
-    ],
-  ];
+  const landing = {
+    host: "github.com",
+    owner: "DocksDocks",
+    name: "fixture",
+    defaultBranch: "main",
+    pr,
+    merge: MERGE,
+    base: BASE,
+    head: HEAD,
+  };
+  const replies = landedReplies(landing);
+  if (state === "OPEN") replies.merged = { state, mergeCommit: null };
   context.updateState((stub) => {
-    stub.recorded = replies.map(([args, reply]) => ({
-      args,
-      stdout: `${JSON.stringify(reply)}\n`,
-    }));
+    stub.recorded = recordedReads(landing, replies);
   });
   return context.runWithEnv(
     {},
@@ -181,11 +151,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
   it.each([
     [
       "its head commit pushed straight to main",
-      (pr: number) => ({ oid: `head${pr}`, associatedPullRequests: [pr] }),
+      (pr: number) => ({ oid: HEAD, associatedPullRequests: [pr] }),
     ],
     [
       "a merge commit of another pull request",
-      () => ({ oid: "merge999", associatedPullRequests: [999] }),
+      () => ({ oid: OTHER, associatedPullRequests: [999] }),
     ],
     ["no merge commit", () => null],
   ])(
@@ -195,7 +165,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       const { number, pr } = landedPlan("indirect merge");
       updateState((state) => {
         const entry = state.prs.find((candidate) => candidate.number === pr);
-        if (entry) entry.mergeCommit = mergeCommit(pr);
+        if (entry) {
+          entry.headRefOid = HEAD;
+          entry.mergeCommit = mergeCommit(pr);
+        }
         // The pull request whose merge commit brought the head commit in.
         state.prs.push({
           number: 999,
@@ -257,6 +230,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       message: DEVIATION,
     },
     {
+      label: "a landing deviation without a record",
+      parents: TWO,
+      files: { deviation: true },
+      message: DEVIATION_WITHOUT_RECORD,
+    },
+    {
       label: "an unconfirmed question record",
       parents: TWO,
       files: { path: "question" },
@@ -313,6 +292,54 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       expect(result.status, result.stderr).toBe(1);
       expect(result.stderr).toMatch(
         /^archive refused: cannot read the landing record: .+; repair the docks-review folder of the common git folder, then run archive again\n$/,
+      );
+      expect(context.writes()).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // GitHub's merge commit and its parents are object IDs: a malformed read refuses as malformed, so no part of it
+  // reaches the rerun command of a refusal.
+  const FORGED = "d4d4; touch forged";
+  it.each([
+    { label: "merge commit", mergeCommit: { oid: FORGED, parents: TWO } },
+    { label: "parent", mergeCommit: { oid: MERGE, parents: [BASE, FORGED] } },
+  ])(
+    "archive refuses a malformed $label without echoing it",
+    ({ mergeCommit }) => {
+      const context = planCliContext();
+      const plan = landedWith(context, TWO, { path: "unattended", deviation: true });
+      context.updateState((state) => {
+        const entry = state.prs.find((candidate) => candidate.number === plan.pr);
+        if (entry)
+          entry.mergeCommit = {
+            oid: mergeCommit.oid,
+            associatedPullRequests: [plan.pr],
+            parents: [...mergeCommit.parents],
+          };
+      });
+      const result = archive(context, plan);
+      refuse(result, "gh api graphql returned malformed pull request");
+      expect(result.stderr).not.toContain("forged");
+      expect(context.writes()).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "archive refuses Git older than 2.31",
+    () => {
+      const context = planCliContext();
+      const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
+      refuse(
+        context.runWithEnv(
+          { env: olderGit(join(context.scratch, ".git", "old-git")) },
+          "archive",
+          String(plan.number),
+          "--pr",
+          String(plan.pr),
+        ),
+        "archive refused: archive --pr needs Git 2.31 or later, and git reports git version 2.30.0",
       );
       expect(context.writes()).toStrictEqual([]);
     },

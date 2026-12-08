@@ -20,7 +20,8 @@
 
 ### Changed
 
-- `land-confirm` writes a confirmation after its four checks hold and a deviation mark when it refuses; a later run
+- `land-confirm` writes a confirmation after its four checks hold, and a deviation mark when it finds no record or a
+  check fails, but none for a malformed flag, an older Git, or a missing landing folder; a later run
   that holds clears the mark. `docks-kit plan archive --pr` refuses a landing with a deviation mark, and a
   merge-commit landing without its confirmation, and names the `land-confirm` run that recovers it. A one-parent
   squash or rebase landing, which `land-confirm` cannot prove, archives as before. `land-confirm` and `archive --pr`

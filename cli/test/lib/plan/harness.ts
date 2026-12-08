@@ -186,7 +186,13 @@ function pullRequestEntry(
     repository: "DocksDocks/fixture",
     closingIssuesReferences: closes ? [number] : [],
     headRefOid: `head${pr}`,
-    mergeCommit: merged ? { oid: `merge${pr}`, associatedPullRequests: [pr] } : null,
+    // An object ID, as GitHub reads it: the SHA-1 of `merge<pr>`.
+    mergeCommit: merged
+      ? {
+          oid: createHash("sha1").update(`merge${pr}`).digest("hex"),
+          associatedPullRequests: [pr],
+        }
+      : null,
   };
 }
 

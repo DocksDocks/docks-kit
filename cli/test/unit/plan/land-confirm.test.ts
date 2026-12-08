@@ -1,17 +1,33 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { PlanProcess } from "../../../src/plan/services";
 
-import type { StubState } from "../../fixtures/gh-stub/state.ts";
 import {
   PLAN_CLI_HOST_SUPPORTED,
   type PlanCliContext,
   type PlanResult,
   planCliContext,
 } from "../../lib/plan/harness";
+import {
+  type ConfirmedLanding,
+  type LandConfirmReplies,
+  landConfirmReads,
+  landedReplies,
+  olderGit,
+  recordedReads,
+} from "../../lib/plan/landConfirm";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 // `docks-kit plan land-confirm` (contract, Ultra-yolo runs, the checks after a 200 merge). Each case confirms the
@@ -21,7 +37,6 @@ const HOST = "github.com";
 const NWO = "DocksDocks/fixture";
 const DEFAULT = "main";
 const PR = 7;
-const PR_URL = `https://${HOST}/${NWO}/pull/${PR}`;
 const HEAD = "a1".repeat(20);
 const BASE = "b2".repeat(20);
 const MERGE = "d4".repeat(20);
@@ -29,30 +44,17 @@ const OTHER = "e5".repeat(20);
 const DEVIATION = "report a landing deviation and run no later step";
 const NO_RECORD = `land-confirm: no land-check record for pull request #${PR} with head ${HEAD} and base ${BASE}; ${DEVIATION}\n`;
 
-// The contract's MergedEvent query.
-const MERGED_EVENT_QUERY =
-  "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }";
-
-// The four reads of land-confirm, in order: they pin the host, the repository, and the default branch of the record.
-const READS: ReadonlyArray<Array<string>> = [
-  ["pr", "view", PR_URL, "--json", "state,mergeCommit"],
-  [
-    "api",
-    "graphql",
-    "--hostname",
-    HOST,
-    "-f",
-    "owner=DocksDocks",
-    "-f",
-    "repo=fixture",
-    "-F",
-    `number=${PR}`,
-    "-f",
-    `query=${MERGED_EVENT_QUERY}`,
-  ],
-  ["api", "--hostname", HOST, `repos/${NWO}/compare/${MERGE}...${DEFAULT}`],
-  ["api", "--hostname", HOST, `repos/${NWO}/commits/${MERGE}`],
-];
+const LANDING: ConfirmedLanding = {
+  host: HOST,
+  owner: "DocksDocks",
+  name: "fixture",
+  defaultBranch: DEFAULT,
+  pr: PR,
+  merge: MERGE,
+  base: BASE,
+  head: HEAD,
+};
+const READS = landConfirmReads(LANDING);
 
 const CHECK_LINES = [
   "check 1 merged: ok",
@@ -61,30 +63,8 @@ const CHECK_LINES = [
   "check 4 parents: ok",
 ];
 
-/** The responses of the four reads; a case changes one. */
-type Responses = {
-  merged: unknown;
-  mergedEvent: unknown;
-  compare: unknown;
-  commit: unknown;
-};
-
-function landedResponses(): Responses {
-  return {
-    merged: { state: "MERGED", mergeCommit: { oid: MERGE } },
-    mergedEvent: {
-      data: {
-        repository: {
-          pullRequest: {
-            timelineItems: { nodes: [{ mergeRefName: DEFAULT, commit: { oid: MERGE } }] },
-          },
-        },
-      },
-    },
-    compare: { status: "identical", ahead_by: 0, behind_by: 0, total_commits: 0 },
-    commit: { sha: MERGE, parents: [{ sha: BASE }, { sha: HEAD }] },
-  };
-}
+type Responses = LandConfirmReplies;
+const landedResponses = (): Responses => landedReplies(LANDING);
 
 // The record that land-check writes: after gate 1 with the path `question`, after gate 8 with `unattended`.
 function recordText(base = BASE, path: "question" | "unattended" = "unattended"): string {
@@ -133,18 +113,14 @@ function landConfirm(
   context: PlanCliContext,
   responses: Responses,
   cwd: string = context.scratch,
+  env: NodeJS.ProcessEnv = {},
 ): PlanResult {
-  const replies = [responses.merged, responses.mergedEvent, responses.compare, responses.commit];
   context.updateState((state) => {
-    const recorded: NonNullable<StubState["recorded"]> = READS.map((args, index) => ({
-      args,
-      stdout: `${JSON.stringify(replies[index])}\n`,
-    }));
-    state.recorded = recorded;
+    state.recorded = recordedReads(LANDING, responses);
   });
   // As land-check: Git finds the scratch repository, never a repository that the caller's environment names.
   return context.runWithEnv(
-    { cwd },
+    { cwd, env },
     "land-confirm",
     "--pr",
     String(PR),
@@ -239,6 +215,67 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  // A holding run whose earlier mark stays would print `the landing holds` while archive still refuses on the mark.
+  it(
+    "writes no confirmation when the deviation mark cannot be removed",
+    () => {
+      const context = planCliContext();
+      writeRecord(context, recordText());
+      mkdirSync(join(landingFolder(context), `land-${PR}.deviation`, "kept"), { recursive: true });
+      const result = landConfirm(context, landedResponses());
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stdout).toBe(CHECK_LINES.map((line) => `${line}\n`).join(""));
+      expect(result.stderr).toMatch(
+        /^land-confirm: the landing holds, but the confirmation cannot be written: .+; run land-confirm again before archive\n$/,
+      );
+      expect(landingFile(context, "confirmed"), "no confirmation").toBeUndefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // Git 2.31 finds the common git folder; an older Git refuses before any read and leaves no mark.
+  it(
+    "refuses Git older than 2.31 without a mark",
+    () => {
+      const context = planCliContext();
+      writeRecord(context, recordText());
+      const result = landConfirm(
+        context,
+        landedResponses(),
+        context.scratch,
+        olderGit(join(context.scratch, ".git", "old-git")),
+      );
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toBe(
+        `land-confirm: refused: land-confirm needs Git 2.31 or later, and git reports git version 2.30.0; ${DEVIATION}\n`,
+      );
+      expect(context.loadState().calls).toStrictEqual([]);
+      expect(landingFile(context, "deviation"), "no deviation mark").toBeUndefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // Outside a repository there is no landing folder: one refusal names the failed lookup, and no mark is written.
+  it(
+    "refuses outside a repository without a mark",
+    () => {
+      const context = planCliContext();
+      const outside = mkdtempSync(join(tmpdir(), "land-confirm-outside-"));
+      try {
+        const result = landConfirm(context, landedResponses(), outside);
+        expect(result.status, result.stderr).toBe(1);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).toMatch(
+          /^land-confirm: refused: cannot find the landing folder: [^\n]+; report a landing deviation and run no later step\n$/,
+        );
+        expect(context.loadState().calls).toStrictEqual([]);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it(
     "reports a deviation mark that cannot be written before the refusal",
     () => {
@@ -249,21 +286,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
       const [mark, refusal, end] = result.stderr.split("\n");
       expect(mark).toMatch(/^land-confirm: cannot write the deviation mark: .+$/);
       expect(`${refusal}\n${end}`).toBe(NO_RECORD);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  // A record of docks-kit 0.33.33 holds no path line, so land-confirm finds no record and marks the deviation.
-  it(
-    "refuses a six-line record",
-    () => {
-      const context = planCliContext();
-      writeRecord(context, recordText().replace("path unattended\n", ""));
-      const result = landConfirm(context, landedResponses());
-      expect(result.status, result.stderr).toBe(1);
-      expect(result.stderr).toBe(NO_RECORD);
-      expect(context.loadState().calls).toStrictEqual([]);
-      expectMark(context, result);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -384,30 +406,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses without a land-check record",
-    () => {
+  // No record of the pull request, head, and base: the record is missing, names another base, or has the six lines of
+  // docks-kit 0.33.33. Each refuses before any read and leaves the mark.
+  it.each([
+    { label: "without a land-check record", record: undefined },
+    { label: "a record for another base", record: recordText(OTHER) },
+    { label: "a six-line record", record: recordText().replace("path unattended\n", "") },
+  ])(
+    "refuses $label",
+    ({ record }) => {
       const context = planCliContext();
+      if (record !== undefined) writeRecord(context, record);
       const result = landConfirm(context, landedResponses());
       expect(result.status, result.stderr).toBe(1);
       expect(result.stdout).toBe("");
       expect(result.stderr).toBe(NO_RECORD);
       expect(context.loadState().calls).toStrictEqual([]);
       expectMark(context, result);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "refuses a record for another base",
-    () => {
-      const context = planCliContext();
-      writeRecord(context, recordText(OTHER));
-      const result = landConfirm(context, landedResponses());
-      expect(result.status, result.stderr).toBe(1);
-      expect(result.stdout).toBe("");
-      expect(result.stderr).toBe(NO_RECORD);
-      expect(context.loadState().calls).toStrictEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );

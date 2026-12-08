@@ -108,8 +108,8 @@ export type StubPullRequest = {
   /** The head commit; `head<number>` when unset. */
   headRefOid?: string;
   /**
-   * The merge commit, the pull request numbers that GitHub associates with it, and its parent oids (`base<head>` and
-   * the head when unset); null when unset.
+   * The merge commit, the pull request numbers that GitHub associates with it, and its parent oids (the object IDs of
+   * the names `base<head>` and of the head when unset); null when unset.
    */
   mergeCommit?: { oid: string; associatedPullRequests?: Array<number>; parents?: Array<string> } | null;
 };

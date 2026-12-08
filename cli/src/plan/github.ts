@@ -8,6 +8,7 @@ import path from "node:path";
 
 import { Effect, Predicate, Schema } from "effect";
 
+import { OBJECT_ID } from "./objectId";
 import { PLAN_LABELS, isPhaseLabel, token, type RepoTarget } from "./records";
 import { stateDirectory } from "./repository";
 import {
@@ -1406,13 +1407,15 @@ export interface MergeCommit {
   readonly parents: ReadonlyArray<string>;
 }
 
+// The merge commit and its parents are object IDs: a malformed read refuses, so no value of it reaches a refusal text.
+const MergeObjectId = Schema.String.check(Schema.isPattern(OBJECT_ID));
 const MergeFields = Schema.Struct({
   headRefOid: Schema.String,
   mergeCommit: Schema.NullOr(
     Schema.Struct({
-      oid: Schema.NonEmptyString,
+      oid: MergeObjectId,
       parents: Schema.Struct({
-        nodes: Schema.Array(Schema.Struct({ oid: Schema.NonEmptyString })),
+        nodes: Schema.Array(Schema.Struct({ oid: MergeObjectId })),
       }),
       associatedPullRequests: Schema.Unknown,
     }),

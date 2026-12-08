@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-08"
-  content_hash: "5fd9199661c5360cea652bd0d5321f03888f15958ea19b321a6fe736b3993af5"
+  content_hash: "a7a99f827678454c05d06e28428c0e751d67d4a5418f7320db2ee1d720910e27"
 ---
 
 # Ultra-yolo
@@ -222,8 +222,12 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    name for the required check. `<run>` is the run ID in the `link` of the one
    required check from `gh pr checks <pr-url> --required --json name,link`,
    and `<k>` the `attempt` of
-   `gh run view <run> --repo <host>/<owner>/<repo> --json attempt`.
-   When any of the four is missing or ambiguous, do not run `land-check`, and
+   `gh run view <run> --repo <host>/<owner>/<repo> --json attempt`. Pass a
+   `<k>` above 1 only when the landing rules of the repository allow a re-run
+   of failed jobs: `land-check` takes an `--attempt` above 1 only when
+   those rules allow it, and it cannot read them.
+   When any of the four is missing or ambiguous, or `<k>` is above 1 and the
+   landing rules allow no re-run, do not run `land-check`, and
    never use the live base in its place: go to step 4 with the action
    `ask the merge question`. Otherwise run `docks-kit plan land-check <n> --pr <pr> --run <run> --attempt <k> --head <reviewed-head> --base <reviewed-base> --workflow <workflow> --checklist <file> --grant <id>:<sha256> --export <export> --export-blob <blob>`,
    with the comment ID and the hash of this run's binding for the plan, the
@@ -263,9 +267,10 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    `gh api --hostname <host> repos/<owner>/<repo>/commits/<oid>`. When it has
    two parents, run `docks-kit plan land-confirm --pr <pr> --merge <oid> --base <reviewed-base> --head <reviewed-head>`
    and continue only on exit 0 after `land-confirm: the landing holds` with
-   either path; any other result is a landing deviation, and a rerun clears
-   its mark, as step 3 says. A one-parent squash or rebase landing runs no
-   `land-confirm`.
+   either path. Exit 1 with `run land-confirm again before archive` is no
+   deviation, as step 3 says: run the same command again. Any other result
+   is a landing deviation, and a rerun clears its mark, as step 3 says. A
+   one-parent squash or rebase landing runs no `land-confirm`.
 5. After the merge, follow yolo Landing step 9 for the steps after the merge,
    the archive, and the parent row, with the filing check on the parent before
    the first parent write. Run the contract's Teardown for this run:

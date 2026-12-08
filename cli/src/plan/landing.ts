@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-import { Effect, Result, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { parse as parseYaml } from "yaml";
 
 import { argumentBytes } from "./bytes";
@@ -1520,19 +1520,14 @@ const runCheck = <A, R>(number: number, body: Effect.Effect<A, GateStop | PlanFa
   );
 
 /**
- * The deviation mark of a `land-confirm` refusal: the landing and the refusal line, so that `archive` refuses the pull
- * request until a `land-confirm` run that holds removes the mark. A mark that cannot be written is reported before the
- * refusal.
+ * The deviation mark of a `land-confirm` refusal in the landing folder `directory`: the landing and the refusal line, so
+ * that `archive` refuses the pull request until a `land-confirm` run that holds removes the mark. A mark that cannot be
+ * written is reported before the refusal.
  */
-const markDeviation = (
-  located: Result.Result<string, PlanFailure>,
-  landing: Landing,
-  refusal: string,
-) =>
+const markDeviation = (directory: string, landing: Landing, refusal: string) =>
   Effect.gen(function* () {
-    if (located._tag === "Failure") return yield* located.failure;
-    yield* (yield* PlanFiles).ensurePrivateDirectory(Buffer.from(located.success, "latin1"));
-    yield* writeLandingFile(located.success, landing.pr, "deviation", [
+    yield* (yield* PlanFiles).ensurePrivateDirectory(Buffer.from(directory, "latin1"));
+    yield* writeLandingFile(directory, landing.pr, "deviation", [
       ...landingLines(landing),
       refusal,
     ]);
@@ -1559,15 +1554,18 @@ export const landConfirm = Effect.fn("plan.landConfirm")(function* (args: Readon
   yield* requireGit(31, "land-confirm", "land-confirm: refused: ").pipe(
     Effect.mapError((error) => refuse(`${error.message}; ${DEVIATION}`)),
   );
-  const located = yield* Effect.result(landingDirectory());
-  // Each refusal after the flags leaves the deviation mark before it ends the command.
-  const { directory, record } = yield* Effect.gen(function* () {
-    if (located._tag === "Failure")
-      return yield* refuse(
-        `land-confirm: refused: cannot find the landing folder: ${escapeControls(located.failure.message)}; ${DEVIATION}`,
-      );
-    return { directory: located.success, record: yield* confirmLanding(located.success, landing) };
-  }).pipe(Effect.tapError((refusal) => markDeviation(located, landing, refusal.message)));
+  // A landing folder that cannot be found holds no mark: the refusal names the failed lookup.
+  const directory = yield* landingDirectory().pipe(
+    Effect.mapError((error) =>
+      refuse(
+        `land-confirm: refused: cannot find the landing folder: ${escapeControls(error.message)}; ${DEVIATION}`,
+      ),
+    ),
+  );
+  // Each refusal of the record read and the four checks leaves the deviation mark before it ends the command.
+  const record = yield* confirmLanding(directory, landing).pipe(
+    Effect.tapError((refusal) => markDeviation(directory, landing, refusal.message)),
+  );
   // The landing holds: the mark of an earlier refused run goes, and the confirmation is written. A failure of either is
   // local, not a landing deviation, and writes no mark: a rerun, which only reads GitHub, completes it.
   yield* Effect.gen(function* () {

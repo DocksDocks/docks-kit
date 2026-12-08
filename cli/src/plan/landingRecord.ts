@@ -10,7 +10,7 @@ import path from "node:path";
 
 import { Effect } from "effect";
 
-import { requireGit } from "./gateGit";
+import { escapeControls, requireGit } from "./gateGit";
 import type { MergeCommit } from "./github";
 import { refuse } from "./output";
 import { landingDirectory } from "./repository";
@@ -176,7 +176,9 @@ export const checkLandingProof = Effect.fn("plan.landingRecord.checkLandingProof
     parsed?.pr === pr && (merge.parents.length !== 2 || parsed.head === merge.parents[1])
       ? parsed
       : undefined;
-  const rerun = `land-confirm --pr ${pr} --merge ${merge.oid} --base ${record?.base ?? "<reviewed-base>"} --head ${record?.head ?? "<reviewed-head>"}`;
+  const rerun = escapeControls(
+    `land-confirm --pr ${pr} --merge ${merge.oid} --base ${record?.base ?? "<reviewed-base>"} --head ${record?.head ?? "<reviewed-head>"}`,
+  );
   if (marked)
     return yield* refuse(
       `archive refused: land-confirm reported a landing deviation for pull request #${pr}; when the landing holds, run ${rerun} again, whose pass clears the mark, then run archive again`,
