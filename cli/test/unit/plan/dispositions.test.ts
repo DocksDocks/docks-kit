@@ -3042,6 +3042,20 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
   );
 
   it(
+    "prints the plan record of round 2 without a response heading",
+    () => {
+      // The response to round 1 was posted as its own comment, so the round 2 comment ends at its receipt.
+      const g = stored({
+        thread: (values) => [planReview(values.S, 2), planResponse(2)],
+      });
+      const result = record(g, ["--phase", "plan", "--round", "2", "--print"]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe(`${planPassLine(2)}\n`);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "refuses an ungated plan",
     () => {
       const g = stored({

@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-07"
-  content_hash: "1609ad3ec4f93e6680d31676e3db9e55eff3e4bd60dbfc2e58beef5a565b760c"
+  updated: "2026-12-08"
+  content_hash: "a7a99f827678454c05d06e28428c0e751d67d4a5418f7320db2ee1d720910e27"
 ---
 
 # Ultra-yolo
@@ -34,7 +34,9 @@ and `land-confirm` commands need docks-kit 0.33.18 or later, and the
 `review-inputs` and `round-comment` commands need 0.33.20 or later, and a code
 filing before round 3 needs 0.33.28 or later, and the gate takes the Steps edits
 that need no plan-review round from 0.33.29 on, and the `record` command and the
-plan diff of `review-inputs` need 0.33.32 or later, so this run needs 0.33.32 or
+plan diff of `review-inputs` need 0.33.32 or later, and the landing record of
+both merge paths, gate 2 on a re-run attempt, and a round after a posted
+response need 0.33.34 or later, so this run needs 0.33.34 or
 later; `docks-kit update` installs it. If these files are missing, stop and name
 the missing docks-kit kit plugin.
 
@@ -99,7 +101,7 @@ with evidence against the finding itself, never because fixes failed.
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version` and `git --version` before
    any `new` and any Startup write; these checks cover every plan of the run.
-   When docks-kit is older than 0.33.32, stop before any write and tell the
+   When docks-kit is older than 0.33.34, stop before any write and tell the
    user to run `docks-kit update`; when Git is older than 2.45, stop before
    any write and tell the user to upgrade Git.
    Then run the hash command check of the contract's Startup, and stop
@@ -220,8 +222,12 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    name for the required check. `<run>` is the run ID in the `link` of the one
    required check from `gh pr checks <pr-url> --required --json name,link`,
    and `<k>` the `attempt` of
-   `gh run view <run> --repo <host>/<owner>/<repo> --json attempt`.
-   When any of the four is missing or ambiguous, do not run `land-check`, and
+   `gh run view <run> --repo <host>/<owner>/<repo> --json attempt`. Pass a
+   `<k>` above 1 only when the landing rules of the repository allow a re-run
+   of failed jobs: `land-check` takes an `--attempt` above 1 only when
+   those rules allow it, and it cannot read them.
+   When any of the four is missing or ambiguous, or `<k>` is above 1 and the
+   landing rules allow no re-run, do not run `land-check`, and
    never use the live base in its place: go to step 4 with the action
    `ask the merge question`. Otherwise run `docks-kit plan land-check <n> --pr <pr> --run <run> --attempt <k> --head <reviewed-head> --base <reviewed-base> --workflow <workflow> --checklist <file> --grant <id>:<sha256> --export <export> --export-blob <blob>`,
    with the comment ID and the hash of this run's binding for the plan, the
@@ -239,15 +245,32 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    and `--include`. Read the status line, and act as its status table says.
 3. After a 200, run `docks-kit plan land-confirm --pr <pr> --merge <merge-commit> --base <reviewed-base> --head <reviewed-head>`
    before any later step, with the `sha` of the merge response. Continue only
-   on exit 0 after `land-confirm: the landing holds`; any other result is a
-   landing deviation: report it in the run summary and the final report, and
-   run no later step.
+   on exit 0 after `land-confirm: the landing holds (unattended path)`. Exit 1
+   with `run land-confirm again before archive` is no deviation: the landing
+   holds and only the local confirmation failed, so run the same command again.
+   Any other result is a landing deviation: report it in the run summary and
+   the final report, and run no later step. When a new read can cure the
+   refusal, such as a check 1 or 2 read before GitHub shows the merge, run the
+   same command once more; a run that holds removes the deviation mark that
+   `archive --pr` refuses, and only then continue.
 4. When `land-check` exits 1, act on the action that its last line names, as
    the contract's Gates that differ says. For the fallback, ask the yolo merge
    question after the ordinary landing gates pass again. Its `Merge now`
    option names only the local teardown and `git branch -d <branch>`. After a
    fresh `Merge now` and, for a gated plan, its gate 6, merge with the guarded
-   merge of the contract's Checks and merge.
+   merge of the contract's Checks and merge. When `land-check` printed
+   `gate 1 branch: ok` for the reviewed head and base and `gh pr merge`
+   succeeded, read `gh pr view <pr-url> --json state` at most 10 times, 30 s
+   apart, until it reads `MERGED`; when it does not, report its state and run
+   no `land-confirm`. Then take the `oid` of
+   `gh pr view <pr-url> --json mergeCommit`, and read its parents first with
+   `gh api --hostname <host> repos/<owner>/<repo>/commits/<oid>`. When it has
+   two parents, run `docks-kit plan land-confirm --pr <pr> --merge <oid> --base <reviewed-base> --head <reviewed-head>`
+   and continue only on exit 0 after `land-confirm: the landing holds` with
+   either path. Exit 1 with `run land-confirm again before archive` is no
+   deviation, as step 3 says: run the same command again. Any other result
+   is a landing deviation, and a rerun clears its mark, as step 3 says. A
+   one-parent squash or rebase landing runs no `land-confirm`.
 5. After the merge, follow yolo Landing step 9 for the steps after the merge,
    the archive, and the parent row, with the filing check on the parent before
    the first parent write. Run the contract's Teardown for this run:

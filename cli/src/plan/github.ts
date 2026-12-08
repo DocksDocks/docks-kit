@@ -8,6 +8,7 @@ import path from "node:path";
 
 import { Effect, Predicate, Schema } from "effect";
 
+import { OBJECT_ID } from "./objectId";
 import { PLAN_LABELS, isPhaseLabel, token, type RepoTarget } from "./records";
 import { stateDirectory } from "./repository";
 import {
@@ -1396,12 +1397,28 @@ export interface MergedPullRequest {
    * associates with this pull request. An indirect merge, through a direct push or another pull request, does not.
    */
   readonly landedByItself: boolean;
+  /** The pull request's own merge commit and its parents: two for a merge commit, one for a squash or a rebase. */
+  readonly mergeCommit: MergeCommit | null;
 }
 
+/** A merge commit: its oid and the oids of its first three parents, in order. */
+export interface MergeCommit {
+  readonly oid: string;
+  readonly parents: ReadonlyArray<string>;
+}
+
+// The merge commit and its parents are object IDs: a malformed read refuses, so no value of it reaches a refusal text.
+const MergeObjectId = Schema.String.check(Schema.isPattern(OBJECT_ID));
 const MergeFields = Schema.Struct({
   headRefOid: Schema.String,
   mergeCommit: Schema.NullOr(
-    Schema.Struct({ oid: Schema.NonEmptyString, associatedPullRequests: Schema.Unknown }),
+    Schema.Struct({
+      oid: MergeObjectId,
+      parents: Schema.Struct({
+        nodes: Schema.Array(Schema.Struct({ oid: MergeObjectId })),
+      }),
+      associatedPullRequests: Schema.Unknown,
+    }),
   ),
 });
 const decodeMerge = malformed(MergeFields, "pull request");
@@ -1431,7 +1448,7 @@ export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
       "",
       after,
     );
-  const query = `query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$pr){url merged mergedAt baseRefName body headRefOid mergeCommit{oid associatedPullRequests(first:100){${PULL_REQUEST_CONNECTION}}} ${references(false)}}}}`;
+  const query = `query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$pr){url merged mergedAt baseRefName body headRefOid mergeCommit{oid parents(first:3){nodes{oid}} associatedPullRequests(first:100){${PULL_REQUEST_CONNECTION}}} ${references(false)}}}}`;
   const rawRepo = field(yield* graphql(query, { pr: number }), "repository");
   const repo = yield* decodePullRequest(rawRepo);
   const { pullRequest } = repo;
@@ -1471,6 +1488,10 @@ export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
         issue.number === planNumber && issue.repository.nameWithOwner === repo.nameWithOwner,
     ),
     landedByItself,
+    mergeCommit:
+      mergeCommit === null
+        ? null
+        : { oid: mergeCommit.oid, parents: mergeCommit.parents.nodes.map((parent) => parent.oid) },
   };
   return read;
 });

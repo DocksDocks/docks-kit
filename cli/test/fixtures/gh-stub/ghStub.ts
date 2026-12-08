@@ -11,6 +11,7 @@
  * it would on GitHub.
  */
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 
 import type {
@@ -681,19 +682,36 @@ function pullRequestObject(reference: StubReference): GqlObject {
     repository: repositoryObject(repo),
     headRefOid: pullRequest?.headRefOid ?? `head${reference.number}`,
     mergeCommit: pullRequest?.mergeCommit
-      ? mergeCommitObject(pullRequest.mergeCommit, repo)
+      ? mergeCommitObject(
+          pullRequest.mergeCommit,
+          repo,
+          pullRequest.headRefOid ?? `head${reference.number}`,
+        )
       : null,
   };
 }
 
-// The merge commit of a pull request fixture, with its associated pull requests as one page.
+// The merge commit of a pull request fixture, with its associated pull requests as one page and its parents: the
+// object IDs (SHA-1 of the names) of the base `base<head>` and of the head `head`, unless the fixture names them (a
+// squash or rebase merge has one parent).
 function mergeCommitObject(
-  commit: { oid: string; associatedPullRequests?: Array<number> },
+  commit: { oid: string; associatedPullRequests?: Array<number>; parents?: Array<string> },
   repo: string,
+  head: string,
 ): GqlObject {
   return {
     __typename: "Commit",
     oid: commit.oid,
+    parents: (selection) =>
+      graphqlPage(
+        (commit.parents ?? [`base${head}`, head].map(objectIdOf)).map((oid) => ({
+          __typename: "Commit",
+          oid,
+        })),
+        selection,
+        {},
+        PAGE_ARGUMENTS,
+      ),
     associatedPullRequests: (selection) =>
       graphqlPage(
         (commit.associatedPullRequests ?? []).map((number) =>
@@ -704,6 +722,11 @@ function mergeCommitObject(
         PAGE_ARGUMENTS,
       ),
   };
+}
+
+// A deterministic object ID for a fixture name that is no object ID.
+function objectIdOf(name: string): string {
+  return createHash("sha1").update(name).digest("hex");
 }
 
 // A commit, for a closer or Repository.object. Its associatedPullRequests connection pages with the arguments of the

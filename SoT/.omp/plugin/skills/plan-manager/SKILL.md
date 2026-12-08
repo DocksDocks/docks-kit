@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-07"
-  content_hash: "4a1834b1c25e90cacf6e9fd2829086b6bf0475907c06b06da603d61941333e78"
+  updated: "2026-12-08"
+  content_hash: "10bfc3a8a4fd172db51e9bb26929228eea0602093e318da55f875777f1dcb445"
 ---
 
 # Plan Manager
@@ -47,11 +47,11 @@ of that section holds.
 
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
 `docks-kit plan <command>` from the target repository root. It needs docks-kit
-0.33.32 or later, whose `review-inputs` and `round-comment` commands build and
+0.33.34 or later, whose `review-inputs` and `round-comment` commands build and
 post each review round and whose `record` command posts each record comment,
 and Git 2.45 or later, the first Git that can turn off
 lazy fetches: before the first write of a run, run `docks-kit --version` and
-`git --version`. When docks-kit is older than 0.33.32, stop and tell the user to
+`git --version`. When docks-kit is older than 0.33.34, stop and tell the user to
 run `docks-kit update`; when Git is older than 2.45, stop and tell the user to
 upgrade Git. These checks cover every plan of the run. Never copy a helper into
 the project or recreate it when the command is unavailable. Use the contract's
@@ -120,7 +120,8 @@ reviews the whole export. Before the post, run the publication preflight of
 files: when they disclose a credential or a sensitive finding, post nothing
 and follow its Ask boundaries. Then post with
 `docks-kit plan round-comment <n> --repo <host>/<owner>/<repo> --kind plan --round <k> --inputs <folder> --block <file>`,
-from round 2 with `--response <file>`; it sends only those bytes and prints its
+from round 2 with `--response <file>`, unless the plan already holds your response to round k-1
+as its own comment, such as a pending or a pass response; it sends only those bytes and prints its
 outcome as phase 6 says. A re-review round after a repair may use the plan
 `delta` mode, as the contract's review loop allows. If no wrapper exists,
 dispatch a fresh read-only reviewer with the `plan-reviewer` skill. Each
@@ -332,7 +333,8 @@ exact block and response files: when they disclose a credential or a sensitive
 finding, post nothing and follow its Ask boundaries. Then post with
 `docks-kit plan round-comment <n> --repo <host>/<owner>/<repo> --kind code --round <k> --inputs <folder> --block <file> --instructions <new folder>`:
 one `--block` for a `full` or `delta` round, three in lens order for a `panel`
-round, and from round 2 `--response <file>`. It sends only those bytes and
+round, and from round 2 `--response <file>`, unless the plan already holds your response to round k-1
+as its own comment. It sends only those bytes and
 prints one outcome. `refused` wrote nothing to the issue. Only on
 `the inputs changed`, a correctable input failure, update the branch from the
 default branch when it moved, commit, set the commits again, and run the round

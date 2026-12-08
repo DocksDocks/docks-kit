@@ -105,6 +105,7 @@ import {
 } from "./reviews";
 import { dispositions, strictPlan } from "./dispositions";
 import { landCheck, landConfirm } from "./landing";
+import { checkLandingProof } from "./landingRecord";
 import { recordComment } from "./recordComment";
 import { roundComment } from "./roundComment";
 import { reviewInputs } from "./roundInputs";
@@ -1003,10 +1004,12 @@ const archivePlan = Effect.fn("plan.archive")(function* (args: ReadonlyArray<str
     return yield* refuse(`pull request #${pullRequest.number} is not merged`);
   // GitHub marks a pull request merged when its head commit reaches the base branch another way (an indirect merge),
   // so the landing proof is a merge commit that the pull request's own merge made.
-  if (!pullRequest.landedByItself)
+  if (!pullRequest.landedByItself || pullRequest.mergeCommit === null)
     return yield* refuse(
       `pull request #${pullRequest.number} did not land by its own merge: its merge commit is missing, is its head commit, or belongs to another pull request`,
     );
+  // Before the first plan read, which can reopen the plan: a landing that land-confirm refused or never confirmed.
+  yield* checkLandingProof(String(pullRequest.number), pullRequest.mergeCommit);
   // Each read is a snapshot for the write: it checks ownership, decides the claim, and must still be archivable. A plan
   // that reads closed as completed while a child shows open work, such as after a failed read that followed archive's
   // close, is reopened safely before the archive refusals.

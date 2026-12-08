@@ -1,7 +1,149 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { PLAN_CLI_HOST_SUPPORTED, planCliContext, refuse } from "../../lib/plan/harness";
+import {
+  PLAN_CLI_HOST_SUPPORTED,
+  type LandedPlan,
+  type PlanCliContext,
+  type PlanResult,
+  expectSuccess,
+  planCliContext,
+  refuse,
+} from "../../lib/plan/harness";
+import { landedReplies, olderGit, recordedReads } from "../../lib/plan/landConfirm";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
+
+const HEAD = "a1".repeat(20);
+const BASE = "b2".repeat(20);
+const MERGE = "d4".repeat(20);
+const OTHER = "e5".repeat(20);
+
+// The parents of the pull request's own merge commit `MERGE`: a merge commit of the reviewed base and head, a squash
+// or rebase commit, and a commit of three parents, which no GitHub merge method makes.
+const TWO = [BASE, HEAD];
+const ONE = [BASE];
+const THREE = [BASE, HEAD, OTHER];
+
+// The landing files of pull request `pr` that a case writes into the landing folder, the `docks-review` folder of the
+// common git folder: the land-check record of `path` (or the raw `record`), a land-confirm confirmation whose fields
+// `confirmed` changes, and a deviation mark.
+interface LandingFiles {
+  readonly path?: "question" | "unattended";
+  readonly record?: (pr: number) => string;
+  readonly confirmed?: Partial<Readonly<Record<"pr" | "merge" | "head" | "base", string>>>;
+  readonly deviation?: boolean;
+}
+
+const landingFolder = (context: PlanCliContext): string =>
+  join(context.scratch, ".git", "docks-review");
+
+const recordText = (pr: number, path: string): string =>
+  [
+    "host github.com",
+    "repository DocksDocks/fixture",
+    "default main",
+    `pull request ${pr}`,
+    `head ${HEAD}`,
+    `base ${BASE}`,
+    `path ${path}`,
+    "",
+  ].join("\n");
+
+// The record of docks-kit 0.33.33, without the path line.
+const sixLineRecord = (pr: number): string => recordText(pr, "").replace(/path \n$/, "");
+
+function writeLanding(context: PlanCliContext, pr: number, files: LandingFiles): void {
+  const folder = landingFolder(context);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const write = (suffix: string, text: string): void =>
+    writeFileSync(join(folder, `land-${pr}.${suffix}`), text, { mode: 0o600 });
+  if (files.path !== undefined) write("record", recordText(pr, files.path));
+  if (files.record !== undefined) write("record", files.record(pr));
+  const landing = { pr: String(pr), merge: MERGE, head: HEAD, base: BASE, ...files.confirmed };
+  const lines = [
+    `pull request ${landing.pr}`,
+    `merge ${landing.merge}`,
+    `head ${landing.head}`,
+    `base ${landing.base}`,
+  ];
+  if (files.confirmed !== undefined) write("confirmed", `${lines.join("\n")}\n`);
+  if (files.deviation === true)
+    write(
+      "deviation",
+      `${[...lines, `land-confirm: check 1 merged failed: pull request ${pr} is OPEN, not MERGED; report a landing deviation and run no later step`].join("\n")}\n`,
+    );
+}
+
+// The pull request of `plan` merged through its own merge commit `MERGE` with `parents`, and the landing files `files`.
+function landWith(
+  context: PlanCliContext,
+  plan: LandedPlan,
+  parents: ReadonlyArray<string>,
+  files: LandingFiles,
+): LandedPlan {
+  context.updateState((state) => {
+    const entry = state.prs.find((candidate) => candidate.number === plan.pr);
+    if (entry)
+      entry.mergeCommit = { oid: MERGE, associatedPullRequests: [plan.pr], parents: [...parents] };
+  });
+  writeLanding(context, plan.pr, files);
+  return plan;
+}
+
+const landedWith = (
+  context: PlanCliContext,
+  parents: ReadonlyArray<string>,
+  files: LandingFiles,
+): LandedPlan => landWith(context, context.landedPlan("landing files"), parents, files);
+
+const archive = (context: PlanCliContext, plan: LandedPlan): PlanResult =>
+  context.runSkippingWaits("archive", String(plan.number), "--pr", String(plan.pr));
+
+const rerun = (pr: number, base = BASE, head = HEAD): string =>
+  `land-confirm --pr ${pr} --merge ${MERGE} --base ${base} --head ${head}`;
+const UNCONFIRMED = (pr: number): string =>
+  `archive refused: the land-check record of pull request #${pr} has no matching land-confirm confirmation; run ${rerun(pr)}, then run archive again`;
+const deviation = (command: string, pr: number): string =>
+  `archive refused: land-confirm reported a landing deviation for pull request #${pr}; when the landing holds, run ${command} again, whose pass clears the mark, then run archive again`;
+const DEVIATION = (pr: number): string => deviation(rerun(pr), pr);
+// Without a current record, the rerun names the reviewed base and head as placeholders.
+const DEVIATION_WITHOUT_RECORD = (pr: number): string =>
+  deviation(rerun(pr, "<reviewed-base>", "<reviewed-head>"), pr);
+const UNREADABLE = (pr: number): string =>
+  `archive refused: cannot read the landing record: land-${pr}.record is no land-check record of pull request #${pr}; repair the docks-review folder of the common git folder, then run archive again`;
+
+// Run land-confirm on the landing of pull request `pr`, with the four reads of a landing whose pull request reads
+// `state`.
+function landConfirm(context: PlanCliContext, pr: number, state: "OPEN" | "MERGED"): PlanResult {
+  const landing = {
+    host: "github.com",
+    owner: "DocksDocks",
+    name: "fixture",
+    defaultBranch: "main",
+    pr,
+    merge: MERGE,
+    base: BASE,
+    head: HEAD,
+  };
+  const replies = landedReplies(landing);
+  if (state === "OPEN") replies.merged = { state, mergeCommit: null };
+  context.updateState((stub) => {
+    stub.recorded = recordedReads(landing, replies);
+  });
+  return context.runWithEnv(
+    {},
+    "land-confirm",
+    "--pr",
+    String(pr),
+    "--merge",
+    MERGE,
+    "--base",
+    BASE,
+    "--head",
+    HEAD,
+  );
+}
 
 // GitHub marks a pull request merged when its head commit reaches the base branch another way (an indirect merge). The
 // landing proof is a merge commit that the pull request's own merge made (#213, R1).
@@ -9,11 +151,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
   it.each([
     [
       "its head commit pushed straight to main",
-      (pr: number) => ({ oid: `head${pr}`, associatedPullRequests: [pr] }),
+      (pr: number) => ({ oid: HEAD, associatedPullRequests: [pr] }),
     ],
     [
       "a merge commit of another pull request",
-      () => ({ oid: "merge999", associatedPullRequests: [999] }),
+      () => ({ oid: OTHER, associatedPullRequests: [999] }),
     ],
     ["no merge commit", () => null],
   ])(
@@ -23,7 +165,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       const { number, pr } = landedPlan("indirect merge");
       updateState((state) => {
         const entry = state.prs.find((candidate) => candidate.number === pr);
-        if (entry) entry.mergeCommit = mergeCommit(pr);
+        if (entry) {
+          entry.headRefOid = HEAD;
+          entry.mergeCommit = mergeCommit(pr);
+        }
         // The pull request whose merge commit brought the head commit in.
         state.prs.push({
           number: 999,
@@ -40,6 +185,262 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       expect(issue(number).state).toBe("OPEN");
       expect(issue(number).labels).toStrictEqual(["plan", "plan:ongoing"]);
       expect(writes()).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A merge commit of other than one parent is a landing that land-confirm proves, so its current record needs the
+  // confirmation of that record and that commit; a deviation mark of land-confirm stops the archive on any merge
+  // commit; a landing file that is no record of the pull request stops it too.
+  it.each([
+    {
+      label: "an unconfirmed unattended record",
+      parents: TWO,
+      files: { path: "unattended" },
+      message: UNCONFIRMED,
+    },
+    {
+      label: "a confirmation of another head",
+      parents: TWO,
+      files: { path: "unattended", confirmed: { head: OTHER } },
+      message: UNCONFIRMED,
+    },
+    {
+      label: "a confirmation of another merge commit",
+      parents: TWO,
+      files: { path: "unattended", confirmed: { merge: OTHER } },
+      message: UNCONFIRMED,
+    },
+    {
+      label: "a confirmation of another base",
+      parents: TWO,
+      files: { path: "unattended", confirmed: { base: OTHER } },
+      message: UNCONFIRMED,
+    },
+    {
+      label: "a confirmation of another pull request",
+      parents: TWO,
+      files: { path: "unattended", confirmed: { pr: "999" } },
+      message: UNCONFIRMED,
+    },
+    {
+      label: "a landing deviation",
+      parents: ONE,
+      files: { path: "question", confirmed: {}, deviation: true },
+      message: DEVIATION,
+    },
+    {
+      label: "a landing deviation without a record",
+      parents: TWO,
+      files: { deviation: true },
+      message: DEVIATION_WITHOUT_RECORD,
+    },
+    {
+      label: "an unconfirmed question record",
+      parents: TWO,
+      files: { path: "question" },
+      message: UNCONFIRMED,
+    },
+    {
+      label: "an unconfirmed three-parent merge",
+      parents: THREE,
+      files: { path: "unattended" },
+      message: UNCONFIRMED,
+    },
+    {
+      label: "a record of another form",
+      parents: TWO,
+      files: { record: () => "host github.com\n" },
+      message: UNREADABLE,
+    },
+    {
+      label: "a record of another pull request",
+      parents: TWO,
+      files: { record: () => recordText(999, "unattended") },
+      message: UNREADABLE,
+    },
+    {
+      label: "a record of another path",
+      parents: ONE,
+      files: { record: (pr: number) => recordText(pr, "manual") },
+      message: UNREADABLE,
+    },
+  ] satisfies ReadonlyArray<{
+    readonly label: string;
+    readonly parents: ReadonlyArray<string>;
+    readonly files: LandingFiles;
+    readonly message: (pr: number) => string;
+  }>)(
+    "archive refuses $label",
+    ({ parents, files, message }) => {
+      const context = planCliContext();
+      const plan = landedWith(context, parents, files);
+      refuse(archive(context, plan), message(plan.pr));
+      expect(context.issue(plan.number).state).toBe("OPEN");
+      expect(context.writes()).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "archive refuses an unreadable landing record",
+    () => {
+      const context = planCliContext();
+      const plan = landedWith(context, TWO, {});
+      mkdirSync(join(landingFolder(context), `land-${plan.pr}.record`));
+      const result = archive(context, plan);
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toMatch(
+        /^archive refused: cannot read the landing record: .+; repair the docks-review folder of the common git folder, then run archive again\n$/,
+      );
+      expect(context.writes()).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // GitHub's merge commit and its parents are object IDs: a malformed read refuses as malformed, so no part of it
+  // reaches the rerun command of a refusal.
+  const FORGED = "d4d4; touch forged";
+  it.each([
+    { label: "merge commit", mergeCommit: { oid: FORGED, parents: TWO } },
+    { label: "parent", mergeCommit: { oid: MERGE, parents: [BASE, FORGED] } },
+  ])(
+    "archive refuses a malformed $label without echoing it",
+    ({ mergeCommit }) => {
+      const context = planCliContext();
+      const plan = landedWith(context, TWO, { path: "unattended", deviation: true });
+      context.updateState((state) => {
+        const entry = state.prs.find((candidate) => candidate.number === plan.pr);
+        if (entry)
+          entry.mergeCommit = {
+            oid: mergeCommit.oid,
+            associatedPullRequests: [plan.pr],
+            parents: [...mergeCommit.parents],
+          };
+      });
+      const result = archive(context, plan);
+      refuse(result, "gh api graphql returned malformed pull request");
+      expect(result.stderr).not.toContain("forged");
+      expect(context.writes()).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "archive refuses Git older than 2.31",
+    () => {
+      const context = planCliContext();
+      const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
+      refuse(
+        context.runWithEnv(
+          { env: olderGit(join(context.scratch, ".git", "old-git")) },
+          "archive",
+          String(plan.number),
+          "--pr",
+          String(plan.pr),
+        ),
+        "archive refused: archive --pr needs Git 2.31 or later, and git reports git version 2.30.0",
+      );
+      expect(context.writes()).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The proof comes before the first plan read, which can reopen a closed plan whose child shows open work.
+  it(
+    "archive refuses a landing deviation of a closed plan with an open child before any write",
+    () => {
+      const context = planCliContext();
+      const plan = landedWith(context, TWO, { path: "unattended", deviation: true });
+      context.createChild("open child", plan.number);
+      // GitHub closed the plan for the merge while its child is still open.
+      context.updateIssue(plan.number, (entry) => {
+        entry.state = "CLOSED";
+        entry.stateReason = "COMPLETED";
+        entry.timelineItems = [{ __typename: "ClosedEvent", closer: plan.closer }];
+      });
+      context.updateState((state) => {
+        state.calls = [];
+      });
+      refuse(archive(context, plan), DEVIATION(plan.pr));
+      expect(context.issue(plan.number).state).toBe("CLOSED");
+      expect(context.writes()).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The landing folder is the common git folder's, so a mark that the main checkout holds stops an archive that runs in
+  // another worktree.
+  it(
+    "archive refuses a landing deviation from a linked worktree",
+    () => {
+      const context = planCliContext();
+      const plan = landedWith(context, TWO, { path: "unattended", deviation: true });
+      const linked = join(context.scratch, "linked");
+      context.git("worktree", "add", "--quiet", "--detach", linked);
+      refuse(
+        context.runWithEnv(
+          { cwd: linked },
+          "archive",
+          String(plan.number),
+          "--pr",
+          String(plan.pr),
+        ),
+        DEVIATION(plan.pr),
+      );
+      expect(context.writes()).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A refused land-confirm, such as one that read the pull request before GitHub showed the merge, leaves a mark; a
+  // rerun that holds removes it and writes the confirmation, so the archive goes on.
+  it(
+    "archive archives after a land-confirm rerun clears the mark",
+    () => {
+      const context = planCliContext();
+      const plan = landedWith(context, TWO, { path: "unattended" });
+      const mark = join(landingFolder(context), `land-${plan.pr}.deviation`);
+      expect(landConfirm(context, plan.pr, "OPEN").status).toBe(1);
+      expect(existsSync(mark), "the refused run leaves a mark").toBe(true);
+      refuse(archive(context, plan), DEVIATION(plan.pr));
+      const again = landConfirm(context, plan.pr, "MERGED");
+      expectSuccess(again, "land-confirm");
+      expect(again.stdout.endsWith("land-confirm: the landing holds (unattended path)\n")).toBe(
+        true,
+      );
+      expect(existsSync(mark), "the run that holds removes the mark").toBe(false);
+      const result = archive(context, plan);
+      expectSuccess(result, "archive");
+      expect(result.stdout).toBe(`plan #${plan.number} finished (closed by ${plan.closer.url})\n`);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A confirmed landing archives, and so does a landing that land-confirm cannot prove or that no current record binds:
+  // a one-parent squash or rebase, a record of docks-kit 0.33.33, and a record of a head that did not land.
+  it.each([
+    { label: "a confirmed landing", parents: TWO, files: { path: "unattended", confirmed: {} } },
+    { label: "a squash of an unattended record", parents: ONE, files: { path: "unattended" } },
+    { label: "a six-line record", parents: TWO, files: { record: sixLineRecord } },
+    {
+      label: "a record of an earlier head",
+      parents: [BASE, OTHER],
+      files: { path: "question" },
+    },
+  ] satisfies ReadonlyArray<{
+    readonly label: string;
+    readonly parents: ReadonlyArray<string>;
+    readonly files: LandingFiles;
+  }>)(
+    "archive archives $label",
+    ({ parents, files }) => {
+      const context = planCliContext();
+      const plan = landedWith(context, parents, files);
+      const result = archive(context, plan);
+      expectSuccess(result, "archive");
+      expect(result.stdout).toBe(`plan #${plan.number} finished (closed by ${plan.closer.url})\n`);
+      expect(context.issue(plan.number).state).toBe("CLOSED");
     },
     SPAWN_TIMEOUT_MS,
   );

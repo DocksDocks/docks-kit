@@ -178,6 +178,27 @@ function roundComment(
 // The comments of plan `number` as the fake gh stores them.
 const comments = (context: PlanCliContext, number: number) => context.issue(number).comments ?? [];
 
+// Post `text` on plan `number` as `author`, dated a second after its latest comment, as a later post on GitHub: the
+// fake gh dates its own posts by its clock and the harness dates its comments by their IDs.
+function postLater(
+  context: PlanCliContext,
+  number: number,
+  text: string,
+  author = "plan-agent",
+): void {
+  context.addIssueComment(number, text, author);
+  context.updateIssue(number, (entry) => {
+    const all = entry.comments ?? [];
+    const latest = Math.max(
+      ...all.flatMap((comment) =>
+        comment.createdAt === undefined ? [] : [Date.parse(comment.createdAt)],
+      ),
+    );
+    const added = all.at(-1);
+    if (added) added.createdAt = new Date(latest + 1000).toISOString();
+  });
+}
+
 // Expect a posted round, and return the body of the comment that it posted.
 function expectPosted(
   result: PlanResult,
@@ -1131,6 +1152,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  // A plan round 1 that asks for a repair, posted by the viewer.
+  const repairRound = (context: PlanCliContext, number: number): void =>
+    expectSuccess(
+      planRound(
+        context,
+        number,
+        planBlock(1, "repair", "\n- [MEDIUM] goal_fit - Goal - the goal names no owner\n"),
+      ),
+      "plan round 1",
+    );
+
   it.each([
     {
       label: "round 2 without a response",
@@ -1144,11 +1176,77 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       answer: response(0),
       message: `${REFUSED}round 1 takes no --response`,
     },
+    {
+      // Only a response of the sole assignee stands for the response of round 2.
+      label: "round 2 after a foreign response",
+      round: 2,
+      answer: undefined,
+      before: (context: PlanCliContext, number: number): void => {
+        repairRound(context, number);
+        postLater(context, number, response(1), "someone-else");
+      },
+      message: `${REFUSED}round 2 needs --response with the manager response to round 1`,
+    },
+    {
+      // A posted response counts only for the round that its heading names.
+      label: "round 2 after a round 2 response",
+      round: 2,
+      answer: undefined,
+      before: (context: PlanCliContext, number: number): void => {
+        repairRound(context, number);
+        postLater(context, number, response(2));
+      },
+      message: `${REFUSED}round 2 needs --response with the manager response to round 1`,
+    },
+    {
+      label: "round 2 after a quoted response",
+      round: 2,
+      answer: undefined,
+      before: (context: PlanCliContext, number: number): void => {
+        repairRound(context, number);
+        postLater(context, number, `> ${response(1)}`);
+      },
+      message: `${REFUSED}round 2 needs --response with the manager response to round 1`,
+    },
+    {
+      label: "round 2 after a heading below line 1",
+      round: 2,
+      answer: undefined,
+      before: (context: PlanCliContext, number: number): void => {
+        repairRound(context, number);
+        postLater(context, number, `Repaired the goal.\n\n${response(1)}`);
+      },
+      message: `${REFUSED}round 2 needs --response with the manager response to round 1`,
+    },
+    {
+      // The posted response to round 1 answers round 1 only: round 3 needs the response to round 2.
+      label: "round 3 after a response to round 1",
+      round: 3,
+      answer: undefined,
+      before: (context: PlanCliContext, number: number): void => {
+        repairRound(context, number);
+        postLater(context, number, response(1, "Repaired the goal.\n"));
+        expectSuccess(
+          roundComment(
+            context,
+            number,
+            "plan",
+            2,
+            inputsFolder(reviewInputs(context, number, "plan", 2)),
+            [planBlock(2, "repair", "\n- [MEDIUM] goal_fit - Goal - the goal names no owner\n")],
+          ),
+          "plan round 2",
+        );
+      },
+      message: `${REFUSED}round 3 needs --response with the manager response to round 2`,
+    },
   ])(
     "refuses a missing or extra manager response: $label",
-    ({ round, answer, message }) => {
+    ({ round, answer, before, message }) => {
       const context = planCliContext();
       const number = context.stubPlan();
+      before?.(context, number);
+      const posts = postCalls(context).length;
       const folder = inputsFolder(reviewInputs(context, number, "plan", round));
       refuse(
         roundComment(
@@ -1162,7 +1260,162 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
         ),
         message,
       );
-      expect(postCalls(context)).toEqual([]);
+      expect(postCalls(context)).toHaveLength(posts);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "posts round 2 after a posted response",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const blob = blobId(context, body());
+      repairRound(context, number);
+      postLater(context, number, response(1, "Repaired the goal.\n"));
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 2));
+      // The round comment ends at its receipt, so the thread holds one response to round 1.
+      expect(
+        expectPosted(
+          roundComment(context, number, "plan", 2, folder, [planBlock(2)]),
+          context,
+          number,
+          "plan-review",
+          2,
+          "pass",
+        ),
+      ).toBe(`${planBlock(2)}\nReviewed export: plan-review round 2 blob ${blob}\n`);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // Code round 2 of the case of #443 after code round 1 `first`: the default branch moved, so the round reviews the head
+  // that merges the new base tip.
+  function movedCodeRound(
+    context: PlanCliContext,
+    number: number,
+    first: { readonly base: string },
+  ): { readonly folder: string; readonly head: string; readonly base: string } {
+    context.git("checkout", "--quiet", "--detach", first.base);
+    const base = commitFiles(context, { "src/b.ts": "b\n" }, "base 2");
+    context.git("update-ref", "refs/remotes/origin/main", base);
+    context.git("checkout", "--quiet", "work");
+    context.git("merge", "--quiet", "--no-edit", base);
+    const head = context.git("rev-parse", "HEAD");
+    const folder = inputsFolder(
+      reviewInputs(
+        context,
+        number,
+        "code",
+        2,
+        "--head",
+        head,
+        "--base",
+        base,
+        "--instructions",
+        baseInstructions(context, number, 2),
+      ),
+    );
+    return { folder, head, base };
+  }
+  const CODE_ROUND_2 = "### Code review round 2\n\ncode-review: pass\n";
+  const codeRound2 = (context: PlanCliContext, number: number, folder: string): PlanResult =>
+    roundComment(context, number, "code", 2, folder, [CODE_ROUND_2], {
+      instructions: baseInstructions(context, number, 2, undefined, "Re8uiL"),
+    });
+
+  it(
+    "posts code round 2 after a posted pass response",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const first = codeRound(context, number);
+      expectSuccess(runCodeRound(context, number, first), "code round 1");
+      postLater(
+        context,
+        number,
+        response(1, `Landing: Code pass item 1, reviewed head ${first.head}\n`),
+      );
+      const { folder, head, base } = movedCodeRound(context, number, first);
+      const posted = expectPosted(
+        codeRound2(context, number, folder),
+        context,
+        number,
+        "code-review",
+        2,
+        "pass",
+      );
+      const copy = blobId(context, readFileSync(join(folder, "plan.md")));
+      expect(posted).toBe(
+        `${CODE_ROUND_2}\nReviewed head: ${head} base tip ${base} plan copy ${copy}\n`,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The window of code round 1 ends at the next review of either kind: a plan response with the same round number
+  // after a plan review is no response to code round 1.
+  it(
+    "refuses code round 2 after a plan response between the code rounds",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const first = codeRound(context, number);
+      expectSuccess(runCodeRound(context, number, first), "code round 1");
+      postLater(
+        context,
+        number,
+        planBlock(1, "repair", "\n- [MEDIUM] goal_fit - Goal - the goal names no owner\n"),
+      );
+      postLater(context, number, response(1, "Repaired the goal.\n"));
+      const { folder } = movedCodeRound(context, number, first);
+      const posts = postCalls(context).length;
+      refuse(
+        codeRound2(context, number, folder),
+        `${REFUSED}round 2 needs --response with the manager response to round 1`,
+      );
+      expect(postCalls(context)).toHaveLength(posts);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The path of #455: a post-pass plan round after the posted pass response of round 1.
+  it(
+    "posts a post-pass plan round 2 after a posted pass response",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      expectSuccess(planRound(context, number, planBlock(1)), "plan round 1");
+      postLater(context, number, response(1, "Plan pass: item 1, round 1\n"));
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 2));
+      expectPosted(
+        roundComment(context, number, "plan", 2, folder, [planBlock(2)]),
+        context,
+        number,
+        "plan-review",
+        2,
+        "pass",
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses --response after a posted response",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      repairRound(context, number);
+      postLater(context, number, response(1, "Repaired the goal.\n"));
+      const posted = comments(context, number).at(-1)?.id;
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 2));
+      refuse(
+        roundComment(context, number, "plan", 2, folder, [planBlock(2)], {
+          response: response(1, "Repaired the goal.\n"),
+        }),
+        `${REFUSED}plan #${number} already holds the manager response to round 1 as comment ${posted}; post round 2 without --response`,
+      );
+      expect(postCalls(context)).toHaveLength(1);
     },
     SPAWN_TIMEOUT_MS,
   );
