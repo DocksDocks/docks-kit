@@ -1,5 +1,7 @@
 /**
- * Host support map (Platform seam in DESIGN.md). Each of the two launchers
+ * Host support map. An unsupported host fails before any probe, download, or
+ * write. Host detection goes through `os/index.ts rawPlatform`, and per-OS
+ * facts live behind `HostOs`. Each of the two launchers
  * checks the host by hand before it runs Bun from source, so
  * `cli/test/unit/hostTargets.test.ts` checks them against this table:
  * - the `uname` keys in the Bash launcher `docks-kit`;

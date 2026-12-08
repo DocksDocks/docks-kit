@@ -87,7 +87,6 @@ const PR_UNUSABLE_PREFIX = "pull-request template: unusable ";
 const PR_ERROR_LINE = "ERROR pull-request template check failed (see the message above)";
 const VERIFY_UNVERIFIED_PREFIX = "verify unverified: ";
 const NODE_LINE_LIMIT = 500;
-const STALE_TOLERANCE = /pointers (here )?name concepts/u;
 const DESCRIPTION_BLOCK = new RegExp(`^description:[${SPACE}]*[>|][-+]?[${SPACE}]*$`, "u");
 const DESCRIPTION_VALUE = new RegExp(`^description:[${SPACE}]*["']?`, "u");
 // awk's NF counts fields split on spaces, tabs, and newlines only.
@@ -212,7 +211,7 @@ const routingLines = Effect.fn("agentFirst.routingLines")(function* (list: Listi
   ];
 });
 
-const MIGRATE = "migrate it with claude-md-migration";
+const MIGRATE = "move its judgment rules into AGENTS.md with agent-first-setup";
 
 /**
  * The C3 line for one CLAUDE.md, .claude/CLAUDE.md, or CLAUDE.local.md, as omp loads it: a link to the AGENTS.md of
@@ -284,19 +283,7 @@ const durableDocLines = Effect.fn("agentFirst.durableDocLines")(function* (list:
     ":(glob)**/skills/**/references/*.md",
     ":(exclude,glob)**/node_modules/**/AGENTS.md",
   );
-  const staleLines = yield* eachGuarded("C5", yield* list.agentsDocs(), (file) =>
-    Effect.map(readText(file), (text) =>
-      STALE_TOLERANCE.test(asciiLower(text ?? ""))
-        ? []
-        : [`FINDING C5 no stale-tolerance line: ${file}`],
-    ),
-  );
-  const scanLines = yield* durableDocScan(docs, { findingLabel: "FINDING C5", errorLabel: "C5" });
-  // A file that cannot be read gives one ERROR line, not one for each part of C5.
-  return [
-    ...scanLines,
-    ...staleLines.filter((line) => !(line.startsWith("ERROR") && scanLines.includes(line))),
-  ];
+  return yield* durableDocScan(docs, { findingLabel: "FINDING C5", errorLabel: "C5" });
 });
 
 /**

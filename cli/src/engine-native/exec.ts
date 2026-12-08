@@ -131,7 +131,29 @@ export interface ProcessOptions {
   readonly maxOutputBytes?: number;
 }
 
-/** The kit process service: the one spawn path of the CLI. */
+/**
+ * The kit process service: the one spawn path of the CLI. Every child of the
+ * engine, `engine.ts`, `kitHome.ts`, and the `sync`, `update`, `tidy`, and
+ * `scratch` commands starts here (oxlint bans `node:child_process` elsewhere),
+ * with an argv array, never a shell string. `run` owns the child in its scope
+ * and stops it in one of two ways:
+ *
+ * - Interrupt stop, also past `maxOutputBytes`: the stop finishes before a scope
+ *   above the child, such as a held lock, closes. A POSIX `"own"` child gets
+ *   SIGTERM on its group, then SIGKILL after `PROCESS_STOP_GRACE_MS`, and the
+ *   stop waits until the group is gone; a member that gives EPERM keeps it
+ *   waiting. A POSIX `"shared"` child gets SIGTERM alone. Past the output
+ *   budget, the result is the output so far with ENOBUFS.
+ * - Deadline stop (`timeoutMs`): a POSIX `"own"` group gets one SIGKILL with no
+ *   wait, and the result is the partial output with `timedOut`.
+ *
+ * Known limit: POSIX has no stable handle for a group. Between the exit of the
+ * last member and the next check, the system can give the group id to a new
+ * group, and the stop does not guard that window. On Windows every stop kills
+ * the direct child through its handle and reaches no descendant; only a
+ * `writer` child is waited for. A failed stop fails `run` with
+ * `ProcessStopFailed`; `captureWithin` gives `timed-out` instead.
+ */
 export class HostProcess extends Context.Service<
   HostProcess,
   {
@@ -234,8 +256,8 @@ const disposePipes = (running: RunningChild): void => {
 /**
  * Send `signal` to the POSIX group of an `"own"` child. The group id stays
  * reserved only while a member runs; after the last member exits, the system
- * can give it to a new group before the next check (`DESIGN.md` § Process
- * service, known limit). Gives
+ * can give it to a new group before the next check (the known limit in the
+ * `HostProcess` comment). Gives
  * false when the group is gone (`ESRCH`). `EPERM` means that a member runs
  * that this process cannot signal: the group still runs, so the stop goes on
  * and checks it until it is gone. Another error fails with

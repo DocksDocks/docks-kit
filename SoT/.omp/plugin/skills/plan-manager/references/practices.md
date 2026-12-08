@@ -267,7 +267,7 @@ installed, the rules at the end of this section replace the docks skills,
 | Visual polish and motion | `make-interfaces-feel-better` |
 | Self-review before code review round 1 | `code-review` |
 
-Do not start `security`, `refactor`, or `skill-agent-pipeline`. Each one opens
+Do not start `security` or `refactor`. Each one opens
 its own plan. Put that work into the Steps of this plan.
 
 When the docks skills are not installed, apply these rules:

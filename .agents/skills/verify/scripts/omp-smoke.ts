@@ -194,8 +194,7 @@ const PACKAGE_NAME = "docks-kit-omp";
 /** The kit plugin folder, relative to the repository root. */
 const PLUGIN_DIR = "SoT/.omp/plugin";
 /**
- * The skills that the kit plugin ships, apart from the checkout: the 32 docks and plan-lifecycle skills,
- * `workspace-hygiene`, and `talk`. The load mode requires that omp loads exactly these names. A change that
+ * The skills that the kit plugin ships, apart from the checkout. The load mode requires that omp loads exactly these names. A change that
  * adds, removes, or renames a skill folder under `SoT/.omp/plugin/skills/` must update this list, so a
  * deleted or replaced skill fails the load mode.
  */
@@ -203,7 +202,6 @@ const REQUIRED_SKILLS = [
   "accessibility",
   "agent-first-setup",
   "ci-speed",
-  "claude-md-migration",
   "code-clarity",
   "code-guardrails",
   "code-review",
@@ -223,7 +221,7 @@ const REQUIRED_SKILLS = [
   "refactor",
   "report-skill-issue",
   "security",
-  "skill-agent-pipeline",
+  "setup",
   "skill-maintenance",
   "solid",
   "talk",

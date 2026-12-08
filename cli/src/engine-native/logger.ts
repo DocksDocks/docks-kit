@@ -4,11 +4,17 @@ import { failureText } from "./errorText";
 
 /**
  * Leveled stderr logger, one run-scoped terminal lease, and stdout data
- * writer — the Output Policy contract in DESIGN.md. Filtering is explicit:
- * fiber-scoped Effect log levels cannot see these writes. Transient progress
- * is active only through an injected progress sink or an interactive stderr.
- * The prefixes and ANSI codes are stable golden surface; the level controls
- * visibility only.
+ * writer: the output policy of the CLI. A default run reads like a change
+ * report. `err` and `warn` always show on stderr. `change` prints `[ok]` only
+ * after an operation mutated something; `verbose` prints the no-op
+ * confirmations and skips only under `--verbose`. Only `echo` writes to stdout:
+ * dry-run lines, the summary block, and usage text. Every mutating operation
+ * reports `changed`, and a missing tool gets one `warn` per run with the
+ * install command of `deps.ts`. `index.ts runEngineNative` holds the only
+ * verbosity gate. Filtering is explicit: fiber-scoped Effect log levels cannot
+ * see these writes. Transient progress is active only through an injected
+ * progress sink or an interactive stderr. The prefixes and ANSI codes are
+ * stable golden surface; the level controls visibility only.
  *
  * Each method is an Effect that fails with `LoggerWriteFailed`: a sink that
  * throws fails the call at once; a stream write error that comes later, in

@@ -1,11 +1,11 @@
 ---
 name: skill-maintenance
-description: "Use when project-local SKILL.md files need validation or refresh after source changes, a skill has invalid YAML or a description over 1024 chars, omp does not list a skill or warns about it, a .claude/skills copy shadows .agents/skills, stale source_files/metadata.updated/content_hash need no-op maintenance, review rules need pruning, or a skill rewrite needs a blind old-vs-new comparison. Not for authoring new Docks plugin skills (use write-skill), whole-set bootstrap/audit with agent emission (use skill-agent-pipeline), or prose docs."
+description: "Use when project-local SKILL.md files need validation or refresh after source changes, a skill has invalid YAML or a description over 1024 chars, omp does not list a skill or warns about it, a .claude/skills copy shadows .agents/skills, stale source_files/metadata.updated/content_hash need no-op maintenance, review rules need pruning, or a skill rewrite needs a blind old-vs-new comparison. Not for authoring new Docks plugin skills (use write-skill), a whole-repository setup or audit of agent text (use setup), or prose docs."
 user-invocable: false
 metadata:
   pattern: reviewer
   updated: "2026-12-08"
-  content_hash: "8ee620249d930930388fb28d59e4164776282c2ddc0b9632834335d0375d7d4f"
+  content_hash: "922a3c4c8bc3d3b5df2a9e25e26436e96c470da070af7f7dba11ac2ed1c85670"
 ---
 
 # Skill Maintenance
@@ -47,8 +47,12 @@ local behavior, and wait for explicit user approval before deleting files.
 4. **Map changes to skills.** Use each skill's `metadata.source_files` when
    present. If absent, search the skill body and `references/` for paths,
    exported names, CLI commands, env vars, routes, table names, and error names.
-5. **Update only affected skills.** Refresh claims, references, examples, and
-   trigger descriptions that changed. Leave unrelated skills alone. When a
+5. **Update only affected skills.** Run the claim gate in
+   [`references/claim-gate.md`](references/claim-gate.md) on each claim that
+   the source change touches: delete a claim that restates code or records
+   history instead of refreshing it, and turn an enforceable claim into a
+   check. Refresh the judgment claims, references, examples, and trigger
+   descriptions that changed. Leave unrelated skills alone. When a
    refresh would **rewrite a prose section** (not just fix a path, count, or
    typo), show the before/after as a diff and get explicit confirmation before
    writing — silently auto-rewriting prose can drop authored intent. Relocate
@@ -115,22 +119,22 @@ description: "Use when editing routes: checkout, account, webhook, or fixing esl
 |---|---|---|
 | Loader says invalid YAML | Read `SKILL.md` frontmatter | Quote/fix frontmatter, then re-validate |
 | Description over 1024 chars | Count parsed description chars | Move enumerations to body or references |
-| Source path changed | Compare `metadata.source_files` with filesystem | Update paths and claims |
+| Source path changed | Compare `metadata.source_files` with filesystem | Update paths; run the claim gate on the claims that cite them |
 | Line-number citation: a `lines` range in `metadata.source_files`, a `path:NN` anchor that the line-anchor rule of `../write-skill/references/durable-anchors.md` reports, or a line range of a cited file in the text | Search the frontmatter, the body, and `references/` for a line number next to a cited path | Cite the path and a named anchor (module, function, heading) instead, as the durable-anchor rules of the write-skill skill say (its `references/durable-anchors.md`); never cite such an anchor or another value that changes with ordinary edits |
 | Reference file missing | List `references/` and links from body | Restore file or remove pointer |
 | Skill no longer triggers | Inspect first 150 chars of description | Put concrete trigger words first |
 | Wrong sibling skill fires for a task | Compare both descriptions with near-miss prompts that share keywords | Sharpen triggers; route the near-miss via a "Not ..." clause |
 | Two body rules contradict each other | Read the full body (and its references) once end-to-end; list rule pairs giving incompatible instructions for the same case | Reconcile: keep the stricter or newer rule, scope or delete the other — never leave both |
-| Claim superseded by a newer source | Re-open each cited source/URL/doc; compare the claim against current behavior, not the version remembered at writing time | Update the claim and bump `metadata.updated`; drop citations that no longer support it |
+| Claim superseded by a newer source | Re-open each cited source/URL/doc; compare the claim against current behavior, not the version remembered at writing time | Run the claim gate on the claim; update it only when it stays a judgment claim; drop citations that no longer support it |
 | Pressure language without a reason (caps MUST/NEVER, "CRITICAL") | Search the body for caps-lock imperatives; check each has a stated reason | State the rule once, plainly, with its reason |
-| History narrative (incident, PR, or session story) | Search for incident IDs, PR numbers, dates, "this caught" stories | Keep the rule, drop the story. Keep the source references of a review rule, because Review-Rule Pruning reads them |
+| History narrative (incident, PR, or session story) | Search for incident IDs, PR numbers, dates, "this caught" stories | Keep the rule, move the story to the changelog. Keep the source references of a review rule, because Review-Rule Pruning reads them |
 | Enumerated trigger list in the description | Check whether the description grew one missed query at a time | Name categories of intent; confirm with the write-skill trigger check |
 | One-incident rule (a single stumble made permanent) | Ask whether the rule still prevents a repeat failure in current use | Generalize it or delete it; removal is a hypothesis, so re-run a baseline check. For a review rule, use Review-Rule Pruning |
 | Local maintenance skill exists | Compare to the docks-kit kit plugin skill | Keep only if it adds project-specific rules |
 
 The four prompt-style rows above are spot checks for a skill already being
-maintained. For a sweep across the whole skill set, use skill-agent-pipeline's
-content audit. These rows adapt the prompt-audit guide of Anthropic's
+maintained. For an audit of all agent text in the repository, use the `setup`
+skill. These rows adapt the prompt-audit guide of Anthropic's
 claude-api skill (Apache-2.0):
 https://github.com/anthropics/skills/blob/main/skills/claude-api/shared/prompt-audit.md
 
@@ -165,12 +169,11 @@ remove a rule that no longer finds defects.
    reviewer benchmark, run an ablation: remove the rule or rule group, run the
    benchmark, and compare the result with the baseline run. Propose the
    removal only when the result is not worse.
-4. **Keep unmeasured rules.** When no benchmark exists, keep the flagged rule.
-   Add a dated note to it that gives the flag reason, for example
-   `prune candidate 2026-11-17: a lint rule enforces this check`.
+4. **Keep unmeasured rules.** When no benchmark exists, keep the flagged rule,
+   and say in the report that the removal is unmeasured.
 5. **Ask for approval.** Print the flagged rules as your final message, and
    stop. For each rule, give the evidence and the proposed action: remove, or
-   keep with a dated note. Remove only the rules that the user approves, one
+   keep unmeasured. Remove only the rules that the user approves, one
    decision for each rule.
 
 ## Local Skill-Maintenance Cleanup

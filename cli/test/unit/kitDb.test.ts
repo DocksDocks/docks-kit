@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -18,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   inTransaction,
   kitDbFile,
+  MIGRATIONS,
   readCache,
   withKitDb,
   writeCache,
@@ -223,4 +225,15 @@ describe("kit store regions", () => {
       expect(statSync(file).mode & 0o777).toBe(0o600);
     },
   );
+});
+
+// An installed store has run every shipped migration, so a changed entry would never run there.
+it("keeps every shipped migration unchanged", () => {
+  const SHIPPED = ["8fde4b72400936330b475e47e275ed247e1fb4b019f4d5cc81e5fc70e2a05086"];
+  expect(
+    MIGRATIONS.slice(0, SHIPPED.length).map((sql) =>
+      createHash("sha256").update(sql).digest("hex"),
+    ),
+    "a shipped kit.db migration changed: restore it and append a new migration to MIGRATIONS",
+  ).toEqual(SHIPPED);
 });

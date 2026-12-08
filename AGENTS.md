@@ -4,16 +4,6 @@ docks-kit is a configuration kit for the Oh My Pi (`omp`) coding agent. `./docks
 
 Checks enforce most repository rules, and each failure message names the fix. This file holds only the rules that no check can catch.
 
-## Context tree
-
-Open the node of the folder that you edit. `cli/test/unit/repoRules.test.ts` keeps this table equal to the tracked nodes.
-
-|Node|Governs|
-|---|---|
-|`docs/AGENTS.md`|Plan records|
-|`cli/AGENTS.md`|CLI, sync engine, docs topics, tests, and the SoT|
-|`.agents/skills/AGENTS.md`|Project skills|
-
 ## Rules
 
 - Edit the SoT under `SoT/`. Never edit the deployed copy under `~/.omp/agent/`.

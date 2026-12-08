@@ -321,11 +321,9 @@ describe("registered subcommands", () => {
   });
 
   it("checks a flag before agent-docs and passes each later word to the agent-docs dispatcher", () => {
-    expect(
-      prepareArgv(["agent-docs", "bridge-check", "verify", "--expect", "docs/AGENTS.md"]),
-    ).toEqual({
+    expect(prepareArgv(["agent-docs", "agent-first", "check", "--strict", "docs"])).toEqual({
       kind: "accept",
-      args: ["agent-docs", "--", "bridge-check", "verify", "--expect", "docs/AGENTS.md"],
+      args: ["agent-docs", "--", "agent-first", "check", "--strict", "docs"],
     });
     expect(prepareArgv(["--verbose", "agent-docs", "pr-template", "detect"]).kind).not.toBe(
       "accept",

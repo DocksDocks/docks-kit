@@ -154,11 +154,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         ...BASE,
         files: { ...BASE_FILES, "AGENTS.md": "# Repo\n\nRun make build.\n" },
       });
-      expectRun(run("agent-first", ["check"], words), 0, [
-        C1("test"),
-        C1("lint"),
-        "FINDING C5 no stale-tolerance line: AGENTS.md",
-      ]);
+      expectRun(run("agent-first", ["check"], words), 0, [C1("test"), C1("lint")]);
       const parts = fixture({
         ...BASE,
         files: {
@@ -256,7 +252,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       ]);
     });
 
-    it("C5 time, count, and anchor findings outside fences, URLs, spans, and quotes; a node without the stale line", () => {
+    it("C5 time, count, and anchor findings outside fences, URLs, spans, and quotes; a node without the stale line is no finding", () => {
       const fx = fixture({
         ...BASE,
         files: {
@@ -290,7 +286,6 @@ recently 4 tests
         "FINDING C5 bare-count AGENTS.md:14",
         "FINDING C5 line-anchor AGENTS.md:20 (src/app.ts exists)",
         "FINDING C5 line-anchor AGENTS.md:21 (src/app.ts exists)",
-        "FINDING C5 no stale-tolerance line: lib/AGENTS.md",
       ]);
     });
 

@@ -15,11 +15,9 @@ import {
   C4_OTHER,
   type Fixture,
   IS_ROOT,
-  NO_PLUGIN,
   ROOT_AGENTS,
   STALE,
   TEST_SKILL,
-  audit,
   expectRun,
   fixture,
   routed,
@@ -40,14 +38,8 @@ const baseDetect = (fx: Fixture, ...lines: ReadonlyArray<string>): Array<string>
   "verify skill: present",
 ];
 
-/** The audit lines: the presence lines of `present`, then `lines`, then the plugin line. */
-const auditLines = (
-  present: ReadonlyArray<string>,
-  ...lines: ReadonlyArray<string>
-): Array<string> => [...audit(...present), ...lines, NO_PLUGIN];
-
 describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
-  ".claude entries and root context files in detect, check, and audit",
+  ".claude entries and root context files in detect and check",
   { timeout: SPAWN_TIMEOUT_MS },
   () => {
     it("a .claude, .claude/skills, or .claude/agents link to a place outside the repository is reported with its target as read and nothing below it", () => {
@@ -65,11 +57,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       const external = `legacy external: .claude -> ${outside.dir}`;
       expectRun(run("agent-first", ["detect"], whole), 0, baseDetect(whole, external));
       expectRun(run("agent-first", ["check"], whole), 0, [C4_EXTERNAL(".claude")]);
-      expectRun(
-        run("bridge-check", ["audit"], whole),
-        0,
-        auditLines(["AGENTS.md", ".claude/CLAUDE.md"], external),
-      );
 
       const agentsTarget = `../../${basename(outside.dir)}/agents`;
       const parts = fixture({
@@ -88,7 +75,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         C4_EXTERNAL(".claude/agents"),
         C4(".claude/settings.json"),
       ]);
-      expectRun(run("bridge-check", ["audit"], parts), 0, auditLines(["AGENTS.md"], ...partsLines));
 
       // A link that stays inside the repository is no external entry: its entries are listed.
       const inside = fixture({
@@ -111,15 +97,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         C4(".claude/skills/local"),
         C4(".claude/agents/rev.md"),
       ]);
-      expectRun(
-        run("bridge-check", ["audit"], inside),
-        0,
-        auditLines(
-          ["AGENTS.md"],
-          "legacy skills: .claude/skills",
-          "legacy agents: .claude/agents/rev.md",
-        ),
-      );
     });
 
     it("each other .claude entry, dot names too, is a legacy other entry that is only reported", () => {
@@ -143,11 +120,10 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         C4_OTHER(".claude/.mcp.json"),
         C4_OTHER(".claude/commands"),
       ]);
-      expectRun(run("bridge-check", ["audit"], fx), 0, auditLines(["AGENTS.md"], ...lines));
     });
 
     it.skipIf(IS_ROOT)(
-      "an unreadable .claude/agents prints the legacy entries ERROR line in detect and audit, and ERROR C4 in check",
+      "an unreadable .claude/agents prints the legacy entries ERROR line in detect, and ERROR C4 in check",
       () => {
         const fx = fixture({
           ...BASE,
@@ -171,19 +147,8 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           run("agent-first", ["check"], fx),
           2,
           ["ERROR C4 file listing failed (see the message above)"],
-          // Three listings run before C4 lists .claude/agents, and five after it.
-          `${gitWarning.repeat(3)}${cannotList}${gitWarning.repeat(5)}`,
-        );
-        // The CLAUDE.local.md walk of audit enters every folder, so it cannot finish either.
-        expectRun(
-          run("bridge-check", ["audit"], fx),
-          2,
-          auditLines(
-            ["AGENTS.md"],
-            entries,
-            "ERROR personal: file listing failed (see the message above)",
-          ),
-          `${cannotList}${gitWarning}${cannotList}`,
+          // Three listings run before C4 lists .claude/agents, and four after it.
+          `${gitWarning.repeat(3)}${cannotList}${gitWarning.repeat(4)}`,
         );
       },
     );
@@ -204,15 +169,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       expectRun(run("agent-first", ["check"], fx), 0, [
         C3_CLAUDE_FOLDER(".claude/CLAUDE.md"),
         C3_NEXT_TO("CLAUDE.md"),
-      ]);
-      expectRun(
-        run("bridge-check", ["audit"], fx),
-        0,
-        auditLines(["AGENTS.md", "CLAUDE.md (root)", ".claude/CLAUDE.md"], ...lines),
-      );
-      expectRun(run("bridge-check", ["verify"], fx), 0, [
-        "BROKEN: legacy CLAUDE.md still present: .claude/CLAUDE.md",
-        "BROKEN: legacy CLAUDE.md still present: CLAUDE.md",
       ]);
     });
 
@@ -242,16 +198,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         C3_LINK("CLAUDE.md"),
         C3_NEXT_TO("docs/CLAUDE.md"),
       ]);
-      expectRun(
-        run("bridge-check", ["audit"], fx),
-        0,
-        auditLines(
-          ["AGENTS.md", "CLAUDE.md (root)", ".claude/CLAUDE.md"],
-          "legacy link: .claude/CLAUDE.md",
-          "legacy link: CLAUDE.md",
-          "legacy: docs/CLAUDE.md",
-        ),
-      );
     });
 
     // Removing such a CLAUDE.md would leave the AGENTS.md that links to it dangling.
@@ -262,35 +208,30 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         readonly links: Readonly<Record<string, string>>;
         readonly legacy: string;
         readonly c3: (file: string) => string;
-        readonly present: ReadonlyArray<string>;
       }> = [
         {
           files: { ...noAgents, "rules.md": ROOT_AGENTS },
           links: { "AGENTS.md": "CLAUDE.md", "CLAUDE.md": "rules.md" },
           legacy: "CLAUDE.md",
           c3: C3_NEXT_TO,
-          present: ["AGENTS.md", "CLAUDE.md (root)"],
         },
         {
           files: { ...noAgents, "CLAUDE.md": ROOT_AGENTS },
           links: { "AGENTS.md": "CLAUDE.md" },
           legacy: "CLAUDE.md",
           c3: C3_NEXT_TO,
-          present: ["AGENTS.md", "CLAUDE.md (root)"],
         },
         {
           files: { ...noAgents, "rules.md": ROOT_AGENTS },
           links: { "AGENTS.md": ".claude/CLAUDE.md", ".claude/CLAUDE.md": "../rules.md" },
           legacy: ".claude/CLAUDE.md",
           c3: C3_CLAUDE_FOLDER,
-          present: ["AGENTS.md", ".claude/CLAUDE.md"],
         },
       ];
-      for (const { files, links, legacy, c3, present } of cases) {
+      for (const { files, links, legacy, c3 } of cases) {
         const fx = fixture({ files, links });
         expectRun(run("agent-first", ["detect"], fx), 0, baseDetect(fx, `legacy: ${legacy}`));
         expectRun(run("agent-first", ["check"], fx), 0, [c3(legacy)]);
-        expectRun(run("bridge-check", ["audit"], fx), 0, auditLines(present, `legacy: ${legacy}`));
       }
     });
 
@@ -300,11 +241,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       symlinkSync(join(fx.dir, "alias", "AGENTS.md"), join(fx.dir, "CLAUDE.md"));
       expectRun(run("agent-first", ["detect"], fx), 0, baseDetect(fx, "legacy: CLAUDE.md"));
       expectRun(run("agent-first", ["check"], fx), 0, [C3_LINK("CLAUDE.md")]);
-      expectRun(
-        run("bridge-check", ["audit"], fx),
-        0,
-        auditLines(["AGENTS.md", "CLAUDE.md (root)"], "legacy link: CLAUDE.md"),
-      );
     });
 
     // `.claude` is a symlink, so `../../AGENTS.md` of its CLAUDE.md starts at config/claude: the root AGENTS.md.
@@ -323,15 +259,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         C3_LINK(".claude/CLAUDE.md"),
         C3_ALONE("config/claude/CLAUDE.md"),
       ]);
-      expectRun(
-        run("bridge-check", ["audit"], fx),
-        0,
-        auditLines(
-          ["AGENTS.md", ".claude/CLAUDE.md"],
-          "legacy link: .claude/CLAUDE.md",
-          "legacy: config/claude/CLAUDE.md",
-        ),
-      );
     });
 
     // Here `../AGENTS.md` starts at nested/sub: it reaches nested/AGENTS.md, which is not the root AGENTS.md.
@@ -352,11 +279,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         C3_CLAUDE_FOLDER(".claude/CLAUDE.md"),
         C3_ALONE("nested/sub/CLAUDE.md"),
       ]);
-      expectRun(
-        run("bridge-check", ["audit"], fx),
-        0,
-        auditLines(["AGENTS.md", ".claude/CLAUDE.md"], ...lines),
-      );
     });
 
     // `alias` is a symlink to nested/sub, so the kernel reads `alias/..` as nested: both links reach nested/AGENTS.md,
@@ -383,22 +305,12 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         C3_CLAUDE_FOLDER(".claude/CLAUDE.md"),
         C3_NEXT_TO("CLAUDE.md"),
       ]);
-      expectRun(
-        run("bridge-check", ["audit"], fx),
-        0,
-        auditLines(["AGENTS.md", "CLAUDE.md (root)", ".claude/CLAUDE.md"], ...lines),
-      );
     });
 
     it("C3 a chain of two links from a CLAUDE.md to the AGENTS.md of its folder is a link to it", () => {
       const fx = fixture({ ...BASE, links: { "CLAUDE.md": "x.md", "x.md": "AGENTS.md" } });
       expectRun(run("agent-first", ["detect"], fx), 0, baseDetect(fx, "legacy: CLAUDE.md"));
       expectRun(run("agent-first", ["check"], fx), 0, [C3_LINK("CLAUDE.md")]);
-      expectRun(
-        run("bridge-check", ["audit"], fx),
-        0,
-        auditLines(["AGENTS.md", "CLAUDE.md (root)"], "legacy link: CLAUDE.md"),
-      );
     });
 
     // A CLAUDE.md and an AGENTS.md that link to each other make a loop: the AGENTS.md is no file, so there is no link.
@@ -416,7 +328,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         PR_FILE,
         "verify skill: present",
       ]);
-      expectRun(run("bridge-check", ["audit"], fx), 0, auditLines([], "legacy: CLAUDE.md"));
       // The check cannot read the AGENTS.md (ELOOP), so it also prints ERROR lines of other checks and exits 2.
       const cannotRead = (file: string): string =>
         `agent-docs: cannot read ${file} (ELOOP); make it readable and run the check again\n`;
@@ -431,7 +342,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           "ERROR C7 cannot read AGENTS.md",
           "ERROR C8 cannot read AGENTS.md",
         ],
-        `${cannotRead(join(fx.dir, "AGENTS.md"))}${cannotRead("AGENTS.md").repeat(4)}`,
+        `${cannotRead(join(fx.dir, "AGENTS.md"))}${cannotRead("AGENTS.md").repeat(3)}`,
       );
     });
   },

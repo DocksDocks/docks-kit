@@ -226,7 +226,7 @@ export const BASE_FILES: Readonly<Record<string, string | undefined>> = {
 };
 export const BASE: FixtureOptions = { files: BASE_FILES };
 
-/** One non-git folder for both skills: dist/ is pruned only by claude-md-migration, vendor/ and node_modules/ by both. */
+/** One non-git folder: the walk prunes vendor/ and node_modules/, but not dist/. */
 export const NON_GIT: FixtureOptions = {
   git: false,
   files: {
@@ -249,7 +249,7 @@ export const C9_NO_SKILL =
 export const C10_NONE =
   "FINDING C10 no usable pull-request template (add it in Step 2c, or accept: the repository wants none)";
 export const C10_ERROR = "ERROR C10 pull-request template check failed (see the message above)";
-const MIGRATE = "migrate it with claude-md-migration";
+const MIGRATE = "move its judgment rules into AGENTS.md with agent-first-setup";
 export const C3_NEXT_TO = (file: string): string =>
   `FAIL C3 CLAUDE.md next to an AGENTS.md (omp ignores it; ${MIGRATE}): ${file}`;
 export const C3_CLAUDE_FOLDER = (file: string): string =>
@@ -266,18 +266,6 @@ export const C4_OTHER = (entry: string): string =>
   `FINDING C4 legacy .claude entry (report only; the user decides): ${entry}`;
 export const C3_LINK = (file: string): string =>
   `FAIL C3 CLAUDE.md link to AGENTS.md (remove the link; there is nothing to migrate): ${file}`;
-
-/** The Step 2 entries in block order; `audit(...present)` gives the four presence lines. */
-export const AUDIT_PATHS: ReadonlyArray<string> = [
-  "AGENTS.md",
-  "CLAUDE.md (root)",
-  ".claude/CLAUDE.md",
-  "CLAUDE.local.md",
-];
-export const audit = (...present: ReadonlyArray<string>): Array<string> =>
-  AUDIT_PATHS.map((p) => `${present.includes(p) ? "EXISTS" : "MISSING"} ${p}`);
-/** The last audit line of a repository that is no omp plugin source. */
-export const NO_PLUGIN = "plugin author: no";
 
 /** The ERROR line of a check whose file listing failed. */
 export const listingFailed = (label: string): string =>

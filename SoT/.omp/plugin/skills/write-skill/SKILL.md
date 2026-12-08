@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: meta-skill
   updated: "2026-12-08"
-  content_hash: "9f05ef48b28b904f2f32feb241a8fb4124c396c6f834a416e3735f73da42ba85"
+  content_hash: "bd9ce82f4004b3cb0121152994a5079e7f3b30a08ef00dc38cc9b55cb542c38e"
 ---
 
 # Write a Skill (docks conventions)
@@ -65,12 +65,12 @@ metadata:
 0. **Record the gaps first.** Before you write anything, give 2–3 realistic prompts for the skill's job to a fresh agent that does not have the skill. Write down what it gets wrong or has to guess: missing project facts, wrong defaults, skipped steps. The skill content targets those gaps and nothing else, because content the agent already gets right costs context on every load and adds nothing. Keep the prompts and outputs: they are the "without" arm of the baseline check.
 1. **Draft the description.** Write 3 candidates. Verify ≤500 chars on each (`echo -n "$desc" | wc -m` — characters, not bytes; em-dashes inflate `wc -c` 3×). Pick the one that names the intent categories most clearly and says what the skill does as well as when.
 2. **Collision-check the triggers.** Write 3 realistic should-trigger prompts and 3 near-miss should-NOT-trigger prompts, then read the descriptions of the 2–3 sibling skills closest in domain: every near-miss must route cleanly to its sibling via a `Not for…` clause. In the docks-kit repository, the trigger collision check of `bun run check` (`cli/scripts/pluginContent/triggers.ts`) catches gross keyword overlap mechanically, but only this manual near-miss pass catches the subtle ones — this step is where collisions die. See "Near-miss negatives" below.
-3. **Draft the body** in `SKILL.md`. Target 80–310 lines. Aim each section at a gap from step 0. Include at least: one `<constraint>`, one BAD/GOOD pair, one table, one fenced code block with a language tag. Pick prescriptiveness per "Degrees of freedom" below.
+3. **Gate the claims, then draft the body** in `SKILL.md`. Run the claim gate in [`references/claim-gate.md`](references/claim-gate.md) on each claim you plan to write. An enforceable claim becomes a check, or a script that the skill ships, not prose. When most planned claims restate code or are enforceable, do not write the skill. Write the judgment claims: target 80–310 lines, and aim each section at a gap from step 0. Include at least: one `<constraint>`, one BAD/GOOD pair, one table, one fenced code block with a language tag. Pick prescriptiveness per "Degrees of freedom" below.
 4. **Baseline check.** Re-run the step 0 prompts with the skill and compare (see "Behavioral checks"). A gap that stays open means the body does not reach it; fix the body, not the prompt.
 5. **Trigger check.** Run the query set against the description (see "Behavioral checks").
 6. **Score check.** `docks-kit skill score --per-file <skills-root> | grep <name>` (without a root it reads `.agents/skills`). Validate one skill: `docks-kit skill guard <skill-dir>`. If < 14, find the missing point in `scoreSkill`.
 7. **Structural check.** In the docks-kit repository: `bunx vitest run cli/test/unit/plugin/skills.test.ts`; `bun run check` runs the same tests. Elsewhere: `docks-kit skill guard --strict <skill-dir>` covers the portable subset. Fix every failure; each message names its rule.
-8. **Docs check.** Run the self-check in `references/durable-anchors.md` on the complete `SKILL.md`, frontmatter included, and on every reference. If the skill writes docs, check rows A–C of "Durable docs and agent-first output" below against the docs it emits; if it writes into a user repo, check row D too.
+8. **Docs check.** Run the self-check in `references/durable-anchors.md` on the complete `SKILL.md`, frontmatter included, and on every reference. If the skill writes docs, its write step runs the claim gate, and rows A–C of "Durable docs and agent-first output" below hold for the docs it emits; if it writes into a user repo, check row D too.
 9. **Targeted checks while iterating.** In the docks-kit repository, run the plugin content tests after each meaningful change: `bunx vitest run cli/test/unit/plugin`. Do not rerun unrelated gates during the edit loop.
 10. **Full CI once.** Run `bun run check` in the docks-kit repository at the final pre-commit/release gate, or earlier only when shared/repo-wide files changed. It must be green before commit.
 11. **Stop when the behavioral checks pass.** Ship when the baseline check shows the step 0 gaps closed and the trigger check passes. The score is a minimum, not the goal: meet the per-file skills floor, but do not add tables or constraint blocks only to gain points, because a format proxy does not tell you whether the agent behaves better.
@@ -144,7 +144,7 @@ State intent explicitly: "Run `scripts/x.py`" (execute) vs "Read `scripts/x.py`"
 
 ## Constraint block discipline
 
-Promote at most 3 rules that meet the test below into `<constraint>` blocks; leave softer guidance as prose.
+Promote at most 3 judgment rules (the claim gate class that no tool can decide) that meet the test below into `<constraint>` blocks; leave softer guidance as prose.
 
 | Promote to `<constraint>` when | Leave as prose when |
 |---|---|
@@ -176,7 +176,7 @@ Skill bodies and `references/` are durable docs, and so is every AGENTS.md or RE
 | A. Durable vs point-in-time | every skill that writes docs | durable outputs (AGENTS.md nodes, README-style docs, skills) follow B and C; point-in-time outputs (findings, plan evidence, audit records) carry a date and keep `file:line` |
 | B. One fact, one home | every skill that writes docs | each fact has one owning file; other files name it as a backticked repo-root-relative path; `@path` import only when the target must always be in context; a fact is copied only when it is deleted from its source |
 | C. Durable facts only | every skill that writes docs | no live `path:NN` (the line-anchor rule of `references/durable-anchors.md`), no bare version/count/size/date, no "currently"/"as of today"/"now has"/"recently", no hand list of changing things unless a check compares it with disk; each volatile value has `(verify: <command>)` or the rule that produces it; one stale-tolerance line per generated durable doc |
-| D. Agent-first | every skill that writes or changes files in a user repo | findable (a root AGENTS.md routes to every nested node and canonical location; skills in `.agents/skills/`, with no `.claude/skills` link); fast to understand (root holds commands and repo-wide rules only, folder rules live in the folder AGENTS.md); trustworthy (C holds, behavior claims carry a probe); verifiable (the skill ends with a check an agent can run — commands, not prose); no CLAUDE.md files (one home for instructions: a CLAUDE.md is legacy context that omp ignores next to an AGENTS.md; `claude-md-migration` moves its content into AGENTS.md) |
+| D. Agent-first | every skill that writes or changes files in a user repo | findable (a root AGENTS.md routes to every nested node and canonical location; skills in `.agents/skills/`, with no `.claude/skills` link); fast to understand (root holds commands and repo-wide rules only, folder rules live in the folder AGENTS.md); trustworthy (C holds, behavior claims carry a probe); verifiable (the skill ends with a check an agent can run — commands, not prose); no CLAUDE.md files (one home for instructions: a CLAUDE.md is legacy context that omp ignores next to an AGENTS.md) |
 
 A failed row is a defect in the skill, not in one output: fix the template or the instruction that produces the doc.
 
@@ -189,7 +189,7 @@ A failed row is a defect in the skill, not in one output: fix the template or th
 | BAD/GOOD pair is two snippets of similar code with no annotation | Add the `// BAD — <one-line reason>` and `// GOOD — <one-line reason>` comments; the agent pattern-matches on the comments |
 | Every paragraph wrapped in `<constraint>` | Demote to prose; past 3 blocks the pattern stops signalling "non-negotiable" |
 | Mixed terminology — "field"/"box"/"element" for the same thing | Pick one term and use it throughout; the model treats synonyms as potentially distinct concepts. |
-| Dated conditionals — "before Aug 2025 use the old API" | Document the current method; park legacy in a collapsed "old patterns" block. |
+| Dated conditionals — "before Aug 2025 use the old API" | Document the current method; move the old one to the changelog. |
 | Bare MCP tool names (`create_issue`) | Fully qualify as `Server:tool` (`GitHub:create_issue`) — bare names misresolve when several servers are connected. |
 | A line range in `metadata.source_files` (`lines: "1-726"`) | List paths only. The path already routes the reader, and a range goes stale on the next edit above it. Name code inside a file by symbol (`references/durable-anchors.md`). |
 

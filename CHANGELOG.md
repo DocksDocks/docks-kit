@@ -1,5 +1,30 @@
 # Changelog
 
+## 2026-12-08 - docks-kit 0.34.0: The setup skill replaces skill-agent-pipeline and claude-md-migration, and kit text keeps only judgment rules
+
+### Added
+
+- Kit skill `setup`: one pass that inventories the agent-facing text of a repository, classifies each claim, turns
+  each enforceable claim into a check, deletes restated and historical prose, and measures the kept text with a
+  blinded ablation. Its claim gate (`references/claim-gate.md`) routes each enforceable claim through one enforcement
+  order, from codebase shape to agent judgment, and ships in `agent-first-setup`, `context-tree`, `write-skill`, and
+  `skill-maintenance` too.
+
+### Changed
+
+- `agent-first-setup` moves the judgment rules of a legacy `CLAUDE.md` into `AGENTS.md` itself. `context-tree`
+  writes a node only for judgment rules, `write-skill` and `skill-maintenance` run the claim gate, and
+  `plan-workspace` routes plan work from the root Plans section and creates no `docs/AGENTS.md` for routing alone.
+- `docks-kit agent-docs agent-first check` no longer asks for a stale-tolerance line in an `AGENTS.md` (C5), and its
+  C3 lines point to `agent-first-setup`.
+- The kit skills, the review agents, and the `docks-kit docs` topics lose restated and historical prose, and the
+  global `AGENTS.md` states the grant rules as invariants.
+
+### Removed
+
+- Kit skills `claude-md-migration` and `skill-agent-pipeline`. The next sync removes them from the kit plugin.
+- `docks-kit agent-docs bridge-check`.
+
 ## 2026-12-08 - docks-kit 0.33.35: Plan edits and plan rounds refuse a gated body that the disposition gate refuses, and plan writes refuse a body above the GitHub limit
 
 ### Fixed

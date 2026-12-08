@@ -1,6 +1,8 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript"],
+  "plugins": [
+    "typescript"
+  ],
   "categories": {
     "correctness": "error",
     "suspicious": "error"
@@ -23,19 +25,26 @@
     "no-underscore-dangle": "off",
     "no-unused-vars": [
       "error",
-      { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_"
+      }
     ]
   },
   "overrides": [
     {
-      "files": ["cli/test/unit/goldenCli.test.ts"],
+      "files": [
+        "cli/test/unit/goldenCli.test.ts"
+      ],
       "rules": {
         "no-new": "off",
         "no-invalid-regexp": "off"
       }
     },
     {
-      "files": ["cli/src/**/*.ts"],
+      "files": [
+        "cli/src/**/*.ts"
+      ],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -80,7 +89,10 @@
       }
     },
     {
-      "files": ["cli/src/engine-native/kitDb.ts", "cli/src/engine-native/kitLock.ts"],
+      "files": [
+        "cli/src/engine-native/kitDb.ts",
+        "cli/src/engine-native/kitLock.ts"
+      ],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -96,7 +108,9 @@
       }
     },
     {
-      "files": ["cli/src/engine-native/exec.ts"],
+      "files": [
+        "cli/src/engine-native/exec.ts"
+      ],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -109,6 +123,35 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "files": [
+        "cli/src/engine-native/**/*.ts"
+      ],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "process",
+            "property": "platform",
+            "message": "Read the host through os/index.ts rawPlatform (injectable in tests) or a HostOs fact, not process.platform."
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "cli/src/engine-native/kitDb.ts",
+        "cli/src/engine-native/home.ts",
+        "cli/src/engine-native/exec.ts",
+        "cli/src/engine-native/tidy.ts",
+        "cli/src/engine-native/tidyReport.ts",
+        "cli/src/engine-native/scratch.ts",
+        "cli/src/engine-native/os/index.ts"
+      ],
+      "rules": {
+        "no-restricted-properties": "off"
       }
     }
   ]

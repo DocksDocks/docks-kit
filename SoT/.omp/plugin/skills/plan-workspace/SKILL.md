@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-08"
-  content_hash: "9031e771d0e5e98e70cb7a5ab0504196d27ed5a102096dd9577f19ee951da317"
+  content_hash: "ec8f6b5e48c9216bac08594b386cba216a45737c40935333e3f526940c0bb4b8"
 ---
 
 # Plans Workspace
@@ -82,14 +82,10 @@ For audit, that report is final.
 2. Copy the terminal fence from
    [`references/plan-md-template.md`](references/plan-md-template.md) into
    `docs/PLAN.md`. It is a short pointer to the canonical contract.
-3. Add routing to `docs/AGENTS.md` that tells agents to read `docs/PLAN.md`
-   before plan work. Preserve unrelated documentation rules. Never create
-   `docs/CLAUDE.md`; omp loads `docs/AGENTS.md` itself. Whether you
-   create `docs/AGENTS.md` or add routing to an existing one, make sure it
-   carries this line, and add it at the end if missing: "Pointers here name
-   concepts, not coordinates — if a path or symbol moved, trust the stated
-   purpose and re-locate it (grep the symbol) before acting." If the root
-   `AGENTS.md` has a node table, add a `docs/AGENTS.md` row to it.
+3. Route plan work from the root Plans section of step 4; it names
+   `docs/PLAN.md`. Do not create `docs/AGENTS.md` for routing alone. Keep an
+   existing `docs/AGENTS.md` with its unrelated rules, and never create
+   `docs/CLAUDE.md`.
 4. Add the root Plans section below without changing unrelated rules.
 5. Offer to create the pull-request template from
    [`references/pull-request-template.md`](references/pull-request-template.md).
@@ -126,8 +122,7 @@ Migration and refresh delete a legacy `docs/CLAUDE.md` only when it holds only
 ```markdown
 ## Plans
 
-Read `docs/PLAN.md` before plan work; `docs/AGENTS.md` holds the docs-folder
-rules. The installed docks-kit kit plugin's
+Read `docs/PLAN.md` before plan work. The installed docks-kit kit plugin's
 `plan-manager/references/plan-contract.md` is the canonical contract.
 Use `plan-workspace` for setup, main-context `plan-manager` for the six phases,
 and read-only `plan-reviewer` and `code-reviewer` wrappers for review.
@@ -149,10 +144,8 @@ Run these checks from the repository root. Each must print the expected result:
 
 ```bash
 test -s docs/PLAN.md && echo "PLAN.md present"
-grep -n 'docs/PLAN.md' docs/AGENTS.md          # docs routing
-grep -n 'docs/AGENTS.md' AGENTS.md             # root routes to the docs node
+grep -n 'docs/PLAN.md' AGENTS.md               # root routes to the plan pointer
 grep -n '^## Plans' AGENTS.md                  # root Plans section
-grep -c 'Pointers here name concepts' docs/AGENTS.md   # 1 or more
 find . \( -name .git -o -name node_modules -o -path ./docs/plans/finished \) -prune -o \( -name CLAUDE.md -o -name CLAUDE.local.md \) -print   # no output
 ```
 

@@ -4,6 +4,7 @@
  * a change breaks it.
  */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -305,5 +306,46 @@ describe("omp SoT", () => {
       [...models].filter((model) => !topic.includes(model)).sort(),
       "a role change updates cli/docs/omp-models.md in the same commit: add the Artificial Analysis rows of the model at high and xhigh, with the index version and the capture date",
     ).toEqual([]);
+  });
+});
+
+describe("tests", () => {
+  // A literal PID names a process that the test does not own: PID 1 is init on Linux, launchd on macOS, no
+  // process on Windows, and the test runner itself in some containers.
+  it("signals no real process by a literal id", () => {
+    const files = [
+      ...filesUnder("cli/test", (name) => /\.test\.tsx?$/.test(name)),
+      ...filesUnder(".agents/skills", (name) => /\.test\.m?[jt]s$/.test(name)),
+    ];
+    const faults = files.filter((file) => {
+      const text = read(file);
+      const literal =
+        /\bprocess\.kill\(\s*\d+\s*[,)]|\b(?:processExited|hasExited)\(\s*\d+\s*\)/.test(text);
+      return literal && !/spyOn\(\s*process\s*,\s*["']kill["']\s*\)/.test(text);
+    });
+    expect(
+      faults,
+      'stub process.kill (vi.spyOn(process, "kill")) or signal a child process that the test starts; a literal PID is no portable foreign process',
+    ).toEqual([]);
+  });
+});
+
+describe("vendored text", () => {
+  it("keeps the vendored unslop skill byte for byte", () => {
+    const hashes = Object.fromEntries(
+      ["SKILL.md", "LICENSE"].map((name) => [
+        name,
+        createHash("sha256")
+          .update(readFileSync(join(REPO, ".agents", "skills", "unslop", name)))
+          .digest("hex"),
+      ]),
+    );
+    expect(
+      hashes,
+      "never edit .agents/skills/unslop: a maintainer refreshes it with `npx skills@1.7.0 add cursor/plugins -s unslop -y -a universal` and updates these hashes in the same commit",
+    ).toEqual({
+      "SKILL.md": "181883e539caec8258ec9129e3ba5f133409144a2cbf2aa361158ab94cfc3441",
+      LICENSE: "bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e",
+    });
   });
 });

@@ -15,16 +15,21 @@
       "copies": ["SoT/.omp/plugin/skills/agent-first-setup/references/verify-skill-template.md"]
     },
     {
-      "canonical": "SoT/.omp/plugin/skills/agent-first-setup/references/agents-md-template.md",
-      "copies": ["SoT/.omp/plugin/skills/claude-md-migration/references/agents-md-template.md"]
+      "canonical": "SoT/.omp/plugin/skills/setup/references/claim-gate.md",
+      "copies": [
+        "SoT/.omp/plugin/skills/agent-first-setup/references/claim-gate.md",
+        "SoT/.omp/plugin/skills/context-tree/references/claim-gate.md",
+        "SoT/.omp/plugin/skills/skill-maintenance/references/claim-gate.md",
+        "SoT/.omp/plugin/skills/write-skill/references/claim-gate.md"
+      ]
     }
   ],
   "transformingSkills": [
     "context-tree",
-    "claude-md-migration",
-    "skill-agent-pipeline",
+    "agent-first-setup",
     "skill-maintenance",
     "refactor",
-    "plan-workspace"
+    "plan-workspace",
+    "setup"
   ]
 }

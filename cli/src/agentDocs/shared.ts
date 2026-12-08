@@ -1,5 +1,5 @@
 /**
- * Shared parts of the agent-doc checks of agent-first-setup (`agent-first`) and claude-md-migration (`bridge-check`):
+ * Shared parts of the agent-doc checks of agent-first-setup (`agent-first`):
  * the repository root, the file listing, the legacy `.claude/` entries, the routing rows of the root AGENTS.md, the
  * nested AGENTS.md nodes, and the durable-doc scan.
  *
@@ -23,24 +23,13 @@ import {
   writeStderr,
 } from "./services";
 
-// The folder names that each skill skips when it walks a folder outside git.
+// The folder names that the check skips when it walks a folder outside git.
 export const AGENT_FIRST_PRUNE: ReadonlyArray<string> = [".git", "node_modules", "vendor"];
-export const BRIDGE_PRUNE: ReadonlyArray<string> = [
-  ".git",
-  "node_modules",
-  "vendor",
-  "dist",
-  "build",
-  "out",
-  "target",
-  ".next",
-];
-
 // POSIX `[[:space:]]` in the C locale; JS `\s` would also match Unicode spaces.
 export const SPACE = " \\t\\n\\v\\f\\r";
 const ROOT_AGENTS = "AGENTS.md";
 // A package under node_modules is not part of this repository.
-export const EXCLUDE_NODE_MODULES = ":(exclude,glob)**/node_modules/**";
+const EXCLUDE_NODE_MODULES = ":(exclude,glob)**/node_modules/**";
 const LISTING_FAILED = "file listing failed (see the message above)";
 // The errno codes that mean "no file is there", as `test -f` sees it. Any other code means that an entry is there,
 // but the check cannot read it.
@@ -709,10 +698,9 @@ const scanLine = Effect.fn("agentDocs.scanLine")(function* (
 /**
  * The durable-doc scan: time-relative phrases, bare counts, and line anchors whose path exists. Fenced blocks and
  * URLs are skipped everywhere; code spans and quoted text are skipped for the time and count rules only, so a line
- * anchor in backticks still counts. `findingLabel` starts each line: `FINDING C5` for agent-first-setup, `VOLATILE`
- * for claude-md-migration. A file that cannot be read gives `ERROR <errorLabel> cannot read <file>` in place of its
- * lines; a listed file that is gone gives no line, as awk prints none for it. Paths are relative to the current
- * folder.
+ * anchor in backticks still counts. `findingLabel` starts each line, for example `FINDING C5`. A file that cannot be
+ * read gives `ERROR <errorLabel> cannot read <file>` in place of its lines; a listed file that is gone gives no line.
+ * Paths are relative to the current folder.
  */
 export const durableDocScan = (
   files: ReadonlyArray<string>,

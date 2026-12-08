@@ -8,7 +8,7 @@
  * `globalThis[Symbol.for("docks-kit.talk")]` as a plain facade (E12). Each
  * binding of a main session owns at most one registration (E7).
  *
- * This is the only file of `cli/talk/` that runs effects (`cli/AGENTS.md`).
+ * This is the only file of `cli/talk/` that runs effects.
  */
 import { randomBytes } from "node:crypto";
 import { isMainThread } from "node:worker_threads";

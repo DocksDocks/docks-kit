@@ -1,39 +1,42 @@
 ---
 name: agent-first-setup
-description: "Use when making a repository agent-first in one pass — root AGENTS.md, nested AGENTS.md nodes, skills in .agents/skills, no CLAUDE.md, no legacy .claude folder, durable docs — or auditing whether a repo is. Runs claude-md-migration and context-tree init, cleans up .claude after approval, adds a project verify skill, and ends with a pass/fail check. Not for one step alone: CLAUDE.md migration (use claude-md-migration), nested nodes only (use context-tree), or plan workspace setup (use plan-workspace)."
+description: "Use when giving a repository the agent-first file layout (root AGENTS.md, .agents/skills, no CLAUDE.md, no legacy .claude folder, a project verify skill), or auditing it. Applies the claim gate to each AGENTS.md it writes, moves the judgment sections of a legacy CLAUDE.md into AGENTS.md, cleans up .claude, and ends with a pass/fail check. Not for the full agent-text pass with checks and an ablation (use setup), nested nodes (use context-tree), or plan workspace setup (use plan-workspace)."
 user-invocable: true
 metadata:
   pattern: pipeline
   updated: "2026-12-08"
-  content_hash: "a9351b89c5be1844906dc13fa004ebf104965f236eca6e207043049279deab24"
+  content_hash: "c9be44f9f8a3c0fd27debe62550f4ab248d3340b1fc0541682c8d793dc127ded"
 ---
 
 # Agent-First Setup
 
-Make a repository easy for an omp agent to use, in one pass. An agent-first repository is:
+Give a repository the file layout that an omp agent expects. An agent-first repository is:
 
-- **Findable** — a root `AGENTS.md` routes to every nested `AGENTS.md` node; skills live in `.agents/skills/`, and project agents in `.omp/agents/`. omp loads `AGENTS.md` files only from the session folder up to the root, so the root routing table is how a session finds a deeper node.
-- **Fast to understand** — the root states build/test/lint commands and repo-wide rules only; folder rules live in the folder `AGENTS.md`; each fact has one home.
-- **Trustworthy** — docs hold durable facts only (see the rules of `../write-skill/references/durable-anchors.md`); a volatile value carries the command that re-derives it.
-- **Verifiable** — the check in Step 3 is a command, not prose. A project `verify` skill names the commands that start, drive, inspect, and stop the real product.
-- **Free of legacy Claude Code files** — omp keeps one context file for each folder depth, and `AGENTS.md` comes first, so omp ignores a `CLAUDE.md` next to an `AGENTS.md`. A `.claude/CLAUDE.md` in the folder where a session starts replaces the `AGENTS.md` of that folder. omp also reads `.claude/skills` as a skill source with a higher priority than `.agents/skills`, so a `.claude/skills/<name>` that differs from `.agents/skills/<name>` gets the bare skill name. omp reads project agents only from `.omp/agents`, not from `.claude/agents`. It reads `.claude/settings.json` as project settings.
+- **Findable**: a root `AGENTS.md`; skills live in `.agents/skills/`, and project agents in `.omp/agents/`.
+- **Small**: each `AGENTS.md` holds only the judgment claims that the claim gate leaves.
+- **Verifiable**: the check in Step 3 is a command, not prose. A project `verify` skill names the commands that start, drive, inspect, and stop the real product.
+- **Free of legacy Claude Code files**: omp keeps one context file for each folder depth, and `AGENTS.md` comes first, so omp ignores a `CLAUDE.md` next to an `AGENTS.md`. A `.claude/CLAUDE.md` in the folder where a session starts replaces the `AGENTS.md` of that folder. omp also reads `.claude/skills` as a skill source with a higher priority than `.agents/skills`, so a `.claude/skills/<name>` that differs from `.agents/skills/<name>` gets the bare skill name. omp reads project agents only from `.omp/agents`, not from `.claude/agents`. It reads `.claude/settings.json` as project settings.
 
-This skill is an orchestrator. `claude-md-migration` and `context-tree` do the work; this skill puts them in order, creates a missing root `AGENTS.md` in Step 1, cleans up the `.claude/` folder in Step 2a, adds the project `verify` skill in Step 2b, offers a pull-request template in Step 2c, and ends with the check.
+This skill writes the root `AGENTS.md` and removes legacy `CLAUDE.md` files in Step 1, cleans up the `.claude/` folder in Step 2a, adds the project `verify` skill in Step 2b, offers a pull-request template in Step 2c, and ends with the check. Nested nodes belong to `context-tree`; the full pass that builds checks and runs an ablation belongs to `setup`.
 
 <constraint>
-Delegate, do not re-implement. For Step 1 and Step 2, load the named skill and follow its workflow as written, including its detection, classification, and verification steps. Do not copy, shorten, or reorder its steps here. If a named skill (`claude-md-migration`, `context-tree`) or a prerequisite it names is not available, STOP before any write and name the missing skill or plugin in your final message.
+Claim gate. Run [references/claim-gate.md](references/claim-gate.md) on each claim before you write it into an `AGENTS.md`: each filled line of the template, and each section of a legacy `CLAUDE.md`. Write only judgment claims. A restated claim is deleted, a history claim goes to the changelog, and an enforceable claim becomes a `CHECK` row that the report hands to `setup`, with its enforcement level.
 </constraint>
 
 <constraint>
-Every write stays behind the approval gate of the skill that owns it. At that gate, print the owning skill's proposal and ask for approval with the omp `ask` tool (see "Asking the user"). Resume this workflow only after the user answers. This skill owns four writes, each behind its own approval gate: the root `AGENTS.md` in Step 1 when no legacy `CLAUDE.md` exists, the `.claude/` cleanup in Step 2a, the project `verify` skill in Step 2b, and the pull-request template in Step 2c. It never overwrites an existing file. `audit` mode never writes: it runs Step 0, the owning skills' read-only modes, the detection of Step 1, Step 2a, Step 2b, and Step 2c, and Step 3, then reports. Step 3 reports findings; it never auto-fixes them.
+No content loss. Every section of each legacy file gets a row in the Step 1 table, and only an approved row deletes a section. Back up each file before the first write, write every destination before you delete any legacy file, and run the Step 1 verification before you report the step done.
+</constraint>
+
+<constraint>
+Every write stays behind its own approval gate. At each gate, print the proposal and ask for approval with the omp `ask` tool (see "Asking the user"). Resume this workflow only after the user answers. This skill owns these writes: the root `AGENTS.md`, each `AGENTS.md` that receives a legacy section, and the deletion of each legacy `CLAUDE.md` in Step 1, the `.claude/` cleanup in Step 2a, the project `verify` skill in Step 2b, and the pull-request template in Step 2c. It never overwrites an existing file. `audit` mode never writes: it runs Step 0, the proposal of Step 1, Step 2, Step 2a, Step 2b, and Step 2c, and Step 3, then reports. Step 3 reports findings; it never auto-fixes them.
 </constraint>
 
 ## Modes
 
 | Invocation | Runs | Writes? |
 |---|---|---|
-| `agent-first-setup` (default) | Step 0 → Step 1 → Step 2 → Step 2a → Step 2b → Step 2c → Step 3 → Step 4 | only through the owning skills' approval gates and the gates of Step 1, Step 2a, Step 2b, and Step 2c |
-| `agent-first-setup audit` | Step 0 → read-only detection of Step 1 → `context-tree audit` → Step 2a proposal → Step 2b detection → Step 2c detection → Step 3 → Step 4 | never |
+| `agent-first-setup` (default) | Step 0 → Step 1 → Step 2 → Step 2a → Step 2b → Step 2c → Step 3 → Step 4 | only through the gates of Step 1, Step 2a, Step 2b, and Step 2c |
+| `agent-first-setup audit` | Step 0 → Step 1 table → Step 2 → Step 2a proposal → Step 2b detection → Step 2c detection → Step 3 → Step 4 | never |
 
 ## Asking the user
 
@@ -41,17 +44,17 @@ Ask every question with the omp `ask` tool. This includes approval gates, owner 
 
 ## When to Use
 
-- A new or inherited repository must work for omp agents, and the user wants it done in one pass.
-- The user says "make this repo agent-first", "set up this repo for agents", or `/skill:agent-first-setup`.
-- A repository still has a Claude Code `.claude/` folder with skills, agents, or settings.
+- A new or inherited repository must have the file layout that omp agents expect.
+- The user says "make this repo agent-first", "remove CLAUDE.md", or `/skill:agent-first-setup`.
+- A repository still has a `CLAUDE.md` or a Claude Code `.claude/` folder with skills, agents, or settings.
 - A health check after a large restructure: run `audit` for a pass/fail table with the owning skill for each fix.
 
 ## When NOT to use
 
 | Situation | Use instead |
 |---|---|
-| Only migrate a legacy `CLAUDE.md` or `.claude/CLAUDE.md` into `AGENTS.md` | `claude-md-migration` |
-| Only add, audit, or refresh nested AGENTS.md nodes | `context-tree` |
+| Inventory all agent text, gate it, build the checks, and measure it with an ablation | `setup` |
+| Add, audit, or refresh nested AGENTS.md nodes | `context-tree` |
 | Set up or refresh the GitHub-issue plan workspace (`docs/AGENTS.md`, `docs/PLAN.md`) | `plan-workspace` |
 | Fix a stale or invalid SKILL.md found by the check | `skill-maintenance` |
 | Author a new skill | `write-skill` |
@@ -76,38 +79,52 @@ The first line is the repository root. Run every later command from that root. R
 
 Report each `ERROR` line. An error is not a missing item: an `ERROR` line of the template detection is not a missing template. After an `ERROR` line, the command exits with status 2 and its cause is on stderr; read every line that it printed.
 
-Skip to Step 2b when Step 0 shows root `AGENTS.md` present, no `legacy:` or `personal:` line, no line of a `.claude` entry, no `.claude` entry at the root (`test -e .claude || test -L .claude` fails), and at least one node or a small repo. When a `.claude` entry is at the root, also when it holds only settings files or is empty, run Step 2a. Step 2b is a no-op when Step 0 shows `verify skill: present` and no `verify unverified:` or `ERROR` line. Step 2c is a no-op when Step 0 printed a usable `pull-request template:` line and no `pull-request template: none` line. A pass in Step 3 means the repo is already agent-first.
+Skip to Step 2b when Step 0 shows root `AGENTS.md` present, no `legacy:` or `personal:` line, no line of a `.claude` entry, and no `.claude` entry at the root (`test -e .claude || test -L .claude` fails). When a `.claude` entry is at the root, also when it holds only settings files or is empty, run Step 2a. Step 2b is a no-op when Step 0 shows `verify skill: present` and no `verify unverified:` or `ERROR` line. Step 2c is a no-op when Step 0 printed a usable `pull-request template:` line and no `pull-request template: none` line. A pass in Step 3 means the repo is already agent-first.
 
 ### Step 1 — Root `AGENTS.md` and legacy `CLAUDE.md`
 
-- **Step 0 printed a `legacy:` line.** Load `claude-md-migration` and follow it from its first step. It owns the migration of each `CLAUDE.md` and `.claude/CLAUDE.md` into `AGENTS.md`, and it creates a destination `AGENTS.md` that does not exist. Its approval gate ends the turn; continue here after the user approves and its own verification prints no `BROKEN:` line. If it reports `BROKEN:`, STOP and report; do not start Step 2.
-- **Step 0 printed `root AGENTS.md: missing` and no `legacy:` line.** This skill creates the root `AGENTS.md`:
-  1. Fill [references/agents-md-template.md](references/agents-md-template.md) as its fill rules say. Take the commands from the build files; ask for a missing build, test, or lint command.
-  2. Print the draft and the path `AGENTS.md`, and ask for approval.
-  3. After approval, run the write gate of Step 2b with the path, and check that no entry is at `AGENTS.md`. Write only when the gate prints nothing and exits 0, and `test -e AGENTS.md || test -L AGENTS.md` fails. Otherwise report the line or the entry, write nothing, and stop.
+A legacy file is each `CLAUDE.md` or `.claude/CLAUDE.md` of a `legacy:` line, root or nested. Its destination is the `AGENTS.md` at the same depth: `AGENTS.md` for the root files, `<dir>/AGENTS.md` for `<dir>/CLAUDE.md` and `<dir>/.claude/CLAUDE.md`.
 
-     ```bash
-     docks-kit agent-docs verify-skill write-gate AGENTS.md
-     ```
+1. **Table.** For each legacy file, give each `^#{1,3}` section one row: `File | Section | Class | Action`. A link to its `AGENTS.md`, or a file with only an `@AGENTS.md` line, has no content: its one row is `DELETE (no content)`. When `CLAUDE.md` and `.claude/CLAUDE.md` are in one folder, gate the union of their sections. Run the claim gate on each section, and split a section by claim when its claims have different classes. The action of each class: judgment → append verbatim to the destination; restates code → `DELETE`; history → `CHANGELOG`; enforceable → `CHECK` (name the enforcement level). A section about Claude Code tools, hooks, or settings has no effect in omp: propose `DELETE`.
+2. **Root draft.** When Step 0 printed `root AGENTS.md: missing` and no legacy section goes to the root, fill [references/agents-md-template.md](references/agents-md-template.md) as its fill rules say, and run the claim gate on each filled line. Ask for a missing landing command.
+3. **Approval.** Print the table, the root draft, and each destination path, and ask for approval. The user can change the action of each row. With no legacy file and a root `AGENTS.md` present, Step 1 is a no-op.
+4. **Backup.** Before the first write, copy each existing file that the approved table changes or deletes to a folder outside the repository:
 
-  4. Write `AGENTS.md`. Never write through a symlink.
-- **Root `AGENTS.md` present and no `legacy:` line.** Step 1 is a no-op.
+   ```bash
+   b=$(mktemp -d "${TMPDIR:-/tmp}/agent-first-setup.XXXXXX") || exit 1
+   for p in <each path the table changes or deletes>; do
+     test -e "$p" || continue
+     { mkdir -p "$b/$(dirname "$p")" && cp -p "$p" "$b/$p" && cmp -s "$p" "$b/$p"; } || { echo "backup failed: $p"; exit 1; }
+   done
+   echo "backup: $b"
+   ```
+
+   Continue only on `backup: <folder>`. On `backup failed: <path>`, report it, change nothing, and stop.
+5. **Write.** Immediately before each write of an `AGENTS.md`, run the write gate with its path, and check that no entry is at a path you create. Write only when the gate prints nothing and exits 0. Append to an existing `AGENTS.md`; never overwrite it, and never write through a symlink. Write each approved `CHANGELOG` row into the changelog.
+
+   ```bash
+   docks-kit agent-docs verify-skill write-gate AGENTS.md
+   ```
+
+6. **Delete.** Last, delete each legacy file whose rows are all written or approved. Use `git rm` when git tracks the path, and `rm` otherwise; `rm` on a link removes the link only. Report the command for each path.
+
+   ```bash
+   if git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then git rm -q -- "$p"; else rm -- "$p"; fi
+   ```
+
+7. **Verification.** Run Step 0 again: it must print no `legacy:` line. Each section with an append or `CHANGELOG` action must be in its destination (`grep -F` its heading); a miss is content loss: restore from `$b` and stop. Each `CHECK` row goes to the report for `setup`.
 
 Report each `personal:` line: omp does not load a `CLAUDE.local.md`. The user decides: list it in `contextFiles.extra`, move its content to `~/.omp/agent/AGENTS.md`, or keep it. Never change it.
 
-In `audit` mode, run only the read-only detection and audit steps of `claude-md-migration`, and record what it would change and whether this step would create the root `AGENTS.md`.
+In `audit` mode, run only items 1 and 2, and record the table and whether this step would create the root `AGENTS.md`.
 
-### Step 2 — Run `context-tree`
+### Step 2 — Nested nodes (report only)
 
-- No nested node exists → load `context-tree` and run `init`. It decides which folders earn a node; a small repo can correctly get none.
-- Nodes exist → run `context-tree audit`. If it reports drift and the user asks to fix it, run `context-tree refresh` through that skill's own handoff.
-- `context-tree` names its own prerequisites (the docks-kit kit plugin). If it stops on one, report that blocker and continue to Step 2a.
-
-In `audit` mode, run `context-tree audit` only.
+This skill writes no nested node. List the `node:` lines of Step 0 and each nested `AGENTS.md` that Step 1 created in the report; `context-tree` owns their gate and their routing rows, and `setup` runs it.
 
 ### Step 2a — Clean up the `.claude/` folder
 
-The target layout keeps skills only in `.agents/skills` and agents in `.omp/agents`. Step 1 already migrated `.claude/CLAUDE.md`. This skill owns this cleanup, behind its own approval gate. Step 2a is a no-op when no `.claude` entry is at the root.
+The target layout keeps skills only in `.agents/skills` and agents in `.omp/agents`. Step 1 already removed `.claude/CLAUDE.md`. This skill owns this cleanup, behind its own approval gate. Step 2a is a no-op when no `.claude` entry is at the root.
 
 1. Run the Step 0 detection again, because Step 1 can change the folder. Its `.claude` lines are the inventory. For the `.claude/skills` entries, also run `ls -A .claude/skills` when no `legacy external` line names `.claude` or `.claude/skills`. On an `ERROR legacy entries:` line, report it and make no change in this step.
 2. For each `legacy agents:` line, run the conversion. It only reads and prints the omp agent text on stdout:
@@ -136,7 +153,7 @@ The target layout keeps skills only in `.agents/skills` and agents in `.omp/agen
 | `.claude/agents/<name>.md` that `convert-agent` converted | Show the omp text with this note: omp gives the agent the listed tools and also its MCP, extension, and custom tools. After approval, write the printed text, unchanged, to `.omp/agents/<name>.md` (step 4 gates the write), then remove the Claude file. When `.omp/agents/<name>.md` exists, never overwrite it: show both files and ask. The user can also drop the agent: then remove the Claude file and write nothing. |
 | `.claude/agents/<name>.md` that `convert-agent` refused | Report it with its frontmatter and the reason of the `ERROR` line, and leave it in place; the user ports it by hand, or drops it. |
 | `.claude/settings.json`, `.claude/settings.local.json` | Report each file with this warning: omp reads `.claude/settings.json` as project settings, so each key in it can be an active omp setting. Leave both in place; the user moves or removes them. |
-| `.claude/CLAUDE.md` | Step 1 owns it. If it is still there, report it and send the user to `claude-md-migration`. |
+| `.claude/CLAUDE.md` | Step 1 owns it. If it is still there, report it and run Step 1 again. |
 | `legacy other: .claude/<name>` (for example `.claude/commands`, `.claude/hooks`) | Report it and leave it in place; the user decides. |
 | `legacy external: <path> -> <target>` | Report it with its target. Never move, remove, or follow it, and never change an entry below it; the user decides. |
 | `.claude/skills`, `.claude/agents`, or `.claude/` itself when it is an empty folder after the actions | Remove the empty folder with `rmdir`. Never remove a folder that still holds an entry. |
@@ -182,28 +199,28 @@ Print one table. `Result` is `pass`, `fail (<count>)`, `findings (<count>)`, or 
 
 | Check | Result | Fix owner |
 |---|---|---|
-| C1 root AGENTS.md + commands | | this skill, Step 1, or `claude-md-migration` (creates the file); the user supplies the commands |
+| C1 root AGENTS.md + commands | | this skill, Step 1; the user supplies the commands |
 | C2 root routing ↔ nodes on disk | | `context-tree` (`init` / `refresh`) |
-| C3 legacy context files | | `claude-md-migration` (moves content, deletes the legacy files behind its gate); a `CLAUDE.md` link to its `AGENTS.md` has no content: remove the link |
+| C3 legacy context files | | this skill, Step 1 (moves the judgment sections, deletes the legacy files behind its gate); a `CLAUDE.md` link to its `AGENTS.md` has no content: remove the link |
 | C4 legacy `.claude` entries | | this skill, Step 2a |
-| C5 durable-doc findings | | `context-tree audit` for nodes; `skill-maintenance` for skills |
+| C5 durable-doc findings | | this skill, Step 1, for the root; `context-tree audit` for nodes; `skill-maintenance` for skills |
 | C6 skill descriptions | | `skill-maintenance` |
 | C7 no eager `@path` imports | | `context-tree` (`audit` / `refresh`) |
 | C8 node size (500-line kit policy) | | `context-tree` (`audit` / `refresh`; split the folder) |
 | C9 project `verify` skill | | this skill, Step 2b |
 | C10 pull-request template | | this skill, Step 2c |
 
-Below the table, list: files written, moved, or removed by Step 1, Step 2, Step 2a, Step 2b, and Step 2c (from their reports, with the `git mv`, `mv`, `git rm`, or `rm` command of each), each `.claude` entry left in place with its reason (a refused agent, a settings file, a skipped row, a `target occupied:` line, another entry, an entry outside the repository), the `verify` skill commands that failed or did not run in Step 2b, every open `FAIL` line, every `FINDING` with its accepted/defect decision, every `ERROR` line from Step 0 and Step 3 with the message above it, and blockers that stopped a step.
+Below the table, list: files written, moved, or removed by Step 1, Step 2a, Step 2b, and Step 2c (from their reports, with the `git mv`, `mv`, `git rm`, or `rm` command of each), each `.claude` entry left in place with its reason (a refused agent, a settings file, a skipped row, a `target occupied:` line, another entry, an entry outside the repository), each `CHECK` and `CHANGELOG` row of Step 1 that `setup` must still build or write, the `node:` lines of Step 2, the `verify` skill commands that failed or did not run in Step 2b, every open `FAIL` line, every `FINDING` with its accepted/defect decision, every `ERROR` line from Step 0 and Step 3 with the message above it, and blockers that stopped a step.
 
-**Idempotency:** on a repository that is already agent-first, Step 1, Step 2, Step 2a, Step 2b, and Step 2c are no-ops by their own contracts, Step 3 prints no `FAIL` line, no `ERROR` line, and no unaccepted `FINDING`, and no file is written. Any write on such a repository is a defect: report it.
+**Idempotency:** on a repository that is already agent-first, Step 1, Step 2a, Step 2b, and Step 2c are no-ops by their own contracts, Step 3 prints no `FAIL` line, no `ERROR` line, and no unaccepted `FINDING`, and no file is written. Any write on such a repository is a defect: report it.
+
 
 ## Common Traps
 
 ```text
-BAD  — Step 1 copies the CLAUDE.md classification rules into this run and
-       splits the file without the owning skill's approval table.
-GOOD — Load claude-md-migration, print its proposal table, ask for approval
-       with the omp `ask` tool, and resume here after the user approves.
+BAD  — Step 1 appends every CLAUDE.md section to AGENTS.md.
+GOOD — Run the claim gate on each section. Only judgment moves; the table
+       shows each other section with its class, and the user approves.
 
 BAD  — "Approve these changes? (yes/no)" as plain reply text.
 GOOD — The same question through the `ask` tool, one call per gate.
@@ -212,18 +229,16 @@ BAD  — Copy .claude/agents/rev.md to .omp/agents/rev.md as it is.
 GOOD — Run convert-agent, show its text with the extra-tools note, and
        write only that text, after approval, to a path with no entry.
 
-BAD  — C5 reports a line anchor, so the agent rewrites the node on the spot.
+BAD  — C5 reports a line anchor in a node, so the agent rewrites the node on the spot.
 GOOD — Report it as FINDING with the fix owner; context-tree refresh makes
        the change behind its own gate.
 
-BAD  — "All checks pass" after Step 1 printed a BROKEN line.
-GOOD — STOP at the BROKEN line; the report shows the step that failed.
+BAD  — "All checks pass" after the Step 1 verification found a missing section.
+GOOD — Restore from the backup and STOP; the report shows the step that failed.
 ```
 
 | Trap | Wrong fix | Right fix |
 |---|---|---|
-| Nodes already exist | Run `context-tree init` again and expect new nodes | Run `context-tree audit`; `init` leaves existing nodes alone |
-| Small repo gets no node | Force a node so C2 has rows | Zero nodes is a pass when `context-tree` finds no major folder |
 | A Claude agent has `disallowedTools`, `permissionMode`, or a `Bash(...)` pattern | Drop the field and convert the rest | Without that field, the omp agent loses a limit of the Claude agent. Report the refusal and leave the file; the user ports it by hand |
 | `audit` mode finds a fixable problem | Fix it in the same run | Report it; the user runs the default mode or the owning skill |
 | The `verify` skill lists only the unit-test command | Accept it as verification | A unit test does not drive the product. Add a row that starts the surface, drives a main flow, and names the observable result |
@@ -233,19 +248,19 @@ GOOD — STOP at the BROKEN line; the report shows the step that failed.
 ## Anti-Hallucination Checks
 
 - Report a check as `pass` only when you ran the Step 3 command in this session and it printed no line for that check.
-- Do not claim Step 1 or Step 2 finished unless that skill's own verification ran and printed no failure line.
+- Do not claim Step 1 finished unless its verification ran and found no missing section.
 - Do not claim "no writes" in idempotent runs without `git status --short` showing no path changed by this run.
 - Do not write an `.omp/agents` file from your own reading of a Claude agent; write only the text that `convert-agent` printed in this session.
-- A skill you could not load is a blocker to name, not a step to reconstruct from memory.
 - Do not write an expected result into the `verify` skill without a `not observed:` mark unless you observed it in this session.
 
 ## References
 
-- `claude-md-migration` — legacy `CLAUDE.md` and `.claude/CLAUDE.md` migration into `AGENTS.md` (Step 1).
-- `context-tree` — nested AGENTS.md nodes: `init`, `audit`, `refresh` (Step 2).
-- `skill-maintenance` — fixes for C5 and C6 findings in SKILL.md files.
+- [references/claim-gate.md](references/claim-gate.md): the claim classes and the enforcement order (Step 1).
 - [references/agents-md-template.md](references/agents-md-template.md) — the root `AGENTS.md` template (Step 1).
 - [references/verify-skill-template.md](references/verify-skill-template.md) — the project `verify` skill template, surface recipes, and a worked example (Step 2b).
+- `context-tree` — nested AGENTS.md nodes (Step 2).
+- `setup`: the full agent-text pass: builds the `CHECK` rows and runs the ablation.
+- `skill-maintenance` — fixes for C5 and C6 findings in SKILL.md files.
 - omp docs: `context-files.md` (which context file loads at each depth), `skills.md` (project skills in `.agents/skills`), `task-agent-discovery.md` (project agents in `.omp/agents`, extra tools, project settings sources).
 
 ## Report a problem with this skill
