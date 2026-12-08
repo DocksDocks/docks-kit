@@ -2,13 +2,16 @@
  * The landing files of a pull request in the landing folder (`landingDirectory`), shared by every worktree of the
  * repository: the record that `land-check` writes for `land-confirm` (contract, Merge without the question), the
  * confirmation that `land-confirm` writes after its four checks hold, and the deviation mark of a `land-confirm`
- * refusal. `archive --pr` reads all three (contract, Archive). Each file is written by byte path, readable by the owner
- * only, and read by one exact pattern.
+ * refusal, which a later `land-confirm` run that holds removes. `archive --pr` reads all three (contract, Archive).
+ * Each file is written by byte path, readable by the owner only, and read by one exact pattern. The landing folder
+ * needs Git 2.31 (`git rev-parse --path-format`).
  */
 import path from "node:path";
 
 import { Effect } from "effect";
 
+import { requireGit } from "./gateGit";
+import type { MergeCommit } from "./github";
 import { refuse } from "./output";
 import { landingDirectory } from "./repository";
 import { PlanFiles } from "./services";
@@ -16,6 +19,8 @@ import { PlanRefusal } from "./types";
 
 /** The merge path that a record proves: the merge question, or the merge without it after all eight gates. */
 export type LandingPath = "question" | "unattended";
+const isLandingPath = (value: string): value is LandingPath =>
+  value === "question" || value === "unattended";
 
 /** The kinds of landing file, by their file name suffix. */
 export type LandingFileKind = "record" | "confirmed" | "deviation";
@@ -43,7 +48,7 @@ export interface Landing {
 }
 
 const RECORD =
-  /^host ([^\s/]+)\nrepository ([^\s/]+)\/([^\s/]+)\ndefault ([A-Za-z0-9._/-]+)\npull request ([0-9]+)\nhead ([0-9a-f]+)\nbase ([0-9a-f]+)\npath (question|unattended)\n$/;
+  /^host ([^\s/]+)\nrepository ([^\s/]+)\/([^\s/]+)\ndefault ([A-Za-z0-9._/-]+)\npull request ([0-9]+)\nhead ([0-9a-f]+)\nbase ([0-9a-f]+)\npath (\S+)\n$/;
 // The record of docks-kit 0.33.33: no path line, and no confirmation was ever written for it.
 const SIX_LINE_RECORD =
   /^host [^\s/]+\nrepository [^\s/]+\/[^\s/]+\ndefault [A-Za-z0-9._/-]+\npull request [0-9]+\nhead [0-9a-f]+\nbase [0-9a-f]+\n$/;
@@ -86,13 +91,21 @@ export const writeLandingFile = Effect.fn("plan.landingRecord.write")(function* 
   yield* files.chmod(file, 0o600);
 });
 
+/** Remove the landing file `kind` of `pr`; a missing file is no failure. */
+export const removeLandingFile = Effect.fn("plan.landingRecord.removeOne")(function* (
+  directory: string,
+  pr: string,
+  kind: LandingFileKind,
+) {
+  yield* (yield* PlanFiles).remove(landingFile(directory, pr, kind));
+});
+
 /** Remove every landing file of `pr`; a missing file is no failure. */
 export const removeLandingFiles = Effect.fn("plan.landingRecord.remove")(function* (
   directory: string,
   pr: string,
 ) {
-  const files = yield* PlanFiles;
-  for (const kind of KINDS) yield* files.remove(landingFile(directory, pr, kind));
+  for (const kind of KINDS) yield* removeLandingFile(directory, pr, kind);
 });
 
 /** The text of the landing file `kind` of `pr`, or undefined when there is none. */
@@ -105,11 +118,12 @@ export const readLandingFile = Effect.fn("plan.landingRecord.read")(function* (
   return bytes?.toString("utf8");
 });
 
-/** The record that `text` holds, or undefined when it is no record of the current form. */
+/** The record that `text` holds, or undefined when it is no record of the current form or names another path. */
 export function parseRecord(text: string): LandingRecord | undefined {
   const match = RECORD.exec(text);
   if (match === null) return undefined;
   const [, host, owner, name, defaultBranch, pr, head, base, landingPath] = match;
+  if (!isLandingPath(landingPath)) return undefined;
   return {
     host,
     owner,
@@ -119,7 +133,7 @@ export function parseRecord(text: string): LandingRecord | undefined {
     pr,
     head,
     base,
-    path: landingPath === "question" ? "question" : "unattended",
+    path: landingPath,
   };
 }
 
@@ -136,32 +150,43 @@ export function parseConfirmation(text: string): Landing | undefined {
 
 /**
  * The landing proof that `archive --pr` requires of pull request `pr` (contract, Archive): no deviation mark, which a
- * refused `land-confirm` leaves, and, for a land-check record of either path whose pull request landed with the
- * two-parent merge commit `merge`, the confirmation of that record and that commit, which `land-confirm` can give. A
- * one-parent squash or rebase landing, which `land-confirm` cannot prove, a six-line record of 0.33.33, and no record
- * need no confirmation.
+ * refused `land-confirm` leaves and a later run that holds removes, and, for a land-check record of either path whose
+ * pull request landed with a merge commit `merge` of other than one parent, the confirmation of that record and that
+ * commit, which `land-confirm` can give. A one-parent squash or rebase landing, which `land-confirm` cannot prove, a
+ * six-line record of 0.33.33, no record, and a record whose head is not the second parent of a two-parent `merge`, a
+ * record of an earlier head that a later landing outdated, need no confirmation. Each refusal names its next step.
  */
 export const checkLandingProof = Effect.fn("plan.landingRecord.checkLandingProof")(function* (
   pr: string,
-  merge: { readonly oid: string; readonly parents: number },
+  merge: MergeCommit,
 ) {
   const unreadable = (error: { readonly message: string }): PlanRefusal =>
-    refuse(`archive refused: cannot read the landing record: ${error.message}`);
+    refuse(
+      `archive refused: cannot read the landing record: ${error.message}; repair the docks-review folder of the common git folder, then run archive again`,
+    );
+  yield* requireGit(31, "archive --pr", "archive refused: ");
   const directory = yield* landingDirectory().pipe(Effect.mapError(unreadable));
   const read = (kind: LandingFileKind) =>
     readLandingFile(directory, pr, kind).pipe(Effect.mapError(unreadable));
-  if ((yield* read("deviation")) !== undefined)
-    return yield* refuse(
-      `archive refused: land-confirm reported a landing deviation for pull request #${pr}`,
-    );
+  const marked = (yield* read("deviation")) !== undefined;
   const text = yield* read("record");
+  const parsed = text === undefined ? undefined : parseRecord(text);
+  // A record of another pull request is no record of this one, and a record of a head that did not land is outdated.
+  const record =
+    parsed?.pr === pr && (merge.parents.length !== 2 || parsed.head === merge.parents[1])
+      ? parsed
+      : undefined;
+  const rerun = `land-confirm --pr ${pr} --merge ${merge.oid} --base ${record?.base ?? "<reviewed-base>"} --head ${record?.head ?? "<reviewed-head>"}`;
+  if (marked)
+    return yield* refuse(
+      `archive refused: land-confirm reported a landing deviation for pull request #${pr}; when the landing holds, run ${rerun} again, whose pass clears the mark, then run archive again`,
+    );
   if (text === undefined || isSixLineRecord(text)) return;
-  const record = parseRecord(text);
-  if (record === undefined || record.pr !== pr)
+  if (parsed?.pr !== pr)
     return yield* unreadable({
       message: `land-${pr}.record is no land-check record of pull request #${pr}`,
     });
-  if (merge.parents !== 2) return;
+  if (merge.parents.length === 1 || record === undefined) return;
   const confirmation = yield* read("confirmed");
   const landing = confirmation === undefined ? undefined : parseConfirmation(confirmation);
   if (
@@ -171,6 +196,6 @@ export const checkLandingProof = Effect.fn("plan.landingRecord.checkLandingProof
     landing.merge !== merge.oid
   )
     return yield* refuse(
-      `archive refused: the land-check record of pull request #${pr} has no matching land-confirm confirmation`,
+      `archive refused: the land-check record of pull request #${pr} has no matching land-confirm confirmation; run ${rerun}, then run archive again`,
     );
 });

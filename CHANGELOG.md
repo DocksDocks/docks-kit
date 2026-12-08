@@ -6,10 +6,11 @@
 
 - `land-check` records the merge question path too: once gate 1 holds, its record names the path `question`, and
   after gate 8 `unattended`, so `docks-kit plan land-confirm` confirms a merge-commit landing after a `Merge now`
-  answer as well. A stop that merges on neither path removes the record.
+  answer as well. A stop with another action than the merge question removes the record, and a call on a merged
+  pull request leaves its landing files.
 - Gate 2 of `land-check` accepts a run that an infrastructure re-run recovered: the check run of the verified attempt
   passed, and each failed job of an earlier attempt has the `no-runner` record of the ci-speed reference, or is the
-  `Full CI` aggregate beside such a job.
+  `Full CI` aggregate beside such a job. A run that has not finished goes back to landing, as a pending check does.
 - `docks-kit plan round-comment` takes no `--response` when the plan already holds the response to the previous round
   as its own comment, such as a pending or a pass response, and refuses one, so no round gets two responses.
 - The disposition gate reads a plan round without a manager response heading by its last non-blank line, its
@@ -19,9 +20,11 @@
 
 ### Changed
 
-- `land-confirm` writes a confirmation after its four checks hold and a deviation mark when it refuses, and
-  `docks-kit plan archive --pr` refuses a merge-commit landing with a deviation or without its confirmation. A
-  one-parent squash or rebase landing, which `land-confirm` cannot prove, archives as before.
+- `land-confirm` writes a confirmation after its four checks hold and a deviation mark when it refuses; a later run
+  that holds clears the mark. `docks-kit plan archive --pr` refuses a landing with a deviation mark, and a
+  merge-commit landing without its confirmation, and names the `land-confirm` run that recovers it. A one-parent
+  squash or rebase landing, which `land-confirm` cannot prove, archives as before. `land-confirm` and `archive --pr`
+  need Git 2.31 or later.
 
 ## 2026-12-07 - docks-kit 0.33.33: Plan record and the plan diff read records and plans as the gate does
 

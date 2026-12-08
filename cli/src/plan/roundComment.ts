@@ -18,7 +18,13 @@ import {
   ROUND_NUMBER,
   type RepoTarget,
 } from "./records";
-import { priorReview, responseRound, trustedComments, type ReviewKind } from "./reviews";
+import {
+  parseReviewComment,
+  priorReview,
+  responseRound,
+  trustedComments,
+  type ReviewKind,
+} from "./reviews";
 import {
   checkBlock,
   checkResponse,
@@ -312,18 +318,17 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       !samePlanPass(yield* attempt(() => latestPlanPass(commentSource(read))), reviewed.planPass)
     )
       return yield* refusedInWindow(CHANGED);
-    // The response to the previous round sits in this comment, or in a trusted comment of its own after that round, such
-    // as a pending or a pass response, never in both, so that no round gets two responses.
+    // The response to the previous round sits in this comment, or in a trusted comment of its own in the window of that
+    // round, up to the next review of either kind, such as a pending or a pass response, never in both, so that no round
+    // gets two responses. A response of the other kind with the same round number lies outside that window.
     if (round >= 2) {
       const trusted = trustedComments(commentSource(read));
       const previous = priorReview(commentSource(read), kind, round - 1);
-      const own = previous === undefined ? -1 : trusted.indexOf(previous);
-      const answered =
-        own < 0
-          ? undefined
-          : trusted
-              .slice(own + 1)
-              .find((comment) => responseRound(comment.body) === String(round - 1));
+      const after = previous === undefined ? [] : trusted.slice(trusted.indexOf(previous) + 1);
+      const next = after.findIndex((comment) => parseReviewComment(comment.body) !== undefined);
+      const answered = (next < 0 ? after : after.slice(0, next)).find(
+        (comment) => responseRound(comment.body) === String(round - 1),
+      );
       if (answered !== undefined && options.response !== undefined)
         return yield* refusedInWindow(
           `plan #${number} already holds the manager response to round ${round - 1} as comment ${answered.fullDatabaseId}; post round ${round} without --response`,

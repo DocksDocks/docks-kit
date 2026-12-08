@@ -681,21 +681,32 @@ function pullRequestObject(reference: StubReference): GqlObject {
     repository: repositoryObject(repo),
     headRefOid: pullRequest?.headRefOid ?? `head${reference.number}`,
     mergeCommit: pullRequest?.mergeCommit
-      ? mergeCommitObject(pullRequest.mergeCommit, repo)
+      ? mergeCommitObject(
+          pullRequest.mergeCommit,
+          repo,
+          pullRequest.headRefOid ?? `head${reference.number}`,
+        )
       : null,
   };
 }
 
-// The merge commit of a pull request fixture, with its associated pull requests as one page and its parent count, 2
-// unless the fixture says otherwise (a squash or rebase merge has one parent).
+// The merge commit of a pull request fixture, with its associated pull requests as one page and its parents, the
+// base `base<head>` and the head `head` unless the fixture names them (a squash or rebase merge has one parent).
 function mergeCommitObject(
-  commit: { oid: string; associatedPullRequests?: Array<number>; parents?: number },
+  commit: { oid: string; associatedPullRequests?: Array<number>; parents?: Array<string> },
   repo: string,
+  head: string,
 ): GqlObject {
   return {
     __typename: "Commit",
     oid: commit.oid,
-    parents: { totalCount: commit.parents ?? 2 },
+    parents: (selection) =>
+      graphqlPage(
+        (commit.parents ?? [`base${head}`, head]).map((oid) => ({ __typename: "Commit", oid })),
+        selection,
+        {},
+        PAGE_ARGUMENTS,
+      ),
     associatedPullRequests: (selection) =>
       graphqlPage(
         (commit.associatedPullRequests ?? []).map((number) =>

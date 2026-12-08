@@ -1,9 +1,13 @@
 /**
  * `docks-kit plan land-check` and `docks-kit plan land-confirm` (contract, Ultra-yolo runs, Merge without the question).
  * `land-check` checks the eight gates of the merge without the question in contract order, in one call, and prints the
- * action of Gates that differ for the first gate that fails; after the last gate it records the host, the repository,
- * the default branch, the pull request, the head, and the base. `land-confirm` checks a landing after a 200 merge
- * against that record. Neither command merges or writes to GitHub.
+ * action of Gates that differ for the first gate that fails. Once gate 1 reads the pull request open, it removes the
+ * landing files of the pull request; as the last check of gate 1 it records the host, the repository, the default
+ * branch, the pull request, the head, the base, and the path `question`, and after gate 8 the same record with the path
+ * `unattended`. A stop with another action than the merge question removes the record. `land-confirm` checks a landing
+ * after a merge on either path against that record; when its four checks hold it removes a deviation mark of an earlier
+ * run and writes the confirmation that `archive --pr` requires, and on a refusal it writes a deviation mark. Neither
+ * command merges or writes to GitHub.
  */
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -22,7 +26,7 @@ import {
   strictPlan,
   type GateArguments,
 } from "./dispositions";
-import { DISPOSITIONS_REFUSED, escapeControls } from "./gateGit";
+import { DISPOSITIONS_REFUSED, escapeControls, requireGit } from "./gateGit";
 import { currentRepository, ghResult, graphql, readSnapshot } from "./github";
 import { changedWhileShown, readPlanGrant, SHOWN_READ, shownChangesOf } from "./grant";
 import { printErrorLine, printLine, refuse } from "./output";
@@ -35,6 +39,7 @@ import {
   parseRecord,
   readLandingFile,
   recordLines,
+  removeLandingFile,
   removeLandingFiles,
   writeLandingFile,
 } from "./landingRecord";
@@ -54,6 +59,14 @@ const ASK = "ask the merge question";
 const ENDED = "stop: ended grant";
 const NEITHER = "merge on neither path";
 type Action = typeof BLOCK | typeof BACK | typeof ASK | typeof ENDED | typeof NEITHER;
+// The run statuses of a run that has not finished: its check is pending, so gate 2 goes back to landing.
+const PENDING_RUN: ReadonlyArray<string> = [
+  "queued",
+  "in_progress",
+  "waiting",
+  "pending",
+  "requested",
+];
 
 const GATE_NAMES = [
   "branch",
@@ -358,8 +371,14 @@ const pushTarget = Effect.fn("plan.landing.pushTarget")(function* () {
   return target;
 });
 
-/** Gate 1, `branch`: origin, the plan, the linked branch, and the pull request. */
-const branchGate = Effect.fn("plan.landing.branchGate")(function* (options: LandCheckArguments) {
+/**
+ * Gate 1, `branch`: origin, the plan, the linked branch, and the pull request. Once the pull request reads open, `clear`
+ * removes the landing files of an earlier call, so a stop before that read leaves the files of a merged pull request.
+ */
+const branchGate = Effect.fn("plan.landing.branchGate")(function* (
+  options: LandCheckArguments,
+  clear: Effect.Effect<void, GateStop, PlanFiles>,
+) {
   const target = yield* pushTarget();
   // `remotes.origin` names a remote group; without `GIT_CONFIG`, git reads the configuration of the repository.
   const { GIT_CONFIG: _ignored, ...env } = process.env;
@@ -432,6 +451,7 @@ const branchGate = Effect.fn("plan.landing.branchGate")(function* (options: Land
   );
   const state = text(at(pull, "state"));
   if (state !== "OPEN") return yield* stop(`pull request ${options.pr} is ${state}, not OPEN`);
+  yield* clear;
   const from = `${String(at(pull, "headRepositoryOwner", "login"))}/${String(at(pull, "headRepository", "name"))}`;
   if (!sameName(from, target.nameWithOwner))
     return yield* stop(
@@ -663,8 +683,12 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(
       `run ${options.run} has attempt ${String(at(run, "run_attempt"))}, not ${options.attempt}`,
     );
-  if (at(run, "status") !== "completed")
-    return yield* stop(`run ${options.run} reads ${String(at(run, "status"))}, not completed`);
+  const runStatus = String(at(run, "status"));
+  if (runStatus !== "completed")
+    return yield* stop(
+      `run ${options.run} reads ${runStatus}, not completed`,
+      PENDING_RUN.includes(runStatus) ? BACK : undefined,
+    );
   if (at(run, "event") !== "pull_request")
     return yield* stop(
       `run ${options.run} has event ${String(at(run, "event"))}, not pull_request`,
@@ -693,6 +717,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   if (checkRun === undefined)
     return yield* stop(
       `no ${required.context} check run of the head is a job of attempt ${options.attempt} of run ${options.run}`,
+      BACK,
     );
   const checkId = String(at(checkRun, "id"));
   const outcome = `${String(at(checkRun, "status"))} ${String(at(checkRun, "conclusion"))}`;
@@ -1329,12 +1354,12 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
   if (!recovered.ok) return yield* refusedArguments(recovered.cause);
   const byteOptions = landCheckArguments(recovered.value);
   if (typeof byteOptions === "string") return yield* refusedArguments(byteOptions);
-  // As `export`: the landing folder exists, and no landing file of an earlier call survives.
+  // As `export`: the landing folder exists. Gate 1 removes the landing files of an earlier call once the pull request
+  // reads open, so a call on a merged pull request leaves its record, confirmation, and deviation mark for `archive`.
   const files = yield* PlanFiles;
   const directory = yield* Effect.gen(function* () {
     const folder = yield* landingDirectory();
     yield* files.ensurePrivateDirectory(Buffer.from(folder, "latin1"));
-    yield* removeLandingFiles(folder, options.pr);
     return folder;
   }).pipe(Effect.mapError((error) => refusedArguments(error.message)));
   // The record of `land-confirm`: what gate 1 read, the reviewed head and base, and the merge path that it proves.
@@ -1357,11 +1382,14 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
       printErrorLine(`land-check: cannot remove the record: ${escapeControls(error.message)}`),
     ),
   );
+  const clear = removeLandingFiles(directory, options.pr).pipe(
+    Effect.mapError((error) => stop(`cannot remove the landing files: ${error.message}`, ASK)),
+  );
   const branch = yield* runGate(
     1,
     BLOCK,
     // The record of the question path is the last check of gate 1, so the ok line of gate 1 means that it exists.
-    branchGate(options).pipe(
+    branchGate(options, clear).pipe(
       Effect.tap((value) =>
         writeRecord(value.target, value.defaultBranch, "question").pipe(
           Effect.mapError((error) => stop(`cannot write the record: ${error.message}`, ASK)),
@@ -1370,7 +1398,8 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
     ),
     (value) =>
       `${value.branch} pull request ${options.pr} head ${options.head} base ${options.base}`,
-    discard,
+    // A stop before the open read leaves the files, and after it gate 1 already removed them.
+    Effect.void,
   );
   const { target, defaultBranch, url } = branch;
   const checks = yield* runGate(
@@ -1492,7 +1521,8 @@ const runCheck = <A, R>(number: number, body: Effect.Effect<A, GateStop | PlanFa
 
 /**
  * The deviation mark of a `land-confirm` refusal: the landing and the refusal line, so that `archive` refuses the pull
- * request until the user resolves the deviation. A mark that cannot be written is reported before the refusal.
+ * request until a `land-confirm` run that holds removes the mark. A mark that cannot be written is reported before the
+ * refusal.
  */
 const markDeviation = (
   located: Result.Result<string, PlanFailure>,
@@ -1525,14 +1555,25 @@ export const landConfirm = Effect.fn("plan.landConfirm")(function* (args: Readon
     base: flags.get("--base") ?? "",
     head: flags.get("--head") ?? "",
   };
+  // `git rev-parse --path-format` of the landing folder needs Git 2.31; an older Git refuses before any mark.
+  yield* requireGit(31, "land-confirm", "land-confirm: refused: ").pipe(
+    Effect.mapError((error) => refuse(`${error.message}; ${DEVIATION}`)),
+  );
   const located = yield* Effect.result(landingDirectory());
-  // Each refusal after the flags, a missing record included, leaves the deviation mark before it ends the command.
+  // Each refusal after the flags leaves the deviation mark before it ends the command.
   const { directory, record } = yield* Effect.gen(function* () {
-    if (located._tag === "Failure") return yield* missingRecord(landing);
+    if (located._tag === "Failure")
+      return yield* refuse(
+        `land-confirm: refused: cannot find the landing folder: ${escapeControls(located.failure.message)}; ${DEVIATION}`,
+      );
     return { directory: located.success, record: yield* confirmLanding(located.success, landing) };
   }).pipe(Effect.tapError((refusal) => markDeviation(located, landing, refusal.message)));
-  // A failed write of the confirmation is local, not a landing deviation: a rerun, which only reads GitHub, writes it.
-  yield* writeLandingFile(directory, landing.pr, "confirmed", landingLines(landing)).pipe(
+  // The landing holds: the mark of an earlier refused run goes, and the confirmation is written. A failure of either is
+  // local, not a landing deviation, and writes no mark: a rerun, which only reads GitHub, completes it.
+  yield* Effect.gen(function* () {
+    yield* removeLandingFile(directory, landing.pr, "deviation");
+    yield* writeLandingFile(directory, landing.pr, "confirmed", landingLines(landing));
+  }).pipe(
     Effect.mapError((error) =>
       refuse(
         `land-confirm: the landing holds, but the confirmation cannot be written: ${escapeControls(error.message)}; run land-confirm again before archive`,

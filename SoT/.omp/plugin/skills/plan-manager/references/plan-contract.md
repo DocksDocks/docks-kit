@@ -1102,7 +1102,10 @@ fetches. The `land-check` and `land-confirm` commands need docks-kit 0.33.18 or
 later; the gate 6 replay of `land-check` on a gated plan also needs Git 2.45.
 The record of both merge paths, the confirmation that `archive --pr` checks,
 and gate 2 on a re-run attempt need docks-kit 0.33.34 or later, and so does a
-round of 2 or more after a posted response to the round before it.
+round of 2 or more after a posted response to the round before it. The landing
+files of `land-check`, `land-confirm`, and `archive --pr` sit in the common git
+folder, which Git 2.31 or later finds (`git rev-parse --path-format`):
+`land-confirm` and `archive --pr` refuse an older Git.
 The `review-inputs` and `round-comment` commands need docks-kit 0.33.20 or
 later and Git 2.45 or later, because they read Git objects with lazy fetches
 turned off. A code filing before round 3, in `follow-up` and in `dispositions`,
@@ -1129,14 +1132,14 @@ is `#<n> · <status> · <title> · <url>`.
 | `status <n> <status> [--reason <text>]` | `plan #<n> status: <old> -> <new>` |
 | `step <n> <id> <status>` | `plan #<n> step <id>: <old> -> <new>` |
 | `list [--status <s>]` | `<status>\t#<n>\t<title>`; open first, then closed, each in ascending number order; prints advice when it reaches 500 plans |
-| `archive <n> --pr <pr>` | `plan #<n> finished (closed by <pr-url>)`; waits up to about 60 s for GitHub to close an open plan, closes it as completed when GitHub does not, removes stale phase labels, and posts the archive record; before any write, refuses a landing that `land-confirm` refused or did not confirm (Archive) |
+| `archive <n> --pr <pr>` | `plan #<n> finished (closed by <pr-url>)`; waits up to about 60 s for GitHub to close an open plan, closes it as completed when GitHub does not, removes stale phase labels, and posts the archive record; before any write, refuses a pull request with a deviation mark of `land-confirm`, and a merge commit of other than one parent whose current land-check record has no matching confirmation, each with the `land-confirm` run that recovers it (Archive) |
 | `archive <n>` | For a parent: `plan #<n> finished (all <k> children finished)`; claims an unassigned parent before its close, and posts the archive record |
 | `retire <n> --reason <t>` | `plan #<n> retired`; closes as not planned and removes phase labels |
 | `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>`; `plan #<n> is open: <status>` when the plan is already open again; `pull request #<pr> does not close plan #<n>; nothing to reopen` when that pull request does not close the plan |
 | `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan\|code> --round <k> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue; one token of `<host>` for every call, one paginated read whose every page shows the same acting login, repository, issue URL, body, and assigned actors with their count, a final authorization read of those facts and comment `<c>`, then `gh issue create` in `<host>/<owner>/<repo>`, only as Follow-up issues item 2 says; a refusal exits 1 and creates nothing; a create that started and failed exits 3 with `the create result is unknown; do not retry` |
 | `dispositions <n> --export <file> --head <sha> --export-blob <oid> --round <K> --list` or `... --results <file>` | With `--list`: `closes: <identities>`, `row <id>: <command>` per mapped row, the run instruction, and the results header. With `--results`: `row <id>: pass` or `row <id>: fail (status <s>)`, then `<id> fixed: <rows>`, `<id> open: <rows>`, or `<id> rejected: <evidence>` per ID and rejected part; exit 0 only when none is open (Disposition gate). It runs no row; a failed input check refuses |
-| `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate of Merge without the question, in order, in one call; the reviewed export decides gatedness, and gate 6 runs the partial filing check and the replay of the gate row only for a gated plan, and the linked-issue read for both. Before `land-check`, run the full filing check of Follow-up issues, its historical condition included. For `land-confirm`, it records the host, repository, default branch, head, base, and the path `question` once gate 1 holds, and the path `unattended` after gate 8; a stop with another action than `ask the merge question` removes the record. Then `land-check: all gates hold; ...` (exit 0). On stderr: `land-check: gate <i> <name> failed: <reason>; <action>` with the action of Gates that differ, or `land-check: refused: <reason>; ask the merge question` (exit 1). It sends no merge |
-| `land-confirm --pr <pr> --merge <sha> --base <sha> --head <sha>` | `check <i> <name>: ok` per landing check after a merge, against the record that `land-check` wrote for that pull request, head, and base, then, after it writes the confirmation `land-<pr>.confirmed` that `archive --pr` requires, `land-confirm: the landing holds (<path> path)` (exit 0) with the path of the record. On stderr, a failure or a missing record ends with `report a landing deviation and run no later step` (exit 1) and writes the deviation mark `land-<pr>.deviation` first. The landing files sit in `docks-review` of the common git folder |
+| `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate of Merge without the question, in order, in one call; the reviewed export decides gatedness, and gate 6 runs the partial filing check and the replay of the gate row only for a gated plan, and the linked-issue read for both. Before `land-check`, run the full filing check of Follow-up issues, its historical condition included. For `land-confirm`, once gate 1 reads the pull request open it removes the landing files of that pull request, and it records the host, repository, default branch, head, base, and the path `question` once gate 1 holds, and the path `unattended` after gate 8; a stop with another action than `ask the merge question` removes the record, and a gate 1 stop before the open read, as on a merged pull request, leaves every landing file. Then `land-check: all gates hold; ...` (exit 0). On stderr: `land-check: gate <i> <name> failed: <reason>; <action>` with the action of Gates that differ, or `land-check: refused: <reason>; ask the merge question` (exit 1). It sends no merge |
+| `land-confirm --pr <pr> --merge <sha> --base <sha> --head <sha>` | `check <i> <name>: ok` per landing check after a merge, against the record that `land-check` wrote for that pull request, head, and base, then, after it removes the deviation mark of an earlier run and writes the confirmation `land-<pr>.confirmed` that `archive --pr` requires, `land-confirm: the landing holds (<path> path)` (exit 0) with the path of the record. On stderr, a failure or a missing record ends with `report a landing deviation and run no later step` (exit 1) and writes the deviation mark `land-<pr>.deviation` first; a run whose four checks hold clears that mark. A landing that holds but whose confirmation cannot be written ends with `run land-confirm again before archive` (exit 1): no deviation and no mark, and a rerun writes it. The landing files sit in `docks-review` of the common git folder; it needs Git 2.31 or later |
 | `review-inputs <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> [--head <sha> --base <sha> [--prev <sha>] --instructions <folder>]` | Writes the inputs of a round for the `--repo` target into a folder named by the SHA-256 of its record, and prints its paths and the delta facts: plan, the export, its blob and local ref, and the plan diff from round k-1; code, with no fetch, the full, focus, and delta patches of the given commits, the plan copy, the plan diff from the blob of the latest plan pass with its changed sections, written only when the plan copy differs from that export (`plan diff: none (...)` otherwise), and the SHA-256 of each base-instructions file; both, `previous.md`. Git reads fetch no missing object. A code round refuses when the latest plan pass has no stored export or a malformed `Reviewed export:` line. A refusal creates no review inputs, and an identical rerun leaves the folder unchanged |
 | `round-comment <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> --inputs <folder> --block <file>... [--response <file>] [--instructions <folder>]` | Checks the inputs, the commits, the rebuilt base-instructions folder, the blocks, and the response; with the host credential pinned, reads the plan and its comments page by page and then once more, and from that last read checks the sole assignee, that the body equals the dispatched export, and, from round 2, that the response to round k-1 comes either from `--response` or from a trusted comment of its own, never both (review loop item 2); joins their exact bytes with the evidence line; reads the comment with the grammar of Disposition gate; runs the comment check; posts. Prints `round-comment: refused: <reason>` (exit 1, nothing posted), `round-comment: posted ... comment <id>` (exit 0), or `round-comment: unknown: ...` (exit 3: reconcile with the issue comments before any retry) |
 | `record <n> --repo <host>/<owner>/<repo> --phase <plan\|code> --round <k> [--file <record>] [--print]` | Builds the record comment of the pass of round `<k>` of a gated plan from the plan, its comments, and the reviewed export of the latest plan pass in the object store, with the readers of Disposition gate, and checks it as the gate reads it. Refuses a `--file` record or a record comment of the window that differs, naming the first differing line. Prints the record (`--print`), `record: posted the record of <phase> round <k> of plan #<n> as comment <id>` (exit 0, posted once as `round-comment` posts, or found in the window), `record: refused: <reason>` (exit 1, nothing posted), or `record: unknown: ...` (exit 3: reconcile with the comments before any retry) |
@@ -1259,6 +1262,9 @@ plan #<n> reopened, but its request failed (<error>); it reads open with phase l
 plan #<n> is open again, but its reopen comment did not post (<error>); <recovery>
 plan #<n> closed again after the reopen, but its reopen comment did not post (<error>); <recovery>
 pull request #<pr> did not land by its own merge: its merge commit is missing, is its head commit, or belongs to another pull request
+archive refused: land-confirm reported a landing deviation for pull request #<pr>; when the landing holds, run land-confirm --pr <pr> --merge <merge-commit> --base <base> --head <head> again, whose pass clears the mark, then run archive again
+archive refused: the land-check record of pull request #<pr> has no matching land-confirm confirmation; run land-confirm --pr <pr> --merge <merge-commit> --base <base> --head <head>, then run archive again
+archive refused: cannot read the landing record: <error>; repair the docks-review folder of the common git folder, then run archive again
 ```
 
 GitHub call failures exit 1 and print one of these messages on stderr. `edit`,
@@ -2034,8 +2040,9 @@ a merge. Merge with
 `gh pr merge <pr> --repo <owner/repo> --match-head-commit <reviewed-head-sha>`
 and the merge-method flag that the repository allows. Known limit:
 `gh pr merge` binds the head only, so a base move in the seconds after the last
-read is not seen. On the fallback of an ultra-yolo run, `land-confirm` after
-the merge sees that move (Gates that differ). A prior plan approval
+read is not seen. On the fallback of an ultra-yolo run that lands with a
+two-parent merge commit, `land-confirm` after the merge sees that move (Gates
+that differ); a squash or rebase landing keeps this limit. A prior plan approval
 never authorizes a merge. An ultra-yolo run merges without this question only
 as Merge without the question in Ultra-yolo runs says.
 
@@ -2067,18 +2074,26 @@ description, then run archive again. Otherwise, stop and report.
 
 Archive `--pr` also reads the landing files of `land-check` and
 `land-confirm` (Merge without the question), right after the own-merge check
-and before its first read of the plan. It refuses a pull request for which
-`land-confirm` left a deviation mark, with
-`archive refused: land-confirm reported a landing deviation for pull request #<pr>`.
+and before its first read of the plan, which can reopen it; it needs Git 2.31
+or later to find them. It refuses a pull request for which `land-confirm`
+left a deviation mark, on any merge commit, with
+`archive refused: land-confirm reported a landing deviation for pull request #<pr>; when the landing holds, run land-confirm --pr <pr> --merge <merge-commit> --base <base> --head <head> again, whose pass clears the mark, then run archive again`.
+Run `land-confirm` again only when the landing holds: a run whose four checks
+hold removes the mark and writes the confirmation. When no run can hold,
+stop and report the deviation; only the user removes the mark.
 For a record of either path and a two-parent merge commit, the pull request's
-own, it requires the confirmation of that record and that commit, and refuses
-with
-`archive refused: the land-check record of pull request #<pr> has no matching land-confirm confirmation`
-when there is no matching `land-confirm` confirmation. A one-parent squash or
-rebase landing, which `land-confirm` cannot prove, a six-line record of
-docks-kit 0.33.33, and a landing without a record archive as before. An
-unreadable landing file refuses with
-`archive refused: cannot read the landing record: <error>`.
+own, whose second parent is the head of the record, and for a merge commit of
+more than two parents, it requires the confirmation of that record and that
+commit, and refuses with
+`archive refused: the land-check record of pull request #<pr> has no matching land-confirm confirmation; run land-confirm --pr <pr> --merge <merge-commit> --base <base> --head <head>, then run archive again`
+when there is no matching `land-confirm` confirmation. A record whose head is
+not the second parent of the two-parent merge commit, the record of an earlier
+head that no later `land-check` replaced, counts as no record. A one-parent
+squash or rebase landing, which `land-confirm` cannot prove, a six-line record
+of docks-kit 0.33.33, and a landing without a record archive as before. A
+landing file that cannot be read, or a record of another form, pull request,
+or path, refuses with
+`archive refused: cannot read the landing record: <error>; repair the docks-review folder of the common git folder, then run archive again`.
 
 The plan must be `ongoing` or `finished`. GitHub can leave the plan open after
 the landing merge, for example when the repository turns off its auto-close
@@ -3051,8 +3066,12 @@ connection. After a 200, run `land-confirm` (Helper commands and output) with
 the `sha` of the merge response and the reviewed base and head. It reads the
 record that `land-check` wrote, names the merge path of that record in its
 last line, and, after the four checks below, writes the confirmation that
-`archive --pr` requires; a refusal writes a deviation mark instead. It
-confirms the landing before any later step:
+`archive --pr` requires; a refusal writes a deviation mark instead, and a later
+run whose four checks hold removes that mark. A landing that holds but whose
+confirmation cannot be written exits 1 with
+`run land-confirm again before archive`: that is no deviation and writes no
+mark, and a rerun writes the confirmation. It confirms the landing before any
+later step:
 
 1. `gh pr view <verified-pr-url> --json state,mergeCommit` shows the state
    `MERGED`, and the pull request's own merge commit equals the `sha` of the
@@ -3074,7 +3093,10 @@ confirms the landing before any later step:
    and `.parents[1].sha` equal to the reviewed head.
 
 When one of these checks fails, report a landing deviation in the run
-summary and the final report, and run no later step.
+summary and the final report, and run no later step. A refusal that a new
+read can cure, such as a check 1 or 2 read before GitHub shows the merge or a
+read that failed, allows one more `land-confirm` run; continue only when it
+holds.
 
 Known limits, accepted under the grant:
 
@@ -3099,7 +3121,7 @@ or ambiguous, do not run `land-check`: ask the merge question.
 | Gate 6: the reviewed export, its blob, its plan-review receipt, or its `--round` and `--results` do not hold, the live plan read fails or its Goal differs, the body of gate 8 differs from gate 6's, or, for a gated plan, the partial filing check, the replay, or the linked-issue read fails | `merge on neither path`: act as Follow-up issues and the Disposition gate say |
 | Gate 8: the Verified-grant check fails for the binding of `--grant` (and `--parent-grant`), or its read fails | `stop: ended grant`: stop as Ended grant says: name the failed check, and an ending event only when one exists |
 | Gate 1: the Branch check fails, also on a failed lookup, except the results that this table lists under `ask the merge question` | `block the plan`: as Linked branch says |
-| The head or the base is not the reviewed one (gates 1, 2, 7), the repository default changed (gate 7), the pull request is a draft, the required check of attempt `<k>` is missing, pending, or failed, the test merge commit has other parents, or `mergeStateStatus` reads `BEHIND` or `DIRTY` (gate 2) | `back to landing`: update, review again, and request checks, as a yolo run does |
+| The head or the base is not the reviewed one (gates 1, 2, 7), the repository default changed (gate 7), the pull request is a draft, the required check of attempt `<k>` is missing, pending, or failed (no check run of the head is a job of attempt `<k>`, or the run of `--run` has not finished), the test merge commit has other parents, or `mergeStateStatus` reads `BEHIND` or `DIRTY` (gate 2) | `back to landing`: update, review again, and request checks, as a yolo run does |
 | Any other result: a read that fails, a shape other than the approved one, evidence that cannot be established exactly, another workflow, an earlier failed job without the no-runner record, or a failed job that records the candidate, in an earlier attempt of the run, a default branch name outside `[A-Za-z0-9._/-]`, another `mergeStateStatus`, more than one linked branch, an unticked, missing, or unreadable Checklist item, a bare CR, a tab, a body line outside the grammar of gate 3, or a second Checklist heading, a body or a rule that changed since its earlier read, a rule that is not strict, a ruleset that is not active or that the merge credential can bypass, a refusal or a record write failure, or a 405 response of the merge write | `ask the merge question`: ask it after the ordinary landing gates pass again |
 
 The fallback merge question is an ordinary question. After a fresh `Merge now`
@@ -3107,9 +3129,11 @@ answer and, for a gated plan, its gate 6, merge with the guarded merge of
 Checks and merge: read the default branch again, confirm the head, the default
 branch, and the tested base (`baseRefOid`), and run `gh pr merge` with
 `--match-head-commit`. When `land-check` printed `gate 1 branch: ok` for the
-reviewed head and base, its record proves this landing too. Once
-`gh pr view <verified-pr-url> --json state` reads `MERGED`, which a merge
-queue reaches later, take the merge commit that
+reviewed head and base and `gh pr merge` succeeded, its record proves this
+landing too. Read `gh pr view <verified-pr-url> --json state` at most 10
+times, 30 s apart, until it reads `MERGED`, which a merge queue reaches
+later; when it does not read `MERGED` by then, report its state and run no `land-confirm`. Then
+take the merge commit that
 `gh pr view <verified-pr-url> --json mergeCommit` reads, and read its
 parents first, with
 `gh api --hostname <verified host> repos/<owner>/<repo>/commits/<merge-commit>`.

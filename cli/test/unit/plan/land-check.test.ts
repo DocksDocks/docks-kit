@@ -280,9 +280,10 @@ function issueLinks({
 function prBranch({
   base = BASE,
   body = summaryBody(),
-}: { readonly base?: string; readonly body?: string } = {}): unknown {
+  state = "OPEN",
+}: { readonly base?: string; readonly body?: string; readonly state?: string } = {}): unknown {
   return {
-    state: "OPEN",
+    state,
     headRepositoryOwner: { id: "MDQ6VXNlcjE=", login: OWNER },
     headRepository: { id: "R_kgDOfixture", name: NAME },
     headRefName: BRANCH,
@@ -912,9 +913,13 @@ function setBody(land: Landing, body: string): void {
   land.evidence.prBody = json({ body });
 }
 
-// Run land-check with git isolated from the host configuration, as the disposition replay needs; a flag set to null
-// is left out.
-function landCheck(land: Landing, flags: Readonly<Record<string, string | null>> = {}): PlanResult {
+// Run land-check with git isolated from the host configuration, as the disposition replay needs, in the working folder
+// `cwd`, the scratch checkout by default; a flag set to null is left out.
+function landCheck(
+  land: Landing,
+  flags: Readonly<Record<string, string | null>> = {},
+  cwd?: string,
+): PlanResult {
   writeFileSync(land.checklistFile, land.checklist);
   const filing = filingReply(land);
   land.context.updateState((state) => {
@@ -936,7 +941,7 @@ function landCheck(land: Landing, flags: Readonly<Record<string, string | null>>
     ...flags,
   };
   return land.context.runWithEnv(
-    {},
+    { cwd },
     "land-check",
     String(PLAN),
     ...Object.entries(values).flatMap(([flag, value]) => (value === null ? [] : [flag, value])),
@@ -1308,6 +1313,27 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     return `check run 202 is no ${CHECK} job of an earlier attempt of run ${RUN}`;
   });
 
+  stopCase(
+    "goes back to landing when no Full CI check run is a job of the attempt",
+    2,
+    BACK,
+    (land) => {
+      land.evidence.checkRuns = json(checkRuns(checkRun({ id: 999 })));
+      return `no ${CHECK} check run of the head is a job of attempt 1 of run ${RUN}`;
+    },
+  );
+
+  // A run that has not finished holds a pending check: the branch goes back to landing.
+  it.each(["queued", "in_progress", "waiting", "pending", "requested"])(
+    "goes back to landing on a %s run",
+    (status) => {
+      const land = landing();
+      land.evidence.run = json({ ...workflowRun(), status });
+      expectStop(land, landCheck(land), 2, `run ${RUN} reads ${status}, not completed`, BACK);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   // Each field of the `no-runner` record of the ci-speed reference: a failed job of an earlier attempt that differs in
   // one of them, or lacks one, may have run a step of the candidate.
   it.each([
@@ -1331,6 +1357,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     {
       label: "with a runner group",
       change: (failed: Record<string, unknown>) => (failed.runner_group_name = "GitHub Actions"),
+    },
+    {
+      label: "with a runner group id",
+      change: (failed: Record<string, unknown>) => (failed.runner_group_id = 3),
+    },
+    {
+      label: "with null steps",
+      change: (failed: Record<string, unknown>) => (failed.steps = null),
+    },
+    {
+      label: "without steps",
+      change: (failed: Record<string, unknown>) => delete failed.steps,
     },
   ])(
     "asks for an earlier failed job $label",
@@ -1378,17 +1416,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     () => RERUN_FLAGS,
   );
 
-  stopCase(
-    "asks for an earlier attempt by another actor",
-    2,
-    ASK,
-    (land) => {
+  // Every attempt was started by the actor of the latest ready event, as its actor and as its triggering actor.
+  it.each(["actor", "triggering_actor"])(
+    "asks for an earlier attempt with another %s",
+    (field) => {
+      const land = landing();
       reRun(land, (first) => {
-        first.run = { ...first.run, triggering_actor: { login: "someone-else" } };
+        first.run = { ...first.run, [field]: { login: "someone-else" } };
       });
-      return `the ready actor ${ACTOR} did not start attempt 1 of run ${RUN}`;
+      expectStop(
+        land,
+        landCheck(land, RERUN_FLAGS),
+        2,
+        `the ready actor ${ACTOR} did not start attempt 1 of run ${RUN}`,
+        ASK,
+      );
     },
-    () => RERUN_FLAGS,
+    SPAWN_TIMEOUT_MS,
   );
 
   stopCase(
@@ -1402,6 +1446,154 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       return `the jobs of attempt 1 of run ${RUN} are incomplete`;
     },
     () => RERUN_FLAGS,
+  );
+
+  // A check run of an earlier attempt is a job of this run, in its check suite.
+  it.each([
+    {
+      label: "another link",
+      change: (stray: Record<string, unknown>) =>
+        (stray.details_url = `https://${HOST}/${NWO}/actions/runs/102/job/${CHECK_JOB}`),
+    },
+    {
+      label: "another check suite",
+      change: (stray: Record<string, unknown>) => (stray.check_suite = { id: CHECK_SUITE + 1 }),
+    },
+  ])(
+    "asks for an earlier Full CI check run with $label",
+    ({ change }) => {
+      const land = landing();
+      reRun(land);
+      const stray = checkRun({ conclusion: "failure" }) as Record<string, unknown>;
+      change(stray);
+      land.evidence.checkRuns = json(checkRuns(checkRun({ id: RERUN_CHECK_JOB }), stray));
+      expectStop(
+        land,
+        landCheck(land, RERUN_FLAGS),
+        2,
+        `check run ${CHECK_JOB} is no ${CHECK} job of an earlier attempt of run ${RUN}`,
+        ASK,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // Attempts 1 and 2 both failed without a runner, and each left a failed Full CI check run on the head.
+  it(
+    "passes a re-run attempt 3",
+    () => {
+      const land = landing();
+      reRun(land);
+      land.evidence.earlier.push({
+        run: json(workflowRun({ attempt: 2 })),
+        jobs: json(
+          jobPage([
+            job(RERUN_REQUEST_JOB, "request", REQUEST_STEPS, "success", 2),
+            job(212, PORTABLE, [], "cancelled", 2, NO_RUNNER),
+            job(RERUN_CHECK_JOB, CHECK, CHECK_STEPS, "failure", 2),
+          ]),
+        ),
+      });
+      land.evidence.run = json(workflowRun({ attempt: 3 }));
+      land.evidence.attempt = 3;
+      land.evidence.jobs = json(
+        jobPage([
+          job(220, "request", REQUEST_STEPS, "success", 3),
+          job(222, PORTABLE, CHECK_STEPS, "success", 3),
+          job(221, CHECK, CHECK_STEPS, "success", 3),
+        ]),
+      );
+      land.evidence.logJob = 220;
+      land.evidence.checkRuns = json(
+        checkRuns(
+          checkRun({ id: 221 }),
+          checkRun({ id: RERUN_CHECK_JOB, conclusion: "failure" }),
+          checkRun({ conclusion: "failure" }),
+        ),
+      );
+      const result = landCheck(land, { "--attempt": "3" });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe(
+        [...gateLines(land, 3).map(([, line]) => line), ALL_GATES_HOLD, ""].join("\n"),
+      );
+      expect(land.context.loadState().recorded, "every recorded read ran once").toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The landing files of a merged pull request stay for archive: land-check removes them only once the pull request
+  // reads open.
+  it(
+    "keeps the landing files of a merged pull request",
+    () => {
+      const land = landing();
+      const folder = join(land.context.scratch, ".git", "docks-review");
+      writeFileSync(land.record, recordText("unattended"), { mode: 0o600 });
+      writeFileSync(join(folder, `land-${PR}.deviation`), "mark\n", { mode: 0o600 });
+      land.evidence.prBranch = json(prBranch({ state: "MERGED" }));
+      const result = landCheck(land);
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toBe(
+        `land-check: gate 1 branch failed: pull request ${PR} is MERGED, not OPEN; ${BLOCK}\n`,
+      );
+      expect(readFileSync(land.record, "utf8")).toBe(recordText("unattended"));
+      expect(readFileSync(join(folder, `land-${PR}.deviation`), "utf8")).toBe("mark\n");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "removes the confirmation and the deviation mark of an earlier landing",
+    () => {
+      const land = landing();
+      const folder = join(land.context.scratch, ".git", "docks-review");
+      for (const kind of ["confirmed", "deviation"])
+        writeFileSync(join(folder, `land-${PR}.${kind}`), `${kind}\n`, { mode: 0o600 });
+      const result = landCheck(land);
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(join(folder, `land-${PR}.confirmed`)), "no confirmation").toBe(false);
+      expect(existsSync(join(folder, `land-${PR}.deviation`)), "no deviation mark").toBe(false);
+      expect(readFileSync(land.record, "utf8")).toBe(recordText("unattended"));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "asks the merge question when a landing file cannot be removed",
+    () => {
+      const land = landing();
+      mkdirSync(join(land.context.scratch, ".git", "docks-review", `land-${PR}.confirmed`, "x"), {
+        recursive: true,
+      });
+      const result = landCheck(land);
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toMatch(
+        /^land-check: gate 1 branch failed: cannot remove the landing files: .+; ask the merge question\n$/,
+      );
+      expectNoMerge(land.context);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // Every worktree of the repository shares the landing folder of the common git folder, so a record written in a
+  // linked worktree is the one that land-confirm and archive read from any checkout.
+  it(
+    "writes the record from a linked worktree into the common git folder",
+    () => {
+      const land = landing(UNGATED_GOAL);
+      land.context.git("checkout", "--quiet", "--detach");
+      const linked = join(land.context.scratch, "linked");
+      land.context.git("worktree", "add", "--quiet", linked, BRANCH);
+      const result = landCheck(land, { "--round": null, "--results": null }, linked);
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(land.record, "utf8")).toBe(recordText("unattended"));
+      const own = join(land.context.git("rev-parse", "--git-dir"), "worktrees", "linked");
+      expect(existsSync(join(land.context.scratch, own, "docks-review", `land-${PR}.record`))).toBe(
+        false,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
   );
 
   stopCase("asks for 1000 check suites on the head", 2, ASK, (land) => {

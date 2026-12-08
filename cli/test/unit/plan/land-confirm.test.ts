@@ -182,16 +182,16 @@ function expectFailure(result: PlanResult, check: number, name: string, reason: 
 }
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
-  it(
-    "passes the four checks from the record without a repository read",
-    () => {
+  it.each(["unattended", "question"] as const)(
+    "passes the four checks of the %s path without a repository read",
+    (path) => {
       const context = planCliContext();
-      writeRecord(context, recordText());
+      writeRecord(context, recordText(BASE, path));
       const result = landConfirm(context, landedResponses());
       expect(result.status, result.stderr).toBe(0);
       expect(result.stderr).toBe("");
       expect(result.stdout).toBe(
-        [...CHECK_LINES, "land-confirm: the landing holds (unattended path)", ""].join("\n"),
+        [...CHECK_LINES, `land-confirm: the landing holds (${path} path)`, ""].join("\n"),
       );
       expect(context.loadState().calls).toStrictEqual(READS);
       expect(landingFile(context, "confirmed")).toBe(CONFIRMATION);
@@ -203,17 +203,67 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  // A refusal that a rerun does not repeat, such as a read before GitHub showed the merge, leaves a mark that would
+  // stop archive; the run that holds removes it.
   it(
-    "confirms the question path",
+    "removes the deviation mark of an earlier refused run",
     () => {
       const context = planCliContext();
-      writeRecord(context, recordText(BASE, "question"));
+      writeRecord(context, recordText());
+      const refused = landedResponses();
+      refused.merged = { state: "OPEN", mergeCommit: null };
+      expectMark(context, landConfirm(context, refused));
       const result = landConfirm(context, landedResponses());
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toBe(
-        [...CHECK_LINES, "land-confirm: the landing holds (question path)", ""].join("\n"),
-      );
+      expect(landingFile(context, "deviation"), "no deviation mark").toBeUndefined();
       expect(landingFile(context, "confirmed")).toBe(CONFIRMATION);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A local write failure is no landing deviation: no mark, and a rerun writes the confirmation.
+  it(
+    "writes no mark when the confirmation cannot be written",
+    () => {
+      const context = planCliContext();
+      writeRecord(context, recordText());
+      mkdirSync(join(landingFolder(context), `land-${PR}.confirmed`));
+      const result = landConfirm(context, landedResponses());
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stdout).toBe(CHECK_LINES.map((line) => `${line}\n`).join(""));
+      expect(result.stderr).toMatch(
+        /^land-confirm: the landing holds, but the confirmation cannot be written: .+; run land-confirm again before archive\n$/,
+      );
+      expect(landingFile(context, "deviation"), "no deviation mark").toBeUndefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reports a deviation mark that cannot be written before the refusal",
+    () => {
+      const context = planCliContext();
+      mkdirSync(join(landingFolder(context), `land-${PR}.deviation`), { recursive: true });
+      const result = landConfirm(context, landedResponses());
+      expect(result.status, result.stderr).toBe(1);
+      const [mark, refusal, end] = result.stderr.split("\n");
+      expect(mark).toMatch(/^land-confirm: cannot write the deviation mark: .+$/);
+      expect(`${refusal}\n${end}`).toBe(NO_RECORD);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // A record of docks-kit 0.33.33 holds no path line, so land-confirm finds no record and marks the deviation.
+  it(
+    "refuses a six-line record",
+    () => {
+      const context = planCliContext();
+      writeRecord(context, recordText().replace("path unattended\n", ""));
+      const result = landConfirm(context, landedResponses());
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toBe(NO_RECORD);
+      expect(context.loadState().calls).toStrictEqual([]);
+      expectMark(context, result);
     },
     SPAWN_TIMEOUT_MS,
   );
