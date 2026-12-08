@@ -619,7 +619,7 @@ function filingEvidence(
 }
 
 /** The line that binds a receipt to the pass response `id` (contract, Follow-up issues). */
-export const receiptBinding = (id: string): string => `For: ${id}`;
+const receiptBinding = (id: string): string => `For: ${id}`;
 
 /**
  * The receipt check of the replay: a receipt candidate, found by the start of its raw body alone, must be exactly the
@@ -1165,7 +1165,7 @@ export function gatedBodyRefusal(message: string): string {
 }
 
 /** The outcome of one ID or rejected part of the Dispositions list, from the statuses of its mapped rows. */
-export type DispositionOutcome =
+type DispositionOutcome =
   | { readonly id: string; readonly kind: "rejected"; readonly evidence: string }
   | { readonly id: string; readonly kind: "fixed" | "open"; readonly rows: ReadonlyArray<string> };
 

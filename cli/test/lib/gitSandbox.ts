@@ -40,7 +40,7 @@ const GIT_ENV_KEYS = [
   "GIT_OBJECT_DIRECTORY",
 ] as const;
 
-export interface SandboxWorktrees {
+interface SandboxWorktrees {
   /** `-b merged`, one commit merged into `origin/main`; clean; idle 48 h. */
   readonly merged: string;
   /** `-b wip`, one unpushed commit; idle 48 h. */
@@ -71,7 +71,7 @@ export interface GitSandbox {
 }
 
 /** The admin directory that `<worktree>/.git` names. */
-export function adminDirectory(worktree: string): string {
+function adminDirectory(worktree: string): string {
   const text = readFileSync(join(worktree, ".git"), "utf8");
   return resolve(worktree, text.slice("gitdir: ".length).trim());
 }

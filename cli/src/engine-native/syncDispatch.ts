@@ -28,7 +28,7 @@ import { parseArgs } from "./parseArgs";
 import { folderSyncLockPath, syncLockPath } from "./scratch";
 
 /** The default time that a sync waits for another sync to release the sync lock. */
-export const SYNC_LOCK_WAIT_MS = 120_000;
+const SYNC_LOCK_WAIT_MS = 120_000;
 const SYNC_LOCK_WAIT_ERROR = "DOCKS_KIT_SYNC_LOCK_WAIT_MS must be a non-negative safe integer";
 
 /** The wait bound from `DOCKS_KIT_SYNC_LOCK_WAIT_MS`, or undefined for an invalid value. */
@@ -47,7 +47,7 @@ function heldLine(path: string): string {
 }
 
 /** `DOCKS_KIT_SYNC_LOCK_WAIT_MS` is not a non-negative safe integer; the run exits 2. */
-export class LockWaitInvalid extends Schema.TaggedError<
+class LockWaitInvalid extends Schema.TaggedError<
   LockWaitInvalid,
   { readonly brand: unique symbol }
 >()("LockWaitInvalid", {

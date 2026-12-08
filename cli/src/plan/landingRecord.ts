@@ -138,10 +138,10 @@ export function parseRecord(text: string): LandingRecord | undefined {
 }
 
 /** Whether `text` is a record of docks-kit 0.33.33, which predates the path line and the confirmation. */
-export const isSixLineRecord = (text: string): boolean => SIX_LINE_RECORD.test(text);
+const isSixLineRecord = (text: string): boolean => SIX_LINE_RECORD.test(text);
 
 /** The landing that the confirmation `text` names, or undefined when it is no confirmation. */
-export function parseConfirmation(text: string): Landing | undefined {
+function parseConfirmation(text: string): Landing | undefined {
   const match = CONFIRMATION.exec(text);
   if (match === null) return undefined;
   const [, pr, merge, head, base] = match;

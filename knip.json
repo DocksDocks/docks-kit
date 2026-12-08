@@ -1,0 +1,36 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "cli/src/main.ts",
+    "cli/scripts/*.ts",
+    "cli/talk/extension.ts",
+    "cli/test/golden-*.ts",
+    "cli/test/fixtures/**/*.{ts,js}",
+    "cli/test/lib/{ghReplayStub,goldenPlatform,signalEngineEntry,signalSelfPreload,signalSupervisor}.ts",
+    "SoT/.omp/plugin/extensions/*.ts",
+    ".agents/skills/*/scripts/*.{ts,mjs}",
+    ".agents/skills/review-benchmark/tests/bun-driver.mjs"
+  ],
+  "project": [
+    "cli/**/*.{ts,js,mjs}",
+    "SoT/.omp/plugin/extensions/*.ts",
+    ".agents/skills/**/*.{ts,mjs}"
+  ],
+  "ignore": [
+    "cli/src/generated/**",
+    "cli/sdk-check/**"
+  ],
+  "ignoreDependencies": [
+    "@effect/platform-node-shared",
+    "@oh-my-pi/pi-coding-agent",
+    "@oh-my-pi/pi-tui"
+  ],
+  "ignoreBinaries": [
+    "gpg",
+    "gpgconf",
+    "script",
+    "jq",
+    "pwsh",
+    "locale"
+  ]
+}

@@ -199,12 +199,12 @@ export const claudeSkillsInRepository = Effect.fn("agentDocs.claudeSkillsInRepos
   },
 );
 
-export interface ExternalLink {
+interface ExternalLink {
   readonly path: string;
   readonly target: string;
 }
 
-export interface LegacyClaudeEntries {
+interface LegacyClaudeEntries {
   readonly external: ReadonlyArray<ExternalLink>;
   readonly skills: string | null;
   readonly agents: ReadonlyArray<string>;
@@ -604,7 +604,7 @@ const ROUTE_CELL = /^`@?[^` ]*AGENTS\.md`$/u;
  * The routes of a root AGENTS.md: each table line whose first cell is `<dir>/AGENTS.md` in backticks, with a leading
  * `@` and then a leading `./` stripped. Unique, in byte order.
  */
-export function routingRows(agentsMdText: string): Array<string> {
+function routingRows(agentsMdText: string): Array<string> {
   const routes = new Set<string>();
   for (const line of textLines(agentsMdText)) {
     if (!TABLE_LINE.test(line)) continue;

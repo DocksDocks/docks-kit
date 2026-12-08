@@ -259,7 +259,7 @@ export interface FixtureTeardown {
 }
 
 /** One end that the folder of a fixture waits for, with the name that a failure reports. */
-export interface FixtureEnd {
+interface FixtureEnd {
   readonly what: string;
   readonly ended: () => boolean;
 }

@@ -35,7 +35,7 @@ export function p(...parts: Array<string>): string {
 export const PROCESS_STOP_GRACE_MS = 3000;
 
 /** The interval of the group checks while a stop waits for the group to end. */
-export const PROCESS_GONE_POLL_MS = 50;
+const PROCESS_GONE_POLL_MS = 50;
 
 /**
  * The output budget of each captured pipe of a former `spawnSync` caller: the

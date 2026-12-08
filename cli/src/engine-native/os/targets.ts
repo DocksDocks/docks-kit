@@ -17,9 +17,9 @@
  */
 import { platformName, type PlatformName } from "./index";
 
-export type TargetId = "linux-x64" | "linux-arm64" | "darwin-arm64" | "windows-x64";
+type TargetId = "linux-x64" | "linux-arm64" | "darwin-arm64" | "windows-x64";
 
-export type TargetArch = "x64" | "arm64";
+type TargetArch = "x64" | "arm64";
 
 export interface HostTarget {
   readonly id: TargetId;

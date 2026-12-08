@@ -68,7 +68,7 @@ export const TALK_COMMAND_DESCRIPTION =
 export const TALK_SHORTCUT_DESCRIPTION = "Open the talk session list";
 
 /** The word that starts the handover sub-command (G2). */
-export const HANDOVER_WORD = "handover";
+const HANDOVER_WORD = "handover";
 
 /** G1: the notice of `/talk` and `alt+t` outside the TUI. */
 export const VIEWS_NEED_TUI =
@@ -159,7 +159,7 @@ export const talkCompletions = (
  * of omp replaces it in the editor slot (C2). `onHandle` gets the overlay
  * handle of omp (`ExtensionOverlayHandle` v19.2.1).
  */
-export interface ViewOptions {
+interface ViewOptions {
   readonly overlay: true;
   readonly fullscreen: boolean;
   readonly onHandle: (handle: unknown) => void;

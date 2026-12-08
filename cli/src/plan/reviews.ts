@@ -740,7 +740,7 @@ export const receiptCandidate = (comment: IssueComment): ReceiptCandidate | unde
     : undefined;
 
 /** The receipt candidates of `comments`, in order (`receiptCandidate`). */
-export const receiptCandidates = (comments: ReadonlyArray<IssueComment>): Array<ReceiptCandidate> =>
+const receiptCandidates = (comments: ReadonlyArray<IssueComment>): Array<ReceiptCandidate> =>
   comments.flatMap((comment) => receiptCandidate(comment) ?? []);
 
 /**
@@ -826,7 +826,7 @@ const isReopenComment = (comment: IssueComment): boolean =>
   comment.body.trim().startsWith("Reopened: ");
 
 /** The archive record that a line, trimmed, holds: a parent record, a landing record, or none. */
-export function isArchiveRecordLine(line: string): "parent" | "landing" | undefined {
+function isArchiveRecordLine(line: string): "parent" | "landing" | undefined {
   const text = line.trim();
   if (/^Archived as parent: children #\d+(?:, #\d+)*$/.test(text)) return "parent";
   return /^Archived with landing pull request #\d+$/.test(text) ? "landing" : undefined;

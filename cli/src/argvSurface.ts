@@ -12,7 +12,7 @@ export interface FlagSurface {
   readonly repeatableFlags: ReadonlyArray<string>;
 }
 
-export interface GlobalFlagSurface extends FlagSurface {
+interface GlobalFlagSurface extends FlagSurface {
   readonly actionFlags: ReadonlySet<string>;
 }
 

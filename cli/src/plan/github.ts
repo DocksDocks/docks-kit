@@ -345,7 +345,7 @@ export const pullRequestNodes = (
 ): Effect.Effect<ReadonlyArray<PullRequestNode>, GraphqlError> => decodePullRequests(nodes);
 
 /** Every node of an issue connection, from the first page in `initial` on. */
-export const issueNodes = Effect.fn("plan.issueNodes")(function* (
+const issueNodes = Effect.fn("plan.issueNodes")(function* (
   issueNumber: number,
   initial: unknown,
   connection: string,
@@ -420,12 +420,12 @@ const NamedComment = Schema.Struct({
   lastEditedAt: Schema.NullOr(Schema.String),
 });
 /** A comment of the named-comment read, with its node ID and its last edit time. */
-export type NamedComment = typeof NamedComment.Type;
+type NamedComment = typeof NamedComment.Type;
 // A comment of a read that keeps every comment: the round reads, whose trust rule orders comments by `createdAt`.
 const PINNED_COMMENT_FIELDS = `${NAMED_COMMENT_FIELDS} createdAt`;
 const PinnedComment = Schema.Struct({ ...NamedComment.fields, createdAt: ParsableTime });
 /** A comment of the pinned read that keeps every comment, with its creation time. */
-export type PinnedComment = typeof PinnedComment.Type;
+type PinnedComment = typeof PinnedComment.Type;
 const decodePinnedRepository = malformed(
   Schema.Struct({
     nameWithOwner: Schema.String,
@@ -477,7 +477,7 @@ export interface PinnedReadOptions {
 }
 
 /** The issue facts that a pinned read compares on every request. */
-export interface PinnedFacts<Id extends string | undefined = string | undefined> {
+interface PinnedFacts<Id extends string | undefined = string | undefined> {
   readonly login: string;
   readonly body: string;
   /** The `totalCount` of the assigned actors, beside the logins that the request lists. */
@@ -699,7 +699,7 @@ export function readAuthorizingIssue(
 }
 
 /** What the final read of `follow-up` shows: the facts and the pending comment, both as the paginated read showed them. */
-export interface FollowUpRead {
+interface FollowUpRead {
   readonly login: string;
   readonly body: string;
   /** The `totalCount` of the assigned actors, beside the logins that the request lists. */
@@ -803,17 +803,17 @@ interface RepositoryLabels {
   readonly missingLabels: ReadonlyArray<string>;
 }
 
-export interface RepositorySnapshot extends RepositoryLabels {
+interface RepositorySnapshot extends RepositoryLabels {
   /** The acting login of an `acting` read. */
   readonly login: string | undefined;
 }
 
-export interface IssueSnapshot extends RepositorySnapshot {
+interface IssueSnapshot extends RepositorySnapshot {
   readonly issue: PlanIssue;
 }
 
 /** The read that prepares a write: the plan issue, the acting viewer that a claim assigns, and the plan labels. */
-export interface WriteSnapshot extends RepositoryLabels {
+interface WriteSnapshot extends RepositoryLabels {
   readonly issue: PlanIssue;
   readonly viewer: WritablePlanIssue["viewer"];
 }

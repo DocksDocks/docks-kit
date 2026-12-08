@@ -49,13 +49,13 @@ export interface LiveRegistration {
 }
 
 /** How a waiter ended. */
-export type WaitResult =
+type WaitResult =
   | { readonly _tag: "Replied"; readonly reply: ReplyBody }
   | { readonly _tag: "TimedOut" }
   | { readonly _tag: "Aborted" };
 
 /** One ask of the `ask` action. */
-export interface AskRequest {
+interface AskRequest {
   readonly agent: AgentRef;
   /** The message id of the ask. */
   readonly askId: string;
@@ -369,7 +369,7 @@ export interface PendingAsk {
 }
 
 /** The reply target that `reply` takes from the pending asks (F2). */
-export type PendingSelection =
+type PendingSelection =
   | { readonly _tag: "Found"; readonly ask: PendingAsk }
   /** `replyTo` names no pending ask. */
   | { readonly _tag: "NotFound" }

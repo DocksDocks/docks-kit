@@ -83,7 +83,7 @@ export interface Target {
 }
 
 /** The registration that received a request. */
-export interface RequestContext {
+interface RequestContext {
   readonly registration: Target;
   readonly kind: string;
 }

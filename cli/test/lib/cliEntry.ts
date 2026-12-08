@@ -36,7 +36,7 @@ import { REPO_DIR, processIsAlive } from "./goldenResources";
 /** Env var naming the entry to spawn; set by the shared build, or by hand. */
 export const CLI_ENTRY_ENV = "DOCKS_KIT_TEST_CLI_ENTRY";
 
-export const SOURCE_CLI_ENTRY = join(REPO_DIR, "cli", "src", "main.ts");
+const SOURCE_CLI_ENTRY = join(REPO_DIR, "cli", "src", "main.ts");
 
 const BUILD_DIR = join(REPO_DIR, "cli", "dist-test");
 

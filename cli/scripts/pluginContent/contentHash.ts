@@ -41,7 +41,7 @@ function normalize(text: string): string {
 }
 
 /** True when the frontmatter of the skill in `dir` has an `upstream:` key. */
-export function isUpstream(dir: string): boolean {
+function isUpstream(dir: string): boolean {
   const file = join(dir, "SKILL.md");
   if (!existsSync(file)) return false;
   const lines = readFileSync(file, "utf8").split(/\r?\n/);

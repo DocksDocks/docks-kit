@@ -216,7 +216,7 @@ export interface NormalizeOptions {
 }
 
 /** A fence that the strict scan holds open: its character, its run length, and its 1-based line. */
-export interface OpenFence {
+interface OpenFence {
   readonly char: string;
   readonly length: number;
   readonly line: number;
@@ -297,7 +297,7 @@ const spanContent = (content: string): string =>
     : content;
 
 /** The text of a single-backtick code span as CommonMark reads it (`spanContent`). Other text stays as it is. */
-export function unquoteCode(value: string): string {
+function unquoteCode(value: string): string {
   return /^`[^`]+`$/.test(value) ? spanContent(value.slice(1, -1)) : value;
 }
 
@@ -311,7 +311,7 @@ const trimBlankLines = (text: string): string =>
 const trimBlankLinesOnly = (text: string): string =>
   text.replace(/^(?:[ \t]*\n)+/, "").replace(/(?:\n[ \t]*)+$/, "");
 
-export function labelNames(labels: ReadonlyArray<NamedLabel> | undefined): Array<string> {
+function labelNames(labels: ReadonlyArray<NamedLabel> | undefined): Array<string> {
   return (labels ?? []).map((label) => token(label.name));
 }
 
@@ -449,7 +449,7 @@ export const dependencyStep = <S extends StepRef>(
  * that differ only in a no-break space at an end stay two paths. One forward cursor walks the ordered spans for both
  * the commas and the paths, so the walk over the computed spans is linear.
  */
-export function filePaths(cell: string): Set<string> {
+function filePaths(cell: string): Set<string> {
   const spans = codeSpans(cell);
   const paths = new Set<string>();
   // The next comma at or after `from`, or the end of the cell.
@@ -715,7 +715,7 @@ export function adviceLines(
  * Markdown blocks and is stricter than CommonMark: it also skips such a line right after a paragraph line, which
  * CommonMark reads as paragraph text.
  */
-export function indentedCodeLine(line: string): boolean {
+function indentedCodeLine(line: string): boolean {
   let column = 0;
   for (const char of line) {
     if (char === " ") column += 1;
@@ -728,9 +728,7 @@ export function indentedCodeLine(line: string): boolean {
 
 // The trimmed live lines of Goal text with their indexes: a fenced line or a line that indentedCodeLine skips is
 // example text.
-export const liveGoalLines = (
-  goal: string,
-): Array<{ readonly index: number; readonly text: string }> =>
+const liveGoalLines = (goal: string): Array<{ readonly index: number; readonly text: string }> =>
   blankFencedRegions(goal)
     .split("\n")
     .flatMap((line, index) => (indentedCodeLine(line) ? [] : [{ index, text: line.trim() }]));

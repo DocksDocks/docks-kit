@@ -20,7 +20,7 @@ import { type EntryStat, isSameFile, liveView } from "./trustPosix";
 export const SOCKET_NAME = /^([1-9][0-9]{0,9})-[0-9a-f]{16}\.sock$/;
 
 /** The byte count of the random part of a talk name: 16 hex characters. */
-export const NAME_RANDOM_BYTES = 8;
+const NAME_RANDOM_BYTES = 8;
 
 /** The size of `sun_path` with its terminating null byte (#248 F9). */
 export const SUN_PATH_BYTES = { linux: 108, darwin: 104 } as const;
@@ -28,12 +28,12 @@ export const SUN_PATH_BYTES = { linux: 108, darwin: 104 } as const;
 const OWNER_WRITE = 0o200;
 const LOOPBACK = "127.0.0.1";
 
-export const UnixEndpoint = Schema.Struct({
+const UnixEndpoint = Schema.Struct({
   kind: Schema.Literal("unix"),
   path: Schema.NonEmptyString,
 });
 
-export const TcpEndpoint = Schema.Struct({
+const TcpEndpoint = Schema.Struct({
   kind: Schema.Literal("tcp"),
   port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
 });

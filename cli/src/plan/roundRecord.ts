@@ -20,10 +20,9 @@ import { attempt, type FileError } from "./types";
 
 const RECORD_VERSION = "review-inputs 1";
 /** The file that holds the record of an inputs folder. */
-export const RECORD_FILE = "inputs.txt";
+const RECORD_FILE = "inputs.txt";
 
-export const sha256 = (bytes: Uint8Array): string =>
-  createHash("sha256").update(bytes).digest("hex");
+const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
 // The error codes of an entry of a base-instructions folder that is gone or is of another kind than the walk read: a
 // file that is missing, a folder that became a file, or a file that became a folder. They mean that the folder

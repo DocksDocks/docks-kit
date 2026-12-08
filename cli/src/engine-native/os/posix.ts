@@ -5,7 +5,7 @@ import { Result } from "effect";
 import type { HintedTool, HostOs } from "./types";
 
 /** Package-manager hints for the tools a POSIX host installs through its own package manager. */
-export type PackageManagerHints = Readonly<Record<HintedTool, string>>;
+type PackageManagerHints = Readonly<Record<HintedTool, string>>;
 
 interface PosixHostInputs {
   readonly id: HostOs["id"];

@@ -60,7 +60,7 @@ export const WATCH_LIMIT_MS = 10 * 60 * 1_000;
  * An idle send appends after two turns (F10). The count is finite because
  * each check queues the next turn, so an endless loop would starve the task.
  */
-export const MICROTASK_CHECKS = 8;
+const MICROTASK_CHECKS = 8;
 /** A queue that cannot go out yet tries again after this time (E5). */
 export const QUEUE_RETRY_MS = 100;
 /** The most messages that the queue of one registration holds (E5); one more answers `busy`. */
@@ -68,7 +68,7 @@ export const MAX_QUEUED_MESSAGES = 64;
 /** The most UTF-8 bytes of message text that the queue of one registration holds (E5). */
 export const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 /** The finished outcomes that a receiver keeps for `cancel` answers; older ones read `not-found`. */
-export const KEPT_OUTCOMES = 1_024;
+const KEPT_OUTCOMES = 1_024;
 
 /** `tui` and `rpc` sessions stay open, so a busy one queues; `print` and `json` answer `busy` (E5). */
 const LONG_LIVED: Record<SessionMode, boolean> = {
