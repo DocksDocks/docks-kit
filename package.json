@@ -59,7 +59,7 @@
   "devDependencies": {
     "@babel/parser": "8.1.6",
     "@babel/types": "8.1.6",
-    "@effect/tsgo": "0.74.1",
+    "@effect/tsgo": "0.74.2",
     "@types/bun": "1.4.5",
     "fast-check": "4.11.0",
     "knip": "6.52.0",
