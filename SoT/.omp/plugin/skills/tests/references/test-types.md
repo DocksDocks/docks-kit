@@ -1,13 +1,18 @@
-# Test types: end-to-end, property, differential, and flaky tests
+# Test types
 
-Use this file in Step 2, when you choose the kind of test for each inventory item. Example-based unit tests stay the default. Add a type from this file when its trigger matches the target.
+Use this file in Step 2, when you choose the kind of test for each inventory item. Start from the outside: an end-to-end or integration test drives the code the way its users and its dependencies do, so it catches faults at the seams and survives a refactor. Write a unit test only for a rule with many cases that the outer surface reaches slowly.
 
 ## Contents
 
 - [Choose a test type](#choose-a-test-type)
 - [End-to-end tests](#end-to-end-tests)
+- [Integration tests](#integration-tests)
 - [Property tests](#property-tests)
+- [Golden tests](#golden-tests)
+- [Model-based tests](#model-based-tests)
 - [Differential tests](#differential-tests)
+- [Contract tests](#contract-tests)
+- [Mutation testing](#mutation-testing)
 - [Flaky tests: rule for agents](#flaky-tests-rule-for-agents)
 
 ## Choose a test type
@@ -15,15 +20,21 @@ Use this file in Step 2, when you choose the kind of test for each inventory ite
 | Trigger in the target | Test type |
 |---|---|
 | A user or another program drives a flow: a UI, a CLI command, an HTTP API, a hook | End-to-end test |
+| Modules meet each other or a real dependency: a database, the file system, a child process | Integration test |
 | A function has a rule that holds for all inputs: a parser, a serializer, a normalizer, a sort, a calculation | Property test |
+| An output has many lines or fields: a report, a generated file, a command transcript | Golden test |
+| A component has states and operations: a cache, a lock, a queue, a protocol | Model-based test |
 | A change replaces an implementation and must keep its behavior: a refactor, a port, a rewrite, a dependency swap | Differential test |
-| One input and one output define the behavior | Example-based unit test (Steps 3 and 4) |
+| A provider and its consumers change apart: an HTTP API, a message format, a plugin interface | Contract test |
+| A rule with many cases that the outer surface reaches slowly | Example-based unit test (Steps 3 and 4) |
 
-Use the test framework and the libraries that the project already has. If the project has no property library or browser driver, ask the user before you add one.
+To learn whether the tests of a change catch faults at all, run a mutation tool ([Mutation testing](#mutation-testing)).
+
+Use the test framework and the libraries that the project already has. If the project has no property library, browser driver, or mutation tool, ask the user before you add one.
 
 ## End-to-end tests
 
-An end-to-end test drives the real, running system from outside, the same way a user or a client drives it. Prefer it for user flows. Keep the number small, because each test is slow. Test edge cases with unit and property tests.
+An end-to-end test drives the real, running system from outside, the same way a user or a client drives it. Prefer it for user flows. Keep the number small, because each test is slow. Test edge cases with integration, property, and unit tests.
 
 1. Start the system the way the project starts it: a dev server, a built binary, or a container. Use the project `verify` skill or the documented start command when one exists.
 2. Drive the surface with the matching tool:
@@ -36,6 +47,14 @@ An end-to-end test drives the real, running system from outside, the same way a 
 5. Stop the system and remove the data that the test created.
 
 On a failure, report the step that failed. Attach a screenshot or a trace. In Playwright, `--trace on` records a trace, and `npx playwright show-trace <trace.zip>` opens it.
+
+## Integration tests
+
+An integration test runs real modules together with their real dependencies. Use the real dependency when it starts in seconds: a temporary folder, a SQLite file, a child process, a local server, a container. Replace only what the test cannot own: a paid or remote service and the clock.
+
+1. Create each resource in the test setup, under a temporary path that the test owns.
+2. Assert on the state that the dependency holds afterwards: the rows, the files, the exit code.
+3. Remove the resources in teardown, also when the test fails. Stop each process that the test started.
 
 ## Property tests
 
@@ -68,6 +87,29 @@ Seed reporting: report the seed and the replay data with each failure, so that a
 
 After a fix, add the counterexample as a fixed example test.
 
+## Golden tests
+
+A golden test compares an output with an expected file in the repository. Use it when the output is large and a reviewer can read its diff.
+
+1. Normalize the parts that change without a change in behavior: times, absolute paths, random identifiers. Name each normalization in the test.
+2. Keep the expected output in a file: Vitest `toMatchFileSnapshot`, Rust `insta`, Python `syrupy`, or a Go `testdata/*.golden` file with an `-update` flag.
+3. Update the expected files only with the update command. Review each changed line of the golden diff: an update without a review accepts the bug.
+4. Change one output line in the code once, and see the test fail.
+
+## Model-based tests
+
+A model-based test runs random sequences of operations on the real component and on a small model of it. After each operation, it checks that both agree.
+
+| Language | Library | Docs |
+|---|---|---|
+| JavaScript, TypeScript | fast-check `fc.commands` with `fc.modelRun` | https://fast-check.dev/docs/advanced/model-based-testing/ |
+| Python | Hypothesis `RuleBasedStateMachine` | https://hypothesis.readthedocs.io/en/latest/stateful.html |
+| Rust | proptest-state-machine | https://docs.rs/proptest-state-machine |
+
+1. Write the model as plain data: a map, a list, a counter.
+2. Write one command per operation: a precondition on the model, the call on the real component, and the check against the model.
+3. Report the shrunk sequence of a failure, and keep it as a fixed example test after the fix.
+
 ## Differential tests
 
 A differential test runs the old and the new system on the same inputs and compares the outputs. Use it for behavior-preserving work when the existing tests cover little of the behavior.
@@ -82,6 +124,25 @@ A differential test runs the old and the new system on the same inputs and compa
 Do not add a normalization to remove a real difference. That hides the defect.
 
 Report the input count, the difference count, and each unapproved difference with its input.
+
+## Contract tests
+
+A contract test checks that a provider still gives what each consumer needs, without both running together. The consumer test records each request and the parts of the response that it reads. The provider test replays these records against the provider. Use Pact (https://docs.pact.io/), or a schema that both sides test against.
+
+## Mutation testing
+
+A mutation tool makes small changes to the code, such as a flipped condition, a removed call, or a changed constant, and runs the tests on each change. A change that no test catches (a surviving mutant) is a gap in the tests.
+
+| Language | Tool | Docs |
+|---|---|---|
+| JavaScript, TypeScript | StrykerJS, with `@stryker-mutator/vitest-runner` for Vitest | https://stryker-mutator.io/docs/stryker-js/vitest-runner/ |
+| Python | mutmut | https://mutmut.readthedocs.io/en/latest/ |
+| Rust | cargo-mutants | https://mutants.rs/ |
+| Java | PIT | https://pitest.org/ |
+
+1. Run the tool on the changed files only. A run over the whole project is slow.
+2. For each surviving mutant, add a test that fails on it, or record why the mutant keeps the behavior.
+3. Without a tool, plant the fault by hand: change the code, see a test fail, and revert the change.
 
 ## Flaky tests: rule for agents
 

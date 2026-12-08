@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: pipeline
   updated: "2026-12-08"
-  content_hash: "c9be44f9f8a3c0fd27debe62550f4ab248d3340b1fc0541682c8d793dc127ded"
+  content_hash: "bd7b1921d0bbaee874060ad58d7fc2aa8622d28019416c81254aedc5d2d0e279"
 ---
 
 # Agent-First Setup

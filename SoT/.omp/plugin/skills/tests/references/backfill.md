@@ -53,7 +53,7 @@ For the path/function the user gave you:
 - For each: parameter types, return type, side effects (filesystem, network, DB, env vars), error paths
 - External dependencies that need mocking — distinguish "I/O the test must isolate" vs "pure computation that needs no mock"
 - Edge cases: null/undefined, boundary values (0, -1, MAX_INT, empty string, empty array), invalid types if the function is dynamically typed, async error paths, concurrent invocations
-- Test kind for each item: read [test-types.md](test-types.md) and choose an end-to-end, property, differential, or example-based test. A user flow needs an end-to-end test. A parser or serializer needs a property test. A replaced implementation needs a differential test
+- Test kind for each item: read [test-types.md](test-types.md) and choose from its table. Start from the outside: an end-to-end test for a user flow, an integration test where the code meets a real dependency, then a property, golden, model-based, or differential test when its trigger matches. Use an example-based unit test for the rest
 
 Write this inventory down before you write tests. It is the test plan: it makes you test what the file holds, not what you remember of it.
 

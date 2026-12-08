@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-08"
-  content_hash: "4255828301390493042d4eef311ec613e5b642edaf38eb04b5fa69dfa9cf93cb"
+  content_hash: "4675db807079c2396c8f8b7334f260c393d0e71e4a3a0ddfb5fdc1c64e23a7f9"
 ---
 
 # Accessibility
@@ -23,6 +23,17 @@ Never remove a focus indicator without a replacement. `outline: none` on `:focus
 <constraint>
 Every animation ships with a `prefers-reduced-motion` guard. Scaling, panning, parallax, and auto-playing motion can make users with vestibular disorders physically sick. Reduce does not mean remove: swap motion for opacity or color so the state change stays perceivable. The guard wraps motion-polish recipes (for example the press, cross-fade, and stagger values of make-interfaces-feel-better). Keep those values as the `no-preference` branch; do not retune them.
 </constraint>
+
+## Lint first
+
+A linter decides many rules of this skill on every run. Before you review markup by hand, turn on the accessibility rules of the project's linter, through `code-guardrails`:
+
+- oxlint: add `"jsx-a11y"` to `plugins` in `.oxlintrc.json`. ESLint: add `eslint-plugin-jsx-a11y`.
+- Set to error at least `no-static-element-interactions`, `click-events-have-key-events`, `interactive-supports-focus`, `tabindex-no-positive`, `label-has-associated-control`, `alt-text`, `aria-props`, `aria-role`, and `role-has-required-aria-props`.
+- Allow `autofocus` only for the initial focus of a dialog: turn `no-autofocus` off in that file, not in the whole project.
+- For a running page, add axe-core to the end-to-end tests, for example `@axe-core/playwright`.
+
+Review by hand only what no tool decides: focus restoration, the tab order against the visual order, live-region timing, and the reduced-motion guard.
 
 ## Boundary with companion skills
 

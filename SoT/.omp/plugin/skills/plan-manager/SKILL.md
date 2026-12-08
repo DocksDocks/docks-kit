@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-08"
-  content_hash: "1367f29fc10bcc992c44d86706615aa72f2180db4c8a5851d713b06fc196f640"
+  content_hash: "4019baf5cffc40a15042c6186b385130aa878b36892bb8dc441ce78ae26088d2"
 ---
 
 # Plan Manager
@@ -183,7 +183,8 @@ Run the contract's review loop with `code-reviewer`. The contract's Code-review
 rounds section picks the mode of each round and names its inputs. Before round
 1, run the practices Self-review in code review: it commits its fixes and
 posts the `Self-review` comment before you build the round 1 diffs. Before each
-round, commit the candidate on the linked branch, as that section says. Then
+round, run its checks and commit the candidate on the linked branch, as that
+section says. Dispatch no reviewer while a check fails. Then
 set the round commits in the linked worktree. First check the default branch
 name: it passes the name rule of the contract's Branch check, does not start
 with `-`, and `git check-ref-format --branch "<default>"` exits 0 and prints
@@ -338,10 +339,12 @@ Checklist needs them, in Verification Results. Add no step and no Research text
 for it; a repair that needs another path is a plan repair.
 
 Make each repair complete, as the contract's Repairs says, before you commit
-it. When a repair adds a branch, a list split, a parser rule, or a refusal, add
-a case that fails when that branch is removed: a row in the data provider of
-the test of that behavior, or a new test for a new behavior. Each case meets
-the test-purpose rule of the `tests` skill (`references/test-purpose.md`).
+it. When a tool can decide the defect class of a finding, add that check in the
+repair (Repairs item 5). When a repair adds a branch, a list split, a parser
+rule, or a refusal, add a case that fails when that branch is removed: a row in
+the data provider of the test of that behavior, or a new test for a new
+behavior. Each case meets the test-purpose rule of the `tests` skill
+(`references/test-purpose.md`).
 When a repair changes a parser or a matcher, list its input forms, such as
 delimiters, white space, quotes, `--`, aliases, and nested fields, and test
 each form before the commit. Prefer a property test with generated inputs for

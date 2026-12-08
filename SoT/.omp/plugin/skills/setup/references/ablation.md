@@ -26,6 +26,14 @@ Write a pre-registration before the first run, and hash it with the probe and sc
 
 Run 3 replicates per condition and task. Start each wave with one run of every condition, so that every condition meets the same machine load.
 
+### Screening
+
+A full design costs many task runs: 3 conditions, 3 replicates, and each task. When the cost is too high for the decision, screen first: one task, the full and the minimal condition only, and 2 runs each.
+
+- When the minimal condition scores lower by the margin of the prune rule, keep the set, and run the full design before any later deletion.
+- Otherwise, report the set as a deletion candidate from a screen. A screen finds only a large effect, so its result is weaker evidence than the full design.
+- Ask the user before you delete a set that agents load in every session on a screen alone.
+
 ## Tasks and probes
 
 - Pick 1 or 2 real tasks of the repository that the text could help with: a change that needs a repository convention, and a bug fix in a domain area.

@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-08"
-  content_hash: "1bf6cd414e7f5feaa09fc3e22fe1c07e480753f6ca18c335d402bcfdd8147940"
+  content_hash: "945ecb623d5ef4034736875e0f0057c813ddf4c4eb8aacc5ab3155d9d297626d"
 ---
 
 # Code Review
@@ -66,7 +66,7 @@ oid=$(docks-kit plan base-blob "$base" "<path>") && git cat-file blob "$oid"
 
 **Triggered checks:** a `REVIEW.md` can hold a section `## Triggered checks` with one table, `| Id | Trigger | Check | Source |`. `Id` is `T<number>`. `Trigger` is a condition that a reader can see in a diff, such as a path glob, a changed symbol kind, or an added call. `Check` says what to verify. `Source` lists the issues or pull requests that produced the row. Apply only the rows whose trigger matches the diff. Cite the row id in each finding that a row supports, as `check: T<n>` in the finding text. A row adds a check; the buckets and the evidence rules still apply.
 
-Confirm the stack: `package.json` / `pyproject.toml` / `go.mod` / `Cargo.toml` / `*.csproj` give the language, framework, and test runner. Read the project's check scripts so you know its quality bar. The vocabulary changes the review: Go nullability ≠ TypeScript nullability ≠ Rust borrow-checker rules.
+Confirm the stack: `package.json` / `pyproject.toml` / `go.mod` / `Cargo.toml` / `*.csproj` give the language, framework, and test runner. Read the project's check scripts so you know its quality bar. Run its lint, type, and test commands on the target before you read it. Report their failures as tool output, and do not derive them again as findings. The vocabulary changes the review: Go nullability ≠ TypeScript nullability ≠ Rust borrow-checker rules.
 
 ### Step 2: Read the target with multiple search passes
 
@@ -110,7 +110,7 @@ Before you list a finding, run these checks:
 - **Trace symbols.** Before you claim that a function "does X", read the function and its call sites. Do not trust the name.
 - **Show real output.** If the report says a tool, lint, or type-check command ran, include its actual output (stderr and exit code), not a paraphrase.
 
-Reject findings that fail these checks. A short list of solid findings beats a long list of shaky ones. If the same false positive comes back on every run because of a project idiom, suggest a note in a project skill under `.agents/skills/`.
+Reject findings that fail these checks. A short list of solid findings beats a long list of shaky ones. If the same false positive comes back on every run because of a project idiom, suggest a note in a project skill under `.agents/skills/`. When a real defect class comes back, or a tool can decide it, propose the check that catches it instead: a lint rule (`code-guardrails`) or a test (`tests`).
 
 Reject for missing **evidence**, never for low severity or imperfect **confidence**. Do not drop a finding because you are unsure of it. Report a finding with real evidence but uncertain exploitability with an explicit label (`confidence: low|medium|high`), so the user or a later verification pass does the filtering.
 
@@ -123,6 +123,7 @@ SEVERITY · CATEGORY · file:line
   Evidence: <the actual code, 1-3 lines>
   Why it's a problem: <one sentence; the attack scenario / failure mode>
   Suggested fix: <one sentence or short snippet>
+  Check: <the lint rule, type, or test that would catch this class, or none>
 ```
 
 Then ask "Apply fixes?" with the omp `ask` tool. Send one form per call, with four options: all / critical-only / specific findings / none. Do not call `edit` or `write` until the user answers. An error, a cancel, or a timeout result is not approval: write nothing and end the turn. Silence is not consent. If the answer is ambiguous, show the findings again and ask again. Do not write "Apply fixes? yes/no" as plain reply text when `ask` is available. If `ask` is not available or returns an error (for example, in a headless subagent or a print-mode run), put the question in your final answer and end the turn. Do not invent a tool call.
@@ -188,6 +189,7 @@ HIGH · Bug · src/api/orders.ts:118
     `order` is null and `res.json(null)` returns 200 — caller can't
     distinguish "missing" from "found-but-empty".
   Suggested fix: if (!order) return res.status(404).json({ error: "not_found" });
+  Check: an API test that requests an unknown id and expects 404
 
 MEDIUM · Maintainability · src/api/orders.ts:45-62
   Evidence:
@@ -195,6 +197,7 @@ MEDIUM · Maintainability · src/api/orders.ts:45-62
   Why it's a problem: New states require touching the chain in 3 places
     (validation, mapping, error path). Drift risk on every state addition.
   Suggested fix: state-to-shape lookup table; new states become single-line additions.
+  Check: none (a design judgment)
 ```
 
 OWASP Top 10 vocabulary: https://owasp.org/Top10/

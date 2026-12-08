@@ -331,7 +331,8 @@ these lists:
   only record of that rating. Every repaired locator, each class instance
   listed under a `Repaired` line included, carries the rating and kind that the
   manager reproduced for it; a shared rating counts only when the record
-  applies it to each locator explicitly.
+  applies it to each locator explicitly. Each `Repaired` line of a code finding
+  ends with its `check:` part (Repairs item 5).
 - `Rejected`: one line per rejected finding. Name the finding by its round and
   locator, then the evidence that rejects it.
 - `Transferred`: only when a split moves a finding to a sibling (practices Split
@@ -608,10 +609,23 @@ repair nor a rejection, and a decision without a step each caused extra rounds.
    step that carries it out, or extend the Task and Done when of a step that is
    not done yet. The helper keeps a done step done, so a decision that changes
    done work gets a new step.
+5. For a code finding whose defect class a tool can decide, such as a lint
+   rule, a type, a test, or a golden, add that check in the repair. Run the
+   check on the code before the fix, and see it fail. End the `Repaired` line
+   of the finding with `check: <the check>`, or with `check: none - <reason>`
+   when no tool can decide the class.
 
 The `plan-manager` skill (phase 6) adds the test rules of a code repair.
 
 ### Code-review rounds
+
+Before each code-review round, run the checks on the candidate, so that no
+reviewer spends a round on a fault that a check decides. Before round 1, run
+every Acceptance row. Before each later round, run the static checks of the
+repository (lint, format, and types) and the tests of the files that the repair
+changed. Dispatch no reviewer while one of them fails. Record each result in
+Verification Results, as Repairs item 4 says. Run the checks before the stop
+checks below, so that a file that a check writes does not stop the round.
 
 Before each code-review round, commit the candidate on the linked branch. That
 commit is the round's reviewed head, and the round's inputs are its bytes:

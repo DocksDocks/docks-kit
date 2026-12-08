@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: pipeline
   updated: "2026-12-08"
-  content_hash: "d41a85cf1f59fe03bf969b386248276d03f122a8c906f7934f2f800898f909bd"
+  content_hash: "e283ad8c60b13f8eff256febefe3bf8682eeb881e5d1deb4195d91e374ce67c5"
 ---
 
 # Setup
@@ -33,7 +33,7 @@ A check replaces prose only when it fails on a planted violation. Plant one viol
 | 1. Inventory | Each agent-facing file with its bytes, marked always-loaded or on demand | none |
 | 2. Classify | Each claim in one class of the claim gate, with evidence | none |
 | 3. Plan | The deletion list and the check list, approved by the user | none |
-| 4. Enforce | One check per enforceable claim, at the highest level that holds it | `code-guardrails`, `tests`, `type-safety-discipline`, `refactor`, `lint-no-suppressions` |
+| 4. Enforce | One check per enforceable claim, at the first level that holds it | The skills of that level in the claim gate |
 | 5. Prune | Restated and historical prose deleted; root instructions at judgment only | `context-tree`, `write-skill`, `skill-maintenance` |
 | 6. Layout | Root `AGENTS.md`, `.agents/skills/`, no `CLAUDE.md`, a verify skill | `agent-first-setup` |
 | 7. Measure | An ablation scorecard for each kept text set | [`references/ablation.md`](references/ablation.md) |
@@ -95,7 +95,7 @@ Run `agent-first-setup` for the file layout. It applies the claim gate to each `
 
 ### 7. Measure
 
-Run the ablation of [`references/ablation.md`](references/ablation.md) for each text set that the plan keeps: full text against domain-only text against the minimal root. Pre-register the prune rule before the first run. Apply the rule to the results, and ask the user before you delete a set that fails it.
+Run the ablation of [`references/ablation.md`](references/ablation.md) for each text set that the plan keeps: full text against domain-only text against the minimal root. When the full design costs too much for the decision, run its screen first. Pre-register the prune rule before the first run. Apply the rule to the results, and ask the user before you delete a set that fails it.
 
 ### 8. Verify
 
