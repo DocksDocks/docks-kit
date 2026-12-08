@@ -125,8 +125,8 @@ Notes:
 ```
 
 - Use the round number that the manager supplies.
-- Work has started once the plan status is neither drafting nor planned, or
-  label history shows that `plan:ongoing` was ever applied (the contract's
+- Treat work as started when a Steps Status cell of the export reads other than
+  `planned`, or when the dispatch says that work has started (the contract's
   Status, ownership, and frozen state). Then `plan edit` freezes each existing
   step's Id, display number, Depends, Effect, Status, and presence; only Task,
   Files, and Done when stay editable, and a new step appends as `planned` after

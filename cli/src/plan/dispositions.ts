@@ -66,14 +66,7 @@ import {
   type ReviewKind,
 } from "./reviews";
 import { checkCheckout } from "./checkoutProof";
-import {
-  DISPOSITIONS_REFUSED,
-  escapeControls,
-  refusal,
-  refused,
-  requireGit,
-  runGit,
-} from "./gateGit";
+import { escapeControls, gateReason, refusal, refused, requireGit, runGit } from "./gateGit";
 import { attempt, fail, field, PlanRefusal, type IssueComment } from "./types";
 
 const USAGE =
@@ -1168,10 +1161,7 @@ export function strictPlan(text: string, label: string): ParsedPlan {
  * disposition gate would give, without the gate's own prefix.
  */
 export function gatedBodyRefusal(message: string): string {
-  const reason = message.startsWith(DISPOSITIONS_REFUSED)
-    ? message.slice(DISPOSITIONS_REFUSED.length)
-    : message;
-  return `the disposition gate refuses this body: ${reason}`;
+  return `the disposition gate refuses this body: ${gateReason(message)}`;
 }
 
 /** The outcome of one ID or rejected part of the Dispositions list, from the statuses of its mapped rows. */

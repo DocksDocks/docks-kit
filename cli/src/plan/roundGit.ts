@@ -8,7 +8,7 @@ import path from "node:path";
 import { Effect } from "effect";
 
 import { utf8Text } from "./bytes";
-import { DISPOSITIONS_REFUSED, GIT_ENV, gitResult, refusal } from "./gateGit";
+import { GIT_ENV, gateReason, gitResult, refusal } from "./gateGit";
 import { BRANCH_NAME } from "./landing";
 import type { PlanFailure } from "./types";
 
@@ -30,10 +30,7 @@ export const asRoundRefusal =
   (error: PlanFailure): PlanFailure => {
     if (error._tag === "UnknownPostError" || error._tag === "UnknownCreateError") return error;
     if (error._tag === "PlanRefusal" && error.message.startsWith(prefix)) return error;
-    const reason = error.message.startsWith(DISPOSITIONS_REFUSED)
-      ? error.message.slice(DISPOSITIONS_REFUSED.length)
-      : error.message;
-    return refusal(reason, prefix);
+    return refusal(gateReason(error.message), prefix);
   };
 
 /** The git call of a round command: `gitResult` with the command's refusal prefix. */

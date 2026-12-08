@@ -142,14 +142,23 @@ const planInputs = Effect.fn("plan.roundInputs.planInputs")(function* (
   const git = roundGit(PREFIX);
   const { number, round } = options;
   // A gated body that the disposition gate refuses gets no round: the round would pass a body that `record` and
-  // `dispositions` refuse later (#460).
+  // `dispositions` refuse later (#460). A body whose sections or closing references cannot be read names no closure
+  // that the gate could read, so it keeps its round.
   const strict = yield* Effect.result(
     attempt(() => strictPlan(read.facts.body, `plan #${number}`)),
   );
   if (strict._tag === "Failure") {
-    const goal = parsePlan(read.facts.body).sections.get("Goal") ?? "";
     const { owner, name } = options.target;
-    if (goalClosures(goal, number, `${owner}/${name}`).length > 0)
+    const closures = yield* Effect.result(
+      attempt(() =>
+        goalClosures(
+          parsePlan(read.facts.body).sections.get("Goal") ?? "",
+          number,
+          `${owner}/${name}`,
+        ),
+      ),
+    );
+    if (closures._tag === "Success" && closures.success.length > 0)
       return yield* refusal(gatedBodyRefusal(strict.failure.message), PREFIX);
   }
   const exported = Buffer.from(read.facts.body, "utf8");

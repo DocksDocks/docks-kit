@@ -54,7 +54,9 @@ a top-level task item, a bullet `- ` that starts with a letter, a digit, or one
 backtick, a `Closes` line of one issue, or a text line that starts with a letter
 or digit and no list number. So write no nested item, numbered list, table,
 quote, code fence, or tab. `## Checklist` is the last heading, and after the
-first `Closes` line only `Closes` lines and empty lines follow.
+first `Closes` line only `Closes` lines and empty lines follow. Write the plan
+title in the first heading without those characters, and title no other
+heading Checklist in any letter case.
 
 End the description with the closing footer that the contract's Disposition
 gate defines for every plan: an ungated plan keeps only the template line
@@ -84,7 +86,8 @@ linked branch, so list each remote resource under Kept resources until its
 own question gets an answer. After the merge, the final report prints the
 merge commit, each resource that the run removed, and the actual Kept
 resources. When a landing check after the merge fails, the final report and
-the summary name the landing deviation. When the second `land-confirm` run
-fails the same way as the first, they name the write failure instead, in Limits
-and failures: `- land-confirm could not write the confirmation: <error>; the
+the summary name the landing deviation. The result of the second `land-confirm`
+run decides: when it exits 1 with `run land-confirm again before archive`,
+whatever the first run did, they name the write failure instead, in Limits and
+failures: `- land-confirm could not write the confirmation: <error>; the
 landing holds, and no later step ran`.

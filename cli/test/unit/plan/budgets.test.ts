@@ -75,6 +75,10 @@ const LIMIT_CASES: ReadonlyArray<{
       expectSuccess(probe, "new probe");
       const latest = (): string => context.loadState().issues.at(-1)?.body ?? "";
       const goal = padding(size - (codePoints(latest()) - 1));
+      // With no plan label in the repository, `new` creates labels before its issue: a refused body must create none.
+      context.updateState((state) => {
+        state.labels = {};
+      });
       return {
         run: () => context.run("new", "--title", `limit ${size}`, "--goal", goal),
         written: latest,
@@ -348,11 +352,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan budgets", () => {
       expect(written.length).toBeGreaterThan(BODY_LIMIT);
       const over = prepare(context, BODY_LIMIT + 1);
       const before = issueState(context);
+      context.updateState((state) => {
+        state.calls = [];
+      });
       refuse(
         over.run(),
         `the plan body holds ${BODY_LIMIT + 1} characters; GitHub takes at most 65536 in an issue body`,
       );
       expect(issueState(context), `${command} writes nothing`).toBe(before);
+      const labelCreates = context
+        .loadState()
+        .calls.filter(([group, action]) => group === "label" && action === "create");
+      expect(labelCreates, `${command} creates no label`).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );

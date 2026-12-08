@@ -563,11 +563,15 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   const strictBefore = yield* Effect.result(attempt(() => strictPlan(issue.body, label)));
   const strictAfter = yield* Effect.result(attempt(() => strictPlan(body, label)));
   // The disposition gate reads a gated body as `strictPlan` does, so an edit that the gate would refuse writes nothing.
-  // The repository is read only for a body that the strict reader refused (#460).
+  // The repository is read only for a body that the strict reader refused (#460). A Goal whose closing references
+  // cannot be read names no closure that the gate could read, so such an edit keeps its old reading.
   if (strictAfter._tag === "Failure") {
     const { nameWithOwner } = yield* currentRepository();
     const goal = incomingPlan.sections.get("Goal") ?? "";
-    if (goalClosures(goal, issue.number, nameWithOwner).length > 0)
+    const closures = yield* Effect.result(
+      attempt(() => goalClosures(goal, issue.number, nameWithOwner)),
+    );
+    if (closures._tag === "Success" && closures.success.length > 0)
       return yield* refuse(gatedBodyRefusal(strictAfter.failure.message));
   }
   const reading: ReplayReading =

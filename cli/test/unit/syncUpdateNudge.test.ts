@@ -184,8 +184,18 @@ describe("sync version nudge", () => {
     // Older by number but larger as text: a string comparison would give no warning.
     const output = await runVersionNudge(recordingProcess(calls, [gitResult("0.9.0\n")]));
 
-    expect(calls.map(({ command, args }) => [command, ...args])).toEqual([
-      ["docks-kit", "--version"],
+    expect(calls).toEqual([
+      {
+        command: "docks-kit",
+        args: ["--version"],
+        // The 4 s deadline bounds a hung `docks-kit`; its own process group lets the deadline end a launcher's install.
+        options: {
+          stdio: ["ignore", "pipe", "ignore"],
+          timeoutMs: 4000,
+          writer: false,
+          maxOutputBytes: SPAWN_SYNC_MAX_OUTPUT,
+        },
+      },
     ]);
     expect(output).toContain(olderKit("0.9.0"));
   });

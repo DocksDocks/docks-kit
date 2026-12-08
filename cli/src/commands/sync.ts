@@ -10,12 +10,6 @@ import { GENERATED_PACKAGE_VERSION } from "../generated/sotPayload";
 import { kitHome } from "../kitHome";
 import { LoggerService } from "../services";
 
-/** The kit home when it is a git checkout, else undefined: only a sync from a checkout runs its nudges. */
-const checkoutHome = Effect.gen(function* () {
-  const home = yield* kitHome().pipe(Effect.orElseSucceed(() => undefined));
-  return home !== undefined && (yield* pathExists(join(home, ".git"))) ? home : undefined;
-});
-
 /**
  * Best-effort update autodetection: warn when the kit checkout is behind its
  * upstream. Silent on detached HEADs, no upstream, no network, no git, and a
@@ -33,8 +27,8 @@ const checkoutHome = Effect.gen(function* () {
  */
 export const updateNudge = Effect.fn("updateNudge")(
   function* (logger: Logger) {
-    const home = yield* checkoutHome;
-    if (home === undefined) return;
+    const home = yield* kitHome().pipe(Effect.orElseSucceed(() => undefined));
+    if (home === undefined || !(yield* pathExists(join(home, ".git")))) return;
     const hostProcess = yield* HostProcess;
     const fetch = yield* hostProcess.run("git", ["-C", home, "fetch", "--quiet"], {
       stdio: "ignore",
@@ -73,17 +67,18 @@ const VERSION_LINE = /^\d+\.\d+\.\d+$/;
 
 /**
  * Warn when the `docks-kit` on PATH is older than this CLI. A sync from a checkout deploys the skills of the checkout,
- * and their plan commands run the `docks-kit` on PATH, which an unreleased checkout can be ahead of (#460). Read-only
- * and best effort: silent outside a checkout, when no `docks-kit` is on PATH, and when its version cannot be read; the
- * probe has the 4 s deadline of the update nudge.
+ * and their plan commands run the `docks-kit` on PATH, which an unreleased checkout can be ahead of (#460). Best
+ * effort: silent outside a checkout, when no `docks-kit` is on PATH, and when its version cannot be read. The probe
+ * starts the PATH `docks-kit` for its version only, in a process group of its own, so its 4 s deadline ends the whole
+ * group, also a launcher that installs before it prints.
  */
 export const installedVersionNudge = Effect.fn("installedVersionNudge")(
   function* (logger: Logger) {
-    if ((yield* checkoutHome) === undefined) return;
+    const home = yield* kitHome().pipe(Effect.orElseSucceed(() => undefined));
+    if (home === undefined || !(yield* pathExists(join(home, ".git")))) return;
     const res = yield* (yield* HostProcess).run("docks-kit", ["--version"], {
       stdio: ["ignore", "pipe", "ignore"],
       timeoutMs: 4000,
-      group: "shared",
       writer: false,
       maxOutputBytes: SPAWN_SYNC_MAX_OUTPUT,
     });
@@ -91,7 +86,7 @@ export const installedVersionNudge = Effect.fn("installedVersionNudge")(
     const installed = res.stdout.trim();
     if (!VERSION_LINE.test(installed) || !belowFloor(installed, GENERATED_PACKAGE_VERSION)) return;
     yield* logger.warn(
-      `docks-kit on PATH is ${installed}, older than the ${GENERATED_PACKAGE_VERSION} skills that this sync deploys; run their plan commands through this checkout's launcher, or run docks-kit update once ${GENERATED_PACKAGE_VERSION} is released`,
+      `docks-kit on PATH is ${installed}, older than the ${GENERATED_PACKAGE_VERSION} skills that this sync deploys; in the docks-kit repository run every plan command through ./docks-kit, and in any other repository run docks-kit update once ${GENERATED_PACKAGE_VERSION} is released`,
     );
   },
   (nudge, logger) =>
