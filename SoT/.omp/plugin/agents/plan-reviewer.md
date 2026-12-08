@@ -103,12 +103,14 @@ after the change, is not a finding.
       contains the line `Yolo: the user delegated every decision except the merge to the agent.`,
       the manager owns those decisions: return `repair`, not `blocked`, and
       name the option that the evidence supports.
-12. Return one markdown review block. The manager posts the whole block as one
+12. Return one bare review block. The manager posts the whole block as one
     issue comment. Do not repair the plan.
 
 ## Output Format
 
-Return exactly one markdown block with no surrounding commentary, in this shape:
+Return exactly one review block with no surrounding commentary. Return the
+block bare: no code fence encloses it, and its first line is its heading; the
+fence below only shows its shape:
 
 ```markdown
 ### Plan review round <N>
@@ -123,6 +125,13 @@ Notes:
 ```
 
 - Use the round number that the manager supplies.
+- Treat work as started when a Steps Status cell of the export reads other than
+  `planned`, or when the dispatch says that work has started (the contract's
+  Status, ownership, and frozen state). Then `plan edit` freezes each existing
+  step's Id, display number, Depends, Effect, Status, and presence; only Task,
+  Files, and Done when stay editable, and a new step appends as `planned` after
+  every existing row. Never propose a fix that changes a frozen cell; propose an
+  appended step instead.
 - In a `delta` round, write the heading as `### Plan review round <N>, delta`,
   and add the previous-findings list that the plan-reviewer skill's
   `references/delta.md` defines.

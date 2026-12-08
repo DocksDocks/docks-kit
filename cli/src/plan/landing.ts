@@ -26,7 +26,7 @@ import {
   strictPlan,
   type GateArguments,
 } from "./dispositions";
-import { DISPOSITIONS_REFUSED, escapeControls, requireGit } from "./gateGit";
+import { escapeControls, gateReason, requireGit } from "./gateGit";
 import { currentRepository, ghResult, graphql, readSnapshot } from "./github";
 import { changedWhileShown, readPlanGrant, SHOWN_READ, shownChangesOf } from "./grant";
 import { printErrorLine, printLine, refuse } from "./output";
@@ -157,11 +157,7 @@ const stop = (reason: string, action?: Action): GateStop =>
 
 /** The reason of a gate failure: a check's own reason, or the message of a failed read or refusal. */
 const reasonOf = (error: GateStop | PlanFailure): string =>
-  error._tag === "GateStop"
-    ? error.reason
-    : error.message.startsWith(DISPOSITIONS_REFUSED)
-      ? error.message.slice(DISPOSITIONS_REFUSED.length)
-      : error.message;
+  error._tag === "GateStop" ? error.reason : gateReason(error.message);
 
 /**
  * Run gate `number`: on success print its ok line; on the first failure, refuse with the failure line, its reason, and

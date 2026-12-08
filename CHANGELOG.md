@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-08 - docks-kit 0.33.35: Plan edits and plan rounds refuse a gated body that the disposition gate refuses, and plan writes refuse a body above the GitHub limit
+
+### Fixed
+
+- `docks-kit plan edit` refuses a body whose Goal closes another issue when the disposition gate refuses it, with the
+  reason of the gate (`the disposition gate refuses this body: <reason>`), before any write, and
+  `review-inputs --kind plan` refuses such a body before the round. A body that closes no other issue keeps the
+  reading of earlier releases.
+- `new`, `edit`, `status`, and `step` refuse a plan body above 65,536 characters, the GitHub limit of an issue body,
+  counted in code points, before any write.
+- `docks-kit sync` from a checkout warns when the `docks-kit` on PATH is older than the skills that it deploys: in the
+  docks-kit repository it says to run every plan command through `./docks-kit`, and in any other repository to run
+  `docks-kit update` after the release.
+- The plan contract and the ultra-yolo skill allow at most two `land-confirm` runs for one landing, and the run
+  summary names a write failure of the second run. The contract names one launcher for a whole run, the run summary
+  states the line grammar that gate 3 of `land-check` reads, and the reviewer agents return a bare review block and
+  name the step cells that `plan edit` freezes once work starts.
+
 ## 2026-12-08 - docks-kit 0.33.34: The landing commands confirm a merge-commit landing on both merge paths and accept an infrastructure re-run
 
 ### Fixed

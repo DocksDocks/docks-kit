@@ -1,3 +1,5 @@
+import { readFileSync, writeFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -7,6 +9,7 @@ import {
   body,
   expectSuccess,
   planCliContext,
+  refuse,
 } from "../../lib/plan/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
@@ -30,6 +33,102 @@ function stepRow(index: number): string {
 function bodyWithSteps(count: number): string {
   const rows = Array.from({ length: count }, (_, index) => stepRow(index + 1)).join("\n");
   return body().replace(/^\| 1 \| fix_parser .*$/m, rows);
+}
+
+// The GitHub limit of an issue body, in code points (contract, Normalization, advice, and refusals).
+const BODY_LIMIT = 65_536;
+// A pad character of one code point, four UTF-8 bytes, and two UTF-16 units.
+const WIDE = "\u{1F600}";
+// At most this many wide pad characters: a `new --goal` argument stays below the 128 KiB that Linux allows one argument.
+const WIDE_PAD_MAX = 20_000;
+
+const codePoints = (text: string): number => [...text].length;
+
+// `count` code points of padding: wide characters first, so the bytes and the UTF-16 units pass the count, then `x`.
+function padding(count: number): string {
+  const wide = Math.min(count, WIDE_PAD_MAX);
+  return WIDE.repeat(wide) + "x".repeat(count - wide);
+}
+
+// `text` with its Verification Results text padded to exactly `size` code points.
+function paddedBody(text: string, size: number): string {
+  const padded = text.replace("Not run.", padding(size - codePoints(text.replace("Not run.", ""))));
+  expect(codePoints(padded)).toBe(size);
+  return padded;
+}
+
+// A prepared command: its run, and the issue body that it wrote.
+interface LimitRun {
+  readonly run: () => PlanResult;
+  readonly written: () => string;
+}
+
+// Each command that writes a plan body, prepared so that the body that it writes holds `size` code points.
+const LIMIT_CASES: ReadonlyArray<{
+  readonly command: string;
+  readonly prepare: (context: PlanCliContext, size: number) => LimitRun;
+}> = [
+  {
+    command: "new",
+    prepare: (context, size) => {
+      const probe = context.run("new", "--title", "probe", "--goal", "x");
+      expectSuccess(probe, "new probe");
+      const latest = (): string => context.loadState().issues.at(-1)?.body ?? "";
+      const goal = padding(size - (codePoints(latest()) - 1));
+      // With no plan label in the repository, `new` creates labels before its issue: a refused body must create none.
+      context.updateState((state) => {
+        state.labels = {};
+      });
+      return {
+        run: () => context.run("new", "--title", `limit ${size}`, "--goal", goal),
+        written: latest,
+      };
+    },
+  },
+  {
+    command: "edit",
+    prepare: (context, size) => {
+      const plan = context.createPlan(`edit ${size}`);
+      const file = context.exported(plan);
+      writeFileSync(file, paddedBody(readFileSync(file, "utf8"), size));
+      return {
+        run: () => context.run("edit", String(plan), "--file", file),
+        written: () => context.issue(plan).body,
+      };
+    },
+  },
+  {
+    command: "status",
+    prepare: (context, size) => {
+      const plan = context.createPlan(`status ${size}`, paddedBody(body(), size));
+      return {
+        run: () => context.run("status", String(plan), "ongoing"),
+        written: () => context.issue(plan).body,
+      };
+    },
+  },
+  {
+    command: "step",
+    prepare: (context, size) => {
+      const plan = context.createPlan(`step ${size}`);
+      expectSuccess(context.run("status", String(plan), "ongoing"), "status ongoing");
+      // `planned` becomes `in-flight`: the step adds two code points.
+      context.updateIssue(plan, (entry) => {
+        entry.body = paddedBody(entry.body, size - 2);
+      });
+      return {
+        run: () => context.run("step", String(plan), "fix_parser", "in-flight"),
+        written: () => context.issue(plan).body,
+      };
+    },
+  },
+];
+
+// What a refused write must leave: every issue with its body and labels.
+function issueState(context: PlanCliContext): string {
+  return JSON.stringify(
+    context.loadState().issues.map(({ number, body: text, labels }) => ({ number, text, labels })),
+  );
 }
 
 function addComments(context: PlanCliContext, number: number, count: number): void {
@@ -235,6 +334,36 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan budgets", () => {
         entry.labels = ["plan", "plan:ongoing"];
       });
       expect(scopeAdvice(context.edit(legacy, addRow))).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // GitHub refuses a longer issue body only at the remote write, near the end of a run, so each command that writes a
+  // plan body counts its code points first: a body of more bytes or UTF-16 units passes, one more code point refuses.
+  it.each(LIMIT_CASES)(
+    "$command takes 65,536 characters and refuses one more",
+    ({ command, prepare }) => {
+      const context = planCliContext();
+      const fits = prepare(context, BODY_LIMIT);
+      expectSuccess(fits.run(), `${command} at the limit`);
+      const written = fits.written();
+      expect(codePoints(written)).toBe(BODY_LIMIT);
+      expect(Buffer.byteLength(written, "utf8")).toBeGreaterThan(BODY_LIMIT);
+      expect(written.length).toBeGreaterThan(BODY_LIMIT);
+      const over = prepare(context, BODY_LIMIT + 1);
+      const before = issueState(context);
+      context.updateState((state) => {
+        state.calls = [];
+      });
+      refuse(
+        over.run(),
+        `the plan body holds ${BODY_LIMIT + 1} characters; GitHub takes at most 65536 in an issue body`,
+      );
+      expect(issueState(context), `${command} writes nothing`).toBe(before);
+      const labelCreates = context
+        .loadState()
+        .calls.filter(([group, action]) => group === "label" && action === "create");
+      expect(labelCreates, `${command} creates no label`).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );

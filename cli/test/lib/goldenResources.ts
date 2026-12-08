@@ -280,6 +280,31 @@ function errorCode(error: unknown): string {
     : String(error);
 }
 
+/** The removal errors that a handle which Windows has not yet released can cause; a retry can cure them. */
+const BUSY_REMOVAL_CODES = new Set(["EBUSY", "EPERM", "ENOTEMPTY"]);
+/** The pause between two removals of a busy fixture folder. */
+const BUSY_RETRY_MS = 100;
+
+/**
+ * Remove `folder`, retrying a busy removal every 100 ms until `boundMs` from the first try; give the code of the
+ * last error when the folder outlasts the bound, else undefined. Node 22 throws the first EBUSY of a folder at once,
+ * whatever its `maxRetries`, so the retry is the teardown's own.
+ */
+async function removeFixtureFolder(folder: string, boundMs: number): Promise<string | undefined> {
+  const deadline = performance.now() + boundMs;
+  for (;;) {
+    try {
+      rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      return undefined;
+    } catch (error) {
+      const code = errorCode(error);
+      if (!BUSY_REMOVAL_CODES.has(code)) throw error;
+      if (performance.now() + BUSY_RETRY_MS > deadline) return code;
+      await sleep(BUSY_RETRY_MS);
+    }
+  }
+}
+
 /**
  * The one teardown of a fixture, also after a failed case. In order: remove
  * the lifeline, where a removal that throws is reported and the teardown goes
@@ -289,7 +314,9 @@ function errorCode(error: unknown): string {
  * for each known and recorded pid to end; and only then remove the folder.
  * When the lifeline release fails, an end stays unconfirmed by the bound, or a
  * record cannot be read, the folder stays and the teardown throws with each of
- * them named, and with `caseError` as its cause.
+ * them named, and with `caseError` as its cause. A busy removal of the folder
+ * is retried within the same bound, counted from the removal, and named when
+ * the folder outlasts it.
  */
 export async function endFixture(teardown: FixtureTeardown, caseError?: unknown): Promise<void> {
   const deadline = performance.now() + (teardown.boundMs ?? 5_000);
@@ -340,7 +367,13 @@ export async function endFixture(teardown: FixtureTeardown, caseError?: unknown)
       cause: caseError,
     });
   }
-  rmSync(teardown.folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  const busy = await removeFixtureFolder(teardown.folder, teardown.boundMs ?? 5_000);
+  if (busy !== undefined) {
+    throw new Error(
+      `unconfirmed: the removal of ${teardown.folder} (${busy}); ${teardown.folder} stays`,
+      { cause: caseError },
+    );
+  }
 }
 
 export function temporaryDir(prefix: string): string {

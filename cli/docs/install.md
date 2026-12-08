@@ -135,6 +135,8 @@ current, so it repairs drift of the deployed files and of the kit plugin link.
 Pass `--no-sync` to skip it.
 Every `docks-kit sync` except `--dry-run` also does a best-effort behind-upstream
 check and nudges when the checkout is stale (silent offline / detached / no git).
+From a checkout it also warns when the `docks-kit` on PATH is older than the
+running checkout, whose skills it deploys.
 
 ## Recovering a broken global install
 

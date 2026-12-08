@@ -4,8 +4,8 @@ description: "Use when bootstrapping, migrating, auditing, or explicitly refresh
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-20"
-  content_hash: "475d29e03cee778e2afc16c83f15064bb6721ccdf865b1dac2221543e436cd3f"
+  updated: "2026-12-08"
+  content_hash: "279949c42ad4dbe8564a3ef2fbaefb45ec65a9a3d30326a6a85b46bdce6b5c42"
 ---
 
 # Plans Workspace
@@ -33,7 +33,8 @@ goals the user restates; derive no content from legacy files.
 Resolve the repository root and name the target with
 `gh repo view --json nameWithOwner,visibility,defaultBranchRef`.
 Stop before writing if the target is unresolved. Audit may report that fact.
-Run the plan helper as `docks-kit plan`.
+Run the plan helper as `docks-kit plan`, through one launcher for the whole run,
+as the plan contract's Helper commands and output says.
 It is a command of the kit CLI, not a missing project file. Never vendor or
 recreate it. Report the resolved `docks-kit` path or that the command is
 unavailable.

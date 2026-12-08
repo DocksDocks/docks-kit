@@ -4,8 +4,8 @@ description: "Use when plan-manager dispatches a read-only code-review round for
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-06"
-  content_hash: "f09ceeb36beb2e0f16b864b255785caf293f6b3494c69412b8d4cf1151881acb"
+  updated: "2026-12-08"
+  content_hash: "424d7318282c053cf9bd2289208be0ef382ac0387a2452607616ea5dca353fc9"
 ---
 
 # Code Reviewer
@@ -243,7 +243,9 @@ mode as well.
 
 ## Output contract
 
-Return exactly one Markdown block with no surrounding commentary. The manager
+Return exactly one review block with no surrounding commentary. Return the
+block bare: no code fence encloses it, and its first line is its heading; the
+fence below only shows its shape. The manager
 posts it unchanged in the round's issue comment, and the plan helper reads the
 verdict and the severities from it. The first line depends on the mode:
 

@@ -82,6 +82,7 @@ import {
   terminal,
   token,
   statusFromIssue as statusFromIssueOf,
+  writablePlan,
   type NormalizeOptions,
   type ParsedPlan,
   type Step,
@@ -103,7 +104,7 @@ import {
   type Authority,
   type GrantState,
 } from "./reviews";
-import { dispositions, strictPlan } from "./dispositions";
+import { dispositions, gatedBodyRefusal, goalClosures, strictPlan } from "./dispositions";
 import { landCheck, landConfirm } from "./landing";
 import { checkLandingProof } from "./landingRecord";
 import { recordComment } from "./recordComment";
@@ -313,6 +314,17 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
     parentValue === undefined
       ? undefined
       : yield* attempt(() => parseIssueNumber(parentValue, "parent issue"));
+  // The body is built before the first write, so a body past the GitHub limit creates no label (#460).
+  const goalLines = goal.split("\n");
+  const goalText = blankFencedRegions(goal)
+    .split("\n")
+    .map((masked, index) => {
+      const line = goalLines[index];
+      return /^ {0,3}##[ \t]/.test(masked) ? line.replace(/^( {0,3})##/, "$1###") : line;
+    })
+    .join("\n");
+  const source = `## Goal\n${goalText}\n## Research\n${RESEARCH_PLACEHOLDER}\n## Steps\n${STEPS_HEADER}\n${STEPS_SEPARATOR}\n## Acceptance\n${ACCEPTANCE_HEADER}\n${ACCEPTANCE_SEPARATOR}`;
+  const { body } = yield* attempt(() => writablePlan(source, { mode }));
   // `new` creates the issue with label names and `@me`, so it reads no node ids (#213, R20).
   const snapshotOptions = { acting: true, labelLookup: true, namesOnly: true };
   const { missingLabels } =
@@ -327,16 +339,6 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
   const { nameWithOwner } = yield* currentRepository();
   for (const label of missingLabels)
     yield* runGh(["label", "create", label, "--repo", nameWithOwner]);
-  const goalLines = goal.split("\n");
-  const goalText = blankFencedRegions(goal)
-    .split("\n")
-    .map((masked, index) => {
-      const line = goalLines[index];
-      return /^ {0,3}##[ \t]/.test(masked) ? line.replace(/^( {0,3})##/, "$1###") : line;
-    })
-    .join("\n");
-  const source = `## Goal\n${goalText}\n## Research\n${RESEARCH_PLACEHOLDER}\n## Steps\n${STEPS_HEADER}\n${STEPS_SEPARATOR}\n## Acceptance\n${ACCEPTANCE_HEADER}\n${ACCEPTANCE_SEPARATOR}`;
-  const { body } = yield* attempt(() => normalizePlan(source, { mode }));
   const { url, pendingParent } = yield* withBodyFile(body, (file) =>
     Effect.gen(function* () {
       const argv = [
@@ -543,7 +545,7 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   const started = workStarted(issue, status);
   const source = yield* files.readFile(fileBytes);
   const { body } = yield* attempt(() =>
-    normalizePlan(source, { marker: writeMarker(issue, status) }),
+    writablePlan(source, { marker: writeMarker(issue, status) }),
   );
   const incomingPlan = yield* attempt(() => parsePlan(body));
   const incoming = incomingPlan.steps;
@@ -560,6 +562,18 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   const label = `plan #${issue.number}`;
   const strictBefore = yield* Effect.result(attempt(() => strictPlan(issue.body, label)));
   const strictAfter = yield* Effect.result(attempt(() => strictPlan(body, label)));
+  // The disposition gate reads a gated body as `strictPlan` does, so an edit that the gate would refuse writes nothing.
+  // The repository is read only for a body that the strict reader refused (#460). A Goal whose closing references
+  // cannot be read names no closure that the gate could read, so such an edit keeps its old reading.
+  if (strictAfter._tag === "Failure") {
+    const { nameWithOwner } = yield* currentRepository();
+    const goal = incomingPlan.sections.get("Goal") ?? "";
+    const closures = yield* Effect.result(
+      attempt(() => goalClosures(goal, issue.number, nameWithOwner)),
+    );
+    if (closures._tag === "Success" && closures.success.length > 0)
+      return yield* refuse(gatedBodyRefusal(strictAfter.failure.message));
+  }
   const reading: ReplayReading =
     strictAfter._tag === "Failure"
       ? { kind: "publishedRefused", before: parsed, after: incomingPlan }
@@ -644,7 +658,7 @@ const setPlanStatus = Effect.fn("plan.status")(function* (args: ReadonlyArray<st
   );
   const source = render(parsed.sections);
   const { body } = yield* attempt(() =>
-    normalizePlan(source, { marker: writeMarker(issue, status) }),
+    writablePlan(source, { marker: writeMarker(issue, status) }),
   );
   yield* writeIssueIfUnchanged(issue, {
     body,
@@ -693,7 +707,7 @@ const setStepStatus = Effect.fn("plan.step")(function* (args: ReadonlyArray<stri
   );
   const source = render(parsed.sections);
   const { body } = yield* attempt(() =>
-    normalizePlan(source, { marker: writeMarker(issue, status) }),
+    writablePlan(source, { marker: writeMarker(issue, status) }),
   );
   yield* writeIssueIfUnchanged(issue, { body });
   yield* printLine(`plan #${issue.number} step ${row.id}: ${current} -> ${target}`);

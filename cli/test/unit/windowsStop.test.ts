@@ -447,7 +447,8 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
         BUN_RUNTIME,
         ["--no-env-file", "--preload", preload, resolve(cliEntry()), "toolchain", "check"],
         {
-          cwd: folder,
+          // Outside the case folder: no process of the case may run in the folder that the teardown removes.
+          cwd: tmpdir(),
           // The public path: no inherited engine selection, and one spelling per key.
           env: childEnv({
             DOCKS_KIT_ENGINE: "",

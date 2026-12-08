@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-08"
-  content_hash: "0d51f71b11a0ae2ebb187af98d4df7f9d142578702cbabdb328a24a8f69f22d0"
+  content_hash: "97a389af809478470d257af36b848ef8a75b7a01be0894c9210e4c1384db5cc4"
 ---
 
 # Yolo
@@ -27,8 +27,9 @@ same installed docks-kit kit plugin (`docks-kit-omp`):
   Delegated decisions section owns each question that the grant of this run
   answers in them.
 
-Run the helper as `docks-kit plan` from the target
-repository root. Before the first write of the run, run `docks-kit --version`
+Run the helper as `docks-kit plan` from the target repository root, through one
+launcher for the whole run, as the contract's Helper commands and output says.
+Before the first write of the run, run `docks-kit --version`
 and `git --version`; these checks cover every plan of the run. When docks-kit
 is older than 0.33.34, whose `review-inputs`, `round-comment`, and `record`
 commands build and post each review round and its record comment, stop and tell

@@ -1099,6 +1099,49 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  // A gated plan whose body the disposition gate refuses gets no plan round: the round would pass a body that `record`
+  // and `dispositions` refuse later (#460).
+  it(
+    "refuses a plan round of a gated body that the gate refuses",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan(
+        body()
+          .replace("Fix the parser.", "Fix the parser.\n\nCloses #42")
+          .replace("| Records round-trip |", "| Records round-trip `1 1 0 0 1` |"),
+      );
+      refuse(
+        planInputsFor(context, number, REVIEW_TARGET),
+        `${REFUSED}the disposition gate refuses this body: plan #${number} holds Steps row 1, whose Done when holds a code span that is no row ID: \`1 1 0 0 1\``,
+      );
+      expect(inputsFolders(context)).toEqual([]);
+      expect(context.git("for-each-ref", "refs/docks-review"), "no round ref").toBe("");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The gate meets only a gated body. An ungated body that the strict reader refuses, and a published body whose
+  // sections cannot be read, keep their plan round, as before the gate check (#460).
+  it.each([
+    {
+      label: "an ungated body that the gate refuses",
+      text: body().replace("| Records round-trip |", "| Records round-trip `npm test` |"),
+    },
+    {
+      label: "a body with an unknown section heading",
+      text: `${body()}\n## Notes\n\nSide notes.\n`,
+    },
+  ])(
+    "keeps a plan round of $label",
+    ({ text }) => {
+      const context = planCliContext();
+      const number = context.stubPlan(text);
+      const folder = inputsFolder(planInputsFor(context, number, REVIEW_TARGET));
+      expect(readFileSync(join(folder, "export.md"), "utf8")).toBe(text);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it(
     "reads no default branch for a plan round",
     () => {

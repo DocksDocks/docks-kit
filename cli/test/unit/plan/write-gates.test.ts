@@ -151,6 +151,48 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan write gates", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  // A plan whose Goal closes another issue meets the disposition gate, so `edit` reads it as the gate does and refuses a
+  // Done when code span that names no row before any write (#460).
+  it(
+    "edit refuses a gated body that the gate refuses",
+    () => {
+      const { run, issue, createPlan, exported } = planCliContext();
+      const plan = createPlan("gated plan");
+      const published = issue(plan).body;
+      const file = exported(plan);
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8")
+          .replace("Fix the parser.", "Fix the parser.\n\nCloses #42")
+          .replace("| Records round-trip |", "| Records round-trip `1 1 0 0 1` |"),
+      );
+      refuse(
+        run("edit", String(plan), "--file", file),
+        `the disposition gate refuses this body: plan #${plan} holds Steps row 1, whose Done when holds a code span that is no row ID: \`1 1 0 0 1\``,
+      );
+      expect(issue(plan).body, "the refused edit writes nothing").toBe(published);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The gate cannot read the closing references of a Goal that holds an inline run of three backticks, so it never
+  // meets such a body: the edit keeps the reading that it had before the gate check, also with a strict refusal.
+  it(
+    "edit keeps the old reading of a body whose Goal the gate cannot read",
+    () => {
+      const { run, issue, createPlan, exported } = planCliContext();
+      const plan = createPlan("unreadable goal");
+      const file = exported(plan);
+      const edited = readFileSync(file, "utf8")
+        .replace("Fix the parser.", "Fix the parser; keep ``` as written.")
+        .replace("| Records round-trip |", "| Records round-trip `npm test` |");
+      writeFileSync(file, edited);
+      expectSuccess(run("edit", String(plan), "--file", file), "edit of an unreadable Goal");
+      expect(issue(plan).body).toContain("Fix the parser; keep ``` as written.");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it(
     "a failed remote edit keeps the export valid, so a retry with the same file succeeds (#78)",
     () => {
