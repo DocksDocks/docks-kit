@@ -51,9 +51,9 @@
     "check": "bun run --parallel lint check:types check:sdk check:unused format:check check:generated test"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.1.7",
-    "@effect/platform-node-shared": "4.1.7",
-    "effect": "4.1.7",
+    "@effect/platform-bun": "4.2.1",
+    "@effect/platform-node-shared": "4.2.1",
+    "effect": "4.2.1",
     "yaml": "2.9.1"
   },
   "devDependencies": {
