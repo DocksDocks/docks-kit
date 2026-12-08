@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-08 - docks-kit 0.34.2: The kit verifies omp 19.4.9 and runs on Effect 4.2.1
+
+### Changed
+
+- The omp floor and verified pin move from 19.4.5 to 19.4.9. `docks-kit toolchain check` now reports an omp older than
+  19.4.9 as below the floor; run `omp update` to upgrade.
+- The CLI and the `talk` extension run on Effect 4.2.1.
+- The ci-speed skill cites the type-aware backend lookup of Oxlint 1.97.0.
+
 ## 2026-12-08 - docks-kit 0.34.1: The skills route each rule to the first check that can hold it, and reviews start after green checks
 
 ### Changed

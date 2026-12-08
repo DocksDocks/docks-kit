@@ -5,7 +5,7 @@
     "curl":   { "kind": "check", "note": "installer transport for the Bun bootstrap on every host (install.sh on POSIX, install.ps1 on Windows); probed only when Bun is missing" },
     "git":    { "kind": "check", "note": "omp plugin marketplaces (omp clones them) + kit checkout updates" },
     "npm":    { "kind": "check", "note": "npm-global installer; `docks-kit update` uses it for an npm-installed kit" },
-    "omp":    { "kind": "check", "floor": "19.4.5", "verified": "19.4.5",
+    "omp":    { "kind": "check", "floor": "19.4.9", "verified": "19.4.9",
                 "upstream": { "github": "can1357/oh-my-pi", "tagPrefix": "v" },
                 "note": "Oh My Pi harness (https://github.com/can1357/oh-my-pi); upstream-owned. It updates through `omp update` or through the external manager that owns the install (for example Tern), and sync never installs or upgrades it. 19.4.5 is the current floor and verified pin: on 2026-12-06, the v19.4.5 release binary, whose SHA-256 matched the recorded digest, loaded every setting of SoT/.omp/config.yml with its SoT value and passed the qualify rules, discovery, and smoke checks; its SDK gave each recorded approval decision, and its bundled catalog lists each of the 12 non-web model selectors of `modelRoles` and `retry.fallbackChains` with its level. Sync needs the CLI only for the marketplace and plugin passes; the file deploys proceed without it" },
     "bun":    { "kind": "managed", "policy": "present", "floor": "1.4.5", "verified": "1.4.5", "pinnable": true,
