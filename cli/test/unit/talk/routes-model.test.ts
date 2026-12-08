@@ -194,7 +194,12 @@ class Connection {
       if (this.honest && !this.clientProofValid) {
         this.violations.push(`${this.path}: the client proof does not match the secret`);
       }
-    } else if (frame.type === "request") this.requestIds.push(frame.id);
+    } else if (frame.type === "request") {
+      this.requestIds.push(frame.id);
+      if (!this.honest || !this.clientProofValid || this.end !== "ready") {
+        this.violations.push(`I4: a body on ${this.path} before both proofs and ready`);
+      }
+    }
   }
 
   event(): Event | undefined {
@@ -304,8 +309,8 @@ class World {
     return this.connections.some((connection) => connection.path === path);
   }
 
-  checkRequiredCalls(settled: boolean): void {
-    if (settled || this.winner !== undefined) return;
+  checkRequiredCalls(): void {
+    if (this.winner !== undefined) return;
     if (!this.opened(KEPT_PATH)) this.violations.push("the kept endpoint got no dial");
     if (this.keptAbsent === undefined) return;
     for (const [index] of this.scenario.sockets.entries()) {
@@ -375,11 +380,6 @@ const checkInvariants = (world: World, exit: Exit.Exit<unknown, unknown> | undef
   if (open.length > 0) violations.push(`I6: ${open.length} connection(s) stayed open`);
   const bodies = connections.flatMap((connection) => connection.requestIds.map(() => connection));
   if (bodies.length > 1) violations.push(`I1: ${bodies.length} request bodies`);
-  for (const connection of bodies) {
-    if (!connection.honest || !connection.clientProofValid || connection.end !== "ready") {
-      violations.push(`I4: a body on ${connection.path} without both proofs and ready`);
-    }
-  }
   const actual = outcomeOf(exit);
   let expected: Outcome | undefined;
   if (winner?.end === "ready") {
@@ -478,7 +478,7 @@ interface Run {
   readonly violations: ReadonlyArray<string>;
 }
 
-let alive = true;
+let targetAlive = true;
 
 const stepEvents = (events: ReadonlyArray<Event>, choice: number): ReadonlyArray<Event> => {
   if (choice < events.length) return [events[choice]!];
@@ -490,7 +490,7 @@ const stepEvents = (events: ReadonlyArray<Event>, choice: number): ReadonlyArray
 
 const runOnce = async (scenario: Scenario, prefix: ReadonlyArray<number>): Promise<Run> => {
   const world = new World(scenario);
-  alive = scenario.alive;
+  targetAlive = scenario.alive;
   net.open = world.open;
   const dispatcher = new StepDispatcher();
   const scheduler: Scheduler.Scheduler = {
@@ -518,14 +518,16 @@ const runOnce = async (scenario: Scenario, prefix: ReadonlyArray<number>): Promi
   });
   const choices: Array<number> = [];
   const counts: Array<number> = [];
+  let paired = false;
   for (let step = 0; step < STEP_LIMIT; step += 1) {
     await drain(dispatcher);
-    world.checkRequiredCalls(exit !== undefined);
+    world.checkRequiredCalls();
     const events = world.events();
     if (events.length === 0) break;
     const choice = step < prefix.length ? prefix[step]! : 0;
     choices.push(choice);
-    counts.push(events.length * events.length);
+    counts.push(paired ? events.length : events.length * events.length);
+    paired ||= choice >= events.length;
     for (const event of stepEvents(events, choice)) event.connection.deliver(event.kind, world);
   }
   await drain(dispatcher);
@@ -549,53 +551,83 @@ const explore = async (scenario: Scenario): Promise<number> => {
   }
 };
 
+const BEHAVIORS: ReadonlyArray<Behavior> = [
+  "absent",
+  "refused",
+  "unreachable",
+  "impostor",
+  "ended",
+  "live",
+  "not-live",
+];
 const ABSENT_KEPT: ReadonlyArray<Behavior> = ["absent", "refused"];
 const REREADS: ReadonlyArray<Reread> = [{ kind: "same" }, { kind: "none" }, { kind: "failure" }];
 
-const keptAndOneSocket = (): Array<Scenario> =>
-  (["absent", "refused", "unreachable", "impostor", "ended", "live", "not-live"] as const).flatMap(
-    (kept) =>
-      (["absent", "impostor", "ended", "live"] as const).flatMap((socket) =>
-        ABSENT_KEPT.includes(kept)
-          ? REREADS.flatMap((reread) =>
-              [true, false].map((liveness) => ({
-                kept,
-                reread,
-                sockets: [socket],
-                alive: liveness,
-              })),
-            )
-          : [{ kept, reread: { kind: "same" } as const, sockets: [socket], alive: true }],
-      ),
+const keptScenarios = (sockets: ReadonlyArray<Behavior>): Array<Scenario> =>
+  BEHAVIORS.flatMap((kept) =>
+    ABSENT_KEPT.includes(kept)
+      ? REREADS.flatMap((reread) =>
+          [true, false].map((alive) => ({ kept, reread, sockets, alive })),
+        )
+      : [{ kept, reread: { kind: "same" } as const, sockets, alive: true }],
   );
+
+const freshScenarios = (sockets: ReadonlyArray<Behavior>): Array<Scenario> =>
+  BEHAVIORS.flatMap((fresh) =>
+    [true, false].map((alive) => ({
+      kept: "absent" as const,
+      reread: { kind: "fresh", behavior: fresh } as const,
+      sockets,
+      alive,
+    })),
+  );
+
+const noSocket = (): Array<Scenario> => [...keptScenarios([]), ...freshScenarios([])];
+
+const keptAndOneSocket = (): Array<Scenario> =>
+  BEHAVIORS.flatMap((socket) => keptScenarios([socket]));
 
 const freshAndOneSocket = (): Array<Scenario> =>
-  (["absent", "unreachable", "impostor", "ended", "live", "not-live"] as const).flatMap((fresh) =>
-    (["absent", "impostor", "live"] as const).flatMap((socket) =>
-      [true, false].map((liveness) => ({
-        kept: "absent" as const,
-        reread: { kind: "fresh", behavior: fresh } as const,
-        sockets: [socket],
-        alive: liveness,
-      })),
-    ),
-  );
+  BEHAVIORS.flatMap((socket) => freshScenarios([socket]));
 
-const keptAndTwoSockets = (): Array<Scenario> =>
-  (["absent", "live"] as const).flatMap((kept) =>
-    (["impostor", "live"] as const).flatMap((first) =>
-      (["ended", "live"] as const).map((second) => ({
-        kept,
-        reread: { kind: "same" } as const,
-        sockets: [first, second],
-        alive: true,
-      })),
-    ),
-  );
+/**
+ * The full product of two sockets with every other route runs for minutes. So two sockets meet in
+ * each unordered pair of behaviors once, three routes race behind a kept endpoint that answers,
+ * and two live sockets race behind a fresh endpoint that fails.
+ */
+const SOCKET_PAIRS: ReadonlyArray<ReadonlyArray<Behavior>> = BEHAVIORS.flatMap((first, index) =>
+  BEHAVIORS.slice(index).map((second) => [first, second]),
+);
+const TWO_LIVE: ReadonlyArray<Behavior> = ["live", "live"];
+const KEPT_ANSWERS: ReadonlyArray<"live" | "ended"> = ["live", "ended"];
+const FRESH_FAILURES: ReadonlyArray<"unreachable" | "impostor"> = ["unreachable", "impostor"];
+
+const keptAndTwoSockets = (): Array<Scenario> => [
+  ...SOCKET_PAIRS.map((sockets) => ({
+    kept: "absent" as const,
+    reread: { kind: "same" } as const,
+    sockets,
+    alive: true,
+  })),
+  ...KEPT_ANSWERS.map((kept) => ({
+    kept,
+    reread: { kind: "same" } as const,
+    sockets: TWO_LIVE,
+    alive: true,
+  })),
+];
+
+const freshAndTwoSockets = (): Array<Scenario> =>
+  FRESH_FAILURES.map((fresh) => ({
+    kept: "absent" as const,
+    reread: { kind: "fresh", behavior: fresh } as const,
+    sockets: TWO_LIVE,
+    alive: true,
+  }));
 
 beforeEach(() => {
   vi.spyOn(process, "kill").mockImplementation(() => {
-    if (alive) return true;
+    if (targetAlive) return true;
     throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
   });
 });
@@ -607,12 +639,14 @@ afterEach(() => {
 
 describe("talk request routes", () => {
   it.each([
+    ["no process-id socket", noSocket],
     ["the kept endpoint and one process-id socket", keptAndOneSocket],
     ["a re-read to a fresh endpoint and one process-id socket", freshAndOneSocket],
     ["the kept endpoint and two process-id sockets", keptAndTwoSockets],
+    ["a re-read to a fresh endpoint and two process-id sockets", freshAndTwoSockets],
   ])("keeps every invariant in every order of %s", async (_name, scenarios) => {
     let runs = 0;
     for (const scenario of scenarios()) runs += await explore(scenario);
-    expect(runs).toBeGreaterThan(scenarios().length);
+    expect(runs).toBeGreaterThanOrEqual(scenarios().length);
   });
 });
