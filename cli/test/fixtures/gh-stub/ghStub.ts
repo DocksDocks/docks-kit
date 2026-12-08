@@ -686,14 +686,16 @@ function pullRequestObject(reference: StubReference): GqlObject {
   };
 }
 
-// The merge commit of a pull request fixture, with its associated pull requests as one page.
+// The merge commit of a pull request fixture, with its associated pull requests as one page and its parent count, 2
+// unless the fixture says otherwise (a squash or rebase merge has one parent).
 function mergeCommitObject(
-  commit: { oid: string; associatedPullRequests?: Array<number> },
+  commit: { oid: string; associatedPullRequests?: Array<number>; parents?: number },
   repo: string,
 ): GqlObject {
   return {
     __typename: "Commit",
     oid: commit.oid,
+    parents: { totalCount: commit.parents ?? 2 },
     associatedPullRequests: (selection) =>
       graphqlPage(
         (commit.associatedPullRequests ?? []).map((number) =>

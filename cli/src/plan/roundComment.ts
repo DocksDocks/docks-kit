@@ -18,7 +18,7 @@ import {
   ROUND_NUMBER,
   type RepoTarget,
 } from "./records";
-import { priorReview, type ReviewKind } from "./reviews";
+import { priorReview, responseRound, trustedComments, type ReviewKind } from "./reviews";
 import {
   checkBlock,
   checkResponse,
@@ -255,13 +255,9 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       if (reviewed === undefined) return yield* refused(CHANGED);
       evidence = { kind, head: reviewed.head, tip: reviewed.tip, planCopy: blob };
     }
-    // 3. The manager response (D7).
+    // 3. The manager response (D7). From round 2, whether the round takes one depends on the final read (step 5).
     if (round === 1 && options.response !== undefined)
       return yield* refused("round 1 takes no --response");
-    if (round >= 2 && options.response === undefined)
-      return yield* refused(
-        `round ${round} needs --response with the manager response to round ${round - 1}`,
-      );
     const response =
       options.response === undefined
         ? undefined
@@ -316,6 +312,27 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       !samePlanPass(yield* attempt(() => latestPlanPass(commentSource(read))), reviewed.planPass)
     )
       return yield* refusedInWindow(CHANGED);
+    // The response to the previous round sits in this comment, or in a trusted comment of its own after that round, such
+    // as a pending or a pass response, never in both, so that no round gets two responses.
+    if (round >= 2) {
+      const trusted = trustedComments(commentSource(read));
+      const previous = priorReview(commentSource(read), kind, round - 1);
+      const own = previous === undefined ? -1 : trusted.indexOf(previous);
+      const answered =
+        own < 0
+          ? undefined
+          : trusted
+              .slice(own + 1)
+              .find((comment) => responseRound(comment.body) === String(round - 1));
+      if (answered !== undefined && options.response !== undefined)
+        return yield* refusedInWindow(
+          `plan #${number} already holds the manager response to round ${round - 1} as comment ${answered.fullDatabaseId}; post round ${round} without --response`,
+        );
+      if (answered === undefined && options.response === undefined)
+        return yield* refusedInWindow(
+          `round ${round} needs --response with the manager response to round ${round - 1}`,
+        );
+    }
     const posted = (id: string) =>
       printLine(
         `round-comment: posted ${phase} round ${round} of plan #${number} as comment ${id}; it reads ${verdict}`,

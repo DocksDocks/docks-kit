@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-import { Effect, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 import { parse as parseYaml } from "yaml";
 
 import { argumentBytes } from "./bytes";
@@ -25,10 +25,20 @@ import {
 import { DISPOSITIONS_REFUSED, escapeControls } from "./gateGit";
 import { currentRepository, ghResult, graphql, readSnapshot } from "./github";
 import { changedWhileShown, readPlanGrant, SHOWN_READ, shownChangesOf } from "./grant";
-import { printLine, refuse } from "./output";
+import { printErrorLine, printLine, refuse } from "./output";
 import { OBJECT_ID } from "./objectId";
 import { contractVersion, parseIssueNumber } from "./records";
-import { reviewDirectory } from "./repository";
+import {
+  type Landing,
+  landingLines,
+  type LandingPath,
+  parseRecord,
+  readLandingFile,
+  recordLines,
+  removeLandingFiles,
+  writeLandingFile,
+} from "./landingRecord";
+import { landingDirectory } from "./repository";
 import {
   holdsRoundHeading,
   isPendingFilingLine,
@@ -142,22 +152,26 @@ const reasonOf = (error: GateStop | PlanFailure): string =>
 
 /**
  * Run gate `number`: on success print its ok line; on the first failure, refuse with the failure line, its reason, and
- * the check's action, or `fallback`, the gate's action for a failed read or check.
+ * the check's action, or `fallback`, the gate's action for a failed read or check. Before a stop with another action
+ * than `ask the merge question`, `discard` removes the landing files: that path merges nothing before a new
+ * `land-check`, so no record of it may confirm a landing.
  */
-const runGate = <A, R>(
+const runGate = <A, R, R2>(
   number: number,
   fallback: Action,
   body: Effect.Effect<A, GateStop | PlanFailure, R>,
   ok: (value: A) => string,
+  discard: Effect.Effect<void, never, R2>,
 ) =>
   body.pipe(
-    Effect.mapError((error: GateStop | PlanFailure) =>
-      refuse(
-        `land-check: gate ${number} ${GATE_NAMES[number - 1]} failed: ${escapeControls(reasonOf(error))}; ${
-          error._tag === "GateStop" && error.action !== undefined ? error.action : fallback
-        }`,
-      ),
-    ),
+    Effect.catch((error: GateStop | PlanFailure) => {
+      const action =
+        error._tag === "GateStop" && error.action !== undefined ? error.action : fallback;
+      const refusal = refuse(
+        `land-check: gate ${number} ${GATE_NAMES[number - 1]} failed: ${escapeControls(reasonOf(error))}; ${action}`,
+      );
+      return action === ASK ? Effect.fail(refusal) : Effect.andThen(discard, Effect.fail(refusal));
+    }),
     Effect.tap((value) => printLine(`gate ${number} ${GATE_NAMES[number - 1]}: ok ${ok(value)}`)),
   );
 
@@ -524,6 +538,34 @@ function timeOf(value: unknown): number | undefined {
   return Number.isFinite(time) ? time : undefined;
 }
 
+/**
+ * Whether a job of a run got no runner: every field that GitHub's scheduler writes reads as for a job that never
+ * started, the `no-runner` record of the ci-speed reference `github-actions.md` (step 3c). A missing field or null is
+ * no such record, as the reference reads it as unverified.
+ */
+const gotNoRunner = (job: unknown): boolean =>
+  at(job, "runner_id") === 0 &&
+  at(job, "runner_name") === "" &&
+  at(job, "runner_group_id") === 0 &&
+  at(job, "runner_group_name") === "" &&
+  Array.isArray(at(job, "steps")) &&
+  list(at(job, "steps")).length === 0;
+
+/** Every job of attempt `attempt` of run `run`, from every page of the read; an incomplete list stops gate 2. */
+const attemptJobs = Effect.fn("plan.landing.attemptJobs")(function* (
+  target: Target,
+  run: string,
+  attemptNumber: number,
+) {
+  const pages = list(
+    yield* restPages(target, `actions/runs/${run}/attempts/${attemptNumber}/jobs`),
+  );
+  const jobs = pages.flatMap((page) => list(at(page, "jobs")));
+  if (at(pages[0], "total_count") !== jobs.length)
+    return yield* stop(`the jobs of attempt ${attemptNumber} of run ${run} are incomplete`);
+  return jobs;
+});
+
 /** Gate 2, `checks`: the one approved shape of check evidence (gate 2 a to j). */
 const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   options: LandCheckArguments,
@@ -598,7 +640,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   const status = statuses.find((entry) => sameName(at(entry, "context"), required.context));
   if (status !== undefined)
     return yield* stop(`the head has a commit status ${String(at(status, "context"))}`);
-  // d. The one check run of the check on the head.
+  // d. The check runs of the check on the head, complete; f picks the one of the verified attempt.
   const pages = list(
     yield* restPages(
       target,
@@ -609,32 +651,18 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   if (at(pages[0], "total_count") !== runs.length)
     return yield* stop(`the ${required.context} check runs of the head are incomplete`);
   if (runs.length === 0) return yield* stop(`the head has no ${required.context} check run`, BACK);
-  if (runs.length > 1)
-    return yield* stop(`the head has ${runs.length} ${required.context} check runs`);
-  const [checkRun] = runs;
-  const checkId = String(at(checkRun, "id"));
-  const outcome = `${String(at(checkRun, "status"))} ${String(at(checkRun, "conclusion"))}`;
-  if (outcome !== "completed success")
-    return yield* stop(`check run ${checkId} reads ${outcome}, not completed success`, BACK);
-  if (
-    at(checkRun, "app", "id") !== required.app ||
-    at(checkRun, "app", "slug") !== "github-actions"
-  )
-    return yield* stop(`check run ${checkId} comes from another app than the required one`);
-  if (!linksJob(at(checkRun, "details_url"), target, options.run, checkId))
-    return yield* stop(
-      `check run ${checkId} links another job than https://${target.host}/${target.nameWithOwner}/actions/runs/${options.run}/job/${checkId}`,
-    );
-  // e. The run and its workflow.
+  // e. The run, at the attempt of `--attempt`, its latest, and its workflow.
+  const verifiedAttempt = Number(options.attempt);
   const run = yield* restRead(target, `actions/runs/${options.run}`);
   if (at(run, "head_sha") !== options.head)
     return yield* stop(
       `run ${options.run} has head ${String(at(run, "head_sha"))}, not ${options.head}`,
       BACK,
     );
-  if (at(run, "run_attempt") !== 1)
-    return yield* stop(`run ${options.run} has attempt ${String(at(run, "run_attempt"))}, not 1`);
-  if (options.attempt !== "1") return yield* stop(`--attempt is ${options.attempt}, not 1`);
+  if (at(run, "run_attempt") !== verifiedAttempt)
+    return yield* stop(
+      `run ${options.run} has attempt ${String(at(run, "run_attempt"))}, not ${options.attempt}`,
+    );
   if (at(run, "status") !== "completed")
     return yield* stop(`run ${options.run} reads ${String(at(run, "status"))}, not completed`);
   if (at(run, "event") !== "pull_request")
@@ -643,8 +671,6 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     );
   if (!list(at(run, "pull_requests")).some((entry) => String(at(entry, "number")) === options.pr))
     return yield* stop(`run ${options.run} does not list pull request ${options.pr}`);
-  if (at(run, "check_suite_id") !== at(checkRun, "check_suite", "id"))
-    return yield* stop(`run ${options.run} is not the check suite of check run ${checkId}`);
   if (at(run, "path") !== options.workflow)
     return yield* stop(
       `run ${options.run} has path ${String(at(run, "path"))}, not ${options.workflow}`,
@@ -659,15 +685,30 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(
       `run ${options.run} has workflow_id ${String(at(run, "workflow_id"))}, not ${String(at(workflow, "id"))}`,
     );
-  // f. The jobs of attempt 1.
-  const jobPages = list(yield* restPages(target, `actions/runs/${options.run}/attempts/1/jobs`));
-  const jobs = jobPages.flatMap((page) => list(at(page, "jobs")));
-  if (at(jobPages[0], "total_count") !== jobs.length)
-    return yield* stop(`the jobs of run ${options.run} are incomplete`);
+  // f. The jobs of the verified attempt, and the one check run of the head that is its job of the check.
+  const jobs = yield* attemptJobs(target, options.run, verifiedAttempt);
+  const isCheckJob = (checkRun: unknown) => (job: unknown) =>
+    String(at(job, "id")) === String(at(checkRun, "id")) && at(job, "name") === required.context;
+  const checkRun = runs.find((entry) => jobs.some(isCheckJob(entry)));
+  if (checkRun === undefined)
+    return yield* stop(
+      `no ${required.context} check run of the head is a job of attempt ${options.attempt} of run ${options.run}`,
+    );
+  const checkId = String(at(checkRun, "id"));
+  const outcome = `${String(at(checkRun, "status"))} ${String(at(checkRun, "conclusion"))}`;
+  if (outcome !== "completed success")
+    return yield* stop(`check run ${checkId} reads ${outcome}, not completed success`, BACK);
   if (
-    !jobs.some((job) => String(at(job, "id")) === checkId && at(job, "name") === required.context)
+    at(checkRun, "app", "id") !== required.app ||
+    at(checkRun, "app", "slug") !== "github-actions"
   )
-    return yield* stop(`check run ${checkId} is no job ${required.context} of run ${options.run}`);
+    return yield* stop(`check run ${checkId} comes from another app than the required one`);
+  if (!linksJob(at(checkRun, "details_url"), target, options.run, checkId))
+    return yield* stop(
+      `check run ${checkId} links another job than https://${target.host}/${target.nameWithOwner}/actions/runs/${options.run}/job/${checkId}`,
+    );
+  if (at(run, "check_suite_id") !== at(checkRun, "check_suite", "id"))
+    return yield* stop(`run ${options.run} is not the check suite of check run ${checkId}`);
   const failedJob = jobs.find((job) => at(job, "conclusion") !== "success");
   if (failedJob !== undefined)
     return yield* stop(
@@ -686,6 +727,48 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(
       `the ${RECORD_STEP} step reads ${String(at(recordStepsOf[0], "conclusion"))}`,
     );
+  // f, earlier attempts: the evidence of an infrastructure re-run (contract, Checks and merge; `AGENTS.md`, Landing
+  // changes, and the ci-speed reference `github-actions.md`, step 3c). Each job that did not pass got no runner, or is
+  // the job of the check beside such a job of its attempt; the job that records the candidate never failed.
+  const earlierRuns: Array<{ readonly attempt: number; readonly run: unknown }> = [];
+  const earlierCheckJobs = new Set<string>();
+  for (let earlier = 1; earlier < verifiedAttempt; earlier += 1) {
+    earlierRuns.push({
+      attempt: earlier,
+      run: yield* restRead(target, `actions/runs/${options.run}/attempts/${earlier}`),
+    });
+    const earlierJobs = yield* attemptJobs(target, options.run, earlier);
+    const failed = earlierJobs.filter((job) => at(job, "conclusion") !== "success");
+    const producerWithoutRunner = failed.some(
+      (job) => at(job, "name") !== required.context && gotNoRunner(job),
+    );
+    for (const job of failed) {
+      const named = `job ${String(at(job, "id"))} ${String(at(job, "name"))} of attempt ${earlier}`;
+      if (at(job, "name") === at(recordJob, "name"))
+        return yield* stop(
+          `${named} records the candidate and reads ${String(at(job, "conclusion"))}`,
+        );
+      if (!gotNoRunner(job) && !(at(job, "name") === required.context && producerWithoutRunner))
+        return yield* stop(
+          `${named} reads ${String(at(job, "conclusion"))} without the no-runner record`,
+        );
+    }
+    for (const job of earlierJobs)
+      if (at(job, "name") === required.context) earlierCheckJobs.add(String(at(job, "id")));
+  }
+  // Every other check run of the head is the job of the check of an earlier attempt of this run.
+  for (const other of runs) {
+    if (other === checkRun) continue;
+    const otherId = String(at(other, "id"));
+    if (
+      !earlierCheckJobs.has(otherId) ||
+      !linksJob(at(other, "details_url"), target, options.run, otherId) ||
+      at(other, "check_suite", "id") !== at(run, "check_suite_id")
+    )
+      return yield* stop(
+        `check run ${otherId} is no ${required.context} job of an earlier attempt of run ${options.run}`,
+      );
+  }
   // g. The log of that job and the test merge commit.
   const recordJobId = String(at(recordJob, "id"));
   const log = yield* ghRead(
@@ -761,6 +844,14 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   const actor = String(at(ready, "actor", "login"));
   if (at(run, "actor", "login") !== actor || at(run, "triggering_actor", "login") !== actor)
     return yield* stop(`the ready actor ${actor} did not start run ${options.run}`);
+  for (const earlier of earlierRuns)
+    if (
+      at(earlier.run, "actor", "login") !== actor ||
+      at(earlier.run, "triggering_actor", "login") !== actor
+    )
+      return yield* stop(
+        `the ready actor ${actor} did not start attempt ${earlier.attempt} of run ${options.run}`,
+      );
   const access = yield* restRead(target, `collaborators/${actor}/permission`);
   if (at(access, "user", "permissions", "push") !== true)
     return yield* stop(`the ready actor ${actor} has no push access`);
@@ -1238,21 +1329,48 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
   if (!recovered.ok) return yield* refusedArguments(recovered.cause);
   const byteOptions = landCheckArguments(recovered.value);
   if (typeof byteOptions === "string") return yield* refusedArguments(byteOptions);
-  // As `export`: the review directory exists, and no record of an earlier call survives.
+  // As `export`: the landing folder exists, and no landing file of an earlier call survives.
   const files = yield* PlanFiles;
-  const record = yield* Effect.gen(function* () {
-    const directory = yield* reviewDirectory();
-    yield* files.ensurePrivateDirectory(Buffer.from(directory, "latin1"));
-    const file = Buffer.from(path.join(directory, `land-${options.pr}.record`), "latin1");
-    yield* files.remove(file);
-    return file;
+  const directory = yield* Effect.gen(function* () {
+    const folder = yield* landingDirectory();
+    yield* files.ensurePrivateDirectory(Buffer.from(folder, "latin1"));
+    yield* removeLandingFiles(folder, options.pr);
+    return folder;
   }).pipe(Effect.mapError((error) => refusedArguments(error.message)));
+  // The record of `land-confirm`: what gate 1 read, the reviewed head and base, and the merge path that it proves.
+  const writeRecord = (target: Target, defaultBranch: string, landingPath: LandingPath) =>
+    writeLandingFile(
+      directory,
+      options.pr,
+      "record",
+      recordLines({
+        ...target,
+        defaultBranch,
+        pr: options.pr,
+        head: options.head,
+        base: options.base,
+        path: landingPath,
+      }),
+    );
+  const discard = removeLandingFiles(directory, options.pr).pipe(
+    Effect.catch((error) =>
+      printErrorLine(`land-check: cannot remove the record: ${escapeControls(error.message)}`),
+    ),
+  );
   const branch = yield* runGate(
     1,
     BLOCK,
-    branchGate(options),
+    // The record of the question path is the last check of gate 1, so the ok line of gate 1 means that it exists.
+    branchGate(options).pipe(
+      Effect.tap((value) =>
+        writeRecord(value.target, value.defaultBranch, "question").pipe(
+          Effect.mapError((error) => stop(`cannot write the record: ${error.message}`, ASK)),
+        ),
+      ),
+    ),
     (value) =>
       `${value.branch} pull request ${options.pr} head ${options.head} base ${options.base}`,
+    discard,
   );
   const { target, defaultBranch, url } = branch;
   const checks = yield* runGate(
@@ -1260,7 +1378,8 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
     ASK,
     checksGate(options, target, defaultBranch, url),
     (value) =>
-      `run ${options.run} attempt 1 ${value.required.context} test merge ${value.testMerge} mergeStateStatus CLEAN`,
+      `run ${options.run} attempt ${options.attempt} ${value.required.context} test merge ${value.testMerge} mergeStateStatus CLEAN`,
+    discard,
   );
   const { required } = checks;
   yield* runGate(
@@ -1268,6 +1387,7 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
     ASK,
     checklistGate(options, byteOptions.checklist, url, branch.body),
     (count) => `${count} items ticked`,
+    discard,
   );
   yield* runGate(
     4,
@@ -1285,6 +1405,7 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
         return yield* stop(`the rule of ruleset ${String(again.ruleset)} is not strict`);
     }),
     () => `${required.context} strict in ruleset ${String(required.ruleset)}`,
+    discard,
   );
   yield* runGate(
     5,
@@ -1299,6 +1420,7 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
         );
     }),
     () => `${String(required.ruleset)} active, bypass never`,
+    discard,
   );
   const dispositionsResult = yield* runGate(
     6,
@@ -1309,28 +1431,18 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
       target,
     ),
     (value) => value.line,
+    discard,
   );
   yield* runGate(
     7,
     ASK,
     targetGate(options, target, url, defaultBranch),
     () => `head ${options.head} base ${options.base} on ${defaultBranch}`,
+    discard,
   );
-  yield* runGate(8, ENDED, grantGate(options, dispositionsResult.digest), (line) => line);
-  // The record of `land-confirm`, by byte path, readable by the owner only.
-  const lines = [
-    `host ${target.host}`,
-    `repository ${target.nameWithOwner}`,
-    `default ${defaultBranch}`,
-    `pull request ${options.pr}`,
-    `head ${options.head}`,
-    `base ${options.base}`,
-    "",
-  ].join("\n");
-  yield* Effect.gen(function* () {
-    yield* files.writeFile(record, lines, 0o600);
-    yield* files.chmod(record, 0o600);
-  }).pipe(
+  yield* runGate(8, ENDED, grantGate(options, dispositionsResult.digest), (line) => line, discard);
+  // After every gate, the record proves the merge without the question.
+  yield* writeRecord(target, defaultBranch, "unattended").pipe(
     Effect.mapError((error) =>
       refuse(`land-check: cannot write the record: ${escapeControls(error.message)}; ${ASK}`),
     ),
@@ -1340,29 +1452,29 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
   );
 });
 
-/** The record that `land-check` wrote: its host, repository, and default branch. */
-const readRecord = Effect.fn("plan.landing.readRecord")(function* (
-  pr: string,
-  head: string,
-  base: string,
-) {
-  const missing = refuse(
-    `land-confirm: no land-check record for pull request #${pr} with head ${head} and base ${base}; ${DEVIATION}`,
+/** The refusal of `land-confirm` when the landing folder holds no record of the pull request, head, and base. */
+const missingRecord = (landing: Landing) =>
+  refuse(
+    `land-confirm: no land-check record for pull request #${landing.pr} with head ${landing.head} and base ${landing.base}; ${DEVIATION}`,
   );
-  const files = yield* PlanFiles;
-  const directory = yield* reviewDirectory().pipe(Effect.mapError(() => missing));
-  const bytes = yield* files
-    .readBytes(Buffer.from(path.join(directory, `land-${pr}.record`), "latin1"))
-    .pipe(Effect.mapError(() => missing));
-  if (bytes === undefined) return yield* missing;
-  const match =
-    /^host ([^\s/]+)\nrepository ([^\s/]+\/[^\s/]+)\ndefault ([A-Za-z0-9._/-]+)\npull request ([0-9]+)\nhead ([0-9a-f]+)\nbase ([0-9a-f]+)\n$/.exec(
-      bytes.toString("utf8"),
-    );
-  if (match === null || match[4] !== pr || match[5] !== head || match[6] !== base)
-    return yield* missing;
-  const [owner, name] = match[2].split("/");
-  return { host: match[1], nameWithOwner: match[2], owner, name, defaultBranch: match[3] };
+
+/** The record that `land-check` wrote for the pull request, head, and base of `landing` in the landing folder. */
+const readRecord = Effect.fn("plan.landing.readRecord")(function* (
+  directory: string,
+  landing: Landing,
+) {
+  const content = yield* readLandingFile(directory, landing.pr, "record").pipe(
+    Effect.mapError(() => missingRecord(landing)),
+  );
+  const record = content === undefined ? undefined : parseRecord(content);
+  if (
+    record === undefined ||
+    record.pr !== landing.pr ||
+    record.head !== landing.head ||
+    record.base !== landing.base
+  )
+    return yield* missingRecord(landing);
+  return record;
 });
 
 const CONFIRM_NAMES = ["merged", "merged-event", "on-default", "parents"] as const;
@@ -1378,16 +1490,65 @@ const runCheck = <A, R>(number: number, body: Effect.Effect<A, GateStop | PlanFa
     Effect.tap(() => printLine(`check ${number} ${CONFIRM_NAMES[number - 1]}: ok`)),
   );
 
+/**
+ * The deviation mark of a `land-confirm` refusal: the landing and the refusal line, so that `archive` refuses the pull
+ * request until the user resolves the deviation. A mark that cannot be written is reported before the refusal.
+ */
+const markDeviation = (
+  located: Result.Result<string, PlanFailure>,
+  landing: Landing,
+  refusal: string,
+) =>
+  Effect.gen(function* () {
+    if (located._tag === "Failure") return yield* located.failure;
+    yield* (yield* PlanFiles).ensurePrivateDirectory(Buffer.from(located.success, "latin1"));
+    yield* writeLandingFile(located.success, landing.pr, "deviation", [
+      ...landingLines(landing),
+      refusal,
+    ]);
+  }).pipe(
+    Effect.catch((error) =>
+      printErrorLine(
+        `land-confirm: cannot write the deviation mark: ${escapeControls(error.message)}`,
+      ),
+    ),
+  );
+
 export const landConfirm = Effect.fn("plan.landConfirm")(function* (args: ReadonlyArray<string>) {
   yield* (yield* PlanProcess).setDeadline(LANDING_READ_DEADLINE_MS);
   const flags = readFlags(args, LAND_CONFIRM_FLAGS);
   if (typeof flags === "string")
     return yield* refuse(`land-confirm: refused: ${escapeControls(flags)}; ${DEVIATION}`);
-  const pr = flags.get("--pr") ?? "";
-  const merge = flags.get("--merge") ?? "";
-  const base = flags.get("--base") ?? "";
-  const head = flags.get("--head") ?? "";
-  const record = yield* readRecord(pr, head, base);
+  const landing: Landing = {
+    pr: flags.get("--pr") ?? "",
+    merge: flags.get("--merge") ?? "",
+    base: flags.get("--base") ?? "",
+    head: flags.get("--head") ?? "",
+  };
+  const located = yield* Effect.result(landingDirectory());
+  // Each refusal after the flags, a missing record included, leaves the deviation mark before it ends the command.
+  const { directory, record } = yield* Effect.gen(function* () {
+    if (located._tag === "Failure") return yield* missingRecord(landing);
+    return { directory: located.success, record: yield* confirmLanding(located.success, landing) };
+  }).pipe(Effect.tapError((refusal) => markDeviation(located, landing, refusal.message)));
+  // A failed write of the confirmation is local, not a landing deviation: a rerun, which only reads GitHub, writes it.
+  yield* writeLandingFile(directory, landing.pr, "confirmed", landingLines(landing)).pipe(
+    Effect.mapError((error) =>
+      refuse(
+        `land-confirm: the landing holds, but the confirmation cannot be written: ${escapeControls(error.message)}; run land-confirm again before archive`,
+      ),
+    ),
+  );
+  yield* printLine(`land-confirm: the landing holds (${record.path} path)`);
+});
+
+/** The four landing checks of `landing` against its record (contract, Merge without the question). */
+const confirmLanding = Effect.fn("plan.landing.confirmLanding")(function* (
+  directory: string,
+  landing: Landing,
+) {
+  const { pr, merge, base, head } = landing;
+  const record = yield* readRecord(directory, landing);
   const target: Target = record;
   yield* runCheck(
     1,
@@ -1459,5 +1620,5 @@ export const landConfirm = Effect.fn("plan.landConfirm")(function* (args: Readon
         return yield* stop(`${merge} has parents ${parents.join(" ")}, not ${base} ${head}`);
     }),
   );
-  yield* printLine("land-confirm: the landing holds");
+  return record;
 });

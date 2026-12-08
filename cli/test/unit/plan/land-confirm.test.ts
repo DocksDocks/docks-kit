@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
@@ -86,8 +86,8 @@ function landedResponses(): Responses {
   };
 }
 
-// The record that land-check writes after gate 8.
-function recordText(base = BASE): string {
+// The record that land-check writes: after gate 1 with the path `question`, after gate 8 with `unattended`.
+function recordText(base = BASE, path: "question" | "unattended" = "unattended"): string {
   return [
     `host ${HOST}`,
     `repository ${NWO}`,
@@ -95,17 +95,45 @@ function recordText(base = BASE): string {
     `pull request ${PR}`,
     `head ${HEAD}`,
     `base ${base}`,
+    `path ${path}`,
     "",
   ].join("\n");
 }
 
+// The landing folder of the scratch repository: the `docks-review` folder of its common git folder.
+const landingFolder = (context: PlanCliContext): string =>
+  join(context.scratch, ".git", "docks-review");
+
 function writeRecord(context: PlanCliContext, text: string): void {
-  const folder = join(context.scratch, ".git", "docks-review");
+  const folder = landingFolder(context);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   writeFileSync(join(folder, `land-${PR}.record`), text, { mode: 0o600 });
 }
 
-function landConfirm(context: PlanCliContext, responses: Responses): PlanResult {
+// The text of the landing file `land-<pr>.<suffix>`, or undefined when it does not exist.
+function landingFile(
+  context: PlanCliContext,
+  suffix: "confirmed" | "deviation",
+): string | undefined {
+  const file = join(landingFolder(context), `land-${PR}.${suffix}`);
+  return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+}
+
+// The four lines of a confirmation, which a deviation mark also starts with.
+const LANDING_LINES = [`pull request ${PR}`, `merge ${MERGE}`, `head ${HEAD}`, `base ${BASE}`];
+const CONFIRMATION = `${LANDING_LINES.join("\n")}\n`;
+
+// A refusal of land-confirm: no confirmation, and a deviation mark of the four lines and the refusal line.
+function expectMark(context: PlanCliContext, result: PlanResult): void {
+  expect(landingFile(context, "confirmed"), "no confirmation").toBeUndefined();
+  expect(landingFile(context, "deviation")).toBe(`${LANDING_LINES.join("\n")}\n${result.stderr}`);
+}
+
+function landConfirm(
+  context: PlanCliContext,
+  responses: Responses,
+  cwd: string = context.scratch,
+): PlanResult {
   const replies = [responses.merged, responses.mergedEvent, responses.compare, responses.commit];
   context.updateState((state) => {
     const recorded: NonNullable<StubState["recorded"]> = READS.map((args, index) => ({
@@ -116,7 +144,7 @@ function landConfirm(context: PlanCliContext, responses: Responses): PlanResult 
   });
   // As land-check: Git finds the scratch repository, never a repository that the caller's environment names.
   return context.runWithEnv(
-    {},
+    { cwd },
     "land-confirm",
     "--pr",
     String(PR),
@@ -163,9 +191,47 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
       expect(result.status, result.stderr).toBe(0);
       expect(result.stderr).toBe("");
       expect(result.stdout).toBe(
-        [...CHECK_LINES, "land-confirm: the landing holds", ""].join("\n"),
+        [...CHECK_LINES, "land-confirm: the landing holds (unattended path)", ""].join("\n"),
       );
       expect(context.loadState().calls).toStrictEqual(READS);
+      expect(landingFile(context, "confirmed")).toBe(CONFIRMATION);
+      expect(statSync(join(landingFolder(context), `land-${PR}.confirmed`)).mode & 0o777).toBe(
+        0o600,
+      );
+      expect(landingFile(context, "deviation"), "no deviation mark").toBeUndefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "confirms the question path",
+    () => {
+      const context = planCliContext();
+      writeRecord(context, recordText(BASE, "question"));
+      const result = landConfirm(context, landedResponses());
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe(
+        [...CHECK_LINES, "land-confirm: the landing holds (question path)", ""].join("\n"),
+      );
+      expect(landingFile(context, "confirmed")).toBe(CONFIRMATION);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "finds the record from a linked worktree",
+    () => {
+      const context = planCliContext();
+      writeRecord(context, recordText());
+      // Another checkout of the same repository: its own git folder, the common folder of the scratch repository.
+      const linked = join(context.scratch, "linked");
+      context.git("worktree", "add", "--quiet", "--detach", linked);
+      const result = landConfirm(context, landedResponses(), linked);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe(
+        [...CHECK_LINES, "land-confirm: the landing holds (unattended path)", ""].join("\n"),
+      );
+      expect(landingFile(context, "confirmed")).toBe(CONFIRMATION);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -242,7 +308,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
       writeRecord(context, recordText());
       const responses = landedResponses();
       const reason = arrange(responses);
-      expectFailure(landConfirm(context, responses), check, name, reason);
+      const result = landConfirm(context, responses);
+      expectFailure(result, check, name, reason);
+      expectMark(context, result);
       expectNoMerge(context);
     },
     SPAWN_TIMEOUT_MS,
@@ -275,6 +343,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
       expect(result.stdout).toBe("");
       expect(result.stderr).toBe(NO_RECORD);
       expect(context.loadState().calls).toStrictEqual([]);
+      expectMark(context, result);
     },
     SPAWN_TIMEOUT_MS,
   );

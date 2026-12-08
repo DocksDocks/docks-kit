@@ -1396,12 +1396,18 @@ export interface MergedPullRequest {
    * associates with this pull request. An indirect merge, through a direct push or another pull request, does not.
    */
   readonly landedByItself: boolean;
+  /** The pull request's own merge commit and its parent count: 2 for a merge commit, 1 for a squash or a rebase. */
+  readonly mergeCommit: { readonly oid: string; readonly parents: number } | null;
 }
 
 const MergeFields = Schema.Struct({
   headRefOid: Schema.String,
   mergeCommit: Schema.NullOr(
-    Schema.Struct({ oid: Schema.NonEmptyString, associatedPullRequests: Schema.Unknown }),
+    Schema.Struct({
+      oid: Schema.NonEmptyString,
+      parents: Schema.Struct({ totalCount: Schema.Number }),
+      associatedPullRequests: Schema.Unknown,
+    }),
   ),
 });
 const decodeMerge = malformed(MergeFields, "pull request");
@@ -1431,7 +1437,7 @@ export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
       "",
       after,
     );
-  const query = `query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$pr){url merged mergedAt baseRefName body headRefOid mergeCommit{oid associatedPullRequests(first:100){${PULL_REQUEST_CONNECTION}}} ${references(false)}}}}`;
+  const query = `query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$pr){url merged mergedAt baseRefName body headRefOid mergeCommit{oid parents{totalCount} associatedPullRequests(first:100){${PULL_REQUEST_CONNECTION}}} ${references(false)}}}}`;
   const rawRepo = field(yield* graphql(query, { pr: number }), "repository");
   const repo = yield* decodePullRequest(rawRepo);
   const { pullRequest } = repo;
@@ -1471,6 +1477,10 @@ export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
         issue.number === planNumber && issue.repository.nameWithOwner === repo.nameWithOwner,
     ),
     landedByItself,
+    mergeCommit:
+      mergeCommit === null
+        ? null
+        : { oid: mergeCommit.oid, parents: mergeCommit.parents.totalCount },
   };
   return read;
 });

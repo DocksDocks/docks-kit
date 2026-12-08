@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-07"
-  content_hash: "1609ad3ec4f93e6680d31676e3db9e55eff3e4bd60dbfc2e58beef5a565b760c"
+  updated: "2026-12-08"
+  content_hash: "6cf162623d3aa1c263ff0addc60860ffaed72dac47b5a721ce71c6d55ceef762"
 ---
 
 # Ultra-yolo
@@ -34,7 +34,9 @@ and `land-confirm` commands need docks-kit 0.33.18 or later, and the
 `review-inputs` and `round-comment` commands need 0.33.20 or later, and a code
 filing before round 3 needs 0.33.28 or later, and the gate takes the Steps edits
 that need no plan-review round from 0.33.29 on, and the `record` command and the
-plan diff of `review-inputs` need 0.33.32 or later, so this run needs 0.33.32 or
+plan diff of `review-inputs` need 0.33.32 or later, and the landing record of
+both merge paths, gate 2 on a re-run attempt, and a round after a posted
+response need 0.33.34 or later, so this run needs 0.33.34 or
 later; `docks-kit update` installs it. If these files are missing, stop and name
 the missing docks-kit kit plugin.
 
@@ -99,7 +101,7 @@ with evidence against the finding itself, never because fixes failed.
    the user invokes the run again with that host.
 2. Read the files above. Run `docks-kit --version` and `git --version` before
    any `new` and any Startup write; these checks cover every plan of the run.
-   When docks-kit is older than 0.33.32, stop before any write and tell the
+   When docks-kit is older than 0.33.34, stop before any write and tell the
    user to run `docks-kit update`; when Git is older than 2.45, stop before
    any write and tell the user to upgrade Git.
    Then run the hash command check of the contract's Startup, and stop
@@ -239,7 +241,7 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    and `--include`. Read the status line, and act as its status table says.
 3. After a 200, run `docks-kit plan land-confirm --pr <pr> --merge <merge-commit> --base <reviewed-base> --head <reviewed-head>`
    before any later step, with the `sha` of the merge response. Continue only
-   on exit 0 after `land-confirm: the landing holds`; any other result is a
+   on exit 0 after `land-confirm: the landing holds (unattended path)`; any other result is a
    landing deviation: report it in the run summary and the final report, and
    run no later step.
 4. When `land-check` exits 1, act on the action that its last line names, as
@@ -247,7 +249,15 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    question after the ordinary landing gates pass again. Its `Merge now`
    option names only the local teardown and `git branch -d <branch>`. After a
    fresh `Merge now` and, for a gated plan, its gate 6, merge with the guarded
-   merge of the contract's Checks and merge.
+   merge of the contract's Checks and merge. When `land-check` printed
+   `gate 1 branch: ok` for the reviewed head and base, wait until
+   `gh pr view <pr-url> --json state` reads `MERGED`, take the `oid` of
+   `gh pr view <pr-url> --json mergeCommit`, and read its parents first with
+   `gh api --hostname <host> repos/<owner>/<repo>/commits/<oid>`. When it has
+   two parents, run `docks-kit plan land-confirm --pr <pr> --merge <oid> --base <reviewed-base> --head <reviewed-head>`
+   and continue only on exit 0 after `land-confirm: the landing holds` with
+   either path; any other result is a landing deviation, as step 3 says. A
+   one-parent squash or rebase landing runs no `land-confirm`.
 5. After the merge, follow yolo Landing step 9 for the steps after the merge,
    the archive, and the parent row, with the filing check on the parent before
    the first parent write. Run the contract's Teardown for this run:

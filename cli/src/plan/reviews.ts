@@ -395,9 +395,10 @@ const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
 const RECORD_DISCOVERY = /(?:^|[\n\r\u2028\u2029\u0085])(?:Plan pass:|Landing:)/;
 // A manager response: its raw body starts with exactly `#### Manager response to round <n>`, `<n>` a positive decimal
 // with no leading zero, then LF, CRLF, or the end of the body. Its round, or undefined for another comment;
-// `completionResponse` and record discovery use this one matcher, and only a record candidate is split into lines.
+// `completionResponse`, record discovery, and `round-comment` use this one matcher, and only a record candidate is
+// split into lines.
 const RESPONSE_HEADING = /^#### Manager response to round ([1-9][0-9]*)(?:\r?\n|$)/;
-const responseRound = (body: string): string | undefined => RESPONSE_HEADING.exec(body)?.[1];
+export const responseRound = (body: string): string | undefined => RESPONSE_HEADING.exec(body)?.[1];
 
 /**
  * Whether a line of `body` (at CRLF, LF, or a bare CR) is a review round heading in the grammar of `parseReviewComment`,
@@ -492,19 +493,20 @@ export function blockHiddenExample(text: string): HiddenExample | undefined {
 
 /**
  * The index of the receipt of review round `round` in its comment `text`: the last non-blank line before the first
- * unmasked heading line `#### Manager response to round <round - 1>` from round 2 on, else the last non-blank line.
- * Undefined when that line is no evidence line or round 2 or later has no such heading.
+ * unmasked heading line `#### Manager response to round <round - 1>` from round 2 on, else the last non-blank line. A
+ * round of 2 or later without that heading, whose response to the previous round was posted as its own comment, reads
+ * as round 1. Undefined when that line is no evidence line.
  */
 export function receiptIndex(text: string, round: number): number | undefined {
   const lines = textLines(text);
   const fenced = fencedLines(lines);
-  let end = lines.length;
-  if (round >= 2) {
-    end = lines.findIndex(
-      (line, index) => !fenced[index] && line === `#### Manager response to round ${round - 1}`,
-    );
-    if (end < 0) return undefined;
-  }
+  const heading =
+    round >= 2
+      ? lines.findIndex(
+          (line, index) => !fenced[index] && line === `#### Manager response to round ${round - 1}`,
+        )
+      : -1;
+  const end = heading < 0 ? lines.length : heading;
   let last = end - 1;
   while (last >= 0 && isBlank(lines[last])) last -= 1;
   if (last < 0) return undefined;

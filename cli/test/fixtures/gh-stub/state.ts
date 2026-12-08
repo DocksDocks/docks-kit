@@ -107,8 +107,11 @@ export type StubPullRequest = {
   closingIssuesReferences?: Array<number>;
   /** The head commit; `head<number>` when unset. */
   headRefOid?: string;
-  /** The merge commit and the pull request numbers that GitHub associates with it; null when unset. */
-  mergeCommit?: { oid: string; associatedPullRequests?: Array<number> } | null;
+  /**
+   * The merge commit, the pull request numbers that GitHub associates with it, and its parent count (2 when unset);
+   * null when unset.
+   */
+  mergeCommit?: { oid: string; associatedPullRequests?: Array<number>; parents?: number } | null;
 };
 
 export type StubCommit = {

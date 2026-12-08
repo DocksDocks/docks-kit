@@ -137,12 +137,13 @@ const LINKED_ISSUES_READ = [
   "-F",
   `pr=${PR}`,
 ];
-const JOB_LOG = [
+// The log read of job `id`, the job with the `Record the candidate` step.
+const jobLogRead = (id: number): Array<string> => [
   "api",
   "--hostname",
   HOST,
   "--allow-escape-sequences",
-  `repos/${NWO}/actions/jobs/${REQUEST_JOB}/logs`,
+  `repos/${NWO}/actions/jobs/${id}/logs`,
 ];
 
 type Reply = { readonly stdout?: string; readonly stderr?: string; readonly status?: number };
@@ -414,22 +415,99 @@ const step = (name: string, number: number): unknown => ({
   number,
 });
 
-function job(id: number, name: string, steps: ReadonlyArray<unknown>, conclusion = "success") {
-  return { id, run_id: RUN, run_attempt: 1, name, status: "completed", conclusion, steps };
+// The runner fields of a job that a runner ran, and those of a job that got no runner: the `no-runner` record of the
+// ci-speed reference, as GitHub wrote it for `portable (macos-26)` in attempt 1 of run 47919335347.
+const RAN = {
+  runner_id: 1_000_007_002,
+  runner_name: "GitHub Actions 1000007002",
+  runner_group_id: 2,
+  runner_group_name: "GitHub Actions",
+};
+const NO_RUNNER = { runner_id: 0, runner_name: "", runner_group_id: 0, runner_group_name: "" };
+
+// A job of the run; a case can change any of its fields.
+function job(
+  id: number,
+  name: string,
+  steps: ReadonlyArray<unknown>,
+  conclusion = "success",
+  attempt = 1,
+  runner: Readonly<Record<string, unknown>> = RAN,
+): Record<string, unknown> {
+  return {
+    id,
+    run_id: RUN,
+    run_attempt: attempt,
+    name,
+    status: "completed",
+    conclusion,
+    steps,
+    ...runner,
+  };
 }
 
+const REQUEST_STEPS = [
+  step("Set up job", 1),
+  step("Confirm maintainer access", 2),
+  step("Record the candidate", 3),
+  step("Complete job", 4),
+];
+const CHECK_STEPS = [step("Set up job", 1), step("Complete job", 2)];
+
+// One page of the job list `all`, which counts `total` jobs.
+const jobPage = (all: ReadonlyArray<unknown>, total = all.length): unknown => [
+  { total_count: total, jobs: all },
+];
+
 function jobs(...extra: ReadonlyArray<unknown>): unknown {
-  const all = [
-    job(REQUEST_JOB, "request", [
-      step("Set up job", 1),
-      step("Confirm maintainer access", 2),
-      step("Record the candidate", 3),
-      step("Complete job", 4),
-    ]),
-    job(CHECK_JOB, CHECK, [step("Set up job", 1), step("Complete job", 2)]),
+  return jobPage([
+    job(REQUEST_JOB, "request", REQUEST_STEPS),
+    job(CHECK_JOB, CHECK, CHECK_STEPS),
     ...extra,
-  ];
-  return [{ total_count: all.length, jobs: all }];
+  ]);
+}
+
+// The jobs of attempt 2 of the re-run, each with a new ID, and its `Full CI` job, whose check run is the required one.
+const RERUN_REQUEST_JOB = 210;
+const RERUN_CHECK_JOB = 211;
+const PORTABLE_JOB = 202;
+const PORTABLE = "portable (macos-26)";
+
+// Attempt 1 of the re-run, as T2 of plan #456 read it on run 47919335347: `request` passed, `portable (macos-26)` got
+// no runner and was cancelled, and the `Full CI` aggregate failed on its runner from that result. A case changes it.
+interface FirstAttempt {
+  run: Record<string, unknown>;
+  jobs: Array<Record<string, unknown>>;
+  total?: number;
+}
+
+const RERUN_FLAGS: Readonly<Record<string, string>> = { "--attempt": "2" };
+
+// Make the evidence of `land` an infrastructure re-run whose attempt 2 passed every job, after `change` of attempt 1.
+function reRun(land: Landing, change: (first: FirstAttempt) => void = () => undefined): void {
+  const first: FirstAttempt = {
+    run: workflowRun(),
+    jobs: [
+      job(REQUEST_JOB, "request", REQUEST_STEPS),
+      job(PORTABLE_JOB, PORTABLE, [], "cancelled", 1, NO_RUNNER),
+      job(CHECK_JOB, CHECK, CHECK_STEPS.concat(step("Check the results", 3)), "failure"),
+    ],
+  };
+  change(first);
+  land.evidence.run = json(workflowRun({ attempt: 2 }));
+  land.evidence.attempt = 2;
+  land.evidence.jobs = json(
+    jobPage([
+      job(RERUN_REQUEST_JOB, "request", REQUEST_STEPS, "success", 2),
+      job(212, PORTABLE, CHECK_STEPS, "success", 2),
+      job(RERUN_CHECK_JOB, CHECK, CHECK_STEPS, "success", 2),
+    ]),
+  );
+  land.evidence.logJob = RERUN_REQUEST_JOB;
+  land.evidence.checkRuns = json(
+    checkRuns(checkRun({ id: RERUN_CHECK_JOB }), checkRun({ conclusion: "failure" })),
+  );
+  land.evidence.earlier = [{ run: json(first.run), jobs: json(jobPage(first.jobs, first.total)) }];
 }
 
 const commit = (sha: string, parents: ReadonlyArray<string>): unknown => ({
@@ -524,6 +602,10 @@ type Evidence = {
   links: Reply;
   prTarget: Reply;
   repoView: Reply;
+  // The attempt of the run, the job whose log the case reads, and the run and jobs of each earlier attempt, in order.
+  attempt: number;
+  logJob: number;
+  earlier: Array<{ readonly run: Reply; readonly jobs: Reply }>;
 };
 
 function passingEvidence(): Evidence {
@@ -552,6 +634,9 @@ function passingEvidence(): Evidence {
     links: json(linkedIssues()),
     prTarget: json({ headRefOid: HEAD, baseRefName: DEFAULT, baseRefOid: BASE }),
     repoView: json({ defaultBranchRef: { name: DEFAULT } }),
+    attempt: 1,
+    logJob: REQUEST_JOB,
+    earlier: [],
   };
 }
 
@@ -579,8 +664,14 @@ function recordedReplies(evidence: Evidence, filing: Reply): NonNullable<StubSta
     [restList(`commits/${HEAD}/check-runs?check_name=Full%20CI&filter=all`), evidence.checkRuns],
     [rest(`actions/runs/${RUN}`), evidence.run],
     [rest("actions/workflows/parity.yml"), evidence.workflow],
-    [restList(`actions/runs/${RUN}/attempts/1/jobs`), evidence.jobs],
-    [JOB_LOG, evidence.log],
+    [restList(`actions/runs/${RUN}/attempts/${evidence.attempt}/jobs`), evidence.jobs],
+    ...evidence.earlier.flatMap(
+      ({ run, jobs: list }, index): ReadonlyArray<readonly [Array<string>, Reply]> => [
+        [rest(`actions/runs/${RUN}/attempts/${index + 1}`), run],
+        [restList(`actions/runs/${RUN}/attempts/${index + 1}/jobs`), list],
+      ],
+    ),
+    [jobLogRead(evidence.logJob), evidence.log],
     [rest(`commits/${TEST_MERGE}`), evidence.testMerge],
     [rest(`contents/${WORKFLOW}?ref=${TEST_MERGE}`), evidence.workflowFile],
     [graphqlRead(READY_QUERY, PR), evidence.ready],
@@ -852,13 +943,13 @@ function landCheck(land: Landing, flags: Readonly<Record<string, string | null>>
   );
 }
 
-// The ok line of each gate, with its number.
-function gateLines(land: Landing): ReadonlyArray<readonly [number, string]> {
+// The ok line of each gate, with its number, for a run whose required check ran in `attempt`.
+function gateLines(land: Landing, attempt = 1): ReadonlyArray<readonly [number, string]> {
   return [
     [1, `gate 1 branch: ok ${BRANCH} pull request ${PR} head ${HEAD} base ${BASE}`],
     [
       2,
-      `gate 2 checks: ok run ${RUN} attempt 1 ${CHECK} test merge ${TEST_MERGE} mergeStateStatus CLEAN`,
+      `gate 2 checks: ok run ${RUN} attempt ${attempt} ${CHECK} test merge ${TEST_MERGE} mergeStateStatus CLEAN`,
     ],
     [3, `gate 3 checklist: ok ${CHECKLIST_ITEMS.length} items ticked`],
     [4, `gate 4 rule: ok ${CHECK} strict in ruleset ${RULESET}`],
@@ -879,6 +970,22 @@ function linesBefore(land: Landing, gate: number): Array<string> {
     .map(([, line]) => line);
 }
 
+const ALL_GATES_HOLD = `land-check: all gates hold; send the REST merge with sha=${HEAD}, then run land-confirm --pr ${PR} --merge <merge-sha> --base ${BASE} --head ${HEAD}`;
+
+// The record of pull request 7 that land-check writes for land-confirm: once gate 1 holds with the path `question`,
+// and after gate 8 with `unattended`.
+const recordText = (path: "question" | "unattended"): string =>
+  [
+    `host ${HOST}`,
+    `repository ${NWO}`,
+    `default ${DEFAULT}`,
+    `pull request ${PR}`,
+    `head ${HEAD}`,
+    `base ${BASE}`,
+    `path ${path}`,
+    "",
+  ].join("\n");
+
 // land-check reads; it never merges.
 function expectNoMerge(context: PlanCliContext): void {
   const merges = context
@@ -891,7 +998,8 @@ function expectNoMerge(context: PlanCliContext): void {
   expect(merges).toStrictEqual([]);
 }
 
-// The gate lines before `gate`, the one failure line on stderr, and no record.
+// The gate lines before `gate` and the one failure line on stderr. A stop that asks the merge question after gate 1
+// keeps the record of the question path for land-confirm; every other stop leaves no record.
 function expectStop(
   land: Landing,
   result: PlanResult,
@@ -908,7 +1016,9 @@ function expectStop(
   expect(result.stderr).toBe(
     `land-check: gate ${gate} ${GATES[gate]} failed: ${reason}; ${action}\n`,
   );
-  expect(existsSync(land.record), "no record").toBe(false);
+  if (action === ASK && gate > 1)
+    expect(readFileSync(land.record, "utf8")).toBe(recordText("question"));
+  else expect(existsSync(land.record), "no record").toBe(false);
   expectNoMerge(land.context);
 }
 
@@ -975,30 +1085,30 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   );
 
   it(
+    "passes a re-run attempt 2",
+    () => {
+      const land = landing();
+      reRun(land);
+      const result = landCheck(land, RERUN_FLAGS);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe(
+        [...gateLines(land, 2).map(([, line]) => line), ALL_GATES_HOLD, ""].join("\n"),
+      );
+      expect(land.context.loadState().recorded, "every recorded read ran once").toStrictEqual([]);
+      expect(readFileSync(land.record, "utf8")).toBe(recordText("unattended"));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "passes all gates and writes the record",
     () => {
       const land = landing();
       const result = landCheck(land);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stderr).toBe("");
-      expect(result.stdout).toBe(
-        [
-          ...linesBefore(land, 9),
-          `land-check: all gates hold; send the REST merge with sha=${HEAD}, then run land-confirm --pr ${PR} --merge <merge-sha> --base ${BASE} --head ${HEAD}`,
-          "",
-        ].join("\n"),
-      );
-      expect(readFileSync(land.record, "utf8")).toBe(
-        [
-          `host ${HOST}`,
-          `repository ${NWO}`,
-          `default ${DEFAULT}`,
-          `pull request ${PR}`,
-          `head ${HEAD}`,
-          `base ${BASE}`,
-          "",
-        ].join("\n"),
-      );
+      expect(result.stdout).toBe([...linesBefore(land, 9), ALL_GATES_HOLD, ""].join("\n"));
+      expect(readFileSync(land.record, "utf8")).toBe(recordText("unattended"));
       expect(statSync(land.record).mode & 0o777).toBe(0o600);
       const state = land.context.loadState();
       expect(state.recorded, "every recorded read ran once").toStrictEqual([]);
@@ -1195,8 +1305,104 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
 
   stopCase("asks for two Full CI check runs on the head", 2, ASK, (land) => {
     land.evidence.checkRuns = json(checkRuns(checkRun(), checkRun({ id: 202 })));
-    return `the head has 2 ${CHECK} check runs`;
+    return `check run 202 is no ${CHECK} job of an earlier attempt of run ${RUN}`;
   });
+
+  // Each field of the `no-runner` record of the ci-speed reference: a failed job of an earlier attempt that differs in
+  // one of them, or lacks one, may have run a step of the candidate.
+  it.each([
+    { label: "with a runner", change: (failed: Record<string, unknown>) => (failed.runner_id = 7) },
+    {
+      label: "with a step",
+      change: (failed: Record<string, unknown>) => (failed.steps = [step("Set up job", 1)]),
+    },
+    {
+      label: "with a null runner_id",
+      change: (failed: Record<string, unknown>) => (failed.runner_id = null),
+    },
+    {
+      label: "without runner_id",
+      change: (failed: Record<string, unknown>) => delete failed.runner_id,
+    },
+    {
+      label: "with a runner name",
+      change: (failed: Record<string, unknown>) => (failed.runner_name = "GitHub Actions 7"),
+    },
+    {
+      label: "with a runner group",
+      change: (failed: Record<string, unknown>) => (failed.runner_group_name = "GitHub Actions"),
+    },
+  ])(
+    "asks for an earlier failed job $label",
+    ({ change }) => {
+      const land = landing();
+      reRun(land, (first) => {
+        change(first.jobs[1]);
+      });
+      expectStop(
+        land,
+        landCheck(land, RERUN_FLAGS),
+        2,
+        `job ${PORTABLE_JOB} ${PORTABLE} of attempt 1 reads cancelled without the no-runner record`,
+        ASK,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  // The aggregate is excused only beside a producer that failed without a runner in the same attempt.
+  stopCase(
+    "asks for an earlier failed Full CI job alone",
+    2,
+    ASK,
+    (land) => {
+      reRun(land, (first) => {
+        first.jobs[1] = job(PORTABLE_JOB, PORTABLE, CHECK_STEPS);
+      });
+      return `job ${CHECK_JOB} ${CHECK} of attempt 1 reads failure without the no-runner record`;
+    },
+    () => RERUN_FLAGS,
+  );
+
+  // The job that records the candidate never qualifies, also without a runner.
+  stopCase(
+    "asks for an earlier cancelled request job",
+    2,
+    ASK,
+    (land) => {
+      reRun(land, (first) => {
+        first.jobs[0] = job(REQUEST_JOB, "request", [], "cancelled", 1, NO_RUNNER);
+      });
+      return `job ${REQUEST_JOB} request of attempt 1 records the candidate and reads cancelled`;
+    },
+    () => RERUN_FLAGS,
+  );
+
+  stopCase(
+    "asks for an earlier attempt by another actor",
+    2,
+    ASK,
+    (land) => {
+      reRun(land, (first) => {
+        first.run = { ...first.run, triggering_actor: { login: "someone-else" } };
+      });
+      return `the ready actor ${ACTOR} did not start attempt 1 of run ${RUN}`;
+    },
+    () => RERUN_FLAGS,
+  );
+
+  stopCase(
+    "asks for an incomplete earlier job list",
+    2,
+    ASK,
+    (land) => {
+      reRun(land, (first) => {
+        first.total = first.jobs.length + 1;
+      });
+      return `the jobs of attempt 1 of run ${RUN} are incomplete`;
+    },
+    () => RERUN_FLAGS,
+  );
 
   stopCase("asks for 1000 check suites on the head", 2, ASK, (land) => {
     land.evidence.headSuites = json(suites(1000));

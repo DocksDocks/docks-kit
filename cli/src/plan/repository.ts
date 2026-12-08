@@ -41,12 +41,10 @@ export const reviewPath = Effect.fn("plan.reviewPath")(function* (printed: strin
   return resolved;
 });
 
-/** `git rev-parse --git-path docks-review`, resolved as `reviewPath` does, with the refusals of the landing commands. */
-export const reviewDirectory = Effect.fn("plan.reviewDirectory")(function* () {
+/** The folder that `git rev-parse <args>` prints, resolved as `reviewPath` does, with the refusals of its callers. */
+const gitFolder = Effect.fn("plan.gitFolder")(function* (args: ReadonlyArray<string>) {
   const processes = yield* PlanProcess;
-  const result = yield* processes.run("git", ["rev-parse", "--git-path", "docks-review"], {
-    encoding: "latin1",
-  });
+  const result = yield* processes.run("git", ["rev-parse", ...args], { encoding: "latin1" });
   if (result.error?.code === "ENOENT")
     return yield* new GitError({ message: "git is not installed or not on PATH" });
   if (result.error)
@@ -66,6 +64,21 @@ export const reviewDirectory = Effect.fn("plan.reviewDirectory")(function* () {
     case "lost":
       return yield* new PlanRefusal({ message: resolved.cause });
   }
+});
+
+/** `git rev-parse --git-path docks-review`: the review folder of the worktree that holds the working directory. */
+export const reviewDirectory = Effect.fn("plan.reviewDirectory")(function* () {
+  return yield* gitFolder(["--git-path", "docks-review"]);
+});
+
+/**
+ * The landing folder: `docks-review` in the common git folder, which every worktree of the repository shares, so that
+ * the landing files of `land-check` and `land-confirm` outlive a removed worktree and read the same from any checkout.
+ * In the main checkout it is the review folder.
+ */
+export const landingDirectory = Effect.fn("plan.landingDirectory")(function* () {
+  const common = yield* gitFolder(["--path-format=absolute", "--git-common-dir"]);
+  return path.join(common, "docks-review");
 });
 
 /** `$XDG_STATE_HOME/docks/plan` (default `~/.local/state/docks/plan`), created with mode 0700. */
