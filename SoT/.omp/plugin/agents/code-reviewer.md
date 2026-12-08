@@ -171,13 +171,14 @@ Report a Spec finding when the change uses a temporary workaround instead of the
       diff) that you did not read is a missing input: return `blocked`, and
       name the paths of the unread hunks in that line. Never return `pass` on
       a partial read.
-13. Return one markdown block; the manager posts it unchanged in the round's
+13. Return one bare review block; the manager posts it unchanged in the round's
     issue comment.
 
 ## Output Format
 
-Return exactly one markdown block with no surrounding commentary. The first
-line depends on the round mode:
+Return exactly one review block with no surrounding commentary. Return the
+block bare: no code fence encloses it, and its first line is its heading; the
+fence below only shows its shape. The first line depends on the round mode:
 
 | Mode | First line |
 |---|---|
@@ -200,6 +201,13 @@ None.
 ```
 
 - Use the round number that the manager supplies.
+- Work has started once the plan status is neither drafting nor planned, or
+  label history shows that `plan:ongoing` was ever applied (the contract's
+  Status, ownership, and frozen state). Then `plan edit` freezes each existing
+  step's Id, display number, Depends, Effect, Status, and presence; only Task,
+  Files, and Done when stay editable, and a new step appends as `planned` after
+  every existing row. Never propose a fix that changes a frozen cell; propose an
+  appended step instead.
 - Write the verdict line once, as plain text on its own line under the heading.
   Do not add bold, a list marker, a code span, or other words.
 - Start no other line with `Code-review:`, also not to quote an earlier verdict.

@@ -1,11 +1,19 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { updateNudge } from "../../src/commands/sync";
+import { installedVersionNudge, updateNudge } from "../../src/commands/sync";
 import {
   HostArgumentRefused,
   HostProcess,
@@ -15,6 +23,10 @@ import {
   SPAWN_SYNC_MAX_OUTPUT,
 } from "../../src/engine-native/exec";
 import { makeLogger } from "../../src/engine-native/logger";
+import { GENERATED_PACKAGE_VERSION } from "../../src/generated/sotPayload";
+import { runPublicCli } from "../lib/goldenExecution";
+import { makeStubDir } from "../lib/goldenResources";
+import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 let kitCheckout = "";
 
@@ -56,15 +68,23 @@ afterEach(() => {
   rmSync(kitCheckout, { recursive: true, force: true });
 });
 
-async function runNudge(layer: Layer.Layer<HostProcess>): Promise<string> {
+/** The stderr of `nudge` with the process service `layer`. */
+async function stderrOf(
+  nudge: typeof updateNudge,
+  layer: Layer.Layer<HostProcess>,
+): Promise<string> {
   const stderr: Array<string> = [];
   await Effect.runPromise(
-    updateNudge(makeLogger({ stderr: (chunk) => stderr.push(chunk), progress: () => {} })).pipe(
+    nudge(makeLogger({ stderr: (chunk) => stderr.push(chunk), progress: () => {} })).pipe(
       Effect.provide(Layer.mergeAll(BunServices.layer, layer)),
     ),
   );
   return stderr.join("");
 }
+
+const runNudge = (layer: Layer.Layer<HostProcess>): Promise<string> => stderrOf(updateNudge, layer);
+const runVersionNudge = (layer: Layer.Layer<HostProcess>): Promise<string> =>
+  stderrOf(installedVersionNudge, layer);
 
 describe("sync update nudge", () => {
   it("runs git through the process service", async () => {
@@ -152,4 +172,101 @@ describe("sync update nudge", () => {
       "cannot stop git",
     );
   });
+});
+
+// The warning that an older `docks-kit` on PATH gets from a CLI of version `running`.
+const olderKit = (installed: string, running: string = GENERATED_PACKAGE_VERSION): string =>
+  `docks-kit on PATH is ${installed}, older than the ${running} skills that this sync deploys`;
+
+describe("sync version nudge", () => {
+  it("warns for an older docks-kit on PATH", async () => {
+    const calls: Array<RecordedRun> = [];
+    // Older by number but larger as text: a string comparison would give no warning.
+    const output = await runVersionNudge(recordingProcess(calls, [gitResult("0.9.0\n")]));
+
+    expect(calls.map(({ command, args }) => [command, ...args])).toEqual([
+      ["docks-kit", "--version"],
+    ]);
+    expect(output).toContain(olderKit("0.9.0"));
+  });
+
+  it.each([
+    { label: "an equal version", answer: gitResult(`${GENERATED_PACKAGE_VERSION}\n`) },
+    { label: "a newer version", answer: gitResult("99.0.0\n") },
+    { label: "a failed probe", answer: gitResult("0.0.1\n", { exitCode: 1 }) },
+    { label: "an unreadable version", answer: gitResult("docks-kit 0.0.1\n") },
+  ])("gives no warning for $label", async ({ answer }) => {
+    expect(await runVersionNudge(recordingProcess([], [answer]))).toBe("");
+  });
+
+  it("runs no probe outside a kit checkout", async () => {
+    rmdirSync(join(kitCheckout, ".git"));
+    const calls: Array<RecordedRun> = [];
+
+    expect(await runVersionNudge(recordingProcess(calls, []))).toBe("");
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("public sync version nudge", () => {
+  const nativeHost = { nativeHost: true } as const;
+
+  // The golden stubs, with a `docks-kit` first on PATH that logs its arguments to the argv log and prints `0.0.1`.
+  function stubsWithOlderKit(): string {
+    const stubs = makeStubDir({}, nativeHost);
+    const script = join(stubs, "docks-kit-stub.mjs");
+    writeFileSync(
+      script,
+      [
+        'import { appendFileSync } from "node:fs"',
+        'appendFileSync(process.env["GOLDEN_ARGV_LOG"], `docks-kit\\t${process.argv.slice(2).join(" ")}\\n`)',
+        'console.log("0.0.1")',
+        "",
+      ].join("\n"),
+    );
+    if (process.platform === "win32") {
+      writeFileSync(
+        join(stubs, "docks-kit.cmd"),
+        `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`,
+      );
+    } else {
+      const launcher = join(stubs, "docks-kit");
+      writeFileSync(launcher, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+      chmodSync(launcher, 0o755);
+    }
+    return stubs;
+  }
+
+  const argvLog = (home: string): string => readFileSync(join(home, ".golden-argv.log"), "utf8");
+
+  it(
+    "warns on stderr for an older docks-kit on PATH",
+    () => {
+      const run = runPublicCli(["sync"], "home-fresh", stubsWithOlderKit(), {
+        ...nativeHost,
+        env: { DOCKS_KIT_HOME: kitCheckout },
+      });
+
+      expect(run.exitCode, run.stderr).toBe(0);
+      // `runPublicCli` spells the package version `<VERSION>` in the output.
+      expect(run.stderr).toContain(olderKit("0.0.1", "<VERSION>"));
+      expect(argvLog(run.home)).toMatch(/^docks-kit\t--version$/m);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "starts no docks-kit child on --dry-run",
+    () => {
+      const run = runPublicCli(["sync", "--dry-run"], "home-fresh", stubsWithOlderKit(), {
+        ...nativeHost,
+        env: { DOCKS_KIT_HOME: kitCheckout },
+      });
+
+      expect(run.exitCode, run.stderr).toBe(0);
+      expect(run.stderr).not.toContain("docks-kit on PATH is");
+      expect(argvLog(run.home)).not.toMatch(/^docks-kit\t/m);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

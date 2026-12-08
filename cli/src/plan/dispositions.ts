@@ -66,7 +66,14 @@ import {
   type ReviewKind,
 } from "./reviews";
 import { checkCheckout } from "./checkoutProof";
-import { escapeControls, refusal, refused, requireGit, runGit } from "./gateGit";
+import {
+  DISPOSITIONS_REFUSED,
+  escapeControls,
+  refusal,
+  refused,
+  requireGit,
+  runGit,
+} from "./gateGit";
 import { attempt, fail, field, PlanRefusal, type IssueComment } from "./types";
 
 const USAGE =
@@ -1154,6 +1161,17 @@ export function reviewedExport(file: string, bytes: string, blob: string): Parse
 export function strictPlan(text: string, label: string): ParsedPlan {
   checkPlanText(text, label);
   return rawPlan(text, label);
+}
+
+/**
+ * The refusal of an edit or a plan round of a gated body that `strictPlan` refused with `message`: the reason that the
+ * disposition gate would give, without the gate's own prefix.
+ */
+export function gatedBodyRefusal(message: string): string {
+  const reason = message.startsWith(DISPOSITIONS_REFUSED)
+    ? message.slice(DISPOSITIONS_REFUSED.length)
+    : message;
+  return `the disposition gate refuses this body: ${reason}`;
 }
 
 /** The outcome of one ID or rejected part of the Dispositions list, from the statuses of its mapped rows. */

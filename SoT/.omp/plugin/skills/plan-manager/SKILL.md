@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-08"
-  content_hash: "8b461cfaa949df2db5ce375339502460e0914a28b2a5e0922bad4f900a27ed8a"
+  content_hash: "062bb8430ae25ed43e3e80b782b5c1f10e800c35ca0f24f6adcae9c90a3e2a91"
 ---
 
 # Plan Manager
@@ -53,9 +53,10 @@ and Git 2.45 or later, the first Git that can turn off
 lazy fetches: before the first write of a run, run `docks-kit --version` and
 `git --version`. When docks-kit is older than 0.33.34, stop and tell the user to
 run `docks-kit update`; when Git is older than 2.45, stop and tell the user to
-upgrade Git. These checks cover every plan of the run. Never copy a helper into
-the project or recreate it when the command is unavailable. Use the contract's
-command and refusal lists for arguments and recovery.
+upgrade Git. These checks cover every plan of the run. Use one launcher for the
+whole run, as the contract's Helper commands and output says. Never copy a
+helper into the project or recreate it when the command is unavailable. Use the
+contract's command and refusal lists for arguments and recovery.
 
 ## Six phases
 

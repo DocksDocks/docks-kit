@@ -599,6 +599,43 @@ export function normalizePlan(
   return { body: render(sections, marker), advice };
 }
 
+/** The most code points that GitHub takes in an issue body (`body is too long (maximum is 65536 characters)`). */
+const BODY_CHARACTER_LIMIT = 65_536;
+
+/** The code points of `text`: a surrogate pair counts once, a lone surrogate once. */
+function codePointCount(text: string): number {
+  let count = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    if (unit >= 0xd800 && unit <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * The body that a write of `text` publishes, as `normalizePlan` gives it, refused before any write when it holds more
+ * code points than GitHub takes. A body of no more UTF-16 units than the limit holds no more code points, so only a
+ * longer one is counted.
+ */
+export function writablePlan(
+  text: string,
+  options: NormalizeOptions = {},
+): { body: string; advice: Array<string> } {
+  const result = normalizePlan(text, options);
+  if (result.body.length > BODY_CHARACTER_LIMIT) {
+    const count = codePointCount(result.body);
+    if (count > BODY_CHARACTER_LIMIT)
+      fail(
+        `the plan body holds ${count} characters; GitHub takes at most ${BODY_CHARACTER_LIMIT} in an issue body`,
+      );
+  }
+  return result;
+}
+
 export function parsePlan(text: string): ParsedPlan {
   return parsedSections(normalizePlan(text).body);
 }

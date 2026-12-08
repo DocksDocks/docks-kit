@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-08"
-  content_hash: "210146bc45de9dadc4168b0228bfbd3bcc519eecec565f4ab341888cf4d8bbf7"
+  content_hash: "dfac55db71b8f6e377e497a3cdf2fcec996779d4348f60962185daa41ad26e90"
 ---
 
 # Ultra-yolo
@@ -256,7 +256,9 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    the final report, and run no later step. When a new read can cure the
    refusal, such as a check 1 or 2 read before GitHub shows the merge, run the
    same command once more; a run that holds removes the deviation mark that
-   `archive --pr` refuses, and only then continue.
+   `archive --pr` refuses, and only then continue. Run `land-confirm` at most
+   twice for one landing, for both rules together: when the second run does not
+   hold, report its result and run no later step.
 4. When `land-check` exits 1, act on the action that its last line names, as
    the contract's Gates that differ says. For the fallback, ask the yolo merge
    question after the ordinary landing gates pass again. Its `Merge now`
@@ -274,8 +276,9 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    either path. Exit 1 with `run land-confirm again before archive` is no
    deviation, as step 3 says: run the same command once more, and when that
    run fails the same way, report the write failure and run no later step.
-   Any other result is a landing deviation, and a rerun clears its mark, as
-   step 3 says. A one-parent squash or rebase landing runs no `land-confirm`.
+   Any other result is a landing deviation, and one rerun can clear its mark,
+   within the two runs of step 3. A one-parent squash or rebase landing runs no
+   `land-confirm`.
 5. After the merge, follow yolo Landing step 9 for the steps after the merge,
    the archive, and the parent row, with the filing check on the parent before
    the first parent write. Run the contract's Teardown for this run:

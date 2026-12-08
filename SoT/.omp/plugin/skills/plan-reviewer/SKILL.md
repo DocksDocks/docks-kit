@@ -4,8 +4,8 @@ description: "Use when plan-manager needs a read-only pre-implementation review 
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-06"
-  content_hash: "f876749bd97e96ad8beb83e66903bf3efe5c979b02b0e9ca3e263d6b5b8c276a"
+  updated: "2026-12-08"
+  content_hash: "2670a6e945a6200ee0f17ea68d3bd8bd8128265c7dd683283989a14dc4455090"
 ---
 
 # Plan Reviewer
@@ -175,7 +175,9 @@ instance of a named class in one repair, so a complete list saves a round.
 
 ## Output Format
 
-Return exactly one markdown block with no surrounding commentary, in this shape:
+Return exactly one review block with no surrounding commentary. Return the
+block bare: no code fence encloses it, and its first line is its heading; the
+fence below only shows its shape:
 
 ```markdown
 ### Plan review round <N>

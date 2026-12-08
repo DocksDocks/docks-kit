@@ -495,4 +495,33 @@ describe("golden temporary resources", () => {
       }
     }
   });
+
+  // Windows can hold a fixture folder for an instant after its processes end, and the removal of Node 22 throws the
+  // first EBUSY of a folder at once, so the teardown retries a busy removal itself, within its bound (#460).
+  const busy = (): Error =>
+    Object.assign(new Error("EBUSY: resource busy or locked, rmdir"), { code: "EBUSY" });
+
+  it("endFixture retries a busy folder removal until it passes", async () => {
+    const folder = "/golden-test-tmp/busy-fixture";
+    let removals = 0;
+    mocks.rmSync.mockImplementation((path) => {
+      if (path !== folder) return;
+      removals += 1;
+      if (removals < 3) throw busy();
+    });
+
+    await endFixture({ folder, boundMs: 2_000 });
+    expect(removals).toBe(3);
+  });
+
+  it("endFixture names a busy folder removal that outlasts its bound", async () => {
+    const folder = "/golden-test-tmp/held-fixture";
+    mocks.rmSync.mockImplementation(() => {
+      throw busy();
+    });
+
+    await expect(endFixture({ folder, boundMs: 300 })).rejects.toThrow(
+      `unconfirmed: the removal of ${folder} (EBUSY); ${folder} stays`,
+    );
+  });
 });
