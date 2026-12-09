@@ -2,19 +2,30 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
     "cli/src/main.ts",
-    "cli/scripts/*.ts",
+    "cli/scripts/comment-budget.ts",
+    "cli/scripts/omp-qualify.ts",
+    "cli/scripts/skill-content-hash.ts",
+    "cli/scripts/verify-ci-tools.ts",
     "cli/talk/extension.ts",
     "cli/test/golden-*.ts",
     "cli/test/fixtures/**/*.{ts,js}",
     "cli/test/lib/{ghReplayStub,goldenPlatform,signalEngineEntry,signalSelfPreload,signalSupervisor}.ts",
     "SoT/.omp/plugin/extensions/*.ts",
-    ".agents/skills/*/scripts/*.{ts,mjs}",
+    ".agents/skills/verify/scripts/omp-smoke.ts",
+    ".agents/skills/verify/scripts/ttsr-snippet.ts",
+    ".agents/skills/review-benchmark/scripts/capture.mjs",
+    ".agents/skills/review-benchmark/scripts/escapes.mjs",
+    ".agents/skills/review-benchmark/scripts/keys.mjs",
+    ".agents/skills/review-benchmark/scripts/outcomes.mjs",
+    ".agents/skills/review-benchmark/scripts/prepare.mjs",
+    ".agents/skills/review-benchmark/scripts/redact.mjs",
+    ".agents/skills/review-benchmark/scripts/score.mjs",
     ".agents/skills/review-benchmark/tests/bun-driver.mjs"
   ],
   "project": [
-    "cli/**/*.{ts,js,mjs}",
+    "cli/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
     "SoT/.omp/plugin/extensions/*.ts",
-    ".agents/skills/**/*.{ts,mjs}"
+    ".agents/skills/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"
   ],
   "ignore": [
     "cli/src/generated/**",

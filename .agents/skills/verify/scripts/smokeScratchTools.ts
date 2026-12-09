@@ -18,7 +18,7 @@ export type ScratchFolder =
   | { readonly problem: string };
 
 /** One tool call of the fake model. */
-export interface ScratchToolCall {
+interface ScratchToolCall {
   readonly id: string;
   readonly name: string;
   readonly arguments: JsonObject;

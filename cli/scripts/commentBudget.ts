@@ -3,31 +3,31 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "@babel/parser";
 
-export const BUDGET_FILE = "cli/test/fixtures/comment-budget.json";
-export const WRITE_COMMAND = "bun cli/scripts/comment-budget.ts --write";
+const BUDGET_FILE = "cli/test/fixtures/comment-budget.json";
+const WRITE_COMMAND = "bun cli/scripts/comment-budget.ts --write";
 
-const CODE_FILE = /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/;
+const CODE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+const JSX_FILE = /\.(?:tsx|jsx|js)$/;
 const EXCLUDED =
   /^(?:cli\/src\/generated\/|cli\/test\/fixtures\/|cli\/test\/goldens\/|SoT\/\.omp\/plugin\/extensions\/talk\.js$)/;
-const DIRECTIVE = /^(?:\/\/|\/\*)\s*(?:oxlint-|eslint-|@ts-|\/\s*<reference|[#@]__PURE__)/;
 
 export type Budget = Readonly<Record<string, number>>;
 
-export function commentBytes(text: string): number {
+export function commentBytes(text: string, jsx = false): number {
   const comments = parse(text, {
     sourceType: "module",
-    plugins: ["typescript"],
+    plugins: jsx ? ["typescript", "jsx"] : ["typescript"],
     errorRecovery: true,
   }).comments;
   let bytes = 0;
   for (const comment of comments ?? []) {
     const raw = text.slice(comment.start ?? 0, comment.end ?? 0);
-    if (!DIRECTIVE.test(raw)) bytes += Buffer.byteLength(raw);
+    bytes += Buffer.byteLength(raw);
   }
   return bytes;
 }
 
-export function codeFiles(root: string): ReadonlyArray<string> {
+function codeFiles(root: string): ReadonlyArray<string> {
   return execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
     cwd: root,
     encoding: "utf8",
@@ -41,7 +41,7 @@ export function codeFiles(root: string): ReadonlyArray<string> {
 export function measure(root: string): Budget {
   const measured: Record<string, number> = {};
   for (const path of codeFiles(root)) {
-    const bytes = commentBytes(readFileSync(join(root, path), "utf8"));
+    const bytes = commentBytes(readFileSync(join(root, path), "utf8"), JSX_FILE.test(path));
     if (bytes > 0) measured[path] = bytes;
   }
   return measured;
