@@ -4,8 +4,8 @@ description: "Use when making UI accessible: focus trap + restore-on-close in mo
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "4675db807079c2396c8f8b7334f260c393d0e71e4a3a0ddfb5fdc1c64e23a7f9"
+  updated: "2026-12-09"
+  content_hash: "b38cbdffaf61be492cf730374d9be14cec6a63cd40cd426cd6d38b6f018f7c2e"
 ---
 
 # Accessibility
@@ -30,10 +30,10 @@ A linter decides many rules of this skill on every run. Before you review markup
 
 - oxlint: add `"jsx-a11y"` to `plugins` in `.oxlintrc.json`. ESLint: add `eslint-plugin-jsx-a11y`.
 - Set to error at least `no-static-element-interactions`, `click-events-have-key-events`, `interactive-supports-focus`, `tabindex-no-positive`, `label-has-associated-control`, `alt-text`, `aria-props`, `aria-role`, and `role-has-required-aria-props`.
-- Allow `autofocus` only for the initial focus of a dialog: turn `no-autofocus` off in that file, not in the whole project.
+- If the project disallows `autofocus`, focus the intended control after opening its dialog. Do not weaken the lint rule.
 - For a running page, add axe-core to the end-to-end tests, for example `@axe-core/playwright`.
 
-Review by hand only what no tool decides: focus restoration, the tab order against the visual order, live-region timing, and the reduced-motion guard.
+Test keyboard operation, focus restoration, and reduced motion in the browser. Check what the tests cannot decide by hand, such as announcement timing or tab order against visual order.
 
 ## Boundary with companion skills
 

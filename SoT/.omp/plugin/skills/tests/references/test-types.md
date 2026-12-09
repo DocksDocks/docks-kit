@@ -32,6 +32,8 @@ To learn whether the tests of a change catch faults at all, run a mutation tool 
 
 Use the test framework and the libraries that the project already has. If the project has no property library, browser driver, or mutation tool, ask the user before you add one.
 
+Plant faults in an isolated checkout. Leave the candidate's production code unchanged.
+
 ## End-to-end tests
 
 An end-to-end test drives the real, running system from outside, the same way a user or a client drives it. Prefer it for user flows. Keep the number small, because each test is slow. Test edge cases with integration, property, and unit tests.

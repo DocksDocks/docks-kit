@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: pipeline
   updated: "2026-12-09"
-  content_hash: "4452851776a67a790fe8d65b63ec0b9948c90fd7f2c014fc9053039e22d041b6"
+  content_hash: "a631cbf1d37ff7c5b65b5b7fd1b0c3e2a36f0ce66b218c8f8598611b8ee9a9c6"
 ---
 
 # Setup
