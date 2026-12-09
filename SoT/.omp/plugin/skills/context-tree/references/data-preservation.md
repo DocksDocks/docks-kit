@@ -55,8 +55,8 @@ When a canonical plan is warranted, `plan-manager` reviews the proposal first. T
 grep -E '^#{1,3} ' "$SOURCE_BEFORE" | sed -E 's/^#{1,3} +//' | while IFS= read -r h; do
   grep -rqF "$h" <written-nodes> AGENTS.md <changelog> || echo "LOST SECTION: $h"
 done
-# net-shrink tripwire: the bytes of the approved DROP and CHECK sections leave the tree
-before=$(( $(wc -c < "$SOURCE_BEFORE") - <bytes of the approved DROP and CHECK sections> ))
+# Count only the bytes that should stay in the root or its nodes.
+before=$(( $(wc -c < "$SOURCE_BEFORE") - <bytes of approved DROP, CHECK, and CHANGELOG sections> ))
 after=$(cat AGENTS.md <every-written-node> | wc -c)
 awk -v b="$before" -v a="$after" 'BEGIN{ if (a < b) print "NET SHRINK — investigate" }'
 ```

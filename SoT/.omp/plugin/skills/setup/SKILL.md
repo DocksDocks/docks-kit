@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: pipeline
   updated: "2026-12-09"
-  content_hash: "219c169aa99ddaeaf5c8ca5f97a726b56ac50439a16f6d3b39d5bf87aa7134f6"
+  content_hash: "b659d7b3b5070eec988599bcff9c18cba134ff2168ba4c69a330350a10d1463d"
 ---
 
 # Setup
@@ -66,7 +66,7 @@ Record pain points while you read: a path or symbol that no longer exists, the s
 
 Run the claim gate on every claim. For a large repository, give each read-only subagent one group of files and the gate as its contract. Ask each for per-file counts and the top items with evidence: the code location of a restated claim, the existing check or the proposed assertion of an enforceable claim.
 
-Search for an existing check before you mark a claim as a new check. A claim that a test already enforces is restated.
+Before you mark a claim for a new check, look for a check that already enforces it.
 
 ### 3. Plan
 

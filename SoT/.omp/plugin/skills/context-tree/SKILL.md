@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: meta-skill
   updated: "2026-12-09"
-  content_hash: "8779bac391fe44a3239783173078436f40644de6f2111a9095fd2bb05f2f3968"
+  content_hash: "c29c51dd2a47c1e2d9c03d0049b610b8d7615d80d7f41454d7575a44c799e8b4"
 ---
 
 # Context Tree — per-folder AGENTS.md

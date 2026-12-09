@@ -4,8 +4,8 @@ description: "Use when authoring a new skill for the docks-kit kit plugin skill 
 user-invocable: true
 metadata:
   pattern: meta-skill
-  updated: "2026-12-08"
-  content_hash: "bd9ce82f4004b3cb0121152994a5079e7f3b30a08ef00dc38cc9b55cb542c38e"
+  updated: "2026-12-09"
+  content_hash: "272a653bcc5292a324268378ac16a11075fb441db426ef9660b0a1af97804c52"
 ---
 
 # Write a Skill (docks conventions)

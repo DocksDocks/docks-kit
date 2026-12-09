@@ -338,21 +338,25 @@ function isNumber(node: SyntaxNode | undefined): boolean {
   );
 }
 
-const isProcess = (node: SyntaxNode | undefined): boolean =>
-  node?.type === "Identifier" && node.name === "process";
-function isProcessKill(node: SyntaxNode | undefined): boolean {
+const isProcess = (node: SyntaxNode | undefined, names: ReadonlySet<string>): boolean =>
+  node?.type === "Identifier" && names.has(node.name ?? "");
+function isProcessKill(node: SyntaxNode | undefined, names: ReadonlySet<string>): boolean {
   const value = valueOf(node);
   return (
-    isProcess(valueOf(value?.object)) &&
+    isProcess(valueOf(value?.object), names) &&
     (value?.computed === true ? literalText(valueOf(value.property)) : value?.property?.name) ===
       "kill"
   );
 }
 
-function bindsProcessKill(value: SyntaxNode | undefined, target: SyntaxNode | undefined): boolean {
+function bindsProcessKill(
+  value: SyntaxNode | undefined,
+  target: SyntaxNode | undefined,
+  names: ReadonlySet<string>,
+): boolean {
   return (
-    isProcessKill(value) ||
-    (isProcess(valueOf(value)) &&
+    isProcessKill(value, names) ||
+    (isProcess(valueOf(value), names) &&
       target?.type === "ObjectPattern" &&
       (target.properties ?? []).some(
         (property) =>
@@ -366,19 +370,43 @@ function bindsProcessKill(value: SyntaxNode | undefined, target: SyntaxNode | un
 
 function literalPidCalls(text: string, name: string): number {
   const nodes = syntaxNodes(text, name);
+  const names = new Set(["process"]);
+  let renamedKills = 0;
+  for (const node of nodes) {
+    if (node.type === "TSImportEqualsDeclaration") {
+      const module = node.moduleReference;
+      const alias = node.id?.name;
+      if (
+        alias !== undefined &&
+        module?.type === "TSExternalModuleReference" &&
+        PROCESS_MODULES.has(literalText(module.expression) ?? "")
+      ) {
+        names.add(alias);
+      }
+    }
+    if (node.type !== "ImportDeclaration" || !PROCESS_MODULES.has(literalText(node.source) ?? "")) {
+      continue;
+    }
+    for (const specifier of node.specifiers ?? []) {
+      const alias = specifier.local?.name;
+      const imported = specifier.imported?.name ?? literalText(specifier.imported);
+      if (alias === undefined) continue;
+      if (
+        specifier.type === "ImportDefaultSpecifier" ||
+        specifier.type === "ImportNamespaceSpecifier" ||
+        imported === "default"
+      ) {
+        names.add(alias);
+      }
+      if (imported === "kill" && alias !== "kill") renamedKills += 1;
+    }
+  }
   const killAliases = nodes.filter(
     (node) =>
-      (node.type === "VariableDeclarator" && bindsProcessKill(node.init ?? undefined, node.id)) ||
+      (node.type === "VariableDeclarator" &&
+        bindsProcessKill(node.init ?? undefined, node.id, names)) ||
       ((node.type === "AssignmentExpression" || node.type === "AssignmentPattern") &&
-        bindsProcessKill(node.right, node.left)) ||
-      (node.type === "ImportDeclaration" &&
-        PROCESS_MODULES.has(literalText(node.source) ?? "") &&
-        (node.specifiers ?? []).some(
-          (specifier) =>
-            specifier.type === "ImportSpecifier" &&
-            (specifier.imported?.name ?? literalText(specifier.imported)) === "kill" &&
-            specifier.local?.name !== "kill",
-        )),
+        bindsProcessKill(node.right, node.left, names)),
   ).length;
   const calls = nodes.filter((node) => {
     if (!/^(?:Optional)?CallExpression$/.test(node.type) || !isNumber(node.arguments?.[0])) {
@@ -386,9 +414,9 @@ function literalPidCalls(text: string, name: string): number {
     }
     const callee = valueOf(node.callee);
     if (callee?.type === "Identifier") return SIGNAL_CALLS.has(callee.name ?? "");
-    return isProcessKill(callee);
+    return isProcessKill(callee, names);
   }).length;
-  return killAliases + calls;
+  return renamedKills + killAliases + calls;
 }
 
 const TS_PATHS = (
@@ -711,6 +739,11 @@ describe("tests", () => {
     ["an optional call", "process.kill?.(4242);", 1],
     ["an imported kill and a child signal number", "kill(4242); child.kill(9);", 1],
     ["a renamed kill import", 'import { kill as stop } from "node:process";', 1],
+    ["a default import", 'import proc from "node:process"; proc.kill(42, 0);', 1],
+    ["a namespace import", 'import * as proc from "process"; proc.kill(42, 0);', 1],
+    ["a named default import", 'import { default as proc } from "process"; proc.kill(42, 0);', 1],
+    ["an import assignment", 'import proc = require("node:process"); proc.kill(42, 0);', 1],
+    ["an imported process and a child PID", 'import proc from "process"; proc.kill(child.pid);', 0],
     ["a local kill alias", "const stop = process.kill; stop(42, 0);", 1],
     ["a reassigned kill alias", 'let stop; stop = process["kill"]; stop(42, 0);', 1],
     ["a destructured kill alias", "const { kill: stop } = process; stop(42, 0);", 1],
