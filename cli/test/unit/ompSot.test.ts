@@ -87,12 +87,12 @@ describe("SoT omp tree", () => {
     expect(config["modelTags"]).toHaveProperty(["switch_fable", "hidden"], true);
   });
 
-  // A role the user selects on purpose must not fall onto Sol high through
-  // `fallbackChains.default`. Astra and Fable cover each other instead.
-  it("keeps cross-vendor retries without routing Astra or Fable through the default chain", () => {
+  // The main session keeps the model that the user chose: an empty default
+  // chain retries that model and never moves the session to another vendor.
+  it("keeps the main session on its model and the cross-vendor role retries", () => {
     const retry = ompConfig()["retry"] as Record<string, unknown>;
     const chains = retry["fallbackChains"] as Record<string, ReadonlyArray<string>>;
-    expect(chains["default"]).toEqual(["openai-codex/gpt-6.2-sol:high"]);
+    expect(chains["default"]).toEqual([]);
     expect(chains["vision"]).toEqual(["openai-codex/gpt-6.2-sol:medium"]);
     expect(chains["astra"]).toEqual(["anthropic/claude-fable-5-2:medium"]);
     expect(chains["fable"]).toEqual(["openai-codex/gpt-6.2-astra:xhigh"]);

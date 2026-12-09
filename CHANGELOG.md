@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-09 - docks-kit 0.34.1: The main session keeps its model after a provider error
+
+### Changed
+
+- `retry.fallbackChains.default` is empty. After a rate limit, a usage limit, or an outage of the main model, the
+  session retries that model and then reports the error. It no longer moves to GPT-6.2 Sol. The `task` and `vision`
+  chains do not change.
+
 ## 2026-12-08 - docks-kit 0.34.0: Setup audits agent text and replaces two legacy skills
 
 ### Added
