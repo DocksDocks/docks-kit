@@ -1,20 +1,27 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { BunServices } from "@effect/platform-bun";
 import { Deferred, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { systemError } from "effect/PlatformError";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   inTransaction,
@@ -24,6 +31,7 @@ import {
   withKitDb,
   writeCache,
 } from "../../src/engine-native/kitDb";
+import { GENERATED_PACKAGE_VERSION } from "../../src/generated/sotPayload";
 
 /** Run `effect` on the real file system. */
 const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>): Promise<A> =>
@@ -41,6 +49,61 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
+
+const READ_HOLDER = [
+  'const { DatabaseSync } = require("node:sqlite");',
+  "const db = new DatabaseSync(process.argv[1]);",
+  'db.exec("BEGIN");',
+  'db.prepare("SELECT count(*) AS n FROM held").get();',
+  "const release = () => {",
+  '  db.exec("COMMIT");',
+  "  db.close();",
+  '  process.stdout.write("released\\n");',
+  "  process.exit(0);",
+  "};",
+  'process.stdin.once("data", release);',
+  "setTimeout(release, 10_000);",
+  'process.stdout.write("locked\\n");',
+].join("\n");
+
+const BUSY_PROBE = [
+  'const { DatabaseSync } = require("node:sqlite");',
+  "const db = new DatabaseSync(process.argv[1]);",
+  "const pause = new Int32Array(new SharedArrayBuffer(4));",
+  "for (;;) {",
+  "  try {",
+  '    db.prepare("SELECT count(*) AS n FROM held").get();',
+  "  } catch (error) {",
+  "    if ((error.errcode & 0xff) === 5) break;",
+  "    throw error;",
+  "  }",
+  "  Atomics.wait(pause, 0, 0, 5);",
+  "}",
+  'process.stdout.write("busy\\n");',
+].join("\n");
+
+const readCopyOfStore = (query: string): Array<unknown> => {
+  const copy = join(home, "copy-of-kit.db");
+  copyFileSync(kitDbFile(home), copy);
+  const db = new DatabaseSync(copy);
+  try {
+    return db.prepare(query).all();
+  } finally {
+    db.close();
+  }
+};
+
+const openDescriptorsOf = (file: string): Array<string> =>
+  readdirSync("/proc/self/fd").filter((fd) => {
+    try {
+      return readlinkSync(join("/proc/self/fd", fd)) === file;
+    } catch {
+      return false;
+    }
+  });
+
+const failuresOf = <A, E>(exit: Exit.Exit<A, E>) =>
+  Exit.isFailure(exit) ? exit.cause.reasons : [];
 
 describe("kit store", () => {
   it("creates no store when a read finds no kit.db", async () => {
@@ -164,6 +227,225 @@ describe("kit store", () => {
     expect(await run(writeCache(home, "toolchain:bun", "1.4.5", NOW))).toBeUndefined();
     expect(statSync(kitDbFile(home)).isDirectory()).toBe(true);
   });
+
+  it.for([
+    {
+      label: "that another kit release wrote",
+      hitAt: NOW,
+      fingerprint: "0.0.0-older-release",
+      missAt: NOW,
+    },
+    {
+      label: "older than the maximum age",
+      hitAt: NOW + DAY_MS,
+      fingerprint: GENERATED_PACKAGE_VERSION,
+      missAt: NOW + DAY_MS + 1,
+    },
+    {
+      label: "fetched after now",
+      hitAt: NOW,
+      fingerprint: GENERATED_PACKAGE_VERSION,
+      missAt: NOW - 1,
+    },
+  ])("misses a cached row $label", async ({ hitAt, fingerprint, missAt }) => {
+    await run(writeCache(home, "toolchain:bun", "1.4.5", NOW));
+    expect(await run(readCache(home, "toolchain:bun", DAY_MS, hitAt))).toBe("1.4.5");
+
+    const db = new DatabaseSync(kitDbFile(home));
+    try {
+      db.prepare("UPDATE cache_entry SET fingerprint = ?").run(fingerprint);
+    } finally {
+      db.close();
+    }
+
+    expect(await run(readCache(home, "toolchain:bun", DAY_MS, missAt))).toBeUndefined();
+  });
+
+  it("refuses a store that another kit migrated to a newer schema between its first read and its lock", async () => {
+    const file = kitDbFile(home);
+    const prepare = DatabaseSync.prototype.prepare;
+    let migratedByOther = false;
+    const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ): StatementSync {
+      const statement = prepare.call(this, sql);
+      if (migratedByOther || sql !== "PRAGMA user_version") return statement;
+      migratedByOther = true;
+      const get = statement.get.bind(statement);
+      statement.get = () => {
+        const row = get();
+        const other = new DatabaseSync(file);
+        try {
+          other.exec("PRAGMA user_version = 99");
+        } finally {
+          other.close();
+        }
+        return row;
+      };
+      return statement;
+    });
+    try {
+      const exit = await run(Effect.exit(withKitDb(home, "write", () => Effect.void)));
+
+      expect(failuresOf(exit)).toMatchObject([{ error: { _tag: "KitDbTooNew" } }]);
+    } finally {
+      spy.mockRestore();
+    }
+    const after = new DatabaseSync(file, { readOnly: true });
+    try {
+      expect(after.prepare("PRAGMA user_version").get()).toEqual({ user_version: 99 });
+    } finally {
+      after.close();
+    }
+  });
+
+  it("waits under its busy timeout for a reader of another process when it switches the store to WAL", async () => {
+    const file = kitDbFile(home);
+    mkdirSync(join(home, ".docks-kit"));
+    const created = new DatabaseSync(file);
+    created.exec("CREATE TABLE held (x INTEGER)");
+    created.close();
+    const holder = spawn(process.execPath, ["-e", READ_HOLDER, file], {
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    let probe: ChildProcess | undefined;
+    try {
+      const exited = once(holder, "exit");
+      const [locked] = await once(holder.stdout, "data");
+      expect(String(locked)).toBe("locked\n");
+      let printed = "";
+      holder.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        printed += chunk;
+      });
+      probe = spawn(process.execPath, ["-e", BUSY_PROBE, file], {
+        stdio: ["ignore", holder.stdin, "ignore"],
+      });
+
+      await run(writeCache(home, "toolchain:bun", "1.4.5", NOW));
+
+      expect(await run(readCache(home, "toolchain:bun", DAY_MS, NOW))).toBe("1.4.5");
+      expect(await exited).toEqual([0, null]);
+      expect(printed).toBe("released\n");
+    } finally {
+      holder.kill();
+      probe?.kill();
+    }
+  });
+
+  it.for([
+    {
+      label: "a write",
+      prepareStore: () => run(writeCache(home, "toolchain:bun", "1.4.5", NOW)),
+      holderSetup: "SELECT count(*) AS n FROM cache_entry",
+      act: () => run(writeCache(home, "toolchain:node", "24.0.0", NOW)),
+      storeQuery: "SELECT key FROM cache_entry ORDER BY key",
+      stored: [{ key: "toolchain:bun" }, { key: "toolchain:node" }],
+    },
+    {
+      label: "the migration of a read",
+      prepareStore: async () => {
+        mkdirSync(join(home, ".docks-kit"));
+      },
+      holderSetup:
+        "PRAGMA journal_mode = WAL; PRAGMA user_version = 0; SELECT count(*) AS n FROM sqlite_master",
+      act: () => run(readCache(home, "toolchain:bun", DAY_MS, NOW)),
+      storeQuery: "PRAGMA user_version",
+      stored: [{ user_version: 1 }],
+    },
+  ])(
+    "folds the WAL into kit.db after $label while another handle keeps the store open",
+    async ({ prepareStore, holderSetup, act, storeQuery, stored }) => {
+      await prepareStore();
+      const holder = new DatabaseSync(kitDbFile(home));
+      try {
+        holder.exec(holderSetup);
+        await act();
+
+        expect(readCopyOfStore(storeQuery)).toEqual(stored);
+      } finally {
+        holder.close();
+      }
+    },
+  );
+
+  it("fails with the checkpoint error and still closes the handle when the use leaves a transaction open", async () => {
+    await run(writeCache(home, "toolchain:bun", "1.4.5", NOW));
+
+    const exit = await run(
+      Effect.exit(withKitDb(home, "write", (db) => Effect.sync(() => db.exec("BEGIN IMMEDIATE")))),
+    );
+
+    expect(failuresOf(exit)).toMatchObject([
+      { error: { _tag: "KitDbFailed", message: expect.stringContaining("locked") } },
+    ]);
+    const other = new DatabaseSync(kitDbFile(home));
+    try {
+      expect(() => other.exec("BEGIN IMMEDIATE; COMMIT;")).not.toThrow();
+    } finally {
+      other.close();
+    }
+  });
+
+  it("fails with the close error when the use closed the handle", async () => {
+    await run(writeCache(home, "toolchain:bun", "1.4.5", NOW));
+
+    const exit = await run(
+      Effect.exit(withKitDb(home, "read", (db) => Effect.sync(() => db.close()))),
+    );
+
+    expect(failuresOf(exit)).toMatchObject([{ error: { _tag: "KitDbFailed" } }]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "gives the WAL files of a new kit.db mode 0600 under a permissive umask",
+    async () => {
+      const file = kitDbFile(home);
+      const previous = process.umask(0o022);
+      try {
+        const modes = await run(
+          withKitDb(home, "write", () =>
+            Effect.sync(() =>
+              [`${file}-wal`, `${file}-shm`].map((path) => statSync(path).mode & 0o777),
+            ),
+          ),
+        );
+
+        expect(modes).toEqual([0o600, 0o600]);
+      } finally {
+        process.umask(previous);
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== "linux")("closes a new kit.db when its chmod fails", async () => {
+    const file = kitDbFile(home);
+    const failingChmod = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          chmod: (path, mode) =>
+            path === file
+              ? Effect.fail(
+                  systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "chmod",
+                    pathOrDescriptor: path,
+                  }),
+                )
+              : real.chmod(path, mode),
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    const exit = await Effect.runPromise(
+      Effect.exit(withKitDb(home, "write", () => Effect.void)).pipe(Effect.provide(failingChmod)),
+    );
+
+    expect(failuresOf(exit)).toMatchObject([{ error: { _tag: "PlatformError" } }]);
+    expect(openDescriptorsOf(realpathSync(file))).toEqual([]);
+  });
 });
 
 describe("kit store regions", () => {
@@ -186,6 +468,48 @@ describe("kit store regions", () => {
       });
       expect(db.prepare("SELECT count(*) AS n FROM child").get()?.["n"]).toBe(0);
       // No transaction stays open on the handle.
+      expect(() => db.exec("BEGIN; ROLLBACK;")).not.toThrow();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("keeps the failure of the use when its ROLLBACK also fails", async () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      const exit = await Effect.runPromiseExit(
+        inTransaction(
+          db,
+          Effect.sync(() => db.exec("ROLLBACK")).pipe(
+            Effect.andThen(Effect.fail({ _tag: "UseFailed" } as const)),
+          ),
+        ),
+      );
+
+      expect(failuresOf(exit)).toMatchObject([{ error: { _tag: "UseFailed" } }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("rolls back the transaction when an interrupt stops the use", async () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec("CREATE TABLE t (x INTEGER)");
+      const started = Deferred.makeUnsafe<void>();
+      const fiber = Effect.runFork(
+        inTransaction(
+          db,
+          Effect.sync(() => db.exec("INSERT INTO t VALUES (1)")).pipe(
+            Effect.andThen(Deferred.succeed(started, undefined)),
+            Effect.andThen(Effect.never),
+          ),
+        ),
+      );
+      await Effect.runPromise(Deferred.await(started));
+      await Effect.runPromise(Fiber.interrupt(fiber));
+
+      expect(db.prepare("SELECT count(*) AS n FROM t").get()).toEqual({ n: 0 });
       expect(() => db.exec("BEGIN; ROLLBACK;")).not.toThrow();
     } finally {
       db.close();

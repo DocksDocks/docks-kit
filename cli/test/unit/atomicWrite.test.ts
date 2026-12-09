@@ -15,8 +15,8 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Deferred, Effect, Fiber, FileSystem, Layer } from "effect";
-import { systemError } from "effect/PlatformError";
+import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
+import { PlatformError, systemError } from "effect/PlatformError";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { replaceFile, type ReplaceFileOptions } from "../../src/engine-native/atomicWrite";
@@ -41,6 +41,7 @@ const faults = {
   writeGate: undefined as
     | { readonly started: Deferred.Deferred<void>; readonly open: Deferred.Deferred<void> }
     | undefined,
+  occupyEachWriteWith: undefined as string | undefined,
 };
 
 /** A `PlatformError` of `method` whose cause is the injected Node error. */
@@ -59,6 +60,12 @@ const faultyFiles = Layer.unwrap(
     FileSystem.layerNoop({
       ...real,
       writeFile: (path, data, options) => {
+        const occupant = faults.occupyEachWriteWith;
+        if (occupant !== undefined) {
+          return Effect.sync(() => writeFileSync(path, occupant)).pipe(
+            Effect.andThen(real.writeFile(path, data, options)),
+          );
+        }
         const prefix = faults.interruptWritesUnder;
         if (prefix === undefined || !resolve(path).startsWith(resolve(prefix))) {
           return real.writeFile(path, data, options);
@@ -119,6 +126,15 @@ const replaceError = async (target: string, content: string): Promise<string> =>
 const windows = process.platform === "win32";
 let sandbox = "";
 
+const withUmask = async <A>(mask: number, body: () => Promise<A>): Promise<A> => {
+  const previous = process.umask(mask);
+  try {
+    return await body();
+  } finally {
+    process.umask(previous);
+  }
+};
+
 describe("replaceFile", () => {
   beforeEach(() => {
     sandbox = mkdtempSync(join(tmpdir(), "docks-replace-file-"));
@@ -128,6 +144,8 @@ describe("replaceFile", () => {
     faults.interruptWritesUnder = undefined;
     faults.renameErrorCode = undefined;
     faults.unlinkErrorCode = undefined;
+    faults.occupyEachWriteWith = undefined;
+    faults.writeGate = undefined;
     rmSync(sandbox, { recursive: true, force: true });
   });
 
@@ -245,6 +263,62 @@ describe("replaceFile", () => {
     expect(readdirSync(sandbox)).toEqual(["settings.json"]);
     expect(statSync(file).isDirectory()).toBe(true);
   });
+
+  it.skipIf(windows)(
+    "applies the mode of the caller past the umask and gives a new file without a mode the umask default",
+    async () => {
+      const shared = join(sandbox, "shared.yml");
+      const created = join(sandbox, "new.json");
+
+      await withUmask(0o022, async () => {
+        await replace(shared, "a: 1\n", { mode: 0o666 });
+        await replace(created, "{}");
+      });
+
+      expect(statSync(shared).mode & 0o777).toBe(0o666);
+      expect(statSync(created).mode & 0o777).toBe(0o644);
+    },
+  );
+
+  it("fails with the PlatformError of the exclusive create and keeps the file of another writer at its temporary name", async () => {
+    const file = join(sandbox, "settings.json");
+    writeFileSync(file, '{"a":1}');
+    faults.occupyEachWriteWith = "another writer";
+
+    const exit = await run(Effect.exit(replaceFile(file, '{"a":2}')));
+
+    const reason = Exit.isFailure(exit) ? exit.cause.reasons.find(Cause.isFailReason) : undefined;
+    expect(reason?.error).toBeInstanceOf(PlatformError);
+    expect(reason === undefined ? undefined : nodeError(reason.error)).toMatchObject({
+      code: "EEXIST",
+    });
+    const temporaries = readdirSync(sandbox).filter((entry) => entry !== "settings.json");
+    expect(temporaries).toHaveLength(1);
+    expect(readFileSync(join(sandbox, ...temporaries), "utf8")).toBe("another writer");
+    expect(readFileSync(file, "utf8")).toBe('{"a":1}');
+  });
+
+  it("gives each of two overlapping writes of a target its own temporary file", async () => {
+    const file = join(sandbox, "settings.json");
+    writeFileSync(file, '{"a":1}');
+    const gate = { started: Deferred.makeUnsafe<void>(), open: Deferred.makeUnsafe<void>() };
+    faults.writeGate = gate;
+
+    const first = run(replaceFile(file, '{"a":2}'));
+    await Effect.runPromise(Deferred.await(gate.started));
+    try {
+      const second = await run(Effect.exit(replaceFile(file, '{"a":3}')));
+
+      expect(Exit.isSuccess(second)).toBe(true);
+      expect(readFileSync(file, "utf8")).toBe('{"a":3}');
+    } finally {
+      await Effect.runPromise(Deferred.succeed(gate.open, undefined));
+      await first;
+    }
+
+    expect(readFileSync(file, "utf8")).toBe('{"a":2}');
+    expect(readdirSync(sandbox)).toEqual(["settings.json"]);
+  });
 });
 
 /**
@@ -305,6 +379,19 @@ describe("replaceFile temporary files of a killed write", () => {
 
     expect(readFileSync(file, "utf8")).toBe('{"a":1}');
     expect(readdirSync(sandbox)).toEqual(["settings.json"]);
+  });
+
+  it("replaces the file when the temporary file of a dead writer cannot be removed", async () => {
+    const file = join(sandbox, "settings.json");
+    writeFileSync(file, "{}");
+    const stale = leftover(`settings.json.${exitedPid()}.${unique()}.tmp`);
+    faults.unlinkErrorCode = "EBUSY";
+
+    const exit = await run(Effect.exit(replaceFile(file, '{"a":1}')));
+
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe('{"a":1}');
+    expect(readdirSync(sandbox).sort()).toEqual(["settings.json", stale].sort());
   });
 
   // A 250-byte name in the temporary folder can pass the Windows MAX_PATH limit.
@@ -400,6 +487,7 @@ describe("replaceFile temporary files of a killed write", () => {
       leftover(`settings.json.${dead}.${hex.slice(1)}.tmp`),
       leftover(`settings.json.${dead}.${"g".repeat(16)}.tmp`),
       leftover(`settings.json.0.${hex}.tmp`),
+      leftover(`settings.json.0${dead}.${hex}.tmp`),
       leftover(`settings.json.x${dead}.${hex}.tmp`),
       leftover(`settings.json.${hex}.tmp`),
       leftover(`settings.json${dead}.${hex}.tmp`),
