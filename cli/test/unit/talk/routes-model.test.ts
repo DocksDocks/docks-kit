@@ -592,11 +592,6 @@ const keptAndOneSocket = (): Array<Scenario> =>
 const freshAndOneSocket = (): Array<Scenario> =>
   BEHAVIORS.flatMap((socket) => freshScenarios([socket]));
 
-/**
- * The full product of two sockets with every other route runs for minutes. So two sockets meet in
- * each unordered pair of behaviors once, three routes race behind a kept endpoint that answers,
- * and two live sockets race behind a fresh endpoint that fails.
- */
 const SOCKET_PAIRS: ReadonlyArray<ReadonlyArray<Behavior>> = BEHAVIORS.flatMap((first, index) =>
   BEHAVIORS.slice(index).map((second) => [first, second]),
 );
