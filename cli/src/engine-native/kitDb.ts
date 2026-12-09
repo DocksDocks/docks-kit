@@ -13,11 +13,11 @@ import { p } from "./exec";
 import { pathExists } from "./fileText";
 
 /**
- * Append-only. Never edit or reorder a shipped entry. A release that changes the
- * schema appends one SQL string. cache_entry may be dropped and recreated
- * because every row can be refetched.
+ * Append-only: a release that changes the schema appends one SQL string.
+ * `kitDb.test.ts` pins each shipped entry. cache_entry may be dropped and
+ * recreated because every row can be refetched.
  */
-const MIGRATIONS: ReadonlyArray<string> = [
+export const MIGRATIONS: ReadonlyArray<string> = [
   // harness_selection has had no use since 0.24.0, and omp_session has had
   // no use since 0.32.0, which removed the free-model launcher. They stay only
   // to keep schema 1, which older kits still open; nothing reads or writes them.
@@ -38,22 +38,22 @@ CREATE TABLE cache_entry (
 ) STRICT, WITHOUT ROWID;`,
 ];
 
-export const KIT_DB_SCHEMA_VERSION: number = MIGRATIONS.length;
+const KIT_DB_SCHEMA_VERSION: number = MIGRATIONS.length;
 
 /** The store uses a schema that is newer than this kit knows; `message` tells the user to upgrade. */
-export class KitDbTooNew extends Schema.TaggedError<
-  KitDbTooNew,
-  { readonly brand: unique symbol }
->()("KitDbTooNew", { message: Schema.String }) {}
+class KitDbTooNew extends Schema.TaggedError<KitDbTooNew, { readonly brand: unique symbol }>()(
+  "KitDbTooNew",
+  { message: Schema.String },
+) {}
 
 /** A `node:sqlite` call failed; `message` is the message of its error, which `cause` keeps. */
-export class KitDbFailed extends Schema.TaggedError<
-  KitDbFailed,
-  { readonly brand: unique symbol }
->()("KitDbFailed", {
-  message: Schema.String,
-  cause: Schema.Defect(),
-}) {}
+class KitDbFailed extends Schema.TaggedError<KitDbFailed, { readonly brand: unique symbol }>()(
+  "KitDbFailed",
+  {
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
 
 /** Run the `node:sqlite` call `run`; a throw fails with `KitDbFailed`. */
 const sqlite = <A>(run: () => A) =>

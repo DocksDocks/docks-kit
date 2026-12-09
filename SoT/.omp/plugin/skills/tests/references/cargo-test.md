@@ -14,7 +14,7 @@
 - [Coverage Scope — What NOT to Test](#coverage-scope-what-not-to-test)
 - [See Also](#see-also)
 
-Per-framework expansion of the parent SKILL.md. Load when the project's test runner is `cargo test`. Pairs with the universal 6-step procedure and `<constraint>` rules in `../SKILL.md`.
+Read this file when the project runs its tests with `cargo test`.
 
 ## Detection
 
@@ -186,7 +186,7 @@ cargo tarpaulin --out Html
 
 ## Perf Tuning & Parallelism
 
-The right flags drift across versions — run `cargo test --help` for the version-correct set, OR `resolve-library-id` + `query-docs` via context7 to fetch the current docs before tuning.
+Flags change across versions. Read `cargo test --help` before you tune.
 
 Stable knobs (recent majors):
 
@@ -246,7 +246,6 @@ cargo llvm-cov --html \
 
 ## See Also
 
-- `../SKILL.md` — universal 6-step procedure + constraints
 - The Rust Book — Testing: https://doc.rust-lang.org/book/ch11-00-testing.html
 - `mockall` docs: https://docs.rs/mockall/
 - `cargo-llvm-cov`: https://github.com/taiki-e/cargo-llvm-cov

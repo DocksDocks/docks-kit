@@ -7,20 +7,17 @@ import { Effect } from "effect";
 
 import type { FileError, SpawnError } from "../plan/types";
 import { type AgentRefusal, type AgentUnreadable, runAgentFirst } from "./agentFirstCheck";
-import { runBridgeCheck } from "./bridgeCheck";
 import { runPrTemplate } from "./prTemplate";
 import { writeStderr, writeStdout } from "./services";
 import { UsageError } from "./shared";
 import { runVerifySkill } from "./verifySkill";
 
-const USAGE =
-  "usage: docks-kit agent-docs pr-template|verify-skill|agent-first|bridge-check <command> [args]";
+const USAGE = "usage: docks-kit agent-docs pr-template|verify-skill|agent-first <command> [args]";
 
 const HELPERS = {
   "pr-template": runPrTemplate,
   "verify-skill": runVerifySkill,
   "agent-first": runAgentFirst,
-  "bridge-check": runBridgeCheck,
 } as const;
 
 const isHelper = (word: string | undefined): word is keyof typeof HELPERS =>

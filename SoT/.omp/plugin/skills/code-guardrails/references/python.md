@@ -53,7 +53,7 @@ allow-magic-value-types = []
 | --- | --- | --- |
 | `PLR2004` | Unnamed constants in comparisons. By default it checks numbers only; with `allow-magic-value-types = []`, it also checks `str` and `bytes` values, such as `state == "ready"`. | Comparisons only; it does not find repeated values in assignments, calls, paths, keys, or units. |
 
-Ruff exempts common comparison values such as `0`, `1`, and `""`. The `allow-magic-value-types = []` setting removes type-based exemptions, including the default string and bytes exemptions; it does not remove the rule's common-value exemptions. Use `SKILL.md` § **Find scattered values** for values beyond comparison checks. Keep `PLR2004` on in tests: a test compares with a named `Final` expected value, not an inline number.
+Ruff exempts common comparison values such as `0`, `1`, and `""`. The `allow-magic-value-types = []` setting removes type-based exemptions, including the default string and bytes exemptions; it does not remove the rule's common-value exemptions. Use `SKILL.md` § **Find scattered values** for values beyond comparison checks. In tests, compare with a named `Final` expected value, not an inline number.
 
 ## Constant map
 
@@ -90,7 +90,7 @@ A `StrEnum` member is equal to its string value, so callers can still pass `"rea
 
 ## Verify
 
-Follow the verify rule in `../SKILL.md`: run the project's Ruff command unchanged, or `ruff check .` when the project has no Ruff command. Do not run Ruff only to learn its settings; no settings probes. After you fix findings, run the same command again, unchanged and subject to the approval gate in `../SKILL.md`. Report its findings and the config changes, and do not claim that `PLR2004` is on for files that the run did not report.
+Follow the verify rule in `../SKILL.md`: run the project's Ruff command unchanged, or `ruff check .` when the project has no Ruff command. Do not run Ruff only to learn its settings. After you fix findings, run the same command again, unchanged and subject to the approval gate in `../SKILL.md`. Report its findings and the config changes, and do not claim that `PLR2004` is on for files that the run did not report.
 
 ## Sources
 

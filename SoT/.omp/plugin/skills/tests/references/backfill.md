@@ -1,15 +1,15 @@
 # Backfill
 
 <constraint>
-What a test must assert, and which tests go, is defined once in [test-purpose.md](test-purpose.md). Apply that rule to each generated test; this guide does not restate it.
+The test-purpose rule in [test-purpose.md](test-purpose.md) says what a test asserts and which tests go. Apply it to each test.
 </constraint>
 
 <constraint>
-Production code is READ-ONLY in this mode. If a test fails because the test itself is wrong (typo, bad mock, wrong import path), fix the test. If a test fails because the production code is wrong, REPORT the bug and stop — do not modify production code while in backfill mode. Bug-fixing belongs in a separate cycle.
+Production code is read-only in this mode. When a test fails because the test is wrong (a typo, a bad mock, a wrong import path), fix the test. When it fails because the production code is wrong, report the defect and stop. Fix defects in a separate cycle.
 </constraint>
 
 <constraint>
-Don't generate tests for code with no behavior worth verifying — re-export barrels (`index.ts`), type-only modules (`*.types.ts`, `.d.ts`), generated clients (Prisma, protoc, OpenAPI, GraphQL codegen), migration files, simple constant modules, and framework config files (`*.config.*`, `@Configuration` classes, `appsettings.json`-style). A test that only asserts "the file exports a function" inflates the coverage % without catching anything. Configure the framework's coverage-exclusion rules so the headline number reflects MEANINGFUL behavior coverage — per-framework config snippets live in the matching framework file in this folder.
+Do not write tests for code without behavior to verify: re-export barrels (`index.ts`), type-only modules (`*.types.ts`, `.d.ts`), generated clients (Prisma, protoc, OpenAPI, GraphQL codegen), migration files, constant modules, and framework config files (`*.config.*`, `@Configuration` classes, `appsettings.json`). A test that only asserts that the file exports a function raises the coverage number and catches nothing. Exclude these files in the coverage configuration, so that the number counts behavior. The framework files in this folder give the configuration.
 </constraint>
 
 ## Contents
@@ -33,7 +33,7 @@ NOT for:
 
 ## The Six-Step Procedure
 
-These run sequentially. Each step has an explicit anti-hallucination check before the next begins.
+These steps run in order.
 
 ### Step 1 — Detect framework + conventions
 
@@ -43,7 +43,7 @@ Read these in order:
 2. One existing test file from the project (find with `Glob '**/*.test.*'` or `**/*_test.*` or `**/Test*.java`) — captures the project's actual style: assertion library, describe/it vs flat, mock helpers, file naming
 3. Coverage config if present: `vitest.config.*` / `jest.config.*` / `.coveragerc` / `tarpaulin.toml` / `.tarpaulin.toml` / JaCoCo plugin block — tells you which thresholds matter
 
-Don't proceed without these three reads. Mimicking the project's style from a sample is what makes generated tests fit; running blind produces tests that look "off" and require rewriting.
+Do not continue without these three reads. Copy the style of the sample, so that the new tests fit the project.
 
 ### Step 2 — Inventory the target
 
@@ -53,9 +53,9 @@ For the path/function the user gave you:
 - For each: parameter types, return type, side effects (filesystem, network, DB, env vars), error paths
 - External dependencies that need mocking — distinguish "I/O the test must isolate" vs "pure computation that needs no mock"
 - Edge cases: null/undefined, boundary values (0, -1, MAX_INT, empty string, empty array), invalid types if the function is dynamically typed, async error paths, concurrent invocations
-- Test kind for each item: read [test-types.md](test-types.md) and choose an end-to-end, property, differential, or example-based test. A user flow needs an end-to-end test. A parser or serializer needs a property test. A replaced implementation needs a differential test
+- Test kind for each item: choose from the table in [test-types.md](test-types.md).
 
-Write this inventory down before writing tests. It's the test plan. If you skip this and jump to test code, you'll write tests for what you remember about the file rather than what's actually in it.
+Write this inventory down before you write tests. It is the test plan: it makes you test what the file holds, not what you remember of it.
 
 ### Step 3 — Structure pass (skeleton only, no assertions yet)
 
@@ -111,7 +111,6 @@ After the suite passes, do NOT report "tests added" yet. Run the post-verificati
 
 - For each green test, verify the test file is in the suite's discovery glob (project config-dependent — `vitest.config.ts` `include`, `pytest.ini` `testpaths`, etc.)
 - Run with the project's coverage flag if it has one and confirm the new file appears in coverage output
-- Apply the **lint-loop 3-strike rule**: if a single test keeps failing for 3 attempts on the same file, stop and ask the user — repeated failure usually means the diagnosis is wrong, not the code
 
 ## Common Traps
 
@@ -132,4 +131,3 @@ After the suite passes, do NOT report "tests added" yet. Run the post-verificati
 - Before claiming a test is "ready", verify with `test -f <test-file-path>` that the file actually exists
 - Run the test before reporting; do not infer pass/fail from reading the code
 - Coverage claims need numerical evidence — quote the coverage tool's output, don't paraphrase
-- Mock setups need to be checked against the real function — if you wrote `vi.mock("./api", () => ({ fetchUser: () => ({ id: 1 }) }))`, read `./api` and confirm `fetchUser` actually returns `{ id: 1 }` (not `{ user: { id: 1 } }` or a Promise)

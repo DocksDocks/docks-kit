@@ -65,10 +65,10 @@ export const TRIGGER_RULE_NAMES = [
 
 export type TriggerRuleName = (typeof TRIGGER_RULE_NAMES)[number];
 
-export type RepeatMode = "once" | "after-gap" | "always";
+type RepeatMode = "once" | "after-gap" | "always";
 
 /** The stream surfaces that a rule watches. */
-export interface TriggerScope {
+interface TriggerScope {
   readonly prose: boolean;
   readonly thinking: boolean;
   readonly everyTool: boolean;
@@ -89,7 +89,7 @@ export interface TriggerRule {
  * `spaced` with a space after each colon and comma, and `pretty` with a
  * newline and a two-space indent before each field.
  */
-export type JsonLayout = "compact" | "spaced" | "pretty";
+type JsonLayout = "compact" | "spaced" | "pretty";
 
 /** The form of the argument JSON text. */
 interface TriggerArgumentForm {
@@ -209,7 +209,7 @@ const ESCAPE_STEP = String.raw`\\.[^"\\]*?`;
 const UNROLLED_ESCAPES = 8;
 
 /** The forward key prefix `P0` of plan #187: one loop step per escape. */
-export const FORWARD_KEY_PREFIX = `${KEY_PREFIX_START}(?:${ESCAPE_STEP})*?`;
+const FORWARD_KEY_PREFIX = `${KEY_PREFIX_START}(?:${ESCAPE_STEP})*?`;
 
 /**
  * `P0` with `escapes` escapes per loop step. It matches the same positions as

@@ -1,5 +1,49 @@
 # Changelog
 
+## 2026-12-08 - docks-kit 0.34.1: The skills route each rule to the first check that can hold it, and reviews start after green checks
+
+### Changed
+
+- The `tests` skill tests from the outside in: end-to-end and integration tests come first, and a unit test covers a
+  rule with many cases that the outer surface reaches slowly. It adds golden, model-based, contract, and mutation
+  testing to its test types.
+- The claim gate of `setup`, `agent-first-setup`, `context-tree`, `write-skill`, and `skill-maintenance` names the
+  skills that build the checks of each level, and routes each enforceable claim to the first level that can hold it.
+  The ablation of `setup` has a screening mode for a decision that does not justify the full design.
+- Plan code reviews run the checks before each round and dispatch no reviewer while one fails. A repair adds the check
+  for each defect class that a tool can decide, and its `Repaired` line names that check.
+- The ad hoc `code-review` skill runs local checks only on trusted revisions. For other revisions, it uses trusted CI
+  results for the exact revision or leaves checks unrun. Each finding names the check that would catch its class.
+- Accessibility assessments use the existing checks without editing. Enable accessibility lint and axe-core only when
+  the user authorizes changes.
+
+## 2026-12-08 - docks-kit 0.34.0: Setup audits agent text and replaces two legacy skills
+
+### Added
+
+- Kit skill `setup`: one pass that inventories the agent-facing text of a repository, classifies each claim, turns
+  each enforceable claim into a check, deletes restated and historical prose, and measures the kept text with a
+  blinded ablation. Its claim gate (`references/claim-gate.md`) routes each enforceable claim through one enforcement
+  order, from codebase shape to agent judgment, and ships in `agent-first-setup`, `context-tree`, `write-skill`, and
+  `skill-maintenance` too.
+
+### Changed
+
+- `agent-first-setup` proposes legacy context migration and `.claude/` cleanup. The user applies both.
+  `context-tree` writes nodes only for judgment rules. `plan-workspace` routes plan work from the root
+  Plans section without creating a `docs/AGENTS.md` just for routing.
+- `docks-kit agent-docs agent-first check` no longer asks for a stale-tolerance line in an `AGENTS.md` (C5), and its
+  C3 lines point to `agent-first-setup`.
+- The agent-docs check uses live context nodes and the rendered routing table. The verify-skill write
+  gate refuses linked parent folders. Ambiguous diagnostic paths are quoted as JSON strings.
+- The kit skills, except the `code-reviewer` and `plan-reviewer` skills, and the `docks-kit docs` topics lose
+  restated and historical prose, and the global `AGENTS.md` states the grant rules as invariants.
+
+### Removed
+
+- Kit skills `claude-md-migration` and `skill-agent-pipeline`. The next sync removes them from the kit plugin.
+- `docks-kit agent-docs bridge-check`.
+
 ## 2026-12-08 - docks-kit 0.33.35: Plan edits and plan rounds refuse a gated body that the disposition gate refuses, and plan writes refuse a body above the GitHub limit
 
 ### Fixed

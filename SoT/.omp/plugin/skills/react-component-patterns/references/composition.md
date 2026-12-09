@@ -281,7 +281,7 @@ function Input({ ref, ...props }: Props & { ref?: React.Ref<HTMLInputElement> })
 }
 ```
 
-`forwardRef` still works for backwards compatibility but is slated for deprecation. New code uses ref-as-prop. Devtools display names work without the wrapper.
+`forwardRef` still works, but new code uses ref-as-prop. Devtools display names work without the wrapper.
 
 ## Decision Tree
 

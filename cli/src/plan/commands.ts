@@ -137,7 +137,7 @@ import {
   type WritablePlanIssue,
 } from "./types";
 
-export type PlanServices = PlanProcess | PlanRepository | PlanFiles | PlanWaits;
+type PlanServices = PlanProcess | PlanRepository | PlanFiles | PlanWaits;
 
 // `list` reads the newest plans first, as `gh issue list` did, so the 500-plan cap keeps the same plans.
 const PLAN_LIST_ARGS =

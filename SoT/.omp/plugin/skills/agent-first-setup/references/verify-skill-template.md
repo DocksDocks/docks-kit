@@ -23,7 +23,7 @@ The skill lives at `.agents/skills/verify/SKILL.md`, where omp finds project ski
 
 ## Detect
 
-The `docks-kit agent-docs verify-skill` command of the kit CLI runs the detection and the gates below. It needs docks-kit 0.26.0 or later; `docks-kit update` installs it. Run this command from the repository root. It only reads files:
+The `docks-kit agent-docs verify-skill` command of the kit CLI runs the detection and the gates below. Run this command from the repository root. It only reads files:
 
 ```bash
 docks-kit agent-docs verify-skill detect
@@ -44,13 +44,11 @@ Run these steps from the repository root. Run the Detect command right before st
 
 A plan step that runs these steps has the approval that the plan recorded for that step. That approval covers each write and each run. It does not answer a question about a missing fact, such as a start command or a test account.
 
-Right before each write of these steps, run the write gate with each path that the step writes. Write only when the gate prints nothing and exits 0. A gate that prints a line or exits with a status other than 0 blocks the write: report the line or the status, write nothing, and stop.
+Before each write, run the write gate with every destination. It refuses linked destinations and parent folders. Write only if it prints nothing and exits 0. Otherwise report the line or status and stop.
 
 ```bash
 docks-kit agent-docs verify-skill write-gate <path>...
 ```
-
-The gate refuses a path that is a symlink, and a path that holds a `..` segment. It also refuses a path whose nearest existing folder cannot be entered, or resolves outside the repository through symlinks.
 
 1. On an `ERROR` line, report it, write nothing, and stop.
 2. On `verify skill: present` with a `verify unverified:` line, the skill is not verified yet. Print the unverified rows, and ask for approval to mark every result again and run every command again. After approval, run the write gate with `.agents/skills/verify/SKILL.md`. Before any command runs, write `not observed: expect <result>` on each result that holds no mark: each Prerequisites row, `Ready when:`, each flow, and `Clean when:`. An older mark with no `expect <result>` part lost its expected result: take that result from the git history of the skill or ask the user, and write `not observed: expect <result>; got <the old failure line>`. When neither supplies the expected result, leave the mark as it is, so the skill stays unverified, and report the row. Then run step 9 in full: the prerequisite checks, Start, every flow in order, and Stop. Do not run only the marked rows, because a flow can depend on an earlier flow.
@@ -59,7 +57,7 @@ The gate refuses a path that is a symlink, and a path that holds a `..` segment.
 5. If the repository has no runnable surface, write nothing, report "no runnable surface", and stop.
 6. Fill the [Template](#template) for each surface. Use only commands that the repository defines or that the recipes name. Ask the user for a missing start command, port, or test account. No run has shown a result yet, so write each expected result as `not observed: expect <result>`: each Prerequisites row, `Ready when:`, each Drive and inspect row, and `Clean when:`.
 7. Print the draft `SKILL.md`, with its `not observed: expect` marks. Ask for approval. The approval covers the write and one run of each command, the prerequisite checks included.
-8. After approval, run the write gate with `.agents/skills/verify/SKILL.md`, and run this entry gate right before the write. Write only when both gates print nothing and exit 0. A gate that prints a line, for example a `target occupied` line, or exits with a status other than 0 blocks the write: report the line or the status, write nothing, and stop. The entry gate checks that a new skill overwrites nothing. It prints `target occupied: .agents/skills/verify exists` when an entry is there, a dangling symlink included:
+8. After approval, run the write gate with `.agents/skills/verify/SKILL.md`, and run this entry gate right before the write. The entry gate checks that a new skill overwrites no entry, a dangling symlink included. Write only when both gates print nothing and exit 0. A gate that prints a line, for example a `target occupied` line, or exits with a status other than 0 blocks the write: report the line or the status, write nothing, and stop:
 
    ```bash
    docks-kit agent-docs verify-skill write-gate .agents/skills/verify/SKILL.md
@@ -82,8 +80,7 @@ The gate refuses a path that is a symlink, and a path that holds a `..` segment.
 - Make each command fast. Prefer a command that finishes in seconds over a full test suite.
 - Wait on a readiness signal: an open port, a health URL that returns 200, or a log line. Do not wait with a fixed `sleep`.
 - Name the expected observable result: an exit code, an output line, an HTTP status and body field, element text, or a screenshot detail.
-- Write each expected result as `not observed: expect <result>` until a run shows it. This covers each Prerequisites row, `Ready when:`, each Drive and inspect row, and `Clean when:`.
-- Run, compare, and mark each command only as steps 2 and 9 of [Create or re-verify](#create-or-re-verify) say.
+- Write each expected result as `not observed: expect <result>` until a run shows it. Run, compare, and mark each command only as steps 2 and 9 of [Create or re-verify](#create-or-re-verify) say.
 - Use test data, test accounts, and local ports only. Never point a command at production.
 - Name each secret by its environment variable. Do not write a secret value into the skill, and do not print it.
 - Stop every process that a command starts. Remove temporary files and free the ports.

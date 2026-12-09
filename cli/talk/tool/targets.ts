@@ -10,7 +10,7 @@ import type { RequestOutcome, Target } from "../transport/request";
 import { literal } from "./attachments";
 
 /** The shortest session id prefix that `to` accepts. */
-export const MIN_PREFIX_LENGTH = 4;
+const MIN_PREFIX_LENGTH = 4;
 
 /** The number of session id characters in a fallback name. */
 const FALLBACK_ID_LENGTH = 8;
@@ -45,14 +45,14 @@ export type Selector =
   | { readonly _tag: "To"; readonly to: string }
   | { readonly _tag: "Instance"; readonly instanceId: string };
 
-export const SelectorFault = Schema.Literals([
+const SelectorFault = Schema.Literals([
   "missing-target",
   "both-targets",
   "unexpected-target",
   "missing-message-id",
   "invalid-instance",
 ]);
-export type SelectorFault = typeof SelectorFault.Type;
+type SelectorFault = typeof SelectorFault.Type;
 
 const FAULT_TEXT: Record<SelectorFault, string> = {
   "missing-target": "needs exactly one of to and instance",

@@ -201,7 +201,7 @@ export interface InputFile {
 }
 
 /** What the output of a code round prints about its patches. */
-export interface CodePatches {
+interface CodePatches {
   readonly fullLines: number;
   /** The changed paths of each lens, or `full` for a lens that gets the full patch. */
   readonly focus: ReadonlyMap<Lens, number | "full">;

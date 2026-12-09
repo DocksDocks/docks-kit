@@ -8,8 +8,11 @@
  *               each line of the skill that holds `not observed:`; `ERROR verify skill check failed: cannot read
  *               <file>` when the skill cannot be read.
  *   write-gate  one `target occupied: <path> ...` line for each path that must not be written: a symlink, a path
- *               that holds a `..` segment, or a path whose nearest existing folder cannot be entered or resolves
- *               outside the current folder. Nothing for a writable path.
+ *               that holds a `..` segment, a path whose nearest existing folder cannot be entered or resolves outside
+ *               the current folder, or a path with a symlink as a parent folder. Segments split at the separators of
+ *               the host: `/` on POSIX, where `\` is an ordinary character of a name, and `\` or `/` on Windows.
+ *               Nothing for a writable path; a parent folder that does not exist yet passes, so the write may create
+ *               it.
  *   entry-gate  `target occupied: .agents/skills/verify exists` when an entry is there, a dangling symlink included.
  *
  * Exit status: 2 after an ERROR line, 1 for a usage error, otherwise 0. `target occupied` lines do not change the
@@ -28,7 +31,7 @@ const SKILL_FILE = `${SKILL_DIR}/SKILL.md`;
 const UNVERIFIED_MARK = "not observed:";
 
 /** The detect lines; on `ok: false`, `lines` still holds every line, the ERROR line included. */
-export interface VerifySkillResult {
+interface VerifySkillResult {
   readonly ok: boolean;
   readonly lines: ReadonlyArray<string>;
 }
@@ -80,16 +83,69 @@ const nearestFolder = Effect.fn("verifySkill.nearestFolder")(function* (target: 
   return folder;
 });
 
+type PathSyntax = Pick<typeof path, "parse" | "sep">;
+
+/** True when `char` separates two segments of a path on the host of `pathApi`; POSIX names may hold a `\`. */
+const isSeparator = (char: string | undefined, pathApi: PathSyntax): boolean =>
+  char === "/" || char === pathApi.sep;
+
+/** The segments of `target` after its root, split at each separator of the host of `pathApi`. */
+export function pathSegments(target: string, pathApi: PathSyntax): Array<string> {
+  const segments: Array<string> = [];
+  let start = pathApi.parse(target).root.length;
+  for (let end = start; end <= target.length; end += 1) {
+    if (end === target.length || isSeparator(target[end], pathApi)) {
+      segments.push(target.slice(start, end));
+      start = end + 1;
+    }
+  }
+  return segments;
+}
+
+/**
+ * The parent folders of `target`, outermost first, each as spelled in `target`: the text before each separator of the
+ * host of `pathApi` that ends a segment. The root of an absolute path and an empty segment (a doubled separator) name
+ * no parent of their own.
+ */
+export function parentFolders(target: string, pathApi: PathSyntax): Array<string> {
+  const parents: Array<string> = [];
+  for (let end = pathApi.parse(target).root.length; end < target.length; end += 1) {
+    if (isSeparator(target[end], pathApi) && end > 0 && !isSeparator(target[end - 1], pathApi))
+      parents.push(target.slice(0, end));
+  }
+  return parents;
+}
+
+/** True when the real path `resolved` is `root` or a path below it, with the separator of the host of `pathApi`. */
+export function isInside(root: string, resolved: string, pathApi: PathSyntax): boolean {
+  const folder = root.endsWith(pathApi.sep) ? root : `${root}${pathApi.sep}`;
+  return `${resolved}${pathApi.sep}`.startsWith(folder);
+}
+
+/**
+ * The first parent folder of `target` that is a symlink, as spelled in `target`, or null. A parent that does not exist
+ * ends the search: nothing below it exists either.
+ */
+const linkedParent = Effect.fn("verifySkill.linkedParent")(function* (target: string) {
+  const files = yield* AgentDocsFiles;
+  for (const parent of parentFolders(target, path)) {
+    if (yield* files.isSymlink(parent)) return parent;
+    if (!(yield* files.entryExists(parent))) return null;
+  }
+  return null;
+});
+
 /**
  * The refusal for one path that a step wants to write, or null when the write may go on. A write must never go
- * through a symlink or land outside the repository.
+ * through a symlink, the target or any parent folder of it, or land outside the repository.
  */
 const refusal = Effect.fn("verifySkill.refusal")(function* (root: string, target: string) {
   const files = yield* AgentDocsFiles;
   if (yield* files.isSymlink(target)) return `target occupied: ${target} is a symlink`;
   // The kernel resolves `link/..` to the parent of the link target, while path.dirname and the nearest-folder search
   // remove `..` as text. No path with `..` passes, so both agree.
-  if (target.split("/").includes("..")) return `target occupied: ${target} holds a .. segment`;
+  if (pathSegments(target, path).includes(".."))
+    return `target occupied: ${target} holds a .. segment`;
   const folder = yield* nearestFolder(target);
   // `cd` needs search permission on the folder; realpath alone does not check it. The native realpath resolves each
   // part as the kernel does; the JavaScript one removes `..` as text before it follows a symlink.
@@ -98,8 +154,12 @@ const refusal = Effect.fn("verifySkill.refusal")(function* (root: string, target
     Effect.catchTag("FileError", () => Effect.succeed(null)),
   );
   if (resolved === null) return `target occupied: cannot resolve the folder of ${target}`;
-  if (!`${resolved}/`.startsWith(`${root}/`))
+  if (!isInside(root, resolved, path))
     return `target occupied: ${target} resolves outside the repository`;
+  // A parent link that stays inside the repository still sends the write to another path than the one checked.
+  const parent = yield* linkedParent(target);
+  if (parent !== null)
+    return `target occupied: ${target} has the symlink ${parent} as a parent folder`;
   return null;
 });
 

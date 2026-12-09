@@ -57,24 +57,11 @@ flow of that skill. When a named check did not pass on that head, keep the
 tested-locally item unticked with the reason
 `<checks> did not pass on <short-sha>`, where `<checks>` lists those checks.
 When a named check ran without the skill, keep a template item that names that
-skill unticked. Give
-it the reason `<checks> ran without the verify skill`, where `<checks>` lists
-those checks. Leave every other item without its evidence unticked, and end
-its line with ` - <reason>`.
+skill unticked, with the reason `<checks> ran without the verify skill`, where
+`<checks>` lists those checks. Leave every other item without its evidence
+unticked, and end its line with ` - <reason>`.
 
 After each push, untick each item whose evidence is for an older head, with the
 reason `not checked on <short-sha>`, until it passes again on the new head.
 Update the body with `gh pr edit <pr> --body-file <file>` right after the push,
 before any wait for checks.
-
-## Sources
-
-- GitHub Docs, "Creating a pull request template for your repository":
-  <https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/creating-a-pull-request-template-for-your-repository>
-- GitHub Docs, "About issue and pull request templates" (names are not case
-  sensitive; `.md` or `.txt`):
-  <https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/about-issue-and-pull-request-templates>
-- GitHub Docs, "About tasklists" (`- [ ]` and `- [x]` task items):
-  <https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/about-tasklists>
-- `gh pr create` manual (`--body-file` takes the body as given):
-  <https://cli.github.com/manual/gh_pr_create>

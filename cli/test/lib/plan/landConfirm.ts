@@ -9,7 +9,7 @@ import { GH_STUB_DIR } from "./harness";
 // merge) and the replies of a landing that holds, for the cases that run land-confirm against the fake gh.
 
 /** The contract's MergedEvent query of check 2. */
-export const MERGED_EVENT_QUERY =
+const MERGED_EVENT_QUERY =
   "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }";
 
 /** A landing that a case confirms: the repository and default branch of its record, and its pull request and commits. */

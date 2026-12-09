@@ -1,6 +1,6 @@
 /**
  * Shared service factory — the single construction point for the engine's
- * injectable capabilities (Output Policy in DESIGN.md). The Effect rim wraps
+ * injectable capabilities (the output policy is in logger.ts). The Effect rim wraps
  * them in Layers (cli/src/services.ts `engineServicesLayer`), which main.ts
  * provides to the public CLI and to the harness-private native-raw entry, so
  * every execution path shares one implementation.

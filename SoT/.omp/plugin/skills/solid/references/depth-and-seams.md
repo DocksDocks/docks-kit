@@ -1,6 +1,6 @@
 # Depth, Seams, and the Deletion Test
 
-Deep reference for the three-tests constraint in the parent `SKILL.md`. Use these terms exactly when proposing or reviewing structural refactors — vocabulary drift ("component," "service," "API," "boundary") makes every review longer and every conversation looser. Adapted from Matt Pocock's `codebase-design` skill (`https://github.com/mattpocock/skills/blob/main/skills/engineering/codebase-design/SKILL.md` and its `DEEPENING.md`, MIT).
+Deep reference for the three-tests constraint in the parent `SKILL.md`. Use these terms exactly when you propose or review structural refactors. Do not drift into "component," "service," "API," or "boundary": drift makes every review longer.
 
 ## Contents
 
@@ -94,7 +94,7 @@ Categories 3 and 4 satisfy the two-adapter rule by construction (production + te
 
 ## Rejected framings (don't use these)
 
-- **Depth-as-line-count ratio.** Ousterhout originally framed depth as "implementation lines ÷ interface lines." That rewards padding the implementation with no extra behaviour. We use **depth-as-leverage**: behaviour per unit of interface, judged at the call sites.
+- **Depth-as-line-count ratio.** Ousterhout frames depth as "implementation lines ÷ interface lines." That rewards padding the implementation with no extra behaviour. We use **depth-as-leverage**: behaviour per unit of interface, judged at the call sites.
 - **"Interface" as the TypeScript `interface` keyword.** Too narrow. The interface here includes every fact a caller must know — invariants, error modes, ordering — not just the type signature.
 - **"Boundary" for "seam."** "Boundary" is overloaded with DDD's bounded context. Say **seam** when you mean the location where behaviour can be altered, **interface** when you mean the contract that lives there.
 
@@ -115,7 +115,5 @@ Categories 3 and 4 satisfy the two-adapter rule by construction (production + te
 
 ## References
 
-- Parent: `solid/SKILL.md` — apply these tests to every solid-violation entry before proposing a refactor.
 - Companion: `fix-workflow/references/feedback-loops.md` — when "no correct test seam exists" surfaces during a bug fix, that's the depth/seam signal escalating into a refactor.
 - Companion: `refactor/references/pre-verifier.md` Check 5 (Over-Engineering) — apply the deletion test + 2-adapter rule there to reject hypothetical-seam proposals.
-- Source attribution: vocabulary and three tests from Matt Pocock's `codebase-design` skill (MIT, `https://github.com/mattpocock/skills/blob/main/skills/engineering/codebase-design/SKILL.md`; this vocabulary was first part of his `improve-codebase-architecture` skill); dependency categories and "replace, don't layer" from its companion `https://github.com/mattpocock/skills/blob/main/skills/engineering/codebase-design/DEEPENING.md`. Both build on John Ousterhout's *A Philosophy of Software Design* (depth concept) and Michael Feathers' *Working Effectively with Legacy Code* (seam concept).

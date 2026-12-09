@@ -1,6 +1,6 @@
 {
   "name": "docks-kit",
-  "version": "0.33.35",
+  "version": "0.34.1",
   "description": "Portable AI coding agent config kit — SoT sync engine + typed CLI for Oh My Pi",
   "type": "module",
   "license": "MIT",
@@ -33,6 +33,7 @@
     "check:sdk": "bun cli/scripts/sdk-check.ts",
     "build:bundle": "bun cli/scripts/build-bundle.ts",
     "smoke:package": "bun cli/scripts/package-smoke.ts",
+    "check:unused": "bun --bun knip",
     "check:generated": "bun cli/scripts/generate-sot-payload.ts --check && bun cli/scripts/build-talk.ts --check",
     "prepack": "bun run check:generated && bun run build:bundle",
     "golden:dryrun": "bun cli/test/golden-dryrun.ts",
@@ -47,7 +48,7 @@
     "lint": "oxlint",
     "format": "bun fmt --no-script cli/src cli/test cli/scripts cli/talk cli/sdk-check vitest.config.ts",
     "format:check": "bun fmt --no-script --check cli/src cli/test cli/scripts cli/talk cli/sdk-check vitest.config.ts",
-    "check": "bun run --parallel lint check:types check:sdk format:check check:generated test"
+    "check": "bun run --parallel lint check:types check:sdk check:unused format:check check:generated test"
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.7",
@@ -61,6 +62,7 @@
     "@effect/tsgo": "0.74.1",
     "@types/bun": "1.4.5",
     "fast-check": "4.11.0",
+    "knip": "6.52.0",
     "oxlint": "1.95.0",
     "typescript": "7.0.2",
     "vitest": "5.1.2"

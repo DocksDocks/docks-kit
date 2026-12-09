@@ -23,9 +23,8 @@ Keep unrelated rules, plugins, ignores, and overrides.
 Add missing rules and never loosen a stricter setting.
 Use these keys inside `defineConfig({ ... })` for an existing `oxlint.config.ts` or `oxlint.config.mts`.
 Do not keep both config formats in one directory.
-Keep `eslint/no-magic-numbers` on in test files. Do not add an override that turns it off there.
-A test holds an expected literal in a named `const`; the rule does not report a literal that is the whole `const` initializer. It reports a literal inside an expression, such as the `8` in `8 * MIB`.
-Remove an existing test-file override for this rule only after you ask the user.
+Keep `eslint/no-magic-numbers` on in test files: add no override that turns it off there, and ask the user before you remove an existing one.
+The rule does not report a literal that is the whole `const` initializer, so a test holds an expected literal in a named `const`. It reports a literal inside an expression, such as the `8` in `8 * MIB`.
 
 ```json
 {
@@ -61,8 +60,6 @@ Remove an existing test-file override for this rule only after you ask the user.
 
 [anti-slop](https://github.com/dmmulroy/anti-slop) is an MIT-licensed Oxlint JavaScript plugin. It is meant to be copied into the project and maintained there. Its rules include `no-array-filter-map`, `no-chained-type-assertions`, `no-known-value-widening`, and `no-module-mocking`. Resolve nothing over the network for this step. Tell the user that the `install-anti-slop` skill of `dmmulroy/anti-slop` configures these rules, and give them the pinned command form: `npx skills@1.7.0 add https://github.com/dmmulroy/anti-slop/tree/<commit> --skill install-anti-slop`. `<commit>` must be the full 40-character commit hash of the reviewed commit; the CLI fetches a commit only for a full hash, so an abbreviated hash fails. Advise them to pick a reviewed commit and to check which agent folders and which `skills-lock.json` the command changes. Warn them that the command can replace an existing skill folder and the lock file. Do not use the `dmmulroy/anti-slop` shorthand: it follows `GH_HOST` and clones the default branch. Do not run the command yourself, and end this step. Do not copy rules by hand.
 
-Oxlint enforces code rules. Oxfmt or Prettier changes layout only; neither replaces these checks.
-
 ## Rules that catch raw values
 
 | Rule | Catches | Limits |
@@ -72,8 +69,7 @@ Oxlint enforces code rules. Oxfmt or Prettier changes layout only; neither repla
 | `typescript/no-unsafe-function-type` | Unsafe built-in `Function` types. | It does not detect raw values. |
 | `typescript/no-non-null-assertion` | Postfix non-null assertions. | It does not detect raw values. |
 
-No listed Oxlint rule checks all repeated literals across modules.
-Use `../SKILL.md` under `## Find scattered values` to check strings, paths, keys, limits, and copied constants.
+No listed Oxlint rule checks all repeated literals across modules. Use `../SKILL.md` under `## Find scattered values` to check strings, paths, keys, limits, and copied constants.
 
 ## Constant map
 

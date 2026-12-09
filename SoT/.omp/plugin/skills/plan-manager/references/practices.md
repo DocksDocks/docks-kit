@@ -267,7 +267,7 @@ installed, the rules at the end of this section replace the docks skills,
 | Visual polish and motion | `make-interfaces-feel-better` |
 | Self-review before code review round 1 | `code-review` |
 
-Do not start `security`, `refactor`, or `skill-agent-pipeline`. Each one opens
+Do not start `security` or `refactor`. Each one opens
 its own plan. Put that work into the Steps of this plan.
 
 When the docks skills are not installed, apply these rules:
@@ -539,6 +539,10 @@ the same time, or one after another when the runtime cannot. Give each one the
 full candidate diff and its lens scope from the `code-reviewer` skill of this
 plugin.
 
+The manager supplies the check results for the exact candidate. Each lens
+reviews read-only and runs no project checks. If a repair changes the checked
+candidate, renew the results before dispatch as Code-review rounds says.
+
 - With the docks skills installed, run each self-review with the docks `code-review`
   skill, and apply `code-clarity` in each.
 - Without the docks skills, apply the lens reference of this plugin's `code-reviewer`
@@ -546,9 +550,7 @@ plugin.
   `text-and-safety.md` in `../../code-reviewer/references/`. Apply the rules at
   the end of Engineering standards in each.
 
-In the plugin's benchmark, one self-review per lens found more known defects
-than one self-review (0.67 against 0.50 per run) in about the same time, but
-also more wrong findings. Reproduce each finding before you fix it. Fix each
+Reproduce each finding before you fix it. Fix each
 reproduced finding, with `fix-workflow` when the runtime has it, reject a wrong
 one with evidence, and commit the fixes.
 
@@ -595,13 +597,6 @@ under `Repaired`, with that change, and the part that option 3 rejects under
 option 3 rejects whole gets only its `Redesigned` entry and its `Rejected` line,
 and no `Repaired` line. Other stalls, such as failed dispatches, a round
 ceiling, or a red check, keep the approaches of the contract's Stall rule.
-
-Example: in plan #338, a parser of shell lines misread another form in each
-round, and each repair added a case. The redesign that held was an allow list
-that reads only simple commands of literal words and refuses any other syntax
-with a reason that names it (option 1). The same plan moved its capture-flow
-tests from real processes and signals to injected functions and controllable
-promises (option 2), and that teardown class did not return.
 
 ## Run summary
 

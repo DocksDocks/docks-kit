@@ -6,14 +6,12 @@ import {
   AGENT_DOCS_HOST_SUPPORTED,
   BASE,
   BASE_FILES,
-  C10_ERROR,
   C3_NEXT_TO,
-  C9_NO_SKILL,
+  C3_NO_FILE,
   IS_ROOT,
-  NO_PLUGIN,
   ROOT_AGENTS,
+  SCAN_FAILED,
   STALE,
-  audit,
   expectRun,
   fixture,
   listingFailed,
@@ -22,14 +20,12 @@ import {
 } from "../../lib/agentDocs/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
-const LISTING_CHECKS = ["C2", "C3", "C5", "C6", "C7", "C8"];
-
 // (f) the old blocks read a failed `git ls-files`, an unreadable folder, or an unreadable file as no match.
 describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
   "failed listings and unreadable files",
   { timeout: SPAWN_TIMEOUT_MS },
   () => {
-    it("a corrupt git index prints ERROR lines in agent-first and bridge-check", () => {
+    it("a corrupt git index prints ERROR lines in agent-first check and detect; the legacy context walk does not read it", () => {
       const fx = fixture({ ...BASE, files: { ...BASE_FILES, "CLAUDE.md": "rules\n" } });
       writeFileSync(join(fx.dir, ".git/index"), "not an index\n");
       // Each failed `git ls-files` prints git's message and the status it stopped with.
@@ -38,8 +34,12 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       expectRun(
         run("agent-first", ["check"], fx),
         2,
-        LISTING_CHECKS.map(listingFailed),
-        corrupt.repeat(6),
+        [
+          listingFailed("C2"),
+          C3_NEXT_TO("CLAUDE.md"),
+          ...["C5", "C6", "C7", "C8"].map(listingFailed),
+        ],
+        corrupt.repeat(5),
       );
       expectRun(
         run("agent-first", ["detect"], fx),
@@ -48,86 +48,100 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           fx.dir,
           "root AGENTS.md: present",
           ".agents/skills: present",
-          listingFailed("legacy:"),
-          listingFailed("personal:"),
+          "legacy: CLAUDE.md",
           listingFailed("node:"),
           "pull-request template: .github/pull_request_template.md (file)",
           "verify skill: present",
         ],
-        corrupt.repeat(3),
-      );
-      expectRun(
-        run("bridge-check", ["audit"], fx),
-        2,
-        [...audit("AGENTS.md", "CLAUDE.md (root)"), listingFailed("legacy:"), NO_PLUGIN],
         corrupt,
-      );
-      expectRun(
-        run("bridge-check", ["verify"], fx),
-        2,
-        [listingFailed("legacy:"), listingFailed("routing:"), listingFailed("volatile:")],
-        corrupt.repeat(3),
-      );
-    });
-
-    it.skipIf(IS_ROOT)("a folder that cannot be listed prints ERROR lines outside git", () => {
-      const fx = fixture({
-        git: false,
-        files: { "AGENTS.md": ROOT_AGENTS },
-        dirs: ["locked"],
-        modes: { locked: 0o000 },
-      });
-      const cannotList =
-        "agent-docs: cannot list the folder locked (EACCES); make it readable and run the check again\n";
-      expectRun(
-        run("bridge-check", ["audit"], fx),
-        2,
-        [...audit("AGENTS.md"), listingFailed("legacy:"), listingFailed("personal:"), NO_PLUGIN],
-        cannotList.repeat(2),
-      );
-      expectRun(
-        run("agent-first", ["check"], fx),
-        2,
-        [...LISTING_CHECKS.map(listingFailed), C9_NO_SKILL, C10_ERROR],
-        `${cannotList.repeat(6)}fatal: not a git repository (or any of the parent directories): .git\n`,
       );
     });
 
     it.skipIf(IS_ROOT)(
-      "an unreadable file prints ERROR C<n> and a bridge ERROR line, except for C3",
+      "a folder that cannot be listed, ignored by git or outside git, stops detect and check before any other reader",
       () => {
-        const claude = fixture({
+        const cannotList =
+          "agent-docs: cannot list the folder locked (EACCES); make it readable and run the check again\n";
+        // git skips an ignored folder, but omp loads an ignored CLAUDE.md, so the scan must list it.
+        const ignored = fixture({
           ...BASE,
-          files: { ...BASE_FILES, "CLAUDE.md": "@AGENTS.md\n" },
-          modes: { "CLAUDE.md": 0o000 },
+          files: { ...BASE_FILES, ".gitignore": "locked/\n" },
+          dirs: ["locked"],
+          modes: { locked: 0o000 },
         });
-        // C3 judges a CLAUDE.md by the AGENTS.md next to it, so an unreadable one still gets its FAIL line.
-        expectRun(run("agent-first", ["check"], claude), 0, [C3_NEXT_TO("CLAUDE.md")]);
-        const node = fixture({
-          ...BASE,
-          files: { ...BASE_FILES, "AGENTS.md": routed("api/AGENTS.md"), "api/AGENTS.md": STALE },
-          modes: { "api/AGENTS.md": 0o000 },
+        const outside = fixture({
+          git: false,
+          files: { "AGENTS.md": ROOT_AGENTS },
+          dirs: ["locked"],
+          modes: { locked: 0o000 },
         });
-        const cannotRead =
-          "agent-docs: cannot read api/AGENTS.md (EACCES); make it readable and run the check again\n";
-        expectRun(
-          run("agent-first", ["check"], node),
-          2,
-          [
-            "ERROR C5 cannot read api/AGENTS.md",
-            "ERROR C7 cannot read api/AGENTS.md",
-            "ERROR C8 cannot read api/AGENTS.md",
-          ],
-          cannotRead.repeat(4),
-        );
-        expectRun(
-          run("bridge-check", ["verify"], node),
-          2,
-          ["ERROR volatile: cannot read api/AGENTS.md"],
-          cannotRead,
-        );
+        for (const fx of [ignored, outside]) {
+          expectRun(run("agent-first", ["detect"], fx), 2, [fx.dir, SCAN_FAILED], cannotList);
+          expectRun(run("agent-first", ["check"], fx), 2, [SCAN_FAILED], cannotList);
+        }
       },
     );
+
+    it.skipIf(IS_ROOT)(
+      "in a folder that can be listed but not searched, a CLAUDE.md still counts, and a .claude link that cannot be read stops detect and check",
+      () => {
+        // Mode r--: the folder listing gives each entry and its kind, but no lookup of an entry in it succeeds.
+        // git ignores the folder, so only the legacy scan lists it.
+        const listed = { ...BASE_FILES, ".gitignore": "locked/\n" };
+        const source = fixture({
+          files: { ...listed, "locked/CLAUDE.md": "rules\n" },
+          modes: { locked: 0o444 },
+        });
+        expectRun(run("agent-first", ["detect"], source), 0, [
+          source.dir,
+          "root AGENTS.md: present",
+          ".agents/skills: present",
+          "legacy: locked/CLAUDE.md",
+          "pull-request template: .github/pull_request_template.md (file)",
+          "verify skill: present",
+        ]);
+        // Detect still lists the source; C3 reports that omp's exact lookup cannot open it, not that it is missing.
+        expectRun(run("agent-first", ["check"], source), 0, [
+          C3_NO_FILE("CLAUDE.md", "locked/CLAUDE.md"),
+        ]);
+        const link = fixture({
+          files: listed,
+          links: { "locked/.claude": "../elsewhere" },
+          modes: { locked: 0o444 },
+        });
+        const cannotRead =
+          "agent-docs: cannot read the legacy link locked/.claude (EACCES); check search permission on its parent folders and run the check again\n";
+        expectRun(run("agent-first", ["detect"], link), 2, [link.dir, SCAN_FAILED], cannotRead);
+        expectRun(run("agent-first", ["check"], link), 2, [SCAN_FAILED], cannotRead);
+      },
+    );
+
+    it.skipIf(IS_ROOT)("an unreadable file prints ERROR C<n>, except for C3", () => {
+      const claude = fixture({
+        ...BASE,
+        files: { ...BASE_FILES, "CLAUDE.md": "@AGENTS.md\n" },
+        modes: { "CLAUDE.md": 0o000 },
+      });
+      // C3 judges a CLAUDE.md by the AGENTS.md next to it, so an unreadable one still gets its FAIL line.
+      expectRun(run("agent-first", ["check"], claude), 0, [C3_NEXT_TO("CLAUDE.md")]);
+      const node = fixture({
+        ...BASE,
+        files: { ...BASE_FILES, "AGENTS.md": routed("api/AGENTS.md"), "api/AGENTS.md": STALE },
+        modes: { "api/AGENTS.md": 0o000 },
+      });
+      const cannotRead =
+        "agent-docs: cannot read api/AGENTS.md (EACCES); make it readable and run the check again\n";
+      expectRun(
+        run("agent-first", ["check"], node),
+        2,
+        [
+          "ERROR C5 cannot read api/AGENTS.md",
+          "ERROR C7 cannot read api/AGENTS.md",
+          "ERROR C8 cannot read api/AGENTS.md",
+        ],
+        cannotRead.repeat(3),
+      );
+    });
 
     it("a non-ASCII node is routed and read", () => {
       const fx = fixture({
@@ -136,7 +150,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       });
       // (f) git quoted the path, so the old block printed a false `FAIL C2` and `FINDING C5` line for it.
       expectRun(run("agent-first", ["check"], fx), 0, []);
-      expectRun(run("bridge-check", ["verify"], fx), 0, []);
     });
   },
 );

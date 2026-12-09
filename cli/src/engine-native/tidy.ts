@@ -247,7 +247,7 @@ function parsePsNames(stdout: string): Map<number, string> | undefined {
 }
 
 /** Parse the macOS `etime` form `[[dd-]hh:]mm:ss` into milliseconds. */
-export function parseElapsed(text: string): number | undefined {
+function parseElapsed(text: string): number | undefined {
   const match = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec(text);
   if (match === null) return undefined;
   const [d, h, m, s] = [match[1], match[2], match[3], match[4]].map((part) =>
@@ -469,7 +469,7 @@ export type DockerAccess =
   | { readonly kind: "not-local"; readonly endpoint: string };
 
 /** Resolve the effective endpoint once per run; the plan carries it to the apply. */
-export const resolveDockerAccess = Effect.fnUntraced(function* (
+const resolveDockerAccess = Effect.fnUntraced(function* (
   host: TidyHost,
 ): Effect.fn.Return<DockerAccess, ProcessStopFailed> {
   const result = yield* host.dockerEndpoint();
@@ -530,7 +530,7 @@ export type TidyAction =
     }
   | { readonly kind: "remove-scratch"; readonly path: string; readonly reason: string };
 
-export interface TidyKept {
+interface TidyKept {
   readonly subject: string;
   readonly reason: string;
 }
@@ -610,7 +610,7 @@ export const agentRoots = Effect.fnUntraced(function* (
 
 // -------------------------------------------------------------- worktrees ----
 
-export interface WorktreeCandidate {
+interface WorktreeCandidate {
   readonly path: string;
   /** The admin directory that the `.git` file names; `undefined` when it names none. */
   readonly admin: string | undefined;

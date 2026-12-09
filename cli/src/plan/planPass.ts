@@ -67,7 +67,7 @@ const EXEMPT: ReadonlySet<string> = new Set([
 ]);
 
 /** The sections that a plan diff changes, in plan order, and whether only exempt parts changed. */
-export interface PlanDiffSections {
+interface PlanDiffSections {
   readonly names: ReadonlyArray<string>;
   readonly exemptOnly: boolean;
 }
@@ -81,7 +81,7 @@ const PREAMBLE = "text before the first heading";
  * reads `Steps (Status cells only)` when only its Status cells changed. Only Verification Results, Open questions, and
  * Status cells are exempt. A body that the reader refuses gives `unreadable`, never exempt.
  */
-export const planDiffSections = Effect.fn("plan.planPass.planDiffSections")(function* (
+const planDiffSections = Effect.fn("plan.planPass.planDiffSections")(function* (
   before: string,
   after: string,
 ) {

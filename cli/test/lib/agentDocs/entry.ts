@@ -7,14 +7,13 @@ import { spawnSync } from "node:child_process";
 import { BUN_RUNTIME, cliEntry } from "../cliEntry";
 
 /** The helper word of `docks-kit agent-docs <helper>`. */
-export type Helper = "pr-template" | "verify-skill" | "agent-first" | "bridge-check";
+export type Helper = "pr-template" | "verify-skill" | "agent-first";
 
 /** The commands of each helper, as its usage line lists them. */
 const COMMANDS: Readonly<Record<Helper, string>> = {
   "pr-template": "detect | gate",
   "verify-skill": "detect | write-gate <path>... | entry-gate",
   "agent-first": "detect | check | convert-agent <path>",
-  "bridge-check": "audit | verify [--expect <path>]...",
 };
 
 /** The usage line, without its newline, that `docks-kit agent-docs <helper>` prints. */
@@ -51,19 +50,4 @@ export function runHelper(
     stdout: outputText(result.stdout),
     stderr: outputText(result.stderr),
   };
-}
-
-/**
- * The stderr that the runtime writes before any helper code runs in `options.cwd`: what `bun -e 0` writes there, such
- * as Bun's parse error for an invalid `package.json` in that folder or a parent folder. It is empty when the runtime
- * writes no text of its own. (`bun -e ''` prints Bun's help instead of running a program, so the probe runs the
- * expression `0`.)
- */
-export function runtimeStderr(options: {
-  readonly cwd: string;
-  readonly env: NodeJS.ProcessEnv;
-}): string {
-  const result = spawnSync(BUN_RUNTIME, ["-e", "0"], { cwd: options.cwd, env: options.env });
-  if (result.error !== undefined) throw result.error;
-  return outputText(result.stderr);
 }

@@ -2,7 +2,7 @@
 
 Read this when authoring or editing a skill that **moves, splits, migrates, or rewrites existing content** (root → nodes, `CLAUDE.md` → `AGENTS.md`, `SKILL.md` → `references/`, code refactors). These skills can drop content with no error. The discipline below is the kit standard.
 
-This file is **author-facing** — you read it while writing a skill, inside the docks-kit repository. The runtime check (the bash in Template C) is **copied into each skill's own body or `references/`**, never linked from here at runtime. Duplication across skills is acceptable; a cross-skill link is a dangling pointer (agentskills.io: "keep file references one level deep").
+This file is **author-facing** — you read it while writing a skill, inside the docks-kit repository. The runtime check (the bash in Template C) is **copied into each skill's own body or `references/`**, never linked from here at runtime. Duplication across skills is acceptable; a cross-skill link is a dangling pointer.
 
 ## Why a byte-percentage floor is the WRONG primary check
 
@@ -17,13 +17,13 @@ A split/migration *adds* scaffolding (new headings, `@AGENTS.md` imports, siblin
 5. **Blocking approval gate.** The pause is a call to the omp `ask` tool; the agent writes nothing until the user answers. If `ask` is not available (a headless subagent or a print-mode run), the fallback is to *end the turn* (Template B).
 6. **Two-phase write for relocations.** Write the new destinations first and verify they parse; prune the source **only after** a second confirmation. A halt mid-way then leaves *duplicated* (recoverable) content, never *lost* content.
 7. **Copy verbatim when relocating.** Reformatting (heading level, list markers) is fine; **rewording is not**. Relocation must be content-preserving, not a paraphrase.
-8. **Back up before destructive writes.** `git stash push -u -m "<skill>-pre-<op>-<ISO>"` is a one-command recovery anchor when in a repo.
+8. **Back up before destructive writes.** Copy each file that the run changes to a folder outside the repository, with relative paths kept. Never use `git stash` as a backup: it reverts the working tree.
 9. **Verify by reading back.** After writing, re-read destinations and confirm every source section heading still appears downstream (Template C). Fail loud on a miss — do not claim success.
 10. **Report real numbers.** The final report cites filesystem facts (`sections_preserved/total`, `bytes_in`, `bytes_out`), not narration.
 
 ## Template A — preservation constraint (top of body)
 
-Place near the top so the agent reads it before any step (agentskills.io progressive disclosure: <https://agentskills.io/specification>). Write it as a literal checklist (literal-following models execute it step by step). Keep it readable as plain markdown.
+Place near the top so the agent reads it before any step. Write it as a literal checklist that reads as plain markdown.
 
 ```markdown
 <constraint>
@@ -79,4 +79,4 @@ awk -v b="$before" -v a="$after" 'BEGIN{ if (a < b) print "NET SHRINK — invest
 
 ## What a CI lint can and cannot check
 
-The transform check in `cli/src/skills/kitGate.ts` of the docks-kit repository (`bun run check` runs it) validates **that repository's committed skill files** — it flags a kit plugin SKILL.md that describes a transform but omits a preservation constraint + `## Verification` block. It is a *structure* lint. It canNOT check consumer runtime data loss: it runs only in the docks-kit repository's own gate, and the skill runs in the consumer's repo where that gate never runs. That is exactly why the runtime check lives **inline in the skill body**, not in a shipped script.
+The transform check of `bun run check` checks only the structure of the skill files in the docks-kit repository. It cannot check data loss at run time in the consumer's repository, where that gate never runs. So the runtime check lives **inline in the skill body**, not in a shipped script.

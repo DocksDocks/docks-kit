@@ -19,16 +19,16 @@ import { errorMessage } from "./errorText";
 import { p } from "./exec";
 import { nodeError } from "./fileText";
 
-const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /** A scratch label that does not match `LABEL_PATTERN`; `message` names the pattern. */
-export class ScratchLabelInvalid extends Schema.TaggedError<
+class ScratchLabelInvalid extends Schema.TaggedError<
   ScratchLabelInvalid,
   { readonly brand: unique symbol }
 >()("ScratchLabelInvalid", { message: Schema.String }) {}
 
 /** A `node:fs` call of this module failed; `message` is the message of the Node error, which `cause` keeps. */
-export class ScratchOperationFailed extends Schema.TaggedError<
+class ScratchOperationFailed extends Schema.TaggedError<
   ScratchOperationFailed,
   { readonly brand: unique symbol }
 >()("ScratchOperationFailed", {
@@ -95,7 +95,7 @@ export function isSameOrInside(parent: string, child: string): boolean {
 }
 
 /** True when `child` lies strictly below `parent`. */
-export function isStrictlyInside(parent: string, child: string): boolean {
+function isStrictlyInside(parent: string, child: string): boolean {
   const path = relative(parent, child);
   return path !== "" && !path.startsWith("..") && !isAbsolute(path);
 }

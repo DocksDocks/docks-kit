@@ -30,9 +30,7 @@ The test: *will anyone read this after the cited code has changed?* Yes → dura
 A fenced code block that teaches a BAD example is exempt inside a durable doc.
 The exemption does not cover line anchors: a `path:NN` that is no URL host and whose path
 has a `.` or `..` part, is absolute, or names a file, is a live line anchor inside or
-outside a fence. The anchor scan of the
-Self-check block reads fenced text too, and the repository gate does the same for the files
-it covers.
+outside a fence. The anchor scan of the Self-check block reads fenced text too.
 
 ## B. One fact, one home
 
@@ -193,18 +191,14 @@ To run the block, save it to a file such as `anchor-check.sh`, load it with
 
 The awk scan labels each candidate `url`, `absolute`, `dot` (a path with a `.` or `..` part), or `lookup` (any other relative path). The block skips each `url` candidate, reports each `absolute` and `dot` candidate, and reports a `lookup` candidate only when it names a file. A check that runs the awk scan alone reports only the `lookup` candidates that pass its own file or planned-file check; any other `lookup` candidate, such as a fictional `src/api/users.ts:87`, stays a candidate, not a finding.
 
-By kit policy, an absolute path is any path that starts with `/`, whatever
-the number of leading slashes (POSIX leaves exactly two implementation-defined;
-the kit counts them as absolute too). It is a machine path, so it counts
-whatever it names. Only a URL host is no absolute path, and the scan skips it
-before any other check: `//` and a host with
-no `/` right before the line number, after a scheme of two or more letters
-that starts a word and is not `file`, as in `https://127.0.0.1:4010`. So
-`file://x`, `file:///x`, `https://h/x`, `1http://h`, and `C://x` are absolute. The scan reads an anchor path only from ASCII letters,
-digits, `_`, `.`, `/`, and `-`. In an anchor whose path holds another
-character, such as the space of `docs/release notes.md:4`, it reads only the
-part after that character (`notes.md:4`), so it can miss that anchor. The rule
-still forbids such an anchor: find it by reading the doc.
+An absolute path is any path that starts with `/`, whatever the number of leading
+slashes: it is a machine path, so it counts whatever it names. The scan skips only a
+URL host: `//` and a host with no `/` right before the line number, after a scheme
+of two or more letters that starts a word and is not `file`, as in
+`https://127.0.0.1:4010`. The scan reads an anchor path only from ASCII letters,
+digits, `_`, `.`, `/`, and `-`, so it can miss an anchor whose path holds another
+character, such as the space of `docs/release notes.md:4`. The rule still forbids
+such an anchor: find it by reading the doc.
 
 Then read each number, version, and list in the doc: it needs a `verify:` cue, a rule that
 produces it, an owning file it points to, or a check that compares it with disk. Leave

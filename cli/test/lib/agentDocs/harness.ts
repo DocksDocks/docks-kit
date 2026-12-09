@@ -24,13 +24,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { expect, onTestFinished } from "vitest";
 
-import {
-  type Helper,
-  type HelperResult,
-  runHelper,
-  runtimeStderr as entryRuntimeStderr,
-  usageLine,
-} from "./entry";
+import { type Helper, type HelperResult, runHelper, usageLine } from "./entry";
 
 /**
  * The fixtures need symlinks, a FIFO, and POSIX modes, and the helpers report
@@ -145,11 +139,6 @@ export function run(
   return runHelper(helper, args, { cwd: join(fx.dir, sub), env: fx.env });
 }
 
-/** The stderr that the entry's runtime writes in the fixture folder before any helper code runs (see entry.ts). */
-export function runtimeStderr(fx: Fixture, sub = ""): string {
-  return entryRuntimeStderr({ cwd: join(fx.dir, sub), env: fx.env });
-}
-
 /** The stdout of a run that prints `lines`: each line ends with a newline. */
 export function output(lines: ReadonlyArray<string>): string {
   return lines.map((line) => `${line}\n`).join("");
@@ -226,7 +215,7 @@ export const BASE_FILES: Readonly<Record<string, string | undefined>> = {
 };
 export const BASE: FixtureOptions = { files: BASE_FILES };
 
-/** One non-git folder for both skills: dist/ is pruned only by claude-md-migration, vendor/ and node_modules/ by both. */
+/** One non-git folder: the node walk prunes vendor/ and node_modules/, the legacy context walk only node_modules/. */
 export const NON_GIT: FixtureOptions = {
   git: false,
   files: {
@@ -249,36 +238,39 @@ export const C9_NO_SKILL =
 export const C10_NONE =
   "FINDING C10 no usable pull-request template (add it in Step 2c, or accept: the repository wants none)";
 export const C10_ERROR = "ERROR C10 pull-request template check failed (see the message above)";
-const MIGRATE = "migrate it with claude-md-migration";
+const REVIEW = "ask the user to review the migration proposal of agent-first-setup";
 export const C3_NEXT_TO = (file: string): string =>
-  `FAIL C3 CLAUDE.md next to an AGENTS.md (omp ignores it; ${MIGRATE}): ${file}`;
+  `FAIL C3 CLAUDE.md next to an AGENTS.md (AGENTS.md takes precedence; ${REVIEW}): ${file}`;
 export const C3_CLAUDE_FOLDER = (file: string): string =>
-  `FAIL C3 .claude/CLAUDE.md (omp loads it instead of the AGENTS.md of that folder when a session starts there; ${MIGRATE}): ${file}`;
+  `FAIL C3 .claude/CLAUDE.md (can replace AGENTS.md when a session starts in that folder; ${REVIEW}): ${file}`;
+/** A CLAUDE.md or .claude/CLAUDE.md (`name`) in a letter case that omp's exact lookup does not reach. */
+export const C3_CASE = (name: string, file: string): string =>
+  `FINDING C3 ${name} in another letter case (omp opens only the exact name ${name}, so it does not load this file; ${REVIEW}): ${file}`;
+/** A CLAUDE.md or .claude/CLAUDE.md (`name`) that omp's exact lookup reaches but cannot read as a file. */
+export const C3_NO_FILE = (name: string, file: string): string =>
+  `FINDING C3 ${name} that omp's exact lookup cannot open as a file (a dangling link, a link loop, a folder, or an entry in a folder that cannot be searched; omp does not load it; ${REVIEW}): ${file}`;
 export const C3_ALONE = (file: string): string =>
-  `FINDING C3 CLAUDE.md without an AGENTS.md next to it (it loads, but AGENTS.md is the convention; ${MIGRATE}): ${file}`;
+  `FINDING C3 CLAUDE.md without an AGENTS.md next to it (use AGENTS.md; ${REVIEW}): ${file}`;
 export const C3_PERSONAL = (file: string): string =>
   `FINDING C3 CLAUDE.local.md that omp does not load (personal file; the user decides: list it in contextFiles.extra, move it to ~/.omp/agent/AGENTS.md, or keep it): ${file}`;
 export const C4 = (entry: string): string =>
-  `FINDING C4 legacy .claude entry (agent-first-setup cleans it up): ${entry}`;
-export const C4_EXTERNAL = (entry: string): string =>
-  `FINDING C4 legacy .claude entry outside the repository (report it; never move or remove it): ${entry}`;
+  `FINDING C4 legacy .claude entry (agent-first-setup proposes its cleanup; only the user applies it): ${entry}`;
+export const C4_LINK = (entry: string, target: string): string =>
+  `FINDING C4 legacy .claude link (target ${target}; never follow, move, or remove it; the user decides): ${entry}`;
 export const C4_OTHER = (entry: string): string =>
   `FINDING C4 legacy .claude entry (report only; the user decides): ${entry}`;
 export const C3_LINK = (file: string): string =>
-  `FAIL C3 CLAUDE.md link to AGENTS.md (remove the link; there is nothing to migrate): ${file}`;
-
-/** The Step 2 entries in block order; `audit(...present)` gives the four presence lines. */
-export const AUDIT_PATHS: ReadonlyArray<string> = [
-  "AGENTS.md",
-  "CLAUDE.md (root)",
-  ".claude/CLAUDE.md",
-  "CLAUDE.local.md",
-];
-export const audit = (...present: ReadonlyArray<string>): Array<string> =>
-  AUDIT_PATHS.map((p) => `${present.includes(p) ? "EXISTS" : "MISSING"} ${p}`);
-/** The last audit line of a repository that is no omp plugin source. */
-export const NO_PLUGIN = "plugin author: no";
+  `FAIL C3 CLAUDE.md link to AGENTS.md (it holds no text of its own; ${REVIEW}): ${file}`;
+export const C3_CLAUDE_LINK = (link: string, target: string): string =>
+  `FINDING C3 legacy .claude link (target ${target}; never followed, so a .claude/CLAUDE.md through it is unverified; ${REVIEW}): ${link}`;
 
 /** The ERROR line of a check whose file listing failed. */
 export const listingFailed = (label: string): string =>
   `ERROR ${label} file listing failed (see the message above)`;
+
+/** The only line of a command whose legacy scan failed: no other check runs. */
+export const SCAN_FAILED =
+  "ERROR legacy scan: file listing failed (see the message above); no other check ran";
+/** The last line of a check that found a legacy link: the other checks did not run. */
+export const LINKS_BLOCK =
+  "ERROR the other checks did not run: each legacy link above blocks them until the user resolves it";

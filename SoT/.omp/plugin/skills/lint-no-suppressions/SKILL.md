@@ -4,48 +4,48 @@ description: "Use when a linter or type-checker flags an error; when tempted to 
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-20"
-  content_hash: "502cb9fe974fbc25155351474b04464862761d11c8d232913491671773742fb9"
+  updated: "2026-12-08"
+  content_hash: "dc162c2256d5ff161bb4f70173b25aff34a9e4998c79333a91d14790cb601585"
 ---
 
 # Never Suppress Lint / Type Errors
 
 <constraint>
-Comments like `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `// noqa`, `# type: ignore`, `# pylint: disable`, `@SuppressWarnings` are not fixes — they are hidden problems. They rot silently: the lint rule was added for a reason, and silencing it converts a one-time prompt into a permanent trap. Always fix the root cause.
+A suppression comment is not a fix: `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `// noqa`, `# type: ignore`, `# pylint: disable`, `@SuppressWarnings`. It hides the problem and removes the only signal that reports it. Fix the root cause.
 </constraint>
 
 ## When to Use
 
-- A linter or type-checker just flagged a line and the "obvious" fix is a suppression comment.
-- Reviewing a diff that adds one of the suppression patterns.
-- Setting up tooling for a new project — decide NOW that suppressions are blocked, not later.
-- A React 19 `react-hooks/*`, TypeScript `strict`-mode, or ESLint `no-explicit-any` rule fires and feels "wrong."
-- Porting legacy code that's full of suppressions.
+- A linter or type-checker flagged a line, and the easy fix is a suppression comment.
+- A diff that you review adds one of the suppression patterns.
+- You set up tooling for a new project. Block suppressions from the start.
+- A React 19 `react-hooks/*`, TypeScript `strict`-mode, or ESLint `no-explicit-any` rule fires and seems wrong.
+- You port legacy code that holds many suppressions.
 
 ## Decision Tree — Before Adding a Suppression
 
-1. **Is the rule flagging a real anti-pattern?** Search the rule name + "how to fix." Check the framework's migration guide. Most rules have a documented idiomatic replacement.
-2. **Is the code doing something the rule author didn't anticipate?** 99% of the time, no. The rule's edge cases are usually already covered.
-3. **Is there a structural fix?** Often yes: extract a function, change a type, narrow a type guard, introduce a derived value, move logic to a different scope.
-4. **Only if all three fail**: document the concrete, irreducible reason (hardware quirk, third-party type declaration bug with a filed issue link, platform constraint) in the comment *and* the PR description. "Speed" / "later" / "I'll fix it next sprint" are not reasons.
+1. **Does the rule flag a real anti-pattern?** Search for the rule name and "how to fix". Read the migration guide of the framework. Most rules have a documented replacement.
+2. **Does the code do something that the rule author did not expect?** Almost never. The rule usually covers the edge case.
+3. **Is there a structural fix?** Usually yes: extract a function, change a type, narrow a type guard, derive a value, or move logic to a different scope.
+4. **Only when all three fail:** write the concrete reason in the comment and in the PR description, for example a hardware quirk, a bug in a third-party type declaration with a link to the filed issue, or a platform constraint. "Speed" and "later" are not reasons.
 
 ## Rationalizations — the excuse and the reality
 
-Under deadline pressure the suppression always feels justified. Each excuse has a standard rebuttal; pattern-match yours here before reaching for the comment.
+Compare your excuse with this table before you write the comment.
 
 | Excuse | Reality |
 |---|---|
-| "It's just one line, it's temporary" | A silenced check is the most permanent code there is — nothing has a deadline once the warning is gone. |
-| "The rule is wrong for this line" | ~99% of the time the rule anticipated this case. You owe a filed-issue link before you're allowed to believe the 1%. |
-| "I'll fix it properly next sprint" | The suppression deletes the only signal that would remind you. There is no next sprint for a green check. |
-| "It's legacy / not my code" | If you're editing the line, it's your line now. (Pre-existing suppressions you don't touch are fine — the scanner only blocks NEW ones.) |
-| "CI is red and I have to ship" | Suppressing turns a visible red into invisible debt that ships anyway. Fix the cause, or revert the change that caused it. |
-| "Casting through `any`/`unknown` is quicker" | Quicker to write, slower forever — the compiler stops protecting that path the moment you do. |
+| "It is one line, and it is temporary" | Nothing reminds anyone to remove a suppression, so it stays. |
+| "The rule is wrong for this line" | The rule almost always expects this case. Find or file an issue first, and link it. |
+| "I will fix it properly later" | The suppression deletes the signal that would remind you. |
+| "It is legacy code, not my code" | When you edit the line, fix it. Leave a suppression that you do not touch: the scanner blocks only new ones. |
+| "CI is red and I have to ship" | A suppression turns a visible failure into hidden debt. Fix the cause, or revert the change that caused it. |
+| "A cast through `any` or `unknown` is quicker" | The compiler stops checking that path. |
 
 ## BAD / GOOD — the suppression vs the fix
 
 ```ts
-// BAD — silences the rule, hides the real shape of the data, rots silently
+// BAD — silences the rule and hides the real shape of the data
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const items = (response as any).data.items;
 
@@ -56,7 +56,7 @@ interface SearchResponse {
 const items: SearchItem[] = (response as SearchResponse).data.items;
 ```
 
-The GOOD form is barely more code, survives refactors (the compiler re-checks it on every change), and documents the contract the suppression was hiding.
+The compiler checks the GOOD form on every change, and the interface documents the contract that the suppression hid.
 
 ## Common Traps — Fix Instead of Suppress
 
@@ -65,8 +65,8 @@ The GOOD form is barely more code, survives refactors (the compiler re-checks it
 | `react-hooks/set-state-in-effect` | `// eslint-disable-next-line` | Move setState into an async callback, derive state instead, or use `useSyncExternalStore` |
 | `react-hooks/exhaustive-deps` | Disable the rule for "stable" refs | Put the ref in the array, memoize the value, or hoist the computation |
 | `@typescript-eslint/no-explicit-any` | `// @ts-ignore` or cast through `unknown` | Write the real type; if external, declare a narrow interface |
-| `@typescript-eslint/no-unused-vars` | Prefix with `_` then suppress | Actually remove the variable, or wire it into the logic |
-| TypeScript `TS2322` type mismatch | `@ts-expect-error` | Fix the type — either the source or the consumer |
+| `@typescript-eslint/no-unused-vars` | Prefix with `_` then suppress | Remove the variable, or use it in the logic |
+| TypeScript `TS2322` type mismatch | `@ts-expect-error` | Fix the type of the source or the consumer |
 | Python `# noqa: E501` | Suppress the line-length rule | Split the line, or configure the project's line-length globally |
 | `no-console` | Disable per-line | Use the project logger, or gate behind `process.env.NODE_ENV !== 'production'` |
 
@@ -78,20 +78,19 @@ The GOOD form is barely more code, survives refactors (the compiler re-checks it
 | Looking up suppression syntax / scope rules for a specific tool (ESLint, TypeScript, mypy, ruff, clippy, golangci-lint, shellcheck, pylint, Java) | `references/per-tool-catalog.md` |
 
 <constraint>
-Project-level rule-disabling (turning off a rule repo-wide via `eslint.config.js` / `tsconfig.json` / `pyproject.toml`) is the same problem as inline suppression — just at a wider blast radius. Scope rule-disabling to the minimum file pattern that genuinely needs it (e.g., auto-generated files, vendored code), and document the reason in the config.
+A rule that the project config turns off repo-wide (`eslint.config.js`, `tsconfig.json`, `pyproject.toml`) is a suppression with a wider scope. Limit it to the smallest file pattern that needs it, such as generated or vendored files, and write the reason in the config.
 </constraint>
 
 <constraint>
-CI must enforce the suppression block too. Client-side hooks are bypassable with `--no-verify`. Run the same scanner as a CI job so PRs cannot land with new suppressions even if the committer skipped the local hook. See `references/pre-commit-hook.md` § CI Mirror for a ready-to-paste GitHub Actions step.
+Run the suppression scanner in CI too: `--no-verify` skips a local hook. Use the step in `references/pre-commit-hook.md` § CI Mirror.
 </constraint>
 
 ## Gotchas
 
-- **"It's legacy code" ≠ license to suppress.** If you're touching the line, fix it. If you're not, leave the pre-existing suppression untouched (the staged-diff scanner does the right thing — it only blocks NEW suppressions).
-- **`// TODO: fix this lint error`** is also a smell. If you can write the TODO comment, you can write the real fix.
-- **`@ts-ignore` vs `@ts-expect-error`** — prefer `@ts-expect-error` when a suppression is truly justified. TS reports an error (TS2578, unused directive) if the underlying error goes away, which forces removal, so the suppression can't drift silently.
-- **A bare suppression silences EVERYTHING, not one rule.** Bare `// eslint-disable-next-line` (no rule name) disables ALL rules on that line; bare `# noqa` silences every Python code; bare `# type: ignore` silences every mypy code (use `# type: ignore[code]`); bare `//nolint` (no `:linter`) silences every golangci linter. Always name the rule — it's the difference between a scoped exception and a blanket blindfold.
-- **Rust: prefer `#[expect(lint)]` over `#[allow(lint)]`** (stable since Rust 1.81) — the drift-detecting analog of `@ts-expect-error`: it warns when the lint stops firing, forcing the stale suppression out.
+- **`// TODO: fix this lint error`** is also a smell. Write the fix instead of the TODO.
+- **Prefer `@ts-expect-error` to `@ts-ignore`** when a suppression is truly necessary. TypeScript reports TS2578 when the error goes away, so the stale suppression cannot stay.
+- **A bare suppression silences every rule.** Bare `// eslint-disable-next-line` disables all rules on that line. Bare `# noqa` silences every Python code. Bare `# type: ignore` silences every mypy code (use `# type: ignore[code]`). Bare `//nolint` silences every golangci linter. Always name the rule.
+- **Rust: prefer `#[expect(lint)]` to `#[allow(lint)]`.** It warns when the lint stops firing, as `@ts-expect-error` does.
 
 ## References
 

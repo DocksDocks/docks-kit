@@ -15,7 +15,7 @@ import { nodeError, pathMissing } from "./fileText";
 
 export const FAST_ON_TIER = "priority";
 export const ULTRAFAST_ON_TIER = "ultrafast";
-export const FAST_OFF_TIER = "none";
+const FAST_OFF_TIER = "none";
 
 /** A `tier.openai` value that a toggle turns on. */
 export type OpenAiOnTier = typeof FAST_ON_TIER | typeof ULTRAFAST_ON_TIER;
@@ -28,46 +28,46 @@ export interface FastToggle {
 }
 
 /** The deployed config.yml does not exist. */
-export class ConfigMissing extends Schema.TaggedError<
-  ConfigMissing,
-  { readonly brand: unique symbol }
->()("ConfigMissing", { message: Schema.String }) {}
+class ConfigMissing extends Schema.TaggedError<ConfigMissing, { readonly brand: unique symbol }>()(
+  "ConfigMissing",
+  { message: Schema.String },
+) {}
 
 /** The kit's YAML parser or omp's reader rejects config.yml. */
-export class InvalidConfigYaml extends Schema.TaggedError<
+class InvalidConfigYaml extends Schema.TaggedError<
   InvalidConfigYaml,
   { readonly brand: unique symbol }
 >()("InvalidConfigYaml", { message: Schema.String }) {}
 
 /** omp reads the root of config.yml as something other than a mapping. */
-export class ConfigRootNotMapping extends Schema.TaggedError<
+class ConfigRootNotMapping extends Schema.TaggedError<
   ConfigRootNotMapping,
   { readonly brand: unique symbol }
 >()("ConfigRootNotMapping", { message: Schema.String }) {}
 
 /** omp reads `tier` as a string, a number, a boolean, or a list. */
-export class TierNotMapping extends Schema.TaggedError<
+class TierNotMapping extends Schema.TaggedError<
   TierNotMapping,
   { readonly brand: unique symbol }
 >()("TierNotMapping", { message: Schema.String }) {}
 
 /** The legacy key `serviceTier` sets omp's OpenAI tier. */
-export class LegacyServiceTier extends Schema.TaggedError<
+class LegacyServiceTier extends Schema.TaggedError<
   LegacyServiceTier,
   { readonly brand: unique symbol }
 >()("LegacyServiceTier", { message: Schema.String }) {}
 
 /** The rewrite would change another setting as omp reads it, or cannot be made. */
-export class RewriteChangesSettings extends Schema.TaggedError<
+class RewriteChangesSettings extends Schema.TaggedError<
   RewriteChangesSettings,
   { readonly brand: unique symbol }
 >()("RewriteChangesSettings", { message: Schema.String }) {}
 
 /** Another writer changed config.yml, or the target of its link, while the toggle checked it. */
-export class ConfigChanged extends Schema.TaggedError<
-  ConfigChanged,
-  { readonly brand: unique symbol }
->()("ConfigChanged", { message: Schema.String }) {}
+class ConfigChanged extends Schema.TaggedError<ConfigChanged, { readonly brand: unique symbol }>()(
+  "ConfigChanged",
+  { message: Schema.String },
+) {}
 
 /** The toggle refuses config.yml and leaves it unchanged; the run exits 2 with `reason.message`. */
 export class TierToggleError extends Schema.TaggedError<
@@ -86,7 +86,7 @@ export class TierToggleError extends Schema.TaggedError<
 }) {}
 
 /** The atomic write of config.yml failed; the run exits 1. */
-export class ConfigWriteError extends Schema.TaggedError<
+class ConfigWriteError extends Schema.TaggedError<
   ConfigWriteError,
   { readonly brand: unique symbol }
 >()("ConfigWriteError", { message: Schema.String }) {}

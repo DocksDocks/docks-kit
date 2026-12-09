@@ -31,7 +31,7 @@ export interface FakeNode {
   readonly props: Readonly<Record<string, unknown>>;
 }
 
-export const isFakeNode = (value: unknown): value is FakeNode =>
+const isFakeNode = (value: unknown): value is FakeNode =>
   Predicate.hasProperty(value, "kind") &&
   Predicate.isString(value.kind) &&
   Predicate.hasProperty(value, "props") &&
@@ -182,7 +182,7 @@ export const codeOf = (node: FakeNode): { readonly instanceId: string; readonly 
 
 // ── Fake ctx.ui ──
 
-export interface View {
+interface View {
   readonly node: FakeNode;
   readonly options: unknown;
   /** The view called `done`. */
@@ -209,7 +209,7 @@ export const DOCKED = { overlay: true, fullscreen: false };
  * never mounts and gets no handle; a mounted view gets its handle after it
  * took the focus.
  */
-export class FakeTui {
+class FakeTui {
   size = { columns: 100, rows: 30 };
   /** The theme that each factory gets; omp gives `extensionTheme(currentTheme())`. */
   theme: unknown = { symbols: { preset: "unicode" } };
@@ -355,13 +355,13 @@ export const row = (instanceId: string, name: string, extra: Partial<ListRow> = 
 /** The draft that the fake side turn answers. */
 export const DRAFT = "## Next task\nShip it.\n\n## Risks\nNone.";
 
-export interface Sent {
+interface Sent {
   readonly pair: Target;
   readonly text: string;
   readonly kind: DeliverKind;
 }
 
-export class FakeServices implements FlowServices {
+class FakeServices implements FlowServices {
   session = "s-1";
   rows: ReadonlyArray<ListRow> = [row(ID_A, "self", { own: true }), row(ID_B, "beta")];
   listing: Promise<ListingAnswer> | undefined;

@@ -26,7 +26,7 @@ export const WIDE_FILE = 'wide.txt';
 export const LONG_FILE = 'long.diff';
 export const END_FILE = 'end.txt';
 // The skill:// reads of the code reviewer.
-export const SKILL_READS = ['skill://code-reviewer/SKILL.md', 'skill://unslop'];
+const SKILL_READS = ['skill://code-reviewer/SKILL.md', 'skill://unslop'];
 // The reply of the probe reviewer and manager.
 export const PROBE_REPLY = 'ready';
 // The skill that the probe reviewer reads, relative to the checkout: the code-reviewer skill of its plugin root.
@@ -70,13 +70,13 @@ export const PATH_KEYS = new Set(['cwd', 'path', 'resolvedPath', 'value']);
 export const PATH_END = String.raw`[.!?]?(?:[\s'"\x60()[\]{}<>,;:=\\]|$)`;
 // A path in backticks or quotes in other text: a `/` path up to the delimiter that opened it, on one line; it can hold
 // a space and the other delimiters. The groups are the delimiter and the path.
-export const QUOTED_PATH = /([`'"])(\/(?:(?!\1)[^\n])*)\1/g;
+const QUOTED_PATH = /([`'"])(\/(?:(?!\1)[^\n])*)\1/g;
 // The scheme of a file URI (RFC 8089), `file:/` in any case. The check finds it anywhere in a key or a string, also
 // inside a word or a quoted path, except in a PATH_KEYS value or a list item that is a complete absolute path (it starts
 // with `/`): such a value is a plain path and never a URI.
 const FILE_URI = /file:\//i;
 // A character that continues a file name.
-export const PATH_CHAR = String.raw`[\w.~+@-]`;
+const PATH_CHAR = String.raw`[\w.~+@-]`;
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const byLength = (folders) => [...folders].sort((a, b) => b.length - a.length);
 
@@ -121,9 +121,9 @@ export function anyFolderPattern(folders) {
 // A path that holds only `/` and the POSIX portable file name characters. Capture and redact.mjs take only such a
 // checkout, scratch root, and home folder: a bare path in prose ends at white space or punctuation (PATH_END), so the
 // end of a root with another character is unclear.
-export const PORTABLE_PATH = /^[A-Za-z0-9._/-]+$/;
+const PORTABLE_PATH = /^[A-Za-z0-9._/-]+$/;
 // The problem of a root that is not a PORTABLE_PATH, after its name.
-export const NOT_PORTABLE = 'holds a character other than a letter, a digit, ".", "_", "-", or "/"';
+const NOT_PORTABLE = 'holds a character other than a letter, a digit, ".", "_", "-", or "/"';
 
 /**
  * The problem of the first root of `roots` (a name, such as `--checkout`, to a path; an undefined path is left out)
@@ -233,13 +233,13 @@ export function fixtureHomePaths(records) {
 
 // The assistant messages of a failed-request transcript, each as its model and its stop reason, in their order: two
 // failed requests and the completed reply of the last fallback model, which also has text.
-export const FAILED_REQUESTS = [
+const FAILED_REQUESTS = [
   `${selector(MODELS.failA)} error`,
   `${selector(MODELS.failB)} error`,
   `${selector(MODELS.ok)} stop`,
 ];
 // The models of the fallback model_change records of a failed-request transcript, in their order.
-export const FALLBACKS = [selector(MODELS.failB), selector(MODELS.ok)];
+const FALLBACKS = [selector(MODELS.failB), selector(MODELS.ok)];
 
 const objects = (value) => (Array.isArray(value) ? value.filter((item) => item && typeof item === 'object') : []);
 const messages = (entries) => entries.filter((entry) => entry.type === 'message').map((entry) => entry.message ?? {});

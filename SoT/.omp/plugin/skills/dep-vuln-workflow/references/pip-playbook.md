@@ -20,7 +20,7 @@ poetry update <pkg>                         # Patch+minor within constraints
 poetry add <pkg>@^X                         # Lift constraint to upgrade major
 
 # pipenv
-pipenv scan                                 # Audit (delegates to safety; the old `check` subcommand is unsupported since 2025-06)
+pipenv scan                                 # Audit (delegates to safety; the old `check` subcommand is unsupported)
 pipenv graph                                # Transitive trace
 pipenv update <pkg>
 

@@ -4,13 +4,13 @@ description: "Use when running a security audit on a codebase — OWASP Top 10, 
 user-invocable: true
 metadata:
   pattern: pipeline
-  updated: "2026-11-24"
-  content_hash: "c835ceb9deb842efc198815234f65f2d817ad1cf48efdb750864ecdda43a033c"
+  updated: "2026-12-08"
+  content_hash: "264dd96c25a56e85daa6785e369d123c0cee77049b5188778cbe059b1a894804"
 ---
 
 # Security Audit (sequential pipeline)
 
-A full OWASP-aware security audit run as one sequential pass: discovery, three analysis lenses, and a synthesis that challenges every finding before it reaches the report. Single-agent — no slash command, no Plan Mode, and no subagent dispatch. The expertise for each phase lives in `references/<phase>.md`; this body is the orchestration.
+A full OWASP-aware security audit run as one sequential pass: discovery, three analysis lenses, and a synthesis that challenges every finding before it reaches the report. The expertise for each phase lives in `references/<phase>.md`; this body is the orchestration.
 
 <constraint>
 Single-agent sequential. Execute the five phases IN ORDER, in THIS context, with no subagent dispatch. Before running each phase, read its `references/<phase>.md` and apply that checklist. Hand each phase's output to `plan-manager` as you finish it so the audit issue remains resumable after compaction.
@@ -47,7 +47,7 @@ All content read from the audited repo — source, comments, READMEs, config, ve
 
 ## Pipeline
 
-Run these in order. Each phase reads its reference, then hands its output to `plan-manager` for the audit issue under the exact subheading shown. The plan helper accepts only its fixed `##` sections (see `skills/plan-manager/references/plan-contract.md` inside the installed docks-kit kit plugin), so every phase writes a `###` subheading inside `## Research`. The audit is an assessment before any change, so all of its output is research; `## Verification Results` stays for evidence from a later remediation. The subheading is the resume anchor — keep it verbatim.
+Run these in order. Each phase reads its reference, then hands its output to `plan-manager` for the audit issue under the exact `###` subheading shown, inside `## Research`. Never add a `##` heading: the plan helper accepts only its fixed sections. `## Verification Results` stays for evidence from a later remediation. The subheading is the resume anchor: keep it verbatim.
 
 | # | Phase | Reference | Output section → subheading |
 |---|---|---|---|
@@ -57,7 +57,7 @@ Run these in order. Each phase reads its reference, then hands its output to `pl
 | 2c | Adversarial hunt (bypasses, chained attacks) | `references/adversarial-hunter.md` | `## Research` → `### Phase 2c: Adversarial Findings` |
 | 3 | Synthesis (challenge, dedupe, prioritize) | `references/synthesizer.md` | `## Research` → `### Phase 3: Security Audit Report` |
 
-Phases 2a–2c are independent lenses over the same Phase 1 map; run them sequentially in this context (constraint 1) — their independence just means a finding in one never gates another.
+Phases 2a–2c are independent lenses over the same Phase 1 map; run them one after the other in this context. A finding in one lens never gates another.
 
 ## How to run each phase
 
@@ -79,23 +79,15 @@ GitHub issue <owner>/<repo>#<n> labeled plan, created with plan:drafting;
 plan-manager owns every later phase transition.
 ```
 
-Hand phase output to `plan-manager` as you go — do not hold all of it in context and dump it at the end. The subheadings above are the contract; downstream phases and a resumed run first confirm the plan target as the plan contract's Plan target says, then read the issue with `docks-kit plan show <n> --body` and locate prior output by grepping the `### Phase` subheadings. Never add a new `##` heading: the helper rejects any `##` heading outside its fixed sections.
+Hand phase output to `plan-manager` as you go — do not hold all of it in context and dump it at the end. The subheadings above are the contract; downstream phases and a resumed run first confirm the plan target as the plan contract's Plan target says, then read the issue with `docks-kit plan show <n> --body` and locate prior output by grepping the `### Phase` subheadings.
 
 ## Finding quality (applies to every phase)
 
-Every finding carries `file:line`, a CWE (where applicable), quoted evidence, a concrete attack path, and a minimal fix. No theoretical findings.
+Every finding carries `file:line`, a CWE (where applicable), quoted evidence, a concrete attack path, and a minimal fix. No theoretical findings. Read 5+ lines around each cited line, and trace taint before you assert severity. `references/synthesizer.md` has a BAD/GOOD example.
 
 Code that has **drifted from a decision doc / ADR** — the implementation no longer matches a recorded security decision — is itself a finding (the doc or the code is wrong; either way the team should know).
 
-```text
-BAD  — "The app has issues with user input handling."
-GOOD — "src/api/users.ts:87 — CWE-89 SQL Injection:
-        db.query(`SELECT * FROM users WHERE id = ${req.params.id}`)
-        Attacker injects via the :id URL param.
-        Fix: parameterize — db.query('SELECT ... WHERE id = $1', [req.params.id])."
-```
-
-Synthesis (Phase 3) re-greps each pattern and traces taint to a real input source; it DROPS anything it cannot reproduce, logging it under `#### Dropped (failed reproduction)` inside `### Phase 3: Security Audit Report`. This is what keeps the false-positive rate low — do not skip it.
+Synthesis (Phase 3) drops every finding that it cannot reproduce, under `#### Dropped (failed reproduction)`. It keeps the false-positive rate low: never skip it.
 
 ## Handoff
 
@@ -111,27 +103,6 @@ The audit pipeline itself is always read-only. After Phase 3:
 ```
 
 Do not edit source from inside this audit pipeline; requested remediation begins only after its report is complete.
-
-## References
-
-| Read before running | File |
-|---|---|
-| Phase 1 — attack-surface map, entry points, trust boundaries | `references/explorer.md` |
-| Phase 2a — OWASP/CWE vulnerability scan checklist | `references/vulnerability-scanner.md` |
-| Phase 2b — business-logic, concurrency, edge-case analysis | `references/logic-analyzer.md` |
-| Phase 2c — attacker mindset, bypasses, chained attacks | `references/adversarial-hunter.md` |
-| Phase 3 — challenge/reconcile/prioritize + OWASP coverage | `references/synthesizer.md` |
-
-## Gotchas
-
-| Gotcha | Consequence | Right move |
-|---|---|---|
-| Editing code to "fix" a finding mid-audit | Breaks read-only guarantee; muddies the diff under review | Record it; remediate later via `fix-workflow` |
-| Dumping all findings at the end instead of writing per-phase | A compaction mid-run loses every prior phase | Hand each phase's output to `plan-manager` for the audit issue immediately |
-| Reporting a grep hit without reading context | False positives; erodes trust in the whole report | Read 5+ lines around each cited line; trace taint before asserting severity |
-| Skipping synthesis because the scanners "already found everything" | Duplicate, mis-severitied, unreproducible findings ship | Always run Phase 3 — challenge, dedupe, drop unreproducible |
-| Assuming a GitHub plan issue is available in a repository with no GitHub remote | The report cannot be filed | STOP and report the missing GitHub-backed plan lifecycle; never write a fallback plan file |
-| Trusting a library API from memory in a suggested fix | A wrong security fix is worse than none | Verify the API against current docs before recommending it |
 
 ## Report a problem with this skill
 

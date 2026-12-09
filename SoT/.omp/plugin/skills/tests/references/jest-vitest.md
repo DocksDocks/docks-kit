@@ -13,7 +13,7 @@
 - [Coverage Scope — What NOT to Test](#coverage-scope-what-not-to-test)
 - [See Also](#see-also)
 
-Per-framework expansion of the parent SKILL.md. Load when the project's test runner is Jest or Vitest. Pairs with the universal 6-step procedure and `<constraint>` rules in `../SKILL.md`.
+Read this file when the project runs its tests with Jest or Vitest.
 
 ## Detection
 
@@ -126,7 +126,7 @@ Both default to v8 / istanbul providers. Check `coverage/index.html` for line-le
 
 ## Perf Tuning & Parallelism
 
-The right flags drift across versions — run `vitest --help` / `jest --help` for the version-correct set, OR `resolve-library-id` + `query-docs` via context7 to fetch the current docs before tuning.
+Flags change across versions. Read `vitest --help` or `jest --help` before you tune.
 
 Stable knobs (recent majors):
 
@@ -186,7 +186,6 @@ Jest equivalent: `coveragePathIgnorePatterns: [...]` in `jest.config.js`. Per-fi
 
 ## See Also
 
-- `../SKILL.md` — universal 6-step procedure + constraints
 - Vitest docs: https://vitest.dev/
 - Jest docs: https://jestjs.io/
 - React Testing Library: https://testing-library.com/docs/react-testing-library/intro

@@ -1,6 +1,8 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript"],
+  "plugins": [
+    "typescript"
+  ],
   "categories": {
     "correctness": "error",
     "suspicious": "error"
@@ -23,15 +25,133 @@
     "no-underscore-dangle": "off",
     "no-unused-vars": [
       "error",
-      { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_"
+      }
     ]
   },
   "overrides": [
     {
-      "files": ["cli/test/unit/goldenCli.test.ts"],
+      "files": [
+        "cli/test/unit/goldenCli.test.ts"
+      ],
       "rules": {
         "no-new": "off",
         "no-invalid-regexp": "off"
+      }
+    },
+    {
+      "files": [
+        "cli/src/**/*.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:sqlite",
+                "message": "Only kitDb.ts opens the kit store and only kitLock.ts opens lock files; call withKitDb or the kitLock functions."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "cli/src/engine-native/**/*.ts",
+        "cli/src/commands/**/*.ts",
+        "cli/src/engine.ts",
+        "cli/src/kitHome.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:sqlite",
+                "message": "Only kitDb.ts opens the kit store and only kitLock.ts opens lock files; call withKitDb or the kitLock functions."
+              },
+              {
+                "name": "node:child_process",
+                "message": "Spawn through exec.ts HostProcess (run, capture, captureWithin): it owns argv encoding, the pathless-spawn refusal, and the stop on interrupt."
+              },
+              {
+                "name": "child_process",
+                "message": "Spawn through exec.ts HostProcess (run, capture, captureWithin): it owns argv encoding, the pathless-spawn refusal, and the stop on interrupt."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "cli/src/engine-native/kitDb.ts",
+        "cli/src/engine-native/kitLock.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:child_process",
+                "message": "Spawn through exec.ts HostProcess (run, capture, captureWithin): it owns argv encoding, the pathless-spawn refusal, and the stop on interrupt."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "cli/src/engine-native/exec.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:sqlite",
+                "message": "Only kitDb.ts opens the kit store and only kitLock.ts opens lock files; call withKitDb or the kitLock functions."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "cli/src/engine-native/**/*.ts"
+      ],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "process",
+            "property": "platform",
+            "message": "Read the host through os/index.ts rawPlatform (injectable in tests) or a HostOs fact, not process.platform."
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "cli/src/engine-native/kitDb.ts",
+        "cli/src/engine-native/home.ts",
+        "cli/src/engine-native/exec.ts",
+        "cli/src/engine-native/tidy.ts",
+        "cli/src/engine-native/tidyReport.ts",
+        "cli/src/engine-native/scratch.ts",
+        "cli/src/engine-native/os/index.ts"
+      ],
+      "rules": {
+        "no-restricted-properties": "off"
       }
     }
   ]

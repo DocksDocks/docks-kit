@@ -4,26 +4,26 @@ description: "Use when authoring a new skill for the docks-kit kit plugin skill 
 user-invocable: true
 metadata:
   pattern: meta-skill
-  updated: "2026-12-06"
-  content_hash: "085d8a3fd7f37b6e35ee870a85ac44cb5084f99e983b0b8b2459ed173e1fc028"
+  updated: "2026-12-09"
+  content_hash: "e380df263acc3945e52e3afb0730fa8fc2b80e79a0066a665320b8950fb0b935"
 ---
 
 # Write a Skill (docks conventions)
 
 The description is the only thing your agent sees when deciding which skill to load. Get it wrong and the skill never fires. Get it right and the body content barely matters.
 
-This skill encodes docks' specific authoring conventions — the 16-point scorer rubric of `docks-kit skill score` (the single source the kit CI also scores with; the `docks-kit skill` command of the kit CLI provides it and needs docks-kit 0.26.0 or later, and `docks-kit update` installs it), the structural checks that `bun run check` runs in the docks-kit repository (`cli/src/skills/` and `cli/scripts/pluginContent/`), the body sweet spot, the `<constraint>` block reward, the references/ extraction rule. Anthropic's `skill-creator` and Matt Pocock's former `write-a-skill` (MIT, framing inspiration) are both generic; this one is docks-shaped.
+This skill encodes the docks authoring conventions: the rubric of `docks-kit skill score`, the structural checks that `bun run check` runs in the docks-kit repository (`cli/src/skills/` and `cli/scripts/pluginContent/`), the body size budget, the `<constraint>` block, and the `references/` split rule.
 
 <constraint>
-Description-first. The description is surfaced in the skill listing every session — it loads always, the body loads only on invocation. Spend disproportionate effort here. CSO rules: (1) starts with `Use when …` (2 pts), (2) ≤500 chars (2 pts; > 1000 = 0 pts; the guard hard-caps at 1024), (3) names the categories of user intent the skill serves and says what the skill does as well as when, with concrete nouns (commands, file types, error text) where they help, rather than abstract capability prose, (4) zero slop words (`comprehensive`, `robust`, `elegant`, `seamless` — each occurrence costs 1 pt, max −2). Do not grow a keyword list one missed query at a time: each added token fixes one query and widens the match surface for every near-miss. When a query misses, name the intent category it belongs to, then re-run the whole trigger check (see "Behavioral checks"). The description is done when the trigger check passes and `docks-kit skill score --per-file <skills-root> | grep <name>` (the rubric the kit CI also uses) gives its points.
+Description-first. The description loads in the skill listing of every session; the body loads only on invocation. Spend disproportionate effort here. CSO rules: (1) it starts with `Use when …`; (2) it stays at or under 500 chars (the guard hard-caps it at 1024); (3) it names the categories of user intent that the skill serves and says what the skill does as well as when, with concrete nouns (commands, file types, error text) where they help, not abstract capability prose; (4) it has no slop words (`comprehensive`, `robust`, `elegant`, `seamless`). Do not grow a keyword list one missed query at a time: each added token fixes one query and widens the match surface for every near-miss. When a query misses, name the intent category it belongs to, then re-run the whole trigger check (see "Behavioral checks"). The description is done when the trigger check passes and `docks-kit skill score --per-file <skills-root> | grep <name>` gives its points.
 </constraint>
 
 <constraint>
-Body sweet spot: 80–310 lines (the `docks-kit skill score` rubric awards 2 pts here). Under 80 lines is allowed but loses the 2 pts. Over 310 is also allowed (`docks-kit skill guard` fails past 500) but the agentskills.io specification asks for a body under 5000 tokens and 500 lines, and 5000 tokens is about 310 lines. Every line past that costs context on each activation. When the body crosses ~310 lines, move detail into `references/<topic>.md` files (30–150 lines each) and leave a one-line pointer in the body. Pattern: see `react-component-patterns/SKILL.md` and its `references/` folder.
+Body sweet spot: 80–310 lines. The agentskills.io specification asks for a body under 5000 tokens, which is about 310 lines, and every line past that costs context on each activation. When the body crosses ~310 lines, move detail into `references/<topic>.md` files (30–150 lines each) and leave a one-line pointer in the body. Pattern: see `react-component-patterns/SKILL.md` and its `references/` folder.
 </constraint>
 
 <constraint>
-Bookkeeping is part of the edit, not an afterthought — but let the tooling do it. After any change to a skill's meaning, run the project's content-hash backfill: it re-syncs the stored hash AND stamps `metadata.updated` in the same write, and it writes only when the hash actually differs. So a formatting-only or otherwise meaning-preserving edit leaves both fields untouched and the recorded date keeps describing the last real change. Readers use `metadata.updated` to judge staleness, so a date bumped by a formatting pass is worse than no date at all. Never hand-edit the hash: CI's idempotency gate fails on a stale one, and editing only `updated:` does not change it.
+Bookkeeping is part of the edit, but the tooling does it. After any change to a skill's meaning, run the project's content-hash backfill (in the docks-kit repository: `bun cli/scripts/skill-content-hash.ts --write`). It re-syncs the stored hash AND stamps `metadata.updated` in the same write, and only when the hash differs. So a meaning-preserving edit leaves both fields untouched, and the date keeps describing the last real change. Readers use `metadata.updated` to judge staleness, so a date bumped by a formatting pass is worse than no date at all. Never hand-edit the hash, and do not bump `updated:` by hand for a change that the hash covers. If the project has no hash tooling, do not add a hash.
 </constraint>
 
 ## The minimum viable docks skill
@@ -56,36 +56,24 @@ metadata:
 <links to references/ files, companion skills, official docs>
 ```
 
-## Score rubric (out of 16) — internalize before authoring
+## Score
 
-| # | Bucket | Pts | What earns it |
-|---|---|---|---|
-| 1 | CSO description starts `Use when` | 2 | docks convention; literal prefix match |
-| 2 | Description tightness | 2 | ≤500 chars = 2; ≤1000 = 1; >1000 = 0 |
-| 3 | Freshness | 1 | `metadata.updated` within last 180 days |
-| 4 | `<constraint>` blocks | up to 3 | 1 pt each, max 3 — promote non-negotiable rules to constraint blocks |
-| 5 | BAD/GOOD examples | 2 | both `BAD` and `GOOD` (or "Wrong fix" / "Right fix") idioms present |
-| 6 | Slop word check | up to 2 | `comprehensive`/`robust`/`elegant`/`seamless` each cost 1, max −2 |
-| 7 | Markdown table for rules | 1 | at least one `\| … \|` table |
-| 8 | Code fence with language tag | 1 | ` ```ts `, ` ```bash `, etc. — not bare ` ``` ` |
-| 9 | Body 80–310 lines | 2 | sweet spot; either side loses the 2 pts |
-
-**Per-file floor:** `floors.skills` in `cli/src/skills/config.json` of the docks-kit repository (verify: `node -p "require('./cli/src/skills/config.json').floors.skills"`). CI fails any skill below that floor. Aim for 14+ on new skills — leaves headroom when CSO rules tighten.
+`docks-kit skill score --per-file <skills-root>` prints the score of each skill out of 16; `scoreSkill` in `cli/src/skills/rubric.ts` of the docks-kit repository owns the criteria. CI fails any skill below `floors.skills` in `cli/src/skills/config.json` (verify: `node -p "require('./cli/src/skills/config.json').floors.skills"`). Aim for 14+ on new skills.
 
 ## The authoring loop
 
 0. **Record the gaps first.** Before you write anything, give 2–3 realistic prompts for the skill's job to a fresh agent that does not have the skill. Write down what it gets wrong or has to guess: missing project facts, wrong defaults, skipped steps. The skill content targets those gaps and nothing else, because content the agent already gets right costs context on every load and adds nothing. Keep the prompts and outputs: they are the "without" arm of the baseline check.
 1. **Draft the description.** Write 3 candidates. Verify ≤500 chars on each (`echo -n "$desc" | wc -m` — characters, not bytes; em-dashes inflate `wc -c` 3×). Pick the one that names the intent categories most clearly and says what the skill does as well as when.
-2. **Collision-check the triggers.** Write 3 realistic should-trigger prompts and 3 near-miss should-NOT-trigger prompts, then read the descriptions of the 2–3 sibling skills closest in domain: every near-miss must route cleanly to its sibling via a `Not for…` clause. In the docks-kit repository, the trigger collision check of `bun run check` (`cli/scripts/pluginContent/triggers.ts`) catches gross keyword overlap mechanically (a pair sharing ≥5 positive-surface trigger tokens with no routing fails CI), but only this manual near-miss pass catches the subtle ones — this step is where collisions die. See "Near-miss negatives" below.
-3. **Draft the body** in `SKILL.md`. Target 80–310 lines. Aim each section at a gap from step 0. Include at least: one `<constraint>`, one BAD/GOOD pair, one table, one fenced code block with a language tag. Pick prescriptiveness per "Degrees of freedom" below.
+2. **Collision-check the triggers.** Write 3 realistic should-trigger prompts and 3 near-miss should-NOT-trigger prompts, then read the descriptions of the 2–3 sibling skills closest in domain: every near-miss must route cleanly to its sibling via a `Not for…` clause. In the docks-kit repository, the trigger collision check of `bun run check` (`cli/scripts/pluginContent/triggers.ts`) catches gross keyword overlap mechanically, but only this manual near-miss pass catches the subtle ones — this step is where collisions die. See "Near-miss negatives" below.
+3. **Gate the claims, then draft the body** in `SKILL.md`. Run the claim gate in [`references/claim-gate.md`](references/claim-gate.md) on each claim you plan to write. An enforceable claim becomes a check, or a script that the skill ships, not prose. When most planned claims restate code or are enforceable, do not write the skill. Write the judgment claims: target 80–310 lines, and aim each section at a gap from step 0. Include at least: one `<constraint>`, one BAD/GOOD pair, one table, one fenced code block with a language tag. Pick prescriptiveness per "Degrees of freedom" below.
 4. **Baseline check.** Re-run the step 0 prompts with the skill and compare (see "Behavioral checks"). A gap that stays open means the body does not reach it; fix the body, not the prompt.
 5. **Trigger check.** Run the query set against the description (see "Behavioral checks").
-6. **Score check.** `docks-kit skill score --per-file <skills-root> | grep <name>` — the rubric the kit CI also scores with (one rubric, no mirror; without a root it reads `.agents/skills`). Validate one skill: `docks-kit skill guard <skill-dir>`. If < 14, find the missing point in the rubric.
-7. **Structural check.** In the docks-kit repository: `bunx vitest run cli/test/unit/plugin/skills.test.ts` (frontmatter rules + the reference checks: broken `references/` links, orphan reference files, the long-reference TOC rule below); `bun run check` runs the same tests. Elsewhere: `docks-kit skill guard --strict <skill-dir>` covers the portable subset. Failures are non-negotiable — fix them.
-8. **Docs check.** Run the self-check in `references/durable-anchors.md` on the complete `SKILL.md`, frontmatter included, and on every reference. If the skill writes docs, check rows A–C of "Durable docs and agent-first output" below against the docs it emits; if it writes into a user repo, check row D too.
+6. **Score check.** `docks-kit skill score --per-file <skills-root> | grep <name>` (without a root it reads `.agents/skills`). Validate one skill: `docks-kit skill guard <skill-dir>`. If < 14, find the missing point in `scoreSkill`.
+7. **Structural check.** In the docks-kit repository: `bunx vitest run cli/test/unit/plugin/skills.test.ts`; `bun run check` runs the same tests. Elsewhere: `docks-kit skill guard --strict <skill-dir>` covers the portable subset. Fix every failure; each message names its rule.
+8. **Docs check.** Run the self-check in `references/durable-anchors.md` on the complete `SKILL.md`, frontmatter included, and on every reference. If the skill writes docs, its write step runs the claim gate, and rows A–C of "Durable docs and agent-first output" below hold for the docs it emits; if it writes into a user repo, check row D too.
 9. **Targeted checks while iterating.** In the docks-kit repository, run the plugin content tests after each meaningful change: `bunx vitest run cli/test/unit/plugin`. Do not rerun unrelated gates during the edit loop.
 10. **Full CI once.** Run `bun run check` in the docks-kit repository at the final pre-commit/release gate, or earlier only when shared/repo-wide files changed. It must be green before commit.
-11. **Stop when the behavioral checks pass.** Ship when the baseline check shows the step 0 gaps closed and the trigger check passes. The score is a minimum, not the goal: meet the per-file skills floor (`floors.skills` in `cli/src/skills/config.json` of the docks-kit repository), but do not add tables or constraint blocks only to gain points, because a format proxy does not tell you whether the agent behaves better.
+11. **Stop when the behavioral checks pass.** Ship when the baseline check shows the step 0 gaps closed and the trigger check passes. The score is a minimum, not the goal: meet the per-file skills floor, but do not add tables or constraint blocks only to gain points, because a format proxy does not tell you whether the agent behaves better.
 
 ## Behavioral checks
 
@@ -143,7 +131,7 @@ If a near-miss has no clean route, the new skill's `Not for…` clause (or the s
 | Multiple languages share the same principle but need per-language code | One body section explaining the principle, language-specific BAD/GOOD in `references/<lang>-<topic>.md`. Pattern: `solid/references/typescript-solid.md`, `…/rust-solid.md`. |
 | A scenario applies but is the exception, not the rule | `references/` keeps it out of the per-session-loaded body. |
 
-Reference file sweet spot: 30–150 lines. Past 150, split again. Any reference file over **100 lines** with 3+ section headings needs a `## Contents` TOC at the top — an agent can read only a range of a long file, and the TOC keeps the full scope visible. This is a docks rule; the agentskills.io specification asks for focused reference files (<https://agentskills.io/specification>). In the docks-kit repository, the reference check of `bun run check` (`cli/scripts/pluginContent/references.ts`) enforces this; the heading gate auto-exempts embedded output templates whose sections live inside a verbatim code fence.
+Reference file sweet spot: 30–150 lines. Past 150, split again. Give a long reference a `## Contents` list at the top: an agent can read only a range of a long file, and the list keeps the full scope visible.
 
 ### `scripts/` and `assets/` — the other two bundles
 
@@ -152,11 +140,11 @@ Reference file sweet spot: 30–150 lines. Past 150, split again. Any reference 
 | `scripts/<tool>` | Every invocation would re-derive the same helper — the smell: three test runs each wrote the same `create_docx.py` | Execution is token-free; only stdout enters context |
 | `assets/<file>` | Output needs a template or binary copied, never read (HTML shells, fonts, dashboard masters) | Zero until copied |
 
-State intent explicitly: "Run `scripts/x.py`" (execute) vs "Read `scripts/x.py`" (load as reference). Neither directory is covered by `content_hash` (it hashes SKILL.md + references/ only) — bump `metadata.updated` manually when they change. This skill ships no script: the portable validator and the scorer rubric that the kit CI uses are the `docks-kit skill guard` and `docks-kit skill score` commands of the kit CLI.
+State intent explicitly: "Run `scripts/x.py`" (execute) vs "Read `scripts/x.py`" (load as reference). The content hash covers only `SKILL.md` and `references/`: bump `metadata.updated` by hand when `scripts/` or `assets/` change.
 
 ## Constraint block discipline
 
-The scorer rewards up to 3 `<constraint>` blocks per skill — promote rules that meet the test below into constraints; leave softer guidance as prose.
+Promote at most 3 judgment rules (the claim gate class that no tool can decide) that meet the test below into `<constraint>` blocks; leave softer guidance as prose.
 
 | Promote to `<constraint>` when | Leave as prose when |
 |---|---|
@@ -165,7 +153,7 @@ The scorer rewards up to 3 `<constraint>` blocks per skill — promote rules tha
 | It costs the user trust if the agent gets it wrong silently | Cosmetic preference |
 | A concrete consequence is statable in the rule itself ("…because X breaks Y") | Vague "this is cleaner" |
 
-A skill with 4 constraint blocks scores the same as 3. Pick the 3 most load-bearing rules; demote the rest.
+Pick the 3 most load-bearing rules; demote the rest.
 
 ## Degrees of freedom (how prescriptive to be)
 
@@ -188,7 +176,7 @@ Skill bodies and `references/` are durable docs, and so is every AGENTS.md or RE
 | A. Durable vs point-in-time | every skill that writes docs | durable outputs (AGENTS.md nodes, README-style docs, skills) follow B and C; point-in-time outputs (findings, plan evidence, audit records) carry a date and keep `file:line` |
 | B. One fact, one home | every skill that writes docs | each fact has one owning file; other files name it as a backticked repo-root-relative path; `@path` import only when the target must always be in context; a fact is copied only when it is deleted from its source |
 | C. Durable facts only | every skill that writes docs | no live `path:NN` (the line-anchor rule of `references/durable-anchors.md`), no bare version/count/size/date, no "currently"/"as of today"/"now has"/"recently", no hand list of changing things unless a check compares it with disk; each volatile value has `(verify: <command>)` or the rule that produces it; one stale-tolerance line per generated durable doc |
-| D. Agent-first | every skill that writes or changes files in a user repo | findable (a root AGENTS.md routes to every nested node and canonical location; skills in `.agents/skills/`, with no `.claude/skills` link); fast to understand (root holds commands and repo-wide rules only, folder rules live in the folder AGENTS.md); trustworthy (C holds, behavior claims carry a probe); verifiable (the skill ends with a check an agent can run — commands, not prose); no CLAUDE.md files (one home for instructions: a CLAUDE.md is legacy context that omp ignores next to an AGENTS.md; `claude-md-migration` moves its content into AGENTS.md) |
+| D. Agent-first | every skill that writes or changes files in a user repo | findable (a root AGENTS.md routes to every nested node and canonical location; skills in `.agents/skills/`, with no `.claude/skills` link); fast to understand (root holds commands and repo-wide rules only, folder rules live in the folder AGENTS.md); trustworthy (C holds, behavior claims carry a probe); verifiable (the skill ends with a check an agent can run — commands, not prose); no CLAUDE.md files (one home for instructions: a CLAUDE.md is legacy context that omp ignores next to an AGENTS.md) |
 
 A failed row is a defect in the skill, not in one output: fix the template or the instruction that produces the doc.
 
@@ -199,29 +187,24 @@ A failed row is a defect in the skill, not in one output: fix the template or th
 | Description = "Skill for working with X" | Replace with triggers: "Use when running X, fixing Y, debugging Z" |
 | Body restates what the agent already knows ("TypeScript is a typed superset of JavaScript…") | Cut. The body is for project-specific knowledge the agent lacks. |
 | BAD/GOOD pair is two snippets of similar code with no annotation | Add the `// BAD — <one-line reason>` and `// GOOD — <one-line reason>` comments; the agent pattern-matches on the comments |
-| Every paragraph wrapped in `<constraint>` | Demote to prose — past 3 constraints the scorer gives nothing, and the pattern stops signalling "non-negotiable" |
-| `name:` doesn't match directory name | Guard fails. Rename directory to match (kebab-case, `[a-z0-9-]+`, ≤64 chars). |
-| Forgot `metadata.updated` bump after editing | Do not bump it by hand. Run the project's content-hash backfill (see the bookkeeping constraint): it re-syncs `metadata.content_hash` and stamps `metadata.updated` in one write, and only when the hash differs. In the docks-kit repository, the backfill is `bun cli/scripts/skill-content-hash.ts --write`. If the project has no hash tooling, do not add a hash or report missing docks-kit tooling. |
-| Body crossed 310 → just left it there | Move detail to `references/`. Past 310 lines, post-compaction re-attachment drops content silently. |
-| Used `comprehensive`/`robust`/`elegant`/`seamless` because it "reads better" | Each occurrence costs 1 pt. Rewrite or cut. |
+| Every paragraph wrapped in `<constraint>` | Demote to prose; past 3 blocks the pattern stops signalling "non-negotiable" |
 | Mixed terminology — "field"/"box"/"element" for the same thing | Pick one term and use it throughout; the model treats synonyms as potentially distinct concepts. |
-| Dated conditionals — "before Aug 2025 use the old API" | Document the current method; park legacy in a collapsed "old patterns" block. |
+| Dated conditionals — "before Aug 2025 use the old API" | Document the current method; move the old one to the changelog. |
 | Bare MCP tool names (`create_issue`) | Fully qualify as `Server:tool` (`GitHub:create_issue`) — bare names misresolve when several servers are connected. |
-| Live `path:NN` line anchor in the body | It rots on the next edit above that line. Use the durable grammar (`references/durable-anchors.md`); line numbers only where the line-anchor rule of `references/durable-anchors.md` allows them. |
 | A line range in `metadata.source_files` (`lines: "1-726"`) | List paths only. The path already routes the reader, and a range goes stale on the next edit above it. Name code inside a file by symbol (`references/durable-anchors.md`). |
 
 ## Transforming skills (split / migrate / rewrite existing content)
 
-A skill that MOVES, SPLITS, or REWRITES existing files can drop content with no error. Before authoring one, read [`references/data-preservation.md`](references/data-preservation.md): inventory → per-section approval table → two-phase write → read-back verification. Two non-negotiables, copied **inline** into the skill (never cross-linked): a preservation `<constraint>` near the top (the agent reads it before any step) and a `## Verification` block doing per-section presence + a net-shrink tripwire — NOT a byte-percentage floor, which is backwards for a split. In the docks-kit repository, the transform check of `bun run check` enforces both on the curated transformer list (`transformingSkills` in `cli/src/skills/config.json`).
+A skill that MOVES, SPLITS, or REWRITES existing files can drop content with no error. Before authoring one, read [`references/data-preservation.md`](references/data-preservation.md): inventory → per-section approval table → two-phase write → read-back verification. Two non-negotiables, copied **inline** into the skill (never cross-linked): a preservation `<constraint>` near the top (the agent reads it before any step) and a `## Verification` block doing per-section presence + a net-shrink tripwire — NOT a byte-percentage floor, which is backwards for a split. In the docks-kit repository, add the new skill to `transformingSkills` in `cli/src/skills/config.json`; the transform check of `bun run check` then enforces both.
 
 ## When this skill does NOT apply
 
-- Authoring an **agent** (not a skill) — different conventions live in `cli/scripts/pluginContent/agents.ts` of the docks-kit repository (no `model` key, "Use when …" + "Not …" clauses, anti-hallucination checklist, 60–300 body). Those agent checks are the source of truth for agents.
+- Authoring an **agent** (not a skill) — the agent checks in `cli/scripts/pluginContent/agents.ts` of the docks-kit repository are the source of truth for agents.
 - Modifying an existing skill — use `skill-maintenance`. Read the skill first, preserve constraint blocks, re-sync metadata with the project's content-hash backfill (never bump `metadata.updated` by hand), and re-score before commit.
 
 ## Source attribution
 
-Framing ("the description is the only thing your agent sees") adapted from Matt Pocock's `write-a-skill` (MIT; removed upstream in June 2026 and replaced by `writing-for-agents`, <https://github.com/mattpocock/skills/blob/main/skills/productivity/writing-for-agents/SKILL.md>). Last version: <https://github.com/mattpocock/skills/blob/ab7196a1584ac60688aeb63cf0b56a5114c4a6f3/skills/productivity/write-a-skill/SKILL.md>. Step 0, the baseline check, the trigger check (query set with `query` / `should_trigger`, held-back queries, intent categories over keyword lists), and the stop condition are paraphrased from Anthropic's `skill-creator` (Apache-2.0; <https://github.com/anthropics/skills/blob/main/skills/skill-creator/SKILL.md>). The assertion rules (evidence per pass, surface compliance fails, non-discriminating assertions flagged) are paraphrased from its grader prompt (Apache-2.0; <https://github.com/anthropics/skills/blob/main/skills/skill-creator/agents/grader.md>). Degrees-of-freedom and the near-miss negative idea adapted from the agentskills.io best practices (<https://agentskills.io/skill-creation/best-practices>), the agentskills.io optimizing-descriptions guide (<https://agentskills.io/skill-creation/optimizing-descriptions>), and Anthropic's `skill-creator`. Body / rubric / loop are docks-specific — `skill-creator` covers evals and benchmarking; this one covers the kit conventions neither generic skill knows. The markdown + frontmatter + progressive-disclosure shape itself is convergent prior art: Google's Open Knowledge Format (OKF v0.1, Apache-2.0 — markdown files with YAML frontmatter; <https://cloud.google.com/blog/products/data-analytics/how-the-open-knowledge-format-can-improve-data-sharing>, spec in <https://github.com/GoogleCloudPlatform/knowledge-catalog>) and Karpathy's LLM-Wiki pattern (raw sources / wiki / schema layers with Ingest–Query–Lint ops; <https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f>) standardize the same idea independently.
+Step 0, the baseline check, the trigger check, the stop condition, and the assertion rules adapt, with changes, Anthropic's `skill-creator` (Apache-2.0). The notice and the list of changes are in `THIRD_PARTY_NOTICES`.
 
 ## Report a problem with this skill
 

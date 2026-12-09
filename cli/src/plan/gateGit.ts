@@ -42,7 +42,7 @@ export function escapeControls(text: string): string {
 }
 
 /** The start of each refusal of the gate; `land-check` names only the reason after it. */
-export const DISPOSITIONS_REFUSED = "dispositions: refused: ";
+const DISPOSITIONS_REFUSED = "dispositions: refused: ";
 /** The reason of a refusal `message`: the text after `DISPOSITIONS_REFUSED` when it starts so, else all of it. */
 export const gateReason = (message: string): string =>
   message.startsWith(DISPOSITIONS_REFUSED) ? message.slice(DISPOSITIONS_REFUSED.length) : message;

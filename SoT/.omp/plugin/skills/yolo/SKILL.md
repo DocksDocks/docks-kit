@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-08"
-  content_hash: "97a389af809478470d257af36b848ef8a75b7a01be0894c9210e4c1384db5cc4"
+  content_hash: "6de1b2e103e323aa6d62e183f9e8b5e74189f6111941612030149911f1d5985e"
 ---
 
 # Yolo
@@ -31,9 +31,7 @@ Run the helper as `docks-kit plan` from the target repository root, through one
 launcher for the whole run, as the contract's Helper commands and output says.
 Before the first write of the run, run `docks-kit --version`
 and `git --version`; these checks cover every plan of the run. When docks-kit
-is older than 0.33.34, whose `review-inputs`, `round-comment`, and `record`
-commands build and post each review round and its record comment, stop and tell
-the user to run `docks-kit update`;
+is older than 0.33.34, stop and tell the user to run `docks-kit update`;
 when Git is older than 2.45, stop and tell the user to upgrade Git. If these
 files are missing, stop and name the missing docks-kit kit plugin.
 
@@ -79,9 +77,9 @@ practice.
 | Decide | Apply Existing plans and incomplete requests below. Otherwise the path is a new plan with Mode `plan-and-implement`. Ask nothing. | The run adopted a plan, or the goal fits in one sentence |
 | Draft | Skip when the run adopted a plan. Run the preflight, create the issue, and set up the linked branch, or for a parent create its children, as Draft below says | The run adopted a plan, or `show <n>` reads drafting and the branch is listed, or for a parent each child is listed |
 | Research | Follow Research below | `status <n> planned` succeeds, or `show <n>` of an adopted plan already reads planned or ongoing. No advice needs a decision |
-| Plan review | Run Review loops below | Plan review is done as the contract's Plan pass says, and on adoption or recovery Plan pass picks the round to resume or the fresh round to run. Before any write on adoption or recovery, the filing check of the contract's Follow-up issues runs as its own gate; when it stops, the run stops |
+| Plan review | Run Review loops below | Plan review is done as the contract's Plan pass says. On adoption or recovery, the filing check of the contract's Follow-up issues runs first as its own gate; when it stops, the run stops |
 | Implement | Follow plan-manager phase 5 and Implement below | Verification Results hold real results, and the candidate is committed |
-| Code review | Run Review loops below | Code review is done as the contract's Code pass says (the `Landing:` line for the current reviewed head, and the `Reviewed head:` line of the trusted round comment with that head and the current base tip), and on adoption or recovery Code pass picks the round to resume or the fresh round on the current head, also when an update from the default branch left the head unchanged. Before any write on adoption or recovery, the filing check of the contract's Follow-up issues runs as its own gate; when it stops, the run stops |
+| Code review | Run Review loops below | Code review is done as the contract's Code pass says. On adoption or recovery, the filing check of the contract's Follow-up issues runs first as its own gate; when it stops, the run stops |
 | Land | Follow Landing below | The merge question has an answer, or no answer is possible |
 
 Until the run posts its grant event (Draft step 4, or adoption step 3), the
@@ -112,37 +110,24 @@ To adopt a plan:
    the contract's Follow-up issues; when it stops, stop before any write and
    report. When the plan is a parent
    (the contract's Record and mode), adopt it with steps 2 to 4 and skip
-   step 5. Then, after the edits of steps 2 and 4, get a plan pass that covers
-   the current parent body: when plan review is not done (the contract's Plan
-   pass), Plan pass is the only route that resumes or dispatches a review. It
-   resumes a round only for a current `plan=pass` whose pass response is
-   missing, keeps the review-loop route of a `repair` or `blocked` verdict,
-   and starts a fresh round when the review evidence is missing, invalid, or
-   stale, as an edit of step 2 or 4 that needs a round makes it. Run Research
-   first only when `show <n>` does not read planned or ongoing. The earlier pass
-   covers an edited parent body only when the edits leave its Goal, Acceptance,
-   and Do not touch unchanged, apart from the edits of step 2 that need no
-   round, and add only `local` child rows, as the contract's Phases and review
-   comments says. After that pass, adopt the child that the contract's Yolo runs
-   table names with these steps.
+   step 5. After the edits of steps 2 and 4, get a plan pass that covers the
+   current parent body through the contract's Plan pass, the only route that
+   resumes or dispatches a review. Run Research first only when `show <n>` does
+   not read planned or ongoing. After that pass, adopt the child that the
+   contract's Yolo runs table names with these steps.
 2. Export the plan. Add the yolo delegation line to Goal when Goal has no
    delegation line. When Goal has a live delegation line of another kind, a
    `Delegated:` line or the ultra-yolo line of the contract's Ultra-yolo runs,
    replace that line with the yolo line, so Goal keeps exactly one delegation
    line. Set `Mode: plan-and-implement`, and publish that edit with `edit` at
-   once. An edit that only sets the Mode line or adds the yolo line needs no
-   plan-review round, as the contract's Phases and review comments says.
-   After `plan=pass`, a replaced line of another kind needs that round; the
-   helper advises it.
+   once.
 3. Post only the grant event of this invocation,
    `Delegation grant: yolo: <quote>`, as the contract's Authority events says.
 4. Run the Grant check: `show <n>` now reads
    `grant: in force (yolo) by comment <id>`, where `<id>` is the step 3 event.
    Then replace each Goal or Do not touch line that conflicts with this run,
    such as "leave the pull request open". Record a request correction whose
-   `Asked:` part quotes the old line, and publish the change with `edit`. After
-   `plan=pass`, this change needs a plan-review round, as the contract's Phases
-   and review comments says.
+   `Asked:` part quotes the old line, and publish the change with `edit`.
 5. Reuse the plan's branch, as the contract's Linked branch defines it, after
    its Branch check passes. When neither source names a branch, use the
    contract's Linked branch steps.
@@ -233,16 +218,14 @@ comments says. The helper advises when an edit needs that round.
 
 | Verdict | Yolo action |
 |---|---|
-| Plan `repair` | Run item 4 of the contract's review loop: for a plan that is not a parent and holds more than one independent area, apply the practices Split by area first, with a split from round 3 when that practice allows or else a split proposal; reproduce each finding or locator that stays in the plan, and give each moved finding one `Transferred` line per receiving sibling; then repair a fresh export, and review again |
+| Plan `repair` | Run item 4 of the contract's review loop, with the practices Split by area for a plan that is not a parent and holds more than one independent area. Then repair a fresh export, and review again |
 | Plan `blocked` | Decide it as the contract's Delegated decisions says, and review again |
 | Plan `pass` | Apply the contract's Plan pass; it decides whether the pass completes and what follows |
 | Code `fixes-required` | Fix each reproduced finding, rerun its proof, and review again |
 | Code `blocked` for unread hunks | Dispatch that reviewer again with the unread paths before you post the round, as the contract's Code-review rounds says |
 | Code `blocked` for another input | Resolve that input, as plan-manager phase 6 says, and review again |
 | Code `pass` with no open finding | Go to Landing |
-| Code `pass` with an open finding, no open `Security` finding, no confirmed HIGH or CRITICAL finding after the reach and impact check, and no confirmed finding that an edit needed a plan-review round | In any round, land with the one follow-up issue of the code phase, or the issue that an earlier round filed, as the contract's Code pass item 4 says; when it is the first pass of the code loop with reproduced MEDIUM Bug findings in product code, land nothing: repair or reject its findings and review again, as item 5 says; land only on a derived `pass`, after a fresh round when you reject a posted HIGH or CRITICAL finding |
-| Code `pass` with a confirmed finding that an edit needed a plan-review round | Land nothing and file nothing: run that plan-review round first, then a fresh code-review round against the new plan pass, as the contract's Code pass item 6 says |
-| Code `pass` with an open `Security` finding or a confirmed HIGH or CRITICAL finding | Fix each reproduced finding and review again, as a `delta` round when the contract's Code-review rounds allows it |
+| Code `pass` with an open finding | Apply the contract's Code pass items 2 to 6. They decide whether the pass lands with the one follow-up issue, is a repair round, needs fixes first, or needs a plan-review round first. Land only on a derived `pass` |
 
 Make and record each repair as the contract's Repairs says, in both phases. A
 code repair also gets the tests that plan-manager phase 6 asks for. Reject a
@@ -294,20 +277,15 @@ trigger, follow the repository's documented request procedure instead.
    lookup verified. Otherwise open the pull request with `gh pr create
    --repo <owner/repo> --base <default> --head <branch> --title <title>
    --body-file <file>`, and carry the URL that it prints.
-6. Request manual CI as above, then wait for checks as the contract says.
-   Apply the 60-minute cutoff rule of the contract's Checks and merge before
-   any later step, with its one exception for a wait in which no poll was
-   classified; a pending result never qualifies. When the landing rules allow
-   it, do the infrastructure re-run above, with no Checklist rebuild and no
-   new request, and wait for its higher attempt; at the cutoff without one,
-   stop as the contract says. For any other failure, fix it, rerun acceptance,
-   review again, and push. Right after the push, build the Checklist again
-   from the evidence for the new head, and update the body with
+6. Request manual CI as above, then wait for checks with the 60-minute cutoff
+   of the contract's Checks and merge. When the landing rules allow it, do the
+   infrastructure re-run above, with no Checklist rebuild and no new request.
+   For any other failure, fix it, rerun acceptance, review again, and push.
+   Right after the push, build the Checklist again from the evidence for the
+   new head, and update the body with
    `gh pr edit <pr> --repo <owner/repo> --body-file <file>`. Request manual CI
    as above before waiting again. When the same check still fails after the
-   third fix attempt on either path, stop fixing it. That is a stall: apply
-   the Stall rule of the contract's Delegated decisions, then the contract's
-   Round ceiling, as its Checks and merge says.
+   third fix attempt, that is a stall: follow the contract's Checks and merge.
 7. Confirm the reviewed head, the default branch, and the tested base, as the
    contract's Checks and merge says. Write the pull request URL and the
    check result into the summary file, as the practices Run summary says. Run

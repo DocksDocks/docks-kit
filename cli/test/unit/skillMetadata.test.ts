@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -128,7 +137,22 @@ describe("skill source files", () => {
   it("cites each source file of a project or kit plugin skill by an existing path only", () => {
     const { findings, checked } = sourceFileFindings(REPO_DIR);
     expect(findings, `skill source files:\n${findings.join("\n")}`).toEqual([]);
-    expect(checked, "no source_files entry was checked").toBeGreaterThan(0);
+    // The reader must see an entry whenever a skill declares one in its frontmatter.
+    const declared = [".agents/skills", "SoT/.omp/plugin/skills"]
+      .flatMap((dir) =>
+        readdirSync(join(REPO_DIR, dir), { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => join(REPO_DIR, dir, entry.name, "SKILL.md")),
+      )
+      .filter((file) => existsSync(file))
+      .filter((file) =>
+        /^\s+source_files:/m.test(
+          /^---\n([\s\S]*?)\n---\n/.exec(readFileSync(file, "utf8"))?.[1] ?? "",
+        ),
+      );
+    expect(checked > 0, "a skill declares source_files, but no entry was checked").toBe(
+      declared.length > 0,
+    );
   });
 
   it.each([
