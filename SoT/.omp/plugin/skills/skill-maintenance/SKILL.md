@@ -4,8 +4,8 @@ description: "Use when project-local SKILL.md files need validation or refresh a
 user-invocable: false
 metadata:
   pattern: reviewer
-  updated: "2026-12-08"
-  content_hash: "caa97ad6794a2f6659f44ed6b174e5e3463d885dd49c6868798713bc91c421cf"
+  updated: "2026-12-09"
+  content_hash: "96085888dd6e047acc9ce112835d925116debfa84110aee51e1f011fe4a95d71"
 ---
 
 # Skill Maintenance

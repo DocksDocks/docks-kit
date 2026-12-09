@@ -9,7 +9,7 @@
     "cli/talk/extension.ts",
     "cli/test/golden-*.ts",
     "cli/test/fixtures/**/*.{ts,js}",
-    "cli/test/lib/{ghReplayStub,goldenPlatform,signalEngineEntry,signalSelfPreload,signalSupervisor}.ts",
+    "cli/test/lib/{ghReplayStub,goldenPlatform,sectionTableStdin,signalEngineEntry,signalSelfPreload,signalSupervisor}.ts",
     "SoT/.omp/plugin/extensions/*.ts",
     ".agents/skills/verify/scripts/omp-smoke.ts",
     ".agents/skills/verify/scripts/ttsr-snippet.ts",

@@ -34,11 +34,12 @@ binding. A subagent on a worker thread has its own `globalThis`, so it has no
 
 Before it registers anything, the factory checks by type each member of
 `pi` and of the omp UI modules that `talk` calls. When one is missing, the
-binding shows one notice that names each missing part and the omp floor,
-and registers nothing else. Each handler and the tool also check the `ctx`
-members that they read. A missing member, or a value of the wrong type,
-fails that call with an error. `talk` never guesses a value that omp does
-not give.
+binding shows one notice that names each missing part and the talk
+capability minimum, omp 19.2.0. That minimum is lower than the kit's omp
+floor in `SoT/toolchain.json`. The binding registers nothing else. Each
+handler and the tool also check the `ctx` members that they read. A missing
+member, or a value of the wrong type, fails that call with an error. `talk`
+never guesses a value that omp does not give.
 
 ### Process singleton
 

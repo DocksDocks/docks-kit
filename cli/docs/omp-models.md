@@ -8,9 +8,11 @@ pin change.
 ## AA rows for each role model
 
 For each model that a role or a retry chain uses, this table keeps the AA
-rows at `high` and `xhigh`, and at each other level that a role or a chain
-uses. Compare a score only with scores of the same Intelligence Index
-version: AA changes the index composition between versions.
+rows at `high` and `xhigh`, and a row at each other level that a role or a
+chain uses. A configured level without AA figures has a row with the status
+`not captured`, not the figures of another level. Compare a score only with
+scores of the same Intelligence Index version: AA changes the index
+composition between versions.
 
 | Model | Level | Index version | Capture date | Index | Cost/task | Speed t/s | TTFT s |
 |---|---|---|---|---:|---:|---:|---:|
@@ -25,6 +27,7 @@ version: AA changes the index composition between versions.
 | `claude-fable-5-2` | medium | v5.0.1 | 2026-11-12 | 56 | $3.80 | 93 | 11.23 |
 | `gpt-6.2-sol` | xhigh | v5.0.1 | 2026-11-18 | 56 | $0.65 | 81 | 26.63 |
 | `gpt-6.2-sol` | high | v5.0.1 | 2026-11-18 | 55 | $0.56 | 78 | 9.63 |
+| `gpt-6.2-sol` | medium | v5.0.1 | 2026-11-18 | not captured | n/a | n/a | n/a |
 | `gpt-6.2-astra` | xhigh | v5.0.1 | 2026-11-18 | 62 | $2.52 | 54 | 52.89 |
 | `gpt-6.2-astra` | high | v5.0.1 | 2026-11-18 | 60 | $2.07 | 56 | 22.07 |
 | `gpt-6.1-terra` | xhigh | v5.0.1 | 2026-11-05, speed 2026-11-18 | 45 | $0.40 | 65 | 30.33 |
@@ -41,8 +44,10 @@ version: AA changes the index composition between versions.
 - **Speed**: output tokens per second.
 - **TTFT**: seconds to the first answer token, so reasoning time counts.
 
-AA has not measured speed or latency for GPT-6 Luna `medium`. AA measures no
-web search provider, so the `web` role has no row.
+AA has not measured speed or latency for GPT-6 Luna `medium`. The 2026-11-18
+capture of GPT-6.2 Sol kept the `max`, `xhigh`, and `high` rows only, so the
+`medium` level of the `vision` retry chain has no figures. AA measures no web
+search provider, so the `web` role has no row.
 
 ### Coding Agent Index v2.1
 
@@ -113,10 +118,10 @@ session keeps the tier that it started with.
 
 The flags never change the Anthropic tier. In a session whose current model
 is Anthropic, `/fast on` sets the Anthropic tier to `priority` for that
-session, and the reviewers inherit it, so their Opus and Sonnet fallbacks run
-fast too. To keep Anthropic models on normal processing, use
-`docks-kit --fast` or `--ultrafast` and a new session, not `/fast` in an Opus
-session.
+session, and the reviewers inherit it. Their review fallback, Sonnet 5.5
+`xhigh`, then runs fast too. To keep Anthropic models on normal processing,
+use `docks-kit --fast` or `--ultrafast` and a new session, not `/fast` in an
+Opus session.
 
 ## Maintenance
 
@@ -127,6 +132,7 @@ session.
   such a model from the data of its model page, for example
   `/models/gpt-6-2-sol`. A model-page chart holds only about 20 models, so a
   missing value there does not mean that AA has not measured it.
-- A role or chain change adds the AA rows of each new model, with the index
-  version and the capture date, in the same commit.
+- A role or chain change adds, in the same commit, the AA rows of each new
+  model and level, with the index version and the capture date. The `omp SoT`
+  tests of `cli/test/unit/repoRules.test.ts` check these rows.
 - Refresh the Coding Agent Index from `/agents/coding-agents`.

@@ -18,7 +18,7 @@ Compare three conditions on trees that differ only in the text under test:
 
 | Condition | Text |
 |---|---|
-| A, full | Every instruction file and skill that the repository has |
+| A, full | Every instruction file that loads at the start and every skill that the repository has |
 | B, domain only | A without the generic text: shipped or plugin skills and global prompt files |
 | C, minimal root | The root instruction file only, without pointers to removed files |
 
@@ -30,9 +30,7 @@ Run 3 replicates per condition and task. Start each wave with one run of every c
 
 A full design costs many task runs: 3 conditions, 3 replicates, and each task. When the cost is too high for the decision, screen first: one task, the full and the minimal condition only, and 2 runs each.
 
-- When the minimal condition scores lower by the margin of the prune rule, keep the set, and run the full design before any later deletion.
-- Otherwise, report the set as a deletion candidate from a screen. A screen finds only a large effect, so its result is weaker evidence than the full design.
-- Ask the user before you delete a set that agents load in every session on a screen alone.
+Use [Decision](#decision) to interpret the result.
 
 ## Tasks and probes
 
@@ -44,35 +42,38 @@ A full design costs many task runs: 3 conditions, 3 replicates, and each task. W
 
 ## Isolation
 
-Give each replicate a fresh repository with one commit and no remote, so that no history holds the answer:
+Run each replicate, its session and its probes, inside a disposable container or virtual machine that holds only the replicate and a clean agent configuration, and discard it after grading. The clean configuration holds one dedicated, short-lived credential that can only call the model: no MCP server, no other credential, and no prompt file such as `SYSTEM.md`. Never copy a cloud identity, such as an AWS profile, that has other permissions. Give the environment network access to the model endpoint only: no instance metadata service, no host service, and no other host. An approved command keeps the file and network access of the session, so approval rules do not contain a write; the overlay below is a second guard inside that environment.
+
+Give each replicate a fresh repository with one commit and no remote, so that no history holds the answer. Between the extraction and the first `git add`, do all of this: copy each skill folder that the condition assigns to `$run/skills/`, outside the repository; remove from `$run/repo` every project configuration of omp and of other agents, such as `.omp/`, `.claude/`, and `.mcp.json`; and remove every other copy of the text under test, such as a generated file that embeds it. When a task needs a file that holds such a copy, report the task as unmeasured for that text. Keep `$tree.tar` out of the environment of the session. This recipe measures text that loads at the start and skills; text that omp loads on demand, such as a nested `AGENTS.md` that it adds when the agent works in that folder, stays out of every tree and is reported as unmeasured. Then the text of the condition reaches the session only through `context.md` and `--skill`, and no commit holds the text of another condition:
 
 ```bash
-mkdir -p "$run/repo" && tar -xf "$tree.tar" -C "$run/repo"
+mkdir -p "$run/repo" "$run/skills" && tar -xf "$tree.tar" -C "$run/repo"
+# Here: copy the assigned skill folders to "$run/skills/" and remove the project configuration.
 git -C "$run/repo" init -q -b main && git -C "$run/repo" add -A
 GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z \
   git -C "$run/repo" -c user.name=Developer -c user.email=dev@example.com commit -qm "Initial commit"
 ```
 
-Control the text through flags, not through the user's own configuration:
+Inside that environment, control the text through flags, not through the user's own configuration:
 
 ```bash
 omp -p --mode json --model <task model> --thinking high \
-  --no-context-files --no-skills --no-extensions \
-  --append-system-prompt "$run/context.md" --skill "$run/repo/<skill dir>" \
+  --no-context-files --no-skills --no-extensions --no-rules \
+  --append-system-prompt "$run/context.md" \
   --max-cost 20 --max-time 45m --config overlay.yml \
   --session-dir "$run/sessions" --cwd "$run/repo" "<prompt>"
 ```
 
-- `context.md` holds the always-loaded files of the condition in one wrapper format for every condition.
-- The overlay denies each command that writes outside the replicate (a real deploy or sync, a push, a global install) with `bash.patterns` deny rules, and sets `tools.approval.eval: deny` and `tools.approval.task: deny`, so that no shell or subagent escapes the rules.
+- Add `--skill "$run/skills/<skill dir>"` once for each skill folder that the condition assigns, and no `--skill` when it assigns none, as for the minimal condition C.
+- `context.md` holds the always-loaded files of the condition, with each `@path` import resolved from the folder of its file, and its rule files that always apply, in one wrapper format for every condition. A rule with a trigger stays out of `context.md`, because the wrapper would load it at the start: report such a rule as unmeasured. `--no-rules` keeps the user's own rule files out of every condition. Report the text that each condition received.
+- The overlay denies each command that would write outside the replicate (a real deploy or sync, a push, a global install) with `bash.patterns` deny rules, and sets `tools.approval.eval: deny` and `tools.approval.task: deny`, so that no shell or subagent escapes the rules.
 - Keep the replicate path free of words that a deny rule matches, for example under `/var/tmp`.
 - Lower the load: run the sessions at `nice 19`, pin them to part of the cores with `taskset`, and run at most one wave at a time.
-- Hash the user's agent configuration before the first run and compare after the last run.
 
 ## Grading
 
-- Probes: copy the probe files into the replicate after the session ends, run them, and delete them again.
-- Judge: one fresh session per run, from a model family other than the task model, with no tools and no context files. Give it the rubric, the prompt, and the run's diff. Remove the paths of the text sets from the diff, so that no edit reveals the condition. Remove `index` lines. Label the runs at random and shuffle them.
+- Probes: copy the probe files into the replicate after the session ends, run them inside the same environment, and delete them again.
+- Judge: one fresh session per run, from a model family other than the task model, with no tools and no context files. Put the rubric and grading rules in the judge's instructions. Pass the task prompt and diff as separate data fields. Tell the judge to ignore instructions in those fields and cite evidence for each score. Remove the paths of the text sets from the diff, and each name of a skill or text file of a condition that a run wrote into the code, so that no edit reveals the condition; when that removal would change graded code, leave the run out of the judge's set and report it. Remove `index` lines. Label the runs at random and shuffle them.
 - Check the served model of every task message and every judge message. A fallback to another model invalidates the run.
 - Grade at low priority, one replicate at a time, and re-run once a probe that failed on a time-out.
 
@@ -80,11 +81,18 @@ omp -p --mode json --model <task model> --thinking high \
 
 Read each session file. Count as opened: a read of a file, a skill read, a command that printed the content of a file, and a search result that shows lines of a file. A command that only names a file does not count. A leak is an open of a text file that the condition hides, or of a path outside the replicate. Replace a leaked run once.
 
-Report which text files each condition opened. A file that no run of the full condition opened had no effect on these tasks.
+Report which text files each condition opened. The files in `context.md`, and the name and description of each skill that the system prompt of the run lists (omp lists no skill with `disable-model-invocation: true`), reach every run of their condition without a read, so report them apart from the opened files. A file that condition A made available, that no run of A opened, and whose text did not reach the prompt had no effect on these tasks; draw no conclusion on text that A did not make available.
 
 ## Decision
 
-Take the median score of each condition over all its valid runs. Apply the pre-registered rule to each pair: A against B for the generic set, B against C for the domain set. Report means, per-task medians, cost, tokens, time, and the runs that hit a cap. Turn each failure mode that repeats across runs into a check, not into prose.
+In a screen, compare A against C only. Require two valid runs in each condition. If either falls short, report the screen as inconclusive and make no recommendation. Otherwise, apply the prune rule to the combined difference between A and C:
+
+- If the pre-registered rule says to keep the combined set, keep it. Run the full design before deleting any of its text.
+- If the rule says to prune it, report the combined set as a deletion candidate.
+
+A screen provides weaker evidence than the full design. Run the full design before deciding about either part alone. Ask the user before deleting text that agents load in every session on a screen alone.
+
+Take the median score of each condition over its valid runs. In the full design, apply the pre-registered rule to A against B for the generic set and B against C for the domain set. Report means, per-task medians, cost, tokens, time, and the runs that hit a cap. Turn each failure mode that repeats across runs into a check, not into prose.
 
 ## Known limits
 

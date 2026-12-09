@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import path, { join } from "node:path";
 import { describe, expect, it } from "vitest";
+
+import { isInside, parentFolders, pathSegments } from "../../../src/agentDocs/verifySkill";
 
 import {
   AGENT_DOCS_HOST_SUPPORTED,
@@ -69,7 +71,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
   "verify-skill write-gate",
   { timeout: SPAWN_TIMEOUT_MS },
   () => {
-    it("refuses a symlink and a path outside the repository, and accepts the rest", () => {
+    it("refuses a symlink, a symlinked parent folder, and a path outside the repository, and accepts the rest", () => {
       const fx = fixture({
         files: { "real.md": "real\n" },
         links: { "link.md": "real.md", out: "..", ".claude/skills": "../.agents/skills" },
@@ -83,20 +85,41 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         "new/deep/file.md",
         "real.md",
       ];
+      // .claude/skills stays inside the repository, but the write would land in .agents/skills, not at the path checked.
       expectRun(run("verify-skill", ["write-gate", ...paths], fx), 0, [
         "target occupied: link.md is a symlink",
         "target occupied: out/new.md resolves outside the repository",
+        "target occupied: .claude/skills/verify has the symlink .claude/skills as a parent folder",
       ]);
+      expectRun(run("verify-skill", ["write-gate", ".agents/skills/verify/SKILL.md"], fx), 0, []);
+      expectUsage(run("verify-skill", ["write-gate"], fx), "verify-skill");
+    });
+
+    it("refuses a path below an in-repository symlink to a folder, at any depth, and still accepts missing parents", () => {
+      const fx = fixture({
+        dirs: ["agents-real/skills/verify", "real/skills"],
+        links: {
+          ".agents": "agents-real",
+          "real/skills/verify": "../../agents-real/skills/verify",
+        },
+      });
       expectRun(
         run(
           "verify-skill",
-          ["write-gate", ".agents/skills/verify/SKILL.md", ".claude/skills/verify"],
+          [
+            "write-gate",
+            ".agents/skills/verify/SKILL.md",
+            "real/skills/verify/SKILL.md",
+            "real/skills/new/deep/SKILL.md",
+          ],
           fx,
         ),
         0,
-        [],
+        [
+          "target occupied: .agents/skills/verify/SKILL.md has the symlink .agents as a parent folder",
+          "target occupied: real/skills/verify/SKILL.md has the symlink real/skills/verify as a parent folder",
+        ],
       );
-      expectUsage(run("verify-skill", ["write-gate"], fx), "verify-skill");
     });
 
     it.skipIf(IS_ROOT)("refuses a path whose nearest folder cannot be entered", () => {
@@ -113,8 +136,85 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         "target occupied: missing/../../x holds a .. segment",
       ]);
     });
+
+    it("splits only at `/` on POSIX, so a backslash stays part of a name and a new parent folder still passes", () => {
+      const fx = fixture({ dirs: ["real"], links: { link: "real" } });
+      const paths = ["link\\x.md", "new\\..\\x.md", "fresh\\dir/file.md", "link/x.md"];
+      expectRun(run("verify-skill", ["write-gate", ...paths], fx), 0, [
+        "target occupied: link/x.md has the symlink link as a parent folder",
+      ]);
+    });
   },
 );
+
+// The write gate splits a target with the separators of the host; both hosts run here without a real Windows link.
+describe("verify-skill write-gate path parts", () => {
+  it.each([
+    {
+      host: "POSIX",
+      api: path.posix,
+      target: "a/b/c.md",
+      parents: ["a", "a/b"],
+      segments: ["a", "b", "c.md"],
+    },
+    {
+      host: "POSIX",
+      api: path.posix,
+      target: "a\\..\\b.md",
+      parents: [],
+      segments: ["a\\..\\b.md"],
+    },
+    {
+      host: "POSIX",
+      api: path.posix,
+      target: "/r//a/b.md",
+      parents: ["/r", "/r//a"],
+      segments: ["r", "", "a", "b.md"],
+    },
+    {
+      host: "Windows",
+      api: path.win32,
+      target: "link\\skills\\SKILL.md",
+      parents: ["link", "link\\skills"],
+      segments: ["link", "skills", "SKILL.md"],
+    },
+    {
+      host: "Windows",
+      api: path.win32,
+      target: "a/b\\c.md",
+      parents: ["a", "a/b"],
+      segments: ["a", "b", "c.md"],
+    },
+    {
+      host: "Windows",
+      api: path.win32,
+      target: "C:\\repo\\link\\x.md",
+      parents: ["C:\\repo", "C:\\repo\\link"],
+      segments: ["repo", "link", "x.md"],
+    },
+    {
+      host: "Windows",
+      api: path.win32,
+      target: "link\\..\\x.md",
+      parents: ["link", "link\\.."],
+      segments: ["link", "..", "x.md"],
+    },
+  ])("$host $target", ({ api, target, parents, segments }) => {
+    expect(parentFolders(target, api)).toEqual(parents);
+    expect(pathSegments(target, api)).toEqual(segments);
+  });
+
+  it.each([
+    { host: "POSIX", api: path.posix, resolved: "/r", inside: true },
+    { host: "POSIX", api: path.posix, resolved: "/r/a", inside: true },
+    { host: "POSIX", api: path.posix, resolved: "/rx", inside: false },
+    { host: "Windows", api: path.win32, resolved: "C:\\r\\a", inside: true },
+    { host: "Windows", api: path.win32, resolved: "C:\\rx", inside: false },
+  ])("$host $resolved inside the repository: $inside", ({ api, resolved, inside }) => {
+    const root = api === path.posix ? "/r" : "C:\\r";
+    expect(isInside(root, resolved, api)).toBe(inside);
+  });
+});
 
 describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
   "verify-skill entry-gate",

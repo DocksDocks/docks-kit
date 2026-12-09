@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "4019baf5cffc40a15042c6186b385130aa878b36892bb8dc441ce78ae26088d2"
+  updated: "2026-12-09"
+  content_hash: "c82e35445b0265ecd0180ad9ce060d0798f383790970a99bb6a4a26f89c303d6"
 ---
 
 # Plan Manager
@@ -183,9 +183,8 @@ Run the contract's review loop with `code-reviewer`. The contract's Code-review
 rounds section picks the mode of each round and names its inputs. Before round
 1, run the practices Self-review in code review: it commits its fixes and
 posts the `Self-review` comment before you build the round 1 diffs. Before each
-round, run its checks and commit the candidate on the linked branch, as that
-section says. Dispatch no reviewer while a check fails. Then
-set the round commits in the linked worktree. First check the default branch
+round, commit the candidate on the linked branch and set its reviewed commits.
+First check the default branch
 name: it passes the name rule of the contract's Branch check, does not start
 with `-`, and `git check-ref-format --branch "<default>"` exits 0 and prints
 it unchanged; otherwise stop and dispatch nothing. Run this block, and each run
@@ -203,7 +202,8 @@ base=$(git merge-base "$tip" "$head")
 When the fetch or `git rev-parse --verify` fails, stop and dispatch nothing.
 When `git merge-base --is-ancestor "$tip" HEAD` fails, update the branch from
 the default branch (merge it into the linked branch), commit, and set the
-commits again before the folder build. A code round reviews only committed
+commits again. Run the round's checks for those commits before the folder build.
+Dispatch no reviewer while a required check fails. A code round reviews only committed
 bytes, as the contract's Code-review rounds says: every input comes from `$base`,
 `$head`, and `$prev`, never from the working tree. The
 base-instructions block below and `docks-kit plan review-inputs` take the same
@@ -211,9 +211,9 @@ three variables. Right before the dispatch, read
 `gh api --hostname <verified host> repos/<owner>/<repo>/commits/<default> --jq .sha`;
 when it differs from `$tip`, discard the pending dispatch, run the fetch of the
 block above, update the branch from the default branch and commit when the new
-tip is not an ancestor of HEAD, set the commits again, build the
-base-instructions folder again, and run `review-inputs` again before any
-dispatch.
+tip is not an ancestor of HEAD, set the commits again, and apply the contract's
+Code-review rounds check rules to the new pair. Then rebuild the base-instructions
+folder and review inputs.
 
 Before each dispatch, run this stop check on the reviewed head:
 

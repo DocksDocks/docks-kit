@@ -619,13 +619,20 @@ The `plan-manager` skill (phase 6) adds the test rules of a code repair.
 
 ### Code-review rounds
 
-Before each code-review round, run the checks on the candidate, so that no
-reviewer spends a round on a fault that a check decides. Before round 1, run
-every Acceptance row. Before each later round, run the static checks of the
-repository (lint, format, and types) and the tests of the files that the repair
-changed. Dispatch no reviewer while one of them fails. Record each result in
-Verification Results, as Repairs item 4 says. Run the checks before the stop
-checks below, so that a file that a check writes does not stop the round.
+Set the reviewed head and base before collecting a code-review round's check
+results. Run the repository's precommit checks as usual. Reuse a precommit
+result only if it covers the same tree and the check reads neither the index
+nor the commit and has no changed inputs. Before round 1, run the Acceptance
+rows. Before each later round, run lint, format, types, the affected tests,
+and the affected Acceptance rows. Skip the Disposition gate row in every
+pre-review check and rerun.
+
+If the reviewed head changes, rerun the required checks for the round. If
+only the base changes, rerun all base-dependent checks. Record which commits
+the results cover.
+Dispatch no reviewer while a required check fails. Record results in
+Verification Results. Keep check artifacts out of the checkout or remove the
+artifacts you created before the clean-tree checks below.
 
 Before each code-review round, commit the candidate on the linked branch. That
 commit is the round's reviewed head, and the round's inputs are its bytes:

@@ -4,8 +4,8 @@ description: "Use when bootstrapping, migrating, auditing, or explicitly refresh
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "ec8f6b5e48c9216bac08594b386cba216a45737c40935333e3f526940c0bb4b8"
+  updated: "2026-12-09"
+  content_hash: "e64c8e7850bb077780774568695b2f459a645e55eadf5d4e7486280c4da27def"
 ---
 
 # Plans Workspace
