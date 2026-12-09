@@ -82,7 +82,7 @@ Phase 2 (the failing baseline) is mandatory. A test that passes on its first run
 | Skipping Phase 2 ("tests will obviously fail") | Trust the obvious | Always run after Phase 1. The failing-mode shape is the contract that says "feature isn't there yet." |
 | Refactoring during Phase 3 ("while I'm here") | Mix refactor + new behavior | Save refactor for Phase 5. Refactoring is unsafe without all-green tests. |
 | Bundling multiple features into one TDD session | One big spec, one giant impl | One feature per TDD cycle. Commit between cycles. |
-| Spec for a parser or a serializer has only a few examples | Add more hand-picked examples | Add a property test next to the examples: round-trip, idempotency, or equivalence to a naive version. Use the property library that the project has. See [test-types.md](test-types.md) |
+| Spec for a parser or a serializer has only a few examples | Add more hand-picked examples | Use the selector in [test-types.md](test-types.md). For example, a general round-trip rule can use a property test. |
 | The red test fails on some runs and passes on others | Count it as the failing baseline | A flaky test is not a red test. Find the cause (seed, clock, order, shared state, network) before Phase 3. Never add a retry, a sleep, or a skip |
 
 ## Phase 1 Example — Test Without Stub

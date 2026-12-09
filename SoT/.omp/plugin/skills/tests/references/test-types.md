@@ -54,7 +54,7 @@ On a failure, report the step that failed. Attach a screenshot or a trace. In Pl
 
 An integration test runs real modules together with their real dependencies. Use the real dependency when it starts in seconds: a temporary folder, a SQLite file, a child process, a local server, a container. Replace only what the test cannot own: a paid or remote service and the clock.
 
-1. Create each resource in the test setup, under a temporary path that the test owns.
+1. Give each resource its own path, name, or address in test setup. Use a temporary path for files and let the system assign local ports.
 2. Assert on the state that the dependency holds afterwards: the rows, the files, the exit code.
 3. Remove the resources in teardown, also when the test fails. Stop each process that the test started.
 
@@ -129,7 +129,7 @@ Report the input count, the difference count, and each unapproved difference wit
 
 ## Contract tests
 
-A contract test checks that a provider still gives what each consumer needs, without both running together. The consumer test records each request and the parts of the response that it reads. The provider test replays these records against the provider. Use Pact (https://docs.pact.io/), or a schema that both sides test against.
+A contract test checks that a provider gives what its consumers need without running them together. Record what each supported consumer version sends and reads. Replay those records against the provider. Use Pact (https://docs.pact.io/), or test both sides against each supported version of a shared schema.
 
 ## Mutation testing
 

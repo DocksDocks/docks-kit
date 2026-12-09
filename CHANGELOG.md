@@ -14,7 +14,8 @@
   for each defect class that a tool can decide, and its `Repaired` line names that check.
 - The ad hoc `code-review` skill runs local checks only on trusted revisions. For other revisions, it uses trusted CI
   results for the exact revision or leaves checks unrun. Each finding names the check that would catch its class.
-- The `accessibility` skill turns on the jsx-a11y lint rules and axe-core before a review by hand.
+- Accessibility assessments use the existing checks without editing. Enable accessibility lint and axe-core only when
+  the user authorizes changes.
 
 ## 2026-12-08 - docks-kit 0.34.0: Setup audits agent text and replaces two legacy skills
 

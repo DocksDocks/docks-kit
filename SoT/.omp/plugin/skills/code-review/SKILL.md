@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-09"
-  content_hash: "f195d68fea2f29720b8fd0d051d49f9181850321d0f7bda5957fee2c657a2b1e"
+  content_hash: "858e4412fb6d882005ac5b8792b2a7960085fe23593a7c898d9e8f77fe1938c5"
 ---
 
 # Code Review
@@ -21,6 +21,8 @@ Severity must match exploitability and blast radius, not how scary the code look
 <constraint>
 The review phase is READ-ONLY. Do not apply fixes during analysis. Produce the findings list, present it to the user, and apply fixes only if the user explicitly approves. Mid-review edits pollute the diff and mix findings with fixes.
 </constraint>
+
+## Check execution
 
 <constraint>
 Run the checks of the target only on a revision that you trust. Inspect changed check commands and the code they execute. Do not infer trust from the author or branch name.
@@ -146,7 +148,7 @@ Inline apply covers single-file, low-blast-radius fixes only. Hand cross-file or
 
 When the trigger above fires, review on two axes and report them side by side without a merge.
 
-**Axis 1: Standards.** Does the diff follow the project's documented conventions? Sources: the instruction files of Step 1 (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, read from the merge base), `CONTRIBUTING.md`, `docs/adr/*`, any `STYLE.md`/`STANDARDS.md`, and the project skills under `.agents/skills/` or `.claude/skills/`. **Skip what tooling already enforces** (eslint/biome/prettier/tsc/ruff/clippy/gofmt): note that the tool exists, but do not re-derive what `npx tsc --noEmit` flags.
+**Axis 1: Standards.** Does the diff follow the project's documented conventions? Read the instruction files of Step 1, `CONTRIBUTING.md`, `docs/adr/*`, and the project standards. Skip a check by hand only when a trusted result for the exact revision already covers it.
 
 The Standards axis always applies the **Fowler smell baseline** in `references/maintainability.md`, even when the repo documents no standards. A documented repo standard overrides the baseline. Each smell is a judgement call ("possible Feature Envy"), never a hard violation.
 

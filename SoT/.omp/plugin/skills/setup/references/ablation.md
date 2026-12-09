@@ -87,8 +87,8 @@ Report which text files each condition opened. The files in `context.md`, and th
 
 In a screen, compare A against C only. Require two valid runs in each condition. If either falls short, report the screen as inconclusive and make no recommendation. Otherwise, apply the prune rule to the combined difference between A and C:
 
-- If C scores lower by at least the margin, keep the combined set. Run the full design before deleting any of its text.
-- Otherwise, report the combined set as a deletion candidate.
+- If the pre-registered rule says to keep the combined set, keep it. Run the full design before deleting any of its text.
+- If the rule says to prune it, report the combined set as a deletion candidate.
 
 A screen provides weaker evidence than the full design. Run the full design before deciding about either part alone. Ask the user before deleting text that agents load in every session on a screen alone.
 
