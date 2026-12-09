@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: reviewer
   updated: "2026-12-09"
-  content_hash: "bdfb83bf7bb5e5f06bafd065dff465c86ae841a92ba903502795e2e378d7e7ac"
+  content_hash: "2c837682949ebd23b189578d73accb6e723782605b5a5a83f3d0e4a81db11844"
 ---
 
 # Skill Maintenance

@@ -27,6 +27,6 @@ Route each enforceable claim to the first level that can hold it. A lower level 
 
 ## Context cost
 
-- Keep always-loaded text to judgment claims: the root `AGENTS.md`, a global prompt file, trigger rules, and skill descriptions load into every session.
+- Keep startup text to judgment claims. Verify what appears in the opening prompt. Do not count triggered rules or dispatched agents as startup text.
 - Delete an on-demand file only when the gate leaves no useful content in it.
 - Before you keep a large set of judgment text, measure it with the ablation of the `setup` skill (`references/ablation.md`). Without that measurement, say in the report that the set is unmeasured.

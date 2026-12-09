@@ -69,7 +69,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
   "verify-skill write-gate",
   { timeout: SPAWN_TIMEOUT_MS },
   () => {
-    it("refuses a symlink and a path outside the repository, and accepts the rest", () => {
+    it("refuses a symlink, a symlinked parent folder, and a path outside the repository, and accepts the rest", () => {
       const fx = fixture({
         files: { "real.md": "real\n" },
         links: { "link.md": "real.md", out: "..", ".claude/skills": "../.agents/skills" },
@@ -83,20 +83,41 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         "new/deep/file.md",
         "real.md",
       ];
+      // .claude/skills stays inside the repository, but the write would land in .agents/skills, not at the path checked.
       expectRun(run("verify-skill", ["write-gate", ...paths], fx), 0, [
         "target occupied: link.md is a symlink",
         "target occupied: out/new.md resolves outside the repository",
+        "target occupied: .claude/skills/verify has the symlink .claude/skills as a parent folder",
       ]);
+      expectRun(run("verify-skill", ["write-gate", ".agents/skills/verify/SKILL.md"], fx), 0, []);
+      expectUsage(run("verify-skill", ["write-gate"], fx), "verify-skill");
+    });
+
+    it("refuses a path below an in-repository symlink to a folder, at any depth, and still accepts missing parents", () => {
+      const fx = fixture({
+        dirs: ["agents-real/skills/verify", "real/skills"],
+        links: {
+          ".agents": "agents-real",
+          "real/skills/verify": "../../agents-real/skills/verify",
+        },
+      });
       expectRun(
         run(
           "verify-skill",
-          ["write-gate", ".agents/skills/verify/SKILL.md", ".claude/skills/verify"],
+          [
+            "write-gate",
+            ".agents/skills/verify/SKILL.md",
+            "real/skills/verify/SKILL.md",
+            "real/skills/new/deep/SKILL.md",
+          ],
           fx,
         ),
         0,
-        [],
+        [
+          "target occupied: .agents/skills/verify/SKILL.md has the symlink .agents as a parent folder",
+          "target occupied: real/skills/verify/SKILL.md has the symlink real/skills/verify as a parent folder",
+        ],
       );
-      expectUsage(run("verify-skill", ["write-gate"], fx), "verify-skill");
     });
 
     it.skipIf(IS_ROOT)("refuses a path whose nearest folder cannot be entered", () => {

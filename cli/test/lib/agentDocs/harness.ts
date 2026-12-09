@@ -254,20 +254,22 @@ export const C3_NEXT_TO = (file: string): string =>
   `FAIL C3 CLAUDE.md next to an AGENTS.md (AGENTS.md takes precedence; ${REVIEW}): ${file}`;
 export const C3_CLAUDE_FOLDER = (file: string): string =>
   `FAIL C3 .claude/CLAUDE.md (can replace AGENTS.md when a session starts in that folder; ${REVIEW}): ${file}`;
+export const C3_CLAUDE_CASE = (file: string): string =>
+  `FINDING C3 .claude/CLAUDE.md in another letter case (omp opens only the exact name .claude/CLAUDE.md, so it does not load this file; ${REVIEW}): ${file}`;
 export const C3_ALONE = (file: string): string =>
   `FINDING C3 CLAUDE.md without an AGENTS.md next to it (use AGENTS.md; ${REVIEW}): ${file}`;
 export const C3_PERSONAL = (file: string): string =>
   `FINDING C3 CLAUDE.local.md that omp does not load (personal file; the user decides: list it in contextFiles.extra, move it to ~/.omp/agent/AGENTS.md, or keep it): ${file}`;
 export const C4 = (entry: string): string =>
   `FINDING C4 legacy .claude entry (agent-first-setup proposes its cleanup; only the user applies it): ${entry}`;
-export const C4_LINK = (entry: string): string =>
-  `FINDING C4 legacy .claude link (report it with its target; never follow, move, or remove it; the user decides): ${entry}`;
+export const C4_LINK = (entry: string, target: string): string =>
+  `FINDING C4 legacy .claude link (target ${target}; never follow, move, or remove it; the user decides): ${entry}`;
 export const C4_OTHER = (entry: string): string =>
   `FINDING C4 legacy .claude entry (report only; the user decides): ${entry}`;
 export const C3_LINK = (file: string): string =>
   `FAIL C3 CLAUDE.md link to AGENTS.md (it holds no text of its own; ${REVIEW}): ${file}`;
-export const C3_CLAUDE_LINK = (link: string): string =>
-  `FINDING C3 legacy .claude link (never followed, so a .claude/CLAUDE.md through it is unverified; report it with its target, and ${REVIEW}): ${link}`;
+export const C3_CLAUDE_LINK = (link: string, target: string): string =>
+  `FINDING C3 legacy .claude link (target ${target}; never followed, so a .claude/CLAUDE.md through it is unverified; ${REVIEW}): ${link}`;
 
 /** The ERROR line of a check whose file listing failed. */
 export const listingFailed = (label: string): string =>

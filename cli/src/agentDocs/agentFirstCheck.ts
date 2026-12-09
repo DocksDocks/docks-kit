@@ -17,24 +17,26 @@
  *           `root AGENTS.md: present|missing`, `.agents/skills: present|missing`; the legacy `.claude` lines (see
  *           `legacyClaudeLines`); the `legacy:` lines, each CLAUDE.md and .claude/CLAUDE.md on disk, ignored or not,
  *           in any ASCII letter case and as spelled on disk; the `personal:` lines; one `node: <path>` line for each
- *           AGENTS.md below the root (none under node_modules), one `not-a-symlink: <path>` line for each
- *           `.claude/skills` entry that is no symlink; then the lines of `pr-template detect` and
- *           `verify-skill detect`. A listing that fails prints
+ *           AGENTS.md file below the root (none under node_modules, none that the work tree no longer has), one
+ *           `not-a-symlink: <path>` line for each `.claude/skills` entry that is no symlink; then the lines of
+ *           `pr-template detect` and `verify-skill detect`. A listing that fails prints
  *           `ERROR <label>: file listing failed (see the message above)` in place of the lines of that label; the
  *           label of the `.claude` entries is `legacy entries:`.
- *   check   when the scan found a legacy link, one `FINDING C3` line for each `.claude` link, one `FINDING C4` line
- *           for each `skills` or `agents` link, and one ERROR line that the other checks did not run. Otherwise one
- *           `FAIL C<n> ...` (a contract break), `FINDING C<n> ...` (a risk or cleanup item a human judges), or
- *           `ERROR C<n> ...` (a check that could not run) line per problem, in the order C1 to C10. No output means
- *           every check passed.
+ *   check   when the scan found a legacy link, one `FINDING C3 ...: <path> -> <target>` line for each `.claude` link,
+ *           one `FINDING C4 ...: <path> -> <target>` line for each `skills` or `agents` link, and one ERROR line that
+ *           the other checks did not run. Otherwise one `FAIL C<n> ...` (a contract break), `FINDING C<n> ...` (a
+ *           risk or cleanup item a human judges), or `ERROR C<n> ...` (a check that could not run) line per problem,
+ *           in the order C1 to C10. No output means every check passed.
  *   convert-agent
  *           the omp agent text of the Claude agent file at <path> (relative to the current folder): `name`,
  *           `description`, and `tools` with omp tool names, then the body. The dropped `model`, `color`, and
  *           `effort` fields are named on stderr. An agent that has no exact omp form gives one
  *           `ERROR convert-agent <path>: <reason>; port it by hand` line and no agent text.
- *   Paths are relative to the repository root, without a leading `./`. Outside git, the listings walk the folder and
- *   skip each .git, node_modules, and vendor folder. The legacy scan always walks the folder, inside git too, and
- *   skips only .git and node_modules (a case variant only when it is the same folder).
+ *   Paths are relative to the repository root, without a leading `./`. Each path and target of the legacy scan, in
+ *   the `legacy:`, `legacy link:`, `personal:`, and C3 and C4 legacy lines, goes through `recordField`, so a newline
+ *   in it stays inside its line. Outside git, the listings walk the folder and skip each .git, node_modules, and
+ *   vendor folder. The legacy scan always walks the folder, inside git too, and skips only .git and node_modules (a
+ *   case variant only when it is the same folder).
  *
  * Exit status: 2 after an ERROR line (its cause is on stderr, or in the line for a refused agent), 1 for a usage
  * error, otherwise 0.
@@ -79,6 +81,7 @@ import {
   proseLines,
   readFolder,
   readText,
+  recordField,
   repositoryRoot,
   type RoutingGaps,
   routingGaps,
@@ -90,6 +93,8 @@ import { verifySkillLines } from "./verifySkill";
 
 const USAGE = "usage: docks-kit agent-docs agent-first detect | check | convert-agent <path>";
 const ROOT_AGENTS = "AGENTS.md";
+// omp opens `<folder>/.claude/CLAUDE.md` by this exact name, so a case variant loads only where it is that entry.
+const CLAUDE_FOLDER_FILE = ".claude/CLAUDE.md";
 const CLAUDE_SKILLS = ".claude/skills";
 const VERIFY_SKILL = ".agents/skills/verify/SKILL.md";
 const PR_NONE_LINE = "pull-request template: none";
@@ -166,9 +171,9 @@ const detectLines = Effect.fn("agentFirst.detectLines")(function* (repo: Reposit
   if (context === null) return [SCAN_FAILED];
   const { sources, links, personal } = context;
   const legacy = [
-    ...sources.map((file) => `legacy: ${file}`),
-    ...links.map((link) => `legacy link: ${link.path} -> ${link.target}`),
-    ...personal.map((file) => `personal: ${file}`),
+    ...sources.map((file) => `legacy: ${recordField(file)}`),
+    ...links.map((link) => `legacy link: ${recordField(link.path)} -> ${recordField(link.target)}`),
+    ...personal.map((file) => `personal: ${recordField(file)}`),
   ];
   // A reader could read through a legacy link, so none runs: the skill stops on the `legacy link:` lines.
   if (links.length > 0) return legacy;
@@ -226,25 +231,33 @@ const REVIEW = "ask the user to review the migration proposal of agent-first-set
 
 /**
  * The C3 line for one CLAUDE.md, .claude/CLAUDE.md, or CLAUDE.local.md in any ASCII letter case, as omp loads it: a
- * link to the AGENTS.md of its folder holds no text of its own, a .claude/CLAUDE.md wins over the AGENTS.md of the
- * folder where a session starts, a CLAUDE.md next to an AGENTS.md is ignored, a CLAUDE.md alone at its depth loads,
- * and omp does not load a CLAUDE.local.md.
+ * link to the AGENTS.md of its folder holds no text of its own, a .claude/CLAUDE.md that omp's exact lookup opens wins
+ * over the AGENTS.md of the folder where a session starts, a case variant that the exact lookup does not open is not
+ * loaded, a CLAUDE.md next to an AGENTS.md is ignored, a CLAUDE.md alone at its depth loads, and omp does not load a
+ * CLAUDE.local.md.
  */
 const claudeFileLine = Effect.fn("agentFirst.claudeFileLine")(function* (file: string) {
   const folder = path.posix.dirname(file);
+  const shown = recordField(file);
   if (asciiLower(path.posix.basename(file)) === "claude.local.md") {
-    return `FINDING C3 CLAUDE.local.md that omp does not load (personal file; the user decides: list it in contextFiles.extra, move it to ~/.omp/agent/AGENTS.md, or keep it): ${file}`;
+    return `FINDING C3 CLAUDE.local.md that omp does not load (personal file; the user decides: list it in contextFiles.extra, move it to ~/.omp/agent/AGENTS.md, or keep it): ${shown}`;
   }
   if (yield* isAgentsLink(file)) {
-    return `FAIL C3 CLAUDE.md link to AGENTS.md (it holds no text of its own; ${REVIEW}): ${file}`;
+    return `FAIL C3 CLAUDE.md link to AGENTS.md (it holds no text of its own; ${REVIEW}): ${shown}`;
   }
   if (asciiLower(path.posix.basename(folder)) === ".claude") {
-    return `FAIL C3 .claude/CLAUDE.md (can replace AGENTS.md when a session starts in that folder; ${REVIEW}): ${file}`;
+    const files = yield* AgentDocsFiles;
+    const exact = path.posix.join(path.posix.dirname(folder), CLAUDE_FOLDER_FILE);
+    // On a case-insensitive disk the exact name reaches a case variant too: then both name one directory entry.
+    if (yield* files.sameEntry(exact, file)) {
+      return `FAIL C3 .claude/CLAUDE.md (can replace AGENTS.md when a session starts in that folder; ${REVIEW}): ${shown}`;
+    }
+    return `FINDING C3 .claude/CLAUDE.md in another letter case (omp opens only the exact name ${CLAUDE_FOLDER_FILE}, so it does not load this file; ${REVIEW}): ${shown}`;
   }
   if (yield* isFile(folder === "." ? ROOT_AGENTS : `${folder}/${ROOT_AGENTS}`)) {
-    return `FAIL C3 CLAUDE.md next to an AGENTS.md (AGENTS.md takes precedence; ${REVIEW}): ${file}`;
+    return `FAIL C3 CLAUDE.md next to an AGENTS.md (AGENTS.md takes precedence; ${REVIEW}): ${shown}`;
   }
-  return `FINDING C3 CLAUDE.md without an AGENTS.md next to it (use AGENTS.md; ${REVIEW}): ${file}`;
+  return `FINDING C3 CLAUDE.md without an AGENTS.md next to it (use AGENTS.md; ${REVIEW}): ${shown}`;
 });
 
 const claudeFileLines = ({ sources, personal }: LegacyContext) =>
@@ -252,7 +265,10 @@ const claudeFileLines = ({ sources, personal }: LegacyContext) =>
     Effect.map(claudeFileLine(file), (line) => [line]),
   );
 
-/** C3 for each `.claude` link and C4 for each `skills` or `agents` link, then the line that the rest did not run. */
+/**
+ * C3 for each `.claude` link and C4 for each `skills` or `agents` link, each with its target as read, then the line
+ * that the rest did not run.
+ */
 function legacyLinkLines(links: ReadonlyArray<ClaudeLink>): Array<string> {
   const isClaudeFolder = (link: ClaudeLink): boolean =>
     asciiLower(path.posix.basename(link.path)) === ".claude";
@@ -261,13 +277,13 @@ function legacyLinkLines(links: ReadonlyArray<ClaudeLink>): Array<string> {
       .filter(isClaudeFolder)
       .map(
         (link) =>
-          `FINDING C3 legacy .claude link (never followed, so a .claude/CLAUDE.md through it is unverified; report it with its target, and ${REVIEW}): ${link.path}`,
+          `FINDING C3 legacy .claude link (target ${recordField(link.target)}; never followed, so a .claude/CLAUDE.md through it is unverified; ${REVIEW}): ${recordField(link.path)}`,
       ),
     ...links
       .filter((link) => !isClaudeFolder(link))
       .map(
         (link) =>
-          `FINDING C4 legacy .claude link (report it with its target; never follow, move, or remove it; the user decides): ${link.path}`,
+          `FINDING C4 legacy .claude link (target ${recordField(link.target)}; never follow, move, or remove it; the user decides): ${recordField(link.path)}`,
       ),
     LINKS_BLOCK,
   ];

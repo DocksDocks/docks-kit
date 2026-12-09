@@ -10,7 +10,7 @@
 
 Before writing anything, find folders that already have a node: a folder is an existing node when `test -f <folder>/AGENTS.md` succeeds.
 
-Existing nodes are PRESERVED by `init` — never clobbered. `docs/` is the canonical subsystem example: `init` detects it and excludes it from the write set. Only an explicit `refresh <folder>` touches an existing node; route setup or refresh of `docs/AGENTS.md` + `docs/PLAN.md` to `plan-workspace`.
+`init` leaves existing nodes unchanged. Use `refresh <folder>` to update a node, including `docs/AGENTS.md`. Use `plan-workspace` for `docs/PLAN.md` and the root Plans section.
 
 ## Legacy CLAUDE.md (report and route)
 

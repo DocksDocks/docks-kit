@@ -12,7 +12,7 @@ Checks enforce most repository rules, and each failure message names the fix. Th
 - Raise a `SoT/toolchain.json` `verified` pin only after you tested that release. For omp, follow the `Pin bump` section of `.agents/skills/verify/SKILL.md`.
 - Pin a new third-party install source in `SoT/toolchain.json` before the kit uses it. Download an installer script to a file, then run it.
 - Keep secrets out of `SoT/`: every file there is committed and shipped.
-- `SoT/.omp/AGENTS.md`, the trigger rules, the review agents, and the skill descriptions load into the prompt of every user session. Write in them only rules that an agent acts on. Put rationale and provenance in `CHANGELOG.md` or the commit message.
+- Write shipped prompts and agent instructions as rules an agent acts on. Put rationale and provenance in `CHANGELOG.md` or the commit message.
 - Split an engine change and a configuration change into separate pull requests, unless one needs the other.
 - Iterate with the focused test files. Run `bun run check` once, before the commit.
 - In a shallow clone, run `git fetch --unshallow` first: the review-benchmark tests need `origin/main`.
@@ -20,7 +20,7 @@ Checks enforce most repository rules, and each failure message names the fix. Th
 ## Landing changes
 
 - Open a draft pull request for every change to `main`, also for prose. Never push to `main`, and never rewrite its published history. Correct a routing mistake with a follow-up commit.
-- A maintainer marks the draft ready to request `Full CI` (`.github/workflows/parity.yml`). Only a passing `Full CI` on the reviewed head and base authorizes a merge. A local pass or an earlier run does not.
+- Update the branch. Before marking it ready, a maintainer reviews the exact head and base, including workflows, local actions, and continuous integration commands. Request `Full CI` (`.github/workflows/parity.yml`) only after that review. Repeat it if either commit changes. Merge only after `Full CI` passes for those commits.
 - For a failed `Full CI` job, follow the section "Re-runs of failed jobs" of `SoT/.omp/plugin/skills/ci-speed/references/github-actions.md`.
 
 ## Plans

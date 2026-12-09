@@ -5,12 +5,14 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parse as parseSyntax } from "@babel/parser";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import type { ContextTreeTable } from "../../src/agentDocs/routingTable";
 import { OMP_RETIRED_KEYS, OMP_RETIRED_VALUES } from "../../src/engine-native/ompRemovals";
+import { extractFrontmatter, parseFrontmatter } from "../../src/skills/frontmatter";
 
 const REPO = resolve(import.meta.dirname, "..", "..", "..");
 const read = (path: string): string => readFileSync(join(REPO, path), "utf8");
@@ -292,11 +294,11 @@ function importSpecifiers(text: string, name: string): Array<string | undefined>
       return node.source === undefined || node.source === null ? [] : [literalText(node.source)];
     }
     if (node.type === "ImportExpression") return [literalText(node.source)];
-    if (
-      /^(?:Optional)?CallExpression$/.test(node.type) &&
-      node.callee?.type === "Identifier" &&
-      node.callee.name === "require"
-    ) {
+    // A TypeScript wrapper such as `(require as R)(…)` or `require!(…)` leaves the load in the emitted code.
+    const callee = /^(?:Optional)?CallExpression$/.test(node.type)
+      ? valueOf(node.callee)
+      : undefined;
+    if (callee?.type === "Identifier" && callee.name === "require") {
       return [literalText(node.arguments?.[0])];
     }
     if (node.type === "CallExpression" && node.callee?.type === "Import") {
@@ -469,6 +471,11 @@ describe("source boundaries", () => {
       'type T = typeof import("../src/h");',
       'const r = require("../src/i");',
       'const q = require?.("../src/j");',
+      'const k = (require as NodeJS.Require)("../src/k");',
+      'const l = require!("../src/l");',
+      'const m = (<NodeJS.Require>require)("../src/m");',
+      'const n = (require satisfies unknown)("../src/n");',
+      "const o = (require as NodeJS.Require)(name);",
       "const s = import(name);",
       "",
     ].join("\n");
@@ -482,6 +489,11 @@ describe("source boundaries", () => {
       "../src/h",
       "../src/i",
       "../src/j",
+      "../src/k",
+      "../src/l",
+      "../src/m",
+      "../src/n",
+      undefined,
       undefined,
     ]);
   });
@@ -516,50 +528,19 @@ describe("source boundaries", () => {
 });
 
 function routingTable(text: string): Array<string> {
-  const cells = JSON.parse(
+  const table = JSON.parse(
     execFileSync(
       "bun",
       [
         "-e",
-        String.raw`
-          const omit = () => "";
-          const inlineMarkup = () => "\x01";
-          const cell = (value) => JSON.stringify(value) + ",";
-          const blocks = Bun.markdown.render(await Bun.stdin.text(), {
-            heading: (title, { level }) =>
-              level === 2 && title === "Context tree" ? "root\n" : "heading\n",
-            table: (rows) => "table " + JSON.stringify(rows.trimEnd().split("\n").map(JSON.parse)) + "\n",
-            th: cell,
-            td: cell,
-            tr: (cells) => "[" + cells.slice(0, -1) + "]\n",
-            codespan: (value) => "\0" + value + "\0",
-            paragraph: omit,
-            html: inlineMarkup,
-            link: inlineMarkup,
-            image: inlineMarkup,
-            strong: inlineMarkup,
-            emphasis: inlineMarkup,
-            strikethrough: inlineMarkup,
-            code: omit,
-            blockquote: omit,
-            list: omit,
-            hr: omit,
-          });
-          const [, section] = blocks.split(/^root\n/m, 2);
-          const first = section?.replace(/^\x01+/, "").split("\n", 1)[0];
-          const [[node, governs] = [], ...rows] = first?.startsWith("table ")
-            ? JSON.parse(first.slice(6))
-            : [];
-          const routes = node === "Node" && governs === "Governs"
-            ? rows.map(([cell]) => cell)
-            : [];
-          console.log(JSON.stringify(routes));
-        `,
+        `import { contextTreeTable } from "./cli/src/agentDocs/routingTable.ts";
+         console.log(JSON.stringify(contextTreeTable(await Bun.stdin.text())));`,
       ],
       { input: text, cwd: REPO, encoding: "utf8" },
     ),
-  ) as Array<string>;
-  return cells.map((cell) => {
+  ) as ContextTreeTable | null;
+  if (table?.header[0] !== "Node" || table.header[1] !== "Governs") return [];
+  return table.firstCells.map((cell) => {
     const path = /^\0([^\0]+\/AGENTS\.md)\0$/.exec(cell)?.[1];
     if (path === undefined) throw new Error(`Use a backticked nested AGENTS.md path: ${cell}`);
     return path;
@@ -568,20 +549,21 @@ function routingTable(text: string): Array<string> {
 
 describe("context tree", () => {
   it("routes every nested AGENTS.md from the root table, and only those", () => {
-    const tracked = execFileSync("git", ["ls-files", "-z", "--", "*AGENTS.md"], {
-      cwd: REPO,
-      encoding: "utf8",
-    })
+    const nodes = execFileSync(
+      "git",
+      ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*AGENTS.md"],
+      { cwd: REPO, encoding: "utf8" },
+    )
       .split("\0")
       .filter((path) => path.endsWith("AGENTS.md") && path !== "AGENTS.md")
       // The SoT copy deploys to the omp agent folder; it is no node of this tree.
-      .filter((path) => path !== "SoT/.omp/AGENTS.md")
+      .filter((path) => path !== "SoT/.omp/AGENTS.md" && existsSync(join(REPO, path)))
       .sort();
     const routed = routingTable(read("AGENTS.md")).sort();
     expect(
       routed,
       "list each nested AGENTS.md once in the root `## Context tree` table, and remove the row of a deleted node",
-    ).toEqual(tracked);
+    ).toEqual(nodes);
   });
 
   const table = "| Node | Governs |\n|---|---|\n| `a/AGENTS.md` | a |\n";
@@ -625,8 +607,9 @@ describe("context tree", () => {
   });
 });
 
-describe("shipped prompt text", () => {
-  /** Files whose text omp puts into the cached prompt prefix of every user session. */
+// A style rule for the shipped text that omp can give to a model. The check sorts files by kind only. It does not
+// measure which text a session loads at startup, loads on a trigger, or never loads.
+describe("shipped prompt text style", () => {
   const promptFiles = [
     "SoT/.omp/AGENTS.md",
     ...filesUnder("SoT/.omp/plugin/rules", (name) => name.endsWith(".md")),
@@ -634,11 +617,18 @@ describe("shipped prompt text", () => {
     ...filesUnder("SoT/.omp/plugin/commands", (name) => name.endsWith(".md")),
   ];
 
-  /** The `description:` line of each shipped skill; omp lists it in every session. */
-  function skillDescriptions(): Array<[string, string]> {
-    return filesUnder("SoT/.omp/plugin/skills", (name) => name === "SKILL.md").map(
-      (file): [string, string] => [file, /^description:\s*(.*)$/m.exec(read(file))?.[1] ?? ""],
-    );
+  /** The decoded `description` of a SKILL.md, read with the YAML parser of the skill validator. */
+  function skillDescription(
+    text: string,
+  ): { ok: true; value: string } | { ok: false; error: string } {
+    const extracted = extractFrontmatter(text);
+    if (!extracted.ok) return extracted;
+    const parsed = parseFrontmatter(extracted.text);
+    if (!parsed.ok) return parsed;
+    const description = parsed.value["description"];
+    return typeof description === "string"
+      ? { ok: true, value: description }
+      : { ok: false, error: "the frontmatter has no string description" };
   }
 
   const BANNED: ReadonlyArray<readonly [RegExp, string]> = [
@@ -649,22 +639,43 @@ describe("shipped prompt text", () => {
     [/https?:\/\//, "a URL"],
   ];
 
+  /** The kinds of banned text in `text`. */
+  const bannedKinds = (text: string): Array<string> =>
+    BANNED.flatMap(([pattern, kind]) => (pattern.test(text) ? [kind] : []));
+
   it("holds rules only: no dates, times, citations, provenance, or URLs", () => {
     const faults: Array<string> = [];
-    const scan = (where: string, text: string): void => {
-      for (const [pattern, kind] of BANNED) {
-        if (pattern.test(text)) faults.push(`${where}: ${kind}`);
-      }
-    };
     for (const file of promptFiles) {
       // A rule's frontmatter holds its trigger condition, which is code.
-      scan(file, read(file).replace(/^---\n[\s\S]*?\n---\n/, ""));
+      const body = read(file).replace(/^---\n[\s\S]*?\n---\n/, "");
+      faults.push(...bannedKinds(body).map((kind) => `${file}: ${kind}`));
     }
-    for (const [file, description] of skillDescriptions()) scan(`${file} description`, description);
+    for (const file of filesUnder("SoT/.omp/plugin/skills", (name) => name === "SKILL.md")) {
+      const description = skillDescription(read(file));
+      faults.push(
+        ...(description.ok
+          ? bannedKinds(description.value).map((kind) => `${file} description: ${kind}`)
+          : [`${file}: ${description.error}`]),
+      );
+    }
     expect(
       faults,
-      "these files load into the cached prompt of every session: put provenance in CHANGELOG.md or a commit message, and keep mutable values such as dates out so the cache stays warm",
+      "shipped prompt text holds rules only: put provenance in CHANGELOG.md or a commit message, and keep mutable values such as dates out of it",
     ).toEqual([]);
+  });
+
+  it.each([
+    [
+      "folded",
+      "description: >-\n  Use when a build fails.\n  See https://example.test/build.\n",
+      "a URL",
+    ],
+    ["literal", "description: |\n  Use when a build fails\n  after 2026-01-02.\n", "a date"],
+    ["quoted", 'description: "Use when a build fails at 10\\u003a20:30."\n', "a time"],
+  ])("scans the decoded text of a %s description", (_form, field, kind) => {
+    const description = skillDescription(`---\nname: build\n${field}---\nNo banned text.\n`);
+
+    expect(description.ok && bannedKinds(description.value)).toEqual([kind]);
   });
 });
 
@@ -697,22 +708,91 @@ describe("omp SoT", () => {
     ).toEqual([]);
   });
 
-  it("documents every model that a role or a retry chain uses in the omp-models topic", () => {
+  /** The status of a configured level that the AA rows lack, in place of an index value. */
+  const NOT_CAPTURED = "not captured";
+
+  /**
+   * The faults of the AA table of the omp-models topic for `selectors`. Each model needs a row at `high` and
+   * `xhigh` with an index value, and a row at each configured level with an index value or the `not captured`
+   * status. Each row names its index version and its capture date.
+   */
+  function aaRowFaults(topic: string, selectors: ReadonlyArray<string>): Array<string> {
+    const section =
+      /^## AA rows for each role model\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(topic)?.[1] ?? "";
+    const rows = new Map(
+      section.split("\n").flatMap((line): Array<[string, Array<string>]> => {
+        const cells = line
+          .split("|")
+          .slice(1, -1)
+          .map((cell) => cell.trim());
+        const model = /^`([^`]+)`$/.exec(cells[0] ?? "")?.[1];
+        return model === undefined ? [] : [[`${model}:${cells[1]}`, cells.slice(2)]];
+      }),
+    );
+    // Each key maps to true when the row needs a measured index value.
+    const required = new Map<string, boolean>();
+    for (const selector of selectors) {
+      const [, model, level] = /^(?!web\/)[^/]+\/([^:]+)(?::(.+))?$/.exec(selector) ?? [];
+      if (model === undefined) continue;
+      required.set(`${model}:high`, true).set(`${model}:xhigh`, true);
+      if (level !== undefined && !required.has(`${model}:${level}`)) {
+        required.set(`${model}:${level}`, false);
+      }
+    }
+    return [...required].flatMap(([key, measured]) => {
+      const row = rows.get(key);
+      if (row === undefined) return [`${key}: no row`];
+      const [version = "", date = "", index = ""] = row;
+      return [
+        ...(/^v\d+(?:\.\d+)+$/.test(version) ? [] : [`${key}: no index version`]),
+        ...(/^20\d\d-\d\d-\d\d\b/.test(date) ? [] : [`${key}: no capture date`]),
+        ...(/^\d+$/.test(index) || (!measured && index === NOT_CAPTURED)
+          ? []
+          : [
+              measured
+                ? `${key}: no index value`
+                : `${key}: no index value or "${NOT_CAPTURED}" status`,
+            ]),
+      ];
+    });
+  }
+
+  it("keeps the AA rows of each model and level that a role or a retry chain uses", () => {
     const roles = Object.values((config["modelRoles"] ?? {}) as Record<string, string>);
     const chains = Object.values(
       ((config["retry"] as Record<string, unknown> | undefined)?.["fallbackChains"] ??
         {}) as Record<string, Array<string>>,
     ).flat();
-    const models = new Set(
-      [...roles, ...chains]
-        .filter((selector) => !selector.startsWith("web/"))
-        .map((selector) => selector.replace(/:[a-z]+$/, "").split("/")[1] ?? selector),
-    );
-    const topic = read("cli/docs/omp-models.md");
     expect(
-      [...models].filter((model) => !topic.includes(model)).sort(),
-      "a role change updates cli/docs/omp-models.md in the same commit: add the Artificial Analysis rows of the model at high and xhigh, with the index version and the capture date",
+      aaRowFaults(read("cli/docs/omp-models.md"), [...roles, ...chains]),
+      `a role or chain change updates the AA table of cli/docs/omp-models.md in the same commit: add the rows of each model at high, xhigh, and each configured level, with the index version and the capture date; mark a configured level without AA figures "${NOT_CAPTURED}"`,
     ).toEqual([]);
+  });
+
+  it("reads the AA rows per model and level, not the model name anywhere in the topic", () => {
+    const topic = [
+      "## AA rows for each role model",
+      "| Model | Level | Index version | Capture date | Index |",
+      "|---|---|---|---|---:|",
+      "| `m` | xhigh | v5.0.1 | 2026-11-18 | 56 |",
+      "| `m` | medium | v5.0.1 | 2026-11-18 | n/a |",
+      "| `n` | xhigh | | 2026-11-18 | 50 |",
+      "| `n` | high | v5.0.1 | | not captured |",
+      "| `n` | low | v5.0.1 | 2026-11-18 | not captured |",
+      "## Next",
+      "| `p` | high | v5.0.1 | 2026-11-18 | 51 |",
+      "| `p` | xhigh | v5.0.1 | 2026-11-18 | 52 |",
+    ].join("\n");
+
+    expect(aaRowFaults(topic, ["x/m:medium", "y/n:low", "web/z", "x/p"])).toEqual([
+      "m:high: no row",
+      'm:medium: no index value or "not captured" status',
+      "n:high: no capture date",
+      "n:high: no index value",
+      "n:xhigh: no index version",
+      "p:high: no row",
+      "p:xhigh: no row",
+    ]);
   });
 });
 

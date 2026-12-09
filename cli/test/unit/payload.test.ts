@@ -46,7 +46,7 @@ describe("generated SoT payload", () => {
     expect(payloadDisplayPath("SoT/toolchain.json")).toBe("embedded:SoT/toolchain.json");
   });
 
-  it("fails --check when an embedded SoT file changes", () => {
+  it("fails --check when an embedded SoT file changes, and keeps --source-root in the repair hint", () => {
     const root = copyGeneratorRoot();
     try {
       const path = join(root, "SoT", ".omp", "AGENTS.md");
@@ -54,7 +54,7 @@ describe("generated SoT payload", () => {
       const result = check(root);
       expect(result.status).toBe(1);
       expect(result.stderr).toContain(
-        "generated payload is stale: cli/src/generated/sotPayload.ts",
+        "generated payload is stale: cli/src/generated/sotPayload.ts; run bun cli/scripts/generate-sot-payload.ts with the same --source-root and without --check",
       );
     } finally {
       rmSync(root, { recursive: true, force: true });

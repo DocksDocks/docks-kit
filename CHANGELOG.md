@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-08 - docks-kit 0.34.0: The setup skill replaces skill-agent-pipeline and claude-md-migration, and kit text keeps only judgment rules
+## 2026-12-08 - docks-kit 0.34.0: Setup audits agent text and replaces two legacy skills
 
 ### Added
 
@@ -17,6 +17,8 @@
   Plans section without creating a `docs/AGENTS.md` just for routing.
 - `docks-kit agent-docs agent-first check` no longer asks for a stale-tolerance line in an `AGENTS.md` (C5), and its
   C3 lines point to `agent-first-setup`.
+- The agent-docs check uses live context nodes and the rendered routing table. The verify-skill write
+  gate refuses linked parent folders.
 - The kit skills, except the `code-reviewer` and `plan-reviewer` skills, and the `docks-kit docs` topics lose
   restated and historical prose, and the global `AGENTS.md` states the grant rules as invariants.
 

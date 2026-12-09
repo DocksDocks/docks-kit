@@ -23,6 +23,7 @@ import {
   type FolderEntry,
   writeStderr,
 } from "./services";
+import { contextTreeTable } from "./routingTable";
 
 // The folder names that the check skips when it walks a folder outside git.
 export const AGENT_FIRST_PRUNE: ReadonlyArray<string> = [".git", "node_modules", "vendor"];
@@ -451,18 +452,26 @@ const isPruned = Effect.fn("agentDocs.isPruned")(function* (
 });
 
 /**
- * Every entry below `folder` that is no folder, as a path relative to `root`, with its kind from the folder listing;
- * no entry is read again, so an entry of a folder that may be listed but not searched keeps its kind. A folder that
- * isPruned names is skipped at any depth, as `find ... -prune` does; a symlink to a folder is not followed, as find
- * does not follow it. A folder that cannot be listed fails with CheckError.
+ * Each entry below `folder` that is no folder and that `keep` accepts, as a path relative to `root`, with its kind from
+ * the folder listing; only the kept entries stay in memory. No entry is read again, so an entry of a folder that may be
+ * listed but not searched keeps its kind. A folder that isPruned names is skipped at any depth, as `find ... -prune`
+ * does; a symlink to a folder is not followed, as find does not follow it. A folder that cannot be listed fails with
+ * CheckError.
  */
 const walkEntries: (
   root: string,
   folder: string,
   options: WalkOptions,
+  keep: (entry: WalkedEntry) => boolean,
   found: Array<WalkedEntry>,
 ) => Effect.Effect<void, CheckError, AgentDocsFiles> = Effect.fn("agentDocs.walkEntries")(
-  function* (root: string, folder: string, options: WalkOptions, found: Array<WalkedEntry>) {
+  function* (
+    root: string,
+    folder: string,
+    options: WalkOptions,
+    keep: (entry: WalkedEntry) => boolean,
+    found: Array<WalkedEntry>,
+  ) {
     const files = yield* AgentDocsFiles;
     const absolute = path.join(root, folder);
     const entries = yield* files
@@ -470,9 +479,11 @@ const walkEntries: (
       .pipe(Effect.catchTag("FileError", (error) => listingError(folder || ".", error)));
     for (const entry of entries) {
       const relative = folder === "" ? entry.name : `${folder}/${entry.name}`;
-      if (entry.kind !== "directory") found.push({ path: relative, kind: entry.kind });
-      else if (!(yield* isPruned(absolute, entry.name, options)))
-        yield* walkEntries(root, relative, options, found);
+      if (entry.kind !== "directory") {
+        const walked: WalkedEntry = { path: relative, kind: entry.kind };
+        if (keep(walked)) found.push(walked);
+      } else if (!(yield* isPruned(absolute, entry.name, options)))
+        yield* walkEntries(root, relative, options, keep, found);
     }
   },
 );
@@ -488,13 +499,17 @@ const walkFiles = Effect.fn("agentDocs.walkFiles")(function* (
   const includes = specs.filter((spec) => !spec.exclude);
   const excludes = specs.filter((spec) => spec.exclude);
   const found: Array<WalkedEntry> = [];
-  yield* walkEntries(root, "", options, found);
-  return found
-    .filter((entry) => !filesOnly || entry.kind === "file")
-    .map((entry) => entry.path)
-    .filter((file) => includes.some((spec) => spec.pattern.test(file)))
-    .filter((file) => !excludes.some((spec) => spec.pattern.test(file)))
-    .sort(byteOrder);
+  yield* walkEntries(
+    root,
+    "",
+    options,
+    (entry) =>
+      (!filesOnly || entry.kind === "file") &&
+      includes.some((spec) => spec.pattern.test(entry.path)) &&
+      !excludes.some((spec) => spec.pattern.test(entry.path)),
+    found,
+  );
+  return found.map((entry) => entry.path).sort(byteOrder);
 });
 
 /** The listing of one repository: its root, the folders the walk skips, and whether git answers for it. */
@@ -535,15 +550,29 @@ export const listFiles = ({
     ? gitFiles(root, pathspecs, excludeStandard)
     : walkFiles(root, pathspecs, { prune, caseVariants: false }, filesOnly);
 
-/** Every AGENTS.md, the root one included. One under node_modules belongs to a package, not to this repository. */
-export const agentsDocs = (listing: Listing): FileListing =>
-  listFiles({
-    ...listing,
-    pathspecs: [`:(glob)**/${ROOT_AGENTS}`, EXCLUDE_NODE_MODULES],
-    excludeStandard: true,
-  });
+// Join without path.join, which would turn `a/../b` into `b`: the shell resolves each part, so `test -f a/../b`
+// fails when `a` is missing.
+const fromRoot = (root: string, file: string): string =>
+  path.isAbsolute(file) ? file : `${root}/${file}`;
 
-/** Every AGENTS.md below the root: the nodes that the root table must route. */
+/**
+ * The listed root instruction file and live nested nodes. Keep the root entry so its readers can report an
+ * unreadable file or a link loop. A deleted nested node disappears before its deletion is staged.
+ */
+export const agentsDocs = (listing: Listing): FileListing =>
+  Effect.flatMap(
+    listFiles({
+      ...listing,
+      pathspecs: [`:(glob)**/${ROOT_AGENTS}`, EXCLUDE_NODE_MODULES],
+      excludeStandard: true,
+    }),
+    (files) =>
+      Effect.filter(files, (file) =>
+        file === ROOT_AGENTS ? Effect.succeed(true) : isFile(fromRoot(listing.root, file)),
+      ),
+  );
+
+/** Every AGENTS.md below the root on disk: the nodes that the root table must route. */
 export const nestedNodes = (listing: Listing): FileListing =>
   Effect.map(agentsDocs(listing), (files) => files.filter((file) => file !== ROOT_AGENTS));
 
@@ -571,38 +600,49 @@ export interface LegacyContext {
 const CLAUDE_LINK_FOLDERS: ReadonlyArray<string> = ["skills", "agents"];
 
 /**
+ * Where one walked entry goes in LegacyContext: `links` for a legacy folder link, `sources` for a CLAUDE.md or
+ * .claude/CLAUDE.md, `personal` for a CLAUDE.local.md, null for any other entry. A `.claude`, `skills`, or `agents`
+ * entry that is no symlink is no link; a context file must be a file or a symlink, broken or not (`test -f || test -L`).
+ */
+function legacyPlace({ path: file, kind }: WalkedEntry): keyof LegacyContext | null {
+  const name = asciiLower(path.posix.basename(file));
+  const folderLink =
+    name === CLAUDE_FOLDER ||
+    (CLAUDE_LINK_FOLDERS.includes(name) &&
+      asciiLower(path.posix.basename(path.posix.dirname(file))) === CLAUDE_FOLDER);
+  if (folderLink) return kind === "symlink" ? "links" : null;
+  if (kind !== "file" && kind !== "symlink") return null;
+  if (name === CONTEXT_NAME) return "sources";
+  return name === PERSONAL_NAME ? "personal" : null;
+}
+
+/**
  * The legacy context below `root`, the current folder, as it is on disk: the git index plays no part, so an ignored
  * file counts and a deleted one does not. Each CLAUDE.md, CLAUDE.local.md, and `.claude` name matches in any ASCII
- * letter case. The walk skips .git and node_modules (see CONTEXT_PRUNE) and follows no folder link; each entry keeps
- * the kind that its folder listing gave, so no second lookup can turn an error into "no entry". Each legacy folder
- * link goes to `links` with its target as read, and no target is opened. Run it before any other reader, so that none
- * reads through a legacy link. A folder or a link that cannot be read fails with CheckError.
+ * letter case. The walk skips .git and node_modules (see CONTEXT_PRUNE), follows no folder link, and keeps only the
+ * legacy entries; each entry keeps the kind that its folder listing gave, so no second lookup can turn an error into
+ * "no entry". Each legacy folder link goes to `links` with its target as read, and no target is opened. Run it before
+ * any other reader, so that none reads through a legacy link. A folder or a link that cannot be read fails with
+ * CheckError.
  */
 export const legacyContext = Effect.fn("agentDocs.legacyContext")(function* (root: string) {
   const files = yield* AgentDocsFiles;
   const sources: Array<string> = [];
   const links: Array<ClaudeLink> = [];
   const personal: Array<string> = [];
-  // The walk output goes to the name filter whole: no glob, so no name is lost to a pattern.
+  // The walk keeps an entry by its name and kind, not by a glob, so no name is lost to a pattern.
   const found: Array<WalkedEntry> = [];
-  yield* walkEntries(root, "", { prune: CONTEXT_PRUNE, caseVariants: true }, found);
-  for (const { path: file, kind } of found) {
-    const name = asciiLower(path.posix.basename(file));
-    const folderLink =
-      name === CLAUDE_FOLDER ||
-      (CLAUDE_LINK_FOLDERS.includes(name) &&
-        asciiLower(path.posix.basename(path.posix.dirname(file))) === CLAUDE_FOLDER);
-    if (folderLink) {
-      if (kind !== "symlink") continue;
+  const keep = (entry: WalkedEntry): boolean => legacyPlace(entry) !== null;
+  yield* walkEntries(root, "", { prune: CONTEXT_PRUNE, caseVariants: true }, keep, found);
+  for (const entry of found) {
+    const place = legacyPlace(entry);
+    if (place === "links") {
       const target = yield* files
-        .readLink(file)
-        .pipe(Effect.catchTag("FileError", (error) => listingError(file, error, "link")));
-      links.push({ path: file, target });
-      continue;
-    }
-    const list = name === CONTEXT_NAME ? sources : name === PERSONAL_NAME ? personal : undefined;
-    // `test -f || test -L`: a file, or a symlink, broken or not.
-    if (list !== undefined && (kind === "file" || kind === "symlink")) list.push(file);
+        .readLink(entry.path)
+        .pipe(Effect.catchTag("FileError", (error) => listingError(entry.path, error, "link")));
+      links.push({ path: entry.path, target });
+    } else if (place === "sources") sources.push(entry.path);
+    else if (place === "personal") personal.push(entry.path);
   }
   const context: LegacyContext = {
     sources: sources.sort(byteOrder),
@@ -612,35 +652,50 @@ export const legacyContext = Effect.fn("agentDocs.legacyContext")(function* (roo
   return context;
 });
 
-const TABLE_LINE = new RegExp(`^[${SPACE}]*\\|`, "u");
-const CELL_SPACE = new RegExp(`^[${SPACE}]+|[${SPACE}]+$`, "gu");
-const ROUTE_CELL = /^`@?[^` ]*AGENTS\.md`$/u;
+/**
+ * One path or link target in a line of `agent-first`, so that one line stays one record: a field that holds a C0
+ * control character (U+0000 to U+001F, the newline included), a `"`, a `\`, or ` -> ` (the separator of a link line)
+ * is printed as a JSON string literal, which `JSON.parse` decodes; any other field is printed as is. A field printed
+ * as is thus never starts with `"`.
+ */
+export function recordField(field: string): string {
+  const quoted =
+    field.includes(" -> ") ||
+    [...field].some((char) => char === '"' || char === "\\" || char.charCodeAt(0) < 0x20);
+  return quoted ? JSON.stringify(field) : field;
+}
+
+// The first cell of a route row: one code span that holds no space, ends with AGENTS.md, and may start with `@`.
+const ROUTE_CELL = /^\0@?[^\0` ]*AGENTS\.md\0$/u;
+// The second header cell of a routing table: `Governs` in the context-tree template, `Scope` in older tables.
+const ROUTE_PURPOSE_HEADERS: ReadonlySet<string> = new Set(["Governs", "Scope"]);
 
 /**
- * The routes of a root AGENTS.md: each table line whose first cell is `<dir>/AGENTS.md` in backticks, with a leading
- * `@` and then a leading `./` stripped. Unique, in byte order.
+ * The routes of a root AGENTS.md: the first cell of each body row of the rendered `## Context tree` table (see
+ * contextTreeTable) whose header starts with `Node` and then `Governs` or `Scope`, when that cell is
+ * `<dir>/AGENTS.md` in one code span, with a leading `@` and then a leading `./` stripped. A row in a fenced block, an
+ * HTML comment, or any other table routes nothing. Unique, in byte order.
  */
 export function routingRows(agentsMdText: string): Array<string> {
+  const table = contextTreeTable(agentsMdText);
+  if (
+    table === null ||
+    table.header[0] !== "Node" ||
+    !ROUTE_PURPOSE_HEADERS.has(table.header[1] ?? "")
+  )
+    return [];
   const routes = new Set<string>();
-  for (const line of textLines(agentsMdText)) {
-    if (!TABLE_LINE.test(line)) continue;
-    const cell = (line.split("|")[1] ?? "").replace(CELL_SPACE, "");
+  for (const cell of table.firstCells) {
     if (ROUTE_CELL.test(cell))
-      routes.add(cell.replaceAll("`", "").replace(/^@/u, "").replace(/^\.\//u, ""));
+      routes.add(cell.slice(1, -1).replace(/^@/u, "").replace(/^\.\//u, ""));
   }
   return [...routes].sort(byteOrder);
 }
 
-// Join without path.join, which would turn `a/../b` into `b`: the shell resolves each part, so `test -f a/../b`
-// fails when `a` is missing.
-const fromRoot = (root: string, file: string): string =>
-  path.isAbsolute(file) ? file : `${root}/${file}`;
-
 /**
- * The routing gaps of the repository at `listing.root`: each node that no row of the root AGENTS.md routes, and each
- * route whose file does not exist.
+ * The routing gaps of the repository at `listing.root`: each node on disk that no row of the root AGENTS.md routes,
+ * and each route whose file does not exist.
  */
-/** The routing gaps of a repository. */
 export interface RoutingGaps {
   readonly unroutedNodes: ReadonlyArray<string>;
   readonly deadRoutes: ReadonlyArray<string>;

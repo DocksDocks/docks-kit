@@ -8,6 +8,7 @@ import {
   BASE,
   BASE_FILES,
   C3_ALONE,
+  C3_CLAUDE_CASE,
   C3_CLAUDE_FOLDER,
   C3_LINK,
   C3_NEXT_TO,
@@ -65,7 +66,10 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         whole.dir,
         `legacy link: .claude -> ${outside.dir}`,
       ]);
-      expectRun(run("agent-first", ["check"], whole), 2, [C3_CLAUDE_LINK(".claude"), LINKS_BLOCK]);
+      expectRun(run("agent-first", ["check"], whole), 2, [
+        C3_CLAUDE_LINK(".claude", outside.dir),
+        LINKS_BLOCK,
+      ]);
 
       // A .claude/skills link inside the repository is not followed either, and no .claude entry is classified.
       const agentsTarget = `../../${basename(outside.dir)}/agents`;
@@ -80,8 +84,8 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         "legacy link: .claude/skills -> ../.agents/skills",
       ]);
       expectRun(run("agent-first", ["check"], parts), 2, [
-        C4_LINK(".claude/agents"),
-        C4_LINK(".claude/skills"),
+        C4_LINK(".claude/agents", agentsTarget),
+        C4_LINK(".claude/skills", "../.agents/skills"),
         LINKS_BLOCK,
       ]);
 
@@ -96,7 +100,10 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         inside.dir,
         "legacy link: .claude -> claude-config",
       ]);
-      expectRun(run("agent-first", ["check"], inside), 2, [C3_CLAUDE_LINK(".claude"), LINKS_BLOCK]);
+      expectRun(run("agent-first", ["check"], inside), 2, [
+        C3_CLAUDE_LINK(".claude", "claude-config"),
+        LINKS_BLOCK,
+      ]);
     });
 
     it("a file that reaches its target through a legacy link is not read: the link stops detect and check first", () => {
@@ -116,7 +123,10 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         fx.dir,
         `legacy link: .claude -> ${outside.dir}`,
       ]);
-      expectRun(run("agent-first", ["check"], fx), 2, [C3_CLAUDE_LINK(".claude"), LINKS_BLOCK]);
+      expectRun(run("agent-first", ["check"], fx), 2, [
+        C3_CLAUDE_LINK(".claude", outside.dir),
+        LINKS_BLOCK,
+      ]);
     });
 
     it("each other .claude entry, dot names too, is a legacy other entry that is only reported", () => {
@@ -277,11 +287,11 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         `legacy link: web/.CLAUDE -> ${outside.dir}`,
       ]);
       expectRun(run("agent-first", ["check"], fx), 2, [
-        C3_CLAUDE_LINK(".claude"),
-        C3_CLAUDE_LINK("api/.claude"),
-        C3_CLAUDE_LINK("old/.claude"),
-        C3_CLAUDE_LINK("web/.CLAUDE"),
-        C4_LINK("pkg/.claude/agents"),
+        C3_CLAUDE_LINK(".claude", "node_modules/pkg"),
+        C3_CLAUDE_LINK("api/.claude", "../shared/claude"),
+        C3_CLAUDE_LINK("old/.claude", "missing"),
+        C3_CLAUDE_LINK("web/.CLAUDE", outside.dir),
+        C4_LINK("pkg/.claude/agents", "../../shared"),
         LINKS_BLOCK,
       ]);
     });
@@ -314,11 +324,73 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       );
       expectRun(run("agent-first", ["check"], fx), 0, [
         C3_NEXT_TO("Claude.md"),
-        C3_CLAUDE_FOLDER("api/.Claude/CLAUDE.md"),
+        // omp opens only the exact name api/.claude/CLAUDE.md; a case-insensitive disk opens this file through it.
+        CASE_SENSITIVE_NAMES
+          ? C3_CLAUDE_CASE("api/.Claude/CLAUDE.md")
+          : C3_CLAUDE_FOLDER("api/.Claude/CLAUDE.md"),
         C3_ALONE("docs/claude.MD"),
         C3_ALONE("shared/Claude.md"),
         C3_PERSONAL("tools/Claude.Local.md"),
         C3_ALONE("x\u2028y/CLAUDE.md"),
+      ]);
+    });
+
+    it.skipIf(!CASE_SENSITIVE_NAMES)(
+      "C3 a .claude/CLAUDE.md case variant beside the exact name is still found, but only the exact name replaces AGENTS.md",
+      () => {
+        const variants = [
+          "api/.Claude/CLAUDE.md",
+          "api/.claude/CLAUDE.md",
+          "api/.claude/claude.md",
+        ];
+        const fx = fixture({
+          ...BASE,
+          files: {
+            ...BASE_FILES,
+            ...Object.fromEntries(variants.map((file) => [file, "rules\n"])),
+          },
+        });
+        expectRun(
+          run("agent-first", ["detect"], fx),
+          0,
+          baseDetect(fx, ...variants.map((file) => `legacy: ${file}`)),
+        );
+        expectRun(run("agent-first", ["check"], fx), 0, [
+          C3_CLAUDE_CASE("api/.Claude/CLAUDE.md"),
+          C3_CLAUDE_FOLDER("api/.claude/CLAUDE.md"),
+          C3_CLAUDE_CASE("api/.claude/claude.md"),
+        ]);
+      },
+    );
+
+    it("a newline, a quote, a backslash, or ` -> ` in a legacy path or link target is printed as a JSON string, so each record stays on one line", () => {
+      const linked = fixture({ ...BASE, links: { "a\nb/.claude": "x -> y\nz" } });
+      const link = JSON.stringify("a\nb/.claude");
+      const target = JSON.stringify("x -> y\nz");
+      expectRun(run("agent-first", ["detect"], linked), 0, [
+        linked.dir,
+        `legacy link: ${link} -> ${target}`,
+      ]);
+      expectRun(run("agent-first", ["check"], linked), 2, [
+        C3_CLAUDE_LINK(link, target),
+        LINKS_BLOCK,
+      ]);
+
+      const files = ["n\nm/CLAUDE.md", 'q"/CLAUDE.md', "s\\t/CLAUDE.local.md"];
+      const fx = fixture({
+        ...BASE,
+        files: { ...BASE_FILES, ...Object.fromEntries(files.map((file) => [file, "rules\n"])) },
+      });
+      const [newline = "", quote = "", backslash = ""] = files.map((file) => JSON.stringify(file));
+      expectRun(
+        run("agent-first", ["detect"], fx),
+        0,
+        baseDetect(fx, `legacy: ${newline}`, `legacy: ${quote}`, `personal: ${backslash}`),
+      );
+      expectRun(run("agent-first", ["check"], fx), 0, [
+        C3_ALONE(newline),
+        C3_ALONE(quote),
+        C3_PERSONAL(backslash),
       ]);
     });
 

@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: meta-skill
   updated: "2026-12-09"
-  content_hash: "c29c51dd2a47c1e2d9c03d0049b610b8d7615d80d7f41454d7575a44c799e8b4"
+  content_hash: "39f78e1dbf9b4c551c3897850ffaf082d397135ef57ae0a305e8228e83b88439"
 ---
 
 # Context Tree — per-folder AGENTS.md
@@ -31,7 +31,7 @@ A *context tree* is a repo where each major folder carries its own `AGENTS.md` (
 Prerequisite: the docks-kit kit plugin (`docks-kit-omp`) must be installed. If `plan-workspace` or `plan-manager` is unavailable, STOP, name the missing docks-kit kit plugin, and do not create or mutate a plan.
 
 <constraint>
-**No content loss when relocating — per-section, NOT byte-percentage.** A split adds scaffolding, so a lost section hides under the added bytes of a byte-% floor. Instead: (1) inventory every source `^#{1,3}` section before writing; (2) the relocation table accounts for EACH section → a node, `KEEP in root`, or an approved gate row (`DROP`, `CHANGELOG`, `CHECK`); unclassified → KEEP in root; (3) relocate verbatim (reformat OK, reword NOT, unless the user approves the new wording in the table); (4) two-phase write — nodes, changelog entries, and checks first + the node check (every AGENTS.md non-empty, ≤500 lines, no CLAUDE.md written), then re-read the source preimage and prune root LAST; (5) the `## Verification` block confirms every source section survives downstream + flags any net shrink. On a miss: stop, restore, locate it — do NOT report success. Full algorithm: [`references/data-preservation.md`](references/data-preservation.md).
+**Preserve each section.** Account for every section in the approved relocation table. Keep unclassified text in the root. Write and verify each replacement before pruning the root. Keep the source wording unless the user approves a change. Follow [references/data-preservation.md](references/data-preservation.md).
 </constraint>
 
 ## Operations
@@ -94,13 +94,13 @@ Drift handling, existing-file merges, and the already-a-node detection live in [
 
 ## Verification (run after any relocation — fail loud)
 
-Run the per-section presence check and the net-shrink tripwire of [`references/data-preservation.md`](references/data-preservation.md) §4 against `$SOURCE_BEFORE` from step 3. Any `LOST SECTION` (other than an approved `DROP` or `CHECK` row) or `NET SHRINK` line ⇒ restore root from `"$SOURCE_BEFORE"` and locate the content; never report the tree complete with an open miss.
+Verify every approved row at its actual destination using [references/data-preservation.md](references/data-preservation.md#4-verification-fail-loud). Stop on a missing or changed section. Do not report completion until the content is accounted for.
 
 ## Gotchas
 
 | Gotcha | Fix |
 |---|---|
-| `init` tried to clobber `docs/AGENTS.md` | Detect existing nodes first and exclude them; route setup or refresh of `docs/AGENTS.md` + `docs/PLAN.md` to `plan-workspace`. |
+| `init` tried to clobber `docs/AGENTS.md` | Exclude existing nodes from `init`. Maintain this node with `context-tree refresh docs`. |
 | Fixed a multi-node audit directly without a reviewed handoff | Risks unbound relocation and root pruning. Route the implementation request through unified `plan-manager`, then stop at the approval gate before any write. |
 | Relocated a section into a node but left it in root too | Duplicated context loads twice. Delete from root in Phase B; leave only a breadcrumb. |
 | The nudge leads to `refresh` after every edit, and `refresh` rewrites unchanged nodes | `refresh <folder>` must first re-derive whether anything semantic changed and no-op when nothing did. |
@@ -109,7 +109,7 @@ Run the per-section presence check and the net-shrink tripwire of [`references/d
 ## When NOT to use
 
 - A small repo with one root context file that fits comfortably — a tree adds indirection with no payoff.
-- Plan workspace setup or refresh for `docs/AGENTS.md` + `docs/PLAN.md` — use `plan-workspace`; context-tree `init` detects the existing `docs/` node and leaves it.
+- To maintain `docs/PLAN.md` or the root Plans section, use `plan-workspace`. This skill owns documentation-folder nodes.
 - Generating generic docs/READMEs — this skill only manages the nested AGENTS.md node convention.
 - Rewriting a consumer project's non-conforming AGENTS.md — `audit` surfaces them; it does not auto-rewrite.
 

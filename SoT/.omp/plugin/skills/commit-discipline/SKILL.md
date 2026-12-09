@@ -4,8 +4,8 @@ description: "Use when splitting work into small reviewable/atomic commits, deci
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "1633daeb1ade51552ff1d83a2eebff62d9b918aa5714520d306088d001bc4ccf"
+  updated: "2026-12-09"
+  content_hash: "fda3b03816e032901918ab25de17776edcf50cde974d49067fa792aca0bbbe22"
 ---
 
 # Commit & PR Discipline
@@ -144,9 +144,12 @@ Verified: bun test src/session; bun run lint
 The `verify-gate` omp extension of the docks-kit kit plugin checks each
 `git commit` that runs through the omp bash tool. The `DOCKS_VERIFY_GATE`
 variable sets its mode: `observe` (the default) logs a commit without the
-trailer, `enforce` denies it, and `off` turns the trailer check off. A commit
-that another tool makes does not pass the gate. After a docks-kit upgrade,
-restart omp: omp loads extensions only when a session starts.
+trailer, `enforce` denies it, and `off` turns the trailer check off. In
+`enforce`, the third such commit of a session passes after two denials, and a
+check that fails or times out lets the commit through. So a commit that the
+gate let through does not prove that a check ran. A commit that another tool
+makes does not pass the gate. After a docks-kit upgrade, restart omp: omp
+loads extensions only when a session starts.
 
 In each mode, the gate also refuses a `bash` call with a `name` when a command
 of the call is a tool command. Start a service with a shell command, and run

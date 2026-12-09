@@ -8,8 +8,9 @@
  *               each line of the skill that holds `not observed:`; `ERROR verify skill check failed: cannot read
  *               <file>` when the skill cannot be read.
  *   write-gate  one `target occupied: <path> ...` line for each path that must not be written: a symlink, a path
- *               that holds a `..` segment, or a path whose nearest existing folder cannot be entered or resolves
- *               outside the current folder. Nothing for a writable path.
+ *               that holds a `..` segment, a path whose nearest existing folder cannot be entered or resolves outside
+ *               the current folder, or a path with a symlink as a parent folder. Nothing for a writable path; a
+ *               parent folder that does not exist yet passes, so the write may create it.
  *   entry-gate  `target occupied: .agents/skills/verify exists` when an entry is there, a dangling symlink included.
  *
  * Exit status: 2 after an ERROR line, 1 for a usage error, otherwise 0. `target occupied` lines do not change the
@@ -81,8 +82,25 @@ const nearestFolder = Effect.fn("verifySkill.nearestFolder")(function* (target: 
 });
 
 /**
+ * The first parent folder of `target` that is a symlink, as spelled in `target`, or null. A parent that does not exist
+ * ends the search: nothing below it exists either.
+ */
+const linkedParent = Effect.fn("verifySkill.linkedParent")(function* (target: string) {
+  const files = yield* AgentDocsFiles;
+  const parts = target.split("/");
+  for (let end = 1; end < parts.length; end += 1) {
+    const parent = parts.slice(0, end).join("/");
+    // An empty part: the root of an absolute path, or a doubled `/`.
+    if (parts[end - 1] === "") continue;
+    if (yield* files.isSymlink(parent)) return parent;
+    if (!(yield* files.entryExists(parent))) return null;
+  }
+  return null;
+});
+
+/**
  * The refusal for one path that a step wants to write, or null when the write may go on. A write must never go
- * through a symlink or land outside the repository.
+ * through a symlink, the target or any parent folder of it, or land outside the repository.
  */
 const refusal = Effect.fn("verifySkill.refusal")(function* (root: string, target: string) {
   const files = yield* AgentDocsFiles;
@@ -100,6 +118,10 @@ const refusal = Effect.fn("verifySkill.refusal")(function* (root: string, target
   if (resolved === null) return `target occupied: cannot resolve the folder of ${target}`;
   if (!`${resolved}/`.startsWith(`${root}/`))
     return `target occupied: ${target} resolves outside the repository`;
+  // A parent link that stays inside the repository still sends the write to another path than the one checked.
+  const parent = yield* linkedParent(target);
+  if (parent !== null)
+    return `target occupied: ${target} has the symlink ${parent} as a parent folder`;
   return null;
 });
 

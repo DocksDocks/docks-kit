@@ -4,20 +4,19 @@ Self-contained algorithm for `init` / `refresh`, so that no root section is lost
 
 ## Why per-section, not a byte-percentage
 
-Relocation *adds* scaffolding (node headings, the root routing table), so the output is normally at least as large as the original root. A byte-percentage floor lets a whole lost section hide under the added bytes. The invariant is **every original section is accounted for**. Byte-delta is only a coarse *net-shrink* tripwire.
+Added headings and routing rows can hide missing content in a byte count. Account for each original section instead.
 
 ## Step-by-step
 
 ### 1. Inventory (before any write)
 
-Copy every file the run will change (the root `AGENTS.md` and each existing node that `refresh` rewrites) into a backup directory OUTSIDE the repository, before the first write. Keep relative paths. Never use `git stash` as a backup: it reverts the working tree. Restore = copy back.
+Before writing, back up each file the run will change outside the repository. Keep relative paths. Do not use `git stash`, which reverts the working tree. Treat text before the first heading as a section.
 
 ```bash
 BACKUP="${XDG_STATE_HOME:-$HOME/.local/state}/context-tree/$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")-$(date +%Y%m%dT%H%M%S)"
 mkdir -p "$BACKUP" && cp AGENTS.md "$BACKUP/AGENTS.md"    # repeat per changed node: mkdir -p "$BACKUP/<folder>" && cp <folder>/AGENTS.md "$BACKUP/<folder>/"
 SOURCE_BEFORE="$BACKUP/AGENTS.md"
 grep -nE '^#{1,3} ' "$SOURCE_BEFORE"        # the section list you must account for
-wc -c < "$SOURCE_BEFORE"                     # baseline bytes
 ```
 
 ### 2. Per-section relocation table (the gate)
@@ -32,12 +31,14 @@ Render at the approval gate — alongside the node list — a row for EVERY sect
 | ## Repository purpose  | judgment     | KEEP in root                   | cross-cutting; not folder-local         |
 | ## Skill frontmatter   | enforceable  | CHECK: skill validator         | the validator prints the rule and fix   |
 | ## Directory layout    | restates code| DROP (user-confirmed)          | `ls` shows it                           |
-| ## 2024 migration      | history      | CHANGELOG                      | a decision record with no instruction   |
+| ## 2024 migration      | history      | CHANGELOG: release entry       | record the approved bullet text         |
 ```
 
 The `Gate class` column holds the class that [`claim-gate.md`](claim-gate.md) gives each section. A section routed to a node is judgment. A section of another class gets its gate row: `DROP` (restates code), `CHANGELOG` (history), or `CHECK` (enforceable; name the check). Root-wide sections stay `KEEP in root`.
 
 Keep unclassified text in the root file. Each `DROP`, `CHANGELOG`, and `CHECK` row needs the user's approval. A legacy `CLAUDE.md` stops relocation. Report the `agent-first-setup` proposal and wait for the user to complete migration.
+
+For a `CHANGELOG` row, show the exact proposed text and its destination before approval. It need not repeat the source heading.
 
 When a canonical plan is warranted, `plan-manager` reviews the proposal first. Then print the node list and this table, and ask for approval as the SKILL.md Intent gate says. `--dry-run` and preview-only requests stop here permanently.
 
@@ -49,16 +50,6 @@ When a canonical plan is warranted, `plan-manager` reviews the proposal first. T
 
 ### 4. Verification (fail loud)
 
-```bash
-# every original section heading must appear somewhere downstream.
-# Strip the leading #s so a promoted/demoted heading (### → ##) still matches.
-grep -E '^#{1,3} ' "$SOURCE_BEFORE" | sed -E 's/^#{1,3} +//' | while IFS= read -r h; do
-  grep -rqF "$h" <written-nodes> AGENTS.md <changelog> || echo "LOST SECTION: $h"
-done
-# Count only the bytes that should stay in the root or its nodes.
-before=$(( $(wc -c < "$SOURCE_BEFORE") - <bytes of approved DROP, CHECK, and CHANGELOG sections> ))
-after=$(cat AGENTS.md <every-written-node> | wc -c)
-awk -v b="$before" -v a="$after" 'BEGIN{ if (a < b) print "NET SHRINK — investigate" }'
-```
+Check each row at its named destination. Compare the retained section with the source, allowing approved formatting changes. For a `CHANGELOG` row, compare the written text with the approved replacement, not the old heading. For a `CHECK` row, verify that the check still passes. For a `DROP` row, verify that the user approved the deletion.
 
-Any `LOST SECTION` (other than an approved `DROP` or `CHECK` row) or `NET SHRINK` line ⇒ restore `AGENTS.md` from `"$SOURCE_BEFORE"`, locate the content, and re-run. Do not report the tree complete with an open miss.
+If verification fails, stop. Restore only the lines this run removed from the root and leave concurrent changes intact. Report any material already written to its new location so the next run does not duplicate it.

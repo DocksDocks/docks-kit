@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: pipeline
   updated: "2026-12-09"
-  content_hash: "b659d7b3b5070eec988599bcff9c18cba134ff2168ba4c69a330350a10d1463d"
+  content_hash: "87988a567ed4828fcdbe8b4ac4be55d73007c96223ae6105fc260f1b2465dfba"
 ---
 
 # Setup
@@ -56,8 +56,9 @@ git ls-files -z -- '*.md' '*.mdc' |
 
 Mark each file:
 
-- Always-loaded: the root `AGENTS.md`, global prompt files, trigger rules, and skill descriptions. Their bytes repeat in every session.
-- On demand: nested nodes, skill bodies and references, and docs. They cost tokens only when an agent opens them.
+- At startup: text in the opening prompt. Count only instructions and skill descriptions the runtime actually loads, not the rest of their files.
+- Triggered or dispatched: conditional rules and agent instructions after the matching event or dispatch.
+- On demand: nested nodes, skill bodies, references, and docs. Record when the runtime loads them or a session opens them.
 - Not agent-facing: changelogs, licenses, test data, and records. Leave them out of the gate.
 
 Record pain points while you read: a path or symbol that no longer exists, the same rule in two files, and a rule that contradicts the code.
@@ -109,7 +110,7 @@ Run the project's full gate once after the last edit. Run the project verify ski
 
 ### 9. Report
 
-Report: the bytes before and after per group and for the always-loaded files, each check with its failure message, the ablation scorecard, the text files that no replicate opened, and each text set that stays unmeasured.
+Report bytes before and after by exposure group. Include each new check and its failure message, the scorecard, files no replicate opened, and text sets that remain unmeasured.
 
 ## BAD / GOOD
 

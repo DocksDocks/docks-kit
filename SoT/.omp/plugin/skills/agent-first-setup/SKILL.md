@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: pipeline
   updated: "2026-12-09"
-  content_hash: "8a2c3d6efb4381cbe258136aa1700f902c695c622573113a80151717c48b9d2f"
+  content_hash: "b44ef2da85751cf000cbb2b71c5478deddea7ca5b75d05858cb43db0965e9f4b"
 ---
 
 # Agent-First Setup
@@ -55,7 +55,7 @@ Ask every question with the omp `ask` tool. This includes approval gates, owner 
 |---|---|
 | Inventory all agent text, gate it, build the checks, and measure it with an ablation | `setup` |
 | Add, audit, or refresh nested AGENTS.md nodes | `context-tree` |
-| Set up or refresh the GitHub-issue plan workspace (`docs/AGENTS.md`, `docs/PLAN.md`) | `plan-workspace` |
+| Set up or refresh the GitHub issue plan workspace (`docs/PLAN.md` and root Plans section) | `plan-workspace` |
 | Fix a stale or invalid SKILL.md found by the check | `skill-maintenance` |
 | Author a new skill | `write-skill` |
 
@@ -76,6 +76,8 @@ The first line is the repository root. Run every later command from that root. R
 - `legacy skills`, `legacy agents`, `legacy settings`, `legacy other`, and `not-a-symlink` lines: Step 2a.
 - `verify skill:` and `verify unverified:` lines: Step 2b ([references/verify-skill-template.md](references/verify-skill-template.md)).
 - `pull-request template:` lines: Step 2c ([references/pull-request-template.md](references/pull-request-template.md)).
+
+In `legacy:`, `legacy link:`, and `personal:` lines, a quoted field is a JSON string. Decode it before use. In a link line, only an unquoted ` -> ` separates the path from the target.
 
 Report each `ERROR` line. An error is not a missing item: an `ERROR` line of the template detection is not a missing template. After an `ERROR` line, the command exits with status 2 and its cause is on stderr; read every line that it printed.
 
@@ -100,7 +102,7 @@ When detection prints a `legacy:` line but no `legacy link:` line:
 3. Give the user the proposal, not removal commands. Require verified replacement checks before any write that shadows a source. Before removal, require verified replacement checks, review of the proposed edits, and review of instructions that depend on the source path.
 4. In default mode, stop before any repository write, including cleanup. Resume only after the legacy context gate clears. In audit mode, continue with the read-only checks.
 
-When there is no legacy file and the root `AGENTS.md` is missing, fill [references/agents-md-template.md](references/agents-md-template.md). Apply the claim gate to each line. Print the draft. In audit mode, stop this step. Otherwise ask for approval. Run `docks-kit agent-docs verify-skill write-gate AGENTS.md` and check that no file or link exists at the path. Create the file only when both gates succeed without output and the path is still absent. Leave an existing root file unchanged.
+When the legacy context gate clears and root `AGENTS.md` is missing, fill [references/agents-md-template.md](references/agents-md-template.md) and apply the claim gate. Print the draft. In audit mode, stop this step. Otherwise ask for approval. After approval, repeat the legacy context gate. Run `docks-kit agent-docs verify-skill write-gate AGENTS.md`. Create the file only when the legacy gate clears, the write gate exits 0 without output, and the path still has no file or link. Leave an existing root file unchanged.
 
 ### Step 2 — Nested nodes (report only)
 
@@ -136,6 +138,8 @@ docks-kit agent-docs agent-first check
 ```
 
 `FAIL` is a contract break. `FINDING` needs a human decision. `ERROR` means a check did not run. The command exits 2 after an `ERROR` line. If unresolved links stopped the command, mark the remaining checks as not run. Report the output and any cause on stderr. No output with exit 0 means every check passed.
+
+C3 reports an alternate letter case when omp's exact lookup cannot open that file. Link findings show the target without reading through it.
 
 Read each `FINDING` line before you report it. Mark these `accepted`, with the reason:
 

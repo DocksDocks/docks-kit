@@ -169,11 +169,15 @@ new condition shape needs a new input family in the backstop.
 ## verify-gate and named bash calls
 
 The `verify-gate` extension of the kit plugin refuses a bash call with a
-non-blank `name` when a command word is a tool name of the session. It reads a
-named line only as simple commands of literal words, so it also refuses a
-named line with other shell syntax, such as `$`, a backslash, a backtick, a
-redirection, a glob, or a comment, also inside quotes. Start such a service
-from a script file, and name the script in the bash call.
+non-blank `name` when a command word is a checked tool name: an active tool
+of the session other than `bash`, `todo`, `yield`, `ask`, `grep`, and
+`web_search`, or one of `resolve`, `reject`, `propose`, and `report_issue`,
+also when the session does not list it. It reads a named line only as simple
+commands of literal words, so it also refuses other shell syntax. It refuses
+`$`, a backslash, a backtick, a parenthesis, a brace, `#`, `<<`, and a
+numbered redirection also inside quotes. It refuses a glob, `!`, `~`, and
+another redirection only outside quotes. Start such a service from a script
+file, and name the script in the bash call.
 
 ## Matching rules
 

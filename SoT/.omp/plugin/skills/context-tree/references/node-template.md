@@ -38,7 +38,7 @@ node only when the session starts in that folder or below it.
 | `<folder>/AGENTS.md` | <one-line purpose> |
 ```
 
-This table is the one allowed hand-kept list: it is the single home of the routing fact, and `docks-kit agent-docs agent-first check` compares it with disk (C2). Write the first cell of each row as the node path in backticks, `` `<folder>/AGENTS.md` ``, never as a bare `@<folder>/AGENTS.md` (an eager import, C7). Fill the table from the `node:` lines of `docks-kit agent-docs agent-first detect`. Each row is a pointer only; the rules live in the node, so the root stays sparse. When `refresh` deletes the last node, delete the section.
+Keep one routing table under `## Context tree`. Use `Node | Governs` as the header. Check C2 also accepts the old `Node | Scope` header. Copy the live `node:` paths from `docks-kit agent-docs agent-first detect` into the first column as standalone code spans. Do not use a bare `@<folder>/AGENTS.md` import. When `refresh` removes the last node, delete the section.
 
 ## Per-section relocation table (the approval gate)
 

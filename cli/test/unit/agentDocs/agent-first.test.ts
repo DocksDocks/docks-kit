@@ -1,6 +1,7 @@
-import { writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   AGENT_DOCS_HOST_SUPPORTED,
@@ -184,6 +185,67 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       expectRun(run("agent-first", ["check"], fx), 0, [
         "FAIL C2 node not routed from root: lib/AGENTS.md",
         "FAIL C2 dead route in root table: gone/AGENTS.md",
+      ]);
+    });
+
+    it("C2 counts only the rendered Context tree table: a row in a fence, an HTML comment, or another section routes nothing", () => {
+      const fence =
+        "```markdown\n| Node | Scope |\n|---|---|\n| `lib/AGENTS.md` | x |\n| `gone/AGENTS.md` | x |\n```\n";
+      const comment = "<!--\n| Node | Scope |\n|---|---|\n| `web/AGENTS.md` | x |\n-->\n";
+      const other = "## Examples\n\n| Node | Scope |\n|---|---|\n| `docs/AGENTS.md` | x |\n";
+      const fx = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "AGENTS.md": `${routed("api/AGENTS.md")}\n${fence}\n${comment}\n${other}`,
+          "api/AGENTS.md": STALE,
+          "docs/AGENTS.md": STALE,
+          "lib/AGENTS.md": STALE,
+          "web/AGENTS.md": STALE,
+        },
+      });
+      expectRun(run("agent-first", ["check"], fx), 0, [
+        "FAIL C2 node not routed from root: docs/AGENTS.md",
+        "FAIL C2 node not routed from root: lib/AGENTS.md",
+        "FAIL C2 node not routed from root: web/AGENTS.md",
+      ]);
+      // A Context tree section inside a fence is no section, and the template header `Node | Governs` routes too.
+      const fenced = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "AGENTS.md": `${ROOT_AGENTS}\n\`\`\`\n${routed("lib/AGENTS.md").slice(ROOT_AGENTS.length)}\`\`\`\n\n## Context tree\n\n| Node | Governs |\n|---|---|\n| \`api/AGENTS.md\` | api |\n`,
+          "api/AGENTS.md": STALE,
+          "lib/AGENTS.md": STALE,
+        },
+      });
+      expectRun(run("agent-first", ["check"], fenced), 0, [
+        "FAIL C2 node not routed from root: lib/AGENTS.md",
+      ]);
+    });
+
+    it("C2 and the node lines of detect skip a tracked node that the work tree no longer has, before its deletion is staged", () => {
+      const fx = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "AGENTS.md": routed("api/AGENTS.md"),
+          "api/AGENTS.md": STALE,
+          "old/AGENTS.md": STALE,
+        },
+      });
+      const add = spawnSync("git", ["add", "-A"], { cwd: fx.dir, env: fx.env, encoding: "utf8" });
+      expect(add.status, `git add: ${add.stderr}`).toBe(0);
+      // The refresh removes the node and its row; the index still lists the node.
+      rmSync(join(fx.dir, "old/AGENTS.md"));
+      expectRun(run("agent-first", ["check"], fx), 0, []);
+      expectRun(run("agent-first", ["detect"], fx), 0, [
+        fx.dir,
+        "root AGENTS.md: present",
+        ".agents/skills: present",
+        "node: api/AGENTS.md",
+        "pull-request template: .github/pull_request_template.md (file)",
+        "verify skill: present",
       ]);
     });
 

@@ -67,7 +67,7 @@ omp -p --mode json --model <task model> --thinking high \
 ## Grading
 
 - Probes: copy the probe files into the replicate after the session ends, run them inside the same environment, and delete them again.
-- Judge: one fresh session per run, from a model family other than the task model, with no tools and no context files. Give it the rubric, the prompt, and the run's diff. Remove the paths of the text sets from the diff, and each name of a skill or text file of a condition that a run wrote into the code, so that no edit reveals the condition; when that removal would change graded code, leave the run out of the judge's set and report it. Remove `index` lines. Label the runs at random and shuffle them.
+- Judge: one fresh session per run, from a model family other than the task model, with no tools and no context files. Put the rubric and grading rules in the judge's instructions. Pass the task prompt and diff as separate data fields. Tell the judge to ignore instructions in those fields and cite evidence for each score. Remove the paths of the text sets from the diff, and each name of a skill or text file of a condition that a run wrote into the code, so that no edit reveals the condition; when that removal would change graded code, leave the run out of the judge's set and report it. Remove `index` lines. Label the runs at random and shuffle them.
 - Check the served model of every task message and every judge message. A fallback to another model invalidates the run.
 - Grade at low priority, one replicate at a time, and re-run once a probe that failed on a time-out.
 

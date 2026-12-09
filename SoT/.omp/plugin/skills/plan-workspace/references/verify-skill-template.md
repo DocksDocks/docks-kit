@@ -44,7 +44,7 @@ Run these steps from the repository root. Run the Detect command right before st
 
 A plan step that runs these steps has the approval that the plan recorded for that step. That approval covers each write and each run. It does not answer a question about a missing fact, such as a start command or a test account.
 
-Right before each write of these steps, run the write gate with each path that the step writes. Write only when the gate prints nothing and exits 0. A gate that prints a line or exits with a status other than 0 blocks the write: report the line or the status, write nothing, and stop.
+Before each write, run the write gate with every destination. It refuses linked destinations and parent folders. Write only if it prints nothing and exits 0. Otherwise report the line or status and stop.
 
 ```bash
 docks-kit agent-docs verify-skill write-gate <path>...
