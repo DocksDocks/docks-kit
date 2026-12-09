@@ -125,6 +125,11 @@ export class AgentDocsFiles extends Context.Service<
     readonly isSymlink: (file: string) => Effect.Effect<boolean>;
     /** True when an entry is at `file`, a dangling symlink included (`test -e || test -L`). */
     readonly entryExists: (file: string) => Effect.Effect<boolean>;
+    /**
+     * True when `file` and `other` name one directory entry: lstat, which does not follow a symlink, gives both the
+     * same device and inode. False when either has no entry or cannot be read.
+     */
+    readonly sameEntry: (file: string, other: string) => Effect.Effect<boolean>;
     /** `fs.existsSync`, which follows symlinks. */
     readonly exists: (file: string) => Effect.Effect<boolean>;
     /** The entries of a folder, through a symlink too, in the order of the system. */
@@ -162,6 +167,20 @@ export class AgentDocsFiles extends Context.Service<
             }
           }),
         entryExists: (file) => Effect.sync(() => succeeds(() => fs.lstatSync(file))),
+        sameEntry: (file, other) =>
+          Effect.sync(() => {
+            try {
+              // bigint keeps device and inode numbers above 2^53 exact.
+              const options = { bigint: true, throwIfNoEntry: false } as const;
+              const one = fs.lstatSync(file, options);
+              const two = fs.lstatSync(other, options);
+              return (
+                one !== undefined && two !== undefined && one.dev === two.dev && one.ino === two.ino
+              );
+            } catch {
+              return false;
+            }
+          }),
         exists: (file) => Effect.sync(() => fs.existsSync(file)),
         readFolder: (folder) =>
           fileOperation(() =>

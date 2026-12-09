@@ -16,7 +16,7 @@
   check that would catch its class.
 - The `accessibility` skill turns on the jsx-a11y lint rules and axe-core before a review by hand.
 
-## 2026-12-08 - docks-kit 0.34.0: The setup skill replaces skill-agent-pipeline and claude-md-migration, and kit text keeps only judgment rules
+## 2026-12-08 - docks-kit 0.34.0: Setup audits agent text and replaces two legacy skills
 
 ### Added
 
@@ -28,13 +28,15 @@
 
 ### Changed
 
-- `agent-first-setup` moves the judgment rules of a legacy `CLAUDE.md` into `AGENTS.md` itself. `context-tree`
-  writes a node only for judgment rules, `write-skill` and `skill-maintenance` run the claim gate, and
-  `plan-workspace` routes plan work from the root Plans section and creates no `docs/AGENTS.md` for routing alone.
+- `agent-first-setup` proposes legacy context migration and `.claude/` cleanup. The user applies both.
+  `context-tree` writes nodes only for judgment rules. `plan-workspace` routes plan work from the root
+  Plans section without creating a `docs/AGENTS.md` just for routing.
 - `docks-kit agent-docs agent-first check` no longer asks for a stale-tolerance line in an `AGENTS.md` (C5), and its
   C3 lines point to `agent-first-setup`.
-- The kit skills, the review agents, and the `docks-kit docs` topics lose restated and historical prose, and the
-  global `AGENTS.md` states the grant rules as invariants.
+- The agent-docs check uses live context nodes and the rendered routing table. The verify-skill write
+  gate refuses linked parent folders. Ambiguous diagnostic paths are quoted as JSON strings.
+- The kit skills, except the `code-reviewer` and `plan-reviewer` skills, and the `docks-kit docs` topics lose
+  restated and historical prose, and the global `AGENTS.md` states the grant rules as invariants.
 
 ### Removed
 

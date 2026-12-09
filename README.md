@@ -57,10 +57,11 @@ the native Bun checker without Effect diagnostics. For the editor, use
 
 ### Pull request checks
 
-CI runs on request. Open a draft pull request; a maintainer marks it ready
-(`gh pr ready <pr>`) to request **Full CI**. `AGENTS.md` (Landing changes)
-and [Re-runs of failed jobs](SoT/.omp/plugin/skills/ci-speed/references/github-actions.md#re-runs-of-failed-jobs)
-hold the rules. For local feedback, run `bun run test:changed origin/main` or
+CI runs on request. Open a draft pull request. After reviewing the exact head
+and base under `AGENTS.md` (Landing changes), a maintainer marks it ready
+(`gh pr ready <pr>`) to request **Full CI**. See the
+[re-run rules](SoT/.omp/plugin/skills/ci-speed/references/github-actions.md#re-runs-of-failed-jobs)
+for failed jobs. For local feedback, run `bun run test:changed origin/main` or
 `bun run test:since`; neither replaces the full gate.
 
 ### Key flags (`docks-kit sync`)

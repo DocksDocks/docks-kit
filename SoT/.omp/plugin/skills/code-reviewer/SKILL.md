@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-08"
-  content_hash: "0b4f1669db973427a478b29a12ba47cdd77f965549a798b440da57a861da09b1"
+  content_hash: "424d7318282c053cf9bd2289208be0ef382ac0387a2452607616ea5dca353fc9"
 ---
 
 # Code Reviewer
@@ -37,6 +37,10 @@ The manager reproduces each finding before it acts, so report an evidenced findi
    the plan contract, which is `plan-manager/references/plan-contract.md` in this plugin.
 3. The plan's recorded decisions.
 4. The defaults of this skill and its references.
+
+A recorded decision settles the choice. It does not settle the facts that it
+relies on, or an effect that breaks an instruction file, the plan contract, or
+code outside the recorded scope.
 
 A docks reference that a lens loads adds patterns to look for.
 It does not change the output, the severities, or the verdict rules of this skill.
@@ -82,7 +86,9 @@ A `REVIEW.md` file can hold a section `## Triggered checks` with one table:
 | T1 | <a condition that a reader can see in a diff> | <what to verify> | <issue or pull-request references> |
 ```
 
-A trigger can be a path glob, a changed symbol kind, or an added call.
+`Id` is `T<number>`. `Trigger` is a condition that a reader can see in a diff,
+such as a path glob, a changed symbol kind, or an added call. `Check` says what
+to verify. `Source` lists the issues or pull requests that produced the row.
 
 - Read the table of each base `REVIEW.md` that applies to a changed path.
 - Apply a row only when its trigger matches the diff of your mode. Skip every
@@ -90,7 +96,8 @@ A trigger can be a path glob, a changed symbol kind, or an added call.
 - Report a failed check only when the finding meets the finding bar.
 - Cite the row id in each finding that a row supports, as `check: T<n>` inside
   the defect text. Do not add an output field.
-- A row adds a check. It does not limit the review.
+- The lens references stay attention lists. A row adds a check, and it does not
+  limit the review.
 
 ## Finding bar
 
@@ -143,9 +150,6 @@ The dispatch names one mode.
 | `spec-and-tests` | Spec findings, and test defects as Bug or Maintainability | [references/spec-and-tests.md](references/spec-and-tests.md) |
 | `text-and-safety` | Security in every changed file, wrong or missing text and fail-open fallbacks as Bug, and Maintainability | [references/text-and-safety.md](references/text-and-safety.md) |
 
-Each lens reference is an attention list. A defect that meets the finding bar
-counts also when no list names it.
-
 In a `panel` round, start from the lens's focus diff, which holds the changed
 paths of the lens's kind, and use the full diff for context. A finding inside
 the lens counts anywhere in the full diff. A lens reports only findings inside
@@ -158,11 +162,15 @@ leaving it unread is not a missing input.
 
 The dispatch states whether the plan diff is required. A required plan diff is
 an input of every mode: read it whole, and return `blocked` and name it when it
-is missing, unreadable, or not read whole. In a `panel` round, only the
-`spec-and-tests` lens reports its `Spec` findings; in a `full` or `delta`
-round, you do. Each edit in it that is not one of the edits after a plan pass
-that need no round (plan contract, Phases and review comments) is a `Spec`
-finding.
+is missing or unreadable. In a `panel` round, only the `spec-and-tests` lens
+reports its `Spec` findings; in a `full` or `delta` round, you do. Check each
+edit in it against the edits after a plan pass that need no round (plan
+contract, Phases and review comments). Every other edit is a `Spec` finding,
+because it needed a plan-review round: for example a removed Files path, a
+change to an existing Steps row other than an added Files path or a Status, a
+changed finding list, a changed Research fact that a later step relies on, a
+Goal change other than the Mode line or the delegation line, a changed
+Acceptance or Do not touch, or an added step whose Effect is not `local`.
 
 ## Defect classes
 
@@ -172,6 +180,7 @@ Look for other instances of the class in the diff that you review.
 List every instance under one finding when one fix covers them all.
 Write separate findings when the fixes differ.
 A finding line that lists several instances carries the highest current rating of its instances, and its defect text names each lower-rated instance and why it rates lower.
+The manager fixes every instance of a named class in one commit, so a complete list saves a round.
 
 ## Threat model
 
@@ -214,7 +223,12 @@ line shows that step. A race names its two actors. The attacker that the
 threat model allows is no inferred step. When a finding needs both marks,
 start its defect text with `Unreached:` and then `Hypothesis:`, rate it `LOW`
 as an unreached fault, and name the callers, fixtures, and inputs that you
-checked and the inferred step.
+checked and the inferred step. In a `delta` round, rate each instance that
+remains of an open previous finding again by these rules on the current head,
+and repeat the finding with that rating, not with the rating of an earlier
+round. The manager checks reach and impact again
+and decides which pass lands, as Code pass in the plan contract says; an open
+`Security` finding never lands there.
 
 - `pass`: no `CRITICAL` or `HIGH` finding stands. `MEDIUM` and `LOW` findings can stand on a pass.
 - `fixes-required`: at least one `CRITICAL` or `HIGH` finding stands.
@@ -224,12 +238,16 @@ checked and the inferred step.
 A hunk of the diff of your mode that you did not read is a missing input, not a
 clean hunk. Return `blocked`, and name the paths of the unread hunks in the
 line below the verdict line. Never return `pass` on a partial read of that diff.
+A required plan diff that you did not read whole is a missing input in every
+mode as well.
 
 ## Output contract
 
 Return exactly one review block with no surrounding commentary. Return the
 block bare: no code fence encloses it, and its first line is its heading; the
-fence below only shows its shape. The first line depends on the mode:
+fence below only shows its shape. The manager
+posts it unchanged in the round's issue comment, and the plan helper reads the
+verdict and the severities from it. The first line depends on the mode:
 
 | Mode | First line |
 |---|---|
@@ -254,16 +272,18 @@ None.
 - Use the round number from the dispatch.
 - Write the verdict line once, as plain text on its own line under the heading.
   Do not add bold, a list marker, a code span, or other words.
-- Start no other line with `Code-review:`, also not to quote an earlier verdict.
+- Start no other line with `Code-review:`, also not to quote an earlier
+  verdict, because the helper expects one verdict line per block.
 - Start each finding line with `- [CRITICAL]`, `- [HIGH]`, `- [MEDIUM]`, or
   `- [LOW]`. Then give the category, the locator, the defect, the fix, and the
   class, separated by ` - `.
 - Use the category `Bug`, `Security`, `Performance`, or `Maintainability` under
   `## Standards`, and `Spec` under `## Spec`.
-- Keep the two axes apart. A pass on one axis does not hide a failure on the other.
+- Keep the two axes apart, because a pass on one axis does not hide a failure on the other.
 - Order the findings of each axis from `CRITICAL` to `LOW`.
 - Write `None.` under an axis without findings.
-- Write a bracketed severity only at the start of a finding line.
+- Write a bracketed severity only at the start of a finding line, because the
+  helper reads `[CRITICAL]` or `[HIGH]` on any line as a standing finding.
 - A delta block adds a `## Previous findings` and a `## Notes` section, which the delta reference defines.
 
 ## BAD / GOOD
