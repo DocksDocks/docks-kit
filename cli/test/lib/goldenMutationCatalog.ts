@@ -61,7 +61,7 @@ export const MATRIX: Array<MutationMatrixCase> = [
     cmd: ["sync"],
     stubs: {
       omp: `if (args[0] === "--version") {
-  console.log("omp/19.4.5")
+  console.log("omp/19.4.9")
 } else if (args[0] === "plugin" && args[1] === "list") {
   console.log('{"npm":[],"marketplace":[]}')
 } else {
