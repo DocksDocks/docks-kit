@@ -4,8 +4,8 @@ description: Use when reviewing code for bugs, security vulnerabilities (OWASP T
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "945ecb623d5ef4034736875e0f0057c813ddf4c4eb8aacc5ab3155d9d297626d"
+  updated: "2026-12-09"
+  content_hash: "46a97a486309cab8015cdd887e70d4352e7d734254342850952e2d5c36e8db6e"
 ---
 
 # Code Review
@@ -66,7 +66,9 @@ oid=$(docks-kit plan base-blob "$base" "<path>") && git cat-file blob "$oid"
 
 **Triggered checks:** a `REVIEW.md` can hold a section `## Triggered checks` with one table, `| Id | Trigger | Check | Source |`. `Id` is `T<number>`. `Trigger` is a condition that a reader can see in a diff, such as a path glob, a changed symbol kind, or an added call. `Check` says what to verify. `Source` lists the issues or pull requests that produced the row. Apply only the rows whose trigger matches the diff. Cite the row id in each finding that a row supports, as `check: T<n>` in the finding text. A row adds a check; the buckets and the evidence rules still apply.
 
-Confirm the stack: `package.json` / `pyproject.toml` / `go.mod` / `Cargo.toml` / `*.csproj` give the language, framework, and test runner. Read the project's check scripts so you know its quality bar. Run its lint, type, and test commands on the target before you read it. Report their failures as tool output, and do not derive them again as findings. The vocabulary changes the review: Go nullability ≠ TypeScript nullability ≠ Rust borrow-checker rules.
+Read the project manifest and its check commands. Run the checks of the target only on a revision that you trust. Inspect the changed check commands and the code they run before trusting them. Do not infer trust from the pull request author or branch name.
+
+Otherwise, read trusted CI results for that exact revision. If none are available, ask for an isolated environment without credentials or writable host paths. If you cannot run the checks there, report that limit and continue read-only. Report check failures as tool output, not as review findings.
 
 ### Step 2: Read the target with multiple search passes
 

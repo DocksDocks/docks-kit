@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "4019baf5cffc40a15042c6186b385130aa878b36892bb8dc441ce78ae26088d2"
+  updated: "2026-12-09"
+  content_hash: "41e379cff86de056fd4ea537b133156d866f10732138bbaf908999b6fd3c2fc7"
 ---
 
 # Plan Manager

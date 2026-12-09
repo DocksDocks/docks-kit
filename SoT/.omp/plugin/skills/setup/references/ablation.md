@@ -87,7 +87,7 @@ Report which text files each condition opened. The files in `context.md`, and th
 
 ## Decision
 
-Take the median score of each condition over all its valid runs. Apply the pre-registered rule to each pair: A against B for the generic set, B against C for the domain set. Report means, per-task medians, cost, tokens, time, and the runs that hit a cap. Turn each failure mode that repeats across runs into a check, not into prose.
+Take the median score of each condition over its valid runs. In the full design, apply the pre-registered rule to A against B for the generic set and B against C for the domain set. In a screen, compare A against C only. Report means, per-task medians, cost, tokens, time, and the runs that hit a cap. Turn each failure mode that repeats across runs into a check, not into prose.
 
 ## Known limits
 

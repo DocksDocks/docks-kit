@@ -626,6 +626,8 @@ repository (lint, format, and types) and the tests of the files that the repair
 changed. Dispatch no reviewer while one of them fails. Record each result in
 Verification Results, as Repairs item 4 says. Run the checks before the stop
 checks below, so that a file that a check writes does not stop the round.
+If an edit or base update changes the checked candidate, run them again on the
+new head before the dispatch.
 
 Before each code-review round, commit the candidate on the linked branch. That
 commit is the round's reviewed head, and the round's inputs are its bytes:
