@@ -13,11 +13,11 @@ import { p } from "./exec";
 import { pathExists } from "./fileText";
 
 /**
- * Append-only. Never edit or reorder a shipped entry. A release that changes the
- * schema appends one SQL string. cache_entry may be dropped and recreated
- * because every row can be refetched.
+ * Append-only: a release that changes the schema appends one SQL string.
+ * `kitDb.test.ts` pins each shipped entry. cache_entry may be dropped and
+ * recreated because every row can be refetched.
  */
-const MIGRATIONS: ReadonlyArray<string> = [
+export const MIGRATIONS: ReadonlyArray<string> = [
   // harness_selection has had no use since 0.24.0, and omp_session has had
   // no use since 0.32.0, which removed the free-model launcher. They stay only
   // to keep schema 1, which older kits still open; nothing reads or writes them.

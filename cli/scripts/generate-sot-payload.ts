@@ -236,10 +236,13 @@ function writeGenerated(root: string): void {
 interface CliOptions {
   readonly check: boolean;
   readonly root: string;
+  /** True when `--source-root` chose the root, so the repair hint must keep that option. */
+  readonly customRoot: boolean;
 }
 
 function parseCli(argv: ReadonlyArray<string>): CliOptions {
   let check = false;
+  let customRoot = false;
   let root = resolve(import.meta.dirname, "..", "..");
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -248,12 +251,13 @@ function parseCli(argv: ReadonlyArray<string>): CliOptions {
       const value = argv[index + 1];
       if (value === undefined) throw new Error("--source-root requires a path");
       root = resolve(value);
+      customRoot = true;
       index += 1;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  return { check, root };
+  return { check, root, customRoot };
 }
 
 function main(argv: ReadonlyArray<string>): number {
@@ -263,7 +267,13 @@ function main(argv: ReadonlyArray<string>): number {
     return 0;
   }
   const stale = staleGeneratedPaths(options.root);
-  for (const path of stale) console.error(`generated payload is stale: ${path}`);
+  // The hint names no path, so no root path gets into a command line that the user copies.
+  const repair = options.customRoot
+    ? "run bun cli/scripts/generate-sot-payload.ts with the same --source-root and without --check"
+    : "run bun cli/scripts/generate-sot-payload.ts";
+  for (const path of stale) {
+    console.error(`generated payload is stale: ${path}; ${repair}`);
+  }
   return stale.length === 0 ? 0 : 1;
 }
 

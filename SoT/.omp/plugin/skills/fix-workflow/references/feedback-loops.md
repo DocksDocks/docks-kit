@@ -1,8 +1,6 @@
 # Feedback Loops — The Real Skill
 
-Deep reference for the Step 0 trigger in the parent `SKILL.md`. If you have a tight pass/fail signal for the bug — one that goes red on *this* bug — you will find the cause. Everything else — bisection, hypothesis testing, instrumentation, careful reading — just consumes that signal. No loop, no fix; staring at code without a loop is theatre.
-
-This file owes a debt to Matt Pocock's `diagnosing-bugs` skill (formerly `diagnose`; `github.com/mattpocock/skills`, MIT) — the framing is his; the ranked menu and gotchas are adapted to docks conventions.
+Deep reference for the Step 0 constraint in the parent `SKILL.md`. With a tight pass/fail signal that goes red on *this* bug, you will find the cause. Bisection, hypothesis tests, instrumentation, and careful reading all consume that signal. No loop, no fix.
 
 ## Contents
 
@@ -113,12 +111,8 @@ Do **not** proceed to hypothesise without a loop. Generating hypotheses against 
 - **`[DEBUG-prefix]` tagging is load-bearing for cleanup.** Untagged debug logs survive into production. A grep for your prefix at Step 6's final verification sweep is one command; reading the diff line-by-line is not.
 - **The "correct seam" for the regression test isn't always where the bug surfaced.** If the bug needs 3 callers in sequence, a unit test on the 3rd caller is false confidence. If no correct seam exists, that's itself a finding — flag it for the `refactor` skill (see `solid/references/depth-and-seams.md`).
 - **Performance loops measure what they measure.** A 1% regression on a hot path matters; a 50% regression on cold init at boot may not. Baseline the right scenario.
-- **Loop construction time is fix-completion time.** A 20-min investment in a 2-sec deterministic loop beats a 2-min investment in a 90-sec flaky one — the difference compounds across every iteration of the fix.
 - **Stop and re-Read changed files between iterations of the loop.** If the loop is 90s and the file is 200 lines, you'll forget what you changed by the time it finishes; re-Read before reasoning.
 
 ## References
 
-- Parent: `fix-workflow/SKILL.md` — Step 0 (this constraint) and Step 2 (Reproduce, which consumes the loop you build here).
 - Companion: `tests` (`references/test-first.md`) — the regression test you write at Step 2 (Reproduce) follows the same red-green-refactor discipline.
-- Companion: `solid/references/depth-and-seams.md` — when "no correct seam exists" is the finding, that's an architecture signal.
-- Source attribution: framing from Matt Pocock's `diagnosing-bugs` skill (formerly `diagnose`; MIT, `https://github.com/mattpocock/skills/blob/main/skills/engineering/diagnosing-bugs/SKILL.md`). The original text of this file was adapted from the `diagnose` version pinned at `https://github.com/mattpocock/skills/blob/694fa30311e02c2639942308513555e61ee84a6f/skills/engineering/diagnose/SKILL.md`; the Redact rule, the exit check, and Minimise come from the current `diagnosing-bugs`.

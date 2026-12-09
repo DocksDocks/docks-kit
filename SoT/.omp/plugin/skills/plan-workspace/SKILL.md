@@ -4,8 +4,8 @@ description: "Use when bootstrapping, migrating, auditing, or explicitly refresh
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "279949c42ad4dbe8564a3ef2fbaefb45ec65a9a3d30326a6a85b46bdce6b5c42"
+  updated: "2026-12-09"
+  content_hash: "e64c8e7850bb077780774568695b2f459a645e55eadf5d4e7486280c4da27def"
 ---
 
 # Plans Workspace
@@ -42,19 +42,16 @@ unavailable.
 ## Classify
 
 Inspect the standard, routing nodes, root Plans section, pull-request template,
-and project `verify` skill. The `docks-kit agent-docs` command of the kit CLI
-checks the template and the skill. It needs docks-kit 0.26.0 or later;
-`docks-kit update` installs it. Detect the template with
-`docks-kit agent-docs pr-template detect`; its lines are described in
-[`references/pull-request-template.md`](references/pull-request-template.md).
-A missing or unusable template is a report item, not drift: name each
-`unusable` line. A detection error is not a missing template: report the error.
-Detect the skill from the repository root with
-`docks-kit agent-docs verify-skill detect`; its lines are described in
-[`references/verify-skill-template.md`](references/verify-skill-template.md).
-A missing skill and a `verify unverified:` line are report items, not drift.
-Report an `ERROR` line as a failed check.
-Use generated scaffolding outside frozen history to recognize legacy workspaces.
+and project `verify` skill. Detect the template with
+`docks-kit agent-docs pr-template detect`, and the skill from the repository
+root with `docks-kit agent-docs verify-skill detect`.
+[`references/pull-request-template.md`](references/pull-request-template.md)
+and [`references/verify-skill-template.md`](references/verify-skill-template.md)
+describe their lines. A missing or unusable template, a missing skill, and a
+`verify unverified:` line are report items, not drift: name each `unusable`
+line. Report an `ERROR` line as a failed check, not as a missing template or
+skill. Use generated scaffolding outside frozen history to recognize legacy
+workspaces.
 
 | Class | Evidence | Action |
 |---|---|---|
@@ -71,12 +68,10 @@ Do not create a queue. Existing project queues remain outside this lifecycle.
 A legacy `docs/CLAUDE.md` is a second home for instructions. If it holds only
 `@AGENTS.md`, it is redundant generated scaffolding: report it and propose its
 removal. If it holds other content, report it as AMBIGUOUS_CUSTOM and leave it
-in place. omp keeps one project context file for each folder depth, and
-`AGENTS.md` comes first, so omp ignores a `CLAUDE.md` next to an `AGENTS.md`.
-A `.claude/CLAUDE.md` replaces the `AGENTS.md` of the folder where a session
-starts, so the routing this skill writes would not load there. omp does not
-load a `CLAUDE.local.md`. Report each root `CLAUDE.md`, `.claude/CLAUDE.md`,
-and `CLAUDE.local.md`; do not remove it here.
+in place. omp ignores a `CLAUDE.md` next to an `AGENTS.md`, a
+`.claude/CLAUDE.md` hides the `AGENTS.md` of its folder, and omp does not load
+a `CLAUDE.local.md`. Report each root `CLAUDE.md`, `.claude/CLAUDE.md`, and
+`CLAUDE.local.md`; do not remove it here.
 
 Before mutation, report each target, proposed action, and observed reason.
 For audit, that report is final.
@@ -87,33 +82,23 @@ For audit, that report is final.
 2. Copy the terminal fence from
    [`references/plan-md-template.md`](references/plan-md-template.md) into
    `docs/PLAN.md`. It is a short pointer to the canonical contract.
-3. Add routing to `docs/AGENTS.md` that tells agents to read `docs/PLAN.md`
-   before plan work. Preserve unrelated documentation rules. Never create
-   `docs/CLAUDE.md`; omp loads `docs/AGENTS.md` itself. Whether you
-   create `docs/AGENTS.md` or add routing to an existing one, make sure it
-   carries this line, and add it at the end if missing: "Pointers here name
-   concepts, not coordinates — if a path or symbol moved, trust the stated
-   purpose and re-locate it (grep the symbol) before acting." If the root
-   `AGENTS.md` has a node table, add a `docs/AGENTS.md` row to it.
+3. Route plan work from the root Plans section of step 4; it names
+   `docs/PLAN.md`. Do not create `docs/AGENTS.md` for routing alone. Keep an
+   existing `docs/AGENTS.md` with its unrelated rules, and never create
+   `docs/CLAUDE.md`.
 4. Add the root Plans section below without changing unrelated rules.
 5. Offer to create the pull-request template from
    [`references/pull-request-template.md`](references/pull-request-template.md).
-   Run its detection first. When it prints a usable template, make no change.
-   When it prints an `ERROR` line, report the error and write nothing. Only on
-   `pull-request template: none`, fill in the check command that the root
+   Run its detection first. Offer the template only on
+   `pull-request template: none`: fill in the check command that the root
    instruction file names, print the draft with each `unusable` line, and ask.
-   When the user accepts, run its write gate
-   (`docks-kit agent-docs pr-template gate`), and write
-   `.github/pull_request_template.md` only on `target free`. On
-   `target occupied`, report the entry that occupies the path and write
-   nothing; the user resolves it. Never write through a symlink.
+   When the user accepts, write `.github/pull_request_template.md` only as its
+   write gate (`docks-kit agent-docs pr-template gate`) allows. Never write
+   through a symlink.
 6. Offer to create the project `verify` skill from
    [`references/verify-skill-template.md`](references/verify-skill-template.md).
    `plan-manager` runs the end-to-end Acceptance rows of a plan through its
-   flows. Run its Create or re-verify section, which runs
-   `docks-kit agent-docs verify-skill detect` first. That section
-   changes nothing on a verified skill, asks before each write, and writes
-   nothing when the repository has no runnable surface.
+   flows. Run its Create or re-verify section.
 
 ## Migrate or refresh
 
@@ -137,8 +122,7 @@ Migration and refresh delete a legacy `docs/CLAUDE.md` only when it holds only
 ```markdown
 ## Plans
 
-Read `docs/PLAN.md` before plan work; `docs/AGENTS.md` holds the docs-folder
-rules. The installed docks-kit kit plugin's
+Read `docs/PLAN.md` before plan work. The installed docks-kit kit plugin's
 `plan-manager/references/plan-contract.md` is the canonical contract.
 Use `plan-workspace` for setup, main-context `plan-manager` for the six phases,
 and read-only `plan-reviewer` and `code-reviewer` wrappers for review.
@@ -160,10 +144,8 @@ Run these checks from the repository root. Each must print the expected result:
 
 ```bash
 test -s docs/PLAN.md && echo "PLAN.md present"
-grep -n 'docs/PLAN.md' docs/AGENTS.md          # docs routing
-grep -n 'docs/AGENTS.md' AGENTS.md             # root routes to the docs node
+grep -n 'docs/PLAN.md' AGENTS.md               # root routes to the plan pointer
 grep -n '^## Plans' AGENTS.md                  # root Plans section
-grep -c 'Pointers here name concepts' docs/AGENTS.md   # 1 or more
 find . \( -name .git -o -name node_modules -o -path ./docs/plans/finished \) -prune -o \( -name CLAUDE.md -o -name CLAUDE.local.md \) -print   # no output
 ```
 

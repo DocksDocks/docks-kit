@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-08"
-  content_hash: "a8824c1edb877ff157cad034cc6565b9f955f25ed89371c0b695da9cd3aec3e1"
+  content_hash: "1367f29fc10bcc992c44d86706615aa72f2180db4c8a5851d713b06fc196f640"
 ---
 
 # Plan Manager
@@ -46,17 +46,11 @@ of that section holds.
 ## Resolve the helper
 
 The helper is the `docks-kit plan` command of the kit CLI. Run it as
-`docks-kit plan <command>` from the target repository root. It needs docks-kit
-0.33.34 or later, whose `review-inputs` and `round-comment` commands build and
-post each review round and whose `record` command posts each record comment,
-and Git 2.45 or later, the first Git that can turn off
-lazy fetches: before the first write of a run, run `docks-kit --version` and
-`git --version`. When docks-kit is older than 0.33.34, stop and tell the user to
-run `docks-kit update`; when Git is older than 2.45, stop and tell the user to
-upgrade Git. These checks cover every plan of the run. Use one launcher for the
-whole run, as the contract's Helper commands and output says. Never copy a
-helper into the project or recreate it when the command is unavailable. Use the
-contract's command and refusal lists for arguments and recovery.
+`docks-kit plan <command>` from the target repository root. Before the first
+write of a run, run the version checks and pick the one launcher of the
+contract's Helper commands and output. Never copy a helper into the project or
+recreate it when the command is unavailable. Take the arguments from the
+contract's command table. Each refusal names its recovery.
 
 ## Six phases
 
@@ -194,8 +188,7 @@ set the round commits in the linked worktree. First check the default branch
 name: it passes the name rule of the contract's Branch check, does not start
 with `-`, and `git check-ref-format --branch "<default>"` exits 0 and prints
 it unchanged; otherwise stop and dispatch nothing. Run this block, and each run
-of the base-instructions block below, with `GIT_NO_REPLACE_OBJECTS=1` exported,
-so that every shell read takes the commits and files that the helpers read:
+of the base-instructions block below, with `GIT_NO_REPLACE_OBJECTS=1` exported:
 
 ```bash
 export GIT_NO_REPLACE_OBJECTS=1
@@ -206,12 +199,11 @@ tip=$(git rev-parse --verify "refs/remotes/origin/<default>") && head=$(git rev-
 base=$(git merge-base "$tip" "$head")
 ```
 
-The refspec updates that tracking ref even in a single-branch clone. When the
-fetch or `git rev-parse --verify` fails, stop and dispatch nothing. When
-`git merge-base --is-ancestor "$tip" HEAD` fails, update the branch from the
-default branch (merge it into the linked branch), commit, and set the commits
-again before the folder build. A code round reviews only committed bytes, as
-the contract's Code-review rounds says: every input comes from `$base`,
+When the fetch or `git rev-parse --verify` fails, stop and dispatch nothing.
+When `git merge-base --is-ancestor "$tip" HEAD` fails, update the branch from
+the default branch (merge it into the linked branch), commit, and set the
+commits again before the folder build. A code round reviews only committed
+bytes, as the contract's Code-review rounds says: every input comes from `$base`,
 `$head`, and `$prev`, never from the working tree. The
 base-instructions block below and `docks-kit plan review-inputs` take the same
 three variables. Right before the dispatch, read
@@ -238,37 +230,21 @@ marked=$(leading_bom) && [ -z "$marked" ] ||
   { echo "review inputs: a read failed, or a committed .gitattributes starts with a byte order mark: $marked" >&2; false; }
 ```
 
-Git strips the mark at the start of a `.gitattributes` file of the checkout but
-not of a committed one, which the patches read (`--attr-source`), so its first
-rule would differ. When the check fails, dispatch nothing: remove the mark,
-commit, and set the commits again, or repair the failed read.
+When the check fails, dispatch nothing: remove the mark, commit, and set the
+commits again, or repair the failed read.
 
-Build the base-instructions folder for every round too. It holds
-the merge-base copy of each `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` at the
-root and in each parent folder of a changed path. The changed paths are the
-paths of the full diff and, in a later round, also the paths of the delta diff.
-A file that the branch added and a repair then deleted is in the delta diff
-only. Set `prev` to the head of the record of the previous round's trusted
-round comment, read by the one rule of the contract's Code-review rounds:
-count the standalone `Reviewed head:` candidates outside Markdown containers
-(no fence, no `>` line, no lazy continuation of a quote) in the whole comment
-first; exactly one candidate is a record, and only when it is the footer at
-the end of the review text, with the manager response heading as the boundary
-when the comment has one. Leave it empty in round 1, and also when no trusted
-round comment establishes the previous reviewed head, as when that comment has
-no candidate or two; then the round builds no delta diff, runs as a `full` or
-`panel` round, and keeps its round number. The
-`docks-kit plan base-blob` command reads each file. A symlink,
-also a folder link on the path, gives the text of its target in the merge-base
-tree, under the path of the link. A path is absent when it is missing or names a
-folder, or when a link on it has a target outside the tree or more than 40
-links away. The folder's `MANIFEST` lists each checked path as `copied <path>`
-or `absent <path>`. When git or the command fails, the block writes no
-`MANIFEST`, prints an error, and exits with a non-zero status. Then do not
-dispatch the round; a failed read is not an absent file. Each run of the block
-makes a new folder with `mktemp -d` and removes nothing. A failed run leaves a
-folder without `MANIFEST`, which Teardown's worktree removal clears, so name
-the `$inst` of the run that wrote `MANIFEST` in the dispatch:
+Build the base-instructions folder for every round too: the merge-base copy of
+each `AGENTS.md`, `CLAUDE.md`, and `REVIEW.md` above a changed path. Set `prev`
+to the head of the record of the previous round's trusted
+round comment, read by the one rule of the contract's Code-review rounds.
+Leave it empty in round 1, and also when no trusted round comment establishes
+the previous reviewed head; then the round builds no delta diff, runs as a
+`full` or `panel` round, and keeps its round number. The
+`docks-kit plan base-blob` command reads each file. When git or the command
+fails, the block writes no `MANIFEST`, prints an error, and exits with a
+non-zero status. Then do not dispatch the round; a failed read is not an absent
+file. Each run of the block makes a new folder with `mktemp -d` and removes
+nothing, so name the `$inst` of the run that wrote `MANIFEST` in the dispatch:
 
 ```bash
 prev="<previous-reviewed-head or empty>"
@@ -301,16 +277,9 @@ inst=$(mktemp -d "$scratch/code-review-<n>-round-<k>-base-instructions.XXXXXX") 
 
 Then run
 `docks-kit plan review-inputs <n> --repo <host>/<owner>/<repo> --kind code --round <k> --head "$head" --base "$base" --instructions "$inst"`,
-with `--prev "$prev"` when `prev` is set. It fetches nothing. It refuses, and
-you dispatch nothing, when HEAD is not `$head`, the merge base with
-`origin/<default>` is not `$base`, a given commit is not readable, the checkout
-holds an uncommitted or untracked file, the candidate holds a path or a tree
-that it does not support, or the latest plan pass has no stored export or a
-malformed `Reviewed export:` line. It writes the full, focus, and delta
-patches, the plan copy, `previous.md`, and the plan diff `plan.diff` from the
-export of the latest plan pass, written only when the plan copy differs from
-that export, into the inputs folder that it prints, and prints the line counts
-and the delta facts. Name the
+with `--prev "$prev"` when `prev` is set. It fetches nothing. When it refuses,
+dispatch nothing. It prints the inputs folder with the full, focus, and delta
+patches, the plan copy, `previous.md`, and the plan diff `plan.diff`. Name the
 base-instructions folder in every dispatch, because the reviewer reads
 instruction files only from it. A `panel`
 round gives each lens its focus diff, and a `delta` round gives its reviewer
@@ -341,12 +310,9 @@ prints one outcome. `refused` wrote nothing to the issue. Only on
 default branch when it moved, commit, set the commits again, and run the round
 again under the same number. On a block or a response that the grammar
 refuses, dispatch that reviewer again or correct the response. On any failed
-Comment check, stop as the contract's Comment check says: no sole assignee,
-`plan #<n> is owned by <login>`, an authorizing read that fails or disagrees
-with a page before it, or checks after that read that pass the publication
-window. `posted` names the comment. `unknown` means
-that the post may have landed: reconcile with the issue comments before any
-retry.
+Comment check, stop as the contract's Comment check says. `posted` names the
+comment. `unknown` means that the post may have landed: reconcile with the
+issue comments before any retry.
 Record the models of each round in the `Models` list of its manager response,
 from the runtime records that the contract names. While any round runs, do the
 practices Work during a round. Follow the practices Delegated work for each
@@ -380,8 +346,7 @@ When a repair changes a parser or a matcher, list its input forms, such as
 delimiters, white space, quotes, `--`, aliases, and nested fields, and test
 each form before the commit. Prefer a property test with generated inputs for
 those forms, for example with fast-check, Hypothesis, or proptest. Test
-round-trip and idempotency first. In recorded plans, more than half of the
-later code findings were faults in the repair of an earlier finding.
+round-trip and idempotency first.
 
 When a code reviewer returns `blocked` because it left hunks unread, dispatch it
 again as the contract's Code-review rounds says. Resolve unreadable input before

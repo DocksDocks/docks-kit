@@ -1,7 +1,7 @@
 # Workspace plan pointer
 
-Copy the terminal fenced block to `docs/PLAN.md` and route `docs/AGENTS.md` to
-it. Do not create `docs/CLAUDE.md`.
+Copy the terminal fenced block to `docs/PLAN.md`. The root Plans section routes
+to it. Do not create `docs/CLAUDE.md`.
 Do not copy the contract into a consuming repository. It stays at
 `skills/plan-manager/references/plan-contract.md` inside the
 installed docks-kit kit plugin (`docks-kit-omp`).

@@ -261,4 +261,4 @@ WCAG 2.2 Target Size (Minimum) (2.5.8, Level AA) requires targets to be at least
 
 ### Collision Rule
 
-If the extended hit area overlaps another interactive element, shrink the pseudo-element — but make it as large as possible without colliding. Two interactive elements should never have overlapping hit areas. If a target is smaller than 24×24 CSS px, verify that it satisfies WCAG 2.5.8 spacing or another exception; the 40×40px and 44×44px values are usability heuristics, not WCAG thresholds.
+If the extended hit area overlaps another interactive element, shrink the pseudo-element — but make it as large as possible without colliding. Two interactive elements should never have overlapping hit areas. If a target is smaller than 24×24 CSS px, verify that it satisfies WCAG 2.5.8 spacing or another exception.

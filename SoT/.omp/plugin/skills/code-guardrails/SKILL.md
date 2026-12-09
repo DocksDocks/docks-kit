@@ -4,18 +4,16 @@ description: "Use when setting up strict linter rules for TypeScript (oxlint, an
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-25"
-  content_hash: "cec6b1f71232adedc107594f3cf8f379ddf460ded8c4febd89733cf07fbf4f1b"
+  updated: "2026-12-08"
+  content_hash: "e34001d5fdc5111fbf8ece81a4ed39c676c3ea933193301529a2d5558c0c05ae"
 ---
 
 # Code Guardrails
 
-Agents often write the same raw value in many places, copy a value that another
-module already owns, or skip lint rules that would catch low-quality code. This
-skill does two jobs:
+This skill does two jobs:
 
 1. It adds strict linter rules to the project, so a tool rejects the problem on every run.
-2. It applies the rules that no linter can check: one mapped source for each value,
+2. It applies the rules that no linter can check: one owner for each value,
    constants built from other constants, test data, and data read from its owner.
 
 <constraint>
@@ -30,37 +28,33 @@ copy changes, the other copy does not, and the bug appears only at run time.
 
 <constraint>
 When the project has a lint config, change it only by adding rules. Do not loosen,
-remove, or reorder an existing rule, and do not change the linter or formatter the
-project chose. Report every rule you add.
+remove, or reorder an existing rule, and do not change the linter or formatter that
+the project chose. Report every rule you add.
 
-These steps need approval: the install of a missing linter with the project's package
-manager, and any other network step. A network step is any command that can reach the
-network: an install, a download, a package runner, a dependency resolve, a build or
-plugin that resolves packages, a remote config, or a remote lookup such as
+**Approval gate.** Ask the user with the omp `ask` tool before a network step, and
+do not run the step until the user approves. A network step is any command that can
+reach the network: an install, a download, a package runner, a dependency resolve, a
+build or plugin that resolves packages, a remote config, or a remote lookup such as
 `git ls-remote`. When you cannot tell that a command stays offline, treat it as a
-network step. Before such a step, ask the user with the omp `ask` tool.
-Do not install, download, or run the step until the user approves.
-An error, a cancel, or a timeout result is not approval: do not run the step,
-and end the turn. If `ask` is not available, put the question in your final
+network step. An error, a cancel, or a timeout result is not approval: do not run the
+step, and end the turn. If `ask` is not available, put the question in your final
 message and end the turn. An approval covers only the action that the user approved:
-an install approval installs the tool, and it does not create or change a config.
+an install approval does not create or change a config.
+
 To create or change a config, follow the Detect rules of the matching reference.
-Propose a first config only for the exact file that the Verify command loads: the linter
-that owns linting reads that file by its documented discovery, and the command passes no
-flag that skips or replaces it. When the project has no lint command, use the reference's
-standalone Verify command and the file that it loads. When you cannot establish which file
-the Verify command loads, or the reference gives no config for the linter that owns
-linting, report what you found and ask; do not propose a file. When you can propose a
-file, show the config and ask before you create it, as this gate says.
-For Python, follow the Detect rules of `references/python.md` instead.
-A silent dependency or tool change is a change the user did not approve.
+Propose a first config only for the exact file that the Verify command loads: the
+linter reads that file by its documented discovery, and the command passes no flag
+that skips or replaces it. When the project has no lint command, use the standalone
+Verify command of the reference. When you cannot establish that file, or the reference
+gives no config for the linter, report what you found and ask. Show the config and ask
+before you create it. For Python, the Detect rules of `references/python.md` replace
+this paragraph.
 
 **Verify rule.** Verify with the project's own lint command, unchanged: the same
 executable, version, arguments, working directory, and environment that the project
-or its CI uses. When that command is a network step under the rule above, or when you
-cannot tell, take the approval gate first, then run it unchanged. Never substitute
-another executable, version, config, or directory. When the command cannot run here,
-report that verification did not run.
+or its CI uses. When that command is a network step, or when you cannot tell, take the
+approval gate first. Never substitute another executable, version, config, or
+directory. When the command cannot run here, report that verification did not run.
 </constraint>
 
 <constraint>
@@ -68,8 +62,7 @@ Keep the raw-number lint rule on in test files. In tests, import production
 constants for inputs and configuration. When a test checks a constant or a value
 computed from constants, put the expected result in a named literal constant.
 An assertion such as `expect(MIB).toBe(BINARY_STEP * KIB)` repeats the code under test,
-so it passes even when the definition is wrong. A test-file exemption lets a copied
-limit such as `fileOfSize(10485761)` pass lint and drift from production.
+so it passes even when the definition is wrong.
 </constraint>
 
 ## When to use
@@ -191,14 +184,11 @@ Copied data is the same defect as a copied constant. Check these cases:
 
 ## Find scattered values
 
-Run these checks from the repository root. They read the files that git tracks
-and the new files that `.gitignore` does not exclude. They list each value that
-appears in 2 or more files. Each line gives the file count, the value, and each
-`file:line` location. Change `langs` to match the project languages. To skip a
-vendored or generated folder that git tracks, add a pathspec such as `':!vendor/'`.
-The commands turn off column output, color, and submodule recursion, and `-z` puts a
-NUL character after each file name, so git settings and a colon in a file name do not
-change the result. A file name that holds a newline breaks the 3-line framing and
+Run this block from the repository root. It reads the files that git tracks and the
+new files that `.gitignore` does not exclude. It lists each value that appears in 2 or
+more files, with the file count, the value, and each `file:line` location. Change
+`langs` to match the project languages. To skip a vendored or generated folder that
+git tracks, add a pathspec such as `':!vendor/'`. A file name that holds a newline
 gives wrong results; leave such a file out with a pathspec.
 
 ```bash
@@ -317,32 +307,16 @@ The checks match candidates on one line only. They count `'cache.key'` and
 with a later quote and hide a string, for example a Rust lifetime (`&'static`) or
 an apostrophe in a comment.
 
-When git grep exits with 1, no file matched, and the scan succeeds. A higher git grep
-status, any error output from git grep or `tr` (such as a file that git cannot read),
-or a failure of `tr`, `awk`, or `sort` means that the scan failed: the block prints an
-error, stops, and returns a nonzero status. Error output that is only a line break or a
-NUL byte counts too; the block shows each NUL byte as `?`. When the scan cannot read
-back all of its results, it prints "scan failed: cannot read the matches". Do not read
-the empty output of a failed scan as "no repeated values". The scan holds the matches in
-memory and writes no temporary file of its own, so a very large match stream uses more
-memory. `sort` can still use its own temporary files for a large input. Bash 5.0 and
-older also keep the script of the scan shell in a temporary file of their own.
+A failed scan prints a line that starts with `scan failed` and returns a nonzero
+status. Do not read the empty output of a failed scan as "no repeated values".
 
-The block runs no text that it reads, also when Git writes trace output into a file
-descriptor of the scan. It runs the scan in a new Bash in privileged mode, so the
-functions, variables, options, and debug hooks of your shell do not change what runs
-in that Bash, and `set -a` does not send the matches to other commands. A debug hook
-of your shell still runs before the line that starts that Bash. The system `env`
-(`/usr/bin/env`) starts that Bash without the exported variables that change how Bash
-starts and runs; the comment above the start line names them. The backslash in
-`\command` keeps an alias of your shell from replacing that word. A function named
-`command`, or a `command` builtin that `enable -n command` turned off, still changes
-that line, so remove such a function or turn the builtin on before you run the block.
-Your other exported variables reach that Bash, but the commands of the scan get only
-the environment variables that the comment above the environment list names. When a
-Git setting of your project lives in another environment variable, add that name to
-that list. The block needs `/usr/bin/env` with the `-u` option, and an `env` on `PATH`
-with the `-0` and `-u` options (GNU coreutils and macOS have both).
+Before you run the block, remove a shell function named `command`, and turn on a
+`command` builtin that `enable -n command` turned off: each one changes the start
+line. The commands of the scan get only the environment variables that the comment
+above `drop=()` names. When a Git setting of your project lives in another environment
+variable, add that name to that list. The block needs `/usr/bin/env` with the `-u`
+option, and an `env` on `PATH` with the `-0` and `-u` options (GNU coreutils and macOS
+have both).
 
 The output is a list of candidates, not a list of defects. The checks include test
 files, so they also find a production value copied into a test constant. Short
@@ -363,9 +337,9 @@ could be a limit, timeout, or size. Read each location in the output and decide:
 - Put each expected result in a named constant when the test checks a constant or
   a calculation, such as `EXPECTED_MAX_UPLOAD_BYTES = 10_485_760`. This is the only
   place a copied raw value is the correct choice, and the name says why it is there.
-- Keep the raw-number rule on in test files. Linters skip a literal that initializes
-  a named constant, so the rule still rejects inline values such as `10485761`.
-  SwiftLint always skips test code; for Swift tests, rely on the scan above.
+- Linters skip a literal that initializes a named constant, so the raw-number rule
+  still rejects inline values such as `10485761`. SwiftLint always skips test code;
+  for Swift tests, rely on the scan above.
 - Put shared fixtures and builders in one test-support module. Do not copy the same
   sample object into every test file.
 - Name a test value by its role: `validEmail`, `expiredToken`, not `data1`.
@@ -391,7 +365,6 @@ expect(() => upload(fileOfSize(MAX_UPLOAD_BYTES + 1))).toThrow();
 | Replace ESLint or Prettier with oxlint or oxfmt without a request | Add the rule to the tool the project uses; ask before a migration |
 | Name every literal, including `0` and `1` in loops | Name values that carry a meaning only |
 | Assume Rust and Bash linters catch raw values | They have no such rule; run "Find scattered values" |
-| Turn off the raw-number rule for test files | Keep it on; name expected literals as constants |
 
 ## Report
 
@@ -408,8 +381,7 @@ Then list the tools you did not install and the questions for the user.
 
 ## Verification
 
-- After lint setup, verify as the verify rule says. The lint command must
-  pass with the new rules.
+- After lint setup, the lint command passes with the new rules (see the verify rule).
 - After value mapping, run the two checks in "Find scattered values" again. Each
   remaining repeated value must have a reason in the report.
 - Run the project tests. A moved constant must not change behavior.

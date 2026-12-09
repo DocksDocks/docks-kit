@@ -28,7 +28,6 @@ function closeOverlay() {
 }
 ```
 
-`inert` is Baseline (verify: https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Global_attributes/inert).
 Only fall back to a keydown Tab-wrap when you cannot mark siblings inert:
 
 ```js

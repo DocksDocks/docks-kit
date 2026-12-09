@@ -8,7 +8,7 @@ import { AgentDocsServicesLive } from "../agentDocs/services";
 // given, and each helper refuses an unknown argument with its own usage line.
 const args: Argument.Argument<ReadonlyArray<string>> = Argument.String("args").pipe(
   Argument.withDescription(
-    "pr-template detect|gate, verify-skill detect|write-gate <path>...|entry-gate, agent-first detect|check|convert-agent <path>, bridge-check audit|verify [--expect <path>]...",
+    "pr-template detect|gate, verify-skill detect|write-gate <path>...|entry-gate, agent-first detect|check|convert-agent <path>",
   ),
   Argument.variadic(),
 );
@@ -24,6 +24,6 @@ export const agentDocsCommand = Command.make("agent-docs", { args }, (config) =>
   ),
 ).pipe(
   Command.withDescription(
-    "Agent-doc checks of the agent-first-setup, claude-md-migration, and plan-workspace skills: pull-request templates, the verify skill, the agent-first check, and the CLAUDE.md bridge check.",
+    "Agent-doc checks of the agent-first-setup and plan-workspace skills: pull-request templates, the verify skill, and the agent-first check.",
   ),
 );

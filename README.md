@@ -43,7 +43,7 @@ docks-kit --ultrafast                           toggle omp ultrafast mode for Op
 docks-kit toolchain [check|ensure <tool>|outdated]  verified-version floors for external tools
 docks-kit scratch new|remove                    agent temporary files and directories
 docks-kit tidy [--apply] [--report]             remove safe agent leftovers
-docks-kit docs [topic]                          self-documentation (9 topics)
+docks-kit docs [topic]                          self-documentation topics
 --help --version --wizard --completions    built-in
 ```
 
@@ -57,41 +57,12 @@ the native Bun checker without Effect diagnostics. For the editor, use
 
 ### Pull request checks
 
-CI runs on request, not when a pull request opens, receives a push, or merges.
-Open a draft pull request. Update it against `main`, then review that exact
-candidate, including changes to workflows and commands they run. A maintainer
-requests **Full CI** by marking the draft ready (`gh pr ready <pr>`).
-If the head or base changes, or the run fails, convert the PR back to draft
-(`gh pr ready <pr> --undo`). Repeat the update, review and request. A failed or
-timed-out step of the candidate and a failed `request` job always take this
-path. The one exception is a run whose failed jobs all got no runner, as
-GitHub's job record shows; **Full CI**, which checks out no code and only
-reads their failed results, does not count when a producer failed in the same
-attempt. Those jobs can run again on the
-same run while the head and base match the review. `AGENTS.md`
-(Landing changes) has the full rule. The eligibility evidence follows
-[Re-runs of failed jobs](SoT/.omp/plugin/skills/ci-speed/references/github-actions.md#re-runs-of-failed-jobs).
-After the run completes, save the attempt number and the `databaseId` of each
-job from `gh run view <run-id> --attempt <n> --json jobs`. Then re-run one job
-with `gh run rerun --job <databaseId>`, or several jobs with
-`gh run rerun <run-id> --failed`, which re-runs every failed job. A rejected
-request leaves the attempt number unchanged. Wait until a higher attempt
-finishes; when it left a leg out, re-run that leg with `--job` and its saved
-ID only when a complete job read of that attempt shows that every failed job
-still qualifies.
-A re-run carries forward the result of each job that it does not select from
-the previous attempt, and **Full CI** accepts only `success`. So verify that
-the triggering actor of every attempt has push access. **Re-run all jobs** runs
-every job again, `request` too, so it is slower.
-Merge only when GitHub accepts the successful required check for that candidate.
-The rule identifies GitHub Actions, not immutable workflow contents. A local
-pass or a targeted `probe.yml` run cannot authorize a merge.
-
-For local feedback, run `bun run test:changed origin/main` or `bun run test:since`.
-The latter reruns a test file when a file that it loaded in its recorded run
-is newer or was deleted, when it failed in its last run, or when it has no
-record yet; with no saved run, it runs the full suite. Neither replaces the
-full gate.
+CI runs on request. Open a draft pull request. After reviewing the exact head
+and base under `AGENTS.md` (Landing changes), a maintainer marks it ready
+(`gh pr ready <pr>`) to request **Full CI**. See the
+[re-run rules](SoT/.omp/plugin/skills/ci-speed/references/github-actions.md#re-runs-of-failed-jobs)
+for failed jobs. For local feedback, run `bun run test:changed origin/main` or
+`bun run test:since`; neither replaces the full gate.
 
 ### Key flags (`docks-kit sync`)
 
@@ -132,7 +103,7 @@ Full reference: `docks-kit docs flags`.
 Sync writes the kit plugin `docks-kit-omp` to `~/.docks-kit/omp-plugin` and
 links it into omp. The kit plugin content comes from `SoT/.omp/plugin/`:
 
-- **Skills** — 34 skills: 32 docks and plan-lifecycle skills, for example
+- **Skills** — the docks and plan-lifecycle skills, for example
   `plan-manager`, `plan-workspace`, `code-review`, `security`, and
   `refactor`, plus the `workspace-hygiene` and `talk` skills.
 - **Agents** — the `code-reviewer` and `plan-reviewer` task agents.

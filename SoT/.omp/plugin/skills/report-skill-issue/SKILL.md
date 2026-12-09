@@ -4,16 +4,16 @@ description: "Use when reporting a problem with a skill, reviewer agent, omp ext
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-24"
-  content_hash: "92cd44f19899bbebf69194ce639b223865a8d1fbdf843b39932f7b4f8d8febc8"
+  updated: "2026-12-08"
+  content_hash: "a1a7633ffb92c77cff75ae963b3b619ffb71325ebcf61767a8593592ece8bbd0"
 ---
 
 # Report a Skill Issue
 
-The docks-kit kit plugin (`docks-kit-omp`) comes from the public GitHub repository DocksDocks/docks-kit. It holds the docks and plan-lifecycle skills, the reviewer agents, and the omp extensions. When one of its skills, reviewer agents, omp extensions, or scripts gives a wrong, outdated, or unsafe instruction, or a shipped script fails, this skill turns what you saw into one issue there. A useful report lets a maintainer reproduce the problem without access to the user's project. It identifies the exact skill text, quotes the instruction, and shows what happened. It contains nothing private, because anyone can read it.
+The docks-kit kit plugin (`docks-kit-omp`) comes from the public GitHub repository DocksDocks/docks-kit. This skill turns a problem with one of its skills, reviewer agents, omp extensions, or scripts into one issue there. A maintainer must be able to reproduce the problem without access to the user's project. The report quotes the exact skill text, shows what happened, and contains nothing private, because anyone can read it.
 
 <constraint>
-DocksDocks/docks-kit is a public repository. Anyone can read its issues and comments, and search engines index them. File no issue and post no comment until the user has read and approved the exact title and body that you will send. Show the draft, ask for approval, and end your turn. Do not run `gh issue create` or `gh issue comment` in the turn that shows the draft. If the user changes the draft, show the new text and get approval again. An approval that the user gave before they saw the final text does not count. On the draft-only route (see "Without gh, or without a way to ask"), print the draft-only result as your final message and stop, and ask for no approval. That result files nothing by itself: the user reads the draft and files it from the form. Give no prefilled URL for a security problem. File nothing on that route.
+DocksDocks/docks-kit is a public repository. Anyone can read its issues and comments, and search engines index them. File no issue and post no comment until the user has read and approved the exact title and body that you will send. Show the draft, ask for approval, and end your turn. Do not run `gh issue create` or `gh issue comment` in the turn that shows the draft. If the user changes the draft, show the new text and get approval again. An approval that the user gave before they saw the final text does not count. On the draft-only route (see "Without gh, or without a way to ask"), print the draft-only result as your final message and stop, and ask for no approval: the user files the draft from the form. Give no prefilled URL for a security problem, and file nothing on that route.
 </constraint>
 
 <constraint>
@@ -35,7 +35,7 @@ Report problems in what ships with the docks-kit kit plugin: skills, reviewer ag
 
 ## Workflow
 
-The goal is one approved, redacted, reproducible report. Each stage below states what it must establish; choose the commands that fit the runtime. Do every stage in order, also in a text-only run. Do not skip the search in stage 3, because a duplicate report splits the evidence across two issues. When the runtime cannot search, stage 3 tells you what to write instead.
+Do every stage in order, also in a text-only run. Each stage states what it must establish; choose the commands that fit the runtime. Do not skip the search in stage 3: a duplicate report splits the evidence across two issues.
 
 Every gh command in this skill names the host `github.com`: `--repo github.com/DocksDocks/docks-kit`, `gh repo view github.com/<owner>/<repo>`, or `gh api --hostname github.com`. Without the host, `GH_HOST` can send the command to another GitHub host. Do not use `gh search issues`: its `--repo` flag takes no host.
 
@@ -120,7 +120,7 @@ On the draft-only route (see "Without gh, or without a way to ask"), skip this s
 - the exact title and body;
 - the command that you will run, and the GitHub account that it files under (`gh auth status --hostname github.com --active` shows it).
 
-Ask the user to approve or change each draft, then end your turn. Approval applies only on the filing route; the draft-only route asks for no approval. A security problem stops before this step: give the private draft instead (see "Security problems").
+Ask the user to approve or change each draft, then end your turn. A security problem stops before this step: give the private draft instead (see "Security problems").
 
 ### 6. File the approved text
 
@@ -142,7 +142,7 @@ If a filed issue or comment names a private repository or holds other private da
 
 ### Without gh, or without a way to ask
 
-Use the draft-only route when gh is missing, gh is not logged in to `github.com`, the runtime cannot run gh, or the run cannot ask the user (a headless run, a scheduled job, or a subagent with no way to reach the user). On this route you file nothing; the user files the text. Do not install gh, and do not ask for a token. On this route, give the draft-only result as your final message and stop; ask for no approval, because you file nothing. The result is the draft with a prefilled link, which opens the new-issue form with the text filled in:
+Use the draft-only route when gh is missing, gh is not logged in to `github.com`, the runtime cannot run gh, or the run cannot ask the user (a headless run, a scheduled job, or a subagent with no way to reach the user). On this route you file nothing, and you ask for no approval. Do not install gh, and do not ask for a token. Give the draft-only result as your final message and stop. The result is the draft with a prefilled link, which opens the new-issue form with the text filled in:
 
 `https://github.com/DocksDocks/docks-kit/issues/new?title=<url-encoded title>&body=<url-encoded body>`
 
@@ -238,14 +238,7 @@ The good title names the plugin, the skill, and one observable symptom, so a mai
 | Full command output carries paths, hostnames, and user names | Trim to the failing lines; make paths relative to the project or the plugin root |
 | The search query carries private words | Search with the skill name and words from the instruction only |
 | A branch name from a private project: `gh issue develop` names a branch after its issue title, so the name carries a private title | Leave the branch name out |
-| A `#123` in prose from a private project: in a DocksDocks/docks-kit issue, it links to DocksDocks/docks-kit#123 | Write "issue 123" without `#`; a number in quoted output can keep its `#`, but private names there become placeholders |
-| A paraphrase in "What the skill says" | Quote the instruction exactly, with its heading |
-| A quote from a checkout of DocksDocks/docks-kit or from a newer copy | Quote the copy that the runtime loaded; a checkout can already hold the fix |
-| The quoted text says the opposite of the claim | Draft no defect report; tell the user what the skill says |
-| Two problems in one issue | One problem per issue, each in its own draft |
 | The reproduction needs the user's private project | Reduce it to a generic project, or describe the minimal setup |
-| A guessed version or hash | Read it from the files, or write `unknown` |
-| Local times in the timeline | Convert every time to UTC |
 | A temporary title or body file stays on disk | Remove both temporary files after filing |
 
 ## Check before filing
@@ -283,20 +276,6 @@ grep -noE 'github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+/[A-Za-z0-
 ```
 
 The scans find only patterns and the names that you give them. They do not find other private names, a hostname, a private title, a branch name, or a `#` before a number from a private project; read the text for those.
-
-## Sources
-
-- `gh issue create`: <https://cli.github.com/manual/gh_issue_create>
-- `gh issue list`: <https://cli.github.com/manual/gh_issue_list>
-- `gh issue comment`: <https://cli.github.com/manual/gh_issue_comment>
-- Creating an issue from a URL query: <https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/creating-an-issue>
-- `gh repo view`: <https://cli.github.com/manual/gh_repo_view>
-- gh environment variables (`GH_HOST`, `GH_REPO`): <https://cli.github.com/manual/gh_help_environment>
-- `gh api`: <https://cli.github.com/manual/gh_api>
-- `gh auth status`: <https://cli.github.com/manual/gh_auth_status>
-- Searching issues: <https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests>
-- Autolinked references: <https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/autolinked-references-and-urls>
-- Edit history of a comment: <https://docs.github.com/en/communities/moderating-comments-and-conversations/tracking-changes-in-a-comment>
 
 ## Report a problem with this skill
 

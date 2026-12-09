@@ -4,44 +4,44 @@ description: Use when fixing a specific bug, security finding, performance regre
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-03"
-  content_hash: "141179f1e2e44de17d9f143d50c638d9d3400911803e8384ab9d9c7e077293e4"
+  updated: "2026-12-08"
+  content_hash: "a6661a2016b784c59279e8b2cffa52a69a02914fa36803edf688c635cdc958c0"
 ---
 
 # Fix Workflow
 
 <constraint>
-Step 0 — before anything else: build a feedback loop. If you have a tight pass/fail signal for the bug — one that goes red on *this* bug — you will find the cause; bisection, hypothesis testing, and instrumentation all just consume that signal. Without one, "fixing" is speculation. The ranked menu of 10 loop-construction methods, the Redact rule, the tighten rules, non-deterministic-bug handling, the "tight / red-capable" exit check, and the "when you genuinely cannot build a loop" stop-and-ask procedure live in [`references/feedback-loops.md`](references/feedback-loops.md). Step 0 ends only when that exit check passes. Spend disproportionate effort here — a 2-second deterministic loop is a debugging superpower; a 90-second flaky one is barely better than nothing.
+Step 0, before anything else: build a feedback loop that goes red on *this* bug. Bisection, hypothesis tests, and instrumentation all consume that signal; without it, a fix is speculation. Build it with [`references/feedback-loops.md`](references/feedback-loops.md). Step 0 ends only when its exit check passes.
 </constraint>
 
 <constraint>
-Each fix MUST have a revert trigger declared up-front. "If test X fails after this change, run `git restore <file>`" — written down before the fix lands. A fix without a pre-declared revert trigger is a fix you cannot back out cleanly when CI flips red, and that's how regressions ship.
+Each fix MUST have a revert trigger declared up front. BAD: "If anything breaks, we will figure it out." GOOD: "If test X fails after this change, run `git restore <file>`." Write it down before the fix lands. Without it, you cannot back the fix out cleanly when CI goes red.
 </constraint>
 
 <constraint>
-Reproduce a reported bug BEFORE fixing it. If the user describes a specific failure ("session expires immediately after login"), write or run an existing test that demonstrates the failure first. A "fix" without a reproduction is speculation — it may move the bug rather than eliminate it. Reproduction is the contract that says the fix actually fixes something.
+Reproduce a reported bug BEFORE you fix it. If the user describes a specific failure ("session expires immediately after login"), write or run a test that shows the failure first. A fix without a reproduction can move the bug instead of removing it.
 </constraint>
 
 <constraint>
-Tier fixes by blast radius. Tier 1 = local change, single file, has a test (low risk). Tier 2 = cross-file change touching ≤5 files (medium risk). Tier 3 = architectural change touching shared interfaces or multiple modules (high risk). Apply Tier 1 first; require explicit approval per Tier 3 fix. Bundling tiers in one go makes the revert mechanic unworkable when one tier breaks.
+Tier fixes by blast radius. Tier 1 = local change, single file, has a test (low risk). Tier 2 = cross-file change that touches ≤5 files (medium risk). Tier 3 = architectural change to shared interfaces or several modules (high risk). Apply Tier 1 first, and get explicit approval for each Tier 3 fix. Keep at least one commit per tier: bundled tiers make a clean revert impossible when one tier breaks. Do not change a public API to get around a private failure; an API change is a separate Tier 3 fix.
 </constraint>
 
 ## When to Use
 
-- A bug is reported — user describes a failure mode, you want to find and fix root cause
+- A bug is reported: the user describes a failure, and you find and fix the root cause
 - A security finding (from the `security` skill, the `code-review` skill, or a dependency advisory) needs a fix
-- Dependency audit (`bun audit` / `pnpm audit` / `npm audit` / `pip-audit`) returns vulnerable packages
-- A linter / type-checker reports issues across a path and the user wants them resolved
-- Dead-code report (`knip` / `depcheck` / `ts-prune` / `vulture`) needs cleanup
+- A dependency audit (`bun audit` / `pnpm audit` / `npm audit` / `pip-audit`) returns vulnerable packages
+- A linter or type-checker reports issues across a path, and the user wants them resolved
+- A dead-code report (`knip` / `depcheck` / `ts-prune` / `vulture`) needs cleanup
 
 NOT for:
-- Full adversarial security audits — see the `security` skill (sequential 5-phase OWASP pipeline with adversarial hunt + synthesis)
-- Architectural refactors with SOLID and per-principle analysis — see the `refactor` skill
-- Adding new features (use `tests` for test-first or just write the code)
+- Full adversarial security audits: use the `security` skill
+- Architectural refactors with per-principle SOLID analysis: use the `refactor` skill
+- New features (use `tests` for test-first, or write the code)
 
 ## When to Load Per-Finding-Type Templates
 
-The universal 6-step procedure below applies to every fix. For finding-type-specific test strategies, revert triggers, and anti-patterns, load one of these:
+The six-step procedure below applies to every fix. For test strategies, revert triggers, and anti-patterns per finding type, load one of these:
 
 | Finding type | Reference file |
 |---|---|
@@ -67,7 +67,7 @@ Run `git status --short` and `git log --oneline -5` for context. If the working 
 
 Skip this step if scope is "scan a directory" or "fix the audit report." Run it when the user gave you a bug description.
 
-This step consumes the feedback loop you built per the Step 0 constraint (`references/feedback-loops.md`). If you skipped Step 0 because the loop "felt obvious," check the ranked menu — odds are there's a sharper, more deterministic option than the one you would have written by reflex.
+This step uses the feedback loop of Step 0. If you skipped Step 0 because the loop felt obvious, check the ranked menu in `references/feedback-loops.md`: it often has a sharper, more deterministic option.
 
 - Find or write a failing test that demonstrates the bug (or whichever loop method from the menu fits this bug)
 - If existing test infrastructure exists: try the smallest possible test first (single function, mocked dependencies)
@@ -123,8 +123,6 @@ Normalize upstream findings into these fields before planning. For a `security` 
 Route any fix with non-local effects through the `plan-manager` skill (from the docks-kit kit plugin); do not treat the local fix table as approval to bypass that lifecycle.
 Show the user the table grouped by tier. If the plan contains any Tier 2/3 fix, ask for approval with the omp `ask` tool. Put all open questions for this plan in one form; `ask` takes one form per call. Do not call `edit` or `write` until the user approves. An error, a cancel, or a timeout result is not approval: write nothing and end the turn. Silence is not consent; an ambiguous answer means show the table again. A plain-text "Approve? yes/no" in the reply is wrong when `ask` is available. If `ask` is not available or returns an error (for example, in a headless subagent or a print-mode run), put the table and the open questions in your final answer and end the turn. Do not invent a tool call. A Tier-1-only plan may proceed directly.
 
-**For finding-type-specific test strategies and revert triggers**, load the matching reference file from the routing table above.
-
 ### Step 5 — Pre-verify against the codebase
 
 Before applying, validate each proposed fix:
@@ -156,45 +154,26 @@ git restore <file>
 
 After all approved fixes land, run the full verification sweep (tests + lint + type-check). Report final state: what landed, what was reverted, what's still pending.
 
-## Common Traps
-
-| Trap | Wrong fix | Right fix |
-|---|---|---|
-| "Fix" applied without reproducing | Skip Step 2; just rewrite suspicious code | Reproduce first; the fix proves it works only if the reproduction now passes |
-| All fixes lumped into one commit | "Apply all 23 findings in one big PR" | Tier-based grouping, one commit per tier minimum |
-| Revert trigger declared after the fact | "If anything breaks, we'll figure it out" | Pre-declare the specific test/lint that, if it flips, triggers revert |
-| Fix changes a public API to dodge a private failure | Mutate signature of exported function to make tests pass | Keep API stable; fix internally; if API must change, that's a separate Tier 3 fix |
-| Dependency upgrade bundled with feature work | "Bumped React + added the new feature" | Security-driven dependency bumps go in their OWN commit (see `dep-vuln-workflow` skill) |
-| Treating linter warnings as fixes | Sweep all `// eslint-disable` to silence warnings | Fix the underlying issue; suppression is not a fix (see `lint-no-suppressions` skill) |
-| Pre-verifier skipped because "I just read the code" | Memory-based reference checking | Re-read files before applying fixes; cited line numbers rot fast |
-| Test missing → write a fix anyway | "I'll add a test in the next commit" | The test that proves the fix IS the contract; without it, the fix is unverified |
-
 ## Pairing With Other Skills
 
 | Situation | Skill / command |
 |---|---|
 | Lint or type errors flagged, tempted to add suppressions | `lint-no-suppressions` (always fix root cause) |
 | Splitting fix work into reviewable commits, messages, PR descriptions | `commit-discipline` (generic commit/PR hygiene; tier grouping stays here) |
-| CVE / GHSA advisory, package upgrade decision | `dep-vuln-workflow` (severity triage + ecosystem-readiness) |
+| CVE / GHSA advisory, package upgrade decision | `dep-vuln-workflow` (severity triage + ecosystem-readiness; a dependency bump never shares a commit with feature work) |
 | Code review surfaced findings, want them fixed | This skill — `code-review` produces the input list |
 | Adversarial security audit needed first | `security` skill (sequential OWASP pipeline), then this skill on the findings |
 | Architectural cleanup beyond bug-fixing | `refactor` skill (SOLID, per-principle, dead code at scale) |
 
+
 ## Anti-Hallucination Checks
 
-- Re-Read every file:line before reporting a fix as applied
-- Run the test the plan named, capture actual output (not paraphrase) — claim "fixed" only on observed green
-- If git diff shows a change you didn't intend, that's a bug in your edit; revert and redo, don't accept it
-- The "revert trigger" line in the plan is binding — if that test fails, revert immediately; do not patch the patch
-- 3-strike rule: after 3 failed fix attempts on the same file, stop and ask the user — the diagnosis is probably wrong
+- Run the test that the plan names, and capture its actual output. Claim "fixed" only on an observed green run.
+- If `git diff` shows a change that you did not intend, your edit has a bug: revert it and redo it.
+- The revert trigger in the plan is binding. If that test fails, revert at once; do not patch the patch.
+- After 3 failed fix attempts on the same file, stop and ask the user: the diagnosis is probably wrong.
 
-## References
-
-- Companion skills: `dep-vuln-workflow`, `lint-no-suppressions`, `code-review`, `tests`
-- Companion pipeline skills: `security`, `refactor` (user-invocable pipeline skills)
-- Per-finding-type templates: `references/security-fix-templates.md`, `references/perf-fix-templates.md`, `references/bug-fix-templates.md`
-- Feedback-loop construction (Step 0): `references/feedback-loops.md`
-- Framing for feedback-loops.md adapted from Matt Pocock's `diagnosing-bugs` skill (formerly `diagnose`; MIT): https://github.com/mattpocock/skills/blob/main/skills/engineering/diagnosing-bugs/SKILL.md — the original text was adapted from the `diagnose` version pinned at https://github.com/mattpocock/skills/blob/694fa30311e02c2639942308513555e61ee84a6f/skills/engineering/diagnose/SKILL.md
+The feedback-loop framing in `references/feedback-loops.md` adapts Matt Pocock's `diagnosing-bugs` skill (MIT); see `THIRD_PARTY_NOTICES`.
 
 ## Report a problem with this skill
 

@@ -1,876 +1,138 @@
 # omp models
 
-Why `SoT/.omp/config.yml` points each omp role at a specific model and thinking
-level, and the Artificial Analysis (AA) measurements the choices were weighed
-against.
+`SoT/.omp/config.yml` `modelRoles` and `retry.fallbackChains` point each omp
+role at a model and a thinking level. This topic records the Artificial
+Analysis (AA) measurements behind those choices and the procedure for an omp
+pin change.
 
-## Role map
+## AA rows for each role model
 
-| Role | Model | Level | Index | Cost/task | TTFT |
-|---|---|---|---:|---:|---:|
-| `default` | `anthropic/claude-opus-5-5` | high | 54 | $1.82 | 52.85 s |
-| `slow` | `anthropic/claude-opus-5-5` | xhigh | 56 | $3.46 | 136.30 s |
-| `plan` | `anthropic/claude-opus-5-5` | xhigh | 56 | $3.46 | 136.30 s |
-| `task` | `anthropic/claude-opus-5-5` | high | 54 | $1.82 | 52.85 s |
-| `designer` | `anthropic/claude-opus-5-5` | high | 54 | $1.82 | 52.85 s |
-| `vision` | `anthropic/claude-opus-5-5` | medium | 51 | $1.34 | 21.87 s |
-| `smol` / `commit` | `openai-codex/gpt-6-luna` | medium | 29 | $0.02 | n/a |
-| `tiny` | `openai-codex/gpt-6-luna` | low | 21 | $0.0045 | 2.18 s |
-| `fable` | `anthropic/claude-fable-5-2` | medium | 56 (v5.0.1) | $3.80 (v5.0.1) | 11.23 s (v5.0.1) |
-| `switch_fable` | `anthropic/claude-fable-5-2` | medium | 56 (v5.0.1) | $3.80 (v5.0.1) | 11.23 s (v5.0.1) |
-| `astra` | `openai-codex/gpt-6.2-astra` | xhigh | 62 (v5.0.1) | $2.52 (v5.0.1) | 52.89 s (v5.0.1) |
-| `reviewer` | `openai-codex/gpt-6.1-terra` | high | 42 (v5.0.1) | $0.26 (v5.0.1) | 10.91 s (v5.0.1) |
-| `code_reviewer` | `openai-codex/gpt-6.2-sol` | high | 55 (v5.0.1) | $0.56 (v5.0.1) | 9.63 s (v5.0.1) |
-| `plan_reviewer` | `openai-codex/gpt-6.2-sol` | high | 55 (v5.0.1) | $0.56 (v5.0.1) | 9.63 s (v5.0.1) |
-| `web` | `web/firecrawl` | n/a | n/a | n/a | n/a |
+For each model that a role or a retry chain uses, this table keeps the AA
+rows at `high` and `xhigh`, and a row at each other level that a role or a
+chain uses. A configured level without AA figures has a row with the status
+`not captured`, not the figures of another level. Compare a score only with
+scores of the same Intelligence Index version: AA changes the index
+composition between versions.
 
-The table reports the measured Artificial Analysis figures for each assigned
-model and level. It states no motive that the config or omp's own
-documentation does not establish. AA has not measured output speed or latency
-for GPT-6 Luna medium, so that row carries `n/a` for TTFT. AA measures no web
-search provider, so the `web` row carries no figures. The `astra`, `reviewer`,
-`fable`, and `switch_fable` rows come from later captures at Intelligence
-Index v5.0.1: GPT-6.1 Terra from 2026-11-05, Fable 5.2 from 2026-11-12, and
-GPT-6.2 Astra from 2026-11-18. The 2026-09-29 capture predates these models.
-Compare those rows only with other v5.0.1 figures (see GPT-6.2 Astra, GPT-6.1
-Terra, and Claude Fable 5.2 below). A review benchmark chose the model of the
-`reviewer` role (DocksDocks/public#130), not these figures. The tier of that
-role follows the main session (DocksDocks/public#134).
+| Model | Level | Index version | Capture date | Index | Cost/task | Speed t/s | TTFT s |
+|---|---|---|---|---:|---:|---:|---:|
+| `claude-opus-5-5` | xhigh | v4.3.2 | 2026-09-29 | 56 | $3.46 | 80 | 136.30 |
+| `claude-opus-5-5` | high | v4.3.2 | 2026-09-29 | 54 | $1.82 | 74 | 52.85 |
+| `claude-opus-5-5` | medium | v4.3.2 | 2026-09-29 | 51 | $1.34 | 74 | 21.87 |
+| `claude-opus-5-5` | low | v4.3.2 | 2026-09-29 | 42 | $0.55 | 74 | 12.49 |
+| `claude-sonnet-5-5` | xhigh | v5.0.2 | 2026-12-07 | 50 | $4.09 | 140 | 26.92 |
+| `claude-sonnet-5-5` | high | v5.0.2 | 2026-12-07 | 41 | $1.64 | 139 | 9.24 |
+| `claude-fable-5-2` | xhigh | v5.0.1 | 2026-11-12 | 62 | $14.83 | 102 | 85.87 |
+| `claude-fable-5-2` | high | v5.0.1 | 2026-11-12 | 62 | $9.08 | 97 | 27.98 |
+| `claude-fable-5-2` | medium | v5.0.1 | 2026-11-12 | 56 | $3.80 | 93 | 11.23 |
+| `gpt-6.2-sol` | xhigh | v5.0.1 | 2026-11-18 | 56 | $0.65 | 81 | 26.63 |
+| `gpt-6.2-sol` | high | v5.0.1 | 2026-11-18 | 55 | $0.56 | 78 | 9.63 |
+| `gpt-6.2-sol` | medium | v5.0.1 | 2026-11-18 | not captured | n/a | n/a | n/a |
+| `gpt-6.2-astra` | xhigh | v5.0.1 | 2026-11-18 | 62 | $2.52 | 54 | 52.89 |
+| `gpt-6.2-astra` | high | v5.0.1 | 2026-11-18 | 60 | $2.07 | 56 | 22.07 |
+| `gpt-6.1-terra` | xhigh | v5.0.1 | 2026-11-05, speed 2026-11-18 | 45 | $0.40 | 65 | 30.33 |
+| `gpt-6.1-terra` | high | v5.0.1 | 2026-11-05, speed 2026-11-18 | 42 | $0.26 | 65 | 10.50 |
+| `gpt-6-luna` | xhigh | v4.3.2 | 2026-09-29 | 34 | $0.04 | 133 | 16.87 |
+| `gpt-6-luna` | high | v4.3.2 | 2026-09-29 | 32 | $0.03 | 132 | 10.97 |
+| `gpt-6-luna` | medium | v4.3.2 | 2026-09-29 | 29 | $0.02 | n/a | n/a |
+| `gpt-6-luna` | low | v4.3.2 | 2026-09-29 | 21 | $0.0045 | 124 | 2.18 |
 
-The role map carries no Coding Agent Index column. That index measures specific
-agent harnesses and model levels, not omp roles. The snapshot section below
-lists the relevant entries, including Codex with GPT-6.2 Sol and GPT-6.2 Astra
-at high and xhigh.
+- **Index**: the AA Intelligence Index, a weighted aggregate of its
+  evaluations.
+- **Cost/task**: the mean USD cost of one index task, with input, cache,
+  reasoning, and answer tokens.
+- **Speed**: output tokens per second.
+- **TTFT**: seconds to the first answer token, so reasoning time counts.
 
-### AA rows for each role model
-
-For each model that an omp role or retry chain uses, this topic records AA
-rows at `high` and `xhigh` at least. Each set of rows names its Intelligence
-Index version and its capture date. A role or chain change adds the missing
-rows in the same commit. On 2026-12-07, the role map and the retry chains use
-seven models, and each has both rows:
-
-| Model | Index version | Capture date |
-|---|---|---|
-| Claude Opus 5.5 | v4.3.2 | 2026-09-29 |
-| Claude Sonnet 5.5 | v5.0.2 | 2026-12-07 |
-| GPT-6 Luna | v4.3.2 | 2026-09-29 |
-| Claude Fable 5.2 | v5.0.1 | 2026-11-12 |
-| GPT-6.1 Terra | v5.0.1 | 2026-11-05, speed re-measured 2026-11-18 |
-| GPT-6.2 Sol | v5.0.1 | 2026-11-18 |
-| GPT-6.2 Astra | v5.0.1 | 2026-11-18 |
-
-### OpenAI model availability in omp
-
-The `openai-codex` selectors for GPT-6 Sol and GPT-6 Luna were deployed on
-2026-09-22, while the rollout of both models was still in progress. The owner
-chose to deploy them before the rollout completed. Checks on that date, with
-omp 18.2.9 and codex-cli 0.153.3:
-
-- At 19:02 UTC, `codex exec -m gpt-6-sol` returned HTTP 400, `The 'gpt-6-sol'
-  model is not supported when using Codex with a ChatGPT account.`
-  `gpt-6-luna` returned the same error. The Codex model cache fetched at that
-  time listed neither model.
-- At 19:14 UTC, the Codex model cache for the same account listed
-  `gpt-6-sol` and `gpt-6-luna`. A request on the new default could not be
-  tested, because the account had reached its Codex usage limit.
-- The omp `openai-codex` catalog listed `gpt-6-astra` and the three `gpt-5.6`
-  models, but not `gpt-6-sol` or `gpt-6-luna`, both before and after
-  `omp models refresh` at 19:14 UTC. omp resolves a selector that is not in
-  the catalog by provider-scoped fuzzy match. An `omp -p --mode json` run on
-  `openai-codex/gpt-6-sol:low` recorded `gpt-5.6-sol` as the serving model,
-  and the Luna selector recorded `gpt-5.6-luna`. omp printed no warning.
-
-On 2026-09-25, omp 18.3.1 listed `gpt-6-sol` and `gpt-6-luna` in
-`omp models openai-codex`. An `omp -p --mode json` run on each selector
-recorded `gpt-6-sol` and `gpt-6-luna` as the serving model, so the selected
-omp roles ran GPT-6 on that date.
-
-On 2026-09-29, omp 18.4.4 listed `gpt-6.1-sol` at low, medium, high, xhigh,
-and max, with a 272K context window and 128K maximum output. An
-`omp -p --mode json --model openai-codex/gpt-6.1-sol:low` run recorded
-`gpt-6.1-sol` as the serving model. To recheck, run
-`omp models openai-codex`; the `gpt-6.1-sol` row must appear. Codex-cli
-0.159.0 could not complete `codex exec -m gpt-6.1-sol`: the login had ended,
-and the request returned HTTP 401 `refresh_token_invalidated`. The Codex
-model cache was last fetched on 2026-09-22 and does not list `gpt-6.1-sol`,
-so that Codex run did not establish model availability.
-
-On 2026-11-18, omp 18.22.2 listed `gpt-6.2-sol` with a 500K context window
-and `gpt-6.2-astra` with a 272K context window. Both had low, medium, high,
-xhigh, and max. An `omp -p --mode json` run on each selector at `:low`
-recorded that same id as the serving model. omp 18.22.2 listed no GPT-6.2
-Terra and no GPT-6.2 Luna. To recheck, run `omp models openai-codex`; the
-`gpt-6.2-sol` and `gpt-6.2-astra` rows must appear. Sync deploys the selectors
-without a catalog check. On an omp release without these ids, omp can resolve
-them by fuzzy match to another model without a warning, as on 2026-09-22.
-
-On 2026-11-19, omp 19.0.0 became the toolchain floor and verified pin. Its
-`omp models --json` catalog listed each of the 12 model selectors of
-`modelRoles` and `retry.fallbackChains` (the `web/` entries left out) as an
-exact `provider/id` row, so no role depends on a fuzzy match. This check read
-the catalog only; it ran no model request. Each row also carried a string
-`selector`, a `cost` object with numeric `input` and `output`, a numeric
-`contextWindow`, and a `thinking` ladder array or `null`.
-
-On 2026-11-24, omp 19.1.1 became the verified pin; the floor stays 19.0.0.
-The `omp models --json` catalog of 19.1.1 listed the same 12 selectors as
-exact rows with the same field types, and each role level is in the
-`thinking` ladder of its model. The check read the catalog only. An omp
-19.1.1 without a provider login lists only the `openrouter` rows, so run
-the check on a home with the `openai-codex` and `anthropic` logins.
-
-On 2026-11-26, omp 19.2.1 became both the floor and the verified pin. The
-`omp models --json` catalog of 19.2.1 listed the same 12 selectors (6
-distinct `provider/id` rows) as exact rows with the same field types, and each
-role level is in the `thinking` ladder of its model. The check read the
-catalog only, on the installed omp, whose SHA-256 matches the v19.2.1 release asset.
-omp 19.2.0 was not checked: running another omp release against a home that a
-live session uses rewrites its databases, and the check needs the provider
-logins of that home. So the floor is 19.2.1.
-
-On 2026-12-02, omp 19.4.1 became both the floor and the verified pin. The
-`omp models --json` catalog of 19.4.1 listed the same 12 selectors (6
-distinct `provider/id` rows, no `web/` entries) as exact rows, and each role
-level is in the `thinking` ladder of its model. The check read the catalog
-only, on the installed omp, whose SHA-256 matches the v19.4.1 release asset.
-The same binary loaded each of the 54 settings of `SoT/.omp/config.yml` with
-its SoT value, and the 19.4.1 SDK gives the recorded decision for each bash
-approval case of `cli/sdk-check/approval-cases.ts`. The `agents` smoke passed
-on 19.4.1; it fails on 19.2.1 (DocksDocks/docks-kit#322), so the floor moved
-too. omp 19.4 lowered the `task.maxRecursionDepth` default to 1, and the kit
-keeps the omp default.
-
-On 2026-12-06, omp 19.4.5 became both the floor and the verified pin. Its
-bundled SDK catalog lists each of the 12 non-web model selectors with its
-level, and the v19.4.5 binary passed the `config`, `rules`, `discovery`, and
-`smoke` checks of `omp-qualify.ts`.
-
-The pin procedure runs the release binary, so first check its checksum with
-the chained command of the Pin bump section of `.agents/skills/verify/SKILL.md`,
-which runs the binary only after the checksum of that exact asset matched.
-Then read the model selectors from the bundled SDK catalog, as the 19.4.5 pin
-did: with `cli/sdk-check` installed at the incoming release, resolve
-`@oh-my-pi/pi-catalog` from the installed `@oh-my-pi/pi-coding-agent`, check
-that its version is the incoming release, and check that the model of each
-non-web selector of `modelRoles` and `retry.fallbackChains` is a row of its
-`getBundledModel`, and, only when the selector names an effort, that the
-row's `getSupportedEfforts` holds that effort. The check
-needs no login and runs no second omp release against a live home, which
-would rewrite that home's databases. Then
-`bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> --checks config,rules,discovery,smoke`
-(topic `toolchain`) checks the binary itself.
-
-The credential-free catalog check is separate and does not qualify a pin.
-`--checks catalog` runs `omp models --json` in an empty control home and
-then with the shipped `config.yml` and `models.yml`, after the `version`
-check. A control that fails is `invalid`, and a shipped run that fails or
-prints a new `config.yml` or `models.yml` line is a mismatch
-(`config-rejected`). Each selector is `exact` (the row exists and the role
-level is in the `thinking` ladder that the catalog row lists; the shipped
-`models.yml` overrides only the Astra ladder), `mismatch` (the provider has
-rows, but not this id or level), or `unavailable` (no row of the provider: a
-missing login). A home without logins has no `anthropic` or `openai-codex`
-rows, so those selectors are always `unavailable` there, and `unavailable` is
-never a pass. The check then reports `UNAVAILABLE catalog` only when no
-invalid result or mismatch takes precedence.
-
-What omp's settings catalog establishes about these roles:
-
-- `cycleOrder` lists the roles the model switcher cycles. `fable` is the
-  fourth `Ctrl+P` stop, and `astra` is the fifth and last stop.
-- `tiny` overrides the model for lightweight background tasks: titles, memory,
-  auto-thinking, and unexpected-stop detection.
-- `modelTags` carries role metadata and can introduce roles; `hidden: true`
-  keeps `switch_fable`, `reviewer`, `code_reviewer`, and `plan_reviewer` out of
-  the switcher list.
-
-`modelRoles.reviewer`, `modelRoles.code_reviewer`, and
-`modelRoles.plan_reviewer` are kit-defined roles, not omp built-ins. `reviewer`
-runs `openai-codex/gpt-6.1-terra:high`; `code_reviewer` and `plan_reviewer` run
-`openai-codex/gpt-6.2-sol:high`. omp resolves `@<name>` for any key in
-`modelRoles` (`getModelRoleAlias` in omp's `model-resolver.ts`, omp 18.8.5).
-`task.agentModelOverrides` maps `code-reviewer` to `@code_reviewer`,
-`plan-reviewer` to `@plan_reviewer`, and `reviewer` and `security-reviewer` to
-`@reviewer`. omp recommends aliases in `task.agentModelOverrides` and concrete
-selectors only in `modelRoles` (omp://task-agent-discovery.md). Each kit
-reviewer has its own role, because the benchmark measures each reviewer on
-its own cases. The owner moved both kit reviewers to GPT-6.2 Sol after the
-quick comparisons of 2026-11-23 (`.agents/skills/review-benchmark/results.md`):
-on 16 dev code cases, Sol found 21 known defects against 16 for Terra, and on
-16 dev plan cases 36 of 45 against 17, at about 4.7 to 4.8 times the review
-time and 5 to 6 times the cost. The bundled `reviewer` and `security-reviewer`
-stay on Terra. `task.agentServiceTierOverrides` sets all four reviewer agents
-to `inherit`, so they take the live tier of the main session for each
-provider. "OpenAI fast mode" below describes how that tier changes. On the
-same 7 code cases, a Sol review took a median of 342 s and $0.62 on `default`,
-239 s and $1.21 on `priority`, and 125 s and $3.57 on `ultrafast`. The bundled
-`reviewer` and `security-reviewer` agents ship with omp, and the kit plugin
-`docks-kit-omp` ships `code-reviewer` and `plan-reviewer`.
-`retry.fallbackChains.reviewer`, `.code_reviewer`, and `.plan_reviewer` hold
-`anthropic/claude-sonnet-5-5:xhigh`, and `retry.fallbackChains.task` holds
-`openai-codex/gpt-6.2-sol:high`; all are cross-vendor fallbacks. The reviewer
-fallback is Sonnet, not Opus, so a failed review round does not draw on the
-Opus 5.5 capacity of the main session and its `task` agents, and it runs at
-`xhigh`, the Sonnet level that comes closest to Opus 5.5 `high` (Claude
-Sonnet 5.5 below).
-
-The review benchmark of DocksDocks/public#130 ran on 2026-11-05. It used 24
-held-out cases of the `review-benchmark` skill, 2 runs each. The cases came
-from DocksDocks/docks, the source repository of that skill at the time.
-It compared `gpt-6.1-sol` and `gpt-6.1-terra` at `high`, each on the `default`
-and `priority` tiers. The user set the effort `high`; the benchmark chose the
-model. `gpt-6.1-terra` on `default` let the fewest known defects escape (34.90
-per 50 known). No other setting stayed within the pre-registered bounds. A
-Terra review took a median of 69.3 s, against 172.8 s for `gpt-6.1-sol` on
-`default`. It used about a third of the tokens. It returned more wrong
-findings: 0.49 per run against 0.20. The issue holds the full tables and the
-decision rule.
-
-The benchmark rule first pinned the `default` tier. The user then chose to
-let the reviewers follow the fast toggle (DocksDocks/public#134). On the
-`priority` tier, Terra `high` let 35.15 known defects per 50 escape, against
-34.90 on `default`, and a review took a median of 35.7 s. Its 90% intervals
-missed two pre-registered bounds: escaped difference up to 3.26 (bound 2) and
-recall difference down to -0.07 (bound -0.05). Both intervals include 0, and
-the user judged the difference as noise.
-
-`retry.fallbackChains.astra` holds `anthropic/claude-fable-5-2:medium`.
-`retry.fallbackChains.fable` holds `openai-codex/gpt-6.2-astra:xhigh`.
-Each deliberate cycle stop falls to the other vendor. Without these explicit
-chains, `retry.fallbackChains.default` would send either stop to
-`openai-codex/gpt-6.2-sol:high`.
-Chain entries are concrete selectors, not role aliases, so this pair cannot
-recurse. The hidden `switch_fable` chain stays empty.
-
-### Advisor removed
-
-By owner decision (2026-11-12, 0.22.22), the kit sets no omp advisor.
-`SoT/.omp/config.yml` has no `advisor` block, no `modelRoles.advisor`, and no
-`retry.fallbackChains.advisor`. omp keeps the advisor off by default. The
-plan-lifecycle verification loop takes its place: acceptance checks, a fresh
-code review of the diff, and a round limit. Since 2026-11-01, 33 main
-sessions had an advisor log, and no subagent session had one. A session that
-runs `/advisor on` takes its advisor model from the `slow` role, because no
-`advisor` role is set.
-
-History: on 2026-09-24, with omp 18.3.0, an advisor on
-`openai-codex/gpt-6-sol:medium` looped and made 1,313 requests for 140
-main-agent requests. The kit then ran the advisor on Opus 5.5 `medium` and
-excluded every GPT model from that role until this removal.
-
-`modelRoles.web` is `web/firecrawl`, and `retry.fallbackChains.web` lists the
-explicit 20-entry provider order that follows it. The two keys replace the
-retired `providers.webSearchOrder` key, which omp no longer carries in its
-settings schema. omp still accepts that key in a deployed file, expands it in
-memory into the same two keys, and then drops it, but it never writes the
-expansion back to disk. The kit therefore declares both keys itself.
-
-The chain starts from the expansion omp produces, read back with
-`omp config get retry.fallbackChains`. An explicit chain replaces omp's
-built-in web order wholesale, so a shortened list drops providers instead of
-reordering them. The kit makes two deliberate edits to omp's order:
-
-- The Codex Luna entry follows the kit's Luna generation and names
-  `openai-codex/gpt-6-luna`.
-- The owner removed every entry that named an older model:
-  `google/gemini-2.5-flash`, `google-antigravity/gemini-2.5-flash`,
-  `anthropic/claude-haiku-4-5`, `openai-codex/gpt-5.6`,
-  `openai-codex/gpt-5.5`, `xai/grok-4.5`, and `xai-oauth/grok-4.5`. omp never
-  tries those search backends now.
-
-The order keeps Firecrawl, Exa, Perplexity, and Codex first. The remaining
-`web/*` entries are omp's own ordering of the providers behind them.
-
-## Artificial Analysis snapshot
-
-Source: `https://artificialanalysis.ai`, read on 2026-09-29 at Intelligence
-Index v4.3.2 and Coding Agent Index v1.5. Each per-level row comes from the
-metric table of `/models/comparisons/<level-slug>-vs-gpt-5-6-sol-high`.
-Each page title names the requested model and level and prints the same
-Intelligence Index version. AA serves `max` under the bare model slug.
-The GPT-5.6 Sol high self-comparison URL does not load, so that baseline row
-comes from the GPT-5.6 Sol high column of the GPT-6.1 Sol high comparison.
-Index composition changes between versions; figures from an earlier capture
-cannot be mixed with these.
-
-At v1.5 on 2026-09-29, the Coding Agent Index page (`/agents/coding-agents`)
-listed 30 harness, model, and level entries. It covered GPT-6.1 Sol with Codex
-at low, medium, high, xhigh, and max; Opus 5.5 and Fable 5.1 with Claude Code
-at max; and Astra and Luna with Codex at max. It also covered Grok Build with
-Grok 4.7 at xhigh, Antigravity SDK with Gemini 3.8 Flash at high, and Opencode
-with GLM-5.3 and Kimi Code CLI with Kimi K3 without levels. The relevant
-published v1.5 scores are:
-
-| Harness and model | Coding Agent Index |
-|---|---:|
-| Claude Code - Opus 5.5 (max) | 66 |
-| Claude Code - Fable 5.1 (max, with fallback) | 62 |
-| Codex - GPT-6 Astra (max) | 62 |
-| Codex - GPT-6.1 Sol (xhigh) | 63 |
-| Codex - GPT-6.1 Sol (medium) | 61 |
-| Codex - GPT-6.1 Sol (high) | 60 |
-| Codex - GPT-6.1 Sol (max) | 60 |
-| Codex - GPT-6.1 Sol (low) | 57 |
-| Claude Code - Opus 5 (max) | 60 |
-| Codex - GPT-6 Luna (max) | 41 |
-
-These are coding-agent scores for specific harnesses and levels, not scores
-for the omp role map. The v1.5 table stays as history. Coding Agent Index v2.1
-below has the 2026-11-18 entries for GPT-6.2 Sol and GPT-6.2 Astra.
-
-Column meanings:
-
-- **Index** - AA Intelligence Index, a weighted aggregate across its
-  evaluation set. Comparable only inside one index version.
-- **Cost/task** - weighted average USD to run one index task, including
-  input, cache, reasoning, and answer tokens.
-- **Tokens/task** - answer plus reasoning tokens for one index task.
-- **Index tokens** - total output tokens the model spends to complete the
-  whole index run. This is the token-efficiency signal.
-- **Speed** - output tokens per second.
-- **TTFT** - seconds to the first answer token, so reasoning time counts.
-- **TB 4.0** - Terminal-Bench 4.0, one of the index evaluations (ten at v4.3.2,
-  nine at v5.0.1).
+AA has not measured speed or latency for GPT-6 Luna `medium`. The 2026-11-18
+capture of GPT-6.2 Sol kept the `max`, `xhigh`, and `high` rows only, so the
+`medium` level of the `vision` retry chain has no figures. AA measures no web
+search provider, so the `web` role has no row.
 
 ### Coding Agent Index v2.1
 
 Source: `https://artificialanalysis.ai/agents/coding-agents`, read on
-2026-11-18 at Coding Agent Index v2.1. This version gives equal weight to
-FrontierCode-AA 2.0, Terminal-Bench 4.1, and SWE-Atlas-QnA-AA, and lists 39
-entries. The page draws the scores only in charts. The values below are the
-`indexScore` fields of the page data, on a 0 to 1 scale. The cost and agent
-wall time columns are the mean per task from the same data. This capture did
-not observe the rendered integer values. Do not compare these values with the
-v1.5 integers above.
+2026-11-18. The values are the `indexScore` fields of the page data, on a 0
+to 1 scale, with the mean cost and agent wall time per task.
 
 | Harness and model | indexScore | Cost/task | Agent wall time s |
 |---|---:|---:|---:|
-| Codex - GPT-6.2 Astra (max) | 0.5347 | $5.117 | 1506.7 |
 | Codex - GPT-6.2 Astra (xhigh) | 0.5312 | $3.198 | 992.4 |
 | Codex - GPT-6.2 Astra (high) | 0.5228 | $2.372 | 947.4 |
-| Codex - GPT-6.2 Sol (max) | 0.4862 | $1.216 | 1051.4 |
 | Codex - GPT-6.2 Sol (xhigh) | 0.4979 | $0.898 | 755.8 |
 | Codex - GPT-6.2 Sol (high) | 0.4746 | $0.764 | 635.4 |
 
-GPT-6.2 Sol scores higher at `xhigh` than at `max`. v2.1 lists GPT-6.1 Sol
-and GPT-6.1 Terra with Codex only at max.
-
-### Claude Opus 5.5 (Anthropic) - `anthropic/claude-opus-5-5`
-
-| Level | Index | Cost/task | Tokens/task | Index tokens | Speed t/s | TTFT s | TB 4.0 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| max | 58 | $5.98 | 119k | 260M | 93 | 692.63 | 60% |
-| xhigh | 56 | $3.46 | 66k | 100M | 80 | 136.30 | 60% |
-| high | 54 | $1.82 | 36k | 53M | 74 | 52.85 | 57% |
-| medium | 51 | $1.34 | 26k | 38M | 74 | 21.87 | 53% |
-| low | 42 | $0.55 | 10k | 20M | 74 | 12.49 | 31% |
-
-Price: $4.00 in, $20.00 out, $0.20 cache hit per 1M. The Anthropic platform
-documentation lists the same input, output, and cache-read prices. It adds a
-$5.00 five-minute cache write and an $8.00 one-hour cache write, which the AA
-comparison table does not show. Context is 1M, with 128K maximum output.
-Adaptive thinking is always on, and the Claude API default effort is
-`medium`. All AA levels run with fallback. Max has the highest Intelligence
-Index in this topic at this capture. AA now measures speed and latency for
-every Opus 5.5 level; medium has a shorter TTFT than high.
-
-Until 0.20.1, `SoT/.omp/models.yml` carried the Anthropic limits and prices as
-an `anthropic` `modelOverrides` block, because the shared catalog served this
-id as a stub with null limits and zero cost. On 2026-09-25 the catalog at
-`catalog.stencil.so` published the same context window, output cap, ladder,
-and prices, so the block was removed. Sync prunes the deployed copy only while
-it still equals the shipped block.
-
-The removal fixes how the Opus role levels reach the API. The block set
-`thinking.mode: effort`. For that mode, omp 18.3.1 (`packages/ai/src/stream.ts`,
-tag `v18.3.1`) sends `thinking: {type: "enabled", budget_tokens}` and no
-`output_config.effort`. The level only picked the budget from
-`ANTHROPIC_THINKING`: `medium` 8,192, `high` 16,384, and `xhigh` and `max`
-both 32,768 tokens. So before 0.20.1 the levels in the role table above were
-not the effort levels that Artificial Analysis measured, and `xhigh` equaled
-`max`. The catalog row sets `thinking.mode: anthropic-adaptive`, so omp now
-sends `thinking: {type: "adaptive"}` with `output_config.effort` set to the
-role level. The block also set `defaultLevel: high` for a bare
-`claude-opus-5-5` selector. `SoT/.omp/config.yml` names a level on every Opus
-selector, so no kit role depends on that default. Runs on
-`anthropic/claude-opus-5-5:high` and `:max` after the prune answered with
-exit 0.
-
-### Claude Sonnet 5.5 (Anthropic) - `anthropic/claude-sonnet-5-5`
-
-Source: `https://artificialanalysis.ai`, read on 2026-12-07 at Intelligence
-Index v5.0.2, from the rendered metric tables of
-`/models/comparisons/claude-sonnet-5-5-vs-claude-opus-5-5` and
-`/models/comparisons/gpt-6-2-sol-vs-claude-sonnet-5-5`. v5.0.2 replaces
-Terminal-Bench 4.0 with Terminal-Bench 4.1, so these rows compare only with
-other v5.0.2 figures.
-
-| Level | Index | Cost/task | Time/task min | Speed t/s | TTFT s | TB 4.1 |
-|---|---:|---:|---:|---:|---:|---:|
-| max | 55 | $10.02 | 33.6 | 142 | 254.88 | 65.2% |
-| xhigh | 50 | $4.09 | 14.6 | 140 | 26.92 | 56.6% |
-| high | 41 | $1.64 | 7.0 | 139 | 9.24 | 43.9% |
-| medium | 31 | $0.78 | 3.7 | 137 | 4.37 | 30.3% |
-| low | 26 | $0.51 | 2.5 | 139 | 2.49 | 20.2% |
-
-Price: $2.00 in, $10.00 out, $0.10 cache hit, and $2.50 cache write per 1M
-tokens. Context is 1M. On 2026-12-07, omp 19.4.8 listed `claude-sonnet-5-5`
-with a 1M context window, 128K maximum output, and the levels low, medium,
-high, xhigh, and max.
-
-On the same v5.0.2 pages, Opus 5.5 `high` scores 52 at $3.46 and 9.1 minutes
-per task, and GPT-6.2 Sol `high`, the role model of `code_reviewer` and
-`plan_reviewer`, scores 55 at $0.56. Sonnet 5.5 `xhigh`, the reviewer
-fallback, scores 50: 2 points below Opus 5.5 `high`, at more cost and time per
-task. Sonnet 5.5 `high` scores 41.
-
-### Claude Fable 5.2 (Anthropic) - `anthropic/claude-fable-5-2`
-
-Source: `https://artificialanalysis.ai`, read on 2026-11-12 at Intelligence
-Index v5.0.1, from the metric table of
-`/models/comparisons/<level-slug>-vs-gpt-5-6-sol-high`. AA serves `max` under
-the bare model slug. These figures use another index version than the rest of
-this snapshot, so they do not compare with the v4.3.2 rows above. Compare them
-with GPT-6.1 Terra below.
-
-| Level | Index | Cost/task | Tokens/task | Index tokens | Speed t/s | TTFT s | TB 4.0 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| max | 65 | $26.54 | 274k | 275M | 98 | 262.29 | 60% |
-| xhigh | 62 | $14.83 | 162k | 144M | 102 | 85.87 | 62% |
-| high | 62 | $9.08 | 98k | 85M | 97 | 27.98 | 60% |
-| medium | 56 | $3.80 | 43k | 41M | 93 | 11.23 | 55% |
-| low | 54 | $3.10 | 36k | 35M | 97 | 8.42 | 55% |
-
-Price: $8.00 in, $40.00 out, $0.20 cache hit per 1M. The omp catalog lists
-the same prices, a $10.00 cache write, a 1M context, and 128K maximum output.
-All AA levels run with default fallback. On 2026-11-12, omp 18.19.0 listed
-`claude-fable-5-2` at low, medium, high, xhigh, and max, and an
-`omp -p --mode json --model anthropic/claude-fable-5-2:medium` run recorded
-`claude-fable-5-2` as the serving model.
-
-`fable` and `switch_fable` moved from Fable 5.1 to Fable 5.2 at the same
-level, `medium`. The Fable 5.1 table below stays as the previous-generation
-baseline at v4.3.2.
-
-### Claude Fable 5.1 (Anthropic) - `anthropic/claude-fable-5-1`
-
-| Level | Index | Cost/task | Tokens/task | Index tokens | Speed t/s | TTFT s | TB 4.0 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| max | 53 | $7.63 | 78k | 188M | 69 | 285.98 | 52% |
-| xhigh | 53 | $5.98 | 61k | 121M | 57 | 104.51 | 55% |
-| high | 51 | $3.91 | 38k | 62M | 52 | 26.01 | 52% |
-| medium | 49 | $2.98 | 28k | 44M | 50 | 8.00 | 45% |
-| low | 47 | $2.37 | 22k | 33M | 48 | 4.83 | 40% |
-
-Price: $10.00 in, $50.00 out, $0.25 cache hit per 1M. Context 1M. All levels
-run with fallback.
-
-### GPT-6.2 Sol (OpenAI) - `openai-codex/gpt-6.2-sol`
-
-Source: `https://artificialanalysis.ai`, read on 2026-11-18 at Intelligence
-Index v5.0.1. The rows come from the rendered metric table of
-`/models/comparisons/gpt-6-2-sol-vs-gpt-6-1-terra`, which shows every level of
-both models. Tokens per task and index tokens come from the data of the model
-page `/models/gpt-6-2-sol`, because the comparison table does not show them.
-The other values in that data match the rendered table. These rows compare
-only with other v5.0.1 figures, not with the v4.3.2 rows.
-
-| Level | Index | Cost/task | Tokens/task | Index tokens | Speed t/s | TTFT s | TB 4.0 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| max | 57 | $1.01 | 40k | 61M | 85 | 66.70 | 60% |
-| xhigh | 56 | $0.65 | 24k | 33M | 81 | 26.63 | 56% |
-| high | 55 | $0.56 | 20k | 23M | 78 | 9.63 | 59% |
-
-AA and OpenAI list $2.00 input, $0.10 cached input, $2.50 cache write, and
-$10.00 output per 1M tokens. OpenAI also lists a 1,050,000-token context,
-922,000 maximum input tokens, and 128,000 maximum output tokens
-(<https://developers.openai.com/api/docs/models/gpt-6.2-sol>). Prompts above
-272K input tokens cost 2x input and cache rates and 1.5x output rates for the
-full request. The knowledge cutoff is 2026-06-01. OpenAI released the model on
-2026-11-17 (<https://developers.openai.com/api/docs/changelog>). Codex uses a
-500,000-token default context (<https://developers.openai.com/codex/models>).
-On 2026-11-18, omp 18.22.2 listed `gpt-6.2-sol` with the same 500K context
-window, 128K maximum output, and the levels low, medium, high, xhigh, and max.
-
-`retry.fallbackChains.default` and `.task` moved from GPT-6.1 Sol `high` to
-GPT-6.2 Sol `high`, and `.vision` moved at `medium` (DocksDocks/public#175).
-On 2026-11-18, the v5.0.1 data of the model page `/models/gpt-6-1-sol` listed
-GPT-6.1 Sol high at index 50 and $0.59 per task. GPT-6.2 Sol high has 55 and
-$0.56.
-
-### GPT-6.2 Astra (OpenAI) - `openai-codex/gpt-6.2-astra`
-
-Source: `https://artificialanalysis.ai`, read on 2026-11-18 at Intelligence
-Index v5.0.1. The rows come from the rendered metric table of
-`/models/comparisons/gpt-6-2-astra-vs-gpt-6-2-sol`. Tokens per task and index
-tokens come from the data of the model page `/models/gpt-6-2-astra`. These
-rows compare only with other v5.0.1 figures, not with the v4.3.2 rows.
-
-| Level | Index | Cost/task | Tokens/task | Index tokens | Speed t/s | TTFT s | TB 4.0 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| max | 62 | $4.00 | 41k | 66M | 53 | 170.99 | 64% |
-| xhigh | 62 | $2.52 | 22k | 27M | 54 | 52.89 | 64% |
-| high | 60 | $2.07 | 18k | 20M | 56 | 22.07 | 60% |
-
-The `max` and `xhigh` rows both round to 62. The page data gives 62.14 and
-61.56.
-
-AA and OpenAI list $8.00 input, $0.40 cached input, $10.00 cache write, and
-$40.00 output per 1M tokens. OpenAI also lists a 1,050,000-token context,
-922,000 maximum input tokens, and 128,000 maximum output tokens
-(<https://developers.openai.com/api/docs/models/gpt-6.2-astra>). The
-long-prompt rule of GPT-6.2 Sol also applies. The knowledge cutoff is
-2026-05-18. OpenAI released the model on 2026-11-17, in the same changelog
-entry as GPT-6.2 Sol. Codex uses a 272,000-token default context. On
-2026-11-18, omp 18.22.2 listed `gpt-6.2-astra` with the same 272K context
-window, 128K maximum output, and the levels low, medium, high, xhigh, and max.
-
-`modelRoles.astra` and `retry.fallbackChains.fable` moved from GPT-6 Astra
-`xhigh` to GPT-6.2 Astra `xhigh` (DocksDocks/public#175). GPT-6 Astra below
-has the v5.0.1 figures for a like-for-like comparison.
-
-### GPT-6 Astra (OpenAI) - previous generation
-
-The role map and the retry chains no longer use GPT-6 Astra. This table stays
-as the v4.3.2 baseline for the previous `astra` role.
-
-| Level | Index | Cost/task | Tokens/task | Index tokens | Speed t/s | TTFT s | TB 4.0 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| max | 53 | $3.26 | 27k | 60M | 57 | 305.56 | 59% |
-| xhigh | 52 | $2.31 | 17k | 38M | 49 | 126.90 | 60% |
-| high | 51 | $1.73 | 12k | 26M | 50 | 41.09 | 54% |
-| medium | 50 | $1.54 | 10k | 19M | 47 | 4.88 | 49% |
-| low | 46 | $0.82 | 4k | 10M | 49 | 2.81 | 42% |
-
-Price: $10.00 in, $50.00 out, $1.00 cache hit per 1M. Context 1M. Knowledge
-cutoff 2026-04-30. AA publishes no non-reasoning Astra row.
-
-On 2026-11-18, the v5.0.1 data of the AA model page `/models/gpt-6-astra`
-listed GPT-6 Astra `xhigh` at index 55 and $3.66 per task, with 44 t/s and an
-83.77 s TTFT. It listed `high` at index 55, $3.24, 44 t/s, and 40.21 s. At
-`xhigh`, GPT-6.2 Astra scores 62 against 55 and costs $2.52 against $3.66 per
-task. It produces 54 against 44 t/s, with a TTFT of 52.89 s against 83.77 s.
-AA marks GPT-6 Astra deprecated, so its comparison pages return HTTP 404.
-
-### GPT-6.1 Sol (OpenAI) - previous generation
-
-The role map and the retry chains no longer use GPT-6.1 Sol. This table stays
-as the v4.3.2 baseline for the former `task` role and retry fallbacks.
-
-| Level | Index | Cost/task | Tokens/task | Index tokens | Speed t/s | TTFT s | TB 4.0 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| max | 52 | $0.72 | 38k | 67M | 67 | 267.64 | 56% |
-| xhigh | 51 | $0.39 | 18k | 36M | 64 | 68.65 | 54% |
-| high | 50 | $0.32 | 13k | 25M | 66 | 57.26 | 52% |
-| medium | 48 | $0.21 | 8k | 15M | 62 | 5.29 | 48% |
-| low | 42 | $0.13 | 4k | 9M | 74 | 1.84 | 31% |
-
-AA lists $2.00 input, $10.00 output, and $0.10 cached input per 1M tokens.
-OpenAI also lists $2.50 per 1M cache-write tokens, a 1,050,000-token context,
-922,000 maximum input tokens, and 128,000 maximum output tokens. Prompts above
-272K input tokens cost 2x input and cache rates and 1.5x output rates for the
-full request. The knowledge cutoff is 2026-04-30. The API effort ladder is
-`low, medium, high, xhigh, max`, with `medium` as the default. There is no
-`none`, `minimal`, or non-reasoning level. On 2026-11-18, omp 18.22.2 still
-served `gpt-6.1-sol`, and the OpenAI deprecations page did not list it. AA
-marks it deprecated.
-
-### GPT-6.1 Terra (OpenAI) - `openai-codex/gpt-6.1-terra`
-
-Source: `https://artificialanalysis.ai`, read on 2026-11-05 at Intelligence
-Index v5.0.1, from the metric table of
-`/models/comparisons/<level-slug>-vs-gpt-5-6-sol-high`. AA serves `max` under
-the bare model slug. These figures use another index version than the rest of
-this snapshot, so they do not compare with the v4.3.2 rows above.
-
-| Level | Index | Cost/task | Tokens/task | Index tokens | Speed t/s | TTFT s | TB 4.0 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| max | 51 | $0.96 | 60k | 99M | 76 | 159.59 | 56% |
-| xhigh | 45 | $0.40 | 26k | 35M | 74 | 33.02 | 46% |
-| high | 42 | $0.26 | 17k | 21M | 73 | 10.91 | 42% |
-| medium | 38 | $0.17 | 11k | 14M | 72 | 4.43 | 32% |
-| low | 29 | $0.07 | 4k | 7M | 72 | 2.34 | 15% |
-
-For comparison at the same index version, AA lists GPT-6.1 Sol high at index
-50, $0.59 per task, 23k tokens per task, 25M index tokens, 57 t/s, a 38.27 s
-TTFT, and 52% on Terminal-Bench 4.0. The same Sol high row read 50, $0.32, and
-57.26 s at v4.3.2, which shows why the two captures do not mix.
-
-On 2026-11-18, the release comparison page
-`/models/comparisons/gpt-6-2-sol-vs-gpt-6-1-terra` showed new speed and TTFT
-figures for GPT-6.1 Terra at v5.0.1. `high` ran at 65 t/s with a 10.50 s
-TTFT, `xhigh` at 65 t/s with 30.33 s, and `max` at 69 t/s with 146.49 s. The
-index, cost, and token figures were unchanged. AA measures speed and latency
-continuously, so the table keeps the 2026-11-05 rows. The speed comparison
-below uses the 2026-11-18 figures.
-
-AA and OpenAI list $1.00 input, $5.00 output, and $0.05 cached input per 1M
-tokens. OpenAI also lists a 1,050,000-token context, 922,000 maximum input
-tokens, and 128,000 maximum output tokens
-(<https://developers.openai.com/api/docs/models/gpt-6.1-terra>).
-Fast mode costs 2x Standard. The knowledge cutoff is 2026-06-01. The API effort
-ladder is `none, low, medium, high, xhigh, max`, with `medium` as the default.
-
-### Output speed: GPT-6.2 Sol and GPT-6.1 Terra
-
-GPT-6.2 Sol has the higher output speed at `high` and at `xhigh`.
-The figures come from one page,
-`/models/comparisons/gpt-6-2-sol-vs-gpt-6-1-terra`, read on 2026-11-18 at
-Intelligence Index v5.0.1.
-
-| Metric | GPT-6.2 Sol | GPT-6.1 Terra |
-|---|---:|---:|
-| `high` output speed | 78 t/s | 65 t/s |
-| `xhigh` output speed | 81 t/s | 65 t/s |
-| `high` TTFT | 9.63 s | 10.50 s |
-| `xhigh` TTFT | 26.63 s | 30.33 s |
-| `high` end-to-end time | 42.65 s | 43.91 s |
-| `xhigh` end-to-end time | 85.03 s | 86.53 s |
-
-At `high`, Sol produces about 19% more tokens per second than Terra. At
-`xhigh`, the gain is about 24%. Sol also has the lower TTFT and end-to-end
-time at both levels.
-
-The `reviewer` role stays on GPT-6.1 Terra `high`. The DocksDocks/public#130
-benchmark chose Terra by escaped defects, not by speed. omp 18.22.2 lists no
-GPT-6.2 Terra. `code-reviewer` and `plan-reviewer` moved to GPT-6.2 Sol through
-the `code_reviewer` and `plan_reviewer` roles after the quick comparisons of
-2026-11-23.
-
-### GPT-6 Luna (OpenAI) - `openai-codex/gpt-6-luna`
-
-| Level | Index | Cost/task | Tokens/task | Index tokens | Speed t/s | TTFT s | TB 4.0 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| max | 37 | $0.07 | 50k | 145M | 148 | 96.96 | 13% |
-| xhigh | 34 | $0.04 | 27k | 69M | 133 | 16.87 | 8% |
-| high | 32 | $0.03 | 20k | 47M | 132 | 10.97 | 5% |
-| medium | 29 | $0.02 | 11k | 29M | n/a | n/a | 3% |
-| low | 21 | $0.0045 | 2k | 8M | 124 | 2.18 | 0% |
-| non-reasoning | 18 | $0.01 | 4k | 7M | 142 | 0.80 | 2% |
-
-Price: $0.10 in, $0.50 out, $0.01 cache hit per 1M. OpenAI's model page lists
-a $0.125 cache write, the same context, output, and long-prompt billing as
-GPT-6.1 Sol, and a 2026-05-18 knowledge cutoff. Luna also offers a
-non-reasoning level. AA has not measured speed or latency for `medium`; it
-has measured both at the other levels.
-
-### GPT-5.6 Sol (OpenAI) - previous generation
-
-The role map no longer uses GPT-5.6 Sol. This table stays as the measured
-baseline for the former GPT-6.1 Sol `task` retry fallback.
-
-| Level | Index | Cost/task | Tokens/task | Index tokens | Speed t/s | TTFT s | TB 4.0 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| max | 47 | $1.99 | 29k | 90M | 85 | 98.68 | 40% |
-| xhigh | 44 | $1.18 | 20k | 51M | 77 | 24.79 | 25% |
-| high | 42 | $0.81 | 13k | 34M | 75 | 9.40 | 21% |
-| medium | 39 | $0.50 | 8k | 21M | 73 | 4.92 | 15% |
-| low | 33 | $0.26 | 4k | 13M | 74 | 2.26 | 1% |
-| non-reasoning | 28 (estimated) | n/a | n/a | n/a | 67 | 1.03 | n/a |
-
-Price: $4.00 in, $20.00 out, $0.40 cache hit per 1M. Context 1M. AA marks the
-non-reasoning index score as estimated.
-
-### GPT-5.6 Luna (OpenAI) - previous generation
-
-The role map no longer uses GPT-5.6 Luna. This table stays as the measured
-baseline for the GPT-6 Luna switch.
-
-| Level | Index | Cost/task | Tokens/task | Index tokens | Speed t/s | TTFT s | TB 4.0 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| max | 37 | $0.18 | 41k | 154M | 119 | 106.29 | 12% |
-| xhigh | 35 | $0.09 | 24k | 85M | 115 | 43.42 | 4% |
-| high | 32 | $0.04 | 14k | 50M | 110 | 14.13 | 3% |
-| medium | 25 | $0.02 | 4k | 18M | 114 | 2.28 | 1% |
-| low | 21 | $0.01 | 3k | 10M | 116 | 1.56 | 0% |
-| non-reasoning | 16 | $0.01 | 2k | 5M | 113 | 0.68 | 1% |
-
-Price: $0.20 in, $1.20 out, $0.02 cache hit per 1M. Context 1M.
-
-## Why `task` runs Opus 5.5 high
-
-`task` runs `anthropic/claude-opus-5-5:high`, the same model and level as
-`default`. The owner moved it from `openai-codex/gpt-6.1-sol:high` on
-2026-10-09. GPT-6.1 Sol high then became the `task` retry fallback. Since
-DocksDocks/public#175, the fallback is GPT-6.2 Sol high
-(`openai-codex/gpt-6.2-sol:high`). The owner uses Astra only for main
-orchestration, so Astra has a dedicated `astra` cycle stop at `xhigh`. This
-comparison keeps the retired Astra-low, GPT-5.6 Sol, and GPT-6.1 Sol choices
-beside the current Opus level. It is the v4.3.2 capture of 2026-09-29, so it
-does not compare with the v5.0.1 GPT-6.2 rows. GPT-6.2 Sol above has the
-figures for the current fallback.
-
-| Metric | Astra low, retired | GPT-5.6 Sol high, retired | GPT-6.1 Sol high, former fallback | GPT-6.1 Sol max | Opus 5.5 high, current |
-|---|---:|---:|---:|---:|---:|
-| Intelligence Index | 46 | 42 | 50 | 52 | 54 |
-| Cost per Index task | $0.82 | $0.81 | $0.32 | $0.72 | $1.82 |
-| Output tokens per task | 4k | 13k | 13k | 38k | 36k |
-| Index output tokens | 10M | 34M | 25M | 67M | 53M |
-| Answer TTFT | 2.81 s | 9.40 s | 57.26 s | 267.64 s | 52.85 s |
-| End-to-end response time | 13.08 s | 16.04 s | 64.81 s | 275.12 s | 59.60 s |
-| Time per index task | 91.73 s | 176.91 s | 202.65 s | 568.66 s | 294.20 s |
-| Terminal-Bench 4.0 | 42% | 21% | 52% | 56% | 57% |
-| AA-Briefcase v1.1 | 1261 | 1370 | 1471 | 1564 | 1705 |
-| AA-Omniscience | 41 | 20 | 41 | 42 | 41 |
-
-GPT-6.1 Sol high scores 50 against GPT-5.6 Sol high at 42. It costs $0.32
-against $0.81 per index task, and both use 13k output tokens per task. It
-scores 52% against 21% on Terminal-Bench 4.0 and 1471 against 1370 on
-AA-Briefcase. The new high level has a longer answer TTFT, 57.26 s against
-9.40 s, and longer end-to-end response time, 64.81 s against 16.04 s.
-
-Astra low scores 46 against GPT-6.1 Sol high at 50 and costs $0.82 against
-$0.32 per index task. Astra low has the shorter TTFT, 2.81 s against
-57.26 s. The owner reserves Astra for interactive orchestration.
-
-GPT-6.1 Sol max scores two index points above high, at 52 against 50. It
-costs $0.72 against $0.32 per index task, with TTFT of 267.64 s against
-57.26 s.
-
-Opus 5.5 high scores 54 against GPT-6.1 Sol high at 50, 57% against 52% on
-Terminal-Bench 4.0, and 1705 against 1471 on AA-Briefcase. It costs $1.82
-against $0.32 per index task. Its answer TTFT is 52.85 s against 57.26 s.
-
-The `astra` cycle stop runs GPT-6.2 Astra `xhigh`. At v5.0.1 it has index 62,
-$2.52 per index task, and a 52.89 s TTFT (see GPT-6.2 Astra). Coding Agent
-Index v2.1 lists Codex with GPT-6.2 Astra at high, xhigh, and max.
-
-## How Astra is selected in practice
-
-No subagent role or `task.agentModelOverrides` entry resolves Astra.
-`modelRoles.astra` is reachable only through the model switcher as a main
-orchestrator role. The explicit Fable retry chain can also select Astra.
-No subagent selects Astra automatically.
-
-`SoT/.omp/models.yml` declares the full `low, medium, high, xhigh, max` ladder
-with `defaultLevel: xhigh` under
-`providers.openai-codex.modelOverrides.gpt-6.2-astra.thinking`.
-The override stays as the kit's worked example of a provider ladder
-redefinition. The in-session thinking control can still select `low` for a
-quick answer. The block is keyed by model id, so it moved from `gpt-6-astra`
-to `gpt-6.2-astra` with the role. `ompRemovals.ts syncOmpModelRemovals`
-prunes the deployed `gpt-6-astra` block while it equals the shipped block, and
-keeps a block that the user edited.
-
-- The bundled `scout` and `sonic` agents carry `model: "@smol"` and
-  `thinking-level: medium` in their embedded frontmatter, so they run Luna,
-  not Opus 5.5 or Astra. To move them, change `modelRoles.smol` or add a
-  `task.agentModelOverrides` entry for the agent name.
-- The bundled `task` agent carries `model: "@task"` and
-  `thinking-level: auto`. It resolves Opus 5.5 high. The `:high` suffix on
-  `modelRoles.task` is an explicit level, so it outranks the agent's `auto`,
-  and the auto classifier does not run for a `task` spawn.
-- `task.enableEffort` stays at omp's default `false`, so the task tool has no
-  `effort` field and every spawn runs the level of its agent's role. When the
-  field is on, a caller can pass `effort: lo`, `med`, or `hi`, and caller
-  effort outranks the role suffix. omp maps it onto the model's own ladder,
-  not onto level names: `lo` selects the lowest level, `med` the lower middle,
-  and `hi` the highest (`resolveTaskEffortLevel` in omp's
-  `packages/tui/src/thinking.ts`, omp 18.8.5). Then omp caps the result at
-  `task.maxEffort`. Up to 0.23.0 the kit set that cap to `xhigh`. On the
-  `low, medium, high, xhigh, max` ladder, `hi` then gave `xhigh`, so many
-  `task` spawns ran Opus 5.5 xhigh despite the `:high` role suffix. On
-  2026-11-05, a fresh `omp -p` run on omp 18.16.0 with the field off had no
-  `effort` field, and its `task` child recorded
-  `resolvedModel: anthropic/claude-opus-5-5:high`.
-- Since 0.24.0 the kit sets no `task.maxEffort`, so the cap is omp's default
-  `max`. With `task.enableEffort` off, the cap applies only to a per-call
-  `model` with a `:level` suffix.
-- In the deployed config, `scout` and `sonic` run GPT-6 Luna `medium`.
-  `code-reviewer` and `plan-reviewer` resolve `@code_reviewer` and
-  `@plan_reviewer` and run GPT-6.2 Sol `high`. The bundled `reviewer` and
-  `security-reviewer` resolve `@reviewer` and run GPT-6.1 Terra `high`. All
-  four run on the live tier of the main session. A retry can fall back to the
-  role's fallback chain, for the reviewers Sonnet 5.5 `xhigh`.
-
-The runtime per-agent measurement from fresh `omp -p` runs on 2026-09-09
-predates this change. It applies to the retired Astra-low `task` configuration,
-not the current role map.
-
-On 2026-11-18, omp 18.22.2 listed GPT-6.2 Astra with a 272,000-token context
-window. This is the `/extended-context off` window, and it equals the Codex
-default context. OpenAI lists a 1,050,000-token context and 922,000 maximum
-input tokens. For GPT-6 Astra, `/extended-context on` used the 922k input
-window. The kit has not checked the window that `/extended-context on` gives
-for GPT-6.2 Astra.
+The index measures harnesses, not omp roles.
+
+## Role choices
+
+- The review benchmark chooses the model of each kit reviewer, not the AA
+  figures (`.agents/skills/review-benchmark/results.md`).
+- The reviewer fallback is Sonnet 5.5 `xhigh`, not Opus 5.5, so a failed
+  review round does not draw on the Opus capacity of the main session and its
+  `task` agents. Sonnet `xhigh` is the Sonnet level closest to Opus `high`.
+- The `astra` and `fable` cycle stops fall back to each other, so each stop
+  falls to the other vendor. Chain entries are concrete selectors, not role
+  aliases, so the pair cannot recurse.
+- `retry.fallbackChains.web` is an explicit list. An explicit chain replaces
+  the built-in web order of omp as a whole, so a shorter list drops
+  providers.
+- Only the model switcher and the `fable` retry chain select Astra. No
+  subagent selects it.
+- The bundled `scout` and `sonic` agents run `@smol`. To move them, change
+  `modelRoles.smol` or add a `task.agentModelOverrides` entry for the agent
+  name.
+- `SoT/.omp/models.yml` redefines the thinking ladder of `gpt-6.2-astra`.
+  Verify a change to it in the model switcher and the in-session thinking
+  control.
+
+## Pin procedure
+
+The pin procedure runs the release binary, so first check its checksum with
+the chained command of the Pin bump section of `.agents/skills/verify/SKILL.md`.
+That command runs the binary only after the checksum of that exact asset
+matched.
+
+Then read the model selectors from the bundled SDK catalog. Install
+`cli/sdk-check` at the incoming release, and resolve `@oh-my-pi/pi-catalog`
+from the installed `@oh-my-pi/pi-coding-agent`. Check that its version is the
+incoming release. Check that the model of each non-web selector of
+`modelRoles` and `retry.fallbackChains` is a row of its `getBundledModel`.
+When the selector names an effort, check that the `getSupportedEfforts` of
+the row holds that effort. This check needs no login and runs no second omp
+release against a live home, which would rewrite the databases of that home.
+
+Then
+`bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> --checks config,rules,discovery,smoke`
+(topic `toolchain`) checks the binary itself.
 
 ## OpenAI fast mode (`docks-kit --fast` and `--ultrafast`)
 
-`docks-kit --fast` toggles `tier.openai` in the deployed `config.yml` of the
-active omp agent folder (by default `~/.omp/agent/config.yml`; a named profile
-or `PI_CODING_AGENT_DIR` selects another folder, see `docks-kit docs flags`)
-between `priority` and `none`, prints the old and new values, and exits
-without starting a session. `priority` is the tier omp's `/fast on` selects
-for OpenAI and OpenAI-Codex models. `--fast` over `ultrafast` selects
-`priority`.
+`docks-kit --fast` and `--ultrafast` toggle `tier.openai` (see
+`docks-kit docs flags`). New sessions read it, and a running session changes
+through `/fast`.
 
-`docks-kit --ultrafast` toggles `tier.openai` between `ultrafast` and
-`none` in the same way. `ultrafast` is the tier omp's `/fast ultra` selects.
-`--ultrafast` over `priority` selects `ultrafast`. omp 19.1.1 sends
-`ultrafast` to the OpenAI API. For a Codex model, it sends `ultrafast` only
-when the discovered `service_tiers` of the model lists it; otherwise it does
-not send the tier. The omp 18.4.9 catalog listed no
-`serviceTiers` for GPT-6.1 Sol, Astra, or Luna. On 2026-11-23,
-`omp models openai-codex --json` on omp 19.1.1 listed no `serviceTiers` for
-any `gpt-6` id, `gpt-6.2-sol` and `gpt-6.2-astra` included. Even so, the
-review benchmark of 2026-11-23 on omp 19.1.1 dispatched
-`openai-codex/gpt-6.2-sol` with the tier override `ultrafast`, and each
-assistant message of its transcripts recorded the served tier `ultrafast`
-(`.agents/skills/review-benchmark/results.md`). A review there took about one
-third of the time of tier `default`, at about 5.7 times the cost.
+The four review agents inherit the live tier of the main session. In a new
+session after a toggle, they run on the tier in `tier.openai`. A running
+session keeps the tier that it started with.
 
-With both flags, the run prints `Pass either --fast or --ultrafast, not both`
-and exits 2 before it takes a lock or writes a file. The SoT does not declare
-`tier.openai`, so the additive sync merge keeps the toggled value. New
-sessions read it; a running session changes through `/fast`.
-
-The four review agents inherit the live tier of the main session
-(`task.agentServiceTierOverrides: inherit`). In a new session after
-`docks-kit --fast` or `--ultrafast`, they run on the tier in
-`tier.openai`, and on standard processing when it is `none`. A running
-session keeps the tier it started with, so its reviewers do not follow a
-later toggle.
-
-`--fast` and `--ultrafast` never change the Anthropic tier. The SoT leaves
-`tier.anthropic` at omp's default `none`, so each session starts with it. In
-omp 18.16.0, `/fast on` in a session whose current model is Anthropic sets
-`anthropic: priority` for that session. The reviewers then inherit it, so
-their Opus 5.5 fallback also runs fast. omp has no override value that
-inherits only the OpenAI tier. To keep Anthropic models on normal processing,
-use `docks-kit --fast` or `--ultrafast` and a new session, not `/fast` in
-an Opus session.
+The flags never change the Anthropic tier. In a session whose current model
+is Anthropic, `/fast on` sets the Anthropic tier to `priority` for that
+session, and the reviewers inherit it. Their review fallback, Sonnet 5.5
+`xhigh`, then runs fast too. To keep Anthropic models on normal processing,
+use `docks-kit --fast` or `--ultrafast` and a new session, not `/fast` in an
+Opus session.
 
 ## Maintenance
 
-- Refresh each per-level row from the rendered metric table of a release
-  comparison page, for example
-  `/models/comparisons/gpt-6-2-sol-vs-gpt-6-1-terra` and
-  `/models/comparisons/gpt-6-2-astra-vs-gpt-6-2-sol`. Each page shows every
-  level of both models. Take tokens per task and index tokens from the data
-  of the model page, for example `/models/gpt-6-2-sol`, and check that its
-  other values match the rendered table. A model-page chart holds only about
-  20 models, so a value missing there does not mean that AA has not measured
-  it.
-- On 2026-11-18, the per-level pattern
-  `/models/comparisons/<level-slug>-vs-gpt-5-6-sol-high` returned HTTP 404. A
-  comparison with a model that AA marks deprecated also returned HTTP 404, for
-  example `gpt-6-1-sol`, `gpt-6-astra`, or `gpt-5-6-sol`. Read such a model
-  from the data of its model page.
-- Keep AA rows at `high` and `xhigh` at least for each model that an omp role
-  or retry chain uses, with the index version and the capture date (see AA
-  rows for each role model). Add the missing rows in the same commit as a
-  role or chain change.
-- After a role or chain change, run `omp models openai-codex` and check that
-  it lists every `openai-codex` id that the roles and chains name. Sync does
-  not check the omp catalog.
+- Refresh each row from the rendered metric table of a release comparison
+  page, for example `/models/comparisons/gpt-6-2-sol-vs-gpt-6-1-terra`. Each
+  page shows every level of both models.
+- A comparison with a model that AA marks deprecated returns HTTP 404. Read
+  such a model from the data of its model page, for example
+  `/models/gpt-6-2-sol`. A model-page chart holds only about 20 models, so a
+  missing value there does not mean that AA has not measured it.
+- A role or chain change adds, in the same commit, the AA rows of each new
+  model and level, with the index version and the capture date. The `omp SoT`
+  tests of `cli/test/unit/repoRules.test.ts` check these rows.
 - Refresh the Coding Agent Index from `/agents/coding-agents`.
-- Record the index version with the numbers. AA changes index composition
-  between versions, so a score from another version is not a comparison.
-- Update the capture date in the same commit as any number.
-- Verify Astra ladder changes in `SoT/.omp/models.yml` through the model
-  switcher and in-session thinking control.
-- The kit leaves `task.maxEffort` and `task.enableEffort` at omp's defaults,
-  `max` and `false`. After an omp update, check both in
-  `omp config list --json`. Verify a kit change to either key with a fresh
-  `omp -p` spawn per bundled agent.

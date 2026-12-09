@@ -1737,8 +1737,12 @@ function releaseOwned(path: string, token: string): void {
   }
 }
 
-/** True when no process has `pid`: `process.kill(pid, 0)` fails with ESRCH. */
-function hasExited(pid: number): boolean {
+/**
+ * True when no process has `pid`: `process.kill(pid, 0)` fails with ESRCH. The
+ * extension imports only `node:` modules, so this copies `processes.ts
+ * processExited`; `cli/test/unit/processExited.test.ts` keeps the two in step.
+ */
+export function hasExited(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return false;

@@ -1,6 +1,6 @@
 /**
  * DependencyManager — one home for external-tool identity, presence probing,
- * and platform-correct install hints (Output Policy in DESIGN.md).
+ * and platform-correct install hints (the output policy is in logger.ts).
  *
  * Ownership split: SoT/toolchain.json + toolchain.ts keep version floors, pin
  * policy, and the doctor report, while bun.ts bunBootstrap owns the one managed

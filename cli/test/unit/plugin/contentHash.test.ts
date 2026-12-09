@@ -47,7 +47,10 @@ const runScript = (...args: ReadonlyArray<string>) =>
 
 describe("kit plugin skill content hash", () => {
   it("matches the stored hash of each live skill", () => {
-    expect(checkContentHashes(LIVE_SKILLS)).toEqual([]);
+    expect(
+      checkContentHashes(LIVE_SKILLS),
+      "after a skill edit, run bun cli/scripts/skill-content-hash.ts --write, then bun cli/scripts/generate-sot-payload.ts",
+    ).toEqual([]);
   });
 
   it("gives the same hash for the same tree twice", () => {

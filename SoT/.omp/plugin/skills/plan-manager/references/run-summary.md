@@ -18,7 +18,7 @@ Pull request: <url>. Checks: <state>. Reviewed head: `<sha>`.
 
 ### Reviews
 Plan review passed in round <k>. Code review passed in round <k>.
-Open findings: <LOW plan findings of a `Plan pass: item 3` that an earlier contract allowed and the open code findings of a code pass that landed, each listed once, each with its follow-up issue URL, or `not filed (follow-up reuse)` for a finding of a later pass that the reused issue does not hold; or none>.
+Open findings: <the open findings of a `Plan pass: item 3` and of a code pass that landed, each listed once, each with its follow-up issue URL, or `not filed (follow-up reuse)` for a finding of a later pass that the reused issue does not hold; or none>.
 
 ### Verification
 - `<command>`: <result>
@@ -46,17 +46,17 @@ of its Acceptance rows, and code review. Use only top-level task items, so that
 GitHub shows `k of n tasks`. For a gated plan, add one Closes line per
 identity of the closes: line of the contract's Disposition gate.
 
-Every line of the description is one that gate 3 of `land-check` reads (the
-contract's Merge without the question): an empty line, a `## ` or `### `
-heading whose title starts with a letter or digit, holds none of `*`, `_`, a
-backtick, `[`, `]`, `<`, `>`, `\`, `&`, `!`, or `~`, and does not end with `#`,
-a top-level task item, a bullet `- ` that starts with a letter, a digit, or one
-backtick, a `Closes` line of one issue, or a text line that starts with a letter
-or digit and no list number. So write no nested item, numbered list, table,
-quote, code fence, or tab. `## Checklist` is the last heading, and after the
-first `Closes` line only `Closes` lines and empty lines follow. Write the plan
-title in the first heading without those characters, and title no other
-heading Checklist in any letter case.
+Gate 3 of `land-check` (the contract's Merge without the question) reads every
+line of the description. Each line is an empty line, a `## ` or `### `
+heading, a top-level task item, a bullet `- ` that starts with a letter, a
+digit, or one backtick, a `Closes` line of one issue, or a text line that
+starts with a letter or digit and no list number. A heading title starts with a
+letter or digit, holds none of `*`, `_`, a backtick, `[`, `]`, `<`, `>`, `\`,
+`&`, `!`, or `~`, and does not end with `#`. So write no nested item, numbered
+list, table, quote, code fence, or tab. `## Checklist` is the last heading, and
+after the first `Closes` line only `Closes` lines and empty lines follow. Write
+the plan title in the first heading without those characters, and title no
+other heading Checklist in any letter case.
 
 End the description with the closing footer that the contract's Disposition
 gate defines for every plan: an ungated plan keeps only the template line

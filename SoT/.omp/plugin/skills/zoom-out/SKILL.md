@@ -4,8 +4,8 @@ description: "Use when tunneling in code-level detail and you need a system-leve
 user-invocable: true
 metadata:
   pattern: micro-skill
-  updated: "2026-11-20"
-  content_hash: "c1dc115666456be1147acd12c69ec28df729d51161f578a462feb7eb35a33200"
+  updated: "2026-12-08"
+  content_hash: "e62d0a9ce80b753e929bec9987585bb98e9e607f9510888328bb2d07190045f0"
 ---
 
 # Zoom Out
@@ -13,7 +13,7 @@ metadata:
 Stop reading the file. Go up a layer of abstraction. Produce a map of the relevant modules, their interfaces, the call edges between them, and where state and IO cross. The map's job is to make the system visible enough that the next action is obvious.
 
 <constraint>
-The output of a zoom-out is a MAP, not a write-up. Aim for a labelled diagram (fenced ASCII / text), a tight bullet list of the form `ModuleA → ModuleB (calls X) → ModuleC (writes Y)`, or a table. Prose paragraphs about what each module "kind of does" defeat the purpose — that's the noise you were already drowning in.
+The output of a zoom-out is a MAP, not a write-up. Aim for a labelled diagram (fenced ASCII / text), a tight bullet list of the form `ModuleA → ModuleB (calls X) → ModuleC (writes Y)`, or a table. Prose paragraphs about what each module "kind of does" defeat the purpose: they are the noise you were already drowning in.
 </constraint>
 
 <constraint>
@@ -87,12 +87,11 @@ your question restated:
 
 ## Companion skills
 
-- `solid` + `references/depth-and-seams.md` — the architectural vocabulary used in maps.
 - `Explore` (built-in) — for "find where X is" lookups. Faster than a full zoom-out when you just need a location.
 
 ## Source
 
-Pattern adapted from Matt Pocock's `zoom-out` skill (MIT; since removed upstream), pinned at its last version: <https://github.com/mattpocock/skills/blob/801a01cc7d265e06dd9dbcef5a4c471add05a0b3/skills/engineering/zoom-out/SKILL.md>. The upstream skill was a one-line prompt that relied on the project's domain glossary. This skill states the method inline, so it works without a glossary file.
+Pattern adapted from Matt Pocock's `zoom-out` skill (MIT): <https://github.com/mattpocock/skills/blob/801a01cc7d265e06dd9dbcef5a4c471add05a0b3/skills/engineering/zoom-out/SKILL.md>.
 
 ## Report a problem with this skill
 

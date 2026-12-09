@@ -4,8 +4,8 @@ description: "Use when writing, changing, or judging tests: tests or coverage fo
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-06"
-  content_hash: "e186809ca490bb1f24196fdb6f4a2f2bd8698155b751c8214bdbfa219d6bb8f3"
+  updated: "2026-12-08"
+  content_hash: "799c023f42e2e3932abe96bbebe01d3edd16f6bf600507d37004751599981151"
 ---
 
 # Tests
@@ -15,7 +15,7 @@ Keep a test only when a plausible defect in the code makes it fail. Read [refere
 </constraint>
 
 <constraint>
-Generated tests must use the project's existing test framework (Vitest / Jest / pytest / cargo test / go test / JUnit / etc.) — never introduce a new framework as a side effect of writing tests. Inspect `package.json` / `Cargo.toml` / `pyproject.toml` / `go.mod` / `pom.xml` / `build.gradle` and existing `*.test.*` / `*_test.*` / `Test*.java` files BEFORE writing the first test.
+Write tests in the project's existing test framework (Vitest, Jest, pytest, cargo test, go test, JUnit, or another). Never add a new framework as a side effect. Before the first test, read `package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `pom.xml`, or `build.gradle`, and the existing `*.test.*`, `*_test.*`, or `Test*.java` files.
 </constraint>
 
 <constraint>
@@ -78,13 +78,11 @@ it("refuses an unknown unit", () => {
 
 ## Guard
 
-Before you report tests as done, run `docks-kit tests guard` on the Vitest and Bun test files or folders that you changed. Change the code for each `literal-only assertion`, `assertion-count mark`, `unconditional skip`, and `focus mark`. Review each `modifier option` and `unclear member` by hand, and change the code only when it skips or focuses a test. Both kinds of finding exit 1 when the run has no exit-2 condition; an `unsupported test API` finding or a refused input makes it exit 2. For tests in other languages or of other test APIs, apply the test-purpose rule in review.
-
-The forms that the guard refuses, and the forms that it leaves to review, are in [references/test-purpose.md](references/test-purpose.md#forms-that-the-guard-refuses).
+Before you report tests as done, run `docks-kit tests guard` on the Vitest and Bun test files or folders that you changed. Fix or review each finding as [references/test-purpose.md](references/test-purpose.md#forms-that-the-guard-refuses) says. For tests in other languages or of other test APIs, apply the test-purpose rule in review.
 
 ## Per-framework references
 
-For framework-specific file layout, mocking conventions, assertion idioms, async patterns, **parallelism / perf tuning**, **coverage-scope exclusion config**, and discovery commands:
+Framework details: file layout, mocks, assertion idioms, async patterns, parallelism, coverage scope, and discovery commands.
 
 | Framework | Reference file |
 |---|---|

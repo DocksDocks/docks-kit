@@ -19,7 +19,7 @@ import { errorMessage } from "./errorText";
 import { p } from "./exec";
 import { nodeError } from "./fileText";
 
-const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /** A scratch label that does not match `LABEL_PATTERN`; `message` names the pattern. */
 export class ScratchLabelInvalid extends Schema.TaggedError<

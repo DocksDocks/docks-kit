@@ -1,16 +1,15 @@
 # Major-folder heuristics — what earns a node
 
-A folder earns an `AGENTS.md` node when a reader needs local rules *before* editing there. A folder qualifies if it hits ANY "qualifies" row and no hard skip.
+A folder earns an `AGENTS.md` node when a reader needs local rules *before* editing there. A folder is a candidate if it hits ANY "qualifies" row and no hard skip. It qualifies only when the claim gate ([`claim-gate.md`](claim-gate.md)) leaves it at least one judgment claim.
 
 ## Qualifies (any one)
 
 | Signal | Example |
 |---|---|
-| Distinct authoring convention | `plugins/docks/skills/` — frontmatter + scoring rules unique to skills |
+| Distinct authoring convention | `plugins/docks/skills/` — how to scope a skill and word its description |
 | Distinct change axis / stakeholder | `.github/` — CI config; changes for different reasons than source |
-| Local tooling a reader must know | `scripts/` — validators with their own invocation contract |
 | A subsystem with its own contract | `docs/` — plan-record routing and issue-body contract |
-| ≥ ~5 files sharing a non-obvious rule | a module dir whose files must all follow one pattern |
+| ≥ ~5 files sharing a non-obvious rule that no check enforces | a module dir whose files must all follow one pattern |
 
 ## Hard skips (never a node)
 
@@ -21,6 +20,7 @@ A folder earns an `AGENTS.md` node when a reader needs local rules *before* edit
 | Build output / `node_modules` / `dist` / `.git` | Generated or vendored |
 | A dir that only re-exports / barrels | No conventions of its own |
 | `_assets/`, fixture/data dirs | Data, not rules |
+| A folder whose claims code states or a check enforces | The gate deletes those claims, so nothing is left |
 | A folder whose only rule is "see parent" | It owns no rules, so it has nothing to state; it isn't a node |
 | A subtree already governed by a parent node that states its rules | Prefer one node per major folder; keep child routing in the parent |
 | A folder whose tooling lints every `*.md` in it | An `AGENTS.md` there fails that lint (e.g. a plugin `agents/` folder, where a strict plugin validator parses every `*.md` as a subagent). Keep those authoring rules in the nearest parent node |
@@ -32,17 +32,13 @@ Prefer ONE node per major folder, not one per subfolder. Roll child conventions 
 ## Detection procedure
 
 1. List top-level dirs and one level down (`find . -maxdepth 2 -type d`, excluding `.git`, `node_modules`, build output).
-2. For each, check the "qualifies" table. Note the source files that drive the convention — they become the node's evidence (and the `tree: sources` line).
+2. For each, check the "qualifies" table.
 3. Drop anything matching a hard skip.
 4. Mark folders that already have an AGENTS.md as EXISTING — detected, not rewritten (unless `refresh` targets them). See `conflict-resolution.md`.
-5. The remainder is the proposed node set for the approval gate.
+5. Run the claim gate on the claims of each remaining folder. The folders with a judgment claim are the proposed node set for the approval gate. None left is a valid result.
 
 ## Existing nodes
 
-Do not keep a hand list of a repo's nodes; it drifts as folders land. List them from disk:
-
-```bash
-find . -name AGENTS.md -not -path "*/node_modules/*" -not -path "./AGENTS.md"   # every hit is a node
-```
+Read existing nodes from the `node:` lines of `docks-kit agent-docs agent-first detect`. [Decode quoted paths](../../agent-first-setup/SKILL.md#path-fields) before use.
 
 Before you scaffold a node, check whether a tool lints every markdown file in that folder (see the hard-skip table). Run that tool on a scratch `AGENTS.md` in the folder; if it fails, the folder cannot host a node.

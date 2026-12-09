@@ -14,7 +14,7 @@
 - [Coverage Scope — What NOT to Test](#coverage-scope-what-not-to-test)
 - [See Also](#see-also)
 
-Per-framework expansion of the parent SKILL.md. Load when the project's test runner is pytest. Pairs with the universal 6-step procedure and `<constraint>` rules in `../SKILL.md`.
+Read this file when the project runs its tests with pytest.
 
 ## Detection
 
@@ -157,7 +157,7 @@ Use `# pragma: no cover` sparingly (and follow `lint-no-suppressions` discipline
 
 ## Perf Tuning & Parallelism
 
-The right flags drift across versions — run `pytest --help` for the version-correct set, OR `resolve-library-id` + `query-docs` via context7 to fetch the current docs before tuning.
+Flags change across versions. Read `pytest --help` before you tune.
 
 Stable knobs (recent majors):
 
@@ -225,7 +225,6 @@ Per-line `# pragma: no cover` is a smell — prefer the config-level `omit`/`exc
 
 ## See Also
 
-- `../SKILL.md` — universal 6-step procedure + constraints
 - pytest docs: https://docs.pytest.org/
 - pytest-asyncio: https://pytest-asyncio.readthedocs.io/
 - pytest-xdist: https://pytest-xdist.readthedocs.io/

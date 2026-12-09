@@ -4,13 +4,13 @@ description: "Use when auditing a codebase for structural issues — dead code, 
 user-invocable: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-04"
-  content_hash: "85f45c6ba08786ca83345b1ec636ba1cca7fe4fefdb7821b0a7e4ecee6090b33"
+  updated: "2026-12-08"
+  content_hash: "ad3f5db0faedf78f194ee8c9293d029ad24ff8f7215cebb56a21629a8ae1e614"
 ---
 
 # Refactor (sequential pipeline)
 
-Detect and fix structural issues — dead code, duplication, evidenced SOLID violations, modernization — as one sequential pass with a tiered plan, an intent-aware review handoff, and test-guarded implementation. Single-agent by default — no slash command, no Plan Mode; the only subagent dispatch is the optional omp isolated-executor mode (see constraint 1). Each phase's expertise lives in `references/<phase>.md`; this body is the orchestration.
+Detect and fix structural issues (dead code, duplication, evidenced SOLID violations, modernization) in one sequential pass with a tiered plan, a review handoff, and test-guarded implementation. Each phase's expertise lives in `references/<phase>.md`; this body is the orchestration.
 
 <constraint>
 Single-agent sequential **by default**. Execute the phases IN ORDER, in THIS context; the analysis phases (1–5) never dispatch subagents. Before running each phase, read its `references/<phase>.md` and apply it. Hand each phase's output to `plan-manager` as you finish it so the plan issue remains resumable after compaction. Implementation has ONE optional exception — the omp isolated-executor mode in `references/executor-dispatch.md`; it is opt-in, never the default, and when it is not available you always fall back to the in-context path (Phases 7–8).
@@ -48,7 +48,7 @@ Reuse before abstraction. In Phase 1, inventory existing modules, exports, regis
 
 ## Pipeline
 
-Run in order. Each phase reads its reference, then hands its output to `plan-manager` for the plan issue under the exact subheading in the section shown. The plan helper accepts only its fixed `##` sections (see `skills/plan-manager/references/plan-contract.md` inside the installed docks-kit kit plugin), so every phase writes a `###` subheading inside `## Research` or `## Verification Results`. The subheading is the resume anchor — keep it verbatim.
+Run in order. Each phase reads its reference, then hands its output to `plan-manager` for the plan issue under the exact `###` subheading in the section shown. Never add a `##` heading: the plan helper accepts only its fixed sections. The subheading is the resume anchor: keep it verbatim.
 
 | # | Phase | Reference | Output section → subheading |
 |---|---|---|---|
@@ -62,7 +62,7 @@ Run in order. Each phase reads its reference, then hands its output to `plan-man
 | 7 | Implementation (one change at a time) | (this body) | `## Verification Results` → `### Phase 7: Implementation Log` |
 | 8 | Post-implementation verification | `references/post-verifier.md` | `## Verification Results` → `### Phase 8: Post-Verifier Results` |
 
-Phase 3 uses Phase 2a's SAFE tier to skip files about to be deleted. Phase 4 merges 2a + 2b + 3.
+Phase 3 uses Phase 2a's SAFE tier to skip files about to be deleted. Phase 4 merges 2a + 2b + 3. Check each modernization finding against the current docs for the installed version, not memory: a finding from memory can ship a backwards fix (for example Next.js `proxy.ts`).
 
 ## How to run each phase
 
@@ -78,9 +78,9 @@ GitHub issue <owner>/<repo>#<n> labeled plan, created with plan:drafting;
 plan-manager owns every later phase transition.
 ```
 
-Hand phase output to `plan-manager` as you go — do not hold all of it in context and dump it at the end. Downstream phases and a resumed run first confirm the plan target as the plan contract's Plan target says, then read the issue with `docks-kit plan show <n> --body` and locate prior output by grepping the `### Phase` subheadings. Never add a new `##` heading: the helper rejects any `##` heading outside its fixed sections.
+Hand phase output to `plan-manager` as you go — do not hold all of it in context and dump it at the end. Downstream phases and a resumed run first confirm the plan target as the plan contract's Plan target says, then read the issue with `docks-kit plan show <n> --body` and locate prior output by grepping the `### Phase` subheadings.
 
-## Review handoff (replaces Plan Mode)
+## Review handoff
 
 After Phase 5, write `### Phase 6: Plan Presentation` under `## Research` in the report handed to `plan-manager`:
 
@@ -114,22 +114,9 @@ After the plan reaches `status: ongoing`, implement via **Phases 7–8 in-contex
 | BAD | "This file has some duplication and could be cleaner." |
 | GOOD | "`src/utils/format.ts:45` + `src/api/fmt.ts:12` — 18-line duplicate of currency formatting; consolidate into `src/shared/money.ts`. Risk: low. Tests: `pnpm test money`." |
 
-## References
-
-| Read before running | File |
-|---|---|
-| Phase 1 — stack, tools, abstractions, DI | `references/explorer.md` |
-| Phase 2a — dead-code scan + safety tiers | `references/dead-code-scanner.md` |
-| Phase 2b — duplication, reuse, modernization | `references/duplication-scanner.md` |
-| Phase 3 — per-principle SOLID + TS class gate | `references/solid-analyzer.md` |
-| Phase 4 — tiered plan, 9 fields, over-engineering guard | `references/planner.md` |
-| Phase 5 — pre-impl checks + reproduction | `references/pre-verifier.md` |
-| Phase 8 — post-impl verify + SOLID delta | `references/post-verifier.md` |
-| Optional (omp isolated `task` item) — dispatched executor + tech-lead review | `references/executor-dispatch.md` |
-
 ## Verification (Phase 8 — scope + no unplanned loss)
 
-Phase 8 is where a refactor can silently delete or rewrite code outside the plan. Enforce scope mechanically instead of trusting the prose rule in constraint 3:
+Phase 8 is where a refactor can silently delete or rewrite code outside the plan. Enforce scope mechanically:
 
 ```bash
 # changed files must be a SUBSET of the union of Steps Files cells — no scope bleed
@@ -141,17 +128,6 @@ done
 No content loss outside the planned diff: every deletion must be a planned dead-code removal (Phase 2a SAFE tier) or a consolidation whose target you can point to. An `OUT OF SCOPE` line ⇒ `git restore` that change and do not report success. Full post-impl checks (tests, SOLID delta): `references/post-verifier.md`.
 
 Old-against-new check: when characterization tests cover little of a changed unit, run a differential test. Run the base version and the changed version on the same generated or sampled inputs, and compare the outputs. Report each difference as a behavior change. The method is in `references/post-verifier.md`, step Old-against-new check.
-
-## Gotchas
-
-| Gotcha | Consequence | Right move |
-|---|---|---|
-| Editing code during Phases 1–5 | Invalidates the analysis input before review | Keep analysis read-only; implementation begins after the manager sets the plan `ongoing` |
-| Batching several changes before testing | Can't tell which change broke the suite | One refactoring → test → keep/revert |
-| Raw `rm` to delete dead code | Unstaged, harder to recover | `git rm` only; revert via `git restore` |
-| Flagging modernization from memory | Ships a backwards "fix" (e.g. Next.js `proxy.ts`) | Verify against current docs for the installed version |
-| Resolving one SOLID violation but adding another | Net-negative refactor ships | Phase 8 re-checks all 5 principles; revert on any new violation |
-| Assuming a GitHub plan issue is available in a repository with no GitHub remote | The report cannot be filed | Stop and report the missing GitHub remote; do not create a plan file |
 
 ## Report a problem with this skill
 

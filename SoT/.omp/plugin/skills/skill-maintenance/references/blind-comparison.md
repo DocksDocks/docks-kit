@@ -129,13 +129,6 @@ benchmark (https://agentskills.io/skill-creation/evaluating-skills).
 
 ## Source
 
-Adapted from the blind comparator and post-hoc analyzer agents of Anthropic's
-skill-creator (Apache-2.0):
-
-- https://github.com/anthropics/skills/blob/main/skills/skill-creator/agents/comparator.md
-- https://github.com/anthropics/skills/blob/main/skills/skill-creator/agents/analyzer.md
-- License: https://github.com/anthropics/skills/blob/main/skills/skill-creator/LICENSE.txt
-
-Changes: rewritten in docks wording; JSON output schemas and file layout
-removed; random label assignment, baseline snapshot, and omp task subagent
-steps added.
+Adapted, with changes, from the blind comparator and post-hoc analyzer agents
+of Anthropic's skill-creator (Apache-2.0). The notice and the list of changes
+are in `../THIRD_PARTY_NOTICES`.

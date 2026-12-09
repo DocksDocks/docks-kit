@@ -15,7 +15,6 @@
 - If no parent file exists, check `~/.shellcheckrc`, then `$XDG_CONFIG_HOME/shellcheckrc`.
 - Check matching `.editorconfig` entries and `SHELLCHECK_OPTS` for other ShellCheck settings.
 - Find CI steps that run `shellcheck` and check their flags against the configuration.
-- Check `.editorconfig` and shfmt settings for layout. Shfmt formats code; it does not replace ShellCheck.
 - Ask before installing ShellCheck if the project has no installed tool.
 
 ## Recommended config

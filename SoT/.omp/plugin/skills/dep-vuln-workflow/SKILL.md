@@ -4,14 +4,14 @@ description: Use when running bun/pnpm/npm/yarn audit, pip-audit, cargo audit, o
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-11-20"
-  content_hash: "e8987e4ba8dee969bd33fe7f2a2e88a14d273b3b867dc8bcc72e0d90baa57c19"
+  updated: "2026-12-08"
+  content_hash: "94b415599ec7b2389daa6a9a7dd08e6688e0d8977a618eb660341b156d46e204"
 ---
 
 # Dependency Vulnerability & Upgrade Workflow
 
 <constraint>
-Security patches ship first, always. Hygiene/feature bumps ship separately so a revert on one doesn't roll back the other. Never bump a major without verifying peer-dep / version-resolution compatibility AND running the full check suite (lint + typecheck/static-analysis + build + audit).
+Security patches ship first, always. Hygiene and feature bumps ship separately, so a revert of one does not roll back the other. Never bump a major without a check of peer-dep / version-resolution compatibility AND a run of the full check suite (lint + typecheck/static-analysis + build + audit).
 </constraint>
 
 ## When to Use
@@ -43,7 +43,7 @@ Security patches ship first, always. Hygiene/feature bumps ship separately so a 
 
 ## Exposure Filter — Runtime vs Build-time
 
-Not every vulnerability affects you. Before panicking:
+Not every vulnerability affects you. Check these first:
 
 1. **Is the vulnerable code in the runtime bundle / binary?** Use your ecosystem's "why" tool (`bun why`, `pnpm why`, `pip show` / `poetry show --tree`, `cargo tree -i`, `go mod why`) — if every dep-path goes through dev/test/build-only sections, it's not in the shipped artifact. `bun why <pkg>` prints each dependency path and labels it `dev` or `optional`, which answers this question directly.
 2. **Is the vulnerable API the one you call?** Read the advisory. Many CVEs affect a specific function — if you don't call it, you're not exposed. `govulncheck` does this reachability check automatically; for other ecosystems it's manual.
@@ -55,7 +55,7 @@ Before bumping any framework / runtime / language major:
 
 1. **Breaking changes** — read the migration guide, not just the release notes.
 2. **Version-resolution compatibility** — every plugin/dep the project uses must satisfy the new major. Declared peer/version ranges sometimes lie (a plugin says it supports the new major but its internals call a removed API). Verify by upgrading and running the full check suite end-to-end.
-3. **Config migrations** — language/framework majors often deprecate config fields or tighten rules (e.g., TypeScript 6.0 deprecates `baseUrl`; newer `eslint-plugin-react-hooks` recommended configs add rules such as `set-state-in-effect`; Pydantic v2 renames `Config` to `model_config`). Scan release notes for config / rule changes.
+3. **Config migrations** — language/framework majors often deprecate config fields or tighten rules (for example, Pydantic v2 renames `Config` to `model_config`; the per-language playbooks list more). Scan release notes for config / rule changes.
 
 ### When to roll back
 
@@ -98,7 +98,7 @@ chore(deps): bump B 18 → 19
 ## Verification — Non-negotiable
 
 <constraint>
-Every upgrade must pass the full check suite (lint + typecheck/static-analysis + build/compile + audit) before commit. If any step fails, fix the root cause or roll back the specific package that broke — never commit with known failures and never suppress new errors to "make it green" (see the `lint-no-suppressions` skill).
+Run the full check suite before each commit. If a step fails, fix the root cause or roll back the package that broke. Never commit with known failures, and never suppress new errors to make the run pass (see the `lint-no-suppressions` skill).
 </constraint>
 
 Audit must report zero known vulnerabilities at the chosen severity floor. Ecosystem-specific check-suite commands live in the per-language reference files.
@@ -111,8 +111,6 @@ Audit must report zero known vulnerabilities at the chosen severity floor. Ecosy
 | Weekly | Audit + review what's outdated |
 | Monthly | Patch + minor upgrades bundled (hygiene commit) |
 | Quarterly | Evaluate pending major bumps against ecosystem readiness |
-
-Set this as a calendar item. Dep security is a habit, not a reaction.
 
 <constraint>
 The lockfile (`bun.lock` / `pnpm-lock.yaml` / `package-lock.json` / `yarn.lock` / `poetry.lock` / `Pipfile.lock` / `uv.lock` / `Cargo.lock` / `go.sum`) must be committed — never `.gitignore` it. A vuln in the lockfile is a real vuln. Advisory tools (GitHub Dependabot, Snyk, RustSec) flag everything; their report is a starting point, not a verdict — apply the runtime-vs-build-time exposure filter before patching.

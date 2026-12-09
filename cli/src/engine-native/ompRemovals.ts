@@ -119,7 +119,7 @@ export const OMP_RETIRED_VALUES: ReadonlyArray<readonly [string, RetiredValue]> 
  * `modelRoles.web` plus `retry.fallbackChains.web` and then drops it, but never
  * writes that expansion back to the file.
  */
-const OMP_RETIRED_KEYS: ReadonlyArray<string> = ["providers.webSearchOrder"];
+export const OMP_RETIRED_KEYS: ReadonlyArray<string> = ["providers.webSearchOrder"];
 
 /**
  * models.yml blocks the kit used to deploy, each with the exact value it

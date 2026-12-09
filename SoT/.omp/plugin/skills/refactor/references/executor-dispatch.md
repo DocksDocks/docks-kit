@@ -6,13 +6,10 @@ the edits in an isolated checkout, and omp captures its changes for untrusted
 review.
 
 **This mode is opt-in.** It uses one omp `task` item with `isolated: true`.
-omp offers that field only when `task.isolation.enabled` is true and plan mode
-is off. The mode also needs `task.isolation.apply` false, so omp keeps the
-captured changes out of the main working tree. The default - and the only path
-when any of these conditions does not hold - is the single-context
-implementation in the skill body: the main session executes.
-Use this mode only when the user asks for it (e.g. "implement plan #42 with a
-cheaper executor", "execute it in an isolated task").
+Use it only when the user asks for it (for example "implement plan #42 with a
+cheaper executor", "execute it in an isolated task"). The default, and the only
+path when a precondition below fails, is the in-context implementation in the
+skill body: the main session executes.
 
 ## Contents
 
@@ -50,11 +47,7 @@ Check all before dispatching:
   fresh plan-review round, as it says, and dispatch only after plan review is
   done. Record `<digest>`, the Git blob ID of that export file: the output of
   `git --no-replace-objects hash-object --no-filters <file>`, where `<file>`
-  is the path that `docks-kit plan export <n>` prints. The command hashes the
-  raw bytes of the file and reads no stored object, so no replacement, filter,
-  external diff, or text conversion takes part. Git runs on every supported
-  host, and the blob ID is the only identity of the bytes, so no SHA-256 tool
-  is needed.
+  is the path that `docks-kit plan export <n>` prints.
   Repeat this precondition before each fresh executor attempt (REVISE).
   Read `skills/plan-manager/references/plan-contract.md` inside the installed docks-kit kit plugin.
 - `plan-manager` owns the plan issue and its declared scope, which is the union
@@ -143,9 +136,6 @@ approved patch to the main working tree.
 
 - The executor never writes lifecycle state, review comments, or
   `## Verification Results`; main-context `plan-manager` owns them.
-- The executor creates no commit, pushes nothing, and never merges or applies
-  directly to the main working tree. Its only handoff is the reviewed patch and
-  result; main-context `plan-manager` owns landing.
-- When `task.isolation.enabled` is false, `task.isolation.apply` is true, or
-  plan mode is on, this mode is skipped; `plan-manager` runs Phases 7–8 in
-  context.
+- The executor never applies its changes to the main working tree. Its only
+  handoff is the reviewed patch and result; main-context `plan-manager` owns
+  landing.

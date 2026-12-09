@@ -2,8 +2,6 @@
 
 Use this file to make test jobs faster in continuous integration (CI). Each change must keep every test: in an affected-only required gate, each unfiltered push run of the dedicated full-suite workflow runs every test that exists in the tree that it tests, and the ready review keeps each required suite. Find the slow phase before you change a setting.
 
-The runners and settings here are where the tooling scan of the skill's Workflow step 2 starts, not a complete list.
-
 ## Contents
 
 - [Find the slow phase](#find-the-slow-phase)
@@ -14,7 +12,6 @@ The runners and settings here are where the tooling scan of the skill's Workflow
 - [Shards and fixed cost](#shards-and-fixed-cost)
 - [Flaky tests](#flaky-tests)
 - [Proof checklist](#proof-checklist)
-- [Sources](#sources)
 
 ## Find the slow phase
 
@@ -31,7 +28,7 @@ The runners and settings here are where the tooling scan of the skill's Workflow
 
 ## Vitest
 
-Vitest 5.1.2 is the latest stable release (npm `latest` tag, published 2026-11-25; `5.2.0-beta.1` is a beta). Read the tag with `npm view vitest dist-tags.latest` before an upgrade. Pin the exact version, install with a frozen lockfile, and run the local binary (`bun x --no-install vitest`). Affected-only flags (`--changed`, `--since-last-run`) are in [affected-and-hooks.md](affected-and-hooks.md#changed-file-test-modes).
+Read the latest stable tag with `npm view vitest dist-tags.latest` before an upgrade. Pin the exact version, install with a frozen lockfile, and run the local binary (`bun x --no-install vitest`). Affected-only flags (`--changed`, `--since-last-run`) are in [affected-and-hooks.md](affected-and-hooks.md#changed-file-test-modes).
 
 | Pool | Use it for | Risk |
 |---|---|---|
@@ -59,7 +56,7 @@ export default defineConfig({ test: { environment: 'node', projects: [
 - `maxWorkers` defaults to all available parallelism in run mode, and `VITEST_MAX_WORKERS` sets it. Keep workers at or below the runner core count: too many workers on few cores cause timeouts and flaky tests.
 - On a runner with many cores, the one Vite server in the main thread can limit speed. Run several shards on that machine, each with a lower `VITEST_MAX_WORKERS`.
 - Vitest 4 moved pool options to the top level. `poolOptions` is gone, and `maxThreads` and `maxForks` became `maxWorkers`. Old guides show the old keys.
-- Shard by file with `vitest run --reporter=blob --shard=<i>/<n>`. Merge with `vitest --merge-reports`. Vitest 5 writes the blobs to `.vitest/blob/`, and Vitest 4 writes them to `.vitest-reports/` ([Vitest 4 guide](https://v4.vitest.dev/guide/improving-performance)). In the sketch, `<report-dir>` is `.vitest` on Vitest 5 and `.vitest-reports` on Vitest 4. Verify each action major first: `git ls-remote --tags --refs https://github.com/<owner>/<repo> | sed 's|.*/||' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1`.
+- Shard by file with `vitest run --reporter=blob --shard=<i>/<n>`. Merge with `vitest --merge-reports`. Vitest 5 writes the blobs to `.vitest/blob/`, and Vitest 4 writes them to `.vitest-reports/` ([Vitest 4 guide](https://v4.vitest.dev/guide/improving-performance)). In the sketch, `<report-dir>` is `.vitest` on Vitest 5 and `.vitest-reports` on Vitest 4. Read the highest release tag of each action first, with the `git ls-remote` command in SKILL.md, section BAD / GOOD.
 
 ```yaml
 permissions: { contents: read }
@@ -94,7 +91,7 @@ jobs:
 
 ## bun test
 
-- Bun 1.4.5 `bun test` does not replace Vitest. It does not run Vitest `projects`, `globalSetup`, or `vi.hoisted`. Before a swap, prove the same file list and counts with the checklist below.
+- `bun test` does not replace Vitest. It does not run Vitest `projects`, `globalSetup`, or `vi.hoisted`. Before a swap, prove the same file list and counts with the checklist below.
 - By default, `bun test` runs all files in one process with one shared global. It is fast but not isolated.
 - `--parallel[=<n>]` runs files in worker processes and implies `--isolate`. On a single-core runner, it gives no gain. Warning: `--parallel --no-isolate` is the fastest mode. It has the same leak risk as Vitest `isolate: false`.
 - `--isolate=modules` keeps just-in-time (JIT) compiled code but gives each file fresh modules.
@@ -135,7 +132,7 @@ Warning: the default pytest-split algorithm breaks with order-randomizing plugin
 - Retries hide real races and add wall time on each failure. Use one or two retries in CI only. Playwright `--fail-on-flaky-tests` and cargo-nextest `--flaky-result fail` fail a run when a test passes only on retry.
 - Move a known-flaky test to a separate non-blocking job. Give it an owner and an end date.
 - Reproduce order problems with `bun test --rerun-each <n>`, `bun test --randomize --seed <n>`, or `vitest run --sequence.shuffle --sequence.seed=<n>`.
-- People own these retries and quarantines as CI policy. The agent rule for flaky tests is in the `tests` skill, `references/test-types.md`, section Flaky tests. An agent finds the root cause and never adds a retry, a sleep, or a skip to get a pass.
+- These retries and quarantines are CI policy that people own. The agent rule is in the `tests` skill, `references/test-types.md`, section Flaky tests.
 
 ## Proof checklist
 
@@ -148,9 +145,3 @@ Run these checks on the same commit before and after a test-speed change:
 5. Wall time and billed time moved in the expected direction against the baseline from `measure.md`.
 
 With an affected-only gate, checks 1 and 2 run with affected selection disabled, for example the gate command without its selection, or the full-suite command.
-
-## Sources
-
-- Vitest: https://vitest.dev/guide/improving-performance, https://v4.vitest.dev/guide/improving-performance, https://vitest.dev/guide/projects, https://vitest.dev/guide/cli, https://vitest.dev/config/isolate, https://vitest.dev/config/pool, https://vitest.dev/config/restoremocks, https://vitest.dev/config/clearmocks, https://vitest.dev/config/sequence, https://vitest.dev/guide/reporters, https://v4.vitest.dev/guide/migration, https://vitest.dev/guide/migration, https://github.com/actions/upload-artifact
-- Bun and Playwright: https://bun.com/docs/test, https://bun.com/docs/test/parallel, https://bun.com/docs/test/reporters, https://playwright.dev/docs/test-sharding, https://playwright.dev/docs/ci, https://playwright.dev/docs/browsers, https://playwright.dev/docs/test-retries
-- Jest, Python, Go, and Rust: https://jestjs.io/docs/cli, https://pytest-xdist.readthedocs.io/en/stable/distribution.html, https://github.com/jerry-git/pytest-split, https://docs.pytest.org/en/stable/how-to/usage.html, https://docs.astral.sh/uv/guides/integration/github/, https://pkg.go.dev/cmd/go, https://github.com/actions/setup-go, https://nexte.st/docs/ci-features/partitioning/, https://nexte.st/docs/features/retries/, https://github.com/Swatinem/rust-cache, https://github.com/mozilla/sccache

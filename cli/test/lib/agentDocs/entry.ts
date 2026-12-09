@@ -7,14 +7,13 @@ import { spawnSync } from "node:child_process";
 import { BUN_RUNTIME, cliEntry } from "../cliEntry";
 
 /** The helper word of `docks-kit agent-docs <helper>`. */
-export type Helper = "pr-template" | "verify-skill" | "agent-first" | "bridge-check";
+export type Helper = "pr-template" | "verify-skill" | "agent-first";
 
 /** The commands of each helper, as its usage line lists them. */
 const COMMANDS: Readonly<Record<Helper, string>> = {
   "pr-template": "detect | gate",
   "verify-skill": "detect | write-gate <path>... | entry-gate",
   "agent-first": "detect | check | convert-agent <path>",
-  "bridge-check": "audit | verify [--expect <path>]...",
 };
 
 /** The usage line, without its newline, that `docks-kit agent-docs <helper>` prints. */
