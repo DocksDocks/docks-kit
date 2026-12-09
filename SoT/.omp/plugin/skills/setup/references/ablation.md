@@ -26,6 +26,12 @@ Write a pre-registration before the first run, and hash it with the probe and sc
 
 Run 3 replicates per condition and task. Start each wave with one run of every condition, so that every condition meets the same machine load.
 
+### Screening
+
+A full design costs many task runs: 3 conditions, 3 replicates, and each task. When the cost is too high for the decision, screen first: one task, the full and the minimal condition only, and 2 runs each.
+
+Use [Decision](#decision) to interpret the result.
+
 ## Tasks and probes
 
 - Pick 1 or 2 real tasks of the repository that the text could help with: a change that needs a repository convention, and a bug fix in a domain area.
@@ -79,7 +85,14 @@ Report which text files each condition opened. The files in `context.md`, and th
 
 ## Decision
 
-Take the median score of each condition over all its valid runs. Apply the pre-registered rule to each pair: A against B for the generic set, B against C for the domain set. Report means, per-task medians, cost, tokens, time, and the runs that hit a cap. Turn each failure mode that repeats across runs into a check, not into prose.
+In a screen, compare A against C only. Require two valid runs in each condition. If either falls short, report the screen as inconclusive and make no recommendation. Otherwise, apply the prune rule to the combined difference between A and C:
+
+- If the pre-registered rule says to keep the combined set, keep it. Run the full design before deleting any of its text.
+- If the rule says to prune it, report the combined set as a deletion candidate.
+
+A screen provides weaker evidence than the full design. Run the full design before deciding about either part alone. Ask the user before deleting text that agents load in every session on a screen alone.
+
+Take the median score of each condition over its valid runs. In the full design, apply the pre-registered rule to A against B for the generic set and B against C for the domain set. Report means, per-task medians, cost, tokens, time, and the runs that hit a cap. Turn each failure mode that repeats across runs into a check, not into prose.
 
 ## Known limits
 

@@ -1,12 +1,29 @@
 # Changelog
 
-## 2026-12-09 - docks-kit 0.34.1: The main session keeps its model after a provider error
+## 2026-12-09 - docks-kit 0.34.2: The main session keeps its model after a provider error
 
 ### Changed
 
 - `retry.fallbackChains.default` is empty. After a rate limit, a usage limit, or an outage of the main model, the
   session retries that model and then reports the error. It no longer moves to GPT-6.2 Sol. The `task` and `vision`
   chains do not change.
+
+## 2026-12-08 - docks-kit 0.34.1: The skills route each rule to the first check that can hold it, and reviews start after green checks
+
+### Changed
+
+- The `tests` skill tests from the outside in: end-to-end and integration tests come first, and a unit test covers a
+  rule with many cases that the outer surface reaches slowly. It adds golden, model-based, contract, and mutation
+  testing to its test types.
+- The claim gate of `setup`, `agent-first-setup`, `context-tree`, `write-skill`, and `skill-maintenance` names the
+  skills that build the checks of each level, and routes each enforceable claim to the first level that can hold it.
+  The ablation of `setup` has a screening mode for a decision that does not justify the full design.
+- Plan code reviews run the checks before each round and dispatch no reviewer while one fails. A repair adds the check
+  for each defect class that a tool can decide, and its `Repaired` line names that check.
+- The ad hoc `code-review` skill runs local checks only on trusted revisions. For other revisions, it uses trusted CI
+  results for the exact revision or leaves checks unrun. Each finding names the check that would catch its class.
+- Accessibility assessments use the existing checks without editing. Enable accessibility lint and axe-core only when
+  the user authorizes changes.
 
 ## 2026-12-08 - docks-kit 0.34.0: Setup audits agent text and replaces two legacy skills
 

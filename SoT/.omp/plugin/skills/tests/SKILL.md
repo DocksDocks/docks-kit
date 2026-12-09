@@ -4,8 +4,8 @@ description: "Use when writing, changing, or judging tests: tests or coverage fo
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "799c023f42e2e3932abe96bbebe01d3edd16f6bf600507d37004751599981151"
+  updated: "2026-12-09"
+  content_hash: "335411e238b404c8beee302497b864ec72d4f372dd1e8070485d8cb0939acaac"
 ---
 
 # Tests
@@ -35,7 +35,7 @@ Run one mode at a time. Test-first tests define behavior that does not exist yet
 
 ## Choose the test type
 
-Read [references/test-types.md](references/test-types.md). A user flow needs an end-to-end test. A parser or a serializer needs a property test. A replaced implementation needs a differential test. Use example tests for the rest, and put the examples of one behavior in one data provider.
+Test from the outside in. Use the table in [references/test-types.md](references/test-types.md) to choose the test type. Put examples of one behavior in one data provider.
 
 ## Run only the affected tests while you iterate
 

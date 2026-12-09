@@ -331,7 +331,8 @@ these lists:
   only record of that rating. Every repaired locator, each class instance
   listed under a `Repaired` line included, carries the rating and kind that the
   manager reproduced for it; a shared rating counts only when the record
-  applies it to each locator explicitly.
+  applies it to each locator explicitly. Each `Repaired` line of a code finding
+  ends with its `check:` part (Repairs item 5).
 - `Rejected`: one line per rejected finding. Name the finding by its round and
   locator, then the evidence that rejects it.
 - `Transferred`: only when a split moves a finding to a sibling (practices Split
@@ -608,10 +609,30 @@ repair nor a rejection, and a decision without a step each caused extra rounds.
    step that carries it out, or extend the Task and Done when of a step that is
    not done yet. The helper keeps a done step done, so a decision that changes
    done work gets a new step.
+5. For a code finding whose defect class a tool can decide, such as a lint
+   rule, a type, a test, or a golden, add that check in the repair. Run the
+   check on the code before the fix, and see it fail. End the `Repaired` line
+   of the finding with `check: <the check>`, or with `check: none - <reason>`
+   when no tool can decide the class.
 
 The `plan-manager` skill (phase 6) adds the test rules of a code repair.
 
 ### Code-review rounds
+
+Set the reviewed head and base before collecting a code-review round's check
+results. Run the repository's precommit checks as usual. Reuse a precommit
+result only if it covers the same tree and the check reads neither the index
+nor the commit and has no changed inputs. Before round 1, run the Acceptance
+rows. Before each later round, run lint, format, types, the affected tests,
+and the affected Acceptance rows. Skip the Disposition gate row in every
+pre-review check and rerun.
+
+If the reviewed head changes, rerun the required checks for the round. If
+only the base changes, rerun all base-dependent checks. Record which commits
+the results cover.
+Dispatch no reviewer while a required check fails. Record results in
+Verification Results. Keep check artifacts out of the checkout or remove the
+artifacts you created before the clean-tree checks below.
 
 Before each code-review round, commit the candidate on the linked branch. That
 commit is the round's reviewed head, and the round's inputs are its bytes:
