@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-09"
-  content_hash: "4759f9ea282ac0bbd75c2594f96ab2d894eaa4200f5a29bfd37d62dda989d27b"
+  content_hash: "9ea6d7ed4c6ffc5b0a9d9daa76cdd6dfad1bcad2dbefa146728ea3ed70ca8bb7"
 ---
 
 # Accessibility
@@ -26,7 +26,7 @@ Every animation ships with a `prefers-reduced-motion` guard. Scaling, panning, p
 
 ## Lint first
 
-A linter decides many rules of this skill on every run. Before you review markup by hand, turn on the accessibility rules of the project's linter, through `code-guardrails`:
+For an assessment, run existing accessibility checks and report gaps without editing. If the user authorizes changes, enable accessibility rules through `code-guardrails`:
 
 - Oxlint: add `jsx-a11y` to the active configuration. If you add an explicit `plugins` list, preserve the default plugins too. ESLint: add `eslint-plugin-jsx-a11y` to the active configuration.
 - Set to error at least `no-static-element-interactions`, `click-events-have-key-events`, `interactive-supports-focus`, `tabindex-no-positive`, `label-has-associated-control`, `alt-text`, `aria-props`, `aria-role`, and `role-has-required-aria-props`.

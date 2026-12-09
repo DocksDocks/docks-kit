@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-09"
-  content_hash: "92f1ead8fcce26799ae33e8aa1f32f7f8041026cc38caaea71aea67d66b9e9b5"
+  content_hash: "5e21fd3bcf0c62997caaa9369a38305ccb9169509e0871303f9e2e74a7541dd1"
 ---
 
 # Tests
@@ -35,7 +35,7 @@ Run one mode at a time. Test-first tests define behavior that does not exist yet
 
 ## Choose the test type
 
-Read [references/test-types.md](references/test-types.md). Test from the outside in: a user flow needs an end-to-end test, and code that meets a real dependency needs an integration test. A parser or a serializer needs a property test, a large output a golden test, a component with states a model-based test, a replaced implementation a differential test, and an interface that two sides change apart a contract test. Write a unit test only for a rule with many cases that the outer surface reaches slowly, and put the examples of one behavior in one data provider. To learn whether the tests catch faults, run a mutation tool on the changed files.
+Test from the outside in. Use the table in [references/test-types.md](references/test-types.md) to choose the test type. Put examples of one behavior in one data provider.
 
 ## Run only the affected tests while you iterate
 

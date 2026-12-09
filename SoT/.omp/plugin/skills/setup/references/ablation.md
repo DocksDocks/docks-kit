@@ -30,9 +30,7 @@ Run 3 replicates per condition and task. Start each wave with one run of every c
 
 A full design costs many task runs: 3 conditions, 3 replicates, and each task. When the cost is too high for the decision, screen first: one task, the full and the minimal condition only, and 2 runs each.
 
-- When the minimal condition scores lower by the margin of the prune rule, keep the set, and run the full design before any later deletion.
-- Otherwise, report the set as a deletion candidate from a screen. A screen finds only a large effect, so its result is weaker evidence than the full design.
-- Ask the user before you delete a set that agents load in every session on a screen alone.
+Use [Decision](#decision) to interpret the result.
 
 ## Tasks and probes
 
@@ -87,7 +85,12 @@ Report which text files each condition opened. The files in `context.md`, and th
 
 ## Decision
 
-In a screen, compare A against C only. Require two valid runs in each condition before applying the prune rule. If either condition falls short, report the screen as inconclusive and make no retention or deletion recommendation. The set in Screening is the combined difference between A and C. Run the full design before you decide about either part alone.
+In a screen, compare A against C only. Require two valid runs in each condition. If either falls short, report the screen as inconclusive and make no recommendation. Otherwise, apply the prune rule to the combined difference between A and C:
+
+- If C scores lower by at least the margin, keep the combined set. Run the full design before deleting any of its text.
+- Otherwise, report the combined set as a deletion candidate.
+
+A screen provides weaker evidence than the full design. Run the full design before deciding about either part alone. Ask the user before deleting text that agents load in every session on a screen alone.
 
 Take the median score of each condition over its valid runs. In the full design, apply the pre-registered rule to A against B for the generic set and B against C for the domain set. Report means, per-task medians, cost, tokens, time, and the runs that hit a cap. Turn each failure mode that repeats across runs into a check, not into prose.
 

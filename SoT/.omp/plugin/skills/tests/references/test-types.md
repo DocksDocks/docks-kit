@@ -133,7 +133,7 @@ A contract test checks that a provider still gives what each consumer needs, wit
 
 ## Mutation testing
 
-A mutation tool makes small changes to the code, such as a flipped condition, a removed call, or a changed constant, and runs the tests on each change. A change that no test catches (a surviving mutant) is a gap in the tests.
+A mutation tool changes the code and runs tests against each change. A surviving change shows a coverage gap only when it changes observable behavior.
 
 | Language | Tool | Docs |
 |---|---|---|
@@ -142,9 +142,9 @@ A mutation tool makes small changes to the code, such as a flipped condition, a 
 | Rust | cargo-mutants | https://mutants.rs/ |
 | Java | PIT | https://pitest.org/ |
 
-1. Run the tool on the changed files only. A run over the whole project is slow.
-2. For each surviving mutant, add a test that fails on it, or record why the mutant keeps the behavior.
-3. Without a tool, plant the fault by hand: change the code, see a test fail, and revert the change.
+1. Limit mutations to the changed code. Include tests that drive it from outside, even if they do not import it. In Stryker's Vitest runner, set `vitest.related` to `false` when those tests need to run.
+2. Confirm the selected tests exercise the mutated build. For each behavior-changing survivor, add a test that detects it.
+3. Without a tool, plant the fault in an isolated checkout, observe the test fail, then revert the fault.
 
 ## Flaky tests: rule for agents
 
