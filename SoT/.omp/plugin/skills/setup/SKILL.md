@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: pipeline
   updated: "2026-12-09"
-  content_hash: "87988a567ed4828fcdbe8b4ac4be55d73007c96223ae6105fc260f1b2465dfba"
+  content_hash: "5d55312b8526968946f38949a6d75b3820dafe6da7ed66e115dd12173ff3c6e0"
 ---
 
 # Setup
@@ -30,7 +30,7 @@ A check replaces prose only when it fails on a planted violation. Plant one viol
 
 | Step | Result | Skills |
 |---|---|---|
-| 1. Inventory | Each agent-facing file with its bytes, marked always-loaded or on demand | none |
+| 1. Inventory | File bytes and exposure by session type and starting directory | none |
 | 2. Classify | Each claim in one class of the claim gate, with evidence | none |
 | 3. Plan | The deletion list and the check list, approved by the user | none |
 | 4. Enforce | One check per enforceable claim, at the highest level that holds it | `code-guardrails`, `tests`, `type-safety-discipline`, `refactor`, `lint-no-suppressions` |
@@ -54,11 +54,11 @@ git ls-files -z -- '*.md' '*.mdc' |
   sort -n
 ```
 
-Mark each file:
+Classify each exposed part of a file for the session type and starting directory that you measure. Mark exposure as unmeasured when you cannot observe it.
 
-- At startup: text in the opening prompt. Count only instructions and skill descriptions the runtime actually loads, not the rest of their files.
-- Triggered or dispatched: conditional rules and agent instructions after the matching event or dispatch.
-- On demand: nested nodes, skill bodies, references, and docs. Record when the runtime loads them or a session opens them.
+- At startup: text in the opening prompt, including any nested node that the runtime loads there. Count only loaded text. For a skill listing, count its visible description, not its body.
+- Triggered or dispatched: text added after the matching rule or agent event.
+- On demand: text first loaded when the session opens a file, skill, or reference.
 - Not agent-facing: changelogs, licenses, test data, and records. Leave them out of the gate.
 
 Record pain points while you read: a path or symbol that no longer exists, the same rule in two files, and a rule that contradicts the code.

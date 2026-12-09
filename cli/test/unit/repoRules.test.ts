@@ -10,7 +10,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parse as parseSyntax } from "@babel/parser";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import type { ContextTreeTable } from "../../src/agentDocs/routingTable";
+import type { SectionTable } from "../../src/agentDocs/routingTable";
 import { OMP_RETIRED_KEYS, OMP_RETIRED_VALUES } from "../../src/engine-native/ompRemovals";
 import { extractFrontmatter, parseFrontmatter } from "../../src/skills/frontmatter";
 
@@ -527,20 +527,28 @@ describe("source boundaries", () => {
   });
 });
 
-function routingTable(text: string): Array<string> {
-  const table = JSON.parse(
+/**
+ * The first table of the level-2 section `title` of `text`, read by the parser of the CLI under Bun, since this
+ * suite does not run under Bun.
+ */
+function sectionTable(text: string, title: string): SectionTable | null {
+  return JSON.parse(
     execFileSync(
       "bun",
       [
         "-e",
-        `import { contextTreeTable } from "./cli/src/agentDocs/routingTable.ts";
-         console.log(JSON.stringify(contextTreeTable(await Bun.stdin.text())));`,
+        `import { sectionTable } from "./cli/src/agentDocs/routingTable.ts";
+         console.log(JSON.stringify(sectionTable(await Bun.stdin.text(), ${JSON.stringify(title)})));`,
       ],
       { input: text, cwd: REPO, encoding: "utf8" },
     ),
-  ) as ContextTreeTable | null;
+  ) as SectionTable | null;
+}
+
+function routingTable(text: string): Array<string> {
+  const table = sectionTable(text, "Context tree");
   if (table?.header[0] !== "Node" || table.header[1] !== "Governs") return [];
-  return table.firstCells.map((cell) => {
+  return table.rows.map(([cell = ""]) => {
     const path = /^\0([^\0]+\/AGENTS\.md)\0$/.exec(cell)?.[1];
     if (path === undefined) throw new Error(`Use a backticked nested AGENTS.md path: ${cell}`);
     return path;
@@ -575,6 +583,12 @@ describe("context tree", () => {
       ["a/AGENTS.md"],
     ],
     ["a table after an HTML comment", `${section}<!-- routing -->\n\n${table}`, ["a/AGENTS.md"]],
+    [
+      "a section after a standalone HTML comment",
+      `<!-- routing -->\n${section}${table}`,
+      ["a/AGENTS.md"],
+    ],
+    ["a commented section", `<!--\n${section}-->\n${table}`, []],
     ["a table after a Setext heading", `${section}Notes\n=====\n\n${table}`, []],
     ["a table in a fence", `${section}\`\`\`\n${table}\`\`\`\n`, []],
     ["a section in a fence", `\`\`\`\n${section}${table}\`\`\`\n`, []],
@@ -710,22 +724,23 @@ describe("omp SoT", () => {
 
   /** The status of a configured level that the AA rows lack, in place of an index value. */
   const NOT_CAPTURED = "not captured";
+  const AA_SECTION = "AA rows for each role model";
+  const AA_COLUMNS = ["Model", "Level", "Index version", "Capture date", "Index"];
 
   /**
-   * The faults of the AA table of the omp-models topic for `selectors`. Each model needs a row at `high` and
-   * `xhigh` with an index value, and a row at each configured level with an index value or the `not captured`
-   * status. Each row names its index version and its capture date.
+   * The faults of the AA table of the omp-models topic for `selectors`: the first table of its `## AA rows for each
+   * role model` section, as a reader sees it rendered. Each model needs a row at `high` and `xhigh` with an index
+   * value, and a row at each configured level with an index value or the `not captured` status. Each row names its
+   * index version and its capture date.
    */
   function aaRowFaults(topic: string, selectors: ReadonlyArray<string>): Array<string> {
-    const section =
-      /^## AA rows for each role model\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(topic)?.[1] ?? "";
+    const table = sectionTable(topic, AA_SECTION);
+    if (table === null || AA_COLUMNS.some((column, index) => table.header[index] !== column)) {
+      return [`no table with the columns ${AA_COLUMNS.join(", ")} in the ${AA_SECTION} section`];
+    }
     const rows = new Map(
-      section.split("\n").flatMap((line): Array<[string, Array<string>]> => {
-        const cells = line
-          .split("|")
-          .slice(1, -1)
-          .map((cell) => cell.trim());
-        const model = /^`([^`]+)`$/.exec(cells[0] ?? "")?.[1];
+      table.rows.flatMap((cells): Array<[string, ReadonlyArray<string>]> => {
+        const model = /^\0([^\0]+)\0$/.exec(cells[0] ?? "")?.[1];
         return model === undefined ? [] : [[`${model}:${cells[1]}`, cells.slice(2)]];
       }),
     );
@@ -771,7 +786,8 @@ describe("omp SoT", () => {
 
   it("reads the AA rows per model and level, not the model name anywhere in the topic", () => {
     const topic = [
-      "## AA rows for each role model",
+      `## ${AA_SECTION}`,
+      "",
       "| Model | Level | Index version | Capture date | Index |",
       "|---|---|---|---|---:|",
       "| `m` | xhigh | v5.0.1 | 2026-11-18 | 56 |",
@@ -779,7 +795,9 @@ describe("omp SoT", () => {
       "| `n` | xhigh | | 2026-11-18 | 50 |",
       "| `n` | high | v5.0.1 | | not captured |",
       "| `n` | low | v5.0.1 | 2026-11-18 | not captured |",
+      "",
       "## Next",
+      "",
       "| `p` | high | v5.0.1 | 2026-11-18 | 51 |",
       "| `p` | xhigh | v5.0.1 | 2026-11-18 | 52 |",
     ].join("\n");
@@ -793,6 +811,38 @@ describe("omp SoT", () => {
       "p:high: no row",
       "p:xhigh: no row",
     ]);
+  });
+
+  const aaHead = `| ${AA_COLUMNS.join(" | ")} |\n|---|---|---|---|---:|\n`;
+  const aaSection = `## ${AA_SECTION}\n\nThe rows.\n\n${aaHead}`;
+  const high = "| `m` | high | v5.0.1 | 2026-11-18 | 51 |\n";
+  const xhigh = "| `m` | xhigh | v5.0.1 | 2026-11-18 | 52 |\n";
+  it.each([
+    ["both rows in the table", `${aaSection}${high}${xhigh}`, []],
+    [
+      "a section after a standalone HTML comment",
+      `<!-- figures -->\n${aaSection}${high}${xhigh}`,
+      [],
+    ],
+    ["a row in an HTML comment", `${aaSection}${high}\n<!--\n${xhigh}-->\n`, ["m:xhigh: no row"]],
+    ["a row in a fence", `${aaSection}${high}\n\`\`\`\n${xhigh}\`\`\`\n`, ["m:xhigh: no row"]],
+    [
+      "a row in a later table",
+      `${aaSection}${high}\nOlder rows.\n\n${aaHead}${xhigh}`,
+      ["m:xhigh: no row"],
+    ],
+    [
+      "a row under a subheading",
+      `${aaSection}${high}\n### Older\n\n${aaHead}${xhigh}`,
+      ["m:xhigh: no row"],
+    ],
+    [
+      "a table in a fence",
+      `## ${AA_SECTION}\n\n\`\`\`\n${aaHead}${high}${xhigh}\`\`\`\n`,
+      [`no table with the columns ${AA_COLUMNS.join(", ")} in the ${AA_SECTION} section`],
+    ],
+  ])("credits only the rendered AA table: %s", (_name, topic, faults) => {
+    expect(aaRowFaults(topic, ["x/m"])).toEqual(faults);
   });
 });
 

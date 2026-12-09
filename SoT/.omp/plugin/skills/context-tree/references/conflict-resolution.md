@@ -50,6 +50,8 @@ No node may be reported clean without stating how many claims were opened and cl
 
 ### Verdict per claim
 
+Decode quoted diagnostic paths as the [path field rule](../../agent-first-setup/SKILL.md#path-fields) describes.
+
 | Verdict | Detect | Fix |
 |---|---|---|
 | `restated` | the gate class is restates code: a path, a line anchor, a command, a snippet, a count, a version, a list of files, or a behavior that code or config states. The `FINDING C5` lines of `docks-kit agent-docs agent-first check` are this class | delete the claim |

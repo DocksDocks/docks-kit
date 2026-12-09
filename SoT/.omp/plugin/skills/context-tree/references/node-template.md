@@ -38,7 +38,7 @@ node only when the session starts in that folder or below it.
 | `<folder>/AGENTS.md` | <one-line purpose> |
 ```
 
-Keep one routing table under `## Context tree`. Use `Node | Governs` as the header. Check C2 also accepts the old `Node | Scope` header. Copy the live `node:` paths from `docks-kit agent-docs agent-first detect` into the first column as standalone code spans. Do not use a bare `@<folder>/AGENTS.md` import. When `refresh` removes the last node, delete the section.
+Keep one routing table under `## Context tree`. Use `Node | Governs` as the header. Check C2 also accepts `Node | Scope`. Put each live `node:` path in the first column as a code span. [Decode quoted paths](../../agent-first-setup/SKILL.md#path-fields) before use. Do not use a bare `@<folder>/AGENTS.md` import. When `refresh` removes the last node, delete the section.
 
 ## Per-section relocation table (the approval gate)
 

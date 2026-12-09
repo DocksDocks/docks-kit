@@ -254,8 +254,12 @@ export const C3_NEXT_TO = (file: string): string =>
   `FAIL C3 CLAUDE.md next to an AGENTS.md (AGENTS.md takes precedence; ${REVIEW}): ${file}`;
 export const C3_CLAUDE_FOLDER = (file: string): string =>
   `FAIL C3 .claude/CLAUDE.md (can replace AGENTS.md when a session starts in that folder; ${REVIEW}): ${file}`;
-export const C3_CLAUDE_CASE = (file: string): string =>
-  `FINDING C3 .claude/CLAUDE.md in another letter case (omp opens only the exact name .claude/CLAUDE.md, so it does not load this file; ${REVIEW}): ${file}`;
+/** A CLAUDE.md or .claude/CLAUDE.md (`name`) in a letter case that omp's exact lookup does not reach. */
+export const C3_CASE = (name: string, file: string): string =>
+  `FINDING C3 ${name} in another letter case (omp opens only the exact name ${name}, so it does not load this file; ${REVIEW}): ${file}`;
+/** A CLAUDE.md or .claude/CLAUDE.md (`name`) that omp's exact lookup reaches but cannot read as a file. */
+export const C3_NO_FILE = (name: string, file: string): string =>
+  `FINDING C3 ${name} that omp's exact lookup cannot open as a file (a dangling link, a link loop, a folder, or an entry in a folder that cannot be searched; omp does not load it; ${REVIEW}): ${file}`;
 export const C3_ALONE = (file: string): string =>
   `FINDING C3 CLAUDE.md without an AGENTS.md next to it (use AGENTS.md; ${REVIEW}): ${file}`;
 export const C3_PERSONAL = (file: string): string =>

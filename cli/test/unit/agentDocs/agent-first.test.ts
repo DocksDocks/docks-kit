@@ -224,6 +224,21 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       ]);
     });
 
+    it("C2 reads the Context tree table after a standalone HTML comment above its heading", () => {
+      const fx = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "AGENTS.md": routed("api/AGENTS.md").replace(
+            "\n## Context tree",
+            "\n<!-- routing table -->\n## Context tree",
+          ),
+          "api/AGENTS.md": STALE,
+        },
+      });
+      expectRun(run("agent-first", ["check"], fx), 0, []);
+    });
+
     it("C2 and the node lines of detect skip a tracked node that the work tree no longer has, before its deletion is staged", () => {
       const fx = fixture({
         ...BASE,

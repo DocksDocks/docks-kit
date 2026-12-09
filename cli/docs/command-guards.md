@@ -174,9 +174,10 @@ of the session other than `bash`, `todo`, `yield`, `ask`, `grep`, and
 `web_search`, or one of `resolve`, `reject`, `propose`, and `report_issue`,
 also when the session does not list it. It reads a named line only as simple
 commands of literal words, so it also refuses other shell syntax. It refuses
-`$`, a backslash, a backtick, a parenthesis, a brace, `#`, `<<`, and a
-numbered redirection also inside quotes. It refuses a glob, `!`, `~`, and
-another redirection only outside quotes. Start such a service from a script
+`$`, a backslash, a backtick, `(`, braces, `#`, the word `case`, `<<`, and
+numbered redirection even inside quotes. It refuses `!` outside quotes and in
+double quotes. It refuses globs, `~`, and other redirections outside quotes.
+Start such a service from a script
 file, and name the script in the bash call.
 
 ## Matching rules

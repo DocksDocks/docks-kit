@@ -6,8 +6,8 @@ import {
   AGENT_DOCS_HOST_SUPPORTED,
   BASE,
   BASE_FILES,
-  C3_ALONE,
   C3_NEXT_TO,
+  C3_NO_FILE,
   IS_ROOT,
   ROOT_AGENTS,
   SCAN_FAILED,
@@ -100,7 +100,10 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           "pull-request template: .github/pull_request_template.md (file)",
           "verify skill: present",
         ]);
-        expectRun(run("agent-first", ["check"], source), 0, [C3_ALONE("locked/CLAUDE.md")]);
+        // Detect still lists the source; C3 reports that omp's exact lookup cannot open it, not that it is missing.
+        expectRun(run("agent-first", ["check"], source), 0, [
+          C3_NO_FILE("CLAUDE.md", "locked/CLAUDE.md"),
+        ]);
         const link = fixture({
           files: listed,
           links: { "locked/.claude": "../elsewhere" },

@@ -39,10 +39,9 @@ Then the plugin pass reads `omp plugin list --json`, retires the former
   The `talk` tool of the kit plugin replaces pi-intercom. Sync does not change
   the pi-intercom package or its files.
 
-Only the omp plugin commands need Git. Without Git, sync warns and runs no omp
-plugin command, also when the inventory cannot be read. A real sync still
-deploys the kit plugin files, so a kit plugin that omp already links loads the
-new files after a restart.
+Without Git, a real sync still reads `omp plugin list --json`, warns, and skips
+plugin mutations. It deploys the kit plugin files, so a kit plugin that omp
+already links loads the new files after a restart.
 
 After a plugin change or a changed deployed file, sync tells you to restart
 omp, because omp loads extensions only at startup.

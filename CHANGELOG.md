@@ -18,7 +18,7 @@
 - `docks-kit agent-docs agent-first check` no longer asks for a stale-tolerance line in an `AGENTS.md` (C5), and its
   C3 lines point to `agent-first-setup`.
 - The agent-docs check uses live context nodes and the rendered routing table. The verify-skill write
-  gate refuses linked parent folders.
+  gate refuses linked parent folders. Ambiguous diagnostic paths are quoted as JSON strings.
 - The kit skills, except the `code-reviewer` and `plan-reviewer` skills, and the `docks-kit docs` topics lose
   restated and historical prose, and the global `AGENTS.md` states the grant rules as invariants.
 

@@ -210,14 +210,17 @@ export const legacyClaudeEntries = Effect.fn("agentDocs.legacyClaudeEntries")(fu
   return entries;
 });
 
-/** The `legacy skills:`, `legacy agents:`, `legacy settings:`, and `legacy other:` lines of legacyClaudeEntries. */
+/**
+ * The `legacy skills:`, `legacy agents:`, `legacy settings:`, and `legacy other:` lines of legacyClaudeEntries, each
+ * path through recordField.
+ */
 export const legacyClaudeLines = Effect.fn("agentDocs.legacyClaudeLines")(function* () {
   const { skills, agents, settings, others } = yield* legacyClaudeEntries();
   const lines: ReadonlyArray<string> = [
-    ...(skills === null ? [] : [`legacy skills: ${skills}`]),
-    ...agents.map((agent) => `legacy agents: ${agent}`),
-    ...settings.map((file) => `legacy settings: ${file}`),
-    ...others.map((entry) => `legacy other: ${entry}`),
+    ...(skills === null ? [] : [`legacy skills: ${recordField(skills)}`]),
+    ...agents.map((agent) => `legacy agents: ${recordField(agent)}`),
+    ...settings.map((file) => `legacy settings: ${recordField(file)}`),
+    ...others.map((entry) => `legacy other: ${recordField(entry)}`),
   ];
   return lines;
 });
@@ -304,7 +307,7 @@ export const readText = Effect.fn("agentDocs.readText")(function* (
       if (MISSING_CODES.has(error.code)) return Effect.succeed(null);
       return writeStderr(
         `agent-docs: cannot read ${file} (${errorDetail(error)}); make it readable and run the check again\n`,
-      ).pipe(Effect.andThen(new CheckError({ message: `cannot read ${file}` })));
+      ).pipe(Effect.andThen(new CheckError({ message: `cannot read ${recordField(file)}` })));
     }),
   );
 });
@@ -656,7 +659,7 @@ export const legacyContext = Effect.fn("agentDocs.legacyContext")(function* (roo
  * One path or link target in a line of `agent-first`, so that one line stays one record: a field that holds a C0
  * control character (U+0000 to U+001F, the newline included), a `"`, a `\`, or ` -> ` (the separator of a link line)
  * is printed as a JSON string literal, which `JSON.parse` decodes; any other field is printed as is. A field printed
- * as is thus never starts with `"`.
+ * as is thus never starts with `"`, so a consumer decodes a field exactly when it starts with `"`.
  */
 export function recordField(field: string): string {
   const quoted =
@@ -759,10 +762,11 @@ const scanLine = Effect.fn("agentDocs.scanLine")(function* (
   );
   const findings = (yield* Effect.filter(lineAnchors(withoutUrls), (anchor) =>
     anchorExists(anchor, file),
-  )).map((anchor) => `${label} line-anchor ${file}:${number} (${anchor} exists)`);
-  if (TIME_RELATIVE.test(prose)) findings.push(`${label} time-relative ${file}:${number}`);
+  )).map((anchor) => `${label} line-anchor ${recordField(file)}:${number} (${anchor} exists)`);
+  if (TIME_RELATIVE.test(prose))
+    findings.push(`${label} time-relative ${recordField(file)}:${number}`);
   if (!prose.includes("verify:") && BARE_COUNT.test(prose))
-    findings.push(`${label} bare-count ${file}:${number}`);
+    findings.push(`${label} bare-count ${recordField(file)}:${number}`);
   return findings;
 });
 

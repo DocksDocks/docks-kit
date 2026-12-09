@@ -22,21 +22,22 @@
  *           `pr-template detect` and `verify-skill detect`. A listing that fails prints
  *           `ERROR <label>: file listing failed (see the message above)` in place of the lines of that label; the
  *           label of the `.claude` entries is `legacy entries:`.
- *   check   when the scan found a legacy link, one `FINDING C3 ...: <path> -> <target>` line for each `.claude` link,
- *           one `FINDING C4 ...: <path> -> <target>` line for each `skills` or `agents` link, and one ERROR line that
- *           the other checks did not run. Otherwise one `FAIL C<n> ...` (a contract break), `FINDING C<n> ...` (a
- *           risk or cleanup item a human judges), or `ERROR C<n> ...` (a check that could not run) line per problem,
- *           in the order C1 to C10. No output means every check passed.
+ *   check   when the scan found a legacy link, one `FINDING C3 legacy .claude link (target <target>; ...): <path>`
+ *           line for each `.claude` link, one `FINDING C4 legacy .claude link (target <target>; ...): <path>` line for
+ *           each `skills` or `agents` link, and one ERROR line that the other checks did not run. Otherwise one
+ *           `FAIL C<n> ...` (a contract break), `FINDING C<n> ...` (a risk or cleanup item a human judges), or
+ *           `ERROR C<n> ...` (a check that could not run) line per problem, in the order C1 to C10. No output means
+ *           every check passed.
  *   convert-agent
  *           the omp agent text of the Claude agent file at <path> (relative to the current folder): `name`,
  *           `description`, and `tools` with omp tool names, then the body. The dropped `model`, `color`, and
  *           `effort` fields are named on stderr. An agent that has no exact omp form gives one
  *           `ERROR convert-agent <path>: <reason>; port it by hand` line and no agent text.
- *   Paths are relative to the repository root, without a leading `./`. Each path and target of the legacy scan, in
- *   the `legacy:`, `legacy link:`, `personal:`, and C3 and C4 legacy lines, goes through `recordField`, so a newline
- *   in it stays inside its line. Outside git, the listings walk the folder and skip each .git, node_modules, and
- *   vendor folder. The legacy scan always walks the folder, inside git too, and skips only .git and node_modules (a
- *   case variant only when it is the same folder).
+ *   Paths are relative to the repository root, without a leading `./`. Each path and link target that detect and
+ *   check print, the repository root line included, goes through `recordField`, so a newline in it stays inside its
+ *   line and a field printed as is never starts with `"`. Outside git, the listings walk the folder and skip each
+ *   .git, node_modules, and vendor folder. The legacy scan always walks the folder, inside git too, and skips only
+ *   .git and node_modules (a case variant only when it is the same folder).
  *
  * Exit status: 2 after an ERROR line (its cause is on stderr, or in the line for a refused agent), 1 for a usage
  * error, otherwise 0.
@@ -93,7 +94,9 @@ import { verifySkillLines } from "./verifySkill";
 
 const USAGE = "usage: docks-kit agent-docs agent-first detect | check | convert-agent <path>";
 const ROOT_AGENTS = "AGENTS.md";
-// omp opens `<folder>/.claude/CLAUDE.md` by this exact name, so a case variant loads only where it is that entry.
+// omp looks up a context file by its exact name: `<folder>/CLAUDE.md` at each depth, and `.claude/CLAUDE.md` in the
+// folder where a session starts. A case variant loads only where that exact name reaches it.
+const CLAUDE_FILE = "CLAUDE.md";
 const CLAUDE_FOLDER_FILE = ".claude/CLAUDE.md";
 const CLAUDE_SKILLS = ".claude/skills";
 const VERIFY_SKILL = ".agents/skills/verify/SKILL.md";
@@ -186,14 +189,14 @@ const detectLines = Effect.fn("agentFirst.detectLines")(function* (repo: Reposit
     ...legacy,
     ...(yield* guarded(
       "node:",
-      Effect.map(list.nodes(), (nodes) => nodes.map((node) => `node: ${node}`)),
+      Effect.map(list.nodes(), (nodes) => nodes.map((node) => `node: ${recordField(node)}`)),
     )),
     ...(yield* guarded(
       "not-a-symlink:",
       Effect.map(findEntries(CLAUDE_SKILLS), (entries) =>
         entries
           .filter((entry) => entry.kind !== "symlink")
-          .map((entry) => `not-a-symlink: ${CLAUDE_SKILLS}/${entry.name}`),
+          .map((entry) => `not-a-symlink: ${recordField(`${CLAUDE_SKILLS}/${entry.name}`)}`),
       ),
     )),
     // The shell wrapper dropped the lines found before a failure and printed only its ERROR line.
@@ -221,8 +224,8 @@ const rootCommandLines = Effect.fn("agentFirst.rootCommandLines")(function* () {
 const routingLines = Effect.fn("agentFirst.routingLines")(function* (list: Listings) {
   const { unroutedNodes, deadRoutes } = yield* list.routingGaps();
   return [
-    ...unroutedNodes.map((node) => `FAIL C2 node not routed from root: ${node}`),
-    ...deadRoutes.map((route) => `FAIL C2 dead route in root table: ${route}`),
+    ...unroutedNodes.map((node) => `FAIL C2 node not routed from root: ${recordField(node)}`),
+    ...deadRoutes.map((route) => `FAIL C2 dead route in root table: ${recordField(route)}`),
   ];
 });
 
@@ -230,11 +233,12 @@ const routingLines = Effect.fn("agentFirst.routingLines")(function* (list: Listi
 const REVIEW = "ask the user to review the migration proposal of agent-first-setup";
 
 /**
- * The C3 line for one CLAUDE.md, .claude/CLAUDE.md, or CLAUDE.local.md in any ASCII letter case, as omp loads it: a
- * link to the AGENTS.md of its folder holds no text of its own, a .claude/CLAUDE.md that omp's exact lookup opens wins
- * over the AGENTS.md of the folder where a session starts, a case variant that the exact lookup does not open is not
- * loaded, a CLAUDE.md next to an AGENTS.md is ignored, a CLAUDE.md alone at its depth loads, and omp does not load a
- * CLAUDE.local.md.
+ * The C3 line for one CLAUDE.md, .claude/CLAUDE.md, or CLAUDE.local.md that the inventory found in any ASCII letter
+ * case. omp does not load a CLAUDE.local.md. A link to the AGENTS.md of its folder holds no text of its own. Any other
+ * file loads only through omp's exact lookup: the exact name must reach this directory entry (a case variant does
+ * only on a case-insensitive disk), and it must open as a file (a dangling link, a link loop, a folder, or an entry in
+ * a folder that cannot be searched does not). A loaded .claude/CLAUDE.md wins over the AGENTS.md of the folder where
+ * a session starts; a loaded CLAUDE.md next to an AGENTS.md is ignored, and one alone at its depth loads.
  */
 const claudeFileLine = Effect.fn("agentFirst.claudeFileLine")(function* (file: string) {
   const folder = path.posix.dirname(file);
@@ -245,14 +249,19 @@ const claudeFileLine = Effect.fn("agentFirst.claudeFileLine")(function* (file: s
   if (yield* isAgentsLink(file)) {
     return `FAIL C3 CLAUDE.md link to AGENTS.md (it holds no text of its own; ${REVIEW}): ${shown}`;
   }
-  if (asciiLower(path.posix.basename(folder)) === ".claude") {
-    const files = yield* AgentDocsFiles;
-    const exact = path.posix.join(path.posix.dirname(folder), CLAUDE_FOLDER_FILE);
-    // On a case-insensitive disk the exact name reaches a case variant too: then both name one directory entry.
-    if (yield* files.sameEntry(exact, file)) {
-      return `FAIL C3 .claude/CLAUDE.md (can replace AGENTS.md when a session starts in that folder; ${REVIEW}): ${shown}`;
-    }
-    return `FINDING C3 .claude/CLAUDE.md in another letter case (omp opens only the exact name ${CLAUDE_FOLDER_FILE}, so it does not load this file; ${REVIEW}): ${shown}`;
+  const inClaudeFolder = asciiLower(path.posix.basename(folder)) === ".claude";
+  const name = inClaudeFolder ? CLAUDE_FOLDER_FILE : CLAUDE_FILE;
+  const exact = path.posix.join(inClaudeFolder ? path.posix.dirname(folder) : folder, name);
+  const files = yield* AgentDocsFiles;
+  // On a case-insensitive disk the exact name reaches a case variant too: then both name one directory entry.
+  if (file !== exact && !(yield* files.sameEntry(exact, file))) {
+    return `FINDING C3 ${name} in another letter case (omp opens only the exact name ${name}, so it does not load this file; ${REVIEW}): ${shown}`;
+  }
+  if (!(yield* isFile(exact))) {
+    return `FINDING C3 ${name} that omp's exact lookup cannot open as a file (a dangling link, a link loop, a folder, or an entry in a folder that cannot be searched; omp does not load it; ${REVIEW}): ${shown}`;
+  }
+  if (inClaudeFolder) {
+    return `FAIL C3 .claude/CLAUDE.md (can replace AGENTS.md when a session starts in that folder; ${REVIEW}): ${shown}`;
   }
   if (yield* isFile(folder === "." ? ROOT_AGENTS : `${folder}/${ROOT_AGENTS}`)) {
     return `FAIL C3 CLAUDE.md next to an AGENTS.md (AGENTS.md takes precedence; ${REVIEW}): ${shown}`;
@@ -311,10 +320,11 @@ const legacyEntryLines = Effect.fn("agentFirst.legacyEntryLines")(function* () {
   return [
     ...[...skillEntries, ...agents, ...settings].map(
       (entry) =>
-        `FINDING C4 legacy .claude entry (agent-first-setup proposes its cleanup; only the user applies it): ${entry}`,
+        `FINDING C4 legacy .claude entry (agent-first-setup proposes its cleanup; only the user applies it): ${recordField(entry)}`,
     ),
     ...others.map(
-      (entry) => `FINDING C4 legacy .claude entry (report only; the user decides): ${entry}`,
+      (entry) =>
+        `FINDING C4 legacy .claude entry (report only; the user decides): ${recordField(entry)}`,
     ),
   ];
 });
@@ -348,7 +358,7 @@ const descriptionLines = Effect.fn("agentFirst.descriptionLines")(function* (lis
     Effect.map(readText(skill), (text) =>
       descriptionStart(text)?.startsWith("Use when")
         ? []
-        : [`FAIL C6 description does not start with 'Use when': ${skill}`],
+        : [`FAIL C6 description does not start with 'Use when': ${recordField(skill)}`],
     ),
   );
 });
@@ -383,9 +393,9 @@ const eagerImportLine = Effect.fn("agentFirst.eagerImportLine")(function* (
   importPath: string,
 ) {
   const target = yield* importTarget(importPath, file);
-  const at = `FINDING C7 eager import ${file}:${number}: @${importPath}`;
-  if (!(yield* isFile(target))) return `${at} (no file at ${target})`;
-  return `${at} (${target}, ${(yield* lineCount(target)) ?? ""} lines, omp expands it when this file loads)`;
+  const at = `FINDING C7 eager import ${recordField(file)}:${number}: @${importPath}`;
+  if (!(yield* isFile(target))) return `${at} (no file at ${recordField(target)})`;
+  return `${at} (${recordField(target)}, ${(yield* lineCount(target)) ?? ""} lines, omp expands it when this file loads)`;
 });
 
 /** omp expands each bare `@path` in an AGENTS.md into context every time that file loads. */
@@ -409,7 +419,9 @@ const nodeSizeLines = Effect.fn("agentFirst.nodeSizeLines")(function* (list: Lis
     Effect.map(lineCount(file), (lines) =>
       lines === null || lines <= NODE_LINE_LIMIT
         ? []
-        : [`FINDING C8 over the ${NODE_LINE_LIMIT}-line kit policy: ${file} (${lines} lines)`],
+        : [
+            `FINDING C8 over the ${NODE_LINE_LIMIT}-line kit policy: ${recordField(file)} (${lines} lines)`,
+          ],
     ),
   );
 });
@@ -813,7 +825,9 @@ export const runAgentFirst = Effect.fn("agentFirst.run")(function* (args: Readon
   // Every check reads paths relative to the root, as the skill runs its blocks from there.
   yield* files.changeFolder(repo.root);
   const lines =
-    command === "detect" ? [repo.root, ...(yield* detectLines(repo))] : yield* checkLines(repo);
+    command === "detect"
+      ? [recordField(repo.root), ...(yield* detectLines(repo))]
+      : yield* checkLines(repo);
   yield* printLines(lines);
   return lines.some((line) => line.startsWith("ERROR")) ? 2 : 0;
 });

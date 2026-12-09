@@ -8,11 +8,12 @@ import {
   BASE,
   BASE_FILES,
   C3_ALONE,
-  C3_CLAUDE_CASE,
+  C3_CASE,
   C3_CLAUDE_FOLDER,
   C3_LINK,
   C3_NEXT_TO,
   C3_CLAUDE_LINK,
+  C3_NO_FILE,
   C3_PERSONAL,
   C4,
   C4_LINK,
@@ -35,6 +36,9 @@ import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 const PR_FILE = "pull-request template: .github/pull_request_template.md (file)";
 const C2_UNROUTED = (node: string): string => `FAIL C2 node not routed from root: ${node}`;
+// The lines of a case variant: a case-insensitive disk opens it through the exact name, a case-sensitive one does not.
+const variant = (name: string, file: string, loaded: string): string =>
+  CASE_SENSITIVE_NAMES ? C3_CASE(name, file) : loaded;
 
 /** The detect lines of a fixture with the base files: `lines` sit between the Step 0 head and tail. */
 const baseDetect = (fx: Fixture, ...lines: ReadonlyArray<string>): Array<string> => [
@@ -296,7 +300,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       ]);
     });
 
-    it("CLAUDE.md, CLAUDE.local.md, and .claude count in any letter case, each path keeps its spelling on disk, and a folder name with a Unicode line separator is walked", () => {
+    it("CLAUDE.md, CLAUDE.local.md, and .claude count in any letter case, each path keeps its spelling on disk, a variant loads only where the exact name reaches it, and a folder name with a Unicode line separator is walked", () => {
       const fx = fixture({
         ...BASE,
         files: {
@@ -323,25 +327,29 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         ),
       );
       expectRun(run("agent-first", ["check"], fx), 0, [
-        C3_NEXT_TO("Claude.md"),
-        // omp opens only the exact name api/.claude/CLAUDE.md; a case-insensitive disk opens this file through it.
-        CASE_SENSITIVE_NAMES
-          ? C3_CLAUDE_CASE("api/.Claude/CLAUDE.md")
-          : C3_CLAUDE_FOLDER("api/.Claude/CLAUDE.md"),
-        C3_ALONE("docs/claude.MD"),
-        C3_ALONE("shared/Claude.md"),
+        variant("CLAUDE.md", "Claude.md", C3_NEXT_TO("Claude.md")),
+        variant(
+          ".claude/CLAUDE.md",
+          "api/.Claude/CLAUDE.md",
+          C3_CLAUDE_FOLDER("api/.Claude/CLAUDE.md"),
+        ),
+        variant("CLAUDE.md", "docs/claude.MD", C3_ALONE("docs/claude.MD")),
+        variant("CLAUDE.md", "shared/Claude.md", C3_ALONE("shared/Claude.md")),
         C3_PERSONAL("tools/Claude.Local.md"),
         C3_ALONE("x\u2028y/CLAUDE.md"),
       ]);
     });
 
     it.skipIf(!CASE_SENSITIVE_NAMES)(
-      "C3 a .claude/CLAUDE.md case variant beside the exact name is still found, but only the exact name replaces AGENTS.md",
+      "C3 a CLAUDE.md or .claude/CLAUDE.md case variant beside the exact name is still found, but only the exact name loads",
       () => {
+        // Byte order, as detect and check print them.
         const variants = [
+          "CLAUDE.md",
           "api/.Claude/CLAUDE.md",
           "api/.claude/CLAUDE.md",
           "api/.claude/claude.md",
+          "claude.md",
         ];
         const fx = fixture({
           ...BASE,
@@ -356,12 +364,44 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           baseDetect(fx, ...variants.map((file) => `legacy: ${file}`)),
         );
         expectRun(run("agent-first", ["check"], fx), 0, [
-          C3_CLAUDE_CASE("api/.Claude/CLAUDE.md"),
+          C3_NEXT_TO("CLAUDE.md"),
+          C3_CASE(".claude/CLAUDE.md", "api/.Claude/CLAUDE.md"),
           C3_CLAUDE_FOLDER("api/.claude/CLAUDE.md"),
-          C3_CLAUDE_CASE("api/.claude/claude.md"),
+          C3_CASE(".claude/CLAUDE.md", "api/.claude/claude.md"),
+          C3_CASE("CLAUDE.md", "claude.md"),
         ]);
       },
     );
+
+    it("C3 a CLAUDE.md or .claude/CLAUDE.md that omp's exact lookup cannot open as a file is listed but not loaded: a dangling link or a link to a folder", () => {
+      const fx = fixture({
+        ...BASE,
+        dirs: ["lib"],
+        links: {
+          "CLAUDE.md": "gone.md",
+          ".claude/CLAUDE.md": "../gone.md",
+          "api/.claude/CLAUDE.md": "../../lib",
+          "docs/Claude.md": "gone.md",
+        },
+      });
+      expectRun(
+        run("agent-first", ["detect"], fx),
+        0,
+        baseDetect(
+          fx,
+          "legacy: .claude/CLAUDE.md",
+          "legacy: CLAUDE.md",
+          "legacy: api/.claude/CLAUDE.md",
+          "legacy: docs/Claude.md",
+        ),
+      );
+      expectRun(run("agent-first", ["check"], fx), 0, [
+        C3_NO_FILE(".claude/CLAUDE.md", ".claude/CLAUDE.md"),
+        C3_NO_FILE("CLAUDE.md", "CLAUDE.md"),
+        C3_NO_FILE(".claude/CLAUDE.md", "api/.claude/CLAUDE.md"),
+        variant("CLAUDE.md", "docs/Claude.md", C3_NO_FILE("CLAUDE.md", "docs/Claude.md")),
+      ]);
+    });
 
     it("a newline, a quote, a backslash, or ` -> ` in a legacy path or link target is printed as a JSON string, so each record stays on one line", () => {
       const linked = fixture({ ...BASE, links: { "a\nb/.claude": "x -> y\nz" } });
@@ -391,6 +431,49 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         C3_ALONE(newline),
         C3_ALONE(quote),
         C3_PERSONAL(backslash),
+      ]);
+    });
+
+    it("a newline, a quote, or a backslash in a node, a legacy .claude entry, or a .claude/skills entry is printed as a JSON string in detect and check, so each record stays on one line", () => {
+      const node = "n\nm/AGENTS.md";
+      const agent = ".claude/agents/r\nv.md";
+      const other = '.claude/q"x.json';
+      const entry = ".claude/skills/s\\k";
+      const fx = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          // Over the 500-line node limit, so C8 prints the node path too.
+          [node]: `${STALE}${"x\n".repeat(501)}`,
+          [agent]: "---\nname: rv\n---\n",
+          [other]: "{}\n",
+          [`${entry}/SKILL.md`]: TEST_SKILL,
+        },
+      });
+      const [nodeField = "", agentField = "", otherField = "", entryField = ""] = [
+        node,
+        agent,
+        other,
+        entry,
+      ].map((field) => JSON.stringify(field));
+      expectRun(
+        run("agent-first", ["detect"], fx),
+        0,
+        baseDetect(
+          fx,
+          "legacy skills: .claude/skills",
+          `legacy agents: ${agentField}`,
+          `legacy other: ${otherField}`,
+          `node: ${nodeField}`,
+          `not-a-symlink: ${entryField}`,
+        ),
+      );
+      expectRun(run("agent-first", ["check"], fx), 0, [
+        C2_UNROUTED(nodeField),
+        C4(entryField),
+        C4(agentField),
+        C4_OTHER(otherField),
+        `FINDING C8 over the 500-line kit policy: ${nodeField} (502 lines)`,
       ]);
     });
 
@@ -521,7 +604,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         [
           "FAIL C1 root AGENTS.md missing",
           `ERROR C2 cannot read ${join(fx.dir, "AGENTS.md")}`,
-          C3_ALONE("CLAUDE.md"),
+          C3_NO_FILE("CLAUDE.md", "CLAUDE.md"),
           "ERROR C5 cannot read AGENTS.md",
           "ERROR C7 cannot read AGENTS.md",
           "ERROR C8 cannot read AGENTS.md",

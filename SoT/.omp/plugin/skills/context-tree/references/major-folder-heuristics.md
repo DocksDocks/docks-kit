@@ -39,6 +39,6 @@ Prefer ONE node per major folder, not one per subfolder. Roll child conventions 
 
 ## Existing nodes
 
-Do not keep a hand list of a repo's nodes; it drifts as folders land. List them from disk: each `node:` line of `docks-kit agent-docs agent-first detect` is a node.
+Read existing nodes from the `node:` lines of `docks-kit agent-docs agent-first detect`. [Decode quoted paths](../../agent-first-setup/SKILL.md#path-fields) before use.
 
 Before you scaffold a node, check whether a tool lints every markdown file in that folder (see the hard-skip table). Run that tool on a scratch `AGENTS.md` in the folder; if it fails, the folder cannot host a node.

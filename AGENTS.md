@@ -20,7 +20,7 @@ Checks enforce most repository rules, and each failure message names the fix. Th
 ## Landing changes
 
 - Open a draft pull request for every change to `main`, also for prose. Never push to `main`, and never rewrite its published history. Correct a routing mistake with a follow-up commit.
-- Update the branch. Before marking it ready, a maintainer reviews the exact head and base, including workflows, local actions, and continuous integration commands. Request `Full CI` (`.github/workflows/parity.yml`) only after that review. Repeat it if either commit changes. Merge only after `Full CI` passes for those commits.
+- Update the branch. Before marking it ready, a maintainer reviews the exact head and base, including workflows, local actions, and CI commands. Repeat the review if either commit changes. Merge only after `Full CI` (`.github/workflows/parity.yml`) passes for the latest ready event and those commits. Follow [Verify a gate result](SoT/.omp/plugin/skills/ci-speed/references/github-actions.md#verify-a-gate-result).
 - For a failed `Full CI` job, follow the section "Re-runs of failed jobs" of `SoT/.omp/plugin/skills/ci-speed/references/github-actions.md`.
 
 ## Plans

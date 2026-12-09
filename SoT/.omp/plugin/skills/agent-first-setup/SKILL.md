@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: pipeline
   updated: "2026-12-09"
-  content_hash: "b44ef2da85751cf000cbb2b71c5478deddea7ca5b75d05858cb43db0965e9f4b"
+  content_hash: "6a49abf2ffd2c4c3f66487766b4c14ddc6d2f510fafa9ca5019cbce63a9baaf5"
 ---
 
 # Agent-First Setup
@@ -77,11 +77,13 @@ The first line is the repository root. Run every later command from that root. R
 - `verify skill:` and `verify unverified:` lines: Step 2b ([references/verify-skill-template.md](references/verify-skill-template.md)).
 - `pull-request template:` lines: Step 2c ([references/pull-request-template.md](references/pull-request-template.md)).
 
-In `legacy:`, `legacy link:`, and `personal:` lines, a quoted field is a JSON string. Decode it before use. In a link line, only an unquoted ` -> ` separates the path from the target.
-
 Report each `ERROR` line. An error is not a missing item: an `ERROR` line of the template detection is not a missing template. After an `ERROR` line, the command exits with status 2 and its cause is on stderr; read every line that it printed.
 
 Apply the legacy context gate to this result before Step 1 or any later write.
+
+#### Path fields
+
+For the root line, node paths, legacy paths and targets, and C2 through C8 diagnostic paths, use the printed value as data. Decode a field starting with `"` as one JSON string. Otherwise use it as printed. In a `legacy link:` line, only an unquoted ` -> ` separates the path and target.
 
 #### Legacy context gate
 
@@ -139,7 +141,7 @@ docks-kit agent-docs agent-first check
 
 `FAIL` is a contract break. `FINDING` needs a human decision. `ERROR` means a check did not run. The command exits 2 after an `ERROR` line. If unresolved links stopped the command, mark the remaining checks as not run. Report the output and any cause on stderr. No output with exit 0 means every check passed.
 
-C3 reports an alternate letter case when omp's exact lookup cannot open that file. Link findings show the target without reading through it.
+C3 reports a legacy source that omp's exact lookup cannot reach as a file without calling it missing from the inventory. Link findings show the target without reading through it.
 
 Read each `FINDING` line before you report it. Mark these `accepted`, with the reason:
 
