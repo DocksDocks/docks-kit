@@ -539,6 +539,10 @@ the same time, or one after another when the runtime cannot. Give each one the
 full candidate diff and its lens scope from the `code-reviewer` skill of this
 plugin.
 
+The manager supplies the check results for the exact candidate. Each lens
+reviews read-only and runs no project checks. If a repair changes the checked
+candidate, renew the results before dispatch as Code-review rounds says.
+
 - With the docks skills installed, run each self-review with the docks `code-review`
   skill, and apply `code-clarity` in each.
 - Without the docks skills, apply the lens reference of this plugin's `code-reviewer`
