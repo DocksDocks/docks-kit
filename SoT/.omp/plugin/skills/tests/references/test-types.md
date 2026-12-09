@@ -32,6 +32,8 @@ To learn whether the tests of a change catch faults at all, run a mutation tool 
 
 Use the test framework and the libraries that the project already has. If the project has no property library, browser driver, or mutation tool, ask the user before you add one.
 
+Plant faults in an isolated checkout. Leave the candidate's production code unchanged.
+
 ## End-to-end tests
 
 An end-to-end test drives the real, running system from outside, the same way a user or a client drives it. Prefer it for user flows. Keep the number small, because each test is slow. Test edge cases with integration, property, and unit tests.
@@ -52,7 +54,7 @@ On a failure, report the step that failed. Attach a screenshot or a trace. In Pl
 
 An integration test runs real modules together with their real dependencies. Use the real dependency when it starts in seconds: a temporary folder, a SQLite file, a child process, a local server, a container. Replace only what the test cannot own: a paid or remote service and the clock.
 
-1. Create each resource in the test setup, under a temporary path that the test owns.
+1. Give each resource its own path, name, or address in test setup. Use a temporary path for files and let the system assign local ports.
 2. Assert on the state that the dependency holds afterwards: the rows, the files, the exit code.
 3. Remove the resources in teardown, also when the test fails. Stop each process that the test started.
 
@@ -127,11 +129,11 @@ Report the input count, the difference count, and each unapproved difference wit
 
 ## Contract tests
 
-A contract test checks that a provider still gives what each consumer needs, without both running together. The consumer test records each request and the parts of the response that it reads. The provider test replays these records against the provider. Use Pact (https://docs.pact.io/), or a schema that both sides test against.
+A contract test checks that a provider gives what its consumers need without running them together. Record what each supported consumer version sends and reads. Replay those records against the provider. Use Pact (https://docs.pact.io/), or test both sides against each supported version of a shared schema.
 
 ## Mutation testing
 
-A mutation tool makes small changes to the code, such as a flipped condition, a removed call, or a changed constant, and runs the tests on each change. A change that no test catches (a surviving mutant) is a gap in the tests.
+A mutation tool changes the code and runs tests against each change. A surviving change shows a coverage gap only when it changes observable behavior.
 
 | Language | Tool | Docs |
 |---|---|---|
@@ -140,9 +142,9 @@ A mutation tool makes small changes to the code, such as a flipped condition, a 
 | Rust | cargo-mutants | https://mutants.rs/ |
 | Java | PIT | https://pitest.org/ |
 
-1. Run the tool on the changed files only. A run over the whole project is slow.
-2. For each surviving mutant, add a test that fails on it, or record why the mutant keeps the behavior.
-3. Without a tool, plant the fault by hand: change the code, see a test fail, and revert the change.
+1. Limit mutations to the changed code. Include tests that drive it from outside, even if they do not import it. In Stryker's Vitest runner, set `vitest.related` to `false` when those tests need to run.
+2. Confirm the selected tests exercise the mutated build. For each behavior-changing survivor, add a test that detects it.
+3. Without a tool, plant the fault in an isolated checkout, observe the test fail, then revert the fault.
 
 ## Flaky tests: rule for agents
 

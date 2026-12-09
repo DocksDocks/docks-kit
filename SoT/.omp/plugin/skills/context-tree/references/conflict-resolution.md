@@ -10,11 +10,11 @@
 
 Before writing anything, find folders that already have a node: a folder is an existing node when `test -f <folder>/AGENTS.md` succeeds.
 
-Existing nodes are PRESERVED by `init` — never clobbered. `docs/` is the canonical subsystem example: `init` detects it and excludes it from the write set. Only an explicit `refresh <folder>` touches an existing node; route setup or refresh of `docs/AGENTS.md` + `docs/PLAN.md` to `plan-workspace`.
+`init` leaves existing nodes unchanged. Use `refresh <folder>` to update a node, including `docs/AGENTS.md`. Use `plan-workspace` for `docs/PLAN.md` and the root Plans section.
 
 ## Legacy CLAUDE.md (report and route)
 
-`docks-kit agent-docs agent-first check` prints a C3 line for each legacy CLAUDE.md, with its omp effect. `audit` reports each one as `legacy-claude-md`, with the fix owner `agent-first-setup`. A `CLAUDE.md` or `.claude/CLAUDE.md` stops `init` until it is removed; a `CLAUDE.local.md` is report-only, and `init` continues. context-tree never edits or deletes a CLAUDE.md.
+Use the [legacy context gate](../../agent-first-setup/SKILL.md#legacy-context-gate). A legacy context source stops every writing mode. `audit` reports it as `legacy-claude-md`. Route it to the `agent-first-setup` proposal. The user completes migration. Report `CLAUDE.local.md` and continue.
 
 ## Merge vs overwrite
 
@@ -50,6 +50,8 @@ No node may be reported clean without stating how many claims were opened and cl
 
 ### Verdict per claim
 
+Decode quoted diagnostic paths as the [path field rule](../../agent-first-setup/SKILL.md#path-fields) describes.
+
 | Verdict | Detect | Fix |
 |---|---|---|
 | `restated` | the gate class is restates code: a path, a line anchor, a command, a snippet, a count, a version, a list of files, or a behavior that code or config states. The `FINDING C5` lines of `docks-kit agent-docs agent-first check` are this class | delete the claim |
@@ -58,7 +60,7 @@ No node may be reported clean without stating how many claims were opened and cl
 | `drifted-claim` | a judgment claim that contradicts current source, or names a folder, file, or pattern that is gone | reword or delete it |
 | `dead-pointer` | a backticked repo path that resolves neither from the node's own folder nor from the repo root, or a "see root" / "see parent" with no path | re-locate the owner or cut the pointer |
 | `eager-import` | a `FINDING C7 eager import` line of `docks-kit agent-docs agent-first check` | put the path in backticks; keep a bare import only when the target must always be in context, and say why |
-| `legacy-claude-md` | a C3 line of `docks-kit agent-docs agent-first check` | route to `agent-first-setup`; context-tree never edits or deletes it |
+| `legacy-claude-md` | A path from the legacy context gate | Report the migration proposal. Stop all writing modes until the user completes migration. |
 | `confirmed` | a judgment claim that matches current source | none |
 
 A node with zero `confirmed` claims after the fixes is a `delete-node` finding: `refresh` deletes the node and its root row behind the approval gate. A node is **CLEAN** only when every claim is `confirmed` AND the stated claim count is non-zero; otherwise report it as a `refresh` candidate with its top finding.

@@ -2,6 +2,8 @@
 
 Run this gate on each claim before you write it into an `AGENTS.md` file, a skill, a rule, or another file that agents read. Run it again on each claim of an existing file when you audit it.
 
+Keep instructions for operating a surface, public contracts, and reasons for live design constraints in their on-demand reference. A check verifies them but does not replace what a reader needs to use the surface. Classify incidental details separately.
+
 ## Classes
 
 | Class | Test | Action |
@@ -25,6 +27,6 @@ Route each enforceable claim to the first level that can hold it. A later level 
 
 ## Context cost
 
-- Keep always-loaded text to judgment claims: the root `AGENTS.md`, a global prompt file, trigger rules, and skill descriptions load into every session.
-- A file that loads on demand costs no tokens until an agent opens it, but it can drift from the code. Delete it when the gate leaves no judgment claim in it.
+- Keep startup text to judgment claims. Verify what appears in the opening prompt. Do not count triggered rules or dispatched agents as startup text.
+- Delete an on-demand file only when the gate leaves no useful content in it.
 - Before you keep a large set of judgment text, measure it with the ablation of the `setup` skill (`references/ablation.md`). Without that measurement, say in the report that the set is unmeasured.

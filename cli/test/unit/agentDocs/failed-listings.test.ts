@@ -6,11 +6,11 @@ import {
   AGENT_DOCS_HOST_SUPPORTED,
   BASE,
   BASE_FILES,
-  C10_ERROR,
   C3_NEXT_TO,
-  C9_NO_SKILL,
+  C3_NO_FILE,
   IS_ROOT,
   ROOT_AGENTS,
+  SCAN_FAILED,
   STALE,
   expectRun,
   fixture,
@@ -20,14 +20,12 @@ import {
 } from "../../lib/agentDocs/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
-const LISTING_CHECKS = ["C2", "C3", "C5", "C6", "C7", "C8"];
-
 // (f) the old blocks read a failed `git ls-files`, an unreadable folder, or an unreadable file as no match.
 describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
   "failed listings and unreadable files",
   { timeout: SPAWN_TIMEOUT_MS },
   () => {
-    it("a corrupt git index prints ERROR lines in agent-first check and detect", () => {
+    it("a corrupt git index prints ERROR lines in agent-first check and detect; the legacy context walk does not read it", () => {
       const fx = fixture({ ...BASE, files: { ...BASE_FILES, "CLAUDE.md": "rules\n" } });
       writeFileSync(join(fx.dir, ".git/index"), "not an index\n");
       // Each failed `git ls-files` prints git's message and the status it stopped with.
@@ -36,8 +34,12 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       expectRun(
         run("agent-first", ["check"], fx),
         2,
-        LISTING_CHECKS.map(listingFailed),
-        corrupt.repeat(6),
+        [
+          listingFailed("C2"),
+          C3_NEXT_TO("CLAUDE.md"),
+          ...["C5", "C6", "C7", "C8"].map(listingFailed),
+        ],
+        corrupt.repeat(5),
       );
       expectRun(
         run("agent-first", ["detect"], fx),
@@ -46,32 +48,73 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           fx.dir,
           "root AGENTS.md: present",
           ".agents/skills: present",
-          listingFailed("legacy:"),
-          listingFailed("personal:"),
+          "legacy: CLAUDE.md",
           listingFailed("node:"),
           "pull-request template: .github/pull_request_template.md (file)",
           "verify skill: present",
         ],
-        corrupt.repeat(3),
+        corrupt,
       );
     });
 
-    it.skipIf(IS_ROOT)("a folder that cannot be listed prints ERROR lines outside git", () => {
-      const fx = fixture({
-        git: false,
-        files: { "AGENTS.md": ROOT_AGENTS },
-        dirs: ["locked"],
-        modes: { locked: 0o000 },
-      });
-      const cannotList =
-        "agent-docs: cannot list the folder locked (EACCES); make it readable and run the check again\n";
-      expectRun(
-        run("agent-first", ["check"], fx),
-        2,
-        [...LISTING_CHECKS.map(listingFailed), C9_NO_SKILL, C10_ERROR],
-        `${cannotList.repeat(6)}fatal: not a git repository (or any of the parent directories): .git\n`,
-      );
-    });
+    it.skipIf(IS_ROOT)(
+      "a folder that cannot be listed, ignored by git or outside git, stops detect and check before any other reader",
+      () => {
+        const cannotList =
+          "agent-docs: cannot list the folder locked (EACCES); make it readable and run the check again\n";
+        // git skips an ignored folder, but omp loads an ignored CLAUDE.md, so the scan must list it.
+        const ignored = fixture({
+          ...BASE,
+          files: { ...BASE_FILES, ".gitignore": "locked/\n" },
+          dirs: ["locked"],
+          modes: { locked: 0o000 },
+        });
+        const outside = fixture({
+          git: false,
+          files: { "AGENTS.md": ROOT_AGENTS },
+          dirs: ["locked"],
+          modes: { locked: 0o000 },
+        });
+        for (const fx of [ignored, outside]) {
+          expectRun(run("agent-first", ["detect"], fx), 2, [fx.dir, SCAN_FAILED], cannotList);
+          expectRun(run("agent-first", ["check"], fx), 2, [SCAN_FAILED], cannotList);
+        }
+      },
+    );
+
+    it.skipIf(IS_ROOT)(
+      "in a folder that can be listed but not searched, a CLAUDE.md still counts, and a .claude link that cannot be read stops detect and check",
+      () => {
+        // Mode r--: the folder listing gives each entry and its kind, but no lookup of an entry in it succeeds.
+        // git ignores the folder, so only the legacy scan lists it.
+        const listed = { ...BASE_FILES, ".gitignore": "locked/\n" };
+        const source = fixture({
+          files: { ...listed, "locked/CLAUDE.md": "rules\n" },
+          modes: { locked: 0o444 },
+        });
+        expectRun(run("agent-first", ["detect"], source), 0, [
+          source.dir,
+          "root AGENTS.md: present",
+          ".agents/skills: present",
+          "legacy: locked/CLAUDE.md",
+          "pull-request template: .github/pull_request_template.md (file)",
+          "verify skill: present",
+        ]);
+        // Detect still lists the source; C3 reports that omp's exact lookup cannot open it, not that it is missing.
+        expectRun(run("agent-first", ["check"], source), 0, [
+          C3_NO_FILE("CLAUDE.md", "locked/CLAUDE.md"),
+        ]);
+        const link = fixture({
+          files: listed,
+          links: { "locked/.claude": "../elsewhere" },
+          modes: { locked: 0o444 },
+        });
+        const cannotRead =
+          "agent-docs: cannot read the legacy link locked/.claude (EACCES); check search permission on its parent folders and run the check again\n";
+        expectRun(run("agent-first", ["detect"], link), 2, [link.dir, SCAN_FAILED], cannotRead);
+        expectRun(run("agent-first", ["check"], link), 2, [SCAN_FAILED], cannotRead);
+      },
+    );
 
     it.skipIf(IS_ROOT)("an unreadable file prints ERROR C<n>, except for C3", () => {
       const claude = fixture({

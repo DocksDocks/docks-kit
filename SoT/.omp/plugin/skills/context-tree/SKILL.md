@@ -4,8 +4,8 @@ description: "Use when a repo's root AGENTS.md grew too large and per-area conve
 user-invocable: true
 metadata:
   pattern: meta-skill
-  updated: "2026-12-08"
-  content_hash: "b1b527b14a02302a1ed6547e90032aabdc2a616b7b84200d126829732c086330"
+  updated: "2026-12-09"
+  content_hash: "a72ff9627bd8a0153a9f090781cc713df129973c47fac9bf3b7e4ca384718de3"
 ---
 
 # Context Tree — per-folder AGENTS.md
@@ -13,11 +13,11 @@ metadata:
 A *context tree* is a repo where each major folder carries its own `AGENTS.md` (conventions for that area). When a session starts, omp loads the `AGENTS.md` of the working directory and of each folder above it, up to the repository root, one project context file per folder depth. omp does not load a node below the working directory, so the agent opens that node from the root routing table. So the **root context file stays sparse**: per-area rules load when the session starts in that area, or when the agent follows the root table to the node. This skill scaffolds, audits, and refreshes that structure.
 
 <constraint>
-**A node is a single `<folder>/AGENTS.md`. Never write a `CLAUDE.md`.** A legacy CLAUDE.md is any `CLAUDE.md`, `.claude/CLAUDE.md`, or `CLAUDE.local.md` in the project, root or nested. Each one keeps instructions outside AGENTS.md: omp ignores a `CLAUDE.md` next to an `AGENTS.md`; a `CLAUDE.md` alone at its depth loads in place of a node; a `.claude/CLAUDE.md` loads only in the working directory, and there it wins over the `AGENTS.md` of that folder; omp does not load `CLAUDE.local.md` by default. This skill never edits or deletes a CLAUDE.md: `audit` reports each one, and `agent-first-setup` owns every write to it.
+**A node is a single `<folder>/AGENTS.md`. Never write a `CLAUDE.md`.** Run the [legacy context gate](../agent-first-setup/SKILL.md#legacy-context-gate) in `init` and every form of `refresh`. Repeat it after approval and before any repository write. Stop if the gate does not clear. Report `CLAUDE.local.md` without changing it; omp does not load it by default.
 </constraint>
 
 <constraint>
-**Claim gate: a node holds judgment only.** Run [`references/claim-gate.md`](references/claim-gate.md) on each claim before you write it into a node, and on each claim of an existing node in `audit` and `refresh`. Delete a claim that restates code. Move a history claim to the changelog. For an enforceable claim, build the check at the highest level of the enforcement order, with the rule and the fix in its failure message (`code-guardrails` owns lint rules, `tests` owns tests). Prove the check before you delete the claim: add a violating line, the check must fail and name the fix, then revert. A folder that the gate leaves with no judgment claim gets no node, so `init` can end with zero nodes.
+**Claim gate: a node holds judgment only.** Apply [`references/claim-gate.md`](references/claim-gate.md) before writing a claim and to existing claims during `audit` and `refresh`. Before deleting an enforceable claim, show that its check rejects a violation and names the fix. Then revert the violation. A folder with no judgment claim gets no node.
 </constraint>
 
 <constraint>
@@ -31,7 +31,7 @@ A *context tree* is a repo where each major folder carries its own `AGENTS.md` (
 Prerequisite: the docks-kit kit plugin (`docks-kit-omp`) must be installed. If `plan-workspace` or `plan-manager` is unavailable, STOP, name the missing docks-kit kit plugin, and do not create or mutate a plan.
 
 <constraint>
-**No content loss when relocating — per-section, NOT byte-percentage.** A split adds scaffolding, so a lost section hides under the added bytes of a byte-% floor. Instead: (1) inventory every source `^#{1,3}` section before writing; (2) the relocation table accounts for EACH section → a node, `KEEP in root`, or an approved gate row (`DROP`, `CHANGELOG`, `CHECK`); unclassified → KEEP in root; (3) relocate verbatim (reformat OK, reword NOT, unless the user approves the new wording in the table); (4) two-phase write — nodes, changelog entries, and checks first + the node check (every AGENTS.md non-empty, ≤500 lines, no CLAUDE.md written), then re-read the source preimage and prune root LAST; (5) the `## Verification` block confirms every source section survives downstream + flags any net shrink. On a miss: stop, restore, locate it — do NOT report success. Full algorithm: [`references/data-preservation.md`](references/data-preservation.md).
+**Preserve each section.** Account for every section in the approved relocation table. Keep unclassified text in the root. Write and verify each replacement before pruning the root. Keep the source wording unless the user approves a change. Follow [references/data-preservation.md](references/data-preservation.md).
 </constraint>
 
 ## Operations
@@ -77,7 +77,7 @@ Write the description for the task that the user names, not for the files that t
 
 ## Workflow — `context-tree init`
 
-1. **Acknowledge state.** Note whether a root `AGENTS.md` exists, whether any nested nodes already exist (e.g. `docs/`), and list every legacy CLAUDE.md. Detect and preserve each existing node; never clobber it. A new node next to a `CLAUDE.md` makes omp ignore that file, and a `.claude/CLAUDE.md` wins over the node of the session folder, so `init` stops until `agent-first-setup` removes every `CLAUDE.md` and `.claude/CLAUDE.md`. Report a `CLAUDE.local.md` and continue.
+1. **Acknowledge state.** Run the legacy context gate. Note and preserve the root `AGENTS.md` and existing nodes.
 2. **Detect candidates.** Apply the heuristics (`references/major-folder-heuristics.md`) to enumerate major folders. Exclude already-existing nodes from the write set.
 3. **Inventory + gate + propose (per-section).** Copy the root `AGENTS.md` and every existing node the run will change into the backup directory outside the repo (`references/data-preservation.md` step 1), and list every source `^#{1,3}` section. Run the claim gate on each section and each candidate claim. Render TWO tables: (a) node list — `folder | new? | sources | judgment claims`, only for folders with a judgment claim; (b) **relocation table — `Section | Gate class | Destination | Reason`** covering EVERY root section; unclassified → `KEEP in root`. A `--dry-run` or preview-only request stops here after also printing the post-prune root preview + each node preview. For an implementation request, resolve only genuine open decisions and route the complete proposal through `plan-manager` when canonical. Then print the tables and ask for approval with the omp `ask` tool (the approval gate; fallback in the Intent gate). Write nothing until the user answers.
 4. **Phase A — write nodes, changelog entries, and checks (root untouched).** For each approved folder: write `<folder>/AGENTS.md` (actionable alone, judgment sections relocated **verbatim** per the table). Write each `CHANGELOG` row into the changelog. Build and prove each `CHECK` row (see the claim gate constraint). Confirm each `AGENTS.md` is non-empty and ≤500 lines. A halt here leaves duplication (recoverable), never loss.
@@ -87,20 +87,20 @@ Write the description for the task that the user names, not for the files that t
 
 ## Workflow — `refresh` / `audit`
 
-- `audit` first lists every legacy CLAUDE.md as a `legacy-claude-md` finding, with its omp effect (see the first constraint) and the fix owner `agent-first-setup`. Then it runs the claim gate on every claim of each node, checks each judgment claim against **current source**, and reports the findings with the count of claims checked. A node with no judgment claim is a `delete-node` finding. It also runs the cross-node **graph Lint**. It never writes. Full procedure: [`references/conflict-resolution.md`](references/conflict-resolution.md). Use it to decide whether a `refresh` is warranted.
+- `audit` reports the paths from the legacy context gate as `legacy-claude-md` and routes them to the migration proposal. If detection exits nonzero or prints a `legacy link:` line, mark remaining checks as not run and stop. Otherwise apply the claim gate to each node and report stale claims, empty nodes, missing nodes, and graph findings. Never write in audit mode. See [`references/conflict-resolution.md`](references/conflict-resolution.md).
 - `refresh <folder>` applies the gate findings of one node only if something semantic changed (avoids nudge write-loops). `refresh` (no arg) re-runs the full convention across every node behind the intent-aware manager handoff. Deleting a node removes its root row in the same run.
 
 Drift handling, existing-file merges, and the already-a-node detection live in [`references/conflict-resolution.md`](references/conflict-resolution.md).
 
 ## Verification (run after any relocation — fail loud)
 
-Run the per-section presence check and the net-shrink tripwire of [`references/data-preservation.md`](references/data-preservation.md) §4 against `$SOURCE_BEFORE` from step 3. Any `LOST SECTION` (other than an approved `DROP` or `CHECK` row) or `NET SHRINK` line ⇒ restore root from `"$SOURCE_BEFORE"` and locate the content; never report the tree complete with an open miss.
+Verify every approved row at its actual destination using [references/data-preservation.md](references/data-preservation.md#4-verification-fail-loud). Stop on a missing or changed section. Do not report completion until the content is accounted for.
 
 ## Gotchas
 
 | Gotcha | Fix |
 |---|---|
-| `init` tried to clobber `docs/AGENTS.md` | Detect existing nodes first and exclude them; route setup or refresh of `docs/AGENTS.md` + `docs/PLAN.md` to `plan-workspace`. |
+| `init` tried to clobber `docs/AGENTS.md` | Exclude existing nodes from `init`. Maintain this node with `context-tree refresh docs`. |
 | Fixed a multi-node audit directly without a reviewed handoff | Risks unbound relocation and root pruning. Route the implementation request through unified `plan-manager`, then stop at the approval gate before any write. |
 | Relocated a section into a node but left it in root too | Duplicated context loads twice. Delete from root in Phase B; leave only a breadcrumb. |
 | The nudge leads to `refresh` after every edit, and `refresh` rewrites unchanged nodes | `refresh <folder>` must first re-derive whether anything semantic changed and no-op when nothing did. |
@@ -109,7 +109,7 @@ Run the per-section presence check and the net-shrink tripwire of [`references/d
 ## When NOT to use
 
 - A small repo with one root context file that fits comfortably — a tree adds indirection with no payoff.
-- Plan workspace setup or refresh for `docs/AGENTS.md` + `docs/PLAN.md` — use `plan-workspace`; context-tree `init` detects the existing `docs/` node and leaves it.
+- To maintain `docs/PLAN.md` or the root Plans section, use `plan-workspace`. This skill owns documentation-folder nodes.
 - Generating generic docs/READMEs — this skill only manages the nested AGENTS.md node convention.
 - Rewriting a consumer project's non-conforming AGENTS.md — `audit` surfaces them; it does not auto-rewrite.
 
@@ -120,7 +120,7 @@ Run the per-section presence check and the net-shrink tripwire of [`references/d
 - [`references/node-template.md`](references/node-template.md) — the AGENTS.md skeleton, the root `## Context tree` routing table, the pre-write checklist.
 - [`references/conflict-resolution.md`](references/conflict-resolution.md) — existing-file detection, gate and drift audit, merge-vs-overwrite, no-op refresh.
 - [`references/data-preservation.md`](references/data-preservation.md) — the section-inventory algorithm, per-section relocation table, two-phase write, and the verification snippet.
-- Companion: `setup` (the full agent-text pass that calls this skill) · `plan-manager` (create, review, execute, and finish a durable plan) · `skill-maintenance` (the update-only-when-meaning-changed discipline the refresh op mirrors) · `agent-first-setup` (owns every legacy CLAUDE.md write).
+- Companions: `setup` (full agent-text pass), `plan-manager` (durable plans), `skill-maintenance` (meaning changes), and `agent-first-setup` (legacy context proposal).
 
 ## Report a problem with this skill
 

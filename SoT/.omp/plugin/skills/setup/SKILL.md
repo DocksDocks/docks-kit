@@ -4,8 +4,8 @@ description: "Use when setting up or auditing a repository so that agents mainta
 user-invocable: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-08"
-  content_hash: "e283ad8c60b13f8eff256febefe3bf8682eeb881e5d1deb4195d91e374ce67c5"
+  updated: "2026-12-09"
+  content_hash: "b267ddedd5bec34811a2c57a939db7028fed5a628b11e125bc096843f083b9a2"
 ---
 
 # Setup
@@ -30,7 +30,7 @@ A check replaces prose only when it fails on a planted violation. Plant one viol
 
 | Step | Result | Skills |
 |---|---|---|
-| 1. Inventory | Each agent-facing file with its bytes, marked always-loaded or on demand | none |
+| 1. Inventory | File bytes and exposure by session type and starting directory | none |
 | 2. Classify | Each claim in one class of the claim gate, with evidence | none |
 | 3. Plan | The deletion list and the check list, approved by the user | none |
 | 4. Enforce | One check per enforceable claim, at the first level that holds it | The skills of that level in the claim gate |
@@ -42,16 +42,23 @@ A check replaces prose only when it fails on a planted violation. Plant one viol
 
 ### 1. Inventory
 
-List every tracked file that an agent can read as instructions or reference: `AGENTS.md` files, `CLAUDE.md`, `.cursor/rules`, skills, agent files, trigger rules, and architecture or spec docs.
+Run the [legacy context gate](../agent-first-setup/SKILL.md#legacy-context-gate) before any repository write. If the gate stops, report its result and wait for it to clear.
+
+List tracked instruction and reference files that still exist. Include `AGENTS.md`, skills, agent files, trigger rules, and architecture documents.
 
 ```bash
-git ls-files -z | grep -zE '\.(md|mdc)$' | xargs -0 wc -c | sort -n
+set -o pipefail
+git ls-files -z -- '*.md' '*.mdc' |
+  xargs -0 sh -c 'for f do if test -f "$f"; then printf "%s\0" "$f"; fi; done' sh |
+  xargs -0 sh -c 'if test "$#" -gt 0; then wc -c -- "$@"; fi' sh |
+  sort -n
 ```
 
-Mark each file:
+Classify each exposed part of a file for the session type and starting directory that you measure. Mark exposure as unmeasured when you cannot observe it.
 
-- Always-loaded: the root `AGENTS.md`, global prompt files, trigger rules, and skill descriptions. Their bytes repeat in every session.
-- On demand: nested nodes, skill bodies and references, and docs. They cost tokens only when an agent opens them.
+- At startup: text in the opening prompt, including any nested node that the runtime loads there. Count only loaded text. For a skill listing, count its visible description, not its body.
+- Triggered or dispatched: text added after the matching rule or agent event.
+- On demand: text first loaded when the session opens a file, skill, or reference.
 - Not agent-facing: changelogs, licenses, test data, and records. Leave them out of the gate.
 
 Record pain points while you read: a path or symbol that no longer exists, the same rule in two files, and a rule that contradicts the code.
@@ -60,7 +67,7 @@ Record pain points while you read: a path or symbol that no longer exists, the s
 
 Run the claim gate on every claim. For a large repository, give each read-only subagent one group of files and the gate as its contract. Ask each for per-file counts and the top items with evidence: the code location of a restated claim, the existing check or the proposed assertion of an enforceable claim.
 
-Search for an existing check before you mark a claim as a new check. A claim that a test already enforces is restated.
+Before you mark a claim for a new check, look for a check that already enforces it.
 
 ### 3. Plan
 
@@ -91,7 +98,7 @@ Prove each check red with a planted violation, then revert the plant.
 
 ### 6. Layout
 
-Run `agent-first-setup` for the file layout. It applies the claim gate to each `AGENTS.md` that it writes.
+Run `agent-first-setup` for the file layout. If it stops for legacy context migration, report the proposal and stop. Resume after the user completes the migration.
 
 ### 7. Measure
 
@@ -103,7 +110,7 @@ Run the project's full gate once after the last edit. Run the project verify ski
 
 ### 9. Report
 
-Report: the bytes before and after per group and for the always-loaded files, each check with its failure message, the ablation scorecard, the text files that no replicate opened, and each text set that stays unmeasured.
+Report bytes before and after by exposure group. Include each new check and its failure message, the scorecard, files no replicate opened, and text sets that remain unmeasured.
 
 ## BAD / GOOD
 

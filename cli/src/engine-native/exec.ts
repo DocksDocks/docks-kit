@@ -150,9 +150,11 @@ export interface ProcessOptions {
  * Known limit: POSIX has no stable handle for a group. Between the exit of the
  * last member and the next check, the system can give the group id to a new
  * group, and the stop does not guard that window. On Windows every stop kills
- * the direct child through its handle and reaches no descendant; only a
- * `writer` child is waited for. A failed stop fails `run` with
- * `ProcessStopFailed`; `captureWithin` gives `timed-out` instead.
+ * the direct child through its handle and reaches no descendant. An interrupt
+ * or output-budget stop waits for the exit of a `writer` child; a deadline
+ * stop waits only when `waitAtDeadline` is true (`writer` when absent). A
+ * failed stop fails `run` with `ProcessStopFailed`; `captureWithin` gives
+ * `timed-out` instead.
  */
 export class HostProcess extends Context.Service<
   HostProcess,

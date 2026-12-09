@@ -4,8 +4,8 @@ description: "Use when making UI accessible: focus trap + restore-on-close in mo
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "4675db807079c2396c8f8b7334f260c393d0e71e4a3a0ddfb5fdc1c64e23a7f9"
+  updated: "2026-12-09"
+  content_hash: "0ec0125aeb076248200ec3e2ea8dd2e45dc2d81945112da4fa491d466f4683a3"
 ---
 
 # Accessibility
@@ -26,14 +26,13 @@ Every animation ships with a `prefers-reduced-motion` guard. Scaling, panning, p
 
 ## Lint first
 
-A linter decides many rules of this skill on every run. Before you review markup by hand, turn on the accessibility rules of the project's linter, through `code-guardrails`:
+For an assessment, report gaps without editing. Apply the [check execution rule](../code-review/SKILL.md#check-execution) to every check, including browser checks. If the user authorizes changes, enable accessibility rules through `code-guardrails`:
 
-- oxlint: add `"jsx-a11y"` to `plugins` in `.oxlintrc.json`. ESLint: add `eslint-plugin-jsx-a11y`.
+- Oxlint: add `jsx-a11y` to the active configuration. If you add an explicit `plugins` list, preserve the default plugins too. ESLint: add `eslint-plugin-jsx-a11y` to the active configuration.
 - Set to error at least `no-static-element-interactions`, `click-events-have-key-events`, `interactive-supports-focus`, `tabindex-no-positive`, `label-has-associated-control`, `alt-text`, `aria-props`, `aria-role`, and `role-has-required-aria-props`.
-- Allow `autofocus` only for the initial focus of a dialog: turn `no-autofocus` off in that file, not in the whole project.
 - For a running page, add axe-core to the end-to-end tests, for example `@axe-core/playwright`.
 
-Review by hand only what no tool decides: focus restoration, the tab order against the visual order, live-region timing, and the reduced-motion guard.
+When the execution rule permits it, test keyboard operation, focus restoration, and reduced motion in the browser. Inspect behavior that trusted checks do not cover. If you cannot verify it without running the target, report that limit.
 
 ## Boundary with companion skills
 
@@ -63,12 +62,12 @@ Pick the native element: navigates → `<a href>`; performs an action → `<butt
 ```html
 <dialog id="confirm" aria-labelledby="confirm-title">
   <h2 id="confirm-title">Discard draft?</h2>
-  <button autofocus>Cancel</button>  <!-- explicit, least-destructive initial focus -->
+  <button autofocus>Cancel</button>
   <button data-action="discard">Discard</button>
 </dialog>
 ```
 
-- `autofocus` the least-destructive control. Never put `tabindex` on `<dialog>` itself.
+- Set initial focus to the least destructive control. Use `autofocus` when the project permits it; otherwise focus the control after `showModal()`. Never put `tabindex` on `<dialog>` itself.
 - `dialog.show()` (non-modal) does NOT trap focus or make the page inert.
 - Hand-rolled overlay (portal, no `<dialog>`)? You own the whole trap: Tab/Shift+Tab wrap inside, Escape closes, and focus returns to the invoker *element reference* on close (an id lookup breaks if the trigger re-rendered). Implementation: [references/focus-management.md](references/focus-management.md).
 

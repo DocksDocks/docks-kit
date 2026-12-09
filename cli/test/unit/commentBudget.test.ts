@@ -63,10 +63,19 @@ describe("comment budget", () => {
   it.each([
     ["a line comment", "const a = 1; // one\n", 6],
     ["a doc comment", "/** One. */\nconst a = 1;\n", 11],
-    ["a lint directive", "// oxlint-disable-next-line no-console\nconsole.log(1);\n", 0],
-    ["a type directive", "// @ts-expect-error: test\nconst a: number = '';\n", 0],
+    [
+      "a lint directive like any comment",
+      "// oxlint-disable-next-line no-console\nconsole.log(1);\n",
+      38,
+    ],
+    ["a type directive like any comment", "// @ts-expect-error: test\nconst a: number = '';\n", 25],
+    ["a pure annotation like any comment", "const a = /*#__PURE__*/ f();\n", 13],
     ["comment marks inside a string", "const url = 'https://example.com/*x*/';\n", 0],
   ])("counts %s", (_name, text, bytes) => {
     expect(commentBytes(text)).toBe(bytes);
+  });
+
+  it("counts only the comment of a .tsx text with JSX", () => {
+    expect(commentBytes('// one\nexport const view = <div className="a">x</div>;\n', true)).toBe(6);
   });
 });
