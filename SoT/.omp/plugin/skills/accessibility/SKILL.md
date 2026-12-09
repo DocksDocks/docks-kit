@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-09"
-  content_hash: "b38cbdffaf61be492cf730374d9be14cec6a63cd40cd426cd6d38b6f018f7c2e"
+  content_hash: "4759f9ea282ac0bbd75c2594f96ab2d894eaa4200f5a29bfd37d62dda989d27b"
 ---
 
 # Accessibility
@@ -28,7 +28,7 @@ Every animation ships with a `prefers-reduced-motion` guard. Scaling, panning, p
 
 A linter decides many rules of this skill on every run. Before you review markup by hand, turn on the accessibility rules of the project's linter, through `code-guardrails`:
 
-- oxlint: add `"jsx-a11y"` to `plugins` in `.oxlintrc.json`. ESLint: add `eslint-plugin-jsx-a11y`.
+- Oxlint: add `jsx-a11y` to the active configuration. If you add an explicit `plugins` list, preserve the default plugins too. ESLint: add `eslint-plugin-jsx-a11y` to the active configuration.
 - Set to error at least `no-static-element-interactions`, `click-events-have-key-events`, `interactive-supports-focus`, `tabindex-no-positive`, `label-has-associated-control`, `alt-text`, `aria-props`, `aria-role`, and `role-has-required-aria-props`.
 - If the project disallows `autofocus`, focus the intended control after opening its dialog. Do not weaken the lint rule.
 - For a running page, add axe-core to the end-to-end tests, for example `@axe-core/playwright`.

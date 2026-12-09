@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: meta-skill
   updated: "2026-12-09"
-  content_hash: "f15303a13541c935727513ee68d075d6d8c00bae0ea1831b0ef855cc734683e0"
+  content_hash: "a72ff9627bd8a0153a9f090781cc713df129973c47fac9bf3b7e4ca384718de3"
 ---
 
 # Context Tree — per-folder AGENTS.md
@@ -17,7 +17,7 @@ A *context tree* is a repo where each major folder carries its own `AGENTS.md` (
 </constraint>
 
 <constraint>
-**Claim gate: a node holds judgment only.** Run [`references/claim-gate.md`](references/claim-gate.md) on each claim before you write it into a node, and on each claim of an existing node in `audit` and `refresh`. Delete a claim that restates code. Move a history claim to the changelog. For an enforceable claim, build the check at the highest level of the enforcement order, with the rule and the fix in its failure message (`code-guardrails` owns lint rules, `tests` owns tests). Prove the check before you delete the claim: add a violating line, the check must fail and name the fix, then revert. A folder that the gate leaves with no judgment claim gets no node, so `init` can end with zero nodes.
+**Claim gate: a node holds judgment only.** Apply [`references/claim-gate.md`](references/claim-gate.md) before writing a claim and to existing claims during `audit` and `refresh`. Before deleting an enforceable claim, show that its check rejects a violation and names the fix. Then revert the violation. A folder with no judgment claim gets no node.
 </constraint>
 
 <constraint>

@@ -12,8 +12,8 @@
   The ablation of `setup` has a screening mode for a decision that does not justify the full design.
 - Plan code reviews run the checks before each round and dispatch no reviewer while one fails. A repair adds the check
   for each defect class that a tool can decide, and its `Repaired` line names that check.
-- The ad hoc `code-review` skill runs the project checks before it reads the target, and each finding names the
-  check that would catch its class.
+- The ad hoc `code-review` skill runs local checks only on trusted revisions. For other revisions, it uses trusted CI
+  results or an approved isolated run. Each finding names the check that would catch its class.
 - The `accessibility` skill turns on the jsx-a11y lint rules and axe-core before a review by hand.
 
 ## 2026-12-08 - docks-kit 0.34.0: Setup audits agent text and replaces two legacy skills
