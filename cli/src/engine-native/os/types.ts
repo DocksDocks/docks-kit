@@ -28,7 +28,7 @@ export class HostArgumentRefused extends Schema.TaggedError<
 >()("HostArgumentRefused", { message: Schema.String }) {}
 
 /** The two steps that fetch and run a pinned Bun installer. */
-export interface BunInstaller {
+interface BunInstaller {
   readonly scriptPath: string;
   readonly download: Invocation;
   readonly run: Invocation;

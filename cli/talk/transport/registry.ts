@@ -71,7 +71,7 @@ export const temporaryFileName = (): string => `.${randomNameHex()}.tmp`;
 // --- Entry ---------------------------------------------------------------------
 
 /** The registration secret: 32 random bytes as 64 lowercase hex characters. It is only an HMAC key. */
-export const Secret = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
+const Secret = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 
 /** One registration in the registry. */
 export const RegistryEntry = Schema.Struct({
@@ -184,7 +184,7 @@ export interface PublishedEntry {
   readonly fd: number | undefined;
 }
 
-export interface ListedEntry {
+interface ListedEntry {
   readonly fileName: string;
   readonly entry: RegistryEntry;
 }

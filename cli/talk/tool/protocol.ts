@@ -23,11 +23,11 @@ export const MAX_MESSAGE_BYTES = MAX_FRAME_BYTES / 2;
 export const MessageId = Schema.String.check(Schema.isPattern(/^[0-9a-f]{16}$/));
 
 /** Where an ask started: in a main session or in a subagent session (E6). */
-export const Origin = Schema.Literals(["main", "sub"]);
-export type Origin = typeof Origin.Type;
+const Origin = Schema.Literals(["main", "sub"]);
+type Origin = typeof Origin.Type;
 
 /** One registration: an instance id and its session id, never the secret. */
-export const RegistrationPair = Schema.Struct({ instanceId: InstanceId, sessionId: SessionId });
+const RegistrationPair = Schema.Struct({ instanceId: InstanceId, sessionId: SessionId });
 
 /** The sending session, for the From line (E9) and for `cancel` (E5). */
 export const Sender = Schema.Struct({
@@ -47,7 +47,7 @@ export const SentAt = Schema.Int.check(
  * a reply that reaches the session as a message, or a handover. A new kind
  * goes here.
  */
-export const MESSAGE_KINDS = ["message", "ask", "reply", "handover"] as const;
+const MESSAGE_KINDS = ["message", "ask", "reply", "handover"] as const;
 export const MessageKind = Schema.Literals(MESSAGE_KINDS);
 export type MessageKind = typeof MessageKind.Type;
 
@@ -56,7 +56,7 @@ export type MessageKind = typeof MessageKind.Type;
  * a handover. The `ask` field, not `kind`, makes a message an ask. A body
  * without `kind`, such as a body of #250, is a plain message.
  */
-export const DELIVER_KINDS = ["message", "handover"] as const;
+const DELIVER_KINDS = ["message", "handover"] as const;
 export const DeliverKind = Schema.Literals(DELIVER_KINDS);
 export type DeliverKind = typeof DeliverKind.Type;
 
@@ -136,7 +136,7 @@ export const acceptsDelivery = (outcome: DeliverOutcome): boolean => ACCEPTED[ou
  * completed a waiter; `not-found` for a reply with the flag `sub` that
  * matches no waiter.
  */
-export const ReplyOutcome = Schema.Literals([
+const ReplyOutcome = Schema.Literals([
   "delivered",
   "queued",
   "submitted",
@@ -144,10 +144,10 @@ export const ReplyOutcome = Schema.Literals([
   "not-live",
   "not-found",
 ]);
-export type ReplyOutcome = typeof ReplyOutcome.Type;
+type ReplyOutcome = typeof ReplyOutcome.Type;
 
 /** The outcome of a `cancel` request (E5): `cancelled` for a queued message, else its current outcome. */
-export const CancelOutcome = Schema.Literals([
+const CancelOutcome = Schema.Literals([
   "cancelled",
   "submitted",
   "delivered",
@@ -155,7 +155,7 @@ export const CancelOutcome = Schema.Literals([
   "unknown",
   "not-found",
 ]);
-export type CancelOutcome = typeof CancelOutcome.Type;
+type CancelOutcome = typeof CancelOutcome.Type;
 
 /** Each result names the message and the full instance id of the registration that received the request. */
 const resultOf = <O extends Schema.Top>(outcome: O) =>

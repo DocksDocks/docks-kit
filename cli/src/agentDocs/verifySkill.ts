@@ -31,7 +31,7 @@ const SKILL_FILE = `${SKILL_DIR}/SKILL.md`;
 const UNVERIFIED_MARK = "not observed:";
 
 /** The detect lines; on `ok: false`, `lines` still holds every line, the ERROR line included. */
-export interface VerifySkillResult {
+interface VerifySkillResult {
   readonly ok: boolean;
   readonly lines: ReadonlyArray<string>;
 }

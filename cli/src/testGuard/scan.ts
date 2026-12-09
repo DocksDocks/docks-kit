@@ -20,7 +20,7 @@ import type {
 } from "@babel/types";
 
 /** A form that the guard reports; an `unsupported test API` form names the module or the global after the colon. */
-export type TestGuardForm =
+type TestGuardForm =
   | "literal-only assertion"
   | "assertion-count mark"
   | "unconditional skip"
@@ -30,7 +30,7 @@ export type TestGuardForm =
   | `unsupported test API: ${string}`;
 
 /** One finding; the column counts from 1, as an editor shows it. */
-export interface TestGuardFinding {
+interface TestGuardFinding {
   readonly line: number;
   readonly column: number;
   readonly form: TestGuardForm;

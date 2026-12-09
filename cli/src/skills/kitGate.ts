@@ -28,7 +28,7 @@ import { bodyAfterFrontmatter, scoreSkill, splitLines } from "./rubric";
  * returns one message per problem; a message names the file relative to the root.
  */
 
-export interface ScoreRow {
+interface ScoreRow {
   readonly name: string;
   readonly score: number;
 }

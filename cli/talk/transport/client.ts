@@ -52,7 +52,7 @@ export interface ClientOptions {
 }
 
 /** A listed registration, without its secret. */
-export interface Peer {
+interface Peer {
   readonly instanceId: string;
   readonly sessionId: string;
   readonly name: string;

@@ -58,7 +58,7 @@ export class LeaseHeld extends Schema.TaggedError<LeaseHeld, { readonly brand: u
 ) {}
 
 /** A terminal-exclusive section started another section of the same logger. */
-export class LeaseReentered extends Schema.TaggedError<
+class LeaseReentered extends Schema.TaggedError<
   LeaseReentered,
   { readonly brand: unique symbol }
 >()("LeaseReentered", { message: Schema.String }) {}
@@ -112,13 +112,13 @@ export interface Logger {
 }
 
 /** A stream that the logger writes to: the CLI's stdout or stderr, or a test stream. */
-export interface WritableStreamLike {
+interface WritableStreamLike {
   write: (chunk: string, callback?: (error?: Error | null) => void) => unknown;
   on?: (event: "error", listener: (error: unknown) => void) => unknown;
 }
 
 /** A sink of the logger: a function that writes a chunk, or a stream. */
-export type LoggerSink = ((chunk: string) => void) | WritableStreamLike;
+type LoggerSink = ((chunk: string) => void) | WritableStreamLike;
 
 export interface LoggerSinks {
   readonly stderr?: LoggerSink;

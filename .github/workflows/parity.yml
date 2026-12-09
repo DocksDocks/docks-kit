@@ -80,7 +80,7 @@ jobs:
         run: |
           bun audit
           bun audit --cwd cli/sdk-check
-          bun run --parallel lint format:check check:types check:generated
+          bun run --parallel lint format:check check:types check:generated check:unused
       # The SDK check package has its own lockfile, so it has its own cache,
       # keyed by that lockfile; the root cache key does not change with it.
       - name: Restore the SDK check cache

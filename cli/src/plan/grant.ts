@@ -54,7 +54,7 @@ export const resolveGrant = Effect.fn("plan.resolveGrant")(function* (
  * The `grant:` state of a plan for the live delegation lines of `goal`, with the authority that decided it, the
  * authority events of the same pass, and the latest of them.
  */
-export const readGrantDecision = Effect.fn("plan.readGrantDecision")(function* (
+const readGrantDecision = Effect.fn("plan.readGrantDecision")(function* (
   issue: PlanIssue,
   goal: string,
 ) {

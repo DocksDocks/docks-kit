@@ -88,7 +88,7 @@ function temporaryPath(file: string): string {
  * The target that a temporary name records: the base name of the target, or,
  * for a short name, the tag of that base name.
  */
-export type TemporaryTarget =
+type TemporaryTarget =
   | { readonly kind: "name"; readonly name: string }
   | { readonly kind: "tag"; readonly tag: string };
 
@@ -121,7 +121,7 @@ function parseTemporaryName(entry: string): TemporaryName | undefined {
  * This cleanup is best effort: it ignores every error, so it never makes a
  * write fail.
  */
-export const removeStaleTemporaries = Effect.fnUntraced(function* (
+const removeStaleTemporaries = Effect.fnUntraced(function* (
   dir: string,
   owns: (target: TemporaryTarget) => boolean,
 ) {

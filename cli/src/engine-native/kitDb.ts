@@ -38,22 +38,22 @@ CREATE TABLE cache_entry (
 ) STRICT, WITHOUT ROWID;`,
 ];
 
-export const KIT_DB_SCHEMA_VERSION: number = MIGRATIONS.length;
+const KIT_DB_SCHEMA_VERSION: number = MIGRATIONS.length;
 
 /** The store uses a schema that is newer than this kit knows; `message` tells the user to upgrade. */
-export class KitDbTooNew extends Schema.TaggedError<
-  KitDbTooNew,
-  { readonly brand: unique symbol }
->()("KitDbTooNew", { message: Schema.String }) {}
+class KitDbTooNew extends Schema.TaggedError<KitDbTooNew, { readonly brand: unique symbol }>()(
+  "KitDbTooNew",
+  { message: Schema.String },
+) {}
 
 /** A `node:sqlite` call failed; `message` is the message of its error, which `cause` keeps. */
-export class KitDbFailed extends Schema.TaggedError<
-  KitDbFailed,
-  { readonly brand: unique symbol }
->()("KitDbFailed", {
-  message: Schema.String,
-  cause: Schema.Defect(),
-}) {}
+class KitDbFailed extends Schema.TaggedError<KitDbFailed, { readonly brand: unique symbol }>()(
+  "KitDbFailed",
+  {
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
 
 /** Run the `node:sqlite` call `run`; a throw fails with `KitDbFailed`. */
 const sqlite = <A>(run: () => A) =>

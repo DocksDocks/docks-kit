@@ -11,7 +11,7 @@ import { Effect, Schema } from "effect";
 export const PROTOCOL_VERSION = 1;
 
 /** The byte count of each random nonce. */
-export const NONCE_BYTES = 32;
+const NONCE_BYTES = 32;
 
 /** A random 32-byte nonce as 64 lowercase hex characters. */
 export const Nonce = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)).pipe(
@@ -32,44 +32,44 @@ export const InstanceId = Schema.String.check(Schema.isPattern(/^[0-9a-f]{16}$/)
 export const SessionId = Schema.NonEmptyString;
 
 /** The id of a request; the response carries the same id. */
-export const RequestId = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const RequestId = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /** Client → listener: the target registration and the client nonce. */
-export const Hello = Schema.Struct({
+const Hello = Schema.Struct({
   type: Schema.Literal("hello"),
   version: Schema.Literal(PROTOCOL_VERSION),
   instanceId: InstanceId,
   sessionId: SessionId,
   nonce: Nonce,
 });
-export type Hello = typeof Hello.Type;
+type Hello = typeof Hello.Type;
 
 /** Listener → client: the listener nonce and the listener proof. */
-export const Challenge = Schema.Struct({
+const Challenge = Schema.Struct({
   type: Schema.Literal("challenge"),
   nonce: Nonce,
   hmac: Hmac,
 });
-export type Challenge = typeof Challenge.Type;
+type Challenge = typeof Challenge.Type;
 
 /** Client → listener: the client proof. The client sends it only after the listener proof checked out. */
-export const Proof = Schema.Struct({
+const Proof = Schema.Struct({
   type: Schema.Literal("proof"),
   hmac: Hmac,
 });
-export type Proof = typeof Proof.Type;
+type Proof = typeof Proof.Type;
 
 /** Listener → client: the handshake is complete, and requests can follow. */
-export const Ready = Schema.Struct({ type: Schema.Literal("ready") });
-export type Ready = typeof Ready.Type;
+const Ready = Schema.Struct({ type: Schema.Literal("ready") });
+type Ready = typeof Ready.Type;
 
 /** Listener → client, in place of `ready`: the registration that this listener served has ended. */
-export const Ended = Schema.Struct({ type: Schema.Literal("ended") });
-export type Ended = typeof Ended.Type;
+const Ended = Schema.Struct({ type: Schema.Literal("ended") });
+type Ended = typeof Ended.Type;
 
 /** The last handshake message: `ready` or `ended`. */
-export const HandshakeEnd = Schema.Union([Ready, Ended]);
-export type HandshakeEnd = typeof HandshakeEnd.Type;
+const HandshakeEnd = Schema.Union([Ready, Ended]);
+type HandshakeEnd = typeof HandshakeEnd.Type;
 
 /** Client → listener after `ready`. */
 export const RequestFrame = Schema.Struct({
@@ -81,12 +81,12 @@ export const RequestFrame = Schema.Struct({
 export type RequestFrame = typeof RequestFrame.Type;
 
 /** Listener → client: the result of the request with the same id. */
-export const ResponseFrame = Schema.Struct({
+const ResponseFrame = Schema.Struct({
   type: Schema.Literal("response"),
   id: RequestId,
   result: Schema.Json,
 });
-export type ResponseFrame = typeof ResponseFrame.Type;
+type ResponseFrame = typeof ResponseFrame.Type;
 
 /** A frame that is not the message that the handshake or the connection expects. The connection closes. */
 export class MessageError extends Schema.TaggedError<
@@ -124,7 +124,7 @@ export const makeNonce: Effect.Effect<Nonce> = Effect.sync(() =>
 );
 
 /** The side that computes a proof. The role is part of the HMAC input, so one side cannot replay the other's proof. */
-export type ProofRole = "listener" | "client";
+type ProofRole = "listener" | "client";
 
 /** The HMAC input of one proof. Both sides use the same nonces and ids; only the role differs. */
 export interface ProofFields {

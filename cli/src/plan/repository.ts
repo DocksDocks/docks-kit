@@ -12,7 +12,7 @@ import { PlanFiles, PlanProcess } from "./services";
 import { GitError, PlanRefusal } from "./types";
 
 /** The review folder that `git rev-parse --git-path docks-review` names, or why it names none. */
-export type ReviewPath =
+type ReviewPath =
   | { readonly kind: "path"; readonly path: string }
   | { readonly kind: "empty" }
   | { readonly kind: "lost"; readonly cause: string };

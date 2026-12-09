@@ -43,7 +43,7 @@ export const SIGNAL_REQUEST = "signal-request";
 /** The ticket folder of a root: one entry per running stub. */
 export const TICKETS_DIR = "active";
 /** The folder of the start and exit records of the stubs of a root, named by invocation id. */
-export const STUB_RECORDS_DIR = "stub-records";
+const STUB_RECORDS_DIR = "stub-records";
 export const STUB_STARTED_SUFFIX = ".started";
 export const STUB_EXITED_SUFFIX = ".stub-exited";
 

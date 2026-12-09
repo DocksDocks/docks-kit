@@ -131,7 +131,7 @@ export interface NamedLabel {
   readonly name: string;
 }
 
-export interface Actor {
+interface Actor {
   readonly login: string;
 }
 
@@ -151,7 +151,7 @@ export interface PullRequestNode {
   readonly repository: { readonly nameWithOwner: string };
 }
 
-export type CommitCloser = {
+type CommitCloser = {
   readonly __typename: "Commit";
   readonly oid: string;
   readonly associatedPullRequests?: unknown;

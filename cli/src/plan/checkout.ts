@@ -103,7 +103,7 @@ type BlobLookup = string | 1 | 2;
  * folder that the walk has reached. Absent (1): a missing path, a folder, a submodule, a file with more path parts
  * after it, a link with an empty, absolute, or outside target, or more than 40 links. 2: a git failure.
  */
-export const resolveBaseBlob = Effect.fn("plan.resolveBaseBlob")(function* (
+const resolveBaseBlob = Effect.fn("plan.resolveBaseBlob")(function* (
   commit: string,
   target: string,
   cwd?: string,

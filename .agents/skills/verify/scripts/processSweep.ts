@@ -31,7 +31,7 @@ export interface RunMatch {
 }
 
 /** The interval of the scans while a sweep waits for the processes of a run to end. */
-export const POLL_MS = 100;
+const POLL_MS = 100;
 /** The interval of the probes of a process group and of an exit report. */
 const PROBE_MS = 50;
 /**
@@ -46,7 +46,7 @@ const PS_MAX_BYTES = 4 * 1024 * 1024;
 /** The largest output of one identity query. */
 const IDENTITY_MAX_BYTES = 4_096;
 /** The program that reads the parent and the start of a process outside Linux, by absolute path. */
-export const IDENTITY_PROGRAM = "/bin/ps";
+const IDENTITY_PROGRAM = "/bin/ps";
 /** One line of `ps -o pid=,stat=,command=`: the process id, the state, and the command with its environment. */
 const PS_LINE = /^\s*(\d+)\s+(\S+)\s?(.*)$/;
 /** One line of `ps -o pid=,stat=`. */

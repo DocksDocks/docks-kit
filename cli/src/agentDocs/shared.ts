@@ -173,7 +173,7 @@ export interface ClaudeLink {
   readonly target: string;
 }
 
-export interface LegacyClaudeEntries {
+interface LegacyClaudeEntries {
   readonly skills: string | null;
   readonly agents: ReadonlyArray<string>;
   readonly settings: ReadonlyArray<string>;
@@ -679,7 +679,7 @@ const ROUTE_PURPOSE_HEADERS: ReadonlySet<string> = new Set(["Governs", "Scope"])
  * `<dir>/AGENTS.md` in one code span, with a leading `@` and then a leading `./` stripped. A row in a fenced block, an
  * HTML comment, or any other table routes nothing. Unique, in byte order.
  */
-export function routingRows(agentsMdText: string): Array<string> {
+function routingRows(agentsMdText: string): Array<string> {
   const table = contextTreeTable(agentsMdText);
   if (
     table === null ||

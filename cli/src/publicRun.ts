@@ -17,7 +17,7 @@ import {
 } from "./engine-native/signalGuard";
 
 /** The exit of a public run: the code of a recorded signal, else the default teardown. */
-export const signalTeardown: Teardown = (exit, onExit) => {
+const signalTeardown: Teardown = (exit, onExit) => {
   const signalled = recordedSignalCode();
   if (signalled !== undefined) onExit(signalled);
   else defaultTeardown(exit, onExit);

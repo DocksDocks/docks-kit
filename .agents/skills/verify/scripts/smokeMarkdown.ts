@@ -16,7 +16,7 @@ const LEADING_HTML_COMMENTS = /^(?:(?:\s*<!--[\s\S]*?-->)+)/;
  * characters, trimmed; a text without a frontmatter is all body, untrimmed. With `repair` false, as the skill prompt
  * loader of omp reads a `SKILL.md`, a leading HTML comment stays, so its text has no frontmatter.
  */
-export function ompMarkdownBody(source: string, repair = true): string {
+function ompMarkdownBody(source: string, repair = true): string {
   const lf = source.replace(/\r\n?/g, "\n");
   const comments = repair ? LEADING_HTML_COMMENTS.exec(lf) : null;
   const rest = comments ? lf.slice(comments[0].length) : "";
