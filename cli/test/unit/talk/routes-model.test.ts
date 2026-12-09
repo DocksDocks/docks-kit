@@ -7,16 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeClient } from "../../../talk/transport/client";
 import { encodeFrame } from "../../../talk/transport/frame";
-import {
-  type Hello,
-  Nonce,
-  type Proof,
-  type RequestFrame,
-  computeHmac,
-} from "../../../talk/transport/handshake";
+import { Nonce, type RequestFrame, computeHmac } from "../../../talk/transport/handshake";
 import { type RegistryEntry, TalkRegistry, entryFileName } from "../../../talk/transport/registry";
 import { TalkRequestFailed } from "../../../talk/transport/request";
 import { TalkFileError } from "../../../talk/transport/trustPosix";
+
+type ClientFrame =
+  | { readonly type: "hello"; readonly nonce: string }
+  | { readonly type: "proof"; readonly hmac: string }
+  | RequestFrame;
 
 const net = vi.hoisted(() => ({
   open: undefined as undefined | ((path: string) => unknown),
@@ -184,7 +183,7 @@ class Connection {
   }
 
   private receive(value: unknown): void {
-    const frame = value as Hello | Proof | RequestFrame;
+    const frame = value as ClientFrame;
     if (frame.type === "hello") this.clientNonce = frame.nonce;
     else if (frame.type === "proof") {
       this.proofReceived = true;
