@@ -1,8 +1,3 @@
-/**
- * Direct mode for `toolchain`. Same public argv vocabulary, golden-tested
- * messages, same exit codes. It calls the Effect passes of `toolchain.ts` and
- * `bun.ts` directly.
- */
 import { Effect } from "effect";
 
 import { bunBootstrap } from "./bun";
@@ -41,17 +36,11 @@ export const modeToolchain = Effect.fn("modeToolchain")(function* (args: Readonl
       message: "toolchain ensure supports managed tools only (bun)",
     });
   }
-  // `bun` is the one managed tool, and its bootstrap is silent when Bun is
-  // already installed. Probe first so the no-op confirmation the `--verbose`
-  // contract promises is not mistaken for a fresh install.
+
   const alreadyInstalled = yield* present(ctx, "bun");
   const runtime = yield* bunBootstrap(ctx, ctx.services);
   if (runtime.kind !== "ready") return 1;
   if (alreadyInstalled) {
-    // A present tool whose --version cannot be read reports `unknown` in the
-    // doctor table; keep the same vocabulary rather than an empty pair of
-    // parentheses. `ensure` never upgrades (policy `present`), but a Bun
-    // below the kit floor is a real problem, so it warns on every run.
     const probed = yield* installedVersion(ctx, "bun");
     const floor = field("bun", "floor");
     const below = belowFloor(probed, floor);

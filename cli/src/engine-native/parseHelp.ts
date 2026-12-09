@@ -1,18 +1,12 @@
-/**
- * Help text and the intended aborts of the EngineNative flag layer.
- * `index.ts runEngineNative` turns each abort into its exit code.
- */
 import { Effect, Schema } from "effect";
 
 import type { Ctx } from "./index";
 
-/** The run printed its help; it exits 0. */
 export class HelpShown extends Schema.TaggedError<HelpShown, { readonly brand: unique symbol }>()(
   "HelpShown",
   {},
 ) {}
 
-/** The arguments are not a usage of the operation; the run prints `message` and exits 2. */
 export class UsageRefused extends Schema.TaggedError<
   UsageRefused,
   { readonly brand: unique symbol }

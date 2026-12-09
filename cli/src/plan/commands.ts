@@ -1,7 +1,3 @@
-/**
- * The subcommands of `docks-kit plan`, one function each, and the dispatcher. Each port keeps the arguments, the
- * output lines, and the refusals of plan.mjs; a line that named `plan.mjs` names `docks-kit plan`.
- */
 import path from "node:path";
 
 import { Effect } from "effect";
@@ -139,22 +135,16 @@ import {
 
 type PlanServices = PlanProcess | PlanRepository | PlanFiles | PlanWaits;
 
-// `list` reads the newest plans first, as `gh issue list` did, so the 500-plan cap keeps the same plans.
 const PLAN_LIST_ARGS =
   ',labels:["plan"],states:[OPEN,CLOSED],orderBy:{field:CREATED_AT,direction:DESC}';
 const PLAN_LIST_LIMIT = 500;
-// The open plans, in the order of the plan list, for the body classification of `list`.
+
 const OPEN_PLAN_ARGS = ',labels:["plan"],states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}';
-// GitHub closes a plan for a merged pull request a while after the merge. `archive` reads an open plan up to
-// CLOSE_WAIT_READS times until it reads closed, and `reopen` until GitHub records the close by that pull request.
-// Between reads they pause for the next entry of CLOSE_WAIT_PAUSES_MS, and the last entry repeats: about 60 s in all.
-// Once the close shows, `reopen` waits REOPEN_SETTLE_MS before it reads the plan again and writes. A reopen 1 s after
-// GitHub closed a plan for a merged pull request raced that close and left the issue stuck closed with reason
-// REOPENED (#90).
+
 const CLOSE_WAIT_PAUSES_MS = [250, 500, 1000, 2000];
 const CLOSE_WAIT_READS = 34;
 const REOPEN_SETTLE_MS = 10_000;
-// A child plan that closed as completed, not planned, or duplicate runs no more work.
+
 const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retired", "duplicate"]);
 const USAGE =
   "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up|dispositions|land-check|land-confirm|review-inputs|round-comment|record> ...";
@@ -168,7 +158,7 @@ const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
   "--reviewed-blob",
 ]);
 const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
-// The provenance file of an export is the plan file with this suffix.
+
 const ORIGIN_SUFFIX = Buffer.from(".origin");
 
 const printAdvice = Effect.fn("plan.printAdvice")(function* (
@@ -184,7 +174,6 @@ const printAdvice = Effect.fn("plan.printAdvice")(function* (
 const isClosed = (issue: Pick<PlanIssue, "state">): boolean =>
   String(issue.state).toUpperCase() === "CLOSED";
 
-/** A plan read for a write: the issue prepared for mutation and the plan label ids that the read looked up. */
 interface WritablePlanRead extends PlanRead {
   readonly issue: WritablePlanIssue;
   readonly labelIds: ReadonlyMap<string, string | null> | undefined;
@@ -196,8 +185,6 @@ const hasPlanLabel = (issue: Pick<PlanIssue, "labels">): boolean =>
 const lacksPlanLabel = (number: number): string =>
   `plan #${number} lacks the plan label; add it with \`gh issue edit ${number} --add-label plan\``;
 
-// The read of a plan for a write: it refuses a foreign owner and an open plan without the base label, and prepares the
-// issue for the acting viewer.
 const readWritablePlan = Effect.fn("plan.readWritablePlan")(function* (
   value: string | undefined,
   connections: SnapshotConnections = {},
@@ -208,9 +195,9 @@ const readWritablePlan = Effect.fn("plan.readWritablePlan")(function* (
     return yield* refuse(`unreadable plan contract: #${issue.number}`);
   const foreign = issue.assignees.find((owner) => owner.login !== viewer.login);
   if (foreign) return yield* refuse(`plan #${issue.number} is owned by ${foreign.login}`);
-  // `list` finds plans by the base label, so a write keeps an open plan findable.
+
   if (!isClosed(issue) && !hasPlanLabel(issue)) return yield* refuse(lacksPlanLabel(issue.number));
-  // The write claims an unassigned plan for the acting viewer.
+
   const claim: WritablePlanIssue["claim"] = issue.assignees.length ? "assigned" : "pending";
   const writable: WritablePlanIssue = Object.assign(issue, { viewer, claim });
   const read: WritablePlanRead = {
@@ -227,13 +214,9 @@ function workStarted(issue: PlanIssue, recordStatus: string): boolean {
   return issue.history.some((label) => token(label.name) === "plan:ongoing");
 }
 
-// A started v3 or v4 plan keeps the partial-pull-request flow, so each write keeps it at v4. Every other write
-// writes v5 (E2).
 const writeMarker = (issue: PlanIssue, status: string): string =>
   contractVersion(issue.body) === 5 || !workStarted(issue, status) ? MARKER : LEGACY_MARKER;
 
-// A child plan needs a parent that the acting login owns alone and that is still open as a plan with its base `plan`
-// label, so that `list` finds it (E1).
 function openPlanOf(issue: PlanIssue, login: string | undefined): boolean {
   return (
     contractVersion(issue.body) > 0 &&
@@ -261,7 +244,7 @@ function sameCloseEvent(left: PlanIssue["closeEvent"], right: PlanIssue["closeEv
 const exportPlan = Effect.fn("plan.export")(function* (args: ReadonlyArray<string>) {
   if (args.length !== 1) return yield* refuse("export requires one issue");
   const { issue } = yield* readPlanIssue(args[0]);
-  // A byte string, one character per byte, so a folder whose path is not UTF-8 keeps its bytes.
+
   const directory = yield* reviewDirectory();
   const files = yield* PlanFiles;
   yield* files.ensurePrivateDirectory(Buffer.from(directory, "latin1"));
@@ -275,10 +258,6 @@ const exportPlan = Effect.fn("plan.export")(function* (args: ReadonlyArray<strin
   yield* writeOut(Buffer.from(`${destination}\n`, "latin1"));
 });
 
-/**
- * The recorded digest of `<planFile>.origin`, or undefined when the file does not exist. `planFile` is the text of
- * the path for messages, and `planBytes` its bytes.
- */
 const readOrigin = Effect.fn("plan.readOrigin")(function* (planFile: string, planBytes: Buffer) {
   const source = `${planFile}.origin`;
   const files = yield* PlanFiles;
@@ -314,7 +293,7 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
     parentValue === undefined
       ? undefined
       : yield* attempt(() => parseIssueNumber(parentValue, "parent issue"));
-  // The body is built before the first write, so a body past the GitHub limit creates no label (#460).
+
   const goalLines = goal.split("\n");
   const goalText = blankFencedRegions(goal)
     .split("\n")
@@ -325,7 +304,7 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
     .join("\n");
   const source = `## Goal\n${goalText}\n## Research\n${RESEARCH_PLACEHOLDER}\n## Steps\n${STEPS_HEADER}\n${STEPS_SEPARATOR}\n## Acceptance\n${ACCEPTANCE_HEADER}\n${ACCEPTANCE_SEPARATOR}`;
   const { body } = yield* attempt(() => writablePlan(source, { mode }));
-  // `new` creates the issue with label names and `@me`, so it reads no node ids (#213, R20).
+
   const snapshotOptions = { acting: true, labelLookup: true, namesOnly: true };
   const { missingLabels } =
     parent === undefined
@@ -362,7 +341,7 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
         return { url: (yield* runGh(argv)).trim(), pendingParent: undefined };
       const withParent = [...argv, "--parent", String(parent)];
       const result = yield* ghResult(withParent);
-      // gh refuses an unknown flag before it creates anything, so the plain create runs once.
+
       if (result.status !== 0 && /unknown flag: --parent\b/.test(result.stderr))
         return { url: (yield* runGh(argv)).trim(), pendingParent: parent };
       return { url: (yield* ghOutput(withParent, result)).trim(), pendingParent: undefined };
@@ -376,8 +355,6 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
   yield* printAdvice(source, "drafting", [], { mode });
 });
 
-// The advice for a Goal with more than one live delegation line, which `show` reads as no grant: the one line that
-// the deciding grant event puts in force alone, or why no line was checked or matched.
 function delegationLinesAdvice(authority: Authority, lines: ReadonlyArray<string>): string {
   if (authority.kind === "parentUnreadable")
     return `the Goal has ${lines.length} live delegation lines, and parent #${authority.parent} cannot be read, so no line was checked against a grant event; run edit again when the parent can be read`;
@@ -403,7 +380,7 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
       headerStrip(issue, status),
       `reviews: plan=${reviews.plan ?? "none"} code=${reviews.code ?? "none"}`,
       grant.state.line,
-      // The latest trusted authority event by the parser of the `grant:` line, so a run names it as its prior event.
+
       authority,
       ...issue.children.map(
         (child) => `child #${child.number} · ${statusFromIssueOf(child)} · ${child.title}`,
@@ -430,15 +407,11 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
   yield* printAdvice(issue.body, status, extra);
 });
 
-// The repair for a plan closed as completed while a step is open. A plain reopen right after a close can leave the plan
-// stuck (#90), so the advice names the helper's own paths: the step, when the merged work finished it; `reopen --pr` for
-// a v3 or v4 plan that a pull request closed; a new plan for a v5 plan, because `new --parent` refuses a closed parent.
 function unfinishedStepAdvice(issue: PlanIssue, step: Step): string {
   const closer = issue.closeEvent?.closer;
   const closed = `plan is closed as completed while step ${step.id} is ${step.status}; closed by ${describeCloser(closer)}`;
   const finish = `run step ${issue.number} ${step.id} done if the merged work finished it`;
-  // `reopen --pr` also accepts a commit of a merged pull request that closes the plan (`closedByPullRequest`); it finds
-  // and checks that pull request itself, so the advice names the condition and the way without that pull request.
+
   const rest =
     contractVersion(issue.body) === 5
       ? "otherwise open a new plan with new for the remaining work"
@@ -453,21 +426,14 @@ function unfinishedStepAdvice(issue: PlanIssue, step: Step): string {
 const childStatuses = (children: ReadonlyArray<IssueSummary>): Map<number, string> =>
   new Map(children.map((child) => [child.number, statusFromIssueOf(child)]));
 
-// The children that the rows of a parent name, for the parent recovery rules. They apply only while the latest trusted
-// archive record says that the plan was archived as a parent: a plan archived with its landing pull request, or one
-// that no archive record names, landed or closed without the child proof, so these rules would misread it.
 const parentRecoveryChildren = (issue: PlanIssue, parsed: ParsedPlan): Array<number> | undefined =>
   archiveKind(issue) === "parent" ? parentRowChildren(parsed) : undefined;
 
-// Whether no named child is linked and finished. `statuses` maps each linked child to its status.
 const noNamedChildFinished = (
   named: ReadonlyArray<number>,
   statuses: ReadonlyMap<number, string>,
 ): boolean => !named.some((child) => statuses.get(child) === "finished");
 
-// The open work that `archive` reopens safely on a plan closed as completed (see openWork): a linked child that is not
-// terminal and, on a parent that no merged pull request closed, a row that names a child that is not linked or rows
-// that name no finished child.
 function closedChildAdvice(issue: PlanIssue, parsed: ParsedPlan): Array<string> {
   const recovery = `run archive ${issue.number} again to reopen it safely`;
   const statuses = childStatuses(issue.children);
@@ -487,8 +453,6 @@ function closedChildAdvice(issue: PlanIssue, parsed: ParsedPlan): Array<string> 
   return advice;
 }
 
-// The edit rules once work started: each step keeps its id, display, Depends, Effect, and Status, and a new step
-// appends as planned on an open plan.
 function refuseFrozenChanges(
   issue: PlanIssue,
   parsed: ParsedPlan,
@@ -516,7 +480,7 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   const [value, ...flags] = args;
   const file = (yield* attempt(() => parseOptions(flags, FILE_OPTION))).values.get("--file");
   if (!file) return yield* refuse("edit requires an issue and --file");
-  // The bytes of the path from the command line; `file` is its text for messages.
+
   const flagBytes = yield* argumentBytes(flags);
   if (!flagBytes.ok) return yield* refuse(flagBytes.cause);
   const fileBytes = Buffer.from(
@@ -529,7 +493,7 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     history: true,
     comments: true,
     parent: true,
-    // The children decide whether the edited plan is a parent, whose edits after a plan pass skip more rounds.
+
     children: true,
   });
   const origin = yield* readOrigin(file, fileBytes);
@@ -557,14 +521,11 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     seenIds.add(row.id);
   }
   if (started) yield* attempt(() => refuseFrozenChanges(issue, parsed, incoming));
-  // The Research case as the disposition replay decides it (its step d), from the body before the edit and the body
-  // that the edit publishes, both read before the write by the replay's reader (`findingListChange`).
+
   const label = `plan #${issue.number}`;
   const strictBefore = yield* Effect.result(attempt(() => strictPlan(issue.body, label)));
   const strictAfter = yield* Effect.result(attempt(() => strictPlan(body, label)));
-  // The disposition gate reads a gated body as `strictPlan` does, so an edit that the gate would refuse writes nothing.
-  // The repository is read only for a body that the strict reader refused (#460). A Goal whose closing references
-  // cannot be read names no closure that the gate could read, so such an edit keeps its old reading.
+
   if (strictAfter._tag === "Failure") {
     const { nameWithOwner } = yield* currentRepository();
     const goal = incomingPlan.sections.get("Goal") ?? "";
@@ -583,14 +544,13 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   const lists = findingListChange(reading);
   yield* files.writeFile(fileBytes, body);
   const owners = yield* writeIssueIfUnchanged(issue, { body });
-  // The grant reads after the write trust only the owner set that the write stored: the viewer is the sole owner only
-  // when that set is exactly the viewer, so the claim of an unassigned plan counts and no other owner does.
+
   const owned: PlanIssue = {
     ...issue,
     assignees:
       owners?.length === 1 && owners[0] === issue.viewer.id ? [{ login: issue.viewer.login }] : [],
   };
-  // Refresh provenance only after the remote write, so a failed write can be retried with the same file (#78).
+
   yield* files.writeFile(originBytes, `${bodyDigest(body)}\n`, 0o600);
   yield* files.chmod(originBytes, 0o600);
   const changes = changedLines(issue.body, body);
@@ -599,14 +559,13 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   for (const line of changes) yield* printLine(line);
   const passed = reviewVerdicts(issue).plan === "pass";
   let changedWork = passed ? plannedWorkChanges(parsed, incomingPlan) : [];
-  // The removal of a child's delegation line after a parent event ended its grant only removes authority (contract,
-  // Authority events), so it needs no plan-review round. The parent is read only for such an edit.
+
   if (changedWork.includes("Goal") && delegationLinesRemovedOnly(parsed, incomingPlan)) {
     const grant = yield* readGrantState(owned, parsed.sections.get("Goal") ?? "");
     if (grant.line.startsWith("grant: ended by parent "))
       changedWork = changedWork.filter((name) => name !== "Goal");
   }
-  // Post-pass advice only follows a plan pass, so an edit of a draft gets none.
+
   const extra: Array<string> = passed
     ? [
         ...postPassAdvice(changedWork, parsed, incomingPlan, {
@@ -615,7 +574,7 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
         }),
       ]
     : [];
-  // With more than one live delegation line, `show` reads no grant. The advice reads the grant events once.
+
   const delegationLines = liveDelegationLines(incomingPlan.sections.get("Goal") ?? "");
   if (delegationLines.length > 1) {
     const { nameWithOwner } = yield* currentRepository();
@@ -718,8 +677,7 @@ const listPlans = Effect.fn("plan.list")(function* (args: ReadonlyArray<string>)
   const selected = (yield* attempt(() => parseOptions(args, new Set(["--status"])))).values.get(
     "--status",
   );
-  // One GraphQL query per 100 plans; like every snapshot, it names the repository through gh's {owner}/{repo}. The first
-  // page also tells whether the repository has issues, as `gh issue list` refused a repository without them.
+
   const query = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){nameWithOwner hasIssuesEnabled ${issueConnectionSelection("issues", ISSUE_SUMMARY_FIELDS, PLAN_LIST_ARGS, true)}}}`;
   const repository = (variables: Readonly<Record<string, string>> = {}) =>
     graphql(query, variables).pipe(Effect.map((data) => field(data, "repository")));
@@ -750,9 +708,6 @@ const listPlans = Effect.fn("plan.list")(function* (args: ReadonlyArray<string>)
     yield* printLine("advice: list stopped at 500 plans; more plans may exist");
 });
 
-// The open plans of `numbers`, the retained open rows of `list`, whose body has no contract marker: `show` refuses them
-// as unreadable, so `list` names them so too. Only open bodies are read, newest first as `list` reads them, 100 to a
-// request. A retained row whose body the pages miss changed while `list` read; the list refuses rather than guess.
 const unmarkedOpenPlans = Effect.fn("plan.unmarkedOpenPlans")(function* (
   numbers: ReadonlyArray<number>,
 ) {
@@ -788,8 +743,6 @@ const unmarkedOpenPlans = Effect.fn("plan.unmarkedOpenPlans")(function* (
   return unmarked;
 });
 
-// GitHub closes a plan for its merged pull request a while after the merge, so an archive takes the plan open and
-// ongoing as well as closed and finished. A plan finishes only after each of its child plans closed (E1).
 function refuseUnarchivable(plan: PlanRead, codeReview = true): void {
   const { issue, parsed, status } = plan;
   refuseStuck(issue);
@@ -813,8 +766,6 @@ interface ChildWork {
   readonly status: string;
 }
 
-// The first child of the plan that has a new status in a fresh read: a new child, a child with another status, or a
-// child that is no longer linked (status `unlinked`). Undefined when the children are as the snapshot read them.
 const changedChild = Effect.fn("plan.changedChild")(function* (issue: PlanIssue) {
   const before = childStatuses(issue.children);
   const now = childStatuses((yield* readSnapshot(issue.number, { children: true })).issue.children);
@@ -826,9 +777,6 @@ const changedChild = Effect.fn("plan.changedChild")(function* (issue: PlanIssue)
   return work;
 });
 
-// A rerun cannot take a close back, so the close runs only while the plan keeps the snapshot children with their
-// statuses (a child that reopened or a new child is open work) and the snapshot body, state, labels, and owners. The
-// issue is read last, right before the close.
 const refuseChangedBeforeClose = Effect.fn("plan.refuseChangedBeforeClose")(function* (
   plan: WritablePlanRead,
 ) {
@@ -837,11 +785,6 @@ const refuseChangedBeforeClose = Effect.fn("plan.refuseChangedBeforeClose")(func
   yield* refuseChangedIssue(plan.issue, yield* preWriteIssue(plan.issue.number));
 });
 
-// The open work of a plan that reads closed as completed, as one child and its status, or undefined when it shows none.
-// A child that is not terminal is open work on every plan. On a plan archived as a parent, after archive's own close,
-// `snapshot` holds the children of its pre-close read, and a child that is new, a child that is no longer linked
-// (status `unlinked`), or child rows that name no finished child count too. On such a plan without a snapshot, a row
-// that names a child that is not linked, and rows that name no finished child, count too.
 function openWork(
   { issue, parsed }: PlanRead,
   snapshot?: ReadonlyArray<IssueSummary>,
@@ -863,7 +806,6 @@ function openWork(
   return undefined;
 }
 
-// The read of a plan for archive's recovery and close checks.
 const archiveConnections: SnapshotConnections = {
   comments: true,
   children: true,
@@ -871,9 +813,6 @@ const archiveConnections: SnapshotConnections = {
   labelLookup: true,
 };
 
-// Archive found open `work` on `observed`, a plan that it closed or that reads closed as completed. It reopens the plan
-// as `reopen` does, after the settle wait, while the settled read still shows the same close and open work, and then
-// refuses with that work. A plan that someone reopened gets no write.
 const reopenForOpenWork = Effect.fn("plan.reopenForOpenWork")(function* (
   observed: PlanRead,
   work: ChildWork,
@@ -895,8 +834,6 @@ const reopenForOpenWork = Effect.fn("plan.reopenForOpenWork")(function* (
   return yield* refuse(`archive refused: child #${work.number} is ${work.status}`);
 });
 
-// A close cannot see a child change that races it, so archive reads the plan again after its own close and compares
-// the children with `snapshot`, the children of its pre-close read.
 const checkAfterOwnClose = Effect.fn("plan.checkAfterOwnClose")(function* (
   number: number,
   snapshot: ReadonlyArray<IssueSummary>,
@@ -908,8 +845,6 @@ const checkAfterOwnClose = Effect.fn("plan.checkAfterOwnClose")(function* (
     return yield* refuse("plan issue changed remotely; re-read and retry");
 });
 
-// A parent holds one row per child plan, with Files `-` and Done when `child #<c> finished`, and every child has its
-// row (E1). Any other plan with children landed work of its own, so it needs the proof of `--pr`.
 function isParentPlan({
   issue,
   parsed,
@@ -927,13 +862,10 @@ function isParentPlan({
   );
 }
 
-// An unassigned plan is claimed before archive closes it, so that the record of the close is a trusted comment when the
-// read after the close needs it.
 const claimBeforeClose = Effect.fn("plan.claimBeforeClose")(function* (plan: WritablePlanRead) {
   if (plan.issue.claim === "pending") yield* writeIssueIfUnchanged(plan.issue);
 });
 
-// Post the archive `record` on a plan that archive did not close itself, unless a rerun posted it already.
 const postRecordOnce = Effect.fn("plan.postRecordOnce")(function* (
   plan: WritablePlanRead,
   record: string,
@@ -952,10 +884,6 @@ const postRecordOnce = Effect.fn("plan.postRecordOnce")(function* (
   ]);
 });
 
-// The archive of a parent plan: its work landed through its child plans, so a child that closed as completed is the
-// landing proof, and the parent needs no pull request and no code review (E1). A plan that reads closed as completed
-// while its children show open work, such as after a failed read that followed the close, is reopened safely. The
-// close posts the parent archive record.
 const archiveParent = Effect.fn("plan.archiveParent")(function* (number: number) {
   const plan = yield* readWritablePlan(String(number), archiveConnections);
   const work = plan.status === "finished" ? openWork(plan) : undefined;
@@ -975,7 +903,7 @@ const archiveParent = Effect.fn("plan.archiveParent")(function* (number: number)
   if (!isClosed(plan.issue)) {
     yield* claimBeforeClose(plan);
     yield* refuseChangedBeforeClose(plan);
-    // gh posts the comment before it closes, so the record of a close that failed after it is not posted again.
+
     const comment = recorded(plan.issue, record) ? [] : ["--comment", record];
     const { nameWithOwner } = yield* currentRepository();
     yield* runGh([
@@ -990,7 +918,6 @@ const archiveParent = Effect.fn("plan.archiveParent")(function* (number: number)
     ]);
     yield* checkAfterOwnClose(number, children);
   } else {
-    // A trusted record needs one owner, so the claim lands before the record.
     yield* claimBeforeClose(plan);
     yield* postRecordOnce(plan, record);
   }
@@ -1002,8 +929,6 @@ const archiveParent = Effect.fn("plan.archiveParent")(function* (number: number)
   yield* printLine(`plan #${number} finished (all ${children.length} children finished)`);
 });
 
-// The archive of a plan whose work landed through the pull request that `--pr` names. That pull request is the landing
-// proof: the latest close of the plan can come from a commit, another pull request, or a person.
 const archivePlan = Effect.fn("plan.archive")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
   const pr = (yield* attempt(() => parseOptions(flags, new Set(["--pr"])))).values.get("--pr");
@@ -1016,17 +941,14 @@ const archivePlan = Effect.fn("plan.archive")(function* (args: ReadonlyArray<str
   );
   if (!pullRequest.merged)
     return yield* refuse(`pull request #${pullRequest.number} is not merged`);
-  // GitHub marks a pull request merged when its head commit reaches the base branch another way (an indirect merge),
-  // so the landing proof is a merge commit that the pull request's own merge made.
+
   if (!pullRequest.landedByItself || pullRequest.mergeCommit === null)
     return yield* refuse(
       `pull request #${pullRequest.number} did not land by its own merge: its merge commit is missing, is its head commit, or belongs to another pull request`,
     );
-  // Before the first plan read, which can reopen the plan: a landing that land-confirm refused or never confirmed.
+
   yield* checkLandingProof(String(pullRequest.number), pullRequest.mergeCommit);
-  // Each read is a snapshot for the write: it checks ownership, decides the claim, and must still be archivable. A plan
-  // that reads closed as completed while a child shows open work, such as after a failed read that followed archive's
-  // close, is reopened safely before the archive refusals.
+
   const read = Effect.fn("plan.archive.read")(function* () {
     const plan = yield* readWritablePlan(String(number), {
       comments: true,
@@ -1053,21 +975,19 @@ const archivePlan = Effect.fn("plan.archive")(function* (args: ReadonlyArray<str
     return yield* refuse(
       `pull request #${pullRequest.number} has no closing keyword for plan #${number} in its description; ask the owner before you add \`Closes #${number}\` to the merged pull request, then run archive again`,
     );
-  // A state change that races GitHub's own close for a merge can leave the plan stuck (#90), so an open plan gets the
-  // waits of reopen before archive closes it.
+
   const waits = yield* PlanWaits;
   for (let reads = 1; !isClosed(observed.issue) && reads < CLOSE_WAIT_READS; reads += 1) {
     yield* waits.sleep(CLOSE_WAIT_PAUSES_MS[Math.min(reads, CLOSE_WAIT_PAUSES_MS.length) - 1]);
     observed = yield* read();
   }
-  // The close comes before the label removal: a failed close leaves the plan ongoing and a failed removal leaves it
-  // finished, so a rerun archives it either way. Without its phase label, an open plan would no longer be archivable.
+
   const record = landingRecord(pullRequest.number);
   if (!isClosed(observed.issue)) {
     yield* refuseChangedBeforeClose(observed);
-    // One comment explains the close and holds the archive record.
+
     const comment = `Closed by archive: pull request #${pullRequest.number} merged into ${defaultBranch} and closes this plan, but GitHub left the plan open.\n\n${record}`;
-    // gh posts the comment before it closes, so the comment of a close that failed after it is not posted again.
+
     const commented = cycleComments(observed.issue).some((entry) => entry.body === comment);
     yield* runGh([
       "issue",
@@ -1101,11 +1021,11 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
     return yield* refuse("retire requires a single-line --reason");
   const { issue, status } = yield* readWritablePlan(value);
   if (isClosed(issue)) return yield* refuse(`cannot retire a ${status} plan`);
-  // The pre-write read runs even when nothing is removed or claimed: a rerun cannot take the close back.
+
   const remove = labelsToRemove(issue.labels);
   const wrote = remove.length > 0 || issue.claim === "pending";
   yield* writeIssueIfUnchanged(issue, { remove, verify: true });
-  // After its own write, retire reads the plan once more right before the close, which then holds no phase label.
+
   if (wrote) yield* writeIssueIfUnchanged(issue, { verify: true, phases: [] });
   const { nameWithOwner } = yield* currentRepository();
   yield* runGh([
@@ -1122,7 +1042,6 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
   yield* printLine(`plan #${issue.number} retired`);
 });
 
-/** The blob ID that `git hash-object --no-filters` gives the bytes that `export` writes for `body`. */
 const bodyBlobId = Effect.fn("plan.bodyBlobId")(function* (body: string) {
   const processes = yield* PlanProcess;
   const result = yield* processes.run(
@@ -1144,7 +1063,6 @@ const bodyBlobId = Effect.fn("plan.bodyBlobId")(function* (body: string) {
   return oid;
 });
 
-/** Run the create of `follow-up`: a failure once gh started, or output without an issue URL, leaves the result unknown. */
 const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
   argv: ReadonlyArray<string>,
   env: NodeJS.ProcessEnv,
@@ -1167,17 +1085,6 @@ const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
   return url;
 });
 
-/**
- * `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan|code> --round <k> --title <t> --body-file <f>
- * --reviewed-blob <oid|->`: the follow-up issue of a passing review round. It resolves the token of `<host>` with
- * `gh auth token` and gives it to every later GitHub call as their only credential, in their child environment. Then
- * `readFollowUpIssue` reads the issue page by page, comparing the issue facts on every page and finding comment `<c>`,
- * and makes the final authorization read of the issue facts and comment `<c>`; then `gh issue create` runs. Only the
- * final read authorizes the create: the body holds the plan marker, the login is the sole assigned actor, and comment
- * `<c>` is that login's unedited response that starts with the pending header of its phase and round (D20) and holds no
- * other pass or pending line; for a plan pass, the body has the blob ID `<oid>` of the reviewed export, and a code pass
- * passes `-`. A refusal creates nothing and exits 1; a create that started and failed exits 3 (UnknownCreateError).
- */
 const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
   const number = yield* attempt(() => parseIssueNumber(value));
@@ -1208,7 +1115,7 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   const roundNumber = Number(roundValue);
   if (!/^[1-9]\d*$/.test(roundValue) || !Number.isSafeInteger(roundNumber))
     return yield* refuse(`invalid --round: ${roundValue}`);
-  // A plan pass files only from round 3 (contract, Plan pass item 3); a code pass files in any round.
+
   if (phase === "plan" && roundNumber < 3)
     return yield* refuse(`invalid --round: ${roundValue} (a plan filing pass is round 3 or later)`);
   const round = roundValue;
@@ -1251,9 +1158,6 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   yield* printLine(yield* createFollowUp(argv, pinned.env));
 });
 
-// Whether the latest close of the plan came from the merged pull request, directly or through a commit associated
-// with it; false while that close predates the merge or the plan has none. Refuses a stuck plan and a close by
-// another closer after the merge.
 const closedByPullRequest = Effect.fn("plan.closedByPullRequest")(function* (
   issue: PlanIssue,
   pullRequest: MergedPullRequest,
@@ -1281,22 +1185,12 @@ const closedByPullRequest = Effect.fn("plan.closedByPullRequest")(function* (
   return true;
 });
 
-/** One top-level field of a write request: the mutation, its input, and the field of its payload. */
 interface MutationCall {
   readonly name: string;
   readonly input: string;
   readonly payload: string;
 }
 
-// The first write request reopens the plan and claims an unassigned plan, so the claim lands with the state change. It
-// changes no label that the plan holds; only when the plan has no phase label, as after a finished archive, does it add
-// `plan:ongoing`. Before it, the pre-write read compares the close, the body, and the base and phase labels with the
-// settled read and refuses a foreign owner by name; the acting login may have become an owner. The last GraphQL read
-// then must show the owners of the pre-write read, or the reopen refuses. GitHub runs later
-// fields after a failed field, so `comment` goes in a second request, after the reopen landed: a failed reopen posts no
-// "Reopened:" comment. Right before the comment, a GraphQL read must show an open plan with the base label, exactly the
-// expected phase label, and the acting login as its single owner; a plan that reads closed again was closed by someone
-// after the write, and the refusal names `command`, whose rerun reads that close and decides again.
 const writeReopen = Effect.fn("plan.writeReopen")(function* (
   plan: WritablePlanRead,
   comment: string,
@@ -1306,15 +1200,14 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
   const { login } = issue.viewer;
   const phases = issue.labels.map((label) => token(label.name)).filter(isPhaseLabel);
   const restoresPhase = phases.length === 0;
-  // A plan that already lacks the base label gets its repair, not a retry that meets the same refusal.
+
   if (!hasPlanLabel(issue)) return yield* refuse(lacksPlanLabel(issue.number));
-  // The phase label that the reopened plan must hold before its comment; `status` repairs to it.
+
   const expectedPhase = phases.length === 1 ? phases[0] : "plan:ongoing";
   const phaseLabelId = restoresPhase
     ? (labelIds?.get("plan:ongoing") ?? (yield* createdLabelId("plan:ongoing")))
     : undefined;
-  // The pre-write read: the observed close, the body, the base label that the open plan needs, and the settled phase
-  // labels. An owner other than the snapshot owners and the acting login is refused by name.
+
   const before = yield* preWriteIssue(issue.number);
   yield* attempt(() =>
     refuseStuck({
@@ -1324,8 +1217,7 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
     }),
   );
   const { id, assignees } = yield* refuseChangedIssue(issue, before, { phases, base: true });
-  // The last read before the reopen, with GraphQL: the close event that the pre-write read cannot show must still be
-  // the settled one, and the state, body, labels, and owners must still be those of the pre-write read.
+
   const settled = (yield* readSnapshot(issue.number, { closure: true })).issue;
   yield* attempt(() => refuseStuck(settled));
   const known = new Set([...assignees.map((owner) => String(owner.login)), login]);
@@ -1370,7 +1262,7 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
       : []),
   ];
   const last = write[write.length - 1];
-  // The last field returns the stored state, which shows whether GitHub left the plan stuck.
+
   const fields = write.map(
     ({ name, input, payload }) =>
       `${name}(input:{${input}}){${name === last.name ? `${payload}${stored}` : "clientMutationId"}}`,
@@ -1388,8 +1280,6 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
     ...(restoresPhase ? ["-f", `labels[]=${phaseLabelId}`] : []),
     ...(claims ? ["-f", `assignees[]=${issue.viewer.id}`] : []),
   ]).pipe(
-    // GitHub answers the reopen of a stuck plan with "Could not reopen the issue." (#90); the request is not retried.
-    // Any other failure is reported with what the plan reads now; no comment was posted.
     Effect.catch((error) =>
       readSnapshot(issue.number).pipe(
         Effect.flatMap(({ issue: now }) =>
@@ -1421,8 +1311,7 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
       );
     }
   }
-  // The last read before the comment, with GraphQL, so bot owners count: the comment is a trusted record only when the
-  // plan is open, has the base label and the expected phase label, and has the acting login as its single owner.
+
   const current = (yield* readSnapshot(issue.number)).issue;
   if (
     isClosed(current) ||
@@ -1446,10 +1335,6 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
   yield* printLine(`plan #${issue.number} reopened: ${statusFromIssueOf(current)}`);
 });
 
-// The next step after a reopen that stopped before its comment landed, from what the plan reads now: a plan that GitHub
-// left stuck goes to GitHub Support; a closed plan gets the rerun; on an open plan, each repair that blocks the comment,
-// in order: another owner to settle by hand, the base `plan` label, and `status`, which claims an unassigned plan and
-// sets the expected phase label; then the comment, which only the single owner can post as a trusted record.
 function reopenRecovery(
   now: PlanIssue,
   login: string,
@@ -1489,8 +1374,6 @@ interface ReopenedPlan {
   readonly closeEvent: PlanIssue["closeEvent"];
 }
 
-// The second write of a reopen. When it fails, the comments show whether it landed: a trusted comment with its text that
-// is newer than the close that this reopen observed belongs to this attempt.
 const postReopenComment = Effect.fn("plan.postReopenComment")(function* (
   reopened: ReopenedPlan,
   expectedPhase: string,
@@ -1533,10 +1416,6 @@ interface SettleOptions {
   readonly comment: string;
 }
 
-// A reopen right after a close can leave the plan stuck closed with reason REOPENED (#90). So a reopen of `observed`, a
-// plan that reads closed, waits REOPEN_SETTLE_MS and reads the plan again. It writes only while that read shows the
-// same close as completed and `stillReopenable` accepts it. When someone reopened the plan during the wait, it writes
-// nothing and returns that read.
 const settleAndReopen = Effect.fn("plan.settleAndReopen")(function* ({
   observed,
   read,
@@ -1558,10 +1437,6 @@ const settleAndReopen = Effect.fn("plan.settleAndReopen")(function* ({
   return undefined;
 });
 
-// A v5 plan lands each pull request through a child plan with `Closes #<child>`, so a partial pull request never
-// closes it (E2). The refusal comes before the pull request read, whatever the state of that pull request. `gh issue
-// view` resolves the repository as the GraphQL reads do, and it is no GraphQL read of the plan, so the reads that the
-// close waits count stay the same.
 const refuseChildPlanReopen = Effect.fn("plan.refuseChildPlanReopen")(function* (number: number) {
   const viewed = yield* parseJson(
     yield* runGh(["issue", "view", String(number), "--json", "body"]),
@@ -1576,7 +1451,6 @@ const refuseChildPlanReopen = Effect.fn("plan.refuseChildPlanReopen")(function* 
     );
 });
 
-// The reopen after a partial pull request closed the plan through its linked branch (#90).
 const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
   const pr = (yield* attempt(() => parseOptions(flags, new Set(["--pr"])))).values.get("--pr");
@@ -1593,14 +1467,12 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
     );
     return;
   }
-  // Each read is a snapshot for the write and checks ownership; writeReopen decides the claim from its pre-write read.
+
   const read = () => readWritablePlan(String(number), { closure: true, labelLookup: true });
   const waits = yield* PlanWaits;
   let observed = yield* read();
   for (let reads = 1; !(yield* closedByPullRequest(observed.issue, pullRequest)); reads += 1) {
     if (reads === CLOSE_WAIT_READS) {
-      // GitHub cannot close a closed issue, so a plan that still reads closed by an earlier close never gets the
-      // close from this merge; telling the caller to run reopen again would loop forever.
       if (isClosed(observed.issue))
         return yield* refuse(
           `plan #${number} was closed by ${describeCloser(observed.issue.closeEvent?.closer)} before pull request #${pullRequest.number} merged; reopen it by hand only if that close was a mistake`,
@@ -1612,7 +1484,7 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
     yield* waits.sleep(CLOSE_WAIT_PAUSES_MS[Math.min(reads, CLOSE_WAIT_PAUSES_MS.length) - 1]);
     observed = yield* read();
   }
-  // A plan that reads open was reopened after that close.
+
   if (!isClosed(observed.issue)) {
     yield* printLine(`plan #${number} is open: ${observed.status}`);
     return;
@@ -1652,11 +1524,6 @@ const COMMANDS: Readonly<
 const printFailure = (error: PlanFailure): Effect.Effect<number> =>
   printErrorLine(error.message).pipe(Effect.as(1));
 
-/**
- * Run `docks-kit plan <args>` and return its exit code. A plan command prints a failure as its message on stderr and
- * exits 1, as plan.mjs did; a `follow-up` whose create result is unknown, and a `round-comment` or `record` whose post is
- * unknown, exit 3. `base-blob` and `checkout-state` keep the exit codes of their shell scripts.
- */
 export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<string>) {
   const [command, ...rest] = args;
   if (command === "base-blob")

@@ -22,7 +22,6 @@ export function platformName(pf: NodeJS.Platform = rawPlatform()): PlatformName 
   }
 }
 
-// An unrecognized host keeps Linux hint text and filters no toolchain row — exactly today's behavior.
 const unknown: HostOs = {
   ...linux,
   id: "unknown",

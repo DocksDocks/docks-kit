@@ -1,10 +1,3 @@
-/**
- * `docks-kit --fast` and `docks-kit --ultrafast` toggle omp's OpenAI
- * service tier in the deployed config.yml. `tier.openai: priority` is what
- * omp's `/fast on` selects for OpenAI and OpenAI-Codex models, `ultrafast` is
- * what `/fast ultra` selects, and `none` omits `service_tier`. The SoT does not
- * declare `tier.openai`, so the additive sync merge keeps the toggled value.
- */
 import { Context, Effect, FileSystem, Layer, Option, Predicate, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { isAlias, isMap, isScalar, parseDocument, type Document } from "yaml";
@@ -17,59 +10,49 @@ export const FAST_ON_TIER = "priority";
 export const ULTRAFAST_ON_TIER = "ultrafast";
 const FAST_OFF_TIER = "none";
 
-/** A `tier.openai` value that a toggle turns on. */
 export type OpenAiOnTier = typeof FAST_ON_TIER | typeof ULTRAFAST_ON_TIER;
 
 export interface FastToggle {
-  /** The deployed `tier.openai` value before the toggle; omp's default `none` when unset. */
   readonly previous: string;
   readonly next: OpenAiOnTier | typeof FAST_OFF_TIER;
   readonly text: string;
 }
 
-/** The deployed config.yml does not exist. */
 class ConfigMissing extends Schema.TaggedError<ConfigMissing, { readonly brand: unique symbol }>()(
   "ConfigMissing",
   { message: Schema.String },
 ) {}
 
-/** The kit's YAML parser or omp's reader rejects config.yml. */
 class InvalidConfigYaml extends Schema.TaggedError<
   InvalidConfigYaml,
   { readonly brand: unique symbol }
 >()("InvalidConfigYaml", { message: Schema.String }) {}
 
-/** omp reads the root of config.yml as something other than a mapping. */
 class ConfigRootNotMapping extends Schema.TaggedError<
   ConfigRootNotMapping,
   { readonly brand: unique symbol }
 >()("ConfigRootNotMapping", { message: Schema.String }) {}
 
-/** omp reads `tier` as a string, a number, a boolean, or a list. */
 class TierNotMapping extends Schema.TaggedError<
   TierNotMapping,
   { readonly brand: unique symbol }
 >()("TierNotMapping", { message: Schema.String }) {}
 
-/** The legacy key `serviceTier` sets omp's OpenAI tier. */
 class LegacyServiceTier extends Schema.TaggedError<
   LegacyServiceTier,
   { readonly brand: unique symbol }
 >()("LegacyServiceTier", { message: Schema.String }) {}
 
-/** The rewrite would change another setting as omp reads it, or cannot be made. */
 class RewriteChangesSettings extends Schema.TaggedError<
   RewriteChangesSettings,
   { readonly brand: unique symbol }
 >()("RewriteChangesSettings", { message: Schema.String }) {}
 
-/** Another writer changed config.yml, or the target of its link, while the toggle checked it. */
 class ConfigChanged extends Schema.TaggedError<ConfigChanged, { readonly brand: unique symbol }>()(
   "ConfigChanged",
   { message: Schema.String },
 ) {}
 
-/** The toggle refuses config.yml and leaves it unchanged; the run exits 2 with `reason.message`. */
 export class TierToggleError extends Schema.TaggedError<
   TierToggleError,
   { readonly brand: unique symbol }
@@ -85,19 +68,16 @@ export class TierToggleError extends Schema.TaggedError<
   ]),
 }) {}
 
-/** The atomic write of config.yml failed; the run exits 1. */
 class ConfigWriteError extends Schema.TaggedError<
   ConfigWriteError,
   { readonly brand: unique symbol }
 >()("ConfigWriteError", { message: Schema.String }) {}
 
-/** A YAML reader could not read a document. */
 export class YamlReadFailure extends Schema.TaggedError<
   YamlReadFailure,
   { readonly brand: unique symbol }
 >()("YamlReadFailure", { message: Schema.String }) {}
 
-/** The YAML reader of omp: `Bun.YAML.parse`, which returns the plain value of a document. */
 export class OmpYamlReader extends Context.Service<
   OmpYamlReader,
   { readonly read: (text: string) => Effect.Effect<unknown, YamlReadFailure> }
@@ -114,11 +94,6 @@ export class OmpYamlReader extends Context.Service<
   );
 }
 
-/**
- * The legacy `serviceTier` values from which omp's settings migration
- * derives `tier.openai` when `tier` has no `openai` key (omp 19.2.1
- * `config/settings.ts`). omp drops every other value.
- */
 const LEGACY_OPENAI_SERVICE_TIERS: Readonly<Record<string, true>> = {
   priority: true,
   "openai-only": true,
@@ -128,11 +103,6 @@ const LEGACY_OPENAI_SERVICE_TIERS: Readonly<Record<string, true>> = {
   scale: true,
 };
 
-/**
- * The `tier.openai` values that omp documents. A diagnostic shows another
- * previous value as `another value`, so text from config.yml cannot drive
- * the terminal.
- */
 const KNOWN_OPENAI_TIERS: Readonly<Record<string, true>> = {
   none: true,
   priority: true,
@@ -143,21 +113,12 @@ const KNOWN_OPENAI_TIERS: Readonly<Record<string, true>> = {
   scale: true,
 };
 
-/** The previous tier as a diagnostic shows it. */
 export function displayTier(tier: string): string {
   return Object.hasOwn(KNOWN_OPENAI_TIERS, tier) ? tier : "another value";
 }
 
 const refuse = (reason: TierToggleError["reason"]) => new TierToggleError({ reason });
 
-/**
- * Pure toggle over config.yml text; edits only `tier.openai`. Only `onTier`
- * counts as on, so any other tier switches to `onTier`. omp's reader
- * classifies `tier` and gives the previous tier, and its reading of the
- * rewrite must equal its old reading with only `tier.openai` changed, because
- * this YAML writer and omp's reader disagree on some anchors, aliases, and
- * tags.
- */
 export const toggleOpenAiTier = Effect.fnUntraced(function* (
   configText: string,
   onTier: OpenAiOnTier,
@@ -228,10 +189,6 @@ export const toggleOpenAiTier = Effect.fnUntraced(function* (
   return { previous, next, text };
 });
 
-/**
- * omp reads this `tier` as null, which it treats as no tier setting, so
- * replace the node with a map that keeps the comments of a scalar or alias.
- */
 function replaceNullTier(doc: Document): void {
   const node = doc.get("tier", true);
   const map = doc.createNode({});
@@ -242,16 +199,6 @@ function replaceNullTier(doc: Document): void {
   doc.set("tier", map);
 }
 
-/**
- * Deep equality of two YAML readings: `Object.is` for scalars, so `.inf`,
- * `.nan`, and `-0` compare exactly; mapping keys in order, because omp reads
- * some maps (retry fallback chains) by their order; and the same sharing,
- * because an alias shares one object between settings and omp's settings
- * migration can change a shared object in place. Each object pairs with one
- * object of the other reading in both directions, which also ends the walk
- * at a cyclic alias. The walk keeps its own list of pending pairs, so a long
- * alias chain cannot exhaust the call stack.
- */
 function sameValue(left: unknown, right: unknown): boolean {
   const leftToRight = new Map<object, object>();
   const rightToLeft = new Map<object, object>();
@@ -288,12 +235,11 @@ const missingConfig = (configPath: string) =>
     new ConfigMissing({ message: `${configPath} does not exist; run 'docks-kit sync' first` }),
   );
 
-/** Refuse the toggle when the deployed config.yml is missing. */
 export const requireDeployedConfig = Effect.fn("requireDeployedConfig")(function* (
   configPath: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  // `exists` is false for a missing path, and fails on a folder that is a file.
+
   const present = yield* fs
     .exists(configPath)
     .pipe(
@@ -304,7 +250,6 @@ export const requireDeployedConfig = Effect.fn("requireDeployedConfig")(function
   if (!present) return yield* missingConfig(configPath);
 });
 
-/** The file that config.yml names, with its type, identity, and time. */
 interface ConfigIdentity {
   readonly target: string;
   readonly type: string;
@@ -313,7 +258,6 @@ interface ConfigIdentity {
   readonly mtimeMs: number | undefined;
 }
 
-/** The identity and time of the file that a `stat` or `lstat` result describes. */
 function identityFields(info: {
   readonly dev: bigint;
   readonly ino: Option.Option<bigint>;
@@ -326,7 +270,6 @@ function identityFields(info: {
   };
 }
 
-/** True when `now` names the same regular file, unchanged in identity and time. */
 function sameIdentity(before: ConfigIdentity, now: ConfigIdentity): boolean {
   return (
     before.target === now.target &&
@@ -341,28 +284,6 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((byte, index) => byte === b[index]);
 }
 
-/**
- * Toggle `tier.openai` to or from `onTier` in the deployed config.yml with an
- * atomic 0600 write, checked against omp's reader. The toggle resolves a
- * symlinked config.yml and writes its target, so the link stays.
- *
- * Each identity check resolves the link with `realPath`, reads the type,
- * identity, and time of its target with `lstat`, reads them again through
- * config.yml with `stat`, which follows the link as omp does, and resolves the
- * link once more. A retarget or a replace that a check sees gives another
- * file, time, or path and refuses with `ConfigChanged`, also in the first
- * check, before the toggle parses anything; the second `realPath` also sees a
- * move to a hard link of the same file. The toggle runs one check before it
- * reads the bytes, one before it reads them again, and one after, and refuses
- * each change that these checks detect. A path that names no file (missing, or
- * a folder of it that is not a folder) at the first `realPath` of a check is
- * `ConfigMissing`; a file that goes away later in the same check is
- * `ConfigChanged`.
- *
- * The last check leaves two windows before the rename: a save of the file
- * after its `stat` is overwritten, and after its last `realPath` a retarget of
- * the link gets the old target written. omp shares no lock with the kit.
- */
 export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(function* (
   configPath: string,
   onTier: OpenAiOnTier,
@@ -381,7 +302,7 @@ export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(fu
       message: `${configPath} changed while the toggle checked it; run the toggle again`,
     }),
   );
-  // After the link resolved, a file that goes away is a change.
+
   const goneAsChange = <A>(read: Effect.Effect<A, PlatformError>) =>
     read.pipe(
       Effect.catchTag(
@@ -390,10 +311,7 @@ export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(fu
           pathMissing(error) ? Effect.fail(changed) : Effect.fail(error),
       ),
     );
-  // The file that config.yml names now, with its type, identity, and time.
-  // The `stat` through config.yml sees a retarget of the link, or a replace of
-  // the file, after the `lstat` of the old target; the last `realPath` sees a
-  // move to another path of the same file.
+
   const identityOf = Effect.gen(function* () {
     const target = yield* missingAsRefusal(fs.realPath(configPath));
     const info = yield* goneAsChange(fs.lstat(target));
@@ -414,13 +332,9 @@ export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(fu
 
   const identity = yield* identityOf;
   const bytes = yield* missingAsRefusal(fs.readFile(identity.target));
-  // Decoding drops a UTF-8 byte order mark, as omp's reader does; the change
-  // check compares the raw bytes, so an added or removed mark still counts.
+
   const toggle = yield* toggleOpenAiTier(new TextDecoder().decode(bytes), onTier);
-  // Refuse a changed identity before reading again, read, then check the
-  // identity once more, so a replace or a retarget during that read counts.
-  // A failed second read checks the identity too: a file that became a
-  // folder is a change, not a read error.
+
   const unchanged = Effect.map(identityOf, (now) => sameIdentity(identity, now));
   if (!(yield* unchanged)) return yield* changed;
   const bytesNow = yield* missingAsRefusal(fs.readFile(identity.target)).pipe(

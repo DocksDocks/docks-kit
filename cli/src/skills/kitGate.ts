@@ -19,15 +19,6 @@ import {
 import { type HeadingScan, scanHeadings } from "./markdownHeadings";
 import { bodyAfterFrontmatter, scoreSkill, splitLines } from "./rubric";
 
-/**
- * The skill checks of the DocksDocks/docks gate, ported to the kit plugin:
- * the layout and name check of `scripts/ci.mjs gateSkills`, the frontmatter
- * rules of `scripts/lib/validate-skills.mjs`, the report section and shared
- * copy checks of `scripts/skills/guard.mjs`, `scripts/skills/transform-guard.mjs`,
- * and the score floor of `gateSkills`. Each check takes a repository root and
- * returns one message per problem; a message names the file relative to the root.
- */
-
 interface ScoreRow {
   readonly name: string;
   readonly score: number;
@@ -48,7 +39,6 @@ const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const shown = (repoRoot: string, file: string): string =>
   relative(repoRoot, file).split(sep).join("/") || file;
 
-/** Each skill sits at skills/<name>/SKILL.md, and its frontmatter name is <name>. */
 export function checkSkillLayout(repoRoot: string): Array<string> {
   const root = skillsDir(repoRoot);
   const failures: Array<string> = [];
@@ -68,7 +58,6 @@ export function checkSkillLayout(repoRoot: string): Array<string> {
   return failures;
 }
 
-/** A plain description with ` #` reads as a YAML comment from that point. */
 function hasPlainCommentHazard(frontmatterText: string): boolean {
   const line = frontmatterText.split(/\r?\n/).find((entry) => /^description:/.test(entry)) ?? "";
   if (line === "") return false;
@@ -126,7 +115,6 @@ function commonErrors(
   return errors;
 }
 
-/** The agentskills.io rules: a body under 500 lines, and references one level deep. */
 function structureErrors(file: string, body: string): Array<string> {
   const errors: Array<string> = [];
   const lines = bodyLineCount(body);
@@ -146,7 +134,6 @@ function structureErrors(file: string, body: string): Array<string> {
   return errors;
 }
 
-/** The docks rules: `Use when`, `user-invocable`, `metadata.updated`, and the hash format. */
 function docksErrors(frontmatter: FrontmatterMapping): Array<string> {
   const errors: Array<string> = [];
   const upstream = Boolean(frontmatter["upstream"]);
@@ -174,7 +161,6 @@ function docksErrors(frontmatter: FrontmatterMapping): Array<string> {
   return errors;
 }
 
-/** The frontmatter rules of the skill validator, for each SKILL.md below the skills folder. */
 export function checkSkillFrontmatter(repoRoot: string): Array<string> {
   const root = skillsDir(repoRoot);
   const files = findSkillFiles(root);
@@ -202,7 +188,6 @@ export function checkSkillFrontmatter(repoRoot: string): Array<string> {
   return failures;
 }
 
-/** A heading scan as the Bun child writes it: a non-negative count and positive heading positions. */
 function isHeadingScan(value: unknown): value is HeadingScan {
   if (typeof value !== "object" || value === null) return false;
   const { count, htmlHeadings } = value as { count?: unknown; htmlHeadings?: unknown };
@@ -214,11 +199,6 @@ function isHeadingScan(value: unknown): value is HeadingScan {
   );
 }
 
-/**
- * The heading scan of each of `texts`, from Bun's Markdown parser
- * (`markdownHeadings.ts`). Under Node, as in the vitest unit run, the scan runs
- * in a Bun child process; a failed child or bad output throws.
- */
 function headingScans(texts: ReadonlyArray<string>, title: string): Array<HeadingScan> {
   if (process.versions["bun"] !== undefined) return scanHeadings(texts, title);
   const bun = which("bun");
@@ -243,26 +223,11 @@ function headingScans(texts: ReadonlyArray<string>, title: string): Array<Headin
   return scans;
 }
 
-/** The Markdown body of a SKILL.md text: the text after its YAML frontmatter, or the whole text when it has none. */
 function markdownBody(text: string): string {
   const extracted = extractFrontmatter(text);
   return extracted.ok ? extracted.body : text;
 }
 
-/**
- * Each skill ends with the canonical report section, byte for byte, and that
- * section is the only Report section; the `reportSection` text of config.json is
- * the one source of the section. The bytes are compared as read, so line endings
- * and the final newline count. The section starts at a line boundary. A
- * CommonMark parser (Bun's `Bun.markdown`) finds the real headings in the
- * Markdown body, after the YAML frontmatter, so a heading line in a code block,
- * an HTML block, or a paragraph does not count, and one in a list item or a
- * block quote does. A heading that holds raw inline HTML fails, because HTML can
- * change the text that a reader sees; a code span is not HTML. The whole body
- * must have exactly one real Report heading, and the body text before the
- * canonical section must have none. When the file ends with the canonical bytes
- * but has no real Report heading, a block before the section hides it.
- */
 export function checkReportSection(
   repoRoot: string,
   section: string = config.reportSection,
@@ -338,7 +303,6 @@ export interface SharedFileGroup {
   readonly copies: ReadonlyArray<string>;
 }
 
-/** Each copy of a shared file equals its canonical file, byte for byte. */
 export function checkSharedCopies(
   repoRoot: string,
   groups: ReadonlyArray<SharedFileGroup> = config.sharedFiles,
@@ -380,16 +344,9 @@ export function checkSharedCopies(
 
 const PRESERVATION_PATTERN =
   /content loss|no content|preserv|verbatim|net.?shrink|byte.?delta|section presence|drop a section|relocate.{0,12}verbatim/i;
-/**
- * A heading, not prose: the block must be a section that a reader can find. The
- * heading text is free, for example "## Verification" or "### Step 6 - Verify".
- */
+
 const VERIFY_HEADING_PATTERN = /^#{2,3}[^\n]*\bverif(y|ication)\b/im;
 
-/**
- * Each curated content-transforming skill keeps a preservation `<constraint>`
- * and a verification heading, so that an edit cannot strip its data-loss guard.
- */
 export function checkTransformGuard(
   repoRoot: string,
   names: ReadonlyArray<string> = config.transformingSkills,
@@ -418,22 +375,15 @@ export function checkTransformGuard(
 }
 
 export interface ScoreFloorInput {
-  /** The kind in each message, such as `skill` or `agent`. */
   readonly kind: string;
   readonly rows: ReadonlyArray<ScoreRow>;
-  /** The names that the scorer must score, from the folder on disk. */
+
   readonly onDisk: ReadonlyArray<string>;
   readonly floor: number;
-  /** The names that the per-file floor skips. */
+
   readonly exempt?: ReadonlySet<string>;
 }
 
-/**
- * The score floor of the docks gate. The score rows are the only input, so a
- * scorer that skipped an item would pass both floors; the row set must
- * therefore cover the names on disk, once each, before the floors apply. Then
- * the total must reach `rows × floor`, and each row must reach the floor.
- */
 export function scoreFloorFailures(input: ScoreFloorInput): Array<string> {
   const { kind, rows, onDisk, floor } = input;
   if (onDisk.length === 0) return [`no ${kind} on disk, so no ${kind} score set to check`];
@@ -475,12 +425,6 @@ export function scoreFloorFailures(input: ScoreFloorInput): Array<string> {
   return failures;
 }
 
-/**
- * Score each skill folder with the rubric of `docks-kit skill score`, and apply
- * the score floor. The rubric skips a folder without a SKILL.md, so the names
- * on disk come from the folders. An upstream skill counts in the total but
- * skips the per-file floor. `nowMillis` dates the freshness point.
- */
 export function scoreSkills(
   repoRoot: string,
   floor: number = config.floors.skills,
@@ -491,7 +435,7 @@ export function scoreSkills(
   const exempt = new Set<string>();
   for (const { name, file } of candidates) {
     if (!existsSync(file)) continue;
-    // Node's readFileSync with an encoding decodes the bytes as Buffer#toString does, a byte-order mark included.
+
     const content = readFileSync(file).toString("utf8");
     rows.push({ name, score: scoreSkill(content, nowMillis) });
     if (/^upstream:/m.test(content)) exempt.add(name);

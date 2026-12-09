@@ -1,18 +1,11 @@
-/**
- * The file service of `docks-kit tests guard`. It never follows a symbolic link: `entryType` reads `lstat`, and a
- * folder listing reports a link as a link. A failed call carries the Node error message and its code. The command
- * entry provides `TestFiles.layer`.
- */
 import fs from "node:fs";
 
 import { Context, Effect, Layer, Predicate } from "effect";
 
 import { FileError } from "../plan/types";
 
-/** What a path is, without following a link; `missing` is ENOENT. */
 export type TestEntryType = "file" | "folder" | "link" | "other" | "missing";
 
-/** One folder entry, as `readdirSync(..., { withFileTypes: true })` sees it. */
 export interface TestFolderEntry {
   readonly name: string;
   readonly type: Exclude<TestEntryType, "missing">;
@@ -33,7 +26,6 @@ const fileOperation = <A>(operation: () => A): Effect.Effect<A, FileError> =>
       }),
   });
 
-/** The entry type of a `Stats` or a `Dirent`. */
 const typeOf = (entry: fs.Stats | fs.Dirent): TestFolderEntry["type"] => {
   if (entry.isSymbolicLink()) return "link";
   if (entry.isDirectory()) return "folder";
@@ -43,13 +35,12 @@ const typeOf = (entry: fs.Stats | fs.Dirent): TestFolderEntry["type"] => {
 export class TestFiles extends Context.Service<
   TestFiles,
   {
-    /** The type of `path` from `lstat`; a failure other than ENOENT is a `FileError`. */
     readonly entryType: (path: string) => Effect.Effect<TestEntryType, FileError>;
-    /** The entries of a folder, in the order of the system. */
+
     readonly readFolder: (
       folder: string,
     ) => Effect.Effect<ReadonlyArray<TestFolderEntry>, FileError>;
-    /** The UTF-8 text of a file. */
+
     readonly readFile: (path: string) => Effect.Effect<string, FileError>;
   }
 >()("docks-kit/testGuard/TestFiles") {

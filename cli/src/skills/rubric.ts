@@ -1,12 +1,5 @@
-/**
- * The 16-point docks skill rubric, the one source of the skill score: `docks-kit skill score`, the score line of
- * `docks-kit skill guard`, and the score floor of the kit gate all call `scoreSkill`. It reads the raw text of a
- * SKILL.md line by line, as the former skill-guard script of write-skill did, so the description is the raw first
- * `description:` line, not the YAML value. The line readers below also serve the validator and the agent scorer.
- */
-
 const SECONDS_PER_DAY = 86_400;
-/** A dated field older than this many days earns no freshness point and draws a staleness warning. */
+
 export const FRESH_DAYS = 180;
 const MAX_SHORT_DESCRIPTION = 500;
 const MAX_LONG_DESCRIPTION = 1000;
@@ -15,7 +8,6 @@ const MAX_SLOP_POINTS = 2;
 const MIN_TARGET_BODY_LINES = 80;
 const MAX_TARGET_BODY_LINES = 310;
 
-/** The lines of a file, without the empty item after a final newline. */
 export function splitLines(content: string): Array<string> {
   return (content.endsWith("\n") ? content.slice(0, -1) : content).split("\n");
 }
@@ -26,10 +18,6 @@ export const countLines = (lines: ReadonlyArray<string>, pattern: RegExp): numbe
 export const anyLine = (lines: ReadonlyArray<string>, pattern: RegExp): boolean =>
   lines.some((line) => pattern.test(line));
 
-/**
- * The lines after the second `---` line. Only the first two `---` lines are
- * fences, so a `---` line in the body counts as body.
- */
 export function bodyAfterFrontmatter(lines: ReadonlyArray<string>): Array<string> {
   let fences = 0;
   const out: Array<string> = [];
@@ -45,7 +33,6 @@ export function bodyAfterFrontmatter(lines: ReadonlyArray<string>): Array<string
 
 const SLOP_PATTERN = /\b(comprehensive|robust|elegant|seamless)\b/i;
 
-/** The prose lines with a banned word. Fenced code and inline code do not count. */
 export function slopCount(lines: ReadonlyArray<string>): number {
   let inFence = false;
   const prose: Array<string> = [];
@@ -59,20 +46,14 @@ export function slopCount(lines: ReadonlyArray<string>): number {
   return countLines(prose, SLOP_PATTERN);
 }
 
-/** The seconds since the epoch of a `YYYY-MM-DD` date at midnight UTC, or 0 when it does not parse. */
 export function dateSeconds(date: string): number {
   const millis = Date.parse(`${date}T00:00:00Z`);
   return Number.isNaN(millis) ? 0 : Math.floor(millis / 1000);
 }
 
-/** The whole days from `date` to `nowSeconds`. */
 export const ageDays = (nowSeconds: number, dateSecondsValue: number): number =>
   Math.floor((nowSeconds - dateSecondsValue) / SECONDS_PER_DAY);
 
-/**
- * The digits and hyphens after `<key>:` on the first line inside the top-level `<block>:` mapping that holds `key`,
- * or `""`. The block ends at the next line that starts with a lowercase letter.
- */
 function blockDate(lines: ReadonlyArray<string>, block: RegExp, key: string): string {
   const keyPattern = new RegExp(`${key}:`);
   const valuePattern = new RegExp(`${key}:\\s*"?([0-9-]*)"?`);
@@ -88,19 +69,15 @@ function blockDate(lines: ReadonlyArray<string>, block: RegExp, key: string): st
   return "";
 }
 
-/** The `metadata.updated` date as the line reader sees it, or `""`. */
 export const metadataUpdated = (lines: ReadonlyArray<string>): string =>
   blockDate(lines, /^metadata:/, "updated");
 
-/** The `upstream.vendored_at` date as the line reader sees it, or `""`. */
 const upstreamVendored = (lines: ReadonlyArray<string>): string =>
   blockDate(lines, /^upstream:/, "vendored_at");
 
-/** The number of top-level `upstream:` lines; a vendored skill has one. */
 export const upstreamCount = (lines: ReadonlyArray<string>): number =>
   countLines(lines, /^upstream:/);
 
-/** The raw first `description:` line without the key and one pair of outer quotes. */
 function rawDescription(lines: ReadonlyArray<string>): string {
   const line = lines.find((entry) => /^description:/.test(entry)) ?? "";
   return line
@@ -111,10 +88,6 @@ function rawDescription(lines: ReadonlyArray<string>): string {
     .replace(/'$/, "");
 }
 
-/**
- * The 16-point score of one SKILL.md text. `nowMillis` is the clock that dates `metadata.updated` (or, for a vendored
- * skill, `upstream.vendored_at`) against the 180-day freshness window.
- */
 export function scoreSkill(content: string, nowMillis: number): number {
   const lines = splitLines(content);
   const nowSeconds = Math.floor(nowMillis / 1000);

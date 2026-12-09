@@ -1,20 +1,14 @@
-/**
- * A table of a section, each cell as rendered: a code span as `\0<text>\0`, any link, image, emphasis, strong,
- * strikethrough, or HTML as `\x01`, and plain text, raw inline HTML included, as is.
- */
 export interface SectionTable {
   readonly header: ReadonlyArray<string>;
   readonly rows: ReadonlyArray<ReadonlyArray<string>>;
 }
 
-/** The root routing table of a context tree: the table of its `## Context tree` section, cells as in SectionTable. */
 export interface ContextTreeTable {
   readonly header: ReadonlyArray<string>;
-  /** The first cell of each body row. */
+
   readonly firstCells: ReadonlyArray<string>;
 }
 
-// Heading and table records start at a marker that JSON cells cannot emit unescaped.
 const RECORD = "\x1e";
 const SECTION = "section\n";
 const TABLE = "table ";
@@ -23,7 +17,6 @@ const omit = (): string => "";
 const markup = (): string => "\x01";
 const cell = (value: string): string => `${JSON.stringify(value)},`;
 
-/** The first rendered table below the named level-2 heading, before the next heading. */
 export function sectionTable(text: string, title: string): SectionTable | null {
   const records = Bun.markdown
     .render(text, {
@@ -62,7 +55,6 @@ export function sectionTable(text: string, title: string): SectionTable | null {
   return { header, rows };
 }
 
-/** The table of the first `## Context tree` section of `text`, as sectionTable reads it. */
 export function contextTreeTable(text: string): ContextTreeTable | null {
   const table = sectionTable(text, "Context tree");
   return table && { header: table.header, firstCells: table.rows.map((row) => row[0] ?? "") };

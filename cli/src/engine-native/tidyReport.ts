@@ -1,9 +1,3 @@
-/**
- * Read-only report of disk and memory use that `docks-kit tidy --apply` does
- * not remove. The report runs only listing and measuring commands. Each
- * section runs on its own; a failure or a defect becomes one
- * `unavailable: <message>` line.
- */
 import { join } from "node:path";
 
 import { Cause, Effect, FileSystem, Option, Schema } from "effect";
@@ -47,10 +41,6 @@ export interface TidyReportSection {
   readonly lines: ReadonlyArray<string>;
 }
 
-/**
- * A report section cannot be built. `message` is its `unavailable:` text;
- * `cause` is the Node error of a failed read when one exists.
- */
 class ReportSectionFailed extends Schema.TaggedError<
   ReportSectionFailed,
   { readonly brand: unique symbol }
@@ -59,7 +49,6 @@ class ReportSectionFailed extends Schema.TaggedError<
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
-/** The lines of one section, or its failure. */
 type SectionLines = Effect.Effect<
   ReadonlyArray<string>,
   TidyFailure | ReportSectionFailed,
@@ -71,12 +60,6 @@ const RECENT_MS = 30 * DAY_MS;
 const TEMP_ENTRY_COUNT = 5;
 const TEMP_ROOTS = ["/tmp", "/var/tmp"] as const;
 
-/**
- * Development tools, servers, and tunnels. The report tests it against the
- * file name of each argument, so a directory such as `/opt/google/chrome/`
- * does not match. The lookahead rejects a longer name, so `ssh-agent` and
- * `chrome_crashpad_handler` do not match.
- */
 const DEV_PROCESS =
   /\b(node|bun|deno|npm|pnpm|yarn|npx|bunx|python[0-9.]*|php|ruby|java|cargo|vite|next|webpack|esbuild|tsc|vitest|jest|playwright|chrome|chromium|mysqld|postgres|redis-server|mongod|ssh|kubectl|cloudflared|ngrok|tail|watch)(?![-\w])/;
 
@@ -87,7 +70,6 @@ const DOCKER_HINTS: Readonly<Record<string, string>> = {
   "Local Volumes": "review named volumes; never prune them blindly",
 };
 
-/** Package and tool caches, home-relative unless absolute; a hint names the prune command. */
 const CACHES: ReadonlyArray<{ readonly path: string; readonly hint?: string }> = [
   { path: ".npm", hint: "npm cache verify" },
   { path: ".bun/install/cache", hint: "bun pm cache rm" },
@@ -117,12 +99,10 @@ function formatAge(ms: number): string {
   return ms < 2 * DAY_MS ? `${Math.floor(ms / HOUR_MS)} h` : `${Math.floor(ms / DAY_MS)} d`;
 }
 
-/** The `lstat` mtime in ms, or `undefined` when the information has none. */
 function mtimeMs(info: { readonly mtime: Option.Option<Date> }): number | undefined {
   return Option.getOrUndefined(Option.map(info.mtime, (mtime) => mtime.getTime()));
 }
 
-/** Disk use of one path in KiB, from `du -sk`. A partial read (exit 1) still counts. */
 const sizeKb = Effect.fnUntraced(function* (path: string, host: TidyHost) {
   const result = yield* host.run("du", ["-sk", path]);
   const kb = Number.parseInt(result.stdout.trim().split(/\s+/)[0] ?? "", 10);
@@ -132,7 +112,6 @@ const sizeKb = Effect.fnUntraced(function* (path: string, host: TidyHost) {
   });
 });
 
-/** `<size>  <path>` lines for the paths that exist, plus their hints in order. */
 const sizeLines = Effect.fnUntraced(function* (
   entries: ReadonlyArray<{ readonly path: string; readonly hint?: string }>,
   home: string,
@@ -155,8 +134,6 @@ const sizeLines = Effect.fnUntraced(function* (
     ...hints.map((hint) => `hint: ${hint}`),
   ];
 });
-
-// --------------------------------------------------------------- sections ----
 
 const memorySection = Effect.fnUntraced(function* (
   rows: ReadonlyArray<ProcessRow> | undefined,
@@ -264,7 +241,6 @@ const temporarySection = Effect.fnUntraced(function* (host: TidyHost, now: numbe
   ];
 });
 
-/** Listening TCP ports per PID, from `ss -ltnpH`. */
 const listeningPorts = Effect.fnUntraced(function* (host: TidyHost) {
   const ports = new Map<number, Set<string>>();
   const result = yield* host.run("ss", ["-ltnpH"]);
@@ -290,7 +266,6 @@ const processSection = Effect.fnUntraced(function* (
   const parents = orphanParents(rows);
   const selected: Array<ProcessRow> = [];
   for (const row of rows) {
-    // The report never suggests `kill` for the agent harness, its launcher, or the kit.
     if (row.ageMs < REPORT_PROCESS_AGE_MS || isProtectedProcess(row)) continue;
     const names = row.args
       .split(/\s+/)
@@ -357,7 +332,7 @@ const trashSection = Effect.fnUntraced(function* (home: string, host: TidyHost) 
   let oldest: string | undefined;
   for (const name of yield* sortedEntries(info)) {
     if (!name.endsWith(".trashinfo")) continue;
-    // An unreadable entry does not change the oldest date.
+
     const text = yield* readTextKeepingBom(join(info, name)).pipe(Effect.option);
     if (Option.isNone(text)) continue;
     const date = /^DeletionDate=(.+)$/m.exec(text.value)?.[1]?.trim();
@@ -438,7 +413,6 @@ const gitSection = Effect.fnUntraced(function* (
   return lines;
 });
 
-/** Names in `directory` whose entry changed in the last 30 days. */
 const recentNames = Effect.fnUntraced(function* (
   directory: string,
   now: number,
@@ -479,10 +453,6 @@ const scheduledSection = Effect.fnUntraced(function* (home: string, host: TidyHo
   return lines;
 });
 
-/**
- * Bun keeps the packages that `bun add -g` installed in the dependencies of
- * its global `package.json`; its `node_modules` also holds their dependencies.
- */
 const bunGlobalPackages = Effect.fnUntraced(function* (home: string) {
   const text = yield* readTextKeepingBom(
     join(home, ".bun", "install", "global", "package.json"),
@@ -519,10 +489,6 @@ const globalSection = Effect.fnUntraced(function* (home: string, host: TidyHost,
   return lines;
 });
 
-/**
- * One section: its lines, or none when it has no line. A failure or a defect
- * becomes `unavailable: <message>`; an interruption stays an interruption.
- */
 function section(
   title: string,
   build: SectionLines,
@@ -537,11 +503,6 @@ function section(
   );
 }
 
-/**
- * Build the report sections in their fixed order; a section with no lines is
- * left out. `docker` is the access that the plan of the same run resolved.
- * The sections run concurrently.
- */
 export const buildTidyReport = Effect.fn("buildTidyReport")(function* (
   inputs: TidyInputs,
   host: TidyHost,
@@ -553,7 +514,7 @@ export const buildTidyReport = Effect.fn("buildTidyReport")(function* (
   const now = host.now();
   const home = yield* normalizePath(inputs.home);
   const roots = yield* agentRoots(inputs);
-  // A failed process list, a defect included, is an unavailable list.
+
   const rows = yield* host
     .processes()
     .pipe(
@@ -561,8 +522,7 @@ export const buildTidyReport = Effect.fn("buildTidyReport")(function* (
         Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.undefined,
       ),
     );
-  // A process cwd keeps the spelling that it has when the path is gone, so
-  // each temporary root counts in both its typed and its real spelling.
+
   const territory: Array<string> = [];
   for (const root of [roots.worktreeRoot, roots.scratchRoot]) {
     if (root !== undefined) territory.push(root);

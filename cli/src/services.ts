@@ -1,10 +1,3 @@
-/**
- * Effect rim over the engine's injectable capabilities: Context.Services with
- * live layers built from the shared factory (engine-native/services.ts).
- * Composed ONCE at main.ts, for the public CLI
- * and the raw golden channel — command code accesses services via `yield*`,
- * never by re-providing.
- */
 import { Context, Effect, Layer } from "effect";
 import { HostProcess } from "./engine-native/exec";
 import type { Logger } from "./engine-native/logger";
@@ -26,7 +19,6 @@ export class PlatformService extends Context.Service<PlatformService, Platform>(
   "docks-kit/Platform",
 ) {}
 
-/** The three engine services of `services` as one layer. */
 export const engineServicesLayer = (
   services: EngineServices,
 ): Layer.Layer<LoggerService | DependencyManagerService | PlatformService> =>
@@ -36,10 +28,6 @@ export const engineServicesLayer = (
     Layer.succeed(PlatformService, services.platform),
   );
 
-/**
- * The live engine services and the process service. The version reads of the
- * dependency manager run through the same `HostProcess` as the passes.
- */
 export const EngineServicesLive = Layer.unwrap(
   Effect.gen(function* () {
     const process = yield* HostProcess;

@@ -1,16 +1,3 @@
-/**
- * DependencyManager — one home for external-tool identity, presence probing,
- * and platform-correct install hints (the output policy is in logger.ts).
- *
- * Ownership split: SoT/toolchain.json + toolchain.ts keep version floors, pin
- * policy, and the doctor report, while bun.ts bunBootstrap owns the one managed
- * install; this registry owns WHICH external tools exist and the one-line
- * command that installs a missing one.
- *
- * The probes are Effects. Their version reads run through the process
- * service (`exec.ts HostProcess`), so an interrupt stops a probe that waits,
- * and a probe fails with `ProcessStopFailed` when that stop fails.
- */
 import { isAbsolute } from "node:path";
 import { Effect } from "effect";
 
@@ -35,14 +22,13 @@ export type ProbeResult =
   | { readonly state: "present"; readonly path?: string }
   | { readonly state: "missing" };
 
-/** The calls of a probe into the process layer, with the shapes of the `exec.ts` functions. */
 export interface ProbeExecutor {
   readonly commandExists: (name: string) => boolean;
   readonly capture: (
     cmd: string,
     args: ReadonlyArray<string>,
   ) => Effect.Effect<string, ProcessStopFailed>;
-  /** `capture` with a time limit. Without it, a version probe has no limit. */
+
   readonly captureWithin?: (
     cmd: string,
     args: ReadonlyArray<string>,
@@ -51,20 +37,13 @@ export interface ProbeExecutor {
   readonly which: (name: string) => string;
 }
 
-/**
- * The longest wait for a `<tool> --version` answer. A cold rust-analyzer start
- * once took 20 s on a macOS runner (#114), so the limit leaves room for slow
- * first starts.
- */
 export const VERSION_PROBE_LIMIT_MS = 60_000;
 
-/** How a spec finds its tool, for the host of `platform`. */
 type Resolver = (
   exec: ProbeExecutor,
   platform: NodeJS.Platform,
 ) => Effect.Effect<ProbeResult, ProcessStopFailed>;
 
-/** How a spec reads its version, for the host of `platform`. */
 type VersionReader = (
   exec: ProbeExecutor,
   platform: NodeJS.Platform,
@@ -73,13 +52,10 @@ type VersionReader = (
 export interface DependencySpec {
   readonly id: ToolId;
   readonly versionArgs: ReadonlyArray<string>;
-  /** Platform-correct one-line install command (param injectable for tests). */
+
   readonly installHint: (platform?: NodeJS.Platform) => string;
   readonly resolve?: Resolver;
-  /**
-   * Reads the version in a different way than `<id> <versionArgs>`, for the host of `platform`.
-   * This reader has no time limit.
-   */
+
   readonly version?: VersionReader;
 }
 
@@ -100,7 +76,6 @@ const spec = (
   version: options.version,
 });
 
-/** One shell word. Double quotes keep a `$tmp` or `$env:TEMP` reference live in sh and PowerShell. */
 function shellWord(word: string): string {
   return /^[\w./:=@+-]+$/.test(word) ? word : `"${word}"`;
 }
@@ -109,17 +84,12 @@ function commandLine({ command, args }: Invocation): string {
   return [command, ...args].map(shellWord).join(" ");
 }
 
-/**
- * The pinned installer that `bun.ts runBunBootstrap` runs, as one
- * download-then-run command line. The script is saved before it runs, so a
- * truncated download never runs as a partial script.
- */
 function bunInstallHint(pf: NodeJS.Platform = rawPlatform()): string {
   const host = hostOs(platformName(pf));
   const pin = field("bun", "verified");
   if (host.id === "windows") {
     const { download, run } = host.bunInstaller(pin, "$env:TEMP");
-    // Windows PowerShell 5.1 resolves a bare `curl` to its Invoke-WebRequest alias.
+
     const downloadLine = commandLine({ ...download, command: `${download.command}.exe` });
     return `${downloadLine}; if ($LASTEXITCODE -eq 0) { ${commandLine(run)} }`;
   }
@@ -131,8 +101,6 @@ const MISSING: ProbeResult = { state: "missing" };
 
 const whichOf = (exec: ProbeExecutor, name: string) => Effect.sync(() => exec.which(name));
 
-// Presence is the injected executor's verdict; `which` only resolves WHERE the
-// tool is, which on Windows is the `.cmd`/`.exe` candidate rather than the name.
 const pathProbe =
   (id: string) =>
   (exec: ProbeExecutor): Effect.Effect<ProbeResult> =>
@@ -148,12 +116,6 @@ interface FoundBun {
   readonly path: string;
 }
 
-/**
- * Bun on PATH, else the first folder of the host's Bun search (`HostOs.bunSearch`), the list that
- * the launchers and installers search. Callers run the resolved path outside the sync working
- * directory, so a relative `which` hit (relative PATH entry, relative BUN_INSTALL) would break
- * there.
- */
 const findBun = (exec: ProbeExecutor, host: HostOs): Effect.Effect<FoundBun | undefined> =>
   Effect.gen(function* () {
     const onPath = yield* whichOf(exec, "bun");
@@ -180,7 +142,6 @@ const resolveBun: Resolver = (exec, platform) =>
     ),
   );
 
-/** The executor whose version reads run through `hostProcess`. */
 export const hostProbeExecutor = (hostProcess: HostProcess["Service"]): ProbeExecutor => ({
   commandExists,
   capture: (cmd, args) => capture(cmd, args).pipe(Effect.provideService(HostProcess, hostProcess)),
@@ -227,12 +188,6 @@ export const resolveDependency = Effect.fn("resolveDependency")(function* (
   return yield* (specification.resolve ?? pathProbe(specification.id))(exec, platform);
 });
 
-/**
- * Reads the version with `<id> <versionArgs>` under `VERSION_PROBE_LIMIT_MS`,
- * or with the spec's own `version` reader. An absent tool, a failed probe,
- * and a probe that does not answer in time read as no version (""). An
- * executor without `captureWithin` reads without a limit.
- */
 export const resolveVersion = Effect.fn("resolveVersion")(function* (
   specification: DependencySpec,
   exec: ProbeExecutor,

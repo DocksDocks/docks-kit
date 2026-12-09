@@ -5,10 +5,6 @@ import { failureText } from "./engine-native/errorText";
 import { nodeError } from "./engine-native/fileText";
 import { targetForHost } from "./engine-native/os/targets";
 
-/**
- * The single seam between the typed CLI and EngineNative. Engine execution
- * stays in-process after effect/cli has parsed the subcommand and its flag spellings.
- */
 const bashRemovedMessage = "bash engine removed — recover at tag bash-engine-final";
 const bashEngineRequested = (): boolean => process.env["DOCKS_KIT_ENGINE"] === "bash";
 const requireSupportedHost = () => {
@@ -22,13 +18,6 @@ const requireSupportedHost = () => {
       );
 };
 
-/**
- * The text of a failed run. A logger write, the kit home, a YAML failure, a
- * removal of the kit plugin prune, and the Bun installer folder keep the
- * message that they captured when they failed, so the cause is not read
- * again; a lock failure and a file operation give the message of their Node
- * error, and a held lease its own.
- */
 const failureDetail = (error: EngineFailure): string => {
   switch (error._tag) {
     case "KitHomeInvalid":
@@ -48,13 +37,6 @@ const failureDetail = (error: EngineFailure): string => {
   }
 };
 
-/**
- * The detail of a failed run: the message of the last failure or defect of
- * the run, else `unknown error`. A cleanup step that throws after a failed
- * pass, such as the terminal release, the ledger write, or a buffered flush,
- * comes after the pass failure, so its error wins, as it did with `finally`.
- * The public seam and the raw channel of main.ts print it.
- */
 export const engineFailureDetail = (cause: Cause.Cause<EngineFailure>): string => {
   const last = cause.reasons.filter((reason) => !Cause.isInterruptReason(reason)).at(-1);
   if (last === undefined) return failureText(undefined);
@@ -67,7 +49,7 @@ export const engine = (args: ReadonlyArray<string>) =>
     if (bashEngineRequested()) {
       return yield* bail(bashRemovedMessage, 2);
     }
-    // A signal interrupts the run; `publicRun.ts` exits with the recorded code.
+
     const code = yield* runEngineNative(args, { envGlobals: false }).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
@@ -85,6 +67,5 @@ export const engine = (args: ReadonlyArray<string>) =>
     }
   });
 
-/** Print a message to stderr and exit — for CLI-side validation failures. */
 export const bail = (message: string, code = 2) =>
   Console.error(message).pipe(Effect.andThen(Effect.sync(() => process.exit(code))));

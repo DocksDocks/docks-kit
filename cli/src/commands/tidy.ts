@@ -37,7 +37,6 @@ const report = Flag.Boolean("report").pipe(
   Flag.withDefault(false),
 );
 
-/** The try of the tidy lock failed; `cause` is the error of the lock primitive. */
 class TidyLockFailed extends Schema.TaggedError<
   TidyLockFailed,
   { readonly brand: unique symbol }
@@ -51,11 +50,6 @@ export interface TidyOptions {
   readonly report: boolean;
 }
 
-/**
- * Print the plan, then perform it when `perform` is true or print the dry-run
- * line. Return the plan. The apply prints its own lines after it logged them
- * (`applyTidy`), also after an interrupt; a failed action sets exit code 1.
- */
 const planAndApply = Effect.fnUntraced(function* (
   perform: boolean,
   inputs: TidyInputs,
@@ -78,7 +72,6 @@ const planAndApply = Effect.fnUntraced(function* (
       });
     }
   } else {
-    // In --repo mode a bare `tidy --apply` would perform a different plan.
     const applyCommand =
       inputs.repo === undefined
         ? "docks-kit tidy --apply"
@@ -90,13 +83,6 @@ const planAndApply = Effect.fnUntraced(function* (
   return plan;
 });
 
-/**
- * Plan and apply under the tidy lock, so that a second run cannot act on a
- * plan that the first run makes stale. The lock is one try with no wait
- * (`tryAcquireKitLock`), released when the scope closes. When another run
- * holds the lock, print only the held line, with no plan, and return
- * `undefined`. The exit code stays unset.
- */
 const planAndApplyUnderLock = Effect.fnUntraced(function* (
   inputs: TidyInputs,
   host: TidyHost,
@@ -127,11 +113,6 @@ const planAndApplyUnderLock = Effect.fnUntraced(function* (
   );
 });
 
-/**
- * Run `docks-kit tidy` with resolved inputs. `apply` takes the tidy lock
- * before `planTidy` and releases it before `--report` runs; a dry run and
- * `--report` take no lock.
- */
 export const runTidy = Effect.fn("runTidy")(function* (
   options: TidyOptions,
   inputs: TidyInputs,
@@ -152,13 +133,6 @@ export const runTidy = Effect.fn("runTidy")(function* (
   }
 });
 
-/**
- * Resolve the inputs and run tidy. A SIGINT or SIGTERM interrupts the run,
- * which stops a running tool call and logs and prints the finished apply
- * steps; the public runner (`publicRun.ts`) then exits 130. A typed
- * failure ends the command as a defect of its original cause (the Node error
- * of a failed file operation), so the runtime prints it and exits 1.
- */
 export const tidyCommand = Command.make("tidy", { apply, repo, report }, (config) =>
   Effect.scoped(
     Effect.gen(function* () {

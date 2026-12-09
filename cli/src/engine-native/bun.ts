@@ -1,8 +1,3 @@
-/**
- * The one managed install: Bun. `bunBootstrap` resolves an existing Bun or
- * runs the pinned installer once per engine run. The installer runs through
- * the process service (`exec.ts HostProcess`), so an interrupt stops it.
- */
 import { mkdtemp, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { Deferred, Effect, Schema } from "effect";
@@ -35,10 +30,6 @@ const deferred = (
   reason: Extract<BunRuntimeState, { readonly kind: "deferred" }>["reason"],
 ): BunRuntimeState => ({ kind: "deferred", reason });
 
-/**
- * The bootstrap could not make or remove its temporary installer folder;
- * `message` is the message of the file system error, which `cause` keeps.
- */
 export class BunInstallFolderFailed extends Schema.TaggedError<
   BunInstallFolderFailed,
   { readonly brand: unique symbol }
@@ -48,15 +39,10 @@ export class BunInstallFolderFailed extends Schema.TaggedError<
   cause: Schema.Defect(),
 }) {}
 
-/**
- * A failed bootstrap: a logger write failed, the stop of an interrupted child
- * failed, or the installer folder failed.
- */
 export type BunBootstrapFailure = LoggerWriteFailed | ProcessStopFailed | BunInstallFolderFailed;
 
 const INSTALL_FOLDER_PREFIX = "docks-kit-bun-";
 
-/** The installer folder at `path` failed; `cause` is the Node error. */
 const installFolderFailed = (path: string, cause: unknown): BunInstallFolderFailed =>
   new BunInstallFolderFailed({ path, message: failureText(cause), cause });
 
@@ -123,26 +109,15 @@ const installBun = (
     return installed;
   });
 
-/**
- * The Bun runtime of this engine run. The first call runs the bootstrap and
- * keeps its outcome in the run context (`Ctx.bunRuntime`); every later or
- * concurrent call of the same run waits for that outcome, so one run installs
- * Bun at most once. Only the claim and the shared outcome are protected: the
- * bootstrap itself runs interruptibly, so an interrupt stops a waiting probe
- * or installer, and its exit, an interruption included, completes the outcome
- * for every waiter. A waiter waits interruptibly.
- */
 export const bunBootstrap = (
   ctx: Ctx,
   services: EngineServices,
 ): Effect.Effect<BunRuntimeState, BunBootstrapFailure, HostProcess> =>
-  // The check, the claim, and the completion run in the mask, so no interrupt
-  // comes between the claim and the start of the bootstrap.
   Effect.uninterruptibleMask((restore) =>
     Effect.suspend(() => {
       const shared = ctx.bunRuntime;
       if (shared !== undefined) return restore(Deferred.await(shared));
-      // The check and the claim run in one synchronous step, so a second caller sees the claim.
+
       const outcome = Deferred.makeUnsafe<BunRuntimeState, BunBootstrapFailure>();
       ctx.bunRuntime = outcome;
       return Effect.exit(restore(runBunBootstrap(ctx, services))).pipe(
@@ -151,15 +126,7 @@ export const bunBootstrap = (
     }),
   );
 
-/**
- * The temporary installer folder for `use`. The folder is made before `use`
- * and removed after it, also after an interrupt. A failed removal fails the
- * bootstrap with `BunInstallFolderFailed` and replaces the installer outcome,
- * as the former `finally` block did.
- */
 const withInstallFolder = <A, E, R>(use: (folder: string) => Effect.Effect<A, E, R>) => {
-  // The prefix goes to the OS as written, as `mkdtempSync` got it before: the OS
-  // resolves a symlink in TMPDIR before a following `..`, and a path join would not.
   const folderPrefix = p(tmpdir(), INSTALL_FOLDER_PREFIX);
   return Effect.acquireUseRelease(
     Effect.callback<string, BunInstallFolderFailed>((resume) => {
@@ -172,7 +139,7 @@ const withInstallFolder = <A, E, R>(use: (folder: string) => Effect.Effect<A, E,
       );
     }),
     use,
-    // `rmSync` keeps the Node error: the `FileSystem.remove` adapter of Bun 1.4.5 reports `EPERM` as `EFAULT`.
+
     (folder) =>
       Effect.try({
         try: () => rmSync(folder, { recursive: true, force: true }),

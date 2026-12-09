@@ -1,10 +1,3 @@
-/**
- * Flag grammar and parsing for the Effect CLI layer: flag surfaces derived
- * from caller-supplied command values, argv scanning/normalization, and
- * subcommand detection. Pure: surfaces are built from structural command
- * values, so this module never touches Effect CLI globals or process state.
- */
-
 export interface FlagSurface {
   readonly longFlags: ReadonlyArray<string>;
   readonly aliases: ReadonlyMap<string, string>;
@@ -21,7 +14,6 @@ export interface CommandValue {
 }
 
 export interface ArgvSurfaces {
-  /** The flags of the root command, which apply only when no subcommand is given. */
   readonly rootSurface: FlagSurface;
   readonly commandSurfaces: ReadonlyMap<string, FlagSurface>;
   readonly globalSurface: GlobalFlagSurface;
@@ -130,9 +122,6 @@ const globalSurface = (builtIns: unknown): GlobalFlagSurface => {
       throw new Error("Effect CLI exposed an unsupported built-in global flag");
     }
     if (builtIn._tag === "Action") {
-      // Only a presence-based action is idempotent. `--completions` is an action
-      // that takes a value. Effect 4.0.7 and later reject a repeat with help output
-      // and its own message; the duplicate rule refuses it first, with exit 2.
       const metadata = flagMetadata(builtIn.flag);
       if (!metadata.takesValue) actionFlags.add(`--${metadata.name}`);
     }
@@ -146,9 +135,6 @@ export const buildSurfaces = (
   commands: ReadonlyArray<CommandValue>,
   builtIns: unknown,
 ): ArgvSurfaces => {
-  // A Map, not a plain object: an object literal answers `toString` and friends from
-  // `Object.prototype`, so an unknown subcommand with such a name would slip past the
-  // unknown-command guard and dereference a surface that was never built.
   const commandSurfaces: ReadonlyMap<string, FlagSurface> = new Map(
     commands.map((command) => [command.name, buildCommandSurface(command)]),
   );
@@ -202,7 +188,6 @@ const takesValueInAnySurface = (name: string, surfaces: ArgvSurfaces): boolean =
   return false;
 };
 
-/** The resolved subcommand word, or undefined at the root. */
 export const subcommandName = (
   args: ReadonlyArray<string>,
   surfaces: ArgvSurfaces,
@@ -222,8 +207,7 @@ export const subcommandName = (
         continue;
       }
     }
-    // A separate Boolean literal after a root flag (`--fast false`) is the
-    // flag's refused value, not a subcommand, so validation names the flag.
+
     if (
       token === name &&
       canonicalFlagName(name, surfaces.rootSurface) !== undefined &&
@@ -249,7 +233,7 @@ export interface ScannedFlag {
 export interface ArgvNormalization {
   readonly flagIndex: number;
   readonly valueIndex: number;
-  /** The replacement token, or `undefined` to drop the tokens from the argument list. */
+
   readonly token: string | undefined;
 }
 
@@ -258,8 +242,6 @@ export interface ScannedArgv {
   readonly normalizations: ReadonlyArray<ArgvNormalization>;
 }
 
-// Mirrors effect Schema.TrueLiterals/FalseLiterals (case-sensitive): Effect 4 lets a
-// Boolean flag consume the next token as its value when that token is one of these.
 const EFFECT_BOOLEAN_LITERALS: Readonly<Record<string, true>> = {
   true: true,
   yes: true,
@@ -301,13 +283,10 @@ export const scanArgv = (
         next !== undefined &&
         next.startsWith("-") &&
         declaredFlagName(flagNameOf(next), commandSurface, surfaces) !== undefined;
-      // A legitimate value may begin with `-`; only a recognized flag proves it is missing.
+
       if (next !== undefined && next !== "--" && !nextIsRecognizedFlag) {
         hasValue = true;
         if (next.startsWith("-")) {
-          // Effect 4's lexer treats every `-`-leading token except a lone `-` or a
-          // negative number as an option, so a legitimate dash-leading value only
-          // survives in the inline form.
           normalizations.push({
             flagIndex: index,
             valueIndex: index + 1,
@@ -331,8 +310,6 @@ export const scanArgv = (
       !hasValue &&
       surfaces.globalSurface.actionFlags.has(canonicalName)
     ) {
-      // Effect 4.0.7 and later reject any flag given twice, but a repeated
-      // presence-only action asks for the same thing, so Effect sees it once.
       if (seenActions.has(canonicalName)) {
         normalizations.push({ flagIndex: index, valueIndex: index, token: undefined });
       }

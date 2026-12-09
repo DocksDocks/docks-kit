@@ -1,8 +1,3 @@
-/**
- * The dispatcher of `docks-kit agent-docs <helper> <command> [args]`. Each helper prints what its former script
- * printed and returns its exit status; this edge maps each tagged failure to the stderr and stdout lines and the exit
- * status of that script.
- */
 import { Effect } from "effect";
 
 import type { FileError, SpawnError } from "../plan/types";
@@ -37,12 +32,9 @@ const printUnreadable = (error: AgentUnreadable): Effect.Effect<number> =>
     Effect.as(2),
   );
 
-// The scripts ended with an uncaught exception, exit status 1, when the working folder could not change to the
-// repository root or the runtime refused git's arguments.
 const printCrash = (error: FileError | SpawnError): Effect.Effect<number> =>
   writeStderr(`agent-docs: ${error.message}\n`).pipe(Effect.as(1));
 
-/** Run `docks-kit agent-docs <args>` and return its exit status. */
 export const runAgentDocs = Effect.fn("agentDocs.run")(function* (args: ReadonlyArray<string>) {
   const [helper, ...rest] = args;
   const outcome = isHelper(helper)
