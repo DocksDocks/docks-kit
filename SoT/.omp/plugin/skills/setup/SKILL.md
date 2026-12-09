@@ -4,8 +4,8 @@ description: "Use when setting up or auditing a repository so that agents mainta
 user-invocable: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-08"
-  content_hash: "d41a85cf1f59fe03bf969b386248276d03f122a8c906f7934f2f800898f909bd"
+  updated: "2026-12-09"
+  content_hash: "219c169aa99ddaeaf5c8ca5f97a726b56ac50439a16f6d3b39d5bf87aa7134f6"
 ---
 
 # Setup
@@ -42,10 +42,16 @@ A check replaces prose only when it fails on a planted violation. Plant one viol
 
 ### 1. Inventory
 
-List every tracked file that an agent can read as instructions or reference: `AGENTS.md` files, `CLAUDE.md`, `.cursor/rules`, skills, agent files, trigger rules, and architecture or spec docs.
+Run the [legacy context gate](../agent-first-setup/SKILL.md#legacy-context-gate) before any repository write. If the gate stops, report its result and wait for it to clear.
+
+List tracked instruction and reference files that still exist. Include `AGENTS.md`, skills, agent files, trigger rules, and architecture documents.
 
 ```bash
-git ls-files -z | grep -zE '\.(md|mdc)$' | xargs -0 wc -c | sort -n
+set -o pipefail
+git ls-files -z -- '*.md' '*.mdc' |
+  xargs -0 sh -c 'for f do if test -f "$f"; then printf "%s\0" "$f"; fi; done' sh |
+  xargs -0 sh -c 'if test "$#" -gt 0; then wc -c -- "$@"; fi' sh |
+  sort -n
 ```
 
 Mark each file:
@@ -91,7 +97,7 @@ Prove each check red with a planted violation, then revert the plant.
 
 ### 6. Layout
 
-Run `agent-first-setup` for the file layout. It applies the claim gate to each `AGENTS.md` that it writes.
+Run `agent-first-setup` for the file layout. If it stops for legacy context migration, report the proposal and stop. Resume after the user completes the migration.
 
 ### 7. Measure
 

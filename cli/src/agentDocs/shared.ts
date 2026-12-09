@@ -18,6 +18,7 @@ import type { FileError, SpawnError } from "../plan/types";
 import {
   AgentDocsFiles,
   AgentDocsGit,
+  type EntryKind,
   errorDetail,
   type FolderEntry,
   writeStderr,
@@ -90,12 +91,16 @@ export const eachGuarded = <A, R>(
   );
 
 const listingError = Effect.fn("agentDocs.listingError")(function* (
-  folder: string,
+  target: string,
   error: FileError,
+  kind: "folder" | "link" = "folder",
 ) {
-  yield* writeStderr(
-    `agent-docs: cannot list the folder ${folder} (${errorDetail(error)}); make it readable and run the check again\n`,
-  );
+  const detail = errorDetail(error);
+  const message =
+    kind === "folder"
+      ? `cannot list the folder ${target} (${detail}); make it readable`
+      : `cannot read the legacy link ${target} (${detail}); check search permission on its parent folders`;
+  yield* writeStderr(`agent-docs: ${message} and run the check again\n`);
   return yield* new CheckError({ message: LISTING_FAILED });
 });
 
@@ -161,51 +166,13 @@ const CLAUDE_OWN_LINES: ReadonlySet<string> = new Set([
   "settings.local.json",
 ]);
 
-/** True when the absolute path `inner` is `outer` or below it. */
-function isWithin(outer: string, inner: string): boolean {
-  const relative = path.relative(outer, inner);
-  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-}
-
-/**
- * The link target of `file` as read, when `file` is a symlink whose real path is outside the current folder (the
- * repository root); else null. A dangling link resolves its target from the real folder of the link. A link that
- * cannot be read fails with CheckError.
- */
-const externalTarget = Effect.fn("agentDocs.externalTarget")(function* (file: string) {
-  const files = yield* AgentDocsFiles;
-  if (!(yield* files.isSymlink(file))) return null;
-  const resolved = Effect.gen(function* () {
-    const target = yield* files.readLink(file);
-    const real =
-      (yield* files.stat(file)) === undefined
-        ? path.resolve(yield* files.realPath(path.dirname(file)), target)
-        : yield* files.realPath(file);
-    return isWithin(yield* files.realPath("."), real) ? null : target;
-  });
-  return yield* resolved.pipe(Effect.catchTag("FileError", (error) => listingError(file, error)));
-});
-
-/**
- * True when the `.claude/skills` folder of the root is no link to a place outside the repository, and no `.claude`
- * link above it is either. The checks then may list its entries.
- */
-export const claudeSkillsInRepository = Effect.fn("agentDocs.claudeSkillsInRepository")(
-  function* () {
-    return (
-      (yield* externalTarget(CLAUDE_FOLDER)) === null &&
-      (yield* externalTarget(CLAUDE_SKILLS)) === null
-    );
-  },
-);
-
-export interface ExternalLink {
+/** A legacy link and its target as read. The checks never follow it: they report it, and the user decides. */
+export interface ClaudeLink {
   readonly path: string;
   readonly target: string;
 }
 
 export interface LegacyClaudeEntries {
-  readonly external: ReadonlyArray<ExternalLink>;
   readonly skills: string | null;
   readonly agents: ReadonlyArray<string>;
   readonly settings: ReadonlyArray<string>;
@@ -213,49 +180,28 @@ export interface LegacyClaudeEntries {
 }
 
 /**
- * The legacy Claude Code entries of the `.claude/` folder in the current folder (the repository root): `external`,
- * each of `.claude`, `.claude/skills`, and `.claude/agents` that is a symlink to a place outside the repository, as
- * { path, target }, with no entry below it; the skills folder; each agent file that `.claude/agents/*.md` expands to
- * (no dot names, in byte order); each settings file; and `others`, each other entry of `.claude/` (dot names too, in
- * byte order). Fails with CheckError when `.claude` or `.claude/agents` is there but cannot be listed.
+ * The legacy Claude Code entries of the `.claude/` folder in the current folder (the repository root): the skills
+ * folder; each agent file that `.claude/agents/*.md` expands to (no dot names, in byte order); each settings file; and
+ * `others`, each other entry of `.claude/` (dot names too, in byte order). Run it only after legacyContext found no
+ * link, so no folder that it lists is a legacy link. Fails with CheckError when `.claude` or `.claude/agents` is there
+ * but cannot be listed.
  */
 export const legacyClaudeEntries = Effect.fn("agentDocs.legacyClaudeEntries")(function* () {
-  const external: Array<ExternalLink> = [];
-  const outside = Effect.fn("agentDocs.legacyClaudeEntries.outside")(function* (folder: string) {
-    const target = yield* externalTarget(folder);
-    if (target !== null) external.push({ path: folder, target });
-    return target !== null;
-  });
-  if (yield* outside(CLAUDE_FOLDER)) {
-    const entries: LegacyClaudeEntries = {
-      external,
-      skills: null,
-      agents: [],
-      settings: [],
-      others: [],
-    };
-    return entries;
-  }
-  const skillsOutside = yield* outside(CLAUDE_SKILLS);
-  const agentsOutside = yield* outside(CLAUDE_AGENTS);
   const others = (yield* readFolder(CLAUDE_FOLDER))
     .map((entry) => entry.name)
     .filter((name) => !CLAUDE_OWN_LINES.has(name))
     .sort(byteOrder)
     .map((name) => `${CLAUDE_FOLDER}/${name}`);
-  const agents = agentsOutside
-    ? []
-    : yield* Effect.filter(
-        (yield* readFolder(CLAUDE_AGENTS))
-          .map((entry) => entry.name)
-          .filter((name) => !name.startsWith(".") && name.endsWith(".md"))
-          .sort(byteOrder)
-          .map((name) => `${CLAUDE_AGENTS}/${name}`),
-        (file) => isFile(file),
-      );
+  const agents = yield* Effect.filter(
+    (yield* readFolder(CLAUDE_AGENTS))
+      .map((entry) => entry.name)
+      .filter((name) => !name.startsWith(".") && name.endsWith(".md"))
+      .sort(byteOrder)
+      .map((name) => `${CLAUDE_AGENTS}/${name}`),
+    (file) => isFile(file),
+  );
   const entries: LegacyClaudeEntries = {
-    external,
-    skills: !skillsOutside && (yield* isFolder(CLAUDE_SKILLS)) ? CLAUDE_SKILLS : null,
+    skills: (yield* isFolder(CLAUDE_SKILLS)) ? CLAUDE_SKILLS : null,
     agents,
     settings: yield* Effect.filter(CLAUDE_SETTINGS, (file) => isFile(file)),
     others,
@@ -263,43 +209,16 @@ export const legacyClaudeEntries = Effect.fn("agentDocs.legacyClaudeEntries")(fu
   return entries;
 });
 
-/**
- * The `legacy external:`, `legacy skills:`, `legacy agents:`, `legacy settings:`, and `legacy other:` lines of
- * legacyClaudeEntries.
- */
+/** The `legacy skills:`, `legacy agents:`, `legacy settings:`, and `legacy other:` lines of legacyClaudeEntries. */
 export const legacyClaudeLines = Effect.fn("agentDocs.legacyClaudeLines")(function* () {
-  const { external, skills, agents, settings, others } = yield* legacyClaudeEntries();
+  const { skills, agents, settings, others } = yield* legacyClaudeEntries();
   const lines: ReadonlyArray<string> = [
-    ...external.map((link) => `legacy external: ${link.path} -> ${link.target}`),
     ...(skills === null ? [] : [`legacy skills: ${skills}`]),
     ...agents.map((agent) => `legacy agents: ${agent}`),
     ...settings.map((file) => `legacy settings: ${file}`),
     ...others.map((entry) => `legacy other: ${entry}`),
   ];
   return lines;
-});
-
-// The root context files that omp can load, and the root personal file.
-export const ROOT_CONTEXT_FILES: ReadonlyArray<string> = ["CLAUDE.md", ".claude/CLAUDE.md"];
-export const ROOT_PERSONAL_FILES: ReadonlyArray<string> = ["CLAUDE.local.md"];
-
-/**
- * `files` and each of the root files `names` that is a file (a symlink to a file too), unique and in byte order. A
- * git listing skips an ignored file, but omp still loads an ignored CLAUDE.md or .claude/CLAUDE.md. A `.claude` link
- * to a place outside the repository adds no file. A `.claude` link that cannot be read fails with CheckError.
- */
-export const withRootFiles = Effect.fn("agentDocs.withRootFiles")(function* (
-  files: ReadonlyArray<string>,
-  names: ReadonlyArray<string>,
-) {
-  const claudeOutside = (yield* externalTarget(CLAUDE_FOLDER)) !== null;
-  const found = yield* Effect.filter(names, (name) =>
-    Effect.map(
-      isFile(name),
-      (file) => file && !(claudeOutside && name.startsWith(`${CLAUDE_FOLDER}/`)),
-    ),
-  );
-  return [...new Set([...files, ...found])].sort(byteOrder);
 });
 
 // The most symlinks that one chain follows; Linux stops after 40 too, so a longer chain or a loop resolves to no file.
@@ -363,7 +282,8 @@ export const isAgentsLink = Effect.fn("agentDocs.isAgentsLink")(function* (file:
   const files = yield* AgentDocsFiles;
   if (!(yield* files.isSymlink(file))) return false;
   let folder = path.posix.dirname(file);
-  if (path.posix.basename(folder) === CLAUDE_FOLDER) folder = path.posix.dirname(folder);
+  if (asciiLower(path.posix.basename(folder)) === CLAUDE_FOLDER)
+    folder = path.posix.dirname(folder);
   const agents = yield* canonical(path.resolve(folder, ROOT_AGENTS));
   return agents !== null && (yield* isFile(agents)) && (yield* linkChain(file)).includes(agents);
 });
@@ -500,47 +420,78 @@ function parsePathspec(pathspec: string): Pathspec {
 }
 
 interface WalkOptions {
+  /** The folder names that the walk skips at any depth. */
   readonly prune: ReadonlyArray<string>;
-  readonly filesOnly: boolean;
+  /** Also skip another spelling of a pruned name when it is the same directory entry, as on a case-insensitive disk. */
+  readonly caseVariants: boolean;
+}
+
+/** One entry of the walk: its path relative to the root, and its kind as the folder listing gave it. */
+interface WalkedEntry {
+  readonly path: string;
+  readonly kind: EntryKind;
 }
 
 /**
- * Every entry below `folder` that is no folder, as a path relative to `root`; with `filesOnly`, only the regular
- * files, as `find -type f` lists them. A folder named in `prune` is skipped at any depth, as `find ... -prune` does; a
- * symlink to a folder is not followed, as find does not follow it. A folder that cannot be listed fails with
- * CheckError.
+ * True when the walk skips the folder `name` in `parent`: a name in `prune`, or with `caseVariants` a spelling of one
+ * that differs only in ASCII letter case and names the same directory entry as the exact name. On a case-sensitive
+ * disk, such a folder is another folder, so the walk enters it.
+ */
+const isPruned = Effect.fn("agentDocs.isPruned")(function* (
+  parent: string,
+  name: string,
+  options: WalkOptions,
+) {
+  if (options.prune.includes(name)) return true;
+  if (!options.caseVariants) return false;
+  const exact = options.prune.find((pruned) => asciiLower(pruned) === asciiLower(name));
+  if (exact === undefined) return false;
+  const files = yield* AgentDocsFiles;
+  return yield* files.sameEntry(path.join(parent, name), path.join(parent, exact));
+});
+
+/**
+ * Every entry below `folder` that is no folder, as a path relative to `root`, with its kind from the folder listing;
+ * no entry is read again, so an entry of a folder that may be listed but not searched keeps its kind. A folder that
+ * isPruned names is skipped at any depth, as `find ... -prune` does; a symlink to a folder is not followed, as find
+ * does not follow it. A folder that cannot be listed fails with CheckError.
  */
 const walkEntries: (
   root: string,
   folder: string,
   options: WalkOptions,
-  found: Array<string>,
+  found: Array<WalkedEntry>,
 ) => Effect.Effect<void, CheckError, AgentDocsFiles> = Effect.fn("agentDocs.walkEntries")(
-  function* (root: string, folder: string, options: WalkOptions, found: Array<string>) {
+  function* (root: string, folder: string, options: WalkOptions, found: Array<WalkedEntry>) {
     const files = yield* AgentDocsFiles;
+    const absolute = path.join(root, folder);
     const entries = yield* files
-      .readFolder(path.join(root, folder))
+      .readFolder(absolute)
       .pipe(Effect.catchTag("FileError", (error) => listingError(folder || ".", error)));
     for (const entry of entries) {
       const relative = folder === "" ? entry.name : `${folder}/${entry.name}`;
-      if (entry.kind === "directory") {
-        if (!options.prune.includes(entry.name)) yield* walkEntries(root, relative, options, found);
-      } else if (!options.filesOnly || entry.kind === "file") found.push(relative);
+      if (entry.kind !== "directory") found.push({ path: relative, kind: entry.kind });
+      else if (!(yield* isPruned(absolute, entry.name, options)))
+        yield* walkEntries(root, relative, options, found);
     }
   },
 );
 
+/** The walk of `root` filtered by `pathspecs`; with `filesOnly`, only the regular files, as `find -type f` lists them. */
 const walkFiles = Effect.fn("agentDocs.walkFiles")(function* (
   root: string,
   pathspecs: ReadonlyArray<string>,
   options: WalkOptions,
+  filesOnly: boolean,
 ) {
   const specs = pathspecs.map(parsePathspec);
   const includes = specs.filter((spec) => !spec.exclude);
   const excludes = specs.filter((spec) => spec.exclude);
-  const found: Array<string> = [];
+  const found: Array<WalkedEntry> = [];
   yield* walkEntries(root, "", options, found);
   return found
+    .filter((entry) => !filesOnly || entry.kind === "file")
+    .map((entry) => entry.path)
     .filter((file) => includes.some((spec) => spec.pattern.test(file)))
     .filter((file) => !excludes.some((spec) => spec.pattern.test(file)))
     .sort(byteOrder);
@@ -582,7 +533,7 @@ export const listFiles = ({
 }: ListFilesOptions): FileListing =>
   inGit
     ? gitFiles(root, pathspecs, excludeStandard)
-    : walkFiles(root, pathspecs, { prune, filesOnly });
+    : walkFiles(root, pathspecs, { prune, caseVariants: false }, filesOnly);
 
 /** Every AGENTS.md, the root one included. One under node_modules belongs to a package, not to this repository. */
 export const agentsDocs = (listing: Listing): FileListing =>
@@ -595,6 +546,71 @@ export const agentsDocs = (listing: Listing): FileListing =>
 /** Every AGENTS.md below the root: the nodes that the root table must route. */
 export const nestedNodes = (listing: Listing): FileListing =>
   Effect.map(agentsDocs(listing), (files) => files.filter((file) => file !== ROOT_AGENTS));
+
+// The folders that the legacy context scan never enters: each exact name, and a case variant of it only when it is
+// the same directory entry. On a case-sensitive disk, `Node_Modules` is another folder, and the scan reads it.
+const CONTEXT_PRUNE: ReadonlyArray<string> = [".git", "node_modules"];
+// The legacy names in lower case; a name on disk matches in any ASCII letter case, as on a case-insensitive disk.
+const CONTEXT_NAME = "claude.md";
+const PERSONAL_NAME = "claude.local.md";
+
+/** The legacy context files on disk, each path as spelled on disk, each list in byte order. */
+export interface LegacyContext {
+  /** Each CLAUDE.md and .claude/CLAUDE.md that is a file or a symlink. */
+  readonly sources: ReadonlyArray<string>;
+  /**
+   * Each legacy folder link, wherever it points: a `.claude` symlink, and a `skills` or `agents` symlink in a
+   * `.claude` folder, at any depth. Nothing below it is read.
+   */
+  readonly links: ReadonlyArray<ClaudeLink>;
+  /** Each CLAUDE.local.md that is a file or a symlink. */
+  readonly personal: ReadonlyArray<string>;
+}
+
+// The names of a `.claude/<name>` folder whose link is a legacy folder link, in lower case.
+const CLAUDE_LINK_FOLDERS: ReadonlyArray<string> = ["skills", "agents"];
+
+/**
+ * The legacy context below `root`, the current folder, as it is on disk: the git index plays no part, so an ignored
+ * file counts and a deleted one does not. Each CLAUDE.md, CLAUDE.local.md, and `.claude` name matches in any ASCII
+ * letter case. The walk skips .git and node_modules (see CONTEXT_PRUNE) and follows no folder link; each entry keeps
+ * the kind that its folder listing gave, so no second lookup can turn an error into "no entry". Each legacy folder
+ * link goes to `links` with its target as read, and no target is opened. Run it before any other reader, so that none
+ * reads through a legacy link. A folder or a link that cannot be read fails with CheckError.
+ */
+export const legacyContext = Effect.fn("agentDocs.legacyContext")(function* (root: string) {
+  const files = yield* AgentDocsFiles;
+  const sources: Array<string> = [];
+  const links: Array<ClaudeLink> = [];
+  const personal: Array<string> = [];
+  // The walk output goes to the name filter whole: no glob, so no name is lost to a pattern.
+  const found: Array<WalkedEntry> = [];
+  yield* walkEntries(root, "", { prune: CONTEXT_PRUNE, caseVariants: true }, found);
+  for (const { path: file, kind } of found) {
+    const name = asciiLower(path.posix.basename(file));
+    const folderLink =
+      name === CLAUDE_FOLDER ||
+      (CLAUDE_LINK_FOLDERS.includes(name) &&
+        asciiLower(path.posix.basename(path.posix.dirname(file))) === CLAUDE_FOLDER);
+    if (folderLink) {
+      if (kind !== "symlink") continue;
+      const target = yield* files
+        .readLink(file)
+        .pipe(Effect.catchTag("FileError", (error) => listingError(file, error, "link")));
+      links.push({ path: file, target });
+      continue;
+    }
+    const list = name === CONTEXT_NAME ? sources : name === PERSONAL_NAME ? personal : undefined;
+    // `test -f || test -L`: a file, or a symlink, broken or not.
+    if (list !== undefined && (kind === "file" || kind === "symlink")) list.push(file);
+  }
+  const context: LegacyContext = {
+    sources: sources.sort(byteOrder),
+    links: links.sort((a, b) => byteOrder(a.path, b.path)),
+    personal: personal.sort(byteOrder),
+  };
+  return context;
+});
 
 const TABLE_LINE = new RegExp(`^[${SPACE}]*\\|`, "u");
 const CELL_SPACE = new RegExp(`^[${SPACE}]+|[${SPACE}]+$`, "gu");

@@ -39,7 +39,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
   "agent-first detect",
   { timeout: SPAWN_TIMEOUT_MS },
   () => {
-    it("prints the Step 0 lines with the legacy skills, agents, and settings lines and no .claude/skills or verify link line, from the root and from a subfolder", () => {
+    it("prints the Step 0 lines with the legacy skills, agents, and settings lines, an ignored nested CLAUDE.md, and no .claude/skills or verify link line, from the root and from a subfolder", () => {
       const fx = fixture({
         files: {
           "AGENTS.md": ROOT_AGENTS,
@@ -74,6 +74,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         "legacy: .claude/CLAUDE.md",
         "legacy: CLAUDE.md",
         "legacy: api/CLAUDE.md",
+        "legacy: gen/CLAUDE.md",
         "personal: CLAUDE.local.md",
         "node: api/AGENTS.md",
         "not-a-symlink: .claude/skills/local",
@@ -113,7 +114,8 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
     it("outside git walks the tree and prints the pull-request ERROR line", () => {
       const fx = fixture(NON_GIT);
       // (c) the find replacement of Step 0 with the agent-first-setup prune set (.git, node_modules, vendor),
-      // without the `./` prefix of find; (b) exit 2 for the ERROR line.
+      // without the `./` prefix of find; the legacy context walk prunes only .git and node_modules, as the legacy
+      // context gate does; (b) exit 2 for the ERROR line.
       expectRun(
         run("agent-first", ["detect"], fx),
         2,
@@ -123,7 +125,9 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           ".agents/skills: missing",
           "legacy: CLAUDE.md",
           "legacy: dist/CLAUDE.md",
+          "legacy: vendor/CLAUDE.md",
           "personal: CLAUDE.local.md",
+          "personal: vendor/CLAUDE.local.md",
           "node: sub/AGENTS.md",
           PR_ERROR,
           "verify skill: missing",
@@ -183,7 +187,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       ]);
     });
 
-    it("C3 a CLAUDE.md next to an AGENTS.md and each .claude/CLAUDE.md fail, a lone CLAUDE.md and a CLAUDE.local.md are findings, and no node is hidden", () => {
+    it("C3 a CLAUDE.md next to an AGENTS.md and each .claude/CLAUDE.md fail, a lone CLAUDE.md and a CLAUDE.local.md are findings, an ignored one counts, and no node is hidden", () => {
       const fx = fixture({
         files: {
           ...BASE_FILES,
@@ -217,6 +221,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         C3_NEXT_TO("CLAUDE.md"),
         C3_CLAUDE_FOLDER("api/.claude/CLAUDE.md"),
         C3_NEXT_TO("docs/CLAUDE.md"),
+        C3_ALONE("gen/CLAUDE.md"),
         C3_LINK("pkg/CLAUDE.md"),
         C3_ALONE("tools/CLAUDE.md"),
         C3_NEXT_TO("web/CLAUDE.md"),
@@ -413,11 +418,12 @@ The row \`@docs/guide.md\` is a code span.
           "node_modules/pkg/AGENTS.md": "We currently ship.\n",
         },
       });
-      // (c) ls_repo replaced by a walk with the agent-first-setup prune set; (b) exit 2 for the ERROR line.
+      // (c) ls_repo replaced by a walk with the agent-first-setup prune set; the legacy context walk keeps vendor/;
+      // (b) exit 2 for the ERROR line.
       expectRun(
         run("agent-first", ["check"], fx),
         2,
-        [C3_ALONE("dist/CLAUDE.md"), C9_NO_SKILL, C10_ERROR],
+        [C3_ALONE("dist/CLAUDE.md"), C3_ALONE("vendor/CLAUDE.md"), C9_NO_SKILL, C10_ERROR],
         NOT_A_REPOSITORY,
       );
       expectUsage(run("agent-first", ["bogus"], fx), "agent-first");

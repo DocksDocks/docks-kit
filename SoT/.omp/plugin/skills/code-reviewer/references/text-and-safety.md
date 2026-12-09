@@ -6,6 +6,10 @@ In a `panel` round, report Bug findings only for wrong or missing text and for
 a fail-open fallback, report no Performance finding, and write `None.` under
 `## Spec`. A required plan diff is context here; the `spec-and-tests` lens
 reports its `Spec` findings.
+In a `full` round, this checklist runs next to the other two lens references.
+
+The lists below direct your attention. They do not limit it.
+A defect that meets the finding bar and fits this lens counts even when no list names it.
 
 ## Security
 
@@ -75,8 +79,8 @@ Look for:
   names that mislead.
 
 A `Security` finding whose path needs an inferred step other than the attacker
-that the threat model allows is a `Hypothesis:` finding, at most `MEDIUM`. It
-keeps the `Security` category.
+that the threat model allows is a `Hypothesis:` finding, at most `MEDIUM`; it
+keeps the `Security` category, so it never goes to a follow-up issue.
 
 ## With the docks skills installed
 

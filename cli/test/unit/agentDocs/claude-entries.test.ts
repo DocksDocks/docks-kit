@@ -1,6 +1,7 @@
-import { symlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { rmSync, symlinkSync } from "node:fs";
 import { basename, join } from "node:path";
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   AGENT_DOCS_HOST_SUPPORTED,
@@ -10,18 +11,24 @@ import {
   C3_CLAUDE_FOLDER,
   C3_LINK,
   C3_NEXT_TO,
+  C3_CLAUDE_LINK,
+  C3_PERSONAL,
   C4,
-  C4_EXTERNAL,
+  C4_LINK,
   C4_OTHER,
+  CASE_SENSITIVE_NAMES,
   type Fixture,
   IS_ROOT,
+  LINKS_BLOCK,
   ROOT_AGENTS,
+  SCAN_FAILED,
   STALE,
   TEST_SKILL,
   expectRun,
   fixture,
   routed,
   run,
+  skill,
 } from "../../lib/agentDocs/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
@@ -42,7 +49,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
   ".claude entries and root context files in detect and check",
   { timeout: SPAWN_TIMEOUT_MS },
   () => {
-    it("a .claude, .claude/skills, or .claude/agents link to a place outside the repository is reported with its target as read and nothing below it", () => {
+    it("a .claude, .claude/skills, or .claude/agents symlink is reported with its target as read, wherever it points, and stops every other reader", () => {
       const outside = fixture({
         git: false,
         files: {
@@ -54,49 +61,62 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         },
       });
       const whole = fixture({ ...BASE, links: { ".claude": outside.dir } });
-      const external = `legacy external: .claude -> ${outside.dir}`;
-      expectRun(run("agent-first", ["detect"], whole), 0, baseDetect(whole, external));
-      expectRun(run("agent-first", ["check"], whole), 0, [C4_EXTERNAL(".claude")]);
+      expectRun(run("agent-first", ["detect"], whole), 0, [
+        whole.dir,
+        `legacy link: .claude -> ${outside.dir}`,
+      ]);
+      expectRun(run("agent-first", ["check"], whole), 2, [C3_CLAUDE_LINK(".claude"), LINKS_BLOCK]);
 
+      // A .claude/skills link inside the repository is not followed either, and no .claude entry is classified.
       const agentsTarget = `../../${basename(outside.dir)}/agents`;
       const parts = fixture({
         ...BASE,
         files: { ...BASE_FILES, ".claude/settings.json": "{}\n" },
-        links: { ".claude/skills": join(outside.dir, "skills"), ".claude/agents": agentsTarget },
+        links: { ".claude/skills": "../.agents/skills", ".claude/agents": agentsTarget },
       });
-      const partsLines = [
-        `legacy external: .claude/skills -> ${join(outside.dir, "skills")}`,
-        `legacy external: .claude/agents -> ${agentsTarget}`,
-        "legacy settings: .claude/settings.json",
-      ];
-      expectRun(run("agent-first", ["detect"], parts), 0, baseDetect(parts, ...partsLines));
-      expectRun(run("agent-first", ["check"], parts), 0, [
-        C4_EXTERNAL(".claude/skills"),
-        C4_EXTERNAL(".claude/agents"),
-        C4(".claude/settings.json"),
+      expectRun(run("agent-first", ["detect"], parts), 0, [
+        parts.dir,
+        `legacy link: .claude/agents -> ${agentsTarget}`,
+        "legacy link: .claude/skills -> ../.agents/skills",
+      ]);
+      expectRun(run("agent-first", ["check"], parts), 2, [
+        C4_LINK(".claude/agents"),
+        C4_LINK(".claude/skills"),
+        LINKS_BLOCK,
       ]);
 
-      // A link that stays inside the repository is no external entry: its entries are listed.
+      // A .claude link that stays inside the repository is not followed either.
       const inside = fixture({
         ...BASE,
         files: { ...BASE_FILES, "claude-agents/rev.md": "# Rev\n" },
         links: { ".claude": "claude-config", "claude-config/agents": "../claude-agents" },
         dirs: ["claude-config/skills/local"],
       });
-      expectRun(
-        run("agent-first", ["detect"], inside),
-        0,
-        baseDetect(
-          inside,
-          "legacy skills: .claude/skills",
-          "legacy agents: .claude/agents/rev.md",
-          "not-a-symlink: .claude/skills/local",
-        ),
-      );
-      expectRun(run("agent-first", ["check"], inside), 0, [
-        C4(".claude/skills/local"),
-        C4(".claude/agents/rev.md"),
+      expectRun(run("agent-first", ["detect"], inside), 0, [
+        inside.dir,
+        "legacy link: .claude -> claude-config",
       ]);
+      expectRun(run("agent-first", ["check"], inside), 2, [C3_CLAUDE_LINK(".claude"), LINKS_BLOCK]);
+    });
+
+    it("a file that reaches its target through a legacy link is not read: the link stops detect and check first", () => {
+      // If C6 or C9 read the skill through the .claude link, its description would give a FAIL C6 line.
+      const outside = fixture({
+        git: false,
+        files: { "verify/SKILL.md": skill("verify", "Does things.") },
+      });
+      const fx = fixture({
+        files: { ...BASE_FILES, ".agents/skills/verify/SKILL.md": undefined },
+        links: {
+          ".claude": outside.dir,
+          ".agents/skills/verify/SKILL.md": "../../../.claude/verify/SKILL.md",
+        },
+      });
+      expectRun(run("agent-first", ["detect"], fx), 0, [
+        fx.dir,
+        `legacy link: .claude -> ${outside.dir}`,
+      ]);
+      expectRun(run("agent-first", ["check"], fx), 2, [C3_CLAUDE_LINK(".claude"), LINKS_BLOCK]);
     });
 
     it("each other .claude entry, dot names too, is a legacy other entry that is only reported", () => {
@@ -123,7 +143,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
     });
 
     it.skipIf(IS_ROOT)(
-      "an unreadable .claude/agents prints the legacy entries ERROR line in detect, and ERROR C4 in check",
+      "an unreadable .claude/agents stops detect and check at the legacy scan",
       () => {
         const fx = fixture({
           ...BASE,
@@ -131,44 +151,174 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           dirs: [".claude/agents"],
           modes: { ".claude/agents": 0o000 },
         });
-        const entries = "ERROR legacy entries: file listing failed (see the message above)";
         const cannotList =
           "agent-docs: cannot list the folder .claude/agents (EACCES); make it readable and run the check again\n";
-        // Each `git ls-files` of a check warns about the folder it cannot enter.
-        const gitWarning =
-          "warning: could not open directory '.claude/agents/': Permission denied\n";
-        expectRun(
-          run("agent-first", ["detect"], fx),
-          2,
-          baseDetect(fx, entries),
-          `${cannotList}${gitWarning.repeat(3)}`,
-        );
-        expectRun(
-          run("agent-first", ["check"], fx),
-          2,
-          ["ERROR C4 file listing failed (see the message above)"],
-          // Three listings run before C4 lists .claude/agents, and four after it.
-          `${gitWarning.repeat(3)}${cannotList}${gitWarning.repeat(4)}`,
-        );
+        expectRun(run("agent-first", ["detect"], fx), 2, [fx.dir, SCAN_FAILED], cannotList);
+        expectRun(run("agent-first", ["check"], fx), 2, [SCAN_FAILED], cannotList);
       },
     );
 
-    it("a root CLAUDE.md and .claude/CLAUDE.md count also when git ignores them; a nested ignored one does not", () => {
+    it("an ignored CLAUDE.md, .claude/CLAUDE.md, or CLAUDE.local.md counts at any depth; one under node_modules does not", () => {
       const fx = fixture({
         ...BASE,
         files: {
           ...BASE_FILES,
-          ".gitignore": "CLAUDE.md\n.claude/\n",
+          ".gitignore": "CLAUDE.md\n.claude/\nCLAUDE.local.md\n",
           "CLAUDE.md": "rules\n",
           ".claude/CLAUDE.md": "rules\n",
           "api/CLAUDE.md": "rules\n",
+          "api/.claude/CLAUDE.md": "rules\n",
+          "api/CLAUDE.local.md": "mine\n",
+          "node_modules/pkg/CLAUDE.md": "package rules\n",
         },
       });
-      const lines = ["legacy: .claude/CLAUDE.md", "legacy: CLAUDE.md"];
-      expectRun(run("agent-first", ["detect"], fx), 0, baseDetect(fx, ...lines));
+      expectRun(
+        run("agent-first", ["detect"], fx),
+        0,
+        baseDetect(
+          fx,
+          "legacy: .claude/CLAUDE.md",
+          "legacy: CLAUDE.md",
+          "legacy: api/.claude/CLAUDE.md",
+          "legacy: api/CLAUDE.md",
+          "personal: api/CLAUDE.local.md",
+        ),
+      );
       expectRun(run("agent-first", ["check"], fx), 0, [
         C3_CLAUDE_FOLDER(".claude/CLAUDE.md"),
         C3_NEXT_TO("CLAUDE.md"),
+        C3_CLAUDE_FOLDER("api/.claude/CLAUDE.md"),
+        C3_PERSONAL("api/CLAUDE.local.md"),
+        C3_ALONE("api/CLAUDE.md"),
+      ]);
+    });
+
+    it("a case variant of node_modules is skipped only when it is the same folder as node_modules", () => {
+      // A case-insensitive disk keeps one folder for both spellings; a case-sensitive disk keeps another folder.
+      const fx = fixture({
+        ...BASE,
+        files: { ...BASE_FILES, "Node_Modules/CLAUDE.md": "rules\n" },
+      });
+      const file = "Node_Modules/CLAUDE.md";
+      expectRun(
+        run("agent-first", ["detect"], fx),
+        0,
+        baseDetect(fx, ...(CASE_SENSITIVE_NAMES ? [`legacy: ${file}`] : [])),
+      );
+      expectRun(run("agent-first", ["check"], fx), 0, CASE_SENSITIVE_NAMES ? [C3_ALONE(file)] : []);
+    });
+
+    it.skipIf(!CASE_SENSITIVE_NAMES)(
+      "a .Git or Node_Modules folder next to the exact name is another folder, and its CLAUDE.md counts",
+      () => {
+        const fx = fixture({
+          ...BASE,
+          files: {
+            ...BASE_FILES,
+            "node_modules/pkg/CLAUDE.md": "package rules\n",
+            "Node_Modules/CLAUDE.md": "rules\n",
+            ".Git/CLAUDE.md": "rules\n",
+          },
+        });
+        expectRun(
+          run("agent-first", ["detect"], fx),
+          0,
+          baseDetect(fx, "legacy: .Git/CLAUDE.md", "legacy: Node_Modules/CLAUDE.md"),
+        );
+        expectRun(run("agent-first", ["check"], fx), 0, [
+          C3_ALONE(".Git/CLAUDE.md"),
+          C3_ALONE("Node_Modules/CLAUDE.md"),
+        ]);
+      },
+    );
+
+    it("a tracked CLAUDE.md, .claude/CLAUDE.md, or CLAUDE.local.md that the work tree no longer has is gone", () => {
+      const removed = ["CLAUDE.md", ".claude/CLAUDE.md", "docs/CLAUDE.md", "CLAUDE.local.md"];
+      const fx = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          ...Object.fromEntries(removed.map((file) => [file, "rules\n"])),
+          "tools/CLAUDE.md": "rules\n",
+        },
+      });
+      const add = spawnSync("git", ["add", "-A"], { cwd: fx.dir, env: fx.env, encoding: "utf8" });
+      expect(add.status, `git add: ${add.stderr}`).toBe(0);
+      // The index still lists each removed file: an unstaged deletion.
+      for (const file of removed) rmSync(join(fx.dir, file));
+      expectRun(run("agent-first", ["detect"], fx), 0, baseDetect(fx, "legacy: tools/CLAUDE.md"));
+      expectRun(run("agent-first", ["check"], fx), 0, [C3_ALONE("tools/CLAUDE.md")]);
+    });
+
+    it("a .claude symlink, or a skills or agents symlink in a .claude folder, at any depth is reported with its target as read and never followed, wherever it points", () => {
+      const outside = fixture({ git: false, files: { "CLAUDE.md": "rules\n" } });
+      const fx = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "shared/claude/CLAUDE.md": "rules\n",
+          "node_modules/pkg/CLAUDE.md": "package rules\n",
+        },
+        links: {
+          ".claude": "node_modules/pkg",
+          "api/.claude": "../shared/claude",
+          "old/.claude": "missing",
+          "pkg/.claude/agents": "../../shared",
+          "web/.CLAUDE": outside.dir,
+        },
+      });
+      expectRun(run("agent-first", ["detect"], fx), 0, [
+        fx.dir,
+        "legacy: shared/claude/CLAUDE.md",
+        "legacy link: .claude -> node_modules/pkg",
+        "legacy link: api/.claude -> ../shared/claude",
+        "legacy link: old/.claude -> missing",
+        "legacy link: pkg/.claude/agents -> ../../shared",
+        `legacy link: web/.CLAUDE -> ${outside.dir}`,
+      ]);
+      expectRun(run("agent-first", ["check"], fx), 2, [
+        C3_CLAUDE_LINK(".claude"),
+        C3_CLAUDE_LINK("api/.claude"),
+        C3_CLAUDE_LINK("old/.claude"),
+        C3_CLAUDE_LINK("web/.CLAUDE"),
+        C4_LINK("pkg/.claude/agents"),
+        LINKS_BLOCK,
+      ]);
+    });
+
+    it("CLAUDE.md, CLAUDE.local.md, and .claude count in any letter case, each path keeps its spelling on disk, and a folder name with a Unicode line separator is walked", () => {
+      const fx = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "Claude.md": "rules\n",
+          "api/.Claude/CLAUDE.md": "rules\n",
+          "docs/claude.MD": "rules\n",
+          "shared/Claude.md": "rules\n",
+          "tools/Claude.Local.md": "mine\n",
+          "x\u2028y/CLAUDE.md": "rules\n",
+        },
+      });
+      expectRun(
+        run("agent-first", ["detect"], fx),
+        0,
+        baseDetect(
+          fx,
+          "legacy: Claude.md",
+          "legacy: api/.Claude/CLAUDE.md",
+          "legacy: docs/claude.MD",
+          "legacy: shared/Claude.md",
+          "legacy: x\u2028y/CLAUDE.md",
+          "personal: tools/Claude.Local.md",
+        ),
+      );
+      expectRun(run("agent-first", ["check"], fx), 0, [
+        C3_NEXT_TO("Claude.md"),
+        C3_CLAUDE_FOLDER("api/.Claude/CLAUDE.md"),
+        C3_ALONE("docs/claude.MD"),
+        C3_ALONE("shared/Claude.md"),
+        C3_PERSONAL("tools/Claude.Local.md"),
+        C3_ALONE("x\u2028y/CLAUDE.md"),
       ]);
     });
 
@@ -241,44 +391,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       symlinkSync(join(fx.dir, "alias", "AGENTS.md"), join(fx.dir, "CLAUDE.md"));
       expectRun(run("agent-first", ["detect"], fx), 0, baseDetect(fx, "legacy: CLAUDE.md"));
       expectRun(run("agent-first", ["check"], fx), 0, [C3_LINK("CLAUDE.md")]);
-    });
-
-    // `.claude` is a symlink, so `../../AGENTS.md` of its CLAUDE.md starts at config/claude: the root AGENTS.md.
-    it("C3 a .claude/CLAUDE.md in a symlinked .claude folder that reaches the root AGENTS.md is a link to it", () => {
-      const fx = fixture({
-        ...BASE,
-        dirs: ["config/claude"],
-        links: { ".claude": "config/claude", "config/claude/CLAUDE.md": "../../AGENTS.md" },
-      });
-      expectRun(
-        run("agent-first", ["detect"], fx),
-        0,
-        baseDetect(fx, "legacy: .claude/CLAUDE.md", "legacy: config/claude/CLAUDE.md"),
-      );
-      expectRun(run("agent-first", ["check"], fx), 0, [
-        C3_LINK(".claude/CLAUDE.md"),
-        C3_ALONE("config/claude/CLAUDE.md"),
-      ]);
-    });
-
-    // Here `../AGENTS.md` starts at nested/sub: it reaches nested/AGENTS.md, which is not the root AGENTS.md.
-    it("C3 a .claude/CLAUDE.md in a symlinked .claude folder that reaches another AGENTS.md is no link", () => {
-      const fx = fixture({
-        ...BASE,
-        files: { ...BASE_FILES, "nested/AGENTS.md": STALE },
-        links: { ".claude": "nested/sub", "nested/sub/CLAUDE.md": "../AGENTS.md" },
-      });
-      const lines = ["legacy: .claude/CLAUDE.md", "legacy: nested/sub/CLAUDE.md"];
-      expectRun(
-        run("agent-first", ["detect"], fx),
-        0,
-        baseDetect(fx, ...lines, "node: nested/AGENTS.md"),
-      );
-      expectRun(run("agent-first", ["check"], fx), 0, [
-        C2_UNROUTED("nested/AGENTS.md"),
-        C3_CLAUDE_FOLDER(".claude/CLAUDE.md"),
-        C3_ALONE("nested/sub/CLAUDE.md"),
-      ]);
     });
 
     // `alias` is a symlink to nested/sub, so the kernel reads `alias/..` as nested: both links reach nested/AGENTS.md,

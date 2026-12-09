@@ -37,7 +37,7 @@ Render at the approval gate — alongside the node list — a row for EVERY sect
 
 The `Gate class` column holds the class that [`claim-gate.md`](claim-gate.md) gives each section. A section routed to a node is judgment. A section of another class gets its gate row: `DROP` (restates code), `CHANGELOG` (history), or `CHECK` (enforceable; name the check). Root-wide sections stay `KEEP in root`.
 
-Defaults: anything you cannot confidently route → **KEEP in root** (never silently move or drop). Each `DROP`, `CHANGELOG`, and `CHECK` row requires the user's approval of that row. A legacy CLAUDE.md never gets a row here: context-tree does not edit or delete it; `agent-first-setup` owns it. MIXED sections (part stays, part moves) split paragraph-by-paragraph; the unclassified remainder stays in root.
+Keep unclassified text in the root file. Each `DROP`, `CHANGELOG`, and `CHECK` row needs the user's approval. A legacy `CLAUDE.md` stops relocation. Report the `agent-first-setup` proposal and wait for the user to complete migration.
 
 When a canonical plan is warranted, `plan-manager` reviews the proposal first. Then print the node list and this table, and ask for approval as the SKILL.md Intent gate says. `--dry-run` and preview-only requests stop here permanently.
 

@@ -42,6 +42,8 @@ const KILL_OUTCOMES: ReadonlyArray<readonly [string, () => never | true]> = [
   ],
 ];
 
+const STUBBED_PID = 4242;
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -53,9 +55,9 @@ describe("hygiene-core copies", () => {
     vi.spyOn(process, "kill").mockImplementation(kill);
 
     expect(
-      hasExited(4242),
+      hasExited(STUBBED_PID),
       "change hygiene-core.ts hasExited together with processes.ts processExited",
-    ).toBe(Effect.runSync(processExited(4242)));
+    ).toBe(Effect.runSync(processExited(STUBBED_PID)));
   });
 
   it("LABEL_PATTERN accepts the scratch labels that the CLI accepts", () => {

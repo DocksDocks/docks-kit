@@ -5,8 +5,9 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { parse as parseSyntax } from "@babel/parser";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { OMP_RETIRED_KEYS, OMP_RETIRED_VALUES } from "../../src/engine-native/ompRemovals";
@@ -41,25 +42,93 @@ const manifest = JSON.parse(read("package.json")) as {
   devDependencies: Record<string, string>;
 };
 
+type ActionStep = { readonly uses?: unknown };
+type ActionFile = {
+  readonly jobs?: Record<string, ActionStep & { readonly steps?: ReadonlyArray<ActionStep> }>;
+  readonly runs?: { readonly steps?: ReadonlyArray<ActionStep> };
+} | null;
+type ActionRef = { readonly kind: "job" | "step"; readonly ref: string };
+
+function actionRefs(text: string): Array<ActionRef> {
+  const file = parse(text) as ActionFile;
+  const named = (kind: ActionRef["kind"], step: ActionStep | null | undefined): Array<ActionRef> =>
+    typeof step?.uses === "string" ? [{ kind, ref: step.uses }] : [];
+  return [
+    ...Object.values(file?.jobs ?? {}).flatMap((job) => [
+      ...named("job", job),
+      ...(job?.steps ?? []).flatMap((step) => named("step", step)),
+    ]),
+    ...(file?.runs?.steps ?? []).flatMap((step) => named("step", step)),
+  ];
+}
+
+const LOCAL_REF = {
+  job: /^\.\/\.github\/workflows\/[\w.-]+\.ya?ml$/,
+  step: /^\.\/\.github\/actions\/(?!\.{1,2}$)[\w.-]+$/,
+} as const;
+
+const floatingRefs = (refs: ReadonlyArray<ActionRef>): Array<string> =>
+  refs
+    .filter(({ kind, ref }) =>
+      ref.startsWith("./") ? !LOCAL_REF[kind].test(ref) : !/@[0-9a-f]{40}$/.test(ref),
+    )
+    .map(({ ref }) => ref);
+
+const isInside = (target: string, folder: string, separator: string = sep): boolean =>
+  target === folder || target.startsWith(`${folder}${separator}`);
+
 describe("supply chain", () => {
   it("pins every third-party action to a commit SHA", () => {
     const files = [
       ...filesUnder(".github/workflows", (name) => /\.ya?ml$/.test(name)),
-      ...filesUnder(".github/actions", (name) => /^action\.ya?ml$/.test(name)),
+      ...filesUnder(".github/actions", (name) => /^action\.ya?ml$/i.test(name)),
     ];
-    const floating: Array<string> = [];
-    for (const file of files) {
-      for (const [line, text] of codeLines(read(file))) {
-        const match = /^\s*(?:-\s*)?uses:\s*["']?([^"'\s#]+)/.exec(text);
-        const ref = match?.[1];
-        if (ref === undefined || ref.startsWith("./")) continue;
-        if (!/@[0-9a-f]{40}$/.test(ref)) floating.push(`${file}:${line} ${ref}`);
-      }
-    }
+    const misnamed = files.filter(
+      (file) =>
+        file.startsWith(join(".github", "actions")) && !/^action\.ya?ml$/.test(basename(file)),
+    );
+    const refs = files.map((file) => [file, actionRefs(read(file))] as const);
+    const floating = refs.flatMap(([file, found]) =>
+      floatingRefs(found).map((ref) => `${file} ${ref}`),
+    );
+    const scanned = new Set(files.map((file) => dirname(file)));
+    const unread = refs.flatMap(([file, found]) =>
+      found
+        .filter(({ kind, ref }) => kind === "step" && ref.startsWith("./"))
+        .filter(
+          ({ ref }) =>
+            !lstatSync(join(REPO, ref), { throwIfNoEntry: false })?.isDirectory() ||
+            !scanned.has(join(ref)),
+        )
+        .map(({ ref }) => `${file} ${ref}`),
+    );
     expect(
-      floating,
-      "pin each action to a full commit SHA and keep the tag in a comment (`uses: owner/action@<sha> # vN`); a mutable tag lets upstream change the code that CI runs",
+      [...floating, ...unread, ...misnamed],
+      "pin each action to a full commit SHA and keep the tag in a comment (`uses: owner/action@<sha> # vN`); a mutable tag lets upstream change the code that CI runs. Keep each local action in its own folder of .github/actions, not a link, with a lowercase action.yml, and call a local workflow from .github/workflows, where this check reads their steps",
     ).toEqual([]);
+  });
+
+  it.each([
+    ["a quoted key", 'jobs:\n  a:\n    steps:\n      - "uses": actions/checkout@v4\n'],
+    ["a flow mapping", "jobs:\n  a:\n    steps: [{ uses: actions/checkout@v4 }]\n"],
+    ["a reusable workflow", "jobs:\n  call:\n    uses: owner/repo/.github/workflows/ci.yml@main\n"],
+    ["a composite action", "runs:\n  using: composite\n  steps:\n    - uses: actions/cache@v4\n"],
+    [
+      "a local action outside .github/actions",
+      "jobs:\n  a:\n    steps:\n      - uses: ./tools/setup\n",
+    ],
+    ["a parent segment", "jobs:\n  a:\n    steps:\n      - uses: ./.github/actions/../../tools\n"],
+    [
+      "a local workflow as a step",
+      "jobs:\n  a:\n    steps:\n      - uses: ./.github/workflows/ci.yml\n",
+    ],
+  ])("finds the floating reference of %s", (_name, text) => {
+    expect(floatingRefs(actionRefs(text))).toHaveLength(1);
+  });
+
+  it("accepts local actions and workflows, a pinned reference, and a uses key outside a step", () => {
+    const text = `env:\n  uses: staging\njobs:\n  call:\n    uses: ./.github/workflows/ci.yml\n  a:\n    env: { uses: staging }\n    steps:\n      - uses: ./.github/actions/setup\n      - uses: actions/checkout@${"a".repeat(40)} # v4\n`;
+    expect(floatingRefs(actionRefs(text))).toEqual([]);
   });
 
   it("installs only the kit itself at @latest", () => {
@@ -162,15 +231,175 @@ describe("POSIX launcher and installer", () => {
   }
 });
 
-/** The import specifiers of a TypeScript file, static and dynamic. */
-function importSpecifiers(text: string): Array<string> {
-  const specifiers: Array<string> = [];
-  for (const match of text.matchAll(
-    /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["']([^"']+)["']/g,
-  )) {
-    specifiers.push(match[1] ?? "");
+type SyntaxNode = {
+  readonly type: string;
+  readonly name?: string;
+  readonly value?: unknown;
+  readonly computed?: boolean;
+  readonly imported?: SyntaxNode;
+  readonly local?: SyntaxNode;
+  readonly specifiers?: ReadonlyArray<SyntaxNode>;
+  readonly source?: SyntaxNode;
+  readonly callee?: SyntaxNode;
+  readonly object?: SyntaxNode;
+  readonly property?: SyntaxNode;
+  readonly init?: SyntaxNode | null;
+  readonly id?: SyntaxNode;
+  readonly right?: SyntaxNode;
+  readonly left?: SyntaxNode;
+  readonly key?: SyntaxNode;
+  readonly properties?: ReadonlyArray<SyntaxNode>;
+  readonly argument?: SyntaxNode;
+  readonly expression?: SyntaxNode;
+  readonly moduleReference?: SyntaxNode;
+  readonly arguments?: ReadonlyArray<SyntaxNode>;
+  readonly expressions?: ReadonlyArray<SyntaxNode>;
+  readonly quasis?: ReadonlyArray<{ readonly value: { readonly cooked?: string | null } }>;
+};
+
+function syntaxNodes(text: string, name: string): Array<SyntaxNode> {
+  const nodes: Array<SyntaxNode> = [];
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    if (node === null || typeof node !== "object") return;
+    if (typeof (node as { type?: unknown }).type === "string") nodes.push(node as SyntaxNode);
+    for (const value of Object.values(node)) walk(value);
+  };
+  walk(
+    parseSyntax(text, {
+      sourceType: "module",
+      plugins: name.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
+    }).program,
+  );
+  return nodes;
+}
+
+function literalText(node: SyntaxNode | undefined): string | undefined {
+  if (node?.type === "StringLiteral" && typeof node.value === "string") return node.value;
+  if (node?.type === "TemplateLiteral" && node.expressions?.length === 0) {
+    return node.quasis?.[0]?.value.cooked ?? undefined;
   }
-  return specifiers;
+  return undefined;
+}
+
+/** The import specifiers of a TypeScript file, static and dynamic. */
+function importSpecifiers(text: string, name: string): Array<string | undefined> {
+  return syntaxNodes(text, name).flatMap((node): Array<string | undefined> => {
+    if (/^(?:Import|Export\w*)Declaration$/.test(node.type)) {
+      return node.source === undefined || node.source === null ? [] : [literalText(node.source)];
+    }
+    if (node.type === "ImportExpression") return [literalText(node.source)];
+    if (
+      /^(?:Optional)?CallExpression$/.test(node.type) &&
+      node.callee?.type === "Identifier" &&
+      node.callee.name === "require"
+    ) {
+      return [literalText(node.arguments?.[0])];
+    }
+    if (node.type === "CallExpression" && node.callee?.type === "Import") {
+      return [literalText(node.arguments?.[0])];
+    }
+    if (node.type === "TSImportEqualsDeclaration") {
+      return node.moduleReference?.type === "TSExternalModuleReference"
+        ? [literalText(node.moduleReference.expression)]
+        : [];
+    }
+    if (node.type === "TSImportType") {
+      return [literalText(node.source)];
+    }
+    return [];
+  });
+}
+
+const SIGNAL_CALLS = new Set(["kill", "processExited", "hasExited"]);
+const PROCESS_MODULES = new Set(["process", "node:process"]);
+const EXPRESSION_WRAPPERS = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSInstantiationExpression",
+  "TSNonNullExpression",
+  "TSSatisfiesExpression",
+  "TSTypeAssertion",
+]);
+
+function valueOf(node: SyntaxNode | undefined): SyntaxNode | undefined {
+  while (node !== undefined && EXPRESSION_WRAPPERS.has(node.type)) node = node.expression;
+  return node;
+}
+
+function isNumber(node: SyntaxNode | undefined): boolean {
+  const value = valueOf(node);
+  return (
+    value?.type === "NumericLiteral" ||
+    (value?.type === "UnaryExpression" && isNumber(value.argument))
+  );
+}
+
+const isProcess = (node: SyntaxNode | undefined): boolean =>
+  node?.type === "Identifier" && node.name === "process";
+function isProcessKill(node: SyntaxNode | undefined): boolean {
+  const value = valueOf(node);
+  return (
+    isProcess(valueOf(value?.object)) &&
+    (value?.computed === true ? literalText(valueOf(value.property)) : value?.property?.name) ===
+      "kill"
+  );
+}
+
+function bindsProcessKill(value: SyntaxNode | undefined, target: SyntaxNode | undefined): boolean {
+  return (
+    isProcessKill(value) ||
+    (isProcess(valueOf(value)) &&
+      target?.type === "ObjectPattern" &&
+      (target.properties ?? []).some(
+        (property) =>
+          property.type === "RestElement" ||
+          (property.computed === true
+            ? literalText(valueOf(property.key))
+            : (property.key?.name ?? literalText(property.key))) === "kill",
+      ))
+  );
+}
+
+function literalPidCalls(text: string, name: string): number {
+  const nodes = syntaxNodes(text, name);
+  const killAliases = nodes.filter(
+    (node) =>
+      (node.type === "VariableDeclarator" && bindsProcessKill(node.init ?? undefined, node.id)) ||
+      ((node.type === "AssignmentExpression" || node.type === "AssignmentPattern") &&
+        bindsProcessKill(node.right, node.left)) ||
+      (node.type === "ImportDeclaration" &&
+        PROCESS_MODULES.has(literalText(node.source) ?? "") &&
+        (node.specifiers ?? []).some(
+          (specifier) =>
+            specifier.type === "ImportSpecifier" &&
+            (specifier.imported?.name ?? literalText(specifier.imported)) === "kill" &&
+            specifier.local?.name !== "kill",
+        )),
+  ).length;
+  const calls = nodes.filter((node) => {
+    if (!/^(?:Optional)?CallExpression$/.test(node.type) || !isNumber(node.arguments?.[0])) {
+      return false;
+    }
+    const callee = valueOf(node.callee);
+    if (callee?.type === "Identifier") return SIGNAL_CALLS.has(callee.name ?? "");
+    return isProcessKill(callee);
+  }).length;
+  return killAliases + calls;
+}
+
+const TS_PATHS = (
+  JSON.parse(read("cli/tsconfig.json")) as {
+    compilerOptions: { paths: Record<string, ReadonlyArray<string>> };
+  }
+).compilerOptions.paths;
+
+function aliasTarget(specifier: string): string | undefined {
+  const target = TS_PATHS[specifier]?.[0];
+  return target === undefined ? undefined : relative(REPO, resolve(REPO, "cli", target));
 }
 
 describe("source boundaries", () => {
@@ -178,10 +407,15 @@ describe("source boundaries", () => {
     const crossings: Array<string> = [];
     const check = (from: string, forbidden: string): void => {
       for (const file of filesUnder(from, (name) => /\.tsx?$/.test(name))) {
-        for (const specifier of importSpecifiers(read(file))) {
-          if (!specifier.startsWith(".")) continue;
-          const target = relative(REPO, resolve(REPO, dirname(file), specifier));
-          if (target === forbidden || target.startsWith(`${forbidden}/`)) {
+        for (const specifier of importSpecifiers(read(file), file)) {
+          if (specifier === undefined) {
+            crossings.push(`${file} imports a computed specifier that this check cannot read`);
+            continue;
+          }
+          const target = specifier.startsWith(".")
+            ? relative(REPO, resolve(REPO, dirname(file), specifier))
+            : aliasTarget(specifier);
+          if (target !== undefined && isInside(target, forbidden)) {
             crossings.push(`${file} imports ${specifier}`);
           }
         }
@@ -194,7 +428,115 @@ describe("source boundaries", () => {
       "cli/talk runs inside omp as the talk.js bundle and cli/src runs as the CLI; neither may import the other",
     ).toEqual([]);
   });
+
+  it("reads import specifiers from the syntax, not from comments", () => {
+    const text = [
+      '// import x from "../src/a";',
+      'import y from /* note */ "../src/b";',
+      'export * from "../src/c";',
+      'export { z } from "../src/d";',
+      'const w = import("../src/e");',
+      "const v = import(`../src/f`);",
+      'import u = require("../src/g");',
+      'type T = typeof import("../src/h");',
+      'const r = require("../src/i");',
+      'const q = require?.("../src/j");',
+      "const s = import(name);",
+      "",
+    ].join("\n");
+    expect(importSpecifiers(text, "a.ts")).toEqual([
+      "../src/b",
+      "../src/c",
+      "../src/d",
+      "../src/e",
+      "../src/f",
+      "../src/g",
+      "../src/h",
+      "../src/i",
+      "../src/j",
+      undefined,
+    ]);
+  });
+
+  it.each([
+    ["cli\\src\\a.ts", true],
+    ["cli\\src", true],
+    ["cli\\srcx\\a.ts", false],
+  ])("reads the Windows path %s as inside cli\\src: %s", (target, inside) => {
+    expect(isInside(target, "cli\\src", "\\")).toBe(inside);
+  });
+
+  it("reads a configured path alias as the folder it maps to", () => {
+    expect(isInside(aliasTarget("@oh-my-pi/pi-tui") ?? "", join("cli", "talk"))).toBe(true);
+    expect(aliasTarget("@oh-my-pi/pi-tui/text/width")).toBe(
+      join("cli", "talk", "types", "pi-tui", "text", "width.d.ts"),
+    );
+    expect(aliasTarget("effect")).toBeUndefined();
+  });
+
+  it("maps each configured path alias to one target without a wildcard", () => {
+    expect(
+      Object.entries(TS_PATHS).filter(
+        ([key, targets]) =>
+          key.includes("*") ||
+          targets.length !== 1 ||
+          targets.some((target) => target.includes("*")),
+      ),
+      "give each paths entry of cli/tsconfig.json one target and no *, so the boundary check resolves it as the compiler does",
+    ).toEqual([]);
+  });
 });
+
+function routingTable(text: string): Array<string> {
+  const cells = JSON.parse(
+    execFileSync(
+      "bun",
+      [
+        "-e",
+        String.raw`
+          const omit = () => "";
+          const inlineMarkup = () => "\x01";
+          const cell = (value) => JSON.stringify(value) + ",";
+          const blocks = Bun.markdown.render(await Bun.stdin.text(), {
+            heading: (title, { level }) =>
+              level === 2 && title === "Context tree" ? "root\n" : "heading\n",
+            table: (rows) => "table " + JSON.stringify(rows.trimEnd().split("\n").map(JSON.parse)) + "\n",
+            th: cell,
+            td: cell,
+            tr: (cells) => "[" + cells.slice(0, -1) + "]\n",
+            codespan: (value) => "\0" + value + "\0",
+            paragraph: omit,
+            html: inlineMarkup,
+            link: inlineMarkup,
+            image: inlineMarkup,
+            strong: inlineMarkup,
+            emphasis: inlineMarkup,
+            strikethrough: inlineMarkup,
+            code: omit,
+            blockquote: omit,
+            list: omit,
+            hr: omit,
+          });
+          const [, section] = blocks.split(/^root\n/m, 2);
+          const first = section?.replace(/^\x01+/, "").split("\n", 1)[0];
+          const [[node, governs] = [], ...rows] = first?.startsWith("table ")
+            ? JSON.parse(first.slice(6))
+            : [];
+          const routes = node === "Node" && governs === "Governs"
+            ? rows.map(([cell]) => cell)
+            : [];
+          console.log(JSON.stringify(routes));
+        `,
+      ],
+      { input: text, cwd: REPO, encoding: "utf8" },
+    ),
+  ) as Array<string>;
+  return cells.map((cell) => {
+    const path = /^\0([^\0]+\/AGENTS\.md)\0$/.exec(cell)?.[1];
+    if (path === undefined) throw new Error(`Use a backticked nested AGENTS.md path: ${cell}`);
+    return path;
+  });
+}
 
 describe("context tree", () => {
   it("routes every nested AGENTS.md from the root table, and only those", () => {
@@ -207,14 +549,51 @@ describe("context tree", () => {
       // The SoT copy deploys to the omp agent folder; it is no node of this tree.
       .filter((path) => path !== "SoT/.omp/AGENTS.md")
       .sort();
-    const section = /^## Context tree\n([\s\S]*?)(?=^## )/m.exec(read("AGENTS.md"))?.[1] ?? "";
-    const routed = [...section.matchAll(/^\|\s*`([^`]+AGENTS\.md)`\s*\|/gm)]
-      .map((match) => match[1] ?? "")
-      .sort();
+    const routed = routingTable(read("AGENTS.md")).sort();
     expect(
       routed,
       "list each nested AGENTS.md once in the root `## Context tree` table, and remove the row of a deleted node",
     ).toEqual(tracked);
+  });
+
+  const table = "| Node | Governs |\n|---|---|\n| `a/AGENTS.md` | a |\n";
+  const section = "## Context tree\n\n";
+  it.each([
+    [
+      "a real table before a tab-separated heading",
+      `${section}${table}\n###\tNotes\n\n${table}`,
+      ["a/AGENTS.md"],
+    ],
+    ["a table after an HTML comment", `${section}<!-- routing -->\n\n${table}`, ["a/AGENTS.md"]],
+    ["a table after a Setext heading", `${section}Notes\n=====\n\n${table}`, []],
+    ["a table in a fence", `${section}\`\`\`\n${table}\`\`\`\n`, []],
+    ["a section in a fence", `\`\`\`\n${section}${table}\`\`\`\n`, []],
+    ["a shorter fence marker", `\`\`\`\`\n\`\`\`\n${section}${table}\`\`\`\`\n`, []],
+    [
+      "a fence marker with a nonbreaking space",
+      `${section}\`\`\`\n\`\`\`\u00a0\n${table}\`\`\`\n`,
+      [],
+    ],
+    ["a commented table", `${section}<!--\n${table}-->\n`, []],
+    [
+      "a quoted section",
+      `> ${section.trimEnd()}\n>\n${table.trimEnd().replace(/^/gm, "> ")}\n`,
+      [],
+    ],
+    ["rows without a delimiter", `${section}${table.replace("|---|---|\n", "")}`, []],
+  ])("reads only the root routing table: %s", (_name, text, expected) => {
+    expect(routingTable(text)).toEqual(expected);
+  });
+
+  it.each([
+    ["plain text", "old/AGENTS.md"],
+    ["a link", "[`old/AGENTS.md`](missing/AGENTS.md)"],
+    ["bold text", "**`old/AGENTS.md`**"],
+    ["inline HTML", "<a href=missing.md>`old/AGENTS.md`</a>"],
+  ])("rejects an obsolete route with %s alongside a valid route", (_form, cell) => {
+    expect(() => routingTable(`${section}${table}| ${cell} | obsolete |\n`)).toThrow(
+      "Use a backticked nested AGENTS.md path",
+    );
   });
 });
 
@@ -317,16 +696,37 @@ describe("tests", () => {
       ...filesUnder("cli/test", (name) => /\.test\.tsx?$/.test(name)),
       ...filesUnder(".agents/skills", (name) => /\.test\.m?[jt]s$/.test(name)),
     ];
-    const faults = files.filter((file) => {
-      const text = read(file);
-      const literal =
-        /\bprocess\.kill\(\s*\d+\s*[,)]|\b(?:processExited|hasExited)\(\s*\d+\s*\)/.test(text);
-      return literal && !/spyOn\(\s*process\s*,\s*["']kill["']\s*\)/.test(text);
-    });
+    const faults = files.filter((file) => literalPidCalls(read(file), file) > 0);
     expect(
       faults,
-      'stub process.kill (vi.spyOn(process, "kill")) or signal a child process that the test starts; a literal PID is no portable foreign process',
+      'signal a child process that the test starts, or pass a named fake id to a call whose process.kill the same test stubs (vi.spyOn(process, "kill")); a literal PID is no portable foreign process',
     ).toEqual([]);
+  });
+
+  it.each([
+    ["a literal id", "process.kill(4242, 0);", 1],
+    ["a separator and a hex id", 'process.kill(1_000); process["kill"](0x10, "SIGTERM");', 2],
+    ["a negative id", "process.kill(-1);", 1],
+    ["a helper with a literal id", "hasExited(4242); processExited(7);", 2],
+    ["an optional call", "process.kill?.(4242);", 1],
+    ["an imported kill and a child signal number", "kill(4242); child.kill(9);", 1],
+    ["a renamed kill import", 'import { kill as stop } from "node:process";', 1],
+    ["a local kill alias", "const stop = process.kill; stop(42, 0);", 1],
+    ["a reassigned kill alias", 'let stop; stop = process["kill"]; stop(42, 0);', 1],
+    ["a destructured kill alias", "const { kill: stop } = process; stop(42, 0);", 1],
+    ["a default parameter alias", "function probe(stop = process.kill) { stop(42, 0); }", 1],
+    ["an alias with a type assertion", "const stop = process.kill as typeof process.kill;", 1],
+    ["a literal id with a type assertion", "process.kill(42 as number, 0);", 1],
+    ["a computed key with a type assertion", 'process["kill" as const](42, 0);', 1],
+    ["an alias with an asserted key", 'const stop = process["kill" as const];', 1],
+    [
+      "a destructured alias with an asserted key",
+      'const { ["kill" as const]: stop } = process;',
+      1,
+    ],
+    ["a named id and a child pid", "process.kill(child.pid); hasExited(STUBBED_PID);", 0],
+  ])("counts the literal PID calls of %s", (_name, text, calls) => {
+    expect(literalPidCalls(text, "a.test.ts")).toBe(calls);
   });
 });
 
