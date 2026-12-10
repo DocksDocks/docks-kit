@@ -119,10 +119,10 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           links: { "locked/.claude": "../elsewhere" },
           modes: { locked: 0o444 },
         });
-        const cannotRead =
+        const linkReadError =
           "agent-docs: cannot read the legacy link locked/.claude (EACCES); check search permission on its parent folders and run the check again\n";
-        expectRun(run("agent-first", ["detect"], link), 2, [link.dir, SCAN_FAILED], cannotRead);
-        expectRun(run("agent-first", ["check"], link), 2, [SCAN_FAILED], cannotRead);
+        expectRun(run("agent-first", ["detect"], link), 2, [link.dir, SCAN_FAILED], linkReadError);
+        expectRun(run("agent-first", ["check"], link), 2, [SCAN_FAILED], linkReadError);
       },
     );
 
