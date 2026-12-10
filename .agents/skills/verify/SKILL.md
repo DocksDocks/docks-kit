@@ -2,7 +2,7 @@
 name: verify
 description: "Use when checking a change to docks-kit end to end: run the CLI the way a user does (sync dry run, toolchain doctor, removed target and flag), the dry-run goldens, the real omp on the kit trigger rules, the kit plugin smoke in an isolated omp state, the talk tool between two isolated omp processes, and the talk UI of an omp in a pseudo-terminal, and inspect exit codes and output lines. Not for unit tests (run `bun run test:unit`), lint, or a release."
 metadata:
-  updated: "2026-12-04"
+  updated: "2026-12-10"
 ---
 
 # Verify docks-kit
@@ -29,7 +29,7 @@ Hosts: the commands are POSIX shell for Linux and macOS. On Windows, run `.\dock
 | V3 | Dry-run goldens through the engine and the public CLI | `bun run golden:dryrun` | A line `golden-dryrun: OK (<n> case(s))` and exit 0 |
 | V4 | Removed sync target and flag | `./docks-kit sync omp --dry-run; echo "exit $?"; ./docks-kit sync --dry-run --prune; echo "exit $?"` | The sync help, then `Unexpected positional argument: "omp"` on stderr and `exit 1`. Then `unknown flag --prune for 'sync'` and `exit 2` |
 | V5 | Trigger rules on a large tool call, in the real omp | `bun .agents/skills/verify/scripts/ttsr-snippet.ts big-reset \| omp ttsr test --rule SoT/.omp/plugin/rules/git-safety.md --source tool --tool eval --file -`, then the same command with `big-quiet` | For `big-reset`, `Triggered (1)` and a `git-safety` line within a few seconds. For `big-quiet`, `No rules triggered. (evaluated 1)` |
-| V6 | Kit plugin in real, isolated omp sessions | `bun .agents/skills/verify/scripts/omp-smoke.ts`, then repeat with `hooks`, `agents`, `talk`, and `talk-ui` | Each mode prints no `FAIL` line and exits 0. `--repo <path>` tests another checkout. `--omp <binary>` runs another omp binary. For an omp pin bump, see [Pin bump](#pin-bump) |
+| V6 | Kit plugin in real, isolated omp sessions | `bun .agents/skills/verify/scripts/omp-smoke.ts`, then repeat with `hooks`, `agents`, `talk`, `talk-ui`, and `plugin-only` | Each mode prints no `FAIL` line and exits 0. `--repo <path>` tests another checkout. `--omp <binary>` runs another omp binary. For an omp pin bump, see [Pin bump](#pin-bump) |
 
 ### Pin bump
 
@@ -61,6 +61,7 @@ Then run `bun .agents/skills/verify/scripts/omp-smoke.ts hooks --omp <scratch fo
 | `FAIL hygiene-tool-scratch-new`, `FAIL hygiene-tool-tidy-report`, or `FAIL hygiene-tool-scratch-remove` | A hygiene tool call failed, or its folder is not where the check expects it | A `Validation failed for tool` result points to the tool schema in `hygiene.ts`. A refusal of `docks-kit scratch remove` points to the folder modes of the scratch home, or to the scratch `docks-kit` script in `<scratch>/bin`, which runs the checkout launcher |
 | `FAIL hygiene-tool-printed-operand` or `FAIL hygiene-tool-recheck` with quoted `scratch_remove` calls | The scratch turns sent another path than `scratch_new` printed, or kept a folder after a failed folder check | Read the quoted calls, then run `bunx vitest run cli/test/unit/verifySmokeScratchTools.test.ts` |
 | A `FAIL` line names `./extensions/talk.js` or `extensions/talk.js` | The plugin has no `talk.js` bundle or no manifest entry for it | Run `bun cli/scripts/build-talk.ts --check`. When it reports a stale or missing bundle, run `bun cli/scripts/build-talk.ts` and check the `omp.extensions` list of `SoT/.omp/plugin/package.json` |
+| `plugin-only` prints `FAIL npm-install`, `FAIL cli-older-notice`, `FAIL sync-row`, or `FAIL upgrade-refused` | omp did not install the package from the local registry, the npm install of `hygiene.ts` gave no CLI version notice, or `sync` did not replace the npm install with one link | For `npm-install`, run `bun cli/scripts/pack-plugin.ts <scratch folder>` and check the tarball. For `cli-older-notice`, run `bun run test:unit cli/test/unit/ompKitPluginExtension.test.ts -t "CLI version"`. For `sync-row` or `upgrade-refused`, run `bun run test:unit cli/test/unit/ompPluginInventory.test.ts` |
 | The load mode prints `talk tool: missing` | The first request of the fixture prompt did not offer `talk` | Check `loadMode: "essential"` in `cli/talk/extension.ts`, then rebuild `talk.js` |
 | `FAIL registry:` with `did not end within 10 s` | A registry scan stalled, for example on a hung macOS `ls -led` or file system call | Run `ls -led` on the folder that the line names and check that it ends at once. Check `cli/talk/transport/trustPosix.ts` |
 | `FAIL registry:` with `ended early` | The scan child failed before it gave a result | Run the child by hand to see its error: `bun .agents/skills/verify/scripts/omp-smoke.ts registry-scan '<request>'`. A malformed request exits 2 |

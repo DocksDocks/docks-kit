@@ -174,7 +174,7 @@ const RULE_BATCH_TIMEOUT_MS = 1_200_000;
 const PLUGIN_SOURCE_PROVIDER = "omp-plugins";
 /** A model selector: `provider/id` with an optional thinking level. */
 const SELECTOR = /^([^/]+)\/(.+?)(?::(off|minimal|low|medium|high|xhigh|max))?$/;
-const SMOKE_MODES = ["load", "hooks", "agents", "talk", "talk-ui"] as const;
+const SMOKE_MODES = ["load", "hooks", "agents", "plugin-only", "talk", "talk-ui"] as const;
 /**
  * A role alias of the pinned omp: the default-role alias `*` (also `*:<level>`), `@<role>`, and the legacy
  * `pi/<role>`. omp 19.4.1 defines them in `src/config/model-roles.ts` (`DEFAULT_MODEL_ROLE_ALIAS`,

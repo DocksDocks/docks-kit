@@ -24,7 +24,10 @@ source with Bun and auto-installs Bun plus dependencies when needed. Hosts
 outside this matrix fail immediately and never reach the Bun source.
 
 Other install paths include global `bun add -g docks-kit`, the POSIX curl
-installer, and the Windows PowerShell installer. See `./docks-kit docs install`.
+installer, and the Windows PowerShell installer. To add only the kit plugin to
+omp and keep your own omp configuration, run
+`omp plugin install docks-kit-omp` and `bun add -g docks-kit`, without
+`docks-kit sync`. See `./docks-kit docs install`.
 
 Every install requires Bun. An npm-global install needs npm.
 `jq` is optional doctor tooling; the unit tests need it on Linux and macOS.
@@ -101,7 +104,8 @@ Full reference: `docks-kit docs flags`.
 ## Kit plugin
 
 Sync writes the kit plugin `docks-kit-omp` to `~/.docks-kit/omp-plugin` and
-links it into omp. The kit plugin content comes from `SoT/.omp/plugin/`:
+links it into omp. The same plugin is on npm as `docks-kit-omp`, for the
+plugin-only install. The kit plugin content comes from `SoT/.omp/plugin/`:
 
 - **Skills** — the docks and plan-lifecycle skills, for example
   `plan-manager`, `plan-workspace`, `code-review`, `security`, and

@@ -94,6 +94,7 @@ const PLAN_USER_ROW = {
 const UNINSTALL_DOCKS = "plugin uninstall --scope user docks@docks";
 const UNINSTALL_PLAN = "plugin uninstall --scope user plan-lifecycle@docks";
 const REMOVE_MARKETPLACE = "plugin marketplace remove docks";
+const UNINSTALL_KIT = "plugin uninstall docks-kit-omp";
 const RESTART_NEXT_STEP = "Restart omp to load any refreshed plugins, skills, or tools.";
 /** The warning of an unavailable inventory when git is present: the pass still links the kit plugin. */
 const INVENTORY_UNAVAILABLE =
@@ -840,26 +841,81 @@ describe("omp plugin inventory", () => {
     expect(pluginSummary(output)).toBe("omp plugins synced: docks-kit-omp linked");
   });
 
-  it("links the kit plugin again when omp's entry resolves elsewhere", async () => {
+  it.each([
+    ["a folder elsewhere", (root: string): string => join(root, "old-plugin")],
+    [
+      "an npm install in the omp plugin store",
+      (root: string): string => join(root, ".omp", "plugins", "node_modules", "docks-kit-omp"),
+    ],
+  ])(
+    "uninstalls omp's docks-kit-omp entry before it links the kit plugin when the entry resolves to %s",
+    async (_name, entryPath) => {
+      const root = makeRoot();
+      const elsewhere = entryPath(root);
+      mkdirSync(elsewhere, { recursive: true });
+      respondWithInventory(
+        JSON.stringify({
+          npm: [{ name: "docks-kit-omp", version: "0.31.0", path: elsewhere }],
+          marketplace: [],
+        }),
+      );
+      const output: Array<string> = [];
+      const ctx = makeCtx(root, { output });
+      const state = await syncOmpPlugins(ctx);
+
+      // A link names no version, so no second inventory read runs.
+      expect(ompCommands()).toEqual(["plugin list --json", UNINSTALL_KIT, kitLink(root)]);
+      expect(state).toBe(1);
+      expect(pluginSummary(output)).toBe(
+        "omp plugins synced: docks-kit-omp uninstalled, docks-kit-omp linked",
+      );
+      expect(ctx.failures).toEqual([]);
+      expect(ctx.nextStepTriggers.ompRestart).toBe(true);
+    },
+  );
+
+  it("records a failed uninstall of omp's docks-kit-omp entry and still links the kit plugin", async () => {
     const root = makeRoot();
-    const elsewhere = join(root, "old-plugin");
-    mkdirSync(elsewhere);
+    const elsewhere = join(root, ".omp", "plugins", "node_modules", "docks-kit-omp");
+    mkdirSync(elsewhere, { recursive: true });
     respondWithInventory(
       JSON.stringify({
-        npm: [{ name: "docks-kit-omp", version: "0.0.0", path: elsewhere }],
+        npm: [{ name: "docks-kit-omp", version: "0.31.0", path: elsewhere }],
         marketplace: [],
       }),
+      UNINSTALL_KIT,
     );
     const output: Array<string> = [];
     const ctx = makeCtx(root, { output });
     const state = await syncOmpPlugins(ctx);
 
-    // A link names no version, so no second inventory read runs.
-    expect(ompCommands()).toEqual(["plugin list --json", kitLink(root)]);
+    expect(ompCommands()).toEqual(["plugin list --json", UNINSTALL_KIT, kitLink(root)]);
     expect(state).toBe(1);
+    expect(ctx.failures).toEqual([
+      `omp plugin operation failed for docks-kit-omp: stub omp operation failure; run manually: omp ${UNINSTALL_KIT}`,
+    ]);
     expect(pluginSummary(output)).toBe("omp plugins synced: docks-kit-omp linked");
-    expect(ctx.nextStepTriggers.ompRestart).toBe(true);
   });
+
+  it.each([
+    ["a failed inventory read", "not json", "plugin list --json"],
+    ["a malformed inventory", "not json", undefined],
+    ["an inventory without docks-kit-omp", INVENTORY_EMPTY, undefined],
+  ])(
+    "only links the kit plugin, with no uninstall, after %s",
+    async (_name, answer, failingCommand) => {
+      const root = makeRoot();
+      respondWithInventory(answer, failingCommand);
+      const output: Array<string> = [];
+      const ctx = makeCtx(root, { output });
+      const state = await syncOmpPlugins(ctx);
+
+      expect(ompCommands()).toEqual(["plugin list --json", kitLink(root)]);
+      expect(state).toBe(1);
+      expect(pluginSummary(output)).toBe("omp plugins synced: docks-kit-omp linked");
+      expect(ctx.failures).toEqual([]);
+    },
+  );
 
   it("previews the kit plugin link in a dry run without spawning omp", async () => {
     const root = makeRoot();

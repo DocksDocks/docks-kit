@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-12-10 - docks-kit 0.35.0: The kit plugin installs without the kit config, as the npm package docks-kit-omp
+
+### Added
+
+- The kit plugin is a public npm package, `docks-kit-omp`. Install it with `omp plugin install docks-kit-omp` and the
+  CLI with `bun add -g docks-kit`, without `docks-kit sync`. You get the skills, the two review agents, the rules, and
+  the extensions, and you keep your own omp models, providers, and settings. `./docks-kit docs install` shows the
+  model keys that give the review agents their own model.
+- At the start of a main session, an npm install of the plugin compares its version with the `docks-kit` CLI on `PATH`.
+  It tells the agent `bun add -g docks-kit@<version>` for an older or missing CLI, and
+  `omp plugin upgrade docks-kit-omp` for a newer CLI. When a tool of the plugin finds no CLI, its error names the same
+  install command and not `docks-kit sync`. The plugin that sync writes does not run this check.
+- The release workflow builds `docks-kit-omp` from the tagged tree and publishes it after the CLI, with provenance.
+
+### Changed
+
+- `docks-kit update` chains a sync only when `~/.docks-kit/omp-plugin/package.json` exists, which every full sync
+  writes. Without it, the update changes only the CLI and prints `omp plugin upgrade docks-kit-omp` and
+  `docks-kit sync`.
+- When omp lists a `docks-kit-omp` that is not linked to `~/.docks-kit/omp-plugin`, sync runs
+  `omp plugin uninstall docks-kit-omp` before it links the kit plugin folder. So a full sync replaces a plugin-only
+  install, and a later `omp plugin upgrade docks-kit-omp` cannot put the npm copy back.
+
 ## 2026-12-10 - docks-kit 0.34.5: The main session keeps its model after a provider error, and the kit verifies omp 19.4.11
 
 ### Changed

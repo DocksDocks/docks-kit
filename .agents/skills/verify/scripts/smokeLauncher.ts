@@ -14,12 +14,16 @@ export const LAUNCHER_NAME = "docks-kit";
 export const shellQuote = (word: string): string => `'${word.replaceAll("'", `'\\''`)}'`;
 
 /**
- * Writes `<bin>/docks-kit` (mode 0755): a POSIX shell script that runs the checkout launcher `launcher` with its own
- * arguments. The launcher path goes into the script only as one quoted word. Returns the path of the script.
+ * Writes `<bin>/docks-kit` (mode 0755): a POSIX shell script that runs the checkout launcher `launcher` with its
+ * arguments, or prints `version` for a lone `--version`. A path goes into the script only as one quoted word.
  */
-export function writeLauncherScript(bin: string, launcher: string): string {
+export function writeLauncherScript(bin: string, launcher: string, version?: string): string {
   const script = join(bin, LAUNCHER_NAME);
-  writeFileSync(script, `#!/bin/sh\nexec ${shellQuote(launcher)} "$@"\n`);
+  const versionLine =
+    version === undefined
+      ? ""
+      : `if [ "$#" -eq 1 ] && [ "$1" = --version ]; then echo ${shellQuote(version)}; exit 0; fi\n`;
+  writeFileSync(script, `#!/bin/sh\n${versionLine}exec ${shellQuote(launcher)} "$@"\n`);
   chmodSync(script, 0o755);
   return script;
 }

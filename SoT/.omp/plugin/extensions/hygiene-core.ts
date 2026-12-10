@@ -21,6 +21,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   unlinkSync,
   utimesSync,
@@ -48,6 +49,15 @@ const COMMAND_TEXT_LIMIT = 120;
 export const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const LABEL_ERROR = "label must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$";
 const NOT_ON_PATH = "docks-kit is not on PATH; install docks-kit and run docks-kit sync";
+const UNRELEASED_VERSION = "0.0.0";
+const VERSION_CHECK_TIMEOUT_MS = 10_000;
+const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$/;
+
+class DocksKitNotOnPath extends Error {
+  constructor() {
+    super(NOT_ON_PATH);
+  }
+}
 
 /**
  * A bash command that does not match this pattern creates no tracked
@@ -379,7 +389,7 @@ export function resolveDocksKit(
     const candidate = paths.join(directory, windows ? "docks-kit.exe" : "docks-kit");
     if (isRunnableFile(candidate, windows)) return candidate;
   }
-  throw new Error(NOT_ON_PATH);
+  throw new DocksKitNotOnPath();
 }
 
 function isRunnableFile(path: string, windows: boolean): boolean {
@@ -396,9 +406,81 @@ function errorCode(error: unknown): unknown {
   return typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
 }
 
-export function toError(error: unknown): Error {
-  if (errorCode(error) === "ENOENT") return new Error(NOT_ON_PATH);
+export function toError(error: unknown, npmVersion?: string): Error {
+  if (error instanceof DocksKitNotOnPath || errorCode(error) === "ENOENT") {
+    return new Error(notOnPath(npmVersion));
+  }
   return error instanceof Error ? error : new Error(String(error));
+}
+
+function cliInstallCommand(version: string): string {
+  return `bun add -g docks-kit@${version}`;
+}
+
+function notOnPath(npmVersion: string | undefined): string {
+  return npmVersion === undefined
+    ? NOT_ON_PATH
+    : `docks-kit is not on PATH; tell the user to install it with: ${cliInstallCommand(npmVersion)}`;
+}
+
+function realPathOf(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+export function npmInstallVersion(packageRoot: string, home: string): string | undefined {
+  const root = realPathOf(packageRoot);
+  if (root === undefined || root === realPathOf(join(home, ".docks-kit", "omp-plugin"))) {
+    return undefined;
+  }
+  try {
+    const manifest: unknown = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    const version =
+      typeof manifest === "object" && manifest !== null && "version" in manifest
+        ? manifest.version
+        : undefined;
+    return typeof version === "string" && version !== UNRELEASED_VERSION ? version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function compareVersions(left: string, right: string): number | undefined {
+  const a = RELEASE_VERSION.exec(left);
+  const b = RELEASE_VERSION.exec(right);
+  if (a === null || b === null) return undefined;
+  for (const index of [1, 2, 3]) {
+    const difference = Number(a[index]) - Number(b[index]);
+    if (difference !== 0) return Math.sign(difference);
+  }
+  if ((a[4] === undefined) === (b[4] === undefined)) return 0;
+  return a[4] === undefined ? 1 : -1;
+}
+
+function versionNotice(pluginVersion: string, cliVersion: string | undefined): string | undefined {
+  if (cliVersion === undefined) {
+    return `The docks-kit-omp plugin ${pluginVersion} needs the docks-kit CLI on PATH for its plan, scratch, and tidy commands. Tell the user to install the CLI with: ${cliInstallCommand(pluginVersion)}`;
+  }
+  const order = compareVersions(cliVersion, pluginVersion);
+  if (order === undefined || order === 0) return undefined;
+  return order < 0
+    ? `The docks-kit CLI on PATH is ${cliVersion}, older than the docks-kit-omp plugin ${pluginVersion}. Tell the user to update the CLI with: ${cliInstallCommand(pluginVersion)}`
+    : `The docks-kit-omp plugin is ${pluginVersion}, older than the docks-kit CLI ${cliVersion} on PATH. Tell the user to update the plugin with: omp plugin upgrade docks-kit-omp`;
+}
+
+export async function cliVersionNotice(pluginVersion: string): Promise<string | undefined> {
+  let docksKit: string;
+  try {
+    docksKit = resolveDocksKit();
+  } catch {
+    return versionNotice(pluginVersion, undefined);
+  }
+  const result = await run(docksKit, ["--version"], { timeoutMs: VERSION_CHECK_TIMEOUT_MS });
+  if (result.code !== 0) return undefined;
+  return versionNotice(pluginVersion, result.stdout.trim().split("\n")[0]?.trim() ?? "");
 }
 
 export async function runDocksKit(

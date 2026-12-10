@@ -938,10 +938,10 @@ describe.skipIf(WINDOWS)(
       ]);
     }
 
-    /** The `present after driver exit` lines of the first three smoke modes in the report. */
+    /** The `present after driver exit` lines of the first four smoke modes in the report. */
     function presentLines(run: Run): string[] {
       return smokeModes(run)
-        .slice(0, 3)
+        .slice(0, 4)
         .flatMap((mode) => (Array.isArray(mode["present"]) ? mode["present"] : []))
         .filter((line) => typeof line === "string");
     }
@@ -1163,11 +1163,12 @@ describe.skipIf(WINDOWS)(
         ["load", "timeout", null],
         ["hooks", "timeout", null],
         ["agents", "timeout", null],
+        ["plugin-only", "timeout", null],
         ["talk", null, null],
         ["talk-ui", null, null],
       ]);
-      expect(fileLines(pids)).toHaveLength(3);
-      expect(fileLines(terms)).toHaveLength(3);
+      expect(fileLines(pids)).toHaveLength(4);
+      expect(fileLines(terms)).toHaveLength(4);
       expect(
         fileLines(pids)
           .map(Number)
@@ -1193,10 +1194,11 @@ describe.skipIf(WINDOWS)(
           ["load", "invalid", "timeout"],
           ["hooks", "invalid", "timeout"],
           ["agents", "invalid", "timeout"],
+          ["plugin-only", "invalid", "timeout"],
           ["talk", "unavailable", null],
           ["talk-ui", "unavailable", null],
         ]);
-        expect(records.folders()).toHaveLength(6);
+        expect(records.folders()).toHaveLength(8);
         expect([...presentLines(run)].sort()).toEqual(
           records
             .folders()
@@ -1204,7 +1206,7 @@ describe.skipIf(WINDOWS)(
             .sort(),
         );
         expect(records.folders().filter((folder) => !existsSync(folder))).toEqual([]);
-        expect(records.sleepers().length).toBeGreaterThanOrEqual(3);
+        expect(records.sleepers().length).toBeGreaterThanOrEqual(4);
         expect(records.sleepers().filter((pid) => !processLive(pid))).toEqual([]);
       },
     );
@@ -1244,9 +1246,10 @@ describe.skipIf(WINDOWS)(
       expectSummary(run, "UNAVAILABLE smoke", 3);
       expect(
         smokeModes(run)
-          .slice(0, 3)
+          .slice(0, 4)
           .map((mode) => [mode["status"], mode["release"] ?? null, mode["present"] ?? null]),
       ).toEqual([
+        ["pass", null, null],
         ["pass", null, null],
         ["pass", null, null],
         ["pass", null, null],
@@ -1255,7 +1258,7 @@ describe.skipIf(WINDOWS)(
       // after the last mode. No scan is for a folder of a driver.
       expect(fileLines(count)).toEqual(["2"]);
       const folders = driverRecords(records).flatMap((record) => [record.scratch, record.registry]);
-      expect(folders).toHaveLength(6);
+      expect(folders).toHaveLength(8);
       expect(folders.filter((folder) => existsSync(folder))).toEqual([]);
     });
 
@@ -1675,15 +1678,16 @@ describe.skipIf(WINDOWS)(
         env: { TMPDIR: "t" },
       });
       expectSummary(run, "UNAVAILABLE smoke", 3);
-      expect(check(run, "smoke")["counts"]).toMatchObject({ pass: 3 });
+      expect(check(run, "smoke")["counts"]).toMatchObject({ pass: 4 });
       const absolute = join(realpathSync(cwd), "t");
       expect(driverRecords(records).map((record) => record.tmpdir)).toEqual([
         absolute,
         absolute,
         absolute,
+        absolute,
       ]);
       // The version home and each smoke mode call the launcher, and each driver calls it once for each folder.
-      expect(fileLines(launcherLog).length).toBeGreaterThanOrEqual(11);
+      expect(fileLines(launcherLog).length).toBeGreaterThanOrEqual(14);
       expect([...new Set(fileLines(launcherLog))]).toEqual([absolute]);
     });
 
@@ -1698,9 +1702,9 @@ describe.skipIf(WINDOWS)(
         env: { TMPDIR: file },
       });
       expectSummary(run, "UNAVAILABLE smoke", 3);
-      expect(check(run, "smoke")["counts"]).toMatchObject({ pass: 3 });
+      expect(check(run, "smoke")["counts"]).toMatchObject({ pass: 4 });
       const written = driverRecords(records);
-      expect(written).toHaveLength(3);
+      expect(written).toHaveLength(4);
       expect(written.filter((record) => record.registry.startsWith(`${file}${sep}`))).toEqual([]);
       expect(
         written.flatMap((record) => [record.scratch, record.registry]).filter(existsSync),
@@ -1723,9 +1727,14 @@ describe.skipIf(WINDOWS)(
         env: { TMPDIR: tmp },
       });
       expectSummary(run, "UNAVAILABLE smoke", 3);
-      expect(check(run, "smoke")["counts"]).toMatchObject({ pass: 3 });
+      expect(check(run, "smoke")["counts"]).toMatchObject({ pass: 4 });
       const written = driverRecords(records);
-      expect(written.map((record) => record.mode)).toEqual(["load", "hooks", "agents"]);
+      expect(written.map((record) => record.mode)).toEqual([
+        "load",
+        "hooks",
+        "agents",
+        "plugin-only",
+      ]);
       expect(written[0]!.registry.startsWith(`${tmp}${sep}`)).toBe(true);
       expect(
         written.slice(1).filter((record) => record.registry.startsWith(`${tmp}${sep}`)),
@@ -2045,14 +2054,15 @@ describe.skipIf(WINDOWS)(
       expectSummary(run, "INVALID smoke", 1);
       expect(
         smokeModes(run)
-          .slice(0, 3)
+          .slice(0, 4)
           .map((mode) => [mode["status"], mode["exit"]]),
       ).toEqual([
         ["invalid", "timeout"],
         ["invalid", "timeout"],
         ["invalid", "timeout"],
+        ["invalid", "timeout"],
       ]);
-      expect(folders()).toHaveLength(6);
+      expect(folders()).toHaveLength(8);
       expect([...presentLines(run)].sort()).toEqual(
         folders()
           .map((folder) => `present after driver exit ${folder}`)
@@ -2093,10 +2103,11 @@ describe.skipIf(WINDOWS)(
       expectSummary(run, "INVALID smoke", 1);
       expect(
         smokeModes(run)
-          .slice(0, 3)
+          .slice(0, 4)
           .map((mode) => [mode["status"], mode["exit"]]),
       ).toEqual([
         ["invalid", 143],
+        ["invalid", 3],
         ["invalid", 3],
         ["invalid", 3],
       ]);
@@ -2107,7 +2118,7 @@ describe.skipIf(WINDOWS)(
         "the driver of the load mode ended with 143, which does not attest a complete cleanup",
       );
       expect(kept !== undefined && existsSync(join(kept, "plugin", "package.json"))).toBe(true);
-      expect(scratches()).toHaveLength(3);
+      expect(scratches()).toHaveLength(4);
       expect([...presentLines(run)].sort()).toEqual(
         scratches()
           .map((folder) => `present after driver exit ${folder}`)
@@ -2131,9 +2142,9 @@ describe.skipIf(WINDOWS)(
       expectSummary(run, "MISMATCH smoke", 1);
       expect(
         smokeModes(run)
-          .slice(0, 3)
+          .slice(0, 4)
           .map((mode) => mode["status"]),
-      ).toEqual(["mismatch", "mismatch", "mismatch"]);
+      ).toEqual(["mismatch", "mismatch", "mismatch", "mismatch"]);
       expect(presentLines(run)).toEqual([]);
       expect(
         driverRecords(records)
@@ -2158,8 +2169,13 @@ describe.skipIf(WINDOWS)(
         env: { TMPDIR: tmp },
       });
       expectSummary(run, "INVALID smoke", 1);
-      const modes = smokeModes(run).slice(0, 3);
-      expect(modes.map((mode) => mode["status"])).toEqual(["invalid", "invalid", "invalid"]);
+      const modes = smokeModes(run).slice(0, 4);
+      expect(modes.map((mode) => mode["status"])).toEqual([
+        "invalid",
+        "invalid",
+        "invalid",
+        "invalid",
+      ]);
       for (const mode of modes)
         expect(JSON.stringify(mode["provision"])).toContain("launcher stub: refused");
       expect(JSON.stringify(run.report)).not.toContain("dkt-");

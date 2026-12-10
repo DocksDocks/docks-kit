@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { Effect, Layer } from "effect";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BunServices } from "@effect/platform-bun";
+import { Deferred, Effect, Layer } from "effect";
 import * as childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
@@ -18,7 +19,16 @@ import {
   type ProcessResult,
 } from "../../src/engine-native/exec";
 import { hostOs } from "../../src/engine-native/os";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import type { Ctx } from "../../src/engine-native";
+import type { BunRuntimeState } from "../../src/engine-native/bun";
+import { EngineContext } from "../../src/engine-native/engineCtx";
+import { ompSync, ompWriteFolders } from "../../src/engine-native/ompSync";
+import {
+  makeDependencyManager,
+  makeEngineServices,
+  makePlatform,
+} from "../../src/engine-native/services";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -298,6 +308,7 @@ const roots: Array<string> = [];
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -306,6 +317,28 @@ const scratchRoot = (label: string): string => {
   roots.push(root);
   return root;
 };
+
+const kitPluginManifest = (home: string): string =>
+  join(home, ".docks-kit", "omp-plugin", "package.json");
+
+type KitPluginState = "manifest" | "folder" | "absent";
+
+const useUserHome = (label: string, kitPlugin: KitPluginState): string => {
+  const home = scratchRoot(label);
+  if (kitPlugin !== "absent") {
+    mkdirSync(join(home, ".docks-kit", "omp-plugin"), { recursive: true });
+  }
+  if (kitPlugin === "manifest") {
+    writeFileSync(kitPluginManifest(home), '{ "name": "docks-kit-omp" }\n');
+  }
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
+  return home;
+};
+
+beforeEach(() => {
+  useUserHome("home", "manifest");
+});
 
 /** A Bun global install whose package.json declares `bin`, with the named files present. */
 const bunGlobalPackage = (
@@ -329,9 +362,10 @@ const bunGlobalPackage = (
 const runPackageUpdate = async (
   installed: { readonly globalDir: string; readonly home: string },
   calls: Array<RecordedSpawn>,
+  skipSync = false,
 ): Promise<void> =>
   Effect.runPromise(
-    updatePackage(installed.home, false).pipe(
+    updatePackage(installed.home, skipSync).pipe(
       Effect.provide(
         recordingProcess(calls, (command, args) =>
           command === "bun" && args.join(" ") === "pm -g ls"
@@ -442,6 +476,167 @@ describe("chained sync entry", () => {
     expect(errors).toEqual([message(installed.home)]);
     expect(calls.some((call) => call.args.at(-1) === "sync")).toBe(false);
   });
+});
+
+type UpdateRoute = "checkout" | "package";
+
+const runRoute = (
+  route: UpdateRoute,
+  skipSync: boolean,
+  calls: Array<RecordedSpawn>,
+): Promise<void> =>
+  route === "checkout"
+    ? Effect.runPromise(
+        updateCheckout(scratchRoot("checkout"), skipSync).pipe(
+          Effect.provide(recordingProcess(calls, currentCheckoutStdout)),
+        ),
+      )
+    : runPackageUpdate(
+        bunGlobalPackage({ "docks-kit": "cli/dist/docks-kit.js" }, ["cli/dist/docks-kit.js"]),
+        calls,
+        skipSync,
+      );
+
+const chainsSync = (calls: ReadonlyArray<RecordedSpawn>): boolean =>
+  calls.some((call) => call.command === process.execPath && call.args.at(-1) === "sync");
+
+const captureLog = (): Array<string> => {
+  const lines: Array<string> = [];
+  vi.spyOn(console, "log").mockImplementation((...args: Array<unknown>) => {
+    lines.push(args.map(String).join(" "));
+  });
+  return lines;
+};
+
+const OMP_ENV_KEYS = [
+  "XDG_DATA_HOME",
+  "OMP_PROFILE",
+  "PI_PROFILE",
+  "PI_CONFIG_DIR",
+  "PI_CODING_AGENT_DIR",
+] as const;
+
+type MissingTool = "omp" | "git" | undefined;
+
+const fullSyncCtx = (home: string, missingTool: MissingTool): Ctx => {
+  const platform = makePlatform(hostOs().id === "windows" ? "win32" : "linux");
+  const discard = (): void => undefined;
+  const bunRuntime = Deferred.makeUnsafe<BunRuntimeState>();
+  Deferred.doneUnsafe(bunRuntime, Effect.succeed({ kind: "ready", executable: "bun" }));
+  const services = {
+    ...makeEngineServices({ sinks: { stderr: discard, stdout: discard } }),
+    deps: makeDependencyManager(platform, {
+      commandExists: (name) => name !== missingTool,
+      capture: () => Effect.succeed(""),
+      which: (name) => `/usr/bin/${name}`,
+    }),
+    platform,
+  };
+  return {
+    home,
+    dryRun: false,
+    verbose: false,
+    services,
+    bunRuntime,
+    nextStepTriggers: { ompRestart: false },
+    failures: [],
+  } as unknown as Ctx;
+};
+
+const ompInventoryProcess = (inventoryExitCode: number): Layer.Layer<HostProcess> =>
+  Layer.succeed(
+    HostProcess,
+    HostProcess.of({
+      run: (_command, args) =>
+        Effect.sync((): ProcessResult => {
+          const list = args[0] === "plugin" && args[1] === "list";
+          return {
+            exitCode: list ? inventoryExitCode : 0,
+            stdout: list && inventoryExitCode === 0 ? '{"npm":[],"marketplace":[]}' : "",
+            stderr: "",
+          };
+        }),
+    }),
+  );
+
+describe("plugin-only update route", () => {
+  it.each(["checkout", "package"] as const)(
+    "plugin-only: chains the sync for a %s update when the kit plugin folder holds package.json",
+    async (route) => {
+      useUserHome("full", "manifest");
+      const logs = captureLog();
+      const calls: Array<RecordedSpawn> = [];
+      await runRoute(route, false, calls);
+      expect(chainsSync(calls)).toBe(true);
+      expect(logs.join("\n")).not.toContain("omp plugin upgrade docks-kit-omp");
+    },
+  );
+
+  it.each([
+    { route: "checkout", home: "no kit plugin folder", kitPlugin: "absent" },
+    { route: "package", home: "no kit plugin folder", kitPlugin: "absent" },
+    { route: "package", home: "a kit plugin folder without package.json", kitPlugin: "folder" },
+  ] as const)(
+    "plugin-only: runs no sync for a $route update from a home with $home, and prints both update commands",
+    async ({ route, kitPlugin }) => {
+      const home = useUserHome("plugin", kitPlugin);
+      const logs = captureLog();
+      const calls: Array<RecordedSpawn> = [];
+      await runRoute(route, false, calls);
+      expect(chainsSync(calls)).toBe(false);
+      expect(logs.join("\n")).toContain("omp plugin upgrade docks-kit-omp");
+      expect(logs.join("\n")).toContain("docks-kit sync");
+      expect(existsSync(kitPluginManifest(home))).toBe(false);
+    },
+  );
+
+  it.each([
+    {
+      route: "checkout",
+      logs: [
+        "Already at the latest version (0123456, upstream origin/main).",
+        "Run: docks-kit sync",
+      ],
+    },
+    {
+      route: "package",
+      logs: ["Already at the latest version (0.26.0).", "Run: docks-kit sync"],
+    },
+  ] as const)(
+    "plugin-only: --no-sync keeps the text of a $route update without the kit plugin folder",
+    async ({ route, logs }) => {
+      useUserHome("nosync", "absent");
+      const printed = captureLog();
+      const calls: Array<RecordedSpawn> = [];
+      await runRoute(route, true, calls);
+      expect(chainsSync(calls)).toBe(false);
+      expect(printed).toEqual(logs);
+    },
+  );
+
+  it.each([
+    { state: "without omp", missingTool: "omp", inventoryExitCode: 0 },
+    { state: "without git", missingTool: "git", inventoryExitCode: 0 },
+    { state: "with a failed inventory read", missingTool: undefined, inventoryExitCode: 1 },
+  ] as const)(
+    "plugin-only: chains the sync of a package update after a full sync $state",
+    async ({ missingTool, inventoryExitCode }) => {
+      const home = useUserHome("sync", "absent");
+      for (const key of OMP_ENV_KEYS) vi.stubEnv(key, undefined);
+      await Effect.runPromise(
+        Effect.flatMap(ompWriteFolders(), ompSync).pipe(
+          Effect.provideService(EngineContext, fullSyncCtx(home, missingTool)),
+          Effect.provide(Layer.mergeAll(BunServices.layer, ompInventoryProcess(inventoryExitCode))),
+        ),
+      );
+      expect(existsSync(kitPluginManifest(home))).toBe(true);
+
+      captureLog();
+      const calls: Array<RecordedSpawn> = [];
+      await runRoute("package", false, calls);
+      expect(chainsSync(calls)).toBe(true);
+    },
+  );
 });
 
 interface RecordedCwdSpawn extends RecordedSpawn {
