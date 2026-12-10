@@ -100,7 +100,7 @@ import {
   type Authority,
   type GrantState,
 } from "./reviews";
-import { dispositions, gatedBodyRefusal, goalClosures, strictPlan } from "./dispositions";
+import { dispositions, gatedBodyReason, strictPlan } from "./dispositions";
 import { landCheck, landConfirm } from "./landing";
 import { checkLandingProof } from "./landingRecord";
 import { recordComment } from "./recordComment";
@@ -523,18 +523,11 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
   if (started) yield* attempt(() => refuseFrozenChanges(issue, parsed, incoming));
 
   const label = `plan #${issue.number}`;
+  const { nameWithOwner } = yield* currentRepository();
+  const gated = yield* gatedBodyReason(body, label, issue.number, nameWithOwner);
+  if (gated !== undefined) return yield* refuse(gated);
   const strictBefore = yield* Effect.result(attempt(() => strictPlan(issue.body, label)));
   const strictAfter = yield* Effect.result(attempt(() => strictPlan(body, label)));
-
-  if (strictAfter._tag === "Failure") {
-    const { nameWithOwner } = yield* currentRepository();
-    const goal = incomingPlan.sections.get("Goal") ?? "";
-    const closures = yield* Effect.result(
-      attempt(() => goalClosures(goal, issue.number, nameWithOwner)),
-    );
-    if (closures._tag === "Success" && closures.success.length > 0)
-      return yield* refuse(gatedBodyRefusal(strictAfter.failure.message));
-  }
   const reading: ReplayReading =
     strictAfter._tag === "Failure"
       ? { kind: "publishedRefused", before: parsed, after: incomingPlan }
@@ -577,7 +570,6 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
 
   const delegationLines = liveDelegationLines(incomingPlan.sections.get("Goal") ?? "");
   if (delegationLines.length > 1) {
-    const { nameWithOwner } = yield* currentRepository();
     extra.push(delegationLinesAdvice(yield* resolveGrant(owned, nameWithOwner), delegationLines));
   }
   if (started && contractVersion(issue.body) === 5 && scopeChanged(parsed, incomingPlan))

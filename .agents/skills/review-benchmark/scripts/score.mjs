@@ -160,7 +160,7 @@ const READ_SELECTOR = /(?::[^:/]*)+$/;
 const LINE_RANGE = String.raw`(?:L?\d+(?:(?:-|\.\.)(?:L?\d+)?|\+L?\d+)?|-\d+)`;
 const LINE_RANGES = `${LINE_RANGE}(?:,:?${LINE_RANGE})*`;
 const OMP_SELECTOR = new RegExp(`:(?:raw|img|conflicts|${LINE_RANGES}(?::raw)?|raw:${LINE_RANGES})$`, 'i');
-// The selector grammar of the grep of a web URL in omp 19.4.1, which 19.4.5 keeps (E6 of plan #399): the line range
+// The selector grammar of the grep of a web URL from omp 19.4.1 on (E6 of plan #399): the line range
 // chunk of tools/line-ranges.ts (LINE_RANGE_CHUNK_SOURCE), and the selector chunks of splitPathAndSel in
 // tools/details/read.ts, which peels only a chunk that ends in a digit, a dot, or a dash (so `:5+` stays in the path).
 // See grepPage.

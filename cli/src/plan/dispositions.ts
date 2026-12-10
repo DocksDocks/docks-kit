@@ -20,6 +20,7 @@ import {
   LEGACY_MARKER,
   MARKER,
   parseIssueNumber,
+  parsePlan,
   parseRawPlan,
   REPOSITORY_NAME,
   ROUND_NUMBER,
@@ -988,9 +989,21 @@ export function strictPlan(text: string, label: string): ParsedPlan {
   return rawPlan(text, label);
 }
 
-export function gatedBodyRefusal(message: string): string {
-  return `the disposition gate refuses this body: ${gateReason(message)}`;
-}
+export const gatedBodyReason = Effect.fn("plan.gatedBodyReason")(function* (
+  body: string,
+  label: string,
+  number: number,
+  nameWithOwner: string,
+) {
+  const strict = yield* Effect.result(attempt(() => strictPlan(body, label)));
+  if (strict._tag === "Success") return undefined;
+  const closures = yield* Effect.result(
+    attempt(() => goalClosures(parsePlan(body).sections.get("Goal") ?? "", number, nameWithOwner)),
+  );
+  return closures._tag === "Success" && closures.success.length > 0
+    ? `the disposition gate refuses this body: ${gateReason(strict.failure.message)}`
+    : undefined;
+});
 
 type DispositionOutcome =
   | { readonly id: string; readonly kind: "rejected"; readonly evidence: string }
