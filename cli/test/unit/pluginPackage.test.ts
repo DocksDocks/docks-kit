@@ -52,7 +52,7 @@ describe("docks-kit-omp package", () => {
     mkdirSync(extracted);
     tar("-xzf", tarball, "-C", extracted);
     members = tar("-tzf", tarball)
-      .split("\n")
+      .split(/\r?\n/)
       .filter((member) => member !== "" && !member.endsWith("/"));
     manifest = jsonObject(
       readFileSync(join(extracted, "package", "package.json"), "utf8"),
@@ -136,6 +136,6 @@ describe("docks-kit-omp package", () => {
     expect(run.status, run.stderr).toBe(0);
     const printed = run.stdout.trim();
     expect(printed).toBe(join(folder, `docks-kit-omp-${rootVersion}.tgz`));
-    expect(tar("-tzf", printed).split("\n")).toContain("package/package.json");
+    expect(tar("-tzf", printed).split(/\r?\n/)).toContain("package/package.json");
   });
 });
