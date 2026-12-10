@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-09 - docks-kit 0.34.3: The kit verifies omp 19.4.10
+
+### Changed
+
+- The omp floor and verified pin move from 19.4.9 to 19.4.10. `docks-kit toolchain check` now reports an omp older than
+  19.4.10 as below the floor. To upgrade, run `omp update`, or use the manager that owns the install, such as Tern.
+
 ## 2026-12-08 - docks-kit 0.34.2: The kit verifies omp 19.4.9 and runs on Effect 4.2.1
 
 ### Changed
