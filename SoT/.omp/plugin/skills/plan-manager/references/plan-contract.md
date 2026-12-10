@@ -623,9 +623,9 @@ Set the reviewed head and base before collecting a code-review round's check
 results. Run the repository's precommit checks as usual. Reuse a precommit
 result only if it covers the same tree and the check reads neither the index
 nor the commit and has no changed inputs. Before round 1, run the Acceptance
-rows. Before each later round, run lint, format, types, the affected tests,
-and the affected Acceptance rows. Skip the Disposition gate row in every
-pre-review check and rerun.
+rows. Before each later round, run lint, the non-writing format check, types,
+the affected tests, and the affected Acceptance rows. Skip the Disposition
+gate row in every pre-review check and rerun.
 
 If the reviewed head changes, rerun the required checks for the round. If
 only the base changes, rerun all base-dependent checks. Record which commits

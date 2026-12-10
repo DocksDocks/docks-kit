@@ -4,8 +4,8 @@ description: "Use when writing, changing, or judging tests: tests or coverage fo
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-09"
-  content_hash: "335411e238b404c8beee302497b864ec72d4f372dd1e8070485d8cb0939acaac"
+  updated: "2026-12-10"
+  content_hash: "65247a6d9d2506f6c303c97f711b88ea767b8d3b5e63b30e0eba057cf6a4044a"
 ---
 
 # Tests
@@ -40,7 +40,7 @@ Test from the outside in. Use the table in [references/test-types.md](references
 ## Run only the affected tests while you iterate
 
 - The changed file or test: `vitest run <file> -t <name>`, `pytest <file>::<name>`, `go test ./<package> -run <Name>`, `cargo test <name>`, `mvn -Dtest=<Class>#<method> test`.
-- The affected tests of a change: `vitest related --run <files>`, `vitest run --changed`, `jest --findRelatedTests <files>`.
+- The affected tests of a change: `vitest related --run <files>`, `vitest run --changed`, `jest --findRelatedTests <files>`. Import-based selectors can miss tests that start the CLI as a subprocess. Name those test files or commands when the selector cannot find them.
 
 Run the full suite once at the end, or at the point that the project instructions name.
 

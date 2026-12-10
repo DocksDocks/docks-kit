@@ -1,5 +1,32 @@
 # Changelog
 
+## 2026-12-10 - docks-kit 0.34.4: The skills state each check correctly, and the agent-file check claims precedence only for files that omp can load
+
+### Changed
+
+- The self-review of `plan-manager` ends with its `Self-review` comment. Phase 6 builds and dispatches round 1. Later
+  code-review rounds run the non-writing format check, not a format script that can rewrite files.
+- The `tests` skill says that import-based selectors can miss tests that start the CLI as a subprocess. Name those
+  tests when the selector cannot find them.
+- The test-types reference of `tests` says that `vitest.related: false` only turns off the related-file filter of the
+  Stryker Vitest runner. The runner still selects tests by per-test coverage. A test that drives the code in a child
+  process goes to a runner that applies mutants across the process boundary, or to the isolated fault check.
+- When no trusted result for the exact revision covers a check, `code-review` reports that the check did not run and
+  reviews the changed code for what the check covers by hand.
+- The ablation of `setup` runs its screen in place of the full design when the full design costs too much for the
+  decision. Its Decision section says when the full design is still required.
+
+### Fixed
+
+- `docks-kit agent-docs agent-first check` claims that a context file takes precedence (C3), or that
+  `.claude/CLAUDE.md` can replace `AGENTS.md`, only when omp can load both files: both readable, and the winning file
+  not empty. Its error details on standard error encode each path as its result records do.
+- `docks-kit plan land-check` accepts a repository name with `_` in the first heading of the run summary.
+- The 0.34.1 entry says that plan code reviews start after green checks, and that accessibility assessments follow
+  the check execution rule of `code-review`. The 0.34.2 entry names the manager that owns the omp install. The 0.33.35
+  entry says that `edit` and `review-inputs --kind plan` check the strict plan reading of a body whose Goal closes
+  another issue.
+
 ## 2026-12-09 - docks-kit 0.34.3: The kit verifies omp 19.4.10
 
 ### Changed
@@ -16,7 +43,7 @@
 - The CLI and the `talk` extension run on Effect 4.2.1.
 - The ci-speed skill cites the type-aware backend lookup of Oxlint 1.97.0.
 
-## 2026-12-08 - docks-kit 0.34.1: The skills route each rule to the first check that can hold it, and reviews start after green checks
+## 2026-12-08 - docks-kit 0.34.1: The skills route each rule to the first check that can hold it, and plan code reviews start after green checks
 
 ### Changed
 
@@ -30,8 +57,10 @@
   for each defect class that a tool can decide, and its `Repaired` line names that check.
 - The ad hoc `code-review` skill runs local checks only on trusted revisions. For other revisions, it uses trusted CI
   results for the exact revision or leaves checks unrun. Each finding names the check that would catch its class.
-- Accessibility assessments use the existing checks without editing. Enable accessibility lint and axe-core only when
-  the user authorizes changes.
+- Accessibility assessments use the existing checks without editing. They follow the check execution rule of
+  `code-review`: they run checks only on a trusted revision, and otherwise read trusted CI results for that exact
+  revision or report that checks did not run. Enable accessibility lint and axe-core only when the user authorizes
+  changes.
 
 ## 2026-12-08 - docks-kit 0.34.0: Setup audits agent text and replaces two legacy skills
 

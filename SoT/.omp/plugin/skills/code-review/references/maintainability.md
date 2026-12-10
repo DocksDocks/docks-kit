@@ -76,7 +76,7 @@ These patterns appear disproportionately in AI-generated code. Each is a finding
 A fixed set of code smells from Martin Fowler's *Refactoring*. The Standards axis applies this baseline to every diff, even when the repo documents no standards. Two rules bind it:
 
 - **The repo overrides.** A documented repo standard wins. If the repo endorses a pattern that the baseline flags, do not report the smell.
-- **Always a judgement call.** Label each hit as a heuristic ("possible Feature Envy"), never as a hard violation. Skip what tooling already enforces.
+- **Always a judgement call.** Label each hit as a heuristic ("possible Feature Envy"), never as a hard violation.
 
 | Smell | What to look for in the diff | Suggested fix |
 |---|---|---|
