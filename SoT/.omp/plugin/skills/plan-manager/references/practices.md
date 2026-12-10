@@ -540,8 +540,7 @@ full candidate diff and its lens scope from the `code-reviewer` skill of this
 plugin.
 
 The manager supplies the check results for the exact candidate. Each lens
-reviews read-only and runs no project checks. If a repair changes the checked
-candidate, renew the results before dispatch as Code-review rounds says.
+reviews read-only and runs no project checks.
 
 - With the docks skills installed, run each self-review with the docks `code-review`
   skill, and apply `code-clarity` in each.
@@ -560,9 +559,8 @@ evidence that rejects it, and write `No findings.` for a lens that finds
 nothing. The helper does not read that comment as a review, so it is not a
 round. The self-review does not replace round 1. A fix that adds no decision
 follows the contract's Repairs item 4, with this comment as its record in
-place of a manager response. Then set the round commits, build the
-base-instructions folder, and run `docks-kit plan review-inputs` for round 1
-with the same `$head`, `$base`, and `$inst`, and dispatch round 1.
+place of a manager response.
+Then continue at phase 6, which builds and dispatches round 1.
 
 ## Work during a round
 
