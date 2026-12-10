@@ -66,6 +66,9 @@ The index measures harnesses, not omp roles.
 
 ## Role choices
 
+- `retry.fallbackChains.default` is `[]`. After a provider error, the main
+  session retries its own model and then reports the error. It does not move
+  to a model of another vendor.
 - The review benchmark chooses the model of each kit reviewer, not the AA
   figures (`.agents/skills/review-benchmark/results.md`).
 - The reviewer fallback is Sonnet 5.5 `xhigh`, not Opus 5.5, so a failed

@@ -64,8 +64,7 @@ display:
 
 retry:
   fallbackChains:
-    default:
-      - openai-codex/gpt-6.2-sol:high
+    default: []
     task:
       - openai-codex/gpt-6.2-sol:high
     vision:
