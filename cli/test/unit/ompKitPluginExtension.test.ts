@@ -1824,6 +1824,36 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
     expect(await noticeAtStart(await loadFrom(npmInstall()))).toBeUndefined();
   });
 
+  it("does not hold the first prompt while the CLI version check of an npm install runs", async () => {
+    homeWithFreshSweep();
+    const bin = sandbox();
+    const answer = join(bin, "answer");
+    const launcher = join(bin, "docks-kit");
+    writeFileSync(
+      launcher,
+      `#!/bin/sh\nwhile [ ! -e '${answer}' ]; do sleep 0.05; done\nprintf '%s\\n' '1.2.9'\n`,
+    );
+    chmodSync(launcher, 0o755);
+    vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
+    const loaded = await loadFrom(npmInstall());
+    const prompt = () => loaded.handlers.get("before_agent_start")?.(PROMPT_EVENT, { cwd: "/w" });
+    await loaded.handlers.get("session_start")?.({}, { cwd: "/w" });
+
+    const first = await Promise.race([
+      prompt(),
+      new Promise((resolve) => setTimeout(resolve, 3000, "held")),
+    ]);
+    expect(first).toBeUndefined();
+
+    writeFileSync(answer, "");
+    let later: unknown;
+    for (let attempt = 0; attempt < 20 && later === undefined; attempt++) later = await prompt();
+    const content = String(
+      (later as { message?: { content?: unknown } } | undefined)?.message?.content,
+    );
+    expect(content).toContain(`bun add -g docks-kit@${PLUGIN_VERSION}`);
+  });
+
   it("adds nothing for a subagent of an npm install", async () => {
     homeWithFreshSweep();
     cliOnPath("1.2.9");

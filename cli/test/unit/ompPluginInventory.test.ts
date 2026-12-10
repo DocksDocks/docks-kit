@@ -874,7 +874,7 @@ describe("omp plugin inventory", () => {
     },
   );
 
-  it("records a failed uninstall of omp's docks-kit-omp entry and still links the kit plugin", async () => {
+  it("records a failed uninstall of omp's docks-kit-omp entry and links nothing, so the next sync tries again", async () => {
     const root = makeRoot();
     const elsewhere = join(root, ".omp", "plugins", "node_modules", "docks-kit-omp");
     mkdirSync(elsewhere, { recursive: true });
@@ -889,12 +889,12 @@ describe("omp plugin inventory", () => {
     const ctx = makeCtx(root, { output });
     const state = await syncOmpPlugins(ctx);
 
-    expect(ompCommands()).toEqual(["plugin list --json", UNINSTALL_KIT, kitLink(root)]);
+    expect(ompCommands()).toEqual(["plugin list --json", UNINSTALL_KIT]);
     expect(state).toBe(1);
     expect(ctx.failures).toEqual([
       `omp plugin operation failed for docks-kit-omp: stub omp operation failure; run manually: omp ${UNINSTALL_KIT}`,
     ]);
-    expect(pluginSummary(output)).toBe("omp plugins synced: docks-kit-omp linked");
+    expect(pluginSummary(output)).toBeUndefined();
   });
 
   it.each([

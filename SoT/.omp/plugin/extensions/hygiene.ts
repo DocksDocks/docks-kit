@@ -58,6 +58,8 @@ import {
 } from "./hygiene-core.ts";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const CLI_NOTICE_WAIT_MS = 500;
+const CHECK_RUNNING = Symbol("CLI version check running");
 
 function installVersion(): string | undefined {
   return npmInstallVersion(PACKAGE_ROOT, homedir());
@@ -366,8 +368,13 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
       return undefined;
     }
     const pending = cliNotice;
+    const late = Promise.withResolvers<typeof CHECK_RUNNING>();
+    AbortSignal.timeout(CLI_NOTICE_WAIT_MS).addEventListener("abort", () =>
+      late.resolve(CHECK_RUNNING),
+    );
+    const content = await Promise.race([pending, late.promise]);
+    if (content === CHECK_RUNNING) return undefined;
     cliNotice = undefined;
-    const content = await pending;
     return content === undefined
       ? undefined
       : { message: { customType: "docks-kit-cli-version", content, display: true } };

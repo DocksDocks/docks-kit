@@ -298,15 +298,22 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
   if (linkedTarget !== undefined && linkedTarget === (yield* realPath(kitDir))) {
     yield* verbose(`omp kit plugin ${KIT_PLUGIN_NAME} already linked`);
   } else {
-    const uninstallArgs = ["plugin", "uninstall", KIT_PLUGIN_NAME];
-    if (
-      installed?.npm.has(KIT_PLUGIN_NAME) === true &&
-      (yield* runPluginCommand(ctx, paths, KIT_PLUGIN_NAME, uninstallArgs))
-    ) {
+    const listed = installed?.npm.has(KIT_PLUGIN_NAME) === true;
+    const uninstalled =
+      listed &&
+      (yield* runPluginCommand(ctx, paths, KIT_PLUGIN_NAME, [
+        "plugin",
+        "uninstall",
+        KIT_PLUGIN_NAME,
+      ]));
+    if (uninstalled) {
       operations.push({ kind: "uninstall", id: KIT_PLUGIN_NAME });
       pluginsInstalled = 0;
     }
-    if (yield* runPluginCommand(ctx, paths, KIT_PLUGIN_NAME, ["plugin", "link", kitDir])) {
+    if (
+      (!listed || uninstalled) &&
+      (yield* runPluginCommand(ctx, paths, KIT_PLUGIN_NAME, ["plugin", "link", kitDir]))
+    ) {
       operations.push({ kind: "link", id: KIT_PLUGIN_NAME });
       pluginsInstalled = 1;
     }
