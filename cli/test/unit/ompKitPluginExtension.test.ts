@@ -1839,10 +1839,9 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
     const prompt = () => loaded.handlers.get("before_agent_start")?.(PROMPT_EVENT, { cwd: "/w" });
     await loaded.handlers.get("session_start")?.({}, { cwd: "/w" });
 
-    const first = await Promise.race([
-      prompt(),
-      new Promise((resolve) => setTimeout(resolve, 3000, "held")),
-    ]);
+    const held = Promise.withResolvers<string>();
+    setTimeout(held.resolve, 3000, "held");
+    const first = await Promise.race([prompt(), held.promise]);
     expect(first).toBeUndefined();
 
     writeFileSync(answer, "");
