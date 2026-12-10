@@ -15,7 +15,8 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Fiber, Layer } from "effect";
+import { Effect, Exit, Fiber, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { updateNudge } from "../../src/commands/sync";
@@ -350,6 +351,39 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
       // The exit alone ends the scope; the close stays held.
       started.releaseExit();
       expect(await stillWaiting(interrupted, TEST_TIMEOUT_MS / 2)).toBe(false);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "gives the deadline result of a writer only after its held-back exit, while its close stays held",
+    async () => {
+      const controlled = controlNextSpawn(() => true, { holdExit: true });
+      const observed = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(
+            run(process.execPath, WAITS, { timeoutMs: 60_000, stdio: ["ignore", "pipe", "pipe"] }),
+          );
+          const started = yield* Effect.promise(() => controlled);
+          owned.push(started);
+          yield* TestClock.adjust(60_000);
+          const { promise: result, resolve: settle } = Promise.withResolvers<unknown>();
+          fiber.addObserver(settle);
+          const heldAtDeadline = yield* Effect.promise(() => stillWaiting(result, 500));
+          started.releaseExit();
+          const heldAfterExit = yield* Effect.promise(() =>
+            stillWaiting(result, TEST_TIMEOUT_MS / 2),
+          );
+          const exit = heldAfterExit ? undefined : yield* Effect.promise(() => result);
+          return { heldAtDeadline, heldAfterExit, exit };
+        }).pipe(Effect.provide(TestClock.layer())),
+      );
+
+      expect(observed.heldAtDeadline).toBe(true);
+      expect(observed.heldAfterExit).toBe(false);
+      expect(observed.exit).toStrictEqual(
+        Exit.succeed({ exitCode: null, timedOut: true, stdout: "", stderr: "" }),
+      );
     },
     TEST_TIMEOUT_MS,
   );

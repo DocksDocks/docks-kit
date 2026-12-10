@@ -1,19 +1,24 @@
 import { EventEmitter } from "node:events";
 import type * as NetModule from "node:net";
 
-import { Effect, Exit, Layer, Option, Scheduler, type Schema } from "effect";
+import { Effect, Exit, Layer, Option, Result, Scheduler, type Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeClient } from "../../../talk/transport/client";
 import { encodeFrame } from "../../../talk/transport/frame";
-import { Nonce, type RequestFrame, computeHmac } from "../../../talk/transport/handshake";
+import {
+  Nonce,
+  type RequestFrame,
+  computeHmac,
+  decodeHello,
+} from "../../../talk/transport/handshake";
 import { type RegistryEntry, TalkRegistry, entryFileName } from "../../../talk/transport/registry";
 import { TalkRequestFailed } from "../../../talk/transport/request";
 import { TalkFileError } from "../../../talk/transport/trustPosix";
 
 type ClientFrame =
-  | { readonly type: "hello"; readonly nonce: string }
+  | { readonly type: "hello" }
   | { readonly type: "proof"; readonly hmac: string }
   | RequestFrame;
 
@@ -61,7 +66,6 @@ const INSTANCE_ID = "0123456789abcdef";
 const SESSION_ID = "session-route-model";
 const SECRET = "11".repeat(32);
 const IMPOSTOR_SECRET = "22".repeat(32);
-const LISTENER_NONCE = "33".repeat(32);
 const KEPT_PATH = `/talk/${PROCESS_ID}-kept.sock`;
 const FRESH_PATH = `/talk/${PROCESS_ID}-fresh.sock`;
 const REQUEST_KIND = "say";
@@ -98,11 +102,16 @@ const entryAt = (path: string): RegistryEntry => ({
   secret: SECRET,
 });
 
-const proofOf = (secret: string, role: "listener" | "client", clientNonce: string): string =>
+const proofOf = (
+  secret: string,
+  role: "listener" | "client",
+  clientNonce: string,
+  listenerNonce: string,
+): string =>
   computeHmac(Buffer.from(secret, "hex"), {
     role,
     clientNonce: Nonce.make(clientNonce),
-    listenerNonce: Nonce.make(LISTENER_NONCE),
+    listenerNonce: Nonce.make(listenerNonce),
     instanceId: INSTANCE_ID,
     sessionId: SESSION_ID,
   });
@@ -173,30 +182,54 @@ class Connection {
   constructor(
     readonly path: string,
     readonly behavior: Behavior,
-    private readonly violations: Array<string>,
+    readonly listenerNonce: string,
+    private readonly world: World,
   ) {
     this.socket = new FakeSocket((value) => this.receive(value));
+    this.socket.on("close", () => this.closed());
   }
 
   get honest(): boolean {
     return HONEST[this.behavior];
   }
 
+  private closed(): void {
+    if (this.world.winner !== undefined || CONNECT_CODES[this.behavior] !== undefined) return;
+    if (this.behavior === "impostor" && this.challengeSent) return;
+    this.world.violations.push(`${this.path}: the client closed the route before its scripted end`);
+  }
+
+  private hello(value: unknown): void {
+    const decoded = Effect.runSync(Effect.result(decodeHello(value)));
+    if (Result.isFailure(decoded)) {
+      this.world.violations.push(`${this.path}: hello does not decode`);
+      return;
+    }
+    const { instanceId, sessionId, nonce } = decoded.success;
+    if (instanceId !== INSTANCE_ID || sessionId !== SESSION_ID) {
+      this.world.violations.push(`${this.path}: hello names another target`);
+      return;
+    }
+    this.clientNonce = nonce;
+  }
+
   private receive(value: unknown): void {
     const frame = value as ClientFrame;
-    if (frame.type === "hello") this.clientNonce = frame.nonce;
+    if (frame.type === "hello") this.hello(value);
     else if (frame.type === "proof") {
       this.proofReceived = true;
       const expected =
-        this.clientNonce === undefined ? undefined : proofOf(SECRET, "client", this.clientNonce);
+        this.clientNonce === undefined
+          ? undefined
+          : proofOf(SECRET, "client", this.clientNonce, this.listenerNonce);
       this.clientProofValid = frame.hmac === expected;
       if (this.honest && !this.clientProofValid) {
-        this.violations.push(`${this.path}: the client proof does not match the secret`);
+        this.world.violations.push(`${this.path}: the client proof does not match the secret`);
       }
     } else if (frame.type === "request") {
       this.requestIds.push(frame.id);
       if (!this.honest || !this.clientProofValid || this.end !== "ready") {
-        this.violations.push(`I4: a body on ${this.path} before both proofs and ready`);
+        this.world.violations.push(`I4: a body on ${this.path} before both proofs and ready`);
       }
     }
   }
@@ -217,16 +250,18 @@ class Connection {
     return undefined;
   }
 
-  deliver(kind: Event["kind"], world: World): void {
+  deliver(kind: Event["kind"]): void {
     if (kind === "connect") {
       const code = CONNECT_CODES[this.behavior];
       this.connected = code === undefined;
+      if (this.path === KEPT_PATH) {
+        this.world.keptSettled(code === "ENOENT" || code === "ECONNREFUSED");
+      }
       if (code === undefined) this.socket.emit("connect");
       else {
         this.socket.emit("error", Object.assign(new Error(`connect ${code}`), { code }));
         this.socket.destroy();
       }
-      if (this.path === KEPT_PATH) world.keptSettled(code === "ENOENT" || code === "ECONNREFUSED");
       return;
     }
     if (kind === "challenge") {
@@ -234,14 +269,14 @@ class Connection {
       const secret = this.behavior === "impostor" ? IMPOSTOR_SECRET : SECRET;
       this.socket.send({
         type: "challenge",
-        nonce: LISTENER_NONCE,
-        hmac: proofOf(secret, "listener", this.clientNonce ?? ""),
+        nonce: this.listenerNonce,
+        hmac: proofOf(secret, "listener", this.clientNonce ?? "", this.listenerNonce),
       });
       return;
     }
     if (kind === "end") {
       this.end = this.behavior === "ended" ? "ended" : "ready";
-      if (this.honest) world.claimedBy(this);
+      if (this.honest) this.world.claimedBy(this);
       this.socket.send({ type: this.end });
       return;
     }
@@ -274,7 +309,16 @@ class World {
     if (behavior === undefined) {
       this.violations.push(`a dial of ${path}, which no route of the scenario names`);
     }
-    const connection = new Connection(path, behavior ?? "absent", this.violations);
+    if (this.opened(path)) this.violations.push(`a second dial of ${path}`);
+    if (path === FRESH_PATH && this.reads < 2) {
+      this.violations.push("a dial of the fresh endpoint before the re-read of the entry");
+    }
+    const isProcessIdSocket = this.scenario.sockets.some((_, index) => socketPath(index) === path);
+    if (isProcessIdSocket && this.keptAbsent === undefined) {
+      this.violations.push(`${path}: process-id socket dialed before the kept connect settled`);
+    }
+    const listenerNonce = (this.connections.length + 1).toString(16).padStart(2, "0").repeat(32);
+    const connection = new Connection(path, behavior ?? "absent", listenerNonce, this);
     this.connections.push(connection);
     return connection.socket;
   };
@@ -286,6 +330,9 @@ class World {
     }
     if (this.reads === 1) return Effect.succeedSome(entryAt(KEPT_PATH));
     if (this.reads > 2) this.violations.push("more than one re-read of the entry");
+    if (this.keptAbsent !== true) {
+      this.violations.push("a re-read of the entry without an Absent kept dial");
+    }
     const { reread } = this.scenario;
     if (reread.kind === "failure") {
       return Effect.fail(
@@ -402,30 +449,17 @@ const checkInvariants = (world: World, exit: Exit.Exit<unknown, unknown> | undef
 };
 
 class StepDispatcher implements Scheduler.SchedulerDispatcher {
-  private readonly tasks: Array<{
-    readonly priority: number;
-    readonly order: number;
-    readonly task: () => void;
-  }> = [];
-  private order = 0;
+  private readonly tasks: Array<{ readonly priority: number; readonly task: () => void }> = [];
 
   scheduleTask(task: () => void, priority: number): void {
-    this.tasks.push({ priority, order: this.order, task });
-    this.order += 1;
+    this.tasks.push({ priority, task });
   }
 
   flush(): void {
     while (this.tasks.length > 0) {
       let next = 0;
       for (let index = 1; index < this.tasks.length; index += 1) {
-        const candidate = this.tasks[index]!;
-        const best = this.tasks[next]!;
-        if (
-          candidate.priority < best.priority ||
-          (candidate.priority === best.priority && candidate.order < best.order)
-        ) {
-          next = index;
-        }
+        if (this.tasks[index]!.priority < this.tasks[next]!.priority) next = index;
       }
       const [entry] = this.tasks.splice(next, 1);
       entry!.task();
@@ -477,7 +511,8 @@ interface Run {
   readonly violations: ReadonlyArray<string>;
 }
 
-let targetAlive = true;
+let activeWorld: World | undefined;
+let probesOutsideWorld: Array<string> = [];
 
 const stepEvents = (events: ReadonlyArray<Event>, choice: number): ReadonlyArray<Event> => {
   if (choice < events.length) return [events[choice]!];
@@ -489,7 +524,7 @@ const stepEvents = (events: ReadonlyArray<Event>, choice: number): ReadonlyArray
 
 const runOnce = async (scenario: Scenario, prefix: ReadonlyArray<number>): Promise<Run> => {
   const world = new World(scenario);
-  targetAlive = scenario.alive;
+  activeWorld = world;
   net.open = world.open;
   const dispatcher = new StepDispatcher();
   const scheduler: Scheduler.Scheduler = {
@@ -527,17 +562,18 @@ const runOnce = async (scenario: Scenario, prefix: ReadonlyArray<number>): Promi
     choices.push(choice);
     counts.push(paired ? events.length : events.length * events.length);
     paired ||= choice >= events.length;
-    for (const event of stepEvents(events, choice)) event.connection.deliver(event.kind, world);
+    for (const event of stepEvents(events, choice)) event.connection.deliver(event.kind);
   }
   await drain(dispatcher);
   checkInvariants(world, exit);
   net.open = undefined;
+  activeWorld = undefined;
   return { choices, counts, violations: world.violations };
 };
 
-const explore = async (scenario: Scenario): Promise<number> => {
+const explore = async (scenario: Scenario): Promise<void> => {
   let prefix: ReadonlyArray<number> = [];
-  for (let runs = 1; ; runs += 1) {
+  for (;;) {
     const run = await runOnce(scenario, prefix);
     expect(
       run.violations,
@@ -545,7 +581,7 @@ const explore = async (scenario: Scenario): Promise<number> => {
     ).toEqual([]);
     let at = run.counts.length - 1;
     while (at >= 0 && run.choices[at]! + 1 >= run.counts[at]!) at -= 1;
-    if (at < 0) return runs;
+    if (at < 0) return;
     prefix = [...run.choices.slice(0, at), run.choices[at]! + 1];
   }
 };
@@ -622,8 +658,13 @@ const freshAndTwoSockets = (): Array<Scenario> =>
   }));
 
 beforeEach(() => {
-  vi.spyOn(process, "kill").mockImplementation(() => {
-    if (targetAlive) return true;
+  probesOutsideWorld = [];
+  vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    const world = activeWorld;
+    const probe = `a liveness probe of ${String(pid)} with signal ${String(signal)}`;
+    if (world === undefined) probesOutsideWorld.push(probe);
+    else if (pid !== PROCESS_ID || signal !== 0) world.violations.push(probe);
+    if (world?.scenario.alive !== false) return true;
     throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
   });
 });
@@ -631,6 +672,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   net.open = undefined;
+  activeWorld = undefined;
 });
 
 describe("talk request routes", () => {
@@ -641,8 +683,9 @@ describe("talk request routes", () => {
     ["the kept endpoint and two process-id sockets", keptAndTwoSockets],
     ["a re-read to a fresh endpoint and two process-id sockets", freshAndTwoSockets],
   ])("keeps every invariant in every order of %s", async (_name, scenarios) => {
-    let runs = 0;
-    for (const scenario of scenarios()) runs += await explore(scenario);
-    expect(runs).toBeGreaterThanOrEqual(scenarios().length);
+    const list = scenarios();
+    expect(list).not.toEqual([]);
+    for (const scenario of list) await explore(scenario);
+    expect(probesOutsideWorld).toEqual([]);
   });
 });

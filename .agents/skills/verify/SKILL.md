@@ -16,7 +16,7 @@ Hosts: the commands are POSIX shell for Linux and macOS. On Windows, run `.\dock
 | Need | Check command | Expected result |
 |---|---|---|
 | Bun at the CI pin | `bun --version` | `1.4.5` |
-| omp at the toolchain floor | `omp --version` | `omp/19.4.5` |
+| omp at the toolchain floor | `omp --version` | `omp/19.4.9` |
 | Dependencies installed | `test -d node_modules && echo present` (PowerShell: `if (Test-Path node_modules) { 'present' }`) | `present` |
 | Checkout launcher | `./docks-kit --version` | One version line. V6 runs this launcher by its absolute path, so it needs no `docks-kit` on `PATH` |
 
@@ -33,20 +33,20 @@ Hosts: the commands are POSIX shell for Linux and macOS. On Windows, run `.\dock
 
 ### Pin bump
 
-An omp pin bump raises `cli/sdk-check` to the incoming version, passes `bun run check:sdk`, and runs the V6 `hooks` mode with the release binary of that version. The checksum check must cover the exact file that `--omp` runs. In a docks-kit scratch folder, set `asset` to `omp-linux-x64` (Linux x64) or `omp-darwin-arm64` (macOS arm64) and `version` to the incoming version, for example `19.4.1`, and run this one chained command:
+An omp pin bump raises `cli/sdk-check` to the incoming version, passes `bun run check:sdk`, and runs the V6 `hooks` mode with the release binary of that version. The checksum check must cover the exact file that `--omp` runs. In a docks-kit scratch folder, set `asset` to `omp-linux-x64` (Linux x64) or `omp-darwin-arm64` (macOS arm64) and `version` to the incoming version, for example `19.4.9`, and run this one chained command. It needs `gh` authenticated to `github.com` (`gh auth status --hostname github.com`) and a release whose workflow attests `SHA256SUMS.txt`:
 
 ```bash
-curl -fsSL --fail-early --remote-name-all "https://github.com/can1357/oh-my-pi/releases/download/v${version}/${asset}" "https://github.com/can1357/oh-my-pi/releases/download/v${version}/SHA256SUMS.txt" && grep -E "^[0-9a-f]{64}  ${asset}\$" SHA256SUMS.txt > asset.sha256 && sha256sum -c asset.sha256 && chmod +x "$asset" && "./$asset" --version
+curl -fsSL --fail-early --remote-name-all "https://github.com/can1357/oh-my-pi/releases/download/v${version}/${asset}" "https://github.com/can1357/oh-my-pi/releases/download/v${version}/SHA256SUMS.txt" && commit=$(gh api --hostname github.com "repos/can1357/oh-my-pi/commits/v${version}" --jq .sha) && expr "$commit" : '[0-9a-f]\{40\}$' > /dev/null && gh attestation verify SHA256SUMS.txt --hostname github.com --repo can1357/oh-my-pi --signer-workflow can1357/oh-my-pi/.github/workflows/ci.yml --source-digest "$commit" && grep -E "^[0-9a-f]{64}  ${asset}\$" SHA256SUMS.txt > asset.sha256 && sha256sum -c asset.sha256 && chmod +x "$asset" && "./$asset" --version
 ```
 
-Do not split the chain. Each step runs only after the steps before it succeed, so the binary runs only after its own checksum matched. Do not replace `--remote-name-all` with `-O`: `-O` saves only the first file. Do not add `--ignore-missing`: it passes when the list does not name the asset. On macOS without `sha256sum`, use `shasum -a 256 -c asset.sha256`. The binary must print `omp/<version>`.
+Do not split the chain. Each step runs only after the steps before it succeed, so the binary runs only after the attestation of the upstream release workflow, made from the commit of the release tag, which `expr` checks to be one full commit ID, verified `SHA256SUMS.txt` and the binary's own checksum matched it. Do not replace `--remote-name-all` with `-O`: `-O` saves only the first file. Do not add `--ignore-missing`: it passes when the list does not name the asset. On macOS without `sha256sum`, use `shasum -a 256 -c asset.sha256`. The binary must print `omp/<version>`.
 
 Then run `bun .agents/skills/verify/scripts/omp-smoke.ts hooks --omp <scratch folder>/<asset>` from the checkout. It must print no `FAIL` line and exit 0. Then follow the pin procedure of `cli/docs/omp-models.md`: the bundled SDK catalog check, then `bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <version> --checks config,rules,discovery,smoke`. The default run of `omp-qualify.ts`, with every check, is a diagnostic and not a pass.
 
 ### Prove that a mode fails
 
 - `agents`: in an ovnfs checkout, remove the `autoloadSkills:` or `autoload-skills:` line from `SoT/.omp/plugin/agents/code-reviewer.md`. Run `bun .agents/skills/verify/scripts/omp-smoke.ts agents --repo <checkout>`. Expect `FAIL agent-autoload code-reviewer`, `ok agent-autoload plan-reviewer`, and `exit 1`. Then remove the checkout with `ovnfs rm <name>`.
-- `talk-ui` on an omp before 19.2.0: get the omp 19.1.1 binary with the [Pin bump](#pin-bump) command and `version=19.1.1`. Run `bun .agents/skills/verify/scripts/omp-smoke.ts talk-ui --omp <scratch folder>/<asset>`. The mode runs the `old-` checks without a peer, and it must exit 0.
+- `talk-ui` on an omp before 19.2.0: release 19.1.1 has no attestation. In a docks-kit scratch folder, set `asset` to `omp-linux-x64` (Linux x64) or `omp-darwin-arm64` (macOS arm64) and run `curl -fsSL --remote-name "https://github.com/can1357/oh-my-pi/releases/download/v19.1.1/$asset" && printf '%s  %s\n' <digest> "$asset" > asset.sha256 && sha256sum -c asset.sha256 && chmod +x "$asset"`, with the digest `04e9490f9394da6d6804474cc2e41eb3d18f8e26215df4b34bdd4ad4c0d8a401` for `omp-linux-x64` or `d5a3324acd98375a01698a1b0c018be48caed2956c8aa9044ad137fe43bc0400` for `omp-darwin-arm64`. On macOS without `sha256sum`, use `shasum -a 256 -c asset.sha256`. Run `bun .agents/skills/verify/scripts/omp-smoke.ts talk-ui --omp <scratch folder>/<asset>`. The mode runs the `old-` checks without a peer, and it must exit 0.
 - Peer shutdown: repeat `talk` or `talk-ui` with `bun --preload ./cli/test/fixtures/talk/unconfirmed-peer.ts` in place of `bun`. Expect exit 1 and `FAIL sessions: fixture: peer exit was not confirmed after SIGKILL`, followed by the stderr excerpt. For `talk`, also expect `FAIL closed-peer-not-live: fixture: peer exit was not confirmed after SIGKILL`. All other checks must pass. Reject any `fixture: attempted post-close send` on stderr.
 
 ## Failure signs

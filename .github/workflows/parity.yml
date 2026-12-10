@@ -70,6 +70,7 @@ jobs:
         with:
           # The Linux review-benchmark tests resolve case commits against origin/main.
           fetch-depth: ${{ matrix.os == 'ubuntu-24.04' && '0' || '1' }}
+          persist-credentials: false
       - uses: ./.github/actions/setup-bun-cache
       - name: Install dependencies
         env:
