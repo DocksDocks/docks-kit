@@ -1372,6 +1372,128 @@ describe.skipIf(WINDOWS)(
       }
     });
 
+    function freshScanCleanup(
+      name: string,
+      setup: { readonly member?: boolean; readonly stallBarrier?: boolean },
+    ): { retained: string[]; members: string[] } {
+      const live = "4f2b5c6d-8e9f-4a0b-9c1d-3e4f5a6b7c8d";
+      const detached = "5a3c6d7e-9f0a-4b1c-8d2e-4f5a6b7c8d9e";
+      const json = (file: string, value: unknown): string => {
+        const path = join(root, `${name}-${file}.json`);
+        writeFileSync(path, JSON.stringify(value));
+        return path;
+      };
+      const daemon = setup.stallBarrier
+        ? undefined
+        : {
+            lists: [
+              json("list", {
+                daemon: { pid: 1 },
+                reports: [
+                  {
+                    units: [
+                      { id: live, state: "ready", policy: { hold: "leases" } },
+                      { id: detached, state: "ready", policy: { hold: "detached" } },
+                    ],
+                  },
+                ],
+              }),
+            ],
+            stop: json("stop", { id: detached, state: "exited", policy: { hold: "detached" } }),
+          };
+      const records = join(root, `${name}-omp.txt`);
+      const members = join(root, `${name}-members.txt`);
+      const release = releaseAfterTest(members);
+      removeAfterTest(() => [
+        ...new Set(recordedFolders(records).flatMap((record) => [record.scratch, record.registry])),
+      ]);
+      const memberScript = `n=0; while kill -0 "$1" 2>/dev/null && [ ! -e ${shellQuote(release)} ] && [ "$n" -lt ${String(LIFETIME_STEPS)} ]; do sleep 0.1; n=$((n + 1)); done`;
+      const spawnMember = [
+        `const member = require("node:child_process").spawn("sh", ["-c", ${JSON.stringify(memberScript)}, "member", process.env.DRIVER_PID],`,
+        '  { detached: true, stdio: "ignore" });',
+        `require("node:fs").appendFileSync(${JSON.stringify(members)}, \`\${member.pid}\\n\`);`,
+        "member.unref();",
+      ].join(" ");
+      const recording = recordingOmp(records, daemon);
+      const omp = setup.member
+        ? writeExecutable(
+            "omp",
+            [
+              `if [ -n "$DOCKS_KIT_TALK_DIR" ] && [ "$1" != --version ] && [ "$1" != ps ] && mkdir ${shellQuote(`${members}.lock`)} 2>/dev/null; then`,
+              `  DRIVER_PID=$PPID ${shellQuote(BUN_RUNTIME)} -e ${shellQuote(spawnMember)}`,
+              "fi",
+              `exec ${shellQuote(recording)} "$@"`,
+            ].join("\n"),
+          )
+        : recording;
+      const pattern = "const pendingScans = new Set<Promise<unknown>>();";
+      const source = readFileSync(
+        join(REPO_DIR, ".agents", "skills", "verify", "scripts", "omp-smoke.ts"),
+        "utf8",
+      );
+      expect(source).toContain(pattern);
+      const copy = smokeCopy(
+        { modes: ["load"] },
+        setup.stallBarrier
+          ? source
+              .replace(
+                pattern,
+                "const pendingScans = new Set<Promise<unknown>>([new Promise(() => {})]);",
+              )
+              .split("\n")
+          : undefined,
+      );
+      const run = qualify(omp, ["--checks", "smoke"], "9.9.9", {
+        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+      });
+      expectSummary(run, "INVALID smoke", 1);
+      const [load] = smokeModes(run);
+      expect(load?.["exit"]).toBe(3);
+      const used = [
+        ...new Set(recordedFolders(records).flatMap((record) => [record.scratch, record.registry])),
+      ];
+      expect(used).toHaveLength(2);
+      expect(used.filter((folder) => !existsSync(folder))).toEqual([]);
+      const retained = String(load?.["stdout"] ?? "")
+        .split("\n")
+        .filter((line) => line.startsWith("cleanup: retained "));
+      expect(retained).toHaveLength(2);
+      const reason = setup.stallBarrier
+        ? "a setup call or a registry scan of the run did not settle within the cleanup budget"
+        : `the daemon cleanup failed: omp ps stop ${live} --json reported the unit ${detached}, not ${live}`;
+      for (const folder of used)
+        expect(retained.find((line) => line.startsWith(`cleanup: retained ${folder}: `))).toContain(
+          `cleanup: retained ${folder}: ${reason}`,
+        );
+      return { retained, members: fileLines(members) };
+    }
+
+    it.skipIf(process.platform !== "linux")(
+      "names the live run member that the fresh member scan found after a failed daemon call",
+      () => {
+        const { retained, members } = freshScanCleanup("fresh-live", { member: true });
+        expect(members).toHaveLength(1);
+        for (const line of retained) {
+          expect(line).toContain(
+            `; the process(es) ${members[0]!} of the run did not end by the sweep cutoff; the sweep sent no signal`,
+          );
+          expect(line).not.toContain("the fresh member scan found no run member");
+        }
+      },
+    );
+
+    it("names the empty fresh member scan after a failed daemon call", () => {
+      const { retained } = freshScanCleanup("fresh-empty", {});
+      for (const line of retained)
+        expect(line).toMatch(/; the fresh member scan found no run member$/);
+    });
+
+    it("names no fresh member scan when the retention barrier does not settle", () => {
+      const { retained } = freshScanCleanup("fresh-stalled", { stallBarrier: true });
+      for (const line of retained)
+        expect(line).toMatch(/; no member scan ran, as setup or scan work did not stop$/);
+    });
+
     it.each([
       // A valid line, so only the exit status shows the failure.
       ["fails", "echo '    1 Ss /sbin/init'; exit 1"],

@@ -581,16 +581,17 @@ interface CleanupReport {
  * The cleanup of the run, under one budget of `CLEANUP_BUDGET_MS` from its start. It closes the fake model, stops
  * each child that it started through the child's own process (`stopChild` with SIGKILL), and waits for each process
  * group to be empty. Then, when each child of the run (each omp session, RPC peer, and scan child) is confirmed ended,
- * it stops the units of the omp worker daemon (`stopDaemonUnits`) and waits, without a
- * signal, until no process with the run marker or with a HOME in the scratch folder or the registry folder is left
- * (`sweepRun`, up to the sweep cutoff; the stop of a late `ps` list takes its time from the removal slots). Only then
- * does it remove the folders with the checkout launcher, each in its slot of `REMOVAL_SLOT_MS`. Each folder gets one
- * line: `cleanup: removed` (an `lstat` that settles by the end of the slot fails with ENOENT), `cleanup: retained` (no
- * removal was tried), or `cleanup: unconfirmed` (the removal failed or did not end, or the folder cannot be looked up
- * by the end of its slot, so the folder can be partly removed). A problem before the first removal keeps both
- * folders: a process group that is not empty, a held setup call (`setupCalls`: one in flight when the cleanup starts,
- * or one whose process group its runner did not confirm empty), a scan child group that was live at the end of its
- * group wait (`liveScanGroups`), a failed daemon call, or a failed sweep; a later one keeps the folders not yet
+ * it stops the units of the omp worker daemon (`stopDaemonUnits`). When its retention barrier settled, also after a
+ * problem, it waits, without a signal, until no process with the run marker or with a HOME in the scratch folder or
+ * the registry folder is left (`sweepRun`, up to the sweep cutoff; the stop of a late `ps` list takes its time from
+ * the removal slots). Only then does it remove the folders with the checkout launcher, each in its slot of
+ * `REMOVAL_SLOT_MS`. Each folder gets one line: `cleanup: removed` (an `lstat` that settles by the end of the slot
+ * fails with ENOENT), `cleanup: retained` (no removal was tried), or `cleanup: unconfirmed` (the removal failed or did
+ * not end, or the folder cannot be looked up by the end of its slot, so the folder can be partly removed). A problem
+ * before the first removal keeps both folders: a process group that is not empty, a held setup call (`setupCalls`:
+ * one in flight when the cleanup starts, or one whose process group its runner did not confirm empty), a scan child
+ * group that was live at the end of its group wait (`liveScanGroups`), a failed daemon call, or a failed sweep; its
+ * line also says whether the fresh scan found no member or did not run. A later problem keeps the folders not yet
  * removed.
  */
 async function cleanup(): Promise<CleanupReport> {
@@ -639,7 +640,8 @@ async function cleanup(): Promise<CleanupReport> {
     Math.max(0, started + GROUP_PHASE_MS - Date.now()),
   );
   void Promise.allSettled(pending).then(() => barrier.resolve(Date.now() <= started + GROUP_PHASE_MS));
-  if (!(await barrier.promise))
+  const settled = await barrier.promise;
+  if (!settled)
     problems.push("a setup call or a registry scan of the run did not settle within the cleanup budget");
   clearTimeout(barrierTimer);
   // Each call still in the set is held, or started after the cleanup and runs: both keep the folders.
@@ -658,11 +660,15 @@ async function cleanup(): Promise<CleanupReport> {
             "it did not start, as a child of the run (an omp session, an RPC peer, or a scan child) was not confirmed ended",
         };
   if ("failure" in daemon) problems.push(`the daemon cleanup failed: ${daemon.failure}`);
-  const sweep =
-    problems.length === 0
-      ? await sweepRun({ markers: [runMarker], folders }, started + SWEEP_CUTOFF_MS)
-      : undefined;
+  const sweep = settled
+    ? await sweepRun({ markers: [runMarker], folders }, started + SWEEP_CUTOFF_MS)
+    : undefined;
   if (sweep !== undefined) problems.push(sweep);
+  const scan = !settled
+    ? "no member scan ran, as setup or scan work did not stop"
+    : sweep === undefined
+      ? "the fresh member scan found no run member"
+      : undefined;
   if ("failure" in daemon) lines.push(`FAIL daemon-stop: ${daemon.failure}`);
   else if (!daemon.daemon) lines.push("ok daemon-stop: no daemon");
   else if (problems.length === 0)
@@ -671,7 +677,10 @@ async function cleanup(): Promise<CleanupReport> {
     lines.push(
       `FAIL daemon-stop: ${String(daemon.stopped)} unit(s) stopped, but the cleanup did not confirm that the daemon exited`,
     );
-  let blocked = problems.length === 0 ? undefined : problems.join("; ");
+  let blocked =
+    problems.length === 0
+      ? undefined
+      : [...problems, ...(scan === undefined ? [] : [scan])].join("; ");
   let complete = true;
   const removedFolders: string[] = [];
   const budget = started + CLEANUP_BUDGET_MS;
@@ -1977,7 +1986,7 @@ interface InstallSetup {
   readonly pluginFolder: (scratchDir: string, failures: string[]) => string;
 }
 
-/** The load mode and the `hooks` mode: the plugin folder of this checkout and no `config.yml`. */
+/** The load, `hooks`, and `agents` modes: the plugin folder of this checkout and no `config.yml`. */
 const DEFAULT_SETUP: InstallSetup = {
   modelIds: [MODEL_ID],
   configYaml: null,
@@ -2871,18 +2880,6 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
 /** The final text of each dispatched agent. */
 const AGENT_ANSWER = "agent smoke done";
 const TASK_TOOL = "task";
-/**
- * The `agents` mode turns off background task execution, so each `task` call waits for its subagent before the
- * parent session goes on, whatever print mode does with background jobs. With `async.enabled` off, omp 19.4.1
- * still blocks each `task` call until each spawn ends
- * (https://github.com/can1357/oh-my-pi/blob/v19.4.1/packages/coding-agent/src/task/index.ts#L697-L700). Since
- * 19.3.0, `-p` also waits for background jobs unless `async.printWake` is `false`; the setting keeps the spawns
- * off the job scheduler, so the mode checks the blocking path.
- */
-const AGENTS_SETUP: InstallSetup = {
-  ...DEFAULT_SETUP,
-  configYaml: "async:\n  enabled: false\n",
-};
 
 /** The function object of the tool `name` that a request offers, or undefined. */
 function offeredTool(request: JsonObject, name: string): JsonObject | undefined {
@@ -2951,7 +2948,7 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
   }
   const realBefore = await realStateSnapshot();
   const installFailures: string[] = [];
-  const run = await install(installFailures, AGENTS_SETUP);
+  const run = await install(installFailures);
   check("install", installFailures.join("; "));
   const plugin = run.plugin;
   if (plugin === null) {

@@ -1469,8 +1469,8 @@ test('report stops on a loop run whose own meta.json records an omp other than t
   });
   assert.equal(fs.existsSync(path.join(ws, 'report.md')), false);
 });
-// Plan #399, T1 and D3: a replay of two judged runs of E1 through the command line. omp 19.4.1 caches a web page that
-// a grep reads as omp 19.4.5 does, so the transcripts name the verified release. Both reviewers grep an allowed web
+// Plan #399, T1 and D3: a replay of two judged runs of E1 through the command line. omp 19.4.1 and later cache each
+// web page that a grep reads, so the transcripts name the verified release. Both reviewers grep an allowed web
 // page whose cache file the grep result names; the reviewer of run 2 also reads a file of the live checkout.
 test('report replays two runs with url-search cache reads', () => {
   const { ws, cases } = roundWorkspace([

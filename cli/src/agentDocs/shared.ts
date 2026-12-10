@@ -68,10 +68,11 @@ const listingError = Effect.fn("agentDocs.listingError")(function* (
   kind: "folder" | "link" = "folder",
 ) {
   const detail = errorDetail(error);
+  const shown = recordField(target);
   const message =
     kind === "folder"
-      ? `cannot list the folder ${target} (${detail}); make it readable`
-      : `cannot read the legacy link ${target} (${detail}); check search permission on its parent folders`;
+      ? `cannot list the folder ${shown} (${detail}); make it readable`
+      : `cannot read the legacy link ${shown} (${detail}); check search permission on its parent folders`;
   yield* writeStderr(`agent-docs: ${message} and run the check again\n`);
   return yield* new CheckError({ message: LISTING_FAILED });
 });
@@ -221,9 +222,10 @@ export const readText = Effect.fn("agentDocs.readText")(function* (
   return yield* files.readFile(file, encoding).pipe(
     Effect.catchTag("FileError", (error) => {
       if (MISSING_CODES.has(error.code)) return Effect.succeed(null);
+      const shown = recordField(file);
       return writeStderr(
-        `agent-docs: cannot read ${file} (${errorDetail(error)}); make it readable and run the check again\n`,
-      ).pipe(Effect.andThen(new CheckError({ message: `cannot read ${recordField(file)}` })));
+        `agent-docs: cannot read ${shown} (${errorDetail(error)}); make it readable and run the check again\n`,
+      ).pipe(Effect.andThen(new CheckError({ message: `cannot read ${shown}` })));
     }),
   );
 });

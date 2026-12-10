@@ -1452,7 +1452,7 @@ test('score.mjs transcripts keeps a grep of the snapshot with an exclusion part 
   assert.deepEqual(readJson(path.join(run, 'meta.json')).reviewers.plan.readScope, { outside: [] });
 });
 
-// Plan #399, T1: omp 19.4.1 and 19.4.5 cache each web page that a grep reads in the `url-search/` folder of the session
+// Plan #399, T1: omp 19.4.1 and later cache each web page that a grep reads in the `url-search/` folder of the session
 // (fetch.ts materializeReadUrlToFile), as `<Bun.hash of rendered:<url> or raw:<url>, base 36><ext>`, and the grep
 // result names that file. The run is E1 of the plan: the transcript at `<sessions>/<parent>/<name>.jsonl`, the cache in
 // `<sessions>/<parent>/url-search/`. `transcripts` gets the session folder through a symbolic link, while the results

@@ -20,6 +20,16 @@ import {
 } from "../../lib/agentDocs/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
+const REVIEW = "ask the user to review the migration proposal of agent-first-setup";
+const C3_UNREADABLE = (name: string, file: string): string =>
+  `FAIL C3 ${name} that omp cannot read (omp skips a file that it cannot read; ${REVIEW}): ${file}`;
+const C3_NOT_LOADED = (file: string): string =>
+  `FAIL C3 CLAUDE.md next to an AGENTS.md that omp cannot load (the AGENTS.md cannot be read or is empty; ${REVIEW}): ${file}`;
+const cannotRead = (file: string): string =>
+  `agent-docs: cannot read ${file} (EACCES); make it readable and run the check again\n`;
+const nodeReadErrors = (file: string): Array<string> =>
+  ["C5", "C7", "C8"].map((check) => `ERROR ${check} cannot read ${file}`);
+
 // (f) the old blocks read a failed `git ls-files`, an unreadable folder, or an unreadable file as no match.
 describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
   "failed listings and unreadable files",
@@ -122,24 +132,101 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         files: { ...BASE_FILES, "CLAUDE.md": "@AGENTS.md\n" },
         modes: { "CLAUDE.md": 0o000 },
       });
-      // C3 judges a CLAUDE.md by the AGENTS.md next to it, so an unreadable one still gets its FAIL line.
-      expectRun(run("agent-first", ["check"], claude), 0, [C3_NEXT_TO("CLAUDE.md")]);
+      expectRun(run("agent-first", ["check"], claude), 0, [
+        C3_UNREADABLE("CLAUDE.md", "CLAUDE.md"),
+      ]);
       const node = fixture({
         ...BASE,
         files: { ...BASE_FILES, "AGENTS.md": routed("api/AGENTS.md"), "api/AGENTS.md": STALE },
         modes: { "api/AGENTS.md": 0o000 },
       });
-      const cannotRead =
-        "agent-docs: cannot read api/AGENTS.md (EACCES); make it readable and run the check again\n";
       expectRun(
         run("agent-first", ["check"], node),
         2,
-        [
-          "ERROR C5 cannot read api/AGENTS.md",
-          "ERROR C7 cannot read api/AGENTS.md",
-          "ERROR C8 cannot read api/AGENTS.md",
-        ],
-        cannotRead.repeat(3),
+        nodeReadErrors("api/AGENTS.md"),
+        cannotRead("api/AGENTS.md").repeat(3),
+      );
+    });
+
+    it.skipIf(IS_ROOT)("an AGENTS.md takes no precedence over an unreadable CLAUDE.md", () => {
+      const fx = fixture({
+        ...BASE,
+        files: { ...BASE_FILES, "CLAUDE.md": "rules\n" },
+        modes: { "CLAUDE.md": 0o000 },
+      });
+      expectRun(run("agent-first", ["check"], fx), 0, [C3_UNREADABLE("CLAUDE.md", "CLAUDE.md")]);
+    });
+
+    it.skipIf(IS_ROOT)("an unreadable .claude/CLAUDE.md takes no precedence over AGENTS.md", () => {
+      const fx = fixture({
+        ...BASE,
+        files: { ...BASE_FILES, ".claude/CLAUDE.md": "rules\n" },
+        modes: { ".claude/CLAUDE.md": 0o000 },
+      });
+      expectRun(run("agent-first", ["check"], fx), 0, [
+        C3_UNREADABLE(".claude/CLAUDE.md", ".claude/CLAUDE.md"),
+      ]);
+    });
+
+    it.skipIf(IS_ROOT)(
+      "an unreadable AGENTS.md takes no precedence over the CLAUDE.md next to it",
+      () => {
+        const fx = fixture({
+          ...BASE,
+          files: {
+            ...BASE_FILES,
+            "AGENTS.md": routed("api/AGENTS.md"),
+            "api/AGENTS.md": STALE,
+            "api/CLAUDE.md": "rules\n",
+          },
+          modes: { "api/AGENTS.md": 0o000 },
+        });
+        expectRun(
+          run("agent-first", ["check"], fx),
+          2,
+          [C3_NOT_LOADED("api/CLAUDE.md"), ...nodeReadErrors("api/AGENTS.md")],
+          cannotRead("api/AGENTS.md").repeat(3),
+        );
+      },
+    );
+
+    it("an empty AGENTS.md takes no precedence over the CLAUDE.md next to it", () => {
+      const fx = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "AGENTS.md": routed("api/AGENTS.md"),
+          "api/AGENTS.md": "",
+          "api/CLAUDE.md": "rules\n",
+        },
+      });
+      expectRun(run("agent-first", ["check"], fx), 0, [C3_NOT_LOADED("api/CLAUDE.md")]);
+    });
+
+    it.skipIf(IS_ROOT)("a listing error encodes its path as the records do", () => {
+      const fx = fixture({
+        git: false,
+        files: { "AGENTS.md": ROOT_AGENTS },
+        dirs: ["lock\ned"],
+        modes: { "lock\ned": 0o000 },
+      });
+      const cannotList =
+        'agent-docs: cannot list the folder "lock\\ned" (EACCES); make it readable and run the check again\n';
+      expectRun(run("agent-first", ["check"], fx), 2, [SCAN_FAILED], cannotList);
+    });
+
+    it.skipIf(IS_ROOT)("a read error encodes its path as the records do", () => {
+      const fx = fixture({
+        ...BASE,
+        files: { ...BASE_FILES, "AGENTS.md": routed('q"a/AGENTS.md'), 'q"a/AGENTS.md': STALE },
+        modes: { 'q"a/AGENTS.md': 0o000 },
+      });
+      const shown = '"q\\"a/AGENTS.md"';
+      expectRun(
+        run("agent-first", ["check"], fx),
+        2,
+        nodeReadErrors(shown),
+        cannotRead(shown).repeat(3),
       );
     });
 

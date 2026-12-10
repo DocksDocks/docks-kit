@@ -235,7 +235,7 @@ export const WEB_SEARCH_TOOL = 'web_search';
 export const SEARCH_TOOLS = new Set(['grep', 'glob', 'find', 'ast_grep']);
 // The `path` of these tools takes a `;`-separated list of paths.
 export const PATH_LIST_TOOLS = new Set(['grep', 'glob', 'ast_grep']);
-// The search tool whose path can list web URLs. omp 19.4.1 to 19.4.5 fetch each page that it searches and cache it in
+// The search tool whose path can list web URLs. omp 19.4.1 and later fetch each page that it searches and cache it in
 // the folder URL_SEARCH_DIR beside the transcript of the session, as `<Bun.hash of rendered:<url> or raw:<url>, in
 // base 36><ext>`, where `<url>` is the final URL of the fetch (materializeReadUrlToFile in
 // packages/coding-agent/src/tools/fetch.ts); the grep result names that file.

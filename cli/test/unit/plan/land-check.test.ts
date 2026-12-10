@@ -155,13 +155,16 @@ const CHECKLIST_ITEMS = [
   "- [x] Code review passed",
 ] as const;
 
+const RUN_HEADING_LINE = `## Plan run: ${NWO}#${PLAN} Land the helpers`;
+const UNDERSCORE_HEADING_LINE = `## Plan run: ${OWNER}/fix_ture#${PLAN} Land the helpers`;
+
 // A pull request body in the run-summary.md shape, with the Checklist `items` and the closing `footer`.
 function summaryBody(
   items: ReadonlyArray<string> = CHECKLIST_ITEMS,
   footer: ReadonlyArray<string> = [`Closes #${PLAN}`, `Closes ${NWO}#2`],
 ): string {
   return [
-    `## Plan run: ${NWO}#${PLAN} Land the helpers`,
+    RUN_HEADING_LINE,
     "",
     `Pull request: ${PR_URL}. Checks: passed. Reviewed head: \`${HEAD}\`.`,
     "",
@@ -1747,6 +1750,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     "asks for a Checklist heading with inline markup",
     (body) => replaceLine(body, "## Checklist", "## *Checklist*"),
     (body) => outsideGrammar(body, "## *Checklist*"),
+  );
+
+  it(
+    "passes gate 3 on a first heading with a repository name with an underscore",
+    () => {
+      const land = landing();
+      setBody(land, replaceLine(summaryBody(), RUN_HEADING_LINE, UNDERSCORE_HEADING_LINE));
+      const result = landCheck(land);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.split("\n")).toContain(gateLines(land)[2][1]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  bodyCase(
+    "asks for a title that ends with # after a repository name with an underscore",
+    (body) => replaceLine(body, RUN_HEADING_LINE, `${UNDERSCORE_HEADING_LINE} #`),
+    (body) => outsideGrammar(body, `${UNDERSCORE_HEADING_LINE} #`),
   );
 
   bodyCase(
