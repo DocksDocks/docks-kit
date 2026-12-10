@@ -94,12 +94,12 @@ export interface EntryStat {
   readonly ino: bigint;
 }
 
-export type LstatOutcome =
+type LstatOutcome =
   | { readonly _tag: "Found"; readonly stat: EntryStat }
   | { readonly _tag: "Missing" }
   | { readonly _tag: "Failed"; readonly reason: string };
 
-export type ReadlinkOutcome =
+type ReadlinkOutcome =
   | { readonly _tag: "Target"; readonly target: string }
   | { readonly _tag: "Failed"; readonly reason: string };
 

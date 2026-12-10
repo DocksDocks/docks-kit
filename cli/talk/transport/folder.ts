@@ -19,7 +19,7 @@ const LINUX_FOLDER_PREFIX = "/tmp/docks-kit-talk-";
 const DARWIN_FOLDER_NAME = "docks-kit-talk";
 
 /** The registry folder could not be chosen. `path` is empty when no path exists yet. */
-export class TalkFolderError extends Schema.TaggedError<
+class TalkFolderError extends Schema.TaggedError<
   TalkFolderError,
   { readonly brand: unique symbol }
 >()("TalkFolderError", {

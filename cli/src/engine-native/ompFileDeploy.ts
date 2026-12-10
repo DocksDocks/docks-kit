@@ -1,12 +1,3 @@
-/**
- * EngineNative omp file deploy: private file modes, whole-file sync, and
- * merged-YAML sync for the agent directory. Split from ompSync.ts; the
- * orchestration still lives there.
- *
- * Each write or copy with its chmod and each directory creation with its
- * chmod is one started mutation (`signalGuard.ts mutationRegion`): neither an
- * interrupt nor a handled signal ends the run between the two calls.
- */
 import { basename } from "node:path";
 import { Effect, FileSystem, type Result } from "effect";
 
@@ -19,14 +10,6 @@ import { mutationRegion } from "./signalGuard";
 
 export type OmpTextPayloadPath = Extract<PayloadPath, `SoT/.omp/${string}`>;
 
-// ------------------------------------------------------------ file modes ----
-
-/**
- * `makeDirectory` and `writeFileString` apply their `mode` only when they
- * create the path, so an existing world-readable directory or file would keep
- * its mode. The explicit chmod reproduces `install -d -m 0700` /
- * `install -m 0600`.
- */
 export const ensureDirectory = Effect.fn("ensureDirectory")(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
   yield* mutationRegion(
@@ -50,8 +33,6 @@ export const backupPrivateFile = Effect.fn("backupPrivateFile")(function* (targe
   yield* mutationRegion(Effect.andThen(fs.copyFile(target, backup), fs.chmod(backup, 0o600)));
 });
 
-// --------------------------------------------------------------- config ----
-
 export const syncWholeFile = Effect.fn("syncWholeFile")(function* (
   ctx: Ctx,
   sourcePath: OmpTextPayloadPath,
@@ -72,18 +53,13 @@ export const syncWholeFile = Effect.fn("syncWholeFile")(function* (
     yield* verbose(alreadyMessage);
     return;
   }
-  // Probe again: another writer can create or remove the file after the comparison probe.
+
   if (yield* pathExists(target)) yield* backupPrivateFile(target);
   yield* writePrivateFile(target, content);
   yield* change(syncedMessage);
   ctx.nextStepTriggers.ompRestart = true;
 });
 
-/**
- * Merges the SoT YAML into the deployed file. Succeeds with true when this
- * call wrote `<target>.bak`, so a later pass on the same file in this sync
- * keeps that pre-sync backup instead of replacing it with the merged bytes.
- */
 export const syncMergedYaml = Effect.fn("syncMergedYaml")(function* (
   ctx: Ctx,
   sourcePath: OmpTextPayloadPath,
@@ -118,7 +94,7 @@ export const syncMergedYaml = Effect.fn("syncMergedYaml")(function* (
   }
 
   yield* backupPrivateFile(target);
-  // replaceFile writes through a symlinked config.yml or models.yml, so the link stays.
+
   yield* replaceFile(target, merged, { mode: 0o600 });
   yield* change(`omp ${name} merged (backup at ${name}.bak)`);
   ctx.nextStepTriggers.ompRestart = true;

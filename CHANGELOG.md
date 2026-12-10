@@ -1,14 +1,50 @@
 # Changelog
 
-## 2026-12-09 - docks-kit 0.34.2: The main session keeps its model after a provider error
+## 2026-12-10 - docks-kit 0.34.4: The skills state each check correctly, and the agent-file check claims precedence only for files that omp can load
 
 ### Changed
 
-- `retry.fallbackChains.default` is empty. After a rate limit, a usage limit, or an outage of the main model, the
-  session retries that model and then reports the error. It no longer moves to GPT-6.2 Sol. The `task` and `vision`
-  chains do not change.
+- The self-review of `plan-manager` ends with its `Self-review` comment. Phase 6 builds and dispatches round 1. Later
+  code-review rounds run the non-writing format check, not a format script that can rewrite files.
+- The `tests` skill says that import-based selectors can miss tests that start the CLI as a subprocess. Name those
+  tests when the selector cannot find them.
+- The test-types reference of `tests` says that `vitest.related: false` only turns off the related-file filter of the
+  Stryker Vitest runner. The runner still selects tests by per-test coverage. A test that drives the code in a child
+  process goes to a runner that applies mutants across the process boundary, or to the isolated fault check.
+- When no trusted result for the exact revision covers a check, `code-review` reports that the check did not run and
+  reviews the changed code for what the check covers by hand.
+- The ablation of `setup` runs its screen in place of the full design when the full design costs too much for the
+  decision. Its Decision section says when the full design is still required.
 
-## 2026-12-08 - docks-kit 0.34.1: The skills route each rule to the first check that can hold it, and reviews start after green checks
+### Fixed
+
+- C3 of `docks-kit agent-docs agent-first check` claims that `AGENTS.md` takes precedence over a `CLAUDE.md` next to it
+  only when both files are readable and `AGENTS.md` is not empty. The check claims that `.claude/CLAUDE.md` can replace
+  `AGENTS.md` only when `.claude/CLAUDE.md` is readable. Its error details on standard error encode each path as its
+  result records do.
+- `docks-kit plan land-check` accepts a repository name with `_` in the first heading of the run summary.
+- The 0.34.1 entry says that plan code reviews start after green checks, and that accessibility assessments follow
+  the check execution rule of `code-review`. The 0.34.2 entry names the manager that owns the omp install. The 0.33.35
+  entry says that `edit` and `review-inputs --kind plan` check the strict plan reading of a body whose Goal closes
+  another issue.
+
+## 2026-12-09 - docks-kit 0.34.3: The kit verifies omp 19.4.10
+
+### Changed
+
+- The omp floor and verified pin move from 19.4.9 to 19.4.10. `docks-kit toolchain check` now reports an omp older than
+  19.4.10 as below the floor. To upgrade, run `omp update`, or use the manager that owns the install, such as Tern.
+
+## 2026-12-08 - docks-kit 0.34.2: The kit verifies omp 19.4.9 and runs on Effect 4.2.1
+
+### Changed
+
+- The omp floor and verified pin move from 19.4.5 to 19.4.9. `docks-kit toolchain check` now reports an omp older than
+  19.4.9 as below the floor. To upgrade, run `omp update`, or use the manager that owns the install, such as Tern.
+- The CLI and the `talk` extension run on Effect 4.2.1.
+- The ci-speed skill cites the type-aware backend lookup of Oxlint 1.97.0.
+
+## 2026-12-08 - docks-kit 0.34.1: The skills route each rule to the first check that can hold it, and plan code reviews start after green checks
 
 ### Changed
 
@@ -22,8 +58,10 @@
   for each defect class that a tool can decide, and its `Repaired` line names that check.
 - The ad hoc `code-review` skill runs local checks only on trusted revisions. For other revisions, it uses trusted CI
   results for the exact revision or leaves checks unrun. Each finding names the check that would catch its class.
-- Accessibility assessments use the existing checks without editing. Enable accessibility lint and axe-core only when
-  the user authorizes changes.
+- Accessibility assessments use the existing checks without editing. They follow the check execution rule of
+  `code-review`: they run checks only on a trusted revision, and otherwise read trusted CI results for that exact
+  revision or report that checks did not run. Enable accessibility lint and axe-core only when the user authorizes
+  changes.
 
 ## 2026-12-08 - docks-kit 0.34.0: Setup audits agent text and replaces two legacy skills
 
@@ -52,14 +90,13 @@
 - Kit skills `claude-md-migration` and `skill-agent-pipeline`. The next sync removes them from the kit plugin.
 - `docks-kit agent-docs bridge-check`.
 
-## 2026-12-08 - docks-kit 0.33.35: Plan edits and plan rounds refuse a gated body that the disposition gate refuses, and plan writes refuse a body above the GitHub limit
+## 2026-12-08 - docks-kit 0.33.35: Plan edits and plan rounds refuse a gated body whose strict plan reading fails, and plan writes refuse a body above the GitHub limit
 
 ### Fixed
 
-- `docks-kit plan edit` refuses a body whose Goal closes another issue when the disposition gate refuses it, with the
-  reason of the gate (`the disposition gate refuses this body: <reason>`), before any write, and
-  `review-inputs --kind plan` refuses such a body before the round. A body that closes no other issue keeps the
-  reading of earlier releases.
+- `docks-kit plan edit` refuses a body whose Goal closes another issue when its strict plan reading fails, with the
+  message `the disposition gate refuses this body: <reason>`, before any write, and `review-inputs --kind plan`
+  refuses such a body before the round. A body that closes no other issue keeps the reading of earlier releases.
 - `new`, `edit`, `status`, and `step` refuse a plan body above 65,536 characters, the GitHub limit of an issue body,
   counted in code points, before any write.
 - `docks-kit sync` from a checkout warns when the `docks-kit` on PATH is older than the skills that it deploys: in the

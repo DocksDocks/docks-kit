@@ -1,9 +1,3 @@
-/**
- * The `docks-kit` root command without its subcommands: the command summary
- * and the two root flags `--fast` and `--ultrafast`, which toggle omp's
- * OpenAI service tier in the deployed config.yml. `main.ts` adds the
- * subcommands; `argv.ts` derives the root flag surface from this value.
- */
 import { Command, Flag } from "effect/cli";
 import { Console, Effect } from "effect";
 
@@ -22,7 +16,6 @@ import {
 import { ompPaths } from "../engine-native/ompPaths";
 import { homeAndFolderLocks } from "../engine-native/syncDispatch";
 
-/** The names of the two root tier flags; parse, early validation, help, and messages use them. */
 const FAST = "fast";
 const ULTRAFAST = "ultrafast";
 
@@ -41,19 +34,14 @@ const ultrafast = Flag.Boolean(ULTRAFAST).pipe(
   Flag.withDefault(false),
 );
 
-/** The two root tier flags, which `argv.ts` checks before Effect runs a global action. */
 export const TIER_FLAGS: ReadonlyArray<string> = [`--${FAST}`, `--${ULTRAFAST}`];
 
-/** The root help usage form of the tier toggles. */
 export const TIER_USAGE = `docks-kit [--${FAST} | --${ULTRAFAST}]`;
 
-/** The refusal of both root tier flags in one run. */
 export const TIER_CONFLICT = `Pass either --${FAST} or --${ULTRAFAST}, not both`;
 
-/** The refusal of a root tier flag with `--wizard`, which would drop the toggle and open a picker. */
 export const TIER_WITH_WIZARD = `--wizard cannot run a root tier toggle; run docks-kit --${FAST} or docks-kit --${ULTRAFAST} directly`;
 
-/** The flag name and the omp slash command of each tier that a toggle turns on. */
 const TIER_MODES: Readonly<
   Record<OpenAiOnTier, { readonly name: string; readonly slash: string }>
 > = {
@@ -79,20 +67,13 @@ const SUMMARY: ReadonlyArray<string> = [
   "Run 'docks-kit --help' for full option listings (also: --wizard, --completions).",
 ];
 
-/**
- * Toggle `tier.openai` to or from `onTier` under the sync lock of `home` and
- * the folder lock of the omp agent folder, with the wait and the held line of
- * a sync. A sync also merges `config.yml` there.
- */
 const toggleTierUnderLocks = Effect.fn("toggleTierUnderLocks")(function* (
   home: string,
   agentDir: string,
   onTier: OpenAiOnTier,
 ) {
   const configPath = p(agentDir, "config.yml");
-  // Check config.yml before any lock. A missing file ends the run before the
-  // lock step can create the agent folder, and a folder that a sync creates
-  // during the home lock wait is never toggled without its folder lock.
+
   yield* requireDeployedConfig(configPath);
   const toggle = yield* Effect.scoped(
     Effect.gen(function* () {
@@ -123,9 +104,7 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
     const home = engineHome(process.env);
     const agentDir = (yield* ompPaths({ home, env: process.env, platform: process.platform }))
       .agentDir;
-    // A refusal leaves config.yml unchanged and exits 2; a held lock, a lock
-    // that cannot be opened, or a failed read or write exits 1, as a sync does.
-    // Each line passes through `printable`: it can quote config.yml or a path.
+
     const fail = (message: string, code: number) => bail(printable(message), code);
     yield* toggleTierUnderLocks(home, agentDir, onTier).pipe(
       Effect.catchTags({

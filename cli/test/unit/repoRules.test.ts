@@ -533,15 +533,11 @@ describe("source boundaries", () => {
  */
 function sectionTable(text: string, title: string): SectionTable | null {
   return JSON.parse(
-    execFileSync(
-      "bun",
-      [
-        "-e",
-        `import { sectionTable } from "./cli/src/agentDocs/routingTable.ts";
-         console.log(JSON.stringify(sectionTable(await Bun.stdin.text(), ${JSON.stringify(title)})));`,
-      ],
-      { input: text, cwd: REPO, encoding: "utf8" },
-    ),
+    execFileSync("bun", [join(import.meta.dirname, "../lib/sectionTableStdin.ts"), title], {
+      input: text,
+      cwd: REPO,
+      encoding: "utf8",
+    }),
   ) as SectionTable | null;
 }
 

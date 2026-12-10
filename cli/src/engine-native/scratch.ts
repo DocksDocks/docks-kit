@@ -1,15 +1,3 @@
-/**
- * Agent temporary directories. `createScratchDir` makes a private directory
- * under the kit scratch root. `removeTemporaryPath` removes a path only when it
- * is strictly inside an allowed root and no other user can change a directory
- * on its path, so a deny-listed `rm -r` is never needed for cleanup and the
- * home directory and `/` can never be the target.
- *
- * The checks and the folder writes go through the Effect `FileSystem`. The
- * real path and the removal keep `node:fs` `realpathSync` and `rmSync`:
- * `FileSystem.realPath` uses the native real path on Windows, and
- * `FileSystem.remove` of Bun 1.4.5 reports `EPERM` as `EFAULT`.
- */
 import { realpathSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { Effect, FileSystem, Option, Schema } from "effect";
@@ -21,14 +9,12 @@ import { nodeError } from "./fileText";
 
 export const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-/** A scratch label that does not match `LABEL_PATTERN`; `message` names the pattern. */
-export class ScratchLabelInvalid extends Schema.TaggedError<
+class ScratchLabelInvalid extends Schema.TaggedError<
   ScratchLabelInvalid,
   { readonly brand: unique symbol }
 >()("ScratchLabelInvalid", { message: Schema.String }) {}
 
-/** A `node:fs` call of this module failed; `message` is the message of the Node error, which `cause` keeps. */
-export class ScratchOperationFailed extends Schema.TaggedError<
+class ScratchOperationFailed extends Schema.TaggedError<
   ScratchOperationFailed,
   { readonly brand: unique symbol }
 >()("ScratchOperationFailed", {
@@ -36,14 +22,12 @@ export class ScratchOperationFailed extends Schema.TaggedError<
   cause: Schema.Defect(),
 }) {}
 
-/** Run the `node:fs` call `run`; a throw fails with `ScratchOperationFailed`. */
 const nodeFs = <A>(run: () => A) =>
   Effect.try({
     try: run,
     catch: (cause) => new ScratchOperationFailed({ message: errorMessage(cause), cause }),
   });
 
-/** The message of a failure of this module: the message of its Node error. */
 const failureMessage = (error: PlatformError | ScratchOperationFailed): string =>
   error._tag === "PlatformError" ? errorMessage(nodeError(error)) : error.message;
 
@@ -51,20 +35,14 @@ export function kitCacheDir(home: string): string {
   return p(home, ".cache", "docks-kit");
 }
 
-/** The `kitLock.ts` lock that `docks-kit tidy --apply` holds while it plans and applies. */
 export function tidyApplyLockPath(home: string): string {
   return join(kitCacheDir(home), "tidy-lock.db");
 }
 
-/** The `kitLock.ts` lock that `docks-kit sync` and `docks-kit model` hold while they write. */
 export function syncLockPath(home: string): string {
   return join(kitCacheDir(home), "sync-lock.db");
 }
 
-/**
- * The `kitLock.ts` lock inside an omp folder that a sync
- * writes. Syncs of different homes that share the folder all take it.
- */
 export function folderSyncLockPath(folder: string): string {
   return join(folder, ".docks-kit-sync-lock.db");
 }
@@ -73,7 +51,6 @@ export function scratchRoot(home: string): string {
   return p(kitCacheDir(home), "scratch");
 }
 
-/** Make a private folder `<root>/<label>-<random>` with mode 0700 and give its real path. */
 export const createScratchDir = Effect.fnUntraced(function* (root: string, label: string) {
   if (!LABEL_PATTERN.test(label)) {
     return yield* new ScratchLabelInvalid({
@@ -88,14 +65,12 @@ export const createScratchDir = Effect.fnUntraced(function* (root: string, label
   return yield* nodeFs(() => realpathSync(directory));
 });
 
-/** True when `child` is `parent` itself or lies below it. */
 export function isSameOrInside(parent: string, child: string): boolean {
   const path = relative(parent, child);
   return path === "" || (!path.startsWith("..") && !isAbsolute(path));
 }
 
-/** True when `child` lies strictly below `parent`. */
-export function isStrictlyInside(parent: string, child: string): boolean {
+function isStrictlyInside(parent: string, child: string): boolean {
   const path = relative(parent, child);
   return path !== "" && !path.startsWith("..") && !isAbsolute(path);
 }
@@ -106,18 +81,10 @@ const realpathOrUndefined = (path: string) =>
 const STICKY = 0o1000;
 const GROUP_OR_OTHER_WRITE = 0o022;
 
-/** The user and root may own a directory on a trusted path. */
 function isTrustedOwner(uid: Option.Option<number>, user: number): boolean {
   return Option.isSome(uid) && (uid.value === user || uid.value === 0);
 }
 
-/**
- * The first directory from the filesystem root down to the parent of `path`
- * that another user can change, or `undefined`. The user or root must own each
- * directory, and group and others must not write it, except a sticky directory
- * whose next entry on the path the user or root owns: POSIX lets only that
- * entry's owner, the directory owner, or root rename such an entry.
- */
 const untrustedParent = Effect.fnUntraced(function* (path: string, user: number) {
   const fs = yield* FileSystem.FileSystem;
   const chain = [path];
@@ -138,11 +105,6 @@ const untrustedParent = Effect.fnUntraced(function* (path: string, user: number)
   return undefined;
 });
 
-/**
- * True when no other user can replace or change `root`: its path is trusted,
- * the user or root owns it, and others cannot write it unless it is sticky.
- * Windows has no POSIX owner bits, so every root passes there.
- */
 const isTrustedRoot = Effect.fnUntraced(function* (root: string) {
   if (process.getuid === undefined) return true;
   const user = process.getuid();
@@ -174,10 +136,6 @@ export const allowedRemovalRoots = Effect.fnUntraced(function* (input: {
   return allowed;
 });
 
-/**
- * The root from which `removeTemporaryPath` removes `target`: undefined when `roots` holds `target` itself, else the
- * first root of `roots` that strictly holds it, or undefined when none does.
- */
 export function removalRootOf(target: string, roots: ReadonlyArray<string>): string | undefined {
   return roots.includes(target)
     ? undefined
@@ -188,16 +146,6 @@ export type RemovalOutcome =
   | { readonly kind: "removed"; readonly path: string }
   | { readonly kind: "refused"; readonly path: string; readonly reason: string };
 
-/**
- * Remove `operand` when every check passes, in this order: it exists, it is
- * not a symbolic link (also with trailing separators), its real path is
- * strictly inside one root and is no root itself, it does not contain the home
- * directory, the current user owns it, no other user can change a directory on
- * its path, and it is on the same filesystem as its root. The first failed
- * check refuses and deletes nothing; a failed operation refuses with the
- * message of its Node error. The removal is one step that an interrupt does
- * not split.
- */
 export const removeTemporaryPath = Effect.fnUntraced(function* (
   operand: string,
   roots: ReadonlyArray<string>,
@@ -205,7 +153,7 @@ export const removeTemporaryPath = Effect.fnUntraced(function* (
 ) {
   const refuse = (reason: string): RemovalOutcome => ({ kind: "refused", path: operand, reason });
   const fs = yield* FileSystem.FileSystem;
-  // `lstat` of `link/` follows the link, so check the entry without trailing separators.
+
   const trailing = process.platform === "win32" ? /[\\/]+$/ : /\/+$/;
   const entry = operand.replace(trailing, "") || operand;
   const linked = yield* fs.lstat(entry).pipe(

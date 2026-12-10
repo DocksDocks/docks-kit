@@ -119,7 +119,7 @@ class TalkHandshakeFailed extends Schema.TaggedError<
   reason: Schema.String,
 }) {}
 
-export interface RegistrationStatus {
+interface RegistrationStatus {
   readonly instanceId: string;
   readonly sessionId: string;
   readonly fileName: string;

@@ -1,14 +1,3 @@
-/**
- * EngineNative sync retired-entry pruning. `ompYaml.ts mergeOmpConfig` and
- * `mergeOmpModels` are additive: their `mergeMappings, deployed-key retention
- * loop` returns every deployed key absent from the SoT to the merged result,
- * and `mergeBashPatterns` keeps a deployed rule the SoT stops shipping as a user
- * rule. Removing a key or rule from `SoT/.omp/config.yml` or
- * `SoT/.omp/models.yml` therefore never removes it from the deployed file. This
- * pass force-prunes an inventory of retired kit-owned keys and rules on every
- * sync, without `--reconcile`. Message strings and prune semantics are part of
- * the contract.
- */
 import { isDeepStrictEqual } from "node:util";
 import { Effect } from "effect";
 import { isMap, isScalar, isSeq, parseDocument, type YAMLMap } from "yaml";
@@ -19,37 +8,8 @@ import type { Ctx } from "./index";
 import { backupPrivateFile } from "./ompFileDeploy";
 import { bashPatternKey, bashRuleKey, yamlText } from "./ompYaml";
 
-/** A retired leaf value: a scalar, or a sequence the kit shipped as one value. */
 type RetiredValue = string | number | boolean | ReadonlyArray<string>;
 
-/**
- * Keys the kit used to deploy, each paired with the exact value it deployed. A
- * key is pruned only while the deployed value still equals that value, so a
- * user who changed the setting keeps it. A key listed twice shipped both
- * values at different times.
- *
- * Most recorded values equal omp's current default, so pruning them changes no
- * behavior today and lets a later upstream default change take effect. These
- * entries differ from the default, and pruning them is intended:
- * - `retry.usageAwareFallback: true` restores omp's default `false`, which
- *   removes the coding-plan reserve prompt.
- * - `advisor.enabled: true` and `advisor.syncBacklog: "1"` (defaults `false`
- *   and `"off"`), `modelRoles.advisor`, and the empty
- *   `retry.fallbackChains.advisor` chain: the owner removed the advisor. omp
- *   keeps it off, and an `/advisor on` session runs on the `slow` role.
- * - `codexResets.autoRedeem: "no"`: omp migrates this legacy key in memory to
- *   `autoRedeem5h` and `autoRedeemWeekly`, which the SoT now declares with the
- *   same value.
- * - `compaction.thresholdTokens: 231200`: an old fixed compaction trigger.
- *   Pruning it restores omp's reserve-based default `-1`.
- * - The 18 entries from `task.maxConcurrency` to `github.enabled`: overrides
- *   that the owner returned to the omp 19.0.0 defaults. Pruning one restores
- *   the omp default, for example `task.maxEffort` `max` instead of `xhigh`.
- *
- * `task.maxRecursionDepth: 2` is not listed. The kit shipped it until 0.22.22,
- * when it equaled the omp default. omp 19.4 lowered the default to 1, so a
- * deployed 2 now allows nested delegation, and sync keeps it.
- */
 export const OMP_RETIRED_VALUES: ReadonlyArray<readonly [string, RetiredValue]> = [
   ["symbolPreset", "unicode"],
   ["theme.dark", "titanium"],
@@ -113,28 +73,8 @@ export const OMP_RETIRED_VALUES: ReadonlyArray<readonly [string, RetiredValue]> 
   ["github.enabled", true],
 ];
 
-/**
- * Keys retired outright and pruned at any value, because the key itself no
- * longer means anything. omp migrates `providers.webSearchOrder` in memory into
- * `modelRoles.web` plus `retry.fallbackChains.web` and then drops it, but never
- * writes that expansion back to the file.
- */
 export const OMP_RETIRED_KEYS: ReadonlyArray<string> = ["providers.webSearchOrder"];
 
-/**
- * models.yml blocks the kit used to deploy, each with the exact value it
- * deployed. A block is pruned only while the deployed block still equals that
- * value, so a user edit survives.
- *
- * `claude-opus-5-5` carried limits, ladder, and prices while the shared catalog
- * served the id as an empty stub. The catalog now publishes the same limits,
- * prices, and ladder. The block's `defaultLevel: high` applied only to a bare
- * selector, and every kit selector names its level.
- *
- * `gpt-6-astra` carried the kit's worked ladder override while the `astra`
- * role ran GPT-6 Astra. The role moved to GPT-6.2 Astra, and the override
- * moved with it to the `gpt-6.2-astra` key, so no role uses this block.
- */
 const OMP_RETIRED_MODEL_BLOCKS: ReadonlyArray<readonly [string, unknown]> = [
   [
     "providers.anthropic.modelOverrides.claude-opus-5-5",
@@ -164,23 +104,14 @@ const OMP_RETIRED_MODEL_BLOCKS: ReadonlyArray<readonly [string, unknown]> = [
   ],
 ];
 
-/** Each two-letter short-option cluster with a first letter from `first` and a second from `second`. */
 function shortClusters(first: string, second: string): Array<string> {
   return [...first].flatMap((a) => [...second].map((b) => `-${a}${b}`));
 }
 
-/** The rule pair that matches `option` as the first word after `command`, or after any later word. */
 function optionRules(command: string, options: ReadonlyArray<string>): Array<string> {
   return options.flatMap((option) => [`${command} ${option}*`, `${command} * ${option}*`]);
 }
 
-/**
- * The 492 prompt rules the kit shipped through 0.22.7: history-destroying git,
- * each `git push` spelling that could force, and each git command that skips
- * the repository's hooks. The letter sets are the no-argument short options of
- * `git push`, `git commit`, and `git am`; a cluster that starts with `-n` (or
- * `-f` for `git push`) was covered by the single-option rule.
- */
 const RETIRED_PROMPT_MATCHES: ReadonlyArray<string> = [
   "git clean",
   "git clean *",
@@ -195,23 +126,6 @@ const RETIRED_PROMPT_MATCHES: ReadonlyArray<string> = [
   "*GIT_CONFIG_COUNT*",
 ];
 
-/**
- * `bash.patterns` rules the kit used to deploy, each with the exact match and
- * approval it deployed. A deployed rule is pruned only while it equals one of
- * these under the merge's rule normalization, so a user rule with another match
- * or approval survives.
- *
- * The kit prompted before every file removal: rm and its wrappers, find
- * -delete, git rm, git worktree remove, and gio trash. The three `-- *` allows
- * existed only to skip those prompts.
- *
- * The kit also prompted before a `git push` word that starts with `$` or a
- * backtick. It now denies a `$` or a backtick anywhere after `git push`, so
- * the old prompt copies would otherwise stay behind as user prompts.
- *
- * Since 0.22.8 the kit ships no prompt rule at all, because a subagent rejects
- * every prompt; `RETIRED_PROMPT_MATCHES` lists the rest.
- */
 const OMP_RETIRED_BASH_RULES: ReadonlyArray<{
   readonly match: string;
   readonly approval: "allow" | "prompt";
@@ -262,7 +176,6 @@ const OMP_RETIRED_BASH_RULES: ReadonlyArray<{
   ...RETIRED_PROMPT_MATCHES.map((match) => ({ match, approval: "prompt" as const })),
 ];
 
-/** Normalized rule key to the name a prune message reports. */
 const OMP_RETIRED_BASH_KEYS: ReadonlyMap<string, string> = new Map(
   OMP_RETIRED_BASH_RULES.map(({ match, approval }) => [
     bashRuleKey(match, approval),
@@ -272,7 +185,6 @@ const OMP_RETIRED_BASH_KEYS: ReadonlyMap<string, string> = new Map(
 
 type RetiredEntry = readonly [string, (node: unknown) => boolean];
 
-/** Removes retired content from a deployed root mapping and names each removal. */
 type Pruner = (root: YAMLMap) => Array<string>;
 
 function indexOfKey(mapping: YAMLMap, key: string): number {
@@ -283,12 +195,6 @@ function indexOfKey(mapping: YAMLMap, key: string): number {
   });
 }
 
-/**
- * Deletes `segments` when `matches` accepts the leaf value, then removes every
- * ancestor mapping the deletion left empty. An ancestor holding another key
- * survives, so `task` keeps its reviewer overrides while `tui` disappears once
- * both of its keys are gone.
- */
 function deletePath(
   root: YAMLMap,
   segments: ReadonlyArray<string>,
@@ -311,10 +217,6 @@ function deletePath(
   const leafPair = cursor.items[leafIndex];
   if (leafPair === undefined || !matches(leafPair.value)) return false;
 
-  // `commentBefore` can hold several blocks separated by a blank line. Only the
-  // final block sits against this key; anything above it is a file or section
-  // header that happens to precede the key, so it survives the removal instead
-  // of leaving with it.
   const leafKey: unknown = leafPair.key;
   const priorComment =
     isScalar(leafKey) && typeof leafKey.commentBefore === "string"
@@ -329,8 +231,6 @@ function deletePath(
           ? `${priorComment}\n\n${heir.commentBefore}`
           : priorComment;
     } else {
-      // The key was last in its mapping, so there is no later key to carry the
-      // header. A trailing mapping comment keeps the text in the file.
       cursor.comment =
         typeof cursor.comment === "string" ? `${cursor.comment}\n${priorComment}` : priorComment;
     }
@@ -348,7 +248,6 @@ function deletePath(
   return true;
 }
 
-/** Pruner that deletes each matching retired key path. */
 function retiredKeys(entries: ReadonlyArray<RetiredEntry>): Pruner {
   return (root) => {
     const pruned: Array<string> = [];
@@ -359,7 +258,6 @@ function retiredKeys(entries: ReadonlyArray<RetiredEntry>): Pruner {
   };
 }
 
-/** Deletes each retired kit rule from the deployed `bash.patterns` sequence. */
 const retiredBashRules: Pruner = (root) => {
   const bash: unknown = root.get("bash");
   const patterns: unknown = isMap(bash) ? bash.get("patterns") : undefined;
@@ -375,13 +273,6 @@ const retiredBashRules: Pruner = (root) => {
   return pruned;
 };
 
-/**
- * Applies each pruner to one deployed omp YAML file and succeeds with the
- * number of pruned entries. `alreadyBackedUp` is true when the merge of this
- * sync already wrote `<file>.bak`; a second backup would replace those
- * pre-sync bytes with the merged bytes. A pruned document that the YAML
- * library cannot write fails with `OmpYamlInvalid`.
- */
 const pruneRetired = Effect.fnUntraced(function* (
   ctx: Ctx,
   file: string,
@@ -413,7 +304,7 @@ const pruneRetired = Effect.fnUntraced(function* (
   }
   if (!alreadyBackedUp) yield* backupPrivateFile(file);
   const text = yield* Effect.fromResult(yamlText(doc));
-  // replaceFile writes through a symlinked file, so the link stays.
+
   yield* replaceFile(file, text, { mode: 0o600 });
   const backupNote = alreadyBackedUp ? "" : ` (backup at ${label}.bak)`;
   yield* change(
@@ -422,7 +313,6 @@ const pruneRetired = Effect.fnUntraced(function* (
   return pruned.length;
 });
 
-/** Prunes retired kit-owned keys and bash rules from a deployed omp config.yml; succeeds with the count. */
 export function syncOmpRemovals(ctx: Ctx, configFile: string, alreadyBackedUp: boolean) {
   return pruneRetired(
     ctx,
@@ -444,7 +334,6 @@ export function syncOmpRemovals(ctx: Ctx, configFile: string, alreadyBackedUp: b
   );
 }
 
-/** Prunes retired kit-owned blocks from a deployed omp models.yml; succeeds with the count. */
 export function syncOmpModelRemovals(ctx: Ctx, modelsFile: string, alreadyBackedUp: boolean) {
   return pruneRetired(
     ctx,

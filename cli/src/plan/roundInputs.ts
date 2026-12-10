@@ -1,15 +1,7 @@
-/**
- * `docks-kit plan review-inputs` (contract, Review loop item 1): the inputs of a plan-review or code-review round in a
- * folder of the review folder that the SHA-256 of its record names. Plan rounds get the export, its blob and local ref,
- * and the plan diff from round k-1; code rounds get the full, focus, and delta patches of the commits that the manager
- * gives, the plan copy, the plan diff from the export of the latest plan pass, and the digests of the base-instructions
- * folder. Both get the review blocks of round k-1. It
- * fetches nothing, and every git call reads objects with lazy fetches turned off.
- */
 import { Effect } from "effect";
 
 import { argumentBytes } from "./bytes";
-import { gatedBodyRefusal, goalClosures, planRoundReceipt, strictPlan } from "./dispositions";
+import { gatedBodyReason, planRoundReceipt } from "./dispositions";
 import { refusal, requireGit } from "./gateGit";
 import { pinRepository, type PinnedIssue } from "./github";
 import { printLine, writeOut } from "./output";
@@ -17,7 +9,6 @@ import {
   contractVersion,
   parseIssueNumber,
   parseOptions,
-  parsePlan,
   parseRepoTarget,
   ROUND_NUMBER,
   type RepoTarget,
@@ -53,11 +44,9 @@ const OPTIONS: ReadonlySet<string> = new Set([
   "--instructions",
 ]);
 
-/** Print a line that holds a path as one character per byte with the bytes of that path, as `export` does. */
 const printBytes = (line: string): Effect.Effect<void> =>
   writeOut(Buffer.from(`${line}\n`, "latin1"));
 
-/** The parsed arguments of `review-inputs`, with the file option as bytes. */
 interface InputsArguments {
   readonly number: number;
   readonly target: RepoTarget;
@@ -113,10 +102,6 @@ function inputsArguments(
   };
 }
 
-/**
- * The output of a plan round: the inputs folder `folder` (one character per byte), its export with the blob and the
- * local ref, its delta patch, and its previous review blocks. Each path keeps its bytes.
- */
 export const printPlanInputs = Effect.fn("plan.roundInputs.printPlanInputs")(function* (
   folder: string,
   exported: { readonly blob: string; readonly ref: string },
@@ -133,7 +118,6 @@ export const printPlanInputs = Effect.fn("plan.roundInputs.printPlanInputs")(fun
   yield* printBytes(previous ? `previous ${folder}/previous.md` : "previous: none");
 });
 
-/** The plan round: the export, its blob and local ref, and the plan diff from round k-1. */
 const planInputs = Effect.fn("plan.roundInputs.planInputs")(function* (
   options: InputsArguments,
   read: PinnedIssue,
@@ -141,32 +125,21 @@ const planInputs = Effect.fn("plan.roundInputs.planInputs")(function* (
 ) {
   const git = roundGit(PREFIX);
   const { number, round } = options;
-  // A gated body that the disposition gate refuses gets no round: the round would pass a body that `record` and
-  // `dispositions` refuse later (#460). A body whose sections or closing references cannot be read names no closure
-  // that the gate could read, so it keeps its round.
-  const strict = yield* Effect.result(
-    attempt(() => strictPlan(read.facts.body, `plan #${number}`)),
+
+  const { owner, name } = options.target;
+  const gated = yield* gatedBodyReason(
+    read.facts.body,
+    `plan #${number}`,
+    number,
+    `${owner}/${name}`,
   );
-  if (strict._tag === "Failure") {
-    const { owner, name } = options.target;
-    const closures = yield* Effect.result(
-      attempt(() =>
-        goalClosures(
-          parsePlan(read.facts.body).sections.get("Goal") ?? "",
-          number,
-          `${owner}/${name}`,
-        ),
-      ),
-    );
-    if (closures._tag === "Success" && closures.success.length > 0)
-      return yield* refusal(gatedBodyRefusal(strict.failure.message), PREFIX);
-  }
+  if (gated !== undefined) return yield* refusal(gated, PREFIX);
   const exported = Buffer.from(read.facts.body, "utf8");
   const oid = (yield* git(["hash-object", "--no-filters", "-w", "--stdin"], {
     input: exported,
   })).stdout.trim();
   if (!OBJECT_ID.test(oid)) return yield* refusal("git hash-object printed no blob ID", PREFIX);
-  // The local ref keeps the blob from garbage collection; no rule reads it.
+
   const ref = `refs/docks-review/plan-${number}-plan-round-${round}`;
   const kept = yield* git(["rev-parse", "--verify", "--quiet", ref], { accepted: [0, 1] });
   if (kept.stdout.trim() !== oid) yield* git(["update-ref", ref, oid]);
@@ -205,7 +178,6 @@ const planInputs = Effect.fn("plan.roundInputs.planInputs")(function* (
   yield* printPlanInputs(folder, { blob: oid, ref }, delta?.lines, previous !== undefined);
 });
 
-/** The output lines of the plan diff of a code round in the inputs folder `folder` (one character per byte). */
 function planDiffLines(folder: string, planDiff: PlanDiff): Array<string> {
   switch (planDiff.kind) {
     case "noPass":
@@ -225,7 +197,6 @@ function planDiffLines(folder: string, planDiff: PlanDiff): Array<string> {
   }
 }
 
-/** The code round: the checks of the commits, the checkout, and the trees, then the patches and the folder digests. */
 const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
   options: InputsArguments,
   read: PinnedIssue,
@@ -263,7 +234,7 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
     prior !== undefined && reviewed !== undefined
       ? { name: "previous.md", bytes: Buffer.from(reviewPart(prior.body), "utf8") }
       : undefined;
-  // The plan diff from the export of the latest plan pass to the plan copy (contract, Code-review rounds).
+
   const copy = Buffer.from(read.facts.body, "utf8");
   const pass = yield* attempt(() => latestPlanPass(commentSource(read)));
   const planDiff = yield* codePlanDiff(PREFIX, pass, copy);
@@ -313,17 +284,10 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
     );
 });
 
-/**
- * `review-inputs <n> --repo <host>/<owner>/<repo> --kind plan --round <k>` and `review-inputs <n> --repo
- * <host>/<owner>/<repo> --kind code --round <k> --head <sha> --base <sha> [--prev <sha>] --instructions <folder>`.
- * Prints the inputs folder and its files; a refusal prints `review-inputs: refused: <reason>` and creates no review
- * input.
- */
 export const reviewInputs = Effect.fn("plan.review-inputs")(function* (
   args: ReadonlyArray<string>,
 ) {
   const run = Effect.gen(function* () {
-    // Every child, each GitHub read included, ends at the deadline; a read that times out refuses.
     yield* (yield* PlanProcess).setDeadline(yield* roundChildDeadline);
     const recovered = yield* argumentBytes(args);
     if (!recovered.ok) return yield* refusal(recovered.cause, PREFIX);

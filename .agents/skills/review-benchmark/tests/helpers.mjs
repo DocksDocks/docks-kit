@@ -24,8 +24,8 @@ export const KIT_ROOT = 'SoT/.omp/plugin';
 // BUN_DRIVER, which calls one export of a script.
 const BUN_DRIVER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'bun-driver.mjs');
 // BUN_DRIVER prints the result and the error of the call on lines that start with these marks.
-export const DRIVER_RESULT = 'bun-driver result: ';
-export const DRIVER_ERROR = 'bun-driver error: ';
+const DRIVER_RESULT = 'bun-driver result: ';
+const DRIVER_ERROR = 'bun-driver error: ';
 
 // Calls the export `name` of the script `script` (a file name in SCRIPTS_DIR) with `args` (JSON values) in a Bun child
 // process with the environment `env`. It gives the result and the console.log lines of the call, and throws an error
@@ -407,7 +407,7 @@ export const CONFIGS = {
 // The fixer setting that `prepare.mjs agents` writes by default.
 export const FIXER_SETTING = { model: MODEL, effort: 'high', tier: 'priority' };
 // The manager setting that `prepare.mjs agents` writes by default: the fixer setting. `case` records it in each run.
-export const MANAGER_SETTING = FIXER_SETTING;
+export const MANAGER_SETTING = { ...FIXER_SETTING };
 // One reviewer entry of meta.json, as `score.mjs transcripts` writes it for a reviewer that used its configuration
 // with the verified omp release.
 export const provenCost = (config, seconds, tokens, facts = {}) => ({
@@ -433,7 +433,7 @@ export const isoAt = (second) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).to
 export const sessionRecord = (fields = {}) => ({ type: 'session', version: 3, timestamp: isoAt(0), ...fields });
 // The usage of an assistant message: omp 19 writes each token field (omp.mjs TOKEN_FIELDS), so a field that `usage`
 // leaves out is 0.
-export const fullUsage = (usage) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, ...usage });
+const fullUsage = (usage) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, ...usage });
 export const assistantLine = (second, provider, model, serviceTier, usage) => ({
   type: 'message',
   timestamp: isoAt(second),
@@ -649,7 +649,7 @@ export function judgedRound(round, answers) {
   return { findings, judgments };
 }
 export const LOOP_R1 = 'code-7/C1-low/run-1/round-1/full';
-export const syncLine = (values, n) => `export const v${n} = ${values[n] ?? n};\n`;
+const syncLine = (values, n) => `export const v${n} = ${values[n] ?? n};\n`;
 export const syncFile = (values) => Array.from({ length: 12 }, (_, index) => syncLine(values, index + 1)).join('');
 // src/sync.mjs at the case head: v5 carries the known defect D1, and v7 the known defect D2.
 export const SYNC_HEAD = syncFile({ 5: 0, 7: 0 });
@@ -944,7 +944,7 @@ export const SCOPE_WS = '/work/ws';
 export const SCOPE_CASE = `${SCOPE_WS}/code-7`;
 export const reads = (...paths) => paths.map((target) => ({ name: 'read', path: target }));
 // The part of a rendered reviewer agent that names the skill of its plugin root.
-export const agentText = (root) =>
+const agentText = (root) =>
   `# Code Reviewer\n\nLoad and follow the \`code-reviewer\` skill at\n\`${root}/skills/code-reviewer/SKILL.md\`.\n` +
   `Name each further file of the skill as \`${root}/skills/code-reviewer/<path>\`.\n`;
 // A transcript of one agent that runs in the live checkout at the `low` configuration. Its last assistant message
@@ -987,7 +987,7 @@ export function toolTranscript(caseDir, seconds, calls, agent = 'review-bench-ca
     ...toolResults,
   ]);
 }
-// The file name without extension that omp 19.4.1 and 19.4.5 give the page that a grep of a web URL caches in the
+// The file name without extension that omp 19.4.1 and later give the page that a grep of a web URL caches in the
 // `url-search/` folder of its session (materializeReadUrlToFile in packages/coding-agent/src/tools/fetch.ts): the
 // `Bun.hash` of each key, `rendered:<url>` or `raw:<url>`, in base 36. Vitest runs on Node, so a Bun child hashes.
 export function urlSearchNames(keys) {
@@ -1062,7 +1062,7 @@ export const agentsOptions = ({ root, project }) => ({
   project,
 });
 export const POLICY_ARMS = { B0: 'full', B1: 'panel-delta', B3: 'panel-delta', C1: 'full-delta', C3: 'panel-delta' };
-export const POLICY_FIXER = { model: MODEL, effort: 'high', tier: 'priority' };
+const POLICY_FIXER = { model: MODEL, effort: 'high', tier: 'priority' };
 // The block of a round-1 reviewer of a policy loop: the full reviewer and the correctness lens find the known defect
 // D1, and the other lenses pass.
 export function policyBlock(reviewer) {

@@ -259,7 +259,7 @@ export interface FixtureTeardown {
 }
 
 /** One end that the folder of a fixture waits for, with the name that a failure reports. */
-export interface FixtureEnd {
+interface FixtureEnd {
   readonly what: string;
   readonly ended: () => boolean;
 }
@@ -558,7 +558,7 @@ export function ompStubBody(
 ): string {
   const stores = { "": npm, ...profiles };
   return `if (args[0] === "--version") {
-  console.log("omp/19.4.5")
+  console.log("omp/19.4.10")
 } else if (args[0] === "plugin" && args[1] === "list") {
   const stores = ${JSON.stringify(stores)}
   const profile = process.env["OMP_PROFILE"] ?? process.env["PI_PROFILE"] ?? ""

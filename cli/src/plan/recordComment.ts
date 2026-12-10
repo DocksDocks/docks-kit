@@ -1,9 +1,3 @@
-/**
- * `docks-kit plan record` (contract, Disposition gate): the record comment of a pass of a gated plan. It reads the plan
- * with the pinned credential, takes the reviewed export of the latest plan pass from the object store, builds the
- * record with the readers of the disposition gate (`passRecord`), and posts it once as `round-comment` posts. It
- * prints refused (exit 1), the record (`--print`), posted (exit 0), or unknown (exit 3).
- */
 import { Effect } from "effect";
 
 import { argumentBytes } from "./bytes";
@@ -44,7 +38,6 @@ const PRINT = "--print";
 
 const refused = (reason: string) => refusal(reason, PREFIX);
 
-/** The parsed arguments of `record`; the record file is bytes, one character per byte. */
 interface RecordArguments {
   readonly number: number;
   readonly target: RepoTarget;
@@ -60,7 +53,7 @@ function recordArguments(
 ): RecordArguments {
   const [issue, ...flags] = args;
   const number = parseIssueNumber(issue);
-  // `--print` is the one bare flag; the other options are pairs, read with their bytes at the same positions.
+
   const kept = flags.flatMap((flag, index) => (flag === PRINT ? [] : [index]));
   const prints = flags.length - kept.length;
   if (prints > 1) return fail(`invalid option: ${PRINT}`);
@@ -89,11 +82,6 @@ function recordArguments(
   };
 }
 
-/**
- * The record of the pass of `options` on the pinned read `read`: the sole-assignee check, the reviewed export of the
- * latest plan pass from the object store, the gated Goal, the record that `passRecord` builds, and the check of the
- * record file. Returns the record and its comment body.
- */
 const buildRecord = Effect.fn("plan.record.buildRecord")(function* (
   options: RecordArguments,
   read: PinnedIssue,
@@ -131,14 +119,8 @@ const buildRecord = Effect.fn("plan.record.buildRecord")(function* (
   return { built, body: `${built.lines.join("\n")}\n` };
 });
 
-/**
- * `record <n> --repo <host>/<owner>/<repo> --phase <plan|code> --round <k> [--file <record>] [--print]`: build the record
- * of the pass of round `<k>`, refuse a record file or a posted record that differs from it, and print it (`--print`) or
- * post it once. Prints `record: posted ...`, a refusal, or exits 3 with `record: unknown: ...`.
- */
 export const recordComment = Effect.fn("plan.record")(function* (args: ReadonlyArray<string>) {
   const run = Effect.gen(function* () {
-    // Every child, each GitHub read and the post included, ends at the deadline.
     yield* (yield* PlanProcess).setDeadline(yield* roundChildDeadline);
     const recovered = yield* argumentBytes(args);
     if (!recovered.ok) return yield* refused(recovered.cause);
@@ -153,7 +135,7 @@ export const recordComment = Effect.fn("plan.record")(function* (args: ReadonlyA
       );
       return yield* writeOut(body);
     }
-    // The publication window opens at the end of the authorizing read, as for `round-comment`.
+
     const { read, ended } = yield* readAuthorizingRoundIssue(pinned, number, PREFIX, false);
     const { built, body } = yield* buildRecord(options, read);
     const posted = (id: string) =>

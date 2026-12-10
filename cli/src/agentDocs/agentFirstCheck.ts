@@ -1,47 +1,3 @@
-/**
- * `docks-kit agent-docs agent-first detect | check | convert-agent <path>`: detect the agent-doc state of a
- * repository (Step 0 of agent-first-setup), run the agent-first check C1 to C10 (Step 3), and convert one Claude Code
- * agent file to the omp form (the .claude cleanup of Step 2a). Each command reads only; none writes a file. The
- * meaning of each line and the reaction to it live in the SKILL.md of agent-first-setup. Run it from any folder inside
- * the repository, or from the folder to check outside git.
- *
- * Every command but convert-agent first scans the disk for legacy context (see `legacyContext`), before any other
- * reader, so that no reader reads through a legacy link. A scan that fails prints only
- * `ERROR legacy scan: file listing failed (see the message above); no other check ran`.
- *
- * Output lines:
- *   detect  the repository root (the current folder outside git). When the scan found a legacy link, then only one
- *           `legacy: <path>` line for each legacy context file, one `legacy link: <path> -> <target>` line, the target
- *           as read, for each `.claude` symlink and each `skills` or `agents` symlink in a `.claude` folder, at any
- *           depth, and one `personal: <path>` line for each CLAUDE.local.md; no other reader runs. Otherwise
- *           `root AGENTS.md: present|missing`, `.agents/skills: present|missing`; the legacy `.claude` lines (see
- *           `legacyClaudeLines`); the `legacy:` lines, each CLAUDE.md and .claude/CLAUDE.md on disk, ignored or not,
- *           in any ASCII letter case and as spelled on disk; the `personal:` lines; one `node: <path>` line for each
- *           AGENTS.md file below the root (none under node_modules, none that the work tree no longer has), one
- *           `not-a-symlink: <path>` line for each `.claude/skills` entry that is no symlink; then the lines of
- *           `pr-template detect` and `verify-skill detect`. A listing that fails prints
- *           `ERROR <label>: file listing failed (see the message above)` in place of the lines of that label; the
- *           label of the `.claude` entries is `legacy entries:`.
- *   check   when the scan found a legacy link, one `FINDING C3 legacy .claude link (target <target>; ...): <path>`
- *           line for each `.claude` link, one `FINDING C4 legacy .claude link (target <target>; ...): <path>` line for
- *           each `skills` or `agents` link, and one ERROR line that the other checks did not run. Otherwise one
- *           `FAIL C<n> ...` (a contract break), `FINDING C<n> ...` (a risk or cleanup item a human judges), or
- *           `ERROR C<n> ...` (a check that could not run) line per problem, in the order C1 to C10. No output means
- *           every check passed.
- *   convert-agent
- *           the omp agent text of the Claude agent file at <path> (relative to the current folder): `name`,
- *           `description`, and `tools` with omp tool names, then the body. The dropped `model`, `color`, and
- *           `effort` fields are named on stderr. An agent that has no exact omp form gives one
- *           `ERROR convert-agent <path>: <reason>; port it by hand` line and no agent text.
- *   Paths are relative to the repository root, without a leading `./`. Each path and link target that detect and
- *   check print, the repository root line included, goes through `recordField`, so a newline in it stays inside its
- *   line and a field printed as is never starts with `"`. Outside git, the listings walk the folder and skip each
- *   .git, node_modules, and vendor folder. The legacy scan always walks the folder, inside git too, and skips only
- *   .git and node_modules (a case variant only when it is the same folder).
- *
- * Exit status: 2 after an ERROR line (its cause is on stderr, or in the line for a refused agent), 1 for a usage
- * error, otherwise 0.
- */
 import path from "node:path";
 
 import { Effect, Schema } from "effect";
@@ -94,8 +50,7 @@ import { verifySkillLines } from "./verifySkill";
 
 const USAGE = "usage: docks-kit agent-docs agent-first detect | check | convert-agent <path>";
 const ROOT_AGENTS = "AGENTS.md";
-// omp looks up a context file by its exact name: `<folder>/CLAUDE.md` at each depth, and `.claude/CLAUDE.md` in the
-// folder where a session starts. A case variant loads only where that exact name reaches it.
+
 const CLAUDE_FILE = "CLAUDE.md";
 const CLAUDE_FOLDER_FILE = ".claude/CLAUDE.md";
 const CLAUDE_SKILLS = ".claude/skills";
@@ -107,7 +62,7 @@ const VERIFY_UNVERIFIED_PREFIX = "verify unverified: ";
 const NODE_LINE_LIMIT = 500;
 const DESCRIPTION_BLOCK = new RegExp(`^description:[${SPACE}]*[>|][-+]?[${SPACE}]*$`, "u");
 const DESCRIPTION_VALUE = new RegExp(`^description:[${SPACE}]*["']?`, "u");
-// awk's NF counts fields split on spaces, tabs, and newlines only.
+
 const AWK_FIELD = /[^ \t\n]/u;
 const LEADING_SPACE = new RegExp(`^[${SPACE}]+`, "u");
 const EAGER_IMPORT = new RegExp(
@@ -115,23 +70,19 @@ const EAGER_IMPORT = new RegExp(
   "u",
 );
 
-/** `grep -E pattern file`: true when a line of `text` matches. */
 const anyLine = (text: string, pattern: RegExp): boolean =>
   textLines(text).some((line) => pattern.test(line));
 
-/** `wc -l`: the number of newline bytes, or null when no file is there. */
 const lineCount = Effect.fn("agentFirst.lineCount")(function* (file: string) {
   const text = yield* readText(file, "latin1");
   return text === null ? null : text.split("\n").length - 1;
 });
 
-/** The repository: its root and whether git answers for it. */
 interface Repository {
   readonly root: string;
   readonly inGit: boolean;
 }
 
-/** The listings of one repository; each lists anew when it runs. */
 interface Listings {
   readonly tracked: (...pathspecs: ReadonlyArray<string>) => FileListing;
   readonly agentsDocs: () => FileListing;
@@ -153,18 +104,13 @@ function repositoryListings(repo: Repository): Listings {
   };
 }
 
-// --- the legacy scan, before every other reader ---
-
 const SCAN_FAILED =
   "ERROR legacy scan: file listing failed (see the message above); no other check ran";
 const LINKS_BLOCK =
   "ERROR the other checks did not run: each legacy link above blocks them until the user resolves it";
 
-/** The legacy context on disk, or null after a scan that failed; its cause is on stderr. */
 const scannedContext = (repo: Repository) =>
   legacyContext(repo.root).pipe(Effect.catchTag("CheckError", () => Effect.succeed(null)));
-
-// --- detect (Step 0) ---
 
 const presence = (label: string, present: boolean): string =>
   `${label}: ${present ? "present" : "missing"}`;
@@ -178,7 +124,7 @@ const detectLines = Effect.fn("agentFirst.detectLines")(function* (repo: Reposit
     ...links.map((link) => `legacy link: ${recordField(link.path)} -> ${recordField(link.target)}`),
     ...personal.map((file) => `personal: ${recordField(file)}`),
   ];
-  // A reader could read through a legacy link, so none runs: the skill stops on the `legacy link:` lines.
+
   if (links.length > 0) return legacy;
   const list = repositoryListings(repo);
   const pr = yield* prTemplateLines(repo.inGit ? repo.root : null);
@@ -199,18 +145,16 @@ const detectLines = Effect.fn("agentFirst.detectLines")(function* (repo: Reposit
           .map((entry) => `not-a-symlink: ${recordField(`${CLAUDE_SKILLS}/${entry.name}`)}`),
       ),
     )),
-    // The shell wrapper dropped the lines found before a failure and printed only its ERROR line.
+
     ...(pr.ok ? pr.lines : [PR_ERROR_LINE]),
     ...(yield* verifySkillLines()).lines,
   ];
 });
 
-// --- check (Step 3) ---
-
 const rootCommandLines = Effect.fn("agentFirst.rootCommandLines")(function* () {
   if (!(yield* isFile(ROOT_AGENTS))) return ["FAIL C1 root AGENTS.md missing"];
   const text = asciiLower((yield* readText(ROOT_AGENTS)) ?? "");
-  // `grep -qiw <kind>`: the kind as a whole word, in any ASCII letter case.
+
   const names = (kind: string): boolean =>
     anyLine(text, new RegExp(`(^|[^a-z0-9_])${kind}([^a-z0-9_]|$)`, "u"));
   return ["build", "test", "lint"]
@@ -229,17 +173,15 @@ const routingLines = Effect.fn("agentFirst.routingLines")(function* (list: Listi
   ];
 });
 
-// C3 never removes or moves a file: the skill proposes the migration, and the user completes it.
 const REVIEW = "ask the user to review the migration proposal of agent-first-setup";
 
-/**
- * The C3 line for one CLAUDE.md, .claude/CLAUDE.md, or CLAUDE.local.md that the inventory found in any ASCII letter
- * case. omp does not load a CLAUDE.local.md. A link to the AGENTS.md of its folder holds no text of its own. Any other
- * file loads only through omp's exact lookup: the exact name must reach this directory entry (a case variant does
- * only on a case-insensitive disk), and it must open as a file (a dangling link, a link loop, a folder, or an entry in
- * a folder that cannot be searched does not). A loaded .claude/CLAUDE.md wins over the AGENTS.md of the folder where
- * a session starts; a loaded CLAUDE.md next to an AGENTS.md is ignored, and one alone at its depth loads.
- */
+const loadedText = Effect.fn("agentFirst.loadedText")(function* (file: string) {
+  const files = yield* AgentDocsFiles;
+  return yield* files
+    .readFile(file, "latin1")
+    .pipe(Effect.catchTag("FileError", () => Effect.succeed(null)));
+});
+
 const claudeFileLine = Effect.fn("agentFirst.claudeFileLine")(function* (file: string) {
   const folder = path.posix.dirname(file);
   const shown = recordField(file);
@@ -253,20 +195,28 @@ const claudeFileLine = Effect.fn("agentFirst.claudeFileLine")(function* (file: s
   const name = inClaudeFolder ? CLAUDE_FOLDER_FILE : CLAUDE_FILE;
   const exact = path.posix.join(inClaudeFolder ? path.posix.dirname(folder) : folder, name);
   const files = yield* AgentDocsFiles;
-  // On a case-insensitive disk the exact name reaches a case variant too: then both name one directory entry.
+
   if (file !== exact && !(yield* files.sameEntry(exact, file))) {
     return `FINDING C3 ${name} in another letter case (omp opens only the exact name ${name}, so it does not load this file; ${REVIEW}): ${shown}`;
   }
   if (!(yield* isFile(exact))) {
     return `FINDING C3 ${name} that omp's exact lookup cannot open as a file (a dangling link, a link loop, a folder, or an entry in a folder that cannot be searched; omp does not load it; ${REVIEW}): ${shown}`;
   }
+  const agents = folder === "." ? ROOT_AGENTS : `${folder}/${ROOT_AGENTS}`;
+  if (!inClaudeFolder && !(yield* isFile(agents))) {
+    return `FINDING C3 CLAUDE.md without an AGENTS.md next to it (use AGENTS.md; ${REVIEW}): ${shown}`;
+  }
+  if ((yield* loadedText(exact)) === null) {
+    return `FAIL C3 ${name} that omp cannot read (omp skips a file that it cannot read; ${REVIEW}): ${shown}`;
+  }
   if (inClaudeFolder) {
     return `FAIL C3 .claude/CLAUDE.md (can replace AGENTS.md when a session starts in that folder; ${REVIEW}): ${shown}`;
   }
-  if (yield* isFile(folder === "." ? ROOT_AGENTS : `${folder}/${ROOT_AGENTS}`)) {
-    return `FAIL C3 CLAUDE.md next to an AGENTS.md (AGENTS.md takes precedence; ${REVIEW}): ${shown}`;
+  const agentsText = yield* loadedText(agents);
+  if (agentsText === null || agentsText === "") {
+    return `FAIL C3 CLAUDE.md next to an AGENTS.md that omp cannot load (the AGENTS.md cannot be read or is empty; ${REVIEW}): ${shown}`;
   }
-  return `FINDING C3 CLAUDE.md without an AGENTS.md next to it (use AGENTS.md; ${REVIEW}): ${shown}`;
+  return `FAIL C3 CLAUDE.md next to an AGENTS.md (AGENTS.md takes precedence; ${REVIEW}): ${shown}`;
 });
 
 const claudeFileLines = ({ sources, personal }: LegacyContext) =>
@@ -274,10 +224,6 @@ const claudeFileLines = ({ sources, personal }: LegacyContext) =>
     Effect.map(claudeFileLine(file), (line) => [line]),
   );
 
-/**
- * C3 for each `.claude` link and C4 for each `skills` or `agents` link, each with its target as read, then the line
- * that the rest did not run.
- */
 function legacyLinkLines(links: ReadonlyArray<ClaudeLink>): Array<string> {
   const isClaudeFolder = (link: ClaudeLink): boolean =>
     asciiLower(path.posix.basename(link.path)) === ".claude";
@@ -298,10 +244,6 @@ function legacyLinkLines(links: ReadonlyArray<ClaudeLink>): Array<string> {
   ];
 }
 
-/**
- * The names that `.claude/skills/*` expands to: no dot names, in byte order. The caller lists them only when
- * `.claude/skills` is a real folder.
- */
 const skillGlobNames = Effect.fn("agentFirst.skillGlobNames")(function* () {
   return (yield* readFolder(CLAUDE_SKILLS))
     .map((entry) => entry.name)
@@ -309,10 +251,6 @@ const skillGlobNames = Effect.fn("agentFirst.skillGlobNames")(function* () {
     .sort(byteOrder);
 });
 
-/**
- * C4: each `.claude/skills` entry, each Claude agent file, and each Claude settings file is a legacy entry whose
- * cleanup agent-first-setup proposes and only the user applies. Each other `.claude/` entry is only reported.
- */
 const legacyEntryLines = Effect.fn("agentFirst.legacyEntryLines")(function* () {
   const { skills, agents, settings, others } = yield* legacyClaudeEntries();
   const skillEntries =
@@ -339,10 +277,6 @@ const durableDocLines = Effect.fn("agentFirst.durableDocLines")(function* (list:
   return yield* durableDocScan(docs, { findingLabel: "FINDING C5", errorLabel: "C5" });
 });
 
-/**
- * The start of a skill description: the first indented line of a block scalar (`>`, `|`, `>-`, `|-`), else the value
- * after `description:` without an opening quote; null when the file has no description or no file is there.
- */
 function descriptionStart(text: string | null): string | null {
   let inBlock = false;
   for (const line of textLines(text ?? "")) {
@@ -363,7 +297,6 @@ const descriptionLines = Effect.fn("agentFirst.descriptionLines")(function* (lis
   );
 });
 
-/** The bare `@path` imports of one line outside code spans, each without its `@`. */
 function eagerImports(line: string): Array<string> {
   const imports: Array<string> = [];
   let rest = line.replace(CODE_SPAN, "");
@@ -374,7 +307,6 @@ function eagerImports(line: string): Array<string> {
   return imports;
 }
 
-/** Where an import points: absolute, from the home folder, or from the file's folder. */
 const importTarget = Effect.fn("agentFirst.importTarget")(function* (
   importPath: string,
   file: string,
@@ -398,7 +330,6 @@ const eagerImportLine = Effect.fn("agentFirst.eagerImportLine")(function* (
   return `${at} (${recordField(target)}, ${(yield* lineCount(target)) ?? ""} lines, omp expands it when this file loads)`;
 });
 
-/** omp expands each bare `@path` in an AGENTS.md into context every time that file loads. */
 const eagerImportLines = Effect.fn("agentFirst.eagerImportLines")(function* (list: Listings) {
   return yield* eachGuarded("C7", yield* list.agentsDocs(), (file) =>
     Effect.gen(function* () {
@@ -426,7 +357,6 @@ const nodeSizeLines = Effect.fn("agentFirst.nodeSizeLines")(function* (list: Lis
   );
 });
 
-/** C9 from the verify Detect lines: the skill exists, and every command of it showed its expected result. */
 const verifySkillCheckLines = Effect.fn("agentFirst.verifySkillCheckLines")(function* () {
   const detect = yield* verifySkillLines();
   if (detect.lines.includes("verify skill: missing")) {
@@ -445,7 +375,6 @@ const verifySkillCheckLines = Effect.fn("agentFirst.verifySkillCheckLines")(func
   return lines;
 });
 
-/** An error is not a missing template, so it gets its own line. */
 const prTemplateCheckLines = Effect.fn("agentFirst.prTemplateCheckLines")(function* (
   repo: Repository,
 ) {
@@ -484,37 +413,31 @@ const checkLines = Effect.fn("agentFirst.checkLines")(function* (repo: Repositor
   ];
 });
 
-// --- convert-agent (the .claude cleanup of Step 2a) ---
-
 const FRONTMATTER_FENCE = "---";
 const AGENT_FIELD = /^([A-Za-z_][A-Za-z0-9_-]*):(.*)$/u;
 const CONTINUATION = /^([ \t]|-[ \t]|$)/u;
-// The values that leave a `name` or a `description` empty: the YAML 1.2 core-schema null forms.
+
 const EMPTY_VALUES: ReadonlySet<string> = new Set(["", "~", "null", "Null", "NULL"]);
-// The plain values that a YAML 1.2 core-schema reader reads as a boolean or a number, not as a string. Only these
-// spellings count, so `tRue`, `.iNf`, and `0X1F` stay strings.
+
 const NON_STRING_PLAIN =
   /^(true|True|TRUE|false|False|FALSE|0o[0-7]+|0x[0-9a-fA-F]+|[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?|[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN))$/u;
-// The start of a plain value that makes it a flow collection, an alias, a block sequence, a mapping key, or a
-// reserved indicator, not a string.
+
 const NON_STRING_START = /^([[\]{},*%@`]|[-?]([ \t]|$))/u;
-// An anchor or a tag; the value may still be a string, but this command does not resolve it.
+
 const ANCHOR_OR_TAG_START = /^[&!]/u;
-// A quoted scalar is always a string.
+
 const QUOTED_START = /^["']/u;
-// A block scalar starts with `|` or `>`; its header may add an indentation indicator (1 to 9) and a chomping
-// indicator (`+` or `-`) in either order, and nothing else but a comment.
+
 const BLOCK_SCALAR_START = /^[|>]/u;
 const BLOCK_SCALAR_HEADER = /^[|>]([1-9][-+]?|[-+][1-9]?)?$/u;
-// omp reserves these agent names (omp://task-agent-discovery.md, agent definition shape).
+
 const RESERVED_AGENT_NAMES: ReadonlySet<string> = new Set(["main", "sub"]);
-// The setup writes `.omp/agents/<name>.md`, so a name must be one safe file name.
+
 const SAFE_AGENT_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/u;
-// The Claude agent fields that convert: the first three stay, the others are dropped, because omp would misread them
-// (a Claude model alias fails in omp).
+
 const KEPT_AGENT_FIELDS: ReadonlyArray<string> = ["name", "description", "tools"];
 const DROPPED_AGENT_FIELDS: ReadonlyArray<string> = ["model", "color", "effort"];
-// Each Claude Code tool that has one omp tool for the same work.
+
 const OMP_TOOL_NAMES: ReadonlyMap<string, string> = new Map([
   ["Read", "read"],
   ["Grep", "grep"],
@@ -525,10 +448,8 @@ const OMP_TOOL_NAMES: ReadonlyMap<string, string> = new Map([
   ["WebSearch", "web_search"],
 ]);
 
-/** A Claude agent that has no exact omp form; the user ports it by hand. The pure parser throws it. */
 class Refusal extends Error {}
 
-/** A refused agent. The command edge prints `ERROR convert-agent <file>: <reason>; port it by hand` and exits 2. */
 export class AgentRefusal extends Schema.TaggedError<
   AgentRefusal,
   { readonly brand: unique symbol }
@@ -537,10 +458,6 @@ export class AgentRefusal extends Schema.TaggedError<
   reason: Schema.String,
 }) {}
 
-/**
- * An agent file that cannot be read. The command edge names `detail` (the error code or message) on stderr, prints
- * `ERROR convert-agent <file>: cannot read the file`, and exits 2.
- */
 export class AgentUnreadable extends Schema.TaggedError<
   AgentUnreadable,
   { readonly brand: unique symbol }
@@ -554,10 +471,6 @@ interface AgentParts {
   readonly body: string;
 }
 
-/**
- * The frontmatter fields of an agent file, each as its field line and its continuation lines (indented lines, list
- * items, and blank lines), and the body after the closing fence.
- */
 function agentParts(text: string): AgentParts {
   const lines = text.replace(/\r\n/gu, "\n").split("\n");
   const close = lines.indexOf(FRONTMATTER_FENCE, 1);
@@ -574,13 +487,12 @@ function agentParts(text: string): AgentParts {
     } else if (current !== null && CONTINUATION.test(line)) current.push(line);
     else if (!line.startsWith("#")) throw new Refusal(`frontmatter line "${line}" is no field`);
   }
-  // A blank line between two fields belongs to neither.
+
   for (const fieldLines of fields.values())
     while (fieldLines.at(-1)?.trim() === "") fieldLines.pop();
   return { fields, body: lines.slice(close + 1).join("\n") };
 }
 
-/** Split a tool list at each comma outside parentheses, so `Bash(a, b)` stays one tool. */
 function splitTools(text: string): Array<string> {
   const tools = [""];
   let depth = 0;
@@ -593,10 +505,6 @@ function splitTools(text: string): Array<string> {
   return tools;
 }
 
-/**
- * The index of the quote that closes the quoted scalar that opens at `start`, or -1. In double quotes a `\` escapes
- * the next character; in single quotes `''` is one quote.
- */
 function closingQuote(text: string, start: number): number {
   const quote = text[start];
   for (let i = start + 1; i < text.length; i += 1) {
@@ -609,14 +517,9 @@ function closingQuote(text: string, start: number): number {
   return -1;
 }
 
-/** True when a quote at `i` opens a quoted scalar: at the start, or after a space, a tab, `[`, or `,`. */
 const isValueStart = (line: string, i: number): boolean =>
   i === 0 || /[ \t[,]/u.test(line[i - 1] ?? "");
 
-/**
- * One YAML line without a trailing comment: a `#` at the start or after a space or a tab, outside quotes. A quote
- * opens a quoted scalar only where a value starts, so the apostrophe in `don't` opens none.
- */
 function withoutComment(line: string): string {
   for (let i = 0; i < line.length; i += 1) {
     if (isValueStart(line, i) && (line[i] === '"' || line[i] === "'")) {
@@ -630,7 +533,6 @@ function withoutComment(line: string): string {
   return line.trimEnd();
 }
 
-/** `text` trimmed, without one pair of outer quotes when they enclose one quoted scalar, so `"a", "b"` keeps its quotes. */
 function unquoted(text: string): string {
   const trimmed = text.trim();
   const opensQuote = trimmed.startsWith('"') || trimmed.startsWith("'");
@@ -639,17 +541,12 @@ function unquoted(text: string): string {
     : trimmed;
 }
 
-/**
- * The value part of each line of a scalar field: the text after the field name, then each continuation line, without
- * its comment and trimmed.
- */
 function lineParts(fieldLines: ReadonlyArray<string>): Array<string> {
   return [(fieldLines[0] ?? "").replace(AGENT_FIELD, "$2"), ...fieldLines.slice(1)].map((line) =>
     withoutComment(line).trim(),
   );
 }
 
-/** The value of a scalar field: its parts that are not empty in one line, without one pair of outer quotes. */
 function fieldValue(fieldLines: ReadonlyArray<string>): string {
   return unquoted(
     lineParts(fieldLines)
@@ -658,15 +555,10 @@ function fieldValue(fieldLines: ReadonlyArray<string>): string {
   );
 }
 
-/** True when a YAML 1.2 core-schema reader keeps `text`, a plain value, as a string. */
 function isPlainString(text: string): boolean {
   return !NON_STRING_PLAIN.test(text) && !NON_STRING_START.test(text);
 }
 
-/**
- * True when `part`, one line of a value, has the `key:` form of a block mapping: a `:` before a space, a tab, or the
- * line end, outside a quoted scalar. A quote opens a quoted scalar only where a value starts, as in withoutComment.
- */
 function hasMappingKey(part: string): boolean {
   for (let i = 0; i < part.length; i += 1) {
     if (isValueStart(part, i) && (part[i] === '"' || part[i] === "'")) {
@@ -683,13 +575,6 @@ function hasMappingKey(part: string): boolean {
   return false;
 }
 
-/**
- * Refuse a `name` or a `description` that is empty, or that omp would not read as a string. A block scalar needs a
- * valid header and one content line that is not blank; its body keeps each `#`, because in a block scalar it is text.
- * Any other value is empty when it is a null form. An anchor or a tag is refused, as this command does not resolve
- * them. One quoted scalar is a string. A continuation line in the `key:` form makes a block mapping, and a plain value
- * must stay a string; a value that starts on a `- ` continuation line is a block sequence.
- */
 function checkStringField(field: string, fieldLines: ReadonlyArray<string>): void {
   const parts = lineParts(fieldLines);
   const start = parts.findIndex((part) => part !== "");
@@ -709,10 +594,6 @@ function checkStringField(field: string, fieldLines: ReadonlyArray<string>): voi
     throw new Refusal(`${field} is no YAML string`);
 }
 
-/**
- * The tool names of a `tools` field: a comma list, a flow list `[a, b]`, or a block list of `- a` items. A trailing
- * comment goes first, then one pair of outer quotes, of the value and of each item.
- */
 function toolNames(fieldLines: ReadonlyArray<string>): Array<string> {
   const value = withoutComment((fieldLines[0] ?? "").replace(AGENT_FIELD, "$2")).trim();
   const rest = fieldLines
@@ -728,7 +609,6 @@ function toolNames(fieldLines: ReadonlyArray<string>): Array<string> {
   return tools.map(unquoted).filter((tool) => tool !== "");
 }
 
-/** The omp tool name of one Claude tool, or a Refusal. */
 function ompToolName(tool: string): string {
   if (tool.includes("(")) throw new Refusal(`tool ${tool} has a pattern`);
   const name = OMP_TOOL_NAMES.get(tool);
@@ -741,11 +621,6 @@ interface OmpAgent {
   readonly dropped: ReadonlyArray<string>;
 }
 
-/**
- * The omp agent text of one Claude agent, and the names of the dropped fields. Only the simple case converts, because
- * omp adds its MCP, extension, and custom tools to every explicit tools list, and a Claude denial has no omp form.
- * Throws a Refusal for an agent that has no exact omp form.
- */
 function ompAgent(text: string): OmpAgent {
   const { fields, body } = agentParts(text);
   if (fields.has("disallowedTools")) throw new Refusal("disallowedTools has no omp form");
@@ -768,8 +643,7 @@ function ompAgent(text: string): OmpAgent {
   if (tools.length === 0) throw new Refusal("no tools list");
   const header = [
     FRONTMATTER_FENCE,
-    // The name goes out without its quotes; a safe name that would read as a number or a boolean goes out in double
-    // quotes, so that omp still reads a string.
+
     `name: ${isPlainString(name) ? name : JSON.stringify(name)}`,
     ...(fields.get("description") ?? []),
     `tools: ${tools.map(ompToolName).join(", ")}`,
@@ -781,7 +655,6 @@ function ompAgent(text: string): OmpAgent {
   };
 }
 
-/** Print the omp agent text of one Claude agent file on stdout; write no file. */
 const convertAgent = Effect.fn("agentFirst.convertAgent")(function* (file: string) {
   const files = yield* AgentDocsFiles;
   const text = yield* files
@@ -805,10 +678,6 @@ const convertAgent = Effect.fn("agentFirst.convertAgent")(function* (file: strin
   return 0;
 });
 
-/**
- * Run `agent-first <args>` and return its exit status. A usage error fails with UsageError; a refused or unreadable
- * agent fails with AgentRefusal or AgentUnreadable.
- */
 export const runAgentFirst = Effect.fn("agentFirst.run")(function* (args: ReadonlyArray<string>) {
   const [command, ...rest] = args;
   const [agentFile] = rest;
@@ -822,7 +691,7 @@ export const runAgentFirst = Effect.fn("agentFirst.run")(function* (args: Readon
     root: gitRoot ?? (yield* files.workingFolder),
     inGit: gitRoot !== null,
   };
-  // Every check reads paths relative to the root, as the skill runs its blocks from there.
+
   yield* files.changeFolder(repo.root);
   const lines =
     command === "detect"

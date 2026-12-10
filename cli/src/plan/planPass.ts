@@ -1,9 +1,3 @@
-/**
- * The latest plan pass of a plan and its reviewed export: the round and the `Reviewed export:` blob of the latest trusted
- * plan review when it passes, the bytes of that blob in the local object store, where `review-inputs --kind plan`
- * stores each export, and the sections that the plan diff of a code round changes. `record` and the code rounds of
- * `review-inputs` and `round-comment` read them.
- */
 import { Effect } from "effect";
 
 import { planRoundReceipt } from "./dispositions";
@@ -14,31 +8,23 @@ import { decidingRecord, type CommentSource } from "./reviews";
 import { blobPatch, roundGit, type InputFile } from "./roundGit";
 import { attempt } from "./types";
 
-/** A plan pass: its round and the blob of the export that it reviewed. */
 export interface PlanPass {
   readonly round: number;
   readonly blob: string;
 }
 
-/**
- * The latest trusted plan review when it passes, with the blob of its `Reviewed export:` line; undefined when the latest
- * plan review does not pass or names no round. A malformed receipt of a passing review throws its gate refusal.
- */
 export function latestPlanPass(source: CommentSource): PlanPass | undefined {
   const deciding = decidingRecord(source, "plan");
   if (deciding?.verdict !== "pass" || deciding.round === undefined) return undefined;
   return { round: deciding.round, blob: planRoundReceipt(deciding.review.body, deciding.round) };
 }
 
-/** Whether two plan passes, or the absence of one, are the same. */
 export const samePlanPass = (left: PlanPass | undefined, right: PlanPass | undefined): boolean =>
   left?.round === right?.round && left?.blob === right?.blob;
 
-/** The refusal reason for a plan pass whose export the object store does not hold. */
 export const missingExport = ({ round, blob }: PlanPass): string =>
   `the export of plan-review round ${round}, blob ${blob}, is not in the object store; store it with git hash-object -w`;
 
-/** Whether the local object store holds `oid` as a blob, read without a lazy fetch. */
 export const blobStored = Effect.fn("plan.planPass.blobStored")(function* (
   prefix: string,
   oid: string,
@@ -48,7 +34,6 @@ export const blobStored = Effect.fn("plan.planPass.blobStored")(function* (
   return (yield* git(["cat-file", "-t", oid])).stdout.trim() === "blob";
 });
 
-/** The bytes of the blob `oid` in the local object store; undefined when it holds no such blob. */
 export const storedBlob = Effect.fn("plan.planPass.storedBlob")(function* (
   prefix: string,
   oid: string,
@@ -58,7 +43,6 @@ export const storedBlob = Effect.fn("plan.planPass.storedBlob")(function* (
   return Buffer.from(bytes.stdout, "latin1");
 });
 
-// The parts of a plan that the landing currency check exempts (contract, Phases and review comments).
 const STATUS_ONLY = "Steps (Status cells only)";
 const EXEMPT: ReadonlySet<string> = new Set([
   "Verification Results",
@@ -66,22 +50,14 @@ const EXEMPT: ReadonlySet<string> = new Set([
   STATUS_ONLY,
 ]);
 
-/** The sections that a plan diff changes, in plan order, and whether only exempt parts changed. */
-export interface PlanDiffSections {
+interface PlanDiffSections {
   readonly names: ReadonlyArray<string>;
   readonly exemptOnly: boolean;
 }
 
-// The name of the text before the first heading in the sections line; no exempt part covers it.
 const PREAMBLE = "text before the first heading";
 
-/**
- * The parts of either body whose text, read as written (`parseRawPlan`), differs from `before` to `after`: first the
- * text before the first heading (`rawPreamble`), which a direct body edit can change, then each section, where `Steps`
- * reads `Steps (Status cells only)` when only its Status cells changed. Only Verification Results, Open questions, and
- * Status cells are exempt. A body that the reader refuses gives `unreadable`, never exempt.
- */
-export const planDiffSections = Effect.fn("plan.planPass.planDiffSections")(function* (
+const planDiffSections = Effect.fn("plan.planPass.planDiffSections")(function* (
   before: string,
   after: string,
 ) {
@@ -107,11 +83,9 @@ export const planDiffSections = Effect.fn("plan.planPass.planDiffSections")(func
   return sections;
 });
 
-/** The `plan-pass` line of the record of a code round: the plan pass that its plan diff starts at, or `-`. */
 export const planPassLine = (pass: PlanPass | undefined): string =>
   `plan-pass ${pass === undefined ? "-" : `${pass.round} ${pass.blob}`}`;
 
-/** The plan pass of a recorded `plan-pass` value: undefined for `-`, `invalid` for any other form. */
 export function recordedPlanPass(value: string): PlanPass | undefined | "invalid" {
   if (value === "-") return undefined;
   const [round, blob, ...rest] = value.split(" ");
@@ -120,7 +94,6 @@ export function recordedPlanPass(value: string): PlanPass | undefined | "invalid
     : "invalid";
 }
 
-/** The plan diff of a code round: no plan pass, a plan copy that is the export of the pass, or the patch from it. */
 export type PlanDiff =
   | { readonly kind: "noPass" }
   | { readonly kind: "same"; readonly pass: PlanPass }
@@ -131,11 +104,6 @@ export type PlanDiff =
       readonly sections: PlanDiffSections;
     };
 
-/**
- * The plan diff of a code round (contract, Code-review rounds): the patch `plan.diff` from the stored export of the
- * latest plan pass `pass` to the plan copy `copy`, which it stores (`hash-object --no-filters -w`), with the sections
- * that it changes. A pass whose export the object store does not hold refuses.
- */
 export const codePlanDiff = Effect.fn("plan.planPass.codePlanDiff")(function* (
   prefix: string,
   pass: PlanPass | undefined,

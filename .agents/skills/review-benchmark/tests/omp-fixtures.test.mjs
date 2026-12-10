@@ -332,7 +332,7 @@ test('the shape check names a renamed thinking level field and a retyped usage f
     /: assistant\.message\.usage\.output is of type string, not number\./,
   );
   // Records of two omp versions in one transcript stop the check too.
-  const mixed = text.replace('"runtime":{"version":"19.4.5"}', '"runtime":{"version":"19.4.2"}');
+  const mixed = text.replace('"runtime":{"version":"19.4.10"}', '"runtime":{"version":"19.4.2"}');
   assert.throws(
     () => checkTranscriptShape(transcriptEntries(mixed, 'mixed.jsonl'), 'mixed.jsonl'),
     /its records name more than one omp version/,
@@ -369,7 +369,7 @@ test('the probe reviewer fixture gives the pinned model and effort, the tokens o
   const text = fixtureText(file);
   const entries = transcriptEntries(text, file);
   const timing = parseTranscript(entries, file, REVIEW);
-  assert.deepEqual(timing, { seconds: 0, tokens: 220 });
+  assert.deepEqual(timing, { seconds: 0.1, tokens: 220 });
   assert.equal(timing.tokens, totalTokens(text, REVIEW));
   // The fake provider is in no tier family, so the agent has no tier override and no message a served tier.
   const pinned = { model: REVIEW, effort: 'low', servedTier: null };
@@ -377,7 +377,7 @@ test('the probe reviewer fixture gives the pinned model and effort, the tokens o
     requestedTier: null,
     messages: [pinned, pinned],
     sideCalls: [],
-    ompVersion: '19.4.5',
+    ompVersion: '19.4.10',
     toolCalls: [{ name: 'read', path: `${PROBE_PLUGIN}/skills/code-reviewer/SKILL.md` }],
   });
   assert.deepEqual(transcriptSession(entries), {
@@ -413,7 +413,7 @@ test('the probe manager fixture gives the manager setting and its reply text', (
     requestedTier: null,
     messages: [{ model: MANAGER, effort: 'high', servedTier: null }],
     sideCalls: [],
-    ompVersion: '19.4.5',
+    ompVersion: '19.4.10',
   });
   assert.deepEqual(lastReply(text), ['ready']);
   assert.deepEqual(transcriptSession(entries), { cwd: PROJECT, pluginRoots: [], agentFiles: [], skillRoots: [] });
@@ -436,7 +436,7 @@ test('the failed-request fixture keeps both failed requests out of the model and
       { model: OK, effort: 'high', servedTier: null },
     ],
     sideCalls: [],
-    ompVersion: '19.4.5',
+    ompVersion: '19.4.10',
   });
   assert.deepEqual(
     records(text)
@@ -460,7 +460,7 @@ test('the code-reviewer fixture records its reads, their results, the column cut
   const file = 'CodeReviewFixture.jsonl';
   const text = fixtureText(file);
   const entries = transcriptEntries(text, file);
-  assert.deepEqual(parseTranscript(entries, file, REVIEWER), { seconds: 0, tokens: 660 });
+  assert.deepEqual(parseTranscript(entries, file, REVIEWER), { seconds: 0.1, tokens: 660 });
   assert.equal(parseTranscript(entries, file, REVIEWER).tokens, totalTokens(text, REVIEWER));
   const facts = transcriptFacts(entries);
   assert.equal(facts.requestedTier, null);
@@ -567,7 +567,7 @@ test('the nested dispatch fixture is picked by its child name and keeps its side
   const text = fs.readFileSync(nested, 'utf8');
   const file = path.basename(nested);
   const entries = transcriptEntries(text, file);
-  assert.deepEqual(parseTranscript(entries, file, SCOUT), { seconds: 0, tokens: 440 });
+  assert.deepEqual(parseTranscript(entries, file, SCOUT), { seconds: 0.1, tokens: 440 });
   assert.equal(parseTranscript(entries, file, SCOUT).tokens, totalTokens(text, SCOUT));
   const facts = transcriptFacts(entries);
   assert.equal(facts.requestedTier, null);
@@ -575,7 +575,7 @@ test('the nested dispatch fixture is picked by its child name and keeps its side
     [...new Set(facts.messages.map((message) => JSON.stringify(message)))],
     [JSON.stringify({ model: SCOUT, effort: 'medium', servedTier: null })],
   );
-  assert.equal(facts.ompVersion, '19.4.5');
+  assert.equal(facts.ompVersion, '19.4.10');
   // Each judge request of the `find` call wrote one side-call record of the judge model.
   assert.equal(facts.sideCalls.length, 15);
   assert.ok(facts.sideCalls.every((call) => call.model === JUDGE && call.purpose === 'find'));
@@ -596,7 +596,7 @@ test('the main-session fixture is revived by two user messages and has one task 
   const file = 'main-session.jsonl';
   const text = fixtureText(file);
   const entries = transcriptEntries(text, file);
-  assert.deepEqual(parseTranscript(entries, file, MAIN), { seconds: 0.2, tokens: 440 });
+  assert.deepEqual(parseTranscript(entries, file, MAIN), { seconds: 1.3, tokens: 550 });
   assert.equal(parseTranscript(entries, file, MAIN).tokens, totalTokens(text, MAIN));
   const facts = transcriptFacts(entries);
   // A transcript with more than one user message is revived: this one holds two prompts.
@@ -639,7 +639,7 @@ test('transcripts reads the probe fixtures into the probe workspace with the con
   assert.deepEqual(transcriptsCommand(ws, sessions).sort(), ['ProbeC1LowR1Full', 'ProbeC1LowR1Manager1']);
   const meta = readJson(path.join(runDir, 'meta.json'));
   const reviewer = meta.reviewers.full;
-  assert.deepEqual([reviewer.seconds, reviewer.tokens, reviewer.ompVersion], [0, 220, '19.4.5']);
+  assert.deepEqual([reviewer.seconds, reviewer.tokens, reviewer.ompVersion], [0.1, 220, '19.4.10']);
   // The transcript shows the configuration of the probe at every message.
   assert.equal(reviewer.requestedTier, config.tier);
   for (const message of reviewer.messages) {
@@ -649,6 +649,6 @@ test('transcripts reads the probe fixtures into the probe workspace with the con
   // The reviewer read the skill of its own plugin root only.
   assert.deepEqual(reviewer.readScope, { outside: [] });
   const managerEntry = meta.manager.agents['manager-1'];
-  assert.deepEqual([managerEntry.requestedTier, managerEntry.ompVersion], [manager.tier, '19.4.5']);
+  assert.deepEqual([managerEntry.requestedTier, managerEntry.ompVersion], [manager.tier, '19.4.10']);
   assert.deepEqual(managerEntry.messages, [{ model: manager.model, effort: manager.effort, servedTier: manager.tier }]);
 });

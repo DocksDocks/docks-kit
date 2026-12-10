@@ -42,7 +42,7 @@ export const scratchCommand = Command.make("scratch", { action, operands }, (con
         if (config.operands.length === 0) {
           return yield* bail("scratch remove needs at least one path");
         }
-        // A failed root check ends the command with its Node error, as the thrown error did.
+
         const roots = yield* allowedRemovalRoots({
           home,
           scratch: scratchRoot(home),

@@ -1,7 +1,3 @@
-/**
- * Plan records: parse, normalize, and render a plan body, the export provenance digest, the line diff, the status
- * derivation, and the advice that depends only on the body. Pure: no process, file, or GitHub access.
- */
 import { createHash } from "node:crypto";
 
 import { fail, type NamedLabel, type StatusSource } from "./types";
@@ -39,14 +35,7 @@ export const PLAN_LABELS = [
   "plan:ongoing",
   "plan:blocked",
 ] as const;
-// A machine path points into a user or root home, a mount, a named temporary or runtime directory,
-// a Windows drive, or a network share. URL routes, slash prose, and portable system paths such as
-// /usr/bin/env or a bare /tmp do not match (#71). The match runs to the next space or delimiter.
-// Emphasis does not hide a path: a star run before a path counts as a boundary when the same run closes right after the
-// path (`**/tmp/x**`). This reading skips code spans (a backtick run up to the next run of the same length on the same
-// line), so a glob such as `src/**/tmp/x`, `**/tmp/*.log`, or `` `echo **/tmp/cache/**` `` gives no advice. Limits: a
-// path that opens a longer bold phrase, as in `**/tmp/x is stale**`, gives none either, and a code span that runs over
-// two lines is read as text (#213, R7).
+
 const MACHINE_PATH_BODY =
   String.raw`(?:\/(?:home|Users|root|mnt|media|Volumes|run\/(?:user|media))\/[^\s/` +
   "`" +
@@ -65,21 +54,18 @@ const EMPHASIZED_MACHINE_PATH = new RegExp(
   "gm",
 );
 
-/** A code span of one line: its bounds in the line and the text between its backtick runs. */
 export interface CodeSpan {
   readonly start: number;
   readonly end: number;
   readonly text: string;
 }
 
-// The length of the backtick run that starts at `at`.
 function runLength(line: string, at: number): number {
   let end = at;
   while (line[end] === "`") end += 1;
   return end - at;
 }
 
-// The start of the first run of exactly `run` backticks at or after `from`, or -1.
 function closingRun(line: string, from: number, run: number): number {
   let index = line.indexOf("`", from);
   while (index >= 0) {
@@ -90,9 +76,6 @@ function closingRun(line: string, from: number, run: number): number {
   return -1;
 }
 
-// Calls `visit` with the bounds and the backtick run length of each code span of one line (GFM): outside a span, a
-// backslash escapes the next backtick; a backtick run opens a span that the next run of the same length on the line
-// closes, with no escape inside the span; a run without a closer is literal. It reads offsets only.
 function forEachCodeSpan(
   line: string,
   visit: (start: number, end: number, run: number) => void,
@@ -118,7 +101,6 @@ function forEachCodeSpan(
   }
 }
 
-// The code spans of one line (`forEachCodeSpan`).
 export function codeSpans(line: string): Array<CodeSpan> {
   const spans: Array<CodeSpan> = [];
   forEachCodeSpan(line, (start, end, run) =>
@@ -127,11 +109,9 @@ export function codeSpans(line: string): Array<CodeSpan> {
   return spans;
 }
 
-// Code spans blanked to spaces, line by line (`forEachCodeSpan`). Other characters stay, so a path read on the result
-// is the path of the text.
 function blankCodeSpans(text: string): string {
   if (!text.includes("`")) return text;
-  // The result has the length of `text`, so an offset into it is an offset into `text`.
+
   let changed = false;
   const lines = text.split("\n").map((line) => {
     if (!line.includes("`")) return line;
@@ -158,16 +138,14 @@ const SECTIONS = [
 ];
 export const MARKER = "<!-- plan-contract: v5 -->";
 export const LEGACY_MARKER = "<!-- plan-contract: v4 -->";
-// Budgets above the largest plan of this repository (41,607 characters, 17 steps, 22 comments). A plan that passes
-// one gets the advice to split into child plans (E4).
+
 const BODY_BYTE_BUDGET = 50_000;
 const STEP_BUDGET = 20;
 const COMMENT_BUDGET = 60;
 const RETIRED_SECTIONS: ReadonlySet<string> = new Set(["review"]);
-// A drafted plan holds this placeholder until research is published (#78).
+
 export const RESEARCH_PLACEHOLDER = "_Not researched yet._";
-// A plan-review pass covers the body that the reviewer read (#78). In a yolo or ultra-yolo plan, the Mode line and
-// the delegation line record what the invocation decided, not reviewed work, so they need no new round (#111).
+
 const PLANNED_WORK_SECTIONS = ["Goal", "Research", "Steps", "Acceptance", "Do not touch"];
 export const YOLO_DELEGATION_LINE =
   "Yolo: the user delegated every decision except the merge to the agent.";
@@ -182,14 +160,12 @@ export const DELEGATED_LINE =
 const isDelegationLine = (text: string): boolean =>
   FIXED_DELEGATION_LINES.has(text) || DELEGATED_LINE.test(text);
 const CONTRACT_MARKER = /^\s*<!-- plan-contract: v([345]) -->/i;
-// A reopen that races GitHub's close can leave an issue closed with reason REOPENED, and GitHub then refuses every
-// state change on it, also in the web page (#90). The derived status stays `unreadable`.
+
 export const STUCK_ADVICE =
   "GitHub left this issue closed with reason REOPENED and refuses every state change; ask GitHub Support to repair it, and record step results in an issue comment until then";
-// The Done when cell of a parent row (E1).
+
 const CHILD_ROW = /^child #([1-9]\d*) finished$/;
 
-/** One row of the Steps table, with its cells in table order. */
 export interface Step {
   display: string;
   id: string;
@@ -205,7 +181,7 @@ export interface ParsedPlan {
   readonly sections: Map<string, string>;
   readonly malformedSteps: ReadonlyArray<{ readonly line: number; readonly cells: number }>;
   readonly steps: Array<Step>;
-  // The Steps section without the rows of its table, read by the parse that read `steps`; undefined without a table.
+
   readonly stepsFrame: string | undefined;
   readonly acceptance: Array<Array<string>>;
 }
@@ -215,30 +191,21 @@ export interface NormalizeOptions {
   readonly marker?: string;
 }
 
-/** A fence that the strict scan holds open: its character, its run length, and its 1-based line. */
-export interface OpenFence {
+interface OpenFence {
   readonly char: string;
   readonly length: number;
   readonly line: number;
 }
 
-/** The strict fence scan of the disposition gate, one line at a time. */
 export interface StrictFenceScan {
-  /** The fence that is open after the lines so far, if any. */
   readonly open: () => OpenFence | undefined;
-  /** Reads line `index` (0-based); true when the line opens or closes a fence. */
+
   readonly step: (line: string, index: number) => boolean;
 }
 
 const STRICT_FENCE = /^(`{3,}|~{3,})(.*)$/;
 const LEGACY_OPENER = /^ {0,3}(`{3,}|~{3,})/;
 
-/**
- * The one fence grammar of the disposition gate (contract, Disposition gate): a fence opens only at column 0 with three
- * or more backticks or tildes and an info string (a backtick opener holds no other backtick, GFM) and closes only at
- * column 0 with a run of its character at least as long and only spaces and tabs after it. The gate checks, the Goal
- * mask, and the section reader all read fences by this scan, so they agree.
- */
 export function strictFenceScan(): StrictFenceScan {
   let open: OpenFence | undefined;
   return {
@@ -262,9 +229,6 @@ export function strictFenceScan(): StrictFenceScan {
 
 const blankLine = (line: string): string => line.replace(/[^\r]/g, " ");
 
-// With `strictInfo`, the reading of the disposition gate (`strictFenceScan`); the gate refuses every other fence-like
-// line before it reads a plan, so this mask and its checks agree. The plan commands keep the reading of their
-// contract: a fence after up to three spaces.
 export function blankFencedRegions(text: string, strictInfo = false): string {
   const lines = text.split("\n");
   if (strictInfo) {
@@ -289,15 +253,12 @@ export function blankFencedRegions(text: string, strictInfo = false): string {
     .join("\n");
 }
 
-// The content of a code span as CommonMark reads it: when it begins and ends with a U+0020 space and holds a character
-// other than U+0020, one U+0020 goes from each end; a no-break space, a tab, or a line separator stays.
 const spanContent = (content: string): string =>
   content.startsWith(" ") && content.endsWith(" ") && /[^ ]/.test(content)
     ? content.slice(1, -1)
     : content;
 
-/** The text of a single-backtick code span as CommonMark reads it (`spanContent`). Other text stays as it is. */
-export function unquoteCode(value: string): string {
+function unquoteCode(value: string): string {
   return /^`[^`]+`$/.test(value) ? spanContent(value.slice(1, -1)) : value;
 }
 
@@ -307,21 +268,18 @@ export const terminal = (status: string | undefined): boolean =>
   status === "done" || status === "skipped";
 const trimBlankLines = (text: string): string =>
   text.replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
-// The raw reader trims only blank lines (empty, or spaces and tabs), so a line of other white space stays as text.
+
 const trimBlankLinesOnly = (text: string): string =>
   text.replace(/^(?:[ \t]*\n)+/, "").replace(/(?:\n[ \t]*)+$/, "");
 
-export function labelNames(labels: ReadonlyArray<NamedLabel> | undefined): Array<string> {
+function labelNames(labels: ReadonlyArray<NamedLabel> | undefined): Array<string> {
   return (labels ?? []).map((label) => token(label.name));
 }
 
 export const contractVersion = (body: string): number =>
   Number(CONTRACT_MARKER.exec(body)?.[1] ?? 0);
 
-/** The section heading lines of `body`, outside fenced regions, in the reading of `sectionMap`. */
 function sectionHeadings(body: string, strictInfo: boolean): Array<RegExpExecArray> {
-  // The raw reader (`strictInfo`) takes a heading only at column 0 and ends lines only at LF, so U+2028 and U+2029 end
-  // no heading line.
   const headingLine = strictInfo
     ? /(?<=^|\n)##[ \t]+([^\n]+)(?=\n|$)/g
     : /^ {0,3}##[ \t]+([^\n]+)$/gm;
@@ -347,10 +305,6 @@ function sectionMap(body: string, strictInfo = false): Map<string, string> {
   return sections;
 }
 
-// Split a table row on its delimiters. The legacy reading escapes a pipe only after an odd run of backslashes, so `\\|`
-// is a literal backslash followed by a delimiter. In the strict reading of the disposition gate (`strict`), every pipe
-// is a delimiter: the gate refuses a Steps or Acceptance table that holds a backslash right before a pipe, so it never
-// reads an escaped pipe (`delimiterOffsets`).
 function splitCells(row: string, strict = false): Array<string> {
   const cells: Array<string> = [];
   let cell = "";
@@ -380,7 +334,7 @@ function table(text: string, header: string, strictInfo = false): Table {
   const scan = blankFencedRegions(text, strictInfo)
     .split("\n")
     .map((line) => (indentedCodeLine(line) ? "" : line));
-  // The strict reader trims only spaces and tabs, as the GFM table rule does, so a no-break space stays cell text.
+
   const trimmed = strictInfo
     ? (value: string): string => value.replace(/^[ \t]+|[ \t]+$/g, "")
     : (value: string): string => value.trim();
@@ -417,7 +371,6 @@ export function replaceTable(
   sections.set(name, parsed.lines.join("\n"));
 }
 
-/** The cells of a step in table order. */
 export const stepCells = (step: Step): Array<string> => [
   step.display,
   step.id,
@@ -434,36 +387,27 @@ interface StepRef {
   readonly id: string;
 }
 
-// Returns the step that a Depends entry names. An entry is a display, or a step id: normalizePlan keeps the id when
-// the display holds a comma. A display match wins, as in normalizePlan. `steps` holds objects with display and id.
 export const dependencyStep = <S extends StepRef>(
   steps: ReadonlyArray<S>,
   entry: string,
 ): S | undefined =>
   steps.find((step) => step.display === entry) ?? steps.find((step) => step.id === stepId(entry));
 
-/**
- * The paths of a Files cell, read by the code spans of the cell (`codeSpans`). The cell splits only at commas outside
- * every span, so a comma inside backticks belongs to its path. A part that is exactly one span, of any backtick run,
- * reads as the span's content (`spanContent`): `` `src/a,b.ts` `` and ``` ``src/a,b.ts`` ``` name one path, and two paths
- * that differ only in a no-break space at an end stay two paths. One forward cursor walks the ordered spans for both
- * the commas and the paths, so the walk over the computed spans is linear.
- */
-export function filePaths(cell: string): Set<string> {
+function filePaths(cell: string): Set<string> {
   const spans = codeSpans(cell);
   const paths = new Set<string>();
-  // The next comma at or after `from`, or the end of the cell.
+
   const commaFrom = (from: number): number => {
     const comma = cell.indexOf(",", from);
     return comma < 0 ? cell.length : comma;
   };
-  // The first span that no part so far holds.
+
   let next = 0;
   let from = 0;
   for (;;) {
     let to = commaFrom(from);
     const first = next;
-    // Each span that starts before the end of the part belongs to it; a comma inside one moves the end past it.
+
     while (next < spans.length && spans[next].start < to) {
       if (spans[next].end > to) to = commaFrom(spans[next].end);
       next += 1;
@@ -479,10 +423,8 @@ export function filePaths(cell: string): Set<string> {
   }
 }
 
-// A blank line in Markdown is empty or holds only spaces and tabs; a no-break space is text.
 export const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
 
-// Steps that edit the same path need a Depends order, or parallel work collides (#78).
 function sharedFilesAdvice(rows: ReadonlyArray<ReadonlyArray<string>>): Array<string> {
   const paths = rows.map((row) => filePaths(row[3]));
   const steps = rows.map(([display, id]) => ({ display, id }));
@@ -555,7 +497,7 @@ export function normalizePlan(
     row[6] = token(row[6]);
     if (!STEP_EFFECTS.has(row[5])) advice.push(`unknown Effect: ${row[5]}`);
     if (!STEP_STATUSES.has(row[6])) advice.push(`unknown Status: ${row[6]}`);
-    // A done or skipped step does not run again, so it needs no ask.
+
     if (row[5] !== "local" && !terminal(row[6]))
       advice.push(`step ${row[1]} Effect ${row[5]} needs an in-session ask before it runs.`);
   }
@@ -564,8 +506,7 @@ export function normalizePlan(
   const dependency = (part: string): string => {
     const trimmed = part.trim();
     if (displays.has(trimmed)) return trimmed;
-    // Depends is a comma-separated list, so a display that holds a comma cannot replace an id: the next pass would
-    // split it into new parts, and the cell would change again.
+
     const display = numbers.get(stepId(trimmed));
     return display === undefined || display.includes(",") ? trimmed : display;
   };
@@ -585,9 +526,7 @@ export function normalizePlan(
   const machinePaths = new Set(
     [...cleaned.matchAll(MACHINE_PATH), ...withoutCodeSpans.matchAll(EMPHASIZED_MACHINE_PATH)]
       .sort((a, b) => a.index - b.index)
-      // A path ends before trailing sentence marks. Outside a code span, a trailing star run closes emphasis and goes,
-      // as in `**stale /tmp/x**`; inside a code span it is literal and stays, as in `` `/tmp/log*` ``. Limit: a
-      // literal trailing star outside a code span goes too.
+
       .map(({ 0: match, index }) => {
         const path = match.replace(/[.:]+$/, "");
         const inSpan = withoutCodeSpans[index] !== cleaned[index];
@@ -599,10 +538,8 @@ export function normalizePlan(
   return { body: render(sections, marker), advice };
 }
 
-/** The most code points that GitHub takes in an issue body (`body is too long (maximum is 65536 characters)`). */
 const BODY_CHARACTER_LIMIT = 65_536;
 
-/** The code points of `text`: a surrogate pair counts once, a lone surrogate once. */
 function codePointCount(text: string): number {
   let count = 0;
   for (let index = 0; index < text.length; index += 1) {
@@ -616,11 +553,6 @@ function codePointCount(text: string): number {
   return count;
 }
 
-/**
- * The body that a write of `text` publishes, as `normalizePlan` gives it, refused before any write when it holds more
- * code points than GitHub takes. A body of no more UTF-16 units than the limit holds no more code points, so only a
- * longer one is counted.
- */
 export function writablePlan(
   text: string,
   options: NormalizeOptions = {},
@@ -640,19 +572,10 @@ export function parsePlan(text: string): ParsedPlan {
   return parsedSections(normalizePlan(text).body);
 }
 
-/**
- * The sections, the Steps rows, and the Acceptance rows of `text` as it is written, without the normalization of a
- * plan write: each cell keeps its text, trimmed at its ends.
- */
 export function parseRawPlan(text: string): ParsedPlan {
-  // Lines end at LF or CRLF; the text of each line stays as written.
   return parsedSections(text.replaceAll("\r\n", "\n"), true);
 }
 
-/**
- * The text of `text` before its first section heading, as `parseRawPlan` reads it: the contract marker and anything a
- * direct body edit puts before `## Goal`, which no section holds.
- */
 export function rawPreamble(text: string): string {
   const body = text.replaceAll("\r\n", "\n");
   return body.slice(0, sectionHeadings(body, true)[0]?.index ?? body.length);
@@ -690,13 +613,11 @@ function parsedSections(body: string, strictInfo = false): ParsedPlan {
   };
 }
 
-// Compare the whole section: research prose may quote the placeholder.
 export function researchFilled(plan: ParsedPlan): boolean {
   const research = (plan.sections.get("Research") ?? "").trim();
   return research !== "" && research !== RESEARCH_PLACEHOLDER;
 }
 
-/** The advice lines that `printAdvice` of plan.mjs prints, without the `advice: ` prefix. */
 export function adviceLines(
   text: string,
   status: string,
@@ -709,13 +630,7 @@ export function adviceLines(
   return [...result.advice, ...extra];
 }
 
-/**
- * Whether the leading spaces and tabs of `line` reach column 4, where a tab moves to the next multiple of 4, as
- * CommonMark counts tab stops. The plan readers skip each such line as example text. The rule does not classify
- * Markdown blocks and is stricter than CommonMark: it also skips such a line right after a paragraph line, which
- * CommonMark reads as paragraph text.
- */
-export function indentedCodeLine(line: string): boolean {
+function indentedCodeLine(line: string): boolean {
   let column = 0;
   for (const char of line) {
     if (char === " ") column += 1;
@@ -726,22 +641,14 @@ export function indentedCodeLine(line: string): boolean {
   return false;
 }
 
-// The trimmed live lines of Goal text with their indexes: a fenced line or a line that indentedCodeLine skips is
-// example text.
-export const liveGoalLines = (
-  goal: string,
-): Array<{ readonly index: number; readonly text: string }> =>
+const liveGoalLines = (goal: string): Array<{ readonly index: number; readonly text: string }> =>
   blankFencedRegions(goal)
     .split("\n")
     .flatMap((line, index) => (indentedCodeLine(line) ? [] : [{ index, text: line.trim() }]));
-// The live delegation lines of Goal text: the fixed yolo and ultra-yolo lines and the `Delegated:` lines.
+
 export const liveDelegationLines = (goal: string): Array<string> =>
   liveGoalLines(goal).flatMap(({ text }) => (isDelegationLine(text) ? [text] : []));
-// The Goal text without each live line that `drop` selects, and without the Mode line unless `keepMode`. Each removed
-// line goes with the blank line that separated it from the text before it, the blank lines that a leading removed
-// line leaves at the start, and the blank lines at the end. Every other blank line and indentation stays, because
-// example text can depend on them. A fenced or indented code line that quotes a delegation line is example text, so
-// it stays reviewed work.
+
 function goalWork(goal: string, drop: (text: string) => boolean, keepMode: boolean): string {
   const lines = (keepMode ? goal : goal.replace(/(?:^|\n)Mode: [^\n]*$/, "")).split("\n");
   const live = new Set(
@@ -759,9 +666,6 @@ function goalWork(goal: string, drop: (text: string) => boolean, keepMode: boole
   return kept.join("\n").trimEnd();
 }
 
-// The Mode line and one fixed line are exempt only when the edited Goal holds exactly that one live delegation
-// line. So a fixed line added where no line was keeps the exemption, while a live line of another kind that the edit
-// replaces, or a second line beside the first, stays a change of reviewed work.
 export function plannedWorkChanges(before: ParsedPlan, after: ParsedPlan): Array<string> {
   const lines = liveDelegationLines(after.sections.get("Goal") ?? "");
   const fixed = lines.length === 1 && FIXED_DELEGATION_LINES.has(lines[0]) ? lines[0] : undefined;
@@ -775,7 +679,6 @@ export function plannedWorkChanges(before: ParsedPlan, after: ParsedPlan): Array
   });
 }
 
-// The offsets of the cell delimiters of a table row as the strict reading of `splitCells` reads them: each `|`.
 function delimiterOffsets(row: string): Array<number> {
   const offsets: Array<number> = [];
   for (let index = row.indexOf("|"); index >= 0; index = row.indexOf("|", index + 1))
@@ -783,9 +686,6 @@ function delimiterOffsets(row: string): Array<number> {
   return offsets;
 }
 
-// The Steps section as written, with only the text of the Status cell of each eight-cell table row left out, so that a
-// step status edit is no change while every other character, the header and the delimiter row included, still counts.
-// The section is read as the disposition gate reads it (`parseRawPlan`).
 export function stepsWithoutStatus(plan: ParsedPlan): string {
   const parsed = table(plan.sections.get("Steps") ?? "", STEPS_HEADER, true);
   if (parsed.start < 0) return plan.sections.get("Steps") ?? "";
@@ -794,20 +694,13 @@ export function stepsWithoutStatus(plan: ParsedPlan): string {
     .map((line, index) => {
       if (index < first || index >= parsed.end || parsed.rows[index - first].length !== 8)
         return line;
-      // A row line starts with `|` after its indent, so the Status cell, the seventh, ends at delimiter 7.
+
       const offsets = delimiterOffsets(line);
       return `${line.slice(0, offsets[6] + 1)}${line.slice(offsets[7])}`;
     })
     .join("\n");
 }
 
-/**
- * Whether the Steps edit from `before` to `after` needs no plan-review round (contract, Phases and review comments):
- * each row of `before` stays at its index with its Id, display, Task, Done when, Depends, and Effect and a superset of
- * its Files paths, each other row follows them with Effect `local`, in any Status, and an Id that differs from every
- * Id before it as `plan edit` normalizes Ids, and the Steps text outside the table rows stays as it is. The advice and
- * the gate replay both read it; an appended step may have any Status, because the next code round reviews its work.
- */
 function noRoundStepsEdit(before: ParsedPlan, after: ParsedPlan): boolean {
   if (before.malformedSteps.length > 0 || after.malformedSteps.length > 0) return false;
   if (before.stepsFrame === undefined || before.stepsFrame !== after.stepsFrame) return false;
@@ -834,10 +727,6 @@ function noRoundStepsEdit(before: ParsedPlan, after: ParsedPlan): boolean {
   return true;
 }
 
-/**
- * The sections of reviewed work that differ from `before` to `after`: `plannedWorkChanges` with each Steps row compared
- * without its Status cell, without a Steps edit that needs no round, and without Goal when `goalExempt`.
- */
 export function reviewedWorkChanges(
   before: ParsedPlan,
   after: ParsedPlan,
@@ -852,14 +741,8 @@ export function reviewedWorkChanges(
   });
 }
 
-// A heading of level 1 to 3 at column 0 ends a Research subsection; the gate's pre-parse checks refuse every other
-// heading there.
 const SUBSECTION_END = /^#{1,3}(?:[ \t]|$)/;
 
-/**
- * The heading count of `heading` in the fence-blanked `scan`, and the line range of the subsection after the first one,
- * to the next heading of level 1 to 3.
- */
 export function subsectionSpan(
   scan: ReadonlyArray<string>,
   heading: string,
@@ -872,14 +755,11 @@ export function subsectionSpan(
 
 const FINDING_LISTS: ReadonlyArray<string> = ["### Finding inventory", "### Dispositions"];
 
-/** A finding list of Research: no heading, one heading with its lines that are not blank, or an ambiguous list. */
 type FindingList =
   | { readonly kind: "absent" }
   | { readonly kind: "unique"; readonly text: string }
   | { readonly kind: "duplicate" };
 
-// The finding list of `plan` under `heading`. The list readers of the gate skip blank lines, empty or of spaces and
-// tabs only, so such a separator is no list content; a no-break space line is.
 function findingList(plan: ParsedPlan, heading: string): FindingList {
   const research = plan.sections.get("Research") ?? "";
   const { count, first, end } = subsectionSpan(
@@ -892,55 +772,28 @@ function findingList(plan: ParsedPlan, heading: string): FindingList {
   return { kind: "unique", text: lines.filter((line) => !isBlank(line)).join("\n") };
 }
 
-// Whether two readings of a finding list agree; a duplicate heading makes a list ambiguous, so it never agrees.
 function sameFindingList(was: FindingList, now: FindingList): boolean {
   if (was.kind === "unique" && now.kind === "unique") return was.text === now.text;
   return was.kind === "absent" && now.kind === "absent";
 }
 
-/**
- * Whether `after` keeps the finding inventory and the Dispositions list of `before`: both absent, or each line that is
- * not blank as written and in order. A Research edit that keeps both changes no disposition that the gate replays, so
- * it needs its plan-review round only when a later step relies on it; any other change to a list, a duplicate heading
- * included, needs the round of Goal or Steps.
- */
 export function keepsFindingLists(before: ParsedPlan, after: ParsedPlan): boolean {
   return FINDING_LISTS.every((heading) =>
     sameFindingList(findingList(before, heading), findingList(after, heading)),
   );
 }
 
-/** The Research case of an edit, as the disposition replay decides it (`findingListChange`). */
 export interface FindingListChange {
-  /** The replay sees a change of Research. */
   readonly researchChanged: boolean;
-  /** Both finding lists stay, as `keepsFindingLists` reads them. */
+
   readonly listsKept: boolean;
 }
 
-/**
- * How the reader of the disposition replay (`strictPlan`) read the bodies of an edit. The replay reads only the
- * reviewed export and the published body, never the body before the edit.
- */
 export type ReplayReading =
-  /** Both bodies read: `before` and `after` are the replay's readings. */
   | { readonly kind: "read"; readonly before: ParsedPlan; readonly after: ParsedPlan }
-  /** The published body refuses, so the gate refuses it: `before` and `after` are the normalized readings. */
   | { readonly kind: "publishedRefused"; readonly before: ParsedPlan; readonly after: ParsedPlan }
-  /**
-   * Only the body before the edit refuses: no reading shows that the lists stayed. Equal bodies read alike, so the
-   * published body that reads differs from the body that refuses.
-   */
   | { readonly kind: "preEditRefused" };
 
-/**
- * The Research case of an edit. When both bodies read, it is decided as step d of the replay decides it:
- * `reviewedWorkChanges` tells whether Research changed, and `keepsFindingLists` whether the finding lists stayed, so
- * the advice tells a list change exactly when the replay would refuse it. When the published body refuses, the gate
- * refuses that body, so the normalized readings decide, as before 0.33.30. When only the body before the edit refuses,
- * the published body reaches the gate but no reading shows that the lists stayed, and the body changed, so the case
- * counts as a list change.
- */
 export function findingListChange(reading: ReplayReading): FindingListChange {
   switch (reading.kind) {
     case "read":
@@ -960,27 +813,15 @@ export function findingListChange(reading: ReplayReading): FindingListChange {
   }
 }
 
-// The sections of a parent that keep a plan-review round after its plan pass; any other parent edit skips it.
 const PARENT_REVIEWED_SECTIONS: ReadonlyArray<string> = ["Goal", "Acceptance", "Do not touch"];
 const PASSED_ADVICE = "plan review passed before this edit";
 
-/** The context of `postPassAdvice`. */
 export interface PostPassOptions {
-  /** The edited plan is a parent. */
   readonly parent: boolean;
-  /** The finding lists from the issue body before the edit to the published body (`findingListChange`). */
+
   readonly lists: FindingListChange;
 }
 
-/**
- * The advice lines of an edit after a plan pass (contract, Phases and review comments), without the `advice: ` prefix;
- * call it only after a plan pass. `changedWork` holds the sections of `plannedWorkChanges` after the exemptions of the
- * delegation line. When the replay sees a change of Research and a finding list that did not stay (`lists`), Research
- * counts as changed even when the normalized reading of `changedWork` misses it, as when a write trims hard-break
- * spaces. A Steps edit needs no round when `noRoundStepsEdit` holds; a change to a finding list needs the round of Goal
- * or Steps, also in a parent; a parent keeps that round only for Goal, Acceptance, Do not touch, a finding list, and
- * another Steps edit; any other Research edit gets one round before landing.
- */
 export function postPassAdvice(
   changedWork: ReadonlyArray<string>,
   before: ParsedPlan,
@@ -993,7 +834,7 @@ export function postPassAdvice(
       : changedWork;
   if (changed.length === 0) return [];
   const stepsExempt = changed.includes("Steps") && noRoundStepsEdit(before, after);
-  // The gate replays both finding lists, so a change to either keeps the round of Goal or Steps, in a parent too.
+
   const { listsKept } = lists;
   const roundAdvice = (sections: ReadonlyArray<string>): string =>
     `${PASSED_ADVICE}; changed sections: ${sections.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`;
@@ -1027,8 +868,6 @@ export function postPassAdvice(
   return advice;
 }
 
-// Whether a Steps edit that needs no round keeps the scope as it was: the same rows, each with the same Files paths,
-// as when a path is rewrapped in another code span.
 function stepsScopeKept(before: ParsedPlan, after: ParsedPlan): boolean {
   return (
     before.steps.length === after.steps.length &&
@@ -1040,9 +879,6 @@ function stepsScopeKept(before: ParsedPlan, after: ParsedPlan): boolean {
   );
 }
 
-// Whether the edit only removes every live delegation line from Goal, with the Mode line and all other Goal text
-// unchanged. After a parent event ends a child grant, that removal only removes authority (contract, Authority
-// events), so it needs no plan-review round.
 export function delegationLinesRemovedOnly(before: ParsedPlan, after: ParsedPlan): boolean {
   const was = before.sections.get("Goal") ?? "";
   const now = after.sections.get("Goal") ?? "";
@@ -1087,10 +923,6 @@ export function changedLines(before: string, after: string): Array<string> {
   return changes;
 }
 
-/**
- * The round number of a review round: a positive decimal with no leading zero and at most 6 digits, as `round-comment
- * --round` and the helper's own writers take it.
- */
 export const ROUND_NUMBER = /^[1-9][0-9]{0,5}$/;
 
 export function parseIssueNumber(value: string | undefined, kind = "plan issue"): number {
@@ -1099,14 +931,12 @@ export function parseIssueNumber(value: string | undefined, kind = "plan issue")
   return Number(match[1]);
 }
 
-/** A plan target that `--repo <host>/<owner>/<repo>` names. */
 export interface RepoTarget {
   readonly host: string;
   readonly owner: string;
   readonly name: string;
 }
 
-/** The `--repo <host>/<owner>/<repo>` value of a command that names its plan target in full. */
 export function parseRepoTarget(value: string): RepoTarget {
   const target = /^([^/\s]+)\/([^/\s]+)\/([^/\s]+)$/.exec(value);
   if (!target) return fail(`invalid --repo: ${value} (use <host>/<owner>/<repo>)`);
@@ -1114,7 +944,6 @@ export function parseRepoTarget(value: string): RepoTarget {
   return { host, owner, name };
 }
 
-/** The flag values of `args`, read in pairs. A repeatable flag collects a list. */
 export interface ParsedOptions {
   readonly values: ReadonlyMap<string, string>;
   readonly lists: ReadonlyMap<string, ReadonlyArray<string>>;
@@ -1180,7 +1009,6 @@ export function refuseStuck(
     );
 }
 
-/** The `plan:` labels to remove, all but `plan:<target>` when a target is given. */
 export function labelsToRemove(labels: ReadonlyArray<NamedLabel>, target?: string): Array<string> {
   return labels
     .map((label) => label.name)
@@ -1189,7 +1017,6 @@ export function labelsToRemove(labels: ReadonlyArray<NamedLabel>, target?: strin
     );
 }
 
-// Whether a label is a phase label: `plan:` and a plan status.
 export const isPhaseLabel = (name: string): boolean =>
   token(name).startsWith("plan:") && PLAN_STATUSES.has(token(name).slice(5));
 
@@ -1200,7 +1027,6 @@ export function headerStrip(
   return `#${issue.number} · ${status} · ${issue.title} · ${issue.url}`;
 }
 
-// Each budget that a plan passes gets one advice line (E4).
 export function budgetAdvice(body: string, plan: ParsedPlan, comments: number): Array<string> {
   const bytes = Buffer.byteLength(body, "utf8");
   const steps = plan.steps.length + plan.malformedSteps.length;
@@ -1211,8 +1037,6 @@ export function budgetAdvice(body: string, plan: ParsedPlan, comments: number): 
   return reasons.map((reason) => `split into child plans: ${reason}`);
 }
 
-// The helper cannot tell new scope from a repair, so each change of this shape on a started v5 plan gets the advice to
-// move new work into a child plan: a new step, a new path in the Files cell of a step, or a changed Task or Done when.
 export function scopeChanged(before: ParsedPlan, after: ParsedPlan): boolean {
   return after.steps.some((row) => {
     const was = before.steps.find((step) => step.id === row.id);
@@ -1234,8 +1058,6 @@ export function refuseMalformedSteps(plan: ParsedPlan): void {
     );
 }
 
-// The children that the Steps rows of a parent name: every row has Files `-` and Done when `child #<c> finished` (E1).
-// Undefined for a plan without rows or with a row of its own landing work.
 export function parentRowChildren(parsed: ParsedPlan): Array<number> | undefined {
   const named = parsed.steps.map((step) =>
     unquoteCode(step.files.trim()).trim() === "-"
@@ -1245,19 +1067,13 @@ export function parentRowChildren(parsed: ParsedPlan): Array<number> | undefined
   return named.length > 0 && named.every((child) => !Number.isNaN(child)) ? named : undefined;
 }
 
-// A repository `<owner>/<repo>` as a closing reference or a finding ID names it. The owner allows `_`, as the username of
-// a GitHub Enterprise managed user does (`<name>_<shortcode>`).
 export const REPOSITORY_NAME = String.raw`[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+`;
-// A closing reference: a keyword, an optional `:`, white space, then `#<x>` or `<owner>/<repo>#<x>`, in any case.
+
 const CLOSING_REFERENCE = new RegExp(
   String.raw`\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[ \t]+(?:(${REPOSITORY_NAME}))?#(\d+)(?![A-Za-z0-9_])`,
   "gi",
 );
 
-/**
- * The issues that the closing references of `text` name, as `<owner>/<repo>#<x>` with the owner and the repository in
- * lowercase, in the order of their first reference. A bare `#<x>` names an issue of `nameWithOwner`.
- */
 export function closingReferences(text: string, nameWithOwner: string): Set<string> {
   const identities = new Set<string>();
   for (const match of text.matchAll(CLOSING_REFERENCE))

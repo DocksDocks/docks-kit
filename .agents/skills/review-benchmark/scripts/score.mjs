@@ -160,7 +160,7 @@ const READ_SELECTOR = /(?::[^:/]*)+$/;
 const LINE_RANGE = String.raw`(?:L?\d+(?:(?:-|\.\.)(?:L?\d+)?|\+L?\d+)?|-\d+)`;
 const LINE_RANGES = `${LINE_RANGE}(?:,:?${LINE_RANGE})*`;
 const OMP_SELECTOR = new RegExp(`:(?:raw|img|conflicts|${LINE_RANGES}(?::raw)?|raw:${LINE_RANGES})$`, 'i');
-// The selector grammar of the grep of a web URL in omp 19.4.1, which 19.4.5 keeps (E6 of plan #399): the line range
+// The selector grammar of the grep of a web URL from omp 19.4.1 on (E6 of plan #399): the line range
 // chunk of tools/line-ranges.ts (LINE_RANGE_CHUNK_SOURCE), and the selector chunks of splitPathAndSel in
 // tools/details/read.ts, which peels only a chunk that ends in a digit, a dot, or a dash (so `:5+` stays in the path).
 // See grepPage.
@@ -460,7 +460,7 @@ export function unwrapBlock(text) {
 // the block (see structuredReply). omp compiles the agents into its binary, so BUNDLED_DIR holds the copies of their
 // source files of the omp release BUNDLED_OMP_VERSION (see BUNDLED_DIR/SOURCE.md), one file `<reviewer>.md` per agent.
 // After a raise of the omp pin, replace the folder with the one of the new release and change this version.
-export const BUNDLED_OMP_VERSION = '19.4.5';
+export const BUNDLED_OMP_VERSION = '19.4.10';
 export const BUNDLED_DIR = path.join(BENCHMARK_DIR, 'bundled', `omp-${BUNDLED_OMP_VERSION}`);
 const BUNDLED_REVIEWERS = new Set(['reviewer', 'security-reviewer']);
 const isBundledReviewer = (reviewer) => BUNDLED_REVIEWERS.has(reviewer);

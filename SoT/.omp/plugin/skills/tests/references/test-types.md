@@ -142,7 +142,7 @@ A mutation tool changes the code and runs tests against each change. A surviving
 | Rust | cargo-mutants | https://mutants.rs/ |
 | Java | PIT | https://pitest.org/ |
 
-1. Limit mutations to the changed code. Include tests that drive it from outside, even if they do not import it. In Stryker's Vitest runner, set `vitest.related` to `false` when those tests need to run.
+1. Limit mutations to the changed code. Include tests that drive it from outside, even if they do not import it. In Stryker's Vitest runner, set `vitest.related` to `false` when those tests need to run. That setting only turns off the related-file filter. The runner still selects tests by per-test coverage (https://stryker-mutator.io/docs/stryker-js/vitest-runner/), so it can skip a test that drives the code in a child process. Send such a test to a runner that applies mutants across the process boundary, or to the isolated fault check in step 3.
 2. Confirm the selected tests exercise the mutated build. For each behavior-changing survivor, add a test that detects it.
 3. Without a tool, plant the fault in an isolated checkout, observe the test fail, then revert the fault.
 

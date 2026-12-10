@@ -12,9 +12,9 @@ import { allowedRemovalRoots, removalRootOf } from "../../../../cli/src/engine-n
 import { socketFileName, sunPathFault } from "../../../../cli/talk/transport/endpoint.ts";
 
 /** The name prefix of a private talk registry folder, as the V6 driver makes it when it runs alone. */
-export const REGISTRY_PREFIX = "dkt-";
+const REGISTRY_PREFIX = "dkt-";
 /** The largest process id (`PID_MAX_LIMIT` of 64-bit Linux), for the longest socket name in a registry folder. */
-export const LARGEST_PID = 4_194_304;
+const LARGEST_PID = 4_194_304;
 
 /** The roots of a registry folder in the order of the tries, and the refusal of each other root. */
 export interface RegistryCandidates {

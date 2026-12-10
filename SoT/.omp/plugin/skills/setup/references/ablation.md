@@ -28,7 +28,7 @@ Run 3 replicates per condition and task. Start each wave with one run of every c
 
 ### Screening
 
-A full design costs many task runs: 3 conditions, 3 replicates, and each task. When the cost is too high for the decision, screen first: one task, the full and the minimal condition only, and 2 runs each.
+A full design costs many task runs: 3 conditions, 3 replicates, and each task. When the cost is too high for the decision, run a screen in place of the full design: one task, the full and the minimal condition only, and 2 runs each.
 
 Use [Decision](#decision) to interpret the result.
 

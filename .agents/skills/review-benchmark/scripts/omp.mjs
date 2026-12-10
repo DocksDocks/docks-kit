@@ -196,7 +196,7 @@ export function ompFrontmatter(metadata) {
 // property lookup (packages/coding-agent/src/discovery/helpers.ts:233-308), which finds an inherited value. An
 // assignment of `constructor` or `prototype` makes an ordinary own key. A copied agent may hold no such key at any
 // depth.
-export const PROTOTYPE_KEYS = new Set(['__proto__']);
+const PROTOTYPE_KEYS = new Set(['__proto__']);
 
 // The path of each key of `value`, at any depth, that PROTOTYPE_KEYS holds. `value` is a record of ompFrontmatter,
 // which holds no cycle.
@@ -235,7 +235,7 @@ export const WEB_SEARCH_TOOL = 'web_search';
 export const SEARCH_TOOLS = new Set(['grep', 'glob', 'find', 'ast_grep']);
 // The `path` of these tools takes a `;`-separated list of paths.
 export const PATH_LIST_TOOLS = new Set(['grep', 'glob', 'ast_grep']);
-// The search tool whose path can list web URLs. omp 19.4.1 to 19.4.5 fetch each page that it searches and cache it in
+// The search tool whose path can list web URLs. omp 19.4.1 and later fetch each page that it searches and cache it in
 // the folder URL_SEARCH_DIR beside the transcript of the session, as `<Bun.hash of rendered:<url> or raw:<url>, in
 // base 36><ext>`, where `<url>` is the final URL of the fetch (materializeReadUrlToFile in
 // packages/coding-agent/src/tools/fetch.ts); the grep result names that file.

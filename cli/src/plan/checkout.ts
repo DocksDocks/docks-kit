@@ -1,9 +1,3 @@
-/**
- * `docks-kit plan base-blob` and `docks-kit plan checkout-state`: the former shell helpers `base-blob.sh` and
- * `checkout-state.sh`, over git, with their output and exit codes. Paths are byte strings (`bytes.ts`): the arguments
- * and git output keep each byte as one character, and each byte is written back as the same byte. git prints its own
- * errors on stderr, as it did under the shell scripts.
- */
 import path from "node:path";
 
 import { Effect } from "effect";
@@ -15,10 +9,9 @@ import type { FileError, SpawnError } from "./types";
 
 const BASE_BLOB_USAGE = "usage: docks-kit plan base-blob <commit> <path>";
 const CHECKOUT_STATE_USAGE = "usage: docks-kit plan checkout-state <checkout>";
-// The walk follows at most 40 links, as git and Linux do. This also ends a loop.
+
 const MAX_LINKS = 40;
 
-/** `$(command)` of a shell: the output without its trailing newlines. */
 const substituted = (result: ProcessResult): string => result.stdout.replace(/\n+$/, "");
 
 const printError = (line: string): Effect.Effect<void> =>
@@ -26,7 +19,6 @@ const printError = (line: string): Effect.Effect<void> =>
     process.stderr.write(`${line}\n`);
   });
 
-/** Run git, with its stderr passed through. A git that could not start prints why. */
 const runGit = Effect.fn("plan.runGit")(function* (
   args: ReadonlyArray<string>,
   options: ProcessOptions = {},
@@ -41,11 +33,6 @@ const runGit = Effect.fn("plan.runGit")(function* (
   return { result, ok: result.error === undefined && result.status === 0 };
 });
 
-/**
- * The tree-ish of the root of `<commit>` (a byte string), or undefined when git fails. A commit that is UTF-8 text
- * goes to git as the argument, as under the shell script. Other bytes cannot pass on a command line, so git reads
- * `<commit>^{tree}` from stdin and prints the tree id. git runs in the folder `cwd`.
- */
 const rootTree = Effect.fn("plan.rootTree")(function* (commit: string, cwd: string | undefined) {
   const text = utf8Text(commit);
   if (text !== undefined) return text;
@@ -56,24 +43,18 @@ const rootTree = Effect.fn("plan.rootTree")(function* (commit: string, cwd: stri
   if (!resolved.ok) return undefined;
   const line = substituted(resolved.result);
   if (OBJECT_ID.test(line)) return line;
-  // git prints `<name> missing` or `<name> ambiguous`, with the bytes of the name.
+
   yield* Effect.sync(() => {
     process.stderr.write(Buffer.from(`base-blob: ${line}\n`, "latin1"));
   });
   return undefined;
 });
 
-/** The mode and object id of a tree entry. */
 interface TreeEntry {
   readonly mode: string;
   readonly oid: string;
 }
 
-/**
- * The entry `name` of the tree `tree` (a commit names its root tree), undefined when the tree has no such entry, or
- * 2 when git fails. `ls-tree -z` prints each name unquoted, as its raw bytes, so the name compares byte for byte, and
- * no path passes to git. git runs in the folder `cwd`.
- */
 const treeEntry = Effect.fn("plan.treeEntry")(function* (
   tree: string,
   name: string,
@@ -81,7 +62,7 @@ const treeEntry = Effect.fn("plan.treeEntry")(function* (
 ) {
   const listed = yield* runGit(["ls-tree", "-z", "--full-tree", tree], { cwd });
   if (!listed.ok) return 2 as const;
-  // A record is `<mode> <type> <object id><tab><name>`.
+
   for (const record of listed.result.stdout.split("\0")) {
     const tab = record.indexOf("\t");
     if (tab < 0 || record.slice(tab + 1) !== name) continue;
@@ -92,24 +73,13 @@ const treeEntry = Effect.fn("plan.treeEntry")(function* (
   return undefined;
 });
 
-/** The blob id that `base-blob` prints, or its exit code without output: 1 absent, 2 a git failure. */
 type BlobLookup = string | 1 | 2;
 
-/**
- * The walk of `base-blob`: the blob id of the file `target` in the tree of `commit`, as a checkout of `commit` would
- * open it. Both are byte strings. git runs in the folder `cwd`, or in the working folder when `cwd` is undefined. The
- * walk reads one path part at a time and looks it up in the listing of the tree that it has reached, by object id. A
- * folder link and a file link resolve from the folder that holds the link, and `..` goes to the parent of the real
- * folder that the walk has reached. Absent (1): a missing path, a folder, a submodule, a file with more path parts
- * after it, a link with an empty, absolute, or outside target, or more than 40 links. 2: a git failure.
- */
-export const resolveBaseBlob = Effect.fn("plan.resolveBaseBlob")(function* (
+const resolveBaseBlob = Effect.fn("plan.resolveBaseBlob")(function* (
   commit: string,
   target: string,
   cwd?: string,
 ) {
-  // The root, resolved at the first lookup, then the object id of each folder that the walk has entered; `..` drops
-  // the last one.
   let root: string | undefined;
   const trees: Array<string> = [];
   let rest = target;
@@ -117,7 +87,7 @@ export const resolveBaseBlob = Effect.fn("plan.resolveBaseBlob")(function* (
   while (rest !== "") {
     let part: string;
     const slash = rest.indexOf("/");
-    // A part after a slash stays, so that `file/` and a link to `dir/` keep a part.
+
     if (slash >= 0) {
       part = rest.slice(0, slash);
       rest = rest.slice(slash + 1) || ".";
@@ -145,7 +115,7 @@ export const resolveBaseBlob = Effect.fn("plan.resolveBaseBlob")(function* (
         if (links > MAX_LINKS) return 1;
         const blob = yield* runGit(["cat-file", "blob", entry.oid], { cwd });
         if (!blob.ok) return 2;
-        // The raw bytes of the target; its trailing newlines are part of its name.
+
         const linkTarget = blob.result.stdout;
         if (linkTarget === "" || linkTarget.startsWith("/")) return 1;
         rest = rest ? `${linkTarget}/${rest}` : linkTarget;
@@ -162,11 +132,6 @@ export const resolveBaseBlob = Effect.fn("plan.resolveBaseBlob")(function* (
   return 1;
 });
 
-/**
- * `base-blob <commit> <path>`: print the blob id of the file `<path>` in the tree of `<commit>` (`resolveBaseBlob`) and
- * return 0. The arguments are read as bytes. Exit 1: absent. Exit 2: a git failure, wrong arguments, or an argument
- * whose bytes cannot be recovered (a U+FFFD without /proc, see `bytes.ts`).
- */
 export const baseBlob = Effect.fn("plan.baseBlob")(function* (args: ReadonlyArray<string>) {
   if (args.length !== 2 || !args[0]) {
     yield* printError(BASE_BLOB_USAGE);
@@ -186,12 +151,6 @@ export const baseBlob = Effect.fn("plan.baseBlob")(function* (args: ReadonlyArra
   return 0;
 });
 
-/**
- * `resolveBaseBlob` in this process, for a synchronous caller outside the CLI: the review-benchmark scripts read many
- * instruction files, and one CLI process per file costs a Bun start each. `commit` and `target` are UTF-8 text; git
- * runs in the repository folder `cwd` and prints its errors on stderr. A git that could not start is a failure (2), as
- * under `docks-kit plan base-blob`.
- */
 export const baseBlobSync = (cwd: string, commit: string, target: string): BlobLookup =>
   Effect.runSync(
     resolveBaseBlob(asBytes(commit), asBytes(target), cwd).pipe(
@@ -202,20 +161,13 @@ export const baseBlobSync = (cwd: string, commit: string, target: string): BlobL
     ),
   );
 
-/** The sorted listing lines of a checkout, or the exit code of a failed listing. */
 type Listing = ReadonlyArray<string> | 1 | 2;
 
-/** The links of one checkout-state run: their private scratch folder, made at the first link, and their count. */
 interface GitFolders {
   folder: string | undefined;
   links: number;
 }
 
-/**
- * A path that git takes on its command line for the absolute folder `bytes`: the folder itself when its bytes are
- * UTF-8, otherwise a link with an ASCII name, in the scratch folder of the run, whose target holds the bytes. git
- * runs in the real folder, so a path that it prints keeps its bytes.
- */
 const gitFolder = Effect.fn("plan.gitFolder")(function* (folders: GitFolders, bytes: string) {
   const text = utf8Text(bytes);
   if (text !== undefined) return text;
@@ -228,11 +180,9 @@ const gitFolder = Effect.fn("plan.gitFolder")(function* (folders: GitFolders, by
   return link;
 });
 
-/** `"<path>"` as `git hash-object --stdin-paths` reads a C-quoted path, so a quote, backslash, or CR keeps its byte. */
 const quotedPath = (file: string): string =>
   `"${file.replace(/[\\"]/g, "\\$&").replace(/\r/g, "\\r")}"`;
 
-/** The listing of the checkout that holds the folder `checkout`, a path that git takes (see `gitFolder`). */
 const checkoutListing: (
   checkout: string,
   folders: GitFolders,
@@ -254,7 +204,7 @@ const checkoutListing: (
     yield* printError("checkout-state: a path holds a tab or a newline");
     return 1;
   }
-  // An untracked repository is listed as `<path>/`. An unmerged path is listed once per stage; one line stays.
+
   const names = listed.result.stdout.split("\0");
   names.pop();
   const paths = [...new Set(names.map((name) => name.replace(/\/$/, "")))].sort();
@@ -278,7 +228,7 @@ const checkoutListing: (
         break;
       case "directory": {
         const folder = yield* gitFolder(folders, file);
-        // A folder that is not a checkout gives the toplevel of the outer checkout.
+
         const sub = yield* runGit(["-C", folder, "rev-parse", "--show-toplevel"], { env });
         if (!sub.ok) return 2;
         if (substituted(sub.result) !== file) {
@@ -288,7 +238,7 @@ const checkoutListing: (
         const head = yield* runGit(["-C", folder, "rev-parse", "HEAD"], { env });
         if (!head.ok) return 2;
         lines.push(`${name}\tsubmodule\t${substituted(head.result)}`);
-        // The status of the submodule listing is the status of this listing.
+
         const nested = yield* checkoutListing(folder, folders);
         if (nested === 1 || nested === 2) return nested;
         for (const line of nested) lines.push(`${name}/${line}`);
@@ -303,7 +253,6 @@ const checkoutListing: (
     }
   }
   if (regular.length > 0) {
-    // One hash-object process reads all regular files, with the raw bytes on disk and no filter.
     const input = Buffer.from(regular.map((name) => `${quotedPath(name)}\n`).join(""), "latin1");
     const hashed = yield* runGit(
       ["-C", topFolder, "hash-object", "--no-filters", "--stdin-paths"],
@@ -315,11 +264,10 @@ const checkoutListing: (
       lines.push(`${name}\t${blobs[index] ?? ""}\t${executable[index]}`.replace(/\t$/, "")),
     );
   }
-  // Each character is one byte, so the default order is the byte order of `LC_ALL=C sort`.
+
   return lines.sort();
 });
 
-/** The listing of the checkout that holds the argument `checkout`; the links of the run go away at its end. */
 const listCheckout = Effect.fn("plan.listCheckout")(function* (checkout: string) {
   const bytes = yield* argumentBytes([checkout]);
   if (!bytes.ok) {
@@ -327,8 +275,7 @@ const listCheckout = Effect.fn("plan.listCheckout")(function* (checkout: string)
     return 1 as const;
   }
   let folderBytes = bytes.value[0] ?? "";
-  // A relative path that is UTF-8 goes to git as it is, and git resolves it from the working folder that it inherits;
-  // other bytes reach git through a link, whose target must be absolute.
+
   if (utf8Text(folderBytes) === undefined && !path.isAbsolute(folderBytes)) {
     const working = yield* workingFolderBytes();
     if (!working.ok) {
@@ -348,15 +295,6 @@ const listCheckout = Effect.fn("plan.listCheckout")(function* (checkout: string)
   );
 });
 
-/**
- * `checkout-state <checkout>`: print the state on disk of each cached or untracked, not ignored path of the checkout
- * that holds `<checkout>`, one sorted line per path, and return 0. Lines: `<path>\t<blob id>[\tx]` for a regular file
- * (raw bytes, `x` when executable), `<path>\tlink\t<target>`, `<path>\tsubmodule\t<head>` followed by the lines of the
- * submodule under `<path>/`, `<path>\tmissing`, and `<path>\tspecial`. Paths keep their bytes, also when they are not
- * UTF-8. Exit 1: a path with a tab or a newline, a link target with a newline, or a `<checkout>` whose bytes cannot
- * be recovered (a U+FFFD without /proc, see `bytes.ts`). Exit 2: a failed command or wrong arguments. A failure
- * prints nothing on stdout.
- */
 export const checkoutState = Effect.fn("plan.checkoutState")(function* (
   args: ReadonlyArray<string>,
 ) {

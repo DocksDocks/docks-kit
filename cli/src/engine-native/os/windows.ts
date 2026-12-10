@@ -4,16 +4,6 @@ import { Result } from "effect";
 import { p } from "../exec";
 import { HostArgumentRefused, type HostOs, type Invocation } from "./types";
 
-/**
- * Windows shim encoding handles three hazards: Windows argv parsing, cmd
- * metacharacter parsing, and percent/newline values that cmd cannot escape.
- * The caret encoders are ported from cross-spawn's escape.js and its
- * parseNonShell assembly; the backslash encoder is a linear MSVCRT pass. Based on:
- * https://github.com/moxystudio/node-cross-spawn
- * https://qntm.org/cmd
- * https://flatt.tech/research/posts/batbadbut-you-cant-securely-execute-commands-on-windows/
- * https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cmd
- */
 const metaCharsRegExp = /([()\][%!^"`<>&|;, *?])/g;
 
 function escapeCommand(arg: string): string {
@@ -21,9 +11,6 @@ function escapeCommand(arg: string): string {
 }
 
 function escapeArgument(arg: string): string {
-  // One linear pass applies the MSVCRT argv rules: a backslash run before a
-  // quote doubles and gains one escape, and a trailing run doubles before the
-  // closing quote. A greedy regex would be quadratic on long backslash runs.
   let out = "";
   let run = 0;
   for (const ch of arg) {
@@ -36,15 +23,12 @@ function escapeArgument(arg: string): string {
   }
   arg = out + "\\".repeat(2 * run);
   arg = `"${arg}"`;
-  // Two caret layers: the outer cmd removes one layer, and a batch file that
-  // forwards `%*` parses the arguments again. The kit cannot see which batch
-  // files forward `%*`, so every .cmd/.bat argument gets both layers.
+
   arg = arg.replace(metaCharsRegExp, "^$1");
   arg = arg.replace(metaCharsRegExp, "^$1");
   return arg;
 }
 
-/** The refusal of a value that cmd cannot escape, or `undefined` for a value that it can. */
 function commandLineRefusal(
   value: string,
   kind: "executable path" | "argument",
@@ -67,12 +51,6 @@ function commandLineRefusal(
   });
 }
 
-/**
- * Always absolute. A pathless name lets CreateProcess and libuv search the
- * parent's current directory before System32, so an untrusted checkout holding
- * a cmd.exe would win. ComSpec is the documented interpreter, honoured only
- * when it is an absolute path; otherwise it is rebuilt under SystemRoot.
- */
 function commandInterpreter(environment: NodeJS.ProcessEnv = process.env): string {
   const comSpec = environment["ComSpec"] ?? "";
   if (win32.isAbsolute(comSpec)) return comSpec;
@@ -102,7 +80,6 @@ function commandShimInvocation(
   });
 }
 
-// Host module for the windows-x64 target admitted in os/targets.ts.
 export const windows: HostOs = {
   id: "windows",
   toolchainOs: "windows",

@@ -621,8 +621,6 @@ function configYaml() {
     `    ${selector(MODELS.failA)}:`,
     `      - ${selector(MODELS.failB)}`,
     `      - ${selector(MODELS.ok)}`,
-    'async:',
-    '  enabled: false',
     'find:',
     '  enabled: on',
     'task:',
@@ -951,7 +949,7 @@ function mainAnswer(request, state, turn) {
           ? taskCalls(request, 'fail-task', [{ name: FAIL_PROBE, agent: FAIL_AGENT, task: 'Reply with one line.' }])
           : 'failing agent dispatched';
       }
-      return /find/.test(lastToolNames(request).join(','))
+      return toolNames(request).includes('find')
         ? 'agent found'
         : [{ id: 'main-find', name: 'find', arguments: { query: 'the agent of the failed requests', grep_keywords: ['capture'] } }];
     default:
@@ -959,10 +957,9 @@ function mainAnswer(request, state, turn) {
   }
 }
 
-/** The names of the tool calls of the last assistant message of a request. */
-function lastToolNames(request) {
-  const last = messagesOf(request, 'assistant').at(-1);
-  return objects(last?.tool_calls).map((call) => call.function?.name ?? '');
+/** The names of the tool calls of every assistant message of a request. */
+function toolNames(request) {
+  return messagesOf(request, 'assistant').flatMap((message) => objects(message.tool_calls).map((call) => call.function?.name ?? ''));
 }
 
 function reviewerAnswer(turn, folders) {

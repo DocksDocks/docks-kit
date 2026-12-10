@@ -4,8 +4,8 @@ description: "Use when setting up or auditing a repository so that agents mainta
 user-invocable: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-09"
-  content_hash: "b267ddedd5bec34811a2c57a939db7028fed5a628b11e125bc096843f083b9a2"
+  updated: "2026-12-10"
+  content_hash: "0acddc59be1fd25f81d8787453864a7c5043fb27ace90ddc8adbe7d1161a07a2"
 ---
 
 # Setup
@@ -102,7 +102,7 @@ Run `agent-first-setup` for the file layout. If it stops for legacy context migr
 
 ### 7. Measure
 
-Run the ablation of [`references/ablation.md`](references/ablation.md) for each text set that the plan keeps: full text against domain-only text against the minimal root. When the full design costs too much for the decision, run its screen first. Pre-register the prune rule before the first run. Apply the rule to the results, and ask the user before you delete a set that fails it.
+Run the ablation of [`references/ablation.md`](references/ablation.md) for each text set that the plan keeps: full text against domain-only text against the minimal root. When the full design costs too much for the decision, run the screen in its place. The Decision section of [`references/ablation.md`](references/ablation.md#decision) says when the full design is still required. Pre-register the prune rule before the first run. Apply the rule to the results, and ask the user before you delete a set that fails it.
 
 ### 8. Verify
 

@@ -1,9 +1,3 @@
-/**
- * The portable SKILL.md validator of `docks-kit skill guard`, ported from the former skill-guard script of
- * write-skill: the frontmatter and structure rules, pure over the file text, and the walk that finds each SKILL.md
- * below a skills root.
- * The kit-only rules (report section, shared copies, transform guard, score floors) live in `kitGate.ts`.
- */
 import { basename, join } from "node:path";
 
 import { Effect } from "effect";
@@ -27,7 +21,6 @@ const MAX_BODY_LINES = 500;
 const MIN_TARGET_BODY_LINES = 80;
 const MAX_TARGET_BODY_LINES = 310;
 
-/** One validator message: a failure, or a warning that `--strict` turns into a failure. */
 export interface Finding {
   readonly level: "fail" | "warn";
   readonly message: string;
@@ -35,8 +28,6 @@ export interface Finding {
 
 const fail = (message: string): Finding => ({ level: "fail", message });
 const warn = (message: string): Finding => ({ level: "warn", message });
-
-// ---- the description value as a YAML parser reads it ----
 
 const indentOf = (line: string): number => /^ */.exec(line)?.[0].length ?? 0;
 
@@ -61,7 +52,6 @@ const DOUBLE_QUOTE_ESCAPES: Readonly<Record<string, string>> = {
   P: "\u2029",
 };
 
-/** True when the text ends with an odd run of backslashes, so its last one escapes the line break. */
 const endsEscaped = (text: string): boolean => /(^|[^\\])(\\\\)*\\$/.test(text);
 
 function unescapeDouble(text: string): string {
@@ -75,18 +65,12 @@ function unescapeDouble(text: string): string {
   );
 }
 
-/** The lines between the frontmatter fences (to the end when the closing fence is missing). */
 function frontmatterLines(lines: ReadonlyArray<string>): ReadonlyArray<string> {
   const start = lines[0] === "---" ? 1 : 0;
   const end = lines.indexOf("---", start);
   return lines.slice(start, end === -1 ? undefined : end);
 }
 
-/**
- * `|` keeps line breaks, `>` folds them to spaces except around empty and more-indented lines; the content indentation
- * (indicator or first text line) is stripped; chomping `-` drops the final line break, clip keeps one, `+` keeps it and
- * the trailing empty lines.
- */
 function blockScalar(
   folded: boolean,
   indicator: string | undefined,
@@ -129,11 +113,6 @@ interface QuotedPart {
   readonly joined: boolean;
 }
 
-/**
- * A quoted value up to its closing quote: a line break folds to a space, empty lines become line breaks, and the space
- * around a break is dropped; `"` reads escapes (`\` at the end of a line joins the next line), `'` reads `''` as one
- * quote.
- */
 function quotedScalar(head: string, rest: ReadonlyArray<string>): string {
   const quote = head[0];
   const raw: Array<string> = [];
@@ -177,13 +156,12 @@ function quotedScalar(head: string, rest: ReadonlyArray<string>): string {
 
 interface Description {
   readonly value: string;
-  /** True when a plain value holds a ` #` comment. */
+
   readonly comment: boolean;
-  /** True when the value starts with a YAML alias (`*`), anchor (`&`), or tag (`!`), which this reader does not resolve. */
+
   readonly node: boolean;
 }
 
-/** A plain value: it ends at a ` #` comment or a less-indented line; lines fold as in quotes. */
 function plainScalar(head: string, rest: ReadonlyArray<string>): Omit<Description, "node"> {
   const texts: Array<string> = [];
   let comment = false;
@@ -209,7 +187,6 @@ function plainScalar(head: string, rest: ReadonlyArray<string>): Omit<Descriptio
   return { value, comment };
 }
 
-/** The top-level description value of the frontmatter. */
 function readDescription(lines: ReadonlyArray<string>): Description {
   const frontmatter = frontmatterLines(lines);
   const at = frontmatter.findIndex((line) => /^description:/.test(line));
@@ -229,12 +206,6 @@ function readDescription(lines: ReadonlyArray<string>): Description {
   return { ...plain, node: /^[*&!]/.test(plain.value) };
 }
 
-// ---- the rules ----
-
-/**
- * The findings of one SKILL.md before its `references/` check: the frontmatter fence, the name, the description,
- * `user-invocable`, `metadata.updated`, and the body length. `dir` is the skill folder as the command prints it.
- */
 export function frontFindings(
   dir: string,
   lines: ReadonlyArray<string>,
@@ -324,12 +295,10 @@ export function frontFindings(
   return findings;
 }
 
-/** The finding of a `references/` folder that holds a folder. */
 export const NESTED_REFERENCES: Finding = fail(
   "references/ must stay one level deep (agentskills.io: avoid deep reference chains)",
 );
 
-/** The slop warning of one SKILL.md, after its `references/` check. */
 export function slopFindings(lines: ReadonlyArray<string>): Array<Finding> {
   const slop = slopCount(lines);
   return slop > 0
@@ -337,16 +306,9 @@ export function slopFindings(lines: ReadonlyArray<string>): Array<Finding> {
     : [];
 }
 
-/** The last line of one skill's report. */
 export const scoreLine = (score: number): string =>
   `  score: ${score}/16 (docks rubric; per-file floor set by the project's scoring.json; aim 14+)`;
 
-// ---- the walk ----
-
-/**
- * Each SKILL.md below `root`, sorted. The walk skips `node_modules` and does not enter a symlink; a folder that it
- * cannot read is skipped.
- */
 export const walkSkillFiles = Effect.fn("skills.walkSkillFiles")(function* (root: string) {
   const files = yield* SkillFiles;
   const out: Array<string> = [];

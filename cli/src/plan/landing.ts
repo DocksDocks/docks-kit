@@ -1,14 +1,3 @@
-/**
- * `docks-kit plan land-check` and `docks-kit plan land-confirm` (contract, Ultra-yolo runs, Merge without the question).
- * `land-check` checks the eight gates of the merge without the question in contract order, in one call, and prints the
- * action of Gates that differ for the first gate that fails. Once gate 1 reads the pull request open, it removes the
- * landing files of the pull request; as the last check of gate 1 it records the host, the repository, the default
- * branch, the pull request, the head, the base, and the path `question`, and after gate 8 the same record with the path
- * `unattended`. A stop with another action than the merge question removes the record. `land-confirm` checks a landing
- * after a merge on either path against that record; when its four checks hold it removes a deviation mark of an earlier
- * run and writes the confirmation that `archive --pr` requires, and on a refusal it writes a deviation mark. Neither
- * command merges or writes to GitHub.
- */
 import { createHash } from "node:crypto";
 import path from "node:path";
 
@@ -59,7 +48,7 @@ const ASK = "ask the merge question";
 const ENDED = "stop: ended grant";
 const NEITHER = "merge on neither path";
 type Action = typeof BLOCK | typeof BACK | typeof ASK | typeof ENDED | typeof NEITHER;
-// The run statuses of a run that has not finished: its check is pending, so gate 2 goes back to landing.
+
 const PENDING_RUN: ReadonlyArray<string> = [
   "queued",
   "in_progress",
@@ -81,8 +70,6 @@ const GATE_NAMES = [
 
 const DEVIATION = "report a landing deviation and run no later step";
 
-// The argument forms of T2 and T3: a count, a grant binding, an object ID (`OBJECT_ID`), and the path of a workflow
-// file.
 const COUNT = /^[1-9][0-9]{0,19}$/;
 const BINDING = /^[1-9][0-9]{0,19}:[0-9a-f]{64}$/;
 const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9._-]+\.ya?ml$/;
@@ -113,37 +100,32 @@ const LAND_CONFIRM_FLAGS: Readonly<Record<string, RegExp | undefined>> = {
   "--head": OBJECT_ID,
 };
 
-// The default branch names that the record and the REST paths take.
 export const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
-// The step of the full workflow that logs the candidate, and its `run` line in `parity.yml`.
+
 const RECORD_STEP = "Record the candidate";
 const RECORD_PRINTF = `printf 'Head %s\\nBase %s\\nTest merge %s\\n' "$HEAD_SHA" "$BASE_SHA" "$GITHUB_SHA"`;
 const RECORD_ENV: Readonly<Record<string, string>> = {
   HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
   BASE_SHA: "${{ github.event.pull_request.base.sha }}",
 };
-// A job log line starts with an ISO time and a space.
+
 const LOG_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z /;
 
-// The pinned GraphQL reads: the E4 fields of the plan issue, the latest ready event, and the linked-issue read of the
-// Disposition gate.
 const ISSUE_LINKS_QUERY =
   "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){linkedBranches(first:100){totalCount nodes{ref{name repository{nameWithOwner}}}} closedByPullRequestsReferences(first:100,includeClosedPrs:true){totalCount nodes{number state repository{nameWithOwner}}}}}}";
 const READY_QUERY =
   "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){timelineItems(itemTypes:[READY_FOR_REVIEW_EVENT],last:1){nodes{... on ReadyForReviewEvent{createdAt actor{login}}}}}}}";
 const LINKED_ISSUES_QUERY =
   "query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){isMergeQueueEnabled closingIssuesReferences(first:100){totalCount nodes{number repository{nameWithOwner}}}}}}";
-// The one paginated read of the filing check (contract, Follow-up issues).
+
 const FILING_QUERY =
   "query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { url assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { fullDatabaseId author { login } createdAt lastEditedAt body } ... on CommentDeletedEvent { createdAt } ... on AssignedEvent { createdAt } ... on UnassignedEvent { createdAt } } } } } }";
-// The MergedEvent read of the landing checks.
+
 const MERGED_EVENT_QUERY =
   "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }";
 
-// The most bytes of the `--checklist` file that gate 3 reads.
 const CHECKLIST_LIMIT = 65_536;
 
-/** A gate check that failed: its reason and, when it differs from the gate's own, its action. */
 class GateStop extends Schema.TaggedError<GateStop, { readonly brand: unique symbol }>()(
   "GateStop",
   {
@@ -155,16 +137,9 @@ class GateStop extends Schema.TaggedError<GateStop, { readonly brand: unique sym
 const stop = (reason: string, action?: Action): GateStop =>
   action === undefined ? new GateStop({ reason }) : new GateStop({ reason, action });
 
-/** The reason of a gate failure: a check's own reason, or the message of a failed read or refusal. */
 const reasonOf = (error: GateStop | PlanFailure): string =>
   error._tag === "GateStop" ? error.reason : gateReason(error.message);
 
-/**
- * Run gate `number`: on success print its ok line; on the first failure, refuse with the failure line, its reason, and
- * the check's action, or `fallback`, the gate's action for a failed read or check. Before a stop with another action
- * than `ask the merge question`, `discard` removes the landing files: that path merges nothing before a new
- * `land-check`, so no record of it may confirm a landing.
- */
 const runGate = <A, R, R2>(
   number: number,
   fallback: Action,
@@ -184,7 +159,6 @@ const runGate = <A, R, R2>(
     Effect.tap((value) => printLine(`gate ${number} ${GATE_NAMES[number - 1]}: ok ${ok(value)}`)),
   );
 
-/** The flag values of `args` after the operand, each flag of `known` once, or the reason of a refusal. */
 function readFlags(
   args: ReadonlyArray<string>,
   known: Readonly<Record<string, RegExp | undefined>>,
@@ -209,7 +183,6 @@ function readFlags(
   return values;
 }
 
-/** The arguments of `land-check`. */
 interface LandCheckArguments {
   readonly number: number;
   readonly pr: string;
@@ -263,7 +236,6 @@ function landCheckArguments(args: ReadonlyArray<string>): LandCheckArguments | s
   };
 }
 
-// Reads of JSON fields, with the field path for a reason.
 const text = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined;
 const list = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
@@ -272,7 +244,6 @@ const at = (value: unknown, ...keys: ReadonlyArray<string>): unknown =>
 const sameName = (left: unknown, right: string): boolean =>
   typeof left === "string" && left.toLowerCase() === right.toLowerCase();
 
-/** A gh read that stops its gate with `cannot read <what>: <detail>` when gh exits with a failure. */
 const ghRead = Effect.fn("plan.landing.ghRead")(function* (
   argv: ReadonlyArray<string>,
   what: string,
@@ -294,7 +265,6 @@ const jsonRead = Effect.fn("plan.landing.jsonRead")(function* (
   });
 });
 
-/** The repository that origin's push URLs name, and the paths of its reads. */
 interface Target {
   readonly host: string;
   readonly nameWithOwner: string;
@@ -304,7 +274,7 @@ interface Target {
 
 const restRead = (target: Target, route: string) =>
   jsonRead(["api", "--hostname", target.host, `repos/${target.nameWithOwner}/${route}`], route);
-// A list read of every page, `--paginate --slurp`: an array of the pages.
+
 const restPages = (target: Target, route: string) =>
   jsonRead(
     [
@@ -318,7 +288,6 @@ const restPages = (target: Target, route: string) =>
     route,
   );
 
-/** A git call of gate 1 with `env` as its environment; a failure stops the gate. */
 const gitCall = Effect.fn("plan.landing.gitCall")(function* (
   args: ReadonlyArray<string>,
   env: NodeJS.ProcessEnv = process.env,
@@ -336,7 +305,6 @@ const PUSH_URL_FORMS = [
   /^ssh:\/\/git@([^/:\s]+)\/([^/\s]+)\/([^/\s]+?)(?:\.git)?$/,
 ];
 
-/** The one host and repository of origin's push URLs. */
 const pushTarget = Effect.fn("plan.landing.pushTarget")(function* () {
   const urls = yield* gitCall(["remote", "get-url", "--push", "--all", "origin"]);
   if (urls.status !== 0) return yield* stop("origin has no push URL");
@@ -367,16 +335,12 @@ const pushTarget = Effect.fn("plan.landing.pushTarget")(function* () {
   return target;
 });
 
-/**
- * Gate 1, `branch`: origin, the plan, the linked branch, and the pull request. Once the pull request reads open, `clear`
- * removes the landing files of an earlier call, so a stop before that read leaves the files of a merged pull request.
- */
 const branchGate = Effect.fn("plan.landing.branchGate")(function* (
   options: LandCheckArguments,
   clear: Effect.Effect<void, GateStop, PlanFiles>,
 ) {
   const target = yield* pushTarget();
-  // `remotes.origin` names a remote group; without `GIT_CONFIG`, git reads the configuration of the repository.
+
   const { GIT_CONFIG: _ignored, ...env } = process.env;
   const group = yield* gitCall(["config", "--get-all", "remotes.origin"], env);
   if (group.status === 0) return yield* stop("origin is also a remote group");
@@ -393,7 +357,7 @@ const branchGate = Effect.fn("plan.landing.branchGate")(function* (
   const defaultBranch = read.defaultBranch ?? "";
   if (!BRANCH_NAME.test(defaultBranch))
     return yield* stop(`the default branch ${defaultBranch} is outside [A-Za-z0-9._/-]`, ASK);
-  // The full symbolic ref: `--short` can print `heads/<b>` when a tag has the branch's name.
+
   const head = yield* gitCall(["symbolic-ref", "--quiet", "HEAD"]);
   const ref = head.stdout.replace(/\n$/, "");
   const branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "";
@@ -470,7 +434,6 @@ const branchGate = Effect.fn("plan.landing.branchGate")(function* (
   return { target, defaultBranch, branch, url, body: text(at(pull, "body")) ?? "" };
 });
 
-/** The required status check of the rules of the default branch (gate 2 a, gate 4). */
 interface RequiredCheck {
   readonly context: string;
   readonly app: unknown;
@@ -505,14 +468,12 @@ const requiredCheck = Effect.fn("plan.landing.requiredCheck")(function* (
   return check;
 });
 
-/** The one line of a job log that starts with `prefix`, with its SHA. */
 function logLine(lines: ReadonlyArray<string>, prefix: string, job: string): string | GateStop {
   const found = lines.filter((line) => line.startsWith(`${prefix} `));
   const sha = found.length === 1 ? found[0].slice(prefix.length + 1) : "";
   return OBJECT_ID.test(sha) ? sha : stop(`job ${job} logs no single ${prefix} line with a SHA`);
 }
 
-/** The steps named `Record the candidate` of a parsed workflow, with the name of each job that holds one. */
 function recordSteps(workflow: unknown): Array<{ readonly job: string; readonly step: unknown }> {
   const jobs = field(workflow, "jobs");
   if (typeof jobs !== "object" || jobs === null) return [];
@@ -523,7 +484,6 @@ function recordSteps(workflow: unknown): Array<{ readonly job: string; readonly 
   );
 }
 
-/** Whether the YAML mapping `value` has exactly the keys of `expected`, each with its value, in any order. */
 const sameMapping = (value: unknown, expected: Readonly<Record<string, string>>): boolean =>
   typeof value === "object" &&
   value !== null &&
@@ -534,10 +494,8 @@ const sameMapping = (value: unknown, expected: Readonly<Record<string, string>>)
 const sameJson = (left: unknown, right: unknown): boolean =>
   JSON.stringify(left) === JSON.stringify(right);
 
-// A job link of a check run: host, owner, repository, run, and job.
 const JOB_URL = /^https:\/\/([^/]+)\/([^/]+)\/([^/]+)\/actions\/runs\/([0-9]+)\/job\/([0-9]+)$/;
 
-/** Whether `value` links job `job` of run `run` of `target`; the host and repository compare without case. */
 function linksJob(value: unknown, target: Target, run: string, job: string): boolean {
   const match = typeof value === "string" ? JOB_URL.exec(value) : null;
   return (
@@ -548,17 +506,11 @@ function linksJob(value: unknown, target: Target, run: string, job: string): boo
   );
 }
 
-/** The time of a GitHub date field, or `undefined` when it does not parse. */
 function timeOf(value: unknown): number | undefined {
   const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
   return Number.isFinite(time) ? time : undefined;
 }
 
-/**
- * Whether a job of a run got no runner: every field that GitHub's scheduler writes reads as for a job that never
- * started, the `no-runner` record of the ci-speed reference `github-actions.md` (step 3c). A missing field or null is
- * no such record, as the reference reads it as unverified.
- */
 const gotNoRunner = (job: unknown): boolean =>
   at(job, "runner_id") === 0 &&
   at(job, "runner_name") === "" &&
@@ -567,7 +519,6 @@ const gotNoRunner = (job: unknown): boolean =>
   Array.isArray(at(job, "steps")) &&
   list(at(job, "steps")).length === 0;
 
-/** Every job of attempt `attempt` of run `run`, from every page of the read; an incomplete list stops gate 2. */
 const attemptJobs = Effect.fn("plan.landing.attemptJobs")(function* (
   target: Target,
   run: string,
@@ -582,14 +533,12 @@ const attemptJobs = Effect.fn("plan.landing.attemptJobs")(function* (
   return jobs;
 });
 
-/** Gate 2, `checks`: the one approved shape of check evidence (gate 2 a to j). */
 const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   options: LandCheckArguments,
   target: Target,
   defaultBranch: string,
   url: string,
 ) {
-  // a. The shape of the rules.
   const required = yield* requiredCheck(target, defaultBranch);
   const classic = at(
     yield* restRead(target, `branches/${defaultBranch}`),
@@ -602,7 +551,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     (list(at(classic, "contexts")).length > 0 || list(at(classic, "checks")).length > 0)
   )
     return yield* stop(`classic protection of ${defaultBranch} requires checks`);
-  // b. The pull request and its test merge commit.
+
   const pull = yield* jsonRead(
     [
       "pr",
@@ -627,7 +576,6 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(`pull request ${options.pr} is a draft`, BACK);
   const merge = text(at(pull, "potentialMergeCommit", "oid"));
   if (merge === undefined) {
-    // GitHub keeps no test merge commit for a branch that conflicts or is behind: that state names the action.
     const state = String(at(pull, "mergeStateStatus"));
     return yield* state === "BEHIND" || state === "DIRTY"
       ? stop(`mergeStateStatus is ${state}`, BACK)
@@ -640,23 +588,23 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   const mergeStatuses = at(yield* restRead(target, `commits/${merge}/status`), "total_count");
   if (mergeSuites !== 0 || mergeStatuses !== 0)
     return yield* stop(`test merge ${merge} has its own check suites or statuses`);
-  // c. The head: a complete check-run list and no commit status of the check.
+
   const headSuites = at(
     yield* restRead(target, `commits/${options.head}/check-suites?per_page=1`),
     "total_count",
   );
   if (typeof headSuites !== "number" || headSuites >= 1000)
     return yield* stop(`the head has ${String(headSuites)} check suites`);
-  // Every page of the combined status: its `total_count` counts the statuses of all pages.
+
   const statusPages = list(yield* restPages(target, `commits/${options.head}/status?per_page=100`));
   const statuses = statusPages.flatMap((page) => list(at(page, "statuses")));
   if (statusPages.length === 0 || at(statusPages[0], "total_count") !== statuses.length)
     return yield* stop("the commit statuses of the head are incomplete");
-  // GitHub compares the contexts of commit statuses without case.
+
   const status = statuses.find((entry) => sameName(at(entry, "context"), required.context));
   if (status !== undefined)
     return yield* stop(`the head has a commit status ${String(at(status, "context"))}`);
-  // d. The check runs of the check on the head, complete; f picks the one of the verified attempt.
+
   const pages = list(
     yield* restPages(
       target,
@@ -667,7 +615,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   if (at(pages[0], "total_count") !== runs.length)
     return yield* stop(`the ${required.context} check runs of the head are incomplete`);
   if (runs.length === 0) return yield* stop(`the head has no ${required.context} check run`, BACK);
-  // e. The run, at the attempt of `--attempt`, its latest, and its workflow.
+
   const verifiedAttempt = Number(options.attempt);
   const run = yield* restRead(target, `actions/runs/${options.run}`);
   if (at(run, "head_sha") !== options.head)
@@ -705,7 +653,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(
       `run ${options.run} has workflow_id ${String(at(run, "workflow_id"))}, not ${String(at(workflow, "id"))}`,
     );
-  // f. The jobs of the verified attempt, and the one check run of the head that is its job of the check.
+
   const jobs = yield* attemptJobs(target, options.run, verifiedAttempt);
   const isCheckJob = (checkRun: unknown) => (job: unknown) =>
     String(at(job, "id")) === String(at(checkRun, "id")) && at(job, "name") === required.context;
@@ -748,9 +696,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(
       `the ${RECORD_STEP} step reads ${String(at(recordStepsOf[0], "conclusion"))}`,
     );
-  // f, earlier attempts: the evidence of an infrastructure re-run (contract, Checks and merge; `AGENTS.md`, Landing
-  // changes, and the ci-speed reference `github-actions.md`, step 3c). Each job that did not pass got no runner, or is
-  // the job of the check beside such a job of its attempt; the job that records the candidate never failed.
+
   const earlierRuns: Array<{ readonly attempt: number; readonly run: unknown }> = [];
   const earlierCheckJobs = new Set<string>();
   for (let earlier = 1; earlier < verifiedAttempt; earlier += 1) {
@@ -777,7 +723,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     for (const job of earlierJobs)
       if (at(job, "name") === required.context) earlierCheckJobs.add(String(at(job, "id")));
   }
-  // Every other check run of the head is the job of the check of an earlier attempt of this run.
+
   for (const other of runs) {
     if (other === checkRun) continue;
     const otherId = String(at(other, "id"));
@@ -790,7 +736,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
         `check run ${otherId} is no ${required.context} job of an earlier attempt of run ${options.run}`,
       );
   }
-  // g. The log of that job and the test merge commit.
+
   const recordJobId = String(at(recordJob, "id"));
   const log = yield* ghRead(
     [
@@ -825,7 +771,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
       `test merge ${testMerge} has parents ${parents.join(" ")}, not ${options.base} ${options.head}`,
       BACK,
     );
-  // h. The workflow file at the test merge commit.
+
   const file = yield* restRead(target, `contents/${options.workflow}?ref=${testMerge}`);
   const where = `${options.workflow} at ${testMerge}`;
   const content = text(at(file, "content"));
@@ -845,7 +791,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     !sameMapping(field(steps[0].step, "env"), RECORD_ENV)
   )
     return yield* stop(`${where} has another ${RECORD_STEP} step`);
-  // i. The latest ready event, by an actor with push access, before the run.
+
   const ready = list(
     at(
       yield* graphql(READY_QUERY, { number: Number(options.pr) }),
@@ -876,7 +822,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   const access = yield* restRead(target, `collaborators/${actor}/permission`);
   if (at(access, "user", "permissions", "push") !== true)
     return yield* stop(`the ready actor ${actor} has no push access`);
-  // j. The merge state of b.
+
   const mergeState = String(at(pull, "mergeStateStatus"));
   if (mergeState === "BEHIND" || mergeState === "DIRTY")
     return yield* stop(`mergeStateStatus is ${mergeState}`, BACK);
@@ -884,7 +830,6 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   return { required, testMerge };
 });
 
-// The line forms of the pushed body (gate 3).
 const TASK_ITEM = /^- \[[x ]\] \S/;
 const HEADING = /^(?:##|###) (.*)$/;
 const BULLET = /^- (?:[\p{L}\p{N}]|`[^`])/u;
@@ -892,26 +837,21 @@ const CLOSING_LINE = /^Closes (?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#[0-9]+$/;
 const TEXT_LINE = /^[\p{L}\p{N}]/u;
 const LIST_NUMBER = /^[0-9]+[.)]/;
 const HEADING_MARKUP = /[*_`[\]<>\\&!~]/;
+const RUN_HEADING = /^## Plan run: [A-Za-z0-9-]+\/[A-Za-z0-9._-]+#[0-9]+ (.*)$/;
 
-/** Whether `line` is a heading of the grammar: `## ` or `### `, a title that starts with a letter or digit. */
-function headingTitle(line: string): string | undefined {
+function headingTitle(line: string, first: boolean): string | undefined {
   const title = HEADING.exec(line)?.[1];
-  return title !== undefined &&
-    TEXT_LINE.test(title) &&
-    !HEADING_MARKUP.test(title) &&
-    !title.trimEnd().endsWith("#")
-    ? title
-    : undefined;
+  if (title === undefined || !TEXT_LINE.test(title)) return undefined;
+  const checked = (first ? RUN_HEADING.exec(line)?.[1] : undefined) ?? title;
+  return !HEADING_MARKUP.test(checked) && !checked.trimEnd().endsWith("#") ? title : undefined;
 }
 
-/** Gate 3, `checklist`: the `--checklist` file and the Checklist of the pushed body. */
 const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
   options: LandCheckArguments,
   checklistBytes: string,
   url: string,
   gateOneBody: string,
 ) {
-  // A bounded read of a regular file: a named pipe or a larger file refuses and does not wait.
   const read = yield* attempt(() =>
     readBoundedFile("the --checklist file", checklistBytes, CHECKLIST_LIMIT),
   );
@@ -936,7 +876,8 @@ const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
   const unified = body.replaceAll("\r\n", "\n");
   if (unified.includes("\r")) return yield* stop("the body holds a bare CR");
   const lines = unified.split("\n");
-  // The line grammar, with the footer of closing lines.
+  const firstHeading = lines.findIndex((line) => HEADING.test(line));
+
   let footer: number | undefined;
   for (const [index, line] of lines.entries()) {
     const closing = CLOSING_LINE.test(line);
@@ -945,16 +886,16 @@ const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
       line === "" ||
       closing ||
       (footer === undefined &&
-        (headingTitle(line) !== undefined ||
+        (headingTitle(line, index === firstHeading) !== undefined ||
           TASK_ITEM.test(line) ||
           BULLET.test(line) ||
           (TEXT_LINE.test(line) && !LIST_NUMBER.test(line))));
     if (!allowed) return yield* stop(`body line ${index + 1} is outside the grammar`);
   }
-  // The one Checklist heading, the last heading of the body.
+
   let checklist: number | undefined;
   for (const [index, line] of lines.entries()) {
-    const title = headingTitle(line);
+    const title = headingTitle(line, index === firstHeading);
     if (title === undefined) continue;
     if (checklist !== undefined)
       return yield* stop(`body line ${index + 1} is a heading after the Checklist heading`);
@@ -979,9 +920,6 @@ const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
   return items.length;
 });
 
-/**
- * The JSON documents of a `--paginate` output, one per page: gh prints each page as one JSON value, one after another.
- */
 function jsonDocuments(output: string): Array<unknown> | undefined {
   const documents: Array<unknown> = [];
   let depth = 0;
@@ -1015,23 +953,15 @@ function jsonDocuments(output: string): Array<unknown> | undefined {
   return depth === 0 && documents.length > 0 ? documents : undefined;
 }
 
-/** A comment record of the filing read. */
 interface FilingComment extends IssueComment {
   readonly lastEditedAt: unknown;
 }
 
-/** The lines of `body` at LF or CRLF. */
 const bodyLines = (body: string): Array<string> => body.split(/\r?\n/);
 
-/** Whether `node` is a timeline entry: an object with a `__typename`. */
 const isTimelineNode = (node: unknown): boolean =>
   typeof node === "object" && node !== null && typeof field(node, "__typename") === "string";
 
-/**
- * The partial filing check of gate 6 on its one paginated read: the stops of Follow-up issues that need no response
- * prose, in the contract's words, from the plan URL, the assigned actors, and the timeline. Trusted comments are those
- * of the sole assigned actor. The manager runs the full filing check before `land-check`.
- */
 const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   target: Target,
   number: number,
@@ -1075,7 +1005,7 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
       return yield* stop("the pages of the filing read name different assigned actors");
     owner = login;
     const timeline = at(issue, "timelineItems", "nodes");
-    // A null list or entry is history that the read cannot see, not an empty one.
+
     if (!Array.isArray(timeline) || !timeline.every(isTimelineNode))
       return yield* stop("the filing read holds a missing or null timeline entry");
     nodes.push(...timeline);
@@ -1101,9 +1031,7 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
     return yield* stop(
       `comment ${edited.fullDatabaseId} was edited (its lastEditedAt is not null)`,
     );
-  // An owner change at or after the first review round comment, of any author, can hide an earlier owner's filing.
-  // A review round heading on any line, in the grammar of `parseReviewComment` and with or without a verdict, marks
-  // that comment.
+
   const firstRound = comments.find((comment) => holdsRoundHeading(comment.body));
   if (firstRound !== undefined) {
     const changed = nodes.find(
@@ -1117,12 +1045,9 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
         `the owner changed at ${String(at(changed, "createdAt"))}, not before the first review round comment`,
       );
   }
-  // Each trusted comment with a `Follow-up issue: pending` line, found at CRLF, LF, or a bare CR and compared after
-  // trimming, has a receipt bound to it among the later trusted comments; each such receipt passes the receipt check of
-  // the replay, and all of them name one issue. The response prose of older rounds is the manager's filing check
-  // (#353/historical-response-scan).
+
   const trusted = comments.filter((comment) => comment.author?.login === owner);
-  // The receipt candidates by the ID that a `For: <id>` line of theirs names, with their timeline positions, indexed once.
+
   const bound = new Map<
     string,
     Array<{ readonly position: number; readonly receipt: ReceiptCandidate }>
@@ -1161,14 +1086,9 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   }
 });
 
-/** The lowercase identity `owner/repo#n` of a linked issue. */
 const identity = (node: unknown): string =>
   `${String(at(node, "repository", "nameWithOwner")).toLowerCase()}#${String(at(node, "number"))}`;
 
-/**
- * Gate 6, `dispositions`: the reviewed export and its receipt decide gatedness; a gated plan runs the partial filing
- * check and the replay of its gate row; both shapes end with the linked-issue read.
- */
 const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
   options: LandCheckArguments,
   bytes: { readonly exportFile: string; readonly results: string | undefined },
@@ -1233,7 +1153,7 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
       );
     counted = `${outcomes.length} of ${outcomes.length} IDs and parts fixed or rejected, `;
   }
-  // The linked-issue read: a failure of an ungated plan asks; every failure of a gated plan merges on neither path.
+
   const linkAction = gated ? NEITHER : ASK;
   const read = yield* Effect.result(graphql(LINKED_ISSUES_QUERY, { pr: Number(options.pr) }));
   if (read._tag === "Failure") return yield* stop(read.failure.message, linkAction);
@@ -1262,7 +1182,6 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
   };
 });
 
-/** Gate 7, `target`: the pull request and the repository default branch, read again. */
 const targetGate = Effect.fn("plan.landing.targetGate")(function* (
   options: LandCheckArguments,
   target: Target,
@@ -1297,18 +1216,16 @@ const targetGate = Effect.fn("plan.landing.targetGate")(function* (
     return yield* stop(`the repository default is ${String(current)}, not ${defaultBranch}`, BACK);
 });
 
-/** Gate 8, `grant`: the Verified-grant check by the reads and rechecks of `show <n> --body`. */
 const grantGate = Effect.fn("plan.landing.grantGate")(function* (
   options: LandCheckArguments,
   digest: string,
 ) {
-  // The raw body of the first read, before any parse or authority read: another body merges on neither path.
   const { issue } = yield* readSnapshot(options.number, SHOWN_READ);
   if (createHash("sha256").update(issue.body, "utf8").digest("hex") !== digest)
     return yield* stop("the plan body changed after gate 6", NEITHER);
   const shown = yield* shownChangesOf(issue);
   const { body, number } = issue;
-  // A body change during the rechecks of `show` merges on neither path too; another change ends the grant.
+
   if (shown.changes.includes("the body"))
     return yield* stop("the plan body changed after gate 6", NEITHER);
   if (shown.changes.length > 0) return yield* stop(changedWhileShown(number, shown.changes));
@@ -1341,24 +1258,22 @@ const refusedArguments = (reason: string) =>
   refuse(`land-check: refused: ${escapeControls(reason)}; ${ASK}`);
 
 export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyArray<string>) {
-  // Every child of the landing commands, git of the record folder and of the replay included, has a deadline.
   yield* (yield* PlanProcess).setDeadline(LANDING_READ_DEADLINE_MS);
   const options = landCheckArguments(args);
   if (typeof options === "string") return yield* refusedArguments(options);
-  // The file options as bytes, so that a path that is not UTF-8 opens.
+
   const recovered = yield* argumentBytes(args);
   if (!recovered.ok) return yield* refusedArguments(recovered.cause);
   const byteOptions = landCheckArguments(recovered.value);
   if (typeof byteOptions === "string") return yield* refusedArguments(byteOptions);
-  // As `export`: the landing folder exists. Gate 1 removes the landing files of an earlier call once the pull request
-  // reads open, so a call on a merged pull request leaves its record, confirmation, and deviation mark for `archive`.
+
   const files = yield* PlanFiles;
   const directory = yield* Effect.gen(function* () {
     const folder = yield* landingDirectory();
     yield* files.ensurePrivateDirectory(Buffer.from(folder, "latin1"));
     return folder;
   }).pipe(Effect.mapError((error) => refusedArguments(error.message)));
-  // The record of `land-confirm`: what gate 1 read, the reviewed head and base, and the merge path that it proves.
+
   const writeRecord = (target: Target, defaultBranch: string, landingPath: LandingPath) =>
     writeLandingFile(
       directory,
@@ -1384,7 +1299,7 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
   const branch = yield* runGate(
     1,
     BLOCK,
-    // The record of the question path is the last check of gate 1, so the ok line of gate 1 means that it exists.
+
     branchGate(options, clear).pipe(
       Effect.tap((value) =>
         writeRecord(value.target, value.defaultBranch, "question").pipe(
@@ -1394,7 +1309,7 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
     ),
     (value) =>
       `${value.branch} pull request ${options.pr} head ${options.head} base ${options.base}`,
-    // A stop before the open read leaves the files, and after it gate 1 already removed them.
+
     Effect.void,
   );
   const { target, defaultBranch, url } = branch;
@@ -1466,7 +1381,7 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
     discard,
   );
   yield* runGate(8, ENDED, grantGate(options, dispositionsResult.digest), (line) => line, discard);
-  // After every gate, the record proves the merge without the question.
+
   yield* writeRecord(target, defaultBranch, "unattended").pipe(
     Effect.mapError((error) =>
       refuse(`land-check: cannot write the record: ${escapeControls(error.message)}; ${ASK}`),
@@ -1477,13 +1392,11 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
   );
 });
 
-/** The refusal of `land-confirm` when the landing folder holds no record of the pull request, head, and base. */
 const missingRecord = (landing: Landing) =>
   refuse(
     `land-confirm: no land-check record for pull request #${landing.pr} with head ${landing.head} and base ${landing.base}; ${DEVIATION}`,
   );
 
-/** The record that `land-check` wrote for the pull request, head, and base of `landing` in the landing folder. */
 const readRecord = Effect.fn("plan.landing.readRecord")(function* (
   directory: string,
   landing: Landing,
@@ -1504,7 +1417,6 @@ const readRecord = Effect.fn("plan.landing.readRecord")(function* (
 
 const CONFIRM_NAMES = ["merged", "merged-event", "on-default", "parents"] as const;
 
-/** Run landing check `number`: print its ok line, or refuse with its failure line. */
 const runCheck = <A, R>(number: number, body: Effect.Effect<A, GateStop | PlanFailure, R>) =>
   body.pipe(
     Effect.mapError((error: GateStop | PlanFailure) =>
@@ -1515,11 +1427,6 @@ const runCheck = <A, R>(number: number, body: Effect.Effect<A, GateStop | PlanFa
     Effect.tap(() => printLine(`check ${number} ${CONFIRM_NAMES[number - 1]}: ok`)),
   );
 
-/**
- * The deviation mark of a `land-confirm` refusal in the landing folder `directory`: the landing and the refusal line, so
- * that `archive` refuses the pull request until a `land-confirm` run that holds removes the mark. A mark that cannot be
- * written is reported before the refusal.
- */
 const markDeviation = (directory: string, landing: Landing, refusal: string) =>
   Effect.gen(function* () {
     yield* (yield* PlanFiles).ensurePrivateDirectory(Buffer.from(directory, "latin1"));
@@ -1546,11 +1453,11 @@ export const landConfirm = Effect.fn("plan.landConfirm")(function* (args: Readon
     base: flags.get("--base") ?? "",
     head: flags.get("--head") ?? "",
   };
-  // `git rev-parse --path-format` of the landing folder needs Git 2.31; an older Git refuses before any mark.
+
   yield* requireGit(31, "land-confirm", "land-confirm: refused: ").pipe(
     Effect.mapError((error) => refuse(`${error.message}; ${DEVIATION}`)),
   );
-  // A landing folder that cannot be found holds no mark: the refusal names the failed lookup.
+
   const directory = yield* landingDirectory().pipe(
     Effect.mapError((error) =>
       refuse(
@@ -1558,12 +1465,11 @@ export const landConfirm = Effect.fn("plan.landConfirm")(function* (args: Readon
       ),
     ),
   );
-  // Each refusal of the record read and the four checks leaves the deviation mark before it ends the command.
+
   const record = yield* confirmLanding(directory, landing).pipe(
     Effect.tapError((refusal) => markDeviation(directory, landing, refusal.message)),
   );
-  // The landing holds: the mark of an earlier refused run goes, and the confirmation is written. A failure of either is
-  // local, not a landing deviation, and writes no mark: a rerun, which only reads GitHub, completes it.
+
   yield* Effect.gen(function* () {
     yield* removeLandingFile(directory, landing.pr, "deviation");
     yield* writeLandingFile(directory, landing.pr, "confirmed", landingLines(landing));
@@ -1577,7 +1483,6 @@ export const landConfirm = Effect.fn("plan.landConfirm")(function* (args: Readon
   yield* printLine(`land-confirm: the landing holds (${record.path} path)`);
 });
 
-/** The four landing checks of `landing` against its record (contract, Merge without the question). */
 const confirmLanding = Effect.fn("plan.landing.confirmLanding")(function* (
   directory: string,
   landing: Landing,

@@ -57,7 +57,7 @@ export const TALK_TOOL_NAME = "talk";
 export const TALK_TOOL_LABEL = "Talk";
 
 /** The actions of E10, in the order of the tool description. */
-export const TALK_ACTIONS = [
+const TALK_ACTIONS = [
   "list",
   "send",
   "ask",
@@ -82,7 +82,7 @@ export const TALK_TOOL_DESCRIPTION = [
 ].join(" ");
 
 /** The tool parameters, decoded from the arguments of the model. Unknown fields are ignored. */
-export const TalkParams = Schema.Struct({
+const TalkParams = Schema.Struct({
   action: Schema.Literals(TALK_ACTIONS),
   to: Schema.optionalKey(Schema.String),
   instance: Schema.optionalKey(Schema.String),
@@ -92,7 +92,7 @@ export const TalkParams = Schema.Struct({
   messageId: Schema.optionalKey(Schema.String),
   noWake: Schema.optionalKey(Schema.Boolean),
 });
-export type TalkParams = typeof TalkParams.Type;
+type TalkParams = typeof TalkParams.Type;
 
 /** The parts of omp's TypeBox shim (`pi.typebox.Type`) that the tool parameters use. */
 export interface TypeBuilder {
@@ -237,7 +237,7 @@ export interface ToolContext {
 export type ListingSnapshot = () => (rows: ReadonlyArray<SessionRow>) => void;
 
 /** What `send`, `ask`, `reply`, `cancel`, and `handover` report besides the text. */
-export interface TalkToolDetails {
+interface TalkToolDetails {
   readonly action: TalkAction | undefined;
   readonly messageId?: string | undefined;
   readonly instanceId?: string | undefined;
@@ -653,7 +653,7 @@ export interface SendInput {
  * views call it, so both give the same results, ids, and errors. A plain
  * message leaves `kind` out, so its body is the body of #250.
  */
-export const sendTo = Effect.fnUntraced(function* (
+const sendTo = Effect.fnUntraced(function* (
   context: ToolContext,
   target: ResolvedTarget,
   input: SendInput,
@@ -1050,19 +1050,19 @@ export interface HandoverFlow {
 }
 
 /** How the `handover` action ended: a refusal of H3 when it started its flow, or the end of that flow. */
-export type HandoverEnd = FlowEnd | { readonly _tag: "Refused"; readonly text: string };
+type HandoverEnd = FlowEnd | { readonly _tag: "Refused"; readonly text: string };
 
 export const HANDOVER_CANCELLED = "talk: the handover was cancelled. Nothing was sent.";
 /** The side-turn failure of the tool result: the host error goes only to the notice of the flow (H4). */
 export const HANDOVER_SIDE_TURN_FAILED = "talk: the handover side turn failed. Nothing was sent.";
 export const HANDOVER_WRITE_FAILED =
   "talk: the handover send failed: the socket did not take the text (failed). Nothing was delivered.";
-export const HANDOVER_UNKNOWN =
+const HANDOVER_UNKNOWN =
   "talk: the outcome of the handover is unknown: the text may have gone out, and no usable answer settled the outcome (unknown). The session can hold it; cancel with these ids withdraws it while it is queued.";
 export const HANDOVER_OWN_TARGET =
   "talk: the target is this session. Nothing was sent. Name another session as to or instance.";
 /** The result of a failed listing, lookup, or probe: fixed, without a path or a host error (H4). */
-export const HANDOVER_REGISTRY_FAILED =
+const HANDOVER_REGISTRY_FAILED =
   "talk: the handover did not start: talk could not read the session registry to check the target. Nothing was sent. The talk notice in this session shows the error to the user. Ask the user to check it before a new handover.";
 /** H3: what the agent can do when `to` matched more than one session. */
 const HANDOVER_CHOOSE_ONE =

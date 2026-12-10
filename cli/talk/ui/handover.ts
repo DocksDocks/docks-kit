@@ -159,7 +159,7 @@ export const requestDraft = async (
 };
 
 /** The review fits while one editable row of the draft fits the screen that it owns (C4). */
-export const reviewFits = (size: ViewSize | undefined): boolean =>
+const reviewFits = (size: ViewSize | undefined): boolean =>
   size !== undefined && size.rows >= 1 && size.columns >= 1;
 
 /**

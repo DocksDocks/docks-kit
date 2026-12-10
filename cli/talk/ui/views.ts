@@ -156,7 +156,7 @@ export const listLayout = (size: ViewSize | undefined): ListLayout => {
  * no word is cut. A pane narrower than 4 cells shows a symbol cue of the
  * active symbol preset instead (`RESIZE_SYMBOLS`).
  */
-export const RESIZE_TEXTS = [
+const RESIZE_TEXTS = [
   "talk: enlarge the pane to see the session list",
   "talk: enlarge the pane",
   "enlarge the pane",
@@ -216,7 +216,7 @@ export type ListChoice =
 const itemId = (row: Target): string => `${row.instanceId}/${row.sessionId}`;
 
 /** The item label starts with the full instance id, then the name (G3). */
-export const rowLabel = (row: ListRow): string => `${row.instanceId}  ${shownName(row)}`;
+const rowLabel = (row: ListRow): string => `${row.instanceId}  ${shownName(row)}`;
 
 /** The detail: the own marker and the probe state first, the folder last, so a cut row keeps them. */
 const rowDetail = (row: ListRow): string =>
@@ -475,7 +475,7 @@ export const applyEdit = (
 export const safeOneLine = (text: string): string => safeMultiline(text).replaceAll("\n", " ");
 
 /** The cells of an empty compose row that the placeholder cannot use: the caret bar and the free cell before the placeholder. */
-export const COMPOSE_PLACEHOLDER_CHROME = 2;
+const COMPOSE_PLACEHOLDER_CHROME = 2;
 
 /**
  * The placeholder of the compose field in `columns` cells (R6, L2). The
@@ -485,7 +485,7 @@ export const COMPOSE_PLACEHOLDER_CHROME = 2;
  * the text takes at most `columns - 2` cells: the destination first, and the
  * key help only while it fits.
  */
-export const composePlaceholder = (
+const composePlaceholder = (
   ui: HostUi,
   destination: Destination,
   columns: number | undefined,
@@ -543,7 +543,7 @@ export const composeView = (
 
 const LETTERS = "abcdefghijklmnopqrstuvwxyz";
 /** The number of letters of a confirm code. */
-export const CODE_LENGTH = 2;
+const CODE_LENGTH = 2;
 
 /**
  * A fresh code of two different random lowercase letters, other than `last`
@@ -567,7 +567,7 @@ export const drawCode = (
  * started names the agent as its starter on this line, so the user sees who
  * started it at the point of approval (#260 H2).
  */
-export const confirmLine = (instanceId: string, code: string, byAgent: boolean): string =>
+const confirmLine = (instanceId: string, code: string, byAgent: boolean): string =>
   byAgent
     ? `Send to ${instanceId} (a handover that the agent started): type ${code}`
     : `Send to ${instanceId}: type ${code}`;
