@@ -1,52 +1,27 @@
-/**
- * Kit locks: an SQLite `BEGIN IMMEDIATE` transaction on a dedicated database
- * file. Only `node:` imports, so that a test child process can load this
- * module alone.
- *
- * - The lock is the RESERVED lock of the transaction. At most one connection,
- *   in any process, holds it.
- * - `BEGIN IMMEDIATE` takes RESERVED with no wait for other readers. With
- *   `BEGIN EXCLUSIVE`, two racers that each hold SHARED can both fail.
- * - The OS releases the lock when the holder process ends for any reason. A
- *   paused holder keeps it.
- * - The database stays in rollback journal mode. Never set WAL on a lock file.
- * - A module-level set keeps each open connection, so that the garbage
- *   collector cannot close a lock that a caller dropped.
- * - Only this module opens a lock file. Each run takes each lock once.
- */
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-/** The time between two tries of a caller that waits for a lock (`syncDispatch.ts scopedKitLock`). */
 export const KIT_LOCK_POLL_MS = 50;
-/** SQLite primary result code SQLITE_BUSY: another connection holds a conflicting lock. */
+
 const SQLITE_BUSY = 5;
 
 export interface KitLockOptions {
-  /**
-   * True by default: make the lock directory and set its mode to 0700. False
-   * for a lock in a folder that the caller made, so the folder keeps its mode.
-   */
   readonly privateDirectory?: boolean;
 }
 
-/** A held lock. Give it to `releaseKitLock` exactly once. */
 export interface KitLock {
   readonly path: string;
   readonly connection: DatabaseSync;
 }
 
-/** The connection of each held lock. The garbage collector cannot close a connection in this set. */
 const heldConnections = new Set<DatabaseSync>();
 
-/** True for an SQLite error with the primary result code SQLITE_BUSY. */
 function isBusy(cause: unknown): boolean {
   if (typeof cause !== "object" || cause === null || !("errcode" in cause)) return false;
   return typeof cause.errcode === "number" && (cause.errcode & 0xff) === SQLITE_BUSY;
 }
 
-/** Start the write transaction. False when another connection holds the lock. */
 function tryBegin(connection: DatabaseSync): boolean {
   try {
     connection.exec("BEGIN IMMEDIATE");
@@ -57,18 +32,12 @@ function tryBegin(connection: DatabaseSync): boolean {
   }
 }
 
-/** Make the directory of the lock at `path` with mode 0700, and set its mode to 0700. */
 export function preparePrivateLockDirectory(path: string): void {
   const directory = dirname(path);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   chmodSync(directory, 0o700);
 }
 
-/**
- * Open the lock database at `path`, with `busy_timeout` 0 so that a busy lock
- * fails at once. Make its directory with mode 0700 first, unless
- * `privateDirectory` is false.
- */
 function openLockConnection(path: string, privateDirectory: boolean | undefined): DatabaseSync {
   if (privateDirectory !== false) preparePrivateLockDirectory(path);
   const connection = new DatabaseSync(path);
@@ -81,11 +50,6 @@ function openLockConnection(path: string, privateDirectory: boolean | undefined)
   return connection;
 }
 
-/**
- * Try once to take the lock at `path`, with no wait. Return the lock, or
- * `undefined` when another connection holds it. Any other failure closes the
- * connection and throws. A caller that waits polls this between its sleeps.
- */
 export function tryAcquireKitLock(path: string, options: KitLockOptions): KitLock | undefined {
   const connection = openLockConnection(path, options.privateDirectory);
   try {
@@ -101,7 +65,6 @@ export function tryAcquireKitLock(path: string, options: KitLockOptions): KitLoc
   return undefined;
 }
 
-/** Release the lock: end the transaction and close the connection. */
 export function releaseKitLock(lock: KitLock): void {
   heldConnections.delete(lock.connection);
   try {

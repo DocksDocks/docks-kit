@@ -1,9 +1,3 @@
-/**
- * JSON primitives for EngineNative: the `Json` value type, object narrowing,
- * jq-compatible codepoint ordering, and a parse that yields `undefined`
- * instead of throwing.
- */
-
 import type { JsonObject } from "./sharedTypes";
 
 export type Json = null | boolean | number | string | Array<Json> | { [key: string]: Json };
@@ -12,7 +6,6 @@ export function isObject(v: Json): v is JsonObject {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** jq's string order: compare by Unicode codepoint, not UTF-16 code unit. */
 export function compareCodepoints(a: string, b: string): number {
   const ia = a[Symbol.iterator]();
   const ib = b[Symbol.iterator]();
@@ -28,7 +21,6 @@ export function compareCodepoints(a: string, b: string): number {
   }
 }
 
-/** jq `empty` validation: parse or null. */
 export function parseJson(text: string): Json | undefined {
   try {
     return JSON.parse(text) as Json;

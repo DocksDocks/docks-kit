@@ -12,14 +12,6 @@ const noSync = Flag.Boolean("no-sync").pipe(
   Flag.withDefault(false),
 );
 
-/**
- * One child of an update. It keeps the group, the session, and the terminal
- * of the CLI (`"shared"`), so `git pull` can still prompt for credentials, and
- * an interrupt sends it `SIGTERM` and waits for its exit, as `spawnSync` did.
- * Each captured pipe has the `spawnSync` budget. A value that this host
- * cannot encode prints the encoder's text and exits 2. Tests provide a
- * recording `HostProcess` layer to observe the children.
- */
 const runChild = (command: string, args: ReadonlyArray<string>, options: ProcessOptions = {}) =>
   Effect.gen(function* () {
     const hostProcess = yield* HostProcess;
@@ -33,7 +25,6 @@ const runChild = (command: string, args: ReadonlyArray<string>, options: Process
       .pipe(Effect.catchTag("HostArgumentRefused", (refused) => bail(refused.message, 2)));
   });
 
-/** `git -C <home> <args>`; only `git pull` writes, the other calls only read. */
 const git = (home: string, args: Array<string>, writer = false) =>
   runChild("git", ["-C", home, ...args], { writer }).pipe(
     Effect.map((res) => ({
@@ -42,8 +33,6 @@ const git = (home: string, args: Array<string>, writer = false) =>
     })),
   );
 
-/** Spawn the freshly-updated code — the running process still has the old
- * version loaded, so the chained sync must be a new process. */
 const chainSync = (args: Array<string>) =>
   runChild(process.execPath, args, { stdio: "inherit" }).pipe(
     Effect.flatMap((res) =>
@@ -57,10 +46,6 @@ type PackageBinEntry =
   | { readonly ok: true; readonly entry: string }
   | { readonly ok: false; readonly diagnostic: string };
 
-/** The file that the installed package's `bin` names. The chained sync runs
- * it, not a fixed path, because `@latest` can be a release that predates the
- * bundle and still names `cli/src/main.ts`. The host's `join` builds the
- * spawned path, so a Windows home gets one separator style. */
 const packageBinEntry = (home: string): PackageBinEntry => {
   const manifestPath = join(home, "package.json");
   let doc: unknown;
@@ -123,21 +108,14 @@ const capturePackageRoot = (command: string, args: ReadonlyArray<string>) =>
     })),
   );
 
-/**
- * The comparison key of a host path. Windows reports paths with backslashes
- * and compares them without case sensitivity. On POSIX, a backslash remains a
- * legal filename character, not a separator.
- */
 const hostPathKey = (value: string, host: HostOs): string =>
   host.id === "windows"
     ? value.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase()
     : value.replace(/\/+$/, "");
 
-/** Whether two package homes name the same directory on this host. */
 export const samePackageHome = (a: string, b: string, host: HostOs = hostOs()): boolean =>
   hostPathKey(a, host) === hostPathKey(b, host);
 
-/** A Bun global home is `<root>/.bun/install/global/node_modules/<pkg>`. */
 export const packageManagerForHome = (
   home: string,
   environment: NodeJS.ProcessEnv = process.env,
@@ -223,7 +201,7 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
     if (version.exitCode !== 0) {
       return yield* bail("git not found - cannot update the kit checkout");
     }
-    // `--no-optional-locks`: the check writes no index, as the tidy git calls.
+
     const dirty = yield* git(home, ["--no-optional-locks", "status", "--porcelain"]);
     if (!dirty.ok) return yield* bail(`git status failed in ${home}: ${dirty.out}`);
     if (dirty.out !== "") {
@@ -247,8 +225,6 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
     if (!pull.ok) return yield* bail(`git pull --ff-only failed (diverged history?):\n${pull.out}`);
     const after = (yield* git(home, ["rev-parse", "HEAD"])).out;
 
-    // A current kit still syncs: the sync repairs drift of the deployed files
-    // and of the kit plugin link.
     const changed = before !== after;
     if (changed) {
       const count = (yield* git(home, ["rev-list", "--count", `${before}..${after}`])).out;
@@ -258,7 +234,6 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
 
       const touched = (yield* git(home, ["diff", "--name-only", before, after])).out.split("\n");
       if (touched.includes("bun.lock") || touched.includes("package.json")) {
-        // The launcher may run a Bun that is not on PATH, so reuse the running one.
         const res = yield* runChild(process.execPath, ["install", "--frozen-lockfile"], {
           cwd: home,
           stdio: "inherit",
@@ -285,7 +260,7 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
         ? "Kit updated - running sync with the new version..."
         : "Syncing to deliver plugin and config updates...",
     );
-    // The source, also when the checkout holds a stale ignored bundle.
+
     return yield* chainSync([join(home, "cli", "src", "main.ts"), "sync"]);
   });
 
@@ -293,8 +268,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
   Effect.gen(function* () {
     const manager = packageManagerForHome(home);
     const beforeVersion = readPackageVersion(home);
-    // A package cache written before a release resolves @latest to the older
-    // version, so both managers fetch the registry metadata again.
+
     const updateArgs =
       manager === "bun"
         ? ["add", "-g", "--no-cache", "docks-kit@latest"]
@@ -340,7 +314,6 @@ export const updatePackage = (home: string, skipSync: boolean) =>
 
 export const updateCommand = Command.make("update", { noSync }, (config) =>
   Effect.gen(function* () {
-    // A refused kit home ends the command with its diagnostic, as the thrown error did.
     const home = yield* kitHome().pipe(
       Effect.catchTag("KitHomeInvalid", (invalid) =>
         Effect.die(new Error(invalid.message, { cause: invalid.cause })),

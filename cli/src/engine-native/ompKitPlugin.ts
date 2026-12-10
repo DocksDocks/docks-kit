@@ -1,11 +1,3 @@
-/**
- * EngineNative omp kit plugin: writes the embedded `SoT/.omp/plugin/` package
- * into the kit-owned directory `~/.docks-kit/omp-plugin`, which
- * `ompPlugins.ts syncPlugins` links into omp. The kit owns the directory, so
- * a sync replaces changed files without `.bak` copies and removes files that
- * the payload no longer lists. Split from ompSync.ts; the orchestration still
- * lives there.
- */
 import { rmdirSync, unlinkSync } from "node:fs";
 import { Effect, FileSystem, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
@@ -25,10 +17,6 @@ export const KIT_PLUGIN_NAME = "docks-kit-omp";
 
 const SOURCE_PREFIX = "SoT/.omp/plugin/";
 
-/**
- * The prune could not remove an empty folder of the kit plugin; `message` is
- * the message of the Node error, which `cause` keeps.
- */
 export class PluginFolderRemoveFailed extends Schema.TaggedError<
   PluginFolderRemoveFailed,
   { readonly brand: unique symbol }
@@ -38,10 +26,6 @@ export class PluginFolderRemoveFailed extends Schema.TaggedError<
   cause: Schema.Defect(),
 }) {}
 
-/**
- * The prune could not remove a stale file of the kit plugin; `message` is the
- * message of the Node error, which `cause` keeps, with its errno code.
- */
 export class PluginFileRemoveFailed extends Schema.TaggedError<
   PluginFileRemoveFailed,
   { readonly brand: unique symbol }
@@ -55,13 +39,6 @@ export function kitPluginDir(home: string): string {
   return p(home, ".docks-kit", "omp-plugin");
 }
 
-/**
- * Removes every entry under `directory` that is not a target, then empty
- * directories. Each removal is one started mutation. `FileSystem` has no
- * removal of an empty folder alone, so that removal stays `rmdirSync`. A file
- * removal stays `unlinkSync`, because the `FileSystem.remove` adapter of Bun
- * 1.4.5 reports `EPERM` as `EFAULT`.
- */
 const pruneStale = (
   directory: string,
   targets: ReadonlySet<string>,
@@ -102,7 +79,6 @@ const pruneStale = (
     return changed;
   });
 
-/** The `version` of the deployed manifest, or undefined when it is absent or does not parse. */
 const deployedVersion = Effect.fnUntraced(function* (manifestPath: string) {
   if (!(yield* pathExists(manifestPath))) return undefined;
   const manifest = parseJson(yield* readTextKeepingBom(manifestPath));
@@ -120,7 +96,6 @@ export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
   }));
 
   if (ctx.dryRun) {
-    // One line for the folder: a line per file would grow with each plugin file.
     yield* echo(`[dry-run] sync embedded:${SOURCE_PREFIX} -> ${pluginDir}`);
     return;
   }
@@ -130,14 +105,13 @@ export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
   for (const { source, target } of files) {
     let content = payloadBytes(source);
     if (source === `${SOURCE_PREFIX}package.json`) {
-      // The SoT manifest carries a placeholder version; the kit version replaces it.
       const manifest = JSON.parse(content.toString("utf8")) as Record<string, unknown>;
       manifest["version"] = GENERATED_PACKAGE_VERSION;
       content = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
     }
     yield* ensureDirectory(target.slice(0, target.lastIndexOf("/")));
     if ((yield* pathExists(target)) && content.equals(yield* fs.readFile(target))) continue;
-    // A rename, so a session that reads the file during a sync sees the old or the new file.
+
     yield* replaceFile(target, content, { mode: 0o600 });
     changed = true;
   }

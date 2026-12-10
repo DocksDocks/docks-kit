@@ -1,10 +1,3 @@
-/**
- * Shared service factory — the single construction point for the engine's
- * injectable capabilities (the output policy is in logger.ts). The Effect rim wraps
- * them in Layers (cli/src/services.ts `engineServicesLayer`), which main.ts
- * provides to the public CLI and to the harness-private native-raw entry, so
- * every execution path shares one implementation.
- */
 import { Effect } from "effect";
 
 import {
@@ -24,11 +17,6 @@ import { platformName, rawPlatform, type PlatformName } from "./os";
 
 export type { Logger } from "./logger";
 
-/**
- * The dependency methods. `probe`, `version`, and `path` are Effects that
- * fail with `ProcessStopFailed` when the stop of an interrupted version read
- * fails.
- */
 export interface DependencyManager {
   readonly spec: (id: ToolId) => DependencySpec;
   readonly probe: (id: ToolId) => Effect.Effect<ProbeResult, ProcessStopFailed>;
@@ -54,17 +42,15 @@ export interface EngineServices {
 
 export interface EngineServiceOptions {
   readonly sinks?: LoggerSinks;
-  /** The process service of the version reads; the live one when absent. */
+
   readonly process?: HostProcess["Service"];
 }
 
-/** Platform view over an injectable platform id. */
 export const makePlatform = (pf: NodeJS.Platform = rawPlatform()): Platform => ({
   raw: () => pf,
   name: () => platformName(pf),
 });
 
-/** DependencyManager whose hints default to the INJECTED platform, not the host. */
 export const makeDependencyManager = (
   platform: Platform,
   exec: ProbeExecutor = hostProbeExecutor(liveHostProcess),

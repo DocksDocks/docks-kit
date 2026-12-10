@@ -4,8 +4,6 @@ import { Effect } from "effect";
 import { runAgentDocs } from "../agentDocs/commands";
 import { AgentDocsServicesLive } from "../agentDocs/services";
 
-// `argv.ts` puts a `--` after the `agent-docs` word, so every later word reaches the agent-docs dispatcher as it was
-// given, and each helper refuses an unknown argument with its own usage line.
 const args: Argument.Argument<ReadonlyArray<string>> = Argument.String("args").pipe(
   Argument.withDescription(
     "pr-template detect|gate, verify-skill detect|write-gate <path>...|entry-gate, agent-first detect|check|convert-agent <path>",

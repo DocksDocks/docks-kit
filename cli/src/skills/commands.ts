@@ -1,9 +1,3 @@
-/**
- * The dispatcher of `docks-kit skill guard|score`, which replaced the `validate|score` modes of the former skill-guard
- * script of write-skill. Each command prints what the script printed and returns its exit status. A file error that
- * the script did not catch (it ended with a stack trace and exit 1) prints `docks-kit skill: <Node error message>` and
- * returns 1.
- */
 import { dirname, join } from "node:path";
 
 import { Clock, Effect, Schema } from "effect";
@@ -23,10 +17,8 @@ import { scoreSkill, splitLines } from "./rubric";
 const USAGE = "usage: docks-kit skill guard [--strict] <dir>... | score [--per-file] [root]";
 const GUARD_USAGE = "usage: docks-kit skill guard [--strict] <skill-dir|skills-root> ...";
 
-/** `score` without a root reads the project skills that omp loads. */
 const DEFAULT_SCORE_ROOT = ".agents/skills";
 
-/** The arguments do not form a command; the usage line goes to stderr with exit status 2. */
 class SkillUsage extends Schema.TaggedError<SkillUsage, { readonly brand: unique symbol }>()(
   "SkillUsage",
   { usage: Schema.String },
@@ -42,7 +34,6 @@ const writeStderr = (text: string): Effect.Effect<void> =>
     process.stderr.write(text);
   });
 
-/** `score [--per-file] [root]`: one `<name> <score>` line per skill folder, sorted, or the total. */
 const score = Effect.fn("skills.score")(function* (args: ReadonlyArray<string>) {
   const files = yield* SkillFiles;
   const nowMillis = yield* Clock.currentTimeMillis;
@@ -65,7 +56,6 @@ const score = Effect.fn("skills.score")(function* (args: ReadonlyArray<string>) 
   return 0;
 });
 
-/** `guard [--strict] <skill-dir|skills-root>...`: the report of each skill, then the verdict line. */
 const guard = Effect.fn("skills.guard")(function* (args: ReadonlyArray<string>) {
   const files = yield* SkillFiles;
   const strict = args.includes("--strict");
@@ -129,7 +119,6 @@ const printUsage = (error: SkillUsage): Effect.Effect<number> =>
 const printCrash = (error: FileError): Effect.Effect<number> =>
   writeStderr(`docks-kit skill: ${error.message}\n`).pipe(Effect.as(1));
 
-/** Run `docks-kit skill <args>` and return its exit status. */
 export const runSkill = Effect.fn("skills.run")(function* (args: ReadonlyArray<string>) {
   const [command, ...rest] = args;
   const outcome: Effect.Effect<number, SkillUsage | FileError, SkillFiles> =

@@ -1,9 +1,3 @@
-/**
- * The dispatcher of `docks-kit tests guard <path>...`: it collects the Vitest and Bun test files of each operand,
- * scans each one (`scan.ts`), and prints each finding and a summary. Each operand is used as written, and the walk
- * never follows a symbolic link. A refused input prints one `docks-kit tests guard: <message>` line to stderr, nothing
- * to stdout, and returns 2. Paths and error details are printed with control characters and line separators escaped.
- */
 import { resolve, win32 } from "node:path";
 
 import { Effect, Schema } from "effect";
@@ -16,21 +10,17 @@ const MESSAGE_PREFIX = "docks-kit tests guard: ";
 const UNSUPPORTED_FORM = "unsupported test API";
 const SKIPPED_FOLDERS: ReadonlySet<string> = new Set(["node_modules", ".git"]);
 
-/** An input that the guard refuses: an empty, linked, unreadable, or unparsable path, or no test file. */
 class TestGuardRefusal extends Schema.TaggedError<
   TestGuardRefusal,
   { readonly brand: unique symbol }
 >()("TestGuardRefusal", { message: Schema.String }) {}
 
-/** A path as the output shows it: on Windows with `/` for each `\`, elsewhere as written. */
 export const displayPath = (path: string, platform: NodeJS.Platform): string =>
   platform === "win32" ? path.replaceAll("\\", "/") : path;
 
-/** A code point that would move the cursor or start a new line: C0 and C1 controls, DEL, and line separators. */
 const isControl = (code: number): boolean =>
   code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
 
-/** Text for one output line: each control character or line separator as `\uXXXX`, other text as it is. */
 function escapeText(text: string): string {
   let escaped = "";
   for (const character of text) {
@@ -47,19 +37,13 @@ const isWindows = (): boolean => process.platform === "win32";
 const isSeparator = (character: string | undefined): boolean =>
   character === "/" || (isWindows() && character === "\\");
 
-/** A namespaced UNC share root, `\\?\UNC\server\share\`: `win32.parse` ends its root after `UNC\`. */
 const NAMESPACED_UNC_ROOT = /^[\\/]{2}[?.][\\/]UNC[\\/][^\\/]+[\\/][^\\/]+(?:[\\/]|$)/i;
 
-/**
- * The length of the leading root of a path: `/`, or on Windows a drive (`D:`, `D:\`), a UNC share root, or a
- * namespaced UNC share root.
- */
 const rootLength = (path: string): number => {
   if (!isWindows()) return (/^\/*/.exec(path)?.[0] ?? "").length;
   return NAMESPACED_UNC_ROOT.exec(path)?.[0].length ?? win32.parse(path).root.length;
 };
 
-/** Each prefix of `path` that ends before a separator after the root: each one must be a folder. */
 function folderPrefixes(path: string): ReadonlyArray<string> {
   const prefixes: Array<string> = [];
   for (let index = rootLength(path); index < path.length; index += 1) {
@@ -68,7 +52,6 @@ function folderPrefixes(path: string): ReadonlyArray<string> {
   return prefixes;
 }
 
-/** The folder operand without its trailing separators and `/.` parts, never shorter than its root. */
 function folderBase(path: string): string {
   const root = rootLength(path);
   let base = path;
@@ -80,16 +63,11 @@ function folderBase(path: string): string {
   }
 }
 
-/**
- * A child path with the platform separator (`\` on Windows, which a verbatim `\\?\` path needs; the output turns it
- * into `/`). A root or a Windows drive-relative `D:` takes the name with no separator, as the system does.
- */
 const joinPath = (folder: string, name: string): string =>
   isSeparator(folder.at(-1)) || (isWindows() && /^[A-Za-z]:$/.test(folder))
     ? `${folder}${name}`
     : `${folder}${isWindows() ? "\\" : "/"}${name}`;
 
-/** Whether the folder that `base` resolves to is a `__tests__` folder or lies in one. */
 const resolvesUnderTests = (base: string): boolean =>
   resolve(base)
     .split(isWindows() ? /[\\/]/ : "/")
@@ -101,13 +79,11 @@ const cannotRead =
   (path: string) => (error: { readonly code?: string; readonly message: string }) =>
     refuse(`cannot read ${show(path)}: ${escapeText(error.code ?? error.message)}`);
 
-/** The type of `path`, refused when it cannot be read. */
 const entryType = (path: string): Effect.Effect<TestEntryType, TestGuardRefusal, TestFiles> =>
   TestFiles.use((files) => files.entryType(path)).pipe(
     Effect.catchTag("FileError", cannotRead(path)),
   );
 
-/** Refuse an operand that names no file or folder through folders alone; give its type. */
 const checkOperand = Effect.fnUntraced(function* (operand: string) {
   if (operand === "") return yield* refuse("an empty operand names no path");
   for (const prefix of folderPrefixes(operand)) {
@@ -135,10 +111,6 @@ const checkOperand = Effect.fnUntraced(function* (operand: string) {
   }
 });
 
-/**
- * Add the test files under `folder` to `found`, in code-unit order, without `node_modules`, `.git`, links, or other
- * entries.
- */
 const walkFolder: (
   folder: string,
   underTests: boolean,
@@ -167,11 +139,6 @@ const walkFolder: (
   }
 });
 
-/**
- * The test files that the operands name, in operand and walk order. Every operand is checked before any folder is
- * read. A folder holds a test file by its name, or by its script extension under a `__tests__` folder, which the
- * resolved folder decides.
- */
 export const collectTestFiles = Effect.fn("testGuard.collect")(function* (
   operands: ReadonlyArray<string>,
 ) {
@@ -189,7 +156,6 @@ export const collectTestFiles = Effect.fn("testGuard.collect")(function* (
   return paths;
 });
 
-/** `guard <path>...`: one line per finding, then the summary; the exit status of the findings. */
 const guard = Effect.fnUntraced(function* (operands: ReadonlyArray<string>) {
   const paths = yield* collectTestFiles(operands);
   if (paths.length === 0) {
@@ -226,7 +192,6 @@ const writeStderr = (text: string): Effect.Effect<number> =>
     process.stderr.write(text);
   }).pipe(Effect.as(2));
 
-/** Run `docks-kit tests <args>` and return its exit status. */
 export const runTests = Effect.fn("testGuard.run")(function* (args: ReadonlyArray<string>) {
   const [command, ...operands] = args;
   if (command !== "guard" || operands.length === 0) return yield* writeStderr(`${USAGE}\n`);

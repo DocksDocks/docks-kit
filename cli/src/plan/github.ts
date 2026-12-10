@@ -1,8 +1,3 @@
-/**
- * The gh adapter of `docks-kit plan`: gh processes, the GraphQL transport with pagination, the plan issue snapshot,
- * the guarded issue write, and the pull request read. The argv shapes and queries match plan.mjs byte for byte. Each
- * response is decoded with a Schema; a decode failure gives the plan.mjs message of that check.
- */
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
@@ -46,31 +41,28 @@ const PULL_REQUEST_CONNECTION = `nodes{${PULL_REQUEST_FIELDS}} ${PAGE_INFO}`;
 const REPOSITORY_LABELS = PLAN_LABELS.map(
   (name) => `${name.split(":").at(-1)}:label(name:"${name}"){name id}`,
 ).join(" ");
-// The plan labels by name only, for `new`, which creates the issue with label names.
+
 const REPOSITORY_LABEL_NAMES = PLAN_LABELS.map(
   (name) => `${name.split(":").at(-1)}:label(name:"${name}"){name}`,
 ).join(" ");
-// The pre-write read returns the facts that a write compares with the snapshot and the node ids that the write needs.
+
 const PRE_WRITE_FIELDS = "id,body,state,stateReason,labels,updatedAt,assignees";
-// The last field of a write mutation returns the stored state that the post-write checks read. `assignedActors` lists
-// every owner, bots included, where `assignees` lists users only; GitHub allows at most 10 owners, so one page holds all.
+
 const STORED_ISSUE_FIELDS = `body labels(first:100){nodes{name} ${PAGE_INFO}} assignedActors(first:100){nodes{... on Node{id}}}`;
-// A plan list row and a sub-issue row: enough to derive the status of each issue.
+
 export const ISSUE_SUMMARY_FIELDS = `number title state stateReason labels(first:100){nodes{name} ${PAGE_INFO}}`;
-// The snapshot pages every issue label with its node id, so a write removes labels from the complete list.
+
 const ISSUE_LABEL_FIELDS = "name id";
 const ASSIGNEE_FIELDS = "... on Actor{login}";
-// `fullDatabaseId` is the number after `#issuecomment-` in the comment URL, the id that an authority event names.
+
 const COMMENT_FIELDS = "fullDatabaseId body createdAt author{login}";
 const LABELED_EVENT_FIELDS = "... on LabeledEvent{label{name}}";
 const CLOSED_EVENT_FIELDS = `... on ClosedEvent{createdAt closer{__typename ... on PullRequest{${PULL_REQUEST_FIELDS}} ... on Commit{oid associatedPullRequests(first:100){${PULL_REQUEST_CONNECTION}}}}}`;
 
 export type GhServices = PlanProcess | PlanRepository;
-/** The failures of a gh read. */
+
 export type GhFailure = GhError | GraphqlError | SpawnError;
 
-// Schemas of the response fields that the checks of plan.mjs read. A Struct ignores the fields it does not name.
-// `Date.parse` decides a valid time, as in plan.mjs: `DateTime.make` reads a time without a zone as UTC.
 const ParsableTime = Schema.String.check(
   Schema.makeFilter((text: string) => Number.isFinite(Date.parse(text))),
 );
@@ -160,7 +152,6 @@ const PullRequestFieldsRead = Schema.Struct({
 const ClosingReference = Schema.Struct({ number: Schema.Int, repository: RepositoryName });
 const RestIssue = Schema.Struct({ id: Schema.Int });
 
-/** Decode `input` with `schema`; a failure becomes the error that `onError` makes. */
 const decodeWith = <T, E>(
   schema: Schema.ConstraintDecoder<T>,
   onError: () => E,
@@ -180,7 +171,6 @@ const malformed = <T>(
 
 const ghCommand = (argv: ReadonlyArray<string>): string => argv.slice(0, 2).join(" ");
 
-/** The result of a gh child, refused only when gh could not run, so that a caller can read a failed exit. */
 const ghStarted = Effect.fn("plan.ghStarted")(function* (
   argv: ReadonlyArray<string>,
   result: ProcessResult,
@@ -200,10 +190,6 @@ const ghStarted = Effect.fn("plan.ghStarted")(function* (
   return result;
 });
 
-/**
- * Start gh and refuse only when it cannot run, so that a caller can read a failed exit. `options` reaches the process
- * runner as is, such as a child environment.
- */
 export const ghResult = Effect.fn("plan.ghResult")(function* (
   argv: ReadonlyArray<string>,
   options: ProcessOptions = {},
@@ -235,7 +221,6 @@ export const parseJson = Effect.fn("plan.parseJson")(function* (output: string, 
   );
 });
 
-/** The data of a `gh api graphql` response, refused when it holds errors or no data. */
 const responseData = Effect.fn("plan.responseData")(function* (output: string) {
   const response = yield* parseJson(output, "gh api graphql");
   const errors = field(response, "errors");
@@ -251,7 +236,6 @@ const responseData = Effect.fn("plan.responseData")(function* (output: string) {
   return data;
 });
 
-/** Run `gh api graphql` with the given fields and return the response data. */
 export const graphqlData = Effect.fn("plan.graphqlData")(function* (
   fields: ReadonlyArray<string>,
   options: ProcessOptions = {},
@@ -259,10 +243,6 @@ export const graphqlData = Effect.fn("plan.graphqlData")(function* (
   return yield* responseData(yield* runGh(["api", "graphql", ...fields], options));
 });
 
-/**
- * `graphqlData`, with the clocks read right after gh ended, in the step of its spawn: the read that authorizes a
- * round comment, where its publication window starts.
- */
 const timedGraphqlData = Effect.fn("plan.timedGraphqlData")(function* (
   fields: ReadonlyArray<string>,
   options: ProcessOptions = {},
@@ -273,11 +253,6 @@ const timedGraphqlData = Effect.fn("plan.timedGraphqlData")(function* (
   return { data, ended };
 });
 
-/**
- * A GraphQL read of the repository: gh fills the owner and the name from its own repository resolution, or, with the
- * target that `land-check` sets, every read names the host and the repository in full, numbers with `-F` and text with
- * `-f`, as `pinnedFields` does.
- */
 export const graphql = Effect.fn("plan.graphql")(function* (
   query: string,
   variables: Readonly<Record<string, string | number>> = {},
@@ -313,7 +288,6 @@ export function issueConnectionSelection(
   return `${connection}(first:100${after ? ",after:$after" : ""}${extraArgs}){nodes{${nodeFields}} ${PAGE_INFO}}`;
 }
 
-/** Read every page of a connection, up to `limit` nodes. */
 export const connectionNodes = Effect.fn("plan.connectionNodes")(function* (
   initial: unknown,
   name: string,
@@ -344,7 +318,6 @@ export const pullRequestNodes = (
   nodes: ReadonlyArray<unknown>,
 ): Effect.Effect<ReadonlyArray<PullRequestNode>, GraphqlError> => decodePullRequests(nodes);
 
-/** Every node of an issue connection, from the first page in `initial` on. */
 const issueNodes = Effect.fn("plan.issueNodes")(function* (
   issueNumber: number,
   initial: unknown,
@@ -362,10 +335,6 @@ const issueNodes = Effect.fn("plan.issueNodes")(function* (
   );
 });
 
-/**
- * The plan repository of a command that names its target in full (`follow-up`, `review-inputs`, `round-comment`, `record`),
- * and the child environment of each of its gh calls, which holds the one token that the command resolved for `host`.
- */
 export interface PinnedRepository {
   readonly host: string;
   readonly owner: string;
@@ -373,11 +342,6 @@ export interface PinnedRepository {
   readonly env: NodeJS.ProcessEnv;
 }
 
-/**
- * Pin the credential of `target.host`: `gh auth token --hostname <host>` once, then that token as `GH_TOKEN` (github.com
- * and ghe.com) and `GH_ENTERPRISE_TOKEN` (other hosts), which both outrank stored logins, in the environment of every
- * later gh call. `refuse` words the refusal of an empty token.
- */
 export const pinRepository = Effect.fn("plan.pinRepository")(function* (
   target: RepoTarget,
   refuse: (reason: string) => PlanRefusal,
@@ -391,7 +355,6 @@ export const pinRepository = Effect.fn("plan.pinRepository")(function* (
   return pinned;
 });
 
-/** The `gh api graphql` fields of a read on the host and repository of `target`, with no gh placeholder. */
 const pinnedFields = (
   target: PinnedRepository,
   query: string,
@@ -410,7 +373,6 @@ const pinnedFields = (
   ),
 ];
 
-// A comment that the named-comment read of `follow-up` keeps, with the fields that it selected before the round reads.
 const NAMED_COMMENT_FIELDS = "id fullDatabaseId body author{login} lastEditedAt";
 const NamedComment = Schema.Struct({
   id: Schema.NonEmptyString,
@@ -419,12 +381,12 @@ const NamedComment = Schema.Struct({
   author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
   lastEditedAt: Schema.NullOr(Schema.String),
 });
-/** A comment of the named-comment read, with its node ID and its last edit time. */
+
 type NamedComment = typeof NamedComment.Type;
-// A comment of a read that keeps every comment: the round reads, whose trust rule orders comments by `createdAt`.
+
 const PINNED_COMMENT_FIELDS = `${NAMED_COMMENT_FIELDS} createdAt`;
 const PinnedComment = Schema.Struct({ ...NamedComment.fields, createdAt: ParsableTime });
-/** A comment of the pinned read that keeps every comment, with its creation time. */
+
 type PinnedComment = typeof PinnedComment.Type;
 const decodePinnedRepository = malformed(
   Schema.Struct({
@@ -456,47 +418,34 @@ const decodeNamedComments = malformed(
 );
 const decodeFinalComment = malformed(Schema.NullOr(NamedComment), "issue comments");
 
-/** The selections of a pinned read. */
 export interface PinnedReadOptions {
-  /** The refusal of each check of the read, with the caller's wording. */
   readonly refuse: (reason: string) => PlanRefusal;
-  /** Read the node ID of the issue, which a mutation of the issue takes. */
+
   readonly nodeId?: boolean;
-  /** Read the name of the default branch of the repository. */
+
   readonly defaultBranch?: boolean;
-  /**
-   * The `fullDatabaseId` of a comment that the pages must hold and that the final read reads again by its node ID. The
-   * read then selects the comment fields of `follow-up`, with no `createdAt`, and keeps no other comment.
-   */
+
   readonly comment?: string;
-  /**
-   * Work that runs once after the last comments page and before the final read, such as a local check that the
-   * caller wants done before the read that authorizes its write; its failure ends the read.
-   */
+
   readonly afterPages?: Effect.Effect<void, PlanRefusal | SpawnError, PlanProcess>;
 }
 
-/** The issue facts that a pinned read compares on every request. */
 interface PinnedFacts<Id extends string | undefined = string | undefined> {
   readonly login: string;
   readonly body: string;
-  /** The `totalCount` of the assigned actors, beside the logins that the request lists. */
+
   readonly actorCount: number;
   readonly actors: ReadonlyArray<string>;
-  /** The issue node ID, with `nodeId`. */
+
   readonly id: Id;
-  /** The default branch name, with `defaultBranch`. */
+
   readonly defaultBranch: string | undefined;
 }
 
-/**
- * What a pinned read shows: the facts of its final read, every comment of its pages (none with `comment`, whose read
- * keeps only the named comment), and the named comment.
- */
 export interface PinnedIssue<Id extends string | undefined = string | undefined> {
   readonly facts: PinnedFacts<Id>;
   readonly comments: ReadonlyArray<PinnedComment>;
-  /** With `comment`: that comment as the pages showed it and as the final read showed it (null when it is gone). */
+
   readonly comment:
     | { readonly paged: NamedComment; readonly final: NamedComment | null }
     | undefined;
@@ -512,10 +461,6 @@ const factChanges = (left: PinnedFacts, right: PinnedFacts): ReadonlyArray<strin
     left.defaultBranch !== right.defaultBranch && "default branch",
   ].filter((change): change is string => change !== false);
 
-/**
- * The pinned read of `readPinnedIssue`, whose final request runs through `finalRead`, which also gives what it
- * observed beside the data, such as the clocks when gh ended.
- */
 function pinnedReadIssue<Observed>(
   target: PinnedRepository,
   number: number,
@@ -537,8 +482,7 @@ function pinnedReadIssue<Observed>(
     const expected = `${target.owner}/${target.name}`;
     const expectedUrl = `https://${target.host}/${expected}/issues/${number}`;
     const { refuse } = options;
-    // The facts that every request selects: the viewer, the repository, and the issue URL, body, and assigned actors
-    // with their count, with the issue node ID and the default branch on request.
+
     const facts = `viewer{login} repository(owner:$owner,name:$name){nameWithOwner${options.defaultBranch ? " defaultBranchRef{name}" : ""} issue(number:$number){${options.nodeId ? "id " : ""}number url body assignedActors(first:100){totalCount nodes{${ASSIGNEE_FIELDS}}}`;
     const commentFields =
       options.comment === undefined ? PINNED_COMMENT_FIELDS : NAMED_COMMENT_FIELDS;
@@ -576,10 +520,10 @@ function pinnedReadIssue<Observed>(
         ? Effect.fail(refuse(`plan #${number} changed during the read (${changes.join(", ")})`))
         : Effect.void;
     };
-    // A read for one named comment keeps only that comment of the pages; every page is still decoded and compared.
+
     const comments: Array<PinnedComment> = [];
     let named: NamedComment | undefined;
-    // Decode the comments of one page, keep them or the named comment, and return the page info.
+
     const takeComments = Effect.fn("plan.readPinnedComments")(function* (raw: unknown) {
       if (options.comment === undefined) {
         const page = yield* decodePinnedComments(raw);
@@ -632,15 +576,6 @@ function pinnedReadIssue<Observed>(
   }).pipe(Effect.withSpan("plan.readPinnedIssue"));
 }
 
-/**
- * The pinned read of a plan, on the host and repository of `target`, with every request bound to them. The paginated
- * read gives on every page the viewer login, the repository name, the plan issue's URL and body, and every assigned
- * actor with their count, with `nodeId` the issue node ID, and with `defaultBranch` the default branch name, beside one
- * page of comments; a final read after the last page gives the same facts, and with `comment` that comment by its node
- * ID. Refuses, through `options.refuse`, a request whose repository or issue URL names another target than `target`
- * (names compare without case), such as a renamed repository, facts that differ between requests, and a named comment
- * that no page holds. The caller authorizes a write only from the facts of the final read, which the result holds.
- */
 export function readPinnedIssue(
   target: PinnedRepository,
   number: number,
@@ -664,11 +599,6 @@ export function readPinnedIssue(
   );
 }
 
-/**
- * `readPinnedIssue` with the issue node ID for a read that authorizes a round comment, and the clocks read right
- * after the gh call of its final read ended, in the step of its spawn: the start of the publication window. Only this
- * read takes the clock sample.
- */
 export function readAuthorizingIssue(
   target: PinnedRepository,
   number: number,
@@ -698,21 +628,15 @@ export function readAuthorizingIssue(
   );
 }
 
-/** What the final read of `follow-up` shows: the facts and the pending comment, both as the paginated read showed them. */
 interface FollowUpRead {
   readonly login: string;
   readonly body: string;
-  /** The `totalCount` of the assigned actors, beside the logins that the request lists. */
+
   readonly actorCount: number;
   readonly actors: ReadonlyArray<string>;
   readonly comment: NamedComment;
 }
 
-/**
- * The reads of `follow-up`, on the host and repository of `target`: `readPinnedIssue` with comment `pending` (its
- * `fullDatabaseId`), whose refusals end with `; no issue created`. Also refuses a pending comment that is gone or
- * changed at the final read. The caller authorizes the create only from the result, which is the final read.
- */
 export const readFollowUpIssue = Effect.fn("plan.readFollowUpIssue")(function* (
   target: PinnedRepository,
   number: number,
@@ -740,7 +664,6 @@ export const readFollowUpIssue = Effect.fn("plan.readFollowUpIssue")(function* (
   return read;
 });
 
-/** Every pull request associated with the commit that closed a plan. */
 export const associatedNodes = Effect.fn("plan.associatedNodes")(function* (
   commit: Extract<Closer, { readonly __typename: "Commit" }>,
 ) {
@@ -757,7 +680,6 @@ export const associatedNodes = Effect.fn("plan.associatedNodes")(function* (
   );
 });
 
-/** Issue rows read through ISSUE_SUMMARY_FIELDS, with every label page as a plain list. */
 export const issueSummaries = Effect.fn("plan.issueSummaries")(function* (
   nodes: ReadonlyArray<object>,
   name: string,
@@ -778,7 +700,6 @@ export const issueSummaries = Effect.fn("plan.issueSummaries")(function* (
   return summaries;
 });
 
-/** The repository fields and issue connections that a snapshot selects, apart from the acting viewer. */
 export interface SnapshotConnections {
   readonly labelLookup?: boolean;
   readonly comments?: boolean;
@@ -789,22 +710,19 @@ export interface SnapshotConnections {
   readonly parent?: boolean;
 }
 
-/** A read-only snapshot: `acting` also reads the acting login. */
 export interface SnapshotOptions extends SnapshotConnections {
   readonly acting?: boolean;
-  /** Read the plan label names without their node ids, for `new`, which creates the issue with label names. */
+
   readonly namesOnly?: boolean;
 }
 
 interface RepositoryLabels {
-  /** Each plan label name maps to its node id, or to null when the repository lacks the label. */
   readonly labelIds: ReadonlyMap<string, string | null> | undefined;
-  /** The plan labels that the repository lacks, when the read looked labels up. */
+
   readonly missingLabels: ReadonlyArray<string>;
 }
 
 interface RepositorySnapshot extends RepositoryLabels {
-  /** The acting login of an `acting` read. */
   readonly login: string | undefined;
 }
 
@@ -812,7 +730,6 @@ interface IssueSnapshot extends RepositorySnapshot {
   readonly issue: PlanIssue;
 }
 
-/** The read that prepares a write: the plan issue, the acting viewer that a claim assigns, and the plan labels. */
 interface WriteSnapshot extends RepositoryLabels {
   readonly issue: PlanIssue;
   readonly viewer: WritablePlanIssue["viewer"];
@@ -825,7 +742,6 @@ const decodeClosure = malformed(
 const decodeClosedEvent = malformed(ClosedEvent, "latest closure");
 const decodeCommit = malformed(CommitFields, "closing commit");
 
-/** The closer and the time of the latest close event in `latestClosure`. */
 const latestCloser = Effect.fn("plan.latestCloser")(function* (latestClosure: unknown) {
   const { nodes } = yield* decodeClosure(latestClosure);
   if (nodes.length > 1)
@@ -842,7 +758,6 @@ const latestCloser = Effect.fn("plan.latestCloser")(function* (latestClosure: un
   return { closer, createdAt: event.createdAt };
 });
 
-/** The viewer fields of a snapshot: none, the acting login, or the login and the node id that a write claims with. */
 type ViewerFields = "" | "login" | "login id";
 type LabelSelection = "none" | "names" | "ids";
 
@@ -892,10 +807,6 @@ const decodeViewerId = malformed(Schema.NonEmptyString, "viewer");
 const decodeOptionalLabel = malformed(OptionalLabel, "repository labels");
 const decodeOptionalLabelName = malformed(Schema.NullOr(LabelName), "repository labels");
 
-/**
- * The GraphQL read of a snapshot and its repository part, which records the repository for the later writes of the
- * command. Returns the repository and the viewer that `viewerFields` selected, for the caller to decode.
- */
 const queryRepository = Effect.fn("plan.queryRepository")(function* (
   number: number | undefined,
   options: SnapshotConnections,
@@ -921,7 +832,6 @@ const queryRepository = Effect.fn("plan.queryRepository")(function* (
   return { repo, viewer: field(data, "viewer") };
 });
 
-/** The acting viewer of a write read: its login, then the node id that a claim assigns. */
 const decodeViewer = Effect.fn("plan.decodeViewer")(function* (viewer: unknown) {
   const decoded: WritablePlanIssue["viewer"] = {
     login: yield* decodeLogin(field(viewer, "login")),
@@ -930,7 +840,6 @@ const decodeViewer = Effect.fn("plan.decodeViewer")(function* (viewer: unknown) 
   return decoded;
 });
 
-/** Decode the same repository label fields that the query selected. */
 const repositoryLabels = Effect.fn("plan.repositoryLabels")(function* (
   repo: unknown,
   selection: LabelSelection,
@@ -956,7 +865,6 @@ const repositoryLabels = Effect.fn("plan.repositoryLabels")(function* (
   return labels;
 });
 
-/** The repository part of a read-only snapshot. */
 const readRepository = Effect.fn("plan.readRepository")(function* (
   number: number | undefined,
   options: SnapshotOptions,
@@ -972,7 +880,6 @@ const readRepository = Effect.fn("plan.readRepository")(function* (
   return { repo, snapshot };
 });
 
-/** The repository read of a command without an issue: the acting login and the plan label ids. */
 export const readRepositorySnapshot = Effect.fn("plan.readRepositorySnapshot")(function* (
   options: SnapshotOptions,
 ) {
@@ -987,7 +894,6 @@ const decodeComments = malformed(Schema.Array(CommentFields), "issue comments");
 const decodeHistory = malformed(Schema.Array(LabeledEvent), "label history");
 const decodeParent = malformed(ParentFields, "parent issue");
 
-/** The plan issue of the snapshot read `repo`, with the connections that `options` select. */
 const snapshotIssue = Effect.fn("plan.snapshotIssue")(function* (
   number: number,
   repo: unknown,
@@ -1057,7 +963,6 @@ const snapshotIssue = Effect.fn("plan.snapshotIssue")(function* (
   return planIssue;
 });
 
-/** One read-only GraphQL read of the repository and the plan issue, with the connections that `options` select. */
 export const readSnapshot = Effect.fn("plan.readSnapshot")(function* (
   number: number,
   options: SnapshotOptions = {},
@@ -1068,7 +973,6 @@ export const readSnapshot = Effect.fn("plan.readSnapshot")(function* (
   return result;
 });
 
-/** The read before a write: a snapshot that always reads the acting viewer with the node id that a claim assigns. */
 export const readWriteSnapshot = Effect.fn("plan.readWriteSnapshot")(function* (
   number: number,
   connections: SnapshotConnections = {},
@@ -1085,7 +989,6 @@ export const readWriteSnapshot = Effect.fn("plan.readWriteSnapshot")(function* (
   return result;
 });
 
-/** The repository that the latest snapshot named. Every caller reads a snapshot first. */
 export const currentRepository = Effect.fn("plan.currentRepository")(function* () {
   const repository = yield* PlanRepository;
   if (repository.current === undefined)
@@ -1098,7 +1001,6 @@ const decodePreWrite = decodeWith(
   () => new GhError({ message: "gh issue view returned malformed plan issue" }),
 );
 
-/** The pre-write read: the issue as GitHub stores it now, with the node ids that the write mutation needs. */
 export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (number: number) {
   const { nameWithOwner } = yield* currentRepository();
   const output = yield* runGh([
@@ -1115,7 +1017,6 @@ export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (number: 
 
 const decodeCreatedLabel = malformed(LabelWithId, "repository labels");
 
-/** A status write can target a phase label that the repository lacks: create it as `new` does, then read its id. */
 export const createdLabelId = Effect.fn("plan.createdLabelId")(function* (name: string) {
   const { nameWithOwner } = yield* currentRepository();
   yield* runGh(["label", "create", name, "--repo", nameWithOwner]);
@@ -1130,7 +1031,6 @@ export const createdLabelId = Effect.fn("plan.createdLabelId")(function* (name: 
   return label.id;
 });
 
-/** Write `body` to a new private temporary file, run `use` with its path, and remove the file. */
 export const withBodyFile = <A, E, R>(
   body: string,
   use: (file: string) => Effect.Effect<A, E, R>,
@@ -1151,13 +1051,13 @@ export interface IssueWrite {
   readonly add?: string;
   readonly remove?: ReadonlyArray<string>;
   readonly labelIds?: ReadonlyMap<string, string | null>;
-  /** The state that the issue holds right before the write: the snapshot state, or `CLOSED` after archive's close. */
+
   readonly state?: string;
-  /** The close reason right before the write: the snapshot's, or `COMPLETED` after archive's close. */
+
   readonly stateReason?: string | null;
-  /** The phase labels that the issue holds right before the write: the snapshot's, or none after retire's removal. */
+
   readonly phases?: ReadonlyArray<string>;
-  /** Run the pre-write read and its checks even when the write sends no field, as right before a close. */
+
   readonly verify?: boolean;
 }
 
@@ -1180,17 +1080,15 @@ const sameList = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean =
 
 type PreWrite = typeof PreWriteFields.Type;
 
-/** What a write expects the issue to hold right before it: by default, what the snapshot read. */
 export interface ExpectedIssue {
   readonly state?: string;
-  /** The close reason of a closed issue, such as `COMPLETED` after archive's own close. */
+
   readonly stateReason?: string | null;
   readonly phases?: ReadonlyArray<string>;
-  /** Require the base `plan` label also on a closed issue, as before a reopen. */
+
   readonly base?: boolean;
 }
 
-// gh issue view reads the first 100 labels only (cli/cli api/query_builder.go); a full page may hide more.
 const GH_VIEW_LABEL_LIMIT = 100;
 
 const decodeGraphqlPreWrite = malformed(
@@ -1206,12 +1104,6 @@ const decodeGraphqlPreWrite = malformed(
   "plan issue",
 );
 
-/**
- * Every label name of the issue, with the pre-write read to compare. A full label page of `gh issue view` may hide
- * more labels, so the issue is read again with GraphQL: its body, state, close reason, owners (users and bots), and
- * first label page come from that one read, the later label pages follow it, and that read replaces the
- * `gh issue view` read.
- */
 const currentIssue = Effect.fn("plan.currentIssue")(function* (number: number, current: PreWrite) {
   if (current.labels.length < GH_VIEW_LABEL_LIMIT)
     return { names: current.labels.map((label) => label.name), latest: current };
@@ -1232,13 +1124,6 @@ const currentIssue = Effect.fn("plan.currentIssue")(function* (number: number, c
   return { names, latest };
 });
 
-/**
- * Refuse a write when the pre-write read `read` shows a change that governs the write: the body, the open or closed
- * state and the close reason, the base `plan` label of an open plan, the phase labels, or the owners. `expected` gives
- * the state and the phase labels after the command's own earlier writes; by default they are the snapshot's. An owner
- * other than the snapshot owners, the acting login, and the viewer ID of a pending claim is refused by name; a snapshot
- * owner that is gone is a change, and so is a confirmed claim without the acting login. Returns the read to write with.
- */
 export const refuseChangedIssue = Effect.fn("plan.refuseChangedIssue")(function* (
   issue: WritablePlanIssue,
   read: PreWrite,
@@ -1276,18 +1161,12 @@ export const refuseChangedIssue = Effect.fn("plan.refuseChangedIssue")(function*
     });
   if (owners.size > 0 && current.assignees.length === 0)
     return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
-  // A claim that an earlier write of the command confirmed must still hold.
+
   if (claim === "confirmed" && !current.assignees.some((owner) => owner.login === viewer.login))
     return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
   return current;
 });
 
-// A write is the pre-write read plus one GraphQL request (#89). A phase label that the repository lacks is created
-// before that read, so the read is the last one before the write. GitHub runs the mutation fields in order: updateIssue
-// first, so the body and the claim of an unassigned plan land in one write; then discrete label additions and
-// removals, so a non-phase label that someone else adds meanwhile survives. The last field returns the stored state,
-// which the post-write checks read: the body, the claim, and exactly the expected phase labels. A sent write returns the
-// IDs of every owner that the stored issue holds, bots included.
 export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(function* (
   issue: WritablePlanIssue,
   { body, add, remove = [], labelIds, state, stateReason, phases, verify = false }: IssueWrite = {},
@@ -1354,7 +1233,7 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
       `query=mutation(${declarations.join(",")}){${selections.join(" ")}}`,
       "-f",
       `issue=${current.id}`,
-      // gh passes an @file field byte for byte; any other -F value gets type conversion and placeholder filling.
+
       ...(bodyFile === undefined ? [] : ["-F", `body=@${bodyFile}`]),
       ...idLists.flatMap(([name, ids]) => ids.flatMap((id) => ["-f", `${name}[]=${id}`])),
     ]);
@@ -1392,22 +1271,17 @@ export interface MergedPullRequest {
   readonly baseRefName: string;
   readonly body: string | null;
   readonly closesPlan: boolean;
-  /**
-   * Whether the pull request's own merge made its merge commit: a commit other than its head commit that GitHub
-   * associates with this pull request. An indirect merge, through a direct push or another pull request, does not.
-   */
+
   readonly landedByItself: boolean;
-  /** The pull request's own merge commit and its parents: two for a merge commit, one for a squash or a rebase. */
+
   readonly mergeCommit: MergeCommit | null;
 }
 
-/** A merge commit: its oid and the oids of its first three parents, in order. */
 export interface MergeCommit {
   readonly oid: string;
   readonly parents: ReadonlyArray<string>;
 }
 
-// The merge commit and its parents are object IDs: a malformed read refuses, so no value of it reaches a refusal text.
 const MergeObjectId = Schema.String.check(Schema.isPattern(OBJECT_ID));
 const MergeFields = Schema.Struct({
   headRefOid: Schema.String,
@@ -1436,7 +1310,6 @@ const decodeClosingReferences = malformed(
   "closing issue references",
 );
 
-// `closesPlan` means GitHub lists this repository's plan among the issues closed by the merged pull request.
 export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
   number: number,
   planNumber: number,
@@ -1501,7 +1374,6 @@ const decodeRestIssue = decodeWith(
   () => new GhError({ message: "gh api returned a malformed issue" }),
 );
 
-// A gh release without `issue create --parent` gets the REST sub-issues API, which takes the issue's database id.
 export const linkSubIssue = Effect.fn("plan.linkSubIssue")(
   function* (parent: number, number: number) {
     const { nameWithOwner } = yield* currentRepository();

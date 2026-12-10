@@ -1,19 +1,3 @@
-/**
- * EngineNative omp plugin pass: the retirement of the docks marketplace
- * plugins, the link of the kit plugin that `ompKitPlugin.ts syncKitPlugin`
- * writes, and the pi-intercom notice. Split from ompSync.ts; the
- * orchestration still lives there.
- *
- * The kit plugin now ships the content of the retired `docks@docks` and
- * `plan-lifecycle@docks` marketplace plugins. Each real sync uninstalls their
- * user-scope installs, warns about their project-scope installs, and then
- * removes the `docks` marketplace. A second sync after a successful
- * retirement runs no omp mutation for it.
- *
- * Sync no longer installs, updates, or configures pi-intercom; the `talk`
- * tool of the kit plugin replaces it. While the inventory of the store lists
- * pi-intercom, each real sync prints one notice and changes nothing for it.
- */
 import { Effect, FileSystem, Option, Result } from "effect";
 
 import { errorMessage } from "./errorText";
@@ -28,44 +12,35 @@ import type { OmpPaths } from "./ompPaths";
 import { kitCacheDir } from "./scratch";
 import { mutationRegion } from "./signalGuard";
 
-/** The marketplace plugins whose content the kit plugin now ships. */
 const RETIRED_PLUGIN_IDS = ["docks@docks", "plan-lifecycle@docks"] as const;
-/** The marketplace of the retired plugins. */
+
 const RETIRED_MARKETPLACE = "docks";
-/** The label of the marketplace in progress, failure, and summary texts. */
+
 const RETIRED_MARKETPLACE_LABEL = `${RETIRED_MARKETPLACE} marketplace`;
 
-// -------------------------------------------------------------- plugins ----
-
 interface InstalledNpmPlugin {
-  /** The `version` string of the row; omp lists a local link without one. */
   readonly version: string | undefined;
-  /** The `node_modules` entry of the plugin, a symbolic link for a linked plugin. */
+
   readonly path: string | undefined;
 }
 
-/** The install scopes of omp marketplace plugins. */
 type MarketplaceScope = "user" | "project";
 
 interface InstalledMarketplacePlugin {
-  /** The composite id `<plugin>@<marketplace>`. */
   readonly id: string;
   readonly scope: MarketplaceScope;
 }
 
 interface InstalledPlugins {
-  /** One row for each scope that holds a marketplace plugin. */
   readonly marketplace: ReadonlyArray<InstalledMarketplacePlugin>;
   readonly npm: Map<string, InstalledNpmPlugin>;
 }
 
-/** One successful plugin operation, named in the sync summary line. */
 type PluginOperation =
   | { readonly kind: "link"; readonly id: string }
   | { readonly kind: "uninstall"; readonly id: string }
   | { readonly kind: "marketplaceRemove" };
 
-/** The inventory of `omp plugin list --json`, or undefined when omp gives none that parses. */
 const installedPluginsFromCli = Effect.fnUntraced(function* (paths: OmpPaths) {
   const result = yield* spawnOmp(paths, ["plugin", "list", "--json"], ["ignore", "pipe", "ignore"]);
   if (result.error !== undefined || result.exitCode !== 0) return undefined;
@@ -80,10 +55,6 @@ const installedPluginsFromCli = Effect.fnUntraced(function* (paths: OmpPaths) {
     return undefined;
   }
 
-  // `omp plugin list --json` reports marketplace rows as
-  // `{ id: "<plugin>@<marketplace>", scope, entries: [...] }`. The composite
-  // id is the token that `omp plugin uninstall` takes. omp emits one row for
-  // each scope that holds the plugin.
   const marketplace: Array<InstalledMarketplacePlugin> = [];
   for (const row of value["marketplace"]) {
     if (!isObject(row) || typeof row["id"] !== "string") continue;
@@ -102,22 +73,12 @@ const installedPluginsFromCli = Effect.fnUntraced(function* (paths: OmpPaths) {
   return { marketplace, npm };
 });
 
-/** The npm package that sync installed and configured before the `talk` tool replaced it. */
 const PI_INTERCOM = "pi-intercom";
-/** A version that the notice prints as it is: 1 to 64 characters, none of them a control or a space. */
+
 const NOTICE_VERSION = /^[0-9A-Za-z.+-]{1,64}$/;
-/** Control characters and line breaks, which a one-line terminal text must not hold. */
+
 const TERMINAL_UNSAFE = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
 
-/**
- * The notice for a store whose inventory lists pi-intercom. `store` is the
- * plugin store folder; `version` is the `version` of the inventory row. The
- * store path loses its control characters and line breaks, and a version
- * outside `NOTICE_VERSION` reads as `unknown version`, so the notice stays one
- * line of terminal-safe text. The notice gives no removal command: omp
- * resolves a name at removal time, and no record shows who installed the
- * package.
- */
 export function piIntercomNotice(store: string, version: string | undefined): string {
   const safeStore = store.replace(TERMINAL_UNSAFE, "");
   const installed =
@@ -127,7 +88,6 @@ export function piIntercomNotice(store: string, version: string | undefined): st
   return `Notice: the omp plugin store ${safeStore} lists ${PI_INTERCOM}, ${installed}. docks-kit no longer installs or updates ${PI_INTERCOM}. The talk tool of the kit plugin replaces it. ${PI_INTERCOM} 0.19.0 from npm does not load on omp 19.2 or later.`;
 }
 
-/** Names one operation. */
 function describeOperation(operation: PluginOperation): string {
   switch (operation.kind) {
     case "link":
@@ -139,11 +99,6 @@ function describeOperation(operation: PluginOperation): string {
   }
 }
 
-/**
- * Run the omp plugin command `args` for `plugin`. Succeeds with true when it
- * exits 0; a failed command goes to the failure ledger with the manual
- * command, and the result is false.
- */
 const runPluginCommand = Effect.fnUntraced(function* (
   ctx: Ctx,
   paths: OmpPaths,
@@ -163,23 +118,15 @@ const runPluginCommand = Effect.fnUntraced(function* (
   return false;
 });
 
-/** The real path of `path`, or undefined when it cannot be resolved. */
 const realPath = (path: string) =>
   Effect.flatMap(FileSystem.FileSystem, (fs) =>
     fs.realPath(path).pipe(Effect.option, Effect.map(Option.getOrUndefined)),
   );
 
-// ----------------------------------------------------------- retirement ----
-
-/**
- * What a registry file says about the `docks` marketplace. `unreadable` names a
- * file that exists but cannot be read or parsed: it can still hold the entry.
- */
 type RegistryState =
   | { readonly kind: "listed" | "absent" }
   | { readonly kind: "unreadable"; readonly file: string };
 
-/** A registry state, or `missing` when no registry file exists at the path. */
 type RegistryFile = RegistryState | { readonly kind: "missing" };
 
 const registryState = Effect.fnUntraced(function* (
@@ -187,7 +134,6 @@ const registryState = Effect.fnUntraced(function* (
 ): Effect.fn.Return<RegistryFile, never, FileSystem.FileSystem> {
   const read = yield* Effect.result(readTextKeepingBom(registryFile));
   if (Result.isFailure(read)) {
-    // Only a missing path is no registry; a denied or failed read can hide the entry.
     return pathMissing(read.failure)
       ? { kind: "missing" }
       : { kind: "unreadable", file: registryFile };
@@ -206,14 +152,6 @@ const registryState = Effect.fnUntraced(function* (
     : { kind: "absent" };
 });
 
-/**
- * Whether omp knows the `docks` marketplace. omp reads the active registry
- * `<data root>/marketplaces.json`. Upstream `getMarketplacesRegistryPath`
- * copies a legacy `<config root>/marketplaces.json` forward only when it
- * resolves an XDG data root that has no active registry yet. So a legacy
- * entry counts only when no active registry exists; beside an active
- * registry it is stale.
- */
 const docksRegistryState = Effect.fnUntraced(function* (
   paths: OmpPaths,
 ): Effect.fn.Return<RegistryState, never, FileSystem.FileSystem> {
@@ -224,18 +162,10 @@ const docksRegistryState = Effect.fnUntraced(function* (
   return legacy.kind === "missing" ? { kind: "absent" } : legacy;
 });
 
-/** The warning for a registry that can hold the `docks` entry but cannot be read. */
 function unreadableRegistryWarning(file: string): string {
   return `omp marketplace registry ${file} cannot be read or parsed — the docks marketplace is not removed; repair the file, then run docks-kit sync again`;
 }
 
-/**
- * Removes the folder of the retired plugin upgrade log, which only the
- * marketplace plugin upgrades wrote. The kit owns the folder. The removal is
- * one started mutation. When the removal or its status line fails, the pass
- * only warns, as the base `catch` did. When that warning fails, the pass fails
- * with the `LoggerWriteFailed` of the warning, and the removal error is lost.
- */
 const removeUpgradeLog = Effect.fnUntraced(function* (ctx: Ctx) {
   const { verbose, warn } = ctx.services.logger;
   const fs = yield* FileSystem.FileSystem;
@@ -249,19 +179,13 @@ const removeUpgradeLog = Effect.fnUntraced(function* (ctx: Ctx) {
   );
   if (Result.isFailure(removed)) {
     const { failure } = removed;
-    // The logger formatted its sink error once; a message getter can throw on a second read.
+
     const detail =
       failure._tag === "PlatformError" ? errorMessage(nodeError(failure)) : failure.message;
     yield* warn(`retired omp plugin upgrade log not removed: ${detail}`);
   }
 });
 
-/**
- * Uninstalls each user-scope install of a retired plugin and warns about each
- * project-scope install, which belongs to that project. Then removes the
- * `docks` marketplace when no uninstall failed and omp knows the marketplace.
- * Succeeds with the successful operations.
- */
 const retireMarketplacePlugins = Effect.fnUntraced(function* (
   ctx: Ctx,
   paths: OmpPaths,
@@ -288,7 +212,6 @@ const retireMarketplacePlugins = Effect.fnUntraced(function* (
     }
   }
 
-  // A failed uninstall keeps the marketplace, so the manual command still resolves the id.
   if (uninstallFailed) return operations;
   const registry = yield* docksRegistryState(paths);
   if (registry.kind === "unreadable") {
@@ -302,30 +225,12 @@ const retireMarketplacePlugins = Effect.fnUntraced(function* (
   return operations;
 });
 
-/**
- * The warning of an unavailable inventory when git is present. The pass then
- * runs `omp plugin link` for the kit plugin, because no inventory row shows
- * that the link is current.
- */
 const INVENTORY_UNAVAILABLE =
   "omp plugin inventory unavailable — the pi-intercom check and the retirement of the docks marketplace plugins are skipped until the next sync; sync runs omp plugin link for the kit plugin";
-/** The warning of an unavailable inventory when git is missing. The pass then changes no plugin. */
+
 const INVENTORY_UNAVAILABLE_NO_GIT =
   "omp plugin inventory unavailable — the pi-intercom check is skipped until the next sync; without git, sync runs no omp plugin change";
 
-/**
- * Run the plugin pass. `paths` are the omp paths that the sync locked.
- * Succeeds with the number of installed kit plugins, or undefined when the
- * pass could not read the inventory and linked no kit plugin.
- *
- * Only the omp plugin commands (uninstall, marketplace removal, link) need
- * git. Without git, a real run reads the inventory, warns when it is
- * unavailable, prints the pi-intercom notice, counts the kit plugin that the
- * inventory lists, and runs no plugin command. omp itself can copy its legacy
- * marketplace registry into the active data root during that read, as it
- * does on any plugin command. A dry run and a run without omp spawn no omp
- * command and print no notice.
- */
 export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: OmpPaths) {
   const { change, clearProgress, echo, progress, verbose, warn } = ctx.services.logger;
   const { deps } = ctx.services;
@@ -351,7 +256,7 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
 
   if (ctx.dryRun) {
     if (gitMissing) return undefined;
-    // A dry run reads no inventory, so it previews the uninstall of each retired id.
+
     for (const pluginId of RETIRED_PLUGIN_IDS) {
       yield* echo(`[dry-run] omp plugin uninstall --scope user ${pluginId}`);
     }
@@ -377,7 +282,7 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
       yield* echo(piIntercomNotice(p(paths.dataRoot, "plugins"), piIntercom.version));
     }
   }
-  // The kit plugin count that the inventory shows: undefined when the inventory is unavailable.
+
   let pluginsInstalled: number | undefined;
   if (installed !== undefined) pluginsInstalled = installed.npm.has(KIT_PLUGIN_NAME) ? 1 : 0;
   if (gitMissing) return pluginsInstalled;
@@ -387,8 +292,6 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
     operations.push(...(yield* retireMarketplacePlugins(ctx, paths, installed)));
   }
 
-  // The kit plugin is linked when omp's entry resolves to the kit directory.
-  // A refresh never applies: the link always points at the current files.
   const kitDir = kitPluginDir(ctx.home);
   const kitPluginPath = installed?.npm.get(KIT_PLUGIN_NAME)?.path;
   const linkedTarget = kitPluginPath === undefined ? undefined : yield* realPath(kitPluginPath);
@@ -405,8 +308,7 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
   }
 
   yield* change(`omp plugins synced: ${operations.map(describeOperation).join(", ")}`);
-  // A link or an uninstall changes the plugins that omp loads. A marketplace
-  // removal alone changes no loaded plugin.
+
   if (operations.some((operation) => operation.kind !== "marketplaceRemove")) {
     ctx.nextStepTriggers.ompRestart = true;
   }

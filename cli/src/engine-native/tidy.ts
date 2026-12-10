@@ -1,11 +1,3 @@
-/**
- * Safe sweep of agent leftovers. `planTidy` lists what can go: merged idle
- * linked worktrees and their containers, containers of gone or idle agent
- * directories, orphaned processes in agent directories, and idle scratch
- * entries. `applyTidy` performs a plan; its caller holds the tidy lock. Each
- * check fails closed: a candidate that a check cannot prove safe stays, with
- * its reason.
- */
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { Cause, Console, Effect, FileSystem, Option, Result, Schema } from "effect";
@@ -23,11 +15,11 @@ import { runBounded } from "./syncConcurrency";
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;
 const WORKTREE_IDLE_MS = 24 * HOUR_MS;
-/** Idle time of an agent directory before tidy stops its containers; also the orphan age. */
+
 const STACK_IDLE_MS = 24 * HOUR_MS;
 const SCRATCH_IDLE_MS = 7 * DAY_MS;
 const LOG_ROTATE_BYTES = 262_144;
-/** How many process cwd reads run at a time. */
+
 const CWD_READ_CONCURRENCY = 8;
 
 export const PROCESS_LIST_UNAVAILABLE = "process list unavailable";
@@ -36,16 +28,9 @@ const PROCESS_LIST_UNAVAILABLE_NOTE =
 const IN_USE = "in use by a running process";
 const DOCKER_PS_FORMAT =
   '{{.ID}}\\t{{.State}}\\t{{.Label "com.docker.compose.project"}}\\t{{.Label "com.docker.compose.project.working_dir"}}';
-/** Process names that tidy never stops: the agent harness, its launcher, and the kit. */
+
 const PROTECTED_NAMES = ["omp", "tern", "docks-kit"] as const;
 
-// ---------------------------------------------------------------- errors ----
-
-/**
- * A path or activity check, the log rotation, or the log append failed.
- * `message` is the text of the check (`cannot check <path>: <code>`) or the
- * message of the Node error; `cause` is that Node error when one exists.
- */
 class TidyCheckFailed extends Schema.TaggedError<
   TidyCheckFailed,
   { readonly brand: unique symbol }
@@ -54,7 +39,6 @@ class TidyCheckFailed extends Schema.TaggedError<
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
-/** A failure of a tidy step: a check, or the failed stop of a tool call. */
 export type TidyFailure = TidyCheckFailed | ProcessStopFailed;
 
 function errorCode(cause: unknown): string | undefined {
@@ -63,18 +47,12 @@ function errorCode(cause: unknown): string | undefined {
     : undefined;
 }
 
-/** A typed failure of tidy or of its report: a check, a report section, or a failed stop. */
 interface TaggedFailure {
   readonly _tag: string;
   readonly message: string;
   readonly cause?: unknown;
 }
 
-/**
- * The text of the first failure or defect of `cause`, as `errorMessage` gave
- * it for the value that the Promise code threw: the message of a check, a
- * section, or a failed stop.
- */
 export function causeMessage(cause: Cause.Cause<TaggedFailure>): string {
   const reason = cause.reasons.find((entry) => !Cause.isInterruptReason(entry));
   if (reason === undefined) return errorMessage(undefined);
@@ -82,7 +60,6 @@ export function causeMessage(cause: Cause.Cause<TaggedFailure>): string {
   return reason.error.message;
 }
 
-/** `cannot check <path>: <code>`, with the message when the error has no code. */
 function checkFailed(path: string, error: PlatformError): TidyCheckFailed {
   const cause = nodeError(error);
   return new TidyCheckFailed({
@@ -91,9 +68,6 @@ function checkFailed(path: string, error: PlatformError): TidyCheckFailed {
   });
 }
 
-// ----------------------------------------------------------------- paths ----
-
-/** The plan-lifecycle worktree root: `$XDG_DATA_HOME/agent-worktrees`. */
 export function agentWorktreeRoot(home: string, env: NodeJS.ProcessEnv): string {
   const xdg = env["XDG_DATA_HOME"];
   const dataHome =
@@ -105,17 +79,11 @@ export function tidyLogPath(home: string): string {
   return join(kitCacheDir(home), "tidy.log");
 }
 
-/**
- * Resolve a path, then take its real path when it exists. Tidy compares only
- * these forms, so macOS `/private` and Windows drive spellings agree.
- */
 export const normalizePath = Effect.fnUntraced(function* (path: string) {
   const fs = yield* FileSystem.FileSystem;
   const resolved = resolve(path);
   return yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved));
 });
-
-// ------------------------------------------------------------------ host ----
 
 export interface TidyProcess {
   readonly code: number | null;
@@ -134,26 +102,16 @@ export interface ProcessRow {
   readonly cwd: string | undefined;
 }
 
-/**
- * One tool call of the host. An interrupt stops the child; the call fails when
- * that stop fails.
- */
 type ToolCall = Effect.Effect<TidyProcess, ProcessStopFailed>;
 
 export interface TidyHost {
   readonly git: (args: ReadonlyArray<string>) => ToolCall;
-  /**
-   * Runs `docker <args>`. Tidy calls it only through `localDocker`, which puts
-   * `--host <verified local endpoint>` first.
-   */
+
   readonly docker: (args: ReadonlyArray<string>) => ToolCall;
-  /**
-   * Prints the endpoint that a plain docker command uses, after `DOCKER_HOST`,
-   * `DOCKER_CONTEXT`, and the current context apply. It does not connect.
-   */
+
   readonly dockerEndpoint: () => ToolCall;
   readonly run: (command: string, args: ReadonlyArray<string>) => ToolCall;
-  /** `undefined` when the host cannot list processes with their working directories. */
+
   readonly processes: () => Effect.Effect<
     ReadonlyArray<ProcessRow> | undefined,
     ProcessStopFailed,
@@ -168,10 +126,6 @@ function isMissingCommand(result: ProcessResult): boolean {
   return errorCode(error) === "ENOENT" || error.message.startsWith("command not found on PATH");
 }
 
-/**
- * Run `command` through `hostProcess`. A `writer` (a git or docker call, which
- * the apply makes) is waited for after a Windows kill; a read-only call is not.
- */
 function runTool(
   hostProcess: HostProcess["Service"],
   command: string,
@@ -191,7 +145,6 @@ function runTool(
   );
 }
 
-/** First non-empty output line of a failed command, for a one-line reason. */
 export function firstLine(result: TidyProcess): string {
   const line = [...result.stderr.split("\n"), ...result.stdout.split("\n")]
     .map((text) => text.trim())
@@ -200,7 +153,6 @@ export function firstLine(result: TidyProcess): string {
   return result.missing ? "command not found" : `exit ${String(result.code)}`;
 }
 
-/** The file name of `comm`; macOS `ps` prints the full executable path there. */
 export function commandName(comm: string): string {
   return comm.split("/").at(-1) ?? comm;
 }
@@ -212,7 +164,6 @@ interface PsFields {
   readonly args: string;
 }
 
-/** Parse `pid ppid age rss args` rows; `undefined` when a row does not parse. */
 function parsePsFields(
   stdout: string,
   parseAge: (text: string) => number | undefined,
@@ -234,7 +185,6 @@ function parsePsFields(
   return rows.size === 0 ? undefined : rows;
 }
 
-/** Parse `pid comm` rows; `comm` is the last column, so it may hold spaces. */
 function parsePsNames(stdout: string): Map<number, string> | undefined {
   const names = new Map<number, string>();
   for (const line of stdout.split("\n")) {
@@ -246,7 +196,6 @@ function parsePsNames(stdout: string): Map<number, string> | undefined {
   return names.size === 0 ? undefined : names;
 }
 
-/** Parse the macOS `etime` form `[[dd-]hh:]mm:ss` into milliseconds. */
 function parseElapsed(text: string): number | undefined {
   const match = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec(text);
   if (match === null) return undefined;
@@ -260,7 +209,6 @@ function parseSeconds(text: string): number | undefined {
   return /^\d+$/.test(text) ? Number(text) * 1000 : undefined;
 }
 
-/** Parse `lsof -Fpn` output: a `p<pid>` line, then the `n<path>` line of its cwd. */
 function parseLsofCwd(stdout: string): Map<number, string> | undefined {
   const cwds = new Map<number, string>();
   let pid: number | undefined;
@@ -275,19 +223,13 @@ function parseLsofCwd(stdout: string): Map<number, string> | undefined {
   return cwds;
 }
 
-/** A `ps` row before its working directory is read. */
 export type ListedProcess = Omit<ProcessRow, "cwd">;
 
-/** One read of a process working directory. */
 export type CwdProbe =
   | { readonly kind: "cwd"; readonly path: string }
   | { readonly kind: "exited" }
   | { readonly kind: "unreadable" };
 
-/**
- * Processes that the kernel often keeps from a `cwd` read (the user service
- * manager and setgid agents). They never work in an agent directory.
- */
 const UNREADABLE_CWD_NAMES: ReadonlyArray<string> = [
   "systemd",
   "(sd-pam)",
@@ -295,16 +237,6 @@ const UNREADABLE_CWD_NAMES: ReadonlyArray<string> = [
   "gpg-agent",
 ];
 
-/**
- * Attach each working directory. A process that exited during the probe is
- * dropped. A known agent or service manager with an unreadable cwd stays with
- * `cwd: undefined`: it keeps its PID, so `orphanParents` still finds the
- * `systemd` subreaper, and it protects no directory. Any other unreadable cwd
- * returns `undefined`, because that process could use an agent directory.
- * The cwd reads overlap, up to `CWD_READ_CONCURRENCY` at a time, and none of
- * them stops or interrupts another; the rows are then taken in input order,
- * so the first failed read in that order fails the call.
- */
 export const resolveProcessCwds = Effect.fnUntraced(function* <E, R>(
   rows: ReadonlyArray<ListedProcess>,
   readCwd: (pid: number) => Effect.Effect<CwdProbe, E, R>,
@@ -320,7 +252,7 @@ export const resolveProcessCwds = Effect.fnUntraced(function* <E, R>(
       resolved.push({ ...row, cwd: probe.path });
       continue;
     }
-    // Linux `comm` is the name cut to 15 characters; macOS `comm` is the full path.
+
     const known =
       UNREADABLE_CWD_NAMES.includes(row.comm) ||
       UNREADABLE_CWD_NAMES.includes(commandName(row.comm));
@@ -330,10 +262,6 @@ export const resolveProcessCwds = Effect.fnUntraced(function* <E, R>(
   return resolved;
 });
 
-/**
- * Join the two `ps` reads by PID. Two reads keep `comm` unambiguous: as the
- * last column it may hold spaces (Linux `omp daemon brok`, a macOS app path).
- */
 function joinRows(
   fields: Map<number, PsFields> | undefined,
   names: Map<number, string> | undefined,
@@ -348,7 +276,6 @@ function joinRows(
   return rows;
 }
 
-/** `readlink /proc/<pid>/cwd`; ENOENT or ESRCH means that the process exited. */
 const readLinuxCwd = Effect.fnUntraced(function* (pid: number) {
   const fs = yield* FileSystem.FileSystem;
   return yield* fs.readLink(`/proc/${pid}/cwd`).pipe(
@@ -396,7 +323,7 @@ const darwinProcesses = Effect.fnUntraced(function* (
   const cwds = parseLsofCwd(lsof.stdout);
   const rows = joinRows(parsePsFields(fields.stdout, parseElapsed), parsePsNames(names.stdout));
   if (cwds === undefined || rows === undefined) return undefined;
-  // A PID without an `lsof` cwd exited (ESRCH) or is alive but unreadable (EPERM).
+
   return yield* resolveProcessCwds(rows, (pid) => {
     const cwd = cwds.get(pid);
     if (cwd !== undefined) return Effect.succeed<CwdProbe>({ kind: "cwd", path: cwd });
@@ -416,10 +343,6 @@ function listProcesses(
   return Effect.undefined;
 }
 
-/**
- * The live tidy host. It reads `HostProcess` once, so a tool call of the host
- * has no requirement.
- */
 export const defaultTidyHost = Effect.gen(function* () {
   const hostProcess = yield* HostProcess;
   const host: TidyHost = {
@@ -439,21 +362,12 @@ export const defaultTidyHost = Effect.gen(function* () {
   return host;
 });
 
-/** PIDs that adopt orphans: init (1) and each user `systemd` subreaper. */
 export function orphanParents(rows: ReadonlyArray<ProcessRow>): ReadonlySet<number> {
   const parents = new Set<number>([1]);
   for (const row of rows) if (commandName(row.comm) === "systemd") parents.add(row.pid);
   return parents;
 }
 
-// ---------------------------------------------------------------- docker ----
-
-/**
- * True only for a local daemon socket: `unix:///<absolute path>`, or the
- * Windows pipe `npipe:////./pipe/<name>` on the local server `.`. A compose
- * label inside agent territory does not prove a local daemon, because
- * `DOCKER_HOST` or a context can send a plain docker command to another host.
- */
 export function isLocalDockerEndpoint(value: string): boolean {
   for (const char of value) {
     const code = char.codePointAt(0) ?? 0;
@@ -462,13 +376,11 @@ export function isLocalDockerEndpoint(value: string): boolean {
   return /^unix:\/\/\/.+$/.test(value) || /^npipe:\/\/\/\/\.\/pipe\/[^/]+$/.test(value);
 }
 
-/** How tidy may reach Docker in one run. Only `local` permits a Docker call. */
 export type DockerAccess =
   | { readonly kind: "local"; readonly endpoint: string }
   | { readonly kind: "missing"; readonly reason: string }
   | { readonly kind: "not-local"; readonly endpoint: string };
 
-/** Resolve the effective endpoint once per run; the plan carries it to the apply. */
 const resolveDockerAccess = Effect.fnUntraced(function* (
   host: TidyHost,
 ): Effect.fn.Return<DockerAccess, ProcessStopFailed> {
@@ -486,17 +398,11 @@ export function notLocalMessage(endpoint: string): string {
 
 export type DockerRunner = (args: ReadonlyArray<string>) => ToolCall;
 
-/**
- * The only path from tidy to a Docker call. It checks the endpoint again and
- * puts `--host <endpoint>` first; `undefined` unless the endpoint is local.
- */
 export function localDocker(host: TidyHost, access: DockerAccess): DockerRunner | undefined {
   if (access.kind !== "local" || !isLocalDockerEndpoint(access.endpoint)) return undefined;
   const endpoint = access.endpoint;
   return (args) => host.docker(["--host", endpoint, ...args]);
 }
-
-// ------------------------------------------------------------ plan model ----
 
 export type TidyAction =
   | {
@@ -539,7 +445,7 @@ export interface TidyPlan {
   readonly actions: ReadonlyArray<TidyAction>;
   readonly kept: ReadonlyArray<TidyKept>;
   readonly notes: ReadonlyArray<string>;
-  /** The Docker access that listed the containers; `applyTidy` uses the same endpoint. */
+
   readonly docker: DockerAccess;
 }
 
@@ -558,7 +464,6 @@ function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-/** The word that a plan line starts with: `remove` or `stop`. */
 export function actionVerb(action: TidyAction): "remove" | "stop" {
   return action.kind === "stop-containers" || action.kind === "stop-process" ? "stop" : "remove";
 }
@@ -579,8 +484,6 @@ export function actionSubject(action: TidyAction): string {
   }
 }
 
-// ------------------------------------------------------------ roots guard ----
-
 interface AgentRoots {
   readonly worktreeRoot: string | undefined;
   readonly scratchRoot: string | undefined;
@@ -588,7 +491,6 @@ interface AgentRoots {
   readonly notes: ReadonlyArray<string>;
 }
 
-/** Normalize both roots and drop a root that equals or contains the home directory. */
 export const agentRoots = Effect.fnUntraced(function* (
   inputs: TidyInputs,
 ): Effect.fn.Return<AgentRoots, never, FileSystem.FileSystem> {
@@ -608,11 +510,9 @@ export const agentRoots = Effect.fnUntraced(function* (
   };
 });
 
-// -------------------------------------------------------------- worktrees ----
-
 interface WorktreeCandidate {
   readonly path: string;
-  /** The admin directory that the `.git` file names; `undefined` when it names none. */
+
   readonly admin: string | undefined;
 }
 
@@ -622,13 +522,11 @@ export interface WorktreeListing {
   readonly notes: ReadonlyArray<string>;
 }
 
-/** The `lstat` information of `path`; `undefined` when `lstat` fails for any reason. */
 export const lstatOrUndefined = Effect.fnUntraced(function* (path: string) {
   const fs = yield* FileSystem.FileSystem;
   return yield* fs.lstat(path).pipe(Effect.orElseSucceed(() => undefined));
 });
 
-/** The sorted names in `directory`; none when it cannot be read. */
 export const sortedEntries = Effect.fnUntraced(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
   return yield* fs.readDirectory(directory).pipe(
@@ -637,17 +535,12 @@ export const sortedEntries = Effect.fnUntraced(function* (directory: string) {
   );
 });
 
-/** The admin directory from a `gitdir: <path>` file at `<worktree>/.git`. */
 const adminDirectory = Effect.fnUntraced(function* (worktree: string) {
   const text = yield* readTextKeepingBom(join(worktree, ".git")).pipe(Effect.option);
   if (Option.isNone(text) || !text.value.startsWith("gitdir: ")) return undefined;
   return yield* normalizePath(resolve(worktree, text.value.slice("gitdir: ".length).trim()));
 });
 
-/**
- * Scan `<root>/<a>` and `<root>/<a>/<b>` with `lstat`. Never follow a symbolic
- * link, and never descend into a directory that has a `.git` entry.
- */
 const scanWorktreeRoot = Effect.fnUntraced(function* (root: string) {
   const candidates: Array<WorktreeCandidate> = [];
   const kept: Array<TidyKept> = [];
@@ -674,11 +567,10 @@ const scanWorktreeRoot = Effect.fnUntraced(function* (root: string) {
   return { candidates, kept };
 });
 
-/** One entry of `git worktree list --porcelain`. */
 export interface WorktreeEntry {
   readonly path: string;
   readonly prunable: boolean;
-  /** The checked-out branch ref, `refs/heads/<name>`; `undefined` when detached or bare. */
+
   readonly branch: string | undefined;
 }
 
@@ -700,16 +592,11 @@ function parseWorktreeList(
   );
 }
 
-/** Every worktree entry of a repository, the main worktree first. */
 export const repositoryWorktrees = Effect.fnUntraced(function* (repo: string, host: TidyHost) {
   const result = yield* host.git(["-C", repo, "worktree", "list", "--porcelain"]);
   return result.code === 0 ? yield* parseWorktreeList(result.stdout) : undefined;
 });
 
-/**
- * Worktree candidates (rule 4): a scan of the worktree root by default, or the
- * linked worktrees of `inputs.repo`, at any location.
- */
 export const listWorktreeCandidates = Effect.fnUntraced(function* (
   inputs: TidyInputs,
   host: TidyHost,
@@ -734,7 +621,6 @@ export const listWorktreeCandidates = Effect.fnUntraced(function* (
   return { ...(yield* scanWorktreeRoot(root)), notes: [] };
 });
 
-/** The default branch ref: `origin/HEAD`, else `origin/main`, else `origin/master`. */
 export const defaultBranchRef = Effect.fnUntraced(function* (
   directory: string,
   host: TidyHost,
@@ -767,9 +653,8 @@ export function shortRef(ref: string): string {
 }
 
 interface GitLocation {
-  /** The common git directory, normalized. */
   readonly common: string;
-  /** The parent of `common`, or `common` itself for a bare repository. */
+
   readonly repo: string;
 }
 
@@ -789,7 +674,6 @@ const gitLocation = Effect.fnUntraced(function* (
   return { common, repo: basename(common) === ".git" ? dirname(common) : common };
 });
 
-/** The main repository of any checkout or worktree of it; `undefined` outside git. */
 export const mainRepository = Effect.fn("mainRepository")(function* (
   directory: string,
   host: TidyHost,
@@ -797,10 +681,6 @@ export const mainRepository = Effect.fn("mainRepository")(function* (
   return (yield* gitLocation(directory, host))?.repo;
 });
 
-/**
- * The main repository of a linked worktree. `undefined` unless the admin
- * directory lies in `<common>/worktrees`, so a submodule never matches.
- */
 export const worktreeRepository = Effect.fnUntraced(function* (
   worktree: string,
   admin: string,
@@ -812,12 +692,6 @@ export const worktreeRepository = Effect.fnUntraced(function* (
   return (yield* normalizePath(dirname(admin))) === expected ? location.repo : undefined;
 });
 
-/**
- * `lstat` with three outcomes: the information; `undefined` when the path is
- * absent (an error code in `absent`, by default ENOENT or ENOTDIR); or a
- * `cannot check <path>: <code>` failure for any other error. An unknown state
- * never counts as absent, so it never permits an action.
- */
 const lstatIfPresent = Effect.fnUntraced(function* (
   path: string,
   absent: ReadonlyArray<string> = ["ENOENT", "ENOTDIR"],
@@ -833,10 +707,6 @@ const lstatIfPresent = Effect.fnUntraced(function* (
   );
 });
 
-/**
- * The `lstat` mtime of `path` in ms. Information without a modification time
- * is an unknown state, which keeps the candidate.
- */
 function mtimeOf(
   path: string,
   info: { readonly mtime: Option.Option<Date> },
@@ -848,10 +718,6 @@ function mtimeOf(
   });
 }
 
-/**
- * Latest `lstat` mtime of the paths that exist; `undefined` when none exists.
- * The reads run one after another and the first failure stops the scan.
- */
 const latestMtime = Effect.fnUntraced(function* (paths: ReadonlyArray<string>) {
   let latest: number | undefined;
   for (const path of paths) {
@@ -863,17 +729,6 @@ const latestMtime = Effect.fnUntraced(function* (paths: ReadonlyArray<string>) {
   return latest;
 });
 
-/**
- * Latest mtime of a scratch entry and its immediate children; it fails when
- * unknown. At the first read, only ENOENT makes the entry absent: an ENOTDIR
- * there (its root became a file) fails as `cannot check <path>: ENOTDIR`. A
- * directory is read again after the scan of its children: a file created
- * during the scan changes its mtime. A change that this final read detects (a
- * changed mtime or inode, or an entry that is gone, ENOENT or ENOTDIR) gives
- * `cannot check <path>: changed during the check`. A read that fails before
- * it, such as the read of the children, gives its own `cannot check <path>:
- * <code>`. In both cases the entry stays.
- */
 const entryActivity = Effect.fnUntraced(function* (path: string) {
   const stats = yield* lstatIfPresent(path, ["ENOENT"]);
   if (stats === undefined) return undefined;
@@ -897,11 +752,6 @@ const entryActivity = Effect.fnUntraced(function* (path: string) {
   return latest === undefined || latest < entryMtime ? entryMtime : latest;
 });
 
-/**
- * Paths that `git status --porcelain -z` lists, resolved against the worktree.
- * Each entry is `XY <path>` and a NUL; a rename or copy entry has its source
- * path as a second NUL-terminated field. Git does not quote names in this form.
- */
 function changedPaths(worktree: string, stdout: string): Array<string> {
   const fields = stdout.split("\0");
   const paths: Array<string> = [];
@@ -917,7 +767,7 @@ function changedPaths(worktree: string, stdout: string): Array<string> {
 interface InspectedWorktree {
   readonly path: string;
   readonly repo: string | undefined;
-  /** Latest activity for the stack rule: admin files plus the changed paths. */
+
   readonly stackActivity: number | undefined;
   readonly verdict: { readonly remove: boolean; readonly reason: string };
 }
@@ -937,16 +787,11 @@ function days(ms: number): number {
   return Math.max(0, Math.floor(ms / DAY_MS));
 }
 
-/** Why a running process blocks `path`, or `undefined` when nothing uses it. */
 function inUseReason(path: string, inUse: ReadonlyArray<string> | undefined): string | undefined {
   if (inUse === undefined) return PROCESS_LIST_UNAVAILABLE;
   return inUse.some((cwd) => isSameOrInside(path, cwd)) ? IN_USE : undefined;
 }
 
-/**
- * Candidate checks (rule 5); a path that tidy cannot check, and any other
- * failure or defect of the checks, keeps the worktree with its message.
- */
 function inspectWorktree(
   candidate: WorktreeCandidate,
   context: PlanContext,
@@ -965,7 +810,6 @@ function inspectWorktree(
   );
 }
 
-/** The checks in order; the first failed check keeps the worktree. */
 const checkWorktree = Effect.fnUntraced(function* (
   candidate: WorktreeCandidate,
   context: PlanContext,
@@ -1005,7 +849,7 @@ const checkWorktree = Effect.fnUntraced(function* (
   if (ref === undefined) return keep("no remote default branch", latest);
   const merged = yield* host.git(["-C", path, "merge-base", "--is-ancestor", "HEAD", ref]);
   if (merged.code !== 0) return keep(`not merged into ${shortRef(ref)}`, latest);
-  // The newest activity of both scans: a write that only the second scan sees keeps it.
+
   const newest =
     activity === undefined || (latest !== undefined && latest > activity) ? latest : activity;
   const idle = newest === undefined ? 0 : now - newest;
@@ -1021,8 +865,6 @@ const checkWorktree = Effect.fnUntraced(function* (
     verdict: { remove: true, reason: `merged into ${shortRef(ref)}, idle ${hours(idle)} h` },
   };
 });
-
-// ------------------------------------------------------------- containers ----
 
 interface ContainerRow {
   readonly id: string;
@@ -1041,22 +883,17 @@ const parseContainerRows = Effect.fnUntraced(function* (stdout: string) {
   return rows;
 });
 
-/** The first-level scratch entry that holds `path`, or `undefined`. */
 function scratchEntryOf(scratchRoot: string | undefined, path: string): string | undefined {
   if (scratchRoot === undefined || !isSameOrInside(scratchRoot, path)) return undefined;
   const [first] = relative(scratchRoot, path).split(/[\\/]/);
   return first === undefined || first === "" ? undefined : join(scratchRoot, first);
 }
 
-/** The activity of a first-level scratch entry; `symbolic link` for a link, which stays. */
 const scratchEntryActivity = Effect.fnUntraced(function* (path: string) {
   if ((yield* lstatIfPresent(path))?.type === "SymbolicLink") return "symbolic link" as const;
   return yield* entryActivity(path);
 });
 
-// ------------------------------------------------------------------ plan ----
-
-/** Build the sweep plan. Read-only: it runs only listing commands. */
 export const planTidy = Effect.fn("planTidy")(function* (
   inputs: TidyInputs,
   host: TidyHost,
@@ -1104,8 +941,7 @@ export const planTidy = Effect.fn("planTidy")(function* (
   const removeContainers: Array<TidyAction> = [];
   const docker = yield* resolveDockerAccess(host);
   const runDocker = localDocker(host, docker);
-  // A worktree with an unknown container list stays: removing it could leave
-  // a running stack without its directory. A host without docker has no stack.
+
   let containersUnknown: string | undefined;
   if (docker.kind === "missing") {
     notes.push(`docker unavailable: ${docker.reason}`);
@@ -1139,7 +975,7 @@ export const planTidy = Effect.fn("planTidy")(function* (
         continue;
       }
       if (!territory.some((root) => isSameOrInside(root, workingDir))) continue;
-      // Only a path that `lstat` reports absent is gone; an unknown state keeps the rows.
+
       const presence = yield* Effect.result(lstatIfPresent(workingDir));
       if (Result.isFailure(presence)) {
         notes.push(presence.failure.message);
@@ -1272,10 +1108,6 @@ export const planTidy = Effect.fn("planTidy")(function* (
   };
 });
 
-/**
- * True for the agent harness, its launcher, and the kit: by process name, and
- * by an argument path under `/.omp/` or `/tern/` (omp workers and plugins).
- */
 export function isProtectedProcess(row: ProcessRow): boolean {
   const name = commandName(row.comm);
   if (
@@ -1288,9 +1120,6 @@ export function isProtectedProcess(row: ProcessRow): boolean {
   return row.args.includes("/.omp/") || row.args.includes("/tern/");
 }
 
-// ----------------------------------------------------------------- apply ----
-
-/** A failed log rotation or append, with the message of its Node error. */
 function logFailed(error: PlatformError): TidyCheckFailed {
   const cause = nodeError(error);
   return new TidyCheckFailed({ message: errorMessage(cause), cause });
@@ -1309,7 +1138,7 @@ const appendLog = Effect.fnUntraced(function* (
       errorCode(nodeError(error)) === "ENOENT" ? Effect.undefined : Effect.fail(logFailed(error)),
     ),
   );
-  // Only a log that the stat does not find is normal; a failed rotation is a log failure.
+
   if (size !== undefined && size > BigInt(LOG_ROTATE_BYTES)) {
     yield* fs.rename(log, `${log}.1`).pipe(Effect.mapError(logFailed));
   }
@@ -1341,26 +1170,11 @@ const removeProjectNetworks = Effect.fnUntraced(function* (
             .map((id) => id.trim())
             .filter((id) => id !== "")
         : [];
-    // A network that another container still uses stays; that failure is not a tidy failure.
+
     if (ids.length > 0) yield* runDocker(["network", "rm", ...ids]);
   }
 });
 
-/**
- * Perform a plan. The caller holds the tidy lock from before `planTidy`. Order:
- * stop processes, remove worktrees (their containers first), prune each
- * touched repository, stop containers, remove containers, remove scratch
- * entries. Never `git worktree remove --force`. Every Docker call uses the
- * endpoint that the plan verified.
- *
- * The actions run interruptibly: an interrupt stops a running `git` or
- * `docker` call through the process service; each `process.kill` stop and
- * each scratch removal is one step that an interrupt does not split. After
- * the actions, also after an interrupt or a failure, one mutation region
- * writes `tidy.log` with the lines so far, then prints them, inside the apply
- * lock of the caller: it rotates the log only when it is past the size limit,
- * and it writes no log when there is no line.
- */
 export const applyTidy = Effect.fn("applyTidy")(function* (
   plan: TidyPlan,
   inputs: TidyInputs,
@@ -1377,19 +1191,13 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
   return outcome;
 });
 
-/** The lines of an apply so far, and the count of its failed lines. */
 interface ApplyOutcome {
   readonly lines: Array<string>;
   failures: number;
-  /**
-   * The line of a finished first step of a compound action (the containers of
-   * a worktree), which the log step adds when the action stops before its own
-   * line.
-   */
+
   unfinished: string | undefined;
 }
 
-/** Append the lines of the apply to `tidy.log`, then print them; a log failure is one failed line. */
 const logAndPrint = Effect.fnUntraced(function* (
   inputs: TidyInputs,
   host: TidyHost,
@@ -1397,7 +1205,7 @@ const logAndPrint = Effect.fnUntraced(function* (
 ) {
   if (outcome.unfinished !== undefined) outcome.lines.push(outcome.unfinished);
   outcome.unfinished = undefined;
-  // Every failure and defect of the log is one failed line.
+
   const logFailure = yield* Effect.suspend(() =>
     appendLog(tidyLogPath(inputs.home), outcome.lines, host.now()),
   ).pipe(
@@ -1433,7 +1241,7 @@ const applyActions = Effect.fnUntraced(function* (
 
   for (const action of byKind("stop-process")) {
     const subject = actionSubject(action);
-    // The signal and its line are one step: an interrupt does not come between them.
+
     yield* mutationRegion(
       Effect.result(
         Effect.try({
@@ -1451,7 +1259,7 @@ const applyActions = Effect.fnUntraced(function* (
       ),
     );
   }
-  // A container action without a verified local endpoint fails and changes nothing.
+
   const runDocker = localDocker(host, plan.docker);
   const noDocker =
     plan.docker.kind === "missing" ? "docker unavailable" : notLocalMessage(plan.docker.endpoint);
@@ -1469,7 +1277,7 @@ const applyActions = Effect.fnUntraced(function* (
         failed(subject, `docker rm: ${firstLine(removed)}`);
         continue;
       }
-      // The containers are gone; when the action stops before its own line, the log step reports them.
+
       outcome.unfinished = `removed ${plural(action.containerIds.length, "container")} of worktree ${action.path}`;
       yield* removeProjectNetworks(action.projects, runDocker);
     }
@@ -1504,7 +1312,7 @@ const applyActions = Effect.fnUntraced(function* (
       failed(actionSubject(action), firstLine(result));
       continue;
     }
-    // The containers are gone: the line comes before the network cleanup, which an interrupt can stop.
+
     done("removed", actionSubject(action));
     yield* removeProjectNetworks(action.project === "" ? [] : [action.project], runDocker);
   }
@@ -1522,7 +1330,7 @@ const applyActions = Effect.fnUntraced(function* (
       continue;
     }
     const activity = checked.success;
-    // Only a positive idle result permits the removal; a missing entry is not removed.
+
     if (activity === undefined) {
       failed(subject, "does not exist");
       continue;
@@ -1531,7 +1339,7 @@ const applyActions = Effect.fnUntraced(function* (
       lines.push(`kept ${subject}: active ${hours(host.now() - activity)} h ago`);
       continue;
     }
-    // The removal and its line are one step: an interrupt does not come between them.
+
     yield* mutationRegion(
       removeTemporaryPath(action.path, [scratch], inputs.home).pipe(
         Effect.map((removal) => {

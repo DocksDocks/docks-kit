@@ -1,10 +1,3 @@
-/**
- * Verified-version-floor layer over SoT/toolchain.json. Probe commands spawn
- * deterministic argv arrays and are covered by golden regression cases.
- *
- * The passes are Effects over the logger and the kit store (`kitDb.ts`); the
- * upstream request runs in one `Effect.tryPromise`.
- */
 import { Clock, Effect, Schema } from "effect";
 
 import type { ToolId } from "./deps";
@@ -28,7 +21,6 @@ export function field(tool: string, name: string): string {
   return v === undefined || v === null ? "" : String(v);
 }
 
-/** toolchain::_is_newer — numeric per dotted field, GNU-sort last-resort tie-break. */
 export function isNewer(a: string, b: string): boolean {
   if (a === "" || b === "" || a === b) return false;
   const fa = a.split(".");
@@ -41,11 +33,6 @@ export function isNewer(a: string, b: string): boolean {
   return compareCodepoints(a, b) > 0;
 }
 
-/**
- * A readable installed version strictly older than the manifest floor. The
- * doctor row and `toolchain ensure` must agree on that judgement, so both ask
- * here rather than re-deriving it.
- */
 export function belowFloor(installed: string, floor: string): boolean {
   return installed !== "" && floor !== "" && isNewer(floor, installed);
 }
@@ -127,10 +114,8 @@ export interface UpstreamInputs {
 
 const UPSTREAM_CACHE_MS = 24 * 3600_000;
 
-/** The one deadline of an upstream request: it covers the response and the body read. */
 const UPSTREAM_TIMEOUT_MS = 8000;
 
-/** The upstream request or its body read failed; `reason` is the text of the row. */
 class UpstreamLookupFailed extends Schema.TaggedError<
   UpstreamLookupFailed,
   { readonly brand: unique symbol }
@@ -151,11 +136,6 @@ function upstreamLabel(spec: JsonObject): string {
 
 type FetchedJson = { ok: true; body: JsonObject } | { ok: false; reason: string };
 
-/**
- * The JSON body of `url`. The request and the body read run under one
- * deadline; a rejection of either, such as the timeout, fails with the
- * message of the error.
- */
 const fetchJson = (
   fetchImpl: FetchLike,
   url: string,
@@ -214,11 +194,6 @@ function lookupUpstream(
   );
 }
 
-/**
- * Newest upstream release for one manifest tool; successes cache 24 h in
- * kit.db. A failed lookup is a result with its reason, so it never fails the
- * Effect.
- */
 export const latestUpstream = Effect.fn("latestUpstream")(function* (
   tool: string,
   inputs: UpstreamInputs,
@@ -243,11 +218,6 @@ export const latestUpstream = Effect.fn("latestUpstream")(function* (
   return result;
 });
 
-/**
- * Compare each verified pin with the newest upstream release. Report only.
- * The lookups run at the same time; each one recovers its own lookup
- * failure, so one failed lookup does not stop another.
- */
 export const outdatedReport = Effect.fn("outdatedReport")(function* (
   ctx: Ctx,
   options: { readonly refresh: boolean; readonly fetchImpl?: FetchLike },

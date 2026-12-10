@@ -1,7 +1,3 @@
-/**
- * The text of a round comment (contract, Review loop item 2): the checks of each review block and of the manager
- * response, their join with the evidence line, and the checks that read the result as the disposition gate reads it.
- */
 import { Effect } from "effect";
 
 import { checkCodeRoundComment, planRoundReceipt } from "./dispositions";
@@ -30,7 +26,6 @@ import { attempt, fail, type PlanRefusal } from "./types";
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** The text of a file given as bytes, or the refusal that `label` words. */
 export const readText = Effect.fn("plan.roundBlocks.readText")(function* (
   prefix: string,
   file: string,
@@ -45,10 +40,6 @@ export const readText = Effect.fn("plan.roundBlocks.readText")(function* (
   return text;
 });
 
-/**
- * The checks of one block (T5.1), with its round suffix. A block leaves no fence open: the round comment joins it with
- * the next block or the evidence line, which an open fence would read as an example.
- */
 export function checkBlock(text: string, index: number, kind: ReviewKind, round: number): string {
   const label = `block ${index}`;
   const breaks = lineBreakCharacter(text);
@@ -76,7 +67,6 @@ export function checkBlock(text: string, index: number, kind: ReviewKind, round:
   return named.suffix.trimEnd();
 }
 
-/** The checks of the manager response to round `round - 1` (T5.3, D7). */
 export function checkResponse(text: string, round: number): void {
   const breaks = lineBreakCharacter(text);
   if (breaks !== undefined)
@@ -100,10 +90,6 @@ export function checkResponse(text: string, round: number): void {
     fail(`the response holds a filing or archive record line: line ${record}`);
 }
 
-/**
- * What the evidence line of a round names: the export blob of a plan round; the head, the base tip, and the blob of the
- * plan copy of a code round.
- */
 export type RoundEvidence =
   | { readonly kind: "plan"; readonly blob: string }
   | {
@@ -113,13 +99,11 @@ export type RoundEvidence =
       readonly planCopy: string;
     };
 
-/** The round comment of the blocks, the evidence line, and the response (T5.4), with the line of each part. */
 function assemble(
   blocks: ReadonlyArray<string>,
   evidence: string,
   response: string | undefined,
 ): { readonly body: string; readonly evidenceLine: number; readonly reviewLength: number } {
-  // Each block keeps its bytes; a separator after it ends its last line and leaves one blank line.
   const blocksText = blocks
     .map((block) => `${block}${/\r?\n$/.test(block) ? "\n" : "\n\n"}`)
     .join("");
@@ -132,12 +116,6 @@ function assemble(
   };
 }
 
-/**
- * The round comment of round `round` (T5.4, D12): the checked blocks, the evidence line, and the checked response,
- * read as the disposition gate reads it. It must read as its kind with the most severe verdict of the blocks, end its
- * review part where the response starts, and hold the evidence line where it was inserted. Returns the body and its
- * verdict, or the refusal after `prefix`.
- */
 export const roundCommentBody = Effect.fn("plan.roundBlocks.roundCommentBody")(function* (
   prefix: string,
   round: number,

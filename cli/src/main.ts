@@ -18,15 +18,10 @@ import { runPublicMain } from "./publicRun";
 
 const root = rootCommand.pipe(Command.withSubcommands(COMMANDS));
 
-/** The usage line that Effect renders for the root command, which has subcommands. */
 const ROOT_USAGE = "docks-kit <subcommand> [flags]";
 
 const defaultFormatter = CliOutput.defaultFormatter();
 
-// v4's default formatter renders `name vversion`, but the `docks-kit` launcher
-// compares `--version` against the bare `package.json` version. The CLI output
-// presenter prints the result with `Console.log`, which adds the one newline.
-// The root help also shows the root-only tier toggles, which take no subcommand.
 const kitFormatter: CliOutput.Formatter = {
   ...defaultFormatter,
   formatVersion: (_name, version) => version,
@@ -36,23 +31,13 @@ const kitFormatter: CliOutput.Formatter = {
     ),
 };
 
-// Harness-private raw channel:
-// `DOCKS_KIT_ENGINE=native-raw` bypasses effect/cli and hands the raw engine
-// argv to EngineNative so golden tests drive the internal vocabulary directly.
-// Only this channel honors the unprefixed env globals DRY_RUN and DOCKS_KIT_VERBOSE.
-// PUBLIC engine execution lives at the engine.ts seam after the CLI has
-// parsed and normalized flag spellings, --flag value forms, and non-engine commands.
 if (process.env["DOCKS_KIT_ENGINE"] === "native-raw") {
   const rawArgs = process.argv.slice(2);
   const rawOperation = rawArgs.join(" ") || "default";
-  // The raw channel bypasses BunRuntime.runMain, so its own signal listeners
-  // record the code (130 for SIGINT, 143 for SIGTERM) and interrupt the run:
-  // the process service stops each child and waits for it, and a started
-  // mutation settles. The process exits with the recorded code after the run.
+
   const run = Effect.runFork(
     Effect.scoped(
       Effect.andThen(
-        // The listener runs only after `runFork` gave the fiber.
         recordSignal(RAW_SIGNAL_EXIT_CODES, () => Effect.runFork(Fiber.interrupt(run))),
         runEngineNative(rawArgs, { envGlobals: true }).pipe(
           Effect.provide(Layer.mergeAll(BunServices.layer, EngineServicesLive)),
@@ -70,9 +55,6 @@ if (process.env["DOCKS_KIT_ENGINE"] === "native-raw") {
   process.exit(1);
 }
 
-// Validate and normalize before parsing because the kit refuses to guess at unrecognized
-// or duplicated flags, and Effect 4 would otherwise negate `--no-<flag>` into a real
-// mutating run. This seam owns argument normalization.
 const prepared = prepareArgv(process.argv.slice(2));
 if (prepared.kind === "reject") {
   process.stderr.write(`${prepared.message}\n`);

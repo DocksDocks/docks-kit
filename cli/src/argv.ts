@@ -23,10 +23,6 @@ export type ArgvOutcome =
   | { readonly kind: "reject"; readonly message: string; readonly exitCode: number }
   | { readonly kind: "accept"; readonly args: ReadonlyArray<string> };
 
-/**
- * The one subcommand list. `main.ts` registers it with Effect, and the argv
- * surfaces below accept the same words. The order is the `--help` order.
- */
 export const COMMANDS = [
   syncCommand,
   updateCommand,
@@ -48,13 +44,9 @@ const reject = (message: string): ArgvOutcome => ({
   exitCode: 2,
 });
 
-/** The resolved subcommand word, or undefined at the root. */
 export const subcommandName = (args: ReadonlyArray<string>): string | undefined =>
   scanSubcommandName(args, SURFACES);
 
-// `docks-kit plan`, `docks-kit agent-docs`, `docks-kit skill`, and `docks-kit tests` pass every later word to their
-// dispatcher, which parses them as the former scripts did, so a `--` after the command word keeps Effect from reading
-// them as flags or adding its own refusal.
 const RAW_PASSTHROUGH: ReadonlySet<string> = new Set(["plan", "agent-docs", "skill", "tests"]);
 
 const spliceRawBoundary = (args: ReadonlyArray<string>, word: string): ReadonlyArray<string> => {
@@ -69,11 +61,6 @@ const passthroughBoundary = (args: ReadonlyArray<string>): ReadonlyArray<string>
   return word !== undefined && RAW_PASSTHROUGH.has(word) ? spliceRawBoundary(args, word) : args;
 };
 
-/**
- * The root tier toggles act only through the root handler, but Effect runs a
- * global action such as `--help`, `--version`, or `--wizard` before it. So
- * the refusals that hold whatever action follows run here, before Effect parses.
- */
 const rootTierRefusal = (names: ReadonlyArray<string | undefined>): string | undefined => {
   const tiers = TIER_FLAGS.filter((flag) => names.includes(flag));
   if (tiers.length > 1) return TIER_CONFLICT;
@@ -81,7 +68,6 @@ const rootTierRefusal = (names: ReadonlyArray<string | undefined>): string | und
   return undefined;
 };
 
-/** Validate the argument list, then hand back the arguments Effect 4 should parse. */
 export const prepareArgv = (args: ReadonlyArray<string>): ArgvOutcome => {
   const boundaryArgs = passthroughBoundary(args);
   const subcommand = subcommandName(boundaryArgs);

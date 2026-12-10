@@ -1,20 +1,3 @@
-/**
- * YAML merge for the omp config.yml and models.yml files. omp serialises both
- * files itself, so the kit uses the yaml package rather than a line-based
- * merge. Deployed-only keys are retained, except where the file-specific
- * wrapper drops them: config.yml drops slash-bearing keys directly under
- * retry.fallbackChains, because omp treats those as model or provider
- * wildcards ahead of role chains, so a stale wildcard would silently override
- * the kit-managed role chains. models.yml drops nothing; a user file may carry
- * provider credentials and custom models the kit never declares.
- *
- * A SoT sequence replaces the deployed sequence, except `bash.patterns` in
- * config.yml: `mergeBashPatterns` keeps the user's command rules and groups all
- * rules by approval.
- *
- * The merges stay plain functions: each returns a `Result`, with the merged
- * text or an `OmpYamlInvalid` failure.
- */
 import { Result, Schema } from "effect";
 import {
   isMap,
@@ -28,12 +11,6 @@ import {
 
 import { failureText } from "./errorText";
 
-/**
- * A YAML file of a merge or a prune cannot be read as a mapping, or the
- * merged or pruned document cannot be written as YAML, for example an alias
- * that comes before its anchor; `message` names the file or gives the message
- * of the YAML library.
- */
 export class OmpYamlInvalid extends Schema.TaggedError<
   OmpYamlInvalid,
   { readonly brand: unique symbol }
@@ -41,7 +18,6 @@ export class OmpYamlInvalid extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-/** The YAML text of `doc`, or an `OmpYamlInvalid` with the message of the library that refused it. */
 export function yamlText(doc: Document): Result.Result<string, OmpYamlInvalid> {
   return Result.try({
     try: () => doc.toString(),
@@ -49,10 +25,8 @@ export function yamlText(doc: Document): Result.Result<string, OmpYamlInvalid> {
   });
 }
 
-/** Decides whether a deployed-only key at `path` is dropped instead of kept. */
 type DropDeployedKey = (path: ReadonlyArray<string>, key: string) => boolean;
 
-/** Merges the deployed sequence at `path` into the SoT sequence in place. */
 type MergeSequence = (path: ReadonlyArray<string>, sotSeq: YAMLSeq, deployedSeq: YAMLSeq) => void;
 
 const fallbackChainsPath = ["retry", "fallbackChains"] as const;
@@ -77,16 +51,10 @@ const keepEveryKey: DropDeployedKey = () => false;
 
 const keepSotSequence: MergeSequence = () => {};
 
-/**
- * Identity of one `bash.patterns` rule, normalized the way omp reads it: the
- * approval is trimmed and lowercased, and whitespace runs in `match` collapse to
- * one space.
- */
 export function bashRuleKey(match: string, approval: string): string {
   return `${approval.trim().toLowerCase()}\u0000${match.trim().replace(/\s+/gu, " ")}`;
 }
 
-/** `bashRuleKey` of one deployed rule node, or undefined for an entry omp would ignore. */
 export function bashPatternKey(node: unknown): string | undefined {
   if (!isMap(node)) return undefined;
   const match = node.get("match");
@@ -95,15 +63,6 @@ export function bashPatternKey(node: unknown): string | undefined {
   return bashRuleKey(match, approval);
 }
 
-/**
- * omp evaluates `bash.patterns` in order, and the first matching rule wins. The
- * merge groups the rules: kit deny, user deny, user prompt, kit prompt, the
- * other user rules in their deployed order, then kit allow. A user deny or
- * prompt therefore always precedes every kit allow, and no user or kit allow
- * loosens a deny or a prompt. A deployed rule equal to a kit rule is the kit
- * copy, so a re-sync changes nothing. A rule the kit stops shipping stays as a
- * user rule.
- */
 const mergeBashPatterns: MergeSequence = (path, sotSeq, deployedSeq) => {
   if (path.length !== 2 || path[0] !== "bash" || path[1] !== "patterns") return;
   const kitKeys = new Set(sotSeq.items.map(bashPatternKey));
@@ -229,10 +188,6 @@ function mergeYamlDocuments(
   return yamlText(sotDoc);
 }
 
-/**
- * config.yml merge: keeps user-only keys and user `bash.patterns` rules, drops
- * stale fallback-chain wildcards.
- */
 export function mergeOmpConfig(
   sotText: string,
   deployedText: string,
@@ -246,7 +201,6 @@ export function mergeOmpConfig(
   );
 }
 
-/** models.yml merge: keeps every user-only key, including credentials and custom models. */
 export function mergeOmpModels(
   sotText: string,
   deployedText: string,

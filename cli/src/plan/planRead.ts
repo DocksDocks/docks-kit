@@ -1,6 +1,3 @@
-/**
- * The read of a plan issue for a command that does not write it: the issue, its parsed body, and its derived status.
- */
 import { Effect } from "effect";
 
 import { readSnapshot, type SnapshotConnections } from "./github";
@@ -14,14 +11,12 @@ import {
 } from "./records";
 import { attempt, type PlanIssue } from "./types";
 
-/** A plan issue with its parsed body and its derived status. */
 export interface PlanRead {
   readonly issue: PlanIssue;
   readonly parsed: ParsedPlan;
   readonly status: string;
 }
 
-/** The plan read of a snapshot `issue`: its contract marker, its parsed body, and its derived status. */
 export const planReadOf = Effect.fn("plan.planReadOf")(function* (issue: PlanIssue) {
   if (!contractVersion(issue.body))
     return yield* refuse(`unreadable plan contract: #${issue.number}`);
