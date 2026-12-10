@@ -63,8 +63,9 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-26]
     runs-on: ${{ matrix.os }}
-    # Recent p90: full Linux checks 281 s; portable macOS 308 s.
-    timeout-minutes: 15
+    # Measured max of 15 successful Full CI runs up to 48482092027: macos-26
+    # 871 s, ubuntu-24.04 858 s. 25 min = 1500 s, more than 1.7 x the max.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

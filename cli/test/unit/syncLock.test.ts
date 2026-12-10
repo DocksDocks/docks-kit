@@ -55,6 +55,7 @@ import {
 import { folderLockPaths, homeAndFolderLocks } from "../../src/engine-native/syncDispatch";
 import { payloadText } from "../../src/payload";
 import { engineLayer, runEngine } from "../lib/engineRun";
+import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 /** The `omp` children of one sync, with the environment that each one got. */
 type OmpSpawns = Array<{ args: Array<string>; env: NodeJS.ProcessEnv | undefined }>;
@@ -350,7 +351,7 @@ describe("sync under the sync lock", () => {
           Effect.race(
             Deferred.await(ompStarted).pipe(Effect.as("omp")),
             Fiber.await(fiber).pipe(Effect.as("ended")),
-          ).pipe(Effect.timeoutOption("2 seconds")),
+          ).pipe(Effect.timeoutOption(TEST_TIMEOUT_MS - 5_000)),
         );
         expect(Option.getOrUndefined(reached), "fake reached").toBe("omp");
         // The lease drew its progress line, and that write is still pending.

@@ -837,15 +837,13 @@ const CLOSING_LINE = /^Closes (?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#[0-9]+$/;
 const TEXT_LINE = /^[\p{L}\p{N}]/u;
 const LIST_NUMBER = /^[0-9]+[.)]/;
 const HEADING_MARKUP = /[*_`[\]<>\\&!~]/;
+const RUN_HEADING = /^## Plan run: [A-Za-z0-9-]+\/[A-Za-z0-9._-]+#[0-9]+ (.*)$/;
 
-function headingTitle(line: string): string | undefined {
+function headingTitle(line: string, first: boolean): string | undefined {
   const title = HEADING.exec(line)?.[1];
-  return title !== undefined &&
-    TEXT_LINE.test(title) &&
-    !HEADING_MARKUP.test(title) &&
-    !title.trimEnd().endsWith("#")
-    ? title
-    : undefined;
+  if (title === undefined || !TEXT_LINE.test(title)) return undefined;
+  const checked = (first ? RUN_HEADING.exec(line)?.[1] : undefined) ?? title;
+  return !HEADING_MARKUP.test(checked) && !checked.trimEnd().endsWith("#") ? title : undefined;
 }
 
 const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
@@ -878,6 +876,7 @@ const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
   const unified = body.replaceAll("\r\n", "\n");
   if (unified.includes("\r")) return yield* stop("the body holds a bare CR");
   const lines = unified.split("\n");
+  const firstHeading = lines.findIndex((line) => HEADING.test(line));
 
   let footer: number | undefined;
   for (const [index, line] of lines.entries()) {
@@ -887,7 +886,7 @@ const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
       line === "" ||
       closing ||
       (footer === undefined &&
-        (headingTitle(line) !== undefined ||
+        (headingTitle(line, index === firstHeading) !== undefined ||
           TASK_ITEM.test(line) ||
           BULLET.test(line) ||
           (TEXT_LINE.test(line) && !LIST_NUMBER.test(line))));
@@ -896,7 +895,7 @@ const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
 
   let checklist: number | undefined;
   for (const [index, line] of lines.entries()) {
-    const title = headingTitle(line);
+    const title = headingTitle(line, index === firstHeading);
     if (title === undefined) continue;
     if (checklist !== undefined)
       return yield* stop(`body line ${index + 1} is a heading after the Checklist heading`);

@@ -987,7 +987,7 @@ export function toolTranscript(caseDir, seconds, calls, agent = 'review-bench-ca
     ...toolResults,
   ]);
 }
-// The file name without extension that omp 19.4.1 and 19.4.5 give the page that a grep of a web URL caches in the
+// The file name without extension that omp 19.4.1 and later give the page that a grep of a web URL caches in the
 // `url-search/` folder of its session (materializeReadUrlToFile in packages/coding-agent/src/tools/fetch.ts): the
 // `Bun.hash` of each key, `rendered:<url>` or `raw:<url>`, in base 36. Vitest runs on Node, so a Bun child hashes.
 export function urlSearchNames(keys) {

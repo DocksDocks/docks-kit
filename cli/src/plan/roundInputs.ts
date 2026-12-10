@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 
 import { argumentBytes } from "./bytes";
-import { gatedBodyRefusal, goalClosures, planRoundReceipt, strictPlan } from "./dispositions";
+import { gatedBodyReason, planRoundReceipt } from "./dispositions";
 import { refusal, requireGit } from "./gateGit";
 import { pinRepository, type PinnedIssue } from "./github";
 import { printLine, writeOut } from "./output";
@@ -9,7 +9,6 @@ import {
   contractVersion,
   parseIssueNumber,
   parseOptions,
-  parsePlan,
   parseRepoTarget,
   ROUND_NUMBER,
   type RepoTarget,
@@ -127,23 +126,14 @@ const planInputs = Effect.fn("plan.roundInputs.planInputs")(function* (
   const git = roundGit(PREFIX);
   const { number, round } = options;
 
-  const strict = yield* Effect.result(
-    attempt(() => strictPlan(read.facts.body, `plan #${number}`)),
+  const { owner, name } = options.target;
+  const gated = yield* gatedBodyReason(
+    read.facts.body,
+    `plan #${number}`,
+    number,
+    `${owner}/${name}`,
   );
-  if (strict._tag === "Failure") {
-    const { owner, name } = options.target;
-    const closures = yield* Effect.result(
-      attempt(() =>
-        goalClosures(
-          parsePlan(read.facts.body).sections.get("Goal") ?? "",
-          number,
-          `${owner}/${name}`,
-        ),
-      ),
-    );
-    if (closures._tag === "Success" && closures.success.length > 0)
-      return yield* refusal(gatedBodyRefusal(strict.failure.message), PREFIX);
-  }
+  if (gated !== undefined) return yield* refusal(gated, PREFIX);
   const exported = Buffer.from(read.facts.body, "utf8");
   const oid = (yield* git(["hash-object", "--no-filters", "-w", "--stdin"], {
     input: exported,

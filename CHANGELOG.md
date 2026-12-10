@@ -39,7 +39,7 @@
 ### Changed
 
 - The omp floor and verified pin move from 19.4.5 to 19.4.9. `docks-kit toolchain check` now reports an omp older than
-  19.4.9 as below the floor; run `omp update` to upgrade.
+  19.4.9 as below the floor. To upgrade, run `omp update`, or use the manager that owns the install, such as Tern.
 - The CLI and the `talk` extension run on Effect 4.2.1.
 - The ci-speed skill cites the type-aware backend lookup of Oxlint 1.97.0.
 
@@ -89,14 +89,13 @@
 - Kit skills `claude-md-migration` and `skill-agent-pipeline`. The next sync removes them from the kit plugin.
 - `docks-kit agent-docs bridge-check`.
 
-## 2026-12-08 - docks-kit 0.33.35: Plan edits and plan rounds refuse a gated body that the disposition gate refuses, and plan writes refuse a body above the GitHub limit
+## 2026-12-08 - docks-kit 0.33.35: Plan edits and plan rounds refuse a gated body whose strict plan reading fails, and plan writes refuse a body above the GitHub limit
 
 ### Fixed
 
-- `docks-kit plan edit` refuses a body whose Goal closes another issue when the disposition gate refuses it, with the
-  reason of the gate (`the disposition gate refuses this body: <reason>`), before any write, and
-  `review-inputs --kind plan` refuses such a body before the round. A body that closes no other issue keeps the
-  reading of earlier releases.
+- `docks-kit plan edit` refuses a body whose Goal closes another issue when its strict plan reading fails, with the
+  message `the disposition gate refuses this body: <reason>`, before any write, and `review-inputs --kind plan`
+  refuses such a body before the round. A body that closes no other issue keeps the reading of earlier releases.
 - `new`, `edit`, `status`, and `step` refuse a plan body above 65,536 characters, the GitHub limit of an issue body,
   counted in code points, before any write.
 - `docks-kit sync` from a checkout warns when the `docks-kit` on PATH is older than the skills that it deploys: in the

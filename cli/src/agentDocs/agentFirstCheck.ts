@@ -175,6 +175,13 @@ const routingLines = Effect.fn("agentFirst.routingLines")(function* (list: Listi
 
 const REVIEW = "ask the user to review the migration proposal of agent-first-setup";
 
+const loadedText = Effect.fn("agentFirst.loadedText")(function* (file: string) {
+  const files = yield* AgentDocsFiles;
+  return yield* files
+    .readFile(file, "latin1")
+    .pipe(Effect.catchTag("FileError", () => Effect.succeed(null)));
+});
+
 const claudeFileLine = Effect.fn("agentFirst.claudeFileLine")(function* (file: string) {
   const folder = path.posix.dirname(file);
   const shown = recordField(file);
@@ -195,13 +202,21 @@ const claudeFileLine = Effect.fn("agentFirst.claudeFileLine")(function* (file: s
   if (!(yield* isFile(exact))) {
     return `FINDING C3 ${name} that omp's exact lookup cannot open as a file (a dangling link, a link loop, a folder, or an entry in a folder that cannot be searched; omp does not load it; ${REVIEW}): ${shown}`;
   }
+  const agents = folder === "." ? ROOT_AGENTS : `${folder}/${ROOT_AGENTS}`;
+  if (!inClaudeFolder && !(yield* isFile(agents))) {
+    return `FINDING C3 CLAUDE.md without an AGENTS.md next to it (use AGENTS.md; ${REVIEW}): ${shown}`;
+  }
+  if ((yield* loadedText(exact)) === null) {
+    return `FAIL C3 ${name} that omp cannot read (omp skips a file that it cannot read; ${REVIEW}): ${shown}`;
+  }
   if (inClaudeFolder) {
     return `FAIL C3 .claude/CLAUDE.md (can replace AGENTS.md when a session starts in that folder; ${REVIEW}): ${shown}`;
   }
-  if (yield* isFile(folder === "." ? ROOT_AGENTS : `${folder}/${ROOT_AGENTS}`)) {
-    return `FAIL C3 CLAUDE.md next to an AGENTS.md (AGENTS.md takes precedence; ${REVIEW}): ${shown}`;
+  const agentsText = yield* loadedText(agents);
+  if (agentsText === null || agentsText === "") {
+    return `FAIL C3 CLAUDE.md next to an AGENTS.md that omp cannot load (the AGENTS.md cannot be read or is empty; ${REVIEW}): ${shown}`;
   }
-  return `FINDING C3 CLAUDE.md without an AGENTS.md next to it (use AGENTS.md; ${REVIEW}): ${shown}`;
+  return `FAIL C3 CLAUDE.md next to an AGENTS.md (AGENTS.md takes precedence; ${REVIEW}): ${shown}`;
 });
 
 const claudeFileLines = ({ sources, personal }: LegacyContext) =>
