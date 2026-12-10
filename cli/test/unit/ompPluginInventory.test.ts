@@ -874,6 +874,45 @@ describe("omp plugin inventory", () => {
     },
   );
 
+  it.each([
+    [
+      "the kit link is current",
+      (root: string): string =>
+        JSON.stringify({
+          npm: [
+            {
+              name: "docks-kit-omp",
+              version: "0.35.0",
+              path: join(root, ".docks-kit", "omp-plugin"),
+            },
+          ],
+          marketplace: [],
+        }),
+    ],
+    ["the inventory read gives no inventory", (): string => "not json"],
+  ])(
+    "uninstalls the npm record of docks-kit-omp in omp's plugin manifest before it links when %s",
+    async (_name, inventoryFor) => {
+      const root = makeRoot();
+      mkdirSync(join(root, ".docks-kit", "omp-plugin"), { recursive: true });
+      mkdirSync(join(root, ".omp", "plugins"), { recursive: true });
+      writeFileSync(
+        join(root, ".omp", "plugins", "package.json"),
+        JSON.stringify({
+          name: "omp-plugins",
+          private: true,
+          dependencies: { "docks-kit-omp": "0.34.0" },
+        }),
+      );
+      respondWithInventory(inventoryFor(root));
+      const ctx = makeCtx(root);
+      await syncOmpPlugins(ctx);
+
+      expect(ompCommands()).toEqual(["plugin list --json", UNINSTALL_KIT, kitLink(root)]);
+      expect(ctx.failures).toEqual([]);
+    },
+  );
+
   it("records a failed uninstall of omp's docks-kit-omp entry and links nothing, so the next sync tries again", async () => {
     const root = makeRoot();
     const elsewhere = join(root, ".omp", "plugins", "node_modules", "docks-kit-omp");

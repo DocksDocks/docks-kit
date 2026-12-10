@@ -264,12 +264,12 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       );
     }
 
+    const manifest = kitPluginManifest();
+    if (!existsSync(manifest)) return yield* printPluginOnlySteps(manifest);
     if (skipSync)
       return yield* Console.log(
         changed ? "Kit updated. Run: docks-kit sync" : "Run: docks-kit sync",
       );
-    const manifest = kitPluginManifest();
-    if (!existsSync(manifest)) return yield* printPluginOnlySteps(manifest);
     yield* Console.log(
       changed
         ? "Kit updated - running sync with the new version..."
@@ -313,12 +313,12 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       samePackageHome(home, updated.home),
     );
     if (result.message !== "") yield* Console.log(result.message);
+    const manifest = kitPluginManifest();
+    if (!existsSync(manifest)) return yield* printPluginOnlySteps(manifest);
     if (skipSync)
       return yield* Console.log(
         result.alreadyCurrent ? "Run: docks-kit sync" : "Kit updated. Run: docks-kit sync",
       );
-    const manifest = kitPluginManifest();
-    if (!existsSync(manifest)) return yield* printPluginOnlySteps(manifest);
     const bin = packageBinEntry(updated.home);
     if (!bin.ok) return yield* bail(bin.diagnostic, 1);
     yield* Console.log(

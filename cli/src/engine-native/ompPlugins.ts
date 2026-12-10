@@ -162,6 +162,19 @@ const docksRegistryState = Effect.fnUntraced(function* (
   return legacy.kind === "missing" ? { kind: "absent" } : legacy;
 });
 
+const kitPluginRecordedByNpm = Effect.fnUntraced(function* (
+  paths: OmpPaths,
+): Effect.fn.Return<boolean, never, FileSystem.FileSystem> {
+  const read = yield* Effect.result(
+    readTextKeepingBom(p(paths.dataRoot, "plugins", "package.json")),
+  );
+  if (Result.isFailure(read)) return false;
+  const manifest = parseJson(read.success);
+  if (manifest === undefined || !isObject(manifest)) return false;
+  const dependencies = manifest["dependencies"];
+  return isObject(dependencies) && Object.hasOwn(dependencies, KIT_PLUGIN_NAME);
+});
+
 function unreadableRegistryWarning(file: string): string {
   return `omp marketplace registry ${file} cannot be read or parsed — the docks marketplace is not removed; repair the file, then run docks-kit sync again`;
 }
@@ -295,12 +308,14 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
   const kitDir = kitPluginDir(ctx.home);
   const kitPluginPath = installed?.npm.get(KIT_PLUGIN_NAME)?.path;
   const linkedTarget = kitPluginPath === undefined ? undefined : yield* realPath(kitPluginPath);
-  if (linkedTarget !== undefined && linkedTarget === (yield* realPath(kitDir))) {
+  const linkedHere = linkedTarget !== undefined && linkedTarget === (yield* realPath(kitDir));
+  const listedElsewhere = installed?.npm.has(KIT_PLUGIN_NAME) === true && !linkedHere;
+  const removeFirst = listedElsewhere || (yield* kitPluginRecordedByNpm(paths));
+  if (linkedHere && !removeFirst) {
     yield* verbose(`omp kit plugin ${KIT_PLUGIN_NAME} already linked`);
   } else {
-    const listed = installed?.npm.has(KIT_PLUGIN_NAME) === true;
     const uninstalled =
-      listed &&
+      removeFirst &&
       (yield* runPluginCommand(ctx, paths, KIT_PLUGIN_NAME, [
         "plugin",
         "uninstall",
@@ -311,7 +326,7 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
       pluginsInstalled = 0;
     }
     if (
-      (!listed || uninstalled) &&
+      (!removeFirst || uninstalled) &&
       (yield* runPluginCommand(ctx, paths, KIT_PLUGIN_NAME, ["plugin", "link", kitDir]))
     ) {
       operations.push({ kind: "link", id: KIT_PLUGIN_NAME });

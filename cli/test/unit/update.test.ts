@@ -590,27 +590,17 @@ describe("plugin-only update route", () => {
     },
   );
 
-  it.each([
-    {
-      route: "checkout",
-      logs: [
-        "Already at the latest version (0123456, upstream origin/main).",
-        "Run: docks-kit sync",
-      ],
-    },
-    {
-      route: "package",
-      logs: ["Already at the latest version (0.26.0).", "Run: docks-kit sync"],
-    },
-  ] as const)(
-    "plugin-only: --no-sync keeps the text of a $route update without the kit plugin folder",
-    async ({ route, logs }) => {
+  it.each(["checkout", "package"] as const)(
+    "plugin-only: --no-sync prints both update commands and no bare sync hint for a %s update without the kit plugin folder",
+    async (route) => {
       useUserHome("nosync", "absent");
       const printed = captureLog();
       const calls: Array<RecordedSpawn> = [];
       await runRoute(route, true, calls);
       expect(chainsSync(calls)).toBe(false);
-      expect(printed).toEqual(logs);
+      expect(printed.join("\n")).toContain("omp plugin upgrade docks-kit-omp");
+      expect(printed).not.toContain("Run: docks-kit sync");
+      expect(printed).not.toContain("Kit updated. Run: docks-kit sync");
     },
   );
 
