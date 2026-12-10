@@ -1474,7 +1474,10 @@ describe.skipIf(WINDOWS)(
         const { retained, members } = freshScanCleanup("fresh-live", { member: true });
         expect(members).toHaveLength(1);
         for (const line of retained) {
-          const listed = /; the process\(es\) ([\d, ]+) of the run did not end by the sweep cutoff; the sweep sent no signal/.exec(line)?.[1];
+          const listed =
+            /; the process\(es\) ([\d, ]+) of the run did not end by the sweep cutoff; the sweep sent no signal/.exec(
+              line,
+            )?.[1];
           expect(listed?.split(", ")).toContain(members[0]!);
           expect(line).not.toContain("the fresh member scan found no run member");
         }
