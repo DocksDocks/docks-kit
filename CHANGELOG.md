@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-10 - docks-kit 0.34.5: The main session keeps its model after a provider error, and the kit verifies omp 19.4.11
+
+### Changed
+
+- `retry.fallbackChains.default` in `SoT/.omp/config.yml` is now `[]`. After a rate limit, a usage limit, or an outage of
+  the main model, the session retries that model and then reports the error. It no longer moves to GPT-6.2 Sol. The
+  `task`, `vision`, and reviewer chains do not change.
+- The omp floor and verified pin move from 19.4.10 to 19.4.11. `docks-kit toolchain check` now reports an omp older than
+  19.4.11 as below the floor. To upgrade, run `omp update`, or use the manager that owns the install, such as Tern.
+
 ## 2026-12-10 - docks-kit 0.34.4: The skills state each check correctly, and the agent-file check claims precedence only for files that omp can load
 
 ### Changed

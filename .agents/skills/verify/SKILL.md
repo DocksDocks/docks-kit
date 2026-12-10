@@ -16,7 +16,7 @@ Hosts: the commands are POSIX shell for Linux and macOS. On Windows, run `.\dock
 | Need | Check command | Expected result |
 |---|---|---|
 | Bun at the CI pin | `bun --version` | `1.4.5` |
-| omp at the toolchain floor | `omp --version` | `omp/19.4.10` |
+| omp at the toolchain floor | `omp --version` | `omp/19.4.11` |
 | Dependencies installed | `test -d node_modules && echo present` (PowerShell: `if (Test-Path node_modules) { 'present' }`) | `present` |
 | Checkout launcher | `./docks-kit --version` | One version line. V6 runs this launcher by its absolute path, so it needs no `docks-kit` on `PATH` |
 

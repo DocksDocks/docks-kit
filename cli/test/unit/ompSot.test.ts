@@ -87,8 +87,6 @@ describe("SoT omp tree", () => {
     expect(config["modelTags"]).toHaveProperty(["switch_fable", "hidden"], true);
   });
 
-  // The main session keeps the model that the user chose: an empty default
-  // chain retries that model and never moves the session to another vendor.
   it("keeps the main session on its model and the cross-vendor role retries", () => {
     const retry = ompConfig()["retry"] as Record<string, unknown>;
     const chains = retry["fallbackChains"] as Record<string, ReadonlyArray<string>>;

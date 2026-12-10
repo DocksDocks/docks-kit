@@ -708,14 +708,8 @@ describe("SDK check cache", () => {
 
   it("runs check:sdk once in the Full CI Linux job, in its own step after the cache", () => {
     const { runs, cacheDirs, conditions, sdkCache: restore } = stepFields("parity.yml", "portable");
-    // The job runs on a matrix; the SDK steps run on its Linux runner.
-    const runners = ci.getIn(["jobs", "portable", "strategy", "matrix", "os"], true);
-    if (!isSeq(runners)) throw new Error("Missing the portable job matrix");
-    expect(runners.items.map(String).some((os) => os.startsWith("ubuntu-"))).toBe(true);
+    expect(String(ci.getIn(["jobs", "portable", "runs-on"]))).toMatch(/^ubuntu-/);
     expect(restore, "no cache step keyed by cli/sdk-check/bun.lock").toBeGreaterThanOrEqual(0);
-    expect(conditions[restore], "the SDK cache step must run on Linux").toBe(
-      "runner.os == 'Linux'",
-    );
     const checks = runs.flatMap((run, index) => (/\bcheck:sdk\b/.test(run) ? [index] : []));
     expect(checks, "check:sdk must run in one step of the Linux job").toHaveLength(1);
     const step = checks[0] ?? -1;
@@ -723,7 +717,10 @@ describe("SDK check cache", () => {
       "bun run check:sdk",
     );
     expect(cacheDirs[step]).toBe("${{ runner.temp }}/bun-sdk-check-cache");
-    expect(conditions[step], "the SDK check must run on Linux").toBe("runner.os == 'Linux'");
+    expect([conditions[restore], conditions[step]], "the SDK steps must not be skipped").toEqual([
+      "",
+      "",
+    ]);
     expect(step, "the SDK check must run after the cache step").toBeGreaterThan(restore);
   });
 
