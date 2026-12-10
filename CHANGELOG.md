@@ -18,9 +18,10 @@
 
 ### Fixed
 
-- `docks-kit agent-docs agent-first check` claims that a context file takes precedence (C3), or that
-  `.claude/CLAUDE.md` can replace `AGENTS.md`, only when omp can load both files: both readable, and the winning file
-  not empty. Its error details on standard error encode each path as its result records do.
+- C3 of `docks-kit agent-docs agent-first check` claims that `AGENTS.md` takes precedence over a `CLAUDE.md` next to it
+  only when both files are readable and `AGENTS.md` is not empty. The check claims that `.claude/CLAUDE.md` can replace
+  `AGENTS.md` only when `.claude/CLAUDE.md` is readable. Its error details on standard error encode each path as its
+  result records do.
 - `docks-kit plan land-check` accepts a repository name with `_` in the first heading of the run summary.
 - The 0.34.1 entry says that plan code reviews start after green checks, and that accessibility assessments follow
   the check execution rule of `code-review`. The 0.34.2 entry names the manager that owns the omp install. The 0.33.35
