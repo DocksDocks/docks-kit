@@ -301,6 +301,31 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
   );
 
   it(
+    "keeps an unfinished re-entry out of the complete-history distribution",
+    () => {
+      const context = planCliContext();
+      const complete = context.stubPlan();
+      const open = context.stubPlan();
+      record(context, [
+        timeline(complete, comments(planLoop(1))),
+        timeline(open, comments([...planLoop(1), planRound(2), planRound(3)])),
+      ]);
+
+      const result = context.run("stats", "--issue", String(complete), "--issue", String(open));
+      expectSuccess(result, "stats open re-entry");
+      expect(result.stdout).toContain("rounds to the first decision median 1, p90 1, max 1");
+      expect(result.stdout).toContain("all rounds including re-entries median 1, p90 1, max 1");
+      expect(result.stdout).toContain(
+        `unfinished re-entry histories 1 [#${open} >=3]; all-rounds sample 1`,
+      );
+      expect(result.stdout).toContain(
+        `loop #${open} plan: passed; cohort v5 full; segments 1 + 2 (last open)`,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "splits a loop shaped like #473 into its first segment and a re-entry, reads only, and prints the same bytes twice",
     () => {
       const context = planCliContext();
