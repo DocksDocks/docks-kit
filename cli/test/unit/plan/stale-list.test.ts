@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { daysSince } from "../../../src/plan/staleReport";
+import { TIMELINE_TRUST_QUERY } from "../../../src/plan/timelineTrust";
 import type { StubEvent, StubIssue } from "../../fixtures/gh-stub/state.ts";
 import {
   PLAN_CLI_HOST_SUPPORTED,
@@ -17,8 +18,6 @@ const OWNER = "DocksDocks";
 const NAME = "fixture";
 const VIEWER = "plan-agent";
 const DAY_MS = 86_400_000;
-const TRUST_QUERY =
-  "query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { url assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { fullDatabaseId author { login } createdAt lastEditedAt body } ... on CommentDeletedEvent { createdAt } ... on AssignedEvent { createdAt } ... on UnassignedEvent { createdAt } } } } } }";
 const PAUSE = '"paused: <what>; waits on <who>; review <YYYY-MM-DD>"';
 
 const ago = (days: number): string =>
@@ -40,7 +39,7 @@ const trustRead = (number: number): Array<string> => [
   "-F",
   `n=${number}`,
   "-f",
-  `query=${TRUST_QUERY}`,
+  `query=${TIMELINE_TRUST_QUERY}`,
 ];
 
 interface Timeline {

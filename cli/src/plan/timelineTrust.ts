@@ -4,7 +4,7 @@ import { ghResult } from "./github";
 import { holdsRoundHeading } from "./reviews";
 import { at, field, type IssueComment, list, sameName, text } from "./types";
 
-const TIMELINE_TRUST_QUERY =
+export const TIMELINE_TRUST_QUERY =
   "query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { url assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { fullDatabaseId author { login } createdAt lastEditedAt body } ... on CommentDeletedEvent { createdAt } ... on AssignedEvent { createdAt } ... on UnassignedEvent { createdAt } } } } } }";
 
 type TimelineFailure =
