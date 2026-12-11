@@ -1,10 +1,14 @@
+import { Effect } from "effect";
+
+import { ghResult } from "./github";
 import { holdsRoundHeading } from "./reviews";
 import { at, field, type IssueComment, list, sameName, text } from "./types";
 
-export const TIMELINE_TRUST_QUERY =
+const TIMELINE_TRUST_QUERY =
   "query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { url assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { fullDatabaseId author { login } createdAt lastEditedAt body } ... on CommentDeletedEvent { createdAt } ... on AssignedEvent { createdAt } ... on UnassignedEvent { createdAt } } } } } }";
 
 type TimelineFailure =
+  | "read-failed"
   | "invalid-json"
   | "read-errors"
   | "other-issue"
@@ -63,6 +67,38 @@ function jsonDocuments(output: string): Array<unknown> | undefined {
   }
   return depth === 0 && documents.length > 0 ? documents : undefined;
 }
+
+export const readTimelineTrust = Effect.fn("plan.readTimelineTrust")(function* (
+  repository: { readonly host: string; readonly owner: string; readonly name: string },
+  number: number,
+  read: string,
+) {
+  const result = yield* ghResult([
+    "api",
+    "graphql",
+    "--paginate",
+    "--hostname",
+    repository.host,
+    "-f",
+    `owner=${repository.owner}`,
+    "-f",
+    `repo=${repository.name}`,
+    "-F",
+    `n=${number}`,
+    "-f",
+    `query=${TIMELINE_TRUST_QUERY}`,
+  ]);
+  if (result.status !== 0) {
+    const trust: TimelineTrust = {
+      kind: "untrusted",
+      failure: "read-failed",
+      message: `cannot read ${read}: ${result.stderr.trim() || `exit ${result.status}`}`,
+    };
+    return trust;
+  }
+  const url = `https://${repository.host}/${repository.owner}/${repository.name}/issues/${number}`;
+  return timelineTrust(result.stdout, { number, url }, read);
+});
 
 export function timelineTrust(
   output: string,

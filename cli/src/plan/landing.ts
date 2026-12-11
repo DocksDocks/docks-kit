@@ -35,7 +35,7 @@ import {
 import { landingDirectory } from "./repository";
 import { isPendingFilingLine, receiptCandidate, type ReceiptCandidate } from "./reviews";
 import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
-import { TIMELINE_TRUST_QUERY, timelineTrust } from "./timelineTrust";
+import { readTimelineTrust } from "./timelineTrust";
 import { at, attempt, field, list, type PlanFailure, sameName, text } from "./types";
 
 const BLOCK = "block the plan";
@@ -911,26 +911,7 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   target: Target,
   number: number,
 ) {
-  const output = yield* ghRead(
-    [
-      "api",
-      "graphql",
-      "--paginate",
-      "--hostname",
-      target.host,
-      "-f",
-      `owner=${target.owner}`,
-      "-f",
-      `repo=${target.name}`,
-      "-F",
-      `n=${number}`,
-      "-f",
-      `query=${TIMELINE_TRUST_QUERY}`,
-    ],
-    "the filing read",
-  );
-  const url = `https://${target.host}/${target.nameWithOwner}/issues/${number}`;
-  const trust = timelineTrust(output, { number, url }, "the filing read");
+  const trust = yield* readTimelineTrust(target, number, "the filing read");
   if (trust.kind === "untrusted") return yield* stop(trust.message);
   const { trusted } = trust;
 
