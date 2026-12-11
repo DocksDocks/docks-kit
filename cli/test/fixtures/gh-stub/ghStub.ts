@@ -767,6 +767,7 @@ function timelineItems(
       .map(
         (event): GqlObject => ({
           __typename: "LabeledEvent",
+          createdAt: event.createdAt ?? issue.updatedAt,
           label: event.label ? labelObject(event.label.name) : null,
         }),
       );
@@ -834,6 +835,7 @@ function issueObject(issue: StubIssue, variables: VariableRecord): GqlObject {
     url: issue.url,
     createdAt: issue.createdAt,
     updatedAt: issue.updatedAt,
+    lastEditedAt: issue.lastEditedAt ?? null,
     labels: page(labels(issue.labels)),
     assignees: page(users),
     // `assignedActorCount` answers a `totalCount` that differs from the listed actors, as an inconsistent response.
@@ -1307,6 +1309,7 @@ if (group === "api" && command === "graphql") {
   const repository: GqlObject = {
     __typename: "Repository",
     nameWithOwner: state.repo.nameWithOwner,
+    url: `https://github.com/${state.repo.nameWithOwner}`,
     visibility: state.repo.visibility,
     hasIssuesEnabled: state.repo.hasIssuesEnabled ?? true,
     defaultBranchRef: defaultBranch ? { name: defaultBranch } : null,

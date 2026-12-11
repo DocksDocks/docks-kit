@@ -23,6 +23,7 @@ export type StubComment = {
 export type StubEvent = {
   event?: string;
   label?: { name: string };
+  createdAt?: string;
 };
 
 /**
@@ -66,6 +67,7 @@ export type StubIssue = {
   url: string;
   createdAt: string;
   updatedAt: string;
+  lastEditedAt?: string | null;
   comments?: Array<StubComment>;
   events?: Array<StubEvent>;
   subIssues?: Array<number>;

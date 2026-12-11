@@ -1115,7 +1115,7 @@ for the whole run.
 | `edit <n> --file <path>` | Header strip, `changed: <k> line(s)`, `-old` and `+new` lines, then advice |
 | `status <n> <status> [--reason <text>]` | `plan #<n> status: <old> -> <new>` |
 | `step <n> <id> <status>` | `plan #<n> step <id>: <old> -> <new>` |
-| `list [--status <s>]` | `<status>\t#<n>\t<title>` per plan |
+| `list [--status <s>] [--stale <days>]` | `<status>\t#<n>\t<title>` per plan. `--stale` reads open plans only and writes nothing; it lists a plan idle `<days>` or more, or with no known activity, and adds the tab-separated cells `idle <d>d` (newest trusted comment of the sole assignee), `idle unknown (<failure>)`, or `idle none (no trusted comment)`; `blocked <d>d` (newest `plan:blocked` label event), `blocked unknown (<why>)`, or `not blocked`; `reason <kind>: <what>; waits on <who>`, `reason legacy: <text>` with a `(<note>)` for a malformed structured line, or `reason absent` (the `Blocked:` line); `review <YYYY-MM-DD>` or `review none`; `assignee <logins>` or `assignee none`; `owner <name>` (an `Owner:` line of Open questions) or `owner none`, each of the three `unreadable` for a body that does not parse; `body edit <date> not counted` or `body edit none`. One `advice:` line per row follows |
 | `archive <n> --pr <pr>` | `plan #<n> finished (closed by <pr-url>)` (Archive) |
 | `archive <n>` | For a parent: `plan #<n> finished (all <k> children finished)` (Archive) |
 | `retire <n> --reason <t>` | `plan #<n> retired`; closes the plan as not planned |
