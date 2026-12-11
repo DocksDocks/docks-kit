@@ -7,6 +7,7 @@ import { recordFailure } from "./failures";
 import { ompPaths, type OmpPaths } from "./ompPaths";
 import { mergeOmpConfig, mergeOmpModels } from "./ompYaml";
 import { ensureDirectory, syncMergedYaml, syncWholeFile } from "./ompFileDeploy";
+import { recordOmpFullSync } from "./ompFullSync";
 import { syncKitPlugin } from "./ompKitPlugin";
 import { syncPlugins } from "./ompPlugins";
 import { syncOmpModelRemovals, syncOmpRemovals } from "./ompRemovals";
@@ -81,6 +82,8 @@ export const ompSync = Effect.fn("ompSync")(function* (folders: OmpWriteFolders)
         ctx,
         `omp data root moved to ${currentRoot} during the sync; run docks-kit sync again`,
       );
+    } else if (ctx.failures.length === 0) {
+      yield* recordOmpFullSync(paths);
     }
   }
   const state: OmpState = { pluginsInstalled, agentDir };

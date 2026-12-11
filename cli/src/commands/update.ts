@@ -6,7 +6,9 @@ import { bail } from "../engine";
 import { kitHome } from "../kitHome";
 import { HostProcess, p, SPAWN_SYNC_MAX_OUTPUT, type ProcessOptions } from "../engine-native/exec";
 import { engineHome } from "../engine-native/home";
-import { KIT_PLUGIN_NAME, kitPluginDir } from "../engine-native/ompKitPlugin";
+import { hasOmpFullSync } from "../engine-native/ompFullSync";
+import { KIT_PLUGIN_NAME } from "../engine-native/ompKitPlugin";
+import { ompPaths } from "../engine-native/ompPaths";
 import { hostOs, type HostOs } from "../engine-native/os";
 
 const noSync = Flag.Boolean("no-sync").pipe(
@@ -44,12 +46,15 @@ const chainSync = (args: Array<string>) =>
     ),
   );
 
-const kitPluginManifest = (): string => p(kitPluginDir(engineHome()), "package.json");
+const activeTargetHasFullSync = () =>
+  ompPaths({ home: engineHome(), env: process.env, platform: process.platform }).pipe(
+    Effect.flatMap(hasOmpFullSync),
+  );
 
-const printPluginOnlySteps = (manifest: string) =>
+const printPluginOnlySteps = () =>
   Console.log(
     [
-      `Sync did not run: ${manifest} does not exist, so this install has no full kit sync.`,
+      "Sync did not run: the active omp target has no full-sync record.",
       `To update the omp plugin only, run: omp plugin upgrade ${KIT_PLUGIN_NAME}`,
       "To install the full kit with its omp config, run: docks-kit sync",
     ].join("\n"),
@@ -264,8 +269,7 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       );
     }
 
-    const manifest = kitPluginManifest();
-    if (!existsSync(manifest)) return yield* printPluginOnlySteps(manifest);
+    if (!(yield* activeTargetHasFullSync())) return yield* printPluginOnlySteps();
     if (skipSync)
       return yield* Console.log(
         changed ? "Kit updated. Run: docks-kit sync" : "Run: docks-kit sync",
@@ -313,8 +317,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       samePackageHome(home, updated.home),
     );
     if (result.message !== "") yield* Console.log(result.message);
-    const manifest = kitPluginManifest();
-    if (!existsSync(manifest)) return yield* printPluginOnlySteps(manifest);
+    if (!(yield* activeTargetHasFullSync())) return yield* printPluginOnlySteps();
     if (skipSync)
       return yield* Console.log(
         result.alreadyCurrent ? "Run: docks-kit sync" : "Kit updated. Run: docks-kit sync",
@@ -348,6 +351,6 @@ export const updateCommand = Command.make("update", { noSync }, (config) =>
   }),
 ).pipe(
   Command.withDescription(
-    "Self-update the kit: autodetects the install (git checkout -> ff-only pull; bun/npm global -> @latest). After a full sync install, it chains a flag-less sync that also refreshes plugins (--no-sync to skip). Otherwise it prints the update commands of the plugin-only and the full install.",
+    "Self-update the kit: autodetects the install (git checkout -> ff-only pull; bun/npm global -> @latest). With a full-sync record for the active omp target, it chains a flag-less sync (--no-sync to skip). Otherwise it prints the plugin-only upgrade and full-sync commands.",
   ),
 );
