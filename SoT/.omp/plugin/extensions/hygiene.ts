@@ -11,17 +11,18 @@
  * - The session_start handler of a main session starts `docks-kit tidy --apply`
  *   in the background, at most one time in each sweep interval. When the
  *   sweep cannot start, the next tool result of the main session tells why.
+ *   For an npm install, it also compares the docks-kit CLI version, and
+ *   before_agent_start gives the agent the fix.
  *
  * The rules live in `hygiene-core.ts`; this file turns the omp events into
- * calls of the core and keeps the state that the handlers share. At run time
- * the module imports only node: modules and its core. The host types come
- * only through `import type` from the omp SDK, which Bun erases, so omp loads
- * the module without a package install. No subprocess uses a command
- * interpreter, so a tool argument never gets to a shell.
+ * calls of the core and keeps the state that the handlers share. It imports
+ * only node: modules, its core, and SDK types that Bun erases, so omp loads
+ * it without a package install. No subprocess uses a command interpreter.
  */
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type {
   AgentToolResult,
   ExtensionAPI,
@@ -31,6 +32,7 @@ import type {
 } from "@oh-my-pi/pi-coding-agent";
 import {
   claimSweep,
+  cliVersionNotice,
   createdStashes,
   creationReminder,
   detectResources,
@@ -39,6 +41,7 @@ import {
   LABEL_PATTERN,
   lastAbsoluteLine,
   mtimeMs,
+  npmInstallVersion,
   REPORT_TIMEOUT_MS,
   resolveDocksKit,
   resourceKey,
@@ -53,6 +56,14 @@ import {
   toError,
   TRIGGER,
 } from "./hygiene-core.ts";
+
+const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const CLI_NOTICE_WAIT_MS = 500;
+const CHECK_RUNNING = Symbol("CLI version check running");
+
+function installVersion(): string | undefined {
+  return npmInstallVersion(PACKAGE_ROOT, homedir());
+}
 
 // ---------------------------------------------------------------- ledger ----
 
@@ -176,6 +187,7 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
    * result of the main session shows it one time.
    */
   let sweepError: string | undefined;
+  let cliNotice: Promise<string | undefined> | undefined;
 
   pi.registerTool({
     name: "scratch_new",
@@ -201,7 +213,7 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
         recordResource(resource);
         return textResult(path, { path });
       } catch (error) {
-        throw toError(error);
+        throw toError(error, installVersion());
       }
     },
   });
@@ -226,7 +238,7 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
         );
         return textResult(output.trim(), { paths: params.paths });
       } catch (error) {
-        throw toError(error);
+        throw toError(error, installVersion());
       }
     },
   });
@@ -242,7 +254,7 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
         const output = await runDocksKit(["tidy", "--report"], signal, REPORT_TIMEOUT_MS);
         return textResult(output.trim(), {});
       } catch (error) {
-        throw toError(error);
+        throw toError(error, installVersion());
       }
     },
   });
@@ -317,6 +329,10 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
   pi.on("session_start", async (_event, ctx) => {
     try {
       if (ctx.agent?.kind === "sub") return undefined;
+      const pluginVersion = installVersion();
+      if (pluginVersion !== undefined) {
+        cliNotice = cliVersionNotice(pluginVersion).catch(() => undefined);
+      }
       // The same directory as kitCacheDir in the docks-kit CLI.
       const cacheDir = join(homedir(), ".cache", "docks-kit");
       const now = Date.now();
@@ -345,5 +361,22 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
       sweepError = error instanceof Error ? error.message : String(error);
     }
     return undefined;
+  });
+
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (event.reason !== "prompt" || ctx.agent?.kind === "sub" || cliNotice === undefined) {
+      return undefined;
+    }
+    const pending = cliNotice;
+    const late = Promise.withResolvers<typeof CHECK_RUNNING>();
+    AbortSignal.timeout(CLI_NOTICE_WAIT_MS).addEventListener("abort", () =>
+      late.resolve(CHECK_RUNNING),
+    );
+    const content = await Promise.race([pending, late.promise]);
+    if (content === CHECK_RUNNING) return undefined;
+    cliNotice = undefined;
+    return content === undefined
+      ? undefined
+      : { message: { customType: "docks-kit-cli-version", content, display: true } };
   });
 }

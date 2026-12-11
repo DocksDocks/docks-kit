@@ -1256,7 +1256,7 @@ describe("extension handlers", () => {
     return result?.additionalContext;
   }
 
-  it("registers the three tools and the five handlers", async () => {
+  it("registers the three tools and the six handlers", async () => {
     const { handlers, tools } = await load();
     expect(tools).toEqual(["scratch_new", "scratch_remove", "tidy_report"]);
     expect([...handlers.keys()]).toEqual([
@@ -1265,6 +1265,7 @@ describe("extension handlers", () => {
       "tool_execution_end",
       "session_stop",
       "session_start",
+      "before_agent_start",
     ]);
   });
 
@@ -1713,4 +1714,195 @@ describe("extension handlers", () => {
     expect(await bash(handlers, "ls")).toBeUndefined();
     expect(existsSync(join(home, ".cache", "docks-kit", "tidy.stamp.claim"))).toBe(false);
   });
+});
+
+describe.skipIf(process.platform === "win32")("CLI version check of the plugin install", () => {
+  const PLUGIN_VERSION = "1.3.0";
+  const PROMPT_EVENT = {
+    type: "before_agent_start",
+    reason: "prompt",
+    prompt: "hi",
+    systemPrompt: [],
+  };
+
+  interface Tool {
+    readonly name: string;
+    readonly execute: (id: string, params: object, signal?: AbortSignal) => Promise<unknown>;
+  }
+
+  interface Loaded {
+    readonly handlers: ReadonlyMap<string, (event: object, ctx: object) => Promise<unknown>>;
+    readonly tools: ReadonlyMap<string, Tool>;
+  }
+
+  function pluginCopy(root: string, version: string): string {
+    mkdirSync(join(root, "extensions"), { recursive: true });
+    for (const file of ["hygiene.ts", "hygiene-core.ts"]) {
+      writeFileSync(join(root, "extensions", file), readFileSync(join(EXTENSIONS_DIR, file)));
+    }
+    writeFileSync(
+      join(root, "package.json"),
+      `${JSON.stringify({ name: "docks-kit-omp", version, type: "module" })}\n`,
+    );
+    return join(root, "extensions", "hygiene.ts");
+  }
+
+  async function loadFrom(file: string): Promise<Loaded> {
+    const extension: { readonly default?: unknown } = await import(file);
+    const factory = extension.default;
+    if (typeof factory !== "function") throw new Error(`${file} has no default factory`);
+    const handlers = new Map<string, (event: object, ctx: object) => Promise<unknown>>();
+    const tools = new Map<string, Tool>();
+    const schema = {};
+    Reflect.apply(factory, undefined, [
+      {
+        on: (name: string, handler: (event: object, ctx: object) => Promise<unknown>) =>
+          handlers.set(name, handler),
+        registerTool: (tool: Tool) => tools.set(tool.name, tool),
+        getActiveTools: () => [],
+        typebox: { Type: { Object: () => schema, String: () => schema, Array: () => schema } },
+      },
+    ]);
+    return { handlers, tools };
+  }
+
+  function homeWithFreshSweep(): string {
+    const home = sandbox();
+    mkdirSync(join(home, ".cache", "docks-kit"), { recursive: true });
+    writeFileSync(join(home, ".cache", "docks-kit", "tidy.stamp"), "");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    return home;
+  }
+
+  function cliOnPath(version: string | undefined): void {
+    const bin = sandbox();
+    if (version !== undefined) {
+      const launcher = join(bin, "docks-kit");
+      writeFileSync(launcher, `#!/bin/sh\nprintf '%s\\n' '${version}'\n`);
+      chmodSync(launcher, 0o755);
+    }
+    vi.stubEnv("PATH", bin);
+  }
+
+  async function noticeAtStart(loaded: Loaded, ctx: object = { cwd: "/w" }): Promise<unknown> {
+    await loaded.handlers.get("session_start")?.({}, ctx);
+    return loaded.handlers.get("before_agent_start")?.(PROMPT_EVENT, ctx);
+  }
+
+  function npmInstall(): string {
+    return pluginCopy(join(sandbox(), "plugins", "node_modules", "docks-kit-omp"), PLUGIN_VERSION);
+  }
+
+  it.each([
+    ["older", "1.2.9", `bun add -g docks-kit@${PLUGIN_VERSION}`],
+    ["newer", "1.10.0", "omp plugin upgrade docks-kit-omp"],
+    ["newer by a major version", "2.0.0", "omp plugin upgrade docks-kit-omp"],
+    ["missing", undefined, `bun add -g docks-kit@${PLUGIN_VERSION}`],
+  ])(
+    "tells the main session of an npm install how to fix a CLI that is %s",
+    async (_state, cliVersion, command) => {
+      homeWithFreshSweep();
+      cliOnPath(cliVersion);
+      const loaded = await loadFrom(npmInstall());
+
+      const result = (await noticeAtStart(loaded)) as
+        | { message?: { content?: unknown } }
+        | undefined;
+      const content = String(result?.message?.content);
+      expect(content).toContain(command);
+      expect(content).not.toContain("docks-kit sync");
+      expect(
+        await loaded.handlers.get("before_agent_start")?.(PROMPT_EVENT, { cwd: "/w" }),
+      ).toBeUndefined();
+    },
+  );
+
+  it("adds nothing when the CLI of an npm install has the plugin version", async () => {
+    homeWithFreshSweep();
+    cliOnPath(PLUGIN_VERSION);
+    expect(await noticeAtStart(await loadFrom(npmInstall()))).toBeUndefined();
+  });
+
+  it("does not hold the first prompt while the CLI version check of an npm install runs", async () => {
+    homeWithFreshSweep();
+    const bin = sandbox();
+    const answer = join(bin, "answer");
+    const launcher = join(bin, "docks-kit");
+    writeFileSync(
+      launcher,
+      `#!/bin/sh\nwhile [ -d '${bin}' ] && [ ! -e '${answer}' ]; do sleep 0.05; done\nprintf '%s\\n' '1.2.9'\n`,
+    );
+    chmodSync(launcher, 0o755);
+    vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
+    const loaded = await loadFrom(npmInstall());
+    const prompt = () => loaded.handlers.get("before_agent_start")?.(PROMPT_EVENT, { cwd: "/w" });
+    await loaded.handlers.get("session_start")?.({}, { cwd: "/w" });
+
+    const held = Promise.withResolvers<string>();
+    setTimeout(held.resolve, 3000, "held");
+    const first = await Promise.race([prompt(), held.promise]);
+    expect(first).toBeUndefined();
+
+    writeFileSync(answer, "");
+    let later: unknown;
+    for (let attempt = 0; attempt < 20 && later === undefined; attempt++) later = await prompt();
+    const content = String(
+      (later as { message?: { content?: unknown } } | undefined)?.message?.content,
+    );
+    expect(content).toContain(`bun add -g docks-kit@${PLUGIN_VERSION}`);
+  });
+
+  it("adds nothing for a subagent of an npm install", async () => {
+    homeWithFreshSweep();
+    cliOnPath("1.2.9");
+    const loaded = await loadFrom(npmInstall());
+    expect(await noticeAtStart(loaded, { cwd: "/w", agent: { kind: "sub" } })).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "the synced kit plugin folder",
+      (home: string) => join(home, ".docks-kit", "omp-plugin"),
+      PLUGIN_VERSION,
+    ],
+    ["an unreleased tree", () => join(sandbox(), "SoT", ".omp", "plugin"), "0.0.0"],
+  ])("stays silent for %s with an older CLI", async (_install, root, version) => {
+    const home = homeWithFreshSweep();
+    cliOnPath("1.2.9");
+    const loaded = await loadFrom(pluginCopy(root(home), version));
+    expect(await noticeAtStart(loaded)).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "an npm install",
+      () => npmInstall(),
+      `bun add -g docks-kit@${PLUGIN_VERSION}`,
+      "docks-kit sync",
+    ],
+    [
+      "the synced kit plugin folder",
+      () => pluginCopy(join(process.env["HOME"] ?? "", ".docks-kit", "omp-plugin"), PLUGIN_VERSION),
+      "docks-kit is not on PATH; install docks-kit and run docks-kit sync",
+      "bun add -g",
+    ],
+  ])(
+    "names the install command of %s when a tool finds no CLI on PATH",
+    async (_install, install, expected, absent) => {
+      homeWithFreshSweep();
+      cliOnPath(undefined);
+      const { tools } = await loadFrom(install());
+      const failure = await tools
+        .get("scratch_new")
+        ?.execute("call-1", { label: "probe" })
+        .then(
+          () => new Error("scratch_new did not fail"),
+          (error: unknown) => error,
+        );
+      expect(failure).toBeInstanceOf(Error);
+      expect(String((failure as Error).message)).toContain(expected);
+      expect(String((failure as Error).message)).not.toContain(absent);
+    },
+  );
 });

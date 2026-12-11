@@ -60,10 +60,48 @@ installer prints the command that adds it. When another `docks-kit`
 executable earlier on `PATH` hides the shim, the installer names that file,
 prints the command that removes it, and exits 1.
 
+## 5. Plugin only (omp)
+
+Use this route to add the docks-kit skills, review agents, rules, and
+extensions to omp and keep your own omp configuration:
+
+```
+omp plugin install docks-kit-omp
+bun add -g --no-cache docks-kit@latest
+```
+
+`docks-kit-omp` is the kit plugin as an npm package. The second command
+installs the CLI that the plan, scratch, and tidy commands of the plugin
+call. Do not run `docks-kit sync` for this route: sync deploys the kit
+`AGENTS.md`, `config.yml`, `models.yml`, and `mcp.json` to the omp agent
+folder.
+
+You keep your models, providers, and settings. You do not get the model roles
+of the kit, so the `code-reviewer` and `plan-reviewer` agents run on your
+default task model. To give them their own model, add these keys to
+`~/.omp/agent/config.yml`:
+
+```yaml
+modelRoles:
+  code_reviewer: <provider>/<model>
+  plan_reviewer: <provider>/<model>
+task:
+  agentModelOverrides:
+    code-reviewer: "@code_reviewer"
+    plan-reviewer: "@plan_reviewer"
+```
+
+At the start of a session, the plugin compares its version with the
+`docks-kit` CLI on `PATH`. When they differ, or when the CLI is missing, it
+tells the agent the command that fixes it.
+
+To change to the full kit, run `docks-kit sync`. Sync removes the npm install
+of `docks-kit-omp` and links the kit plugin folder in its place.
+
 ## Keeping the kit up to date
 
 ```
-docks-kit update            # update, then a full sync
+docks-kit update            # update, then a full sync (full kit only)
 docks-kit update --no-sync  # update only
 ```
 
@@ -83,9 +121,15 @@ upstream, runs `git pull --ff-only`, and runs
 `bun install --frozen-lockfile` when the pull changed `bun.lock` or
 `package.json`. A kit home under `node_modules` is a global package. Its
 update runs `bun add -g --no-cache docks-kit@latest` or
-`npm install -g --prefer-online docks-kit@latest`. The chained sync runs also
-when the kit is already current, so it repairs drift of the deployed files and
-of the kit plugin link.
+`npm install -g --prefer-online docks-kit@latest`.
+
+The update chains a sync only when `~/.docks-kit/omp-plugin/package.json`
+exists. Every full sync writes that file. The chained sync runs also when the
+kit is already current, so it repairs drift of the deployed files and of the
+kit plugin link. Without that file, as after a plugin-only install, the update
+changes only the CLI and prints the two next commands:
+`omp plugin upgrade docks-kit-omp` for the plugin, and `docks-kit sync` for
+the full kit.
 
 Every `docks-kit sync` except `--dry-run` also warns when the checkout is
 behind its upstream, and, from a checkout, when the `docks-kit` on `PATH` is

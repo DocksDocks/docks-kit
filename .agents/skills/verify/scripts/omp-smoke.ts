@@ -28,6 +28,8 @@
  *              card, and `/talk handover` with key bytes. An omp older than 19.2.0 must show only the talk
  *              capability notice and no `/talk` command.
  *              Prints `ok <name>` or `FAIL <name>: <reason>`.
+ *   plugin-only  Install the `docks-kit-omp` tarball from a local npm registry and check it as the load mode does,
+ *              then the CLI version notice, and that `sync` links the plugin in its place. Prints `ok`/`FAIL` lines.
  *
  * `--omp <binary>` runs that omp binary in place of `omp` from PATH, for every command. Each command creates and
  * removes its scratch folders with the checkout launcher `<repo>/docks-kit`, never with a `docks-kit` from PATH, and
@@ -46,12 +48,12 @@
  * it cannot confirm that none is left, also when a daemon call fails. It prints one `cleanup:` line for each folder
  * and exits 3 when a folder stays or its removal is not confirmed. It stops with exit 2 when PATH is unset or empty.
  *
- * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>]
- *   [--plugin <folder>] [--scratch <folder> --registry <folder>]
+ * Usage: bun .agents/skills/verify/scripts/omp-smoke.ts [hooks|agents|talk|talk-ui|plugin-only] [--repo <path>]
+ *   [--omp <binary>] [--plugin <folder>] [--scratch <folder> --registry <folder>]
  */
 
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import * as nodeFs from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
@@ -187,17 +189,14 @@ const readFileSync = whileRunning(nodeFs.readFileSync);
 const realpathSync = whileRunning(nodeFs.realpathSync);
 const renameSync = whileRunning(nodeFs.renameSync);
 const statSync = whileRunning(nodeFs.statSync);
+const symlinkSync = whileRunning(nodeFs.symlinkSync);
 const writeFileSync = whileRunning(nodeFs.writeFileSync);
 
 /** The `name` of the kit plugin package, and of its npm row in `omp plugin list --json`. */
 const PACKAGE_NAME = "docks-kit-omp";
 /** The kit plugin folder, relative to the repository root. */
 const PLUGIN_DIR = "SoT/.omp/plugin";
-/**
- * The skills that the kit plugin ships, apart from the checkout. The load mode requires that omp loads exactly these names. A change that
- * adds, removes, or renames a skill folder under `SoT/.omp/plugin/skills/` must update this list, so a
- * deleted or replaced skill fails the load mode.
- */
+/** The skills that omp must load from the kit plugin; update it when a skill folder is added, removed, or renamed. */
 const REQUIRED_SKILLS = [
   "accessibility",
   "agent-first-setup",
@@ -260,7 +259,7 @@ const REAL_GATE_LOG = join(
   "docks",
   "verify-gate.jsonl",
 );
-const COMMANDS = ["hooks", "agents", "talk", "talk-ui"];
+const COMMANDS = ["hooks", "agents", "talk", "talk-ui", "plugin-only"];
 /**
  * The internal command of the registry scan child: `omp-smoke.ts registry-scan <JSON request>`. The smoke starts
  * it for each registry scan (`scanInChild`); a user does not run it.
@@ -304,7 +303,7 @@ if (
   (args.scratch === undefined) !== (args.registry === undefined)
 ) {
   console.log(
-    "usage: omp-smoke.ts [hooks|agents|talk|talk-ui] [--repo <path>] [--omp <binary>] [--plugin <folder>] [--scratch <folder> --registry <folder>]",
+    "usage: omp-smoke.ts [hooks|agents|talk|talk-ui|plugin-only] [--repo <path>] [--omp <binary>] [--plugin <folder>] [--scratch <folder> --registry <folder>]",
   );
   process.exit(args.help === true ? 0 : 2);
 }
@@ -476,7 +475,7 @@ const liveScanGroups: string[] = [];
  * outcome settles, and the cleanup waits for each one before it decides (its retention barrier).
  */
 const pendingScans = new Set<Promise<unknown>>();
-let server: Server | null = null;
+const servers = new Set<Server>();
 
 /**
  * The checkout launcher of `repo`. Every scratch folder of the smoke is created and removed with it, never with a
@@ -502,7 +501,9 @@ const SCAN_GROUP_WAIT_MS = 5_000;
 const CLEANUP_MAX_BYTES = 4 * 1024 * 1024;
 
 /** What the cleanup did with the units of the omp worker daemon, or why it could not. */
-type DaemonStop = { readonly stopped: number; readonly daemon: boolean } | { readonly failure: string };
+type DaemonStop =
+  | { readonly stopped: number; readonly daemon: boolean }
+  | { readonly failure: string };
 
 /**
  * Stops the units that keep the omp worker daemon alive, for each HOME of the omp processes of the run:
@@ -599,9 +600,11 @@ async function cleanup(): Promise<CleanupReport> {
   // From now on no omp session or scan starts (`assertRunning`).
   cleanupStarted = true;
   const lines: string[] = [];
-  server?.closeAllConnections();
-  server?.close();
-  server = null;
+  for (const each of servers) {
+    each.closeAllConnections();
+    each.close();
+  }
+  servers.clear();
   // A setup call in flight when the cleanup starts is held: it can have made a folder or left a process. Each one gets
   // the stop of its runner, whose lowered deadline also shortens a group wait that already runs.
   const calls = [...setupCalls];
@@ -639,10 +642,14 @@ async function cleanup(): Promise<CleanupReport> {
     () => barrier.resolve(false),
     Math.max(0, started + GROUP_PHASE_MS - Date.now()),
   );
-  void Promise.allSettled(pending).then(() => barrier.resolve(Date.now() <= started + GROUP_PHASE_MS));
+  void Promise.allSettled(pending).then(() =>
+    barrier.resolve(Date.now() <= started + GROUP_PHASE_MS),
+  );
   const settled = await barrier.promise;
   if (!settled)
-    problems.push("a setup call or a registry scan of the run did not settle within the cleanup budget");
+    problems.push(
+      "a setup call or a registry scan of the run did not settle within the cleanup budget",
+    );
   clearTimeout(barrierTimer);
   // Each call still in the set is held, or started after the cleanup and runs: both keep the folders.
   for (const call of setupCalls)
@@ -940,7 +947,12 @@ function runOmp(
 ): Promise<OmpResult> {
   const { promise, resolve: done } = Promise.withResolvers<OmpResult>();
   assertRunning();
-  const child = spawn(ompBinary, argv, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(ompBinary, argv, {
+    cwd,
+    env,
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   const entry = adopt("omp", child);
   noteHome(env);
   onSpawn?.(child.pid);
@@ -1088,7 +1100,9 @@ function startFakeModel(requests: JsonObject[], script: Script): Promise<Server>
             if (retry !== undefined) {
               if (retry()) {
                 res.writeHead(503, { "content-type": "application/json" });
-                res.end(JSON.stringify({ error: { message: "omp-smoke: send the request again" } }));
+                res.end(
+                  JSON.stringify({ error: { message: "omp-smoke: send the request again" } }),
+                );
                 return;
               }
               res.writeHead(200, { "content-type": "text/event-stream" });
@@ -1970,10 +1984,7 @@ interface Run {
 /** The shipped talk bundle and its manifest entry in the kit plugin. */
 const TALK_BUNDLE = "talk.js";
 const TALK_EXTENSION_ENTRY = `./extensions/${TALK_BUNDLE}`;
-/**
- * The `talk` and `talk-ui` modes: omp offers each enabled tool to the provider and mounts none as a Bash
- * command. The load mode keeps the default settings of omp.
- */
+/** The talk modes: omp offers each tool to the provider and mounts none as a Bash command. */
 const TALK_CONFIG_YAML = "tools:\n  commands: false\n";
 
 /** What a mode changes in the isolated state before omp links the plugin. */
@@ -1982,8 +1993,8 @@ interface InstallSetup {
   readonly modelIds: readonly string[];
   /** The text of `<config root>/agent/config.yml`, or null for no file. */
   readonly configYaml: string | null;
-  /** Returns the plugin folder to link; it can make that folder in the scratch folder. */
-  readonly pluginFolder: (scratchDir: string, failures: string[]) => string;
+  /** The plugin folder to link, which it can make in the scratch folder, or null for none. */
+  readonly pluginFolder: ((scratchDir: string, failures: string[]) => string) | null;
 }
 
 /** The load, `hooks`, and `agents` modes: the plugin folder of this checkout and no `config.yml`. */
@@ -1994,9 +2005,8 @@ const DEFAULT_SETUP: InstallSetup = {
 };
 
 /**
- * Creates the scratch folder with isolated omp state and the private talk registry folder, starts the fake
- * model, links the kit plugin folder of this checkout (or the folder that `setup` makes), and finds its npm
- * row. Each omp command that exits non-zero adds a failure.
+ * Makes the scratch folder with isolated omp state, the private talk registry folder, and the fake model, and links
+ * the plugin folder of `setup`. Each omp command that exits non-zero adds a failure.
  */
 async function install(failures: string[], setup: InstallSetup = DEFAULT_SETUP): Promise<Run> {
   const defaultRegistry = await defaultTalkFolder();
@@ -2031,7 +2041,7 @@ async function install(failures: string[], setup: InstallSetup = DEFAULT_SETUP):
   const requests: JsonObject[] = [];
   const script: Script = { turns: [] };
   const fake = await startFakeModel(requests, script);
-  server = fake;
+  servers.add(fake);
   const address = fake.address();
   if (address === null || typeof address === "string")
     throw new Error("the fake model has no TCP port");
@@ -2059,21 +2069,13 @@ async function install(failures: string[], setup: InstallSetup = DEFAULT_SETUP):
     return result;
   };
 
-  await omp(["plugin", "link", setup.pluginFolder(scratch, failures)]);
-  if (!existsSync(join(isolation.stateDir, "plugins")))
-    failures.push(`omp kept no plugin state in ${isolation.stateDir}`);
-  const pluginList = parseJson(
-    (await omp(["plugin", "list", "--json"])).stdout,
-    "omp plugin list --json",
-    failures,
-  );
-  const row = objects(pluginList?.["npm"]).find((entry) => entry["name"] === PACKAGE_NAME);
-  const path = text(row?.["path"]);
   let plugin: LinkedPlugin | null = null;
-  if (path === undefined)
-    failures.push(`omp plugin list --json has no npm row ${PACKAGE_NAME} with a path`);
-  else if (!existsSync(path)) failures.push(`the ${PACKAGE_NAME} path ${path} does not exist`);
-  else plugin = { path, realPath: realpathSync(path) };
+  if (setup.pluginFolder !== null) {
+    await omp(["plugin", "link", setup.pluginFolder(scratch, failures)]);
+    if (!existsSync(join(isolation.stateDir, "plugins")))
+      failures.push(`omp kept no plugin state in ${isolation.stateDir}`);
+    plugin = rowPlugin((await kitRows(omp, failures))[0], failures);
+  }
   return {
     isolation,
     env,
@@ -2086,6 +2088,28 @@ async function install(failures: string[], setup: InstallSetup = DEFAULT_SETUP):
     sweepStampMtime: mtimeOf(stamp),
     defaultRegistry,
   };
+}
+
+async function kitRows(
+  omp: Run["omp"],
+  failures: string[],
+  env?: Record<string, string>,
+): Promise<JsonObject[]> {
+  const list = parseJson(
+    (await omp(["plugin", "list", "--json"], env === undefined ? {} : { env })).stdout,
+    "omp plugin list --json",
+    failures,
+  );
+  return objects(list?.["npm"]).filter((entry) => entry["name"] === PACKAGE_NAME);
+}
+
+function rowPlugin(row: JsonObject | undefined, failures: string[]): LinkedPlugin | null {
+  const path = text(row?.["path"]);
+  if (path === undefined)
+    failures.push(`omp plugin list --json has no npm row ${PACKAGE_NAME} with a path`);
+  else if (!existsSync(path)) failures.push(`the ${PACKAGE_NAME} path ${path} does not exist`);
+  else return { path, realPath: realpathSync(path) };
+  return null;
 }
 
 /** Problems that show that a kit extension acted outside the scratch state: a started hygiene sweep. */
@@ -2108,10 +2132,7 @@ function manifestName(failures: string[]): string {
   return name;
 }
 
-/**
- * The `omp.extensions` list of the plugin manifest in `root`. A list without the shipped `talk.js` entry, or a
- * plugin without that file, adds a failure.
- */
+/** The `omp.extensions` of the manifest in `root`; a missing `talk.js` entry or file adds a failure. */
 function talkBundleEntries(root: string, failures: string[]): string[] {
   const manifestPath = join(root, "package.json");
   if (!existsSync(manifestPath)) {
@@ -2130,7 +2151,7 @@ function talkBundleEntries(root: string, failures: string[]): string[] {
   return entries;
 }
 
-/** The load mode: the linked package, its skills, agents, extension entries, the talk tool, and the warnings. */
+/** The load mode: the linked package and what omp loads from it (`loadChecks`). */
 async function smoke(): Promise<{ lines: string[]; registry: string | null }> {
   if (!existsSync(pluginDir))
     return { lines: [`FAIL plugin folder ${pluginDir} does not exist`], registry: null };
@@ -2138,12 +2159,50 @@ async function smoke(): Promise<{ lines: string[]; registry: string | null }> {
   const name = manifestName(failures);
   const realBefore = await realStateSnapshot();
   const run = await install(failures);
+  const loaded = await loadChecks(run, run.plugin, "session", failures);
+  if (run.plugin !== null && run.plugin.realPath !== realpathSync(pluginDir))
+    failures.push(`${PACKAGE_NAME} resolves to ${run.plugin.realPath}, expected ${pluginDir}`);
+  const lines = [
+    `${name} -> ${run.plugin?.realPath ?? "missing"}`,
+    ...loaded.lines,
+    checkLine(REGISTRY_CHECK, loaded.registryProblem),
+  ];
+  failures.push(...isolationProblems(run), ...realStateChanges(realBefore));
+  return {
+    lines: [...lines, ...failures.map((failure) => `FAIL ${failure}`)],
+    registry: run.isolation.registry,
+  };
+}
+
+function repeated(names: readonly string[]): string[] {
+  return [...new Set(names.filter((name, index) => names.indexOf(name) !== index))];
+}
+
+function pluginRuleNames(root: string): string[] {
+  const rulesDir = join(root, "rules");
+  if (!existsSync(rulesDir)) return [];
+  return readdirSync(rulesDir)
+    .filter((file) => file.endsWith(".md"))
+    .map((file) => file.slice(0, -".md".length))
+    .sort();
+}
+
+async function loadChecks(
+  run: Run,
+  plugin: LinkedPlugin | null,
+  label: string,
+  failures: string[],
+  env: Record<string, string> = run.env,
+): Promise<{ lines: string[]; registryProblem: string }> {
   const skillList = parseJson(
-    (await run.omp(["skill", "list", "--json"])).stdout,
+    (await run.omp(["skill", "list", "--json"], { env })).stdout,
     "omp skill list --json",
     failures,
   );
-  const registry = printSessionRegistry(run, "session", run.workDir);
+  const ruleList = parseJsonText((await run.omp(["ttsr", "list", "--json"], { env })).stdout);
+  if (!Array.isArray(ruleList)) failures.push("omp ttsr list --json did not print a JSON array");
+  const start = run.requests.length;
+  const registry = printSessionRegistry(run, label, run.workDir);
   await run.omp(
     [
       "-p",
@@ -2155,29 +2214,22 @@ async function smoke(): Promise<{ lines: string[]; registry: string | null }> {
       "--no-session",
       SESSION_PROMPT,
     ],
-    { onSpawn: registry.onSpawn, beforeTimeoutKill: registry.beforeTimeoutKill },
+    { env, onSpawn: registry.onSpawn, beforeTimeoutKill: registry.beforeTimeoutKill },
   );
   const registryProblem = await registry.problem();
 
-  const lines = [`${name} -> ${run.plugin?.realPath ?? "missing"}`];
-  let extensions: string[] = [];
-  if (run.plugin !== null) {
-    if (run.plugin.realPath !== realpathSync(pluginDir))
-      failures.push(`${PACKAGE_NAME} resolves to ${run.plugin.realPath}, expected ${pluginDir}`);
-    extensions = talkBundleEntries(run.plugin.realPath, failures);
-  }
-
-  const roots = run.plugin === null ? [] : pluginRoots(run.plugin);
-  const skills = objects(skillList?.["skills"])
-    .filter((skill) => {
-      const filePath = text(skill["filePath"]);
-      return filePath !== undefined && roots.some((root) => filePath.startsWith(root));
-    })
+  const extensions = plugin === null ? [] : talkBundleEntries(plugin.realPath, failures);
+  const roots = plugin === null ? [] : pluginRoots(plugin);
+  const inPlugin = (path: Json | undefined): boolean =>
+    typeof path === "string" && roots.some((root) => path.startsWith(root));
+  const shipped = pluginSkillNames(pluginDir);
+  const allSkills = objects(skillList?.["skills"]);
+  const skills = allSkills
+    .filter((skill) => inPlugin(skill["filePath"]))
     .map((skill) => text(skill["name"]) ?? "(no name)")
     .sort();
-  lines.push(`skills: ${skills.length}`, `skill names: ${skills.join(",")}`);
+  const lines = [`skills: ${skills.length}`, `skill names: ${skills.join(",")}`];
   // The loaded skills are the skill folders of the plugin, and they are the required skills.
-  const shipped = pluginSkillNames(pluginDir);
   if (skills.join(",") !== shipped.join(","))
     failures.push(
       `skills: ${skills.length}, expected the ${shipped.length} skill folders of ${pluginDir}: ${shipped.join(",")}`,
@@ -2187,11 +2239,31 @@ async function smoke(): Promise<{ lines: string[]; registry: string | null }> {
     failures.push(
       `skills: ${skills.length}, expected the ${required.length} skills of REQUIRED_SKILLS: ${required.join(",")}; update REQUIRED_SKILLS only when a skill was added, removed, or renamed on purpose`,
     );
+  const skillTwice = repeated(
+    allSkills.map((skill) => text(skill["name"]) ?? "").filter((name) => shipped.includes(name)),
+  );
+  if (skillTwice.length > 0) failures.push(`skills loaded more than once: ${skillTwice.join(",")}`);
 
-  const verdict = loadVerdict(run.requests, {
+  const shippedRules = pluginRuleNames(pluginDir);
+  const allRules = objects(ruleList);
+  const rules = allRules
+    .filter((rule) => inPlugin(rule["path"]))
+    .map((rule) => text(rule["name"]) ?? "(no name)")
+    .sort();
+  lines.push(`rules: ${rules.join(",")}`);
+  if (rules.join(",") !== shippedRules.join(","))
+    failures.push(
+      `rules: ${rules.join(",")}, expected the rules of ${pluginDir}: ${shippedRules.join(",")}`,
+    );
+  const ruleTwice = repeated(
+    allRules.map((rule) => text(rule["name"]) ?? "").filter((name) => shippedRules.includes(name)),
+  );
+  if (ruleTwice.length > 0) failures.push(`rules loaded more than once: ${ruleTwice.join(",")}`);
+
+  const verdict = loadVerdict(run.requests.slice(start), {
     model: MODEL_ID,
     prompt: SESSION_PROMPT,
-    ownAgents: run.plugin === null ? new Set<string>() : pluginAgentNames(run.plugin.realPath),
+    ownAgents: plugin === null ? new Set<string>() : pluginAgentNames(plugin.realPath),
     requiredAgents: REQUIRED_AGENTS,
   });
   lines.push(
@@ -2200,26 +2272,254 @@ async function smoke(): Promise<{ lines: string[]; registry: string | null }> {
     `talk tool: ${verdict.talkOffered ? "offered" : "missing"}`,
   );
   failures.push(...verdict.failures);
+  const agentTwice = repeated(verdict.agents);
+  if (agentTwice.length > 0) failures.push(`agents listed more than once: ${agentTwice.join(",")}`);
 
   const skillWarnings = Array.isArray(skillList?.["warnings"]) ? skillList["warnings"] : [];
   const warnings = countWarnings(
     skillWarnings,
     run.results,
     run.isolation.stateDir,
-    pluginMarkers(run.plugin),
+    pluginMarkers(plugin),
   );
   lines.push(`warnings: ${warnings.length}`);
   if (warnings.length > 0)
     failures.push(
       `omp reported ${warnings.length} warning(s) about the plugin: ${warnings.join(" | ")}`,
     );
-  lines.push(checkLine(REGISTRY_CHECK, registryProblem));
+  return { lines, registryProblem };
+}
 
-  failures.push(...isolationProblems(run), ...realStateChanges(realBefore));
-  return {
-    lines: [...lines, ...failures.map((failure) => `FAIL ${failure}`)],
-    registry: run.isolation.registry,
+// ---------- plugin-only ----------
+
+const OLDER_CLI_VERSION = "0.0.1";
+const LINKED_REFUSAL = "linked from a local path";
+
+function checkoutVersion(): string {
+  const manifestPath = join(repo, "package.json");
+  const manifest = parseJsonText(readFileSync(manifestPath, "utf8"));
+  const version = isObject(manifest) ? text(manifest["version"]) : undefined;
+  if (version === undefined) throw new Error(`${manifestPath} has no version`);
+  return version;
+}
+
+async function packedPackage(
+  outDir: string,
+  version: string,
+): Promise<
+  { readonly tarball: string; readonly manifest: JsonObject } | { readonly problem: string }
+> {
+  const packed = await shortCall(process.execPath, [
+    join(repo, "cli", "scripts", "pack-plugin.ts"),
+    outDir,
+    version,
+  ]);
+  const tarball = packed.stdout.trim().split("\n").pop() ?? "";
+  if (!packed.ok || packed.code !== 0 || !isAbsolute(tarball) || !existsSync(tarball))
+    return { problem: `pack-plugin.ts ${callFailure(packed)}` };
+  const read = await shortCall("tar", ["-xzOf", tarball, "package/package.json"]);
+  const manifest = read.ok && read.code === 0 ? parseJsonText(read.stdout) : undefined;
+  if (!isObject(manifest))
+    return { problem: `${tarball} has no package/package.json object: ${callFailure(read)}` };
+  return { tarball, manifest };
+}
+
+async function startPackageRegistry(
+  tarball: string,
+  manifest: JsonObject,
+  version: string,
+): Promise<string> {
+  const bytes = readFileSync(tarball);
+  const tarballPath = `/${PACKAGE_NAME}/-/${PACKAGE_NAME}-${version}.tgz`;
+  let packument = "";
+  const registry = createServer((req, res) => {
+    if (req.method === "GET" && req.url === `/${PACKAGE_NAME}`)
+      res.writeHead(200, { "content-type": "application/json" }).end(packument);
+    else if (req.method === "GET" && req.url === tarballPath)
+      res.writeHead(200, { "content-type": "application/octet-stream" }).end(bytes);
+    else res.writeHead(404).end();
+  });
+  servers.add(registry);
+  const { promise, resolve: ready, reject: fail } = Promise.withResolvers<void>();
+  registry.once("error", fail);
+  registry.listen(0, "127.0.0.1", () => ready());
+  await promise;
+  const address = registry.address();
+  if (address === null || typeof address === "string")
+    throw new Error("the package registry has no TCP port");
+  const url = `http://127.0.0.1:${address.port}/`;
+  packument = JSON.stringify({
+    name: PACKAGE_NAME,
+    "dist-tags": { latest: version },
+    versions: {
+      [version]: {
+        ...manifest,
+        dist: {
+          tarball: `${url}${tarballPath.slice(1)}`,
+          shasum: createHash("sha1").update(bytes).digest("hex"),
+          integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
+        },
+      },
+    },
+  });
+  return url;
+}
+
+async function pluginOnlyMode(): Promise<{ lines: string[]; registry: string | null }> {
+  const checks: string[] = [];
+  const failures: string[] = [];
+  const check = (name: string, problems: readonly string[] = []): void => {
+    checks.push(checkLine(name, [...problems, ...failures.splice(0)].filter(Boolean).join("; ")));
   };
+  const realBefore = await realStateSnapshot();
+  const run = await install(failures, { ...DEFAULT_SETUP, pluginFolder: null });
+  check("install");
+  if (scratch === null) throw new Error("the scratch folder is gone");
+  const scratchDir = scratch;
+  const version = checkoutVersion();
+  const packed = await packedPackage(join(scratchDir, "pack"), version);
+  if ("problem" in packed) {
+    check("pack", [packed.problem]);
+    return { lines: checks, registry: run.isolation.registry };
+  }
+  check("pack");
+  const registryUrl = await startPackageRegistry(packed.tarball, packed.manifest, version);
+  const npmEnv: Record<string, string> = { ...run.env, BUN_CONFIG_REGISTRY: registryUrl };
+  const cliEnv = (label: string, cliVersion: string): Record<string, string> => {
+    const bin = join(scratchDir, `bin-${label}`);
+    mkdirSync(bin, { mode: 0o700 });
+    writeLauncherScript(bin, launcher, cliVersion);
+    return { ...npmEnv, PATH: `${bin}${delimiter}${npmEnv["PATH"] ?? ""}` };
+  };
+  const holdsText = (requests: readonly JsonObject[], needle: string): boolean =>
+    requests.some((request) => JSON.stringify(request["messages"] ?? null).includes(needle));
+  const installText = `bun add -g docks-kit@${version}`;
+  const registryProblems: string[] = [];
+
+  await run.omp(["plugin", "install", PACKAGE_NAME], { env: npmEnv });
+  check("npm-install");
+  const npmRows = await kitRows(run.omp, failures, npmEnv);
+  const npmPath = join(run.isolation.stateDir, "plugins", "node_modules", PACKAGE_NAME);
+  const npmRow = npmRows[0];
+  const npmProblems: string[] = [];
+  if (npmRows.length !== 1)
+    npmProblems.push(
+      `omp plugin list --json lists ${npmRows.length} ${PACKAGE_NAME} rows, expected 1`,
+    );
+  if (npmRow !== undefined && text(npmRow["version"]) !== version)
+    npmProblems.push(`the row has version ${String(npmRow["version"])}, expected ${version}`);
+  const npmPlugin = rowPlugin(npmRow, failures);
+  if (npmPlugin !== null) {
+    const stat = lstatSync(npmPlugin.path);
+    if (npmPlugin.path !== npmPath)
+      npmProblems.push(`the row path is ${npmPlugin.path}, expected ${npmPath}`);
+    if (stat.isSymbolicLink() || !stat.isDirectory())
+      npmProblems.push(`${npmPlugin.path} is a link or no folder, expected the installed folder`);
+  }
+  check("npm-row", npmProblems);
+
+  const equalStart = run.requests.length;
+  const npmLoad = await loadChecks(
+    run,
+    npmPlugin,
+    "npm-session",
+    failures,
+    cliEnv("equal", version),
+  );
+  registryProblems.push(npmLoad.registryProblem);
+  check("npm-load");
+  check(
+    "cli-equal-silent",
+    holdsText(run.requests.slice(equalStart), "docks-kit@")
+      ? [`a request of the session with docks-kit ${version} on PATH holds a CLI version notice`]
+      : [],
+  );
+
+  const olderStart = run.requests.length;
+  const older = printSessionRegistry(run, "cli-older", run.workDir);
+  await run.omp(
+    [
+      "-p",
+      "--mode",
+      "json",
+      "--model",
+      `${MODEL_PROVIDER}/${MODEL_ID}`,
+      "--no-title",
+      "--no-session",
+      SESSION_PROMPT,
+    ],
+    {
+      env: cliEnv("older", OLDER_CLI_VERSION),
+      onSpawn: older.onSpawn,
+      beforeTimeoutKill: older.beforeTimeoutKill,
+    },
+  );
+  registryProblems.push(await older.problem());
+  check(
+    "cli-older-notice",
+    holdsText(run.requests.slice(olderStart), installText)
+      ? []
+      : [
+          `no request of the session with docks-kit ${OLDER_CLI_VERSION} on PATH holds "${installText}"`,
+        ],
+  );
+
+  // A kit home without `.git`, as a global install has, so sync runs no `git fetch` in the checkout.
+  const kitHomeDir = join(scratchDir, "kit-home");
+  mkdirSync(kitHomeDir, { mode: 0o700 });
+  writeFileSync(
+    join(kitHomeDir, "package.json"),
+    `${JSON.stringify({ name: "docks-kit", version })}\n`,
+  );
+  let syncPath = npmEnv["PATH"] ?? "";
+  if (ompBinary.includes(sep)) {
+    const ompDir = join(scratchDir, "bin-omp");
+    mkdirSync(ompDir, { mode: 0o700 });
+    symlinkSync(ompBinary, join(ompDir, "omp"));
+    syncPath = `${ompDir}${delimiter}${syncPath}`;
+  }
+  const synced = await shortCall(launcher, ["sync"], {
+    cwd: run.workDir,
+    env: { ...npmEnv, DOCKS_KIT_HOME: kitHomeDir, PATH: syncPath },
+  });
+  const kitDir = join(run.isolation.home, ".docks-kit", "omp-plugin");
+  check("sync", [
+    synced.ok && synced.code === 0 ? "" : `${launcher} sync ${callFailure(synced)}`,
+    existsSync(join(kitDir, "package.json")) ? "" : `sync wrote no ${join(kitDir, "package.json")}`,
+  ]);
+
+  const syncRows = await kitRows(run.omp, failures, npmEnv);
+  const syncProblems: string[] = [];
+  if (syncRows.length !== 1)
+    syncProblems.push(
+      `omp plugin list --json lists ${syncRows.length} ${PACKAGE_NAME} rows, expected 1`,
+    );
+  const syncPlugin = rowPlugin(syncRows[0], failures);
+  if (syncPlugin !== null) {
+    if (!lstatSync(syncPlugin.path).isSymbolicLink())
+      syncProblems.push(`${syncPlugin.path} is no link`);
+    if (!existsSync(kitDir) || syncPlugin.realPath !== realpathSync(kitDir))
+      syncProblems.push(`${PACKAGE_NAME} resolves to ${syncPlugin.realPath}, expected ${kitDir}`);
+  }
+  check("sync-row", syncProblems);
+  const syncLoad = await loadChecks(run, syncPlugin, "sync-session", failures, npmEnv);
+  registryProblems.push(syncLoad.registryProblem);
+  check("sync-load");
+
+  const upgrade = await runOmp(["plugin", "upgrade", PACKAGE_NAME], run.workDir, npmEnv);
+  run.results.push(upgrade);
+  const upgradeText = `${upgrade.stdout}\n${upgrade.stderr}`;
+  check("upgrade-refused", [
+    upgrade.code === 0
+      ? `omp plugin upgrade ${PACKAGE_NAME} exited 0`
+      : upgradeText.includes(LINKED_REFUSAL)
+        ? ""
+        : `omp plugin upgrade ${PACKAGE_NAME} exited ${upgrade.code} without "${LINKED_REFUSAL}": ${short(upgradeText)}`,
+  ]);
+  check("isolated", isolationProblems(run));
+  check("real-state", realStateChanges(realBefore));
+  check(REGISTRY_CHECK, registryProblems);
+  return { lines: checks, registry: run.isolation.registry };
 }
 
 // ---------- hooks ----------
@@ -2391,9 +2691,8 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
     await git("add", "notes.txt");
   };
   const bareCommits = async (): Promise<number> =>
-    (await git("log", "--format=%s"))
-      .split("\n")
-      .filter((subject) => subject === BARE_SUBJECT).length;
+    (await git("log", "--format=%s")).split("\n").filter((subject) => subject === BARE_SUBJECT)
+      .length;
 
   const sessionFailures: string[] = [];
   const registryProblems: string[] = [];
@@ -3135,7 +3434,12 @@ interface RpcStart {
  */
 function startRpcOmp(argv: readonly string[], cwd: string, env: Record<string, string>): RpcStart {
   assertRunning();
-  const child = spawn(ompBinary, argv, { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(ompBinary, argv, {
+    cwd,
+    env,
+    detached: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   const entry = adopt("omp", child);
   noteHome(env);
   let stderr = "";
@@ -5018,7 +5322,9 @@ try {
           ? await talkMode()
           : command === "talk-ui"
             ? await talkUiMode()
-            : await smoke();
+            : command === "plugin-only"
+              ? await pluginOnlyMode()
+              : await smoke();
   for (const line of outcome.lines) console.log(line);
   // The registry folder lies outside the scratch folder, so the check runs after the cleanup. It reads the removal
   // that the cleanup confirmed in the slot of the folder and starts no second lookup after the budget.
@@ -5031,8 +5337,7 @@ try {
         : `the registry folder ${outcome.registry} is not confirmed gone`;
   console.log(checkLine("registry-removed", kept));
   const failed =
-    kept !== "" ||
-    [...outcome.lines, ...cleaned.lines].some((line) => line.startsWith("FAIL"));
+    kept !== "" || [...outcome.lines, ...cleaned.lines].some((line) => line.startsWith("FAIL"));
   // A folder that stays or whose removal is not confirmed outranks the result of the checks.
   exitCode = !cleaned.complete ? 3 : failed ? 1 : 0;
 } catch (error) {

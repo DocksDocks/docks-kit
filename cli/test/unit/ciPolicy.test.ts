@@ -363,7 +363,7 @@ describe("SDK check cache", () => {
     {
       job: "build",
       step: "Prove the release build inputs are the tag's content",
-      sha256: "7970da37952968e8038b60109eba82a5c2d191242dee804cf474c3ccbeb7f94f",
+      sha256: "c5db18878a111054dace37aea7b572303bfabeb105d8df9a6f8054aa473f8ce2",
     },
     {
       job: "build",
@@ -397,6 +397,11 @@ describe("SDK check cache", () => {
     },
     {
       job: "build",
+      step: "Build the plugin tarball",
+      sha256: "e04dc2e3ff7d272319754c288953bfab3acef64c955f12f19b43b021effd3e09",
+    },
+    {
+      job: "build",
       step: "Clean-room package install smoke",
       sha256: "e5fcec1e653be4e4641da8396a30f47c85c24fbf565acc11341e50dfa7d51580",
     },
@@ -414,6 +419,16 @@ describe("SDK check cache", () => {
       job: "npm-publish",
       step: "Publish exact version when absent",
       sha256: "4fce29692f4ccf2da3cc4a58c10b0226d5fb409296d71ee5401f4e69d6d762d7",
+    },
+    {
+      job: "npm-publish-plugin",
+      step: "Install pinned npm",
+      sha256: "b168d17e67adcbd6c7c9cf9cceb0024cce61ab10829ca957994cc56c04208b7b",
+    },
+    {
+      job: "npm-publish-plugin",
+      step: "Publish the plugin version when absent",
+      sha256: "5ee5177f9bd089af1de4f82a3852921c871f7019b40dcbafd80e449da4a4d0b3",
     },
   ];
 
@@ -736,5 +751,239 @@ describe("SDK check cache", () => {
     );
     expect(testCiProblem(scripts.get("test:ci"))).toBeUndefined();
     expect(checkSdkProblem(scripts.get("check:sdk"))).toBeUndefined();
+  });
+});
+
+describe("docks-kit-omp release", () => {
+  const release = load("release-cli.yml");
+  const PLUGIN_JOB = "npm-publish-plugin";
+  const VERSION = "9.8.7";
+  const VERSION_EXPRESSION = "${{ needs.resolve.outputs.release_version }}";
+  const GIT_ENV = {
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "ci",
+    GIT_AUTHOR_EMAIL: "ci@example.invalid",
+    GIT_COMMITTER_NAME: "ci",
+    GIT_COMMITTER_EMAIL: "ci@example.invalid",
+  };
+
+  function jobSteps(
+    job: string,
+  ): ReadonlyArray<{ name: string; run: string; uses: string; path: string }> {
+    const steps = release.getIn(["jobs", job, "steps"], true);
+    if (!isSeq(steps)) throw new Error(`Missing ${job} steps in release-cli.yml`);
+    return steps.items.map((step) => {
+      const field = (path: ReadonlyArray<string>) =>
+        isMap(step) ? String(step.getIn(path) ?? "") : "";
+      return {
+        name: field(["name"]),
+        run: field(["run"]),
+        uses: field(["uses"]),
+        path: field(["with", "path"]),
+      };
+    });
+  }
+
+  function uploadPaths(): ReadonlyArray<string> {
+    const upload = jobSteps("build").find(({ uses }) =>
+      uses.startsWith("actions/upload-artifact@"),
+    );
+    if (upload === undefined) throw new Error("Missing the release artifact upload");
+    return upload.path
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+  }
+
+  function pluginArtifactPath(version: string): string {
+    const uploaded = uploadPaths().find((path) => path.includes("docks-kit-omp-"));
+    if (uploaded === undefined)
+      throw new Error("The release artifact holds no docks-kit-omp tarball");
+    return uploaded.replace(/^cli\/dist\//, "").replace(VERSION_EXPRESSION, version);
+  }
+
+  function runStep(run: string, cwd: string, env: NodeJS.ProcessEnv): SpawnSyncReturns<string> {
+    const step = spawnSync("bash", ["--norc", "--noprofile", "-e", "-c", run], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, BASH_ENV: undefined, ENV: undefined, ...env },
+    });
+    if (step.error) throw step.error;
+    return step;
+  }
+
+  function git(cwd: string, ...args: ReadonlyArray<string>): void {
+    const result = spawnSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, ...GIT_ENV },
+    });
+    if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+  }
+
+  it("runs the docks-kit-omp publish after the CLI publish with only an OIDC token", () => {
+    const needs = release.getIn(["jobs", PLUGIN_JOB, "needs"], true);
+    const names = isSeq(needs) ? needs.items.map(String) : [String(needs)];
+    expect(names).toEqual(expect.arrayContaining(["resolve", "npm-publish"]));
+    const permissions = release.getIn(["jobs", PLUGIN_JOB, "permissions"], true);
+    if (!isMap(permissions)) throw new Error(`Missing the permissions of ${PLUGIN_JOB}`);
+    expect(
+      Object.fromEntries(permissions.items.map(({ key, value }) => [String(key), String(value)])),
+    ).toEqual({ "id-token": "write" });
+    expect(Number(release.getIn(["jobs", PLUGIN_JOB, "timeout-minutes"]))).toBeGreaterThan(0);
+  });
+
+  it("uploads the docks-kit-omp tarball that the build job packs after the CLI release files", () => {
+    const steps = jobSteps("build");
+    const cliBuild = steps.findIndex(({ run }) =>
+      /^bash cli\/scripts\/release-build\.sh\b/m.test(run),
+    );
+    const pack = steps.findIndex(({ run }) => /^bun cli\/scripts\/pack-plugin\.ts\b/m.test(run));
+    const upload = steps.findIndex(({ uses }) => uses.startsWith("actions/upload-artifact@"));
+    expect(cliBuild, "no step builds the CLI release files").toBeGreaterThanOrEqual(0);
+    expect(pack, "the plugin tarball must be packed after the CLI release files").toBeGreaterThan(
+      cliBuild,
+    );
+    expect(upload, "the upload must follow the plugin pack").toBeGreaterThan(pack);
+    const paths = uploadPaths();
+    expect(paths.filter((path) => !path.startsWith("cli/dist/"))).toEqual([]);
+    expect(
+      paths.filter((path) => path.endsWith(`/docks-kit-omp-${VERSION_EXPRESSION}.tgz`)),
+    ).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    {
+      label: "skips with a first_publish notice when npm has no docks-kit-omp package",
+      npmPackage: "E404",
+      npmVersion: "E404",
+      status: 0,
+      notice: true,
+      published: false,
+    },
+    {
+      label: "publishes the docks-kit-omp tarball when npm lacks the version",
+      npmPackage: "present",
+      npmVersion: "E404",
+      status: 0,
+      notice: false,
+      published: true,
+    },
+    {
+      label: "skips when npm already has the docks-kit-omp version",
+      npmPackage: "present",
+      npmVersion: "present",
+      status: 0,
+      notice: false,
+      published: false,
+    },
+    {
+      label: "fails on a registry error for the docks-kit-omp package",
+      npmPackage: "ETIMEDOUT",
+      npmVersion: "E404",
+      status: 1,
+      notice: false,
+      published: false,
+    },
+    {
+      label: "fails on a registry error for the docks-kit-omp version",
+      npmPackage: "present",
+      npmVersion: "ETIMEDOUT",
+      status: 1,
+      notice: false,
+      published: false,
+    },
+  ])("$label", ({ npmPackage, npmVersion, status, notice, published }) => {
+    const publishStep = jobSteps(PLUGIN_JOB).find(({ run }) => /\bnpm publish\b/.test(run));
+    if (publishStep === undefined) throw new Error(`Missing the publish step of ${PLUGIN_JOB}`);
+    const dir = tempDir("ci-plugin-publish-");
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const tarball = join("release-dist", pluginArtifactPath(VERSION));
+    mkdirSync(join(dir, tarball, ".."), { recursive: true });
+    writeFileSync(join(dir, tarball), "");
+    writeFileSync(join(dir, "release-dist", `docks-kit-${VERSION}.tgz`), "");
+    writeFileSync(join(dir, "release-dist", "docks-kit.js.map"), "");
+    writeFileSync(
+      join(bin, "npm"),
+      [
+        "#!/bin/sh",
+        'printf "%s\\n" "$*" >> "$NPM_CALLS"',
+        '[ "$1" = view ] || exit 0',
+        'case "$2" in',
+        '  docks-kit-omp) answer="$NPM_PACKAGE"; shown="$2" ;;',
+        '  docks-kit-omp@*) answer="$NPM_VERSION"; shown="${2#*@}" ;;',
+        "  *) answer=E404 ;;",
+        "esac",
+        '[ "$answer" = present ] && { echo "$shown"; exit 0; }',
+        'echo "npm error code $answer" >&2',
+        "exit 1",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const calls = join(dir, "npm-calls");
+    writeFileSync(calls, "");
+    const step = runStep(publishStep.run, dir, {
+      PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+      NPM_CALLS: calls,
+      NPM_PACKAGE: npmPackage,
+      NPM_VERSION: npmVersion,
+      RELEASE_VERSION: VERSION,
+    });
+    expect(step.status, step.stderr).toBe(status);
+    const publishes = readFileSync(calls, "utf8")
+      .split("\n")
+      .filter((call) => call.startsWith("publish"));
+    expect(publishes).toEqual(
+      published ? [`publish ./${tarball} --provenance --access public`] : [],
+    );
+    if (notice) {
+      expect(step.stdout).toMatch(/^::notice::.*\bfirst_publish\b/m);
+    } else {
+      expect(step.stdout).not.toContain("::notice::");
+    }
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    { label: "passes when the docks-kit-omp inputs match the tag", changed: undefined },
+    {
+      label: "refuses a docks-kit-omp plugin tree that differs from the tag",
+      changed: "SoT/.omp/plugin/skills/demo/SKILL.md",
+    },
+    {
+      label: "refuses a docks-kit-omp pack script that differs from the tag",
+      changed: "cli/scripts/pack-plugin.ts",
+    },
+  ])("build inputs proof $label", ({ changed }) => {
+    const proof = jobSteps("build").find(
+      ({ name }) => name === "Prove the release build inputs are the tag's content",
+    );
+    if (proof === undefined) throw new Error("Missing the release build inputs proof");
+    const dir = tempDir("ci-plugin-inputs-");
+    const tag = `cli-v${VERSION}`;
+    const files = ["SoT/.omp/plugin/skills/demo/SKILL.md", "cli/scripts/pack-plugin.ts"];
+    for (const file of files) {
+      mkdirSync(join(dir, file, ".."), { recursive: true });
+      writeFileSync(join(dir, file), "tagged\n");
+    }
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "tagged");
+    git(dir, "tag", tag);
+    if (changed !== undefined) {
+      writeFileSync(join(dir, changed), "branch\n");
+      git(dir, "commit", "-q", "-am", "branch");
+    }
+    git(dir, "remote", "add", "origin", dir);
+    const step = runStep(proof.run, dir, { ...GIT_ENV, RELEASE_TAG: tag });
+    if (changed === undefined) {
+      expect(step.status, step.stdout + step.stderr).toBe(0);
+    } else {
+      expect(step.status).toBe(1);
+      expect(step.stdout).toContain(`::error::release build inputs differ from ${tag}`);
+      expect(step.stdout).toContain(changed);
+    }
   });
 });

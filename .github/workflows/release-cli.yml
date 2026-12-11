@@ -100,6 +100,8 @@ jobs:
             .github/actions/setup-bun-cache/action.yml
             cli/sdk-check
             cli/scripts/sdk-check.ts
+            cli/scripts/pack-plugin.ts
+            SoT/.omp/plugin
           )
 
           status="$(git status --porcelain -- "${build_inputs[@]}")"
@@ -188,6 +190,12 @@ jobs:
           git fetch --no-tags --depth=1 origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
           bash cli/scripts/tarball-proof.sh "$RELEASE_TAG" "cli/dist/docks-kit-${RELEASE_VERSION}.tgz"
 
+      - name: Build the plugin tarball
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
+          RELEASE_VERSION: ${{ needs.resolve.outputs.release_version }}
+        run: bun cli/scripts/pack-plugin.ts cli/dist/plugin "$RELEASE_VERSION"
+
       - name: Upload release artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -200,6 +208,7 @@ jobs:
           path: |
             cli/dist/docks-kit.js.map
             cli/dist/docks-kit-${{ needs.resolve.outputs.release_version }}.tgz
+            cli/dist/plugin/docks-kit-omp-${{ needs.resolve.outputs.release_version }}.tgz
 
       # Runs last on purpose: the smoke installs the tarball at the given path
       # rather than packing a second one, so the bytes it exercises are the
@@ -311,6 +320,82 @@ jobs:
               exit 1
             fi
             echo "docks-kit@${RELEASE_VERSION} is already published"
+            exit 0
+          fi
+
+          cat "$view_error" >&2
+          if grep -qE '(^|[[:space:]])E404([[:space:]]|$)' "$view_error"; then
+            npm publish "$tgz" --provenance --access public
+            exit 0
+          fi
+
+          exit "$view_status"
+
+  # Publishes the docks-kit-omp plugin tarball after the CLI. Until step
+  # first_publish of plan #499 creates the package on npm, it skips with a
+  # notice, so the run stays green.
+  npm-publish-plugin:
+    needs: [resolve, build, npm-publish]
+    permissions:
+      id-token: write
+    runs-on: ubuntu-24.04
+    # The steps of npm-publish, so the same limit applies.
+    timeout-minutes: 3
+    steps:
+      - name: Download release artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-cli-${{ needs.resolve.outputs.tag }}
+          path: release-dist
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+
+      - name: Install pinned npm
+        run: npm install --global npm@11.18.0
+
+      - name: Publish the plugin version when absent
+        env:
+          RELEASE_VERSION: ${{ needs.resolve.outputs.release_version }}
+        run: |
+          expected_tgz="release-dist/plugin/docks-kit-omp-${RELEASE_VERSION}.tgz"
+          shopt -s nullglob
+          tarballs=(release-dist/plugin/*.tgz)
+          if [[ "${#tarballs[@]}" -ne 1 || "${tarballs[0]}" != "$expected_tgz" ]]; then
+            echo "::error::expected exactly one downloaded plugin tarball at '$expected_tgz'"
+            exit 1
+          fi
+          tgz="./${tarballs[0]}"
+
+          view_error="$(mktemp)"
+          trap 'rm -f "$view_error"' EXIT
+          set +e
+          npm view docks-kit-omp name >/dev/null 2>"$view_error"
+          package_status=$?
+          set -e
+
+          if [[ "$package_status" -ne 0 ]]; then
+            cat "$view_error" >&2
+            if grep -qE '(^|[[:space:]])E404([[:space:]]|$)' "$view_error"; then
+              echo "::notice::docks-kit-omp is not on npm yet. Step first_publish of plan #499 publishes it first. This run does not publish it."
+              exit 0
+            fi
+            exit "$package_status"
+          fi
+
+          set +e
+          published_version="$(npm view "docks-kit-omp@${RELEASE_VERSION}" version 2>"$view_error")"
+          view_status=$?
+          set -e
+
+          if [[ "$view_status" -eq 0 ]]; then
+            cat "$view_error" >&2
+            if [[ "$published_version" != "$RELEASE_VERSION" ]]; then
+              echo "::error::npm returned version '$published_version', expected '$RELEASE_VERSION'"
+              exit 1
+            fi
+            echo "docks-kit-omp@${RELEASE_VERSION} is already published"
             exit 0
           fi
 

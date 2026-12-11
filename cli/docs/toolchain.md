@@ -75,7 +75,7 @@ of the run is left.
 | `discovery` | The first wrong and the first correct case of each rule, with the kit plugin linked: each kit rule must come from the linked plugin |
 | `catalog` | `models --json` in an empty home, then with the shipped `config.yml` and `models.yml`, for each non-web selector of `modelRoles` and `retry.fallbackChains` |
 | `approval` | The SDK approval check of `cli/sdk-check/` on a staged copy of the checkout |
-| `smoke` | The V6 load, `hooks`, `agents`, `talk`, and `talk-ui` modes. `--no-talk` skips the two talk modes. |
+| `smoke` | The V6 load, `hooks`, `agents`, `plugin-only`, `talk`, and `talk-ui` modes. `--no-talk` skips the two talk modes. |
 
 The command prints one summary line per check: `PASS`, `MISMATCH`,
 `UNAVAILABLE`, or `INVALID`, with the check name and its counts. The
