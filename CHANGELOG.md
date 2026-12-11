@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- `docks-kit plan stats [--since <date>] [--until <date>] [--issue <n>]...` reports the review loops of the plan
+  issues in the current repository and writes nothing. It counts only plans whose timeline passes the trust read of
+  `land-check`, and lists each other plan with the reason. For plan loops and code loops apart, it prints the rounds to
+  the first decision and all rounds with re-entries, the outcome of each loop, and how often each round signal occurs.
+  It reports the reason for a round as `unknown`, and tokens and duration as missing, because no record holds them.
+
 ### Fixed
 
 - `docks-kit update` no longer chains a full sync in a plugin-only omp profile just because a different profile ran
