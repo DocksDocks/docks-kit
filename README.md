@@ -40,7 +40,7 @@ Invoke-WebRequest.
 
 ```text
 docks-kit sync [--dry-run]                      deploy the omp SoT to this machine
-docks-kit update [--no-sync]                    self-update the kit (autodetects checkout vs global install), then sync
+docks-kit update [--no-sync]                    self-update the kit (autodetects checkout vs global install), then sync a full install
 docks-kit --fast                                toggle omp fast mode for OpenAI/Codex models, then exit
 docks-kit --ultrafast                           toggle omp ultrafast mode for OpenAI/Codex models, then exit
 docks-kit toolchain [check|ensure <tool>|outdated]  verified-version floors for external tools

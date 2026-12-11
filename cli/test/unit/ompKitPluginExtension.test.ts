@@ -1831,7 +1831,7 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
     const launcher = join(bin, "docks-kit");
     writeFileSync(
       launcher,
-      `#!/bin/sh\nwhile [ ! -e '${answer}' ]; do sleep 0.05; done\nprintf '%s\\n' '1.2.9'\n`,
+      `#!/bin/sh\nwhile [ -d '${bin}' ] && [ ! -e '${answer}' ]; do sleep 0.05; done\nprintf '%s\\n' '1.2.9'\n`,
     );
     chmodSync(launcher, 0o755);
     vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);

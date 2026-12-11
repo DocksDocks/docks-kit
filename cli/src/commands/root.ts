@@ -53,7 +53,7 @@ const SUMMARY: ReadonlyArray<string> = [
   "docks-kit — portable AI coding agent config kit",
   "",
   "  docks-kit sync [--dry-run]                deploy the SoT to this machine",
-  "  docks-kit update [--no-sync]              self-update the kit, then sync",
+  "  docks-kit update [--no-sync]              self-update the kit, then sync a full install",
   "  docks-kit toolchain [check|ensure|outdated] verified-version floors",
   "  docks-kit docs [topic]                     self-documentation",
   `  ${`docks-kit --${FAST} | --${ULTRAFAST}`.padEnd(42)}toggle omp fast or ultrafast mode for OpenAI/Codex models`,
