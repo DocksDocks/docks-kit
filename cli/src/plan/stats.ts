@@ -480,6 +480,8 @@ function distribution(label: string, counts: Array<number>): string {
 
 function cohortLine(name: string, loops: ReadonlyArray<Loop>): string {
   const completed = loops.filter((loop) => loop.segments[0].decided);
+  const completeHistories = completed.filter((loop) => loop.segments.at(-1)?.decided === true);
+  const unfinishedReentries = completed.filter((loop) => loop.segments.at(-1)?.decided === false);
   const rounds = [
     distribution(
       "rounds to the first decision",
@@ -487,7 +489,7 @@ function cohortLine(name: string, loops: ReadonlyArray<Loop>): string {
     ),
     distribution(
       "all rounds including re-entries",
-      completed.map((loop) => loop.rounds.length),
+      completeHistories.map((loop) => loop.rounds.length),
     ),
   ].join("; ");
   const undecided = (["open", "blocked", "retired", "incomplete"] as const).map((outcome) => {
@@ -506,6 +508,11 @@ function cohortLine(name: string, loops: ReadonlyArray<Loop>): string {
     `cohort ${name}: loops ${loops.length}`,
     `completed ${completed.length}`,
     `${rounds} (completed loops only; excludes ${plural(loops.length - completed.length, "undecided loop")}: ${undecided.join(", ")})`,
+    ...(unfinishedReentries.length === 0
+      ? []
+      : [
+          `unfinished re-entry histories ${unfinishedReentries.length} [${unfinishedReentries.map((loop) => `#${loop.issue} >=${loop.rounds.length}`).join(", ")}]; all-rounds sample ${completeHistories.length}`,
+        ]),
     `re-entries ${plural(reentries.length, "segment")}, ${plural(reentryRounds, "round")}`,
     `rounds with signal: ${signals.join(", ")}`,
     `tokens missing, duration missing (coverage 0 of ${plural(total, "round")})`,
