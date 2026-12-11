@@ -131,6 +131,17 @@ interface Selection {
   readonly limited: boolean;
 }
 
+const SIGNALS: Readonly<Record<ReviewKind, ReadonlyArray<Signal>>> = {
+  plan: ["repaired-previous", "re-entry"],
+  code: [
+    "base-tip-changed",
+    "base-tip-unknown",
+    "same-head",
+    "plan-pass-newer",
+    "repaired-previous",
+    "re-entry",
+  ],
+};
 const DAY_MS = 86_400_000;
 const KINDS: ReadonlyArray<ReviewKind> = ["plan", "code"];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -290,6 +301,7 @@ function planRecords(comments: ReadonlyArray<IssueComment>): Records {
   const responses: Array<Response> = [];
   const decisions: Array<Decision> = [];
   const latestByNumber = new Map<number, Round>();
+  const latestOfKind = new Map<string, Round>();
   let latestCode: Round | undefined;
   comments.forEach((comment, position) => {
     const review = parseReviewComment(comment.body);
@@ -305,11 +317,17 @@ function planRecords(comments: ReadonlyArray<IssueComment>): Records {
       };
       rounds.push(round);
       latestByNumber.set(round.number, round);
+      latestOfKind.set(`${round.kind} ${round.number}`, round);
       if (round.kind === "code") latestCode = round;
     }
     const text = responseText(comment.body, review !== undefined);
     const heading = text === undefined ? undefined : responseRound(text);
-    const owner = heading === undefined ? undefined : latestByNumber.get(Number(heading));
+    const owner =
+      heading === undefined
+        ? undefined
+        : review === undefined
+          ? latestByNumber.get(Number(heading))
+          : latestOfKind.get(`${review.kind} ${heading}`);
     let response: Response | undefined;
     if (text !== undefined && owner !== undefined) {
       response = { kind: owner.kind, round: owner.number, position, lines: text.split(/\r?\n/) };
@@ -358,10 +376,12 @@ function signalsOf(
 ): Array<Signal> {
   const signals: Array<Signal> = [];
   if (previous !== undefined) {
-    if (round.head === undefined || previous.head === undefined) signals.push("base-tip-unknown");
-    else {
-      if (round.head.baseTip !== previous.head.baseTip) signals.push("base-tip-changed");
-      if (round.head.head === previous.head.head) signals.push("same-head");
+    if (round.kind === "code") {
+      if (round.head === undefined || previous.head === undefined) signals.push("base-tip-unknown");
+      else {
+        if (round.head.baseTip !== previous.head.baseTip) signals.push("base-tip-changed");
+        if (round.head.head === previous.head.head) signals.push("same-head");
+      }
     }
     if (
       round.kind === "code" &&
@@ -452,15 +472,24 @@ const versionText = (version: number): string => (version > 0 ? `v${version}` : 
 const cohortName = (loop: Loop): string =>
   `${loop.kind} ${versionText(loop.version)} ${loop.mode} ${loop.repository}`;
 
+function distribution(label: string, counts: Array<number>): string {
+  if (counts.length === 0) return `${label} missing`;
+  counts.sort((a, b) => a - b);
+  return `${label} median ${nearestRank(counts, 0.5)}, p90 ${nearestRank(counts, 0.9)}, max ${counts.at(-1)}`;
+}
+
 function cohortLine(name: string, loops: ReadonlyArray<Loop>): string {
-  const completed = loops
-    .filter((loop) => loop.segments[0].decided)
-    .map((loop) => loop.segments[0].rounds)
-    .sort((a, b) => a - b);
-  const rounds =
-    completed.length === 0
-      ? "rounds of completed loops missing"
-      : `rounds of completed loops median ${nearestRank(completed, 0.5)}, p90 ${nearestRank(completed, 0.9)}, max ${completed.at(-1)}`;
+  const completed = loops.filter((loop) => loop.segments[0].decided);
+  const rounds = [
+    distribution(
+      "rounds to the first decision",
+      completed.map((loop) => loop.segments[0].rounds),
+    ),
+    distribution(
+      "all rounds including re-entries",
+      completed.map((loop) => loop.rounds.length),
+    ),
+  ].join("; ");
   const undecided = (["open", "blocked", "retired", "incomplete"] as const).map((outcome) => {
     const matched = loops.filter((loop) => loop.outcome === outcome);
     const list = matched.map((loop) => `#${loop.issue} >=${loop.segments[0].rounds}`).join(", ");
@@ -469,11 +498,16 @@ function cohortLine(name: string, loops: ReadonlyArray<Loop>): string {
   const reentries = loops.flatMap((loop) => loop.segments.slice(1));
   const reentryRounds = reentries.reduce((sum, segment) => sum + segment.rounds, 0);
   const total = loops.reduce((sum, loop) => sum + loop.rounds.length, 0);
+  const signals = SIGNALS[loops[0].kind].map(
+    (signal) =>
+      `${signal} ${loops.flatMap((loop) => loop.rounds).filter((detail) => detail.signals.includes(signal)).length}`,
+  );
   return [
     `cohort ${name}: loops ${loops.length}`,
     `completed ${completed.length}`,
-    `${rounds} (excludes ${plural(loops.length - completed.length, "undecided loop")}: ${undecided.join(", ")})`,
+    `${rounds} (completed loops only; excludes ${plural(loops.length - completed.length, "undecided loop")}: ${undecided.join(", ")})`,
     `re-entries ${plural(reentries.length, "segment")}, ${plural(reentryRounds, "round")}`,
+    `rounds with signal: ${signals.join(", ")}`,
     `tokens missing, duration missing (coverage 0 of ${plural(total, "round")})`,
   ].join("; ");
 }

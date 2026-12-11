@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { TIMELINE_TRUST_QUERY } from "../../../src/plan/timelineTrust";
 import {
   body,
   expectSuccess,
@@ -14,8 +15,6 @@ const OWNER = "DocksDocks";
 const NAME = "fixture";
 const NWO = `${OWNER}/${NAME}`;
 const AGENT = "plan-agent";
-const TIMELINE_QUERY =
-  "query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { url assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { fullDatabaseId author { login } createdAt lastEditedAt body } ... on CommentDeletedEvent { createdAt } ... on AssignedEvent { createdAt } ... on UnassignedEvent { createdAt } } } } } }";
 const START = Date.parse("2026-08-21T00:00:00Z");
 const MINUTE = 60_000;
 const HEAD_1 = "a1".repeat(20);
@@ -44,7 +43,7 @@ const timelineRead = (number: number): Array<string> => [
   "-F",
   `n=${number}`,
   "-f",
-  `query=${TIMELINE_QUERY}`,
+  `query=${TIMELINE_TRUST_QUERY}`,
 ];
 
 const time = (minutes: number, start = START): string =>
@@ -249,6 +248,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
       );
       const loops = result.stdout.split("\n").filter((line) => line.startsWith("loop #"));
       expect(loops).toStrictEqual([`loop #${trusted} plan: passed; cohort v5 full; segments 2`]);
+      expect(result.stdout).not.toMatch(/^round #/m);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -285,10 +285,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
       const result = context.run("stats");
       expectSuccess(result, "stats");
       expect(result.stdout).toContain(
-        `cohort plan v5 full ${NWO}: loops 3; completed 2; rounds of completed loops median 1, p90 3, max 3 (excludes 1 undecided loop: open 0, blocked 0, retired 1 [#${retired} >=1], incomplete 0);`,
+        `cohort plan v5 full ${NWO}: loops 3; completed 2; rounds to the first decision median 1, p90 3, max 3; all rounds including re-entries median 1, p90 3, max 3 (completed loops only; excludes 1 undecided loop: open 0, blocked 0, retired 1 [#${retired} >=1], incomplete 0);`,
       );
       expect(result.stdout).toContain(
-        `cohort code v5 full ${NWO}: loops 2; completed 1; rounds of completed loops median 2, p90 2, max 2 (excludes 1 undecided loop: open 0, blocked 1 [#${blocked} >=5], retired 0, incomplete 0);`,
+        `cohort code v5 full ${NWO}: loops 2; completed 1; rounds to the first decision median 2, p90 2, max 2; all rounds including re-entries median 2, p90 2, max 2 (completed loops only; excludes 1 undecided loop: open 0, blocked 1 [#${blocked} >=5], retired 0, incomplete 0);`,
       );
       expect(result.stdout).toContain(
         `loop #${blocked} code: blocked; cohort v5 full; segments 5 (lower bound)\n`,
@@ -333,9 +333,50 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
       expect(roundLine(first.stdout, `round #${plan} code 4 panel:`)).toContain(
         "segment 2; signals same-head, plan-pass-newer, re-entry;",
       );
-      expect(roundLine(first.stdout, `round #${plan} plan 24 delta:`)).toContain("re-entry");
+      expect(roundLine(first.stdout, `round #${plan} plan 24 delta:`)).toContain(
+        "segment 2; signals re-entry;",
+      );
+      expect(first.stdout).toContain(
+        `cohort plan v5 full ${NWO}: loops 1; completed 1; rounds to the first decision median 23, p90 23, max 23; all rounds including re-entries median 24, p90 24, max 24 (`,
+      );
+      expect(first.stdout).toContain(
+        "; rounds with signal: repaired-previous 22, re-entry 1; tokens missing",
+      );
+      expect(first.stdout).toContain(
+        "; rounds with signal: base-tip-changed 0, base-tip-unknown 0, same-head 1, plan-pass-newer 1, repaired-previous 2, re-entry 1; tokens missing",
+      );
+      expect(first.stdout).not.toMatch(/^round #\d+ plan .*(?:base-tip|same-head)/m);
       expect(second.stdout).toBe(first.stdout);
       expect(context.writes()).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "gives a response inside a plan round comment to the plan round of its number, not to a later code round",
+    () => {
+      const context = planCliContext();
+      const plan = context.stubPlan(body("in-flight"));
+      record(context, [
+        timeline(
+          plan,
+          comments([
+            ...planLoop(2).slice(0, 2),
+            planPass(2),
+            codeRound(1, HEAD_1, BASE_1),
+            embedded(codeRound(2, HEAD_2, BASE_1), response(1, { repaired: ["A fix."] })),
+            embedded(planRound(3), response(2, { repaired: ["Finding 1: a plan fix."] })),
+          ]),
+        ),
+      ]);
+      const result = context.run("stats", "--issue", String(plan));
+      expectSuccess(result, "stats");
+      expect(roundLine(result.stdout, `round #${plan} plan 3 delta:`)).toContain(
+        "segment 2; signals repaired-previous, re-entry;",
+      );
+      expect(roundLine(result.stdout, `round #${plan} code 2 full:`)).toContain(
+        "; models missing;",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
