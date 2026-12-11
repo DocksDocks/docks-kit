@@ -285,7 +285,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
       const result = context.run("stats");
       expectSuccess(result, "stats");
       expect(result.stdout).toContain(
-        `cohort plan v5 full ${NWO}: loops 3; completed 2; rounds to the first decision median 1, p90 3, max 3; all rounds including re-entries median 1, p90 3, max 3 (completed loops only; excludes 1 undecided loop: open 0, blocked 0, retired 1 [#${retired} >=1], incomplete 0);`,
+        `cohort plan v5 full ${NWO}: loops 3; completed 2; rounds to the first decision median 2, p90 3, max 3; all rounds including re-entries median 2, p90 3, max 3 (completed loops only; excludes 1 undecided loop: open 0, blocked 0, retired 1 [#${retired} >=1], incomplete 0);`,
       );
       expect(result.stdout).toContain(
         `cohort code v5 full ${NWO}: loops 2; completed 1; rounds to the first decision median 2, p90 2, max 2; all rounds including re-entries median 2, p90 2, max 2 (completed loops only; excludes 1 undecided loop: open 0, blocked 1 [#${blocked} >=5], retired 0, incomplete 0);`,
@@ -296,6 +296,45 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
       expect(result.stdout).toContain(
         `loop #${retired} plan: retired; cohort v5 full; segments 1 (lower bound)\n`,
       );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reports a landing receipt on an open plan without claiming it merged",
+    () => {
+      const context = planCliContext();
+      const plan = context.stubPlan();
+      record(context, [
+        timeline(
+          plan,
+          comments([codeRound(1, HEAD_1, BASE_1), response(1, { decision: landing(HEAD_1) })]),
+        ),
+      ]);
+
+      const result = context.run("stats", "--issue", String(plan));
+      expectSuccess(result, "stats landing receipt");
+      expect(result.stdout).toContain(`loop #${plan} code: landing recorded;`);
+      expect(result.stdout).not.toContain(`loop #${plan} code: landed;`);
+      expect(result.stdout).toContain("rounds to the first decision median 1, p90 1, max 1");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "uses the midpoint median and retains nearest-rank p90 for an even cohort",
+    () => {
+      const context = planCliContext();
+      const [short, long] = [context.stubPlan(), context.stubPlan()];
+      record(context, [
+        timeline(short, comments(planLoop(1))),
+        timeline(long, comments(planLoop(9))),
+      ]);
+
+      const result = context.run("stats", "--issue", String(short), "--issue", String(long));
+      expectSuccess(result, "stats even cohort");
+      expect(result.stdout).toContain("rounds to the first decision median 5, p90 9, max 9");
+      expect(result.stdout).toContain("all rounds including re-entries median 5, p90 9, max 9");
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -353,7 +392,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
         `loop #${plan} plan: passed; cohort v5 full; segments 23 + 1\n`,
       );
       expect(first.stdout).toContain(
-        `loop #${plan} code: landed; cohort v5 panel; segments 3 + 1\n`,
+        `loop #${plan} code: landing recorded; cohort v5 panel; segments 3 + 1\n`,
       );
       expect(roundLine(first.stdout, `round #${plan} code 4 panel:`)).toContain(
         "segment 2; signals same-head, plan-pass-newer, re-entry;",

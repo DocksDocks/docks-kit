@@ -34,8 +34,8 @@ export interface PlanListing {
 
 type RoundMode = "full" | "delta" | "panel";
 type CohortMode = RoundMode | "no-round-1";
-type Outcome = "passed" | "landed" | "open" | "blocked" | "retired" | "incomplete";
-type Undecided = Exclude<Outcome, "passed" | "landed">;
+type Outcome = "passed" | "landing recorded" | "open" | "blocked" | "retired" | "incomplete";
+type Undecided = Exclude<Outcome, "passed" | "landing recorded">;
 type Signal =
   | "base-tip-changed"
   | "base-tip-unknown"
@@ -452,7 +452,7 @@ function planLoops(
         outcome: segments[0].decided
           ? kind === "plan"
             ? "passed"
-            : "landed"
+            : "landing recorded"
           : undecidedOutcome(plan),
         segments,
         firstAt: Date.parse(rounds[0].createdAt),
@@ -465,6 +465,9 @@ function planLoops(
 const nearestRank = (sorted: ReadonlyArray<number>, rank: number): number =>
   sorted[Math.ceil(rank * sorted.length) - 1];
 
+const median = (sorted: ReadonlyArray<number>): number =>
+  (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
+
 const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 const versionText = (version: number): string => (version > 0 ? `v${version}` : "unmarked");
@@ -475,7 +478,7 @@ const cohortName = (loop: Loop): string =>
 function distribution(label: string, counts: Array<number>): string {
   if (counts.length === 0) return `${label} missing`;
   counts.sort((a, b) => a - b);
-  return `${label} median ${nearestRank(counts, 0.5)}, p90 ${nearestRank(counts, 0.9)}, max ${counts.at(-1)}`;
+  return `${label} median ${median(counts)}, p90 ${nearestRank(counts, 0.9)}, max ${counts.at(-1)}`;
 }
 
 function cohortLine(name: string, loops: ReadonlyArray<Loop>): string {
