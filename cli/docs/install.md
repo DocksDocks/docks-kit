@@ -123,13 +123,18 @@ upstream, runs `git pull --ff-only`, and runs
 update runs `bun add -g --no-cache docks-kit@latest` or
 `npm install -g --prefer-online docks-kit@latest`.
 
-The update chains a sync only when `~/.docks-kit/omp-plugin/package.json`
-exists. Every full sync writes that file. The chained sync runs also when the
-kit is already current, so it repairs drift of the deployed files and of the
-kit plugin link. Without that file, as after a plugin-only install, the update
-changes only the CLI and prints the two next commands:
-`omp plugin upgrade docks-kit-omp` for the plugin, and `docks-kit sync` for
-the full kit.
+The update chains a sync only for the active omp target recorded by a full
+sync. Another profile under the same home does not count. The chained sync
+runs even when the kit is already current, to repair drift. Without a record,
+the update changes only the CLI and prints both next commands:
+`omp plugin upgrade docks-kit-omp` for the plugin and `docks-kit sync` for
+the full kit. Existing full-sync users must run `docks-kit sync` once for each
+target they want to keep syncing on update; the old shared plugin folder does
+not show which targets opted in. A dry run does not record a target.
+
+When upgrading **from 0.35.0** with mixed profiles under one home, use
+`docks-kit update --no-sync`. The installed old CLI still decides whether to
+chain sync on that first update.
 
 Every `docks-kit sync` except `--dry-run` also warns when the checkout is
 behind its upstream, and, from a checkout, when the `docks-kit` on `PATH` is

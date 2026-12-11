@@ -8,13 +8,14 @@ import {
   packageUpdateResult,
   resolveGlobalPackageHome,
   samePackageHome,
-  updateCheckout,
-  updatePackage,
+  updateCheckout as checkoutUpdate,
+  updatePackage as packageUpdate,
 } from "../../src/commands/update";
 import {
   HostArgumentRefused,
   HostProcess,
   liveHostProcess,
+  p,
   type ProcessOptions,
   type ProcessResult,
 } from "../../src/engine-native/exec";
@@ -31,6 +32,12 @@ import {
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+const updateCheckout = (home: string, skipSync: boolean) =>
+  checkoutUpdate(home, skipSync).pipe(Effect.provide(BunServices.layer));
+
+const updatePackage = (home: string, skipSync: boolean) =>
+  packageUpdate(home, skipSync).pipe(Effect.provide(BunServices.layer));
 
 const spawnCalls: Array<{
   command: string;
@@ -337,7 +344,20 @@ const useUserHome = (label: string, kitPlugin: KitPluginState): string => {
 };
 
 beforeEach(() => {
-  useUserHome("home", "manifest");
+  const home = useUserHome("home", "manifest");
+  for (const key of OMP_ENV_KEYS) vi.stubEnv(key, undefined);
+  const configRoot = p(home, ".omp");
+  const agentDir = p(configRoot, "agent");
+  mkdirSync(agentDir, { recursive: true });
+  writeFileSync(
+    join(agentDir, ".docks-kit-full-sync.json"),
+    JSON.stringify({
+      version: 1,
+      agentDir,
+      configRoot,
+      dataRoot: configRoot,
+    }),
+  );
 });
 
 /** A Bun global install whose package.json declares `bin`, with the named files present. */
@@ -561,14 +581,54 @@ const ompInventoryProcess = (inventoryExitCode: number): Layer.Layer<HostProcess
 
 describe("plugin-only update route", () => {
   it.each(["checkout", "package"] as const)(
-    "plugin-only: chains the sync for a %s update when the kit plugin folder holds package.json",
+    "chains sync for a %s update when the active target has a receipt",
     async (route) => {
-      useUserHome("full", "manifest");
       const logs = captureLog();
       const calls: Array<RecordedSpawn> = [];
       await runRoute(route, false, calls);
       expect(chainsSync(calls)).toBe(true);
       expect(logs.join("\n")).not.toContain("omp plugin upgrade docks-kit-omp");
+    },
+  );
+
+  it.each(["checkout", "package"] as const)(
+    "leaves a plugin-only profile unchanged on a %s update despite a full-sync receipt elsewhere",
+    async (route) => {
+      vi.stubEnv("OMP_PROFILE", "plugin-only");
+      const calls: Array<RecordedSpawn> = [];
+      await runRoute(route, false, calls);
+      expect(chainsSync(calls)).toBe(false);
+
+      vi.stubEnv("OMP_PROFILE", "default");
+      await runRoute(route, true, calls);
+      expect(chainsSync(calls)).toBe(false);
+    },
+  );
+
+  it.each(["missing", "malformed", "wrong target"] as const)(
+    "does not trust a shared legacy manifest when the active receipt is %s",
+    async (state) => {
+      const home = useUserHome("custom", "manifest");
+      const agentDir = join(home, "custom-agent");
+      vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+      mkdirSync(agentDir);
+      const path = join(agentDir, ".docks-kit-full-sync.json");
+      if (state === "malformed") writeFileSync(path, "{");
+      if (state === "wrong target") {
+        const configRoot = p(home, ".omp");
+        writeFileSync(
+          path,
+          JSON.stringify({
+            version: 1,
+            agentDir: join(configRoot, "agent"),
+            configRoot,
+            dataRoot: configRoot,
+          }),
+        );
+      }
+      const calls: Array<RecordedSpawn> = [];
+      await runRoute("package", false, calls);
+      expect(chainsSync(calls)).toBe(false);
     },
   );
 
@@ -612,7 +672,8 @@ describe("plugin-only update route", () => {
     "plugin-only: chains the sync of a package update after a full sync $state",
     async ({ missingTool, inventoryExitCode }) => {
       const home = useUserHome("sync", "absent");
-      for (const key of OMP_ENV_KEYS) vi.stubEnv(key, undefined);
+      vi.stubEnv("PI_CONFIG_DIR", ".omp-custom");
+      vi.stubEnv("OMP_PROFILE", "full");
       await Effect.runPromise(
         Effect.flatMap(ompWriteFolders(), ompSync).pipe(
           Effect.provideService(EngineContext, fullSyncCtx(home, missingTool)),
@@ -625,6 +686,11 @@ describe("plugin-only update route", () => {
       const calls: Array<RecordedSpawn> = [];
       await runRoute("package", false, calls);
       expect(chainsSync(calls)).toBe(true);
+
+      vi.stubEnv("OMP_PROFILE", "plugin-only");
+      const otherCalls: Array<RecordedSpawn> = [];
+      await runRoute("package", false, otherCalls);
+      expect(chainsSync(otherCalls)).toBe(false);
     },
   );
 });
