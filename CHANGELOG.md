@@ -4,7 +4,7 @@
 
 ### Changed
 
-- The plan contract (`plan-manager/references/plan-contract.md`) shrinks from 186,773 to 98,480 characters, and a test
+- The plan contract (`plan-manager/references/plan-contract.md`) shrinks from 186,773 to 98,630 characters, and a test
   keeps it at or under 100,000. It drops the guidance for contract v3 and v4 plans, for records that earlier contract
   versions wrote, and for Plan pass item 3 filings, which no current pass writes. It also drops history, evidence, and
   rationale, and replaces repeated rules with pointers to the section that states them. Every gate, stop, record
