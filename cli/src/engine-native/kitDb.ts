@@ -22,6 +22,37 @@ CREATE TABLE cache_entry (
   fetched_at INTEGER NOT NULL,
   payload TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;`,
+  `CREATE TABLE telemetry_setting (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled_since INTEGER,
+  changed_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE review_dispatch (
+  dispatch_key TEXT PRIMARY KEY CHECK (trim(dispatch_key) <> ''),
+  recorded_at INTEGER NOT NULL,
+  repository TEXT NOT NULL,
+  plan INTEGER NOT NULL CHECK (plan > 0),
+  phase TEXT NOT NULL CHECK (phase IN ('plan','code')),
+  round INTEGER NOT NULL CHECK (round > 0),
+  lens TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  models TEXT NOT NULL,
+  intended_route TEXT,
+  fallback_routes TEXT,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL CHECK (ended_at >= started_at),
+  duration_ms INTEGER NOT NULL CHECK (duration_ms = ended_at - started_at),
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cache_read_tokens INTEGER,
+  cache_write_tokens INTEGER,
+  total_tokens INTEGER,
+  cost REAL,
+  omp_version TEXT,
+  kit_version TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX review_dispatch_round ON review_dispatch (repository, plan, phase, round);`,
 ];
 
 const KIT_DB_SCHEMA_VERSION: number = MIGRATIONS.length;
@@ -39,7 +70,7 @@ class KitDbFailed extends Schema.TaggedError<KitDbFailed, { readonly brand: uniq
   },
 ) {}
 
-const sqlite = <A>(run: () => A) =>
+export const sqlite = <A>(run: () => A) =>
   Effect.try({
     try: run,
     catch: (cause) => new KitDbFailed({ message: errorMessage(cause), cause }),
@@ -155,6 +186,25 @@ export const withKitDb = Effect.fnUntraced(function* <A, E, R>(
         ),
       );
     },
+  );
+});
+
+export const probeKitDb = Effect.fnUntraced(function* <A>(
+  home: string,
+  minimumVersion: number,
+  read: (db: DatabaseSync) => A,
+) {
+  const file = kitDbFile(home);
+  if (!(yield* pathExists(file))) return undefined;
+  return yield* Effect.acquireUseRelease(
+    sqlite(() => new DatabaseSync(file, { readOnly: true })),
+    (db) =>
+      Effect.gen(function* () {
+        const version = yield* userVersion(db);
+        if (version > KIT_DB_SCHEMA_VERSION) return yield* tooNew(version);
+        return version < minimumVersion ? undefined : yield* sqlite(() => read(db));
+      }),
+    (db) => sqlite(() => db.close()).pipe(Effect.ignore),
   );
 });
 

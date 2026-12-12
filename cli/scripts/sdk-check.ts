@@ -8,7 +8,7 @@
  * 2. `bun install --frozen-lockfile --cwd cli/sdk-check` installs the locked SDK.
  * 3. The check package declares `@oh-my-pi/omptype` and `@oh-my-pi/pi-ai`, which
  *    `tool-schemas.ts` imports, at the versions that the installed SDK requires.
- * 4. `bun check --no-script -b -p cli/sdk-check` type-checks the three adapters and the witness,
+ * 4. `bun check --no-script -b -p cli/sdk-check` type-checks the four adapters and the witness,
  *    which assigns each default export to `ExtensionFactory` and binds the event fields that the
  *    adapters read, and the approval check of step 6.
  * 5. `cli/sdk-check/tool-schemas.ts` prints the label, the description, and the wire schema of each
@@ -113,7 +113,7 @@ export function sdkCheck(checkout: string): boolean {
   const types = bun(["check", "--no-script", "-b", "-p", checkPackage]);
   const typesOk = report(
     types.ok,
-    `type check of the three adapters and the witness against ${SDK} ${String(fields(sdkManifest).version)}`,
+    `type check of the four adapters and the witness against ${SDK} ${String(fields(sdkManifest).version)}`,
     types.output,
   );
 

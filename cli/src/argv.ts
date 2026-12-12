@@ -9,6 +9,7 @@ import { planCommand } from "./commands/plan";
 import { agentDocsCommand } from "./commands/agentDocs";
 import { skillCommand } from "./commands/skill";
 import { testsCommand } from "./commands/tests";
+import { telemetryCommand } from "./commands/telemetry";
 import { rootCommand, TIER_CONFLICT, TIER_FLAGS, TIER_WITH_WIZARD } from "./commands/root";
 import {
   buildSurfaces,
@@ -34,6 +35,7 @@ export const COMMANDS = [
   agentDocsCommand,
   skillCommand,
   testsCommand,
+  telemetryCommand,
 ] as const;
 
 const SURFACES: ArgvSurfaces = buildSurfaces(rootCommand, COMMANDS, GlobalFlag.BuiltIns);

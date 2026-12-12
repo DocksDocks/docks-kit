@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { Effect } from "effect";
+import { Effect, type FileSystem } from "effect";
 
 import { baseBlob, checkoutState } from "./checkout";
 import {
@@ -139,7 +139,7 @@ import {
   type WritablePlanIssue,
 } from "./types";
 
-type PlanServices = PlanProcess | PlanRepository | PlanFiles | PlanWaits;
+type PlanServices = PlanProcess | PlanRepository | PlanFiles | PlanWaits | FileSystem.FileSystem;
 
 const PLAN_LIST_ARGS =
   ',labels:["plan"],states:[OPEN,CLOSED],orderBy:{field:CREATED_AT,direction:DESC}';

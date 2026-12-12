@@ -1,5 +1,7 @@
 import { Clock, Effect, Schema } from "effect";
 
+import { engineHome } from "../engine-native/home";
+import { dispatchCosts, type DispatchCost } from "../engine-native/reviewTelemetry";
 import {
   connectionNodes,
   graphql,
@@ -69,12 +71,25 @@ interface PlanSource extends IssueSummary {
   readonly updatedAt: string;
 }
 
+interface RoundTelemetry {
+  readonly reasons: ReadonlyArray<string>;
+  readonly usage: { readonly tokens: number; readonly cost: number } | null;
+  readonly durationMs: number;
+}
+
 interface RoundDetail {
   readonly round: Round;
   readonly segment: number;
   readonly signals: ReadonlyArray<Signal>;
   readonly models: Models;
+  readonly telemetry: RoundTelemetry | undefined;
 }
+
+type DispatchIndex = ReadonlyMap<string, ReadonlyArray<DispatchCost>>;
+
+type TelemetryRead =
+  | { readonly kind: "read"; readonly index: DispatchIndex }
+  | { readonly kind: "failed"; readonly message: string };
 
 interface Loop {
   readonly issue: number;
@@ -289,6 +304,37 @@ function modelsOf(records: Records, round: Round): Models {
     : { kind: "recorded", lines };
 }
 
+const dispatchKey = (plan: number, kind: ReviewKind, round: number): string =>
+  `${plan} ${kind} ${round}`;
+
+function dispatchIndex(rows: ReadonlyArray<DispatchCost>): DispatchIndex {
+  const index = new Map<string, Array<DispatchCost>>();
+  for (const row of rows) {
+    const key = dispatchKey(row.plan, row.phase, row.round);
+    index.set(key, [...(index.get(key) ?? []), row]);
+  }
+  return index;
+}
+
+function roundTelemetry(rows: ReadonlyArray<DispatchCost> | undefined): RoundTelemetry | undefined {
+  if (rows === undefined || rows.length === 0) return undefined;
+  let usage: { tokens: number; cost: number } | null = { tokens: 0, cost: 0 };
+  for (const row of rows) {
+    if (row.total_tokens === null || row.cost === null) {
+      usage = null;
+      break;
+    }
+    usage.tokens += row.total_tokens;
+    usage.cost += row.cost;
+  }
+  return {
+    reasons: [...new Set(rows.map((row) => row.reason))],
+    usage,
+    durationMs:
+      Math.max(...rows.map((row) => row.ended_at)) - Math.min(...rows.map((row) => row.started_at)),
+  };
+}
+
 function undecidedOutcome(plan: PlanSource): Undecided {
   const status = statusFromIssue(plan);
   if (status === "retired" || status === "duplicate") return "retired";
@@ -300,6 +346,7 @@ function planLoops(
   plan: PlanSource,
   comments: ReadonlyArray<IssueComment>,
   repository: string,
+  dispatches: DispatchIndex,
 ): Array<Loop> {
   const records = planRecords(comments);
   return REVIEW_KINDS.flatMap((kind): Array<Loop> => {
@@ -310,6 +357,7 @@ function planLoops(
       segment: index[position],
       signals: signalsOf(round, rounds[position - 1], index[position], records),
       models: modelsOf(records, round),
+      telemetry: roundTelemetry(dispatches.get(dispatchKey(plan.number, kind, round.number))),
     }));
     const first = rounds.find((round) => round.number === 1);
     return [
@@ -351,6 +399,56 @@ function distribution(label: string, counts: Array<number>): string {
   return `${label} median ${median(counts)}, p90 ${nearestRank(counts, 0.9)}, max ${counts.at(-1)}`;
 }
 
+const seconds = (milliseconds: number): number => Math.round(milliseconds / 1000);
+
+const costText = (cost: number): string => cost.toFixed(4);
+
+const sumOf = (values: ReadonlyArray<number>): number =>
+  values.reduce((total, value) => total + value, 0);
+
+interface Coverage {
+  readonly rounds: string;
+  readonly durations: Array<number>;
+  readonly usages: Array<{ readonly tokens: number; readonly cost: number }>;
+}
+
+function coverage(rounds: ReadonlyArray<RoundDetail>): Coverage {
+  const covered = rounds.flatMap((detail) => (detail.telemetry ? [detail.telemetry] : []));
+  return {
+    rounds: plural(rounds.length, "round"),
+    durations: covered.map((entry) => seconds(entry.durationMs)),
+    usages: covered.flatMap((entry) => (entry.usage ? [entry.usage] : [])),
+  };
+}
+
+function cohortTelemetry(rounds: ReadonlyArray<RoundDetail>): Array<string> {
+  const { rounds: total, durations, usages } = coverage(rounds);
+  if (durations.length === 0) return [`tokens missing, duration missing (coverage 0 of ${total})`];
+  const tokens = usages.map((usage) => usage.tokens);
+  const reasons = new Map<string, number>();
+  for (const detail of rounds)
+    for (const reason of detail.telemetry?.reasons ?? ["unknown"])
+      reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+  return [
+    `reasons ${[...reasons].map(([reason, count]) => `${reason} ${count}`).join(", ")}`,
+    usages.length === 0
+      ? `tokens missing (coverage 0 of ${total})`
+      : `${distribution("tokens per round", [...tokens])}, total ${sumOf(tokens)}, cost ${costText(sumOf(usages.map((usage) => usage.cost)))} (coverage ${usages.length} of ${total})`,
+    `${distribution("duration seconds per round", [...durations])}, total ${sumOf(durations)} (coverage ${durations.length} of ${total})`,
+  ];
+}
+
+function telemetryLine(rounds: ReadonlyArray<RoundDetail>): string {
+  const { rounds: total, durations, usages } = coverage(rounds);
+  if (durations.length === 0)
+    return `telemetry: tokens missing, duration missing; coverage 0 of ${total}`;
+  const tokens =
+    usages.length === 0
+      ? `tokens missing (coverage 0 of ${total})`
+      : `tokens total ${sumOf(usages.map((usage) => usage.tokens))}, cost ${costText(sumOf(usages.map((usage) => usage.cost)))} (coverage ${usages.length} of ${total})`;
+  return `telemetry: ${tokens}; duration total ${sumOf(durations)}s (coverage ${durations.length} of ${total})`;
+}
+
 function cohortLine(name: string, loops: ReadonlyArray<Loop>): string {
   const completed = loops.filter((loop) => loop.segments[0].decided);
   const completeHistories = completed.filter((loop) => loop.segments.at(-1)?.decided === true);
@@ -372,7 +470,6 @@ function cohortLine(name: string, loops: ReadonlyArray<Loop>): string {
   });
   const reentries = loops.flatMap((loop) => loop.segments.slice(1));
   const reentryRounds = reentries.reduce((sum, segment) => sum + segment.rounds, 0);
-  const total = loops.reduce((sum, loop) => sum + loop.rounds.length, 0);
   const signals = SIGNALS[loops[0].kind].map(
     (signal) =>
       `${signal} ${loops.flatMap((loop) => loop.rounds).filter((detail) => detail.signals.includes(signal)).length}`,
@@ -388,7 +485,7 @@ function cohortLine(name: string, loops: ReadonlyArray<Loop>): string {
         ]),
     `re-entries ${plural(reentries.length, "segment")}, ${plural(reentryRounds, "round")}`,
     `rounds with signal: ${signals.join(", ")}`,
-    `tokens missing, duration missing (coverage 0 of ${plural(total, "round")})`,
+    ...cohortTelemetry(loops.flatMap((loop) => loop.rounds)),
   ].join("; ");
 }
 
@@ -404,13 +501,16 @@ function loopLine(loop: Loop): string {
 
 function roundLine(loop: Loop, detail: RoundDetail): string {
   const models = detail.models.kind === "missing" ? "missing" : detail.models.lines.join(" | ");
+  const telemetry = detail.telemetry;
   return [
     `round #${loop.issue} ${loop.kind} ${detail.round.number} ${detail.round.mode}: segment ${detail.segment + 1}`,
     `signals ${detail.signals.length === 0 ? "none" : detail.signals.join(", ")}`,
-    "reason unknown",
+    `reason ${telemetry === undefined ? "unknown" : telemetry.reasons.join(", ")}`,
     `models ${models}`,
-    "tokens missing",
-    "duration missing",
+    telemetry?.usage
+      ? `tokens ${telemetry.usage.tokens}, cost ${costText(telemetry.usage.cost)}`
+      : "tokens missing",
+    telemetry === undefined ? "duration missing" : `duration ${seconds(telemetry.durationMs)}s`,
   ].join("; ");
 }
 
@@ -432,6 +532,7 @@ function report(
   results: ReadonlyArray<PlanResult>,
   skipped: number,
   now: number,
+  telemetry: TelemetryRead,
 ): Array<string> {
   const { window } = options;
   const untrusted = results.flatMap((result) => (result.kind === "untrusted" ? [result] : []));
@@ -449,7 +550,6 @@ function report(
     const name = cohortName(loop);
     cohorts.set(name, [...(cohorts.get(name) ?? []), loop]);
   }
-  const total = loops.reduce((sum, loop) => sum + loop.rounds.length, 0);
   const lines = [
     `plan stats: ${selection.repository.nameWithOwner}`,
     windowLine(window, now),
@@ -462,9 +562,8 @@ function report(
   for (const result of untrusted)
     lines.push(`untrusted #${result.issue}: ${result.trust.failure}: ${result.trust.message}`);
   for (const [name, members] of cohorts) lines.push(cohortLine(name, members));
-  lines.push(
-    `telemetry: tokens missing, duration missing; coverage 0 of ${plural(total, "round")}`,
-  );
+  if (telemetry.kind === "failed") lines.push(`telemetry: kit.db not read: ${telemetry.message}`);
+  lines.push(telemetryLine(loops.flatMap((loop) => loop.rounds)));
   for (const loop of loops) lines.push(loopLine(loop));
   if (options.issues.length > 0)
     for (const loop of loops) for (const detail of loop.rounds) lines.push(roundLine(loop, detail));
@@ -486,6 +585,17 @@ export const planStats = Effect.fn("plan.stats")(function* (
         Date.parse(plan.createdAt) < window.end && Date.parse(plan.updatedAt) >= window.start,
     )
     .sort((a, b) => a.number - b.number);
+  const { host, owner, name } = selection.repository;
+  const telemetry: TelemetryRead = yield* dispatchCosts(
+    engineHome(),
+    `${host}/${owner}/${name}`,
+  ).pipe(
+    Effect.map((rows): TelemetryRead => ({ kind: "read", index: dispatchIndex(rows) })),
+    Effect.catch((error) =>
+      Effect.succeed<TelemetryRead>({ kind: "failed", message: error.message }),
+    ),
+  );
+  const dispatches = telemetry.kind === "read" ? telemetry.index : new Map();
   const results: Array<PlanResult> = [];
   for (const plan of candidates) {
     const trust = yield* readTimelineTrust(
@@ -499,7 +609,7 @@ export const planStats = Effect.fn("plan.stats")(function* (
         : {
             kind: "trusted",
             issue: plan.number,
-            loops: planLoops(plan, trust.trusted, selection.repository.nameWithOwner),
+            loops: planLoops(plan, trust.trusted, selection.repository.nameWithOwner, dispatches),
           },
     );
   }
@@ -509,6 +619,7 @@ export const planStats = Effect.fn("plan.stats")(function* (
     results,
     selection.plans.length - candidates.length,
     now,
+    telemetry,
   ))
     yield* printLine(line);
 });

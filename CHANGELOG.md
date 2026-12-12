@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+- `docks-kit telemetry on|off|status` switches a local, opt-in record of the plan and code reviewer dispatches. It is
+  off by default, also for an npm install of the plugin, and while it is off nothing is stored. When on, the new
+  `review-telemetry` extension of the kit plugin stores one row per reviewer run in `~/.docks-kit/kit.db`: the plan,
+  phase, round, lens, and declared reason of the dispatch, the agent, the models that answered, the model route of the
+  spawn when omp shows it, the start, end, and duration, the token counts and cost, and the omp and docks-kit versions.
+  Nothing leaves the machine. `docks-kit docs flags` lists the columns. #507 asks for this record because no comment
+  states why a round ran or what it cost.
+- Only a dispatch that starts after `docks-kit telemetry on` gets a row: the extension reads the setting read-only at
+  the start of each reviewer run and tracks nothing while telemetry is off, and `telemetry record` stores a row only
+  when the dispatch started at or after the current `on`. Turning telemetry off and on again during a dispatch drops
+  its row. `status`, and `off` or `record` while telemetry is off, never create, migrate, or write `kit.db`.
+- The plan manager and yolo runs start each reviewer dispatch with a `Dispatch:` line that names the plan, phase,
+  round, lens, and one reason from a closed list: `first-round`, `repair-check`, `new-head`, `base-moved`, `re-entry`,
+  or `redispatch`. The reviewers treat the line as a record only; it changes no scope, mode, or rating.
+- `docks-kit plan stats` joins the stored rows to the rounds that it reads. A round with rows reports its declared
+  reasons, tokens, cost, and duration; each cohort adds a `reasons` count and the token and duration distributions,
+  each with its coverage (`coverage k of N rounds`). Rounds without a row keep `reason unknown` and `missing`, and the
+  output without rows does not change.
+
 ## 2026-12-12 - docks-kit 0.37.0: Review loops stop at a lower ceiling, and `plan follow-ups` lists the follow-up issues
 
 ### Added

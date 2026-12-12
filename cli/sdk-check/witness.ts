@@ -12,8 +12,11 @@
  * 3. `Same` (`typeEquality.ts`) rejects `any` on either side, so a field that turns into `any` fails.
  */
 import type {
+  AgentEndEvent,
   BashToolCallEvent,
   BashToolResultEvent,
+  BeforeAgentStartEvent,
+  BeforeSubagentSpawnEvent,
   EditToolResultEvent,
   ExtensionAPI,
   ExtensionContext,
@@ -27,10 +30,16 @@ import type {
 } from "@oh-my-pi/pi-coding-agent";
 import contextTreeNudge from "../../SoT/.omp/plugin/extensions/context-tree-nudge.ts";
 import hygiene from "../../SoT/.omp/plugin/extensions/hygiene.ts";
+import reviewTelemetry from "../../SoT/.omp/plugin/extensions/review-telemetry.ts";
 import verifyGate from "../../SoT/.omp/plugin/extensions/verify-gate.ts";
 import type { Holds, Same } from "./typeEquality.ts";
 
-export const factories: ReadonlyArray<ExtensionFactory> = [hygiene, verifyGate, contextTreeNudge];
+export const factories: ReadonlyArray<ExtensionFactory> = [
+  hygiene,
+  verifyGate,
+  contextTreeNudge,
+  reviewTelemetry,
+];
 
 type EditDetails = NonNullable<EditToolResultEvent["details"]>;
 type EditFileResult = NonNullable<EditDetails["perFileResults"]>[number];
@@ -80,4 +89,13 @@ export type ConsumedEventFields = [
   Holds<Same<EditFileResult["sourcePath"], string | undefined>>,
   Holds<Same<EditDetails["path"], string | undefined>>,
   Holds<Same<WriteToolCallEvent["input"]["path"], string>>,
+  Holds<Same<BeforeSubagentSpawnEvent["agent"], string>>,
+  Holds<Same<BeforeSubagentSpawnEvent["patterns"], string[]>>,
+  Holds<Same<BeforeAgentStartEvent["reason"], "prompt" | "revive">>,
+  Holds<Same<BeforeAgentStartEvent["prompt"], string>>,
+  Holds<Same<AgentEndEvent["willContinue"], boolean | undefined>>,
+  Holds<Same<ExtensionContext["agent"]["id"], string>>,
+  Holds<Same<ExtensionContext["agent"]["name"], string>>,
+  Holds<Same<ExtensionContext["agent"]["parentId"], string | undefined>>,
+  Holds<Same<ExtensionAPI["pi"]["VERSION"], string>>,
 ];

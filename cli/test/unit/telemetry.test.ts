@@ -1,0 +1,274 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { kitDbFile, MIGRATIONS } from "../../src/engine-native/kitDb";
+import { GENERATED_PACKAGE_VERSION } from "../../src/generated/sotPayload";
+import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
+import { childEnv } from "../lib/goldenResources";
+import { createV1Store, storeSchema } from "../lib/kitStore";
+import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
+
+const homes: Array<string> = [];
+
+afterEach(() => {
+  for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
+});
+
+function newHome(): string {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "telemetry-test-")));
+  homes.push(home);
+  return home;
+}
+
+function telemetry(home: string, args: ReadonlyArray<string>, input = "") {
+  return spawnSync(BUN_RUNTIME, [cliEntry(), "telemetry", ...args], {
+    cwd: home,
+    encoding: "utf8",
+    env: childEnv({ HOME: home, USERPROFILE: home }),
+    input,
+  });
+}
+
+const LATER = Date.now() + 3_600_000;
+
+const ROW = {
+  dispatchKey: "session-1",
+  repository: "github.com/DocksDocks/fixture",
+  plan: 7,
+  phase: "code",
+  round: 3,
+  lens: "correctness",
+  reason: "repair-check",
+  agent: "code-reviewer",
+  models: ["openai-codex/gpt-6.2-sol"],
+  intendedRoute: "openai-codex/gpt-6.2-sol:high",
+  fallbackRoutes: ["anthropic/claude-sonnet-5-5:high"],
+  startedAt: LATER,
+  endedAt: LATER + 60_000,
+  tokens: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40, total: 100 },
+  cost: 0.25,
+  ompVersion: "19.4.11",
+};
+
+type Row = Record<string, unknown>;
+
+const rowText = (changes: Row = {}): string => JSON.stringify({ ...ROW, ...changes });
+
+const startedNow = (): Row => {
+  const startedAt = Date.now();
+  return { startedAt, endedAt: startedAt + 1_000 };
+};
+
+function storedRows(home: string): Array<Row> {
+  const db = new DatabaseSync(kitDbFile(home), { readOnly: true });
+  try {
+    return db.prepare("SELECT * FROM review_dispatch ORDER BY dispatch_key").all();
+  } finally {
+    db.close();
+  }
+}
+
+function enabledSince(stdout: string, home: string, rows: number): string | undefined {
+  const [state = "", ...rest] = stdout.split("\n");
+  expect(rest).toStrictEqual([`database: ${kitDbFile(home)}`, `review dispatch rows: ${rows}`, ""]);
+  if (state === "telemetry: off") return undefined;
+  const since = /^telemetry: on since (\S+)$/.exec(state)?.[1];
+  expect(since, state).toBeDefined();
+  return since;
+}
+
+describe("docks-kit telemetry", () => {
+  it(
+    "is off by default without creating kit.db, and on keeps its start until off",
+    () => {
+      const home = newHome();
+      const status = telemetry(home, ["status"]);
+      expect(status.status, status.stderr).toBe(0);
+      expect(enabledSince(status.stdout, home, 0)).toBeUndefined();
+      expect(existsSync(kitDbFile(home))).toBe(false);
+
+      const before = Date.now();
+      const on = telemetry(home, ["on"]);
+      expect(on.status, on.stderr).toBe(0);
+      const since = Date.parse(enabledSince(on.stdout, home, 0) ?? "");
+      expect(since).toBeGreaterThanOrEqual(before);
+      expect(since).toBeLessThanOrEqual(Date.now());
+
+      const again = telemetry(home, ["on"]);
+      expect(enabledSince(again.stdout, home, 0)).toBe(new Date(since).toISOString());
+
+      const off = telemetry(home, ["off"]);
+      expect(off.status, off.stderr).toBe(0);
+      expect(enabledSince(off.stdout, home, 0)).toBeUndefined();
+
+      const unknown = telemetry(home, ["enable"]);
+      expect(unknown.status).toBe(2);
+      expect(unknown.stderr).toContain("Unknown telemetry action 'enable'");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "stores a dispatch that starts while telemetry is on, and nothing while it is off",
+    () => {
+      const home = newHome();
+      const before = telemetry(home, ["record"], rowText());
+      expect(before.status, before.stderr).toBe(0);
+      expect(existsSync(kitDbFile(home))).toBe(false);
+
+      telemetry(home, ["on"]);
+      const stored = telemetry(home, ["record"], rowText());
+      expect(stored.status, stored.stderr).toBe(0);
+      expect(storedRows(home)).toStrictEqual([
+        expect.objectContaining({
+          dispatch_key: "session-1",
+          repository: "github.com/DocksDocks/fixture",
+          plan: 7,
+          phase: "code",
+          round: 3,
+          lens: "correctness",
+          reason: "repair-check",
+          agent: "code-reviewer",
+          models: '["openai-codex/gpt-6.2-sol"]',
+          intended_route: "openai-codex/gpt-6.2-sol:high",
+          fallback_routes: '["anthropic/claude-sonnet-5-5:high"]',
+          started_at: LATER,
+          ended_at: LATER + 60_000,
+          duration_ms: 60_000,
+          input_tokens: 10,
+          output_tokens: 20,
+          cache_read_tokens: 30,
+          cache_write_tokens: 40,
+          total_tokens: 100,
+          cost: 0.25,
+          omp_version: "19.4.11",
+          kit_version: GENERATED_PACKAGE_VERSION,
+        }),
+      ]);
+
+      telemetry(home, ["off"]);
+      const after = telemetry(home, ["record"], rowText({ dispatchKey: "session-2" }));
+      expect(after.status, after.stderr).toBe(0);
+      expect(storedRows(home).map((row) => row["dispatch_key"])).toStrictEqual(["session-1"]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "stores nothing from a dispatch that started before telemetry was turned on",
+    () => {
+      const home = newHome();
+      const started = startedNow();
+      telemetry(home, ["on"]);
+      const record = telemetry(home, ["record"], rowText(started));
+      expect(record.status, record.stderr).toBe(0);
+      expect(storedRows(home)).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "stores nothing from a dispatch that started in an earlier enabled interval",
+    () => {
+      const home = newHome();
+      telemetry(home, ["on"]);
+      const started = startedNow();
+      telemetry(home, ["off"]);
+      telemetry(home, ["on"]);
+      const stale = telemetry(home, ["record"], rowText(started));
+      expect(stale.status, stale.stderr).toBe(0);
+      expect(storedRows(home)).toStrictEqual([]);
+
+      const current = telemetry(home, ["record"], rowText({ dispatchKey: "session-2" }));
+      expect(current.status, current.stderr).toBe(0);
+      expect(storedRows(home).map((row) => row["dispatch_key"])).toStrictEqual(["session-2"]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "leaves a v1 kit.db unmigrated on status, off, and a record while off, and migrates it on",
+    () => {
+      const home = newHome();
+      createV1Store(home);
+      const v1 = storeSchema(home);
+      expect(v1.version).toBe(1);
+
+      const status = telemetry(home, ["status"]);
+      expect(status.status, status.stderr).toBe(0);
+      expect(enabledSince(status.stdout, home, 0)).toBeUndefined();
+      expect(telemetry(home, ["record"], rowText()).status).toBe(0);
+      expect(telemetry(home, ["off"]).status).toBe(0);
+      expect(storeSchema(home)).toStrictEqual(v1);
+
+      expect(telemetry(home, ["on"]).status).toBe(0);
+      expect(storeSchema(home)).toStrictEqual({
+        version: MIGRATIONS.length,
+        tables: [...v1.tables, "review_dispatch", "telemetry_setting"],
+      });
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "keeps one row per dispatch: a later record of the same run updates it, another run of the session does not",
+    () => {
+      const home = newHome();
+      telemetry(home, ["on"]);
+      telemetry(home, ["record"], rowText());
+      const later = {
+        endedAt: LATER + 90_000,
+        tokens: { input: 11, output: 22, cacheRead: 33, cacheWrite: 44, total: 110 },
+        cost: 0.5,
+      };
+      expect(telemetry(home, ["record"], rowText(later)).status).toBe(0);
+      expect(
+        telemetry(
+          home,
+          ["record"],
+          rowText({ startedAt: LATER + 200_000, endedAt: LATER + 201_000 }),
+        ).status,
+      ).toBe(0);
+      expect(telemetry(home, ["record"], rowText({ endedAt: LATER + 70_000 })).status).toBe(0);
+
+      expect(storedRows(home)).toStrictEqual([
+        expect.objectContaining({
+          dispatch_key: "session-1",
+          started_at: LATER,
+          ended_at: LATER + 90_000,
+          duration_ms: 90_000,
+          total_tokens: 110,
+          cost: 0.5,
+        }),
+      ]);
+      expect(enabledSince(telemetry(home, ["status"]).stdout, home, 1)).toBeDefined();
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    ["a reason outside the closed list", rowText({ reason: "extra-pass" })],
+    ["a panel lens on a plan round", rowText({ phase: "plan", lens: "correctness" })],
+    ["an end before the start", rowText({ endedAt: LATER - 1 })],
+    ["a cost without tokens", rowText({ tokens: null })],
+    ["a negative token count", rowText({ tokens: { ...ROW.tokens, output: -1 } })],
+    ["a repository without a host", rowText({ repository: "DocksDocks/fixture" })],
+    ["a field that the row does not define", rowText({ prompt: "secret" })],
+    ["text that is not JSON", "Dispatch: github.com/DocksDocks/fixture#7"],
+  ])(
+    "refuses %s and stores nothing",
+    (_label, input) => {
+      const home = newHome();
+      telemetry(home, ["on"]);
+      const refused = telemetry(home, ["record"], input);
+      expect(refused.status).toBe(2);
+      expect(refused.stderr).toContain("telemetry record refused the row: ");
+      expect(storedRows(home)).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+});
