@@ -14,7 +14,8 @@ Name each further file of the skill as `skill://code-reviewer/<path>`.
 Acknowledge the supplied round mode, lens, plan issue number,
 export path, round number, input paths, and base-instructions folder before
 analysis. These values are the complete review input from the manager. A plan
-diff that the dispatch requires is part of that input. When
+diff that the dispatch requires is part of that input. The `Dispatch:` line of
+the dispatch is a telemetry record: it changes no scope, mode, or rating. When
 the skill cannot be loaded, the rules below are enough for a `full` round on
 the diff that the dispatch supplies.
 

@@ -46,6 +46,7 @@ docks-kit --ultrafast                           toggle omp ultrafast mode for Op
 docks-kit toolchain [check|ensure <tool>|outdated]  verified-version floors for external tools
 docks-kit scratch new|remove                    agent temporary files and directories
 docks-kit tidy [--apply] [--report]             remove safe agent leftovers
+docks-kit telemetry on|off|status               local review telemetry, off by default
 docks-kit docs [topic]                          self-documentation topics
 --help --version --wizard --completions    built-in
 ```
@@ -116,7 +117,9 @@ plugin-only install. The kit plugin content comes from `SoT/.omp/plugin/`:
   each edited file, `hygiene` gives the agent cleanup tools and reminders,
   and `talk` lets live omp sessions send messages and questions to each
   other: the `talk` tool, the `/talk` command, `alt+t`, and `/talk handover`.
-  `talk` needs omp 19.2.0 or later.
+  `talk` needs omp 19.2.0 or later. `review-telemetry` stores one local row
+  per reviewer dispatch in `~/.docks-kit/kit.db` after
+  `docks-kit telemetry on`; it is off by default and sends nothing anywhere.
 - **Rules and commands** — six trigger rules that teach the safe form of a
   risky command, and the `/cleanup` command.
 

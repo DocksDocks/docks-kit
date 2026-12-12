@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-12"
-  content_hash: "b01ab4058e4f7390eda6ce3b86755bd7842624ecd6706d306d99407328094db0"
+  content_hash: "0199c74c57a9e401d99b4125140fd992644d749140daf5d7660edd7c10a9a8e6"
 ---
 
 # Yolo
@@ -192,7 +192,9 @@ of the contract's Yolo runs table says.
 Use the contract's review loop with its Yolo runs ceiling. Dispatch the
 `plan-reviewer` and `code-reviewer` wrappers with fresh input in each round. If
 a wrapper is missing, dispatch a fresh read-only agent with the matching
-instructions. Post one comment per round through `docks-kit plan round-comment`,
+instructions. Start the task text of each reviewer dispatch, also each panel
+lens and each new dispatch, with the dispatch line of plan-manager phase 4.
+Post one comment per round through `docks-kit plan round-comment`,
 with the blocks of the round, its footer line, and the manager response to the
 previous round in the formats and
 the order that the contract's review loop item 2 and Code-review rounds give:

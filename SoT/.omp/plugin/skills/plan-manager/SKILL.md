@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-12"
-  content_hash: "ec512c4b51c1a323498b49374f8d3fb5eb497a093acbeadb795449d5d9c9149a"
+  content_hash: "c2d2c763e53e519ff346663b2bbafaf598fbf738b2aeb837cfbddeef741b953f"
 ---
 
 # Plan Manager
@@ -111,7 +111,26 @@ that it prints, and the round number; a `delta` round also gets its
 `delta.diff`, `previous.md`, and the rejection and repair record files of round
 k-1 that exist, which you write from your response to that round before the
 dispatch, as the contract's review loop says. A round without a plan diff
-reviews the whole export. Before the post, run the publication preflight of
+reviews the whole export.
+
+Start the task text of each reviewer dispatch with one dispatch line, also for
+each panel lens and for each new dispatch of a round:
+`Dispatch: <host>/<owner>/<repo>#<n> <plan|code> round <k> <lens>; reason <reason>`.
+`<lens>` is `full` or `delta` for a plan round, and `full`, `delta`,
+`correctness`, `spec-and-tests`, or `text-and-safety` for a code round.
+`<reason>` is the first of these that applies:
+
+- `redispatch`: the same round and lens again, after a failed, refused, or
+  `blocked` dispatch.
+- `first-round`: round 1 of the phase.
+- `re-entry`: the first round after a `Plan pass:` or `Landing:` record.
+- `repair-check`: a review of the repairs and rejections of the previous round.
+- `base-moved`: a code round because the default branch moved.
+- `new-head`: a code round on a new head for another cause.
+
+The line feeds `docks-kit telemetry` only; it changes no review.
+
+Before the post, run the publication preflight of
 `references/github-issue-publication.md` on the exact block and response
 files: when they disclose a credential or a sensitive finding, post nothing
 and follow its Ask boundaries. Then post with
@@ -283,7 +302,8 @@ with `--prev "$prev"` when `prev` is set. It fetches nothing. When it refuses,
 dispatch nothing. It prints the inputs folder with the full, focus, and delta
 patches, the plan copy, `previous.md`, and the plan diff `plan.diff`. Name the
 base-instructions folder in every dispatch, because the reviewer reads
-instruction files only from it. A `panel`
+instruction files only from it. Start every dispatch with the dispatch line of
+phase 4, with `code` and the lens of that reviewer. A `panel`
 round gives each lens its focus diff, and a `delta` round gives its reviewer
 the delta diff, `previous.md`, and the rejection and repair record files of
 the previous round that exist, instead of the full diff; write those files

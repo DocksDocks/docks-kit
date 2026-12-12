@@ -23,6 +23,7 @@
     "approval-check.ts",
     "../../SoT/.omp/plugin/extensions/hygiene.ts",
     "../../SoT/.omp/plugin/extensions/verify-gate.ts",
-    "../../SoT/.omp/plugin/extensions/context-tree-nudge.ts"
+    "../../SoT/.omp/plugin/extensions/context-tree-nudge.ts",
+    "../../SoT/.omp/plugin/extensions/review-telemetry.ts"
   ]
 }

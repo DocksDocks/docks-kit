@@ -1,6 +1,10 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
 import { TIMELINE_TRUST_QUERY } from "../../../src/plan/timelineTrust";
+import { BUN_RUNTIME, cliEntry } from "../../lib/cliEntry";
+import { tempDir } from "../../lib/extensions/harness";
+import { childEnv } from "../../lib/goldenResources";
 import {
   body,
   expectSuccess,
@@ -138,6 +142,52 @@ function planLoop(passAt: number | undefined): Array<string> {
 const roundLine = (stdout: string, prefix: string): string =>
   stdout.split("\n").find((line) => line.startsWith(prefix)) ?? "";
 
+interface DispatchSeed {
+  readonly key: string;
+  readonly repository?: string;
+  readonly plan: number;
+  readonly phase: "plan" | "code";
+  readonly round: number;
+  readonly reason: string;
+  readonly startedAt: number;
+  readonly endedAt: number;
+  readonly total: number | null;
+  readonly cost: number | null;
+}
+
+function telemetryHome(seeds: ReadonlyArray<DispatchSeed>): string {
+  const home = tempDir("stats-telemetry-");
+  const env = childEnv({ HOME: home, USERPROFILE: home });
+  const telemetry = (args: ReadonlyArray<string>, input = "") =>
+    spawnSync(BUN_RUNTIME, [cliEntry(), "telemetry", ...args], { env, encoding: "utf8", input });
+  expectSuccess(telemetry(["on"]), "telemetry on");
+  for (const seed of seeds) {
+    const row = {
+      dispatchKey: seed.key,
+      repository: seed.repository ?? `${HOST}/${NWO}`,
+      plan: seed.plan,
+      phase: seed.phase,
+      round: seed.round,
+      lens: "full",
+      reason: seed.reason,
+      agent: `${seed.phase}-reviewer`,
+      models: ["test/reviewer"],
+      intendedRoute: null,
+      fallbackRoutes: null,
+      startedAt: seed.startedAt,
+      endedAt: seed.endedAt,
+      tokens:
+        seed.total === null
+          ? null
+          : { input: seed.total, output: 0, cacheRead: 0, cacheWrite: 0, total: seed.total },
+      cost: seed.cost,
+      ompVersion: null,
+    };
+    expectSuccess(telemetry(["record"], JSON.stringify(row)), `telemetry record ${seed.key}`);
+  }
+  return home;
+}
+
 function closePlan(context: PlanCliContext, number: number, reason: string): void {
   context.updateIssue(number, (entry) => {
     entry.state = "CLOSED";
@@ -165,7 +215,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
           ]),
         ),
       ]);
-      const result = context.run("stats", "--issue", String(plan));
+      const result = context.runWithEnv({}, "stats", "--issue", String(plan));
       expectSuccess(result, "stats");
       const line = roundLine(result.stdout, `round #${plan} code 2 full:`);
       expect(line).toContain(
@@ -183,7 +233,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
       const context = planCliContext();
       const plan = context.stubPlan();
       record(context, [timeline(plan, comments(planLoop(3)))]);
-      const result = context.run("stats", "--issue", String(plan));
+      const result = context.runWithEnv({}, "stats", "--issue", String(plan));
       expectSuccess(result, "stats");
       const rounds = result.stdout.split("\n").filter((line) => line.startsWith("round #"));
       expect(rounds).toHaveLength(3);
@@ -195,6 +245,104 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
         "tokens missing, duration missing (coverage 0 of 3 rounds)\n",
       );
       expect(result.stdout).not.toMatch(/(?:tokens|duration) 0\b|\b0 (?:tokens|seconds|ms)\b/);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "joins the local dispatch rows to their rounds and keeps unknown and missing for a round without a row",
+    () => {
+      const context = planCliContext();
+      const plan = context.stubPlan();
+      record(context, [timeline(plan, comments([...planLoop(3), codeRound(1, HEAD_1, BASE_1)]))]);
+      const home = telemetryHome([
+        {
+          key: "plan-1",
+          repository: `${HOST}/${NWO.toLowerCase()}`,
+          plan,
+          phase: "plan",
+          round: 1,
+          reason: "first-round",
+          startedAt: 0,
+          endedAt: 60_000,
+          total: 1000,
+          cost: 0.5,
+        },
+        {
+          key: "plan-2a",
+          plan,
+          phase: "plan",
+          round: 2,
+          reason: "repair-check",
+          startedAt: 100_000,
+          endedAt: 130_000,
+          total: 2000,
+          cost: 1,
+        },
+        {
+          key: "plan-2b",
+          plan,
+          phase: "plan",
+          round: 2,
+          reason: "redispatch",
+          startedAt: 140_000,
+          endedAt: 190_000,
+          total: 3000,
+          cost: 1.5,
+        },
+        {
+          key: "other-repo",
+          repository: `${HOST}/${OWNER}/other`,
+          plan,
+          phase: "plan",
+          round: 3,
+          reason: "repair-check",
+          startedAt: 0,
+          endedAt: 1_000,
+          total: 7,
+          cost: 7,
+        },
+        {
+          key: "code-1",
+          plan,
+          phase: "code",
+          round: 1,
+          reason: "first-round",
+          startedAt: 200_000,
+          endedAt: 230_000,
+          total: null,
+          cost: null,
+        },
+      ]);
+
+      const result = context.runWithEnv(
+        { env: { HOME: home, USERPROFILE: home } },
+        "stats",
+        "--issue",
+        String(plan),
+      );
+      expectSuccess(result, "stats with telemetry");
+      expect(roundLine(result.stdout, `round #${plan} plan 1 full:`)).toMatch(
+        /; reason first-round; models .*; tokens 1000, cost 0\.5000; duration 60s$/,
+      );
+      expect(roundLine(result.stdout, `round #${plan} plan 2 delta:`)).toMatch(
+        /; reason repair-check, redispatch; models .*; tokens 5000, cost 2\.5000; duration 90s$/,
+      );
+      expect(roundLine(result.stdout, `round #${plan} plan 3 delta:`)).toMatch(
+        /; reason unknown; models .*; tokens missing; duration missing$/,
+      );
+      expect(roundLine(result.stdout, `round #${plan} code 1 full:`)).toMatch(
+        /; reason first-round; models .*; tokens missing; duration 30s$/,
+      );
+      expect(result.stdout).toContain(
+        "; reasons first-round 1, repair-check 1, redispatch 1, unknown 1; tokens per round median 3000, p90 5000, max 5000, total 6000, cost 3.0000 (coverage 2 of 3 rounds); duration seconds per round median 75, p90 90, max 90, total 150 (coverage 2 of 3 rounds)\n",
+      );
+      expect(result.stdout).toContain(
+        "; reasons first-round 1; tokens missing (coverage 0 of 1 round); duration seconds per round median 30, p90 30, max 30, total 30 (coverage 1 of 1 round)\n",
+      );
+      expect(result.stdout).toContain(
+        "telemetry: tokens total 6000, cost 3.0000 (coverage 2 of 4 rounds); duration total 180s (coverage 3 of 4 rounds)\n",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -222,7 +370,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
           comment(10, response(1, { decision: landing(HEAD_1) }), { author: "previous-agent" }),
         ]),
       ]);
-      const result = context.run("stats");
+      const result = context.runWithEnv({}, "stats");
       expectSuccess(result, "stats");
       expect(result.stdout).toContain(
         "coverage: 5 plans listed, 0 outside the window by issue dates, 5 read, 4 untrusted and left out of every metric\n",
@@ -282,7 +430,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
           ]),
         ),
       ]);
-      const result = context.run("stats");
+      const result = context.runWithEnv({}, "stats");
       expectSuccess(result, "stats");
       expect(result.stdout).toContain(
         `cohort plan v5 full ${NWO}: loops 3; completed 2; rounds to the first decision median 2, p90 3, max 3; all rounds including re-entries median 2, p90 3, max 3 (completed loops only; excludes 1 undecided loop: open 0, blocked 0, retired 1 [#${retired} >=1], incomplete 0);`,
@@ -312,7 +460,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
         ),
       ]);
 
-      const result = context.run("stats", "--issue", String(plan));
+      const result = context.runWithEnv({}, "stats", "--issue", String(plan));
       expectSuccess(result, "stats landing receipt");
       expect(result.stdout).toContain(`loop #${plan} code: landing recorded;`);
       expect(result.stdout).not.toContain(`loop #${plan} code: landed;`);
@@ -331,7 +479,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
         timeline(long, comments(planLoop(9))),
       ]);
 
-      const result = context.run("stats", "--issue", String(short), "--issue", String(long));
+      const result = context.runWithEnv(
+        {},
+        "stats",
+        "--issue",
+        String(short),
+        "--issue",
+        String(long),
+      );
       expectSuccess(result, "stats even cohort");
       expect(result.stdout).toContain("rounds to the first decision median 5, p90 9, max 9");
       expect(result.stdout).toContain("all rounds including re-entries median 5, p90 9, max 9");
@@ -350,7 +505,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
         timeline(open, comments([...planLoop(1), planRound(2), planRound(3)])),
       ]);
 
-      const result = context.run("stats", "--issue", String(complete), "--issue", String(open));
+      const result = context.runWithEnv(
+        {},
+        "stats",
+        "--issue",
+        String(complete),
+        "--issue",
+        String(open),
+      );
       expectSuccess(result, "stats open re-entry");
       expect(result.stdout).toContain("rounds to the first decision median 1, p90 1, max 1");
       expect(result.stdout).toContain("all rounds including re-entries median 1, p90 1, max 1");
@@ -385,8 +547,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
         ]),
       );
       record(context, [reply, reply]);
-      const first = context.run("stats", "--issue", String(plan));
-      const second = context.run("stats", "--issue", String(plan));
+      const first = context.runWithEnv({}, "stats", "--issue", String(plan));
+      const second = context.runWithEnv({}, "stats", "--issue", String(plan));
       expectSuccess(first, "first stats");
       expect(first.stdout).toContain(
         `loop #${plan} plan: passed; cohort v5 full; segments 23 + 1\n`,
@@ -433,7 +595,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
           ]),
         ),
       ]);
-      const result = context.run("stats", "--issue", String(plan));
+      const result = context.runWithEnv({}, "stats", "--issue", String(plan));
       expectSuccess(result, "stats");
       expect(roundLine(result.stdout, `round #${plan} plan 3 delta:`)).toContain(
         "segment 2; signals repaired-previous, re-entry;",
@@ -463,7 +625,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
         stdout.split("\n").filter((line) => line.startsWith("loop #"));
 
       record(context, replies);
-      const since = context.run("stats", "--since", "2026-08-20", "--until", "2026-08-31");
+      const since = context.runWithEnv(
+        {},
+        "stats",
+        "--since",
+        "2026-08-20",
+        "--until",
+        "2026-08-31",
+      );
       expectSuccess(since, "stats --since");
       expect(since.stdout).toContain(
         "window: first round from 2026-08-20 to 2026-08-31 (12 days)\n",
@@ -473,7 +642,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
       ]);
 
       record(context, replies);
-      const until = context.run("stats", "--until", "2026-08-15");
+      const until = context.runWithEnv({}, "stats", "--until", "2026-08-15");
       expectSuccess(until, "stats --until");
       expect(until.stdout).toContain("window: first round on or before 2026-08-15\n");
       expect(loops(until.stdout)).toStrictEqual([
@@ -481,7 +650,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
       ]);
 
       record(context, replies);
-      const partial = context.run("stats", "--since", "2026-08-01", "--until", "2999-12-31");
+      const partial = context.runWithEnv(
+        {},
+        "stats",
+        "--since",
+        "2026-08-01",
+        "--until",
+        "2999-12-31",
+      );
       expectSuccess(partial, "stats partial");
       expect(partial.stdout).toMatch(/^window: .*; partial: --until is after now$/m);
       expect(loops(partial.stdout)).toHaveLength(2);

@@ -28,6 +28,8 @@ export const EXTENSIONS_DIR = path.resolve(
   "extensions",
 );
 
+export const FAKE_OMP_VERSION = "19.4.11";
+
 /** One omp event handler, as the fake `pi` records it. */
 export type Handler<Result> = (event: object, ctx: object) => Promise<Result>;
 
@@ -43,6 +45,7 @@ interface FakePi<Result> {
   registerTool(tool: { readonly name: string }): void;
   getActiveTools(): string[];
   readonly typebox: { readonly Type: FakeTypeBuilder };
+  readonly pi: { readonly VERSION: string };
 }
 
 type ExtensionFactory<Result> = (pi: FakePi<Result>) => unknown;
@@ -82,6 +85,7 @@ export async function extensionRegistrations<Result>(
     registerTool: (tool) => tools.push(tool.name),
     getActiveTools: () => [...activeTools],
     typebox: { Type: { Object: () => schema, String: () => schema, Array: () => schema } },
+    pi: { VERSION: FAKE_OMP_VERSION },
   });
   return { handlers, tools };
 }

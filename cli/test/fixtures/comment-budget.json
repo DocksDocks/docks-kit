@@ -63,7 +63,7 @@
   "cli/scripts/pluginContent/extensions.ts": 941,
   "cli/scripts/pluginContent/references.ts": 3960,
   "cli/scripts/pluginContent/triggers.ts": 1163,
-  "cli/scripts/sdk-check.ts": 2387,
+  "cli/scripts/sdk-check.ts": 2386,
   "cli/scripts/skill-content-hash.ts": 466,
   "cli/scripts/verify-ci-tools.ts": 511,
   "cli/sdk-check/approval-cases.ts": 4589,

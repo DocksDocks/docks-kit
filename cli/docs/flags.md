@@ -95,3 +95,42 @@ A bare `docks-kit` prints the command summary. To start a session, run `omp`.
 | `tidy --apply` | Take the lock `~/.cache/docks-kit/tidy-lock.db`, perform the planned actions, and append the outcomes to `~/.cache/docks-kit/tidy.log`. Exit 1 when an action fails. When another run holds the lock, exit 0 with no change. |
 | `tidy --repo <path>` | Take the worktree candidates only from that repository |
 | `tidy --report` | After the plan, print read-only sections on memory, temporary directories, processes, Docker, caches, Trash, git, agent histories, scheduled jobs, and global installs |
+
+## `telemetry`
+
+```
+docks-kit telemetry status          # on or off, the database path, and the row count
+docks-kit telemetry on              # record review dispatches from now on
+docks-kit telemetry off             # stop recording; the stored rows stay
+```
+
+Review telemetry is off by default, also for an npm install of the plugin
+`docks-kit-omp`. It is local: the rows go to the `review_dispatch` table of
+`~/.docks-kit/kit.db`, and nothing is sent anywhere. The switch is the
+`telemetry_setting` row of the same database. While telemetry is off, nothing
+is stored.
+
+The plan manager starts each reviewer dispatch with a line such as
+`Dispatch: github.com/DocksDocks/docks-kit#507 code round 3 correctness; reason repair-check`
+(plan-manager phase 4 defines it). When telemetry is on, the `review-telemetry`
+extension of the kit plugin reads that line in the reviewer subagent, and at
+the end of the run it pipes one JSON row to `docks-kit telemetry record`. The
+extension does nothing in a session without the line, and it needs
+`docks-kit` on PATH. `telemetry record` exits 2 on an invalid row, and 0
+without a write when telemetry is off.
+
+| Column | Value |
+|------|--------|
+| `dispatch_key` | The omp session id of the reviewer. A later record of the same run updates the row; a record of another run of that session is ignored |
+| `repository`, `plan`, `phase`, `round`, `lens`, `reason` | The fields of the `Dispatch:` line |
+| `agent` | The omp agent name, for example `plan-reviewer` |
+| `models` | Each `provider/model` that answered in the run, as a JSON array |
+| `intended_route`, `fallback_routes` | The model patterns of the spawn, first and rest, when the parent session ran in the same thread; else null |
+| `started_at`, `ended_at`, `duration_ms` | The start and end of the run, in ms |
+| `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `total_tokens`, `cost` | The sums over the assistant messages of the run; null when omp reports a message without token counts |
+| `omp_version`, `kit_version`, `recorded_at` | The omp and docks-kit versions and the time of the record |
+
+`docks-kit plan stats` joins the rows to the review rounds of its repository by
+plan, phase, and round. A round with rows shows its declared reasons, its
+tokens and cost, and its duration from the first dispatch start to the last
+dispatch end; a round without a row keeps `reason unknown` and `missing`.

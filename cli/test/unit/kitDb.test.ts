@@ -146,7 +146,7 @@ describe("kit store", () => {
     expect(await run(Effect.flip(withKitDb(home, "write", () => Effect.void)))).toMatchObject({
       _tag: "KitDbTooNew",
       message:
-        "~/.docks-kit/kit.db uses schema 99; this docks-kit knows schema 1. Upgrade docks-kit (docks-kit update).",
+        "~/.docks-kit/kit.db uses schema 99; this docks-kit knows schema 2. Upgrade docks-kit (docks-kit update).",
     });
     const after = new DatabaseSync(kitDbFile(home), { readOnly: true });
     const version = after.prepare("PRAGMA user_version").get()?.["user_version"];
@@ -156,7 +156,7 @@ describe("kit store", () => {
     expect(rows).toEqual([{ payload: "1.4.5" }]);
   });
 
-  it("keeps schema 1 with its unused tables, so an older kit still opens the store", async () => {
+  it("keeps the tables of every migration, so an older kit still opens the store", async () => {
     await run(writeCache(home, "toolchain:bun", "1.4.5", NOW));
 
     const db = new DatabaseSync(kitDbFile(home), { readOnly: true });
@@ -165,11 +165,13 @@ describe("kit store", () => {
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
       .all();
     db.close();
-    expect(version).toBe(1);
+    expect(version).toBe(MIGRATIONS.length);
     expect(tables).toEqual([
       { name: "cache_entry" },
       { name: "harness_selection" },
       { name: "omp_session" },
+      { name: "review_dispatch" },
+      { name: "telemetry_setting" },
     ]);
     expect(await run(readCache(home, "toolchain:bun", DAY_MS, NOW))).toBe("1.4.5");
   });
@@ -351,7 +353,7 @@ describe("kit store", () => {
         "PRAGMA journal_mode = WAL; PRAGMA user_version = 0; SELECT count(*) AS n FROM sqlite_master",
       act: () => run(readCache(home, "toolchain:bun", DAY_MS, NOW)),
       storeQuery: "PRAGMA user_version",
-      stored: [{ user_version: 1 }],
+      stored: [{ user_version: MIGRATIONS.length }],
     },
   ])(
     "folds the WAL into kit.db after $label while another handle keeps the store open",

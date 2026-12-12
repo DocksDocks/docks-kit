@@ -24,6 +24,7 @@ const REGISTERED_SUBCOMMANDS = [
   "agent-docs",
   "skill",
   "tests",
+  "telemetry",
 ] as const;
 
 describe("argument validation", () => {

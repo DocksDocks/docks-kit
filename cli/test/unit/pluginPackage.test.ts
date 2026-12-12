@@ -110,6 +110,7 @@ describe("docks-kit-omp package", () => {
     { entry: "hygiene.ts", core: "extensions/hygiene-core.ts" },
     { entry: "verify-gate.ts", core: "extensions/verify-gate-core.ts" },
     { entry: "context-tree-nudge.ts", core: "extensions/context-tree-core.ts" },
+    { entry: "review-telemetry.ts", core: "extensions/review-telemetry-core.ts" },
     { entry: "talk.js", core: undefined },
   ])("ships the extension $entry with its local imports", ({ entry, core }) => {
     expect(manifest).toMatchObject({
