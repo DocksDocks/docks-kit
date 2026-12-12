@@ -1307,6 +1307,7 @@ if (group === "api" && command === "graphql") {
   const repository: GqlObject = {
     __typename: "Repository",
     nameWithOwner: state.repo.nameWithOwner,
+    url: `https://github.com/${state.repo.nameWithOwner}`,
     visibility: state.repo.visibility,
     hasIssuesEnabled: state.repo.hasIssuesEnabled ?? true,
     defaultBranchRef: defaultBranch ? { name: defaultBranch } : null,

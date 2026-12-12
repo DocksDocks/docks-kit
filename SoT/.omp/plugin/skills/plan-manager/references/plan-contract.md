@@ -796,6 +796,7 @@ The header strip is `#<n> · <status> · <title> · <url>`.
 | `status <n> <status> [--reason <text>]` | `plan #<n> status: <old> -> <new>` |
 | `step <n> <id> <status>` | `plan #<n> step <id>: <old> -> <new>` |
 | `list [--status <s>]` | `<status>\t#<n>\t<title>` per plan |
+| `stats [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>] [--issue <n>]...` | Read only. `window:` and `coverage:` lines, `untrusted #<n>: <failure>: <message>` per plan that fails the timeline trust read, `cohort <kind> <version> <round-1 mode> <repo>: ...` per cohort, then `loop #<n> <kind>: <outcome>; ...; segments <k> + <k>...` per loop whose first round falls in the window. With `--issue`, `round #<n> <kind> <k> <mode>: ...` per round, with its signals |
 | `archive <n> --pr <pr>` | `plan #<n> finished (closed by <pr-url>)` (Archive) |
 | `archive <n>` | For a parent: `plan #<n> finished (all <k> children finished)` (Archive) |
 | `retire <n> --reason <t>` | `plan #<n> retired`; closes the plan as not planned |
