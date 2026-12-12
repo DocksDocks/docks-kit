@@ -799,7 +799,7 @@ The header strip is `#<n> · <status> · <title> · <url>`.
 | `retire <n> --reason <t>` | `plan #<n> retired`; closes the plan as not planned |
 | `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>` |
 | `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan\|code> --round <k> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue (Follow-up issues) |
-| `follow-ups` | Read only. Per follow-up issue: `<url>\t<state>\tfrom #<n> <phase> round <k>\t` and `in #<m> names` or `in #<m> closes` per open plan, or `no link found in the scanned scope`. Then `gap: <why>` per gap, or `gaps: none` |
+| `follow-ups` | Read only. Per follow-up issue: `<url>\t<state>\tfrom #<n> <phase> round <k>\t` and `in #<m> names` or `in #<m> closes` per trusted open plan, or `no link found in the scanned scope`. Then `gap: <why>` per gap, or `gaps: none` |
 | `dispositions <n> --export <file> --head <sha> --export-blob <oid> --round <K> --list` or `... --results <file>` | The rows to run, or the result per row and ID; exit 0 only when no ID is open (Disposition gate) |
 | `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate, then `land-check: all gates hold; ...` (Merge without the question) |
 | `land-confirm --pr <pr> --merge <sha> --base <sha> --head <sha>` | `check <i> <name>: ok` per check, then `land-confirm: the landing holds (<path> path)` (Merge without the question) |

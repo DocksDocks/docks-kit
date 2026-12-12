@@ -158,6 +158,7 @@ export const planFollowUps = Effect.fn("plan.followUps")(function* (
   if (selection.limited)
     gaps.push(`the list stopped at ${listing.limit} plans; more plans may exist`);
   const filings: Array<Filing> = [];
+  const trusted = new Set<number>();
   for (const plan of plans) {
     const trust = yield* readTimelineTrust(
       repository,
@@ -166,7 +167,10 @@ export const planFollowUps = Effect.fn("plan.followUps")(function* (
     );
     if (trust.kind === "untrusted")
       gaps.push(`#${plan.number} untrusted: ${trust.failure}: ${trust.message}`);
-    else filings.push(...planFilings(plan.number, trust.trusted));
+    else {
+      trusted.add(plan.number);
+      filings.push(...planFilings(plan.number, trust.trusted));
+    }
   }
   filings.sort(
     (a, b) =>
@@ -186,7 +190,7 @@ export const planFollowUps = Effect.fn("plan.followUps")(function* (
     else local.push({ filing, number });
   }
   const linking = plans
-    .filter((plan) => plan.state.toUpperCase() === "OPEN")
+    .filter((plan) => trusted.has(plan.number) && plan.state.toUpperCase() === "OPEN")
     .map((plan) => ({ number: plan.number, links: planLinks(plan.body, repository) }));
   const states = yield* readStates(
     repository,

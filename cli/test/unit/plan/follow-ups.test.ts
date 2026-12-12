@@ -216,6 +216,27 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-ups", () => {
   );
 
   it(
+    "takes no link from an open plan whose timeline fails the trust read",
+    () => {
+      const context = planCliContext();
+      const source = context.stubPlan();
+      const untrusted = context.stubPlan(`${body()}\nCloses #901.\n`);
+      const trusted = context.stubPlan(`${body()}\nSee #901.\n`);
+      record(context, [
+        timelineReply(source, [{ text: passWithLine("code", 1, issue(901)) }]),
+        timelineReply(untrusted, [{ text: "A note.", edited: true }]),
+        timelineReply(trusted, []),
+        statesReply({ 901: "OPEN" }),
+      ]);
+      expect(inventory(context)).toStrictEqual([
+        `${issue(901)}\topen\tfrom #${source} code round 1\tin #${trusted} names`,
+        `gap: #${untrusted} untrusted: edited-comment: comment 1 was edited (its lastEditedAt is not null)`,
+      ]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "names an untrusted plan and a follow-up of another repository as gaps, and reads no follow-up of either",
     () => {
       const context = planCliContext();
