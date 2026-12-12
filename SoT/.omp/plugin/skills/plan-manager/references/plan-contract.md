@@ -627,10 +627,12 @@ evidence.
    `Security` finding and no `HIGH` or `CRITICAL` finding that item 2
    confirms, unless it enters item 5. Change no reviewed byte for its open
    findings. It files, or reuses, the one follow-up issue of the code phase
-   (Follow-up issues).
+   (Follow-up issues). A pass with a confirmed finding on an edit that needed a
+   plan-review round follows item 6 at any rating.
 5. The first pass of the code loop with a finding reproduced as `MEDIUM` `Bug`
    in product code (a path that is neither a test nor a prose path of the focus
-   table, Code-review rounds) is a repair round: it lands and files nothing.
+   table, Code-review rounds) is a repair round: it does not land and does not
+   file a follow-up issue.
    Repair or reject each open finding as Repairs says, and post its manager
    response with the next round. It is the first such pass when no manager
    response of an earlier pass of the loop has a `Repaired` line of such a
@@ -761,10 +763,11 @@ with no post, no edit, and no issue, and report the plan, when:
   heading;
 - the timeline holds a `CommentDeletedEvent`, or any comment has a
   `lastEditedAt` other than `null`;
-- historical condition: a code round whose round comment reads as a pass (the
-  verdict that `show <n>` derives from all its blocks) and holds a finding line
-  has no trusted `#### Manager response to round <k>`, in its own comment or
-  after the blocks of the next round;
+- historical condition: a round of the plan phase from round 3, or of the code
+  phase in any round, whose round comment reads as a pass (the verdict that
+  `show <n>` derives from all its blocks) and holds a finding line has no
+  trusted `#### Manager response to round <k>`, in its own comment or after the
+  blocks of the next round; the check covers every such round;
 - a trusted response with `Landing: Code pass item 4` has no bound receipt and
   no `Follow-up issue: <url>` line;
 - a trusted comment with a `Follow-up issue: pending` line has no bound
@@ -953,7 +956,7 @@ command, and its output, and list the branch under Kept resources as
 `not pushed`. Outside a yolo run, when `ask` is available, ask the user how to
 continue. Then return to the calling rule; its report names the hook.
 
-When a step after the landing merge, such as a release, meets a failing hook,
+When a step after the landing merge meets a failing hook,
 leave that step `planned`, keep the plan status, record the hook, the check,
 and the result in an issue comment, and report it. Ask again before you run
 that step again.
@@ -1347,7 +1350,7 @@ question only as Merge without the question says.
 
 ### Steps after the landing merge
 
-A step that must run after the merge, such as `deploy`, stays `planned` until
+A step that must run after the merge stays `planned` until
 the landing pull request merges, not until GitHub closes the plan. After the
 merge, ask in session, then run the step. With `step`, mark it `done` when it
 ran, or `skipped` when the user declines it.
@@ -1432,7 +1435,7 @@ blocked plan, a stalled yolo run, or no answer), stop each local process and
 compose stack of the plan. Keep the worktree, the branch, the review refs
 `refs/docks-review/plan-<n>-*`, and every remote resource. A parent that is
 not archived also keeps its review refs. List them under Kept resources with
-the reason, such as `pull request open` or `plan blocked`.
+the reason.
 
 #### Production resources
 
