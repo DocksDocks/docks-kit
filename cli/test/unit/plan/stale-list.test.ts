@@ -191,7 +191,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan list --stale", () => {
       const event = { event: "labeled", label: { name: "plan:blocked" }, createdAt: ago(2) };
       const legacy = plan(
         context,
-        openQuestions("Blocked: waiting on GitHub support\n\nNone."),
+        openQuestions("Blocked: waiting on GitHub support\u2014ticket 123\n\nNone."),
         blockedSince(event),
       );
       const malformed = plan(
@@ -224,7 +224,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan list --stale", () => {
         `blocked\t#${number}\tplan ${number}\tidle 20d\tblocked 2d`;
       const tail = `assignee ${VIEWER}\towner none`;
       expect(result.stdout.split("\n").slice(0, 4)).toStrictEqual([
-        `${prefix(legacy)}\treason legacy: waiting on GitHub support\treview none\t${tail}\tbody edit none`,
+        `${prefix(legacy)}\treason legacy: waiting on GitHub support\u2014ticket 123\treview none\t${tail}\tbody edit none`,
         `${prefix(malformed)}\treason legacy: waiting: GitHub support; review 2026-12-20 (not <kind>: <what>; waits on <who>; review <YYYY-MM-DD>: no waits on <who>)\treview none\t${tail}\tbody edit none`,
         `${prefix(absent)}\treason absent\treview none\t${tail}\tbody edit none`,
         `${prefix(structured)}\treason paused: other work first; waits on plan-agent\treview 2026-12-20\t${tail}\tbody edit 2026-12-01 not counted`,

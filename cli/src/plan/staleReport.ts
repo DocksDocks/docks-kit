@@ -3,7 +3,7 @@ import { Clock, Effect } from "effect";
 import { BLOCKED_GRAMMAR, readBlocked, type BlockedLine } from "./blockedLine";
 import { readLabelEventTimes, stalePlanFields } from "./github";
 import { printLine } from "./output";
-import { contractVersion, parsePlan, statusFromIssue, token } from "./records";
+import { contractVersion, parseRawPlan, statusFromIssue, token } from "./records";
 import { readTimelineTrust, type TimelineTrust } from "./timelineTrust";
 import { attempt, fail, type IssueSummary } from "./types";
 
@@ -73,7 +73,7 @@ function activityOf(trust: TimelineTrust): Activity {
 }
 
 const openQuestionsOf = (body: string): Effect.Effect<OpenQuestions> =>
-  attempt(() => parsePlan(body).sections.get("Open questions") ?? "").pipe(
+  attempt(() => parseRawPlan(body).sections.get("Open questions") ?? "").pipe(
     Effect.map((section): OpenQuestions => ({
       kind: "read",
       blocked: readBlocked(section),
