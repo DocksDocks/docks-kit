@@ -1,6 +1,6 @@
 {
   "name": "docks-kit",
-  "version": "0.35.0",
+  "version": "0.36.0",
   "description": "Skills, review agents, and a plan-to-merge workflow for the Oh My Pi (omp) coding agent and Tern, with a CLI that syncs one tested config to every machine.",
   "keywords": [
     "omp",
