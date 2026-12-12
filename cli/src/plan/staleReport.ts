@@ -1,0 +1,228 @@
+import { Clock, Effect } from "effect";
+
+import { BLOCKED_GRAMMAR, readBlocked, type BlockedLine } from "./blockedLine";
+import { readLabelEventTimes, stalePlanFields } from "./github";
+import { printLine } from "./output";
+import {
+  blankFencedRegions,
+  contractVersion,
+  parseRawPlan,
+  statusFromIssue,
+  token,
+} from "./records";
+import { readTimelineTrust, type TimelineTrust } from "./timelineTrust";
+import { attempt, fail, type IssueSummary } from "./types";
+
+const DAY_MS = 86_400_000;
+const BLOCKED_LABEL = "plan:blocked";
+const OWNER_LINE = /^Owner:[ \t]*(\S[^\n]*?)[ \t]*$/im;
+const STALE_DAYS = /^\d{1,6}$/;
+const PAUSE_REASON = BLOCKED_GRAMMAR.replace("<kind>", "paused");
+
+type Activity =
+  | { readonly kind: "commented"; readonly at: string }
+  | { readonly kind: "no-comment" }
+  | {
+      readonly kind: "unknown";
+      readonly failure: Extract<TimelineTrust, { kind: "untrusted" }>["failure"];
+      readonly message: string;
+    };
+
+type BlockStart =
+  | { readonly kind: "not-blocked" }
+  | { readonly kind: "since"; readonly at: string }
+  | { readonly kind: "unknown"; readonly reason: string };
+
+type OpenQuestions =
+  | { readonly kind: "read"; readonly blocked: BlockedLine; readonly owner: string | undefined }
+  | { readonly kind: "unreadable" };
+
+interface StaleRow {
+  readonly number: number;
+  readonly title: string;
+  readonly status: string;
+  readonly activity: Activity;
+  readonly blockStart: BlockStart;
+  readonly openQuestions: OpenQuestions;
+  readonly assignees: ReadonlyArray<string>;
+  readonly lastEditedAt: string | null;
+}
+
+export const daysSince = (at: string, now: number): number =>
+  Math.max(0, Math.floor((now - Date.parse(at)) / DAY_MS));
+
+export function staleDays(value: string): number {
+  if (!STALE_DAYS.test(value)) fail(`--stale requires a whole number of days, not ${value}`);
+  return Number(value);
+}
+
+const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+
+const newest = <T extends { readonly createdAt: string }>(
+  entries: ReadonlyArray<T>,
+): T | undefined =>
+  entries.reduce<T | undefined>(
+    (latest, entry) =>
+      latest === undefined || Date.parse(entry.createdAt) >= Date.parse(latest.createdAt)
+        ? entry
+        : latest,
+    undefined,
+  );
+
+function activityOf(trust: TimelineTrust): Activity {
+  if (trust.kind === "untrusted")
+    return { kind: "unknown", failure: trust.failure, message: trust.message };
+  const comment = newest(trust.trusted);
+  return comment === undefined
+    ? { kind: "no-comment" }
+    : { kind: "commented", at: comment.createdAt };
+}
+
+const openQuestionsOf = (body: string): Effect.Effect<OpenQuestions> =>
+  attempt(() => parseRawPlan(body).sections.get("Open questions") ?? "").pipe(
+    Effect.map((section): OpenQuestions => ({
+      kind: "read",
+      blocked: readBlocked(section),
+      owner: OWNER_LINE.exec(blankFencedRegions(section, true))?.[1],
+    })),
+    Effect.orElseSucceed((): OpenQuestions => ({ kind: "unreadable" })),
+  );
+
+const blockStartOf = Effect.fn("plan.staleBlockStart")(function* (number: number) {
+  const read = yield* Effect.result(readLabelEventTimes(number));
+  if (read._tag === "Failure") {
+    const unread: BlockStart = { kind: "unknown", reason: oneLine(read.failure.message) };
+    return unread;
+  }
+  const event = newest(
+    read.success.filter((entry) => entry.name !== undefined && token(entry.name) === BLOCKED_LABEL),
+  );
+  const start: BlockStart =
+    event === undefined
+      ? { kind: "unknown", reason: `no ${BLOCKED_LABEL} label event` }
+      : { kind: "since", at: event.createdAt };
+  return start;
+});
+
+function activityCell(activity: Activity, now: number): string {
+  switch (activity.kind) {
+    case "commented":
+      return `idle ${daysSince(activity.at, now)}d`;
+    case "no-comment":
+      return "idle none (no trusted comment)";
+    case "unknown":
+      return `idle unknown (${activity.failure})`;
+  }
+}
+
+function blockCell(start: BlockStart, now: number): string {
+  switch (start.kind) {
+    case "not-blocked":
+      return "not blocked";
+    case "since":
+      return `blocked ${daysSince(start.at, now)}d`;
+    case "unknown":
+      return `blocked unknown (${start.reason})`;
+  }
+}
+
+function reasonCell(blocked: BlockedLine): string {
+  switch (blocked.kind) {
+    case "absent":
+      return "reason absent";
+    case "structured":
+      return `reason ${blocked.block}: ${blocked.what}; waits on ${blocked.waitsOn}`;
+    case "legacy":
+      return `reason legacy: ${blocked.text}${blocked.note === undefined ? "" : ` (${blocked.note})`}`;
+  }
+}
+
+function openQuestionCells(questions: OpenQuestions): ReadonlyArray<string> {
+  if (questions.kind === "unreadable")
+    return ["reason unreadable", "review unreadable", "owner unreadable"];
+  const { blocked, owner } = questions;
+  return [
+    reasonCell(blocked),
+    blocked.kind === "structured" ? `review ${blocked.review}` : "review none",
+    `owner ${owner ?? "none"}`,
+  ];
+}
+
+function rowLine(row: StaleRow, now: number): string {
+  const [reason, review, owner] = openQuestionCells(row.openQuestions);
+  return [
+    row.status,
+    `#${row.number}`,
+    row.title,
+    activityCell(row.activity, now),
+    blockCell(row.blockStart, now),
+    reason,
+    review,
+    `assignee ${row.assignees.length > 0 ? row.assignees.join(",") : "none"}`,
+    owner,
+    row.lastEditedAt === null
+      ? "body edit none"
+      : `body edit ${row.lastEditedAt.slice(0, 10)} not counted`,
+  ].join("\t");
+}
+
+function activityAdvice(activity: Activity, now: number): string {
+  switch (activity.kind) {
+    case "commented":
+      return `idle ${daysSince(activity.at, now)}d`;
+    case "no-comment":
+      return "no trusted comment of the assignee";
+    case "unknown":
+      return `activity unknown: ${oneLine(activity.message)}`;
+  }
+}
+
+function reviewAdvice(questions: OpenQuestions, now: number): string {
+  if (questions.kind === "unreadable" || questions.blocked.kind !== "structured") return "";
+  const { review } = questions.blocked;
+  return review < new Date(now).toISOString().slice(0, 10) ? `; review date ${review} passed` : "";
+}
+
+export const staleReport = Effect.fn("plan.staleReport")(function* (
+  repository: unknown,
+  nodes: ReadonlyArray<object>,
+  summaries: ReadonlyArray<IssueSummary>,
+  days: number,
+  selected: string | undefined,
+) {
+  const { location, plans } = yield* stalePlanFields(repository, nodes);
+  const now = yield* Clock.currentTimeMillis;
+  const entries = plans
+    .map((plan, index) => ({ plan, summary: summaries[index] }))
+    .sort((a, b) => a.plan.number - b.plan.number);
+  const rows: Array<StaleRow> = [];
+  for (const { plan, summary } of entries) {
+    const status = contractVersion(plan.body) ? statusFromIssue(summary) : "unreadable";
+    if (selected !== undefined && status !== token(selected)) continue;
+    const trust = yield* readTimelineTrust(
+      location,
+      plan.number,
+      `the activity read of plan #${plan.number}`,
+    );
+    const blockStart: BlockStart =
+      status === "blocked" ? yield* blockStartOf(plan.number) : { kind: "not-blocked" };
+    rows.push({
+      number: plan.number,
+      title: summary.title,
+      status,
+      activity: activityOf(trust),
+      blockStart,
+      openQuestions: yield* openQuestionsOf(plan.body),
+      assignees: plan.assignees,
+      lastEditedAt: plan.lastEditedAt,
+    });
+  }
+  const listed = rows.filter(
+    (row) => row.activity.kind !== "commented" || daysSince(row.activity.at, now) >= days,
+  );
+  for (const row of listed) yield* printLine(rowLine(row, now));
+  for (const row of listed)
+    yield* printLine(
+      `advice: #${row.number} ${activityAdvice(row.activity, now)}${reviewAdvice(row.openQuestions, now)}; resume it, pause it with status ${row.number} blocked --reason "${PAUSE_REASON}", or retire it with retire ${row.number} --reason <text>`,
+    );
+});

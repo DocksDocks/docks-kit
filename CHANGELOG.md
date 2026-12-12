@@ -4,6 +4,13 @@
 
 ### Added
 
+- `docks-kit plan list --stale <days>` lists the open plans that have no trusted comment of their assignee for at least
+  that many days, with the days blocked, the `Blocked:` reason and review date, the assignee, the `Owner:` line of Open
+  questions, and the last body edit, which it does not count as activity. It prints advice, which names a review date
+  that has passed, and writes nothing. It always lists a plan without a trusted comment (`idle none`) and a plan whose
+  timeline fails the trust read of `land-check` (`idle unknown`, with the reason). Plain `list` output does not change.
+- A `Blocked:` reason in the form `<waiting|stall|paused>: <what>; waits on <who>; review <YYYY-MM-DD>` reads as a
+  structured reason. Any other reason stays as written.
 - `docks-kit plan stats [--since <date>] [--until <date>] [--issue <n>]...` reports the review loops of the plan
   issues in the current repository and writes nothing. It counts only plans whose timeline passes the trust read of
   `land-check`, and lists each other plan with the reason. For plan loops and code loops apart, it prints the rounds to

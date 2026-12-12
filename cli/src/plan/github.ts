@@ -700,6 +700,62 @@ export const issueSummaries = Effect.fn("plan.issueSummaries")(function* (
   return summaries;
 });
 
+export const STALE_PLAN_FIELDS = `${ISSUE_SUMMARY_FIELDS} body lastEditedAt assignedActors(first:100){nodes{${ASSIGNEE_FIELDS}}}`;
+
+const StalePlanNode = Schema.Struct({
+  number: Schema.Int,
+  body: Schema.String,
+  lastEditedAt: Schema.NullOr(ParsableTime),
+  assignedActors: Schema.Struct({ nodes: Schema.Array(Assignee) }),
+});
+const REPOSITORY_URL = /^https:\/\/([^/\s]+)\/([^/\s]+)\/([^/\s]+)$/;
+
+interface StalePlan {
+  readonly number: number;
+  readonly body: string;
+  readonly lastEditedAt: string | null;
+  readonly assignees: ReadonlyArray<string>;
+}
+
+export const stalePlanFields = Effect.fn("plan.stalePlanFields")(function* (
+  repository: unknown,
+  nodes: ReadonlyArray<object>,
+) {
+  const url = REPOSITORY_URL.exec(
+    (yield* malformed(Schema.Struct({ url: Schema.String }), "repository")(repository)).url,
+  );
+  if (url === null)
+    return yield* new GraphqlError({ message: "gh api graphql returned malformed repository" });
+  const rows = yield* malformed(Schema.Array(StalePlanNode), "plan issues")(nodes);
+  const plans: ReadonlyArray<StalePlan> = rows.map((row) => ({
+    number: row.number,
+    body: row.body,
+    lastEditedAt: row.lastEditedAt,
+    assignees: row.assignedActors.nodes.map((actor) => actor.login),
+  }));
+  return { location: { host: url[1], owner: url[2], name: url[3] }, plans };
+});
+
+const LABEL_EVENT_TIME_FIELDS = "... on LabeledEvent{createdAt label{name}}";
+const decodeLabelEventTimes = malformed(
+  Schema.Array(Schema.Struct({ createdAt: ParsableTime, label: Schema.NullOr(LabelName) })),
+  "label history",
+);
+
+export const readLabelEventTimes = Effect.fn("plan.readLabelEventTimes")(function* (
+  number: number,
+) {
+  const query = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){${issueConnectionSelection("timelineItems", LABEL_EVENT_TIME_FIELDS, ",itemTypes:[LABELED_EVENT]", true)}}}}`;
+  const page = (variables: Readonly<Record<string, string>> = {}) =>
+    graphql(query, { number, ...variables }).pipe(
+      Effect.map((data) => field(field(field(data, "repository"), "issue"), "timelineItems")),
+    );
+  const events = yield* decodeLabelEventTimes(
+    yield* connectionNodes(yield* page(), "label history", (after) => page({ after })),
+  );
+  return events.map((event) => ({ name: event.label?.name, createdAt: event.createdAt }));
+});
+
 export interface SnapshotConnections {
   readonly labelLookup?: boolean;
   readonly comments?: boolean;

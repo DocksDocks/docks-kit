@@ -27,6 +27,7 @@ import {
   readSnapshot,
   readWriteSnapshot,
   runGh,
+  STALE_PLAN_FIELDS,
   withBodyFile,
   writeIssueIfUnchanged,
   type MergedPullRequest,
@@ -84,6 +85,8 @@ import {
   type Step,
 } from "./records";
 import { argumentBytes, asBytes } from "./bytes";
+import { formatBlocked, splitBlocked } from "./blockedLine";
+import { staleDays, staleReport } from "./staleReport";
 import { reviewDirectory } from "./repository";
 import { OBJECT_ID } from "./objectId";
 import {
@@ -139,6 +142,7 @@ type PlanServices = PlanProcess | PlanRepository | PlanFiles | PlanWaits;
 const PLAN_LIST_ARGS =
   ',labels:["plan"],states:[OPEN,CLOSED],orderBy:{field:CREATED_AT,direction:DESC}';
 const PLAN_LIST_LIMIT = 500;
+const LIST_OPTIONS: ReadonlySet<string> = new Set(["--status", "--stale"]);
 
 const OPEN_PLAN_ARGS = ',labels:["plan"],states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}';
 
@@ -600,13 +604,10 @@ const setPlanStatus = Effect.fn("plan.status")(function* (args: ReadonlyArray<st
     return yield* refuse(`illegal plan status transition: ${status} -> ${target}`);
   if (["planned", "ongoing"].includes(target) && !researchFilled(parsed))
     return yield* refuse(`status ${target} requires a filled Research section`);
-  const content = (parsed.sections.get("Open questions") ?? "").replace(
-    /^Blocked:[^\n]*\n?\s*/i,
-    "",
-  );
+  const { rest } = splitBlocked(parsed.sections.get("Open questions") ?? "");
   parsed.sections.set(
     "Open questions",
-    `${target === "blocked" ? `Blocked: ${reason}\n\n` : ""}${content}`.trim(),
+    formatBlocked(rest, target === "blocked" ? reason : undefined),
   );
   const source = render(parsed.sections);
   const { body } = yield* attempt(() =>
@@ -667,11 +668,15 @@ const setStepStatus = Effect.fn("plan.step")(function* (args: ReadonlyArray<stri
 });
 
 const listPlans = Effect.fn("plan.list")(function* (args: ReadonlyArray<string>) {
-  const selected = (yield* attempt(() => parseOptions(args, new Set(["--status"])))).values.get(
-    "--status",
-  );
-
-  const query = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){nameWithOwner hasIssuesEnabled ${issueConnectionSelection("issues", ISSUE_SUMMARY_FIELDS, PLAN_LIST_ARGS, true)}}}`;
+  const { values } = yield* attempt(() => parseOptions(args, LIST_OPTIONS));
+  const selected = values.get("--status");
+  const staleValue = values.get("--stale");
+  const stale = staleValue === undefined ? undefined : yield* attempt(() => staleDays(staleValue));
+  const issuesSelection =
+    stale === undefined
+      ? issueConnectionSelection("issues", ISSUE_SUMMARY_FIELDS, PLAN_LIST_ARGS, true)
+      : `url ${issueConnectionSelection("issues", STALE_PLAN_FIELDS, OPEN_PLAN_ARGS, true)}`;
+  const query = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){nameWithOwner hasIssuesEnabled ${issuesSelection}}}`;
   const repository = (variables: Readonly<Record<string, string>> = {}) =>
     graphql(query, variables).pipe(Effect.map((data) => field(data, "repository")));
   const first = yield* repository();
@@ -683,7 +688,18 @@ const listPlans = Effect.fn("plan.list")(function* (args: ReadonlyArray<string>)
     (after) => repository({ after }).pipe(Effect.map((data) => field(data, "issues"))),
     PLAN_LIST_LIMIT,
   );
-  const issues = yield* issueSummaries(nodes.slice(0, PLAN_LIST_LIMIT), "plan issues");
+  const listed = nodes.slice(0, PLAN_LIST_LIMIT);
+  const issues = yield* issueSummaries(listed, "plan issues");
+  if (stale !== undefined) yield* staleReport(first, listed, issues, stale, selected);
+  else yield* printPlanList(issues, selected);
+  if (issues.length >= PLAN_LIST_LIMIT)
+    yield* printLine("advice: list stopped at 500 plans; more plans may exist");
+});
+
+const printPlanList = Effect.fn("plan.printPlanList")(function* (
+  issues: Array<IssueSummary>,
+  selected: string | undefined,
+) {
   const unreadable = yield* unmarkedOpenPlans(
     issues.filter((issue) => issue.state.toUpperCase() !== "CLOSED").map((issue) => issue.number),
   );
@@ -697,8 +713,6 @@ const listPlans = Effect.fn("plan.list")(function* (args: ReadonlyArray<string>)
     if (!selected || status === token(selected))
       yield* printLine(`${status}\t#${issue.number}\t${issue.title}`);
   }
-  if (issues.length >= PLAN_LIST_LIMIT)
-    yield* printLine("advice: list stopped at 500 plans; more plans may exist");
 });
 
 const unmarkedOpenPlans = Effect.fn("plan.unmarkedOpenPlans")(function* (
