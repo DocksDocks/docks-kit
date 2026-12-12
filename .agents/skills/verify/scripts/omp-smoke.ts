@@ -2552,32 +2552,25 @@ const LOG_FIELDS = ["cwd", "message_sources", "mode", "session_id", "time"];
 const SCRATCH_TOOL_TEXT = "Prefer it over /tmp";
 const SCRATCH_REMINDER_TEXT = "Prefer a directory from the `scratch_new` tool";
 
+const FIXTURE_CI_LINE = "export const ok = true;";
 /** The files of the scratch git repository: a root README.md and a nested `scripts` context-tree node. */
 const FIXTURE_FILES: Readonly<Record<string, string>> = {
   "AGENTS.md": "# Rules\n",
   "README.md": "# Smoke repository\n",
   "notes.txt": "notes\n",
   "scripts/AGENTS.md": "# scripts\n",
-  "scripts/ci.mjs": "export const ok = true;\n",
+  "scripts/ci.mjs": `${FIXTURE_CI_LINE}\n`,
 };
 
 function bash(id: string, commandText: string): ToolCall[] {
   return [{ id, name: "bash", arguments: { command: commandText } }];
 }
 
-/** The snapshot tag of `path` in the result of the read call `readId`, as the model sees it in the request. */
-function snapshotTag(request: JsonObject, readId: string, path: string): string {
-  const result = objects(request["messages"]).find(
-    (message) => message["role"] === "tool" && message["tool_call_id"] === readId,
-  );
-  const escaped = path.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  return (
-    new RegExp(`\\[${escaped}#([0-9A-Za-z]+)\\]`).exec(textOf(result?.["content"]))?.[1] ?? "none"
-  );
-}
-
-function hashlineEdit(id: string, path: string, tag: string, line: string): ToolCall[] {
-  return [{ id, name: "edit", arguments: { input: `[${path}#${tag}]\nPUT 1.=1:\n+${line}\n` } }];
+/** An `edit` call in the default sloppy payload format that replaces the line `find` of `path` with `line`. */
+function sloppyEdit(id: string, path: string, find: string, line: string): ToolCall[] {
+  return [
+    { id, name: "edit", arguments: { input: `@@:open ${path}\n@@:find\n${find}\n@@:rep\n${line}\n` } },
+  ];
 }
 
 /** The messages of an `omp --mode json` event stream, in order. */
@@ -2855,14 +2848,7 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
   const nudge = await session("nudge", {
     extraArgv: ["--session-dir", join(repoDir, "scripts", ".sessions")],
     turns: [
-      [{ id: "nudge-read-node", name: "read", arguments: { path: "scripts/ci.mjs" } }],
-      (request) =>
-        hashlineEdit(
-          "nudge-node",
-          "scripts/ci.mjs",
-          snapshotTag(request, "nudge-read-node", "scripts/ci.mjs"),
-          "export const ok = false;",
-        ),
+      sloppyEdit("nudge-node", "scripts/ci.mjs", FIXTURE_CI_LINE, "export const ok = false;"),
       [
         {
           id: "nudge-write",
@@ -2870,22 +2856,9 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
           arguments: { path: NUDGE_WRITE_FILE, content: NUDGE_WRITE_CONTENT },
         },
       ],
-      [{ id: "nudge-read-root", name: "read", arguments: { path: "README.md" } }],
-      (request) =>
-        hashlineEdit(
-          "nudge-root",
-          "README.md",
-          snapshotTag(request, "nudge-read-root", "README.md"),
-          "# Smoke repository (edited)",
-        ),
-      // The tag of the first read is stale after the first edit, so this edit fails.
-      (request) =>
-        hashlineEdit(
-          "nudge-failed",
-          "scripts/ci.mjs",
-          snapshotTag(request, "nudge-read-node", "scripts/ci.mjs"),
-          "export const ok = 0;",
-        ),
+      sloppyEdit("nudge-root", "README.md", "# Smoke repository", "# Smoke repository (edited)"),
+      // The first edit replaced the line that this edit finds, so this edit fails.
+      sloppyEdit("nudge-failed", "scripts/ci.mjs", FIXTURE_CI_LINE, "export const ok = 0;"),
       [
         {
           id: "nudge-url",
