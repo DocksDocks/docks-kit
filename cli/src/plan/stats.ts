@@ -12,18 +12,16 @@ import {
 import { printLine, refuse } from "./output";
 import { contractVersion, parseIssueNumber, parseOptions, statusFromIssue } from "./records";
 import {
-  decisionLines,
-  isManagerResponseHeading,
-  LANDING_FIELD,
-  parseReviewComment,
-  PLAN_PASS_FIELD,
-  responseRound,
-  reviewedHead,
-  reviewPart,
-  reviewRound,
-  type ReviewedHead,
-  type ReviewKind,
-} from "./reviews";
+  kindLoops,
+  planRecords,
+  REVIEW_KINDS,
+  type Records,
+  type Response,
+  type Round,
+  type RoundMode,
+  type Segment,
+} from "./reviewLoops";
+import { isManagerResponseHeading, type ReviewKind } from "./reviews";
 import { readTimelineTrust, type TimelineTrust } from "./timelineTrust";
 import { attempt, fail, field, type IssueComment, type IssueSummary } from "./types";
 
@@ -32,7 +30,6 @@ export interface PlanListing {
   readonly limit: number;
 }
 
-type RoundMode = "full" | "delta" | "panel";
 type CohortMode = RoundMode | "no-round-1";
 type Outcome = "passed" | "landing recorded" | "open" | "blocked" | "retired" | "incomplete";
 type Undecided = Exclude<Outcome, "passed" | "landing recorded">;
@@ -72,38 +69,11 @@ interface PlanSource extends IssueSummary {
   readonly updatedAt: string;
 }
 
-interface Round {
-  readonly kind: ReviewKind;
-  readonly number: number;
-  readonly mode: RoundMode;
-  readonly position: number;
-  readonly createdAt: string;
-  readonly head: ReviewedHead | undefined;
-}
-
-interface Response {
-  readonly kind: ReviewKind;
-  readonly round: number;
-  readonly position: number;
-  readonly lines: ReadonlyArray<string>;
-}
-
-interface Decision {
-  readonly kind: ReviewKind;
-  readonly round: number;
-  readonly position: number;
-}
-
 interface RoundDetail {
   readonly round: Round;
   readonly segment: number;
   readonly signals: ReadonlyArray<Signal>;
   readonly models: Models;
-}
-
-interface Segment {
-  readonly rounds: number;
-  readonly decided: boolean;
 }
 
 interface Loop {
@@ -143,7 +113,6 @@ const SIGNALS: Readonly<Record<ReviewKind, ReadonlyArray<Signal>>> = {
   ],
 };
 const DAY_MS = 86_400_000;
-const KINDS: ReadonlyArray<ReviewKind> = ["plan", "code"];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const SECTION_LINE = /^[A-Z][A-Za-z ]*:$/;
 const LIST_ITEM = /^\s*[-*+]\s+/;
@@ -262,19 +231,6 @@ const namedPlans = Effect.fn("plan.stats.namedPlans")(function* (numbers: Readon
   return selection;
 });
 
-function roundMode(suffix: string): RoundMode {
-  if (/^,\s*lens\b/i.test(suffix)) return "panel";
-  if (/^,\s*delta\b/i.test(suffix)) return "delta";
-  return "full";
-}
-
-function responseText(body: string, review: boolean): string | undefined {
-  if (responseRound(body) !== undefined) return body;
-  if (!review) return undefined;
-  const rest = body.slice(reviewPart(body).length);
-  return responseRound(rest) === undefined ? undefined : rest;
-}
-
 function sectionItems(
   lines: ReadonlyArray<string>,
   name: string,
@@ -288,84 +244,6 @@ function sectionItems(
     if (LIST_ITEM.test(line)) items.push(line.replace(LIST_ITEM, "").trim());
   }
   return items;
-}
-
-interface Records {
-  readonly rounds: ReadonlyArray<Round>;
-  readonly responses: ReadonlyArray<Response>;
-  readonly decisions: ReadonlyArray<Decision>;
-}
-
-function planRecords(comments: ReadonlyArray<IssueComment>): Records {
-  const rounds: Array<Round> = [];
-  const responses: Array<Response> = [];
-  const decisions: Array<Decision> = [];
-  const latestByNumber = new Map<number, Round>();
-  const latestOfKind = new Map<string, Round>();
-  let latestCode: Round | undefined;
-  comments.forEach((comment, position) => {
-    const review = parseReviewComment(comment.body);
-    const numbered = review === undefined ? undefined : reviewRound(comment.body, review.kind);
-    if (review !== undefined && numbered !== undefined) {
-      const round: Round = {
-        kind: review.kind,
-        number: numbered.round,
-        mode: roundMode(numbered.suffix),
-        position,
-        createdAt: comment.createdAt,
-        head: reviewedHead(comment.body),
-      };
-      rounds.push(round);
-      latestByNumber.set(round.number, round);
-      latestOfKind.set(`${round.kind} ${round.number}`, round);
-      if (round.kind === "code") latestCode = round;
-    }
-    const text = responseText(comment.body, review !== undefined);
-    const heading = text === undefined ? undefined : responseRound(text);
-    const owner =
-      heading === undefined
-        ? undefined
-        : review === undefined
-          ? latestByNumber.get(Number(heading))
-          : latestOfKind.get(`${review.kind} ${heading}`);
-    let response: Response | undefined;
-    if (text !== undefined && owner !== undefined) {
-      response = { kind: owner.kind, round: owner.number, position, lines: text.split(/\r?\n/) };
-      responses.push(response);
-    }
-    const decisionText = text ?? (review === undefined ? comment.body : "");
-    for (const line of decisionLines(decisionText)) {
-      const pass = PLAN_PASS_FIELD.exec(line);
-      if (pass !== null) decisions.push({ kind: "plan", round: Number(pass[2]), position });
-      else if (LANDING_FIELD.test(line)) {
-        const round = response?.round ?? latestCode?.number;
-        if (round !== undefined) decisions.push({ kind: "code", round, position });
-      }
-    }
-  });
-  return { rounds, responses, decisions };
-}
-
-function distinctRounds(rounds: ReadonlyArray<Round>, kind: ReviewKind): Array<Round> {
-  const seen = new Set<number>();
-  return rounds.filter((round) => {
-    if (round.kind !== kind || seen.has(round.number)) return false;
-    seen.add(round.number);
-    return true;
-  });
-}
-
-function segmentsOf(
-  rounds: ReadonlyArray<Round>,
-  boundaries: ReadonlyArray<number>,
-): { readonly segments: ReadonlyArray<Segment>; readonly index: ReadonlyArray<number> } {
-  const raw = rounds.map((round) => boundaries.filter((bound) => bound < round.number).length);
-  const order = [...new Set(raw)];
-  const segments = order.map((id) => ({
-    rounds: raw.filter((entry) => entry === id).length,
-    decided: id < boundaries.length,
-  }));
-  return { segments, index: raw.map((id) => order.indexOf(id)) };
 }
 
 function signalsOf(
@@ -424,17 +302,9 @@ function planLoops(
   repository: string,
 ): Array<Loop> {
   const records = planRecords(comments);
-  return KINDS.flatMap((kind): Array<Loop> => {
-    const rounds = distinctRounds(records.rounds, kind);
+  return REVIEW_KINDS.flatMap((kind): Array<Loop> => {
+    const { rounds, segments, index } = kindLoops(records, kind);
     if (rounds.length === 0) return [];
-    const boundaries = [
-      ...new Set(
-        records.decisions
-          .filter((decision) => decision.kind === kind)
-          .map((decision) => decision.round),
-      ),
-    ].sort((a, b) => a - b);
-    const { segments, index } = segmentsOf(rounds, boundaries);
     const details = rounds.map((round, position) => ({
       round,
       segment: index[position],

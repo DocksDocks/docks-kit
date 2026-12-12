@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-12"
-  content_hash: "f50a4a7a4962fc4e19d98fa6ce55ea3ed7ae78a89d996efa0920873cc2688e15"
+  content_hash: "d90b102391dcaee3e660abb7b3ad57d58428f02bd3e5ef0232c308edf1c65ac2"
 ---
 
 # Yolo
@@ -40,8 +40,8 @@ Start only when the user's own message invokes yolo: `/skill:yolo` or a
 sentence that names the yolo skill, or when the `ultra-yolo` skill runs this
 skill as its base. Otherwise stop and use `plan-manager`. Do
 not call `ask` before the merge question. The only
-exception is the stall question of the Stall rule in the contract's Delegated
-decisions, which this run asks as the contract's Round ceiling says.
+exception is a stall question, which this run asks as the contract's Round
+ceiling says.
 After the merge, each production cleanup in the contract's Teardown needs its
 own question. Resolve every unknown from the codebase, current official
 documentation on the web, or a throwaway experiment.
@@ -234,11 +234,11 @@ When a finding returns after a repair, redesign the fix and record it under
 `Redesigned`, as item 5 of the contract's review loop says. A tradeoff follows
 the contract's Delegated decisions and the effect table of Yolo runs.
 
-When a review phase stalls, as the contract's Round ceiling says, apply the
-Stall rule of the contract's Delegated decisions first. When that rule asks,
-post the pending manager response first. When the answer is `Leave plan
-blocked`, or no answer is possible, run the contract's Teardown for an exit
-without a merge. The contract's Round ceiling also says this.
+When a review loop stalls, ask the stall question of item 5 of the contract's
+review loop, as the contract's Round ceiling says. Post the pending manager
+response right after the answer. When the answer is `Leave plan blocked`, or
+no answer is possible, run the contract's Teardown for an exit without a
+merge. The contract's Round ceiling also says this.
 
 ## Landing
 

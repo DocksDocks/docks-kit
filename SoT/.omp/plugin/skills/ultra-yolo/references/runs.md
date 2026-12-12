@@ -27,10 +27,10 @@ question of the contract's Delegated decisions.
 
 The sections below replace these yolo rules: the delegation line and the
 `Delegation grant: yolo: <quote>` event, the adoption and Draft posting steps
-of the yolo skill, child grant events, one child per run, the stall question
-of the contract's Round ceiling, the merge question (now only a fallback,
-Gates that differ), and the teardown that `Merge now` confirms (the contract's
-Checks and merge).
+of the yolo skill, child grant events, one child per run, the stall questions
+of the contract's review loop item 5 and Round ceiling, the merge question (now
+only a fallback, Gates that differ), and the teardown that `Merge now` confirms
+(the contract's Checks and merge).
 
 ### Delegation line and grant event
 
@@ -242,11 +242,13 @@ open, and report the unfinished children. Run named plans in request order.
 ### Stalls
 
 Ask no stall question. On each stall (the contract's Stall rule), apply its
-steps 1 to 3 while an untried approach has evidence. Reject a finding only with
-evidence against the finding itself, never because fixes failed. When no untried
-approach has evidence, run the contract's Work preservation, set the plan
-`blocked` with the stall reason, run the contract's Teardown exit without a
-merge, and report.
+steps 1 to 3 while an untried approach has evidence. A review loop keeps its
+ceiling (the contract's review loop item 5): nothing extends it. Reject a
+finding only with evidence against the finding itself, never because fixes
+failed. When the last round of a review ceiling ends without a pass that ends
+the loop, or when no untried approach has evidence, run the contract's Work
+preservation, set the plan `blocked` with the stall reason, run the contract's
+Teardown exit without a merge, and report.
 
 ### Merge without the question
 

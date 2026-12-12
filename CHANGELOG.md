@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Added
+
+- `docks-kit plan show <n>` prints a `loops:` line after the `reviews:` line, for example
+  `loops: plan round 3 of 8 in loop 2; code none`. It counts the rounds of the current plan loop and code loop, marks a
+  loop `at the ceiling` or `past the ceiling`, and reads a loop that ended on a trusted `Plan pass:` or `Landing:`
+  record as `complete`. A trusted manager response with the line `Ceiling: extended by 4` in the current loop raises
+  its ceiling by 4, once. It splits loops as `plan stats` does, and `stats` output does not change.
+
+### Changed
+
+- Review ceilings count rounds per review loop, not per phase: a new loop starts after a `Plan pass:` or `Landing:`
+  record, so a plan that re-enters review no longer starts near its ceiling. The ceiling is 8 rounds for a plan loop
+  and 6 for a code loop, down from 10, and it no longer extends by itself: the Stall rule extends no review ceiling,
+  and the 10-round extension is gone. A loop also stalls when its repairs change the same decision or step 3 times.
+  At a stall, a `plan-manager` run, also under a grant, and a yolo run ask the user to narrow the scope, split the
+  plan, accept a known limit that Open questions records, continue for 4 more rounds (once per loop), or leave the
+  plan blocked. An ultra-yolo run asks nothing: it blocks the plan at the ceiling, or when no untried approach has
+  evidence. The landing-check fix attempts do not change.
+
 ## 2026-12-12 - docks-kit 0.36.0: `plan stats` measures review loops, `plan list --stale` finds idle plans, and the plan contract stays under 100,000 characters
 
 ### Added
