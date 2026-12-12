@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-12 - docks-kit 0.38.1: The kit verifies omp 19.5.1
+
 ### Changed
 
 - The omp floor and verified pin move from 19.4.11 to 19.5.1. `docks-kit toolchain check` now reports an omp older than
