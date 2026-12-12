@@ -6,7 +6,7 @@ import { PlanServicesLive } from "../plan/services";
 
 const args: Argument.Argument<ReadonlyArray<string>> = Argument.String("args").pipe(
   Argument.withDescription(
-    "new|show|export|edit|status|step|list|archive|retire|reopen|follow-up|dispositions|land-check|land-confirm|review-inputs|round-comment|record|base-blob|checkout-state and their arguments",
+    "new|show|export|edit|status|step|list|stats|archive|retire|reopen|follow-up|follow-ups|dispositions|land-check|land-confirm|review-inputs|round-comment|record|base-blob|checkout-state and their arguments",
   ),
   Argument.variadic(),
 );

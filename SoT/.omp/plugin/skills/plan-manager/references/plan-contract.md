@@ -1,8 +1,7 @@
 # Plan contract v5
 
-This is the canonical plan contract of the docks-kit kit plugin
-(`docks-kit-omp`). Run its helper as `docks-kit plan` from the target repository
-root, through one launcher for the whole run (Helper commands and output).
+Run the plan helper as `docks-kit plan` from the target repository root,
+through one launcher for the whole run (Helper commands and output).
 
 ## Contents
 
@@ -178,8 +177,8 @@ start of Open questions; leaving blocked removes it. `planned` and `ongoing`
 require a Research section that is not empty and not `_Not researched yet._`.
 
 `step` needs an ongoing plan; its done and skipped steps are immutable. A
-finished plan permits only done or skipped targets, for terminal repair. Use
-`step`, not `edit`, to change step state.
+finished plan permits only done or skipped targets. Use `step`, not `edit`, to
+change step state.
 
 After work starts, `edit` freezes each existing step's Id, display number,
 Depends, Effect, Status, and presence. New rows are planned and follow all
@@ -195,13 +194,12 @@ make it, and state in its `Repaired` line why it is a repair. On the advice
 child plans, and set each moved step `skipped` with its child number in the
 record.
 
-Mutations refuse foreign assignees: a write refuses with
-`plan #<n> is owned by <login>`, adding no assignee, when its read shows another
-assignee. A write on an unassigned plan claims it for the acting login. Read
-the issue again before each write.
+A write refuses with `plan #<n> is owned by <login>`, adding no assignee, when
+its read shows another assignee. A write on an unassigned plan claims it for
+the acting login. Read the issue again before each write.
 
-One session works on a plan at a time. Do not start a session on a plan that
-another session works on; no check stops two sessions of one login.
+Do not start a session on a plan that another session works on; no check stops
+two sessions of one login.
 
 ## Phases and review comments
 
@@ -611,9 +609,8 @@ any write; when it stops, stop. When it passes:
 
 ### Code pass
 
-Apply this rule to every code-review pass, with or without a grant. An open
-finding is a finding of the pass that the manager does not reject with
-evidence.
+Apply this rule to every code-review pass, with or without a grant. Open
+findings are as in Plan pass.
 
 1. A pass with no open finding lands.
 2. Before a pass lands with open findings, reproduce each open finding on the
@@ -729,9 +726,9 @@ Code pass decides that the pass files:
 A filing is resolved when its trusted pending response, whose
 `fullDatabaseId` is `<c>`, has a later trusted receipt whose second line is
 `For: <c>`, compared as decimal strings, or when a pass response itself holds
-`Follow-up issue: <url>`. Post each URL exactly as `follow-up` printed it. An
-issue URL is `https://<host>/<owner>/<repo>/issues/<n>` in canonical form (no
-user, password, port, query, fragment, dot segment, or case change). A
+`Follow-up issue: <url>`. An issue URL is
+`https://<host>/<owner>/<repo>/issues/<n>` in canonical form (no user,
+password, port, query, fragment, dot segment, or case change). A
 `Follow-up issue:` line in a receipt, pass response, or record refuses unless
 one space and an issue URL follow, with no U+2028 or U+2029. After a pass
 response and before its record, a comment that starts with `Follow-up issue:`
@@ -807,6 +804,7 @@ The header strip is `#<n> · <status> · <title> · <url>`.
 | `retire <n> --reason <t>` | `plan #<n> retired`; closes the plan as not planned |
 | `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>` |
 | `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan\|code> --round <k> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue (Follow-up issues) |
+| `follow-ups` | Read only. Per follow-up issue: `<url>\t<state>\tfrom #<n> <phase> round <k>\t` and `in #<m> names` or `in #<m> closes` per trusted open plan, or `no link found in the scanned scope`. Then `gap: <why>` per gap, or `gaps: none` |
 | `dispositions <n> --export <file> --head <sha> --export-blob <oid> --round <K> --list` or `... --results <file>` | The rows to run, or the result per row and ID; exit 0 only when no ID is open (Disposition gate) |
 | `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate, then `land-check: all gates hold; ...` (Merge without the question) |
 | `land-confirm --pr <pr> --merge <sha> --base <sha> --head <sha>` | `check <i> <name>: ok` per check, then `land-confirm: the landing holds (<path> path)` (Merge without the question) |
