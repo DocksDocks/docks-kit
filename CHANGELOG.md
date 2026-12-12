@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-12 - docks-kit 0.37.0: Review loops stop at a lower ceiling, and `plan follow-ups` lists the follow-up issues
+
 ### Added
 
 - `docks-kit plan follow-ups` lists the follow-up issues that the plans of the current repository filed, and writes
@@ -37,9 +39,9 @@
   `CRITICAL` code finding cannot be accepted. The plan and code reviewers raise no finding whose only claim is that
   behavior inside that scope, but still report a false premise in the line, behavior outside its scope, and the
   findings that cannot be accepted.
-- The plan contract adds the `follow-ups` row and does not grow: it drops a repeated definition of an open finding, a
-  restated ownership rule and session rule, a repeated instruction to post the URL that `follow-up` printed, and text
-  that states no rule.
+- The plan contract adds the `follow-ups` row and the ceiling rules and holds 99,947 characters, under its budget of
+  100,000: it drops a repeated definition of an open finding, a restated ownership rule and session rule, a repeated
+  instruction to post the URL that `follow-up` printed, and text that states no rule.
 - The help of `docks-kit plan` lists `stats` and `follow-ups`.
 
 ## 2026-12-12 - docks-kit 0.36.0: `plan stats` measures review loops, `plan list --stale` finds idle plans, and the plan contract stays under 100,000 characters
