@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-12 - docks-kit 0.36.0: `plan stats` measures review loops, `plan list --stale` finds idle plans, and the plan contract stays under 100,000 characters
+
 ### Added
 
 - `docks-kit plan list --stale <days>` lists the open plans that have no trusted comment of their assignee for at least
@@ -19,12 +21,12 @@
 
 ### Changed
 
-- The plan contract (`plan-manager/references/plan-contract.md`) shrinks from 186,773 to 98,630 characters, and a test
-  keeps it at or under 100,000. It drops the guidance for contract v3 and v4 plans, for records that earlier contract
-  versions wrote, and for Plan pass item 3 filings, which no current pass writes. It also drops history, evidence, and
-  rationale, and replaces repeated rules with pointers to the section that states them. Every gate, stop, record
-  grammar, and helper command row stays. The ultra-yolo sections move to the `ultra-yolo` skill as
-  `references/runs.md`, so only an ultra-yolo run loads them.
+- The plan contract (`plan-manager/references/plan-contract.md`) shrinks from 186,773 to 99,938 characters, with the
+  `stats` and `list --stale` rows, and a test keeps it at or under 100,000. It drops the guidance for contract v3 and
+  v4 plans, for records that earlier contract versions wrote, and for Plan pass item 3 filings, which no current pass
+  writes. It also drops history, evidence, and rationale, and replaces repeated rules with pointers to the section that
+  states them. Every gate, stop, record grammar, and helper command row stays. The ultra-yolo sections move to the
+  `ultra-yolo` skill as `references/runs.md`, so only an ultra-yolo run loads them.
 
 ### Fixed
 
