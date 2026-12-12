@@ -17,9 +17,9 @@
  *              scratch git repository. The fake model plays scripted tool calls. Prints `ok <name>` or
  *              `FAIL <name>: <reason>` for each check.
  *   agents     Run one `omp -p` session in which the fake model calls `task` once for each agent of
- *              `REQUIRED_AGENTS` and answers each subagent with a final text. The first request of each subagent
- *              must hold the body of `skill://<agent>/SKILL.md` of the linked plugin (`autoloadSkills`). Prints
- *              `ok <name>` or `FAIL <name>: <reason>`.
+ *              `REQUIRED_AGENTS`. The first request of each subagent must hold the body of
+ *              `skill://<agent>/SKILL.md` (`autoloadSkills`), and only the dispatch with a `Dispatch:` line
+ *              stores a telemetry row. Prints ok/FAIL lines.
  *   talk       Link a copy of the plugin, start one omp as an RPC peer and drive a second omp in print mode, both
  *              with `tools.commands` off. The fake model scripts the `talk` calls of each session. Prints
  *              `ok <name>` or `FAIL <name>: <reason>`.
@@ -120,6 +120,13 @@ import {
 } from "./smokeScan.ts";
 import { LAUNCHER_NAME, writeLauncherScript } from "./smokeLauncher.ts";
 import { agentExpectation } from "./smokeMarkdown.ts";
+import {
+  strayRowProblem,
+  TELEMETRY_AGENT,
+  TELEMETRY_LINE,
+  telemetryRowProblem,
+  telemetryRows,
+} from "./smokeTelemetry.ts";
 import {
   removalOperands,
   SCRATCH_NEW_CALL,
@@ -1087,7 +1094,7 @@ function startFakeModel(requests: JsonObject[], script: Script): Promise<Server>
       }
       requests.push(parsed);
       const model = parsed["model"] ?? null;
-      const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
+      const usage = FAKE_USAGE;
       if (parsed["stream"] === true) {
         // A session without `retry` keeps the connection open with its headers while a turn waits.
         const retry = script.retry;
@@ -1162,6 +1169,8 @@ function startFakeModel(requests: JsonObject[], script: Script): Promise<Server>
   fake.listen(0, "127.0.0.1", () => ready(fake));
   return promise;
 }
+
+const FAKE_USAGE = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
 
 function modelsYaml(port: number, modelIds: readonly string[]): string {
   return [
@@ -3179,6 +3188,7 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
 /** The final text of each dispatched agent. */
 const AGENT_ANSWER = "agent smoke done";
 const TASK_TOOL = "task";
+const TELEMETRY_WAIT_MS = 20_000;
 
 /** The function object of the tool `name` that a request offers, or undefined. */
 function offeredTool(request: JsonObject, name: string): JsonObject | undefined {
@@ -3199,7 +3209,11 @@ function messageTexts(request: JsonObject, system: boolean): string[] {
  * array field whose items have an `agent` field gets one item with that agent, and each other required field of
  * the call and of the item gets a short text. A reason is returned when a required field is not a string.
  */
-function taskArguments(schema: Json | undefined, agent: string): JsonObject | string {
+function taskArguments(
+  schema: Json | undefined,
+  agent: string,
+  taskText: string,
+): JsonObject | string {
   if (!isObject(schema) || !isObject(schema["properties"]))
     return "the task tool has no parameter schema";
   const listEntry = Object.entries(schema["properties"]).find(
@@ -3222,7 +3236,7 @@ function taskArguments(schema: Json | undefined, agent: string): JsonObject | st
       const field = fields[key];
       if (!isObject(field) || field["type"] !== "string")
         return `the task tool schema needs the field ${key}, which is not a string`;
-      value[key] = `Reply with ${AGENT_ANSWER}.`;
+      value[key] = key === "task" ? taskText : `Reply with ${AGENT_ANSWER}.`;
     }
     return value;
   };
@@ -3260,6 +3274,12 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
   const expectations = REQUIRED_AGENTS.map((agent) => agentExpectation(plugin.realPath, agent));
   const dispatched = expectations.filter((expectation) => expectation.problem === "");
   const firstRequests = new Map<string, JsonObject>();
+  const agentRequests = new Map<string, number>();
+  const telemetryOn = await shortCall(launcher, ["telemetry", "on"], { env: run.env });
+  check(
+    "telemetry-on",
+    telemetryOn.ok && telemetryOn.code === 0 ? "" : callFailure(telemetryOn),
+  );
   let taskSchema: Json | undefined;
   const dispatchProblems: string[] = [];
   // A subagent request has the agent body in its system prompt and offers no task tool.
@@ -3273,7 +3293,12 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
       if (calls === 0) taskSchema = offeredTool(request, TASK_TOOL)?.["parameters"];
       const agent = dispatched[calls]?.agent;
       if (agent === undefined) return PLAIN_ANSWER;
-      const taskArgs = taskArguments(taskSchema, agent);
+      const reply = `Reply with ${AGENT_ANSWER}.`;
+      const taskArgs = taskArguments(
+        taskSchema,
+        agent,
+        agent === TELEMETRY_AGENT ? `${TELEMETRY_LINE}\n${reply}` : reply,
+      );
       if (typeof taskArgs === "string") {
         dispatchProblems.push(taskArgs);
         return PLAIN_ANSWER;
@@ -3284,6 +3309,7 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
     const agent = dispatched.find(({ body }) => system.some((part) => part.includes(body)))?.agent;
     if (agent === undefined) return PLAIN_ANSWER;
     if (!firstRequests.has(agent)) firstRequests.set(agent, request);
+    agentRequests.set(agent, (agentRequests.get(agent) ?? 0) + 1);
     return AGENT_ANSWER;
   };
   // The last answer of the session comes after each dispatched subagent answered.
@@ -3308,6 +3334,30 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
   run.script.respond = undefined;
   run.script.final = undefined;
   const registryProblem = await registry.problem();
+
+  const expected = {
+    model: `${MODEL_PROVIDER}/${MODEL_ID}`,
+    requests: agentRequests.get(TELEMETRY_AGENT) ?? 0,
+    promptTokens: FAKE_USAGE.prompt_tokens,
+    completionTokens: FAKE_USAGE.completion_tokens,
+  };
+  const telemetryDeadline = Date.now() + TELEMETRY_WAIT_MS;
+  while (
+    telemetryRowProblem(telemetryRows(run.isolation.home), expected) !== "" &&
+    Date.now() < telemetryDeadline
+  )
+    await sleep(POLL_MS);
+  await sleep(SETTLE_MS);
+  const rows = telemetryRows(run.isolation.home);
+  check("telemetry-row", telemetryRowProblem(rows, expected));
+  check("telemetry-no-line", strayRowProblem(rows));
+  const status = await shortCall(launcher, ["telemetry", "status"], { env: run.env });
+  check(
+    "telemetry-status",
+    status.ok && status.code === 0 && status.stdout.includes(`review dispatch rows: ${rows.length}\n`)
+      ? ""
+      : `telemetry status did not report ${rows.length} row(s): ${callFailure(status)}`,
+  );
 
   for (const { agent, skill, problem } of expectations) {
     const first = firstRequests.get(agent);
