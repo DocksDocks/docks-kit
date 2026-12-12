@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-12 - docks-kit 0.38.0: Opt-in local telemetry records the cost and reason of each review dispatch
+
 ### Added
 
 - `docks-kit telemetry on|off|status` switches a local, opt-in record of the plan and code reviewer dispatches. It is
