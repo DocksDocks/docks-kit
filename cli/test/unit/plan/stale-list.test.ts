@@ -234,6 +234,42 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan list --stale", () => {
   );
 
   it(
+    "flags a review date before today in the advice line and leaves today and later dates out",
+    () => {
+      const context = planCliContext();
+      const event = { event: "labeled", label: { name: "plan:blocked" }, createdAt: ago(10) };
+      const reviewed = (date: string) =>
+        plan(
+          context,
+          openQuestions(
+            `Blocked: waiting: a release; waits on plan-agent; review ${date}\n\nNone.`,
+          ),
+          blockedSince(event),
+        );
+      const passed = reviewed(ago(3).slice(0, 10));
+      const today = reviewed(new Date().toISOString().slice(0, 10));
+      const later = reviewed(ago(-3).slice(0, 10));
+      recordTimelines(
+        context,
+        [passed, today, later].map((number) => ({
+          number,
+          comments: [{ author: VIEWER, createdAt: ago(20) }],
+        })),
+      );
+      const result = context.run("list", "--stale", "14");
+      expectSuccess(result, "list --stale 14");
+      expect(result.stdout.split("\n").filter((line) => line.startsWith("advice: "))).toStrictEqual(
+        [
+          `advice: #${passed} idle 20d; review date ${ago(3).slice(0, 10)} passed; ${choices(passed)}`,
+          `advice: #${today} idle 20d; ${choices(today)}`,
+          `advice: #${later} idle 20d; ${choices(later)}`,
+        ],
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "counts the days blocked from the newest plan:blocked label event",
     () => {
       const context = planCliContext();

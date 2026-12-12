@@ -171,6 +171,12 @@ function activityAdvice(activity: Activity, now: number): string {
   }
 }
 
+function reviewAdvice(questions: OpenQuestions, now: number): string {
+  if (questions.kind === "unreadable" || questions.blocked.kind !== "structured") return "";
+  const { review } = questions.blocked;
+  return review < new Date(now).toISOString().slice(0, 10) ? `; review date ${review} passed` : "";
+}
+
 export const staleReport = Effect.fn("plan.staleReport")(function* (
   repository: unknown,
   nodes: ReadonlyArray<object>,
@@ -211,6 +217,6 @@ export const staleReport = Effect.fn("plan.staleReport")(function* (
   for (const row of listed) yield* printLine(rowLine(row, now));
   for (const row of listed)
     yield* printLine(
-      `advice: #${row.number} ${activityAdvice(row.activity, now)}; resume it, pause it with status ${row.number} blocked --reason "${PAUSE_REASON}", or retire it with retire ${row.number} --reason <text>`,
+      `advice: #${row.number} ${activityAdvice(row.activity, now)}${reviewAdvice(row.openQuestions, now)}; resume it, pause it with status ${row.number} blocked --reason "${PAUSE_REASON}", or retire it with retire ${row.number} --reason <text>`,
     );
 });
