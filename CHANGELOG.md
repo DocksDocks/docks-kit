@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Added
+
+- `docks-kit plan follow-ups` lists the follow-up issues that the plans of the current repository filed, and writes
+  nothing. It reads each plan timeline with the trust read of `plan stats`, takes the URLs from trusted receipts and
+  from `Follow-up issue: <url>` lines of trusted pass responses, and prints one row per follow-up: its URL, open or
+  closed, the plan, phase, and round that filed it, and each open plan whose timeline passes the trust read and whose
+  body names it (`names`) or closes it with a closing keyword (`closes`). Text in fenced code blocks does not count. A
+  follow-up that no such plan links reads `no link found in the scanned scope`, because the scan can miss a link. Each
+  `gap:` line names what the scan did not cover: the 500-plan limit, a plan whose timeline fails the trust read, or a
+  follow-up in another repository, which the command does not resolve. `gaps: none` marks a complete scan.
+
+### Changed
+
+- The plan contract adds the `follow-ups` row and does not grow: it drops a repeated definition of an open finding, a
+  restated ownership rule and session rule, a repeated instruction to post the URL that `follow-up` printed, and text
+  that states no rule.
+- The help of `docks-kit plan` lists `stats` and `follow-ups`.
+
 ## 2026-12-12 - docks-kit 0.36.0: `plan stats` measures review loops, `plan list --stale` finds idle plans, and the plan contract stays under 100,000 characters
 
 ### Added

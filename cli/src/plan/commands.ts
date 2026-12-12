@@ -108,6 +108,7 @@ import { landCheck, landConfirm } from "./landing";
 import { checkLandingProof } from "./landingRecord";
 import { recordComment } from "./recordComment";
 import { roundComment } from "./roundComment";
+import { planFollowUps } from "./followUps";
 import { planStats } from "./stats";
 import { reviewInputs } from "./roundInputs";
 import {
@@ -152,7 +153,7 @@ const REOPEN_SETTLE_MS = 10_000;
 
 const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retired", "duplicate"]);
 const USAGE =
-  "usage: docks-kit plan <new|show|export|edit|status|step|list|stats|archive|retire|reopen|follow-up|dispositions|land-check|land-confirm|review-inputs|round-comment|record> ...";
+  "usage: docks-kit plan <new|show|export|edit|status|step|list|stats|archive|retire|reopen|follow-up|follow-ups|dispositions|land-check|land-confirm|review-inputs|round-comment|record> ...";
 const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
   "--repo",
   "--pending",
@@ -1521,6 +1522,7 @@ const COMMANDS: Readonly<
   retire: retirePlan,
   reopen: reopenPlan,
   "follow-up": fileFollowUp,
+  "follow-ups": (args) => planFollowUps(args, { args: PLAN_LIST_ARGS, limit: PLAN_LIST_LIMIT }),
   dispositions,
   "land-check": landCheck,
   "land-confirm": landConfirm,

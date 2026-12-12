@@ -47,6 +47,7 @@ import {
   pendingResponseMismatch,
   PLAN_PASS_FIELD,
   RECEIPT_FIELD,
+  receiptBinding,
   receiptIndex,
   reviewedHead,
   REOPENED_FIELD,
@@ -523,8 +524,6 @@ function filingEvidence(
   const [url] = urls;
   return url;
 }
-
-const receiptBinding = (id: string): string => `For: ${id}`;
 
 export function checkReceipt(receipt: ReceiptCandidate, id: string, where: string): void {
   const bound = receiptBinding(id);
