@@ -217,7 +217,7 @@ const planSources = Effect.fn("plan.stats.planSources")(function* (nodes: Readon
   return summaries.map((summary, index): PlanSource => ({ ...summary, ...fields[index] }));
 });
 
-const listedPlans = Effect.fn("plan.stats.listedPlans")(function* (listing: PlanListing) {
+export const listedPlans = Effect.fn("plan.listedPlans")(function* (listing: PlanListing) {
   const query = repositoryQuery(
     ",$after:String",
     issueConnectionSelection("issues", PLAN_FIELDS, listing.args, true),

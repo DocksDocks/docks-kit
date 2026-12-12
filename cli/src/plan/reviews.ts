@@ -575,6 +575,8 @@ export const receiptCandidate = (comment: IssueComment): ReceiptCandidate | unde
     ? { comment, lines: comment.body.replace(/\r?\n$/, "").split(/\r?\n/) }
     : undefined;
 
+export const receiptBinding = (id: string): string => `For: ${id}`;
+
 const receiptCandidates = (comments: ReadonlyArray<IssueComment>): Array<ReceiptCandidate> =>
   comments.flatMap((comment) => receiptCandidate(comment) ?? []);
 

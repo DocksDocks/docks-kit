@@ -3076,7 +3076,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
     () => {
       refuse(
         planCliContext().run("--help"),
-        "usage: docks-kit plan <new|show|export|edit|status|step|list|stats|archive|retire|reopen|follow-up|dispositions|land-check|land-confirm|review-inputs|round-comment|record> ...",
+        "usage: docks-kit plan <new|show|export|edit|status|step|list|stats|archive|retire|reopen|follow-up|follow-ups|dispositions|land-check|land-confirm|review-inputs|round-comment|record> ...",
       );
     },
     SPAWN_TIMEOUT_MS,
