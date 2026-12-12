@@ -3,7 +3,13 @@ import { Clock, Effect } from "effect";
 import { BLOCKED_GRAMMAR, readBlocked, type BlockedLine } from "./blockedLine";
 import { readLabelEventTimes, stalePlanFields } from "./github";
 import { printLine } from "./output";
-import { contractVersion, parseRawPlan, statusFromIssue, token } from "./records";
+import {
+  blankFencedRegions,
+  contractVersion,
+  parseRawPlan,
+  statusFromIssue,
+  token,
+} from "./records";
 import { readTimelineTrust, type TimelineTrust } from "./timelineTrust";
 import { attempt, fail, type IssueSummary } from "./types";
 
@@ -77,7 +83,7 @@ const openQuestionsOf = (body: string): Effect.Effect<OpenQuestions> =>
     Effect.map((section): OpenQuestions => ({
       kind: "read",
       blocked: readBlocked(section),
-      owner: OWNER_LINE.exec(section)?.[1],
+      owner: OWNER_LINE.exec(blankFencedRegions(section, true))?.[1],
     })),
     Effect.orElseSucceed((): OpenQuestions => ({ kind: "unreadable" })),
   );

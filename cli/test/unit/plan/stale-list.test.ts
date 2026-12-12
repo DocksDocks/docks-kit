@@ -294,12 +294,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan list --stale", () => {
   );
 
   it(
-    "shows the Owner line as the owner while status still refuses for the assignee",
+    "shows the Owner line outside a code block as the owner while status still refuses for the assignee",
     () => {
       const context = planCliContext();
-      const owned = plan(context, openQuestions(`Owner: ${VIEWER}\n\nNone.`), (entry) => {
-        entry.assignees = ["other-agent"];
-      });
+      const owned = plan(
+        context,
+        openQuestions(`\`\`\`text\nOwner: example-only\n\`\`\`\n\nOwner: ${VIEWER}\n\nNone.`),
+        (entry) => {
+          entry.assignees = ["other-agent"];
+        },
+      );
       recordTimelines(context, [
         {
           number: owned,
