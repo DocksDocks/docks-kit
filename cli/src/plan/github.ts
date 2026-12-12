@@ -63,7 +63,7 @@ export type GhServices = PlanProcess | PlanRepository;
 
 export type GhFailure = GhError | GraphqlError | SpawnError;
 
-const ParsableTime = Schema.String.check(
+export const ParsableTime = Schema.String.check(
   Schema.makeFilter((text: string) => Number.isFinite(Date.parse(text))),
 );
 const NonBlankString = Schema.String.check(Schema.makeFilter((text: string) => !!text.trim()));
@@ -160,7 +160,7 @@ const decodeWith = <T, E>(
   return (input) => decode(input).pipe(Effect.mapError(onError));
 };
 
-const malformed = <T>(
+export const malformed = <T>(
   schema: Schema.ConstraintDecoder<T>,
   name: string,
 ): ((input: unknown) => Effect.Effect<T, GraphqlError>) =>

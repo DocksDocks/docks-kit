@@ -108,6 +108,7 @@ import { landCheck, landConfirm } from "./landing";
 import { checkLandingProof } from "./landingRecord";
 import { recordComment } from "./recordComment";
 import { roundComment } from "./roundComment";
+import { planStats } from "./stats";
 import { reviewInputs } from "./roundInputs";
 import {
   authorityLine,
@@ -151,7 +152,7 @@ const REOPEN_SETTLE_MS = 10_000;
 
 const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retired", "duplicate"]);
 const USAGE =
-  "usage: docks-kit plan <new|show|export|edit|status|step|list|archive|retire|reopen|follow-up|dispositions|land-check|land-confirm|review-inputs|round-comment|record> ...";
+  "usage: docks-kit plan <new|show|export|edit|status|step|list|stats|archive|retire|reopen|follow-up|dispositions|land-check|land-confirm|review-inputs|round-comment|record> ...";
 const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
   "--repo",
   "--pending",
@@ -1515,6 +1516,7 @@ const COMMANDS: Readonly<
   status: setPlanStatus,
   step: setStepStatus,
   list: listPlans,
+  stats: (args) => planStats(args, { args: PLAN_LIST_ARGS, limit: PLAN_LIST_LIMIT }),
   archive: archivePlan,
   retire: retirePlan,
   reopen: reopenPlan,

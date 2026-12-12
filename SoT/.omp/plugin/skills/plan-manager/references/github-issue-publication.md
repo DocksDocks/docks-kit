@@ -33,8 +33,8 @@ Post each review round with `round-comment`, with fresh review inputs, as the
 review loop in the contract (Phases and review comments) says. Review comments
 are evidence, not authorization to merge. Follow the canonical contract for
 trusted verdict selection and the separate fresh merge ask. Only an
-ultra-yolo run merges without that ask, when every gate of the contract's
-Ultra-yolo runs holds.
+ultra-yolo run merges without that ask, when every gate of Merge without the
+question (`../../ultra-yolo/references/runs.md`) holds.
 
 ## BAD / GOOD
 
