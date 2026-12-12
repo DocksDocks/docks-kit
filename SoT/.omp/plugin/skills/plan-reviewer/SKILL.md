@@ -4,8 +4,8 @@ description: "Use when plan-manager needs a read-only pre-implementation review 
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "2670a6e945a6200ee0f17ea68d3bd8bd8128265c7dd683283989a14dc4455090"
+  updated: "2026-12-12"
+  content_hash: "5c6cd70ddffe80c4b43b78b7563a497660ba6bb60417db72bc391d8b2fa886e0"
 ---
 
 # Plan Reviewer
@@ -87,6 +87,9 @@ A finding qualifies only when all of these hold:
   inference.
 - It shows the effect with a scenario: what the Goal or a check expects, and
   what the plan as written produces.
+- It does not claim only the behavior that an `Accepted limit:` line of Open
+  questions accepts inside that line's scope. A false premise in that line,
+  behavior outside its scope, and a `security_risk` finding still qualify.
 - It does not argue again for an option that the plan rejected while the
   recorded reason for the rejection holds. A recorded decision settles the
   choice. It does not settle the facts that the decision states or relies on,

@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-12"
-  content_hash: "629c929628f2822d68bb4e4cefddcc81bf8b03501b06dbe3f8f34eccdb745b7b"
+  content_hash: "9fb2a9688686a852a3cb92628eaa8f0c9e4505be814276a99fb62adf3e60fa26"
 ---
 
 # Ultra-yolo
@@ -69,7 +69,7 @@ with evidence against the finding itself, never because fixes failed.
 | Adoption steps 2 and 3, Draft steps 3 and 4 | The ultra-yolo line replaces any live delegation line; one `Ultra-yolo grant:` post per plan | Startup, Adoption across kinds |
 | Child events | `Prior event:` from the `authority:` line, and a fourth `Parent event:` line | Delegation line and grant event, Inherited grants |
 | Grant check | Before each post, Startup reads the `authority:` line and, for a child, its parent's grant; after the post, it runs the Grant check. After Startup, and before the merge, act only while the Verified-grant check passes | Startup, the contract's Grant check, Verified-grant check |
-| Review loops | No stall question; block when no untried approach has evidence | Stalls |
+| Review loops | No stall question; block at the ceiling or when no untried approach has evidence | Stalls |
 | Landing steps 8 to 11 | Merge without the question; the merge question only as the fallback | Merge without the question, Gates that differ |
 | Teardown | Local teardown and the linked branch only | Teardown |
 | One child per run | Continue with the next open child | Continuation |
@@ -142,8 +142,8 @@ Before each later delegated write, run the Verified-grant check
 Follow the yolo Review loops, with the contract's Code pass for each code
 pass, and with one change. On each stall, apply Stalls
 (`references/runs.md`): steps 1 to 3 of the Stall rule while an untried
-approach has evidence, then block
-without a question. A plan phase advances only on a recorded pass, and a code
+approach has evidence and the ceiling allows a round, then block without a
+question. A plan phase advances only on a recorded pass, and a code
 phase only on a pass that lands under Code pass.
 
 ## Landing

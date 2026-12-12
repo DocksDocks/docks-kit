@@ -109,6 +109,7 @@ import { checkLandingProof } from "./landingRecord";
 import { recordComment } from "./recordComment";
 import { roundComment } from "./roundComment";
 import { planFollowUps } from "./followUps";
+import { loopsLine } from "./reviewLoops";
 import { planStats } from "./stats";
 import { reviewInputs } from "./roundInputs";
 import {
@@ -385,6 +386,7 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
     return [
       headerStrip(issue, status),
       `reviews: plan=${reviews.plan ?? "none"} code=${reviews.code ?? "none"}`,
+      loopsLine(trustedComments(issue)),
       grant.state.line,
 
       authority,

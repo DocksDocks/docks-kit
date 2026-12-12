@@ -4,8 +4,8 @@ description: "Use when plan-manager dispatches a read-only code-review round for
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "424d7318282c053cf9bd2289208be0ef382ac0387a2452607616ea5dca353fc9"
+  updated: "2026-12-12"
+  content_hash: "9df8a5910079c45b18bcee955e81c0a5b14667d4519975ab6cb2455b1c530192"
 ---
 
 # Code Reviewer
@@ -116,6 +116,10 @@ the plan rejected. Report a false fact that the decision relies on, and an
 effect that breaks an instruction file, the plan contract, or code outside the
 recorded scope. Report a conflict between the code and a recorded decision as a
 Spec finding that cites the plan line and the code line.
+An `Accepted limit:` line of the plan's Open questions settles the behavior
+that it accepts inside its scope: report no finding whose only claim is that
+behavior. Still report a false fact in the line, behavior outside its scope,
+every `Security` finding, and every `HIGH` or `CRITICAL` finding.
 A style, naming, or formatting preference without a concrete effect does not qualify.
 
 ## Evidence

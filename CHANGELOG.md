@@ -12,9 +12,31 @@
   follow-up that no such plan links reads `no link found in the scanned scope`, because the scan can miss a link. Each
   `gap:` line names what the scan did not cover: the 500-plan limit, a plan whose timeline fails the trust read, or a
   follow-up in another repository, which the command does not resolve. `gaps: none` marks a complete scan.
+- `docks-kit plan show <n>` prints a `loops:` line after the `reviews:` line, for example
+  `loops: plan round 3 of 8 in loop 2; code none`. It counts the rounds of the current plan loop and code loop, marks a
+  loop `at the ceiling` or `past the ceiling`, and reads a loop that ended on a trusted `Plan pass:` or `Landing:`
+  record as `complete`. A trusted manager response with the line `Ceiling: extended by 4` in the current loop raises
+  its ceiling by 4, once. It splits loops as `plan stats` does, and `stats` output does not change.
 
 ### Changed
 
+- Review ceilings count rounds per review loop, not per phase: a new loop starts after a `Plan pass:` or `Landing:`
+  record, so a plan that re-enters review no longer starts near its ceiling. The ceiling is 8 rounds for a plan loop
+  and 6 for a code loop, down from 10, and it no longer extends by itself: the Stall rule extends no review ceiling,
+  and the 10-round extension is gone. A loop also stalls when its repairs change the same decision or step 3 times.
+  At a stall, a `plan-manager` run, also under a grant, and a yolo run ask the user to narrow the scope, split the
+  plan, accept a known limit, continue for 4 more rounds, or leave the plan blocked. Each loop gets one 4-round
+  extension: `Continue 4 rounds` uses it, and so does every answer but `Leave plan blocked` at the ceiling. At the
+  ceiling with the extension used, the run asks nothing and blocks the plan. Before each round, the manager checks the
+  `loops:` line of `show` and dispatches only while the loop has room. After an answer, the manager posts the pending
+  response before the next round; without an answer, it posts it and blocks. An ultra-yolo run asks nothing: it
+  blocks the plan at the ceiling, or when no untried approach has evidence. The landing-check fix attempts do not
+  change.
+- An accepted known limit is one `Accepted limit:` line in Open questions with the accepted behavior, its scope, the
+  finding, and the answer date. The finding keeps its rating, and a `Security` finding or a confirmed `HIGH` or
+  `CRITICAL` code finding cannot be accepted. The plan and code reviewers raise no finding whose only claim is that
+  behavior inside that scope, but still report a false premise in the line, behavior outside its scope, and the
+  findings that cannot be accepted.
 - The plan contract adds the `follow-ups` row and does not grow: it drops a repeated definition of an open finding, a
   restated ownership rule and session rule, a repeated instruction to post the URL that `follow-up` printed, and text
   that states no rule.

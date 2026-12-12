@@ -347,8 +347,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
       closeChild(context, third, "NOT_PLANNED");
       const shown = context.run("show", String(parent));
       expectSuccess(shown, "show a parent");
-      expect(shown.stdout.split("\n").slice(1, 7)).toStrictEqual([
+      expect(shown.stdout.split("\n").slice(1, 8)).toStrictEqual([
         "reviews: plan=none code=none",
+        "loops: plan none; code none",
         "grant: none",
         "authority: none",
         `child #${first} · drafting · first child`,

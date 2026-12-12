@@ -97,7 +97,7 @@ author, a fork pull request, a registry response, or a release asset, or write
    establish, keeps its normal rating.
 
 The helper inserts missing sections and normalizes the spelling of headings and
-table headers. Spend no review effort on that spelling.
+table headers; spend no review effort on it.
 
 ## Steps, acceptance, and effects
 
@@ -161,9 +161,6 @@ preview. Every other target is production.
 
 ## Status, ownership, and frozen state
 
-`new` creates the missing labels `plan`, `plan:drafting`, `plan:planned`,
-`plan:ongoing`, and `plan:blocked`.
-
 | GitHub state | Derived status |
 |---|---|
 | Open, one phase label | `drafting`, `planned`, `ongoing`, or `blocked` |
@@ -185,7 +182,7 @@ change step state.
 
 After work starts, `edit` freezes each existing step's Id, display number,
 Depends, Effect, Status, and presence. New rows are planned and follow all
-existing rows. A closed plan gains no rows.
+existing rows.
 
 Scope also freezes when work starts: put new work into a new child plan
 (`new --parent <n>`). On a started plan, an `edit` that adds a Steps row, adds a
@@ -237,18 +234,30 @@ Run this review loop for plan review and for code review:
    round. Write the manager response to round k, then start the next round.
 5. When a finding returns after a repair, research its defect class again, pick
    a different approach, and record it under `Redesigned`. After two different
-   approaches, follow the practices Redesign order. The ceiling of a phase is 10
-   rounds, plus 10 per extension. A phase stalls when the same finding returns
-   after two different approaches, when the last round of the ceiling ends
-   without a pass that ends the loop (item 3), or when dispatch fails twice
-   without a relevant change. Without a grant (Delegated decisions), ask the
-   user to continue or block only on a stall, or for a fix that needs a tradeoff
-   that the user owns: accepting a known limit, changing the Goal or the scope,
-   or a non-local effect. A continue answer on a stall extends the ceiling. With
-   no answer available, record the reason and block. Under a grant, follow the
-   answered and kept lists of Delegated decisions and, on a stall, its Stall
-   rule. After a stall, dispatch the next round only when the answer or the
-   Stall rule extended the ceiling; otherwise stop as it says.
+   approaches, follow the practices Redesign order. A review loop starts at
+   round 1, or at the first round of its phase after a trusted `Plan pass:` or
+   `Landing:` record; round numbers go on. Its ceiling is 8 plan or 6 code
+   rounds, plus 4 once per loop: the extension. A loop stalls when the same
+   finding returns after two different approaches, when its repairs changed one
+   decision or step 3 times, when the last round of the ceiling ends without a
+   pass that ends the loop (item 3), or when dispatch fails twice without a
+   relevant change. Ask the user only on a stall, or for a fix that needs a
+   tradeoff that the user owns: accepting a known limit, changing the Goal or
+   the scope, or a non-local effect. Under a grant, follow the answered and kept
+   lists of Delegated decisions; an ultra-yolo run follows Stalls. On a stall,
+   also under a grant, ask: `Narrow the scope`, `Split the plan`,
+   `Accept a known limit`, `Continue 4 rounds` (with the extension unused), or
+   `Leave plan blocked`. `Continue 4 rounds`, and at the ceiling each answer
+   but `Leave plan blocked`, uses the extension; at the ceiling with it used,
+   ask nothing and block. Apply the answer, then post the pending response,
+   with the line `Ceiling: extended by 4` only when the answer uses the
+   extension; without an answer, post it without that line and block with the
+   stall reason. `Accept a known limit` adds the Open questions line
+   `Accepted limit: <accepted behavior>; scope: <files, step, or decision>; finding: <round and locator>; answer: <YYYY-MM-DD>`;
+   the finding keeps its rating, and no `Security` or confirmed `HIGH` or
+   `CRITICAL` code finding is accepted. Dispatch only when the
+   `loops:` line of `show <n>` reads `none`, `complete`, or an open loop
+   without a ceiling mark; otherwise block.
 
 The manager response to round k starts with the exact line
 `#### Manager response to round <k>` and holds these lists:
@@ -285,10 +294,10 @@ The manager response to round k starts with the exact line
 
 The response holds no bracketed severity, and no line starts with `critical`,
 `high`, `severity`, `plan review`, or `code review`. When a run stops between
-rounds, at a block or before the question of item 5 or of the Round ceiling,
-first post the pending response as its own comment. When a loop ends on a pass,
-post the response to that round as its own comment right after it: the pass
-response. It holds the rating of each open finding (Follow-up issues).
+rounds, first post the pending response as its own comment: at a block, and
+before a question, except as item 5 orders it at a stall. When a loop ends on a
+pass, post the response to that round as its own comment right after it: the
+pass response. It holds the rating of each open finding (Follow-up issues).
 
 Comment check: the helper counts a record only when its author is the sole
 assignee. Right before each issue comment that the run posts with `gh`, read
@@ -459,7 +468,7 @@ candidate is the footer: after the last reviewer block, followed only by blank
 lines up to the end of the comment or the heading
 `#### Manager response to round <j>`. A record without `plan copy` names no
 plan copy. Any other comment has no record, and the next round is a fresh
-round. Read a `Reviewed head:` line only by this rule.
+round.
 
 Name one mode in each dispatch. Every mode also gets the base-instructions
 folder, the plan export, the issue number, and the round number.
@@ -493,7 +502,6 @@ A focus diff holds the changed paths in the scope of its lens:
 
 A path that matches more than one row goes into each of their focus diffs. A
 lens with no changed path in its scope gets the full diff as its focus diff.
-The `plan-manager` skill (phase 6) builds the base-instructions folder.
 
 Round 1 is a `panel` round, whatever the size of the full diff, or a `full`
 round in a runtime that cannot run three reviewers at the same time. The size
@@ -534,8 +542,6 @@ reviewer on the same reviewed head is the second failed dispatch without a
 relevant change (review loop item 5). For a `blocked` verdict on another
 input, resolve that input before you request a verdict (plan-manager phase
 6).
-
-Dispatch every lens and every delta round as the `code-reviewer` agent.
 
 ### Plan pass
 
@@ -615,8 +621,8 @@ findings are as in Plan pass.
    stays at most `MEDIUM` unless a caller, a test, a fixture, a CI log, or a
    Verification Results line shows its inferred step. Record each rating and its
    evidence in the manager response to that round.
-3. A pass with an open `Security` finding does not land in any run, also at
-   the last round of the ceiling. A `Security` finding never goes to a
+3. A pass with an open `Security` finding does not land in any run. A
+   `Security` finding never goes to a
    follow-up issue, also in a private repository. Fix it and review again
    (review loop item 5), or stop as Published text (Yolo runs) says when a
    write would make it public.
@@ -652,8 +658,7 @@ findings are as in Plan pass.
 
 The pass response of a pass that lands holds the line
 `Landing: Code pass item <i>, reviewed head <sha>`, with the landing item and
-the reviewed head of that round. Only items 1 and 4 land. `code=pass` alone
-does not end code review.
+the reviewed head of that round. Only items 1 and 4 land.
 
 Code review is done, also on an adoption or a recovery, only when `show <n>`
 reports `code=pass` and that round has:
@@ -787,7 +792,7 @@ The header strip is `#<n> · <status> · <title> · <url>`.
 | Command | Result on stdout |
 |---|---|
 | `new --title <t> --goal <g> [--mode <m>] [--label <name>]... [--parent <n>]` | `plan created: #<n> <url>`; with `--parent`, the plan becomes a sub-issue of `<n>`, an open plan that you own |
-| `show <n> [--body]` | Header strip, `reviews: plan=<verdict> code=<verdict>`, the `grant:` line (Grant check), the `authority:` line (Ultra-yolo runs), one `child #<c> · <status> · <title>` line per child, then advice. With `--body`, only the body goes to stdout, and the metadata lines go to stderr |
+| `show <n> [--body]` | Header strip, `reviews: plan=<verdict> code=<verdict>`, `loops: plan <loop>; code <loop>` with `<loop>` `none` or `[complete, ]round <j> of <ceiling> in loop <s>[, at the ceiling\|, past the ceiling]`, the `grant:` line (Grant check), the `authority:` line (Ultra-yolo runs), one `child #<c> · <status> · <title>` line per child, then advice. With `--body`, only the body goes to stdout, and the metadata lines go to stderr |
 | `export <n>` | Absolute path to `plan-<n>.md` in scratch |
 | `edit <n> --file <path>` | Header strip, `changed: <k> line(s)`, `-old` and `+new` lines, then advice |
 | `status <n> <status> [--reason <text>]` | `plan #<n> status: <old> -> <new>` |
@@ -943,8 +948,7 @@ commit or a push:
    prints no hash or the read or fetch fails, record the baseline as unknown
    and treat it as a baseline failure. Record the hook, the check, and both
    results in Verification Results. Block the plan with that reason, then ask
-   the user how to continue. A yolo run uses the hook row in Yolo runs instead
-   of the question.
+   the user how to continue.
 4. When the check passes on `<sha>`, this plan causes the failure. Fix it as
    item 1 says.
 
@@ -1056,8 +1060,8 @@ The helper reads the export identity from the one
 plan-review round comment (review loop item 2). It reads an evidence line only
 at column 0, outside a fence, as line 1, after a blank line, or directly after
 a column-0 heading; another position or a second line refuses. Put a blank line
-before the receipt, and before a response's `Plan pass:` or `Landing:` line
-unless it directly follows the heading.
+before the receipt, and before a response's `Plan pass:`, `Landing:`, or
+`Ceiling:` line unless it directly follows the heading.
 
 Keep the exact export bytes, at most 262,144 bytes, as the regular file
 `$D/plan-<n>-reviewed.md` of the gate row in the implementing checkout. Before
@@ -1444,7 +1448,7 @@ or a remote Docker host, is production unless its target is non-production. A
 command that names no non-production target, such as `wrangler delete` without
 `--env`, acts on production. Teardown never stops, removes, undeploys, or
 deletes a production resource on its own. A production cleanup needs an
-in-session `ask` immediately before it; a yolo invocation does not answer it.
+in-session `ask` immediately before it.
 When `ask` is unavailable, do not run the cleanup, and list the resource under
 Kept resources as `production`.
 
@@ -1566,7 +1570,8 @@ The grant answers only these questions:
   or the scope.
 - Red baseline item 4 of the practices: write the full deliberation record in
   a Verification Results entry, fix the test, and run the baseline again.
-- The first stall (Stall rule); in an ultra-yolo run, every stall (Stalls).
+- The first stall of a landing check (Stall rule); in an ultra-yolo run, every
+  stall (Stalls).
 
 The grant does not answer these questions; ask each as this contract says:
 
@@ -1600,27 +1605,20 @@ premise or a broken effect.
 
 ### Stall rule
 
-A review phase stalls as review loop item 5 says, and landing as Checks and
-merge says. Under a grant, the first stall of a phase or of a landing check is
-a delegated decision:
+A review loop stalls as review loop item 5 says, and landing as Checks and
+merge says. Under a grant, the first stall of a landing check is a delegated
+decision, and in an ultra-yolo run each stall (Stalls):
 
 1. Research the class again, and choose an untried approach that has
-   evidence. For a finding that returned after two different approaches,
-   follow the practices Redesign order (`practices.md`). For two failed
-   dispatches, choose another dispatch path with the reviewer agent of the
-   phase, such as smaller focus diffs or the other round mode; code review
-   keeps `code-reviewer` (Code-review rounds). Use a fresh read-only agent
-   with the reviewer skill only where no wrapper exists, as plan-manager phase
-   4 and the yolo Review loops allow.
+   evidence. For two failed dispatches, choose another dispatch path with the
+   reviewer agent of the phase, such as smaller focus diffs or the other round
+   mode; code review keeps `code-reviewer` (Code-review rounds).
 2. Record the approach under `Redesigned` with the full deliberation record.
-3. Extend the ceiling of the phase by 10 rounds (review loop item 5), or give
-   the check three more fix attempts.
+3. Give a landing check three more fix attempts.
 
-When no untried approach has evidence, do not extend: ask the stall question
-at once. Ask it on the next stall too: in a yolo run, the question of Round
-ceiling; otherwise the continue-or-block question of review loop item 5, or
-the `Continue fixing` question of Checks and merge. Keep the status unchanged
-while you ask. Without an answer, block as the section of that question says.
+When no untried approach has evidence, ask the stall question of Checks and
+merge at once, and on the next stall too. Keep the status unchanged while you
+ask. Without an answer, block as that section says.
 
 ## Yolo runs
 
@@ -1642,7 +1640,8 @@ The Goal of a yolo plan contains this exact line:
 `Yolo: the user delegated every decision except the merge to the agent.`
 
 Record each decision in Research with its evidence (Delegated records). Open
-questions holds only a `Blocked:` line.
+questions holds only a `Blocked:` line and the `Accepted limit:` lines of user
+stall answers (review loop item 5).
 
 ### Effects before the landing merge
 
@@ -1686,14 +1685,12 @@ report. Otherwise do all later work in that worktree.
 
 ### Round ceiling
 
-Each review phase gets its ceiling (review loop item 5) without a question.
-
-On a stall (Stall rule), apply the Stall rule first. When it asks, run Work
-preservation when implementation changed files. Then ask once, with the options
-`Continue yolo` and `Leave plan blocked`. `Continue yolo` extends the ceiling of
-the phase, or gives the failing check three more fix attempts. On
-`Leave plan blocked`, or without an answer, set the status to `blocked` with the
-stall reason, run Teardown's exit without a merge, and report.
+Before a stall question, run Work preservation when implementation changed
+files. A review stall follows review loop item 5. On a landing
+check stall, apply the Stall rule; when it asks, ask once: `Continue yolo`
+(three more fix attempts) or `Leave plan blocked`. On `Leave plan blocked`, or
+without an answer, set the status to `blocked` with the stall reason, run
+Teardown's exit without a merge, and report.
 
 ### Ended grant
 

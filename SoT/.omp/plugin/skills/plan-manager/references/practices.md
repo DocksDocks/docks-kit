@@ -595,7 +595,8 @@ under `Repaired`, with that change, and the part that option 3 rejects under
 `delta` round, as the contract's manager response lists say. A finding that
 option 3 rejects whole gets only its `Redesigned` entry and its `Rejected` line,
 and no `Repaired` line. Other stalls, such as failed dispatches, a round
-ceiling, or a red check, keep the approaches of the contract's Stall rule.
+ceiling, a third repair of one decision or step, or a red check, follow the
+contract's review loop item 5 and Stall rule.
 
 ## Run summary
 

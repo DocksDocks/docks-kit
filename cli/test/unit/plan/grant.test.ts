@@ -53,9 +53,10 @@ function show(
   expectSuccess(shown, `show #${number}`);
   const lines = shown.stdout.split("\n");
   expect(lines[1]).toMatch(/^reviews: /);
-  expect(lines[2]).toMatch(/^grant: /);
-  expect(lines[3]).toMatch(/^authority: /);
-  return { grant: lines[2], authority: lines[3], lines };
+  expect(lines[2]).toMatch(/^loops: /);
+  expect(lines[3]).toMatch(/^grant: /);
+  expect(lines[4]).toMatch(/^authority: /);
+  return { grant: lines[3], authority: lines[4], lines };
 }
 
 const grantLine = (context: PlanCliContext, number: number): string | undefined =>
@@ -432,8 +433,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       const shown = context.run("show", String(plan), "--body");
       expectSuccess(shown, "show --body");
       expect(shown.stdout).toBe(context.issue(plan).body);
-      expect(shown.stderr.split("\n").slice(1, 3)).toStrictEqual([
+      expect(shown.stderr.split("\n").slice(1, 4)).toStrictEqual([
         "reviews: plan=none code=none",
+        "loops: plan none; code none",
         `grant: in force (yolo) by comment ${grant}`,
       ]);
     },
