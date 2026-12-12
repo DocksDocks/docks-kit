@@ -30,7 +30,7 @@ import {
 } from "../../lib/plan/landConfirm";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
-// `docks-kit plan land-confirm` (contract, Ultra-yolo runs, the checks after a 200 merge). Each case confirms the
+// `docks-kit plan land-confirm` (ultra-yolo runs.md, the checks after a 200 merge). Each case confirms the
 // landing of pull request 7 against the record that land-check wrote, with recorded GitHub responses.
 
 const HOST = "github.com";

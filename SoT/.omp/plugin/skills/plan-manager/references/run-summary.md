@@ -46,17 +46,18 @@ of its Acceptance rows, and code review. Use only top-level task items, so that
 GitHub shows `k of n tasks`. For a gated plan, add one Closes line per
 identity of the closes: line of the contract's Disposition gate.
 
-Gate 3 of `land-check` (the contract's Merge without the question) reads every
-line of the description. Each line is an empty line, a `## ` or `### `
-heading, a top-level task item, a bullet `- ` that starts with a letter, a
-digit, or one backtick, a `Closes` line of one issue, or a text line that
-starts with a letter or digit and no list number. A heading title starts with a
-letter or digit, holds none of `*`, `_`, a backtick, `[`, `]`, `<`, `>`, `\`,
-`&`, `!`, or `~`, and does not end with `#`. So write no nested item, numbered
-list, table, quote, code fence, or tab. `## Checklist` is the last heading, and
-after the first `Closes` line only `Closes` lines and empty lines follow. Write
-the plan title in the first heading without those characters, and title no
-other heading Checklist in any letter case.
+Gate 3 of `land-check` (Merge without the question in
+`../../ultra-yolo/references/runs.md`) reads every line of the description. Each
+line is an empty line, a `## ` or `### ` heading, a top-level task item, a
+bullet `- ` that starts with a letter, a digit, or one backtick, a `Closes` line
+of one issue, or a text line that starts with a letter or digit and no list
+number. A heading title starts with a letter or digit, holds none of `*`, `_`, a
+backtick, `[`, `]`, `<`, `>`, `\`, `&`, `!`, or `~`, and does not end with `#`.
+So write no nested item, numbered list, table, quote, code fence, or tab.
+`## Checklist` is the last heading, and after the first `Closes` line only
+`Closes` lines and empty lines follow. Write the plan title in the first heading
+without those characters, and title no other heading Checklist in any letter
+case.
 
 End the description with the closing footer that the contract's Disposition
 gate defines for every plan: an ungated plan keeps only the template line
@@ -80,12 +81,13 @@ the worktree, the branch, and the remote resources. Name each resource without
 an absolute machine path. After the merge answer, report the actual Kept
 resources in the final report.
 
-In an ultra-yolo run, the merge can follow without a question (the contract's
-Ultra-yolo runs). Then the merge confirms only the local teardown and the
-linked branch, so list each remote resource under Kept resources until its
-own question gets an answer. After the merge, the final report prints the
-merge commit, each resource that the run removed, and the actual Kept
-resources. When a landing check after the merge fails, the final report and
+In an ultra-yolo run, the merge can follow without a question
+(`../../ultra-yolo/references/runs.md`). Then the merge confirms only the local
+teardown and the linked branch, so list each remote resource under Kept
+resources until its own question gets an answer. After the merge, the final
+report prints the merge commit, each resource that the run removed, and the
+actual Kept resources.
+When a landing check after the merge fails, the final report and
 the summary name the landing deviation. The result of the second `land-confirm`
 run decides: when it exits 1 with `run land-confirm again before archive`,
 whatever the first run did, they name the write failure instead, in Limits and

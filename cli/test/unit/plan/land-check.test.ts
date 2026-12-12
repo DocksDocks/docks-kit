@@ -13,7 +13,7 @@ import {
 } from "../../lib/plan/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
-// `docks-kit plan land-check` (contract, Ultra-yolo runs, Merge without the question). Each case lands pull request 7
+// `docks-kit plan land-check` (ultra-yolo runs.md, Merge without the question). Each case lands pull request 7
 // of the gated plan #1 from branch 369-land, with recorded GitHub responses in the shapes that GitHub returned for
 // #349: one strict rule that requires the Full CI check of GitHub Actions, one Full CI check run, job 201 of run 101,
 // and the `Record the candidate` step of job 200 that logs the head, the base, and the test merge commit. Gate 6 runs
@@ -64,7 +64,7 @@ const BACK = "back to landing";
 const ASK = "ask the merge question";
 const ENDED = "stop: ended grant";
 const NEITHER = "merge on neither path";
-// The gates of land-check by their numbers in the contract's Merge without the question.
+// The gates of land-check by their numbers in Merge without the question of ultra-yolo runs.md.
 const GATES: Readonly<Record<number, string>> = {
   1: "branch",
   2: "checks",
