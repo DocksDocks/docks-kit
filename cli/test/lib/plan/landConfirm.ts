@@ -5,7 +5,7 @@ import { delimiter, join } from "node:path";
 import type { StubState } from "../../fixtures/gh-stub/state.ts";
 import { GH_STUB_DIR } from "./harness";
 
-// The four GitHub reads of `docks-kit plan land-confirm` (contract, Merge without the question, the checks after a
+// The four GitHub reads of `docks-kit plan land-confirm` (runs.md, Merge without the question, the checks after a
 // merge) and the replies of a landing that holds, for the cases that run land-confirm against the fake gh.
 
 /** The contract's MergedEvent query of check 2. */
