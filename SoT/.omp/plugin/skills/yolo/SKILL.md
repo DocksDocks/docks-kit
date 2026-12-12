@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-08"
-  content_hash: "6de1b2e103e323aa6d62e183f9e8b5e74189f6111941612030149911f1d5985e"
+  updated: "2026-12-12"
+  content_hash: "f50a4a7a4962fc4e19d98fa6ce55ea3ed7ae78a89d996efa0920873cc2688e15"
 ---
 
 # Yolo
@@ -117,10 +117,10 @@ To adopt a plan:
    contract's Yolo runs table names with these steps.
 2. Export the plan. Add the yolo delegation line to Goal when Goal has no
    delegation line. When Goal has a live delegation line of another kind, a
-   `Delegated:` line or the ultra-yolo line of the contract's Ultra-yolo runs,
-   replace that line with the yolo line, so Goal keeps exactly one delegation
-   line. Set `Mode: plan-and-implement`, and publish that edit with `edit` at
-   once.
+   `Delegated:` line or the ultra-yolo line of
+   `../ultra-yolo/references/runs.md`, replace that line with the yolo line, so
+   Goal keeps exactly one delegation line. Set `Mode: plan-and-implement`, and
+   publish that edit with `edit` at once.
 3. Post only the grant event of this invocation,
    `Delegation grant: yolo: <quote>`, as the contract's Authority events says.
 4. Run the Grant check: `show <n>` now reads

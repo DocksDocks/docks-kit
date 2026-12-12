@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+
+- The plan contract (`plan-manager/references/plan-contract.md`) shrinks from 186,773 to 98,480 characters, and a test
+  keeps it at or under 100,000. It drops the guidance for contract v3 and v4 plans, for records that earlier contract
+  versions wrote, and for Plan pass item 3 filings, which no current pass writes. It also drops history, evidence, and
+  rationale, and replaces repeated rules with pointers to the section that states them. Every gate, stop, record
+  grammar, and helper command row stays. The ultra-yolo sections move to the `ultra-yolo` skill as
+  `references/runs.md`, so only an ultra-yolo run loads them.
+
 ### Fixed
 
 - `docks-kit update` no longer chains a full sync in a plugin-only omp profile just because a different profile ran
