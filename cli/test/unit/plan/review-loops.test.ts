@@ -105,6 +105,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan show loops line", () => {
       expect(loops(context, plan)).toBe(
         "loops: plan round 12 of 12 in loop 1, at the ceiling; code none",
       );
+      context.addIssueComment(plan, `${planRound(13)}\n${response(12, EXTENDED)}`);
+      expect(loops(context, plan)).toBe(
+        "loops: plan round 13 of 12 in loop 1, past the ceiling; code none",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );

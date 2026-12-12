@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-12"
-  content_hash: "d90b102391dcaee3e660abb7b3ad57d58428f02bd3e5ef0232c308edf1c65ac2"
+  content_hash: "e6d791cf42799f852035b678f1a8c94885e03e279d40a90c3c411d18e0541f7c"
 ---
 
 # Yolo
@@ -236,9 +236,11 @@ the contract's Delegated decisions and the effect table of Yolo runs.
 
 When a review loop stalls, ask the stall question of item 5 of the contract's
 review loop, as the contract's Round ceiling says. Post the pending manager
-response right after the answer. When the answer is `Leave plan blocked`, or
-no answer is possible, run the contract's Teardown for an exit without a
-merge. The contract's Round ceiling also says this.
+response after the answer, before the next dispatch, or before the block when
+no answer arrives. Dispatch only when the `loops:` line of `show <n>` leaves
+room, as that item says. When the answer is `Leave plan blocked`, or no answer
+is possible, run the contract's Teardown for an exit without a merge. The
+contract's Round ceiling also says this.
 
 ## Landing
 

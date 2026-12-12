@@ -17,9 +17,18 @@
   and 6 for a code loop, down from 10, and it no longer extends by itself: the Stall rule extends no review ceiling,
   and the 10-round extension is gone. A loop also stalls when its repairs change the same decision or step 3 times.
   At a stall, a `plan-manager` run, also under a grant, and a yolo run ask the user to narrow the scope, split the
-  plan, accept a known limit that Open questions records, continue for 4 more rounds (once per loop), or leave the
-  plan blocked. An ultra-yolo run asks nothing: it blocks the plan at the ceiling, or when no untried approach has
-  evidence. The landing-check fix attempts do not change.
+  plan, accept a known limit, continue for 4 more rounds, or leave the plan blocked. Each loop gets one 4-round
+  extension: `Continue 4 rounds` uses it, and so does every answer but `Leave plan blocked` at the ceiling. At the
+  ceiling with the extension used, the run asks nothing and blocks the plan. Before each round, the manager checks the
+  `loops:` line of `show` and dispatches only while the loop has room. After an answer, the manager posts the pending
+  response before the next round; without an answer, it posts it and blocks. An ultra-yolo run asks nothing: it
+  blocks the plan at the ceiling, or when no untried approach has evidence. The landing-check fix attempts do not
+  change.
+- An accepted known limit is one `Accepted limit:` line in Open questions with the accepted behavior, its scope, the
+  finding, and the answer date. The finding keeps its rating, and a `Security` finding or a confirmed `HIGH` or
+  `CRITICAL` code finding cannot be accepted. The plan and code reviewers raise no finding whose only claim is that
+  behavior inside that scope, but still report a false premise in the line, behavior outside its scope, and the
+  findings that cannot be accepted.
 
 ## 2026-12-12 - docks-kit 0.36.0: `plan stats` measures review loops, `plan list --stale` finds idle plans, and the plan contract stays under 100,000 characters
 
