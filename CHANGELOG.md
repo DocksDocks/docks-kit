@@ -31,7 +31,10 @@
 ### Fixed
 
 - `docks-kit update` no longer chains a full sync in a plugin-only omp profile just because a different profile ran
-  full sync. Existing full-sync users can run `docks-kit sync` once per target to re-enable the automatic sync.
+  full sync. Existing full-sync users can run `docks-kit sync` once per target to re-enable the automatic sync. With
+  mixed omp profiles under one home, upgrade from 0.35.0 with `docks-kit update --no-sync`, because the 0.35.0 CLI
+  still decides whether to chain sync on that update. Then run `docks-kit sync` only for the targets that should keep
+  full sync.
 
 ## 2026-12-10 - docks-kit 0.35.0: The kit plugin installs without the kit config, as the npm package docks-kit-omp
 
