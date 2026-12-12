@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- The omp floor and verified pin move from 19.4.11 to 19.5.1. `docks-kit toolchain check` now reports an omp older than
+  19.5.1 as below the floor. To upgrade, run `omp update`, or use the manager that owns the install, such as Tern.
+- omp 19.5.1 makes the `sloppy` edit format (`@@:open path`, then `@@:find` and `@@:rep`) the default. The context-tree
+  nudge still names the node after each edit in that format, and the `hooks` check of the verify skill now edits in it.
+
 ## 2026-12-12 - docks-kit 0.38.0: Opt-in local telemetry records the cost and reason of each review dispatch
 
 ### Added
