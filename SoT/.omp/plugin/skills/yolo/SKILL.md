@@ -6,7 +6,7 @@ disable-model-invocation: true
 metadata:
   pattern: pipeline
   updated: "2026-12-12"
-  content_hash: "e6d791cf42799f852035b678f1a8c94885e03e279d40a90c3c411d18e0541f7c"
+  content_hash: "b01ab4058e4f7390eda6ce3b86755bd7842624ecd6706d306d99407328094db0"
 ---
 
 # Yolo
@@ -172,7 +172,8 @@ Engineering standards. Settle each question from the codebase, the web, or an
 experiment; do not ask. This run holds the grant of the contract's Delegated
 decisions through its grant event: decide each question that the practices
 send to the user as that section says, with a deliberation record. Open
-questions holds only a `Blocked:` line, as the contract's Delegation line says.
+questions holds only a `Blocked:` line and the `Accepted limit:` lines of user
+stall answers, as the contract's Delegation line says.
 Run the Grant check before each delegated decision, as Run order says.
 
 ## Implement

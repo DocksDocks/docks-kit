@@ -1642,7 +1642,8 @@ The Goal of a yolo plan contains this exact line:
 `Yolo: the user delegated every decision except the merge to the agent.`
 
 Record each decision in Research with its evidence (Delegated records). Open
-questions holds only a `Blocked:` line.
+questions holds only a `Blocked:` line and the `Accepted limit:` lines of user
+stall answers (review loop item 5).
 
 ### Effects before the landing merge
 
