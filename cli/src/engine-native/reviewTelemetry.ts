@@ -1,7 +1,10 @@
 import { Effect, Schema } from "effect";
 
 import { GENERATED_PACKAGE_VERSION } from "../generated/sotPayload";
-import { inTransaction, sqlite, withKitDb } from "./kitDb";
+import { inTransaction, probeKitDb, sqlite, withKitDb } from "./kitDb";
+
+const TELEMETRY_SCHEMA = 2;
+const SELECT_SETTING = "SELECT enabled_since FROM telemetry_setting WHERE id = 1";
 
 const REASONS = [
   "first-round",
@@ -64,7 +67,7 @@ export function parseDispatchRow(text: string): DispatchRow | string {
   return row;
 }
 
-const SettingRow = Schema.Struct({ enabled: Schema.Literals([0, 1]) });
+const SettingRow = Schema.Struct({ enabled_since: Schema.NullOr(Count) });
 const CountRow = Schema.Struct({ rows: Count });
 const RoundRow = Schema.Struct({
   plan: Positive,
@@ -84,29 +87,39 @@ const decodeCount = Schema.decodeUnknownSync(CountRow);
 const decodeRounds = Schema.decodeUnknownSync(Schema.Array(RoundRow));
 
 interface TelemetryState {
-  readonly enabled: boolean;
+  readonly enabledSince: number | null;
   readonly rows: number;
 }
 
-export const telemetryState = (home: string) =>
-  withKitDb(home, "read", (db) =>
-    sqlite((): TelemetryState => ({
-      enabled:
-        decodeSetting(db.prepare("SELECT enabled FROM telemetry_setting WHERE id = 1").get())
-          ?.enabled === 1,
-      rows: decodeCount(db.prepare("SELECT count(*) AS rows FROM review_dispatch").get()).rows,
-    })),
-  ).pipe(Effect.map((state) => state ?? { enabled: false, rows: 0 }));
+const OFF: TelemetryState = { enabledSince: null, rows: 0 };
 
-export const setTelemetry = (home: string, enabled: boolean, now: number) =>
-  withKitDb(home, "write", (db) =>
+export const telemetryState = (home: string) =>
+  probeKitDb(home, TELEMETRY_SCHEMA, (db): TelemetryState => ({
+    enabledSince: decodeSetting(db.prepare(SELECT_SETTING).get())?.enabled_since ?? null,
+    rows: decodeCount(db.prepare("SELECT count(*) AS rows FROM review_dispatch").get()).rows,
+  })).pipe(Effect.map((state) => state ?? OFF));
+
+export const setTelemetry = Effect.fnUntraced(function* (
+  home: string,
+  enabled: boolean,
+  now: number,
+) {
+  if (!enabled && (yield* telemetryState(home)).enabledSince === null) return;
+  yield* withKitDb(home, "write", (db) =>
     sqlite(() => {
       db.prepare(
-        `INSERT INTO telemetry_setting (id, enabled, changed_at) VALUES (1, ?, ?)
-ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, changed_at = excluded.changed_at`,
-      ).run(enabled ? 1 : 0, now);
+        `INSERT INTO telemetry_setting (id, enabled_since, changed_at) VALUES (1, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+  enabled_since = CASE WHEN excluded.enabled_since IS NULL THEN NULL
+    ELSE coalesce(telemetry_setting.enabled_since, excluded.enabled_since) END,
+  changed_at = excluded.changed_at`,
+      ).run(enabled ? now : null, now);
     }),
   );
+});
+
+const consented = (enabledSince: number | null, row: DispatchRow): boolean =>
+  enabledSince !== null && row.startedAt >= enabledSince;
 
 const INSERT_DISPATCH = `INSERT INTO review_dispatch (
   dispatch_key, recorded_at, repository, plan, phase, round, lens, reason, agent, models,
@@ -126,15 +139,13 @@ export const recordDispatch = Effect.fnUntraced(function* (
   row: DispatchRow,
   now: number,
 ) {
-  if (!(yield* telemetryState(home)).enabled) return false;
+  if (!consented((yield* telemetryState(home)).enabledSince, row)) return false;
   return yield* withKitDb(home, "write", (db) =>
     inTransaction(
       db,
       sqlite(() => {
-        const setting = decodeSetting(
-          db.prepare("SELECT enabled FROM telemetry_setting WHERE id = 1").get(),
-        );
-        if (setting?.enabled !== 1) return false;
+        const setting = decodeSetting(db.prepare(SELECT_SETTING).get());
+        if (!consented(setting?.enabled_since ?? null, row)) return false;
         const tokens = row.tokens;
         db.prepare(INSERT_DISPATCH).run(
           row.dispatchKey,
@@ -168,15 +179,13 @@ export const recordDispatch = Effect.fnUntraced(function* (
 });
 
 export const dispatchCosts = (home: string, repository: string) =>
-  withKitDb(home, "read", (db) =>
-    sqlite(() =>
-      decodeRounds(
-        db
-          .prepare(
-            `SELECT plan, phase, round, reason, started_at, ended_at, total_tokens, cost
+  probeKitDb(home, TELEMETRY_SCHEMA, (db) =>
+    decodeRounds(
+      db
+        .prepare(
+          `SELECT plan, phase, round, reason, started_at, ended_at, total_tokens, cost
 FROM review_dispatch WHERE repository = ? COLLATE NOCASE ORDER BY started_at, dispatch_key`,
-          )
-          .all(repository),
-      ),
+        )
+        .all(repository),
     ),
   ).pipe(Effect.map((rows): ReadonlyArray<DispatchCost> => rows ?? []));

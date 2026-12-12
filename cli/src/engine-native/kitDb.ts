@@ -24,7 +24,7 @@ CREATE TABLE cache_entry (
 ) STRICT, WITHOUT ROWID;`,
   `CREATE TABLE telemetry_setting (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  enabled_since INTEGER,
   changed_at INTEGER NOT NULL
 ) STRICT;
 CREATE TABLE review_dispatch (
@@ -186,6 +186,25 @@ export const withKitDb = Effect.fnUntraced(function* <A, E, R>(
         ),
       );
     },
+  );
+});
+
+export const probeKitDb = Effect.fnUntraced(function* <A>(
+  home: string,
+  minimumVersion: number,
+  read: (db: DatabaseSync) => A,
+) {
+  const file = kitDbFile(home);
+  if (!(yield* pathExists(file))) return undefined;
+  return yield* Effect.acquireUseRelease(
+    sqlite(() => new DatabaseSync(file, { readOnly: true })),
+    (db) =>
+      Effect.gen(function* () {
+        const version = yield* userVersion(db);
+        if (version > KIT_DB_SCHEMA_VERSION) return yield* tooNew(version);
+        return version < minimumVersion ? undefined : yield* sqlite(() => read(db));
+      }),
+    (db) => sqlite(() => db.close()).pipe(Effect.ignore),
   );
 });
 

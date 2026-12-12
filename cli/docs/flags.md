@@ -99,25 +99,32 @@ A bare `docks-kit` prints the command summary. To start a session, run `omp`.
 ## `telemetry`
 
 ```
-docks-kit telemetry status          # on or off, the database path, and the row count
-docks-kit telemetry on              # record review dispatches from now on
+docks-kit telemetry status          # off, or on since <time>; the database path and the row count
+docks-kit telemetry on              # record review dispatches that start from now on
 docks-kit telemetry off             # stop recording; the stored rows stay
 ```
 
 Review telemetry is off by default, also for an npm install of the plugin
 `docks-kit-omp`. It is local: the rows go to the `review_dispatch` table of
-`~/.docks-kit/kit.db`, and nothing is sent anywhere. The switch is the
-`telemetry_setting` row of the same database. While telemetry is off, nothing
-is stored.
+`~/.docks-kit/kit.db`, and nothing is sent anywhere. The `telemetry_setting`
+row of the same database holds the time of `telemetry on`; a second `on` keeps
+that time, and `off` clears it. A dispatch gets a row only when it starts
+while telemetry is on and at or after that time, so `off` and `on` during a
+dispatch drop its row. While telemetry is off, nothing is stored.
+
+`status`, `off` while telemetry is off, and `record` while telemetry is off
+read `kit.db` read-only: they never create it, migrate it, or write to it. A
+`kit.db` from before telemetry reads as off; `telemetry on` migrates it.
 
 The plan manager starts each reviewer dispatch with a line such as
 `Dispatch: github.com/DocksDocks/docks-kit#507 code round 3 correctness; reason repair-check`
-(plan-manager phase 4 defines it). When telemetry is on, the `review-telemetry`
-extension of the kit plugin reads that line in the reviewer subagent, and at
-the end of the run it pipes one JSON row to `docks-kit telemetry record`. The
-extension does nothing in a session without the line, and it needs
-`docks-kit` on PATH. `telemetry record` exits 2 on an invalid row, and 0
-without a write when telemetry is off.
+(plan-manager phase 4 defines it). The `review-telemetry` extension of the kit
+plugin reads that line in the reviewer subagent and reads the setting
+read-only at the start of the run. When telemetry is off at that moment, it
+tracks nothing for that run. Otherwise, at the end of the run it pipes one JSON
+row to `docks-kit telemetry record`. The extension does nothing in a session
+without the line, and it needs `docks-kit` on PATH. `telemetry record` exits 2
+on an invalid row, and 0 without a write when the dispatch has no consent.
 
 | Column | Value |
 |------|--------|

@@ -1,3 +1,8 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+const TELEMETRY_SCHEMA = 2;
 const REASONS: ReadonlyArray<string> = [
   "first-round",
   "repair-check",
@@ -37,6 +42,22 @@ export function parseDispatch(text: string): Dispatch | undefined {
     (LENSES[phase] ?? []).includes(lens) &&
     REASONS.includes(reason);
   return valid ? dispatch : undefined;
+}
+
+export function telemetryEnabledSince(home: string): number | undefined {
+  const file = join(home, ".docks-kit", "kit.db");
+  if (!existsSync(file)) return undefined;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const version = db.prepare("PRAGMA user_version").get()?.["user_version"];
+    if (typeof version !== "number" || version < TELEMETRY_SCHEMA) return undefined;
+    const since = db.prepare("SELECT enabled_since FROM telemetry_setting WHERE id = 1").get()?.[
+      "enabled_since"
+    ];
+    return typeof since === "number" ? since : undefined;
+  } finally {
+    db.close();
+  }
 }
 
 export interface Tokens {

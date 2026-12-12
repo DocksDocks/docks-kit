@@ -27,11 +27,13 @@ import {
   inTransaction,
   kitDbFile,
   MIGRATIONS,
+  probeKitDb,
   readCache,
   withKitDb,
   writeCache,
 } from "../../src/engine-native/kitDb";
 import { GENERATED_PACKAGE_VERSION } from "../../src/generated/sotPayload";
+import { createV1Store, storeSchema } from "../lib/kitStore";
 
 /** Run `effect` on the real file system. */
 const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>): Promise<A> =>
@@ -154,6 +156,26 @@ describe("kit store", () => {
     after.close();
     expect(version).toBe(99);
     expect(rows).toEqual([{ payload: "1.4.5" }]);
+  });
+
+  it("probes an older store without a migration and a missing store without a file", async () => {
+    const probe = () => probeKitDb(home, MIGRATIONS.length, () => "read");
+    const read = () => run(probe());
+    expect(await read()).toBeUndefined();
+    expect(existsSync(kitDbFile(home))).toBe(false);
+
+    createV1Store(home);
+    const v1 = storeSchema(home);
+    expect(await read()).toBeUndefined();
+    expect(storeSchema(home)).toStrictEqual(v1);
+
+    await run(writeCache(home, "toolchain:bun", "1.4.5", NOW));
+    expect(await read()).toBe("read");
+
+    const db = new DatabaseSync(kitDbFile(home));
+    db.exec("PRAGMA user_version = 99");
+    db.close();
+    expect(await run(Effect.flip(probe()))).toMatchObject({ _tag: "KitDbTooNew" });
   });
 
   it("keeps the tables of every migration, so an older kit still opens the store", async () => {

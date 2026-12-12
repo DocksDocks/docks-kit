@@ -20,7 +20,11 @@ const action = Argument.String("action").pipe(
 
 const printState = Effect.fnUntraced(function* (home: string) {
   const state = yield* telemetryState(home);
-  yield* Console.log(`telemetry: ${state.enabled ? "on" : "off"}`);
+  yield* Console.log(
+    state.enabledSince === null
+      ? "telemetry: off"
+      : `telemetry: on since ${new Date(state.enabledSince).toISOString()}`,
+  );
   yield* Console.log(`database: ${printable(kitDbFile(home))}`);
   yield* Console.log(`review dispatch rows: ${state.rows}`);
 });

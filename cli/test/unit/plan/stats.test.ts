@@ -161,6 +161,7 @@ function telemetryHome(seeds: ReadonlyArray<DispatchSeed>): string {
   const telemetry = (args: ReadonlyArray<string>, input = "") =>
     spawnSync(BUN_RUNTIME, [cliEntry(), "telemetry", ...args], { env, encoding: "utf8", input });
   expectSuccess(telemetry(["on"]), "telemetry on");
+  const start = Date.now() + 3_600_000;
   for (const seed of seeds) {
     const row = {
       dispatchKey: seed.key,
@@ -174,8 +175,8 @@ function telemetryHome(seeds: ReadonlyArray<DispatchSeed>): string {
       models: ["test/reviewer"],
       intendedRoute: null,
       fallbackRoutes: null,
-      startedAt: seed.startedAt,
-      endedAt: seed.endedAt,
+      startedAt: start + seed.startedAt,
+      endedAt: start + seed.endedAt,
       tokens:
         seed.total === null
           ? null

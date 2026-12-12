@@ -11,6 +11,10 @@
   spawn when omp shows it, the start, end, and duration, the token counts and cost, and the omp and docks-kit versions.
   Nothing leaves the machine. `docks-kit docs flags` lists the columns. #507 asks for this record because no comment
   states why a round ran or what it cost.
+- Only a dispatch that starts after `docks-kit telemetry on` gets a row: the extension reads the setting read-only at
+  the start of each reviewer run and tracks nothing while telemetry is off, and `telemetry record` stores a row only
+  when the dispatch started at or after the current `on`. Turning telemetry off and on again during a dispatch drops
+  its row. `status`, and `off` or `record` while telemetry is off, never create, migrate, or write `kit.db`.
 - The plan manager and yolo runs start each reviewer dispatch with a `Dispatch:` line that names the plan, phase,
   round, lens, and one reason from a closed list: `first-round`, `repair-check`, `new-head`, `base-moved`, `re-entry`,
   or `redispatch`. The reviewers treat the line as a record only; it changes no scope, mode, or rating.
