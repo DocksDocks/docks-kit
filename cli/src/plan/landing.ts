@@ -33,14 +33,10 @@ import {
   writeLandingFile,
 } from "./landingRecord";
 import { landingDirectory } from "./repository";
-import {
-  holdsRoundHeading,
-  isPendingFilingLine,
-  receiptCandidate,
-  type ReceiptCandidate,
-} from "./reviews";
+import { isPendingFilingLine, receiptCandidate, type ReceiptCandidate } from "./reviews";
 import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
-import { attempt, field, type IssueComment, type PlanFailure } from "./types";
+import { readTimelineTrust } from "./timelineTrust";
+import { at, attempt, field, list, type PlanFailure, sameName, text } from "./types";
 
 const BLOCK = "block the plan";
 const BACK = "back to landing";
@@ -117,9 +113,6 @@ const READY_QUERY =
   "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){timelineItems(itemTypes:[READY_FOR_REVIEW_EVENT],last:1){nodes{... on ReadyForReviewEvent{createdAt actor{login}}}}}}}";
 const LINKED_ISSUES_QUERY =
   "query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){isMergeQueueEnabled closingIssuesReferences(first:100){totalCount nodes{number repository{nameWithOwner}}}}}}";
-
-const FILING_QUERY =
-  "query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { url assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { fullDatabaseId author { login } createdAt lastEditedAt body } ... on CommentDeletedEvent { createdAt } ... on AssignedEvent { createdAt } ... on UnassignedEvent { createdAt } } } } } }";
 
 const MERGED_EVENT_QUERY =
   "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }";
@@ -235,14 +228,6 @@ function landCheckArguments(args: ReadonlyArray<string>): LandCheckArguments | s
     results: flags.get("--results"),
   };
 }
-
-const text = (value: unknown): string | undefined =>
-  typeof value === "string" ? value : undefined;
-const list = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
-const at = (value: unknown, ...keys: ReadonlyArray<string>): unknown =>
-  keys.reduce((current, key) => field(current, key), value);
-const sameName = (left: unknown, right: string): boolean =>
-  typeof left === "string" && left.toLowerCase() === right.toLowerCase();
 
 const ghRead = Effect.fn("plan.landing.ghRead")(function* (
   argv: ReadonlyArray<string>,
@@ -920,133 +905,15 @@ const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
   return items.length;
 });
 
-function jsonDocuments(output: string): Array<unknown> | undefined {
-  const documents: Array<unknown> = [];
-  let depth = 0;
-  let start = -1;
-  let inString = false;
-  let escaped = false;
-  for (let index = 0; index < output.length; index += 1) {
-    const char = output[index];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (char === "\\") escaped = true;
-      else if (char === '"') inString = false;
-      continue;
-    }
-    if (char === '"') inString = true;
-    else if (char === "{" || char === "[") {
-      if (depth === 0) start = index;
-      depth += 1;
-    } else if (char === "}" || char === "]") {
-      depth -= 1;
-      if (depth < 0) return undefined;
-      if (depth === 0) {
-        try {
-          documents.push(JSON.parse(output.slice(start, index + 1)));
-        } catch {
-          return undefined;
-        }
-      }
-    } else if (depth === 0 && !/\s/.test(char)) return undefined;
-  }
-  return depth === 0 && documents.length > 0 ? documents : undefined;
-}
-
-interface FilingComment extends IssueComment {
-  readonly lastEditedAt: unknown;
-}
-
 const bodyLines = (body: string): Array<string> => body.split(/\r?\n/);
-
-const isTimelineNode = (node: unknown): boolean =>
-  typeof node === "object" && node !== null && typeof field(node, "__typename") === "string";
 
 const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   target: Target,
   number: number,
 ) {
-  const output = yield* ghRead(
-    [
-      "api",
-      "graphql",
-      "--paginate",
-      "--hostname",
-      target.host,
-      "-f",
-      `owner=${target.owner}`,
-      "-f",
-      `repo=${target.name}`,
-      "-F",
-      `n=${number}`,
-      "-f",
-      `query=${FILING_QUERY}`,
-    ],
-    "the filing read",
-  );
-  const pages = jsonDocuments(output);
-  if (pages === undefined) return yield* stop("the filing read returned invalid JSON");
-  const expectedUrl = `https://${target.host}/${target.nameWithOwner}/issues/${number}`;
-  let owner: string | undefined;
-  const nodes: Array<unknown> = [];
-  for (const page of pages) {
-    if (list(field(page, "errors")).length > 0)
-      return yield* stop("the filing read returned errors");
-    const issue = at(page, "data", "repository", "issue");
-    if (!sameName(at(issue, "url"), expectedUrl))
-      return yield* stop(
-        `plan #${number} reads as ${String(at(issue, "url"))}, not ${expectedUrl}`,
-      );
-    const actors = list(at(issue, "assignedActors", "nodes"));
-    const login = text(at(actors[0], "login"));
-    if (at(issue, "assignedActors", "totalCount") !== 1 || actors.length !== 1 || !login)
-      return yield* stop(`plan #${number} has no single assigned actor`);
-    if (owner !== undefined && owner !== login)
-      return yield* stop("the pages of the filing read name different assigned actors");
-    owner = login;
-    const timeline = at(issue, "timelineItems", "nodes");
-
-    if (!Array.isArray(timeline) || !timeline.every(isTimelineNode))
-      return yield* stop("the filing read holds a missing or null timeline entry");
-    nodes.push(...timeline);
-  }
-  if (
-    at(pages.at(-1), "data", "repository", "issue", "timelineItems", "pageInfo", "hasNextPage") !==
-    false
-  )
-    return yield* stop("the filing read did not reach its last page");
-  if (nodes.some((node) => at(node, "__typename") === "CommentDeletedEvent"))
-    return yield* stop("the timeline holds a deleted comment");
-  const comments: Array<FilingComment> = nodes
-    .filter((node) => at(node, "__typename") === "IssueComment")
-    .map((node) => ({
-      fullDatabaseId: String(at(node, "fullDatabaseId")),
-      body: text(at(node, "body")) ?? "",
-      createdAt: String(at(node, "createdAt")),
-      author: { login: text(at(node, "author", "login")) ?? "" },
-      lastEditedAt: at(node, "lastEditedAt"),
-    }));
-  const edited = comments.find((comment) => comment.lastEditedAt !== null);
-  if (edited !== undefined)
-    return yield* stop(
-      `comment ${edited.fullDatabaseId} was edited (its lastEditedAt is not null)`,
-    );
-
-  const firstRound = comments.find((comment) => holdsRoundHeading(comment.body));
-  if (firstRound !== undefined) {
-    const changed = nodes.find(
-      (node) =>
-        (at(node, "__typename") === "AssignedEvent" ||
-          at(node, "__typename") === "UnassignedEvent") &&
-        Date.parse(String(at(node, "createdAt"))) >= Date.parse(firstRound.createdAt),
-    );
-    if (changed !== undefined)
-      return yield* stop(
-        `the owner changed at ${String(at(changed, "createdAt"))}, not before the first review round comment`,
-      );
-  }
-
-  const trusted = comments.filter((comment) => comment.author?.login === owner);
+  const trust = yield* readTimelineTrust(target, number, "the filing read");
+  if (trust.kind === "untrusted") return yield* stop(trust.message);
+  const { trusted } = trust;
 
   const bound = new Map<
     string,

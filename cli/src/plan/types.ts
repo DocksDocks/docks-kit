@@ -89,6 +89,13 @@ export const attempt = <A>(thunk: () => A): Effect.Effect<A, PlanRefusal> =>
 
 export const field = (value: unknown, key: string): unknown =>
   Predicate.hasProperty(value, key) ? value[key] : undefined;
+export const at = (value: unknown, ...keys: ReadonlyArray<string>): unknown =>
+  keys.reduce((current, key) => field(current, key), value);
+export const text = (value: unknown): string | undefined =>
+  typeof value === "string" ? value : undefined;
+export const list = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
+export const sameName = (left: unknown, right: string): boolean =>
+  typeof left === "string" && left.toLowerCase() === right.toLowerCase();
 
 export interface RepositoryInfo {
   readonly nameWithOwner: string;
