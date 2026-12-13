@@ -23,9 +23,11 @@
   last.
 - The plan reviewer names every input that a claimed refusal misses in one finding.
 - After a plan pass, only an edit that changes the goal or the scope needs a plan-review round: an edit to Goal or Do
-  not touch, a removed, reordered, or renamed step, an added or changed step whose Effect is not `local`, and a changed
-  finding list. An edit to Acceptance, to a Research fact, or to a `local` step needs no round. Each code-review round
-  checks it in its plan diff and reports it as a `Spec` finding when it weakens the work or the proof of a Goal
+  not touch, a removed, reordered, or renamed step, an added step whose Effect is not `local`, a changed step whose
+  Effect is not `local` before and after the edit, and a changed finding list. An edit to Acceptance, to a Research
+  fact, or to a step that stays `local` needs no round. Until the pass response of a round is posted, the narrower list
+  of the earlier rule still decides whether the reviewed export is current. Each code-review round checks an edit
+  without a round in its plan diff and reports it as a `Spec` finding when it weakens the work or the proof of a Goal
   outcome. `docks-kit plan edit` prints the matching advice. A parent plan, and a plan with a finding list or a closing
   reference in its Goal, keep the earlier rule: no code round reads a parent, and the disposition gate replays the
   reviewed export. In the audit on #507, 647 of 1,501 plan rounds came after the first plan pass.

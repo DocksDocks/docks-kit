@@ -336,18 +336,18 @@ code-review round if sooner:
   adds the delegation line (Yolo runs) that a yolo invocation decides, or
   removes the line of a child after a newer parent event (Authority events).
 - A removed, reordered, or renamed step, changed text around the Steps table,
-  and an added or changed step whose Effect is not `local`. An added Files path
-  needs no round on any step.
+  an added step whose Effect is not `local`, and a changed step, unless its
+  Effect stays `local` or the edit only adds a Files path.
 - A change to the finding inventory or the Dispositions list.
 - In a parent, also an edit to Acceptance or to a Steps row, except added
   `local` child rows.
-- In a plan with a finding list or a closing reference in its Goal, whose
-  Disposition gate replays the reviewed export, also each other edit to Steps
-  or Acceptance, except an appended `local` step, and before the landing pull
-  request a changed Research fact that a later step relies on.
+- In a plan with a finding list or a closing reference in its Goal, also each
+  other edit to Steps or Acceptance, except an appended `local` step, and,
+  before the landing pull request, a changed Research fact that a later step
+  relies on.
 
-Each other edit needs no round; each code-review round until the next plan pass
-checks it in its plan diff (Code-review rounds).
+Each other edit, and each Status change, needs no round; each code-review round
+until the next plan pass checks it in its plan diff (Code-review rounds).
 
 Landing currency check: before the landing pull request, and before every
 adoption or recovery path that completes code review, compare the live body
@@ -489,8 +489,8 @@ diff `plan.diff` from `review-inputs`: the patch from the pass's
 line. State in each dispatch whether the plan diff is required; a required
 plan diff that a reviewer cannot read blocks the round. The `spec-and-tests`
 lens, or the one reviewer of a `full` or `delta` round, reports as a `Spec`
-finding each edit in it that needed a plan-review round, and each other edit
-that weakens the work or the proof of a Goal outcome.
+finding each edit in it that needed a plan-review round or that weakens the
+work or the proof of a Goal outcome.
 
 A focus diff holds the changed paths in the scope of its lens:
 
@@ -577,7 +577,8 @@ trusted round comment of round `<k>` holds
 `Reviewed export: plan-review round <k> blob <oid>`,
 `git --no-replace-objects cat-file -t <oid>` prints `blob`, and a fresh export
 is the same bytes or differs only by edits that need no round (Phases and
-review comments).
+review comments). Until the pass response of round `<k>` is posted, also on a
+recovery, apply to every plan the list of a plan with a finding list.
 
 The fresh export is the same bytes when
 `git --no-replace-objects hash-object --no-filters <fresh file>` prints

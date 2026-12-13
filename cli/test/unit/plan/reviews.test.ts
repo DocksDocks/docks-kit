@@ -1018,6 +1018,12 @@ describe("plan reviews", () => {
       "Steps",
     ],
     [
+      "a non-local step changed to a local Effect",
+      body().replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "probe_api", "probe")}`),
+      (text) => text.replace("| - | probe | planned |", "| - | local | planned |"),
+      "Steps",
+    ],
+    [
       "a removed step",
       body().replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "add_format", "local")}`),
       (text) => text.replace(`\n${row(2, "add_format", "local")}`, ""),
