@@ -47,6 +47,7 @@ import {
   findingListChange,
   hasClosingKeyword,
   headerStrip,
+  holdsFindingList,
   isPhaseLabel,
   labelsToRemove,
   LEGACY_MARKER,
@@ -103,7 +104,7 @@ import {
   type Authority,
   type GrantState,
 } from "./reviews";
-import { dispositions, gatedBodyReason, strictPlan } from "./dispositions";
+import { dispositions, gatedBodyReason, goalClosures, strictPlan } from "./dispositions";
 import { landCheck, landConfirm } from "./landing";
 import { checkLandingProof } from "./landingRecord";
 import { recordComment } from "./recordComment";
@@ -567,10 +568,20 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
       changedWork = changedWork.filter((name) => name !== "Goal");
   }
 
+  const plans = [parsed, incomingPlan];
+  const closes = yield* Effect.result(
+    attempt(() =>
+      plans.some(
+        (plan) =>
+          goalClosures(plan.sections.get("Goal") ?? "", issue.number, nameWithOwner).length > 0,
+      ),
+    ),
+  );
   const extra: Array<string> = passed
     ? [
         ...postPassAdvice(changedWork, parsed, incomingPlan, {
           parent: isParentPlan({ issue, parsed: incomingPlan }),
+          gated: plans.some(holdsFindingList) || closes._tag === "Failure" || closes.success,
           lists,
         }),
       ]

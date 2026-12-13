@@ -29,6 +29,8 @@ const RESEARCH_ROUND_ADVICE = `${PASSED}; changed sections: Research; review the
 const CODE_ROUND_ADVICE = `${PASSED}; the Steps edit only adds Files paths or appended local steps, so it needs no plan-review round; the next code-review round checks the plan diff`;
 const SCOPE_KEPT_ADVICE = `${PASSED}; the Steps edit keeps the existing Steps scope, so it needs no plan-review round; the next code-review round checks the plan diff`;
 const PARENT_ADVICE = `${PASSED}; the parent keeps its Goal, Acceptance, and Do not touch, so it needs no plan-review round`;
+const scopeKeptAdvice = (sections: string): string =>
+  `${PASSED}; changed sections: ${sections}; these edits keep the goal and the scope, so they need no plan-review round; the next code-review round checks the plan diff`;
 
 // A planned Steps row with Files `src/<id>.mjs` and Effect `effect`.
 const row = (index: number, id: string, effect: string): string =>
@@ -820,18 +822,29 @@ describe("plan reviews", () => {
 
   // Each edit that needs no plan-review round, alone, from `text` or the default body, with its advice: the next code
   // round checks it in the plan diff.
+  const addFilesPath = (text: string): string =>
+    text.replace("| src/parser.mjs |", "| src/parser.mjs, src/format.mjs |");
+  const appendLocalStep = (text: string): string =>
+    text.replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "add_format", "local")}`);
+  const changeDoneWhen = (text: string): string =>
+    text.replace("| Records round-trip |", "| Records and comments round-trip |");
+  const changeAcceptance = (text: string): string =>
+    text.replace("| A1 | node smoke.mjs | Exit 0 |", "| A1 | node smoke.mjs --all | Exit 0 |");
+  const CLOSING_BODY = body().replace("Fix the parser.", "Fix the parser.\n\nCloses #41.");
   const codeRoundEdits: Array<
     [name: string, edit: (text: string) => string, advised: string, text?: string]
   > = [
     [
-      "an added Files path",
-      (text) => text.replace("| src/parser.mjs |", "| src/parser.mjs, src/format.mjs |"),
+      "an added Files path of a plan with finding lists",
+      addFilesPath,
       CODE_ROUND_ADVICE,
+      LISTS_BODY,
     ],
     [
-      "an appended local step",
-      (text) => text.replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "add_format", "local")}`),
+      "an appended local step of a plan with finding lists",
+      appendLocalStep,
       CODE_ROUND_ADVICE,
+      LISTS_BODY,
     ],
     [
       // The code round reviews the work of an appended step, so its Status does not matter.
@@ -842,6 +855,7 @@ describe("plan reviews", () => {
           `${FIX_PARSER_ROW}\n${row(2, "add_format", "local").replace("| planned |", "| done |")}`,
         ),
       CODE_ROUND_ADVICE,
+      LISTS_BODY,
     ],
     [
       // A code span of one backtick and one of two read the same path, its comma included (CommonMark), so the edit
@@ -849,7 +863,23 @@ describe("plan reviews", () => {
       "a Files path rewritten with two backticks",
       (text) => text.replace("| `src/a,b.ts` |", "| ``src/a,b.ts`` |"),
       SCOPE_KEPT_ADVICE,
-      body().replace("| src/parser.mjs |", "| `src/a,b.ts` |"),
+      LISTS_BODY.replace("| src/parser.mjs |", "| `src/a,b.ts` |"),
+    ],
+    ["an added Files path", addFilesPath, scopeKeptAdvice("Steps")],
+    ["an appended local step", appendLocalStep, scopeKeptAdvice("Steps")],
+    ["a changed Done when of a local step", changeDoneWhen, scopeKeptAdvice("Steps")],
+    [
+      "a removed Files path of a local step",
+      (text) => text.replace("| src/parser.mjs, src/format.mjs |", "| src/parser.mjs |"),
+      scopeKeptAdvice("Steps"),
+      addFilesPath(body()),
+    ],
+    ["a changed Acceptance row", changeAcceptance, scopeKeptAdvice("Acceptance")],
+    ["a Research edit", researchCorrection, scopeKeptAdvice("Research")],
+    [
+      "a Research edit with an Acceptance edit",
+      (text) => changeAcceptance(researchCorrection(text)),
+      scopeKeptAdvice("Research, Acceptance"),
     ],
   ];
   for (const [name, transform, advised, text] of codeRoundEdits)
@@ -898,7 +928,7 @@ describe("plan reviews", () => {
       );
       const edited = context.edit(plan, researchCorrection);
       expectSuccess(edited, "edit research beside an indented fence after a plan pass");
-      expect(advice(edited)).toStrictEqual([RESEARCH_ROUND_ADVICE]);
+      expect(advice(edited)).toStrictEqual([scopeKeptAdvice("Research")]);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -950,10 +980,47 @@ describe("plan reviews", () => {
       (text) => text.replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "probe_api", "probe")}`),
       "Steps",
     ],
+    ["a changed Done when of a plan with finding lists", LISTS_BODY, changeDoneWhen, "Steps"],
     [
-      "a changed Done when",
+      "a changed Acceptance row of a plan with finding lists",
+      LISTS_BODY,
+      changeAcceptance,
+      "Acceptance",
+    ],
+    [
+      "a changed Acceptance row of a plan that closes an issue",
+      CLOSING_BODY,
+      changeAcceptance,
+      "Acceptance",
+    ],
+    [
+      "a changed Goal",
       body(),
-      (text) => text.replace("| Records round-trip |", "| Records and comments round-trip |"),
+      (text) => text.replace("Fix the parser.", "Fix the parser and the formatter."),
+      "Goal",
+    ],
+    [
+      "a changed Do not touch",
+      body(),
+      (text) => text.replace("Release tooling.", "Release tooling and CI."),
+      "Do not touch",
+    ],
+    [
+      "a changed Done when of a non-local step",
+      body().replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "probe_api", "probe")}`),
+      (text) => text.replace("| probe_api done |", "| probe_api answered |"),
+      "Steps",
+    ],
+    [
+      "a local step changed to a non-local Effect",
+      body(),
+      (text) => text.replace("| - | local | planned |", "| - | push | planned |"),
+      "Steps",
+    ],
+    [
+      "a removed step",
+      body().replace(FIX_PARSER_ROW, `${FIX_PARSER_ROW}\n${row(2, "add_format", "local")}`),
+      (text) => text.replace(`\n${row(2, "add_format", "local")}`, ""),
       "Steps",
     ],
     [
@@ -974,21 +1041,21 @@ describe("plan reviews", () => {
     ],
     [
       "a removed Files path",
-      body().replace("| src/parser.mjs |", "| src/parser.mjs, src/format.mjs |"),
+      addFilesPath(LISTS_BODY),
       (text) => text.replace("| src/parser.mjs, src/format.mjs |", "| src/parser.mjs |"),
       "Steps",
     ],
     [
       // Inside backticks a path keeps its characters, so a trailing no-break space names another file.
       "a Files path changed inside its backticks",
-      body().replace("| src/parser.mjs |", "| `src/parser.mjs` |"),
+      LISTS_BODY.replace("| src/parser.mjs |", "| `src/parser.mjs` |"),
       (text) => text.replace("| `src/parser.mjs` |", "| `src/parser.mjs\u00a0` |"),
       "Steps",
     ],
     [
       // A comma inside backticks belongs to the path, so a space after it names another file.
       "a Files path changed at a quoted comma",
-      body().replace("| src/parser.mjs |", "| `src/a,b.ts` |"),
+      LISTS_BODY.replace("| src/parser.mjs |", "| `src/a,b.ts` |"),
       (text) => text.replace("| `src/a,b.ts` |", "| `src/a, b.ts` |"),
       "Steps",
     ],
@@ -1028,6 +1095,22 @@ describe("plan reviews", () => {
       },
       SPAWN_TIMEOUT_MS,
     );
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "plan edit advises a plan-review round for the scope edit only, beside an Acceptance edit",
+    () => {
+      const context = planCliContext();
+      const edited = context.edit(passedPlan(context), (text) =>
+        changeAcceptance(text.replace("Release tooling.", "Release tooling and CI.")),
+      );
+      expectSuccess(edited, "edit Do not touch and Acceptance after a plan pass");
+      expect(advice(edited)).toStrictEqual([
+        planRoundAdvice("Do not touch"),
+        scopeKeptAdvice("Acceptance"),
+      ]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "plan edit advises no round for a parent edit that keeps its Goal, Acceptance, and Do not touch",
