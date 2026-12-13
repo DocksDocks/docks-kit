@@ -20,8 +20,8 @@ import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 // Edits after a plan pass (contract, Phases and review comments): the advice lines of `plan edit`.
 const PLAN_PASS = "### Plan review round 1\n\nPlan-review: pass\n\nNone.";
-const passResponse = (round: number): string =>
-  `#### Manager response to round ${round}\n\nPlan pass: item 1, round ${round}`;
+const passResponse = (round: number, item = 1): string =>
+  `#### Manager response to round ${round}\n\nPlan pass: item ${item}, round ${round}`;
 const FIX_PARSER_ROW =
   "| 1 | fix_parser | Fix parser | src/parser.mjs | - | local | planned | Records round-trip |";
 const PASSED = "plan review passed before this edit";
@@ -1108,6 +1108,8 @@ describe("plan reviews", () => {
   for (const [name, response] of [
     ["has no pass response", ""],
     ["has a pass response for another round", passResponse(2)],
+    ["has a response whose item completes no pass", passResponse(1, 4)],
+    ["has a filing response before round 3", passResponse(1, 3)],
   ] as const)
     it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
       `plan edit advises a plan-review round for a changed Acceptance row while the pass ${name}`,

@@ -109,7 +109,13 @@ import {
   type CommentSource,
   type GrantState,
 } from "./reviews";
-import { dispositions, gatedBodyReason, goalClosures, strictPlan } from "./dispositions";
+import {
+  completesPlanPass,
+  dispositions,
+  gatedBodyReason,
+  goalClosures,
+  strictPlan,
+} from "./dispositions";
 import { landCheck, landConfirm } from "./landing";
 import { checkLandingProof } from "./landingRecord";
 import { recordComment } from "./recordComment";
@@ -882,8 +888,11 @@ function planPassRecorded(issue: CommentSource): boolean {
   const response = completionResponse(deciding, record, deciding.round);
   if (typeof response === "string") return false;
   const decisions = decisionLines(response.body);
+  const pass = decisions.length === 1 ? PLAN_PASS_FIELD.exec(decisions[0]) : null;
   return (
-    decisions.length === 1 && Number(PLAN_PASS_FIELD.exec(decisions[0])?.[2]) === deciding.round
+    pass !== null &&
+    Number(pass[2]) === deciding.round &&
+    completesPlanPass(pass[1], deciding.round)
   );
 }
 
