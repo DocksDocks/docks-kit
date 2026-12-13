@@ -1,11 +1,11 @@
 ---
 name: plan-manager
-description: "Use when a goal may need the six-phase plan flow: decide, draft, research, plan review, implement, code review; an issue-backed canonical plan; or lifecycle handling. Not for workspace setup (use plan-workspace), plan criticism (use plan-reviewer), or code-review agent work."
+description: "Use when a goal may need the six-phase plan flow: decide, draft, research, plan review, implement, code review; an issue-backed canonical plan; the change path, one reviewed pull request without a plan issue; or lifecycle handling. Not for workspace setup (use plan-workspace), plan criticism (use plan-reviewer), or code-review agent work."
 user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-13"
-  content_hash: "6b54a830a75943e2884a464922a1507efea2241a63b67cc70ebb5aa39b74de77"
+  content_hash: "111d2d1c7963ca569295a78c693b0ed1d6a9a58517be821a127d75579eebcf15"
 ---
 
 # Plan Manager
@@ -59,14 +59,18 @@ contract's command table. Each refusal names its recovery.
 
 Apply the path criteria in the contract (Record and mode). If the request does
 not settle the path and the Mode, ask with these options: `Plan and implement now`,
-`Plan only, stop at planned`, `Implement directly`. Do not ask only for
-permission to begin.
+`Plan only, stop at planned`, `Change: one reviewed pull request`,
+`Implement directly`. Do not ask only for permission to begin.
 
 If `ask` is unavailable, implement directly only when the request meets the
 direct-implementation criteria, and report that assumption. Otherwise create no
 plan issue and report the missing decision.
 
-Done when: the path is direct implementation, or a plan with a settled Mode.
+A change follows [`references/change.md`](references/change.md) and skips
+phases 2 to 6.
+
+Done when: the path is direct implementation, a change, or a plan with a
+settled Mode.
 
 ### 2. Draft
 

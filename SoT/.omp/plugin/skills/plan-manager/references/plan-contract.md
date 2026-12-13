@@ -27,7 +27,8 @@ Choose the path before any other work:
 | Path | Use it when |
 |---|---|
 | Direct implementation | One clear, reversible, low-risk local change has one bounded acceptance path. It creates no plan issue, reviewer, or automatic commit, and it needs no Mode. |
-| Plan | The work needs explicit planning, multiple commits, cross-repository work, scheduling, cold handoff, unresolved decisions, public-contract or cross-subsystem changes, security-sensitive or destructive work, or a non-local effect. |
+| Change | One pull request without a risk signal of `change.md` (the `plan-manager` skill), which owns this path. It creates no plan issue and needs no Mode. |
+| Plan | The work shows a risk signal of `change.md`, or it needs explicit planning. |
 
 Work that needs more than one landing pull request uses one parent plan and one
 child plan per pull request. Independent areas (practices Split by area,
