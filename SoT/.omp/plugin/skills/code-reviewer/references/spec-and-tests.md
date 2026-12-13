@@ -36,7 +36,9 @@ Look for:
 - A proof weaker than its outcome: an Acceptance row, or a test that it names,
   passes while the Goal outcome that it checks does not hold. Name the input or
   the state that shows it. Plan review leaves the strength of a proof to this
-  lens, and a step's Done when can name an input that its test must cover.
+  lens. Each `Proof note:` line of `## Verification Results` names an input or
+  a state that plan review found without a proof: check that a test or a check
+  of the diff covers it.
 - A temporary workaround in place of the root-cause fix, a caller left on a
   replaced path, or an obsolete path that stays, unless `## Open questions`
   records user approval.

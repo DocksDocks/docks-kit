@@ -582,9 +582,12 @@ For each finding, take the first option that meets it:
 
 A change to a Goal outcome or to the scope needs the user (item 5 of the
 contract's review loop). A note on the strength of a proof (the Grade section
-of the `plan-reviewer` skill) changes no Acceptance command: add the input or
-the state that it names to the Done when of the step that writes the test, so
-that code review checks it.
+of the `plan-reviewer` skill) changes no section that a plan pass reviews. Add
+one line to Verification Results,
+`Proof note: <round and locator> - <input or state that a test or a check must cover>`,
+and cover it in the code. Code review reads these lines. A note whose fix must
+edit Goal, Research, Steps, Acceptance, or Do not touch of a passed plan
+follows the contract's rule for edits after a pass.
 
 ## Redesign order
 

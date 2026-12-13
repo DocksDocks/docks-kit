@@ -13,11 +13,13 @@
   20% from round 2 to round 7.
 - In a plan `delta` round, a new finding blocks only when a changed line makes a step or an Acceptance command fail as
   written, removes the step or the row that a Goal outcome needs, or is a security risk. Each other new finding is a
-  note, which the manager applies without a new round.
+  note, which counts toward no verdict.
 - The plan manager repairs a plan finding in a fixed order (practices, Plan repairs): remove the claim, narrow it,
-  correct it in place, and only then add text. A note on the strength of a proof goes to the Done when of the step
-  that writes the test, where code review checks it. In the audit, the Acceptance section of a plan with 21 or more
-  rounds grew 2.2 times between its first round and its last.
+  correct it in place, and only then add text. A note on the strength of a proof changes no reviewed section: it
+  becomes a `Proof note:` line of Verification Results, which the `spec-and-tests` lens checks against the tests of the
+  diff. A note whose fix must edit a reviewed section of a passed plan still follows the rule for edits after a pass.
+  In the audit, the Acceptance section of a plan with 21 or more rounds grew 2.2 times between its first round and its
+  last.
 - The plan reviewer names every input that a claimed refusal misses in one finding.
 
 ## 2026-12-12 - docks-kit 0.38.1: The kit verifies omp 19.5.1
