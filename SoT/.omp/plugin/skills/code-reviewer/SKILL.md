@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-13"
-  content_hash: "04934d51a9c40d5036f7862e01284ff98f0f9e822fa403548d1614f00ed8230a"
+  content_hash: "871e7e20b95bbaa4205ec983c333151108e386a33ad3eb569e1cb22202f6bec8"
 ---
 
 # Code Reviewer
@@ -168,13 +168,14 @@ The dispatch states whether the plan diff is required. A required plan diff is
 an input of every mode: read it whole, and return `blocked` and name it when it
 is missing or unreadable. In a `panel` round, only the `spec-and-tests` lens
 reports its `Spec` findings; in a `full` or `delta` round, you do. Check each
-edit in it against the edits after a plan pass that need no round (plan
-contract, Phases and review comments). Every other edit is a `Spec` finding,
-because it needed a plan-review round: for example a removed Files path, a
-change to an existing Steps row other than an added Files path or a Status, a
-changed finding list, a changed Research fact that a later step relies on, a
-Goal change other than the Mode line or the delegation line, a changed
-Acceptance or Do not touch, or an added step whose Effect is not `local`.
+edit in it against the edits after a plan pass that need a plan-review round
+(plan contract, Phases and review comments). Such an edit is a `Spec` finding,
+because it got no round: for example a Goal change other than the Mode line or
+the delegation line, a changed Do not touch, a removed or reordered step, an
+added or changed step whose Effect is not `local`, or a changed finding list.
+Each other edit is part of the plan that the diff must deliver. It is a `Spec`
+finding when it removes or weakens the work or the proof of a Goal outcome, or
+when it contradicts a decision that Research records.
 
 ## Defect classes
 

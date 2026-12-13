@@ -701,22 +701,29 @@ export function stepsWithoutStatus(plan: ParsedPlan): string {
     .join("\n");
 }
 
-function noRoundStepsEdit(before: ParsedPlan, after: ParsedPlan): boolean {
+type StepRule = (was: Step, now: Step) => boolean;
+
+const addsFilesOnly: StepRule = (was, now) => {
+  const paths = filePaths(now.files);
+  return (
+    now.task === was.task &&
+    now.doneWhen === was.doneWhen &&
+    now.depends === was.depends &&
+    now.effect === was.effect &&
+    [...filePaths(was.files)].every((path) => paths.has(path))
+  );
+};
+
+const keepsEffectScope: StepRule = (was, now) =>
+  (was.effect === "local" && now.effect === "local") || addsFilesOnly(was, now);
+
+function stepsEditKeeps(before: ParsedPlan, after: ParsedPlan, rule: StepRule): boolean {
   if (before.malformedSteps.length > 0 || after.malformedSteps.length > 0) return false;
   if (before.stepsFrame === undefined || before.stepsFrame !== after.stepsFrame) return false;
   if (after.steps.length < before.steps.length) return false;
   const kept = before.steps.every((was, index) => {
     const now = after.steps[index];
-    const paths = filePaths(now.files);
-    return (
-      now.id === was.id &&
-      now.display === was.display &&
-      now.task === was.task &&
-      now.doneWhen === was.doneWhen &&
-      now.depends === was.depends &&
-      now.effect === was.effect &&
-      [...filePaths(was.files)].every((path) => paths.has(path))
-    );
+    return now.id === was.id && now.display === was.display && rule(was, now);
   });
   if (!kept) return false;
   const ids = new Set(before.steps.map((step) => stepId(step.id)));
@@ -726,6 +733,9 @@ function noRoundStepsEdit(before: ParsedPlan, after: ParsedPlan): boolean {
   }
   return true;
 }
+
+const noRoundStepsEdit = (before: ParsedPlan, after: ParsedPlan): boolean =>
+  stepsEditKeeps(before, after, addsFilesOnly);
 
 export function reviewedWorkChanges(
   before: ParsedPlan,
@@ -777,6 +787,10 @@ function sameFindingList(was: FindingList, now: FindingList): boolean {
   return was.kind === "absent" && now.kind === "absent";
 }
 
+export function holdsFindingList(plan: ParsedPlan): boolean {
+  return FINDING_LISTS.some((heading) => findingList(plan, heading).kind !== "absent");
+}
+
 export function keepsFindingLists(before: ParsedPlan, after: ParsedPlan): boolean {
   return FINDING_LISTS.every((heading) =>
     sameFindingList(findingList(before, heading), findingList(after, heading)),
@@ -814,30 +828,58 @@ export function findingListChange(reading: ReplayReading): FindingListChange {
 }
 
 const PARENT_REVIEWED_SECTIONS: ReadonlyArray<string> = ["Goal", "Acceptance", "Do not touch"];
+const SCOPE_SECTIONS: ReadonlyArray<string> = ["Goal", "Do not touch"];
 const PASSED_ADVICE = "plan review passed before this edit";
+
+const roundAdvice = (sections: ReadonlyArray<string>): string =>
+  `${PASSED_ADVICE}; changed sections: ${sections.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`;
 
 export interface PostPassOptions {
   readonly parent: boolean;
 
+  readonly narrow: boolean;
+
   readonly lists: FindingListChange;
+}
+
+function scopeAdvice(
+  changed: ReadonlyArray<string>,
+  before: ParsedPlan,
+  after: ParsedPlan,
+  listsKept: boolean,
+): ReadonlyArray<string> {
+  const round = changed.filter(
+    (name) =>
+      SCOPE_SECTIONS.includes(name) ||
+      (name === "Steps" && !stepsEditKeeps(before, after, keepsEffectScope)) ||
+      (name === "Research" && !listsKept),
+  );
+  const kept = changed.filter((name) => !round.includes(name));
+  return [
+    ...(round.length > 0 ? [roundAdvice(round)] : []),
+    ...(kept.length > 0
+      ? [
+          `${PASSED_ADVICE}; changed sections: ${kept.join(", ")}; these edits keep the goal and the scope, so they need no plan-review round; the next code-review round checks the plan diff`,
+        ]
+      : []),
+  ];
 }
 
 export function postPassAdvice(
   changedWork: ReadonlyArray<string>,
   before: ParsedPlan,
   after: ParsedPlan,
-  { parent, lists }: PostPassOptions,
+  { parent, narrow, lists }: PostPassOptions,
 ): ReadonlyArray<string> {
   const changed =
     lists.researchChanged && !lists.listsKept && !changedWork.includes("Research")
       ? PLANNED_WORK_SECTIONS.filter((name) => name === "Research" || changedWork.includes(name))
       : changedWork;
   if (changed.length === 0) return [];
+  const { listsKept } = lists;
+  if (!parent && !narrow) return scopeAdvice(changed, before, after, listsKept);
   const stepsExempt = changed.includes("Steps") && noRoundStepsEdit(before, after);
 
-  const { listsKept } = lists;
-  const roundAdvice = (sections: ReadonlyArray<string>): string =>
-    `${PASSED_ADVICE}; changed sections: ${sections.join(", ")}; review all such edits in one plan-review round before code that depends on them or the next code-review round`;
   const reviewed = changed.filter(
     (name) =>
       !(name === "Steps" && stepsExempt) &&

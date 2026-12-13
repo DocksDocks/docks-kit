@@ -327,28 +327,27 @@ Skip a file whose lists are empty. A plan re-review after a repair can use the
 inputs that it names; otherwise each plan round reviews the whole export. Every
 round runs at the configured effort.
 
-After `plan=pass`, review in one plan-review round (`delta` when offered, with a
-plan diff from the passed export) the edits to Goal, Steps, Acceptance, or Do
-not touch, before the first code that depends on one, or before the next
-code-review round if sooner. Review each new or changed Research fact that a
-later step relies on in one plan-review round before the landing pull request,
-unless such a round covers it. A change to the finding inventory or the
-Dispositions list always needs the first round. These edits need no round; each
-code-review round until the next plan pass checks them in its plan diff
-(Code-review rounds):
+After `plan=pass`, only an edit that changes the goal or the scope needs a
+plan-review round (`delta` when offered, with a plan diff from the passed
+export), before the first code that depends on it, or before the next
+code-review round if sooner:
 
-- An edit that only adds a Files path to a step, or appends a step with Effect
-  `local`, in any Status, whose Task stays inside the Goal.
-- A Research edit that no later step relies on, such as a corrected locator,
-  and that keeps the finding inventory and the Dispositions list.
-- A parent edit that adds only `local` child rows and changes Goal,
-  Acceptance, and Do not touch only by the other edits of this list. A parent
-  skips its re-review when its diff since the pass is empty or such an edit.
-- An edit that only sets the Mode line or adds the delegation line (Yolo runs)
-  that a yolo invocation decides.
-- An edit to Verification Results or Open questions, and a `step` state change.
-- An edit that only removes the line of a child after a newer parent event
-  (Authority events).
+- An edit to Goal or Do not touch, except one that only sets the Mode line,
+  adds the delegation line (Yolo runs) that a yolo invocation decides, or
+  removes the line of a child after a newer parent event (Authority events).
+- A removed, reordered, or renamed step, changed text around the Steps table,
+  an added step whose Effect is not `local`, and a changed step, unless its
+  Effect stays `local` or the edit only adds a Files path.
+- A change to the finding inventory or the Dispositions list.
+- In a parent, also an edit to Acceptance or to a Steps row, except added
+  `local` child rows.
+- In a plan with a finding list or a closing reference in its Goal, also each
+  other edit to Steps or Acceptance, except an appended `local` step, and,
+  before the landing pull request, a changed Research fact that a later step
+  relies on.
+
+Each other edit, and each Status change, needs no round; each code-review round
+until the next plan pass checks it in its plan diff (Code-review rounds).
 
 Landing currency check: before the landing pull request, and before every
 adoption or recovery path that completes code review, compare the live body
@@ -489,8 +488,9 @@ diff `plan.diff` from `review-inputs`: the patch from the pass's
 `Reviewed export:` blob to the round's plan copy, with a `plan diff sections:`
 line. State in each dispatch whether the plan diff is required; a required
 plan diff that a reviewer cannot read blocks the round. The `spec-and-tests`
-lens, or the one reviewer of a `full` or `delta` round, reports each edit in it
-that is not an edit that needs no round as a `Spec` finding.
+lens, or the one reviewer of a `full` or `delta` round, reports as a `Spec`
+finding each edit in it that needed a plan-review round or that weakens the
+work or the proof of a Goal outcome.
 
 A focus diff holds the changed paths in the scope of its lens:
 
@@ -577,7 +577,8 @@ trusted round comment of round `<k>` holds
 `Reviewed export: plan-review round <k> blob <oid>`,
 `git --no-replace-objects cat-file -t <oid>` prints `blob`, and a fresh export
 is the same bytes or differs only by edits that need no round (Phases and
-review comments).
+review comments). Until the pass response of round `<k>` is posted, also on a
+recovery, apply to every plan the list of a plan with a finding list.
 
 The fresh export is the same bytes when
 `git --no-replace-objects hash-object --no-filters <fresh file>` prints

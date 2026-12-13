@@ -89,6 +89,9 @@ const LANDING_CODE_ITEMS: ReadonlySet<number> = new Set([1, CODE_FILING_ITEM]);
 const filesFollowUp = (phase: ReviewKind, item: string): boolean =>
   Number(item) === (phase === "plan" ? PLAN_FILING_ITEM : CODE_FILING_ITEM);
 
+export const completesPlanPass = (item: string, round: number): boolean =>
+  COMPLETING_PLAN_ITEMS.has(Number(item)) && !(filesFollowUp("plan", item) && round < 3);
+
 const SINGLE_FIELDS: ReadonlyArray<readonly [string, RegExp]> = [
   ["Reviewed export", RECEIPT_FIELD],
   ["Plan pass", PLAN_PASS_FIELD],
