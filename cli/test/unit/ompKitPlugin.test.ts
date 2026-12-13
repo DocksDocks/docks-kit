@@ -85,7 +85,7 @@ describe("omp kit plugin files", () => {
     expect(manifest.version).toBe(GENERATED_PACKAGE_VERSION);
     expect(manifest.omp.extensions).toEqual([
       "./extensions/hygiene.ts",
-      "./extensions/verify-gate.ts",
+      "./extensions/tool-name-guard.ts",
       "./extensions/context-tree-nudge.ts",
       "./extensions/review-telemetry.ts",
       "./extensions/talk.js",
@@ -93,7 +93,7 @@ describe("omp kit plugin files", () => {
     // Each extension entry imports its core by a relative path, so the core must deploy beside it.
     for (const file of [
       "hygiene-core.ts",
-      "verify-gate-core.ts",
+      "tool-name-guard-core.ts",
       "context-tree-core.ts",
       "review-telemetry-core.ts",
     ]) {

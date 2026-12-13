@@ -13,7 +13,7 @@
  * Commands:
  *   (default)  Read what omp loads with its default settings: the linked package, the skills, the task-tool
  *              agents, the extension entries, the `talk` tool, and the warnings.
- *   hooks      Drive the verify-gate, context-tree-nudge, and hygiene extensions in `omp -p` sessions in a
+ *   hooks      Drive the tool-name-guard, context-tree-nudge, and hygiene extensions in `omp -p` sessions in a
  *              scratch git repository. The fake model plays scripted tool calls. Prints `ok <name>` or
  *              `FAIL <name>: <reason>` for each check.
  *   agents     Run one `omp -p` session in which the fake model calls `task` once for each agent of
@@ -257,15 +257,6 @@ const REAL_REGISTRY_FILES = [
   "plugins/omp-plugins.lock.json",
   "plugins/package.json",
 ];
-/**
- * The real user log of the verify-gate. Other omp sessions can add lines to it during a smoke run;
- * a new line with a `cwd` inside the smoke scratch folder shows that the smoke run wrote to it.
- */
-const REAL_GATE_LOG = join(
-  process.env["XDG_STATE_HOME"] || join(homedir(), ".local", "state"),
-  "docks",
-  "verify-gate.jsonl",
-);
 const COMMANDS = ["hooks", "agents", "talk", "talk-ui", "plugin-only"];
 /**
  * The internal command of the registry scan child: `omp-smoke.ts registry-scan <JSON request>`. The smoke starts
@@ -892,7 +883,7 @@ interface Isolation {
  * Environment for omp: only the allowed parent variables, so no omp session variable, no docks variable,
  * and no credential reaches omp. HOME is the scratch home, so the kit extensions (`hygiene.ts`) read and write
  * their `~/.cache/docks-kit` files there; PI_CONFIG_DIR names the isolated config root under it; XDG_STATE_HOME
- * is a scratch folder, so the verify-gate writes no line into the user log; TMPDIR is a scratch folder;
+ * is a scratch folder, so no extension writes into the user state folder; TMPDIR is a scratch folder;
  * DOCKS_KIT_TALK_DIR is the private registry folder, so `talk` does not register in the default folder. PATH starts
  * with the scratch `bin` folder, so a `docks-kit` that a kit extension runs is the checkout launcher; the PATH of the
  * parent (`parentPath`, which the smoke requires) follows it.
@@ -1218,12 +1209,10 @@ async function realRegistryRoots(): Promise<string[]> {
 
 interface RealState {
   readonly registry: ReadonlyMap<string, number | null>;
-  readonly gateLogSize: number;
 }
 
 /**
- * A snapshot of the real state: the modification times of the real omp registry files, and the size of the
- * real verify-gate log, so that the check reads only the lines that come after it.
+ * A snapshot of the real state: the modification times of the real omp registry files.
  */
 async function realStateSnapshot(): Promise<RealState> {
   const files = (await realRegistryRoots()).flatMap((root) =>
@@ -1231,40 +1220,13 @@ async function realStateSnapshot(): Promise<RealState> {
   );
   return {
     registry: new Map(files.map((file) => [file, mtimeOf(file)])),
-    gateLogSize: existsSync(REAL_GATE_LOG) ? statSync(REAL_GATE_LOG).size : 0,
   };
-}
-
-/**
- * The lines added to the real verify-gate log after a size. If the file is now shorter, a different file
- * replaced it, and all its lines count as new.
- */
-function newGateLogLines(size: number): string[] {
-  if (!existsSync(REAL_GATE_LOG)) return [];
-  const bytes = readFileSync(REAL_GATE_LOG);
-  return (bytes.length >= size ? bytes.subarray(size) : bytes)
-    .toString("utf8")
-    .split("\n")
-    .filter(Boolean);
 }
 
 function realStateChanges(before: RealState): string[] {
   const changes: string[] = [];
   for (const [file, mtime] of before.registry) {
     if (mtimeOf(file) !== mtime) changes.push(`real state changed: ${file}`);
-  }
-  if (scratch === null) return changes;
-  const roots = [...new Set([scratch, realpathSync(scratch)])];
-  const inScratch = (cwd: Json | undefined): boolean =>
-    typeof cwd === "string" && roots.some((root) => cwd === root || cwd.startsWith(root + sep));
-  const smokeLines = newGateLogLines(before.gateLogSize).filter((line) => {
-    const record = parseJsonText(line);
-    return isObject(record) && inScratch(record["cwd"]);
-  });
-  if (smokeLines.length > 0) {
-    changes.push(
-      `real state changed: ${REAL_GATE_LOG} has ${smokeLines.length} new line(s) with a cwd in the scratch folder`,
-    );
   }
   return changes;
 }
@@ -2533,21 +2495,13 @@ async function pluginOnlyMode(): Promise<{ lines: string[]; registry: string | n
 
 // ---------- hooks ----------
 
-const GATE_REASON = "no Verified: trailer";
-/** The refusal of the verify-gate for a named service that runs the `tidy_report` tool command. */
-const SERVICE_REASON = "verify-gate: a named service cannot run the tool command `tidy_report`.";
+/** The refusal of the tool-name-guard for a named service that runs the `tidy_report` tool command. */
+const SERVICE_REASON = "tool-name-guard: a named service cannot run the tool command `tidy_report`.";
 const NUDGE_TEXT = "Edited files inside context-tree node(s): scripts";
 const NUDGE_PREFIX = "Edited files inside context-tree node(s)";
 /** The new file that the real `write` tool creates inside the `scripts` node, and its content. */
 const NUDGE_WRITE_FILE = "scripts/added.mjs";
 const NUDGE_WRITE_CONTENT = "export const added = true;\n";
-const BARE_COMMIT = "git commit -m 'docs: fix typo'";
-const BARE_SUBJECT = "docs: fix typo";
-const TRAILER_COMMIT = "git commit --allow-empty -m 'x' -m 'Verified: none - probe'";
-const TRAILER = "Verified: none - probe";
-/** The log keeps metadata only; none of these texts of the commands may appear in it. */
-const SECRET_TEXTS = ["git commit", "fix typo", "Verified", "probe"];
-const LOG_FIELDS = ["cwd", "message_sources", "mode", "session_id", "time"];
 /** The `scratch_new` tool description and the reminder after a temporary directory prefer scratch over /tmp. */
 const SCRATCH_TOOL_TEXT = "Prefer it over /tmp";
 const SCRATCH_REMINDER_TEXT = "Prefer a directory from the `scratch_new` tool";
@@ -2626,19 +2580,10 @@ async function gitIn(
   return result.stdout;
 }
 
-function logLines(file: string): string[] {
-  return existsSync(file)
-    ? readFileSync(file, "utf8")
-        .split("\n")
-        .filter((line) => line.trim())
-    : [];
-}
-
 interface SessionOptions {
   readonly turns: readonly Turn[];
   /** The request whose answer ends the session (`Script.final`), when it is not the first plain answer. */
   readonly final?: (request: JsonObject) => boolean;
-  readonly mode?: string;
   readonly extraArgv?: readonly string[];
   /** Variables that replace those of the hooks environment for this session, such as `PATH`. */
   readonly env?: Readonly<Record<string, string>>;
@@ -2648,7 +2593,6 @@ interface SessionOptions {
 
 interface SessionResult {
   readonly messages: JsonObject[];
-  readonly log: string;
 }
 
 async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
@@ -2685,30 +2629,17 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
   const git = (...gitArgs: string[]): Promise<string> => gitIn(repoDir, gitEnv, gitArgs);
   await git("init", "-q", "-b", "main");
   await git("add", "-A");
-  await git("commit", "-q", "-m", "chore: start", "-m", "Verified: none - smoke fixture");
-  let change = 0;
-  const stageChange = async (): Promise<void> => {
-    change += 1;
-    writeFileSync(join(repoDir, "notes.txt"), `notes ${change}\n`);
-    await git("add", "notes.txt");
-  };
-  const bareCommits = async (): Promise<number> =>
-    (await git("log", "--format=%s")).split("\n").filter((subject) => subject === BARE_SUBJECT)
-      .length;
-
+  await git("commit", "-q", "-m", "chore: start");
   const sessionFailures: string[] = [];
   const registryProblems: string[] = [];
-  const stateRoot = run.isolation.stateHome;
   const session = async (
     name: string,
-    { turns, final, mode, extraArgv = [], env: sessionEnv = {}, retry }: SessionOptions,
+    { turns, final, extraArgv = [], env: sessionEnv = {}, retry }: SessionOptions,
   ): Promise<SessionResult> => {
     const env: Record<string, string> = {
       ...gitEnv,
-      XDG_STATE_HOME: join(stateRoot, name),
       ...sessionEnv,
     };
-    if (mode !== undefined) env["DOCKS_VERIFY_GATE"] = mode;
     run.script.turns = turns;
     run.script.final = final;
     run.script.retry = retry;
@@ -2740,106 +2671,8 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
       sessionFailures.push(
         `${name} session exited ${result.code}: ${short(result.stderr || result.stdout)}`,
       );
-    return {
-      messages: streamMessages(result.stdout),
-      log: join(stateRoot, name, "docks", "verify-gate.jsonl"),
-    };
+    return { messages: streamMessages(result.stdout) };
   };
-
-  // Gate, enforce: two bare commits are blocked, the third runs, and a commit with the trailer runs.
-  await stageChange();
-  const bareBefore = await bareCommits();
-  const enforce = await session("enforce", {
-    mode: "enforce",
-    turns: [
-      bash("enforce-1", BARE_COMMIT),
-      bash("enforce-2", BARE_COMMIT),
-      bash("enforce-3", BARE_COMMIT),
-      bash("enforce-trailer", TRAILER_COMMIT),
-    ],
-  });
-  for (const id of ["enforce-1", "enforce-2"]) {
-    const outcome = callOutcome(enforce.messages, id);
-    if (!outcome) check(`gate-${id}-blocked`, "no tool result in the event stream");
-    else if (!outcome.isError || !outcome.text.includes(GATE_REASON))
-      check(`gate-${id}-blocked`, `not blocked with the Verified: reason: ${short(outcome.text)}`);
-    else check(`gate-${id}-blocked`, null);
-  }
-  const third = callOutcome(enforce.messages, "enforce-3");
-  const bareAfterEnforce = await bareCommits();
-  if (!third) check("gate-enforce-3-allowed", "no tool result in the event stream");
-  else if (third.isError || third.text.includes(GATE_REASON))
-    check("gate-enforce-3-allowed", `the call failed: ${short(third.text)}`);
-  else if (bareAfterEnforce !== bareBefore + 1) {
-    check(
-      "gate-enforce-3-allowed",
-      `git log holds ${bareAfterEnforce - bareBefore} new '${BARE_SUBJECT}' commit(s), expected 1`,
-    );
-  } else check("gate-enforce-3-allowed", null);
-  const trailer = callOutcome(enforce.messages, "enforce-trailer");
-  if (!trailer) check("gate-enforce-trailer-allowed", "no tool result in the event stream");
-  else if (trailer.isError || trailer.text.includes(GATE_REASON))
-    check("gate-enforce-trailer-allowed", `the call failed: ${short(trailer.text)}`);
-  else if (!(await git("log", "-1", "--format=%B")).includes(TRAILER))
-    check("gate-enforce-trailer-allowed", `the last commit has no '${TRAILER}' trailer`);
-  else check("gate-enforce-trailer-allowed", null);
-
-  // Gate, observe (DOCKS_VERIFY_GATE unset): the bare commit runs and the log gets one metadata line.
-  await stageChange();
-  const observe = await session("observe", { turns: [bash("observe-1", BARE_COMMIT)] });
-  const observed = callOutcome(observe.messages, "observe-1");
-  const bareAfterObserve = await bareCommits();
-  if (!observed) check("gate-observe-commit-runs", "no tool result in the event stream");
-  else if (observed.isError)
-    check("gate-observe-commit-runs", `the call failed: ${short(observed.text)}`);
-  else if (bareAfterObserve !== bareAfterEnforce + 1)
-    check("gate-observe-commit-runs", "git log holds no new commit");
-  else check("gate-observe-commit-runs", null);
-  const observeLines = logLines(observe.log);
-  const observeParsed =
-    observeLines.length === 1 && observeLines[0] !== undefined
-      ? parseJsonText(observeLines[0])
-      : undefined;
-  const observeRecord = isObject(observeParsed) ? observeParsed : null;
-  const observeFields = observeRecord ? Object.keys(observeRecord).sort().join(",") : "";
-  if (observeLines.length !== 1)
-    check("gate-observe-log", `the log holds ${observeLines.length} line(s), expected 1`);
-  else if (observeRecord === null || observeFields !== LOG_FIELDS.join(",")) {
-    check(
-      "gate-observe-log",
-      `the line has the fields ${observeFields || "(not JSON)"}, expected ${LOG_FIELDS.join(",")}`,
-    );
-  } else if (
-    observeRecord["mode"] !== "observe" ||
-    JSON.stringify(observeRecord["message_sources"]) !== '["-m"]'
-  ) {
-    check("gate-observe-log", `unexpected line ${observeLines[0]}`);
-  } else check("gate-observe-log", null);
-
-  // Gate, off: the bare commit runs and the log gets no line.
-  await stageChange();
-  const off = await session("off", { mode: "off", turns: [bash("off-1", BARE_COMMIT)] });
-  const offOutcome = callOutcome(off.messages, "off-1");
-  if (!offOutcome) check("gate-off-commit-runs", "no tool result in the event stream");
-  else if (offOutcome.isError)
-    check("gate-off-commit-runs", `the call failed: ${short(offOutcome.text)}`);
-  else if ((await bareCommits()) !== bareAfterObserve + 1)
-    check("gate-off-commit-runs", "git log holds no new commit");
-  else check("gate-off-commit-runs", null);
-  const offLines = logLines(off.log);
-  check(
-    "gate-off-no-log",
-    offLines.length > 0 ? `the log holds ${offLines.length} line(s), expected none` : null,
-  );
-
-  const allLines = [enforce.log, observe.log, off.log].flatMap(logLines);
-  const leak = allLines.find((line) => SECRET_TEXTS.some((secret) => line.includes(secret)));
-  if (allLines.length === 0) check("gate-log-no-text", "no log line to check");
-  else
-    check(
-      "gate-log-no-text",
-      leak === undefined ? null : `a log line holds command or message text: ${leak}`,
-    );
 
   // Nudge: an edit and a new-file write in the `scripts` node add a context message; an edit of the root
   // README.md, a failed edit, and a write to a URL add none. The write runs the real `write` tool, so the check
@@ -3113,10 +2946,8 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
             : null,
   );
 
-  // A named service whose line is a tool command of the session: the verify-gate refuses the bash call in
-  // each gate mode, so the `off` session shows that the refusal does not depend on the trailer check.
+  // A named service whose line is a tool command of the session: the tool-name-guard refuses the bash call.
   const service = await session("service-tool-command", {
-    mode: "off",
     turns: [
       [
         {

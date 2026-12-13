@@ -108,7 +108,7 @@ describe("docks-kit-omp package", () => {
 
   it.each([
     { entry: "hygiene.ts", core: "extensions/hygiene-core.ts" },
-    { entry: "verify-gate.ts", core: "extensions/verify-gate-core.ts" },
+    { entry: "tool-name-guard.ts", core: "extensions/tool-name-guard-core.ts" },
     { entry: "context-tree-nudge.ts", core: "extensions/context-tree-core.ts" },
     { entry: "review-telemetry.ts", core: "extensions/review-telemetry-core.ts" },
     { entry: "talk.js", core: undefined },

@@ -33,6 +33,16 @@
   reference in its Goal, keep the earlier rule: no code round reads a parent, and the disposition gate replays the
   reviewed export. In the audit on #507, 647 of 1,501 plan rounds came after the first plan pass.
 
+### Removed
+
+- The `verify-gate` extension no longer exists. The commit trailer check is gone, with its `DOCKS_VERIFY_GATE` modes
+  and its log. The check never blocked in its default mode, no command read its log, and it did not see commits made
+  through the omp `commit` helper. The rule for named bash calls now lives in the new `tool-name-guard` extension. It
+  behaves the same, and its refusal messages start with `tool-name-guard:` in place of `verify-gate:`. The `Verified:`
+  trailer stays a convention of the `commit-discipline` skill. You can delete `verify-gate.jsonl` and
+  `verify-gate-denials.json` in the `docks` folder of your state folder (`$XDG_STATE_HOME`, or `~/.local/state` when
+  that variable is unset).
+
 ## 2026-12-12 - docks-kit 0.38.1: The kit verifies omp 19.5.1
 
 ### Changed

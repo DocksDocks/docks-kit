@@ -4,8 +4,8 @@ description: "Use when splitting work into small reviewable/atomic commits, deci
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-09"
-  content_hash: "fda3b03816e032901918ab25de17776edcf50cde974d49067fa792aca0bbbe22"
+  updated: "2026-12-13"
+  content_hash: "cdeeea371c27c76631c956679ced88a4548edf77a0abf3bfe6f9caa90b06a414"
 ---
 
 # Commit & PR Discipline
@@ -140,20 +140,6 @@ Verified: bun test src/session; bun run lint
 - Write the trailer after the checks pass. Do not name a check that you did not run.
 - Put the trailer in the last paragraph, alone or with other `Token: value` trailers. Git reads no trailers from a paragraph that also holds a `Closes #482` line, so put that line in a paragraph above. A `Verified:` subject line is not a trailer either. `git interpret-trailers --parse` shows the trailers that git reads.
 - A squash merge writes one new message from the pull request, as the repository settings choose. That message can drop the trailers of the branch commits. Put the `Verified:` line in the pull-request description too, and check that the squash message keeps it.
-
-The `verify-gate` omp extension of the docks-kit kit plugin checks each
-`git commit` that runs through the omp bash tool. The `DOCKS_VERIFY_GATE`
-variable sets its mode: `observe` (the default) logs a commit without the
-trailer, `enforce` denies it, and `off` turns the trailer check off. In
-`enforce`, the third such commit of a session passes after two denials, and a
-check that fails or times out lets the commit through. So a commit that the
-gate let through does not prove that a check ran. A commit that another tool
-makes does not pass the gate. After a docks-kit upgrade, restart omp: omp
-loads extensions only when a session starts.
-
-In each mode, the gate also refuses a `bash` call with a `name` when a command
-of the call is a tool command. Start a service with a shell command, and run
-tool commands without `name`.
 
 ## Fixup / autosquash — clean up before review, not after
 
