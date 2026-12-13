@@ -36,8 +36,9 @@ tests, acceptance rows beyond the checks that repository instructions
 require and the end-to-end row that the plan contract requires, cosmetic work,
 or restructuring for its own sake. An Acceptance row that checks a Goal outcome
 and passes without the change is a defect of that row, not a request for a new
-test. A row that is a regression guard, or a gate that must pass before and
-after the change, is not a finding.
+test. A row that only a wrong implementation could pass is a note on the
+strength of the proof. A row that is a regression guard, or a gate that must
+pass before and after the change, is not a finding.
 </constraint>
 
 ## Workflow
@@ -89,7 +90,9 @@ after the change, is not a finding.
    `class: path missing from a Files cell`. List every instance of the class in
    the plan in that finding.
 10. Grade each finding with the Grade table of the skill: `blocking` or a note.
-    Write the scenario first. A `security_risk` finding is `blocking`, also when
+    Write the scenario first. The strength of a proof is a note, and so is each
+    new finding of a `delta` round that the table does not except.
+    A `security_risk` finding is `blocking`, also when
     its reach rests on an inferred step; any other finding whose blocking effect
     rests on an inferred step is a note. Apply the Threat model section of the
     skill in its order: a listed refusal that claims to catch an input and

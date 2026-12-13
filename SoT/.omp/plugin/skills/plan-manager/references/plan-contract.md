@@ -422,7 +422,8 @@ Complete each repair before you commit a code repair or publish a plan repair.
    needs evidence for a new reviewed head, the renewed result, also an unchanged
    one. A repair that needs a path that no Files cell lists is a plan repair:
    add the path to the Files cell of its step, an edit that needs no round
-   (Phases and review comments). A plan repair keeps items 1 and 2: it edits the
+   (Phases and review comments). A plan repair keeps items 1 and 2 and follows
+   the practices Plan repairs: it edits the
    plan and cites the plan line. A decision changes a Goal outcome, a
    requirement that Research lists, the Task or Done when of a step, an
    Acceptance row, or Do not touch. For a new decision, add a step that carries

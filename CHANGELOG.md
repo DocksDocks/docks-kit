@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Changed
+
+- The plan reviewer blocks a plan only for a defect that the repository shows now: a step or an Acceptance command
+  that fails as written or breaks a stated requirement, a Goal outcome without a step or a row, a row that passes
+  without the change, a driven surface without an end-to-end row, a Research claim that a source contradicts, or a
+  security risk. The strength of a proof, a row that a wrong implementation could pass, is a note. The
+  `spec-and-tests` lens of the code reviewer judges it with the tests at hand. The audit on #507 found that half of
+  the plan findings named an Acceptance row in every round, and that the pass rate per round stayed between 15% and
+  20% from round 2 to round 7.
+- In a plan `delta` round, a new finding blocks only when a changed line makes a step or an Acceptance command fail as
+  written, removes the step or the row that a Goal outcome needs, or is a security risk. Each other new finding is a
+  note, which the manager applies without a new round.
+- The plan manager repairs a plan finding in a fixed order (practices, Plan repairs): remove the claim, narrow it,
+  correct it in place, and only then add text. A note on the strength of a proof goes to the Done when of the step
+  that writes the test, where code review checks it. In the audit, the Acceptance section of a plan with 21 or more
+  rounds grew 2.2 times between its first round and its last.
+- The plan reviewer names every input that a claimed refusal misses in one finding.
+
 ## 2026-12-12 - docks-kit 0.38.1: The kit verifies omp 19.5.1
 
 ### Changed

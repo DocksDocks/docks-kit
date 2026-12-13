@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-12"
-  content_hash: "c2d2c763e53e519ff346663b2bbafaf598fbf738b2aeb837cfbddeef741b953f"
+  updated: "2026-12-13"
+  content_hash: "37e026b78b7bf1348797ed61ae7d5e66eadb63a662275793d529b9a21af47682"
 ---
 
 # Plan Manager
@@ -145,7 +145,9 @@ re-review round follows the practices Delegated work; item 1 uses the session
 checkout until the plan worktree exists. Route a user-only decision through Open
 questions and `ask`, unless a grant answers it (the contract's Delegated
 decisions; its Grant check reads the `grant:` line of `show <n>`).
-Never implement a repaired plan that has not passed review.
+Never implement a repaired plan that has not passed review. Repair each plan
+finding in the order of the practices Plan repairs: remove or narrow before you
+add.
 
 After each plan pass, apply the contract's Plan pass: it checks each note with
 the Grade table of the `plan-reviewer` skill and completes the pass only when no

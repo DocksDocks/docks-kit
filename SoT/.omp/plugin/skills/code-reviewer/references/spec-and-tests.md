@@ -33,6 +33,10 @@ Look for:
   plan states.
 - Implemented but wrong: the diff resembles the requested change, but its
   behavior differs from the stated result.
+- A proof weaker than its outcome: an Acceptance row, or a test that it names,
+  passes while the Goal outcome that it checks does not hold. Name the input or
+  the state that shows it. Plan review leaves the strength of a proof to this
+  lens, and a step's Done when can name an input that its test must cover.
 - A temporary workaround in place of the root-cause fix, a caller left on a
   replaced path, or an obsolete path that stays, unless `## Open questions`
   records user approval.

@@ -21,6 +21,7 @@ holds that grant. Each practice names the question that the grant answers.
 - [Delegated work](#delegated-work)
 - [Self-review in code review](#self-review-in-code-review)
 - [Work during a round](#work-during-a-round)
+- [Plan repairs](#plan-repairs)
 - [Redesign order](#redesign-order)
 - [Run summary](#run-summary)
 - [Recover after compaction](#recover-after-compaction)
@@ -567,6 +568,23 @@ Then continue at phase 6, which builds and dispatches round 1.
 
 While any review round runs, do the work that does not depend on its verdict,
 such as the acceptance records and the run summary draft.
+
+## Plan repairs
+
+Repair a plan finding with the smallest plan that meets the stated requirement.
+For each finding, take the first option that meets it:
+
+1. Remove the claim, the row, or the step that the finding names, when no
+   stated requirement needs it.
+2. Narrow it to what the stated requirement needs.
+3. Correct it in place.
+4. Only then add a guard, a row, a step, or a Research fact.
+
+A change to a Goal outcome or to the scope needs the user (item 5 of the
+contract's review loop). A note on the strength of a proof (the Grade section
+of the `plan-reviewer` skill) changes no Acceptance command: add the input or
+the state that it names to the Done when of the step that writes the test, so
+that code review checks it.
 
 ## Redesign order
 

@@ -4,8 +4,8 @@ description: "Use when plan-manager needs a read-only pre-implementation review 
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-12"
-  content_hash: "5c6cd70ddffe80c4b43b78b7563a497660ba6bb60417db72bc391d8b2fa886e0"
+  updated: "2026-12-13"
+  content_hash: "2e58340721bf8319f73baa8134ccd9b013c1013a8f328ba33bdfb88412849256"
 ---
 
 # Plan Reviewer
@@ -32,7 +32,9 @@ cannot fail without the change is a load-bearing defect. A plan whose Files
 change the code or configuration of a surface that a user or another program
 drives, but whose Acceptance has no row that runs that surface end to end, has
 a load-bearing defect. A change to prose or skill text alone has no such
-surface. A row that is a
+surface. A row that runs and checks its outcome, but that a wrong
+implementation could pass, is a note on the strength of the proof (Grade), not
+a load-bearing defect. A row that is a
 regression guard, or a gate that must pass before and after the change, is not
 a finding. A proven defect in the behavior that a step produces is a finding
 also when no stated requirement depends on it; the Grade table grades it.
@@ -116,7 +118,9 @@ result. The verdict table below decides the verdict.
   documentation. Use web search only to find the official source.
 - Tell an absent source apart from a source that contradicts the plan.
 - When one root cause has several symptoms, or one defect repeats in several
-  places, report one finding that names every locator and gives one fix.
+  places, report one finding that names every locator and gives one fix. When a
+  refusal that claims to catch an input misses several inputs, name every such
+  input in that one finding.
 
 ## Threat model
 
@@ -137,8 +141,15 @@ Grade each finding. Write the failure scenario first, then choose the grade.
 
 | Grade | Use when |
 |---|---|
-| `blocking` | A step fails as written, an Acceptance row cannot prove a Goal outcome, a source contradicts a Research claim that a step relies on, or a `security_risk` finding cites its effect |
-| note | Every other finding, such as an inference-only finding that is no `security_risk` finding, test-fixture mechanics, a tool version without a named version-dependent flag, or a proven defect that no stated requirement, security risk, or Acceptance proof depends on |
+| `blocking` | A step or an Acceptance command fails as written or breaks a stated requirement, a required Goal outcome has no step or no Acceptance row, an Acceptance row that checks a Goal outcome cannot fail without the change, a driven surface has no end-to-end row, a source contradicts a Research claim that a step relies on, or a `security_risk` finding cites its effect |
+| note | Every other finding, such as the strength of a proof, an inference-only finding that is no `security_risk` finding, test-fixture mechanics, a tool version without a named version-dependent flag, or a proven defect that no stated requirement, security risk, or Acceptance proof depends on. In a `delta` round, also each new finding, unless a changed line makes a step or an Acceptance command fail as written, a changed line removes the step or the row that a required Goal outcome needs, or the finding is a `security_risk` finding |
+
+The strength of a proof is a note. The row runs and checks its outcome, and
+the finding names an input, a state, or a wrong implementation that passes the
+row while the outcome fails. Code review judges each proof against the tests
+that then exist, so do not ask the plan for a stronger command. A row that
+passes on the repository before the change is another case: it cannot fail
+without the change, so it is `blocking`.
 
 A plan that omits the work or the proof of a required Goal outcome is
 `blocking`, also when no step or row fails. A stated requirement is a Goal
@@ -221,6 +232,9 @@ GOOD: - [blocking] research_gap - Research, "the client retries twice on 503" - 
 
 BAD: - goal_fit - Steps - Step 3 misses a file - Add it.
 GOOD: - [blocking] goal_fit - Steps s3, Files - Step s3 renames the build script, but the CI workflow calls the old name and no Files cell lists the workflow, so the next CI run fails - Add the workflow file to the Files cell of s3, and add an Acceptance row that runs the CI build command. - class: path missing from a Files cell
+
+BAD: - [blocking] goal_fit - Acceptance a2 - If step s2 dropped the last item of a list, row a2 would still pass - Add a case with three items to the command of a2.
+GOOD: - Note: goal_fit - Acceptance a2 - Row a2 runs the parser test with one-item lists only, so an implementation of s2 that drops the last item of a longer list passes it; Goal outcome 1 names lists of any length - Cover a three-item list in the test that s2 writes. - class: proof weaker than its outcome
 
 BAD: - Note: goal_fit - Steps s2 - The parser could be more robust - Harden it.
 GOOD: - Note: goal_fit - Steps s2 - The parser that s2 adds splits only at commas, so the input "a<TAB>b" gives one item; the Goal and Acceptance row a2 name only comma lists, and no caller, fixture, or documented input passes a tab - Split at tabs too. - class: unhandled list separator
