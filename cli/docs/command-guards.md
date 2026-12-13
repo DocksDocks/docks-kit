@@ -166,9 +166,9 @@ After each condition change, run
 The first file runs the shape guard, and the second runs the Bun backstop. A
 new condition shape needs a new input family in the backstop.
 
-## verify-gate and named bash calls
+## tool-name-guard and named bash calls
 
-The `verify-gate` extension of the kit plugin refuses a bash call with a
+The `tool-name-guard` extension of the kit plugin refuses a bash call with a
 non-blank `name` when a command word is a checked tool name: an active tool
 of the session other than `bash`, `todo`, `yield`, `ask`, `grep`, and
 `web_search`, or one of `resolve`, `reject`, `propose`, and `report_issue`,

@@ -1,6 +1,6 @@
 /**
  * The extension suites' harness, ported from the helpers of DocksDocks/docks
- * `scripts/tests/unit/verify-gate.test.mjs` and `context-tree-nudge.test.mjs`.
+ * `scripts/tests/unit/context-tree-nudge.test.mjs`.
  *
  * The suites load an omp extension adapter of the kit plugin by its path, run
  * its factory with a fake `pi` that records each handler and tool, and drive
