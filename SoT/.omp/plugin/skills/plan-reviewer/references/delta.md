@@ -35,6 +35,12 @@ full review and use the full heading.
    `SKILL.md` and this file alone: load no checklist. Report a new finding only
    when it cites a changed line, or a line that a change made false, and quote
    that change; for example, a changed Research claim can make a step false.
+   Grade it with the Grade table of `SKILL.md`. A new finding is `blocking`
+   only when the changed line makes a step or an Acceptance command fail as
+   written, when it removes the step or the row that a required Goal outcome
+   needs, or when the finding is a `security_risk` finding. Write each other
+   new finding as a note with its kind after `Note:`; a note counts toward no
+   verdict.
 3. Do not verify an unchanged claim again when no changed line affects it, and
    report no `research_gap` on unchanged Research. Research that a change made
    false is not unchanged Research for this duty: duty 2 covers it. This limit
@@ -67,6 +73,7 @@ Previous findings:
 
 Notes:
 
+- Note: <kind> - <locator> - <new finding that the Grade table grades a note> - <fix>
 - Note: <observation that is no finding>
 ```
 

@@ -47,8 +47,7 @@ the kind that fits the defect.
   returns. (`goal_fit`)
 - Each row that checks a Goal outcome can fail. Read the command and each file
   that the command reads in the repository. Predict the result on the tree
-  before the steps, and on a partial change that does not make the outcome.
-  Look for:
+  before the steps. Look for:
   - a pattern that already matches, or that cannot match because the text
     spans two lines;
   - a parser or a regex that already accepts the input;
@@ -58,6 +57,8 @@ the kind that fits the defect.
     checks.
 
   Cite the `path:line` that makes the row pass. The fix changes the row. A row
+  that fails on the tree before the steps, but that a partial or wrong change
+  could pass, is a note on the strength of the proof (`SKILL.md`, Grade). A row
   that is a regression guard, or a gate that must pass before and after the
   change, is not a finding. (`goal_fit`)
 - A text row checks the presence of phrases that the change adds and the

@@ -33,6 +33,12 @@ Every finding line in it is a previous finding.
 2. Verify every delta hunk on both axes with this file alone: load no lens
    reference. Trace each changed symbol to its callers and callees,
    also in unchanged code, because a fix can break code that the delta does not touch.
+   Check each `Proof note:` line of `## Verification Results` in the plan
+   export that the plan diff adds or changes, and each one whose test or check
+   a delta hunk changes: a test or a check at the current head covers the input
+   or the state that the line names. A line without that cover is a `Spec`
+   finding. When the previous reviewed head covered it, the finding is a break
+   of behavior that passed at that head (duty 4).
 3. Leave unchanged code alone unless the delta changes its behavior. A defect
    that the delta neither adds nor changes is outside the round, also when the
    previous round missed it.
