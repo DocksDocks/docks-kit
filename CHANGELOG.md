@@ -28,7 +28,8 @@
   fact, or to a step that stays `local` needs no round. Until the pass response of a round is posted, the narrower list
   of the earlier rule still decides whether the reviewed export is current. Each code-review round checks an edit
   without a round in its plan diff and reports it as a `Spec` finding when it weakens the work or the proof of a Goal
-  outcome. `docks-kit plan edit` prints the matching advice. A parent plan, and a plan with a finding list or a closing
+  outcome. `docks-kit plan edit` prints the matching advice once the pass response of the round is posted, and the
+  advice of the narrower list before that. A parent plan, and a plan with a finding list or a closing
   reference in its Goal, keep the earlier rule: no code round reads a parent, and the disposition gate replays the
   reviewed export. In the audit on #507, 647 of 1,501 plan rounds came after the first plan pass.
 

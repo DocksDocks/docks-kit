@@ -92,16 +92,21 @@ import { reviewDirectory } from "./repository";
 import { OBJECT_ID } from "./objectId";
 import {
   archiveKind,
+  completionResponse,
   cycleComments,
+  decidingRecord,
+  decisionLines,
   formatGrant,
   isIssueUrl,
   landingRecord,
   parentRecord,
   pendingResponseMismatch,
+  PLAN_PASS_FIELD,
   recorded,
   reviewVerdicts,
   trustedComments,
   type Authority,
+  type CommentSource,
   type GrantState,
 } from "./reviews";
 import { dispositions, gatedBodyReason, goalClosures, strictPlan } from "./dispositions";
@@ -581,7 +586,11 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     ? [
         ...postPassAdvice(changedWork, parsed, incomingPlan, {
           parent: isParentPlan({ issue, parsed: incomingPlan }),
-          gated: plans.some(holdsFindingList) || closes._tag === "Failure" || closes.success,
+          narrow:
+            !planPassRecorded(issue) ||
+            plans.some(holdsFindingList) ||
+            closes._tag === "Failure" ||
+            closes.success,
           lists,
         }),
       ]
@@ -865,6 +874,18 @@ const checkAfterOwnClose = Effect.fn("plan.checkAfterOwnClose")(function* (
   if (!isClosed(after.issue))
     return yield* refuse("plan issue changed remotely; re-read and retry");
 });
+
+function planPassRecorded(issue: CommentSource): boolean {
+  const deciding = decidingRecord(issue, "plan");
+  if (deciding?.verdict !== "pass" || deciding.round === undefined) return false;
+  const record = typeof deciding.record === "string" ? undefined : deciding.record.comment;
+  const response = completionResponse(deciding, record, deciding.round);
+  if (typeof response === "string") return false;
+  const decisions = decisionLines(response.body);
+  return (
+    decisions.length === 1 && Number(PLAN_PASS_FIELD.exec(decisions[0])?.[2]) === deciding.round
+  );
+}
 
 function isParentPlan({
   issue,

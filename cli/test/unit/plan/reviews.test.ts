@@ -20,6 +20,8 @@ import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 // Edits after a plan pass (contract, Phases and review comments): the advice lines of `plan edit`.
 const PLAN_PASS = "### Plan review round 1\n\nPlan-review: pass\n\nNone.";
+const passResponse = (round: number): string =>
+  `#### Manager response to round ${round}\n\nPlan pass: item 1, round ${round}`;
 const FIX_PARSER_ROW =
   "| 1 | fix_parser | Fix parser | src/parser.mjs | - | local | planned | Records round-trip |";
 const PASSED = "plan review passed before this edit";
@@ -58,9 +60,10 @@ const researchCorrection = (text: string): string =>
 const verificationEdit = (text: string): string => text.replace("Not run.", "Smoke passed.");
 
 // A plan whose latest trusted review is a plan-review pass, so that `plan edit` advises on each edit after it.
-function passedPlan(context: PlanCliContext, text = body()): number {
+function passedPlan(context: PlanCliContext, text = body(), response = passResponse(1)): number {
   const plan = context.createPlan("passed plan", text);
   context.addIssueComment(plan, PLAN_PASS);
+  if (response !== "") context.addIssueComment(plan, response);
   return plan;
 }
 
@@ -1098,6 +1101,21 @@ describe("plan reviews", () => {
         const edited = context.edit(plan, transform);
         expectSuccess(edited, `edit after a plan pass: ${name}`);
         expect(advice(edited)).toStrictEqual([planRoundAdvice(sections)]);
+      },
+      SPAWN_TIMEOUT_MS,
+    );
+
+  for (const [name, response] of [
+    ["has no pass response", ""],
+    ["has a pass response for another round", passResponse(2)],
+  ] as const)
+    it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+      `plan edit advises a plan-review round for a changed Acceptance row while the pass ${name}`,
+      () => {
+        const context = planCliContext();
+        const edited = context.edit(passedPlan(context, body(), response), changeAcceptance);
+        expectSuccess(edited, `edit Acceptance while the pass ${name}`);
+        expect(advice(edited)).toStrictEqual([planRoundAdvice("Acceptance")]);
       },
       SPAWN_TIMEOUT_MS,
     );

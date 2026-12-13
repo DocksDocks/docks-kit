@@ -837,7 +837,7 @@ const roundAdvice = (sections: ReadonlyArray<string>): string =>
 export interface PostPassOptions {
   readonly parent: boolean;
 
-  readonly gated: boolean;
+  readonly narrow: boolean;
 
   readonly lists: FindingListChange;
 }
@@ -869,7 +869,7 @@ export function postPassAdvice(
   changedWork: ReadonlyArray<string>,
   before: ParsedPlan,
   after: ParsedPlan,
-  { parent, gated, lists }: PostPassOptions,
+  { parent, narrow, lists }: PostPassOptions,
 ): ReadonlyArray<string> {
   const changed =
     lists.researchChanged && !lists.listsKept && !changedWork.includes("Research")
@@ -877,7 +877,7 @@ export function postPassAdvice(
       : changedWork;
   if (changed.length === 0) return [];
   const { listsKept } = lists;
-  if (!parent && !gated) return scopeAdvice(changed, before, after, listsKept);
+  if (!parent && !narrow) return scopeAdvice(changed, before, after, listsKept);
   const stepsExempt = changed.includes("Steps") && noRoundStepsEdit(before, after);
 
   const reviewed = changed.filter(
