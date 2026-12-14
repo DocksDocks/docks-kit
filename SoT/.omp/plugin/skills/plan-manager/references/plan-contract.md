@@ -423,8 +423,8 @@ Complete each repair before you commit a code repair or publish a plan repair.
    needs evidence for a new reviewed head, the renewed result, also an unchanged
    one. A repair that needs a path that no Files cell lists is a plan repair:
    add the path to the Files cell of its step, an edit that needs no round
-   (Phases and review comments). A plan repair keeps items 1 and 2: it edits the
-   plan and cites the plan line. A decision changes a Goal outcome, a
+   (Phases and review comments). A plan repair follows practices Plan repairs,
+   keeps items 1 and 2, and cites the plan line. A decision changes a Goal outcome, a
    requirement that Research lists, the Task or Done when of a step, an
    Acceptance row, or Do not touch. For a new decision, add a step that carries
    it out, or extend the Task and Done when of a step that is not done. A
@@ -642,8 +642,8 @@ findings are as in Plan pass.
    Repairs says, and reject each one that does not reproduce. A confirmed
    finding whose fix needs a decision stays open: name it under `Open` in the
    manager response, with its round and locator. It is an open finding of
-   each later pass of the loop, also when that round's block does not hold
-   it, until item 2 shows that it no longer reproduces. The loop used its
+   each later pass of the loop, also when that round's block omits it,
+   until item 2 shows that it no longer reproduces. The loop used its
    repair round when the manager response of an earlier pass of the loop has
    a `Repaired` line; a `Rejected` line does not count. A later pass with open
    findings goes to item 4 or item 6. A pass lands
