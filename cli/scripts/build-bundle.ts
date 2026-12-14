@@ -49,8 +49,8 @@ interface CliBuild {
   readonly payloadModule: string;
 }
 
-/** A bundle of the CLI that holds the `SoT/` payload, so it reads no `SoT/` at run time. */
-function cliBuild(): CliBuild {
+/** A bundle of `entry` that holds the `SoT/` payload, so it reads no `SoT/` at run time. */
+function cliBuild(entry: string): CliBuild {
   const payloadModule = `export const payloadFiles = () => new Map(${JSON.stringify([...readPayloadFiles(REPO_DIR)])});\n`;
   const embedPayload: Bun.BunPlugin = {
     name: "embedded-payload",
@@ -63,7 +63,7 @@ function cliBuild(): CliBuild {
   };
   return {
     config: {
-      entrypoints: [CLI_ENTRY],
+      entrypoints: [entry],
       target: "bun",
       sourcemap: "external",
       plugins: [embedPayload],
@@ -223,11 +223,15 @@ export function bundleProblems(bundle: string): ReadonlyArray<string> {
 }
 
 async function main(): Promise<void> {
-  const testEntry = parseArgs({ options: { "test-entry": { type: "string" } } }).values[
-    "test-entry"
-  ];
+  const { "test-entry": testEntry, source } = parseArgs({
+    options: { "test-entry": { type: "string" }, source: { type: "string" } },
+  }).values;
+  if (testEntry === undefined && source !== undefined) {
+    console.error("[build-bundle] --source names the source of a --test-entry build");
+    process.exit(2);
+  }
   if (testEntry !== undefined) {
-    const test = cliBuild();
+    const test = cliBuild(resolve(source ?? CLI_ENTRY));
     const outputs = (await build(test.config)).outputs;
     const mapOutput = outputs.find((output) => output.kind === "sourcemap");
     const entryOutput = outputs.find((output) => output.kind === "entry-point");
@@ -240,7 +244,7 @@ async function main(): Promise<void> {
     await Bun.write(resolve(testEntry), entryOutput);
     return;
   }
-  const release = cliBuild();
+  const release = cliBuild(CLI_ENTRY);
   await build({
     ...release.config,
     outdir: dirname(join(REPO_DIR, BUNDLE_PATH)),

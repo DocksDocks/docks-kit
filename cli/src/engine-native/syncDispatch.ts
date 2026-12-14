@@ -14,7 +14,6 @@ import {
   type KitLock,
 } from "./kitLock";
 import { ompNextSteps, ompSummary, ompSync, ompWriteFolders } from "./ompSync";
-import { parseArgs } from "./parseArgs";
 import { folderSyncLockPath, syncLockPath } from "./scratch";
 
 const SYNC_LOCK_WAIT_MS = 120_000;
@@ -179,9 +178,8 @@ export const homeAndFolderLocks = Effect.fn("homeAndFolderLocks")(function* (
   yield* folderLocks(folders, waitMs, TOGGLE_POLL);
 });
 
-export const engineSync = Effect.fn("engineSync")(function* (args: ReadonlyArray<string>) {
+export const engineSync = Effect.fn("engineSync")(function* () {
   const ctx = yield* EngineContext;
-  yield* parseArgs(args);
   if (ctx.dryRun) return yield* runPipeline(yield* ompWriteFolders());
   return yield* Effect.scoped(lockedSync(ctx)).pipe(
     Effect.catchTag("KitLockHeld", (held) => Effect.as(ctx.services.logger.err(held.message), 1)),

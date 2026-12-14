@@ -4,6 +4,8 @@
 
 ### Changed
 
+- `DOCKS_KIT_ENGINE` no longer has an effect. With `DOCKS_KIT_ENGINE=bash`, `docks-kit sync` and `docks-kit toolchain`
+  exited 2 with a pointer to a `bash-engine-final` tag that does not exist; they now run as without the variable.
 - `docks-kit skill guard` prints `score: N/16 (docks rubric; aim 14+)`. The line no longer points to a `scoring.json`
   file, which does not exist.
 - The `docks-kit` npm package holds only the bundle `cli/dist/docks-kit.js`, `README.md`, `LICENSE`, and

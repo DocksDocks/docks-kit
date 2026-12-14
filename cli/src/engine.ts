@@ -1,12 +1,10 @@
 import { CliError } from "effect/cli";
 import { Cause, Console, Effect } from "effect";
-import { runEngineNative, type EngineFailure } from "./engine-native";
+import { runEngineNative, type EngineFailure, type EngineOperation } from "./engine-native";
 import { failureText } from "./engine-native/errorText";
 import { nodeError } from "./engine-native/fileText";
 import { targetForHost } from "./engine-native/os/targets";
 
-const bashRemovedMessage = "bash engine removed — recover at tag bash-engine-final";
-const bashEngineRequested = (): boolean => process.env["DOCKS_KIT_ENGINE"] === "bash";
 const requireSupportedHost = () => {
   const platform = process.platform;
   const arch = process.arch;
@@ -43,21 +41,49 @@ export const engineFailureDetail = (cause: Cause.Cause<EngineFailure>): string =
   return Cause.isFailReason(last) ? failureDetail(last.error) : failureText(last.defect);
 };
 
-export const engine = (args: ReadonlyArray<string>) =>
+const flagWords = (flags: ReadonlyArray<readonly [boolean, string]>): Array<string> =>
+  flags.flatMap(([given, word]) => (given ? [word] : []));
+
+const operationWords = (operation: EngineOperation): Array<string> => {
+  if (operation.command === "sync") {
+    return [
+      "sync",
+      ...flagWords([
+        [operation.dryRun, "--dry-run"],
+        [operation.verbose, "--verbose"],
+      ]),
+    ];
+  }
+  switch (operation.op) {
+    case "check":
+      return ["toolchain", "check", ...flagWords([[operation.verbose, "--verbose"]])];
+    case "ensure":
+      return [
+        "toolchain",
+        "ensure",
+        operation.tool,
+        ...flagWords([
+          [operation.verbose, "--verbose"],
+          [operation.dryRun, "--dry-run"],
+        ]),
+      ];
+    case "outdated":
+      return ["toolchain", "outdated", ...flagWords([[operation.refresh, "--refresh"]])];
+  }
+};
+
+export const engine = (operation: EngineOperation) =>
   Effect.gen(function* () {
     yield* requireSupportedHost();
-    if (bashEngineRequested()) {
-      return yield* bail(bashRemovedMessage, 2);
-    }
 
-    const code = yield* runEngineNative(args, { envGlobals: false }).pipe(
+    const code = yield* runEngineNative(operation).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt
           : Effect.fail(
               new CliError.UserError({
                 cause: Cause.squash(cause),
-                userMessage: `engine operation '${args.join(" ") || "default"}' failed: ${engineFailureDetail(cause)}`,
+                userMessage: `engine operation '${operationWords(operation).join(" ")}' failed: ${engineFailureDetail(cause)}`,
               }),
             ),
       ),

@@ -483,9 +483,8 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
         {
           // Outside the case folder: no process of the case may run in the folder that the teardown removes.
           cwd: tmpdir(),
-          // The public path: no inherited engine selection, and one spelling per key.
+          // One spelling per key.
           env: childEnv({
-            DOCKS_KIT_ENGINE: "",
             HOME: home,
             USERPROFILE: home,
             PATH: stubs,

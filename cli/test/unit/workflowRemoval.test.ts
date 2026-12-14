@@ -40,13 +40,12 @@ describe("removed workflow configuration surface", () => {
     () => {
       const result = spawnSync("bun", [CLI, "workflow"], {
         encoding: "utf8",
-        env: { ...env, DOCKS_KIT_ENGINE: "native-raw" },
+        env,
         timeout: SPAWN_TIMEOUT_MS,
       });
-      expect(result.status).toBe(2);
-      expect(`${result.stdout}\n${result.stderr}`).toContain("Unknown arg: workflow");
-      // The sync lock under `.cache` is the only write before the argument check.
-      expect(readdirSync(home).filter((name) => name !== ".cache")).toEqual([]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('Unknown subcommand "workflow" for "docks-kit"');
+      expect(readdirSync(home)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );

@@ -32,13 +32,11 @@ writeFileSync(stubCalls, "");
 
 // The CLI reads its home from USERPROFILE on Windows and from HOME elsewhere.
 // The four agent-folder variables are empty, so the child resolves
-// `<home>/.omp/agent` and never a real profile folder; an empty
-// DOCKS_KIT_ENGINE keeps the public parser.
+// `<home>/.omp/agent` and never a real profile folder.
 const envFor = (root: string) =>
   childEnv({
     HOME: root,
     USERPROFILE: root,
-    DOCKS_KIT_ENGINE: "",
     PI_CODING_AGENT_DIR: "",
     OMP_PROFILE: "",
     PI_PROFILE: "",
@@ -158,6 +156,24 @@ describe("names removed by the omp-only cutover", () => {
       expect(ompCalls).toEqual([]);
       expect(readFileSync(configPath, "utf8")).toBe(CONFIG);
       expect(existsSync(join(ompHome, ".docks-kit", "kit.db"))).toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each(["native-raw", "bash"])(
+    "runs each command as without it when the removed engine selector DOCKS_KIT_ENGINE=%s is set",
+    (engine) => {
+      for (const args of [
+        ["docs", "platforms"],
+        ["toolchain", "check"],
+      ]) {
+        const result = spawnSync(BUN_RUNTIME, [CLI, ...args], {
+          encoding: "utf8",
+          env: { ...envFor(home), DOCKS_KIT_ENGINE: engine },
+          timeout: SPAWN_TIMEOUT_MS,
+        });
+        expect(result.status, `${args.join(" ")}: ${result.stderr}`).toBe(0);
+      }
     },
     SPAWN_TIMEOUT_MS,
   );

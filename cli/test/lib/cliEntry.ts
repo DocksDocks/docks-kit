@@ -28,7 +28,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { delimiter, join, resolve } from "node:path";
+import { basename, delimiter, join, resolve } from "node:path";
 
 import { hostOs } from "../../src/engine-native/os";
 import { REPO_DIR, processIsAlive } from "./goldenResources";
@@ -37,6 +37,10 @@ import { REPO_DIR, processIsAlive } from "./goldenResources";
 export const CLI_ENTRY_ENV = "DOCKS_KIT_TEST_CLI_ENTRY";
 
 const BUILD_SCRIPT = join(REPO_DIR, "cli", "scripts", "build-bundle.ts");
+
+const CLI_SOURCE = join(REPO_DIR, "cli", "src", "main.ts");
+
+export const GOLDEN_ENGINE_SOURCE = join(REPO_DIR, "cli", "test", "lib", "goldenEngineEntry.ts");
 
 const BUILD_DIR = join(REPO_DIR, "cli", "dist-test");
 
@@ -55,17 +59,21 @@ function locateBunRuntime(): string {
 export const BUN_RUNTIME = locateBunRuntime();
 
 /**
- * Bundle the CLI to `outFile`. Returns the path so a caller can hand it to a
+ * Bundle `source` to `outFile`. Returns the path so a caller hands it to a
  * child. A build failure throws with the bundler's own output: a silent
  * fallback to source would hide a bundling defect behind a slow green run.
  */
-export function buildCliEntry(outFile: string): string {
+export function buildCliEntry(outFile: string, source = CLI_SOURCE): string {
   mkdirSync(BUILD_DIR, { recursive: true });
-  const result = spawnSync(BUN_RUNTIME, [BUILD_SCRIPT, "--test-entry", outFile], {
-    cwd: REPO_DIR,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const result = spawnSync(
+    BUN_RUNTIME,
+    [BUILD_SCRIPT, "--test-entry", outFile, "--source", source],
+    {
+      cwd: REPO_DIR,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
   if (result.error !== undefined) {
     throw new Error(`bundling the CLI failed to spawn: ${String(result.error)}`);
   }
@@ -77,7 +85,8 @@ export function buildCliEntry(outFile: string): string {
 }
 
 /** Path for a bundle owned by one process; the pid keeps parallel workers apart. */
-export const processCliEntryPath = (): string => join(BUILD_DIR, `main-${process.pid}.js`);
+export const processCliEntryPath = (source = CLI_SOURCE): string =>
+  join(BUILD_DIR, `${basename(source, ".ts")}-${process.pid}.js`);
 
 /**
  * Remove one bundle and leave the build directory in place. Removing the
@@ -103,7 +112,7 @@ export function sweepDeadCliEntries(): void {
     return;
   }
   for (const name of names) {
-    const owner = /^main-(\d+)\.js$/.exec(name);
+    const owner = /^[A-Za-z]+-(\d+)\.js$/.exec(name);
     if (owner === null) continue;
     const pid = Number(owner[1]);
     if (!Number.isSafeInteger(pid) || pid <= 0) continue;
@@ -112,25 +121,27 @@ export function sweepDeadCliEntries(): void {
   }
 }
 
-let entry: string | undefined;
+const entries = new Map<string, string>();
 
 /**
- * The entry to spawn, built at most once per process. A shared entry named in
- * the environment wins, so the unit run builds one bundle for every worker.
+ * The bundle of `source`, built at most once per process. The environment
+ * names the CLI bundle of the unit run, or the CLI source: then all run as source.
  */
-export function cliEntry(): string {
-  if (entry !== undefined) return entry;
+export function testEntry(source: string): string {
+  const known = entries.get(source);
+  if (known !== undefined) return known;
   const shared = process.env[CLI_ENTRY_ENV];
   if (shared !== undefined && shared !== "") {
     if (!existsSync(shared)) {
       throw new Error(`${CLI_ENTRY_ENV} names '${shared}', which does not exist`);
     }
-    entry = shared;
-    return entry;
+    if (resolve(shared) === CLI_SOURCE) return source;
+    if (source === CLI_SOURCE) return shared;
   }
-  const owned = processCliEntryPath();
-  buildCliEntry(owned);
+  const owned = buildCliEntry(processCliEntryPath(source), source);
   process.on("exit", () => removeCliEntry(owned));
-  entry = owned;
-  return entry;
+  entries.set(source, owned);
+  return owned;
 }
+
+export const cliEntry = (): string => testEntry(CLI_SOURCE);

@@ -93,15 +93,11 @@ export const syncCommand = Command.make(
   },
   (config) =>
     Effect.gen(function* () {
-      const args: Array<string> = ["sync"];
-      if (config.dryRun) args.push("--dry-run");
-      if (config.verbose) args.push("--verbose");
-
       if (!config.dryRun) {
         const logger = yield* LoggerService;
         yield* updateNudge(logger);
         yield* installedVersionNudge(logger);
       }
-      yield* engine(args);
+      yield* engine({ command: "sync", dryRun: config.dryRun, verbose: config.verbose });
     }),
 ).pipe(Command.withDescription("Deploy the SoT to this machine with EngineNative."));

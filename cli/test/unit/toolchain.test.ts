@@ -17,11 +17,10 @@ import type { Ctx } from "../../src/engine-native";
 import type { ProbeResult } from "../../src/engine-native/deps";
 import { EngineContext } from "../../src/engine-native/engineCtx";
 import { HostProcess } from "../../src/engine-native/exec";
-import { modeToolchain } from "../../src/engine-native/modes";
+import { modeToolchain, type ToolchainOperation } from "../../src/engine-native/modes";
 import { makeEngineServices } from "../../src/engine-native/services";
 import { report } from "../../src/engine-native/toolchain";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
-import { runEngine } from "../lib/engineRun";
 import { runPublicCli } from "../lib/goldenExecution";
 import { cleanupTemporaryDirs, makeStubDir, temporaryDir } from "../lib/goldenResources";
 import { pinPlaceholder } from "../lib/goldenSnapshot";
@@ -29,14 +28,16 @@ import { awaitProcessGroup } from "../lib/processGroup";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 import { floorVersion, verifiedVersion } from "../lib/toolchainManifest";
 
-/** Run the toolchain mode `args` in the run context `ctx`, on the real file system. */
-const runMode = (ctx: Ctx, args: ReadonlyArray<string>): Promise<number> =>
+/** Run `operation` in the run context `ctx`, on the real file system. */
+const runMode = (ctx: Ctx, operation: ToolchainOperation): Promise<number> =>
   Effect.runPromise(
-    modeToolchain(args).pipe(
+    modeToolchain(operation).pipe(
       Effect.provideService(EngineContext, ctx),
       Effect.provide(Layer.mergeAll(BunServices.layer, HostProcess.layer)),
     ),
   );
+
+const ENSURE_BUN: ToolchainOperation = { op: "ensure", tool: "bun", verbose: false, dryRun: false };
 
 afterAll(cleanupTemporaryDirs);
 
@@ -233,7 +234,7 @@ describe("public toolchain ensure", () => {
         },
       } as unknown as Ctx;
 
-      expect(await runMode(ctx, ["ensure", "bun", "--verbose"])).toBe(0);
+      expect(await runMode(ctx, ENSURE_BUN)).toBe(0);
       expect(stderr.map(stripVTControlCharacters)).toEqual([`[ok] bun present (${description})\n`]);
     },
   );
@@ -257,48 +258,10 @@ describe("public toolchain ensure", () => {
       },
     } as unknown as Ctx;
 
-    expect(await runMode(ctx, ["ensure", "bun"])).toBe(0);
+    expect(await runMode(ctx, ENSURE_BUN)).toBe(0);
     expect(stderr.map(stripVTControlCharacters)).toEqual([
       `[warn] bun 1.4.0 is below the kit floor ${floorVersion("bun")}; run bun upgrade\n`,
     ]);
-  });
-});
-
-describe("engine toolchain argument errors", () => {
-  it.each([
-    {
-      args: ["invalid-op"],
-      diagnostic: "Usage: toolchain [check|ensure <tool> [--dry-run]|outdated [--refresh]]",
-    },
-    {
-      args: ["check", "extra"],
-      diagnostic: "Usage: toolchain [check|ensure <tool> [--dry-run]|outdated [--refresh]]",
-    },
-    {
-      args: ["outdated", "extra"],
-      diagnostic: "Usage: toolchain [check|ensure <tool> [--dry-run]|outdated [--refresh]]",
-    },
-    {
-      args: ["ensure", "bun", "extra"],
-      diagnostic: "Usage: toolchain [check|ensure <tool> [--dry-run]|outdated [--refresh]]",
-    },
-    {
-      args: ["ensure", "not-managed"],
-      diagnostic: "toolchain ensure supports managed tools only (bun)",
-    },
-  ])("exits 2 for $args without printing a report", async ({ args, diagnostic }) => {
-    const stdout: Array<string> = [];
-    const stderr: Array<string> = [];
-    const services = makeEngineServices({
-      sinks: {
-        stdout: (chunk) => void stdout.push(chunk),
-        stderr: (chunk) => void stderr.push(chunk),
-      },
-    });
-
-    expect(await runEngine(["toolchain", ...args], services)).toBe(2);
-    expect(stdout).toEqual([]);
-    expect(stderr).toEqual([expect.stringContaining(diagnostic)]);
   });
 });
 
