@@ -16,6 +16,7 @@ BUN_FLOOR="1.4.5"
 # Reject an unsupported host before the Bun install, so that the user gets
 # one clear message instead of a failed download or a failed source run.
 HOST="$(uname -s)-$(uname -m)"
+# BEGIN GENERATED HOSTS
 case "$HOST" in
   Linux-x86_64 | Linux-aarch64 | Darwin-arm64) ;;
   *)
@@ -23,6 +24,7 @@ case "$HOST" in
     exit 1
     ;;
 esac
+# END GENERATED HOSTS
 
 # Locate bun: PATH, then the known install locations that sit off the
 # non-interactive PATH (~/.bun/bin, ~/.local/bin).

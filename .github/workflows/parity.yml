@@ -68,11 +68,8 @@ jobs:
           # The review-benchmark tests resolve case commits against origin/main.
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun-cache
-      - name: Install dependencies
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bun install --frozen-lockfile
+      - id: bun
+        uses: ./.github/actions/setup-bun-cache
       - name: Audit and static checks
         run: |
           bun audit
@@ -84,9 +81,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/bun-sdk-check-cache
-          key: ${{ runner.os }}-bun-1.4.5-sdk-check-${{ hashFiles('cli/sdk-check/bun.lock') }}
+          key: ${{ runner.os }}-bun-${{ steps.bun.outputs.bun-version }}-sdk-check-${{ hashFiles('cli/sdk-check/bun.lock') }}
           restore-keys: |
-            ${{ runner.os }}-bun-1.4.5-sdk-check-
+            ${{ runner.os }}-bun-${{ steps.bun.outputs.bun-version }}-sdk-check-
       - name: SDK check
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-sdk-check-cache
@@ -94,8 +91,6 @@ jobs:
       - name: Unit tests
         run: bun run test:unit
       - name: Clean-room package install
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: bun run smoke:package
 
   # Windows unit tests in two Vitest shards. One Windows job ran every step
@@ -121,14 +116,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bun-cache
 
-      - name: Install dependencies
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bun install --frozen-lockfile
-
       - name: Unit tests (vitest shard)
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: bun run test:unit --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
   # Every Windows step except the unit tests. The checks do not read the
@@ -149,19 +137,10 @@ jobs:
 
       - uses: ./.github/actions/setup-bun-cache
 
-      - name: Install dependencies
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bun install --frozen-lockfile
-
       - name: Generated files are fresh
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: bun run check:generated
 
       - name: Typecheck
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: bun run typecheck
 
       # install.ps1 installs the CLI with `bun add -g` and runs the Bun shim
@@ -169,8 +148,6 @@ jobs:
       # An isolated BUN_INSTALL keeps the runner's own Bun install untouched.
       - name: Global install runs the bundle
         shell: pwsh
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: |
           $pack = Join-Path $env:RUNNER_TEMP 'docks-kit-pack'
           New-Item -ItemType Directory -Force -Path $pack | Out-Null
@@ -224,14 +201,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bun-cache
 
-      - name: Install dependencies
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bun install --frozen-lockfile
-
       - name: Dry-run golden regression
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: bun run golden:dryrun
 
       # The suites spawn a bundle of the CLI so Bun transpiles it once instead
@@ -241,26 +211,11 @@ jobs:
       # two forms must agree on every case.
       - name: Dry-run golden regression (source entry)
         env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
           DOCKS_KIT_TEST_CLI_ENTRY: ${{ github.workspace }}/cli/src/main.ts
         run: bun run golden:dryrun
 
       - name: Dry-run golden can fail (prove-red)
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: |
-          set +e
-          out="$(bun run golden:dryrun --prove-red 2>&1)"
-          code=$?
-          printf '%s\n' "$out"
-          if [[ "$code" -eq 0 ]]; then
-            echo "::error::prove-red unexpectedly exited 0"
-            exit 1
-          fi
-          if ! grep -q "prove-red OK: golden-dryrun" <<<"$out"; then
-            echo "::error::prove-red failed without proving the planted mismatch"
-            exit 1
-          fi
+        run: bash cli/scripts/prove-red.sh golden:dryrun
 
   golden-mutation:
     needs: request
@@ -274,29 +229,8 @@ jobs:
 
       - uses: ./.github/actions/setup-bun-cache
 
-      - name: Install dependencies
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bun install --frozen-lockfile
-
       - name: Mutation golden regression
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: bun run golden:mutation
 
       - name: Mutation golden can fail (prove-red)
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: |
-          set +e
-          out="$(bun run golden:mutation --prove-red 2>&1)"
-          code=$?
-          printf '%s\n' "$out"
-          if [[ "$code" -eq 0 ]]; then
-            echo "::error::prove-red unexpectedly exited 0"
-            exit 1
-          fi
-          if ! grep -q "prove-red OK: golden-mutation" <<<"$out"; then
-            echo "::error::prove-red failed without proving the planted mismatch"
-            exit 1
-          fi
+        run: bash cli/scripts/prove-red.sh golden:mutation

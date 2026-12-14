@@ -13,6 +13,7 @@ import { parse } from "yaml";
 import type { SectionTable } from "../../src/agentDocs/routingTable";
 import { OMP_RETIRED_VALUES } from "../../src/engine-native/ompRemovals";
 import { extractFrontmatter, parseFrontmatter } from "../../src/skills/frontmatter";
+import { verifiedVersion } from "../lib/toolchainManifest";
 
 const REPO = resolve(import.meta.dirname, "..", "..", "..");
 const read = (path: string): string => readFileSync(join(REPO, path), "utf8");
@@ -176,6 +177,20 @@ describe("supply chain", () => {
       ranged,
       "pin each devDependency to an exact version; build:bundle inlines what the CLI imports, so a range would change the published bundle without a commit",
     ).toEqual([]);
+  });
+
+  it("types Bun at the verified Bun pin in both manifests", () => {
+    const pin = verifiedVersion("bun");
+    const typed = ["package.json", "cli/sdk-check/package.json"].map((file) => {
+      const { devDependencies } = JSON.parse(read(file)) as {
+        devDependencies?: Record<string, string>;
+      };
+      return `${file}: @types/bun ${devDependencies?.["@types/bun"] ?? "missing"}`;
+    });
+    expect(
+      typed,
+      `set @types/bun to ${pin}, the verified Bun pin of SoT/toolchain.json, in both manifests, then run bun install in the root and in cli/sdk-check`,
+    ).toEqual([`package.json: @types/bun ${pin}`, `cli/sdk-check/package.json: @types/bun ${pin}`]);
   });
 
   it("does not bring back the retired Effect 3 packages", () => {

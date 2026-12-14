@@ -1,21 +1,26 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { HOST_TARGETS, type HostTarget } from "../src/engine-native/os/targets";
 
-const BUN_PIN_START = "# BEGIN GENERATED BUN PIN";
-const BUN_PIN_END = "# END GENERATED BUN PIN";
-const BUN_FLOOR_START = "# BEGIN GENERATED BUN FLOOR";
-const BUN_FLOOR_END = "# END GENERATED BUN FLOOR";
+const TOOLCHAIN_SOURCE = "SoT/toolchain.json";
+const HOSTS_SOURCE = "HOST_TARGETS in cli/src/engine-native/os/targets.ts";
 
 interface BunVersions {
   readonly verified: string;
   readonly floor: string;
 }
 
+interface Sources {
+  readonly bun: BunVersions;
+  readonly hosts: ReadonlyArray<HostTarget>;
+}
+
 interface GeneratedBlock {
+  readonly name: string;
   readonly start: string;
   readonly end: string;
-  readonly version: keyof BunVersions;
-  readonly renderAssignment: (version: string) => string;
+  readonly source: string;
+  readonly render: (sources: Sources) => string;
 }
 
 interface GeneratedScript {
@@ -23,42 +28,127 @@ interface GeneratedScript {
   readonly blocks: ReadonlyArray<GeneratedBlock>;
 }
 
-const renderBashBunPin = (version: string): string => `BUN_PIN=${JSON.stringify(version)}`;
-const renderPowerShellBunPin = (version: string): string => `$BunPin = ${JSON.stringify(version)}`;
-const renderBashBunFloor = (version: string): string => `BUN_FLOOR=${JSON.stringify(version)}`;
-const renderPowerShellBunFloor = (version: string): string =>
-  `$BunFloor = ${JSON.stringify(version)}`;
+const PLATFORM_NAMES: Readonly<Record<string, string>> = {
+  linux: "Linux",
+  darwin: "macOS",
+  windows: "Windows",
+};
 
-const bashBunPin = {
-  start: BUN_PIN_START,
-  end: BUN_PIN_END,
-  version: "verified",
-  renderAssignment: renderBashBunPin,
-} as const;
-const powerShellBunPin = {
-  start: BUN_PIN_START,
-  end: BUN_PIN_END,
-  version: "verified",
-  renderAssignment: renderPowerShellBunPin,
-} as const;
-const bashBunFloor = {
-  start: BUN_FLOOR_START,
-  end: BUN_FLOOR_END,
-  version: "floor",
-  renderAssignment: renderBashBunFloor,
-} as const;
-const powerShellBunFloor = {
-  start: BUN_FLOOR_START,
-  end: BUN_FLOOR_END,
-  version: "floor",
-  renderAssignment: renderPowerShellBunFloor,
-} as const;
+function listed(items: ReadonlyArray<string>): string {
+  if (items.length <= 2) return items.join(" and ");
+  return `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`;
+}
+
+function matrixClause(hosts: ReadonlyArray<HostTarget>): string {
+  const platforms = [...new Set(hosts.map(({ platform }) => platform))];
+  const supported = platforms.map((platform) => {
+    const name = PLATFORM_NAMES[platform];
+    if (name === undefined) throw new Error(`HOST_TARGETS names the unknown platform ${platform}`);
+    const archs = hosts.filter((host) => host.platform === platform).map(({ arch }) => arch);
+    return `${name} on ${archs.join(" and ")}`;
+  });
+  return `docks-kit supports ${listed(supported)}`;
+}
+
+const bashHostCase = (keys: ReadonlyArray<string>, separator: string, refusal: string): string =>
+  [
+    'case "$HOST" in',
+    `  ${keys.join(separator)}) ;;`,
+    "  *)",
+    `    ${refusal}`,
+    "    exit 1",
+    "    ;;",
+    "esac",
+  ].join("\n");
+
+const launcherHosts = ({ hosts }: Sources): string =>
+  bashHostCase(
+    hosts.flatMap((host) => host.unameKeys),
+    " | ",
+    `echo "[docks-kit] unsupported host $HOST; ${matrixClause(hosts)} - on Windows run docks-kit.ps1 instead." >&2`,
+  );
+
+const installerHosts = ({ hosts }: Sources): string =>
+  bashHostCase(
+    hosts.flatMap((host) => host.unameKeys),
+    "|",
+    `err "unsupported host $HOST; ${matrixClause(hosts)}."`,
+  );
+
+const powerShellLauncherHosts = ({ hosts }: Sources): string =>
+  [
+    "switch ($ProcessorArchitecture) {",
+    ...hosts
+      .flatMap((host) => host.processorArchitectures)
+      .map((architecture) => `  '${architecture}' { }`),
+    "  default {",
+    '    $HostName = "Windows-$ProcessorArchitecture"',
+    `    [Console]::Error.WriteLine("[docks-kit] unsupported host $HostName; ${matrixClause(hosts)}.")`,
+    "    exit 1",
+    "  }",
+    "}",
+  ].join("\n");
+
+const powerShellInstallerHosts = ({ hosts }: Sources): string =>
+  [
+    `if (${hosts
+      .flatMap((host) => host.processorArchitectures)
+      .map((architecture) => `$ProcessorArchitecture -ne '${architecture}'`)
+      .join(" -and ")}) {`,
+    `  Write-ErrorMessage "unsupported host Windows-$ProcessorArchitecture; ${matrixClause(hosts)}."`,
+    "  exit 1",
+    "}",
+  ].join("\n");
+
+const bunBlock = (
+  name: string,
+  marker: string,
+  render: (versions: BunVersions) => string,
+): GeneratedBlock => ({
+  name,
+  start: `# BEGIN GENERATED ${marker}`,
+  end: `# END GENERATED ${marker}`,
+  source: TOOLCHAIN_SOURCE,
+  render: ({ bun }) => render(bun),
+});
+
+const hostBlock = (render: (sources: Sources) => string): GeneratedBlock => ({
+  name: "host matrix",
+  start: "# BEGIN GENERATED HOSTS",
+  end: "# END GENERATED HOSTS",
+  source: HOSTS_SOURCE,
+  render,
+});
+
+const bashBunPin = bunBlock(
+  "Bun pin",
+  "BUN PIN",
+  ({ verified }) => `BUN_PIN=${JSON.stringify(verified)}`,
+);
+const powerShellBunPin = bunBlock(
+  "Bun pin",
+  "BUN PIN",
+  ({ verified }) => `$BunPin = ${JSON.stringify(verified)}`,
+);
+const bashBunFloor = bunBlock(
+  "Bun floor",
+  "BUN FLOOR",
+  ({ floor }) => `BUN_FLOOR=${JSON.stringify(floor)}`,
+);
+const powerShellBunFloor = bunBlock(
+  "Bun floor",
+  "BUN FLOOR",
+  ({ floor }) => `$BunFloor = ${JSON.stringify(floor)}`,
+);
 
 const GENERATED_SCRIPTS: ReadonlyArray<GeneratedScript> = [
-  { path: "docks-kit", blocks: [bashBunPin, bashBunFloor] },
-  { path: "install.sh", blocks: [bashBunPin] },
-  { path: "docks-kit.ps1", blocks: [powerShellBunPin, powerShellBunFloor] },
-  { path: "install.ps1", blocks: [powerShellBunPin] },
+  { path: "docks-kit", blocks: [bashBunPin, bashBunFloor, hostBlock(launcherHosts)] },
+  { path: "install.sh", blocks: [bashBunPin, hostBlock(installerHosts)] },
+  {
+    path: "docks-kit.ps1",
+    blocks: [powerShellBunPin, powerShellBunFloor, hostBlock(powerShellLauncherHosts)],
+  },
+  { path: "install.ps1", blocks: [powerShellBunPin, hostBlock(powerShellInstallerHosts)] },
 ];
 
 function bunVersions(root: string): BunVersions {
@@ -76,33 +166,36 @@ function bunVersions(root: string): BunVersions {
   return { verified, floor };
 }
 
-function pinnedScript(root: string, script: GeneratedScript, versions: BunVersions): string {
-  let pinned = readFileSync(join(root, script.path), "utf8");
+interface RenderedScript {
+  readonly path: string;
+  readonly content: string;
+  readonly staleBlocks: ReadonlyArray<GeneratedBlock>;
+}
+
+function renderedScript(root: string, script: GeneratedScript, sources: Sources): RenderedScript {
+  let content = readFileSync(join(root, script.path), "utf8");
+  const staleBlocks: Array<GeneratedBlock> = [];
   for (const block of script.blocks) {
-    const start = pinned.indexOf(block.start);
-    const end = pinned.indexOf(block.end);
+    const start = content.indexOf(block.start);
+    const end = content.indexOf(block.end);
     if (start === -1 || end === -1 || end < start) {
       throw new Error(`${script.path} is missing the ${block.start}/${block.end} markers`);
     }
-    if (pinned.indexOf(block.start, start + block.start.length) !== -1) {
+    if (content.indexOf(block.start, start + block.start.length) !== -1) {
       throw new Error(
         `${script.path} holds more than one ${block.start} marker; keep one ${block.start}/${block.end} block`,
       );
     }
-    const replacement = `${block.start}\n${block.renderAssignment(versions[block.version])}\n${block.end}`;
-    pinned = pinned.slice(0, start) + replacement + pinned.slice(end + block.end.length);
+    const replacement = `${block.start}\n${block.render(sources)}\n${block.end}`;
+    if (content.slice(start, end + block.end.length) !== replacement) staleBlocks.push(block);
+    content = content.slice(0, start) + replacement + content.slice(end + block.end.length);
   }
-  return pinned;
+  return { path: script.path, content, staleBlocks };
 }
 
-function pinnedScripts(
-  root: string,
-): ReadonlyArray<{ readonly path: string; readonly content: string }> {
-  const versions = bunVersions(root);
-  return GENERATED_SCRIPTS.map((script) => ({
-    path: script.path,
-    content: pinnedScript(root, script, versions),
-  }));
+function renderedScripts(root: string): ReadonlyArray<RenderedScript> {
+  const sources = { bun: bunVersions(root), hosts: HOST_TARGETS };
+  return GENERATED_SCRIPTS.map((script) => renderedScript(root, script, sources));
 }
 
 interface CliOptions {
@@ -133,7 +226,7 @@ function parseCli(argv: ReadonlyArray<string>): CliOptions {
 
 function main(argv: ReadonlyArray<string>): number {
   const options = parseCli(argv);
-  const scripts = pinnedScripts(options.root);
+  const scripts = renderedScripts(options.root);
   if (!options.check) {
     for (const script of scripts) writeFileSync(join(options.root, script.path), script.content);
     return 0;
@@ -141,12 +234,12 @@ function main(argv: ReadonlyArray<string>): number {
   const repair = options.customRoot
     ? "run bun cli/scripts/bun-pins.ts with the same --source-root and without --check"
     : "run bun run regen";
-  const stale = scripts.filter(
-    (script) => readFileSync(join(options.root, script.path), "utf8") !== script.content,
+  const stale = scripts.flatMap(({ path, staleBlocks }) =>
+    staleBlocks.map(
+      (block) => `the ${block.name} of ${path} differs from ${block.source}; ${repair}`,
+    ),
   );
-  for (const script of stale) {
-    console.error(`the Bun pin of ${script.path} differs from SoT/toolchain.json; ${repair}`);
-  }
+  for (const line of stale) console.error(line);
   return stale.length === 0 ? 0 : 1;
 }
 

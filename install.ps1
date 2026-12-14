@@ -83,10 +83,12 @@ $ProcessorArchitecture = if (-not [string]::IsNullOrWhiteSpace($env:PROCESSOR_AR
 if ([string]::IsNullOrWhiteSpace($ProcessorArchitecture)) {
   $ProcessorArchitecture = '<unknown>'
 }
+# BEGIN GENERATED HOSTS
 if ($ProcessorArchitecture -ne 'AMD64') {
   Write-ErrorMessage "unsupported host Windows-$ProcessorArchitecture; docks-kit supports Linux on x64 and arm64, macOS on arm64, and Windows on x64."
   exit 1
 }
+# END GENERATED HOSTS
 
 $Bun = Find-Bun
 if ($null -eq $Bun) {

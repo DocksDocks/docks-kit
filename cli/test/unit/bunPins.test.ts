@@ -11,7 +11,7 @@ const PINNED_SCRIPTS = ["docks-kit", "install.sh", "docks-kit.ps1", "install.ps1
 let root: string;
 
 function run(...flags: ReadonlyArray<string>) {
-  return spawnSync(process.execPath, [BUN_PINS, ...flags, "--source-root", root], {
+  return spawnSync("bun", [BUN_PINS, ...flags, "--source-root", root], {
     encoding: "utf8",
   });
 }
@@ -29,17 +29,30 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-describe("Bun pins of the launchers", () => {
+const TOOLCHAIN = "SoT/toolchain.json";
+const HOSTS = "HOST_TARGETS in cli/src/engine-native/os/targets.ts";
+
+describe("generated blocks of the launchers and installers", () => {
+  it("passes --check for the scripts of the checkout", () => {
+    const result = check();
+
+    expect(result.status, result.stderr).toBe(0);
+  });
+
   it.each([
-    ["docks-kit", /BUN_PIN="[^"]+"/, 'BUN_PIN="0.0.0"'],
-    ["docks-kit", /BUN_FLOOR="[^"]+"/, 'BUN_FLOOR="0.0.0"'],
-    ["docks-kit.ps1", /\$BunPin = "[^"]+"/, '$BunPin = "0.0.0"'],
-    ["docks-kit.ps1", /\$BunFloor = "[^"]+"/, '$BunFloor = "0.0.0"'],
-    ["install.sh", /BUN_PIN="[^"]+"/, 'BUN_PIN="0.0.0"'],
-    ["install.ps1", /\$BunPin = "[^"]+"/, '$BunPin = "0.0.0"'],
+    ["docks-kit", "Bun pin", TOOLCHAIN, /BUN_PIN="[^"]+"/, 'BUN_PIN="0.0.0"'],
+    ["docks-kit", "Bun floor", TOOLCHAIN, /BUN_FLOOR="[^"]+"/, 'BUN_FLOOR="0.0.0"'],
+    ["docks-kit.ps1", "Bun pin", TOOLCHAIN, /\$BunPin = "[^"]+"/, '$BunPin = "0.0.0"'],
+    ["docks-kit.ps1", "Bun floor", TOOLCHAIN, /\$BunFloor = "[^"]+"/, '$BunFloor = "0.0.0"'],
+    ["install.sh", "Bun pin", TOOLCHAIN, /BUN_PIN="[^"]+"/, 'BUN_PIN="0.0.0"'],
+    ["install.ps1", "Bun pin", TOOLCHAIN, /\$BunPin = "[^"]+"/, '$BunPin = "0.0.0"'],
+    ["docks-kit", "host matrix", HOSTS, / \| Darwin-arm64\)/, ") Darwin-x86_64)"],
+    ["install.sh", "host matrix", HOSTS, /\|Linux-aarch64/, ""],
+    ["docks-kit.ps1", "host matrix", HOSTS, /'AMD64' \{ \}/, "'ARM64' { }"],
+    ["install.ps1", "host matrix", HOSTS, /macOS on arm64, /, ""],
   ] as const)(
-    "fails --check when a generated Bun assignment changes in %s",
-    (script, assignment, replacement) => {
+    "fails --check when a hand edit changes the %s %s block",
+    (script, name, source, assignment, replacement) => {
       const path = join(root, script);
       const original = readFileSync(path, "utf8");
       const modified = original.replace(assignment, replacement);
@@ -49,27 +62,29 @@ describe("Bun pins of the launchers", () => {
       const result = check();
 
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain(
-        `the Bun pin of ${script} differs from SoT/toolchain.json; run bun cli/scripts/bun-pins.ts with the same --source-root and without --check`,
+      expect(result.stderr.trim()).toBe(
+        `the ${name} of ${script} differs from ${source}; run bun cli/scripts/bun-pins.ts with the same --source-root and without --check`,
       );
     },
   );
 
   it.each([
-    ["docks-kit", "PIN", "--check"],
-    ["docks-kit", "FLOOR", "--check"],
-    ["docks-kit.ps1", "PIN", "--check"],
-    ["docks-kit.ps1", "FLOOR", "--check"],
-    ["install.sh", "PIN", "--check"],
-    ["install.ps1", "PIN", "--check"],
-    ["install.sh", "PIN", "the writer"],
-    ["docks-kit.ps1", "FLOOR", "the writer"],
+    ["docks-kit", "BUN PIN", "--check"],
+    ["docks-kit", "BUN FLOOR", "--check"],
+    ["docks-kit.ps1", "BUN PIN", "--check"],
+    ["docks-kit.ps1", "BUN FLOOR", "--check"],
+    ["install.sh", "BUN PIN", "--check"],
+    ["install.ps1", "BUN PIN", "--check"],
+    ["install.sh", "BUN PIN", "the writer"],
+    ["docks-kit.ps1", "BUN FLOOR", "the writer"],
+    ["docks-kit", "HOSTS", "--check"],
+    ["install.ps1", "HOSTS", "the writer"],
   ] as const)(
-    "refuses a second generated block in %s (BUN %s) with %s and writes no file",
+    "refuses a second generated block in %s (%s) with %s and writes no file",
     (script, kind, mode) => {
       const path = join(root, script);
-      const start = `# BEGIN GENERATED BUN ${kind}`;
-      const end = `# END GENERATED BUN ${kind}`;
+      const start = `# BEGIN GENERATED ${kind}`;
+      const end = `# END GENERATED ${kind}`;
       const original = readFileSync(path, "utf8");
       const block = original.slice(original.indexOf(start), original.indexOf(end) + end.length);
       const doubled = `${original}\n${block.replace(/"[^"]+"/, '"0.0.0"')}\n`;

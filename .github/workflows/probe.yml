@@ -59,15 +59,8 @@ jobs:
 
       - uses: ./.github/actions/setup-bun-cache
 
-      - name: Install dependencies
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bun install --frozen-lockfile
-
       - name: Run selected tests
         shell: node {0}
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: |
           const { spawnSync } = require('node:child_process');
           const { readFileSync, writeFileSync } = require('node:fs');

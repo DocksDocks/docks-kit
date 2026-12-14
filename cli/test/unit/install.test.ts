@@ -218,20 +218,6 @@ afterEach(() => {
 });
 
 describe("global installer completion", () => {
-  it("pins the CI Bun setup and both cache keys to the verified version", () => {
-    // The composite action is hand-maintained, unlike the four generated script
-    // pins, so nothing else fails when a bump misses it.
-    const action = readFileSync(
-      join(REPO_DIR, ".github", "actions", "setup-bun-cache", "action.yml"),
-      "utf8",
-    );
-    const setupVersion = action.match(/bun-version:\s*(\S+)/)?.[1];
-    const cacheVersions = [...action.matchAll(/-bun-(\d+\.\d+\.\d+)-/g)].map((match) => match[1]);
-
-    expect(setupVersion).toBe(VERIFIED_BUN);
-    expect(cacheVersions).toEqual([VERIFIED_BUN, VERIFIED_BUN]);
-  });
-
   describe.skipIf(!INSTALL_SH_APPLIES)(installExecutionSuiteLabel, () => {
     it("prints the required PATH export instead of an unusable Next command", () => {
       const { root, result } = installerFixture({});
