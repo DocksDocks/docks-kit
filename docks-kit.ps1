@@ -77,16 +77,12 @@ if ($null -eq $Bun) {
 
 # Sentinel is a real dependency dir, not bare node_modules\ - a failed or
 # partial install leaves node_modules\ present and would suppress the repair.
-# In a checkout, the stamp is a copy of bun.lock from the last successful
-# install, so a pull that changes bun.lock installs the new dependencies. A
-# folder without bun.lock (the npm package) installs only when the sentinel is
-# missing and writes no stamp.
+# The stamp is a copy of bun.lock from the last successful install, so a pull
+# that changes bun.lock installs the new dependencies.
 $LockFile = Join-Path $RepoDir 'bun.lock'
 $InstallStamp = Join-Path $RepoDir 'node_modules\.docks-kit-bun.lock'
-$LockPresent = Test-Path -LiteralPath $LockFile -PathType Leaf
-$StampCurrent = (-not $LockPresent) -or
-  ((Test-Path -LiteralPath $InstallStamp -PathType Leaf) -and
-  ((Get-FileHash -LiteralPath $LockFile).Hash -eq (Get-FileHash -LiteralPath $InstallStamp).Hash))
+$StampCurrent = (Test-Path -LiteralPath $InstallStamp -PathType Leaf) -and
+  ((Get-FileHash -LiteralPath $LockFile).Hash -eq (Get-FileHash -LiteralPath $InstallStamp).Hash)
 if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -PathType Container) -or -not $StampCurrent) {
   $DetectedBunVersion = ''
   try {
@@ -122,10 +118,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -Pat
   # The launcher assumes that the checkout does not change during its own
   # install: a lock swap from A to B and back to A within one install passes
   # the comparison, and that case is outside the assumption.
-  $LockSnapshot = $null
-  if ($LockPresent) {
-    $LockSnapshot = [IO.File]::ReadAllBytes($LockFile)
-  }
+  $LockSnapshot = [IO.File]::ReadAllBytes($LockFile)
   if (Test-Path -LiteralPath $InstallStamp -PathType Leaf) {
     Remove-Item -LiteralPath $InstallStamp -Force
   }
@@ -145,26 +138,24 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -Pat
   if ($InstallExit -ne 0) {
     exit $InstallExit
   }
-  if ($null -ne $LockSnapshot) {
-    # The snapshot is in memory, so no temporary file stays after an exit; a
-    # lockfile that went away during the install counts as changed.
-    $LockUnchanged = $false
-    if (Test-Path -LiteralPath $LockFile -PathType Leaf) {
-      $Sha256 = [Security.Cryptography.SHA256]::Create()
-      try {
-        $SnapshotHash = [BitConverter]::ToString($Sha256.ComputeHash($LockSnapshot))
-        $CurrentHash = [BitConverter]::ToString($Sha256.ComputeHash([IO.File]::ReadAllBytes($LockFile)))
-        $LockUnchanged = $SnapshotHash -eq $CurrentHash
-      } finally {
-        $Sha256.Dispose()
-      }
+  # The snapshot is in memory, so no temporary file stays after an exit; a
+  # lockfile that went away during the install counts as changed.
+  $LockUnchanged = $false
+  if (Test-Path -LiteralPath $LockFile -PathType Leaf) {
+    $Sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+      $SnapshotHash = [BitConverter]::ToString($Sha256.ComputeHash($LockSnapshot))
+      $CurrentHash = [BitConverter]::ToString($Sha256.ComputeHash([IO.File]::ReadAllBytes($LockFile)))
+      $LockUnchanged = $SnapshotHash -eq $CurrentHash
+    } finally {
+      $Sha256.Dispose()
     }
-    if (-not $LockUnchanged) {
-      [Console]::Error.WriteLine('[docks-kit] bun.lock changed during the install; run docks-kit again to install it.')
-      exit 1
-    }
-    [IO.File]::WriteAllBytes($InstallStamp, $LockSnapshot)
   }
+  if (-not $LockUnchanged) {
+    [Console]::Error.WriteLine('[docks-kit] bun.lock changed during the install; run docks-kit again to install it.')
+    exit 1
+  }
+  [IO.File]::WriteAllBytes($InstallStamp, $LockSnapshot)
 }
 
 & $Bun (Join-Path $RepoDir 'cli\src\main.ts') @args

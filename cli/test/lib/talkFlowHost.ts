@@ -200,11 +200,11 @@ export const DOCKED = { overlay: true, fullscreen: false };
 
 /**
  * A fake TUI `ctx.ui`: it mounts each view at once and records each call by
- * method name. It also routes input as omp does: an overlay takes the focus
+ * method name. It routes input as omp does: an overlay takes the focus
  * when it opens, after its factory ran, and remembers the node that was
  * focused then; when the overlay closes, through `done` or through its host
  * handle, the focus goes back to that node, or to the composer of omp when
- * that node is gone (`cli/docs/talk-ui.md`, "Flows"). As in
+ * that node is gone (`cli/talk/docs/talk-ui.md`, "Flows"). As in
  * `showHookCustom` of omp v19.2.1, a view whose `done` ran in its factory
  * never mounts and gets no handle; a mounted view gets its handle after it
  * took the focus.

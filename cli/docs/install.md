@@ -27,7 +27,9 @@ bunx docks-kit toolchain check
 from before a release can resolve `docks-kit@latest` to the older release.
 
 The npm package runs one JavaScript bundle of the CLI and its generated
-payload (`cli/dist/docks-kit.js`). It does not ship the `SoT/` tree. The
+payload (`cli/dist/docks-kit.js`). The package holds only that bundle,
+`README.md`, the license, and `THIRD_PARTY_NOTICES.md`, and it installs no
+other package. It does not ship the `SoT/` tree. The
 source map is a GitHub release asset (`docks-kit.js.map`), matched by the
 `//# debugId=` line of the bundle.
 
@@ -139,37 +141,6 @@ chain sync on that first update.
 Every `docks-kit sync` except `--dry-run` also warns when the checkout is
 behind its upstream, and, from a checkout, when the `docks-kit` on `PATH` is
 older than the checkout.
-
-## Recovering a broken global install
-
-A broken global install can fail at startup with
-`Cannot find module 'effect/ByteSize'` or another missing `effect/...`
-module. Repair it with a remove, then a fresh add:
-
-```
-bun rm -g docks-kit && bun add -g --no-cache docks-kit@latest
-```
-
-A plain reinstall over the broken tree is not enough. Bun keeps the stale copy
-nested under
-`node_modules/@effect/platform-bun/node_modules/@effect/platform-node-shared`,
-and that copy still loads.
-
-After a plain reinstall, the remove and add above no longer clear that nested
-copy either. Force a full re-resolve of the global tree:
-
-```
-bun rm -g docks-kit && bun add -g --no-cache docks-kit@latest --force
-```
-
-`--force` without the remove does not repair it. Other global packages survive
-both sequences.
-
-An npm global install repairs itself with a plain upgrade:
-
-```
-npm install -g --prefer-online docks-kit@latest
-```
 
 ## Prerequisites
 

@@ -40,7 +40,7 @@ function codeLines(text: string): Array<[number, string]> {
 }
 
 const manifest = JSON.parse(read("package.json")) as {
-  dependencies: Record<string, string>;
+  dependencies?: Record<string, string>;
   devDependencies: Record<string, string>;
 };
 
@@ -159,7 +159,7 @@ describe("supply chain", () => {
 
   it("moves the three Effect packages in one lockstep version", () => {
     const versions = ["effect", "@effect/platform-bun", "@effect/platform-node-shared"].map(
-      (name) => `${name}=${manifest.dependencies[name] ?? "missing"}`,
+      (name) => `${name}=${manifest.devDependencies[name] ?? "missing"}`,
     );
     const distinct = new Set(versions.map((entry) => entry.split("=")[1]));
     expect(
@@ -179,7 +179,10 @@ describe("supply chain", () => {
   });
 
   it("does not bring back the retired Effect 3 packages", () => {
-    const names = [...Object.keys(manifest.dependencies), ...Object.keys(manifest.devDependencies)];
+    const names = [
+      ...Object.keys(manifest.dependencies ?? {}),
+      ...Object.keys(manifest.devDependencies),
+    ];
     expect(
       names.filter((name) => name === "@effect/cli" || name === "@effect/platform"),
       "the CLI uses effect/cli and @effect/platform-bun of Effect 4; @effect/cli and @effect/platform are Effect 3 packages",

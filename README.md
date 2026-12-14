@@ -164,9 +164,10 @@ publishing with OIDC provenance. Source maps and release notes are available on
 [GitHub Releases](https://github.com/DocksDocks/docks-kit/releases).
 Each `docks-kit` npm release runs one minified JavaScript bundle of the CLI and
 its generated payload (`cli/dist/docks-kit.js`), so releases are versioned config
-snapshots without shipping the authoring `SoT/` tree. The package does not ship
-the source map; the bundle's last line `//# debugId=<hex>` matches the map of
-the same release.
+snapshots without shipping the authoring `SoT/` tree. The package holds only the
+bundle, `README.md`, the license, and `THIRD_PARTY_NOTICES.md`, and it installs
+no other package. It does not ship the source map; the bundle's last line
+`//# debugId=<hex>` matches the map of the same release.
 
 ## Deeper docs
 

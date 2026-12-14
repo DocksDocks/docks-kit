@@ -4,8 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import config from "../../../src/skills/config.json" with { type: "json" };
 import { checkExtensions } from "../../../scripts/pluginContent/extensions.ts";
-import { sdkDeclarations } from "../../../scripts/package-smoke.ts";
-import { SDK, SDK_COMPANIONS } from "../../../scripts/sdk-check.ts";
+import { SDK, SDK_COMPANIONS, sdkDeclarations } from "../../../scripts/sdk-check.ts";
 
 /**
  * The extension load check of the kit plugin: each `omp.extensions` entry is a

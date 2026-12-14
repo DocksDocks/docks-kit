@@ -9,14 +9,24 @@
 
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import {
+  MissingLicenseError,
+  packageOfInput,
+  readPackageLicense,
+  type ContributingPackage,
+  type LicenseSection,
+} from "./build-talk";
 
 /** The bundle path relative to the package root, as `bin` names it. */
 export const BUNDLE_PATH = "cli/dist/docks-kit.js";
 
-/** The comment that names the license notice of the bundled parser; Bun puts it after the shebang. */
-export const BUNDLE_BANNER =
-  "// Bundles @babel/parser (MIT); its license notice is THIRD_PARTY_NOTICES.md in this package.";
+export const NOTICE_FILE = "THIRD_PARTY_NOTICES.md";
+
+/** The comment that names the license notices; Bun puts it after the shebang. */
+export const BUNDLE_BANNER = `// Bundles third-party packages; their license notices are ${NOTICE_FILE} in this package.`;
+
+const NOTICE_HEADING = /^## `([^`\n]+)`$/m;
 
 /** A source map source with a `node_modules/` path segment: a dependency source. */
 export const DEPENDENCY_SOURCE = /(?:^|\/)node_modules\//;
@@ -62,8 +72,7 @@ function leaveOutDependencySources(map: SourceMapSources): number {
 }
 
 /** Every `.js` or `.js.map` file under `srcDir`, relative to it with `/`. The
- * source holds none, so each one is a misplaced build output that git ignores
- * and `bun pm pack` would ship. */
+ * source holds none, so each one is a misplaced build output. */
 export function strayOutputs(srcDir: string): ReadonlyArray<string> {
   return readdirSync(srcDir, { recursive: true, encoding: "utf8" })
     .filter((entry) => STRAY_OUTPUT.test(entry) && statSync(join(srcDir, entry)).isFile())
@@ -83,6 +92,65 @@ export function bundleLastLine(bundle: string): string {
  */
 export function bundleDebugId(bundle: string): string | undefined {
   return DEBUG_ID_LINE.exec(bundleLastLine(bundle))?.[1];
+}
+
+export function bundledPackages(
+  sources: ReadonlyArray<string>,
+  mapDir: string,
+): ReadonlyArray<ContributingPackage> {
+  const byDir = new Map<string, ContributingPackage>();
+  for (const source of sources) {
+    const found = packageOfInput(source, mapDir);
+    if (found !== undefined && !byDir.has(found.dir)) byDir.set(found.dir, found);
+  }
+  return [...byDir.values()].sort((a, b) => a.name.localeCompare(b.name, "en"));
+}
+
+export function noticeProblems(
+  notices: string,
+  licenses: ReadonlyArray<LicenseSection>,
+): ReadonlyArray<string> {
+  const parts = notices.split(NOTICE_HEADING);
+  const sections = new Map<string, string>();
+  for (let at = 1; at < parts.length; at += 2) sections.set(parts[at] ?? "", parts[at + 1] ?? "");
+  return licenses
+    .filter(({ source, text }) => !(sections.get(source)?.includes(text.trim()) ?? false))
+    .map(
+      ({ source }) =>
+        `${NOTICE_FILE} lacks the license of ${source}, whose code the bundle holds: add a section "## \`${source}\`" with the text of its LICENSE file`,
+    );
+}
+
+export function duplicatePackageProblems(
+  packages: ReadonlyArray<ContributingPackage>,
+): ReadonlyArray<string> {
+  const dirsByName = new Map<string, Array<string>>();
+  for (const { name, dir } of packages) {
+    dirsByName.set(name, [...(dirsByName.get(name) ?? []), dir]);
+  }
+  return [...dirsByName]
+    .filter(([, dirs]) => dirs.length > 1)
+    .map(
+      ([name, dirs]) =>
+        `the bundle holds ${dirs.length} copies of ${name} (${dirs.join(", ")}): pin one version of it in package.json, so that one copy is installed`,
+    );
+}
+
+function bundlePackageProblems(map: SourceMapSources): ReadonlyArray<string> {
+  const mapDir = dirname(join(REPO_DIR, BUNDLE_PATH));
+  const packages = bundledPackages(map.sources, mapDir);
+  const duplicates = duplicatePackageProblems(packages);
+  if (duplicates.length > 0) return duplicates;
+  try {
+    const licenses = packages.map((found) => ({
+      source: found.name,
+      text: readPackageLicense(found, basename(BUNDLE_PATH)),
+    }));
+    return noticeProblems(readFileSync(join(REPO_DIR, NOTICE_FILE), "utf8"), licenses);
+  } catch (error) {
+    if (error instanceof MissingLicenseError) return [error.message];
+    throw error;
+  }
 }
 
 /** The ways a bundle's text breaks the package contract; empty when it holds. */
@@ -127,6 +195,12 @@ function main(): void {
   const leftOut = leaveOutDependencySources(map);
   writeFileSync(mapPath, JSON.stringify(map));
   console.log(`[build-bundle] source map: dependency sources left out (${leftOut})`);
+  const notices = bundlePackageProblems(map);
+  if (notices.length > 0) {
+    for (const problem of notices) console.error(`[build-bundle] ${problem}`);
+    process.exit(1);
+  }
+  console.log(`[build-bundle] ${NOTICE_FILE}: the license of each bundled package`);
 }
 
 if (import.meta.main) main();

@@ -227,7 +227,7 @@ describe("on-demand CI", () => {
     for (const filter of ["", "  ", "--help", " --help", "-t"]) {
       expect(runDecision(command, { PROBE_TESTS: filter })).toBe(2);
     }
-    expect(runDecision(command, { PROBE_TESTS: "cli/test/unit/dependencyPins.test.ts" })).toBe(0);
+    expect(runDecision(command, { PROBE_TESTS: "cli/test/unit/bundle.test.ts" })).toBe(0);
   });
 
   it(
@@ -429,7 +429,7 @@ describe("SDK check cache", () => {
     {
       job: "build",
       step: "Prove the release build inputs are the tag's content",
-      sha256: "c5db18878a111054dace37aea7b572303bfabeb105d8df9a6f8054aa473f8ce2",
+      sha256: "77c861233be584e823dcdbd799849b7d864741da67a2bea98808330c5c2c329b",
     },
     {
       job: "build",
@@ -469,7 +469,7 @@ describe("SDK check cache", () => {
     {
       job: "build",
       step: "Clean-room package install smoke",
-      sha256: "e5fcec1e653be4e4641da8396a30f47c85c24fbf565acc11341e50dfa7d51580",
+      sha256: "b1e4871effa2d8ca52d1f0f735e86bd77b67fb179ac326504ad0e8bc573580da",
     },
     {
       job: "github-release",

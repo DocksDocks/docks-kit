@@ -4,7 +4,10 @@ import { describe, expect, it } from "vitest";
 import {
   BUNDLE_PATH,
   bundleDebugId,
+  bundledPackages,
+  duplicatePackageProblems,
   bundleProblems,
+  noticeProblems,
   strayOutputs,
 } from "../../scripts/build-bundle";
 
@@ -67,6 +70,66 @@ describe("bundle checks", () => {
         `${SHEBANG}\nvar a=1;\n//# sourceMappingURL=docks-kit.js.map\n${DEBUG_ID_LINE}\n`,
       ),
     ).toEqual(["the bundle holds a sourceMappingURL line"]);
+  });
+});
+
+describe("license notices", () => {
+  const MAP_DIR = join(REPO_DIR, "cli", "dist");
+
+  it("names each package of the map sources once, in a hoisted and an isolated install", () => {
+    expect(
+      bundledPackages(
+        [
+          "../src/main.ts",
+          "../../node_modules/yaml/dist/index.js",
+          "../../node_modules/yaml/dist/parse.js",
+          "../../node_modules/.bun/@effect+platform-bun@4.2.1/node_modules/@effect/platform-bun/dist/a.js",
+        ],
+        MAP_DIR,
+      ),
+    ).toEqual([
+      {
+        name: "@effect/platform-bun",
+        dir: join(
+          REPO_DIR,
+          "node_modules",
+          ".bun",
+          "@effect+platform-bun@4.2.1",
+          "node_modules",
+          "@effect",
+          "platform-bun",
+        ),
+      },
+      { name: "yaml", dir: join(REPO_DIR, "node_modules", "yaml") },
+    ]);
+  });
+
+  it("names a package that the bundle holds in two copies", () => {
+    const nested = "../../node_modules/@effect/platform-bun/node_modules/effect/dist/index.js";
+    expect(
+      duplicatePackageProblems(
+        bundledPackages(
+          ["../../node_modules/effect/dist/index.js", nested, "../../node_modules/yaml/a.js"],
+          MAP_DIR,
+        ),
+      ),
+    ).toEqual([
+      `the bundle holds 2 copies of effect (${join(REPO_DIR, "node_modules", "effect")}, ${join(REPO_DIR, "node_modules", "@effect", "platform-bun", "node_modules", "effect")}): pin one version of it in package.json, so that one copy is installed`,
+    ]);
+  });
+
+  it("names each package whose section is missing or holds another license text", () => {
+    const notices = "# Notices\n\n## `effect`\n\nMIT text\n\n## `yaml`\n\nISC text\n";
+    expect(
+      noticeProblems(notices, [
+        { source: "effect", text: "MIT text\n" },
+        { source: "yaml", text: "MIT text\n" },
+        { source: "@babel/parser", text: "MIT text\n" },
+      ]),
+    ).toEqual([
+      'THIRD_PARTY_NOTICES.md lacks the license of yaml, whose code the bundle holds: add a section "## `yaml`" with the text of its LICENSE file',
+      'THIRD_PARTY_NOTICES.md lacks the license of @babel/parser, whose code the bundle holds: add a section "## `@babel/parser`" with the text of its LICENSE file',
+    ]);
   });
 });
 

@@ -95,6 +95,7 @@ jobs:
           build_inputs=(
             bun.lock
             cli/scripts/build-bundle.ts
+            cli/scripts/build-talk.ts
             cli/scripts/release-build.sh
             cli/scripts/tarball-proof.sh
             .github/actions/setup-bun-cache/action.yml
@@ -163,9 +164,8 @@ jobs:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: bun run test:ci
 
-      # Builds the bundle, its map, and the tarball, then fails unless
-      # cli/dist holds exactly those files with one debug id across the map,
-      # the bundle, and the packed bundle.
+      # Packs the tarball (its prepack builds the bundle and its map), then
+      # fails unless cli/dist holds exactly those files.
       - name: Build, pack, and check the release files
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
@@ -212,7 +212,8 @@ jobs:
 
       # Runs last on purpose: the smoke installs the tarball at the given path
       # rather than packing a second one, so the bytes it exercises are the
-      # bytes the equality proof accepted and the upload published. Earlier
+      # bytes the equality proof accepted and the upload published. It checks
+      # the uploaded source map against the packed bundle. Earlier
       # placement would smoke a tarball the proof had not yet accepted, and
       # placement between the proof and the upload would delay the only step
       # that saves those bytes. It still gates publication, because
@@ -221,7 +222,7 @@ jobs:
       - name: Clean-room package install smoke
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bun run smoke:package cli/dist/docks-kit-${{ needs.resolve.outputs.release_version }}.tgz
+        run: bun run smoke:package cli/dist/docks-kit-${{ needs.resolve.outputs.release_version }}.tgz cli/dist/docks-kit.js.map
 
   github-release:
     needs: [resolve, build]

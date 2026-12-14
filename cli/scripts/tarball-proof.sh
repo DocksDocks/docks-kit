@@ -74,10 +74,10 @@ fi
 
 # 3. The tarball's own files must equal the tag's. Checks 1 and 2 are
 #    blind to paths git ignores, and `bun pm pack` packs an ignored file
-#    that sits under a declared root, so a stray editor backup or tool
-#    output inside `cli/src` ships while `git status` and `git diff` stay
-#    quiet. Rebuilding the same member list from the tag turns "the roots
-#    agree" into "these files hold these bytes", and `git archive` fails
+#    that sits under a declared root folder, so a stray file ships while
+#    `git status` and `git diff` stay quiet. Rebuilding the same member
+#    list from the tag turns "the roots agree" into "these files hold
+#    these bytes", and `git archive` fails
 #    outright when a packed path does not exist at the tag. The bundle is
 #    the one member git cannot hold, so it moves out of the unpacked tree
 #    into part 4 before the comparison; any other untracked member still

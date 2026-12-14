@@ -1,7 +1,12 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { approvalResult, companionPinMismatches, sdkCheck } from "../../scripts/sdk-check";
+import {
+  approvalResult,
+  companionPinMismatches,
+  sdkCheck,
+  sdkDeclarations,
+} from "../../scripts/sdk-check";
 import { tempDir } from "../lib/extensions/harness";
 
 const SDK_MANIFEST = {
@@ -16,6 +21,20 @@ const CHECK_MANIFEST = {
     "@oh-my-pi/pi-coding-agent": "19.2.1",
   },
 };
+
+describe("SDK declarations", () => {
+  it("names an @oh-my-pi key and an npm alias to an @oh-my-pi package in the given sections", () => {
+    const manifest = {
+      dependencies: { effect: "4.1.7", wire: "npm:@oh-my-pi/pi-wire@19.2.1" },
+      devDependencies: { "@oh-my-pi/pi-ai": "19.2.1", vitest: "npm:vitest@5.1.2" },
+      peerDependencies: { "@oh-my-pi/pi-tui": "19.2.1" },
+    };
+    expect(sdkDeclarations(manifest, ["dependencies", "devDependencies"])).toEqual([
+      "dependencies aliases wire to npm:@oh-my-pi/pi-wire@19.2.1",
+      "devDependencies names @oh-my-pi/pi-ai",
+    ]);
+  });
+});
 
 describe("check:sdk", () => {
   it("refuses to install the check package without its lockfile", () => {
