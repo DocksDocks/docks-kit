@@ -67,11 +67,10 @@ const TRUTHY_FLAG_VALUES: Record<string, true> = { "1": true, true: true, yes: t
 const KEEP_WORK_DIR =
   TRUTHY_FLAG_VALUES[(process.env.DOCKS_KIT_KEEP_SMOKE_DIR ?? "").toLowerCase()] === true;
 
-// An ambient BUN_OPTIONS, DOCKS_KIT_ENGINE or NODE_OPTIONS diverts the
+// An ambient BUN_OPTIONS or NODE_OPTIONS diverts the
 // installed CLI, so a local override would look like a broken package.
 const CHILD_ENV: NodeJS.ProcessEnv = { ...process.env };
 delete CHILD_ENV.BUN_OPTIONS;
-delete CHILD_ENV.DOCKS_KIT_ENGINE;
 delete CHILD_ENV.NODE_OPTIONS;
 
 interface Manifest {

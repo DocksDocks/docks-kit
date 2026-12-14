@@ -42,8 +42,6 @@ const ENV_KEYS = [
   "HOME",
   "USERPROFILE",
   "DOCKS_KIT_HOME",
-  "DRY_RUN",
-  "DOCKS_KIT_VERBOSE",
   "PI_CODING_AGENT_DIR",
   "OMP_PROFILE",
   "PI_PROFILE",
@@ -93,7 +91,7 @@ const failingPluginPass = (ctx: Ctx, ledger?: string) =>
 /** Run a dry-run sync with the logger sinks of `options` and return its exit. */
 function failedSync(options: Parameters<typeof makeEngineServices>[0]) {
   return Effect.runPromiseExit(
-    runEngineNative(["sync", "--dry-run"]).pipe(
+    runEngineNative({ command: "sync", dryRun: true, verbose: false }).pipe(
       Effect.provide(engineLayer(makeEngineServices(options))),
     ),
   );

@@ -1,10 +1,10 @@
 import { Effect } from "effect";
 
+import { parseIssueNumber } from "./args";
 import { readSnapshot, type SnapshotConnections } from "./github";
 import { refuse } from "./output";
 import {
   contractVersion,
-  parseIssueNumber,
   parsePlan,
   statusFromIssue as statusFromIssueOf,
   type ParsedPlan,

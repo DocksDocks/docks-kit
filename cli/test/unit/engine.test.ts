@@ -23,7 +23,6 @@ import { engineServicesLayer, EngineServicesLive } from "../../src/services";
 
 beforeEach(() => {
   mocks.runEngineNative.mockReset();
-  vi.stubEnv("DOCKS_KIT_ENGINE", "");
   vi.stubEnv("DOCKS_KIT_HOME", "");
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   vi.spyOn(process, "arch", "get").mockReturnValue("x64");
@@ -39,9 +38,14 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-const runEngine = (args: ReadonlyArray<string>) =>
+type EngineOperation = EngineNativeModule.EngineOperation;
+
+const SYNC: EngineOperation = { command: "sync", dryRun: false, verbose: false };
+const TOOLCHAIN_CHECK: EngineOperation = { command: "toolchain", op: "check", verbose: false };
+
+const runEngine = (operation: EngineOperation) =>
   Effect.runPromise(
-    Effect.provide(engine(args), Layer.mergeAll(BunServices.layer, EngineServicesLive)),
+    Effect.provide(engine(operation), Layer.mergeAll(BunServices.layer, EngineServicesLive)),
   );
 
 describe("supported host boundary", () => {
@@ -57,7 +61,7 @@ describe("supported host boundary", () => {
       vi.spyOn(process, "arch", "get").mockReturnValue(arch);
       mocks.runEngineNative.mockReturnValue(Effect.succeed(37));
 
-      await expect(runEngine(["toolchain"])).rejects.toThrow("exit 37");
+      await expect(runEngine(TOOLCHAIN_CHECK)).rejects.toThrow("exit 37");
       expect(console.error).not.toHaveBeenCalled();
     },
   );
@@ -74,7 +78,7 @@ describe("unsupported host boundary", () => {
     vi.spyOn(process, "platform", "get").mockReturnValue(platform);
     vi.spyOn(process, "arch", "get").mockReturnValue(arch);
 
-    await expect(runEngine(["toolchain"])).rejects.toThrow("exit 2");
+    await expect(runEngine(TOOLCHAIN_CHECK)).rejects.toThrow("exit 2");
     expect(console.error).toHaveBeenCalledWith(
       `unsupported host ${platform}/${arch}; docks-kit supports Linux on x64 and arm64, macOS on arm64, and Windows on x64`,
     );
@@ -88,31 +92,39 @@ describe("EngineNative Effect seam", () => {
     vi.spyOn(process, "arch", "get").mockReturnValue("x64");
   });
 
-  it("rejects a removed Bash engine before running the native engine", async () => {
-    vi.stubEnv("DOCKS_KIT_ENGINE", "bash");
+  it.each([
+    [SYNC, "sync"],
+    [{ command: "sync", dryRun: true, verbose: true }, "sync --dry-run --verbose"],
+    [TOOLCHAIN_CHECK, "toolchain check"],
+    [{ command: "toolchain", op: "check", verbose: true }, "toolchain check --verbose"],
+    [
+      { command: "toolchain", op: "ensure", tool: "bun", verbose: false, dryRun: false },
+      "toolchain ensure bun",
+    ],
+    [
+      { command: "toolchain", op: "ensure", tool: "bun", verbose: true, dryRun: true },
+      "toolchain ensure bun --verbose --dry-run",
+    ],
+    [{ command: "toolchain", op: "outdated", refresh: false }, "toolchain outdated"],
+    [{ command: "toolchain", op: "outdated", refresh: true }, "toolchain outdated --refresh"],
+  ] as const satisfies ReadonlyArray<readonly [EngineOperation, string]>)(
+    "maps a failed EngineNative step to a user-facing CLI failure that names %j as '%s'",
+    async (operation, words) => {
+      mocks.runEngineNative.mockReturnValue(
+        Effect.fail(
+          new LoggerWriteFailed({
+            message: "native engine failed",
+            cause: new Error("native engine failed"),
+          }),
+        ),
+      );
 
-    await expect(runEngine(["toolchain"])).rejects.toThrow("exit 2");
-    expect(console.error).toHaveBeenCalledWith(
-      "bash engine removed — recover at tag bash-engine-final",
-    );
-    expect(mocks.runEngineNative).not.toHaveBeenCalled();
-  });
-
-  it("maps a failed EngineNative step to a user-facing CLI failure with the original message", async () => {
-    mocks.runEngineNative.mockReturnValue(
-      Effect.fail(
-        new LoggerWriteFailed({
-          message: "native engine failed",
-          cause: new Error("native engine failed"),
-        }),
-      ),
-    );
-
-    await expect(runEngine(["toolchain"])).rejects.toMatchObject({
-      _tag: "UserError",
-      message: "engine operation 'toolchain' failed: native engine failed",
-    });
-  });
+      await expect(runEngine(operation)).rejects.toMatchObject({
+        _tag: "UserError",
+        message: `engine operation '${words}' failed: native engine failed`,
+      });
+    },
+  );
 
   it("prints the message that a bridged step captured, without reading its cause again", async () => {
     // A message getter that answers once and then throws.
@@ -132,7 +144,7 @@ describe("EngineNative Effect seam", () => {
       ),
     );
 
-    await expect(runEngine(["sync"])).rejects.toMatchObject({
+    await expect(runEngine(SYNC)).rejects.toMatchObject({
       _tag: "UserError",
       message: "engine operation 'sync' failed: plugin pass failed",
     });
@@ -141,7 +153,7 @@ describe("EngineNative Effect seam", () => {
   it("maps a defect of the run, such as a stream write error, to the same CLI failure", async () => {
     mocks.runEngineNative.mockReturnValue(Effect.die(new Error("write EIO")));
 
-    await expect(runEngine(["sync"])).rejects.toMatchObject({
+    await expect(runEngine(SYNC)).rejects.toMatchObject({
       _tag: "UserError",
       message: "engine operation 'sync' failed: write EIO",
     });
@@ -155,7 +167,7 @@ describe("EngineNative Effect seam", () => {
         Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFile(missing)).pipe(Effect.as(0)),
       );
 
-      await expect(runEngine(["sync"])).rejects.toMatchObject({
+      await expect(runEngine(SYNC)).rejects.toMatchObject({
         _tag: "UserError",
         message: `engine operation 'sync' failed: ENOENT: no such file or directory, open '${missing}'`,
       });
@@ -164,16 +176,16 @@ describe("EngineNative Effect seam", () => {
     }
   });
 
-  it("reports the default operation and unknown cause when the native engine fails silently", async () => {
+  it("reports an unknown cause when the native engine fails silently", async () => {
     mocks.runEngineNative.mockReturnValue(Effect.die(new Error("")));
 
-    await expect(runEngine([])).rejects.toMatchObject({
+    await expect(runEngine(SYNC)).rejects.toMatchObject({
       _tag: "UserError",
-      message: "engine operation 'default' failed: unknown error",
+      message: "engine operation 'sync' failed: unknown error",
     });
   });
 
-  it("runs the public engine with env globals disabled", async () => {
+  it("prints the verbose-only output of a dry run only with the verbose flag", async () => {
     const actual = await vi.importActual<typeof EngineNativeModule>("../../src/engine-native");
     mocks.runEngineNative.mockImplementation(actual.runEngineNative);
     const home = mkdtempSync(join(tmpdir(), "engine-public-"));
@@ -188,11 +200,9 @@ describe("EngineNative Effect seam", () => {
     ]) {
       vi.stubEnv(key, undefined);
     }
-    // The raw channel reads DOCKS_KIT_VERBOSE; the public seam must ignore it.
-    vi.stubEnv("DOCKS_KIT_VERBOSE", "1");
     const advice = "Restart omp to load any refreshed plugins, skills, or tools.\n";
     const platform = makePlatform("linux");
-    const dryRun = async (args: ReadonlyArray<string>): Promise<Array<string>> => {
+    const dryRun = async (verbose: boolean): Promise<Array<string>> => {
       const stdout: Array<string> = [];
       const services = {
         ...makeEngineServices({
@@ -207,7 +217,7 @@ describe("EngineNative Effect seam", () => {
       };
       await Effect.runPromise(
         Effect.provide(
-          engine(args),
+          engine({ command: "sync", dryRun: true, verbose }),
           Layer.mergeAll(BunServices.layer, HostProcess.layer, engineServicesLayer(services)),
         ),
       );
@@ -215,9 +225,9 @@ describe("EngineNative Effect seam", () => {
     };
 
     try {
-      expect(await dryRun(["sync", "--dry-run"])).not.toContain(advice);
+      expect(await dryRun(false)).not.toContain(advice);
       // The same line is the verbose-only output that the flag selects.
-      expect(await dryRun(["sync", "--dry-run", "--verbose"])).toContain(advice);
+      expect(await dryRun(true)).toContain(advice);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

@@ -2,18 +2,27 @@ import path from "node:path";
 
 import { Effect, type FileSystem } from "effect";
 
+import {
+  isFlagProblem,
+  parseIssueNumber,
+  parseOptions,
+  parseRepoTarget,
+  readFlags,
+  ROUND_NUMBER,
+  valuesAt,
+  type FlagRules,
+} from "./args";
 import { baseBlob, checkoutState } from "./checkout";
 import {
+  addComment,
   associatedNodes,
-  connectionNodes,
+  closeIssue,
   createdLabelId,
   currentRepository,
+  GH_MISSING,
   ghOutput,
   ghResult,
-  graphql,
   graphqlData,
-  ISSUE_SUMMARY_FIELDS,
-  issueConnectionSelection,
   issueSummaries,
   linkSubIssue,
   preWriteIssue,
@@ -27,7 +36,6 @@ import {
   readSnapshot,
   readWriteSnapshot,
   runGh,
-  STALE_PLAN_FIELDS,
   withBodyFile,
   writeIssueIfUnchanged,
   type MergedPullRequest,
@@ -55,10 +63,7 @@ import {
   MARKER,
   normalizePlan,
   parentRowChildren,
-  parseIssueNumber,
-  parseOptions,
   parsePlan,
-  parseRepoTarget,
   PLAN_STATUSES,
   plannedWorkChanges,
   postPassAdvice,
@@ -90,13 +95,13 @@ import { formatBlocked, splitBlocked } from "./blockedLine";
 import { staleDays, staleReport } from "./staleReport";
 import { reviewDirectory } from "./repository";
 import { OBJECT_ID } from "./objectId";
+import { GIT_ENV, gitResult } from "./gateGit";
 import {
   archiveKind,
   completionResponse,
   cycleComments,
   decidingRecord,
   decisionLines,
-  formatGrant,
   isIssueUrl,
   landingRecord,
   parentRecord,
@@ -105,34 +110,37 @@ import {
   recorded,
   reviewVerdicts,
   trustedComments,
-  type Authority,
   type CommentSource,
-  type GrantState,
 } from "./reviews";
 import {
   cellCommand,
   completesPlanPass,
   dispositions,
+  DISPOSITIONS_FLAGS,
   gatedBodyReason,
   goalClosures,
   strictPlan,
 } from "./dispositions";
-import { landCheck, landConfirm } from "./landing";
+import { LAND_CHECK_FLAGS, LAND_CONFIRM_FLAGS, landCheck, landConfirm } from "./landing";
 import { checkLandingProof } from "./landingRecord";
-import { recordComment } from "./recordComment";
-import { roundComment } from "./roundComment";
+import { RECORD_FLAGS, recordComment } from "./recordComment";
+import { COMMENT_FLAGS, roundComment } from "./roundComment";
 import { planFollowUps } from "./followUps";
+import { listedPlans, openPlanPages, PLAN_LIST_LIMIT, type PlanSource } from "./planListing";
 import { loopsLine } from "./reviewLoops";
-import { planStats } from "./stats";
-import { reviewInputs } from "./roundInputs";
+import { planStats, STATS_FLAGS } from "./stats";
+import { INPUTS_FLAGS, reviewInputs } from "./roundInputs";
 import {
   authorityLine,
+  formatGrant,
   inForce,
   readGrantState,
   readPlanGrant,
   readShownPlan,
   resolveGrant,
   SHOW_CONNECTIONS,
+  type Authority,
+  type GrantState,
 } from "./grant";
 import { printErrorLine, printLine, refuse, writeOut } from "./output";
 import { readPlanIssue, type PlanRead } from "./planRead";
@@ -142,7 +150,6 @@ import {
   fail,
   field,
   GhError,
-  GitError,
   GraphqlError,
   UnknownCreateError,
   type Closer,
@@ -154,30 +161,38 @@ import {
 
 type PlanServices = PlanProcess | PlanRepository | PlanFiles | PlanWaits | FileSystem.FileSystem;
 
-const PLAN_LIST_ARGS =
-  ',labels:["plan"],states:[OPEN,CLOSED],orderBy:{field:CREATED_AT,direction:DESC}';
-const PLAN_LIST_LIMIT = 500;
-const LIST_OPTIONS: ReadonlySet<string> = new Set(["--status", "--stale"]);
-
-const OPEN_PLAN_ARGS = ',labels:["plan"],states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}';
+const NEW_FLAGS: FlagRules = {
+  "--title": {},
+  "--goal": {},
+  "--mode": {},
+  "--label": { repeatable: true },
+  "--parent": {},
+};
+const SHOW_FLAGS: FlagRules = { "--body": { takesNoValue: true } };
+const EDIT_FLAGS: FlagRules = { "--file": {} };
+const REASON_FLAGS: FlagRules = { "--reason": {} };
+const PR_FLAGS: FlagRules = { "--pr": {} };
+const LIST_FLAGS: FlagRules = { "--status": {}, "--stale": {} };
+const FOLLOW_UP_FLAGS: FlagRules = {
+  "--repo": {},
+  "--pending": {},
+  "--phase": {},
+  "--round": {},
+  "--title": {},
+  "--body-file": {},
+  "--reviewed-blob": {},
+};
 
 const CLOSE_WAIT_PAUSES_MS = [250, 500, 1000, 2000];
 const CLOSE_WAIT_READS = 34;
 const REOPEN_SETTLE_MS = 10_000;
 
 const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retired", "duplicate"]);
-const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
-  "--repo",
-  "--pending",
-  "--phase",
-  "--round",
-  "--title",
-  "--body-file",
-  "--reviewed-blob",
-]);
-const FILE_OPTION: ReadonlySet<string> = new Set(["--file"]);
 
 const ORIGIN_SUFFIX = Buffer.from(".origin");
+
+const scrubDashes = (text: string): string =>
+  text.replaceAll("\u2014", " - ").replace(/ {2,}/g, " ");
 
 const printAdvice = Effect.fn("plan.printAdvice")(function* (
   text: string,
@@ -291,13 +306,7 @@ const readOrigin = Effect.fn("plan.readOrigin")(function* (planFile: string, pla
 });
 
 const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>) {
-  const options = yield* attempt(() =>
-    parseOptions(
-      args,
-      new Set(["--title", "--goal", "--mode", "--label", "--parent"]),
-      new Set(["--label"]),
-    ),
-  );
+  const options = yield* attempt(() => parseOptions(args, NEW_FLAGS));
   const title = options.values.get("--title");
   const goal = options.values.get("--goal");
   const mode = options.values.get("--mode");
@@ -342,7 +351,7 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
         "issue",
         "create",
         "--title",
-        title.replaceAll("\u2014", " - ").replace(/ {2,}/g, " ").trim(),
+        scrubDashes(title).trim(),
         "--body-file",
         file,
         "--label",
@@ -386,7 +395,8 @@ function delegationLinesAdvice(authority: Authority, lines: ReadonlyArray<string
 
 const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
-  if (!value || flags.length > 1 || flags.some((flag) => flag !== "--body"))
+  const read = readFlags(flags, SHOW_FLAGS);
+  if (!value || isFlagProblem(read))
     return yield* refuse("show requires an issue and optional --body");
   const metadataOf = (
     { issue, status }: PlanRead,
@@ -406,7 +416,7 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
       ),
     ].join("\n");
   };
-  if (flags.length) {
+  if (read.switches.has("--body")) {
     const shown = yield* readShownPlan(value);
     yield* printErrorLine(metadataOf(shown.plan, shown.grant, shown.authority));
     yield* writeOut(shown.plan.issue.body);
@@ -497,14 +507,14 @@ function refuseFrozenChanges(
 
 const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
-  const file = (yield* attempt(() => parseOptions(flags, FILE_OPTION))).values.get("--file");
+  const options = yield* attempt(() => parseOptions(flags, EDIT_FLAGS));
+  const file = options.values.get("--file");
   if (!file) return yield* refuse("edit requires an issue and --file");
 
   const flagBytes = yield* argumentBytes(flags);
   if (!flagBytes.ok) return yield* refuse(flagBytes.cause);
   const fileBytes = Buffer.from(
-    (yield* attempt(() => parseOptions(flagBytes.value, FILE_OPTION))).values.get("--file") ??
-      asBytes(file),
+    valuesAt(options, flagBytes.value).values.get("--file") ?? asBytes(file),
     "latin1",
   );
   const originBytes = Buffer.concat([fileBytes, ORIGIN_SUFFIX]);
@@ -628,9 +638,7 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
 const setPlanStatus = Effect.fn("plan.status")(function* (args: ReadonlyArray<string>) {
   const [value, raw, ...flags] = args;
   const target = token(raw ?? "");
-  const reason = (yield* attempt(() => parseOptions(flags, new Set(["--reason"])))).values.get(
-    "--reason",
-  );
+  const reason = (yield* attempt(() => parseOptions(flags, REASON_FLAGS))).values.get("--reason");
   if (!PLAN_STATUSES.has(target)) return yield* refuse(`unknown plan status: ${target}`);
   if (target === "blocked" && (!reason?.trim() || /[\r\n]/.test(reason)))
     return yield* refuse("blocked status requires --reason as single-line text");
@@ -710,86 +718,39 @@ const setStepStatus = Effect.fn("plan.step")(function* (args: ReadonlyArray<stri
 });
 
 const listPlans = Effect.fn("plan.list")(function* (args: ReadonlyArray<string>) {
-  const { values } = yield* attempt(() => parseOptions(args, LIST_OPTIONS));
+  const { values } = yield* attempt(() => parseOptions(args, LIST_FLAGS));
   const selected = values.get("--status");
   const staleValue = values.get("--stale");
   const stale = staleValue === undefined ? undefined : yield* attempt(() => staleDays(staleValue));
-  const issuesSelection =
-    stale === undefined
-      ? issueConnectionSelection("issues", ISSUE_SUMMARY_FIELDS, PLAN_LIST_ARGS, true)
-      : `url ${issueConnectionSelection("issues", STALE_PLAN_FIELDS, OPEN_PLAN_ARGS, true)}`;
-  const query = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){nameWithOwner hasIssuesEnabled ${issuesSelection}}}`;
-  const repository = (variables: Readonly<Record<string, string>> = {}) =>
-    graphql(query, variables).pipe(Effect.map((data) => field(data, "repository")));
-  const first = yield* repository();
-  if (field(first, "hasIssuesEnabled") === false)
-    return yield* refuse(`issues are disabled in ${String(field(first, "nameWithOwner"))}`);
-  const nodes = yield* connectionNodes(
-    field(first, "issues"),
-    "plan issues",
-    (after) => repository({ after }).pipe(Effect.map((data) => field(data, "issues"))),
-    PLAN_LIST_LIMIT,
-  );
-  const listed = nodes.slice(0, PLAN_LIST_LIMIT);
-  const issues = yield* issueSummaries(listed, "plan issues");
-  if (stale !== undefined) yield* staleReport(first, listed, issues, stale, selected);
-  else yield* printPlanList(issues, selected);
-  if (issues.length >= PLAN_LIST_LIMIT)
-    yield* printLine("advice: list stopped at 500 plans; more plans may exist");
+  let listed: number;
+  if (stale === undefined) {
+    const { plans } = yield* listedPlans(PLAN_LIST_LIMIT);
+    yield* printPlanList(plans, selected);
+    listed = plans.length;
+  } else {
+    const { repository, nodes } = yield* openPlanPages;
+    const issues = yield* issueSummaries(nodes, "plan issues");
+    yield* staleReport(repository, nodes, issues, stale, selected);
+    listed = issues.length;
+  }
+  if (listed >= PLAN_LIST_LIMIT)
+    yield* printLine(`advice: list stopped at ${PLAN_LIST_LIMIT} plans; more plans may exist`);
 });
 
 const printPlanList = Effect.fn("plan.printPlanList")(function* (
-  issues: Array<IssueSummary>,
+  plans: ReadonlyArray<PlanSource>,
   selected: string | undefined,
 ) {
-  const unreadable = yield* unmarkedOpenPlans(
-    issues.filter((issue) => issue.state.toUpperCase() !== "CLOSED").map((issue) => issue.number),
+  const isOpen = (plan: PlanSource): boolean => plan.state.toUpperCase() !== "CLOSED";
+  const ordered = [...plans].sort(
+    (a, b) => Number(isOpen(b)) - Number(isOpen(a)) || a.number - b.number,
   );
-  issues.sort(
-    (a, b) =>
-      Number(a.state.toUpperCase() === "CLOSED") - Number(b.state.toUpperCase() === "CLOSED") ||
-      a.number - b.number,
-  );
-  for (const issue of issues) {
-    const status = unreadable.has(issue.number) ? "unreadable" : statusFromIssueOf(issue);
+  for (const plan of ordered) {
+    const status =
+      isOpen(plan) && !contractVersion(plan.body) ? "unreadable" : statusFromIssueOf(plan);
     if (!selected || status === token(selected))
-      yield* printLine(`${status}\t#${issue.number}\t${issue.title}`);
+      yield* printLine(`${status}\t#${plan.number}\t${plan.title}`);
   }
-});
-
-const unmarkedOpenPlans = Effect.fn("plan.unmarkedOpenPlans")(function* (
-  numbers: ReadonlyArray<number>,
-) {
-  const unmarked = new Set<number>();
-  if (numbers.length === 0) return unmarked;
-  const query = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){${issueConnectionSelection("issues", "number body", OPEN_PLAN_ARGS, true)}}}`;
-  const page = (variables: Readonly<Record<string, string>> = {}) =>
-    graphql(query, variables).pipe(
-      Effect.map((data) => field(field(data, "repository"), "issues")),
-    );
-  const nodes = yield* connectionNodes(
-    yield* page(),
-    "open plan bodies",
-    (after) => page({ after }),
-    numbers.length,
-  );
-  const bodies = new Map<number, string>();
-  for (const node of nodes) {
-    const number = field(node, "number");
-    const text = field(node, "body");
-    if (typeof number !== "number" || typeof text !== "string")
-      return yield* new GraphqlError({
-        message: "gh api graphql returned malformed open plan bodies",
-      });
-    bodies.set(number, text);
-  }
-  for (const number of numbers) {
-    const text = bodies.get(number);
-    if (text === undefined)
-      return yield* refuse("the plan list changed while list read it; run list again");
-    if (!contractVersion(text)) unmarked.add(number);
-  }
-  return unmarked;
 });
 
 function refuseUnarchivable(plan: PlanRead, codeReview = true): void {
@@ -937,15 +898,7 @@ const postRecordOnce = Effect.fn("plan.postRecordOnce")(function* (
   if (recorded(plan.issue, record)) return;
   const current = yield* preWriteIssue(plan.issue.number);
   yield* refuseChangedIssue(plan.issue, current);
-  const { id } = current;
-  yield* graphqlData([
-    "-f",
-    "query=mutation($issue:ID!,$body:String!){addComment(input:{subjectId:$issue,body:$body}){clientMutationId}}",
-    "-f",
-    `issue=${id}`,
-    "-f",
-    `body=${record}`,
-  ]);
+  yield* addComment(current.id, record);
 });
 
 const archiveParent = Effect.fn("plan.archiveParent")(function* (number: number) {
@@ -968,18 +921,7 @@ const archiveParent = Effect.fn("plan.archiveParent")(function* (number: number)
     yield* claimBeforeClose(plan);
     yield* refuseChangedBeforeClose(plan);
 
-    const comment = recorded(plan.issue, record) ? [] : ["--comment", record];
-    const { nameWithOwner } = yield* currentRepository();
-    yield* runGh([
-      "issue",
-      "close",
-      String(number),
-      "--reason",
-      "completed",
-      ...comment,
-      "--repo",
-      nameWithOwner,
-    ]);
+    yield* closeIssue(number, "completed", recorded(plan.issue, record) ? undefined : record);
     yield* checkAfterOwnClose(number, children);
   } else {
     yield* claimBeforeClose(plan);
@@ -998,7 +940,7 @@ const archiveParent = Effect.fn("plan.archiveParent")(function* (number: number)
 
 const archivePlan = Effect.fn("plan.archive")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
-  const pr = (yield* attempt(() => parseOptions(flags, new Set(["--pr"])))).values.get("--pr");
+  const pr = (yield* attempt(() => parseOptions(flags, PR_FLAGS))).values.get("--pr");
   if (!value) return yield* refuse("archive requires an issue and --pr");
   if (pr === undefined) return yield* archiveParent(yield* attempt(() => parseIssueNumber(value)));
   const number = yield* attempt(() => parseIssueNumber(value));
@@ -1056,16 +998,7 @@ const archivePlan = Effect.fn("plan.archive")(function* (args: ReadonlyArray<str
     const comment = `Closed by archive: pull request #${pullRequest.number} merged into ${defaultBranch} and closes this plan, but GitHub left the plan open.\n\n${record}`;
 
     const commented = cycleComments(observed.issue).some((entry) => entry.body === comment);
-    yield* runGh([
-      "issue",
-      "close",
-      String(number),
-      "--reason",
-      "completed",
-      ...(commented ? [] : ["--comment", comment]),
-      "--repo",
-      nameWithOwner,
-    ]);
+    yield* closeIssue(number, "completed", commented ? undefined : comment);
     yield* checkAfterOwnClose(number, observed.issue.children);
   } else {
     yield* claimBeforeClose(observed);
@@ -1081,9 +1014,7 @@ const archivePlan = Effect.fn("plan.archive")(function* (args: ReadonlyArray<str
 
 const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
-  const reason = (yield* attempt(() => parseOptions(flags, new Set(["--reason"])))).values.get(
-    "--reason",
-  );
+  const reason = (yield* attempt(() => parseOptions(flags, REASON_FLAGS))).values.get("--reason");
   if (reason === undefined || !reason.trim() || /[\r\n]/.test(reason))
     return yield* refuse("retire requires a single-line --reason");
   const { issue, status } = yield* readWritablePlan(value);
@@ -1094,39 +1025,23 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
   yield* writeIssueIfUnchanged(issue, { remove, verify: true });
 
   if (wrote) yield* writeIssueIfUnchanged(issue, { verify: true, phases: [] });
-  const { nameWithOwner } = yield* currentRepository();
-  yield* runGh([
-    "issue",
-    "close",
-    String(issue.number),
-    "--reason",
-    "not planned",
-    "--comment",
-    reason.replaceAll("\u2014", " - ").replace(/ {2,}/g, " "),
-    "--repo",
-    nameWithOwner,
-  ]);
+  yield* closeIssue(issue.number, "not planned", scrubDashes(reason));
   yield* printLine(`plan #${issue.number} retired`);
 });
 
 const bodyBlobId = Effect.fn("plan.bodyBlobId")(function* (body: string) {
-  const processes = yield* PlanProcess;
-  const result = yield* processes.run(
-    "git",
-    ["--no-replace-objects", "hash-object", "--no-filters", "--stdin"],
-    { input: body },
+  const hashed = yield* gitResult(
+    ["hash-object", "--no-filters", "--stdin"],
+    "utf8",
+    [0],
+    GIT_ENV,
+    {
+      prefix: "",
+      input: Buffer.from(body, "utf8"),
+    },
   );
-  if (result.error?.code === "ENOENT")
-    return yield* new GitError({ message: "git is not installed or not on PATH" });
-  if (result.error)
-    return yield* new GitError({ message: `git hash-object failed: ${result.error.message}` });
-  if (result.status !== 0)
-    return yield* new GitError({
-      message: `git hash-object failed: ${result.stderr.trim() || `exit ${result.status}`}`,
-    });
-  const oid = result.stdout.trim();
-  if (!OBJECT_ID.test(oid))
-    return yield* new GitError({ message: "git hash-object printed no blob ID" });
+  const oid = hashed.stdout.trim();
+  if (!OBJECT_ID.test(oid)) return yield* refuse("git hash-object printed no blob ID");
   return oid;
 });
 
@@ -1142,8 +1057,7 @@ const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
   const result = yield* processes
     .run("gh", argv, { env })
     .pipe(Effect.mapError((error) => unknown(`failed: ${error.message}`)));
-  if (result.error?.code === "ENOENT")
-    return yield* new GhError({ message: "gh is not installed or not on PATH" });
+  if (result.error?.code === "ENOENT") return yield* new GhError({ message: GH_MISSING });
   if (result.error) return yield* unknown(`failed: ${result.error.message}`);
   if (result.status !== 0)
     return yield* unknown(`failed: ${result.stderr.trim() || `exit ${result.status}`}`);
@@ -1155,7 +1069,7 @@ const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
 const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
   const number = yield* attempt(() => parseIssueNumber(value));
-  const options = (yield* attempt(() => parseOptions(flags, FOLLOW_UP_OPTIONS))).values;
+  const options = (yield* attempt(() => parseOptions(flags, FOLLOW_UP_FLAGS))).values;
   const repo = options.get("--repo");
   const pending = options.get("--pending");
   const phase = options.get("--phase");
@@ -1179,11 +1093,9 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   if (!/^[1-9]\d*$/.test(pending)) return yield* refuse(`invalid --pending: ${pending}`);
   if (phase !== "plan" && phase !== "code")
     return yield* refuse(`invalid --phase: ${phase} (use plan or code)`);
-  const roundNumber = Number(roundValue);
-  if (!/^[1-9]\d*$/.test(roundValue) || !Number.isSafeInteger(roundNumber))
-    return yield* refuse(`invalid --round: ${roundValue}`);
+  if (!ROUND_NUMBER.test(roundValue)) return yield* refuse(`invalid --round: ${roundValue}`);
 
-  if (phase === "plan" && roundNumber < 3)
+  if (phase === "plan" && Number(roundValue) < 3)
     return yield* refuse(`invalid --round: ${roundValue} (a plan filing pass is round 3 or later)`);
   const round = roundValue;
   if (phase === "plan" && !OBJECT_ID.test(reviewedBlob))
@@ -1447,14 +1359,7 @@ const postReopenComment = Effect.fn("plan.postReopenComment")(function* (
   comment: string,
   command: string,
 ) {
-  yield* graphqlData([
-    "-f",
-    "query=mutation($issue:ID!,$body:String!){addComment(input:{subjectId:$issue,body:$body}){clientMutationId}}",
-    "-f",
-    `issue=${reopened.id}`,
-    "-f",
-    `body=${comment}`,
-  ]).pipe(
+  yield* addComment(reopened.id, comment).pipe(
     Effect.catch((error) =>
       readSnapshot(reopened.number, { comments: true }).pipe(
         Effect.flatMap(({ issue: now }) => {
@@ -1520,7 +1425,7 @@ const refuseChildPlanReopen = Effect.fn("plan.refuseChildPlanReopen")(function* 
 
 const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
-  const pr = (yield* attempt(() => parseOptions(flags, new Set(["--pr"])))).values.get("--pr");
+  const pr = (yield* attempt(() => parseOptions(flags, PR_FLAGS))).values.get("--pr");
   if (!value || !pr) return yield* refuse("reopen requires an issue and --pr");
   const number = yield* attempt(() => parseIssueNumber(value));
   const prNumber = yield* attempt(() => parseIssueNumber(pr, "pull request"));
@@ -1566,62 +1471,74 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
   if (current) yield* printLine(`plan #${number} is open: ${current.status}`);
 });
 
-const COMMANDS: Readonly<
-  Record<string, (args: ReadonlyArray<string>) => Effect.Effect<unknown, PlanFailure, PlanServices>>
-> = {
-  new: createPlan,
-  show: showPlan,
-  export: exportPlan,
-  edit: editPlan,
-  status: setPlanStatus,
-  step: setStepStatus,
-  list: listPlans,
-  stats: (args) => planStats(args, { args: PLAN_LIST_ARGS, limit: PLAN_LIST_LIMIT }),
-  archive: archivePlan,
-  retire: retirePlan,
-  reopen: reopenPlan,
-  "follow-up": fileFollowUp,
-  "follow-ups": (args) => planFollowUps(args, { args: PLAN_LIST_ARGS, limit: PLAN_LIST_LIMIT }),
-  dispositions,
-  "land-check": landCheck,
-  "land-confirm": landConfirm,
-  "review-inputs": reviewInputs,
-  "round-comment": roundComment,
-  record: recordComment,
-};
+type ExitCode = (args: ReadonlyArray<string>) => Effect.Effect<number, never, PlanServices>;
 
-export const PLAN_COMMANDS: ReadonlyArray<string> = [
-  ...Object.keys(COMMANDS),
-  "base-blob",
-  "checkout-state",
-];
-
-const USAGE = `usage: docks-kit plan <${PLAN_COMMANDS.join("|")}> ...`;
+interface PlanCommand {
+  readonly flags: FlagRules;
+  readonly run: ExitCode;
+}
 
 const printFailure = (error: PlanFailure): Effect.Effect<number> =>
   printErrorLine(error.message).pipe(Effect.as(1));
 
+const exitCode =
+  (
+    run: (args: ReadonlyArray<string>) => Effect.Effect<unknown, PlanFailure, PlanServices>,
+  ): ExitCode =>
+  (args) =>
+    run(args).pipe(
+      Effect.as(0),
+      Effect.catchTags({
+        PlanRefusal: printFailure,
+        GhError: printFailure,
+        GraphqlError: printFailure,
+        GitError: printFailure,
+        FileError: printFailure,
+        SpawnError: printFailure,
+        UnknownCreateError: (error) => printErrorLine(error.message).pipe(Effect.as(3)),
+        UnknownPostError: (error) => printErrorLine(error.message).pipe(Effect.as(3)),
+      }),
+    );
+
+const COMMANDS: Readonly<Record<string, PlanCommand>> = {
+  new: { flags: NEW_FLAGS, run: exitCode(createPlan) },
+  show: { flags: SHOW_FLAGS, run: exitCode(showPlan) },
+  export: { flags: {}, run: exitCode(exportPlan) },
+  edit: { flags: EDIT_FLAGS, run: exitCode(editPlan) },
+  status: { flags: REASON_FLAGS, run: exitCode(setPlanStatus) },
+  step: { flags: {}, run: exitCode(setStepStatus) },
+  list: { flags: LIST_FLAGS, run: exitCode(listPlans) },
+  stats: { flags: STATS_FLAGS, run: exitCode(planStats) },
+  archive: { flags: PR_FLAGS, run: exitCode(archivePlan) },
+  retire: { flags: REASON_FLAGS, run: exitCode(retirePlan) },
+  reopen: { flags: PR_FLAGS, run: exitCode(reopenPlan) },
+  "follow-up": { flags: FOLLOW_UP_FLAGS, run: exitCode(fileFollowUp) },
+  "follow-ups": { flags: {}, run: exitCode(planFollowUps) },
+  dispositions: { flags: DISPOSITIONS_FLAGS, run: exitCode(dispositions) },
+  "land-check": { flags: LAND_CHECK_FLAGS, run: exitCode(landCheck) },
+  "land-confirm": { flags: LAND_CONFIRM_FLAGS, run: exitCode(landConfirm) },
+  "review-inputs": { flags: INPUTS_FLAGS, run: exitCode(reviewInputs) },
+  "round-comment": { flags: COMMENT_FLAGS, run: exitCode(roundComment) },
+  record: { flags: RECORD_FLAGS, run: exitCode(recordComment) },
+  "base-blob": {
+    flags: {},
+    run: (args) =>
+      baseBlob(args).pipe(
+        Effect.catchTag("SpawnError", (error) => printErrorLine(error.message).pipe(Effect.as(2))),
+      ),
+  },
+  "checkout-state": { flags: {}, run: checkoutState },
+};
+
+export const PLAN_COMMANDS: ReadonlyMap<string, ReadonlyArray<string>> = new Map(
+  Object.entries(COMMANDS).map(([name, command]) => [name, Object.keys(command.flags)]),
+);
+
+const USAGE = `usage: docks-kit plan <${[...PLAN_COMMANDS.keys()].join("|")}> ...`;
+
 export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<string>) {
   const [command, ...rest] = args;
-  if (command === "base-blob")
-    return yield* baseBlob(rest).pipe(
-      Effect.catchTag("SpawnError", (error) => printErrorLine(error.message).pipe(Effect.as(2))),
-    );
-  if (command === "checkout-state") return yield* checkoutState(rest);
-  const run =
-    command !== undefined && Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
-  const outcome = run === undefined ? Effect.fail(refuse(USAGE)) : run(rest);
-  return yield* outcome.pipe(
-    Effect.as(0),
-    Effect.catchTags({
-      PlanRefusal: printFailure,
-      GhError: printFailure,
-      GraphqlError: printFailure,
-      GitError: printFailure,
-      FileError: printFailure,
-      SpawnError: printFailure,
-      UnknownCreateError: (error) => printErrorLine(error.message).pipe(Effect.as(3)),
-      UnknownPostError: (error) => printErrorLine(error.message).pipe(Effect.as(3)),
-    }),
-  );
+  if (command !== undefined && Object.hasOwn(COMMANDS, command))
+    return yield* COMMANDS[command].run(rest);
+  return yield* printFailure(refuse(USAGE));
 });

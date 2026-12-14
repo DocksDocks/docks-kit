@@ -5,7 +5,7 @@
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
 
-import { runEngineNative } from "../../src/engine-native";
+import { runEngineNative, type EngineOperation } from "../../src/engine-native";
 import { HostProcess } from "../../src/engine-native/exec";
 import type { EngineServices } from "../../src/engine-native/services";
 import { engineServicesLayer } from "../../src/services";
@@ -19,18 +19,13 @@ export const engineLayer = (
   hostProcess: Layer.Layer<HostProcess> = HostProcess.layer,
 ) => Layer.mergeAll(BunServices.layer, engineServicesLayer(services), hostProcess);
 
-/** Run the engine operation `argv` with `services` and resolve with its exit code. */
+/** Run `operation` with `services` and resolve with its exit code. */
 export function runEngine(
-  argv: ReadonlyArray<string>,
+  operation: EngineOperation,
   services: EngineServices,
-  options?: {
-    readonly envGlobals?: boolean;
-    readonly hostProcess?: Layer.Layer<HostProcess>;
-  },
+  options?: { readonly hostProcess?: Layer.Layer<HostProcess> },
 ): Promise<number> {
   return Effect.runPromise(
-    runEngineNative(argv, options).pipe(
-      Effect.provide(engineLayer(services, options?.hostProcess)),
-    ),
+    runEngineNative(operation).pipe(Effect.provide(engineLayer(services, options?.hostProcess))),
   );
 }

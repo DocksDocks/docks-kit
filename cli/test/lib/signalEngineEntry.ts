@@ -1,6 +1,6 @@
 /**
  * Test entry for the listener-order signal cases: it runs the public engine
- * seam `engine.ts engine` with the arguments of the process under the public
+ * seam `engine.ts engine` for a writing sync under the public
  * runner of `main.ts` (`publicRun.ts runPublicMain`), with the live process
  * service (`HostProcess.layer`) and two test layers. With
  * `SIGNAL_ENTRY_BEFORE_ENGINE` set, it sleeps in a loop before the engine
@@ -72,9 +72,10 @@ const failingLogger = Layer.effect(
 // With SIGNAL_ENTRY_BEFORE_ENGINE set, the entry sleeps before the engine, as
 // the update nudge runs before it: the signal comes before the engine starts.
 const beforeEngine = (process.env["SIGNAL_ENTRY_BEFORE_ENGINE"] ?? "") !== "";
+const sync = engine({ command: "sync", dryRun: false, verbose: false });
 const program = beforeEngine
-  ? Effect.andThen(Effect.forever(Effect.sleep("20 millis")), engine(process.argv.slice(2)))
-  : engine(process.argv.slice(2));
+  ? Effect.andThen(Effect.forever(Effect.sleep("20 millis")), sync)
+  : sync;
 
 program.pipe(
   Effect.provideService(Clock.Clock, signallingClock),

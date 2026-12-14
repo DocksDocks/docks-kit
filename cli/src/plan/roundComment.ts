@@ -1,17 +1,19 @@
 import { Effect } from "effect";
 
-import { argumentBytes } from "./bytes";
-import { refusal, requireGit } from "./gateGit";
-import { pinRepository } from "./github";
-import { BRANCH_NAME } from "./landing";
-import { printLine } from "./output";
 import {
   parseIssueNumber,
   parseOptions,
   parseRepoTarget,
   ROUND_NUMBER,
+  valuesAt,
+  type FlagRules,
   type RepoTarget,
-} from "./records";
+} from "./args";
+import { argumentBytes } from "./bytes";
+import { refusal, requireGit } from "./gateGit";
+import { pinRepository } from "./github";
+import { BRANCH_NAME } from "./landing";
+import { printLine } from "./output";
 import {
   parseReviewComment,
   priorReview,
@@ -69,15 +71,15 @@ const USAGE = "round-comment requires an issue, --repo, --kind, --round, --input
 const CHANGED = "the inputs changed; build the round again";
 const expired = (window: number) =>
   `the checks after the authorizing read passed the publication window of ${window} ms; nothing was posted`;
-const OPTIONS: ReadonlySet<string> = new Set([
-  "--repo",
-  "--kind",
-  "--round",
-  "--inputs",
-  "--block",
-  "--response",
-  "--instructions",
-]);
+export const COMMENT_FLAGS: FlagRules = {
+  "--repo": {},
+  "--kind": {},
+  "--round": {},
+  "--inputs": {},
+  "--block": { repeatable: true },
+  "--response": {},
+  "--instructions": {},
+};
 
 const refused = (reason: string) => refusal(reason, PREFIX);
 
@@ -98,9 +100,9 @@ function commentArguments(
 ): CommentArguments {
   const [issue, ...flags] = args;
   const number = parseIssueNumber(issue);
-  const repeatable = new Set(["--block"]);
-  const { values } = parseOptions(flags, OPTIONS, repeatable);
-  const raw = parseOptions(bytes.slice(1), OPTIONS, repeatable);
+  const options = parseOptions(flags, COMMENT_FLAGS);
+  const { values } = options;
+  const raw = valuesAt(options, bytes.slice(1));
   const repo = values.get("--repo");
   const kind = values.get("--kind");
   const round = values.get("--round");

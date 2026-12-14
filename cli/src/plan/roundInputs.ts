@@ -1,18 +1,20 @@
 import { Effect } from "effect";
 
+import {
+  parseIssueNumber,
+  parseOptions,
+  parseRepoTarget,
+  ROUND_NUMBER,
+  valuesAt,
+  type FlagRules,
+  type RepoTarget,
+} from "./args";
 import { argumentBytes } from "./bytes";
 import { gatedBodyReason, planRoundReceipt } from "./dispositions";
 import { refusal, requireGit } from "./gateGit";
 import { pinRepository, type PinnedIssue } from "./github";
 import { printLine, writeOut } from "./output";
-import {
-  contractVersion,
-  parseIssueNumber,
-  parseOptions,
-  parseRepoTarget,
-  ROUND_NUMBER,
-  type RepoTarget,
-} from "./records";
+import { contractVersion } from "./records";
 import { priorReview, reviewedHead, reviewPart, type ReviewKind } from "./reviews";
 import {
   asRoundRefusal,
@@ -34,15 +36,15 @@ import { attempt, fail } from "./types";
 
 const PREFIX = "review-inputs: refused: ";
 const USAGE = "review-inputs requires an issue, --repo, --kind, and --round";
-const OPTIONS: ReadonlySet<string> = new Set([
-  "--repo",
-  "--kind",
-  "--round",
-  "--head",
-  "--base",
-  "--prev",
-  "--instructions",
-]);
+export const INPUTS_FLAGS: FlagRules = {
+  "--repo": {},
+  "--kind": {},
+  "--round": {},
+  "--head": {},
+  "--base": {},
+  "--prev": {},
+  "--instructions": {},
+};
 
 const printBytes = (line: string): Effect.Effect<void> =>
   writeOut(Buffer.from(`${line}\n`, "latin1"));
@@ -65,7 +67,8 @@ function inputsArguments(
 ): InputsArguments {
   const [issue, ...flags] = args;
   const number = parseIssueNumber(issue);
-  const { values } = parseOptions(flags, OPTIONS);
+  const options = parseOptions(flags, INPUTS_FLAGS);
+  const { values } = options;
   const repo = values.get("--repo");
   const kind = values.get("--kind");
   const round = values.get("--round");
@@ -88,7 +91,7 @@ function inputsArguments(
   const instructions =
     shown === undefined
       ? undefined
-      : { shown, bytes: parseOptions(bytes.slice(1), OPTIONS).values.get("--instructions") ?? "" };
+      : { shown, bytes: valuesAt(options, bytes.slice(1)).values.get("--instructions") ?? "" };
   return {
     number,
     target: parseRepoTarget(repo),

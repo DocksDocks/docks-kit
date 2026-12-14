@@ -18,7 +18,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 
 import { hostOs } from "../../src/engine-native/os";
 
-import { BUN_RUNTIME, cliEntry } from "./cliEntry";
+import { BUN_RUNTIME, GOLDEN_ENGINE_SOURCE, cliEntry, testEntry } from "./cliEntry";
 import {
   FIXTURES_DIR,
   REPO_DIR,
@@ -37,10 +37,10 @@ const BUN_RUNTIME_TRANSPILER_CACHE_PATH = temporaryDir("golden-bun-transpiler-")
  * reads it, and it stays a TypeScript file: one small module per spawn is
  * cheap, and bundling it would fix the spoof into the entry every child uses.
  */
-const childEntryArgs = (nativeHost: boolean): Array<string> =>
+const childEntryArgs = (entry: string, nativeHost: boolean): Array<string> =>
   nativeHost
-    ? [cliEntry()]
-    : ["--preload", join(REPO_DIR, "cli", "test", "lib", "goldenPlatform.ts"), cliEntry()];
+    ? [entry]
+    : ["--preload", join(REPO_DIR, "cli", "test", "lib", "goldenPlatform.ts"), entry];
 
 export interface EngineRun {
   readonly exitCode: number;
@@ -102,7 +102,7 @@ interface RunOpts {
   readonly maskTools?: ReadonlyArray<string>;
   /** Run against an existing HOME (sequential replay) instead of materializing the fixture. */
   readonly reuseHome?: string;
-  /** Extra env for the child (e.g. DOCKS_KIT_VERBOSE). */
+  /** Extra env for the child (e.g. OMP_PROFILE). */
   readonly env?: Record<string, string>;
   /** Exercise the recording host instead of the Linux-canonical golden preload. */
   readonly nativeHost?: boolean;
@@ -112,8 +112,8 @@ interface RunOpts {
   readonly seed?: SeededTree;
 }
 
-function childArgv(args: ReadonlyArray<string>, opts: RunOpts): Array<string> {
-  return [...childEntryArgs(opts.nativeHost === true), ...args];
+function childArgv(entry: string, args: ReadonlyArray<string>, opts: RunOpts): Array<string> {
+  return [...childEntryArgs(entry, opts.nativeHost === true), ...args];
 }
 
 /**
@@ -162,12 +162,12 @@ function runEnv(
     // HOME and pollute the tree diff.
     BUN_INSTALL_CACHE_DIR,
     BUN_RUNTIME_TRANSPILER_CACHE_PATH,
-    // env is constructed from scratch (no process.env spread), so engine
-    // globals like DRY_RUN can never leak in from the invoking shell.
+    // No process.env spread: nothing leaks in from the invoking shell.
     ...opts.env,
   };
 }
 
+/** Run the `goldenEngineEntry.ts` operation `args`: no CLI parse, no sync nudge. */
 export function runEngine(
   args: ReadonlyArray<string>,
   fixture: string,
@@ -180,7 +180,7 @@ export function runEngine(
   const argvLog = join(home, ".golden-argv.log");
   writeFileSync(argvLog, "");
 
-  const argv = childArgv(args, opts);
+  const argv = childArgv(testEntry(GOLDEN_ENGINE_SOURCE), args, opts);
   const command = [BUN_RUNTIME, ...argv].join(" ");
   const mergedOutputPath = join(home, ".golden-merged-output");
   const mergedOutputFd = openSync(mergedOutputPath, "w");
@@ -188,10 +188,7 @@ export function runEngine(
   try {
     result = spawnSync(BUN_RUNTIME, argv, {
       cwd: opts.cwd ?? REPO_DIR,
-      env: {
-        ...runEnv(home, stubDir, argvLog, opts),
-        DOCKS_KIT_ENGINE: "native-raw",
-      },
+      env: runEnv(home, stubDir, argvLog, opts),
       stdio: ["ignore", mergedOutputFd, mergedOutputFd],
       encoding: "utf8",
       timeout: 120_000,
@@ -225,14 +222,11 @@ export function runEngineSplit(
   const home = materializeHome("native", fixture, opts.reuseHome);
   const argvLog = join(home, ".golden-argv.log");
   writeFileSync(argvLog, "");
-  const argv = childArgv(args, opts);
+  const argv = childArgv(testEntry(GOLDEN_ENGINE_SOURCE), args, opts);
   const command = [BUN_RUNTIME, ...argv].join(" ");
   const result = spawnSync(BUN_RUNTIME, argv, {
     cwd: opts.cwd ?? REPO_DIR,
-    env: {
-      ...runEnv(home, stubDir, argvLog, opts),
-      DOCKS_KIT_ENGINE: "native-raw",
-    },
+    env: runEnv(home, stubDir, argvLog, opts),
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
     timeout: 120_000,
@@ -246,8 +240,8 @@ export function runEngineSplit(
 }
 
 /**
- * Run the PUBLIC CLI (effect/cli path — no DOCKS_KIT_ENGINE bypass) with
- * split channels. Exercises real flag parsing and command wiring.
+ * Run the PUBLIC CLI with split channels. Exercises real flag parsing and
+ * command wiring.
  */
 export function runPublicCli(
   args: ReadonlyArray<string>,
@@ -259,7 +253,7 @@ export function runPublicCli(
   const home = materializeHome("cli", fixture, opts.reuseHome);
   const argvLog = join(home, ".golden-argv.log");
   writeFileSync(argvLog, "");
-  const argv = childArgv(args, opts);
+  const argv = childArgv(cliEntry(), args, opts);
   const command = [BUN_RUNTIME, ...argv].join(" ");
   const result = spawnSync(BUN_RUNTIME, argv, {
     cwd: opts.cwd ?? REPO_DIR,
