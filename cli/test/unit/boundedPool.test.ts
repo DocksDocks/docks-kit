@@ -1,7 +1,7 @@
 import { Cause, Deferred, Effect, Exit, Fiber, Scheduler } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { runBounded, type SyncTask } from "../../src/engine-native";
+import { runBounded, type PoolTask } from "../../src/engine-native/boundedPool";
 
 /**
  * A task that records its start, waits for its gate, and then fails with
@@ -12,7 +12,7 @@ function gatedFailure<E>(reason: E) {
   return Effect.gen(function* () {
     const gate = yield* Deferred.make<void>();
     const start = yield* Deferred.make<void>();
-    const task: SyncTask<never, E> = Deferred.succeed(start, undefined).pipe(
+    const task: PoolTask<never, E> = Deferred.succeed(start, undefined).pipe(
       Effect.andThen(Deferred.await(gate)),
       Effect.andThen(Effect.fail(reason)),
     );
@@ -186,18 +186,18 @@ describe("runBounded", () => {
           const starts = { zero: yield* Deferred.make<void>(), one: yield* Deferred.make<void>() };
           const oneEnded = yield* Deferred.make<void>();
           const events: Array<string> = [];
-          const task0: SyncTask<string, Error> = Effect.gen(function* () {
+          const task0: PoolTask<string, Error> = Effect.gen(function* () {
             yield* Deferred.succeed(starts.zero, undefined);
             yield* Deferred.await(gates.zero);
             events.push("task 0 ended");
             return zero === "fails" ? yield* Effect.fail(zeroFailure) : "task 0 result";
           }).pipe(Effect.onInterrupt(() => Effect.sync(() => events.push("task 0 interrupted"))));
-          const task1: SyncTask<string, Error> = Effect.gen(function* () {
+          const task1: PoolTask<string, Error> = Effect.gen(function* () {
             yield* Deferred.succeed(starts.one, undefined);
             yield* Deferred.await(gates.one);
             return yield* Effect.fail(oneFailure);
           }).pipe(Effect.ensuring(Deferred.succeed(oneEnded, undefined)));
-          const task2: SyncTask<string, Error> = Effect.sync(() => {
+          const task2: PoolTask<string, Error> = Effect.sync(() => {
             events.push("task 2 started");
             return "task 2 result";
           });
@@ -228,18 +228,18 @@ describe("runBounded", () => {
         const starts = { zero: yield* Deferred.make<void>(), one: yield* Deferred.make<void>() };
         const zeroEnded = yield* Deferred.make<void>();
         const events: Array<string> = [];
-        const task0: SyncTask<string> = Deferred.succeed(starts.zero, undefined).pipe(
+        const task0: PoolTask<string> = Deferred.succeed(starts.zero, undefined).pipe(
           Effect.andThen(Deferred.await(gates.zero)),
           Effect.andThen(Effect.die(defect)),
           Effect.ensuring(Deferred.succeed(zeroEnded, undefined)),
         );
-        const task1: SyncTask<string> = Deferred.succeed(starts.one, undefined).pipe(
+        const task1: PoolTask<string> = Deferred.succeed(starts.one, undefined).pipe(
           Effect.andThen(Deferred.await(gates.one)),
           Effect.andThen(Effect.sync(() => events.push("task 1 ended"))),
           Effect.as("task 1 result"),
           Effect.onInterrupt(() => Effect.sync(() => events.push("task 1 interrupted"))),
         );
-        const task2: SyncTask<string> = Effect.sync(() => {
+        const task2: PoolTask<string> = Effect.sync(() => {
           events.push("task 2 started");
           return "task 2 result";
         });
@@ -269,12 +269,12 @@ describe("runBounded", () => {
       Effect.gen(function* () {
         const starts = { zero: yield* Deferred.make<void>(), one: yield* Deferred.make<void>() };
         const events: Array<string> = [];
-        const waiting = (name: string, start: Deferred.Deferred<void>): SyncTask<string> =>
+        const waiting = (name: string, start: Deferred.Deferred<void>): PoolTask<string> =>
           Deferred.succeed(start, undefined).pipe(
             Effect.andThen(Effect.never),
             Effect.onInterrupt(() => Effect.sync(() => events.push(`${name} interrupted`))),
           );
-        const task2: SyncTask<string> = Effect.sync(() => {
+        const task2: PoolTask<string> = Effect.sync(() => {
           events.push("task 2 started");
           return "task 2 result";
         });
@@ -319,7 +319,7 @@ describe("runBounded", () => {
             pad = pad.pipe(Effect.andThen(Effect.void));
           // An odd padding adds one operation that is not an inline continuation.
           if (padding % 2 === 1) pad = pad.pipe(Effect.andThen(Effect.suspend(() => Effect.void)));
-          const task0: SyncTask<string, string> = Deferred.succeed(starts.zero, undefined).pipe(
+          const task0: PoolTask<string, string> = Deferred.succeed(starts.zero, undefined).pipe(
             Effect.andThen(Deferred.await(gates.zero)),
             Effect.andThen(pad),
             Effect.andThen(
@@ -330,11 +330,11 @@ describe("runBounded", () => {
               }),
             ),
           );
-          const task1: SyncTask<string, string> = Deferred.succeed(starts.one, undefined).pipe(
+          const task1: PoolTask<string, string> = Deferred.succeed(starts.one, undefined).pipe(
             Effect.andThen(Deferred.await(gates.one)),
             Effect.as("task 1 result"),
           );
-          const task2: SyncTask<string, string> = Effect.sync(() => {
+          const task2: PoolTask<string, string> = Effect.sync(() => {
             queuedStarted = true;
             return "task 2 result";
           });

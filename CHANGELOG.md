@@ -4,6 +4,8 @@
 
 ### Changed
 
+- `docks-kit skill guard` prints `score: N/16 (docks rubric; aim 14+)`. The line no longer points to a `scoring.json`
+  file, which does not exist.
 - The `docks-kit` npm package holds only the bundle `cli/dist/docks-kit.js`, `README.md`, `LICENSE`, and
   `THIRD_PARTY_NOTICES.md`. It no longer ships the TypeScript source, the `cli/docs` files, the checkout launchers, or
   `AGENTS.md`, and it declares no dependency: `bun add -g docks-kit` installs one package. The bundle already holds

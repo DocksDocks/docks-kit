@@ -96,12 +96,7 @@ const LENGTHS: ReadonlyArray<LengthRow> = [
     name: "folded-blank",
     description: [
       "description: >",
-      ...indent([
-        text(101),
-        ...Array<Array<string>>(9)
-          .fill(["", word(101)])
-          .flat(),
-      ]),
+      ...indent([text(101), ...Array.from({ length: 9 }, () => ["", word(101)]).flat()]),
     ],
     length: 1020,
     points: 5,

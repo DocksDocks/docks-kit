@@ -189,7 +189,7 @@ function plainScalar(head: string, rest: ReadonlyArray<string>): Omit<Descriptio
 
 function readDescription(lines: ReadonlyArray<string>): Description {
   const frontmatter = frontmatterLines(lines);
-  const at = frontmatter.findIndex((line) => /^description:/.test(line));
+  const at = frontmatter.findIndex((line) => line.startsWith("description:"));
   const line = frontmatter[at];
   if (line === undefined) return { value: "", comment: false, node: false };
   const head = line.slice("description:".length).trim();
@@ -220,7 +220,7 @@ export function frontFindings(
 
   const folder = basename(dir);
   const name =
-    (lines.find((line) => /^name:/.test(line)) ?? "")
+    (lines.find((line) => line.startsWith("name:")) ?? "")
       .replace(/^name:\s*/, "")
       .replace(/^["']|["']$/g, "") || folder;
   const nameLength = [...name].length;
@@ -306,8 +306,7 @@ export function slopFindings(lines: ReadonlyArray<string>): Array<Finding> {
     : [];
 }
 
-export const scoreLine = (score: number): string =>
-  `  score: ${score}/16 (docks rubric; per-file floor set by the project's scoring.json; aim 14+)`;
+export const scoreLine = (score: number): string => `  score: ${score}/16 (docks rubric; aim 14+)`;
 
 export const walkSkillFiles = Effect.fn("skills.walkSkillFiles")(function* (root: string) {
   const files = yield* SkillFiles;

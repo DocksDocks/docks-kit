@@ -1323,7 +1323,7 @@ export function fixPlan({ findings, judgments, known, applied = [] }) {
       pull(after);
     }
   };
-  for (const id of [...wanted.keys()]) pull(id);
+  for (const id of Array.from(wanted.keys())) pull(id);
   const fixes = [];
   const placed = new Set(applied.filter((id) => !wanted.has(id)));
   const remaining = known.filter((item) => wanted.has(item.id));
@@ -3759,8 +3759,11 @@ function isUnder(folder, target) {
 function scopeRules(
   runDir,
   round,
-  { pluginRoots, agentFiles, skillRoots, heldSkills, changedFiles, bundled, probe, urlCache = null },
+  { pluginRoots, agentFiles, skillRoots, heldSkills, changedFiles, bundled, probe, urlCache = null, walkBudget },
 ) {
+  if (!Number.isSafeInteger(walkBudget) || walkBudget < 0) {
+    throw new Error(`readScope: walkBudget must be a safe non-negative integer, not ${walkBudget}`);
+  }
   const armDir = path.dirname(runDir);
   const caseDir = path.dirname(armDir);
   const [caseId, arm, run] = [caseDir, armDir, runDir].map((dir) => path.basename(dir));
@@ -3793,7 +3796,7 @@ function scopeRules(
     // The link walk of each searched folder in this call, and its entry budget (see searchLeavesScope), and the allowed
     // roots after the file system follows their links (see realRoots).
     linkWalks: new Map(),
-    walkBudget: { left: MAX_WALK_ENTRIES },
+    walkBudget: { left: walkBudget },
     realRoots: undefined,
     probe,
     urlCache,
@@ -5108,6 +5111,7 @@ export function readScope(
     probe = cachedProbe(cwd),
     bundled = false,
     urlCache = null,
+    walkBudget = MAX_WALK_ENTRIES,
   },
 ) {
   const rules = scopeRules(path.resolve(runDir), round, {
@@ -5119,6 +5123,7 @@ export function readScope(
     bundled,
     probe,
     urlCache,
+    walkBudget,
   });
   const outside = new Set();
   const missing = new Set();

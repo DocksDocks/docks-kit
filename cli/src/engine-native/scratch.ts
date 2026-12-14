@@ -6,6 +6,7 @@ import type { PlatformError } from "effect/PlatformError";
 import { errorMessage } from "./errorText";
 import { p } from "./exec";
 import { nodeError } from "./fileText";
+import { rawPlatform } from "./os";
 
 export const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -154,7 +155,7 @@ export const removeTemporaryPath = Effect.fnUntraced(function* (
   const refuse = (reason: string): RemovalOutcome => ({ kind: "refused", path: operand, reason });
   const fs = yield* FileSystem.FileSystem;
 
-  const trailing = process.platform === "win32" ? /[\\/]+$/ : /\/+$/;
+  const trailing = rawPlatform() === "win32" ? /[\\/]+$/ : /\/+$/;
   const entry = operand.replace(trailing, "") || operand;
   const linked = yield* fs.lstat(entry).pipe(
     Effect.map((info) => info.type === "SymbolicLink"),

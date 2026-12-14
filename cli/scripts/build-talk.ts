@@ -8,7 +8,7 @@
 // license text of each source that it holds code of. --check builds into a
 // private temporary folder and compares the bytes with the existing file.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   mkdirSync,
@@ -58,6 +58,9 @@ const SCOPE_PREFIX = "@";
 const WINDOWS_DRIVE = /^[A-Za-z]:$/;
 
 const COMMENT_END = "*/";
+
+const BUILD_ID_NAME = "__TALK_BUILD_ID__";
+const BUILD_ID_LENGTH = 16;
 
 // The host-import rules check the emitted code, so they also see an import
 // that a dependency adds. Bun reports the static forms. lexCode() finds the
@@ -530,6 +533,7 @@ export async function buildTalk({
     );
   }
   const code = await artifact.text();
+  const buildId = createHash("sha256").update(code).digest("hex").slice(0, BUILD_ID_LENGTH);
   const problems = hostImportProblems(code);
   if (problems.length > 0) throw new HostImportError(problems);
 
@@ -541,7 +545,7 @@ export async function buildTalk({
       text: readPackageLicense(found, TALK_FILE),
     })),
   ]);
-  const bundle = `${GENERATED_HEADER}\n${banner}${code}`;
+  const bundle = `${GENERATED_HEADER}\n${banner}var ${BUILD_ID_NAME}=${JSON.stringify(buildId)};\n${code}`;
   mkdirSync(outDir, { recursive: true });
   const path = join(outDir, TALK_FILE);
   writeReplacing(path, bundle);

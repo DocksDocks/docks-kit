@@ -20,9 +20,8 @@ import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const BACKSTOP_SCRIPT = fileURLToPath(new URL("../lib/ompTriggerBackstop.ts", import.meta.url));
 /**
- * The rewritten rules pass in about 3 s and the old rules fail in about 20 s
- * on a developer machine, and the backstop alone took 18 s on 4 of its cores;
- * the rest is room for a slow runner.
+ * A hang guard only: the checks time processor time, so load makes the run
+ * longer but does not fail a check. The run takes about 6 s on 20 cores.
  */
 const BACKSTOP_TIMEOUT_MS = 2 * SPAWN_TIMEOUT_MS;
 /** Time left after the script's own timeout to report its output. */

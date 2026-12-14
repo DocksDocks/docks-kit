@@ -1,7 +1,7 @@
 import { Cause, Effect, Exit } from "effect";
 
-export type SyncConcurrency = 1 | 2 | 3;
-export type SyncTask<A, E = never, R = never> = Effect.Effect<A, E, R>;
+type PoolConcurrency = 1 | 2 | 3;
+export type PoolTask<A, E = never, R = never> = Effect.Effect<A, E, R>;
 
 type PoolState<E> =
   | { readonly kind: "accepting"; nextIndex: number }
@@ -18,11 +18,11 @@ function drainAfterFailure<E>(
 }
 
 export const runBounded = <A, E, R>(
-  tasks: ReadonlyArray<SyncTask<A, E, R>>,
-  concurrency: SyncConcurrency,
+  tasks: ReadonlyArray<PoolTask<A, E, R>>,
+  concurrency: PoolConcurrency,
 ): Effect.Effect<Array<A>, E, R> =>
   Effect.suspend(() => {
-    const results = new Array<A>(tasks.length);
+    const results = Array.from<A>({ length: tasks.length });
     const pool: { state: PoolState<E> } = { state: { kind: "accepting", nextIndex: 0 } };
     const worker = Effect.gen(function* () {
       while (pool.state.kind === "accepting" && pool.state.nextIndex < tasks.length) {

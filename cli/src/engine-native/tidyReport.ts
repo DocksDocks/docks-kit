@@ -5,8 +5,9 @@ import { Cause, Effect, FileSystem, Option, Schema } from "effect";
 import { errorMessage } from "./errorText";
 import { nodeError, readTextKeepingBom } from "./fileText";
 import { parseJson } from "./jq";
+import { rawPlatform } from "./os";
 import { isSameOrInside } from "./scratch";
-import { runBounded } from "./syncConcurrency";
+import { runBounded } from "./boundedPool";
 import {
   agentRoots,
   causeMessage,
@@ -140,7 +141,7 @@ const memorySection = Effect.fnUntraced(function* (
   host: TidyHost,
 ) {
   const lines: Array<string> = [];
-  if (process.platform === "linux") {
+  if (rawPlatform() === "linux") {
     const fs = yield* FileSystem.FileSystem;
     const meminfo = yield* fs.readFileString("/proc/meminfo").pipe(
       Effect.mapError((error) => {
@@ -282,7 +283,7 @@ const processSection = Effect.fnUntraced(function* (
   }
   if (selected.length === 0) return [];
   const ports =
-    process.platform === "linux" ? yield* listeningPorts(host) : new Map<number, Set<string>>();
+    rawPlatform() === "linux" ? yield* listeningPorts(host) : new Map<number, Set<string>>();
   return [
     ...selected.map((row) => {
       const listening = [...(ports.get(row.pid) ?? [])];
@@ -324,7 +325,7 @@ const dockerSection = Effect.fnUntraced(function* (host: TidyHost, docker: Docke
 });
 
 const trashSection = Effect.fnUntraced(function* (home: string, host: TidyHost) {
-  if (process.platform === "darwin") return yield* sizeLines([{ path: ".Trash" }], home, host);
+  if (rawPlatform() === "darwin") return yield* sizeLines([{ path: ".Trash" }], home, host);
   const files = join(home, ".local", "share", "Trash", "files");
   const lines = yield* sizeLines([{ path: files }], home, host);
   if (lines.length === 0) return [];
@@ -439,7 +440,7 @@ const scheduledSection = Effect.fnUntraced(function* (home: string, host: TidyHo
     if (entries > 0) lines.push(`crontab: ${entries} entries`);
   }
   const units =
-    process.platform === "darwin"
+    rawPlatform() === "darwin"
       ? yield* recentNames(join(home, "Library", "LaunchAgents"), now, (name) =>
           name.endsWith(".plist"),
         )
@@ -447,7 +448,7 @@ const scheduledSection = Effect.fnUntraced(function* (home: string, host: TidyHo
           /\.(service|timer|path)$/.test(name),
         );
   if (units.length > 0) {
-    const label = process.platform === "darwin" ? "launch agents" : "systemd user units";
+    const label = rawPlatform() === "darwin" ? "launch agents" : "systemd user units";
     lines.push(`${label} changed in the last 30 days: ${units.join(", ")}`);
   }
   return lines;
@@ -508,7 +509,7 @@ export const buildTidyReport = Effect.fn("buildTidyReport")(function* (
   host: TidyHost,
   docker: DockerAccess,
 ): Effect.fn.Return<ReadonlyArray<TidyReportSection>, never, FileSystem.FileSystem> {
-  if (process.platform === "win32") {
+  if (rawPlatform() === "win32") {
     return [{ title: "Report", lines: ["docks-kit tidy --report supports Linux and macOS"] }];
   }
   const now = host.now();

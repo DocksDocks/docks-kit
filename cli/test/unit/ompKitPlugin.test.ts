@@ -18,9 +18,9 @@ import type { Ctx } from "../../src/engine-native";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
 import { p } from "../../src/engine-native/exec";
 import { makeLogger } from "../../src/engine-native/logger";
-import { kitPluginDir, syncKitPlugin } from "../../src/engine-native/ompKitPlugin";
+import { KIT_PLUGIN_NAME, kitPluginDir, syncKitPlugin } from "../../src/engine-native/ompKitPlugin";
 import { makePlatform, type EngineServices } from "../../src/engine-native/services";
-import { GENERATED_PACKAGE_VERSION } from "../../src/generated/sotPayload";
+import { KIT_VERSION } from "../../src/kitVersion";
 import { kitHome } from "../../src/kitHome";
 
 const KIT_HOME = await Effect.runPromise(kitHome().pipe(Effect.provide(BunServices.layer)));
@@ -81,8 +81,8 @@ describe("omp kit plugin files", () => {
       version: string;
       omp: { extensions: Array<string> };
     };
-    expect(manifest.name).toBe("docks-kit-omp");
-    expect(manifest.version).toBe(GENERATED_PACKAGE_VERSION);
+    expect(manifest.name).toBe(KIT_PLUGIN_NAME);
+    expect(manifest.version).toBe(KIT_VERSION);
     expect(manifest.omp.extensions).toEqual([
       "./extensions/hygiene.ts",
       "./extensions/tool-name-guard.ts",
@@ -204,7 +204,7 @@ describe("omp kit plugin files", () => {
     await syncPluginFiles(ctx);
 
     expect(stderr.join("")).toContain(
-      `omp kit plugin files synced (docks-kit-omp 0.0.1 -> ${GENERATED_PACKAGE_VERSION})`,
+      `omp kit plugin files synced (docks-kit-omp 0.0.1 -> ${KIT_VERSION})`,
     );
   });
 

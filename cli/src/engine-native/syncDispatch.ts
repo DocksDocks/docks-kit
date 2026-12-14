@@ -5,6 +5,7 @@ import { Cause, Clock, Effect, FileSystem, Schema, type Scope } from "effect";
 import { EngineContext, type Ctx } from "./engineCtx";
 import { errorMessage } from "./errorText";
 import { compareCodepoints } from "./jq";
+import type { OmpPaths } from "./ompPaths";
 import {
   KIT_LOCK_POLL_MS,
   preparePrivateLockDirectory,
@@ -12,13 +13,7 @@ import {
   tryAcquireKitLock,
   type KitLock,
 } from "./kitLock";
-import {
-  ompNextSteps,
-  ompSummary,
-  ompSync,
-  ompWriteFolders,
-  type OmpWriteFolders,
-} from "./ompSync";
+import { ompNextSteps, ompSummary, ompSync, ompWriteFolders } from "./ompSync";
 import { parseArgs } from "./parseArgs";
 import { folderSyncLockPath, syncLockPath } from "./scratch";
 
@@ -197,11 +192,11 @@ const lockedSync = Effect.fn("lockedSync")(function* (ctx: Ctx) {
   const waitMs = yield* lockWaitMs;
   yield* homeLock(ctx.home, waitMs, SYNC_HOME_POLL);
   const omp = yield* ompWriteFolders();
-  yield* folderLocks([omp.paths.agentDir, omp.paths.dataRoot], waitMs, SYNC_FOLDER_POLL);
+  yield* folderLocks([omp.agentDir, omp.dataRoot], waitMs, SYNC_FOLDER_POLL);
   return yield* runPipeline(omp);
 });
 
-const runPipeline = Effect.fn("runPipeline")(function* (omp: OmpWriteFolders) {
+const runPipeline = Effect.fn("runPipeline")(function* (omp: OmpPaths) {
   const ctx = yield* EngineContext;
   const { echo, withTerminal } = ctx.services.logger;
 

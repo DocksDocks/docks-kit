@@ -4,7 +4,6 @@ import type { ToolId } from "./deps";
 import type { Ctx } from "./index";
 import { compareCodepoints, isObject, parseJson } from "./jq";
 import { payloadText } from "../payload";
-import { hostOs } from "./os";
 import { readCache, writeCache } from "./kitDb";
 import type { FetchLike, JsonObject } from "./sharedTypes";
 
@@ -72,11 +71,7 @@ function row(cells: [string, string, string, string, string, string]): string {
 export const report = Effect.fn("report")(function* (ctx: Ctx) {
   const { echo } = ctx.services.logger;
   yield* echo(row(["TOOL", "KIND", "INSTALLED", "FLOOR", "VERIFIED", "STATUS"]));
-  const pn = ctx.services.platform.name();
-  const platformOs = hostOs(pn).toolchainOs;
   for (const tool of Object.keys(manifest()).sort(compareCodepoints)) {
-    const os = field(tool, "os");
-    if (os !== "" && platformOs !== "" && os !== platformOs) continue;
     const kind = field(tool, "kind");
     const floor = field(tool, "floor");
     const verified = field(tool, "verified");
