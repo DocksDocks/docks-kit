@@ -31,12 +31,10 @@ import type {
 import contextTreeNudge from "../../SoT/.omp/plugin/extensions/context-tree-nudge.ts";
 import hygiene from "../../SoT/.omp/plugin/extensions/hygiene.ts";
 import reviewTelemetry from "../../SoT/.omp/plugin/extensions/review-telemetry.ts";
-import toolNameGuard from "../../SoT/.omp/plugin/extensions/tool-name-guard.ts";
 import type { Holds, Same } from "./typeEquality.ts";
 
 export const factories: ReadonlyArray<ExtensionFactory> = [
   hygiene,
-  toolNameGuard,
   contextTreeNudge,
   reviewTelemetry,
 ];
@@ -61,15 +59,13 @@ export type ConsumedEventFields = [
   Holds<Same<Member<ToolResultEvent, "write">, WriteToolResultEvent>>,
   Holds<Same<BashToolResultEvent["toolName"], "bash">>,
   Holds<Same<WriteToolResultEvent["toolName"], "write">>,
-  // tool-name-guard.ts and hygiene.ts: the bash call.
+  // hygiene.ts: the bash call.
   Holds<Same<BashToolCallEvent["toolName"], "bash">>,
   Holds<Same<BashToolCallEvent["toolCallId"], string>>,
   Holds<Same<BashToolCallEvent["input"]["command"], string>>,
   Holds<Same<BashToolCallEvent["input"]["name"], string | undefined>>,
   // The bash call has no folder input, so each command starts in the session folder.
   Holds<Same<"cwd" extends keyof BashToolCallEvent["input"] ? true : false, false>>,
-  // tool-name-guard.ts: the active tools.
-  Holds<Same<ExtensionAPI["getActiveTools"], () => string[]>>,
   // hygiene.ts: the bash result, its output text, and its error flag.
   Holds<Same<ToolResultEvent["toolCallId"], string>>,
   Holds<Same<ToolResultEvent["input"], Record<string, unknown>>>,

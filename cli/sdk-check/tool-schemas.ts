@@ -4,21 +4,19 @@
  * output of its `parameters`. `cli/scripts/sdk-check.ts` compares this output with
  * `hygiene-tools.json`, so a change of a tool name, label, description, or wire schema fails.
  *
- * The fake `pi` holds the same schema builders that the omp extension loader gives an extension:
- * `zod` from `@oh-my-pi/omptype/zod` and `typebox` from the legacy TypeBox shim.
+ * The fake `pi` holds the same `arktype` schema builder, from `@oh-my-pi/omptype`, that the omp
+ * extension loader gives an extension.
  */
 import { resolve } from "node:path";
-import * as zod from "@oh-my-pi/omptype/zod";
+import { type } from "@oh-my-pi/omptype";
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema/wire";
 import type { ToolDefinition } from "@oh-my-pi/pi-coding-agent";
-import * as typebox from "@oh-my-pi/pi-coding-agent/extensibility/legacy-typebox";
 
 const HYGIENE = resolve(import.meta.dirname, "../../SoT/.omp/plugin/extensions/hygiene.ts");
 
 /** The parts of the omp extension API that the hygiene factory uses at load time. */
 interface FakePi {
-  readonly zod: typeof zod;
-  readonly typebox: typeof typebox;
+  readonly arktype: typeof type;
   on(event: string, handler: unknown): void;
   registerTool(tool: ToolDefinition): void;
 }
@@ -35,8 +33,7 @@ if (!isFactory(extension.default)) throw new Error(`${HYGIENE} has no default fa
 
 const tools: Array<ToolDefinition> = [];
 await extension.default({
-  zod,
-  typebox,
+  arktype: type,
   on: () => {},
   registerTool: (tool) => tools.push(tool),
 });

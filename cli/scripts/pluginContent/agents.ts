@@ -12,11 +12,10 @@ import {
 } from "../../src/skills/rubric.ts";
 
 /**
- * The agent checks of the DocksDocks/docks gate, ported to the kit plugin: the
- * agent file gate of `scripts/ci.mjs gateAgentFiles`, `scripts/agents/guard.mjs`,
- * and `scripts/agents/score.mjs` with the per-file floor. Each check takes a
- * repository root and returns one message per problem; a message names the
- * file relative to the root.
+ * The agent checks of the kit plugin: the agent file gate, the guard, and the
+ * score with the per-file floor. Each check takes a repository root and
+ * returns one message per problem; a message names the file relative to the
+ * root.
  */
 
 const MAX_BODY_LINES = 500;

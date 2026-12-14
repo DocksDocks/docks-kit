@@ -38,7 +38,7 @@ trigger rules apply to eval too.
 | A `$` or a backtick anywhere after `git push` in the same command | deny |
 | `git clean`, `git reset --hard`, another `git push` | run |
 | `git rm -- <path>`, `git worktree remove -- <path>`, `gio trash` | run |
-| `docks-kit scratch remove <path>` | run; the command removes only a path inside the scratch root, the system temporary directory, or `/var/tmp` |
+| `docks-kit scratch remove <path>` | run; the command removes only a path inside the scratch root, the system temporary directory, `/tmp`, or `/var/tmp` (on Windows, only the first two) |
 | `trash <path>` (macOS) | allow |
 
 A `$` or a backtick hides the ref until the shell expands it, so a matcher
@@ -165,20 +165,6 @@ After each condition change, run
 `bunx vitest run cli/test/unit/ompTriggerRules.test.ts cli/test/unit/ompTriggerBackstop.test.ts`.
 The first file runs the shape guard, and the second runs the Bun backstop. A
 new condition shape needs a new input family in the backstop.
-
-## tool-name-guard and named bash calls
-
-The `tool-name-guard` extension of the kit plugin refuses a bash call with a
-non-blank `name` when a command word is a checked tool name: an active tool
-of the session other than `bash`, `todo`, `yield`, `ask`, `grep`, and
-`web_search`, or one of `resolve`, `reject`, `propose`, and `report_issue`,
-also when the session does not list it. It reads a named line only as simple
-commands of literal words, so it also refuses other shell syntax. It refuses
-`$`, a backslash, a backtick, `(`, braces, `#`, the word `case`, `<<`, and
-numbered redirection even inside quotes. It refuses `!` outside quotes and in
-double quotes. It refuses globs, `~`, and other redirections outside quotes.
-Start such a service from a script
-file, and name the script in the bash call.
 
 ## Matching rules
 

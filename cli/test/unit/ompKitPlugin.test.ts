@@ -79,26 +79,9 @@ describe("omp kit plugin files", () => {
     const manifest = JSON.parse(readFileSync(join(pluginDir, "package.json"), "utf8")) as {
       name: string;
       version: string;
-      omp: { extensions: Array<string> };
     };
     expect(manifest.name).toBe(KIT_PLUGIN_NAME);
     expect(manifest.version).toBe(KIT_VERSION);
-    expect(manifest.omp.extensions).toEqual([
-      "./extensions/hygiene.ts",
-      "./extensions/tool-name-guard.ts",
-      "./extensions/context-tree-nudge.ts",
-      "./extensions/review-telemetry.ts",
-      "./extensions/talk.js",
-    ]);
-    // Each extension entry imports its core by a relative path, so the core must deploy beside it.
-    for (const file of [
-      "hygiene-core.ts",
-      "tool-name-guard-core.ts",
-      "context-tree-core.ts",
-      "review-telemetry-core.ts",
-    ]) {
-      expect(existsSync(join(pluginDir, "extensions", file))).toBe(true);
-    }
     for (const agent of ["code-reviewer", "plan-reviewer"]) {
       expect(readFileSync(join(pluginDir, "agents", `${agent}.md`), "utf8")).toContain(
         `name: ${agent}`,

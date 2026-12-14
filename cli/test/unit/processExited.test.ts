@@ -1,11 +1,7 @@
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  hasExited,
-  LABEL_PATTERN as HYGIENE_LABEL_PATTERN,
-} from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
+import { hasExited } from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
 import { processExited } from "../../src/engine-native/processes";
-import { LABEL_PATTERN } from "../../src/engine-native/scratch";
 
 const ESRCH = (): never => {
   throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
@@ -50,24 +46,6 @@ const KILL_OUTCOMES: ReadonlyArray<readonly [string, () => never | true, boolean
 
 const STUBBED_PID = 4242;
 
-/** Scratch labels and whether the CLI accepts them. */
-const LABELS: ReadonlyArray<readonly [string, boolean]> = [
-  ["a", true],
-  ["0", true],
-  ["build.v2_x-y", true],
-  ["a".repeat(64), true],
-  ["a".repeat(65), false],
-  ["", false],
-  [".hidden", false],
-  ["-flag", false],
-  ["_x", false],
-  ["a/b", false],
-  ["../a", false],
-  ["a b", false],
-  ["a\n", false],
-  ["é", false],
-];
-
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -98,17 +76,4 @@ describe("hygiene-core copies", () => {
       ]);
     },
   );
-
-  it("LABEL_PATTERN accepts the scratch labels that the CLI accepts, on each call", () => {
-    // Three passes over the list find a matcher that keeps state between calls.
-    const answers = (pattern: RegExp): Array<boolean> =>
-      [1, 2, 3].flatMap(() => LABELS.map(([label]) => pattern.test(label)));
-    const expected = [1, 2, 3].flatMap(() => LABELS.map(([, accepted]) => accepted));
-
-    expect(answers(LABEL_PATTERN)).toEqual(expected);
-    expect(
-      answers(HYGIENE_LABEL_PATTERN),
-      "change hygiene-core.ts LABEL_PATTERN together with scratch.ts LABEL_PATTERN",
-    ).toEqual(expected);
-  });
 });

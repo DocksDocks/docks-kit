@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import config from "../../../src/skills/config.json" with { type: "json" };
 import { checkExtensions } from "../../../scripts/pluginContent/extensions.ts";
@@ -20,6 +21,13 @@ afterEach(() => {
 });
 
 const GOOD = "export default function extension(): void {}\n";
+
+function liveExtensions(): ReadonlyArray<string> {
+  const manifest = JSON.parse(
+    readFileSync(join(REPO_ROOT, config.pluginDir, "package.json"), "utf8"),
+  ) as { readonly omp: { readonly extensions: ReadonlyArray<string> } };
+  return manifest.omp.extensions;
+}
 
 /** A temporary repository root with a plugin that has `files` and `extensions`. */
 function pluginFixture(files: Readonly<Record<string, string>>, extensions: unknown): string {
@@ -52,10 +60,27 @@ describe("kit plugin extensions", () => {
   });
 
   it("lists the generated talk bundle in the live manifest", () => {
-    const manifest = JSON.parse(
-      readFileSync(join(REPO_ROOT, config.pluginDir, "package.json"), "utf8"),
-    ) as { readonly omp: { readonly extensions: ReadonlyArray<string> } };
-    expect(manifest.omp.extensions).toContain("./extensions/talk.js");
+    expect(liveExtensions()).toContain("./extensions/talk.js");
+  });
+
+  it("type-checks the factory of each TypeScript manifest extension in the SDK witness", async () => {
+    const witnessTypedOnlyBySdkCheck = pathToFileURL(
+      join(REPO_ROOT, "cli", "sdk-check", "witness.ts"),
+    ).href;
+    const witness: { readonly factories?: ReadonlyArray<unknown> } = await import(
+      witnessTypedOnlyBySdkCheck
+    );
+    const factories = witness.factories ?? [];
+    const entries = liveExtensions().filter((entry) => entry.endsWith(".ts"));
+    const unlisted: Array<string> = [];
+    for (const entry of entries) {
+      const loaded: { readonly default?: unknown } = await import(
+        pathToFileURL(join(REPO_ROOT, config.pluginDir, entry)).href
+      );
+      if (!factories.includes(loaded.default)) unlisted.push(entry);
+    }
+    expect(unlisted, "add the entry to cli/sdk-check/witness.ts factories").toEqual([]);
+    expect(factories).toHaveLength(entries.length);
   });
 
   it("pins the SDK check package to the verified omp and keeps the SDK out of the root manifest", () => {

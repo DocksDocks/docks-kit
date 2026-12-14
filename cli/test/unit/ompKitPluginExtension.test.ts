@@ -91,15 +91,15 @@ import {
   cleanupCommand,
   creationReminder,
   detectResources,
-  resolveDocksKit,
-  run,
   splitShellSegments,
   stopReminder,
   sweepDue,
+  TRIGGER,
   type DockerTarget,
   type HygieneResource,
 } from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
-import { BUN_RUNTIME } from "../lib/cliEntry";
+import { resolveDocksKit, run } from "../../../SoT/.omp/plugin/extensions/docks-kit-cli-core.ts";
+import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import {
   EXTENSIONS_DIR,
   extensionRegistrations,
@@ -107,6 +107,7 @@ import {
   type Registrations,
 } from "../lib/extensions/harness";
 import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
+import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const HYGIENE_CORE = join(EXTENSIONS_DIR, "hygiene-core.ts");
 const HOME = resolve("/h");
@@ -122,8 +123,14 @@ function sandbox(): string {
   return root;
 }
 
-function detect(command: string, cwd = "/w", output = "") {
-  return detectResources(command, resolve(cwd), output, HOME);
+function detect(command: string, cwd = "/w", output = "", platform = process.platform) {
+  const found = detectResources(command, resolve(cwd), output, HOME, platform);
+  const detectedAny =
+    found.resources.length > 0 || found.notes.length > 0 || found.stashes.length > 0;
+  if (detectedAny) {
+    expect(TRIGGER.test(command), "add the command word to TRIGGER in hygiene-core.ts").toBe(true);
+  }
+  return found;
 }
 
 function categories(command: string): Array<string> {
@@ -400,7 +407,7 @@ describe("detectResources", () => {
 
   it("reads the -t prefix of macOS mktemp as a value", () => {
     const path = join(tmpdir(), "upload.V");
-    const result = detectResources("mktemp -tupload", resolve("/w"), `${path}\n`, HOME, "darwin");
+    const result = detect("mktemp -tupload", "/w", `${path}\n`, "darwin");
     expect(result.resources).toEqual([{ kind: "tempFile", path }]);
   });
 
@@ -742,12 +749,7 @@ describe("reminders", () => {
     expect(stopReminder([], [other])).toContain(
       "Never stop or delete a production resource without an ask in the main session.",
     );
-    const [remote] = detectResources(
-      "supabase branches create t",
-      resolve("/w"),
-      "",
-      HOME,
-    ).resources;
+    const [remote] = detect("supabase branches create t").resources;
     const hint = remote?.kind === "other" ? remote.hint : "";
     expect(hint).toContain("For a production target, ask the user first.");
     expect(hint).toContain(
@@ -1737,7 +1739,7 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
 
   function pluginCopy(root: string, version: string): string {
     mkdirSync(join(root, "extensions"), { recursive: true });
-    for (const file of ["hygiene.ts", "hygiene-core.ts"]) {
+    for (const file of ["hygiene.ts", "hygiene-core.ts", "docks-kit-cli-core.ts"]) {
       writeFileSync(join(root, "extensions", file), readFileSync(join(EXTENSIONS_DIR, file)));
     }
     writeFileSync(
@@ -1753,14 +1755,13 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
     if (typeof factory !== "function") throw new Error(`${file} has no default factory`);
     const handlers = new Map<string, (event: object, ctx: object) => Promise<unknown>>();
     const tools = new Map<string, Tool>();
-    const schema = {};
+    const schema: object = { describe: () => schema, array: () => schema };
     Reflect.apply(factory, undefined, [
       {
         on: (name: string, handler: (event: object, ctx: object) => Promise<unknown>) =>
           handlers.set(name, handler),
         registerTool: (tool: Tool) => tools.set(tool.name, tool),
-        getActiveTools: () => [],
-        typebox: { Type: { Object: () => schema, String: () => schema, Array: () => schema } },
+        arktype: Object.assign(() => schema, { string: schema }),
       },
     ]);
     return { handlers, tools };
@@ -1852,6 +1853,28 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
     );
     expect(content).toContain(`bun add -g docks-kit@${PLUGIN_VERSION}`);
   });
+
+  it.each(["--version", "-rf", ".hidden"])(
+    "gives the label %s to the CLI as the label, and the CLI refuses it",
+    async (label) => {
+      homeWithFreshSweep();
+      const bin = sandbox();
+      const launcher = join(bin, "docks-kit");
+      writeFileSync(launcher, `#!/bin/sh\nexec '${BUN_RUNTIME}' '${cliEntry()}' "$@"\n`);
+      chmodSync(launcher, 0o755);
+      vi.stubEnv("PATH", bin);
+      const { tools } = await loadFrom(npmInstall());
+      const failure = await tools
+        .get("scratch_new")
+        ?.execute("call-1", { label })
+        .then(
+          () => new Error("scratch_new did not fail"),
+          (error: unknown) => error,
+        );
+      expect(String(failure)).toContain("label must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
   it("adds nothing for a subagent of an npm install", async () => {
     homeWithFreshSweep();

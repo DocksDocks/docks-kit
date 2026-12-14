@@ -90,7 +90,7 @@ A bare `docks-kit` prints the command summary. To start a session, run `omp`.
 | Command | Effect |
 |------|--------|
 | `scratch new <label>` | Create a private directory `~/.cache/docks-kit/scratch/<label>-XXXXXX` and print its path. The label starts with a letter or digit and holds up to 64 letters, digits, `.`, `_`, or `-`. |
-| `scratch remove <path>...` | Remove each path whose real path is strictly inside the scratch root, the system temporary directory, or `/var/tmp`. Print `removed <path>` or `refused <path>: <reason>`. Exit 1 when any path is refused. |
+| `scratch remove <path>...` | Remove each path whose real path is strictly inside the scratch root, the system temporary directory, `/tmp`, or `/var/tmp` (on Windows, only the first two). Print `removed <path>` or `refused <path>: <reason>`. Exit 1 when any path is refused. |
 | `tidy` | List the safe leftover actions (`remove`, `stop`) and the kept candidates (`keep`) with reasons. Change nothing. |
 | `tidy --apply` | Take the lock `~/.cache/docks-kit/tidy-lock.db`, perform the planned actions, and append the outcomes to `~/.cache/docks-kit/tidy.log`. Exit 1 when an action fails. When another run holds the lock, exit 0 with no change. |
 | `tidy --repo <path>` | Take the worktree candidates only from that repository |

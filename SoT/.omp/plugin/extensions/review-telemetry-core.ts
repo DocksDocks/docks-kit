@@ -3,18 +3,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const TELEMETRY_SCHEMA = 2;
-const REASONS: ReadonlyArray<string> = [
-  "first-round",
-  "repair-check",
-  "new-head",
-  "base-moved",
-  "re-entry",
-  "redispatch",
-];
-const LENSES: Readonly<Record<string, ReadonlyArray<string>>> = {
-  plan: ["full", "delta"],
-  code: ["full", "delta", "correctness", "spec-and-tests", "text-and-safety"],
-};
 const DISPATCH_LINE =
   /^Dispatch: ([^\s/#]+\/[^\s/#]+\/[^\s/#]+)#([1-9]\d*) (plan|code) round ([1-9]\d*) ([a-z-]+); reason ([a-z-]+)$/;
 
@@ -36,12 +24,9 @@ export function parseDispatch(text: string): Dispatch | undefined {
   if (match === null) return undefined;
   const [, repository = "", plan = "", phase = "", round = "", lens = "", reason = ""] = match;
   const dispatch = { repository, plan: Number(plan), phase, round: Number(round), lens, reason };
-  const valid =
-    Number.isSafeInteger(dispatch.plan) &&
-    Number.isSafeInteger(dispatch.round) &&
-    (LENSES[phase] ?? []).includes(lens) &&
-    REASONS.includes(reason);
-  return valid ? dispatch : undefined;
+  return Number.isSafeInteger(dispatch.plan) && Number.isSafeInteger(dispatch.round)
+    ? dispatch
+    : undefined;
 }
 
 export function telemetryEnabledSince(home: string): number | undefined {

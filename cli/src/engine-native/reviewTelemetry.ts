@@ -6,7 +6,7 @@ import { inTransaction, probeKitDb, sqlite, withKitDb } from "./kitDb";
 const TELEMETRY_SCHEMA = 2;
 const SELECT_SETTING = "SELECT enabled_since FROM telemetry_setting WHERE id = 1";
 
-const REASONS = [
+export const REASONS = [
   "first-round",
   "repair-check",
   "new-head",
@@ -14,8 +14,14 @@ const REASONS = [
   "re-entry",
   "redispatch",
 ] as const;
-const PLAN_LENSES: ReadonlyArray<string> = ["full", "delta"];
-const CODE_LENSES = ["full", "delta", "correctness", "spec-and-tests", "text-and-safety"] as const;
+export const PLAN_LENSES: ReadonlyArray<string> = ["full", "delta"];
+export const CODE_LENSES = [
+  "full",
+  "delta",
+  "correctness",
+  "spec-and-tests",
+  "text-and-safety",
+] as const;
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const Positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));

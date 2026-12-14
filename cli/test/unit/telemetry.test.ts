@@ -280,6 +280,7 @@ describe("docks-kit telemetry", () => {
 
   it.each([
     ["a reason outside the closed list", rowText({ reason: "extra-pass" })],
+    ["a lens outside the closed list", rowText({ lens: "style" })],
     ["a panel lens on a plan round", rowText({ phase: "plan", lens: "correctness" })],
     ["an end before the start", rowText({ endedAt: LATER - 1 })],
     ["a cost without tokens", rowText({ tokens: null })],

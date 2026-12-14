@@ -1,8 +1,7 @@
 /**
- * The context-tree-nudge omp extension of the kit plugin, ported from
- * DocksDocks/docks `scripts/tests/unit/context-tree-nudge.test.mjs`. The cases
- * drive the adapter's `tool_result` handler with edit and write results in
- * fixture repositories.
+ * The context-tree-nudge omp extension of the kit plugin. The cases drive the
+ * adapter's `tool_result` handler with edit and write results in fixture
+ * repositories.
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
