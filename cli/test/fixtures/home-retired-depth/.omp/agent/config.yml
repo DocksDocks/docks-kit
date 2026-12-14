@@ -1,3 +1,4 @@
-symbolPreset: unicode
+modelRoles:
+  switch_fable: anthropic/claude-fable-5-2:medium
 task:
   maxRecursionDepth: 2

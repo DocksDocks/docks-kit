@@ -246,9 +246,8 @@ only trashes `build`. omp runs every `gio trash` without a prompt.
   comes before every kit allow, so no allow can loosen a deny or a prompt.
   The merge order: `ompYaml.ts mergeBashPatterns`.
 - A repeat sync changes nothing.
-- Every sync removes the retired kit rules from the deployed `bash.patterns`.
-  It removes a rule only when its `match` and `approval` equal a retired pair,
-  so a different user rule stays.
+- Sync removes no rule from the deployed `bash.patterns`: a rule that the kit
+  stopped shipping stays until you delete it.
 
 ## Check the deployed rules
 

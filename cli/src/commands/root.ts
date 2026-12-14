@@ -15,6 +15,7 @@ import {
 } from "../engine-native/ompFastMode";
 import { ompPaths } from "../engine-native/ompPaths";
 import { homeAndFolderLocks } from "../engine-native/syncDispatch";
+import { SUMMARY_ROWS } from "./registry";
 
 const FAST = "fast";
 const ULTRAFAST = "ultrafast";
@@ -49,21 +50,22 @@ const TIER_MODES: Readonly<
   [ULTRAFAST_ON_TIER]: { name: ULTRAFAST, slash: "/fast ultra|off" },
 };
 
+const SUMMARY_COLUMN = 42;
+
+const summaryLine = (usage: string, summary: string): string =>
+  `  ${`docks-kit ${usage}`.padEnd(SUMMARY_COLUMN - 1)} ${summary}`;
+
 const SUMMARY: ReadonlyArray<string> = [
   "docks-kit — portable AI coding agent config kit",
   "",
-  "  docks-kit sync [--dry-run]                deploy the SoT to this machine",
-  "  docks-kit update [--no-sync]              self-update the kit, then sync a full install",
-  "  docks-kit toolchain [check|ensure|outdated] verified-version floors",
-  "  docks-kit docs [topic]                     self-documentation",
-  `  ${`docks-kit --${FAST} | --${ULTRAFAST}`.padEnd(42)}toggle omp fast or ultrafast mode for OpenAI/Codex models`,
-  "  docks-kit scratch new|remove              agent temporary files and directories",
-  "  docks-kit tidy [--apply] [--repo <path>] [--report] remove safe agent leftovers",
-  "  docks-kit plan <command> [...]            GitHub-issue plan records (plan-manager helper)",
-  "  docks-kit agent-docs <helper> <command> [...] agent-doc checks (agent-first-setup helpers)",
-  "  docks-kit skill guard|score [...]          SKILL.md validator and rubric score (write-skill helpers)",
-  `  ${"docks-kit tests guard <path>...".padEnd(42)}refused Vitest and Bun test forms (tests helper)`,
-  `  ${"docks-kit telemetry on|off|status".padEnd(42)}local review telemetry (off by default)`,
+  ...SUMMARY_ROWS.map((row) =>
+    "command" in row
+      ? summaryLine(`${row.command.name} ${row.operands}`, row.summary)
+      : summaryLine(
+          `--${FAST} | --${ULTRAFAST}`,
+          "toggle omp fast or ultrafast mode for OpenAI/Codex models",
+        ),
+  ),
   "",
   "Run 'docks-kit --help' for full option listings (also: --wizard, --completions).",
 ];

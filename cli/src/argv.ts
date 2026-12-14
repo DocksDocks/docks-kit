@@ -1,15 +1,5 @@
 import { GlobalFlag } from "effect/cli";
-import { docsCommand } from "./commands/docs";
-import { syncCommand } from "./commands/sync";
-import { toolchainCommand } from "./commands/toolchain";
-import { updateCommand } from "./commands/update";
-import { scratchCommand } from "./commands/scratch";
-import { tidyCommand } from "./commands/tidy";
-import { planCommand } from "./commands/plan";
-import { agentDocsCommand } from "./commands/agentDocs";
-import { skillCommand } from "./commands/skill";
-import { testsCommand } from "./commands/tests";
-import { telemetryCommand } from "./commands/telemetry";
+import { COMMANDS } from "./commands/registry";
 import { rootCommand, TIER_CONFLICT, TIER_FLAGS, TIER_WITH_WIZARD } from "./commands/root";
 import {
   buildSurfaces,
@@ -24,20 +14,6 @@ export type ArgvOutcome =
   | { readonly kind: "reject"; readonly message: string; readonly exitCode: number }
   | { readonly kind: "accept"; readonly args: ReadonlyArray<string> };
 
-export const COMMANDS = [
-  syncCommand,
-  updateCommand,
-  toolchainCommand,
-  docsCommand,
-  scratchCommand,
-  tidyCommand,
-  planCommand,
-  agentDocsCommand,
-  skillCommand,
-  testsCommand,
-  telemetryCommand,
-] as const;
-
 const SURFACES: ArgvSurfaces = buildSurfaces(rootCommand, COMMANDS, GlobalFlag.BuiltIns);
 
 const reject = (message: string): ArgvOutcome => ({
@@ -49,8 +25,6 @@ const reject = (message: string): ArgvOutcome => ({
 export const subcommandName = (args: ReadonlyArray<string>): string | undefined =>
   scanSubcommandName(args, SURFACES);
 
-const RAW_PASSTHROUGH: ReadonlySet<string> = new Set(["plan", "agent-docs", "skill", "tests"]);
-
 const spliceRawBoundary = (args: ReadonlyArray<string>, word: string): ReadonlyArray<string> => {
   const index = args.findIndex(
     (token, at) => token === word && subcommandName(args.slice(0, at + 1)) === word,
@@ -60,7 +34,9 @@ const spliceRawBoundary = (args: ReadonlyArray<string>, word: string): ReadonlyA
 
 const passthroughBoundary = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
   const word = subcommandName(args);
-  return word !== undefined && RAW_PASSTHROUGH.has(word) ? spliceRawBoundary(args, word) : args;
+  return word !== undefined && SURFACES.rawArgumentCommands.has(word)
+    ? spliceRawBoundary(args, word)
+    : args;
 };
 
 const rootTierRefusal = (names: ReadonlyArray<string | undefined>): string | undefined => {

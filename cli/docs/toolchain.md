@@ -14,7 +14,8 @@ checkout launchers refuse a Bun below the `floor` and tell you to run
   `toolchain ensure bun` installs nothing and warns when that Bun is below
   the `floor`.
 
-jq and curl are checked only. curl is needed only when a Bun install must
+Each other tool of the manifest has the kind `check`: the kit reports its
+version and never installs it. curl is needed only when a Bun install must
 download the installer.
 
 ## Supply-chain stance

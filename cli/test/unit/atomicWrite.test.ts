@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option } from "effect";
 import { PlatformError, systemError } from "effect/PlatformError";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -42,7 +42,12 @@ const faults = {
     | { readonly started: Deferred.Deferred<void>; readonly open: Deferred.Deferred<void> }
     | undefined,
   occupyEachWriteWith: undefined as string | undefined,
+  ownedByAnotherUser: undefined as string | undefined,
+  chownDenied: false,
+  chowns: [] as Array<readonly [string, number, number]>,
 };
+
+const ANOTHER_USER = { uid: 4242, gid: 4243 } as const;
 
 /** A `PlatformError` of `method` whose cause is the injected Node error. */
 const injected = (method: string, path: string, message: string, fields: object) =>
@@ -98,6 +103,32 @@ const faultyFiles = Layer.unwrap(
           }),
         );
       },
+      stat: (path) =>
+        real.stat(path).pipe(
+          Effect.map((info) =>
+            path === faults.ownedByAnotherUser
+              ? {
+                  ...info,
+                  uid: Option.some(ANOTHER_USER.uid),
+                  gid: Option.some(ANOTHER_USER.gid),
+                }
+              : info,
+          ),
+        ),
+      chown: (path, uid, gid) =>
+        faults.chownDenied
+          ? Effect.fail(
+              systemError({
+                _tag: "PermissionDenied",
+                module: "FileSystem",
+                method: "chown",
+                pathOrDescriptor: path,
+                cause: Object.assign(new Error(`EPERM: injected fault, chown '${path}'`), {
+                  code: "EPERM",
+                }),
+              }),
+            )
+          : Effect.sync(() => void faults.chowns.push([path, uid, gid])),
       remove: (path, options) => {
         const code = faults.unlinkErrorCode;
         if (code === undefined) return real.remove(path, options);
@@ -146,8 +177,43 @@ describe("replaceFile", () => {
     faults.unlinkErrorCode = undefined;
     faults.occupyEachWriteWith = undefined;
     faults.writeGate = undefined;
+    faults.ownedByAnotherUser = undefined;
+    faults.chownDenied = false;
+    faults.chowns.length = 0;
     rmSync(sandbox, { recursive: true, force: true });
   });
+
+  it.skipIf(windows)("gives the new file the owner of the replaced file", async () => {
+    const file = join(sandbox, "AGENTS.md");
+    writeFileSync(file, "old\n");
+    faults.ownedByAnotherUser = file;
+
+    await replace(file, "new\n", { mode: 0o600 });
+
+    expect(faults.chowns).toEqual([
+      [
+        expect.stringMatching(/AGENTS\.md\.[0-9]+\.[0-9a-f]{16}\.tmp$/),
+        ANOTHER_USER.uid,
+        ANOTHER_USER.gid,
+      ],
+    ]);
+    expect(readFileSync(file, "utf8")).toBe("new\n");
+  });
+
+  it.skipIf(windows)(
+    "replaces the file when the writer may not set the owner of the replaced file",
+    async () => {
+      const file = join(sandbox, "AGENTS.md");
+      writeFileSync(file, "old\n");
+      faults.ownedByAnotherUser = file;
+      faults.chownDenied = true;
+
+      await replace(file, "new\n", { mode: 0o600 });
+
+      expect(readFileSync(file, "utf8")).toBe("new\n");
+      expect(readdirSync(sandbox)).toEqual(["AGENTS.md"]);
+    },
+  );
 
   it.skipIf(windows)("replaces the file a symlink names and keeps the link", async () => {
     const real = join(sandbox, "dotfiles-config.yml");
