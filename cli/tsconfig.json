@@ -33,12 +33,12 @@
     ]
   },
   "include": [
-    "src/**/*.ts",
-    "test/**/*.ts",
-    "scripts/**/*.ts",
-    "talk/**/*.ts",
+    "**/*.ts",
+    "**/*.mts",
+    "**/*.cts",
     "../SoT/.omp/plugin/extensions/*-core.ts",
     "../.agents/skills/verify/scripts/*.ts",
     "../vitest.config.ts"
-  ]
+  ],
+  "exclude": ["node_modules", "dist", "dist-test", "sdk-check"]
 }
