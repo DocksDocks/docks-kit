@@ -9,24 +9,46 @@ const BUDGETS = [
   { file: "contract-grants.md", budget: 15_000 },
 ];
 
+const contractWith = (...rows: ReadonlyArray<string>): string =>
+  [
+    "# Plan contract",
+    "",
+    "## Contents",
+    "",
+    "| Section | File | Subsections |",
+    "|---|---|---|",
+    "| [Record](#record) | `plan-contract.md` | none |",
+    ...rows,
+    "",
+    "## Record",
+    "",
+    "| [Examples](contract-examples.md) | `contract-examples.md` | none |",
+  ].join("\n");
+
 describe("plan contract size", () => {
-  it("takes the contract files from the File column of the Contents table, whatever their names", () => {
-    const contract = [
-      "# Plan contract",
-      "",
-      "## Contents",
-      "",
-      "| Section | File | Subsections |",
-      "|---|---|---|",
-      "| [Record](#record) | `plan-contract.md` | none |",
-      "| [Rounds](review-loop.md#rounds) | `review-loop.md` | Repairs |",
-      "| [Passes](review-loop.md#passes) | `review-loop.md` | none |",
-      "",
-      "## Record",
-      "",
-      "| [Examples](contract-examples.md) | `contract-examples.md` | none |",
-    ].join("\n");
-    expect(contractFilesOf(contract)).toEqual(["plan-contract.md", "review-loop.md"]);
+  it.each([
+    "| [Rounds](review-loop.md#rounds) | `review-loop.md` | Repairs |",
+    "| **[Rounds](review-loop.md#rounds)** | `review-loop.md` | none |",
+    "|  Rounds  |  `review-loop.md`  |  none  |",
+    "  | [Rounds](review-loop.md#rounds) | `review-loop.md` | none",
+  ])("takes the file of every data row of the Contents table: %s", (row) => {
+    expect(contractFilesOf(contractWith(row, row))).toEqual(["plan-contract.md", "review-loop.md"]);
+  });
+
+  it.each([
+    "| [Rounds](review-loop.md#rounds) | review-loop.md | none |",
+    "| [Rounds](review-loop.md#rounds) | `review-loop.md` |",
+    "| [Rounds](review-loop.md#rounds) | `review-loop.md` | a | b |",
+  ])("refuses a malformed row of the Contents table: %s", (row) => {
+    expect(() => contractFilesOf(contractWith(row))).toThrow("malformed row of the Contents table");
+  });
+
+  it.each([
+    "# Plan contract\n\n## Contents\n\n- [Record](#record)\n",
+    "# Plan contract\n\n## Contents\n\n| Section | File |\n| [Record](#record) | `plan-contract.md` |\n",
+    "# Plan contract\n\n| Section | File |\n|---|---|\n| [Record](#record) | `plan-contract.md` |\n",
+  ])("refuses a contract without a Contents table: %j", (contract) => {
+    expect(() => contractFilesOf(contract)).toThrow("no table with a File column");
   });
 
   it("gives every file of the Contents table a budget", () => {
