@@ -1323,7 +1323,7 @@ export function fixPlan({ findings, judgments, known, applied = [] }) {
       pull(after);
     }
   };
-  for (const id of [...wanted.keys()]) pull(id);
+  for (const id of Array.from(wanted.keys())) pull(id);
   const fixes = [];
   const placed = new Set(applied.filter((id) => !wanted.has(id)));
   const remaining = known.filter((item) => wanted.has(item.id));

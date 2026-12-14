@@ -189,7 +189,7 @@ function plainScalar(head: string, rest: ReadonlyArray<string>): Omit<Descriptio
 
 function readDescription(lines: ReadonlyArray<string>): Description {
   const frontmatter = frontmatterLines(lines);
-  const at = frontmatter.findIndex((line) => /^description:/.test(line));
+  const at = frontmatter.findIndex((line) => line.startsWith("description:"));
   const line = frontmatter[at];
   if (line === undefined) return { value: "", comment: false, node: false };
   const head = line.slice("description:".length).trim();
@@ -220,7 +220,7 @@ export function frontFindings(
 
   const folder = basename(dir);
   const name =
-    (lines.find((line) => /^name:/.test(line)) ?? "")
+    (lines.find((line) => line.startsWith("name:")) ?? "")
       .replace(/^name:\s*/, "")
       .replace(/^["']|["']$/g, "") || folder;
   const nameLength = [...name].length;

@@ -59,7 +59,8 @@ export function checkSkillLayout(repoRoot: string): Array<string> {
 }
 
 function hasPlainCommentHazard(frontmatterText: string): boolean {
-  const line = frontmatterText.split(/\r?\n/).find((entry) => /^description:/.test(entry)) ?? "";
+  const line =
+    frontmatterText.split(/\r?\n/).find((entry) => entry.startsWith("description:")) ?? "";
   if (line === "") return false;
   const raw = line.replace(/^description:\s*/, "");
   if (raw === "" || /^["'|>]/.test(raw)) return false;

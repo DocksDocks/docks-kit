@@ -5,6 +5,7 @@ import { GENERATED_PACKAGE_VERSION } from "../generated/sotPayload";
 import { errorMessage } from "./errorText";
 import { p } from "./exec";
 import { pathExists } from "./fileText";
+import { rawPlatform } from "./os";
 
 export const MIGRATIONS: ReadonlyArray<string> = [
   `CREATE TABLE harness_selection (
@@ -152,7 +153,7 @@ export const withKitDb = Effect.fnUntraced(function* <A, E, R>(
 
   const open = sqlite(() => new DatabaseSync(file)).pipe(
     Effect.tap((db) =>
-      secure && process.platform !== "win32"
+      secure && rawPlatform() !== "win32"
         ? fs
             .chmod(file, 0o600)
             .pipe(Effect.onError(() => sqlite(() => db.close()).pipe(Effect.ignore)))

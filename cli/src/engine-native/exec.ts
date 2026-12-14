@@ -4,7 +4,7 @@ import { delimiter, dirname, extname, isAbsolute, join, resolve } from "node:pat
 import type { Readable } from "node:stream";
 import { Context, Deferred, Effect, Exit, Layer, Option, Result, Schedule, Schema } from "effect";
 
-import { hostOs, type HostArgumentRefused, type HostOs, type Invocation } from "./os";
+import { hostOs, rawPlatform, type HostArgumentRefused, type HostOs, type Invocation } from "./os";
 
 export { HostArgumentRefused } from "./os";
 
@@ -78,7 +78,7 @@ export class HostProcess extends Context.Service<
   static readonly layer = Layer.sync(HostProcess, () => liveHostProcess);
 }
 
-const WINDOWS_PROCESS = process.platform === "win32";
+const WINDOWS_PROCESS = rawPlatform() === "win32";
 
 const notFound = (command: string): ProcessResult => ({
   exitCode: null,
