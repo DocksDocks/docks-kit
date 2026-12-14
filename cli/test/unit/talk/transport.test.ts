@@ -31,7 +31,7 @@ import {
   type Scope,
 } from "effect";
 import { TestClock } from "effect/testing";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { type Client, DIAL_SLOTS, makeClient, processAlive } from "../../../talk/transport/client";
 import {
@@ -77,25 +77,17 @@ const PEER_SCRIPT = join(REPO_DIR, "cli", "test", "fixtures", "talk", "peer.ts")
 const REPAIR_MS = 1_000;
 const MAX_UNAUTHENTICATED = 32;
 const HANDSHAKE_DEADLINE_MS = 1_000;
-// The longest wait for a reaction that real I/O carries out (a close, a file), not a timer under test.
-const SETTLE_MS = 2_000;
 
 // The peers are other processes with real timers, so fake timers cannot drive them; `waitFor` polls
-// the observed state instead of sleeping a guessed time.
+// the observed state instead of sleeping a guessed time, and the case timeout is its only bound.
 const sleep = (ms: number): Promise<void> => {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, ms);
   return promise;
 };
 
-/** Polls `check` until it gives true; fails after `timeoutMs`. Gives the time that it waited. */
-async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs: number, what: string) {
-  const started = Date.now();
-  while (!(await check())) {
-    if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${what}`);
-    await sleep(25);
-  }
-  return Date.now() - started;
+async function waitFor(check: () => boolean | Promise<boolean>): Promise<void> {
+  while (!(await check())) await sleep(25);
 }
 
 const hex = (bytes: number): string => randomBytes(bytes).toString("hex");
@@ -499,7 +491,7 @@ describe("bounded connection input", () => {
       const body = "x".repeat(512 * 1024);
       const count = 12;
       for (let index = 0; index < count; index += 1) client.write(frame({ index, body }));
-      await waitFor(() => socket.isPaused(), SETTLE_MS, "the paused socket");
+      await waitFor(() => socket.isPaused());
       // Six MiB were sent; the buffer stays near one maximum frame.
       expect(connection.bufferedBytes()).toBeGreaterThan(MAX_BUFFERED_BYTES);
       expect(connection.bufferedBytes()).toBeLessThan(2 * MAX_BUFFERED_BYTES);
@@ -556,7 +548,7 @@ describe("frame writes (#260 H5)", () => {
       );
       // Node runs the completion callback in a later tick, never inside the write call.
       expect(states).toEqual(["pending"]);
-      await waitFor(() => states.length === 2, SETTLE_MS, "the write completion");
+      await waitFor(() => states.length === 2);
       expect(states).toEqual(["pending", "done"]);
     } finally {
       close();
@@ -613,16 +605,9 @@ const promised = <A>(run: () => Promise<A>) => Effect.promise(run);
 const statusUntil = (
   source: { readonly status: Effect.Effect<ListenerStatus> },
   check: (status: ListenerStatus) => boolean,
-  what: string,
 ) =>
   Effect.gen(function* () {
-    const started = Date.now();
-    while (!check(yield* source.status)) {
-      if (Date.now() - started > SETTLE_MS) {
-        return yield* Effect.die(new Error(`timed out waiting for ${what}`));
-      }
-      yield* TestClock.withLive(Effect.sleep(25));
-    }
+    while (!check(yield* source.status)) yield* TestClock.withLive(Effect.sleep(25));
   });
 
 /** The phase of the one registration of a listener, as its status shows it. */
@@ -703,14 +688,12 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             yield* register(listener, "deadline");
             const { endpoint } = yield* listener.status;
             const raw = yield* promised(() => rawConnect(endpoint!));
-            yield* statusUntil(listener, (s) => s.unauthenticated === 1, "the accepted connection");
+            yield* statusUntil(listener, (s) => s.unauthenticated === 1);
             yield* TestClock.adjust(HANDSHAKE_DEADLINE_MS - 1);
             yield* promised(() => sleep(200));
             expect(raw.closedAt).toBeUndefined();
             yield* TestClock.adjust(1);
-            yield* promised(() =>
-              waitFor(() => raw.closedAt !== undefined, SETTLE_MS, "the close at the deadline"),
-            );
+            yield* promised(() => waitFor(() => raw.closedAt !== undefined));
             expect(raw.frames).toEqual([]);
           }),
       );
@@ -734,7 +717,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             yield* promised(() => sleep(200));
             expect(existsSync(path)).toBe(false);
             yield* TestClock.adjust(1);
-            yield* promised(() => waitFor(() => existsSync(path), SETTLE_MS, "the entry"));
+            yield* promised(() => waitFor(() => existsSync(path)));
           }),
       );
     } finally {
@@ -764,13 +747,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             failing = first.fileName;
             unlinkSync(join(folder, second.fileName));
             yield* TestClock.adjust(REPAIR_MS);
-            yield* promised(() =>
-              waitFor(
-                () => existsSync(join(folder, second.fileName)),
-                SETTLE_MS,
-                "the second entry",
-              ),
-            );
+            yield* promised(() => waitFor(() => existsSync(join(folder, second.fileName))));
             const status = yield* listener.status;
             expect(status.lastRepairFailure).toContain(first.fileName);
             expect(status.lastRepairFailure).toContain("the read is denied");
@@ -808,11 +785,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             const before = yield* listener.status;
             armed = true;
             yield* TestClock.adjust(REPAIR_MS);
-            yield* statusUntil(
-              listener,
-              (status) => status.repairPasses > before.repairPasses,
-              "the repair pass",
-            );
+            yield* statusUntil(listener, (status) => status.repairPasses > before.repairPasses);
             const after = yield* listener.status;
             expect(armed).toBe(false);
             // The pass did not leave an entry that names the removed socket.
@@ -858,13 +831,13 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             failPublish = true;
             unlinkSync(path);
             yield* TestClock.adjust(REPAIR_MS);
-            yield* statusUntil(listener, (s) => s.repairPasses === 1, "the failed pass");
+            yield* statusUntil(listener, (s) => s.repairPasses === 1);
             expect(released).toEqual([]);
             expect(() => fstatSync(first.fd!)).not.toThrow();
             expect((yield* listener.status).registrations[0]?.stale).toBe(true);
             failPublish = false;
             yield* TestClock.adjust(REPAIR_MS);
-            yield* promised(() => waitFor(() => existsSync(path), SETTLE_MS, "the new entry"));
+            yield* promised(() => waitFor(() => existsSync(path)));
             expect(released).toEqual([first.fd]);
           }),
       );
@@ -901,7 +874,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             expect(existsSync(replacementPath)).toBe(true);
             blockRemoval = false;
             yield* TestClock.adjust(REPAIR_MS);
-            yield* promised(() => waitFor(() => !existsSync(path), SETTLE_MS, "the removal"));
+            yield* promised(() => waitFor(() => !existsSync(path)));
             for (let pass = 0; pass < 2; pass += 1) {
               yield* TestClock.adjust(REPAIR_MS);
               yield* promised(() => sleep(100));
@@ -1009,11 +982,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             const reply = withClient(folder, (client) =>
               Effect.flip(client.request(registration, "hold", null)),
             );
-            yield* statusUntil(
-              listener,
-              (status) => started && status.heldRequests === 1,
-              "the held request",
-            );
+            yield* statusUntil(listener, (status) => started && status.heldRequests === 1);
             // Each operation of the withdrawal yields, so the recorder sees every phase it passes.
             const recorder = phaseRecorder(listener);
             const withdrawal = yield* Effect.forkChild(
@@ -1024,16 +993,16 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
                   Effect.provideService(Scheduler.MaxOpsBeforeYield, 1),
                 ),
             );
-            // The release entry, raced against the end of the withdrawal and bounded in live
-            // time: a withdrawal that never enters the release fails here, and the scope closes.
+            // The release entry, raced against the end of the withdrawal: a withdrawal that ends
+            // without the release fails here.
             const entered = yield* Effect.raceFirst(
               Effect.as(
                 Effect.promise(() => releasing.promise),
                 "release",
               ),
               Effect.as(Fiber.await(withdrawal), "withdrawal end"),
-            ).pipe(Effect.timeoutOption(SETTLE_MS), TestClock.withLive);
-            expect(Option.getOrElse(entered, () => "timeout")).toBe("release");
+            );
+            expect(entered).toBe("release");
             // The interruption arrives after admission stopped: the withdrawal still ends.
             const interrupting = yield* Effect.forkChild(Fiber.interrupt(withdrawal), {
               startImmediately: true,
@@ -1102,7 +1071,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
                 const before = (yield* listener.status).repairPasses;
                 unlinkSync(join(folder, fileName));
                 yield* TestClock.adjust(REPAIR_MS);
-                yield* statusUntil(listener, (s) => s.repairPasses > before, "the repair pass");
+                yield* statusUntil(listener, (s) => s.repairPasses > before);
                 const entry = Option.getOrUndefined(yield* registry.read(fileName));
                 return { name: entry?.name, cwd: entry?.cwd };
               });
@@ -1222,9 +1191,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             const second = yield* register(listener, "second");
             failing = first.fileName;
             yield* TestClock.adjust(IN_PROCESS_REFRESH_MS);
-            yield* promised(() =>
-              waitFor(() => refreshed.includes(second.fileName), SETTLE_MS, "the refresh"),
-            );
+            yield* promised(() => waitFor(() => refreshed.includes(second.fileName)));
             const line = logLines.find((item) => item.includes("refresh of"));
             expect(line).toContain(join(folder, first.fileName));
             expect(line).toContain("futimes is denied");
@@ -1253,7 +1220,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             const previous = process.umask(0o277);
             try {
               yield* TestClock.adjust(REPAIR_MS);
-              yield* statusUntil(listener, (s) => s.repairPasses === 1, "the failed rebind");
+              yield* statusUntil(listener, (s) => s.repairPasses === 1);
             } finally {
               process.umask(previous);
             }
@@ -1266,7 +1233,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
               raw.socket.destroy();
             }
             yield* TestClock.adjust(REPAIR_MS);
-            yield* statusUntil(listener, (s) => s.closedListeners === 1, "the rebind");
+            yield* statusUntil(listener, (s) => s.closedListeners === 1);
             expect((yield* listener.status).endpoint).not.toEqual(before.endpoint);
             if (LINUX) {
               const refused = yield* promised(() =>
@@ -1297,14 +1264,12 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
           yield* transport.register({ sessionId: "default", name: "default", cwd: base });
           const { endpoint } = yield* transport.status;
           const raw = yield* promised(() => rawConnect(endpoint!));
-          yield* statusUntil(transport, (s) => s.unauthenticated === 1, "the accepted connection");
+          yield* statusUntil(transport, (s) => s.unauthenticated === 1);
           yield* TestClock.adjust(999);
           yield* promised(() => sleep(200));
           expect(raw.closedAt).toBeUndefined();
           yield* TestClock.adjust(1);
-          yield* promised(() =>
-            waitFor(() => raw.closedAt !== undefined, SETTLE_MS, "the close at 1 s"),
-          );
+          yield* promised(() => waitFor(() => raw.closedAt !== undefined));
         }).pipe(
           // No handshake option: the layer uses its default.
           Effect.provide(
@@ -1366,7 +1331,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
         Effect.gen(function* () {
           const client = yield* makeClient({ requestTimeoutMs: 5_000, probeTimeoutMs: 500 });
           const early = yield* Effect.forkChild(client.request(target, "echo", null));
-          yield* promised(() => waitFor(() => first.hellos() === 1, SETTLE_MS, "the first hello"));
+          yield* promised(() => waitFor(() => first.hellos() === 1));
           // A listing observes the rebound endpoint before the first attempt proves the secret.
           writeEntryAt(secondPath);
           yield* client.list;
@@ -1430,18 +1395,12 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
           const call = yield* Effect.forkChild(
             client.request(target, "echo", null, undefined, guard),
           );
-          yield* promised(() => waitFor(() => listener.hellos() === 1, SETTLE_MS, "the hello"));
+          yield* promised(() => waitFor(() => listener.hellos() === 1));
           session = "s-2";
           gate.resolve();
           const refused = yield* Fiber.await(call);
           // The refused connection, the only one so far, closes before the next call opens one (L4).
-          yield* promised(() =>
-            waitFor(
-              () => listener.closed() === 1,
-              SETTLE_MS,
-              "the close of the refused connection",
-            ),
-          );
+          yield* promised(() => waitFor(() => listener.closed() === 1));
           const refusedRequests = listener.requests();
           // The same client sends once the guard allows it.
           session = "s-1";
@@ -1629,12 +1588,40 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
     });
 
   /** Runs `call` under the test clock and gives its failure once it ended without a clock step. */
-  const failsAtOnce = <A, E>(call: Effect.Effect<A, E>, what: string) =>
+  const failsAtOnce = <A, E>(call: Effect.Effect<A, E>) =>
     Effect.gen(function* () {
       const running = yield* track(Effect.flip(call));
-      yield* promised(() => waitFor(running.ended, SETTLE_MS, what));
+      yield* promised(() => waitFor(running.ended));
       return yield* Fiber.join(running.fiber);
     });
+
+  it("delivers with the kept entry while the entry file is absent, after a first request that timed out once its body went out", async () => {
+    fresh();
+    try {
+      const respond = Promise.withResolvers<void>();
+      const held = await fake({ mode: "answer", label: "kept", respond: respond.promise });
+      const entryPath = writePosixEntry(folder, entryAt(held.path));
+      const [first, second] = await withClient(
+        folder,
+        (client) =>
+          Effect.gen(function* () {
+            // The client never listed this target, so its first request reads the entry.
+            const request = yield* track(Effect.flip(client.request(target, "echo", null)));
+            yield* promised(() => waitFor(() => held.fake.requests() === 1));
+            yield* TestClock.adjust(TRANSPORT_DEFAULTS.requestTimeoutMs);
+            const timedOut = yield* Fiber.join(request.fiber);
+            unlinkSync(entryPath);
+            respond.resolve();
+            return [timedOut.outcome, yield* client.request(target, "echo", null)] as const;
+          }),
+        "test",
+      );
+      expect(first).toBe("timeout");
+      expect(second).toBe("kept");
+    } finally {
+      cleanUp();
+    }
+  });
 
   it("answers a probe whose cached challenge is held 300 ms of the 500 ms deadline beside a same-process socket that refuses", async () => {
     fresh();
@@ -1650,9 +1637,7 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
             yield* client.list;
             const probing = yield* track(probeOne(client, target));
             // The listener holds its challenge while the test clock runs 300 ms of the probe deadline.
-            yield* promised(() =>
-              waitFor(() => cached.fake.hellos() === 1, SETTLE_MS, "the gated hello"),
-            );
+            yield* promised(() => waitFor(() => cached.fake.hellos() === 1));
             yield* TestClock.adjust(300);
             expect(probing.ended()).toBe(false);
             gate.resolve();
@@ -1678,11 +1663,8 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
         (client) =>
           Effect.gen(function* () {
             yield* client.list;
-            const request = yield* failsAtOnce(
-              client.request(target, "echo", null),
-              "the end of the request",
-            );
-            const probe = yield* failsAtOnce(probeOne(client, target), "the end of the probe");
+            const request = yield* failsAtOnce(client.request(target, "echo", null));
+            const probe = yield* failsAtOnce(probeOne(client, target));
             return [request, probe] as const;
           }),
         "test",
@@ -1738,8 +1720,6 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
                       bad.fake.closed() === badDials &&
                       held.fake.accepted() === 1 &&
                       held.fake.closed() === 0,
-                    SETTLE_MS,
-                    "the bad proof beside the held dial",
                   ),
                 );
                 // The #249 path failed; the call still waits for the process-id dial.
@@ -1774,14 +1754,12 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
             yield* client.list;
             // The test clock holds the deadlines, so the slots stay taken while the test looks.
             const probes = yield* Effect.forkChild(client.probeAll([target, other]));
-            yield* promised(() =>
-              waitFor(() => gauge.open === DIAL_SLOTS, SETTLE_MS, "eight open connections"),
-            );
+            yield* promised(() => waitFor(() => gauge.open === DIAL_SLOTS));
             yield* promised(() => sleep(200));
             expect(gauge.max).toBe(DIAL_SLOTS);
             expect(sockets.reduce((sum, item) => sum + item.fake.accepted(), 0)).toBe(DIAL_SLOTS);
             yield* Fiber.interrupt(probes);
-            yield* promised(() => waitFor(() => gauge.open === 0, SETTLE_MS, "the closes"));
+            yield* promised(() => waitFor(() => gauge.open === 0));
           }),
         "test",
       );
@@ -1863,23 +1841,15 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
             yield* client.list;
             const requesting = yield* track(client.request(target, "echo", null));
             yield* promised(() =>
-              waitFor(
-                () => gauge.open === DIAL_SLOTS && winner.fake.hellos() === 1,
-                SETTLE_MS,
-                "eight connections in the handshake",
-              ),
+              waitFor(() => gauge.open === DIAL_SLOTS && winner.fake.hellos() === 1),
             );
             challenge.resolve();
-            yield* promised(() =>
-              waitFor(() => winner.fake.requests() === 1, SETTLE_MS, "the request body"),
-            );
+            yield* promised(() => waitFor(() => winner.fake.requests() === 1));
             // The winner holds its answer; the probe of another pair of the process needs a slot.
             const probing = yield* track(client.probeAll([other]));
-            yield* promised(() => waitFor(probing.ended, SETTLE_MS, "the end of the probe"));
+            yield* promised(() => waitFor(probing.ended));
             const results = yield* Fiber.join(probing.fiber);
-            yield* promised(() =>
-              waitFor(() => gauge.open === 1, SETTLE_MS, "the closes of the losing routes"),
-            );
+            yield* promised(() => waitFor(() => gauge.open === 1));
             // The route that won still runs.
             expect(requesting.ended()).toBe(false);
             response.resolve();
@@ -2029,6 +1999,7 @@ describe("talk transport between spawned Bun peers", () => {
   const extraPeers: Array<Peer> = [];
   let aRegistration: Registration;
   let bRegistration: Registration;
+  let removesFolder = false;
 
   const foreignNames = ["foreign.txt", "token", "daemon.sock", "units"];
   const garbageEntry = entryFileName("cccccccccccccccc", "garbage");
@@ -2067,7 +2038,14 @@ describe("talk transport between spawned Bun peers", () => {
     expect(build.stderr).toBe("");
     expect(build.status).toBe(0);
     bundle = join(outDir, "talk.js");
+  }, SPAWN_TIMEOUT_MS);
 
+  afterAll(() => {
+    rmSync(outDir, { recursive: true, force: true });
+  });
+
+  beforeEach(async () => {
+    removesFolder = false;
     base = mkdtempSync(join(tmpdir(), "tt-"));
     folder = join(base, "reg");
     mkdirSync(folder, { mode: 0o700 });
@@ -2089,10 +2067,16 @@ describe("talk transport between spawned Bun peers", () => {
     expect(aRegistration.instanceId).toMatch(/^[0-9a-f]{16}$/);
   }, SPAWN_TIMEOUT_MS);
 
-  afterAll(async () => {
-    await Promise.all([a, b, ...extraPeers].filter(Boolean).map((peer) => peer.stop()));
-    rmSync(base, { recursive: true, force: true });
-    rmSync(outDir, { recursive: true, force: true });
+  afterEach(async () => {
+    await Promise.all([a, b, ...extraPeers.splice(0)].filter(Boolean).map((peer) => peer.stop()));
+    try {
+      if (!removesFolder) {
+        for (const name of foreignNames) expect(existsSync(join(folder, name)), name).toBe(true);
+        expect(readFileSync(join(folder, garbageEntry), "utf8")).toBe("garbage");
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   }, SPAWN_TIMEOUT_MS);
 
   it(
@@ -2214,37 +2198,26 @@ describe("talk transport between spawned Bun peers", () => {
           nonce: hex(32),
         }),
       );
-      await waitFor(() => raw.frames.length > 0, SETTLE_MS, "the challenge");
+      await waitFor(() => raw.frames.length > 0);
       expect(raw.frames[0]).toMatchObject({ type: "challenge" });
       raw.socket.write(frame({ type: "proof", hmac: hex(32) }));
-      await waitFor(() => raw.closedAt !== undefined, SETTLE_MS, "the close");
+      await waitFor(() => raw.closedAt !== undefined);
       expect(raw.frames.map((received) => received.type)).toEqual(["challenge"]);
     },
     SPAWN_TIMEOUT_MS,
   );
 
   it(
-    "delivers with the kept entry while the entry file is absent, also after a timed-out first request",
+    "delivers with the kept entry of a listing and of a reached target while the entry file is absent",
     async () => {
       // A long repair interval keeps the entry absent during the sends.
       const slow = await startPeer({ TALK_PEER_REPAIR_MS: "600000" });
       const registration = await slow.call<Registration>("register", { sessionId: "slow" });
       await b.call("list");
-      // A never listed this target; its first request passes the proof, then times out. The
-      // timeout leaves room for a slow first lookup (a cold PowerShell start on Windows), and the
-      // test sees the blocked handler start before the request expires.
-      const firstTimeoutMs = WINDOWS ? 20_000 : 2_000;
-      const first = a.send("request", {
-        target: targetOf(registration),
-        kind: "wait",
-        timeoutMs: firstTimeoutMs,
-      });
-      await waitFor(
-        async () => (await status(slow)).heldRequests === 1,
-        firstTimeoutMs,
-        "the blocked handler",
-      );
-      expect(await first).toMatchObject({ ok: false, outcome: "timeout" });
+      // A never listed this target; its first request reads the entry and keeps it.
+      expect(
+        await a.call("request", { target: targetOf(registration), kind: "echo", body: "first" }),
+      ).toEqual({ echo: "first", by: "slow" });
       const path = join(folder, registration.fileName);
       unlinkSync(path);
       expect(
@@ -2260,12 +2233,12 @@ describe("talk transport between spawned Bun peers", () => {
   );
 
   it(
-    "re-creates a deleted entry file within the repair interval (integration bound)",
+    "re-creates a deleted entry file (integration)",
     async () => {
       const path = join(folder, aRegistration.fileName);
       unlinkSync(path);
-      // The exact interval is proven in-process with a test clock; this bound only covers slow runners.
-      await waitFor(() => existsSync(path), 3 * REPAIR_MS + SETTLE_MS, "the entry");
+      // The exact interval is proven in-process with a test clock.
+      await waitFor(() => existsSync(path));
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -2285,17 +2258,13 @@ describe("talk transport between spawned Bun peers", () => {
       }
       unlinkSync(oldPath);
       let after = before;
-      await waitFor(
-        async () => {
-          after = await status(a);
-          return (
-            unixPath(after.endpoint) !== oldPath &&
-            after.registrations.every((registration) => !registration.stale)
-          );
-        },
-        3 * REPAIR_MS + SETTLE_MS,
-        "the rebind",
-      );
+      await waitFor(async () => {
+        after = await status(a);
+        return (
+          unixPath(after.endpoint) !== oldPath &&
+          after.registrations.every((registration) => !registration.stale)
+        );
+      });
       expect(after.closedListeners).toBe(before.closedListeners + 1);
       const entry = JSON.parse(
         readFileSync(join(folder, aRegistration.fileName), "utf8"),
@@ -2381,26 +2350,43 @@ describe("talk transport between spawned Bun peers", () => {
   );
 
   it(
-    "admits 32 unauthenticated connections, closes the 33rd at once and the others at the deadline",
+    "admits 32 unauthenticated connections and closes the 33rd at once",
+    async () => {
+      const capped = await startPeer({ TALK_PEER_HANDSHAKE_MS: String(SPAWN_TIMEOUT_MS) });
+      const registration = await capped.call<Registration>("register", { sessionId: "capped" });
+      const { endpoint } = await status(capped);
+      const pending = await Promise.all(
+        Array.from({ length: MAX_UNAUTHENTICATED }, () => rawConnect(endpoint!)),
+      );
+      await waitFor(async () => (await status(capped)).unauthenticated === MAX_UNAUTHENTICATED);
+      const extra = await rawConnect(endpoint!);
+      await waitFor(
+        async () =>
+          extra.closedAt !== undefined ||
+          (await status(capped)).unauthenticated > MAX_UNAUTHENTICATED,
+      );
+      expect((await status(capped)).unauthenticated).toBe(MAX_UNAUTHENTICATED);
+      await waitFor(() => extra.closedAt !== undefined);
+      // The handshake deadline of this peer outlasts the case, so only the cap closed a connection.
+      expect(pending.every((raw) => raw.closedAt === undefined)).toBe(true);
+      for (const raw of pending) raw.socket.destroy();
+      await waitFor(async () => (await status(capped)).unauthenticated === 0);
+      expect(
+        await b.call("request", { target: targetOf(registration), kind: "echo", body: "after" }),
+      ).toEqual({ echo: "after", by: "capped" });
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "closes each unauthenticated connection at the handshake deadline before any frame",
     async () => {
       const { endpoint } = await status(a);
       const pending = await Promise.all(
         Array.from({ length: MAX_UNAUTHENTICATED }, () => rawConnect(endpoint!)),
       );
-      await waitFor(
-        async () => (await status(a)).unauthenticated === MAX_UNAUTHENTICATED,
-        SETTLE_MS,
-        "32 accepted connections",
-      );
-      const extra = await rawConnect(endpoint!);
-      await waitFor(() => extra.closedAt !== undefined, 500, "the close of the 33rd connection");
-      expect(pending.every((raw) => raw.closedAt === undefined)).toBe(true);
-      // The exact deadline is proven in-process with a test clock; this bound only covers slow runners.
-      await waitFor(
-        () => pending.every((raw) => raw.closedAt !== undefined),
-        HANDSHAKE_DEADLINE_MS + SETTLE_MS,
-        "the handshake deadline",
-      );
+      // The exact deadline is proven in-process with a test clock.
+      await waitFor(() => pending.every((raw) => raw.closedAt !== undefined));
       expect(pending.every((raw) => raw.frames.length === 0)).toBe(true);
       expect((await status(a)).unauthenticated).toBe(0);
       expect(
@@ -2413,15 +2399,15 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "closes a connection that announces a frame above 1 MiB",
     async () => {
-      const { endpoint } = await status(a);
+      // The handshake deadline of this peer outlasts the case, so only the frame size can close it.
+      const capped = await startPeer({ TALK_PEER_HANDSHAKE_MS: String(SPAWN_TIMEOUT_MS) });
+      await capped.call("register", { sessionId: "capped" });
+      const { endpoint } = await status(capped);
       const raw = await rawConnect(endpoint!);
-      const openedAt = Date.now();
       const header = Buffer.alloc(4);
       header.writeUInt32BE(1_048_577);
       raw.socket.write(Buffer.concat([header, Buffer.from("{}")]));
-      await waitFor(() => raw.closedAt !== undefined, SETTLE_MS, "the close");
-      // The handshake deadline would close it only after 1 s.
-      expect((raw.closedAt ?? 0) - openedAt).toBeLessThan(HANDSHAKE_DEADLINE_MS - 200);
+      await waitFor(() => raw.closedAt !== undefined);
       expect(raw.frames).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
@@ -2430,26 +2416,24 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "closes the connection when the response is above the frame cap or the handler fails",
     async () => {
-      // The request fits in one frame; the echo response with its wrapper does not.
+      // The request fits in one frame; the echo response with its wrapper does not. The request
+      // timeout outlasts the case, so `unreachable` shows that each request failed at once.
       const body = "x".repeat(1_048_576 - 60);
-      const started = Date.now();
       expect(
         await b.send("request", {
           target: targetOf(aRegistration),
           kind: "echo",
           body,
-          timeoutMs: 15_000,
+          timeoutMs: SPAWN_TIMEOUT_MS,
         }),
       ).toMatchObject({ ok: false, outcome: "unreachable" });
       expect(
         await b.send("request", {
           target: targetOf(aRegistration),
           kind: "die",
-          timeoutMs: 15_000,
+          timeoutMs: SPAWN_TIMEOUT_MS,
         }),
       ).toMatchObject({ ok: false, outcome: "unreachable" });
-      // Both fail at once, not at the request timeout.
-      expect(Date.now() - started).toBeLessThan(5_000);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -2462,13 +2446,9 @@ describe("talk transport between spawned Bun peers", () => {
         target: oldTarget,
         kind: "wait",
         body: null,
-        timeoutMs: 15_000,
+        timeoutMs: SPAWN_TIMEOUT_MS,
       });
-      await waitFor(
-        async () => (await status(a)).heldRequests === 1,
-        SETTLE_MS,
-        "the held request",
-      );
+      await waitFor(async () => (await status(a)).heldRequests === 1);
       await a.call("withdraw", { target: oldTarget });
       expect(await held).toMatchObject({
         ok: false,
@@ -2492,7 +2472,6 @@ describe("talk transport between spawned Bun peers", () => {
       expect(await b.call("request", { target: targetOf(resumed), kind: "echo", body: 2 })).toEqual(
         { echo: 2, by: "session-a" },
       );
-      aRegistration = resumed;
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -2526,16 +2505,15 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "destroys connections in the handshake when the transport ends",
     async () => {
-      const d = await startPeer();
+      // The handshake deadline of this peer outlasts the case, so only the end of the transport
+      // can close the connection.
+      const d = await startPeer({ TALK_PEER_HANDSHAKE_MS: String(SPAWN_TIMEOUT_MS) });
       await d.call("register", { sessionId: "session-d" });
       const { endpoint } = await status(d);
       const raw = await rawConnect(endpoint!);
-      await waitFor(async () => (await status(d)).unauthenticated === 1, SETTLE_MS, "the accept");
-      const disposedAt = Date.now();
+      await waitFor(async () => (await status(d)).unauthenticated === 1);
       await d.call("dispose");
-      await waitFor(() => raw.closedAt !== undefined, SETTLE_MS, "the close");
-      // Before the handshake deadline, which ended with the transport.
-      expect((raw.closedAt ?? 0) - disposedAt).toBeLessThan(HANDSHAKE_DEADLINE_MS - 200);
+      await waitFor(() => raw.closedAt !== undefined);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -2558,20 +2536,17 @@ describe("talk transport between spawned Bun peers", () => {
       const own = await a.call<Registration>("register", { sessionId: "folder-a" });
       const other = await b.call<Registration>("register", { sessionId: "folder-b" });
       const before = await status(a);
+      removesFolder = true;
       rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
       let after = before;
-      await waitFor(
-        async () => {
-          after = await status(a);
-          return (
-            existsSync(join(folder, own.fileName)) &&
-            existsSync(join(folder, other.fileName)) &&
-            after.registrations.every((registration) => !registration.stale)
-          );
-        },
-        3 * REPAIR_MS + SETTLE_MS,
-        "the republished entries",
-      );
+      await waitFor(async () => {
+        after = await status(a);
+        return (
+          existsSync(join(folder, own.fileName)) &&
+          existsSync(join(folder, other.fileName)) &&
+          after.registrations.every((registration) => !registration.stale)
+        );
+      });
       if (WINDOWS) {
         // Windows keeps its port and only republishes.
         expect(after.endpoint).toEqual(before.endpoint);
@@ -2745,13 +2720,7 @@ describe("talk transport between spawned Bun peers", () => {
               yield* client.list;
               yield* promised(() => r.call("withdraw", { target }));
               unlinkSync(oldPath);
-              yield* promised(() =>
-                waitFor(
-                  async () => (await status(r)).closedListeners === 1,
-                  3 * REPAIR_MS + SETTLE_MS,
-                  "the rebind",
-                ),
-              );
+              yield* promised(() => waitFor(async () => (await status(r)).closedListeners === 1));
               const ended = {
                 ok: false,
                 outcome: "not-live",
@@ -2782,18 +2751,12 @@ describe("talk transport between spawned Bun peers", () => {
                 }),
               );
               yield* promised(() =>
-                waitFor(
-                  async () => (await status(r)).heldRequests === DIAL_SLOTS,
-                  SETTLE_MS,
-                  "eight held requests",
-                ),
+                waitFor(async () => (await status(r)).heldRequests === DIAL_SLOTS),
               );
               const accepted = silent.accepted();
               const readsBeforeBatch = reads.count;
               const probes = yield* Effect.forkChild(client.probeAll(targets));
-              yield* promised(() =>
-                waitFor(() => reads.count > readsBeforeBatch, SETTLE_MS, "the probe socket lookup"),
-              );
+              yield* promised(() => waitFor(() => reads.count > readsBeforeBatch));
               yield* TestClock.adjust(TRANSPORT_DEFAULTS.probeTimeoutMs);
               const results = yield* Fiber.join(probes);
               expect(
@@ -2956,7 +2919,7 @@ process.exit(0);
           if (line === "guard") {
             // The client waits in its guard: close the peer's end, then let the client write.
             for (const socket of listener.sockets()) socket.destroy();
-            waitFor(() => listener.sockets().length === 0, SETTLE_MS, "the closed peer").then(
+            waitFor(() => listener.sockets().length === 0).then(
               () => spawned.stdin.write("go\n"),
               result.reject,
             );

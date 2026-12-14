@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type Document, isMap, isSeq, parseDocument, type YAMLSeq } from "yaml";
 import { tempDir } from "../lib/extensions/harness";
+import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 /** The checkout root: the dependencies and the manifest come from here, whatever `CI_WORKFLOWS` names. */
 const checkout = join(import.meta.dirname, "../../..");
@@ -38,16 +39,21 @@ function runDecision(command: unknown, env: NodeJS.ProcessEnv): number | null {
   return run.status;
 }
 
+/** A reporter that the probe's `--reporter` flags cannot drop: it marks each recorded test result. */
+const REPORTED =
+  'import {writeFileSync} from "node:fs"; const plugins = [{name:"reported",configureVitest({vitest}){vitest.config.reporters.push({onTestCaseResult(test){writeFileSync(`${test.id}.reported`,"")}})}}];';
+
 /** The Vitest configuration of the probe sandbox: one project that runs the `*.test.js` files. */
-const SANDBOX_CONFIG = 'export default {cacheDir:".cache",test:{globals:true}}';
+const SANDBOX_CONFIG = `${REPORTED} export default {cacheDir:".cache",plugins,test:{globals:true}}`;
+
+const KILL_AFTER_REPORT = `new Promise((done) => { const poll = () => existsSync(\`\${id}.reported\`) ? done() : setTimeout(poll, 10); poll(); }).then(() => process.kill(process.pid, "SIGKILL"))`;
 
 /**
  * A sandbox configuration with two projects that both run `twin.check.js`; only the worker of
  * `twin-b` dies after the result of its file, so the json report holds two rows with one path and
  * different completion. Both projects set `PROBE_TWIN_CRASH`, so no inherited value changes it.
  */
-const TWIN_CONFIG =
-  'export default {cacheDir:".cache",test:{projects:[{test:{name:"twin-a",globals:true,include:["twin.check.js"],env:{PROBE_TWIN_CRASH:"0"}}},{test:{name:"twin-b",globals:true,include:["twin.check.js"],env:{PROBE_TWIN_CRASH:"1"}}}]}}';
+const TWIN_CONFIG = `${REPORTED} export default {cacheDir:".cache",plugins,test:{projects:[{test:{name:"twin-a",globals:true,include:["twin.check.js"],env:{PROBE_TWIN_CRASH:"0"}}},{test:{name:"twin-b",globals:true,include:["twin.check.js"],env:{PROBE_TWIN_CRASH:"1"}}}]}}`;
 
 /**
  * Run `use` in a sandbox with a `selected` test file and an `unrelated` one
@@ -100,15 +106,14 @@ function inProbeSandbox(
       'test("fails", () => { throw Error("x") }); test("waits", () => new Promise((done) => setTimeout(done, 200))); test("dies", () => process.kill(process.pid, "SIGKILL"));',
     );
     // A worker that dies in `afterAll`, after Vitest recorded each result of its file: a failed test.
-    // The kill waits 1.5 s of real time, so the result reaches the main process first (E1 of plan
-    // #396); no fake clock can order a worker's death after its result report.
+    // The hook timeout is only a hang guard for a missing marker.
     writeFileSync(
       join(dir, "failcrash.test.js"),
-      'test("fails", () => { throw Error("x") }); afterAll(() => new Promise(() => setTimeout(() => process.kill(process.pid, "SIGKILL"), 1500)));',
+      `import {existsSync} from "node:fs"; let id; test("fails", ({task}) => { id = task.id; throw Error("x") }); afterAll(() => ${KILL_AFTER_REPORT}, ${SPAWN_TIMEOUT_MS});`,
     );
     writeFileSync(
       join(dir, "twin.check.js"),
-      'test("fails", () => { throw Error("x") }); afterAll(() => process.env.PROBE_TWIN_CRASH === "1" ? new Promise(() => setTimeout(() => process.kill(process.pid, "SIGKILL"), 1500)) : undefined);',
+      `import {existsSync} from "node:fs"; let id; test("fails", ({task}) => { id = task.id; throw Error("x") }); afterAll(() => process.env.PROBE_TWIN_CRASH === "1" ? ${KILL_AFTER_REPORT} : undefined, ${SPAWN_TIMEOUT_MS});`,
     );
     use(
       (filter, reporter) => {
@@ -217,73 +222,126 @@ describe("on-demand CI", () => {
     expect(runDecision(command, { PROBE_TESTS: "cli/test/unit/dependencyPins.test.ts" })).toBe(0);
   });
 
-  it("executes only the requested probe file on all runner operating systems", () => {
-    inProbeSandbox((runProbe, { checkout: sandbox }) => {
-      const passed = runProbe("selected.test.js", "default");
-      expect(passed.status, passed.stdout + passed.stderr).toBe(0);
-      expect(readFileSync(join(sandbox, "selected.ran"), "utf8")).toBe("yes");
-      const failed = runProbe("unrelated.test.js", "default");
-      expect(failed.status).toBe(1);
-      expect(failed.stdout + failed.stderr).toContain("wrong selection");
-    });
-  });
+  it(
+    "executes the requested probe file on all runner operating systems",
+    () => {
+      inProbeSandbox((runProbe, { checkout: sandbox }) => {
+        const passed = runProbe("selected.test.js", "default");
+        expect(passed.status, passed.stdout + passed.stderr).toBe(0);
+        expect(readFileSync(join(sandbox, "selected.ran"), "utf8")).toBe("yes");
+      });
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
-  it("prints one result record when a probe asks for the json reporter", () => {
-    // The record goes to the log: the probe uploads no artifact.
-    expect(JSON.stringify(probe.toJSON())).not.toContain("actions/upload-artifact");
-    inProbeSandbox((runProbe, { checkout: sandbox, runnerTemp }) => {
-      expect(probeRecord(runProbe, "selected.test.js")).toEqual({
-        status: 0,
-        record: { fileErrors: 0, tests: [{ title: "selected", status: "passed" }] },
+  it(
+    "executes no probe file other than the requested one",
+    () => {
+      inProbeSandbox((runProbe) => {
+        const failed = runProbe("unrelated.test.js", "default");
+        expect(failed.status).toBe(1);
+        expect(failed.stdout + failed.stderr).toContain("wrong selection");
       });
-      expect(readFileSync(join(sandbox, "selected.ran"), "utf8")).toBe("yes");
-      // The report stays out of the checkout, whose tree-clean guard counts every new file.
-      expect(existsSync(join(sandbox, "probe-report.json")), "report in the checkout").toBe(false);
-      expect(existsSync(join(runnerTemp, "probe-report.json")), "report in RUNNER_TEMP").toBe(true);
-      // A file that fails to load and a file whose worker died each count as a file error.
-      expect(probeRecord(runProbe, "broken.test.js"), "load failure").toEqual({
-        status: 1,
-        record: { fileErrors: 1, tests: [] },
-      });
-      expect(probeRecord(runProbe, "killed.test.js"), "worker crash").toEqual({
-        status: 1,
-        record: { fileErrors: 1, tests: [{ title: "crash", status: "pending" }] },
-      });
-      expect(probeRecord(runProbe, "mixed.test.js"), "worker crash after a failure").toMatchObject({
-        status: 1,
-        record: { fileErrors: 1 },
-      });
-    });
-  });
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
-  it("counts a worker that dies in afterAll after a recorded failure as a file error", () => {
-    inProbeSandbox((runProbe) => {
-      // The control: a module that completes with a failed test is no file error.
-      expect(probeRecord(runProbe, "unrelated.test.js"), "completed failure").toEqual({
-        status: 1,
-        record: { fileErrors: 0, tests: [{ title: "must not run", status: "failed" }] },
+  it(
+    "prints one result record when a probe asks for the json reporter",
+    () => {
+      // The record goes to the log: the probe uploads no artifact.
+      expect(JSON.stringify(probe.toJSON())).not.toContain("actions/upload-artifact");
+      inProbeSandbox((runProbe, { checkout: sandbox, runnerTemp }) => {
+        expect(probeRecord(runProbe, "selected.test.js")).toEqual({
+          status: 0,
+          record: { fileErrors: 0, tests: [{ title: "selected", status: "passed" }] },
+        });
+        expect(readFileSync(join(sandbox, "selected.ran"), "utf8")).toBe("yes");
+        // The report stays out of the checkout, whose tree-clean guard counts every new file.
+        expect(existsSync(join(sandbox, "probe-report.json")), "report in the checkout").toBe(
+          false,
+        );
+        expect(existsSync(join(runnerTemp, "probe-report.json")), "report in RUNNER_TEMP").toBe(
+          true,
+        );
       });
-      expect(probeRecord(runProbe, "failcrash.test.js")).toEqual({
-        status: 1,
-        record: { fileErrors: 1, tests: [{ title: "fails", status: "failed" }] },
-      });
-    });
-  });
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
-  it("counts only the crashed row when two projects run one file", () => {
-    inProbeSandbox((runProbe) => {
-      expect(probeRecord(runProbe, "twin.check.js")).toEqual({
-        status: 1,
-        record: {
-          fileErrors: 1,
-          tests: [
-            { title: "fails", status: "failed" },
-            { title: "fails", status: "failed" },
-          ],
-        },
-      });
-    }, TWIN_CONFIG);
-  });
+  // A file that fails to load and a file whose worker died each count as a file error.
+  it.each([
+    ["a load failure", "broken.test.js", { status: 1, record: { fileErrors: 1, tests: [] } }],
+    [
+      "a worker crash",
+      "killed.test.js",
+      { status: 1, record: { fileErrors: 1, tests: [{ title: "crash", status: "pending" }] } },
+    ],
+  ])(
+    "counts %s in the json record as a file error",
+    (_name, file, expected) => {
+      inProbeSandbox((runProbe) => expect(probeRecord(runProbe, file)).toEqual(expected));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "counts a worker crash after a failure in the json record as a file error",
+    () => {
+      inProbeSandbox((runProbe) =>
+        expect(probeRecord(runProbe, "mixed.test.js")).toMatchObject({
+          status: 1,
+          record: { fileErrors: 1 },
+        }),
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "counts no file error for a module that completes with a failed test",
+    () => {
+      inProbeSandbox((runProbe) =>
+        expect(probeRecord(runProbe, "unrelated.test.js")).toEqual({
+          status: 1,
+          record: { fileErrors: 0, tests: [{ title: "must not run", status: "failed" }] },
+        }),
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "counts a worker that dies in afterAll after a recorded failure as a file error",
+    () => {
+      inProbeSandbox((runProbe) =>
+        expect(probeRecord(runProbe, "failcrash.test.js")).toEqual({
+          status: 1,
+          record: { fileErrors: 1, tests: [{ title: "fails", status: "failed" }] },
+        }),
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "counts only the crashed row when two projects run one file",
+    () => {
+      inProbeSandbox((runProbe) => {
+        expect(probeRecord(runProbe, "twin.check.js")).toEqual({
+          status: 1,
+          record: {
+            fileErrors: 1,
+            tests: [
+              { title: "fails", status: "failed" },
+              { title: "fails", status: "failed" },
+            ],
+          },
+        });
+      }, TWIN_CONFIG);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });
 
 describe("SDK check cache", () => {

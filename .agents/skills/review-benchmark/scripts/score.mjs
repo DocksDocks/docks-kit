@@ -3759,7 +3759,7 @@ function isUnder(folder, target) {
 function scopeRules(
   runDir,
   round,
-  { pluginRoots, agentFiles, skillRoots, heldSkills, changedFiles, bundled, probe, urlCache = null },
+  { pluginRoots, agentFiles, skillRoots, heldSkills, changedFiles, bundled, probe, urlCache = null, walkBudget },
 ) {
   const armDir = path.dirname(runDir);
   const caseDir = path.dirname(armDir);
@@ -3793,7 +3793,7 @@ function scopeRules(
     // The link walk of each searched folder in this call, and its entry budget (see searchLeavesScope), and the allowed
     // roots after the file system follows their links (see realRoots).
     linkWalks: new Map(),
-    walkBudget: { left: MAX_WALK_ENTRIES },
+    walkBudget: { left: walkBudget },
     realRoots: undefined,
     probe,
     urlCache,
@@ -5108,6 +5108,7 @@ export function readScope(
     probe = cachedProbe(cwd),
     bundled = false,
     urlCache = null,
+    walkBudget = MAX_WALK_ENTRIES,
   },
 ) {
   const rules = scopeRules(path.resolve(runDir), round, {
@@ -5119,6 +5120,7 @@ export function readScope(
     bundled,
     probe,
     urlCache,
+    walkBudget,
   });
   const outside = new Set();
   const missing = new Set();
