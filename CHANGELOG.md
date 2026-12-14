@@ -93,17 +93,26 @@
 - A checkout (`./docks-kit`, `docks-kit.ps1`) reads `SoT/` at run time, so the next sync deploys an edit under `SoT/`
   without a regeneration step. The npm bundle holds the `SoT/` files from its build, as before.
 - `docks-kit sync --dry-run` adds the condition `(unless omp lists the kit plugin as linked there)` to the line of the
-  kit plugin link, which a real sync skips when omp lists the link already. A dry run still starts no omp command.
+  kit plugin link, which a real sync skips when omp lists the link already. When the `package.json` of the omp plugin
+  store records `docks-kit-omp`, the dry run prints `omp plugin uninstall docks-kit-omp` and the link without a
+  condition, as a real sync runs both. A dry run still starts no omp command.
 - `docks-kit sync` no longer removes the items that releases up to 0.25.0 retired: the `docks@docks` and
   `plan-lifecycle@docks` plugins, the `docks` marketplace, the `~/.cache/docks-kit/omp-plugin-upgrades/` folder, the
-  retired `config.yml` keys and `bash.patterns` rules, and the retired `models.yml` blocks. A machine that still runs a
-  release older than 0.25.0 must update through 0.39.0 first. Each later retirement ends five minor releases after its
-  own release. The warning for an unreadable plugin inventory no longer names the marketplace plugins.
+  retired `config.yml` keys and `bash.patterns` rules, and the retired `models.yml` blocks. When a home (an omp profile
+  folder) may still hold them, run a sync of docks-kit 0.39.0 against that same home until it succeeds, for example
+  `bunx docks-kit@0.39.0 sync`, before you update to a later release. Then `omp plugin list --json` lists no
+  `docks@docks` or `plan-lifecycle@docks` row, and `omp plugin marketplace list` lists no `docks` marketplace. Each
+  later retirement ends five minor releases after its own release. The warning for an unreadable plugin inventory no
+  longer names the marketplace plugins.
 - Sync writes `AGENTS.md`, `mcp.json`, and a new `config.yml` or `models.yml` through a temporary file and a rename, as
   it already wrote a merge. A crash or a full disk during the write leaves the old file, not a part of the new one. A
-  read-only `AGENTS.md` or `mcp.json` still stops the sync, now with `<file> is read-only; sync does not replace it`.
-  Each file that the kit replaces keeps its owner and group when the user may set them, for example when root runs
-  sync on a file of another user.
+  symbolic link at `AGENTS.md` or `mcp.json` stays a link, and its real target gets the new text. Sync refuses to
+  replace `AGENTS.md` or `mcp.json`, keeps the file, and stops with a message that names it in three cases: the file
+  is read-only (`<file> is read-only; sync does not replace it`; before, the sync failed with `EACCES`), it has more
+  than one hard link (`<file> has more than one hard link`; before, sync wrote all names), or the new file cannot get
+  its owner and group (`<file> has an owner or group that sync cannot keep`; before, sync wrote the text and then
+  failed on the mode change). Each other file that the kit replaces keeps its owner and group when the user may set
+  them, for example when root runs sync on a file of another user, and otherwise belongs to the user who runs sync.
 - In the list that `docks-kit` prints without a command, the `docs` and `skill` descriptions start in the same column
   as the others. `docks-kit --help` describes `sync` as `Deploy the SoT to this machine.`
 - `code-guardrails` ships its scattered-values scan as `scripts/find-scattered-values.sh`, so a load no longer reads
