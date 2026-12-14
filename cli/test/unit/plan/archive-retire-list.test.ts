@@ -392,7 +392,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive, retire, and list", () =
   );
 
   it(
-    "list keeps the newest 500 plans, reads five pages of each kind, and advises that more plans may exist",
+    "list keeps the newest 500 plans, reads them and their bodies in five pages, and advises that more plans may exist",
     () => {
       const { run, updateState, loadState } = planCliContext();
       // 501 open plans with distinct creation times; the list reads newest first and keeps 500 (#213, R21).
@@ -426,8 +426,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive, retire, and list", () =
       expect(rows[0], "the oldest plan is the one left out").toBe("drafting\t#2\tbulk plan 1");
       expect(rows.at(-1)).toBe("drafting\t#501\tbulk plan 500");
       const queries = loadState().calls.map((argv) => argv.join(" "));
-      expect(queries.filter((query) => query.includes("hasIssuesEnabled"))).toHaveLength(5);
-      expect(queries.filter((query) => query.includes("number body"))).toHaveLength(5);
+      const listReads = queries.filter((query) => query.includes("hasIssuesEnabled"));
+      expect(listReads).toHaveLength(5);
+      expect(listReads.every((query) => / body /.test(query))).toBe(true);
+      expect(queries.filter((query) => query.includes("issues("))).toHaveLength(5);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -492,22 +494,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive, retire, and list", () =
         `finished\t#${finished.number}\tfinished plan`,
         `retired\t#${retired}\tretired plan`,
       ]);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "list refuses when an open plan that it keeps is missing from the body pages",
-    () => {
-      const { run, updateState, createPlan } = planCliContext();
-      // The plan closes right after the first list request, so the request for open bodies does not return it.
-      const plan = createPlan("closed while list reads");
-      updateState((state) => {
-        state.afterListOnce = { issue: plan, state: "CLOSED", stateReason: "NOT_PLANNED" };
-      });
-      const listed = run("list");
-      refuse(listed, "the plan list changed while list read it; run list again");
-      expect(listed.stdout).toBe("");
     },
     SPAWN_TIMEOUT_MS,
   );

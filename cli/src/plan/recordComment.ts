@@ -1,19 +1,21 @@
 import { Effect } from "effect";
 
+import {
+  parseIssueNumber,
+  parseOptions,
+  parseRepoTarget,
+  ROUND_NUMBER,
+  valuesAt,
+  type FlagRules,
+  type RepoTarget,
+} from "./args";
 import { argumentBytes } from "./bytes";
 import { goalClosures, passRecord, recordDifference, strictPlan } from "./dispositions";
 import { refusal, requireGit } from "./gateGit";
 import { pinRepository, type PinnedIssue } from "./github";
 import { printLine, writeOut } from "./output";
 import { latestPlanPass, missingExport, storedBlob } from "./planPass";
-import {
-  contractVersion,
-  parseIssueNumber,
-  parseOptions,
-  parseRepoTarget,
-  ROUND_NUMBER,
-  type RepoTarget,
-} from "./records";
+import { contractVersion } from "./records";
 import { recordLines, type ReviewKind } from "./reviews";
 import { readText } from "./roundBlocks";
 import { asRoundRefusal } from "./roundGit";
@@ -33,8 +35,13 @@ import { attempt, fail, UnknownPostError } from "./types";
 
 const PREFIX = "record: refused: ";
 const USAGE = "record requires an issue, --repo, --phase, and --round";
-const OPTIONS: ReadonlySet<string> = new Set(["--repo", "--phase", "--round", "--file"]);
-const PRINT = "--print";
+export const RECORD_FLAGS: FlagRules = {
+  "--repo": {},
+  "--phase": {},
+  "--round": {},
+  "--file": {},
+  "--print": { takesNoValue: true },
+};
 
 const refused = (reason: string) => refusal(reason, PREFIX);
 
@@ -53,18 +60,8 @@ function recordArguments(
 ): RecordArguments {
   const [issue, ...flags] = args;
   const number = parseIssueNumber(issue);
-
-  const kept = flags.flatMap((flag, index) => (flag === PRINT ? [] : [index]));
-  const prints = flags.length - kept.length;
-  if (prints > 1) return fail(`invalid option: ${PRINT}`);
-  const { values } = parseOptions(
-    kept.map((index) => flags[index]),
-    OPTIONS,
-  );
-  const raw = parseOptions(
-    kept.map((index) => bytes[index + 1]),
-    OPTIONS,
-  );
+  const options = parseOptions(flags, RECORD_FLAGS);
+  const { values } = options;
   const repo = values.get("--repo");
   const phase = values.get("--phase");
   const round = values.get("--round");
@@ -77,8 +74,8 @@ function recordArguments(
     target: parseRepoTarget(repo),
     phase,
     round: Number(round),
-    file: raw.values.get("--file"),
-    print: prints === 1,
+    file: valuesAt(options, bytes.slice(1)).values.get("--file"),
+    print: options.switches.has("--print"),
   };
 }
 

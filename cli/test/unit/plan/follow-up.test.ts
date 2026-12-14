@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -60,13 +60,18 @@ interface Filing {
   readonly round?: number | string;
   readonly blob: string;
   readonly repo?: string;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 function followUp(context: PlanCliContext, number: number, filing: Filing): PlanResult {
   const { pending, phase = "plan", round = phase === "code" ? 5 : 3, blob, repo = TARGET } = filing;
   const file = join(context.scratch, "follow-up.md");
   writeFileSync(file, FINDINGS);
-  return context.run(
+  const run = (...args: ReadonlyArray<string>): PlanResult =>
+    filing.env === undefined
+      ? context.run(...args)
+      : context.runWithEnv({ env: filing.env }, ...args);
+  return run(
     "follow-up",
     String(number),
     "--repo",
@@ -88,6 +93,24 @@ function followUp(context: PlanCliContext, number: number, filing: Filing): Plan
 
 const issueCount = (context: PlanCliContext): number => context.loadState().issues.length;
 
+function warningGitPath(context: PlanCliContext): {
+  readonly path: string;
+  readonly marker: string;
+} {
+  const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  expect(realGit).not.toBe("");
+  const folder = join(context.scratch, ".git", "warning-git");
+  const marker = join(folder, "hash-object-ran");
+  mkdirSync(folder, { recursive: true });
+  const script = join(folder, "git");
+  writeFileSync(
+    script,
+    `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = hash-object ]; then\n    echo "warning: unable to access attributes" >&2\n    : > '${marker}'\n  fi\ndone\nexec '${realGit}' "$@"\n`,
+  );
+  chmodSync(script, 0o755);
+  return { path: `${folder}${delimiter}${context.env["PATH"] ?? ""}`, marker };
+}
+
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   it(
     "files a plan pass",
@@ -106,6 +129,26 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         title: `Follow-up review findings (#${plan}, plan pass round 3)`,
         body: FINDINGS,
       });
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "files a plan pass when git hash-object succeeds with a warning on stderr",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("reviewed plan");
+      const blob = exportedBlob(context, plan);
+      const warningGit = warningGitPath(context);
+      const result = followUp(context, plan, {
+        pending: comment(context, plan, planPending()),
+        blob,
+        env: { PATH: warningGit.path },
+      });
+      expectSuccess(result, "follow-up with a git warning on stderr");
+      expect(existsSync(warningGit.marker), "the warning git ran hash-object").toBe(true);
+      expect(result.stdout).toBe(`${context.loadState().issues.at(-1)?.url}\n`);
       expect(issueCount(context)).toBe(2);
     },
     SPAWN_TIMEOUT_MS,
@@ -155,8 +198,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         ["plan", "9007199254740993", "invalid --round: 9007199254740993"],
         // A numeric spelling that is not decimal digits is a malformed round.
         ["plan", "3e0", "invalid --round: 3e0"],
-        // An empty value is a malformed round, not a missing option.
-        ["plan", "", "invalid --round: "],
+        // An empty value is a missing value.
+        ["plan", "", "--round has no value"],
         ["code", "0", "invalid --round: 0"],
       ];
       for (const [phase, round, error] of cases) {

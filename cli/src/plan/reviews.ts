@@ -1,12 +1,6 @@
 import { OBJECT_ID_SOURCE } from "./objectId";
-import {
-  DELEGATED_LINE,
-  isBlank,
-  REPOSITORY_NAME,
-  ULTRA_YOLO_DELEGATION_LINE,
-  YOLO_DELEGATION_LINE,
-} from "./records";
-import type { IssueComment, ParentLink } from "./types";
+import { fenceOpener, isBlank, REPOSITORY_NAME, scanFences } from "./records";
+import type { IssueComment } from "./types";
 
 export type ReviewKind = "plan" | "code";
 export type Verdict = "pass" | "repair" | "fixes-required" | "blocked";
@@ -62,7 +56,17 @@ const NESTED_MARKERS = /^(?:>\s*|(?:[-+]|\d+[.)])\s+)+/;
 const PLAN_KIND = String.raw`(goalfit|researchgap|securityrisk)(?=[\s:]|$)`;
 const PLAN_PREFIX = new RegExp(String.raw`^\[(critical|high|medium|low)\]\s*${PLAN_KIND}`, "i");
 
-const PLAN_ROUND = /^(?:#+\s*)?plan review round (\d+)(?=[,\s]|$)/i;
+const LOOSE_ROUND_HEADING = /^(?:#+\s*)?(plan|code) review round (\d+)([\s\S]?)/i;
+
+function looseRoundHeading(
+  text: string,
+): { readonly kind: string; readonly round: number; readonly bounded: boolean } | undefined {
+  const match = LOOSE_ROUND_HEADING.exec(text);
+  if (match === null) return undefined;
+  const [, kind, round, next] = match;
+  return { kind: kind.toLowerCase(), round: Number(round), bounded: /^(?:[,\s]|)$/.test(next) };
+}
+
 function planPassStands(lines: ReadonlyArray<string>): boolean {
   let records = 0;
   for (const line of lines) {
@@ -73,8 +77,8 @@ function planPassStands(lines: ReadonlyArray<string>): boolean {
       return false;
     records += 1;
   }
-  const round = PLAN_ROUND.exec(lines[0] ?? "");
-  return records === 0 || (round !== null && Number(round[1]) >= 3);
+  const heading = looseRoundHeading(lines[0] ?? "");
+  return records === 0 || (heading?.kind === "plan" && heading.bounded && heading.round >= 3);
 }
 const RATED_PLAN_FINDING = new RegExp(
   String.raw`^\s*(?:>\s*|(?:[-+]|\d+[.)])\s+)*\[(blocking|critical|high|medium|low)\]\s*${PLAN_KIND}`,
@@ -146,34 +150,10 @@ const MANAGER_RESPONSE_HEADING = /^#### Manager response to round \d+[ \t]*$/;
 export const isManagerResponseHeading = (line: string): boolean =>
   MANAGER_RESPONSE_HEADING.test(line);
 
-const FENCE_OPEN = /^(`{3,}|~{3,})([\s\S]*)$/;
-const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
-
 const RAW_HTML_START = /^ {0,3}<[A-Za-z/!?]/;
 
-function scanFences(rawLines: ReadonlyArray<string>): {
-  readonly fenced: Array<boolean>;
-  readonly open: number | undefined;
-} {
-  let open: { readonly char: string; readonly length: number; readonly line: number } | undefined;
-  const fenced: Array<boolean> = [];
-  for (const [index, line] of rawLines.entries()) {
-    if (open !== undefined) {
-      const close = FENCE_CLOSE.exec(line);
-      if (close && close[1][0] === open.char && close[1].length >= open.length) open = undefined;
-      fenced.push(true);
-      continue;
-    }
-    const fence = FENCE_OPEN.exec(line);
-    const opens = fence !== null && !(fence[1][0] === "`" && fence[2].includes("`"));
-    if (opens) open = { char: fence[1][0], length: fence[1].length, line: index };
-    fenced.push(opens);
-  }
-  return { fenced, open: open?.line };
-}
-
 const fencedLines = (rawLines: ReadonlyArray<string>): Array<boolean> =>
-  scanFences(rawLines).fenced;
+  scanFences(rawLines, "comment").fenced;
 
 export function parseReviewComment(
   body: unknown,
@@ -323,9 +303,7 @@ const RESPONSE_HEADING = /^#### Manager response to round ([1-9][0-9]*)(?:\r?\n|
 export const responseRound = (body: string): string | undefined => RESPONSE_HEADING.exec(body)?.[1];
 
 export const holdsRoundHeading = (body: string): boolean =>
-  textLines(body).some((line) =>
-    /^(?:#+\s*)?(?:plan|code) review round [0-9]/i.test(reviewText(line)),
-  );
+  textLines(body).some((line) => looseRoundHeading(reviewText(line)) !== undefined);
 
 export const recordLines = (text: string): Array<string> =>
   textLines(text).filter((line) => !isBlank(line));
@@ -354,10 +332,8 @@ function markupLine(
   lines: ReadonlyArray<string>,
   fenced: ReadonlyArray<boolean>,
 ): number | undefined {
-  const indentedFence = (line: string): boolean => {
-    const run = /^ {1,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    return run !== null && !(run[1][0] === "`" && run[2].includes("`"));
-  };
+  const indentedFence = (line: string): boolean =>
+    /^ {1,3}[`~]/.test(line) && fenceOpener(line.trimStart(), "strict") !== undefined;
   const index = lines.findIndex(
     (line, position) => !fenced[position] && (/^ {0,3}</.test(line) || indentedFence(line)),
   );
@@ -375,10 +351,10 @@ export type HiddenExample =
 
 export function blockHiddenExample(text: string): HiddenExample | undefined {
   const lines = textLines(text);
-  const { fenced, open } = scanFences(lines);
+  const { fenced, open } = scanFences(lines, "comment");
   const markup = markupLine(lines, fenced);
   if (markup !== undefined) return { kind: "markup", line: markup };
-  return open === undefined ? undefined : { kind: "open fence", line: open + 1 };
+  return open === undefined ? undefined : { kind: "open fence", line: open.line };
 }
 
 export function receiptIndex(text: string, round: number): number | undefined {
@@ -577,6 +553,8 @@ export const receiptCandidate = (comment: IssueComment): ReceiptCandidate | unde
 
 export const receiptBinding = (id: string): string => `For: ${id}`;
 
+export const receiptBoundId = (line: string): string | undefined => /^For: (.+)$/.exec(line)?.[1];
+
 const receiptCandidates = (comments: ReadonlyArray<IssueComment>): Array<ReceiptCandidate> =>
   comments.flatMap((comment) => receiptCandidate(comment) ?? []);
 
@@ -682,253 +660,3 @@ export const recorded = (issue: CommentSource, record: string): boolean =>
   cycleComments(issue).some((comment) =>
     comment.body.split(/\r?\n/).some((line) => line.trim() === record),
   );
-
-const GRANT_EVENT = /^Delegation grant: (?:(yolo): )?(.*\S)$/;
-
-const ULTRA_YOLO_GRANT_EVENT = /^Ultra-yolo grant: (.*\S)$/;
-const PARENT_EVENT = /^Parent event:(.*)$/;
-const ULTRA_YOLO_PARENT_EVENT = /^Parent event: (\d+)$/;
-const PRIOR_EVENT = /^Prior event: (\d+|none)$/;
-const RUN_START = /^Run start: (.*)$/;
-
-type GrantEvent = {
-  readonly id: string;
-  readonly createdAt: string;
-
-  readonly body: string;
-  readonly quote: string;
-  readonly parentEvent: string | undefined;
-};
-
-export type AuthorityEvent =
-  | {
-      readonly id: string;
-      readonly createdAt: string;
-      readonly body: string;
-      readonly kind: "revocation";
-    }
-  | (GrantEvent & { readonly kind: "yolo" | "delegated" })
-  | (GrantEvent & {
-      readonly kind: "ultra-yolo";
-
-      readonly priorEvent: string | null | undefined;
-
-      readonly runStart: number | undefined;
-
-      readonly exactForm: boolean;
-    });
-
-type UltraYoloEvent = Extract<AuthorityEvent, { readonly kind: "ultra-yolo" }>;
-
-function delegationQuote(quote: string): string {
-  const text = quote.trim();
-  return /^".*"$/s.test(text) ? text.slice(1, -1) : text;
-}
-
-function runStartTime(line: string): number | undefined {
-  const value = RUN_START.exec(line)?.[1];
-  if (value === undefined) return undefined;
-  const time = Date.parse(value);
-  return Number.isNaN(time) || new Date(time).toUTCString() !== value ? undefined : time;
-}
-
-function authorityEvent(comment: IssueComment): AuthorityEvent | undefined {
-  const { fullDatabaseId: id, createdAt, body } = comment;
-  const revocation = body.trim().split(/\r?\n/)[0].replace(/[*_`]/g, "").trim().toLowerCase();
-  if (revocation === "delegation revoked") return { id, createdAt, body, kind: "revocation" };
-
-  const ultra = ULTRA_YOLO_GRANT_EVENT.exec(body.split(/\r?\n/)[0]);
-  if (ultra) {
-    const [, second = "", third = "", ...rest] = body.replace(/\r?\n$/, "").split(/\r?\n/);
-    const prior = PRIOR_EVENT.exec(second)?.[1];
-    const parentEvent = rest.length === 1 ? ULTRA_YOLO_PARENT_EVENT.exec(rest[0])?.[1] : undefined;
-    return {
-      id,
-      createdAt,
-      body,
-      kind: "ultra-yolo",
-      quote: ultra[1],
-      parentEvent,
-      priorEvent: prior === "none" ? null : prior,
-      runStart: runStartTime(third),
-      exactForm: rest.length === 0 || parentEvent !== undefined,
-    };
-  }
-  const [first, second = ""] = body.split(/\r?\n/);
-
-  const grant = GRANT_EVENT.exec(first);
-  if (!grant) return undefined;
-  return {
-    id,
-    createdAt,
-    body,
-    kind: grant[1] ? "yolo" : "delegated",
-    quote: grant[2],
-    parentEvent: PARENT_EVENT.exec(second)?.[1].trim(),
-  };
-}
-
-export const authorityEvents = (issue: CommentSource): Array<AuthorityEvent> =>
-  trustedComments(issue).flatMap((comment) => authorityEvent(comment) ?? []);
-
-function priorEventFailure(
-  events: ReadonlyArray<AuthorityEvent>,
-  grant: UltraYoloEvent,
-): string | undefined {
-  const { id, priorEvent, runStart } = grant;
-  if (priorEvent === undefined) return `comment ${id} has no valid Prior event line`;
-  if (runStart === undefined) return `comment ${id} has no valid Run start line`;
-  if (!grant.exactForm)
-    return `comment ${id} has a line after its Run start line that is not one exact Parent event line`;
-  const earlier = events.slice(0, events.indexOf(grant));
-  const before = earlier.at(-1);
-  if (priorEvent === null && before)
-    return `comment ${id} names no prior event, but comment ${before.id} came before it`;
-  if (priorEvent !== null && before?.id !== priorEvent)
-    return before && earlier.some((event) => event.id === priorEvent)
-      ? `comment ${id} names prior event ${priorEvent}, but comment ${before.id} came between`
-      : `comment ${id} names prior event ${priorEvent}, which is not an earlier trusted authority event`;
-  if (before && Date.parse(before.createdAt) >= runStart)
-    return `comment ${id} names prior event ${priorEvent}, which is not older than its run start`;
-  if (Date.parse(grant.createdAt) <= runStart)
-    return `comment ${id} is not newer than its run start`;
-  return undefined;
-}
-
-export interface GrantState {
-  readonly line: string;
-  readonly advice: ReadonlyArray<string>;
-}
-
-export interface GrantSource extends CommentSource {
-  readonly parent: ParentLink | null | undefined;
-}
-
-export type ParentRead =
-  | {
-      readonly kind: "read";
-      readonly events: ReadonlyArray<AuthorityEvent>;
-      readonly hasParent: boolean;
-    }
-  | { readonly kind: "unreadable" };
-
-export type GrantingEvent = Exclude<AuthorityEvent, { readonly kind: "revocation" }>;
-
-export type Authority =
-  | { readonly kind: "none" }
-  | { readonly kind: "revoked"; readonly id: string }
-  | { readonly kind: "invalid"; readonly reason: string }
-  | { readonly kind: "ended"; readonly parent: number; readonly id: string }
-  | { readonly kind: "parentUnreadable"; readonly parent: number }
-  | {
-      readonly kind: "event";
-      readonly event: GrantingEvent;
-
-      readonly parent?: AuthorityEvent;
-    };
-
-const invalid = (reason: string): Authority => ({ kind: "invalid", reason });
-
-export function resolveAuthority(
-  issue: GrantSource,
-  repositoryName: string,
-  events: ReadonlyArray<AuthorityEvent>,
-): Authority | { readonly readParent: number; readonly event: GrantingEvent } {
-  const latest = events.at(-1);
-  if (!latest) return { kind: "none" };
-  if (latest.kind === "revocation") return { kind: "revoked", id: latest.id };
-  const failure = latest.kind === "ultra-yolo" ? priorEventFailure(events, latest) : undefined;
-  if (failure) return invalid(failure);
-  const { parent } = issue;
-  if (!parent)
-    return latest.parentEvent === undefined
-      ? { kind: "event", event: latest }
-      : invalid(`comment ${latest.id} names a parent event, but the plan has no parent`);
-  if (parent.repository.nameWithOwner !== repositoryName)
-    return invalid(
-      `parent #${parent.number} is in another repository (${parent.repository.nameWithOwner})`,
-    );
-  return { readParent: parent.number, event: latest };
-}
-
-export function parentAuthority(
-  event: GrantingEvent,
-  parent: number,
-  parentRead: ParentRead,
-): Authority {
-  if (parentRead.kind === "unreadable") return { kind: "parentUnreadable", parent };
-  const parentLatest = parentRead.events.at(-1);
-
-  const ended =
-    event.parentEvent === undefined
-      ? parentLatest !== undefined &&
-        Date.parse(parentLatest.createdAt) >= Date.parse(event.createdAt)
-      : parentLatest?.id !== event.parentEvent;
-  if (ended)
-    return parentLatest
-      ? { kind: "ended", parent, id: parentLatest.id }
-      : invalid(`parent #${parent} has no trusted authority event`);
-
-  if (event.kind === "ultra-yolo" && parentLatest && event.parentEvent !== undefined) {
-    if (
-      parentLatest.kind !== "ultra-yolo" ||
-      delegationQuote(parentLatest.quote) !== delegationQuote(event.quote)
-    )
-      return invalid(`parent #${parent} comment ${parentLatest.id} is not an ultra-yolo grant`);
-    if (parentRead.hasParent)
-      return invalid(`parent #${parent} has a parent, so its ultra-yolo grant does not pass down`);
-    const parentFailure = priorEventFailure(parentRead.events, parentLatest);
-    if (parentFailure) return invalid(`parent #${parent}: ${parentFailure}`);
-  }
-  return {
-    kind: "event",
-    event,
-    ...(event.parentEvent !== undefined && parentLatest ? { parent: parentLatest } : {}),
-  };
-}
-
-export function formatGrant(authority: Authority, lines: ReadonlyArray<string>): GrantState {
-  const none = (reason?: string): GrantState => ({
-    line: reason ? `grant: none; ${reason}` : "grant: none",
-    advice: [],
-  });
-  switch (authority.kind) {
-    case "none":
-      return none(
-        lines.length ? "the Goal delegation line has no trusted authority event" : undefined,
-      );
-    case "revoked":
-      return { line: `grant: ended by revocation comment ${authority.id}`, advice: [] };
-    case "invalid":
-      return none(authority.reason);
-    case "parentUnreadable":
-      return none(`parent #${authority.parent} cannot be read`);
-    case "ended":
-      return {
-        line: `grant: ended by parent #${authority.parent} comment ${authority.id}`,
-        advice: lines.length
-          ? [
-              `parent #${authority.parent} comment ${authority.id} ended the grant; remove the delegation line from Goal, with no new event`,
-            ]
-          : [],
-      };
-    case "event": {
-      const { event } = authority;
-      if (lines.length !== 1)
-        return none(
-          lines.length
-            ? `the Goal has ${lines.length} delegation lines for comment ${event.id}`
-            : `the Goal has no delegation line for comment ${event.id}`,
-        );
-      const quote = DELEGATED_LINE.exec(lines[0])?.[1];
-      const matches =
-        event.kind === "yolo"
-          ? lines[0] === YOLO_DELEGATION_LINE
-          : event.kind === "ultra-yolo"
-            ? lines[0] === ULTRA_YOLO_DELEGATION_LINE
-            : quote !== undefined && delegationQuote(quote) === delegationQuote(event.quote);
-      if (!matches) return none(`the Goal delegation line does not match comment ${event.id}`);
-      return { line: `grant: in force (${event.kind}) by comment ${event.id}`, advice: [] };
-    }
-  }
-}

@@ -24,8 +24,6 @@ const AGENT = "plan-agent";
 const HEAD = "a1".repeat(20);
 const START = Date.parse("2026-08-21T00:00:00Z");
 const NO_LINK = "no link found in the scanned scope";
-const PLAN_LIST_ARGS =
-  ',labels:["plan"],states:[OPEN,CLOSED],orderBy:{field:CREATED_AT,direction:DESC}';
 
 interface Comment {
   readonly text: string;
@@ -282,7 +280,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-ups", () => {
         vi.unstubAllEnvs();
       });
       await Effect.runPromise(
-        planFollowUps([], { args: PLAN_LIST_ARGS, limit: 2 }).pipe(
+        planFollowUps([], 2).pipe(
           Effect.provide(PlanServicesLive.pipe(Layer.provide(BunServices.layer))),
         ),
       );

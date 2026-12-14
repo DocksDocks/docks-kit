@@ -4,6 +4,16 @@ import path from "node:path";
 import { Effect, Schema } from "effect";
 import { parse as parseYaml } from "yaml";
 
+import {
+  isFlagProblem,
+  NO_VALUE,
+  parseIssueNumber,
+  readFlags,
+  valuesAt,
+  type FlagProblem,
+  type FlagRules,
+  type Flags,
+} from "./args";
 import { argumentBytes } from "./bytes";
 import {
   checkPlanReceipt,
@@ -16,11 +26,11 @@ import {
   type GateArguments,
 } from "./dispositions";
 import { escapeControls, gateReason, requireGit } from "./gateGit";
-import { currentRepository, ghResult, graphql, readSnapshot } from "./github";
+import { currentRepository, ghResult, graphql, parseJson, readSnapshot } from "./github";
 import { changedWhileShown, readPlanGrant, SHOWN_READ, shownChangesOf } from "./grant";
 import { printErrorLine, printLine, refuse } from "./output";
 import { OBJECT_ID } from "./objectId";
-import { contractVersion, parseIssueNumber } from "./records";
+import { contractVersion } from "./records";
 import {
   type Landing,
   landingLines,
@@ -33,7 +43,12 @@ import {
   writeLandingFile,
 } from "./landingRecord";
 import { landingDirectory } from "./repository";
-import { isPendingFilingLine, receiptCandidate, type ReceiptCandidate } from "./reviews";
+import {
+  isPendingFilingLine,
+  receiptBoundId,
+  receiptCandidate,
+  type ReceiptCandidate,
+} from "./reviews";
 import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
 import { readTimelineTrust } from "./timelineTrust";
 import { at, attempt, field, list, type PlanFailure, sameName, text } from "./types";
@@ -69,31 +84,26 @@ const DEVIATION = "report a landing deviation and run no later step";
 const COUNT = /^[1-9][0-9]{0,19}$/;
 const BINDING = /^[1-9][0-9]{0,19}:[0-9a-f]{64}$/;
 const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9._-]+\.ya?ml$/;
-const LAND_CHECK_FLAGS: Readonly<Record<string, RegExp | undefined>> = {
-  "--pr": COUNT,
-  "--run": COUNT,
-  "--attempt": COUNT,
-  "--head": OBJECT_ID,
-  "--base": OBJECT_ID,
-  "--workflow": WORKFLOW_PATH,
-  "--checklist": undefined,
-  "--grant": BINDING,
-  "--export": undefined,
-  "--export-blob": OBJECT_ID,
-  "--parent-grant": BINDING,
-  "--round": COUNT,
-  "--results": undefined,
+export const LAND_CHECK_FLAGS: FlagRules = {
+  "--pr": { format: COUNT, required: true },
+  "--run": { format: COUNT, required: true },
+  "--attempt": { format: COUNT, required: true },
+  "--head": { format: OBJECT_ID, required: true },
+  "--base": { format: OBJECT_ID, required: true },
+  "--workflow": { format: WORKFLOW_PATH, required: true },
+  "--checklist": { required: true },
+  "--grant": { format: BINDING, required: true },
+  "--export": { required: true },
+  "--export-blob": { format: OBJECT_ID, required: true },
+  "--parent-grant": { format: BINDING },
+  "--round": { format: COUNT },
+  "--results": {},
 };
-const LAND_CHECK_OPTIONAL: ReadonlySet<string> = new Set([
-  "--parent-grant",
-  "--round",
-  "--results",
-]);
-const LAND_CONFIRM_FLAGS: Readonly<Record<string, RegExp | undefined>> = {
-  "--pr": COUNT,
-  "--merge": OBJECT_ID,
-  "--base": OBJECT_ID,
-  "--head": OBJECT_ID,
+export const LAND_CONFIRM_FLAGS: FlagRules = {
+  "--pr": { format: COUNT, required: true },
+  "--merge": { format: OBJECT_ID, required: true },
+  "--base": { format: OBJECT_ID, required: true },
+  "--head": { format: OBJECT_ID, required: true },
 };
 
 export const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
@@ -152,28 +162,19 @@ const runGate = <A, R, R2>(
     Effect.tap((value) => printLine(`gate ${number} ${GATE_NAMES[number - 1]}: ok ${ok(value)}`)),
   );
 
-function readFlags(
-  args: ReadonlyArray<string>,
-  known: Readonly<Record<string, RegExp | undefined>>,
-): Map<string, string> | string {
-  const values = new Map<string, string>();
-  for (let index = 0; index < args.length; index += 2) {
-    const flag = args[index];
-    const value = args[index + 1];
-    if (!Object.hasOwn(known, flag)) return `${flag} is no flag of this command`;
-    if (values.has(flag)) return `${flag} is given twice`;
-    if (value === undefined) return `${flag} has no value`;
-    values.set(flag, value);
-  }
-  const missing = Object.keys(known).filter(
-    (flag) => !values.has(flag) && !LAND_CHECK_OPTIONAL.has(flag),
-  );
+const PROBLEM_TEXT: Readonly<Record<FlagProblem["kind"], string>> = {
+  unknown: "is no flag of this command",
+  twice: "is given twice",
+  "no value": NO_VALUE,
+};
+
+function landingFlags(args: ReadonlyArray<string>, rules: FlagRules): Flags | string {
+  const read = readFlags(args, rules);
+  if (isFlagProblem(read)) return `${read.flag} ${PROBLEM_TEXT[read.kind]}`;
+  const { missing } = read;
   if (missing.length) return `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} missing`;
-  for (const [flag, value] of values) {
-    const format = known[flag];
-    if (format !== undefined && !format.test(value)) return `${flag} is malformed`;
-  }
-  return values;
+  if (read.firstMalformed !== undefined) return `${read.firstMalformed} is malformed`;
+  return read;
 }
 
 interface LandCheckArguments {
@@ -198,7 +199,9 @@ const binding = (value: string): { readonly id: string; readonly hash: string } 
   return { id, hash };
 };
 
-function landCheckArguments(args: ReadonlyArray<string>): LandCheckArguments | string {
+function landCheckFlags(
+  args: ReadonlyArray<string>,
+): { readonly number: number; readonly flags: Flags } | string {
   const [operand, ...rest] = args;
   if (operand === undefined || operand.startsWith("--")) return "the plan issue is missing";
   let number: number;
@@ -207,8 +210,14 @@ function landCheckArguments(args: ReadonlyArray<string>): LandCheckArguments | s
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
-  const flags = readFlags(rest, LAND_CHECK_FLAGS);
-  if (typeof flags === "string") return flags;
+  const flags = landingFlags(rest, LAND_CHECK_FLAGS);
+  return typeof flags === "string" ? flags : { number, flags };
+}
+
+function landCheckArguments(
+  number: number,
+  flags: ReadonlyMap<string, string>,
+): LandCheckArguments {
   const value = (flag: string): string => flags.get(flag) ?? "";
   const parent = flags.get("--parent-grant");
   return {
@@ -243,11 +252,9 @@ const jsonRead = Effect.fn("plan.landing.jsonRead")(function* (
   argv: ReadonlyArray<string>,
   what: string,
 ) {
-  const output = yield* ghRead(argv, what);
-  return yield* Effect.try({
-    try: (): unknown => JSON.parse(output),
-    catch: () => stop(`cannot read ${what}: gh returned invalid JSON`),
-  });
+  return yield* parseJson(yield* ghRead(argv, what), "gh").pipe(
+    Effect.mapError(() => stop(`cannot read ${what}: gh returned invalid JSON`)),
+  );
 });
 
 interface Target {
@@ -923,7 +930,7 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
     const receipt = receiptCandidate(comment);
     if (receipt === undefined) continue;
     for (const line of receipt.lines) {
-      const id = /^For: (.+)$/.exec(line)?.[1];
+      const id = receiptBoundId(line);
       if (id === undefined) continue;
       const entries = bound.get(id) ?? [];
       entries.push({ position, receipt });
@@ -1126,13 +1133,16 @@ const refusedArguments = (reason: string) =>
 
 export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyArray<string>) {
   yield* (yield* PlanProcess).setDeadline(LANDING_READ_DEADLINE_MS);
-  const options = landCheckArguments(args);
-  if (typeof options === "string") return yield* refusedArguments(options);
+  const read = landCheckFlags(args);
+  if (typeof read === "string") return yield* refusedArguments(read);
+  const options = landCheckArguments(read.number, read.flags.values);
 
   const recovered = yield* argumentBytes(args);
   if (!recovered.ok) return yield* refusedArguments(recovered.cause);
-  const byteOptions = landCheckArguments(recovered.value);
-  if (typeof byteOptions === "string") return yield* refusedArguments(byteOptions);
+  const byteOptions = landCheckArguments(
+    read.number,
+    valuesAt(read.flags, recovered.value.slice(1)).values,
+  );
 
   const files = yield* PlanFiles;
   const directory = yield* Effect.gen(function* () {
@@ -1311,14 +1321,15 @@ const markDeviation = (directory: string, landing: Landing, refusal: string) =>
 
 export const landConfirm = Effect.fn("plan.landConfirm")(function* (args: ReadonlyArray<string>) {
   yield* (yield* PlanProcess).setDeadline(LANDING_READ_DEADLINE_MS);
-  const flags = readFlags(args, LAND_CONFIRM_FLAGS);
+  const flags = landingFlags(args, LAND_CONFIRM_FLAGS);
   if (typeof flags === "string")
     return yield* refuse(`land-confirm: refused: ${escapeControls(flags)}; ${DEVIATION}`);
+  const { values } = flags;
   const landing: Landing = {
-    pr: flags.get("--pr") ?? "",
-    merge: flags.get("--merge") ?? "",
-    base: flags.get("--base") ?? "",
-    head: flags.get("--head") ?? "",
+    pr: values.get("--pr") ?? "",
+    merge: values.get("--merge") ?? "",
+    base: values.get("--base") ?? "",
+    head: values.get("--head") ?? "",
   };
 
   yield* requireGit(31, "land-confirm", "land-confirm: refused: ").pipe(
