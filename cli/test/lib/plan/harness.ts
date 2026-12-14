@@ -30,6 +30,7 @@ import type {
   StubState,
 } from "../../fixtures/gh-stub/state.ts";
 import { BUN_RUNTIME, cliEntry } from "../cliEntry";
+import { gitEnv as fixtureGitEnv, git as runGit } from "../gitFixture";
 
 /**
  * `docks-kit plan` skips its waits when this variable is `1`, and appends each
@@ -196,37 +197,24 @@ function pullRequestEntry(
   };
 }
 
-// The environment of git for a case: no inherited `GIT_` variable (a template folder, a repository override, or a
-// configuration), no system configuration, the home folder `home` with an empty global configuration, and the C
-// locale, so that the host configuration changes no fixture and git prints its messages untranslated. The global
-// configuration comes from `HOME`, not `GIT_CONFIG_GLOBAL`, which the disposition gate refuses.
-function isolatedGitEnv(base: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(base)) if (!key.startsWith("GIT_")) env[key] = value;
-  return {
-    ...env,
-    HOME: home,
-    XDG_CONFIG_HOME: join(home, ".config"),
-    GIT_CONFIG_NOSYSTEM: "1",
-    LC_ALL: "C",
-  };
-}
+// The global configuration comes from the home folder `home`, not `GIT_CONFIG_GLOBAL`, which the disposition gate
+// refuses. The land-check cases compare commit IDs, which hold this identity.
+const isolatedGitEnv = (base: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv =>
+  fixtureGitEnv(
+    {
+      GIT_CONFIG_GLOBAL: undefined,
+      HOME: home,
+      XDG_CONFIG_HOME: join(home, ".config"),
+      GIT_AUTHOR_NAME: "Plan CLI test",
+      GIT_AUTHOR_EMAIL: "plan-cli@example.invalid",
+      GIT_COMMITTER_NAME: "Plan CLI test",
+      GIT_COMMITTER_EMAIL: "plan-cli@example.invalid",
+    },
+    base,
+  );
 
-// The identity of fixture commits, which the empty global configuration does not hold.
-const COMMIT_IDENTITY = [
-  "-c",
-  "user.name=Plan CLI test",
-  "-c",
-  "user.email=plan-cli@example.invalid",
-  "-c",
-  "commit.gpgsign=false",
-];
-
-function git(cwd: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv): string {
-  const result = spawnSync("git", [...COMMIT_IDENTITY, ...args], { cwd, encoding: "utf8", env });
-  expect(result.status, result.stderr).toBe(0);
-  return result.stdout.trim();
-}
+const git = (cwd: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv): string =>
+  runGit(cwd, args, env).trim();
 
 export type LandedPlanOptions = {
   readonly status?: string;

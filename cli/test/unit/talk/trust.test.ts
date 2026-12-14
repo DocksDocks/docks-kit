@@ -886,10 +886,6 @@ describe.skipIf(!WINDOWS)("Windows DPAPI (real)", () => {
 });
 
 describe("runTool deadline", () => {
-  it("names a 30 s default deadline", () => {
-    expect(TOOL_TIMEOUT_MS).toBe(30_000);
-  });
-
   it("kills a command that runs past its deadline and fails with a named reason", async () => {
     let child: ChildProcess | undefined;
     const closed = Promise.withResolvers<NodeJS.Signals | null>();

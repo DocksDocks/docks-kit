@@ -131,12 +131,13 @@ const entries = new Map<string, string>();
 export function testEntry(source: string): string {
   const known = entries.get(source);
   if (known !== undefined) return known;
-  const shared = process.env[CLI_ENTRY_ENV];
-  if (shared !== undefined && shared !== "") {
+  const named = process.env[CLI_ENTRY_ENV];
+  if (named !== undefined && named !== "") {
+    const shared = resolve(named);
     if (!existsSync(shared)) {
-      throw new Error(`${CLI_ENTRY_ENV} names '${shared}', which does not exist`);
+      throw new Error(`${CLI_ENTRY_ENV} names '${named}', which does not exist`);
     }
-    if (resolve(shared) === CLI_SOURCE) return source;
+    if (shared === CLI_SOURCE) return source;
     if (source === CLI_SOURCE) return shared;
   }
   const owned = buildCliEntry(processCliEntryPath(source), source);
@@ -146,3 +147,28 @@ export function testEntry(source: string): string {
 }
 
 export const cliEntry = (): string => testEntry(CLI_SOURCE);
+
+export type CliResult = {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+};
+
+export type CliRunOptions = { readonly cwd: string; readonly env: NodeJS.ProcessEnv };
+
+const BYTE_EXACT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+export const outputText = (bytes: Uint8Array): string => BYTE_EXACT_UTF8.decode(bytes);
+
+export function runCli(words: ReadonlyArray<string>, options: CliRunOptions): CliResult {
+  const result = spawnSync(BUN_RUNTIME, [cliEntry(), ...words], {
+    cwd: options.cwd,
+    env: options.env,
+  });
+  if (result.error !== undefined) throw result.error;
+  return {
+    status: result.status,
+    stdout: outputText(result.stdout),
+    stderr: outputText(result.stderr),
+  };
+}

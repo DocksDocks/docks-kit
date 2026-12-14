@@ -3,10 +3,10 @@
  * adapter's `tool_result` handler with edit and write results in fixture
  * repositories.
  */
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { git } from "../../lib/gitFixture";
 
 import {
   EXTENSIONS_DIR,
@@ -60,7 +60,7 @@ function fixture(): Fixture {
     fs.writeFileSync(path.join(root, relative), text);
   }
   for (const repo of ["main", "second"]) {
-    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: path.join(root, repo) });
+    git(path.join(root, repo), ["init", "-q", "-b", "main"]);
   }
   return {
     root,

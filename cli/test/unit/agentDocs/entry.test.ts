@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { outputText } from "../../lib/agentDocs/entry";
+import { outputText } from "../../lib/cliEntry";
 
 // The suites compare decoded output, so the decode must keep every byte: a leading byte-order mark that a helper
 // printed must reach the comparison, and a byte that is not UTF-8 must fail the case.

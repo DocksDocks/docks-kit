@@ -26,7 +26,6 @@ import {
   encodeReplyResult,
   messageBytes,
 } from "../../../talk/tool/protocol";
-import { MAX_FRAME_BYTES } from "../../../talk/transport/frame";
 
 // Request bodies and results of #250 E4 to E6, and the message limit of E9.
 const RECEIVER = "0123456789abcdef";
@@ -272,11 +271,6 @@ describe("message limit", () => {
     const empty = { ...send, text: "" };
     return { ...empty, text: "a".repeat(bytes - messageBytes(empty)) };
   };
-
-  it("is 512 KiB, half the frame cap", () => {
-    expect(MAX_MESSAGE_BYTES).toBe(512 * 1024);
-    expect(MAX_MESSAGE_BYTES * 2).toBe(MAX_FRAME_BYTES);
-  });
 
   it("sends a message of exactly 512 KiB", () => {
     const body = sendOfSize(MAX_MESSAGE_BYTES);

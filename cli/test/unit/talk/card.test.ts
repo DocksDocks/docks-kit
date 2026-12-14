@@ -227,12 +227,12 @@ describe("message card (#251 G5)", () => {
     expect(card.rows).toEqual([...note, "one", "two", "three", "four", "five"]);
   });
 
-  it("shows a three-line ask body whole, collapsed and expanded, with no more-lines row", async () => {
-    const message = talkMessage("ask", "first\nsecond\nthird");
-    expect(COLLAPSED_BODY_LINES).toBe(3);
+  it("shows an ask body of the collapsed line count whole, collapsed and expanded, with no more-lines row", async () => {
+    const bodyLines = Array.from({ length: COLLAPSED_BODY_LINES }, (_, index) => `line ${index}`);
+    const message = talkMessage("ask", bodyLines.join("\n"));
     for (const expanded of [false, true]) {
       const card = cardOf(await render(message, expanded));
-      expect(card.rows).toEqual([replyHint(ASK_ID), "first", "second", "third"]);
+      expect(card.rows).toEqual([replyHint(ASK_ID), ...bodyLines]);
     }
   });
 

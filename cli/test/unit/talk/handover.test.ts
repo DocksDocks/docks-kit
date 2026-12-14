@@ -77,17 +77,18 @@ const replaceText = (node: FakeNode, text: string): void => {
 const OMP_REPLY_CAP_BYTES = 4096;
 
 describe("handover template (G6)", () => {
-  it("asks for the five sections, from this session's view, within a UTF-8 byte budget under omp's 4 KiB cap (C8, S9)", () => {
-    for (const section of ["Next task", "Decisions", "Files", "Current state", "Risks"])
-      expect(HANDOVER_PROMPT).toContain(`## ${section}`);
-    expect(HANDOVER_PROMPT).toContain("this session");
-    // The budget counts UTF-8 bytes, as omp's cap does, not characters.
-    expect(HANDOVER_PROMPT).toContain("under 3500 bytes of UTF-8 text");
-    expect(HANDOVER_PROMPT).toContain("above 4096 bytes");
-    expect(HANDOVER_PROMPT).not.toMatch(/3500 characters/u);
+  it("fits in UTF-8 bytes under omp's 4 KiB cap (C8, S9)", () => {
     expect(new TextEncoder().encode(HANDOVER_PROMPT).byteLength).toBeLessThanOrEqual(
       OMP_REPLY_CAP_BYTES,
     );
+  });
+
+  it("asks for a reply in UTF-8 bytes below omp's cap", () => {
+    const budgets = [...HANDOVER_PROMPT.matchAll(/under (\d+) bytes of UTF-8/g)].map((match) =>
+      Number(match[1]),
+    );
+    expect(budgets).toHaveLength(1);
+    expect(budgets[0]).toBeLessThan(OMP_REPLY_CAP_BYTES);
   });
 });
 

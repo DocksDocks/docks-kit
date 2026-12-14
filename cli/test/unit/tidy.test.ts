@@ -48,6 +48,7 @@ import {
 } from "../../src/engine-native/tidy";
 import { HostProcess } from "../../src/engine-native/exec";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
+import { git as runGit } from "../lib/gitFixture";
 import { ageAdminFiles, createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 import { REPO_DIR, childEnv, processIsAlive } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
@@ -1759,11 +1760,7 @@ describe("spawned docks-kit tidy", () => {
       const fixture = makeFixture();
       if (POSIX) writeProcessStubs(fixture);
       const repository = join(fixture.work, "repository");
-      const init = spawnSync(realTool("git"), ["init", "-q", repository], {
-        encoding: "utf8",
-        env: childEnv({ HOME: fixture.home, USERPROFILE: fixture.home, GIT_CONFIG_NOSYSTEM: "1" }),
-      });
-      expect(init.status, init.stderr).toBe(0);
+      runGit(fixture.work, ["init", "-q", repository]);
 
       const run = launchTidy(fixture, ["--repo", repository], {
         env: { PATH: pathWithGit(fixture) },

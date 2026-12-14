@@ -37,17 +37,9 @@ import { runEngineNative } from "../../src/engine-native";
 import { recordFailure } from "../../src/engine-native/failures";
 import { makeEngineServices } from "../../src/engine-native/services";
 import { engineLayer } from "../lib/engineRun";
+import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
 
-const ENV_KEYS = [
-  "HOME",
-  "USERPROFILE",
-  "DOCKS_KIT_HOME",
-  "PI_CODING_AGENT_DIR",
-  "OMP_PROFILE",
-  "PI_PROFILE",
-  "PI_CONFIG_DIR",
-  "XDG_DATA_HOME",
-] as const;
+const ENV_KEYS = ["HOME", "USERPROFILE", "DOCKS_KIT_HOME", ...OMP_PATH_ENV_KEYS] as const;
 
 let home = "";
 let previous = new Map<string, string | undefined>();

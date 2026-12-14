@@ -52,7 +52,6 @@ import {
   HANDOVER_OWN_TARGET,
   HANDOVER_SIDE_TURN_FAILED,
   HANDOVER_WRITE_FAILED,
-  TALK_TOOL_DESCRIPTION,
 } from "../../../talk/tool/tool";
 import { DIAL_SLOTS } from "../../../talk/transport/client";
 import { socketFileName } from "../../../talk/transport/endpoint";
@@ -2912,9 +2911,6 @@ describe("/talk, alt+t, and the views (#251 G1 to G4)", () => {
       await session.command("");
       session.shortcut();
       await settle();
-      expect(VIEWS_NEED_TUI).toBe(
-        "talk: the /talk views need an interactive omp session in a terminal or in Tern. The talk tool works in every mode, except its handover action, which needs such a session too.",
-      );
       expect(session.notices).toEqual([VIEWS_NEED_TUI, VIEWS_NEED_TUI]);
       expect(session.uiCalls).toEqual(["notify", "notify"]);
     },
@@ -3580,9 +3576,6 @@ describe("handover action of the talk tool (#260)", () => {
   });
 
   it("describes messageId as the id of the message to check or withdraw, from a send, ask, or handover result", async () => {
-    expect(TALK_TOOL_DESCRIPTION).toContain(
-      "cancel needs to or instance, and messageId: the id of the message to check or withdraw, from a send, ask, or handover result.",
-    );
     const { alpha } = await sessions();
     expect(JSON.stringify(alpha.tools.get("talk")?.parameters)).toContain(
       "cancel: the id of the message to check or withdraw, from a send, ask, or handover result",

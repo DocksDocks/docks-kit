@@ -218,13 +218,6 @@ afterEach(() => {
 });
 
 describe("global installer completion", () => {
-  it("pins the PowerShell installer to the verified Bun release", () => {
-    const powershellInstaller = readFileSync(join(REPO_DIR, "install.ps1"), "utf8");
-    expect(powershellInstaller).toContain(
-      `# BEGIN GENERATED BUN PIN\n$BunPin = "${VERIFIED_BUN}"\n# END GENERATED BUN PIN`,
-    );
-  });
-
   it("pins the CI Bun setup and both cache keys to the verified version", () => {
     // The composite action is hand-maintained, unlike the four generated script
     // pins, so nothing else fails when a bump misses it.

@@ -1,5 +1,5 @@
 /**
- * The skill suites' harness: fixture folders from the agent-docs harness, runs through `entry.ts`, and the skill
+ * The skill suites' harness: fixture folders from the agent-docs harness, runs through `runCli`, and the skill
  * texts and expected lines that several cases share. Each case runs in its fixture folder and passes relative paths,
  * so the paths that the output names do not depend on the temporary folder.
  */
@@ -7,13 +7,8 @@ import { join } from "node:path";
 import { expect } from "vitest";
 
 import { type Fixture, output } from "../agentDocs/harness";
-import {
-  type SkillCommand,
-  type SkillResult,
-  runRaw,
-  runSkill,
-  runtimeStderr as entryRuntimeStderr,
-} from "./entry";
+import { type CliResult, runCli } from "../cliEntry";
+import { type SkillCommand, runtimeStderr as entryRuntimeStderr } from "./entry";
 
 /** The fixtures need POSIX modes and symlinks, and the output names POSIX paths. */
 export const SKILLS_HOST_SUPPORTED = process.platform !== "win32";
@@ -24,13 +19,13 @@ export function run(
   args: ReadonlyArray<string>,
   fx: Fixture,
   sub = "",
-): SkillResult {
-  return runSkill(command, args, { cwd: join(fx.dir, sub), env: fx.env });
+): CliResult {
+  return runCli(["skill", command, ...args], { cwd: join(fx.dir, sub), env: fx.env });
 }
 
 /** Run the entry with unmapped words in the fixture folder. */
-export function runWords(words: ReadonlyArray<string>, fx: Fixture): SkillResult {
-  return runRaw(words, { cwd: fx.dir, env: fx.env });
+export function runWords(words: ReadonlyArray<string>, fx: Fixture): CliResult {
+  return runCli(["skill", ...words], { cwd: fx.dir, env: fx.env });
 }
 
 /** The stderr that the entry's runtime writes in the fixture folder on its own, apart from the command (see entry.ts). */
@@ -44,7 +39,7 @@ export function runtimeStderr(fx: Fixture, sub = ""): string {
  * after the command's own writes, so the check pins no order. With no runtime text, stderr equals `stderr`.
  */
 export function expectRuntimeRun(
-  result: SkillResult,
+  result: CliResult,
   status: number,
   lines: ReadonlyArray<string>,
   runtime: string,
@@ -70,7 +65,7 @@ export function expectRuntimeRun(
  * the one line `docks-kit skill: <Node error message>`.
  */
 export function expectFileError(
-  result: SkillResult,
+  result: CliResult,
   lines: ReadonlyArray<string>,
   message: string,
 ): void {

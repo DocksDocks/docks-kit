@@ -5,7 +5,7 @@
     "cli/scripts/*-*.ts",
     "cli/talk/extension.ts",
     "cli/test/fixtures/**/*.{ts,js}",
-    "cli/test/lib/{ghReplayStub,goldenEngineEntry,goldenPlatform,sectionTableStdin,signalEngineEntry,signalSelfPreload,signalSupervisor}.ts",
+    "cli/test/lib/{goldenEngineEntry,goldenPlatform,sectionTableStdin,signalEngineEntry,signalSelfPreload,signalSupervisor}.ts",
     "SoT/.omp/plugin/extensions/*.ts",
     "!SoT/.omp/plugin/extensions/*-core.ts",
     ".agents/skills/verify/scripts/*-*.ts",

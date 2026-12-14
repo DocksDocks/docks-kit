@@ -20,6 +20,7 @@ import {
   makePlatform,
 } from "../../src/engine-native/services";
 import { engineServicesLayer, EngineServicesLive } from "../../src/services";
+import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
 
 beforeEach(() => {
   mocks.runEngineNative.mockReset();
@@ -191,15 +192,7 @@ describe("EngineNative Effect seam", () => {
     const home = mkdtempSync(join(tmpdir(), "engine-public-"));
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
-    for (const key of [
-      "PI_CODING_AGENT_DIR",
-      "PI_CONFIG_DIR",
-      "OMP_PROFILE",
-      "PI_PROFILE",
-      "XDG_DATA_HOME",
-    ]) {
-      vi.stubEnv(key, undefined);
-    }
+    for (const key of OMP_PATH_ENV_KEYS) vi.stubEnv(key, undefined);
     const advice = "Restart omp to load any refreshed plugins, skills, or tools.\n";
     const platform = makePlatform("linux");
     const dryRun = async (verbose: boolean): Promise<Array<string>> => {

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 
-import type { HelperResult } from "../../lib/agentDocs/entry";
 import {
   AGENT_DOCS_HOST_SUPPORTED,
   ROOT_AGENTS,
@@ -10,6 +9,7 @@ import {
   run,
   treeEntries,
 } from "../../lib/agentDocs/harness";
+import type { CliResult } from "../../lib/cliEntry";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 const AGENT_PATH = ".claude/agents/rev.md";
@@ -19,7 +19,7 @@ const claudeAgent = (...fields: ReadonlyArray<string>): string =>
   `---\n${fields.join("\n")}\n---\n\nYou review diffs.\n`;
 
 // One convert-agent run on a Claude agent file; the run must leave every entry of the fixture as it was.
-function convertAgent(text: string, args: ReadonlyArray<string> = [AGENT_PATH]): HelperResult {
+function convertAgent(text: string, args: ReadonlyArray<string> = [AGENT_PATH]): CliResult {
   const fx = fixture({ files: { "AGENTS.md": ROOT_AGENTS, [AGENT_PATH]: text } });
   const before = treeEntries(fx.dir);
   const result = run("agent-first", ["convert-agent", ...args], fx);
@@ -37,7 +37,7 @@ const converted = (...fields: ReadonlyArray<string>): Array<string> => [
 ];
 
 /** A refusal: one ERROR line that names the agent file and the reason, exit 2, and nothing on stderr. */
-function expectRefusalOf(result: HelperResult, reason: string): void {
+function expectRefusalOf(result: CliResult, reason: string): void {
   expectRun(result, 2, [`ERROR convert-agent ${AGENT_PATH}: ${reason}; port it by hand`]);
 }
 
