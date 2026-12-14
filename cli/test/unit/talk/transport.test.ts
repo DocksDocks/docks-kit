@@ -62,6 +62,7 @@ import { TRANSPORT_DEFAULTS, TalkTransport } from "../../../talk/transport/trans
 import { TalkFileError, TalkPosixSystem } from "../../../talk/transport/trustPosix";
 import { BUN_RUNTIME } from "../../lib/cliEntry";
 import { REPO_DIR } from "../../lib/goldenResources";
+import { endedWhileWaiting, pollUntil } from "../../lib/pollUntil";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 // The transport tests of #249 E9 and a2. In-process cases drive the listener
@@ -93,20 +94,16 @@ beforeEach(({ signal, annotate }) => {
   waiting.clear();
   signal.addEventListener("abort", () => {
     for (const condition of waiting) {
-      annotate(`the case ended while it waited for ${condition}`, "timeout").catch(() => undefined);
+      annotate(endedWhileWaiting(condition), "timeout").catch(() => undefined);
     }
   });
 });
 
 async function waitFor(check: () => boolean | Promise<boolean>): Promise<void> {
-  const signal = caseSignal;
   const condition = String(check);
   waiting.add(condition);
   try {
-    while (!(await check())) {
-      if (signal.aborted) throw new Error(`the case ended while it waited for ${condition}`);
-      await sleep(25);
-    }
+    await pollUntil(check, caseSignal);
   } finally {
     waiting.delete(condition);
   }
@@ -1948,7 +1945,15 @@ const targetOf = (registration: Registration) => ({
 /** One spawned peer, driven by JSON lines. */
 class Peer {
   private nextId = 0;
-  private readonly waiting = new Map<number, (reply: Reply) => void>();
+  private readonly waiting = new Map<
+    number,
+    {
+      readonly op: string;
+      readonly resolve: (reply: Reply) => void;
+      readonly reject: (error: Error) => void;
+    }
+  >();
+  private end: string | undefined;
   readonly stderr: Array<string> = [];
   readonly ready: Promise<Ready>;
   readonly exited: Promise<number | null>;
@@ -1960,8 +1965,14 @@ class Peer {
     this.exited = exited.promise;
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => this.stderr.push(chunk));
-    child.on("exit", (code) => {
-      ready.reject(new Error(`peer exited with ${code}: ${this.stderr.join("")}`));
+    child.stdin.on("error", () => undefined);
+    child.on("close", (code, signal) => {
+      this.end = `peer ${child.pid} exited with ${signal ?? `code ${code}`}`;
+      ready.reject(new Error(`${this.end}: ${this.stderr.join("")}`));
+      for (const { op, reject } of this.waiting.values()) {
+        reject(new Error(`${this.end} before it answered ${op}`));
+      }
+      this.waiting.clear();
       exited.resolve(code);
     });
     createInterface({ input: child.stdout }).on("line", (line) => {
@@ -1975,7 +1986,7 @@ class Peer {
         ready.resolve(message as unknown as Ready);
         return;
       }
-      this.waiting.get(message.id)?.(message);
+      this.waiting.get(message.id)?.resolve(message);
       this.waiting.delete(message.id);
     });
   }
@@ -1987,9 +1998,10 @@ class Peer {
   }
 
   send(op: string, args: Record<string, unknown> = {}): Promise<Reply> {
+    if (this.end !== undefined) return Promise.reject(new Error(`${this.end} before ${op}`));
     const id = this.nextId++;
     const reply = Promise.withResolvers<Reply>();
-    this.waiting.set(id, reply.resolve);
+    this.waiting.set(id, { op, resolve: reply.resolve, reject: reply.reject });
     this.child.stdin.write(`${JSON.stringify({ id, op, ...args })}\n`);
     return reply.promise;
   }
@@ -2009,7 +2021,7 @@ class Peer {
   async stop(): Promise<void> {
     if (this.child.exitCode !== null || this.child.signalCode !== null) return;
     const timer = setTimeout(() => this.kill(), 5_000);
-    void this.send("exit");
+    this.send("exit").catch(() => undefined);
     await this.exited;
     clearTimeout(timer);
   }
