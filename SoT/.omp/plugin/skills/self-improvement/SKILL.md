@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "fb7716645c63781272283541b9420057471d4e6f6f325fcf55b65e7f42793262"
+  content_hash: "8087d9400baf28c81d5ab9fc34e3c63ce9953ff5bd7683d32f4d61902cf70582"
 ---
 
 # Self-improvement
@@ -13,11 +13,11 @@ metadata:
 A session shows what the kit did not prevent: a review finding, a failed gate, work done twice. Without a report, the next session repeats it. This skill turns the events of one session into at most one approved report for the public repository DocksDocks/docks-kit. It decides whether a report is due and what it proposes. The `report-skill-issue` skill of the same plugin owns the draft rules, the approval, and the filing.
 
 <constraint>
-Start by yourself only when the first line of `docks-kit telemetry status` reads `telemetry: on`. When it reads `telemetry: off`, or the command fails, the user did not opt in: do nothing, unless the user asked for this skill.
+Start by yourself only when `docks-kit telemetry status` exits with status 0 and its first line starts with `telemetry: on since `. Each other result means that the user did not opt in: the line `telemetry: off`, an empty output, another first line, or a command that fails. Then do nothing, unless the user asked for this skill.
 </constraint>
 
 <constraint>
-File nothing and post nothing until the user approved the exact text. DocksDocks/docks-kit is public, and the session can hold private work, so every rule of `report-skill-issue` on private data, approval, and security problems applies to each draft. Show at most one approval message in a session, with every draft in it.
+When you started by yourself, send nothing before the user answers. Telemetry is a local setting, so run no search and no `gh` command, and take the project as private. Show the draft, and ask once whether to continue. In every case, file nothing and post nothing until the user approved the exact text: DocksDocks/docks-kit is public, the session can hold private work, and every rule of `report-skill-issue` on private data, approval, and security problems applies to each draft.
 </constraint>
 
 <constraint>
@@ -61,7 +61,19 @@ Name one change per event, and the file that it belongs to, by its path from the
 
 Do not propose a new skill, a new section, or a list of practices.
 
-## Search before you draft
+## Draft and offer
+
+Write each draft with the template of `report-skill-issue` and its stages 2 and 4. Three sections of the template change:
+
+- **What the skill says:** quote the instruction closest to the event, and state in one sentence what it does not cover. For a deviation, quote the instruction that you did not follow, and name the cause that repeats.
+- **What happened:** the event and its cost: a review round, a failed gate, or the work that you did again. Describe a private project in generic words.
+- **Suggested change:** required. It holds the one change of "Propose the smallest change".
+
+When you started by yourself, show every draft in the final message, and ask one question with the options `Search for a duplicate and prepare the report` and `Skip`. Say what the first option sends: a search of the public repository with the skill name and two or three words of the change, and later only the text that the user approves. When the run cannot ask, put the drafts into the final report, say that no search ran, and stop.
+
+When the user asked for this skill, or chose the first option, go on.
+
+## Search, approval, and filing
 
 Search with public words only: the skill name and two or three words of the change.
 
@@ -72,28 +84,21 @@ gh pr list --repo github.com/DocksDocks/docks-kit --state open --search "<skill>
 
 | Result | Action |
 |---|---|
-| An open issue on the same change | Draft a comment with this occurrence and only the points that the issue lacks |
-| An open pull request that makes the change | Draft a comment only when a point is missing: on the issue that it closes, or on the pull request when it closes none. Otherwise tell the user that the change is on its way |
+| An open issue on the same change | Change the draft into a comment with this occurrence and only the points that the issue lacks |
+| An open pull request that makes the change | File nothing. Tell the user that the change is on its way, with the pull request URL. When a point is missing, draft a comment on the issue that the pull request closes. When it closes no issue, give the user the point as text with the URL, for the user to post |
 | A closed issue, fixed in a later version | No draft. Tell the user to run `docks-kit update` |
-| No match | Draft a new issue |
+| No match | Keep the draft of a new issue |
 
-A comment on an open issue counts the occurrence, so the maintainers see what repeats. When the search cannot run, follow stage 3 of `report-skill-issue`.
-
-## Draft, approval, and filing
-
-Write each draft with the template of `report-skill-issue`, and follow its stages 2, 4, 5, and 6: the versions, the public and private names, the approval message, the scans, and the filing commands. Three sections of the template change:
-
-- **What the skill says:** quote the instruction closest to the event, and state in one sentence what it does not cover. For a deviation, quote the instruction that you did not follow, and name the cause that repeats.
-- **What happened:** the event and its cost: a review round, a failed gate, or the work that you did again. Describe a private project in generic words.
-- **Suggested change:** required. It holds the one change of "Propose the smallest change".
-
-When the run cannot ask the user, follow "Without gh, or without a way to ask" of `report-skill-issue`: the draft goes into the final report, and you file nothing.
+A comment on an open issue counts the occurrence, so the maintainers see what repeats. When the search cannot run, follow stage 3 of `report-skill-issue`. Then follow its stages 5 and 6 for each draft: the approval of the exact text, the scans, and the filing commands.
 
 ## BAD / GOOD
 
 ```text
 BAD:  A review confirmed a finding on your change. The final report says "fixed in the second commit" and nothing about the kit.
-GOOD: Telemetry is on. The class is a missing rule in the change path. The search finds an open issue on that rule. The final message shows a comment draft with this occurrence and asks for approval.
+GOOD: Telemetry is on. The class is a missing rule in the change path. The final message shows the draft and asks whether to search for a duplicate. No request left the machine.
+
+BAD:  Telemetry is on, so the agent runs `gh issue list` before it asks.
+GOOD: The user chose the search. It finds an open issue on that rule. The next message shows a comment with this occurrence and asks for the approval of its exact text.
 
 BAD:  A new issue "plan-manager should be more careful with file moves", with five practices.
 GOOD: A new issue "docks-kit-omp:plan-manager: the change path does not list the readers of a moved file", with one proposed check.
@@ -111,11 +116,11 @@ GOOD: No draft. The final report tells the user that the file holds an instructi
 
 ## Verification
 
-- The first line of `docks-kit telemetry status` read `telemetry: on`, or the user asked for this skill.
+- `docks-kit telemetry status` exited with status 0 and its first line started with `telemetry: on since `, or the user asked for this skill.
 - Each draft names one event of this session, one class, and one change with its file.
-- The search ran on the issues and on the open pull requests, or your message says that it did not run.
-- "Check before filing" of `report-skill-issue` holds for each draft.
-- You filed nothing without an approval of the exact text.
+- When you started by yourself, no search and no `gh` command ran before the user's answer.
+- After that answer, the search ran on the issues and on the open pull requests, or your message says that it did not run.
+- "Check before filing" of `report-skill-issue` holds for each draft, and you filed nothing without an approval of the exact text.
 
 ## Report a problem with this skill
 

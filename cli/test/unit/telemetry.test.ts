@@ -1,12 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { kitDbFile, MIGRATIONS } from "../../src/engine-native/kitDb";
 import { GENERATED_PACKAGE_VERSION } from "../../src/generated/sotPayload";
+import config from "../../src/skills/config.json" with { type: "json" };
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { childEnv } from "../lib/goldenResources";
 import { createV1Store, storeSchema } from "../lib/kitStore";
@@ -82,6 +83,33 @@ function enabledSince(stdout: string, home: string, rows: number): string | unde
 }
 
 describe("docks-kit telemetry", () => {
+  it(
+    "prints the status lines that the self-improvement skill names as its opt-in",
+    () => {
+      const skill = readFileSync(
+        resolve(
+          import.meta.dirname,
+          "..",
+          "..",
+          "..",
+          config.pluginDir,
+          "skills",
+          "self-improvement",
+          "SKILL.md",
+        ),
+        "utf8",
+      );
+      const home = newHome();
+      const [off = ""] = telemetry(home, ["status"]).stdout.split("\n");
+      const [on = ""] = telemetry(home, ["on"]).stdout.split("\n");
+      expect(off).not.toBe("");
+      expect(on).toMatch(/ \S+$/);
+      expect(skill).toContain(`\`${on.replace(/\S+$/, "")}\``);
+      expect(skill).toContain(`\`${off}\``);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it(
     "is off by default without creating kit.db, and on keeps its start until off",
     () => {

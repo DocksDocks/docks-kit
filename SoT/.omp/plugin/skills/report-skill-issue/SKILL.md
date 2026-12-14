@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "5cd905e492e420258ec8726a3aedfc170900bad0c411add7a709c96e2fd65c2b"
+  content_hash: "30d54a31b7d4adbae0f07ddf2d07db8bc098e3fb398aaf3533f0b471798d56f9"
 ---
 
 # Report a Skill Issue
@@ -88,7 +88,7 @@ gh pr list --repo github.com/DocksDocks/docks-kit --state open --search "<skill 
 | Search result | Action |
 |---|---|
 | An open issue describes the same problem | Draft a comment that adds only new facts: another version, another runtime, or a new reproduction |
-| An open pull request fixes the problem | Draft a comment only when a fact is missing: on the issue that it closes, or on the pull request when it closes none. Otherwise file nothing, and tell the user that the fix is on its way |
+| An open pull request fixes the problem | File nothing new. Tell the user that the fix is on its way, with the pull request URL. When a fact is missing, draft a comment on the issue that the pull request closes. When it closes no issue, give the user the fact as text with the URL, for the user to post |
 | A closed issue fixed it in a later docks-kit version | File nothing; tell the user to update docks-kit (`docks-kit update`) |
 | A closed issue matches, and the problem is still in the latest version | Draft a new issue that links the closed one |
 | No match | Draft a new issue |

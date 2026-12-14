@@ -8,10 +8,12 @@
   rework, or a correction by the user, the agent finds what a docks-kit skill, agent, or check must change. It classifies
   each event, proposes the smallest change (a check before new text), searches the issues and the open pull requests of
   DocksDocks/docks-kit, and drafts one issue, or a comment on the issue that exists. `report-skill-issue` owns the draft
-  rules and the filing, and the user approves the exact text before anything is sent. The agent starts the skill by
-  itself only when `docks-kit telemetry status` reads `telemetry: on`; with telemetry off it runs only on request. The
-  plan manager runs it after the teardown, and the change path after the merge. `report-skill-issue` now also searches
-  the open pull requests.
+  rules and the filing, and the user approves the exact text before anything is filed. The agent starts the skill by
+  itself only when the first line of `docks-kit telemetry status` starts with `telemetry: on since`; with telemetry off
+  it runs only on request. When it starts by itself, it writes the draft on the machine and asks first: no search and
+  no other request leaves the machine before the user's answer. The plan manager runs it after the teardown, and the
+  change path after the merge. `report-skill-issue` now also searches the open pull requests; for a pull request that
+  fixes the problem it files nothing new.
 - A third path between direct implementation and a plan: the change. Work that fits one pull request and shows no risk
   signal runs without a plan issue, a plan review, or a Mode. It gets a draft pull request with its goal, checks, and
   risk signals, one read-only review of the diff by the `reviewer` agent that omp bundles, and one more review only
