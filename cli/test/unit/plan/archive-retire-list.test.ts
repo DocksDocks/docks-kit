@@ -249,7 +249,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive, retire, and list", () =
   );
 
   it(
-    "show advises on a plan closed with unfinished work, and step needs a reopen before it writes",
+    "show advises on a plan closed with unfinished work, and step names new on v5 and reopen on v4 before it writes",
     () => {
       const { run, updateIssue, closedPlan } = planCliContext();
       const partialMerge = closedPlan("closed by a partial merge", { status: "in-flight" });
@@ -272,7 +272,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive, retire, and list", () =
       );
       refuse(
         run("step", String(partialMerge.number), "fix_parser", "in-flight"),
-        `plan #${partialMerge.number} is finished; reopen it before moving step fix_parser to in-flight`,
+        `plan #${partialMerge.number} is finished; open a new plan with new for the work of step fix_parser`,
+      );
+      refuse(
+        run("step", String(legacy.number), "fix_parser", "in-flight"),
+        `plan #${legacy.number} is finished; reopen it before moving step fix_parser to in-flight`,
       );
       updateIssue(partialMerge.number, (entry) => {
         entry.state = "OPEN";
@@ -319,6 +323,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive, retire, and list", () =
       expect(advice(byCommit.number)).toStrictEqual([
         `advice: plan is closed as completed while step fix_parser is in-flight; closed by commit ${oid}; run step ${byCommit.number} fix_parser done if the merged work finished it; otherwise run reopen ${byCommit.number} --pr <pr> when a merged pull request <pr> holds commit ${oid.slice(0, 7)} and closes this plan, or open a new plan with new for the remaining work`,
       ]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    ["done", "skipped"],
+    ["skipped", "done"],
+  ])(
+    "step refuses to move a %s step of a finished plan to %s",
+    (current, target) => {
+      const { run, issue, closedPlan } = planCliContext();
+      const plan = closedPlan(`finished with a ${current} step`, { status: current });
+      const stored = issue(plan.number).body;
+      refuse(
+        run("step", String(plan.number), "fix_parser", target),
+        `illegal step status transition: ${current} -> ${target}`,
+      );
+      expect(issue(plan.number).body).toBe(stored);
     },
     SPAWN_TIMEOUT_MS,
   );

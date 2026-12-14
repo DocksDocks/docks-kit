@@ -218,7 +218,7 @@ function spanText(span: CodeSpan): string {
     : text;
 }
 
-function cellCommand(cell: string): string | undefined {
+export function cellCommand(cell: string): string | undefined {
   const spans = codeSpans(cell);
   return spans.length === 1 && spans[0].start === 0 && spans[0].end === cell.length
     ? spanText(spans[0])

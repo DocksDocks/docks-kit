@@ -110,6 +110,7 @@ import {
   type GrantState,
 } from "./reviews";
 import {
+  cellCommand,
   completesPlanPass,
   dispositions,
   gatedBodyReason,
@@ -165,8 +166,6 @@ const CLOSE_WAIT_READS = 34;
 const REOPEN_SETTLE_MS = 10_000;
 
 const CHILD_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["finished", "retired", "duplicate"]);
-const USAGE =
-  "usage: docks-kit plan <new|show|export|edit|status|step|list|stats|archive|retire|reopen|follow-up|follow-ups|dispositions|land-check|land-confirm|review-inputs|round-comment|record> ...";
 const FOLLOW_UP_OPTIONS: ReadonlySet<string> = new Set([
   "--repo",
   "--pending",
@@ -610,6 +609,18 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     extra.push(
       `check for new scope; move new work into a child plan (new --parent ${issue.number})`,
     );
+  const [archiveRow, ...otherRows] = incomingPlan.acceptance;
+  const command = cellCommand(archiveRow?.[1] ?? "") ?? archiveRow?.[1];
+  const archiveRowHolds =
+    archiveRow !== undefined &&
+    otherRows.length === 0 &&
+    (command === `docks-kit plan archive ${issue.number}` ||
+      command === `./docks-kit plan archive ${issue.number}`) &&
+    new RegExp(String.raw`\bplan #${issue.number} finished\b`).test(archiveRow[2] ?? "");
+  if (isParentPlan({ issue, parsed: incomingPlan }) && !archiveRowHolds)
+    extra.push(
+      `a parent's Acceptance holds one row: \`docks-kit plan archive ${issue.number}\` prints \`plan #${issue.number} finished\``,
+    );
   extra.push(...budgetAdvice(body, incomingPlan, issue.comments.length));
   yield* printAdvice(source, status, extra);
 });
@@ -666,9 +677,11 @@ const setStepStatus = Effect.fn("plan.step")(function* (args: ReadonlyArray<stri
   const current = row.status;
   if (status === "finished" && !terminal(target))
     return yield* refuse(
-      `plan #${issue.number} is finished; reopen it before moving step ${row.id} to ${target}`,
+      contractVersion(issue.body) === 5
+        ? `plan #${issue.number} is finished; open a new plan with new for the work of step ${row.id}`
+        : `plan #${issue.number} is finished; reopen it before moving step ${row.id} to ${target}`,
     );
-  if (status !== "finished" && terminal(current) && current !== target)
+  if (terminal(current) && current !== target)
     return yield* refuse(`illegal step status transition: ${current} -> ${target}`);
   const advice = (yield* attempt(() => normalizePlan(issue.body))).advice.filter((message) =>
     message.startsWith("Mode defaulted"),
@@ -977,7 +990,10 @@ const archiveParent = Effect.fn("plan.archiveParent")(function* (number: number)
     state: "CLOSED",
     stateReason: "COMPLETED",
   });
-  yield* printLine(`plan #${number} finished (all ${children.length} children finished)`);
+  const finished = children.filter((child) => statusFromIssueOf(child) === "finished").length;
+  yield* printLine(
+    `plan #${number} finished (${finished} of ${children.length} children finished)`,
+  );
 });
 
 const archivePlan = Effect.fn("plan.archive")(function* (args: ReadonlyArray<string>) {
@@ -1573,6 +1589,14 @@ const COMMANDS: Readonly<
   "round-comment": roundComment,
   record: recordComment,
 };
+
+export const PLAN_COMMANDS: ReadonlyArray<string> = [
+  ...Object.keys(COMMANDS),
+  "base-blob",
+  "checkout-state",
+];
+
+const USAGE = `usage: docks-kit plan <${PLAN_COMMANDS.join("|")}> ...`;
 
 const printFailure = (error: PlanFailure): Effect.Effect<number> =>
   printErrorLine(error.message).pipe(Effect.as(1));

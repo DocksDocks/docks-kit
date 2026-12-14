@@ -30,12 +30,10 @@ same installed docks-kit kit plugin (`docks-kit-omp`):
   answers in them.
 
 Run the helper as `docks-kit plan` from the target repository root, through one
-launcher for the whole run, as the contract's Helper commands and output says.
-Before the first write of the run, run `docks-kit --version`
-and `git --version`; these checks cover every plan of the run. When docks-kit
-is older than 0.33.34, stop and tell the user to run `docks-kit update`;
-when Git is older than 2.45, stop and tell the user to upgrade Git. If these
-files are missing, stop and name the missing docks-kit kit plugin.
+launcher for the whole run, and check the docks-kit and Git versions before the
+first write of the run, as the contract's Helper commands and output says.
+These checks cover every plan of the run. If the files above are missing, stop
+and name the missing docks-kit kit plugin.
 
 <constraint>
 Start only when the user's own message invokes yolo: `/skill:yolo` or a
@@ -311,10 +309,9 @@ trigger, follow the repository's documented request procedure instead.
    step that runs after the merge, and run it. Then archive with
    `archive <n> --pr <pr>`. For a child, before the first write on its parent,
    run the filing check of the contract's Follow-up issues on the parent; when
-   it stops, stop. Then set the parent row done; when
-   `show <parent>` lists no open child, run `archive <parent>`. Run the
-   contract's Teardown, and report Kept resources. Ask separately before each
-   production cleanup.
+   it stops, stop. Then set the parent row done, and archive the parent as the
+   contract's Archive says. Run the contract's Teardown, and report Kept
+   resources. Ask separately before each production cleanup.
 10. On any other answer, or when no answer is possible, leave the pull request
     and the issue open. Run Teardown's exit without a merge. Report both links
     and Kept resources.

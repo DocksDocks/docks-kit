@@ -46,7 +46,7 @@ const REPOSITORY_LABEL_NAMES = PLAN_LABELS.map(
   (name) => `${name.split(":").at(-1)}:label(name:"${name}"){name}`,
 ).join(" ");
 
-const PRE_WRITE_FIELDS = "id,body,state,stateReason,labels,updatedAt,assignees";
+const PRE_WRITE_FIELDS = "id,body,state,stateReason,labels,assignees";
 
 const STORED_ISSUE_FIELDS = `body labels(first:100){nodes{name} ${PAGE_INFO}} assignedActors(first:100){nodes{... on Node{id}}}`;
 

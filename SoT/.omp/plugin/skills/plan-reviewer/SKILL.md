@@ -204,12 +204,8 @@ and a driven surface needs no end-to-end row.
 
 Only a `blocking` finding affects the verdict that you return; a note never
 does. The plan helper reads a `pass` as `repair` when a finding line stands, so
-a `pass` holds no finding line. The helper's legacy reading, which keeps a pass
-whose finding lines are all `[LOW]` and none `security_risk` from round 3, only
-reads records of an earlier contract, so write no `[LOW]` line. The manager
-checks each note again
-with the Grade
-table.
+a `pass` holds no finding line. Write no `[LOW]` line. The manager checks each
+note again with the Grade table.
 
 When the Goal contains the line `Yolo: the user delegated every decision except the merge to the agent.`, the manager owns those decisions. Return `repair`, not `blocked`, and name the option that the evidence supports.
 
