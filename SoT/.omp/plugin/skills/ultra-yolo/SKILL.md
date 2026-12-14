@@ -48,8 +48,8 @@ REST merge with `sha=<reviewed-head>`. Never use `gh pr merge`, `--auto`, or
 an admin bypass for it. After a result
 other than 200, 405, or 409, send no other request about the merge. After a
 fresh `Merge now` answer to the fallback question, use the guarded merge of
-the contract's Checks and merge. Every constraint of the yolo skill stays in
-force.
+the contract's Checks and merge. Every constraint of the yolo skill except its
+merge rule stays in force.
 </constraint>
 
 <constraint>

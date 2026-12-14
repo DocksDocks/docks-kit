@@ -44,9 +44,26 @@ documentation on the web, or a throwaway experiment.
 </constraint>
 
 <constraint>
-Follow the Safety rules of `../plan-manager/references/practices.md`. Do not
-access production, deploy to production, publish, or release before the
-merge. Do not reduce scope without a record.
+Do not access production, deploy to production, publish, or release before the
+merge. Do not force-push or rewrite history. Do not skip or turn off a
+repository hook. Do not stash, move, commit, or delete work that the user made.
+Do not merge without a fresh `Merge now` answer. Only the `ultra-yolo` skill
+changes this rule, for its own runs.
+Do not run a production cleanup without its own question. This invocation does
+not answer it.
+Before each issue, comment, commit, or pull request write, remove secrets,
+tokens, credentials, private hostnames, environment values, and absolute machine
+paths. Name a secret by its variable name, not its value. The repository can be
+public, so treat every published word as public.
+</constraint>
+
+<constraint>
+Deliver the most durable solution to the goal behind the request. Fix the root
+cause, move every caller, and remove obsolete paths. Do not use a temporary
+workaround. Do not reduce scope without a record. When the request has a flaw,
+record a correction, do the durable alternative, and continue. A flaw is a
+wrong premise, a conflict with the repository, a security risk, or a weak
+practice.
 </constraint>
 
 ## Run order
@@ -217,8 +234,9 @@ When a finding returns after a repair, redesign the fix and record it under
 the contract's Delegated decisions and the effect table of Yolo runs.
 
 When a review loop stalls, follow item 5 of the contract's review loop and the
-contract's Round ceiling. When the answer is `Leave plan blocked`, or no answer
-is possible, run the contract's Teardown for an exit without a merge.
+contract's Round ceiling. Dispatch only when the `loops:` line of `show <n>`
+leaves room, as that item says. When the answer is `Leave plan blocked`, or no
+answer is possible, run the contract's Teardown for an exit without a merge.
 
 ## Landing
 

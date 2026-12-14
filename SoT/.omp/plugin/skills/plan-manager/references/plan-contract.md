@@ -15,7 +15,7 @@ through one launcher for the whole run (Helper commands and output).
 | [Normalization, advice, and refusals](#normalization-advice-and-refusals) | `plan-contract.md` | none |
 | [Landing and archive proof](contract-landing.md#landing-and-archive-proof) | `contract-landing.md` | Plan target, Linked branch, Work preservation, Repository hooks, Worktree hooks, Disposition gate, Pull requests, Checks and merge, Steps after the landing merge, Archive, Teardown |
 | [Delegated decisions](contract-grants.md#delegated-decisions) | `contract-grants.md` | Grant and revocation, Authority events, Grant check, Answered and kept questions, Delegated records, Stall rule |
-| [Yolo runs](contract-grants.md#yolo-runs) | `contract-grants.md` | Delegation line, Effects before the landing merge, Linked branch timing, Round ceiling, Ended grant, Merge question |
+| [Yolo runs](contract-grants.md#yolo-runs) | `contract-grants.md` | Delegation line, Effects before the landing merge, Linked branch timing, Round ceiling, Ended grant, Merge question, Published text |
 | [Ultra-yolo runs](contract-grants.md#ultra-yolo-runs) | `contract-grants.md` | none |
 
 A text that names "the contract's <section>" or "(<section>)" means the

@@ -22,6 +22,7 @@ does not read `none`, and before it writes a grant line.
   - [Round ceiling](#round-ceiling)
   - [Ended grant](#ended-grant)
   - [Merge question](#merge-question)
+  - [Published text](#published-text)
 - [Ultra-yolo runs](#ultra-yolo-runs)
 
 ## Delegated decisions
@@ -263,6 +264,14 @@ nothing on that plan, also no comment: skip it and report it.
 
 After checks pass, run the landing self-check of Checks and merge, and print the
 run summary from `run-summary.md`. Then ask the question of Checks and merge.
+
+### Published text
+
+Before each issue, comment, commit, or pull request write, remove secrets,
+tokens, credentials, private hostnames, environment values, and absolute
+machine paths. Name a secret by its variable name, not its value. When the
+request would make an undisclosed vulnerability, credential location, or other
+sensitive finding public, stop before any write and report.
 
 ## Ultra-yolo runs
 

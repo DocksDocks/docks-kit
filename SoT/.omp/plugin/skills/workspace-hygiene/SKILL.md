@@ -8,7 +8,7 @@ metadata:
 # Workspace hygiene
 
 <constraint>
-Remove only what this task created. Never delete user data, named Docker volumes, or anything outside the classes in this skill. In the main session, ask the user first; in a subagent, list the item in your final report. Every local workstation resource is a development resource. Before you clean up a remote resource, follow the [`remote-cleanup` rule](../../rules/remote-cleanup.md) (`rule://remote-cleanup`).
+Remove only what this task created. Never delete user data, named Docker volumes, or anything outside the classes in this skill. In the main session, ask the user first; in a subagent, list the item in your final report. Every local workstation resource is a development resource. Stop or delete a production resource only after an `ask` in the main session; see Production resources.
 </constraint>
 
 ## Track what you create
@@ -35,6 +35,16 @@ For each resource, write its path, id, port, or remote name.
 | Git stash or local branch | avoid stash; if you must stash, give a unique message with `-m`; one branch per plan | find the short ID that the reminder names with `git stash list --format='%h %gd %gs'`; pop that entry by its `stash@{n}` name, in the worktree where you made it, only when its message is a unique message that you gave with `-m`; otherwise do not pop or drop it, and name it in your final answer; when that worktree is removed, do not pop the entry in another worktree, and name it in your final answer; never apply, pop, or drop a stash entry that you did not create; `git branch -d <branch>` after the merge | the branch has an open pull request |
 | Remote test resource (database branch, preview deployment, fork, cloud instance) | only for the task | the provider's delete command, only for a development or preview target; ask first for production | the user asked for it |
 | Package or tool cache | a cache for this task only: a scratch directory, when the tool can take a cache location; a shared cache: the tool's default location | a task cache goes with its scratch directory; do not prune a shared cache; report its size | the shared cache, always |
+
+## Production resources
+
+- A local workstation resource is always a development resource. This includes worktrees, local compose stacks, local servers and processes, scratch directories, and temporary files and directories. Remove it as this skill says, without an additional question.
+- A remote resource is a resource that you reach through SSH or a provider CLI, for example `wrangler`, `vercel`, `netlify`, `fly`, `supabase`, `neonctl`, `pscale`, `kubectl`, or `gh`. A Docker host that `DOCKER_HOST`, `DOCKER_CONTEXT`, or `docker --context` selects is also remote.
+- A remote target is a development target only when the [`remote-cleanup` rule](../../rules/remote-cleanup.md) (`rule://remote-cleanup`) names it as not production. Every other target is production.
+- Clean up a remote resource with a development target as this skill says.
+- Stop, remove, undeploy, or delete a production resource only after an `ask` in the main session immediately before the action. Do this rarely. A yolo run does not answer this ask.
+- In a subagent, never clean up a production resource. Name it in your final report.
+- Example: `wrangler delete` without `--env` acts on the top-level Worker. That Worker is usually production, so ask first.
 
 ## Before your final answer
 
