@@ -10,27 +10,53 @@ import { yamlText } from "./ompYaml";
 
 export const RETIREMENT_MINORS = 5;
 
-export interface OmpRetiredValue {
+type RetiredValue = string | boolean | ReadonlyArray<string>;
+
+interface ShippedRole {
   readonly path: string;
-  readonly value: string | boolean | ReadonlyArray<string>;
-  readonly retiredIn: string;
+  readonly models: ReadonlyArray<string>;
 }
 
+export interface OmpRetiredValue {
+  readonly path: string;
+  readonly value: RetiredValue;
+  readonly retiredIn: string;
+  readonly whileRole?: ShippedRole;
+}
+
+const SWITCH_FABLE_ROLE: ShippedRole = {
+  path: "modelRoles.switch_fable",
+  models: [
+    "anthropic/claude-fable-5:high",
+    "anthropic/claude-fable-5-1:medium",
+    "anthropic/claude-fable-5-2:medium",
+  ],
+};
+
 export const OMP_RETIRED_VALUES: ReadonlyArray<OmpRetiredValue> = [
-  { path: "modelRoles.switch_fable", value: "anthropic/claude-fable-5:high", retiredIn: "0.40.0" },
-  {
-    path: "modelRoles.switch_fable",
-    value: "anthropic/claude-fable-5-1:medium",
+  ...SWITCH_FABLE_ROLE.models.map((value) => ({
+    path: SWITCH_FABLE_ROLE.path,
+    value,
     retiredIn: "0.40.0",
+  })),
+  {
+    path: "modelTags.switch_fable.name",
+    value: "Fable switch default",
+    retiredIn: "0.40.0",
+    whileRole: SWITCH_FABLE_ROLE,
   },
   {
-    path: "modelRoles.switch_fable",
-    value: "anthropic/claude-fable-5-2:medium",
+    path: "modelTags.switch_fable.hidden",
+    value: true,
     retiredIn: "0.40.0",
+    whileRole: SWITCH_FABLE_ROLE,
   },
-  { path: "modelTags.switch_fable.name", value: "Fable switch default", retiredIn: "0.40.0" },
-  { path: "modelTags.switch_fable.hidden", value: true, retiredIn: "0.40.0" },
-  { path: "retry.fallbackChains.switch_fable", value: [], retiredIn: "0.40.0" },
+  {
+    path: "retry.fallbackChains.switch_fable",
+    value: [],
+    retiredIn: "0.40.0",
+    whileRole: SWITCH_FABLE_ROLE,
+  },
 ];
 
 function indexOfKey(mapping: YAMLMap, key: string): number {
@@ -94,12 +120,22 @@ function deletePath(
   return true;
 }
 
-const retiredValueMatches =
-  ({ value }: OmpRetiredValue) =>
-  (node: unknown): boolean =>
-    Array.isArray(value)
-      ? isSeq(node) && isDeepStrictEqual(node.toJSON(), value)
-      : isScalar(node) && node.value === value;
+function holdsRetiredValue(node: unknown, value: RetiredValue): boolean {
+  return Array.isArray(value)
+    ? isSeq(node) && isDeepStrictEqual(node.toJSON(), value)
+    : isScalar(node) && node.value === value;
+}
+
+function roleChosenByUser(root: YAMLMap, role: ShippedRole): boolean {
+  let node: unknown = root;
+  for (const segment of role.path.split(".")) {
+    if (!isMap(node)) return false;
+    const index = indexOfKey(node, segment);
+    if (index < 0) return false;
+    node = node.items[index]?.value;
+  }
+  return !role.models.some((model) => holdsRetiredValue(node, model));
+}
 
 export const syncOmpRemovals = Effect.fnUntraced(function* (
   ctx: Ctx,
@@ -118,9 +154,14 @@ export const syncOmpRemovals = Effect.fnUntraced(function* (
   const contents = doc.contents;
   if (!isMap(contents)) return 0;
 
+  const prunable = OMP_RETIRED_VALUES.filter(
+    (entry) => entry.whileRole === undefined || !roleChosenByUser(contents, entry.whileRole),
+  );
   const pruned: Array<string> = [];
-  for (const entry of OMP_RETIRED_VALUES) {
-    if (deletePath(contents, entry.path.split("."), retiredValueMatches(entry))) {
+  for (const entry of prunable) {
+    if (
+      deletePath(contents, entry.path.split("."), (node) => holdsRetiredValue(node, entry.value))
+    ) {
       pruned.push(entry.path);
     }
   }
