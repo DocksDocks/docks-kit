@@ -4,6 +4,7 @@ import { delimiter, dirname, extname, isAbsolute, join, resolve } from "node:pat
 import type { Readable } from "node:stream";
 import { Context, Deferred, Effect, Exit, Layer, Option, Result, Schedule, Schema } from "effect";
 
+import { errnoCode, errorMessage } from "./errorText";
 import { hostOs, rawPlatform, type HostArgumentRefused, type HostOs, type Invocation } from "./os";
 
 export { HostArgumentRefused } from "./os";
@@ -90,11 +91,6 @@ const notFound = (command: string): ProcessResult => ({
 const errorOf = (cause: unknown): Error =>
   cause instanceof Error ? cause : new Error(String(cause));
 
-const errnoCode = (cause: unknown): string | undefined =>
-  cause instanceof Error && "code" in cause && typeof cause.code === "string"
-    ? cause.code
-    : undefined;
-
 interface CapturedPipe {
   readonly chunks: Array<Buffer>;
   bytes: number;
@@ -157,7 +153,7 @@ const signalGroup = (running: RunningChild, pid: number, signal: NodeJS.Signals 
       return true;
     },
     catch: (cause) =>
-      new ProcessStopFailed({ command: running.command, message: errorOf(cause).message, cause }),
+      new ProcessStopFailed({ command: running.command, message: errorMessage(cause), cause }),
   }).pipe(
     Effect.catchTag("ProcessStopFailed", (failed) =>
       errnoCode(failed.cause) === "ESRCH"

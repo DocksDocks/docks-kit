@@ -1,18 +1,11 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { Cause, Clock, Effect, FileSystem, Schema, type Scope } from "effect";
+import { Cause, Effect, Schema } from "effect";
 
 import { EngineContext, type Ctx } from "./engineCtx";
-import { errorMessage } from "./errorText";
 import { compareCodepoints } from "./jq";
 import type { OmpPaths } from "./ompPaths";
-import {
-  KIT_LOCK_POLL_MS,
-  preparePrivateLockDirectory,
-  releaseKitLock,
-  tryAcquireKitLock,
-  type KitLock,
-} from "./kitLock";
+import { lockFailure, scopedKitLock } from "./kitLock";
 import { ompNextSteps, ompSummary, ompSync, ompWriteFolders } from "./ompSync";
 import { folderSyncLockPath, syncLockPath } from "./scratch";
 
@@ -28,32 +21,11 @@ function configuredLockWaitMs(): number | undefined {
   return undefined;
 }
 
-function heldLine(path: string): string {
-  return `another docks-kit sync holds ${path}; run sync again after it ends`;
-}
-
 class LockWaitInvalid extends Schema.TaggedError<
   LockWaitInvalid,
   { readonly brand: unique symbol }
 >()("LockWaitInvalid", {
   message: Schema.String,
-}) {}
-
-export class KitLockHeld extends Schema.TaggedError<
-  KitLockHeld,
-  { readonly brand: unique symbol }
->()("KitLockHeld", {
-  path: Schema.String,
-  message: Schema.String,
-}) {}
-
-export class LockAcquireError extends Schema.TaggedError<
-  LockAcquireError,
-  { readonly brand: unique symbol }
->()("LockAcquireError", {
-  path: Schema.String,
-  message: Schema.String,
-  cause: Schema.Defect(),
 }) {}
 
 const lockWaitMs: Effect.Effect<number, LockWaitInvalid> = Effect.suspend(() => {
@@ -62,76 +34,6 @@ const lockWaitMs: Effect.Effect<number, LockWaitInvalid> = Effect.suspend(() => 
     ? Effect.fail(new LockWaitInvalid({ message: SYNC_LOCK_WAIT_ERROR }))
     : Effect.succeed(waitMs);
 });
-
-const lockFailure = (path: string) => (cause: unknown) =>
-  new LockAcquireError({
-    path,
-    message: `cannot take the lock ${path}: ${errorMessage(cause)}`,
-    cause,
-  });
-
-const NANOS_PER_MS = 1_000_000n;
-
-interface LockPoll {
-  readonly now: Effect.Effect<bigint>;
-
-  readonly deadlineFirst: boolean;
-
-  readonly lastAttempt: boolean;
-}
-
-const wallClockNanos = Effect.map(Clock.currentTimeMillis, (ms) => BigInt(ms) * NANOS_PER_MS);
-
-const SYNC_HOME_POLL: LockPoll = { now: wallClockNanos, deadlineFirst: true, lastAttempt: true };
-const SYNC_FOLDER_POLL: LockPoll = { now: wallClockNanos, deadlineFirst: false, lastAttempt: true };
-const TOGGLE_POLL: LockPoll = {
-  now: Clock.monotonicTimeNanos,
-  deadlineFirst: false,
-  lastAttempt: false,
-};
-
-const makeLockFolder = Effect.fn("makeLockFolder")(function* (path: string) {
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs
-    .makeDirectory(dirname(path), { recursive: true, mode: 0o700 })
-    .pipe(Effect.mapError((error) => lockFailure(path)(error.cause ?? error)));
-});
-
-const scopedKitLock = (
-  path: string,
-  privateDirectory: boolean,
-  waitMs: number,
-  poll: LockPoll,
-): Effect.Effect<KitLock, KitLockHeld | LockAcquireError, FileSystem.FileSystem | Scope.Scope> =>
-  Effect.acquireRelease(
-    Effect.gen(function* () {
-      const prepare = privateDirectory
-        ? Effect.try({ try: () => preparePrivateLockDirectory(path), catch: lockFailure(path) })
-        : makeLockFolder(path);
-      let deadline: bigint;
-      if (poll.deadlineFirst) {
-        deadline = (yield* poll.now) + BigInt(waitMs) * NANOS_PER_MS;
-        yield* prepare;
-      } else {
-        yield* prepare;
-        deadline = (yield* poll.now) + BigInt(waitMs) * NANOS_PER_MS;
-      }
-      const held = new KitLockHeld({ path, message: heldLine(path) });
-      for (;;) {
-        const lock = yield* Effect.try({
-          try: () => tryAcquireKitLock(path, { privateDirectory: false }),
-          catch: lockFailure(path),
-        });
-        if (lock !== undefined) return lock;
-        const remaining = deadline - (yield* poll.now);
-        if (remaining <= 0n) return yield* held;
-        const sleepMs = Math.min(KIT_LOCK_POLL_MS, Math.ceil(Number(remaining) / 1e6));
-        yield* Effect.interruptible(Effect.sleep(sleepMs));
-        if (!poll.lastAttempt && (yield* poll.now) >= deadline) return yield* held;
-      }
-    }),
-    (lock) => Effect.sync(() => releaseKitLock(lock)),
-  );
 
 const canonicalFolder = Effect.fn("canonicalFolder")(function* (folder: string, label: string) {
   const missing: Array<string> = [];
@@ -156,16 +58,15 @@ export const folderLockPaths = Effect.fn("folderLockPaths")(function* (
   return [...canonical].sort(compareCodepoints).map(folderSyncLockPath);
 });
 
-const homeLock = (home: string, waitMs: number, poll: LockPoll) =>
-  scopedKitLock(syncLockPath(home), true, waitMs, poll);
+const homeLock = (home: string, waitMs: number) =>
+  scopedKitLock(syncLockPath(home), { waitMs, privateDirectory: true });
 
 const folderLocks = Effect.fn("folderLocks")(function* (
   folders: ReadonlyArray<string>,
   waitMs: number,
-  poll: LockPoll,
 ) {
   for (const path of yield* folderLockPaths(folders)) {
-    yield* scopedKitLock(path, false, waitMs, poll);
+    yield* scopedKitLock(path, { waitMs, privateDirectory: false });
   }
 });
 
@@ -174,8 +75,8 @@ export const homeAndFolderLocks = Effect.fn("homeAndFolderLocks")(function* (
   folders: ReadonlyArray<string>,
 ) {
   const waitMs = yield* lockWaitMs;
-  yield* homeLock(home, waitMs, TOGGLE_POLL);
-  yield* folderLocks(folders, waitMs, TOGGLE_POLL);
+  yield* homeLock(home, waitMs);
+  yield* folderLocks(folders, waitMs);
 });
 
 export const engineSync = Effect.fn("engineSync")(function* () {
@@ -188,9 +89,9 @@ export const engineSync = Effect.fn("engineSync")(function* () {
 
 const lockedSync = Effect.fn("lockedSync")(function* (ctx: Ctx) {
   const waitMs = yield* lockWaitMs;
-  yield* homeLock(ctx.home, waitMs, SYNC_HOME_POLL);
+  yield* homeLock(ctx.home, waitMs);
   const omp = yield* ompWriteFolders();
-  yield* folderLocks([omp.agentDir, omp.dataRoot], waitMs, SYNC_FOLDER_POLL);
+  yield* folderLocks([omp.agentDir, omp.dataRoot], waitMs);
   return yield* runPipeline(omp);
 });
 

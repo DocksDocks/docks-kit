@@ -29,7 +29,7 @@ unknown flag, such as `--prune`, exits 2.
 
 | Variable | Effect |
 |----------|--------|
-| `DOCKS_KIT_SYNC_LOCK_WAIT_MS=<ms>` | Time that `sync`, `--fast`, and `--ultrafast` wait for another sync to release a sync lock, in milliseconds. Unset or empty means 120 s. A value that is not a non-negative integer exits 2. |
+| `DOCKS_KIT_SYNC_LOCK_WAIT_MS=<ms>` | Time that `sync`, `--fast`, and `--ultrafast` wait for another sync to release each sync lock, in milliseconds. The wait starts after the lock folder is ready, counts on a monotonic clock (a change of the system time does not change it), and ends with one last try. Unset or empty means 120 s. A value that is not a non-negative integer exits 2. |
 
 ## Sync lock
 

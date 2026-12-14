@@ -1,6 +1,6 @@
 import { Context, Effect, Schema, Semaphore } from "effect";
 
-import { failureText } from "./errorText";
+import { errnoCode, failureText } from "./errorText";
 
 export class LoggerWriteFailed extends Schema.TaggedError<
   LoggerWriteFailed,
@@ -76,8 +76,7 @@ export interface LoggerSinks {
   readonly stdout?: LoggerSink;
 }
 
-const isEpipe = (error: unknown): boolean =>
-  typeof error === "object" && error !== null && "code" in error && error.code === "EPIPE";
+const isEpipe = (error: unknown): boolean => errnoCode(error) === "EPIPE";
 
 interface RecordedError {
   readonly error: unknown;

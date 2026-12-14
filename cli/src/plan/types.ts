@@ -1,5 +1,7 @@
 import { Effect, Predicate, Schema } from "effect";
 
+import type { FileError } from "../fileOperation";
+
 export class PlanRefusal extends Schema.TaggedError<
   PlanRefusal,
   { readonly brand: unique symbol }
@@ -25,14 +27,6 @@ export class GitError extends Schema.TaggedError<GitError, { readonly brand: uni
   "GitError",
   {
     message: Schema.String,
-  },
-) {}
-
-export class FileError extends Schema.TaggedError<FileError, { readonly brand: unique symbol }>()(
-  "FileError",
-  {
-    message: Schema.String,
-    code: Schema.optional(Schema.String),
   },
 ) {}
 

@@ -1,8 +1,8 @@
 import fs from "node:fs";
 
-import { Context, Effect, Layer, Predicate } from "effect";
+import { Context, Effect, Layer } from "effect";
 
-import { FileError } from "../plan/types";
+import { type FileError, fileOperation } from "../fileOperation";
 
 export type TestEntryType = "file" | "folder" | "link" | "other" | "missing";
 
@@ -10,21 +10,6 @@ export interface TestFolderEntry {
   readonly name: string;
   readonly type: Exclude<TestEntryType, "missing">;
 }
-
-const errorCode = (error: unknown): string | undefined => {
-  const code = Predicate.hasProperty(error, "code") ? error.code : undefined;
-  return Predicate.isString(code) ? code : undefined;
-};
-
-const fileOperation = <A>(operation: () => A): Effect.Effect<A, FileError> =>
-  Effect.try({
-    try: operation,
-    catch: (error) =>
-      new FileError({
-        message: error instanceof Error ? error.message : String(error),
-        code: errorCode(error),
-      }),
-  });
 
 const typeOf = (entry: fs.Stats | fs.Dirent): TestFolderEntry["type"] => {
   if (entry.isSymbolicLink()) return "link";
