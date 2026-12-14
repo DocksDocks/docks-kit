@@ -3,7 +3,7 @@ import { Command, CliOutput } from "effect/cli";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Exit, Fiber, Layer } from "effect";
 import { EngineServicesLive } from "./services";
-import { GENERATED_PACKAGE_VERSION } from "./generated/sotPayload";
+import { KIT_VERSION } from "./kitVersion";
 import { COMMANDS, prepareArgv } from "./argv";
 import { rootCommand, TIER_USAGE } from "./commands/root";
 import { engineFailureDetail } from "./engine";
@@ -61,7 +61,7 @@ if (prepared.kind === "reject") {
   process.exit(prepared.exitCode);
 }
 
-Command.runWith(root, { version: GENERATED_PACKAGE_VERSION })(prepared.args).pipe(
+Command.runWith(root, { version: KIT_VERSION })(prepared.args).pipe(
   Effect.provide(
     Layer.mergeAll(
       BunServices.layer,
