@@ -6,7 +6,7 @@ A folder earns an `AGENTS.md` node when a reader needs local rules *before* edit
 
 | Signal | Example |
 |---|---|
-| Distinct authoring convention | `plugins/docks/skills/` — how to scope a skill and word its description |
+| Distinct authoring convention | `skills/` — how to scope a skill and word its description |
 | Distinct change axis / stakeholder | `.github/` — CI config; changes for different reasons than source |
 | A subsystem with its own contract | `docs/` — plan-record routing and issue-body contract |
 | ≥ ~5 files sharing a non-obvious rule that no check enforces | a module dir whose files must all follow one pattern |
@@ -27,7 +27,7 @@ A folder earns an `AGENTS.md` node when a reader needs local rules *before* edit
 
 ## Depth rule
 
-Prefer ONE node per major folder, not one per subfolder. Roll child conventions up into the parent's AGENTS.md until two children genuinely diverge on rules — then split. Example: one `plugins/docks/skills/AGENTS.md` covers all categories until `engineering/` and `productivity/` need different authoring rules.
+Prefer ONE node per major folder, not one per subfolder. Roll child conventions up into the parent's AGENTS.md until two children genuinely diverge on rules — then split. Example: one `skills/AGENTS.md` covers all categories until `engineering/` and `productivity/` need different authoring rules.
 
 ## Detection procedure
 

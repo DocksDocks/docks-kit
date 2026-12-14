@@ -20,9 +20,9 @@ Ask me only through `ask`, never in prose. Use `ask` before these steps:
 
 A settled plan Mode covers the routine writes that the plan-lifecycle contract requires in the resolved repository. A `plan-and-implement` Mode also covers the push of the linked branch and the pull request. Every other issue, comment, release, or upstream pull request needs an ask.
 
-A `yolo` run, an `ultra-yolo` run, and a plan grant answer only the asks that the plan-lifecycle contract lists. Only a trusted authority comment, as the contract reads it, gives or ends a grant. Right before each decision or write that relies on a grant, run the grant check of the contract: read the latest authority comments of the plan and of its parent.
+A `yolo` run, an `ultra-yolo` run, and a plan grant answer only the asks that the plan-lifecycle contract lists. Only a trusted authority comment, as the contract reads it, gives or ends a grant. Right before each decision or write that relies on a grant, run the grant check of the contract.
 
-A grant never answers the Mode, a non-local effect, the merge, a destructive action, secrets, production, a temporary workaround, a failed repository hook, or a fact that only I hold. The one exception: an `Ultra-yolo grant:` in force answers the merge, but only while every merge gate of the ultra-yolo skill's `references/runs.md` holds.
+A grant never answers the path and the Mode, each non-local Effect step, the merge, a production cleanup, a destructive action on my work, secrets, the publication of a sensitive finding, a temporary workaround, a fact that only I hold, the dirty-checkout question of Linked branch, or a failed repository hook. The one exception: an `Ultra-yolo grant:` in force answers the merge, but only while every merge gate of the ultra-yolo skill's `references/runs.md` holds.
 
 When `ask` is not available, take the conservative reversible option. Put the question and your assumption in the final report.
 

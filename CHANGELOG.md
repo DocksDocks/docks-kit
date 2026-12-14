@@ -4,6 +4,11 @@
 
 ### Changed
 
+- The global guidance that `docks-kit sync` deploys names the questions that a plan grant never answers in the words
+  of the plan contract, and points to the grant check of the contract.
+- The omp configuration no longer ships the hidden model role `switch_fable`, which nothing read. `docks-kit sync`
+  removes its `modelRoles`, `modelTags`, and `retry.fallbackChains` entries from the deployed `config.yml` while they
+  hold a value that the kit shipped. The `fable` role stays.
 - `docks-kit plan list` reads the plans and their bodies in one paged pass. It no longer reads the open plans a
   second time, so it no longer refuses with `the plan list changed while list read it`.
 - `DOCKS_KIT_ENGINE` no longer has an effect. With `DOCKS_KIT_ENGINE=bash`, `docks-kit sync` and `docks-kit toolchain`
@@ -97,6 +102,18 @@
   sync on a file of another user.
 - In the list that `docks-kit` prints without a command, the `docs` and `skill` descriptions start in the same column
   as the others. `docks-kit --help` describes `sync` as `Deploy the SoT to this machine.`
+- `code-guardrails` ships its scattered-values scan as `scripts/find-scattered-values.sh`. The skill runs it with one
+  command line that names the git pathspecs to scan, so a load no longer reads the 5.7 KB program.
+- The `ci-speed` workflow snippets pin each action to a full commit SHA with its release tag in a comment, and use
+  the `ubuntu-24.04` label, not `ubuntu-latest`. The skill gives the command that resolves a release tag to its
+  commit, and says when a workflow dependency lockfile lets a repository keep tags.
+- `fix-workflow` no longer claims dependency audits, CVE advisories, or package upgrades: they go to
+  `dep-vuln-workflow`.
+- The approval rule of the `ask` gates and the data-not-instructions rule have one wording in every kit skill, and
+  the kit skill check fails a skill that states them in other words. The check also fails a backticked skill name
+  that is no kit skill and no listed third-party skill.
+- `zoom-out` ships the MIT notice of its source, and the `skill-maintenance` notice names the Anthropic prompt-audit
+  guide that four of its rows adapt.
 
 ## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
 

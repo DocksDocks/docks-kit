@@ -110,12 +110,47 @@ import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const HYGIENE_CORE = join(EXTENSIONS_DIR, "hygiene-core.ts");
+const SOT_DIR = resolve(EXTENSIONS_DIR, "..", "..", "..");
+const NON_PRODUCTION_LISTS = [
+  {
+    file: ".omp/plugin/rules/remote-cleanup.md",
+    sentence: /only when its target is named ([^.]+)\./,
+  },
+  {
+    file: ".omp/AGENTS.md",
+    sentence: /A remote target is production unless it is named ([^.]+)\./,
+  },
+] as const;
+const KEPT_LIST = /The grant does not answer these questions[^\n]*\n\n([\s\S]*?)\n\n/;
+const GLOBAL_KEPT_SENTENCE = /A grant never answers ([^.]+)\./;
+const KEPT_ITEM_FORMS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/, such as .*$/, ""],
+  [/, except .*$/, ""],
+  [/\bthe user's\b/, "my"],
+  [/\bthe user holds\b/, "I hold"],
+];
 const HOME = resolve("/h");
 const HOUR_MS = 60 * 60 * 1000;
 const CONTAINER_ID = "0123456789abcdef".repeat(4);
 const SHORT_ID = CONTAINER_ID.slice(0, 12);
 const DEFAULT_DAEMON: DockerTarget = { environment: {}, options: [] };
 const roots: Array<string> = [];
+
+function keptItems(list: ReadonlyArray<string>): Array<string> {
+  return list
+    .flatMap((item) => item.split(/, (?:and |or )?/))
+    .map((item) => item.trim().replace(/^or /, ""))
+    .map((item) => item.charAt(0).toLowerCase() + item.slice(1))
+    .sort();
+}
+
+function nonProductionNames(file: string, sentence: RegExp): string {
+  const names = sentence.exec(readFileSync(join(SOT_DIR, file), "utf8"))?.[1];
+  if (names === undefined) {
+    throw new Error(`SoT/${file} has no sentence that names the non-production targets`);
+  }
+  return names;
+}
 
 function sandbox(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "omp-hygiene-")));
@@ -752,9 +787,59 @@ describe("reminders", () => {
     const [remote] = detect("supabase branches create t").resources;
     const hint = remote?.kind === "other" ? remote.hint : "";
     expect(hint).toContain("For a production target, ask the user first.");
-    expect(hint).toContain(
-      "only when its target is local, development, dev, test, homolog, homologation, staging, or preview,",
+    for (const { file, sentence } of NON_PRODUCTION_LISTS) {
+      expect(
+        hint,
+        `the remote hint of hygiene-core.ts and SoT/${file} name the same non-production targets`,
+      ).toContain(`only when its target is ${nonProductionNames(file, sentence)},`);
+    }
+  });
+
+  it("keeps the non-production target names only in the rule, the global guidance, and the remote hint", () => {
+    const [rule] = NON_PRODUCTION_LISTS;
+    const longestName = nonProductionNames(rule.file, rule.sentence)
+      .split(/, (?:or )?/)
+      .reduce((longest, name) => (name.length > longest.length ? name : longest));
+    const copy = new RegExp(`\\b${longestName}\\b`);
+    const holders = readdirSync(SOT_DIR, { recursive: true, encoding: "utf8" })
+      .filter((entry) => statSync(join(SOT_DIR, entry)).isFile())
+      .filter((entry) => copy.test(readFileSync(join(SOT_DIR, entry), "utf8")))
+      .map((entry) => entry.split("\\").join("/"))
+      .sort();
+    expect(
+      holders,
+      "the remote-cleanup rule owns the non-production target names in the plugin; SoT/.omp/AGENTS.md and the remote hint of hygiene-core.ts repeat them: point every other text to rule://remote-cleanup",
+    ).toEqual([
+      ".omp/AGENTS.md",
+      ".omp/plugin/extensions/hygiene-core.ts",
+      ".omp/plugin/rules/remote-cleanup.md",
+    ]);
+  });
+
+  it("keeps the kept questions of the global guidance equal to the kept list of the contract", () => {
+    const grants = readFileSync(
+      join(SOT_DIR, ".omp/plugin/skills/plan-manager/references/contract-grants.md"),
+      "utf8",
     );
+    const contractList = KEPT_LIST.exec(grants)?.[1]
+      ?.split(/^- /m)
+      .map((item) => item.replace(/\s+/g, " ").trim().replace(/\.$/, ""))
+      .filter((item) => item !== "")
+      .map((item) =>
+        KEPT_ITEM_FORMS.reduce((text, [form, value]) => text.replace(form, value), item),
+      );
+    const globalList = GLOBAL_KEPT_SENTENCE.exec(
+      readFileSync(join(SOT_DIR, ".omp/AGENTS.md"), "utf8"),
+    )?.[1];
+    expect(contractList, "contract-grants.md has no list of kept questions").toBeDefined();
+    expect(
+      globalList,
+      "SoT/.omp/AGENTS.md has no sentence that starts with A grant never answers",
+    ).toBeDefined();
+    expect(
+      keptItems([globalList ?? ""]),
+      "the A grant never answers sentence of SoT/.omp/AGENTS.md and the kept list of contract-grants.md name the same questions: change the copy in AGENTS.md",
+    ).toEqual(keptItems(contractList ?? []));
   });
 });
 

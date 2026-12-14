@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { extractFrontmatter } from "../../src/skills/frontmatter.ts";
+import config from "./config.json" with { type: "json" };
 import { markdownScans } from "./markdownScan.ts";
 import { findSkillFiles, pluginDir, skillsDir } from "./pluginTree.ts";
 
@@ -31,12 +32,20 @@ const insideFolder = (folder: string, path: string): boolean => {
   return rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
 };
 
+const ENCODED_PATH_SEPARATOR = /%2f|%5c/i;
+
 function linkFailure(plugin: string, file: string, href: string): string | undefined {
   const target = href.split("#", 1)[0]!.split("?", 1)[0]!;
   if (target === "" || URL_SCHEME.test(target)) return undefined;
+  if (ENCODED_PATH_SEPARATOR.test(target)) {
+    return `local link with an encoded path separator -> ${href}; write the separator as /`;
+  }
   let decoded: string;
   try {
-    decoded = decodeURI(target);
+    decoded = target
+      .split("/")
+      .map((segment) => decodeURIComponent(segment))
+      .join("/");
   } catch {
     return `undecodable local link -> ${href}`;
   }
@@ -111,6 +120,30 @@ export function checkReferences(repoRoot: string): Array<string> {
   return failures;
 }
 
+const SKILL_MENTION = /`([a-z0-9][a-z0-9-]*)` skill\b/g;
+
+export function checkSkillNames(
+  repoRoot: string,
+  external: ReadonlyArray<string> = config.externalSkills,
+): Array<string> {
+  const known = new Set(external);
+  for (const file of findSkillFiles(skillsDir(repoRoot))) known.add(basename(dirname(file)));
+  const failures: Array<string> = [];
+  for (const file of markdownFiles(pluginDir(repoRoot), new Set()).sort()) {
+    const unknown = new Set(
+      [...readFileSync(file, "utf8").matchAll(SKILL_MENTION)]
+        .map((match) => match[1]!)
+        .filter((name) => !known.has(name)),
+    );
+    for (const name of unknown) {
+      failures.push(
+        `${shown(repoRoot, file)}: names the \`${name}\` skill, which is no kit skill; name an existing skill, or add a third-party skill to externalSkills of config.json`,
+      );
+    }
+  }
+  return failures;
+}
+
 /** Folder names that the docks anchor guard skipped, and the kit build output folders. */
 const SKIPPED_NAMES: ReadonlyArray<string> = [
   ".git",
@@ -125,7 +158,7 @@ const SKIPPED_PATHS: ReadonlyArray<string> = ["cli/dist", "cli/dist-test"];
  * Each markdown file below `root` outside the folders in `skip`. The walk
  * skips symbolic links and the skipped folders.
  */
-function markdownFiles(
+export function markdownFiles(
   root: string,
   skip: ReadonlySet<string>,
   dir: string = root,

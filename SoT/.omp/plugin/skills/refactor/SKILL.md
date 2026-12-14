@@ -17,14 +17,14 @@ Single-agent sequential **by default**. Execute the phases IN ORDER, in THIS con
 Phases 1–5 are READ-ONLY analysis. If the user asked only for an assessment or plan, the reviewed plan is the deliverable and the run stops after reporting it. If the user asked to refactor or implement, hand the plan to `plan-manager` for the six manager lifecycle phases — decide, draft, research, plan review, implement, and code review — which are separate from this skill's internal phases. The manager owns the canonical GitHub issue, lifecycle transitions, delegation, verification, and archive; continue into Phases 7–8 without requiring another user-issued lifecycle command. Stop only for a real unresolved user decision or persisted blocker.
 </constraint>
 
-Prerequisite: the docks-kit kit plugin (`docks-kit-omp`) must be installed. If `plan-workspace` or `plan-manager` is unavailable, STOP, name the missing docks-kit kit plugin, and do not create or mutate a plan.
+If `plan-workspace` or `plan-manager` is unavailable, stop, name the missing skill, and do not create or change a plan.
 
 <constraint>
 Implementation discipline (Phases 7–8). ONE refactoring at a time — never batch before testing. Run tests after each change; on failure REVERT immediately (`git restore`, or `git restore --staged` + `git restore` for a re-staged `git rm`) and log `REVERTED: <reason>` — do not try to "fix" it. Delete files with `git rm` only (never raw `rm`). Do not touch code beyond the planned change.
 </constraint>
 
 <constraint>
-Reuse before abstraction. In Phase 1, inventory existing modules, exports, registries, dependencies, components, and design tokens before proposing an equivalent. Apply SOLID guidance only when a documented smell exists: a 300+ line mixed-concern unit, a growing switch/if chain, runtime `instanceof` branching, a fat interface, or a hard-coded concrete SDK dependency. Route React composition/effects/RSC work to `react-component-patterns`; Tailwind/color/theme work to `design-tokenization`; and Effect work only after resolving `package.json` plus the lockfile, choosing exactly one matching Effect setup/port/v3/v4 skill. Do not load these companions as an umbrella checklist.
+Reuse before abstraction. In Phase 1, inventory existing modules, exports, registries, dependencies, components, and design tokens before proposing an equivalent. Apply SOLID guidance only when a documented smell exists: a 300+ line mixed-concern unit, a growing switch/if chain, runtime `instanceof` branching, a fat interface, or a hard-coded concrete SDK dependency. Route React composition/effects/RSC work to `react-component-patterns`; Tailwind/color/theme work to `design-tokenization`; and Effect work to `effect-ts` after you read the Effect version from `package.json` and the lockfile (`effect-ts` names the route for Effect 3). Do not load these companions as an umbrella checklist.
 </constraint>
 
 ## When to use
@@ -69,11 +69,6 @@ Phase 3 uses Phase 2a's SAFE tier to skip files about to be deleted. Phase 4 mer
 4. At the HANDOFF, follow the request intent below. Resume at Phase 7 after the manager sets the plan `ongoing`; no user lifecycle command is required.
 
 ## The plan record (IPC + deliverable)
-
-```text
-GitHub issue <owner>/<repo>#<n> labeled plan, created with plan:drafting;
-plan-manager owns every later phase transition.
-```
 
 Hand phase output to `plan-manager` as you go — do not hold all of it in context and dump it at the end. Downstream phases and a resumed run first confirm the plan target as the plan contract's Plan target says, then read the issue with `docks-kit plan show <n> --body` and locate prior output by grepping the `### Phase` subheadings.
 

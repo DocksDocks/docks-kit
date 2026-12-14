@@ -31,15 +31,15 @@ Affected-only tools compare the change with a base commit. The default `actions/
 
 ```yaml
   affected: # a manual diagnostics job (workflow_dispatch); the required gate uses the affected job below
-    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions: { contents: read, actions: read } # nx-set-shas reads past runs
     steps:
-      - uses: actions/checkout@v7 # keep the credentials: the partial clone fetches file contents on demand
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; keep the credentials: the partial clone fetches file contents on demand
         with:
           fetch-depth: 0        # affected tools need the merge base
           filter: blob:none     # commits and trees only; file contents load on demand
-      - uses: nrwl/nx-set-shas@v5   # Nx only: sets NX_BASE and NX_HEAD
+      - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0; Nx only: sets NX_BASE and NX_HEAD
       - run: pnpm exec nx affected -t lint test build
 ```
 
@@ -111,16 +111,16 @@ The test job of the [full gate](github-actions.md#manual-full-ci-gate) (keep `te
   test:
     needs: request
     if: github.run_attempt == '1' # a re-run reuses the first authorization
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7 # submodules at their recorded commits; drop the input without submodules
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; submodules at their recorded commits; drop the input without submodules
         with: { fetch-depth: 2, submodules: recursive, persist-credentials: false } # the test merge commit and both parents
       - shell: bash # before the install and the graph: a missing or moved submodule fails the job
         run: |
           s=$(git submodule status --recursive)
           awk '/^[-+U]/ { print "submodule missing or not at its recorded commit: " $2; bad = 1 } END { exit bad + 0 }' <<<"$s"
-      - uses: pnpm/setup@v3 # pnpm 11 or later; pnpm 10 needs pnpm/action-setup
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0; pnpm 11 or later; pnpm 10 needs pnpm/action-setup
         with: { runtime: "node@<major>", require-lockfile: true } # no install without pnpm-lock.yaml
       - id: gitlinks
         continue-on-error: true # only a successful scan that finds no gitlink takes the affected branch
@@ -185,23 +185,23 @@ on:
 permissions: { contents: read }
 jobs:
   full:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { submodules: recursive, persist-credentials: false }
       - shell: bash # the submodule check of the test job
         run: |
           s=$(git submodule status --recursive)
           awk '/^[-+U]/ { print "submodule missing or not at its recorded commit: " $2; bad = 1 } END { exit bad + 0 }' <<<"$s"
-      - uses: pnpm/setup@v3
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with: { runtime: "node@<major>", require-lockfile: true }
       - run: pnpm exec nx run-many --targets=lint,test,build --skip-nx-cache # Turborepo: pnpm exec turbo run lint test build --force
   aggregate:
     name: Full CI # the required context, also in the merge queue
     needs: full
     if: always() # a failed or skipped full job still reports Full CI, as a failure
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - run: test "${{ needs.full.result }}" = success
 ```
