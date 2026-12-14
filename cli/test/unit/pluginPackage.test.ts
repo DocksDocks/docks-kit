@@ -8,6 +8,7 @@ import { isObject, parseJson } from "../../src/engine-native/jq";
 import type { JsonObject } from "../../src/engine-native/sharedTypes";
 import { payloadBytes, payloadPaths, payloadText } from "../../src/payload";
 import { removeFolder, tempDir } from "../lib/extensions/harness";
+import { missingModules } from "../lib/moduleClosure";
 
 const checkout = join(import.meta.dirname, "../../..");
 const SOURCE_PREFIX = "SoT/.omp/plugin/";
@@ -109,23 +110,8 @@ describe("docks-kit-omp package", () => {
   it("ships each manifest extension with every module that it imports by a relative path", () => {
     const omp = manifest["omp"];
     const entries = isObject(omp) && Array.isArray(omp["extensions"]) ? omp["extensions"] : [];
-    const pending = entries.map((entry) => posix.join("package", String(entry)));
-    expect(pending).not.toEqual([]);
-    const missing: Array<string> = [];
-    const seen = new Set<string>();
-    for (let member = pending.pop(); member !== undefined; member = pending.pop()) {
-      if (seen.has(member)) continue;
-      seen.add(member);
-      if (!member.startsWith("package/") || !members.includes(member)) {
-        missing.push(member);
-        continue;
-      }
-      const code = readFileSync(join(extracted, member), "utf8");
-      for (const [, specifier = ""] of code.matchAll(/\bfrom\s*["'](\.{1,2}\/[^"']+)["']/g)) {
-        pending.push(posix.join(posix.dirname(member), specifier));
-      }
-    }
-    expect(missing).toEqual([]);
+    expect(entries).not.toEqual([]);
+    expect(missingModules(join(extracted, "package"), entries.map(String))).toEqual([]);
   });
 
   it.each(["config.yml", "models.yml", "mcp.json", "AGENTS.md"])("leaves out %s", (name) => {

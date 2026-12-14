@@ -31,12 +31,14 @@ import type {
 import contextTreeNudge from "../../SoT/.omp/plugin/extensions/context-tree-nudge.ts";
 import hygiene from "../../SoT/.omp/plugin/extensions/hygiene.ts";
 import reviewTelemetry from "../../SoT/.omp/plugin/extensions/review-telemetry.ts";
+import talk from "../talk/index.ts";
 import type { Holds, Same } from "./typeEquality.ts";
 
 export const factories: ReadonlyArray<ExtensionFactory> = [
   hygiene,
   contextTreeNudge,
   reviewTelemetry,
+  talk,
 ];
 
 type EditDetails = NonNullable<EditToolResultEvent["details"]>;

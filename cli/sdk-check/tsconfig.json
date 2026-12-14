@@ -12,7 +12,9 @@
     "forceConsistentCasingInFileNames": true,
     "verbatimModuleSyntax": true,
     "paths": {
-      "@oh-my-pi/pi-coding-agent": ["./node_modules/@oh-my-pi/pi-coding-agent"]
+      "@oh-my-pi/pi-coding-agent": ["./node_modules/@oh-my-pi/pi-coding-agent"],
+      "@oh-my-pi/pi-tui": ["./node_modules/@oh-my-pi/pi-tui"],
+      "@oh-my-pi/pi-tui/*": ["./node_modules/@oh-my-pi/pi-tui/dist/types/*"]
     }
   },
   "include": [
