@@ -1,9 +1,16 @@
-import { GENERATED_PAYLOAD_PATHS, GENERATED_PAYLOAD_TEXT } from "./generated/sotPayload";
+import { payloadFiles, type PayloadFiles, type PayloadPath } from "./payloadSource";
 
-export type PayloadPath = (typeof GENERATED_PAYLOAD_PATHS)[number];
+let loadedFiles: PayloadFiles | undefined;
+
+function files(): PayloadFiles {
+  loadedFiles ??= payloadFiles();
+  return loadedFiles;
+}
 
 export function payloadText(path: PayloadPath): string {
-  return GENERATED_PAYLOAD_TEXT[path];
+  const text = files().get(path);
+  if (text === undefined) throw new Error(`the payload holds no ${path}`);
+  return text;
 }
 
 export function payloadBytes(path: PayloadPath): Buffer {
@@ -11,7 +18,7 @@ export function payloadBytes(path: PayloadPath): Buffer {
 }
 
 export function payloadPaths(prefix: string): ReadonlyArray<PayloadPath> {
-  return GENERATED_PAYLOAD_PATHS.filter((path) => path.startsWith(prefix));
+  return [...files().keys()].filter((path) => path.startsWith(prefix));
 }
 
 export function payloadDisplayPath(path: PayloadPath): string {

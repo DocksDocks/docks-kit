@@ -23,8 +23,8 @@ on every machine.
   `--verbose` / `-v` also prints the no-op confirmations.
 - **Additive by default**: keys and plugins that only the user added survive a
   sync.
-- **Authoring and runtime split**: changes begin in `SoT/`. Build checks keep
-  the generated payload of the npm bundle identical to `SoT/`.
+- **Authoring and runtime split**: changes begin in `SoT/`. A checkout reads
+  `SoT/` at run time; the npm bundle embeds it at build time.
 
 ## Where to go next
 

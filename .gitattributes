@@ -1,5 +1,6 @@
-# All text stays LF everywhere. The embedded payload (cli/src/generated/
-# sotPayload.ts) stores LF bytes and `generate-sot-payload.ts --check`
-# compares the SoT/ checkout against it byte-for-byte — a CRLF checkout
-# (core.autocrlf=true on Windows runners) makes every text file "stale".
+# All text stays LF everywhere. The CLI reads the payload from the SoT/
+# working tree in a checkout and embeds it in the bundle at build time, so a
+# CRLF checkout (core.autocrlf=true on Windows runners) would deploy other
+# bytes than a release, and `bun-pins.ts --check` would see every launcher
+# as stale.
 * text=auto eol=lf

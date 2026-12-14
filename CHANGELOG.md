@@ -35,6 +35,8 @@
   ultra-yolo follow, and its command table lists `base-blob` and `checkout-state`. A yolo run archives a parent only
   under the contract's Archive rule, which needs a `done` row for each Goal outcome. After a plan pass, a change of
   the Mode line alone needs a plan-review round unless the Goal holds one yolo or ultra-yolo delegation line.
+- A checkout (`./docks-kit`, `docks-kit.ps1`) reads `SoT/` at run time, so the next sync deploys an edit under `SoT/`
+  without a regeneration step. The npm bundle holds the `SoT/` files from its build, as before.
 
 ## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
 
