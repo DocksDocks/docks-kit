@@ -4,8 +4,8 @@ description: "Use when a repo's root AGENTS.md grew too large and per-area conve
 user-invocable: true
 metadata:
   pattern: meta-skill
-  updated: "2026-12-09"
-  content_hash: "a72ff9627bd8a0153a9f090781cc713df129973c47fac9bf3b7e4ca384718de3"
+  updated: "2026-12-13"
+  content_hash: "37e57ceff0ac4717f8360d13851b1e2a9fd737ef33a5af78afabada807352a8b"
 ---
 
 # Context Tree — per-folder AGENTS.md
@@ -17,7 +17,7 @@ A *context tree* is a repo where each major folder carries its own `AGENTS.md` (
 </constraint>
 
 <constraint>
-**Claim gate: a node holds judgment only.** Apply [`references/claim-gate.md`](references/claim-gate.md) before writing a claim and to existing claims during `audit` and `refresh`. Before deleting an enforceable claim, show that its check rejects a violation and names the fix. Then revert the violation. A folder with no judgment claim gets no node.
+**Claim gate: a node holds judgment only.** Apply [`claim-gate.md` of the `setup` skill](../setup/references/claim-gate.md) before writing a claim and to existing claims during `audit` and `refresh`. Before deleting an enforceable claim, show that its check rejects a violation and names the fix. Then revert the violation. A folder with no judgment claim gets no node.
 </constraint>
 
 <constraint>
@@ -115,7 +115,7 @@ Verify every approved row at its actual destination using [references/data-prese
 
 ## References
 
-- [`references/claim-gate.md`](references/claim-gate.md): the four claim classes, the enforcement order, and the context cost of each file kind.
+- [`claim-gate.md` of the `setup` skill](../setup/references/claim-gate.md): the four claim classes, the enforcement order, and the context cost of each file kind.
 - [`references/major-folder-heuristics.md`](references/major-folder-heuristics.md) — what qualifies as a node, detection rules, the skip-list.
 - [`references/node-template.md`](references/node-template.md) — the AGENTS.md skeleton, the root `## Context tree` routing table, the pre-write checklist.
 - [`references/conflict-resolution.md`](references/conflict-resolution.md) — existing-file detection, gate and drift audit, merge-vs-overwrite, no-op refresh.

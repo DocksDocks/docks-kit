@@ -45,6 +45,12 @@
   advice of the narrower list before that. A parent plan, and a plan with a finding list or a closing
   reference in its Goal, keep the earlier rule: no code round reads a parent, and the disposition gate replays the
   reviewed export. In the audit on #507, 647 of 1,501 plan rounds came after the first plan pass.
+- Each shared reference file now has one owner: `plan-workspace` owns `pull-request-template.md` and
+  `verify-skill-template.md`, and `setup` owns `claim-gate.md`. The other skills (`agent-first-setup`, `context-tree`,
+  `skill-maintenance`, and `write-skill`) link the file of the owner and hold no copy. The plugin content checks of
+  `bun run check` no longer have the shared-copies check. The kit plugin ships every skill in one tree, and skills
+  already link the references of other skills. The `write-skill` standard no longer says that a cross-skill link is a
+  dangling pointer: inside the kit plugin tree, a shared reference file has one owner.
 
 ### Removed
 

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { which } from "../engine-native/exec";
 import config from "./config.json" with { type: "json" };
@@ -295,50 +295,6 @@ export function checkReportSection(
       );
     }
   });
-  return failures;
-}
-
-export interface SharedFileGroup {
-  readonly canonical: string;
-  readonly copies: ReadonlyArray<string>;
-}
-
-export function checkSharedCopies(
-  repoRoot: string,
-  groups: ReadonlyArray<SharedFileGroup> = config.sharedFiles,
-): Array<string> {
-  const failures: Array<string> = [];
-  const isPath = (value: string): boolean => value !== "" && !isAbsolute(value);
-  if (
-    !groups.every(
-      (group) => isPath(group.canonical) && group.copies.length > 0 && group.copies.every(isPath),
-    )
-  ) {
-    return [
-      'config.json sharedFiles: must be a list of { "canonical": "<path>", "copies": ["<path>", ...] }, with relative paths',
-    ];
-  }
-  const read = (path: string): Buffer | undefined => {
-    try {
-      return readFileSync(join(repoRoot, path));
-    } catch (error) {
-      failures.push(`${path}: cannot read the shared file (${String(error)})`);
-      return undefined;
-    }
-  };
-  for (const { canonical, copies } of groups) {
-    const canonicalBytes = read(canonical);
-    for (const copy of copies) {
-      const copyBytes = read(copy);
-      if (
-        canonicalBytes !== undefined &&
-        copyBytes !== undefined &&
-        !copyBytes.equals(canonicalBytes)
-      ) {
-        failures.push(`${copy}: differs from ${canonical}; copy that file over it`);
-      }
-    }
-  }
   return failures;
 }
 

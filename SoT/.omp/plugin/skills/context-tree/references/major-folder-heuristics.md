@@ -1,6 +1,6 @@
 # Major-folder heuristics — what earns a node
 
-A folder earns an `AGENTS.md` node when a reader needs local rules *before* editing there. A folder is a candidate if it hits ANY "qualifies" row and no hard skip. It qualifies only when the claim gate ([`claim-gate.md`](claim-gate.md)) leaves it at least one judgment claim.
+A folder earns an `AGENTS.md` node when a reader needs local rules *before* editing there. A folder is a candidate if it hits ANY "qualifies" row and no hard skip. It qualifies only when the claim gate ([`claim-gate.md` of the `setup` skill](../../setup/references/claim-gate.md)) leaves it at least one judgment claim.
 
 ## Qualifies (any one)
 

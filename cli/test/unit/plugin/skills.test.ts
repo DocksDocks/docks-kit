@@ -20,7 +20,6 @@ import {
 } from "../../../scripts/pluginContent/references.ts";
 import {
   checkReportSection,
-  checkSharedCopies,
   checkSkillFrontmatter,
   checkSkillLayout,
   checkTransformGuard,
@@ -86,11 +85,10 @@ const minimalSkill = (name: string, description: string, body = "# Body\n"): str
   `---\nname: ${name}\ndescription: "${description}"\nuser-invocable: false\nmetadata:\n  updated: "2026-01-01"\n---\n\n${body}`;
 
 describe("kit plugin skills: live tree", () => {
-  it("passes the layout, frontmatter, report section, and shared copy checks", () => {
+  it("passes the layout, frontmatter, and report section checks", () => {
     expect(checkSkillLayout(REPO_ROOT)).toEqual([]);
     expect(checkSkillFrontmatter(REPO_ROOT)).toEqual([]);
     expect(checkReportSection(REPO_ROOT)).toEqual([]);
-    expect(checkSharedCopies(REPO_ROOT)).toEqual([]);
   });
 
   it("passes the reference, anchor, transform, and trigger checks", () => {
@@ -218,7 +216,7 @@ describe("kit plugin skills: frontmatter rules", () => {
   });
 });
 
-describe("kit plugin skills: report section and shared copies", () => {
+describe("kit plugin skills: report section", () => {
   it("fails a changed report section", () => {
     const root = copyFixture();
     edit(root, skillFile("zoom-out"), (text) =>
@@ -537,14 +535,6 @@ describe("kit plugin skills: report section and shared copies", () => {
     symlinkSync(outside, join(root, skillFile("linked")));
     expect(scoreSkills(root).rows.map((row) => row.name)).toContain("linked");
     expectFailure(checkReportSection(root), skillFile("linked"), NOT_CANONICAL);
-  });
-
-  it("fails an edit to one shared copy", () => {
-    const root = copyFixture();
-    const group = config.sharedFiles[0]!;
-    const copy = group.copies[0]!;
-    edit(root, copy, (text) => `${text}\nAn extra line.\n`);
-    expectFailure(checkSharedCopies(root), copy, `differs from ${group.canonical}`);
   });
 });
 

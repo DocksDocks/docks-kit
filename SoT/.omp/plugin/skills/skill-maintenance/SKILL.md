@@ -4,8 +4,8 @@ description: "Use when project-local SKILL.md files need validation or refresh a
 user-invocable: false
 metadata:
   pattern: reviewer
-  updated: "2026-12-09"
-  content_hash: "96085888dd6e047acc9ce112835d925116debfa84110aee51e1f011fe4a95d71"
+  updated: "2026-12-13"
+  content_hash: "768ade884bb02e34502ded04b0169e8ecfb286ed29700aeebda48d6a8fb9d3d6"
 ---
 
 # Skill Maintenance
@@ -48,7 +48,7 @@ local behavior, and wait for explicit user approval before deleting files.
    present. If absent, search the skill body and `references/` for paths,
    exported names, CLI commands, env vars, routes, table names, and error names.
 5. **Update only affected skills.** Run the claim gate in
-   [`references/claim-gate.md`](references/claim-gate.md) on each claim that
+   [`claim-gate.md` of the `setup` skill](../setup/references/claim-gate.md) on each claim that
    the source change touches: delete a claim that restates code or records
    history instead of refreshing it, and turn an enforceable claim into a
    check. Refresh the judgment claims, references, examples, and trigger
