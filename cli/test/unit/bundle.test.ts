@@ -5,6 +5,7 @@ import {
   BUNDLE_PATH,
   bundleDebugId,
   bundledPackages,
+  duplicatePackageProblems,
   bundleProblems,
   noticeProblems,
   strayOutputs,
@@ -100,6 +101,20 @@ describe("license notices", () => {
         ),
       },
       { name: "yaml", dir: join(REPO_DIR, "node_modules", "yaml") },
+    ]);
+  });
+
+  it("names a package that the bundle holds in two copies", () => {
+    const nested = "../../node_modules/@effect/platform-bun/node_modules/effect/dist/index.js";
+    expect(
+      duplicatePackageProblems(
+        bundledPackages(
+          ["../../node_modules/effect/dist/index.js", nested, "../../node_modules/yaml/a.js"],
+          MAP_DIR,
+        ),
+      ),
+    ).toEqual([
+      `the bundle holds 2 copies of effect (${join(REPO_DIR, "node_modules", "effect")}, ${join(REPO_DIR, "node_modules", "@effect", "platform-bun", "node_modules", "effect")}): pin one version of it in package.json, so that one copy is installed`,
     ]);
   });
 
