@@ -762,7 +762,7 @@ const deliverAsk =
     route: typeof AskRoute.Type,
     trace: RequestTrace,
   ) =>
-  async (offered: typeof AskRoute.Type): Promise<DeliverResult> => {
+  async (offered: typeof AskRoute.Type, mayWriteBody: () => boolean): Promise<DeliverResult> => {
     // The body carries the route that the tool read before it encoded the body.
     if (!sameRoute(offered, route))
       throw new Error("the reply address changed while the ask started; ask again");
@@ -771,7 +771,7 @@ const deliverAsk =
       DELIVER_KIND,
       json,
       undefined,
-      undefined,
+      mayWriteBody,
       trace,
     );
     if (answer._tag === "Failed")
@@ -810,7 +810,8 @@ const askOutcome = (
 ): Effect.Effect<TalkToolOutcome, TalkToolFailed> => {
   const ids = { messageId: askId, instanceId: target.target.instanceId };
   const lines = idLines(askId, target);
-  const held = `${lines}\n${cancelBeforeResend(askId, target)}`;
+  const afterWait = (sent: boolean): string =>
+    `${lines}\n${sent ? cancelBeforeResend(askId, target) : NOTHING_SENT}`;
   switch (outcome._tag) {
     case "NoReplyAddress":
       return fail(NO_REPLY_ADDRESS);
@@ -832,7 +833,7 @@ const askOutcome = (
         details: { action: "ask", ...ids, outcome: "replied" },
       });
     case "TimedOut":
-      return fail(`talk: no reply came before the ask timed out.\n${held}`, {
+      return fail(`talk: no reply came before the ask timed out.\n${afterWait(outcome.sent)}`, {
         ...ids,
         outcome: "timeout",
       });
@@ -842,7 +843,10 @@ const askOutcome = (
         { ...ids, outcome: "not-live" },
       );
     case "Aborted":
-      return fail(`talk: the ask was aborted.\n${held}`, { ...ids, outcome: "aborted" });
+      return fail(`talk: the ask was aborted.\n${afterWait(outcome.sent)}`, {
+        ...ids,
+        outcome: "aborted",
+      });
   }
 };
 

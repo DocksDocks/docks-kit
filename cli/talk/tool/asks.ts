@@ -69,7 +69,7 @@ interface AskRequest {
   /** The tool `signal`: an abort ends the wait. */
   readonly signal?: AbortSignal | undefined;
   /** Sends the ask with its route; a rejection means that the request failed. */
-  readonly deliver: (route: AskRoute) => Promise<DeliverResult>;
+  readonly deliver: (route: AskRoute, mayWriteBody: () => boolean) => Promise<DeliverResult>;
   readonly ended: () => Promise<boolean>;
 }
 
@@ -89,10 +89,18 @@ export type AskOutcome =
       readonly result: DeliverResult | undefined;
       readonly reply: ReplyBody;
     }
-  | { readonly _tag: "TimedOut"; readonly result: DeliverResult | undefined }
-  | { readonly _tag: "NotLive"; readonly result: DeliverResult | undefined }
+  | {
+      readonly _tag: "TimedOut";
+      readonly result: DeliverResult | undefined;
+      readonly sent: boolean;
+    }
+  | { readonly _tag: "NotLive"; readonly result: DeliverResult | undefined; readonly sent: boolean }
   | { readonly _tag: "AbortedBeforeSend" }
-  | { readonly _tag: "Aborted"; readonly result: DeliverResult | undefined };
+  | {
+      readonly _tag: "Aborted";
+      readonly result: DeliverResult | undefined;
+      readonly sent: boolean;
+    };
 
 /** The process store of E6. */
 export interface AskStore {
@@ -154,6 +162,7 @@ export interface AskStore {
 interface Waiter {
   readonly expected: Target;
   readonly settled: Promise<WaitResult>;
+  readonly waiting: () => boolean;
   /** Ends the wait; false when it ended before. */
   readonly settle: (result: WaitResult) => boolean;
 }
@@ -173,10 +182,10 @@ const holds = (check: () => boolean): boolean => {
   }
 };
 
-const waited = (ended: WaitResult, result: DeliverResult | undefined): AskOutcome =>
+const waited = (ended: WaitResult, result: DeliverResult | undefined, sent: boolean): AskOutcome =>
   ended._tag === "Replied"
     ? { _tag: "Replied", result, reply: ended.reply }
-    : { _tag: ended._tag, result };
+    : { _tag: ended._tag, result, sent };
 
 /** One row of the agent map: an agent session that has a parent. */
 interface AncestryRow {
@@ -265,6 +274,7 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
     const waiter: Waiter = {
       expected: request.target,
       settled,
+      waiting,
       settle: (result) => {
         if (!waiting()) return false;
         waitersByAsk.delete(request.askId);
@@ -292,7 +302,13 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
     if (waitingAgents.has(request.agent.id)) return { _tag: "WaiterBusy" };
     if (request.signal?.aborted === true) return { _tag: "AbortedBeforeSend" };
     const waiter = begin(request);
-    const acknowledged: Promise<Acknowledgement> = request.deliver(route).then(
+    let sent = false;
+    const mayWriteBody = (): boolean => {
+      if (!waiter.waiting()) return false;
+      sent = true;
+      return true;
+    };
+    const acknowledged: Promise<Acknowledgement> = request.deliver(route, mayWriteBody).then(
       (result) => ({ _tag: "Acknowledged", result }),
       (error: unknown) => ({ _tag: "RequestFailed", error }),
     );
@@ -303,16 +319,17 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
     ]);
     switch (first._tag) {
       case "Waited":
-        return waited(first.ended, undefined);
+        return waited(first.ended, undefined, sent);
       case "RequestFailed":
         // A reply that came first wins over the failure of its request.
-        if (!waiter.settle({ _tag: "Aborted" })) return waited(await waiter.settled, undefined);
+        if (!waiter.settle({ _tag: "Aborted" }))
+          return waited(await waiter.settled, undefined, sent);
         throw first.error;
       case "Acknowledged": {
         const { result } = first;
-        if (acceptsDelivery(result.outcome)) return waited(await waiter.settled, result);
+        if (acceptsDelivery(result.outcome)) return waited(await waiter.settled, result, sent);
         // A refusal ends the call only while no reply came.
-        if (!waiter.settle({ _tag: "Aborted" })) return waited(await waiter.settled, result);
+        if (!waiter.settle({ _tag: "Aborted" })) return waited(await waiter.settled, result, sent);
         return { _tag: "Refused", result };
       }
     }

@@ -87,8 +87,10 @@ state of the body (`RequestTrace`) decides it:
   withdrawal.
 - A transport `not-live` after the body: no step, because the registration
   ended and `cancel` reads `not-live` too.
-- An accepted ask that times out or is aborted: the cancel step, because the
-  receiver can still hold it.
+- An ask that ends by timeout, abort, or probe: once its waiter settled, its
+  request writes no body. The waiter guards the write through `beforeBody`,
+  the hook that the `/talk` views use too. When the write was allowed before
+  the end, the text gives the cancel step; else it says that nothing was sent.
 - A `busy` or `not-live` refusal says that nothing was delivered: the receiver
   keeps no record of it, so `cancel` would answer `not-found`.
 

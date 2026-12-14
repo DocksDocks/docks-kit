@@ -1587,6 +1587,51 @@ describe("talk tool (E10)", () => {
     expect(namesCancelBeforeResend(call.text)).toBe(false);
   });
 
+  it.each(["abort", "timeout"] as const)(
+    "writes no body and says that nothing was sent when an ask ends by %s during its handshake",
+    async (end) => {
+      const bind = factory();
+      const target = await start(bind, "s-target");
+      const asker = await start(bind, "s-asker");
+      const gate = Promise.withResolvers<void>();
+      network.handshakeGate = gate.promise;
+      const abort = new AbortController();
+      const asking = asker.tool({ action: "ask", to: "s-target", message: "late" }, abort.signal);
+      await settle();
+      if (end === "abort") abort.abort();
+      else await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS);
+      const call = await asking;
+      gate.resolve();
+      await settle();
+      expect(network.bodies).toEqual([]);
+      expect((await target.tool({ action: "pending" })).text).toContain("No ask waits");
+      expect(call.ok).toBe(false);
+      expect(call.text).toContain("Nothing was sent.");
+      expect(namesCancelBeforeResend(call.text)).toBe(false);
+    },
+  );
+
+  it.each(["abort", "timeout"] as const)(
+    "names cancel before a resend when an ask ends by %s after its body write started",
+    async (end) => {
+      const bind = factory();
+      await start(bind, "s-target");
+      const asker = await start(bind, "s-asker");
+      const gate = Promise.withResolvers<void>();
+      network.writeGate = gate.promise;
+      const abort = new AbortController();
+      const asking = asker.tool({ action: "ask", to: "s-target", message: "held" }, abort.signal);
+      await until(() => network.pendingWrites === 1);
+      if (end === "abort") abort.abort();
+      else await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS);
+      const call = await asking;
+      gate.resolve();
+      await settle();
+      expect(network.bodies).toHaveLength(1);
+      expect(namesCancelBeforeResend(call.text)).toBe(true);
+    },
+  );
+
   it("names cancel before a resend when an accepted ask times out or is aborted, and keeps the refusal text of a refused one", async () => {
     const bind = factory();
     await start(bind, "s-queued", (fake) => {
