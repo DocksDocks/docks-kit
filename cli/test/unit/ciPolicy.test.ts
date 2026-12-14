@@ -1336,4 +1336,93 @@ describe("docks-kit-omp release", () => {
       expect(step.stdout).toContain(changed);
     }
   });
+
+  const BUNDLE = "cli/dist/docks-kit.js";
+  const PACKED_FILES = ["package.json", "LICENSE", "README.md", "THIRD_PARTY_NOTICES.md"];
+
+  it.skipIf(process.platform !== "linux").each([
+    { label: "passes a package that holds the bundle as its only file under cli/", status: 0 },
+    {
+      label: "refuses a packed file that differs from the tag",
+      change: { file: "README.md", text: "branch\n" },
+      status: 1,
+      error: "::error::tarball bytes differ from",
+    },
+    {
+      label: "refuses a packed file that the tag does not hold",
+      change: { file: "cli/dist/stray.js", text: "stray\n" },
+      status: 1,
+      error: "::error::a packed file does not exist at",
+    },
+    {
+      label: "refuses a bundle that differs from the build of the tag",
+      change: { file: BUNDLE, text: "other bundle\n" },
+      status: 1,
+      error: `::error::packed ${BUNDLE} differs from the bundle built at`,
+    },
+  ])("tarball proof $label", ({ change, status, error }) => {
+    const tag = `cli-v${VERSION}`;
+    const dir = tempDir("ci-tarball-proof-");
+    const repo = join(dir, "repo");
+    const bin = join(dir, "bin");
+    const packed = join(dir, "packed", "package");
+    const put = (root: string, file: string, text: string): void => {
+      mkdirSync(join(root, file, ".."), { recursive: true });
+      writeFileSync(join(root, file), text);
+    };
+    const manifest = JSON.stringify({ files: [BUNDLE, "README.md", "THIRD_PARTY_NOTICES.md"] });
+    for (const root of [repo, packed]) {
+      put(root, "package.json", manifest);
+      for (const file of PACKED_FILES.slice(1)) put(root, file, `tagged ${file}\n`);
+    }
+    put(packed, BUNDLE, "bundle\n");
+    if (change !== undefined) put(packed, change.file, change.text);
+    put(repo, ".gitignore", "cli/dist/\n");
+    put(repo, "cli/scripts/build-bundle.ts", "");
+    put(
+      repo,
+      "cli/scripts/tarball-proof.sh",
+      readFileSync(join(checkout, "cli/scripts/tarball-proof.sh"), "utf8"),
+    );
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "tagged");
+    git(repo, "tag", tag);
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "bun"),
+      [
+        "#!/bin/sh",
+        'case "$1" in',
+        `  -p) printf '%s\\n' package.json LICENSE LICENCE ${BUNDLE} README.md THIRD_PARTY_NOTICES.md ;;`,
+        "  install) ;;",
+        `  cli/scripts/build-bundle.ts) mkdir -p cli/dist && printf 'bundle\\n' > ${BUNDLE} ;;`,
+        '  *) echo "unexpected bun call: $*" >&2; exit 64 ;;',
+        "esac",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const tarball = join(dir, "with space.tgz");
+    const packing = spawnSync("tar", ["-czf", tarball, "-C", join(dir, "packed"), "package"], {
+      encoding: "utf8",
+    });
+    expect(packing.status, packing.stderr).toBe(0);
+    const step = runStep('bash cli/scripts/tarball-proof.sh "$RELEASE_TAG" "$TARBALL"', repo, {
+      PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+      RELEASE_TAG: tag,
+      TARBALL: tarball,
+      TMPDIR: dir,
+      RUNNER_TEMP: undefined,
+    });
+    if (error === undefined) {
+      expect(step.status, step.stdout + step.stderr).toBe(status);
+      expect(step.stdout).toContain(
+        `content of every packed file matches ${tag}: 5 files, ${BUNDLE} rebuilt from the tag`,
+      );
+    } else {
+      expect(step.status, step.stdout + step.stderr).toBe(status);
+      expect(step.stdout).toContain(error);
+    }
+  });
 });
