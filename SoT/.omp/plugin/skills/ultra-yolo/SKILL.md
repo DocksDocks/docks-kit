@@ -18,14 +18,14 @@ Your first tool call is the run start read of Start step 1. Only after it,
 read these files from this skill's directory. They are in the same installed
 docks-kit kit plugin (`docks-kit-omp`):
 
-- `../yolo/SKILL.md` owns the run. Follow it with the changes below.
+- `skill://yolo/SKILL.md` owns the run. Follow it with the changes below.
 - `references/runs.md` owns the ultra-yolo rules that this skill names:
   Delegation line and grant event, Startup, Verified-grant check, Inherited
   grants, Adoption across kinds, Continuation, Stalls, Merge without the
   question, Gates that differ, and Teardown.
-- `../plan-manager/references/plan-contract.md`, with its parts
-  `../plan-manager/references/contract-grants.md` and
-  `../plan-manager/references/contract-landing.md`, owns every other rule of
+- `skill://plan-manager/references/plan-contract.md`, with its parts
+  `skill://plan-manager/references/contract-grants.md` and
+  `skill://plan-manager/references/contract-landing.md`, owns every other rule of
   the run, the Yolo runs section of `contract-grants.md` included.
 - The other files that the yolo skill lists.
 
@@ -197,7 +197,7 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    before each remote non-production cleanup and each production cleanup.
 6. Print the final report: the merge commit, `<d> delegated decisions`, each
    resource that the run removed, and the actual Kept resources, as
-   `../plan-manager/references/run-summary.md` says.
+   `skill://plan-manager/references/run-summary.md` says.
 
 ## Children and named plans
 

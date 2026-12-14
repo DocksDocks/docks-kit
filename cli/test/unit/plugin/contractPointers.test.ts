@@ -6,6 +6,7 @@ import {
   contractFiles,
   contractSectionsOf,
   contractText,
+  skillReferencePath,
 } from "../../lib/contractFiles";
 
 const SKILLS = dirname(dirname(CONTRACT_REFERENCES));
@@ -91,9 +92,10 @@ describe("plan contract pointers", () => {
             text,
           ),
         )
-        .map((name) => `${file}: ${name} without \`../../ultra-yolo/references/runs.md\``);
+        .map((name) => `${file}: ${name} without \`skill://ultra-yolo/references/runs.md\``);
       const dangling = [...text.matchAll(RUNS_POINTER)].flatMap(([, name = "", target = ""]) => {
-        const resolved = join(CONTRACT_REFERENCES, target);
+        const resolved = skillReferencePath(target);
+        if (resolved === undefined) return [`${file}: ${target} is no skill:// reference`];
         if (!existsSync(resolved)) return [`${file}: ${target} does not exist`];
         return headingsOf(readFileSync(resolved, "utf8")).includes(name)
           ? []

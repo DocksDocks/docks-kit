@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { extractFrontmatter } from "../../src/skills/frontmatter.ts";
 import config from "./config.json" with { type: "json" };
-import { markdownScans } from "./markdownScan.ts";
+import { type MarkdownScan, markdownScans } from "./markdownScan.ts";
 import { findSkillFiles, pluginDir, skillsDir } from "./pluginTree.ts";
 
 /**
@@ -34,9 +34,19 @@ const insideFolder = (folder: string, path: string): boolean => {
 
 const ENCODED_PATH_SEPARATOR = /%2f|%5c/i;
 
-function linkFailure(plugin: string, file: string, href: string): string | undefined {
-  const target = href.split("#", 1)[0]!.split("?", 1)[0]!;
-  if (target === "" || URL_SCHEME.test(target)) return undefined;
+function linkFailure(
+  plugin: string,
+  file: string,
+  href: string,
+  anchors: ReadonlyMap<string, Set<string>>,
+): string | undefined {
+  const [beforeFragment = "", fragment] = href.split("#", 2);
+  const target = beforeFragment.split("?", 1)[0]!;
+  if (URL_SCHEME.test(target)) return undefined;
+  if (target === "") {
+    const problem = sectionFailure(anchors, file, fragment);
+    return problem === undefined ? undefined : `local link -> ${href} ${problem}`;
+  }
   if (ENCODED_PATH_SEPARATOR.test(target)) {
     return `local link with an encoded path separator -> ${href}; write the separator as /`;
   }
@@ -53,7 +63,12 @@ function linkFailure(plugin: string, file: string, href: string): string | undef
   if (target.startsWith("/") || !insideFolder(plugin, path)) {
     return `local link outside the plugin folder -> ${href}; the deployed plugin holds only its own files`;
   }
-  return existsSync(path) ? undefined : `broken local link -> ${href}`;
+  if (!existsSync(path)) return `broken local link -> ${href}`;
+  if (!insideFolder(skillFolderOrOwnFolder(plugin, file), path)) {
+    return `local link out of its folder -> ${href}; omp reads a skill file through skill://, so write ${openableReferenceForm(plugin, path, fragment)}`;
+  }
+  const problem = sectionFailure(anchors, path, fragment);
+  return problem === undefined ? undefined : `local link -> ${href} ${problem}`;
 }
 
 function htmlTargetFailure(target: string): string | undefined {
@@ -66,10 +81,12 @@ export function checkReferences(repoRoot: string): Array<string> {
   const failures: Array<string> = [];
   const plugin = pluginDir(repoRoot);
   const files = markdownFiles(plugin, new Set()).sort();
-  markdownScans(files.map(markdownText)).forEach((scan, index) => {
+  const linkScans = markdownScans(files.map(markdownText));
+  const anchors = anchorIndex(files, linkScans);
+  linkScans.forEach((scan, index) => {
     const file = files[index]!;
     const problems = new Set([
-      ...scan.links.map((href) => linkFailure(plugin, file, href)),
+      ...scan.links.map((href) => linkFailure(plugin, file, href, anchors)),
       ...scan.htmlTargets.map(htmlTargetFailure),
     ]);
     for (const problem of problems) {
@@ -147,36 +164,110 @@ export function checkSkillNames(
 const kitSkillNames = (repoRoot: string): Array<string> =>
   findSkillFiles(skillsDir(repoRoot)).map((file) => basename(dirname(file)));
 
-const SKILL_URL = /skill:\/\/([a-z0-9][a-z0-9-]*)((?:\/[A-Za-z0-9_.-]+)*)/g;
+const SKILL_URL = /skill:\/\/([a-z0-9][a-z0-9-]*)((?:\/[A-Za-z0-9_.-]+)*)(?:#([\w-]+))?/g;
+const RULE_URL = /rule:\/\/([a-z0-9][a-z0-9-]*)/g;
+const CODE_SPAN = /`([^`\s]+)`/g;
+const RELATIVE_PARENT_PATH = /^(?:\.\.?\/)*\.\.\//;
+
+function githubHeadingAnchors(scan: MarkdownScan): Set<string> {
+  const seen = new Map<string, number>();
+  const anchors = new Set<string>();
+  for (const { text } of scan.headings) {
+    const base = text
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+      .replace(/\s/g, "-");
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    const anchor = count === 0 ? base : `${base}-${count}`;
+    anchors.add(anchor).add(anchor.replace(/-+/g, "-"));
+  }
+  return anchors;
+}
+
+const anchorIndex = (
+  files: ReadonlyArray<string>,
+  scans: ReadonlyArray<MarkdownScan>,
+): ReadonlyMap<string, Set<string>> =>
+  new Map(files.map((file, index) => [file, githubHeadingAnchors(scans[index]!)]));
+
+function sectionFailure(
+  anchors: ReadonlyMap<string, Set<string>>,
+  target: string,
+  fragment: string | undefined,
+): string | undefined {
+  const known = anchors.get(target);
+  return fragment === undefined || known === undefined || known.has(fragment)
+    ? undefined
+    : `names no heading #${fragment} of its file`;
+}
+
+function skillFolderOrOwnFolder(plugin: string, file: string): string {
+  const [top, name, ...rest] = relative(plugin, file).split(sep);
+  return top === "skills" && rest.length > 0 ? join(plugin, top, name!) : dirname(file);
+}
+
+function openableReferenceForm(plugin: string, path: string, fragment: string | undefined): string {
+  const [top, ...rest] = relative(plugin, path).split(sep);
+  if (top === "rules" && rest.length === 1) return `rule://${basename(path, ".md")}`;
+  const section = fragment === undefined ? "" : `#${fragment}`;
+  return top === "skills" && rest.length > 0
+    ? `skill://${rest.join("/")}${section}`
+    : "a path inside its own folder";
+}
 
 function skillUrlProblem(
   skills: string,
   names: ReadonlySet<string>,
-  name: string,
-  path: string,
+  anchors: ReadonlyMap<string, Set<string>>,
+  [name, path, fragment]: readonly [string, string, string | undefined],
 ): string | undefined {
   if (!names.has(name)) return "names no kit skill";
   if (path.split("/").includes("..")) {
     return "leaves its skill folder; omp refuses `..` in a skill:// path";
   }
-  return path === "" || existsSync(join(skills, name, path))
-    ? undefined
-    : "names no file of that skill";
+  const target = join(skills, name, path);
+  if (path !== "" && !existsSync(target)) return "names no file of that skill";
+  return sectionFailure(anchors, path === "" ? join(target, "SKILL.md") : target, fragment);
 }
 
-export function checkSkillUrls(repoRoot: string): Array<string> {
+function codeSpanPointerProblem(plugin: string, file: string, span: string): string | undefined {
+  if (!RELATIVE_PARENT_PATH.test(span)) return undefined;
+  const [target = "", fragment] = span.split("#");
+  const path = resolve(dirname(file), target);
+  const isSampleForAnotherRepository = !insideFolder(plugin, path) || !existsSync(path);
+  return isSampleForAnotherRepository || insideFolder(skillFolderOrOwnFolder(plugin, file), path)
+    ? undefined
+    : `\`${span}\` leaves its folder; write ${openableReferenceForm(plugin, path, fragment)}`;
+}
+
+export function checkPointers(repoRoot: string): Array<string> {
+  const plugin = pluginDir(repoRoot);
   const skills = skillsDir(repoRoot);
   const names = new Set(kitSkillNames(repoRoot));
+  const files = markdownFiles(plugin, new Set()).sort();
+  const texts = files.map((file) => readFileSync(file, "utf8"));
+  const scans = markdownScans(texts);
+  const anchors = anchorIndex(files, scans);
   const failures: Array<string> = [];
-  for (const file of markdownFiles(pluginDir(repoRoot), new Set()).sort()) {
-    for (const [, name, rawPath] of readFileSync(file, "utf8").matchAll(SKILL_URL)) {
+  files.forEach((file, index) => {
+    const report = (problem: string): number =>
+      failures.push(`${shown(repoRoot, file)}: ${problem}`);
+    for (const [, name, rawPath, fragment] of texts[index]!.matchAll(SKILL_URL)) {
       const path = rawPath!.replace(/\.+$/, "");
-      const problem = skillUrlProblem(skills, names, name!, path);
-      if (problem !== undefined) {
-        failures.push(`${shown(repoRoot, file)}: skill://${name}${path} ${problem}`);
+      const problem = skillUrlProblem(skills, names, anchors, [name!, path, fragment]);
+      if (problem !== undefined) report(`skill://${name}${path} ${problem}`);
+    }
+    for (const [, name] of texts[index]!.matchAll(RULE_URL)) {
+      if (!existsSync(join(plugin, "rules", `${name}.md`))) {
+        report(`rule://${name} names no rule file under rules/`);
       }
     }
-  }
+    for (const [, span] of scans[index]!.prose.matchAll(CODE_SPAN)) {
+      const problem = codeSpanPointerProblem(plugin, file, span!);
+      if (problem !== undefined) report(problem);
+    }
+  });
   return failures;
 }
 

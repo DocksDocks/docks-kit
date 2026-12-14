@@ -490,7 +490,7 @@ fix attempt.
 
 When the same check still fails after the third fix attempt on one plan, stop
 fixing it: that is a stall. In a yolo run, follow Round ceiling; in an
-ultra-yolo run, Stalls (`../../ultra-yolo/references/runs.md`). Otherwise,
+ultra-yolo run, Stalls (`skill://ultra-yolo/references/runs.md`). Otherwise,
 under a grant, apply the Stall rule first.
 Without a grant, or when the Stall rule asks, ask with the options
 `Continue fixing` (three more fix attempts) and `Leave plan blocked`. On
@@ -546,7 +546,7 @@ and the merge-method flag that the repository allows. Known limit: it binds the
 head only and does not see a base move after the last read. A prior plan
 approval never authorizes a merge. An ultra-yolo run merges without this
 question only as Merge without the question
-(`../../ultra-yolo/references/runs.md`) says.
+(`skill://ultra-yolo/references/runs.md`) says.
 
 ### Steps after the landing merge
 
@@ -568,7 +568,7 @@ and report.
 
 `archive --pr` also reads the landing files of `land-check` and `land-confirm`;
 on its refusal for them, follow Teardown
-(`../../ultra-yolo/references/runs.md`).
+(`skill://ultra-yolo/references/runs.md`).
 
 Archive closes a plan that GitHub left open as completed. Do not close the
 plan by hand. When archive fails after it closed the plan, run the same command

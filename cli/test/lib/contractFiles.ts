@@ -65,6 +65,15 @@ export function contractSectionsOf(
   });
 }
 
+const SKILL_REFERENCE = /^skill:\/\/([a-z0-9][a-z0-9-]*)((?:\/[^/#]+)*)$/;
+
+export function skillReferencePath(reference: string): string | undefined {
+  const skill = SKILL_REFERENCE.exec(reference);
+  return skill === null
+    ? undefined
+    : join(CONTRACT_REFERENCES, "..", "..", skill[1]!, skill[2] || "SKILL.md");
+}
+
 export const contractText = (): string =>
   readFileSync(join(CONTRACT_REFERENCES, "plan-contract.md"), "utf8");
 

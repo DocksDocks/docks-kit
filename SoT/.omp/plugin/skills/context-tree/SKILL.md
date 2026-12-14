@@ -10,11 +10,11 @@ metadata:
 A *context tree* is a repo where each major folder carries its own `AGENTS.md` (conventions for that area). When a session starts, omp loads the `AGENTS.md` of the working directory and of each folder above it, up to the repository root, one project context file per folder depth. omp does not load a node below the working directory, so the agent opens that node from the root routing table. So the **root context file stays sparse**: per-area rules load when the session starts in that area, or when the agent follows the root table to the node. This skill scaffolds, audits, and refreshes that structure.
 
 <constraint>
-**A node is a single `<folder>/AGENTS.md`. Never write a `CLAUDE.md`.** Run the [legacy context gate](../agent-first-setup/SKILL.md#legacy-context-gate) in `init` and every form of `refresh`. Repeat it after approval and before any repository write. Stop if the gate does not clear. Report `CLAUDE.local.md` without changing it; omp does not load it by default.
+**A node is a single `<folder>/AGENTS.md`. Never write a `CLAUDE.md`.** Run the [legacy context gate](skill://agent-first-setup/SKILL.md#legacy-context-gate) in `init` and every form of `refresh`. Repeat it after approval and before any repository write. Stop if the gate does not clear. Report `CLAUDE.local.md` without changing it; omp does not load it by default.
 </constraint>
 
 <constraint>
-**Claim gate: a node holds judgment only.** Apply [`claim-gate.md` of the `setup` skill](../setup/references/claim-gate.md) before writing a claim and to existing claims during `audit` and `refresh`. Before deleting an enforceable claim, show that its check rejects a violation and names the fix. Then revert the violation. A folder with no judgment claim gets no node.
+**Claim gate: a node holds judgment only.** Apply [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md) before writing a claim and to existing claims during `audit` and `refresh`. Before deleting an enforceable claim, show that its check rejects a violation and names the fix. Then revert the violation. A folder with no judgment claim gets no node.
 </constraint>
 
 <constraint>
@@ -112,7 +112,7 @@ Verify every approved row at its actual destination using [references/data-prese
 
 ## References
 
-- [`claim-gate.md` of the `setup` skill](../setup/references/claim-gate.md): the four claim classes, the enforcement order, and the context cost of each file kind.
+- [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md): the four claim classes, the enforcement order, and the context cost of each file kind.
 - [`references/major-folder-heuristics.md`](references/major-folder-heuristics.md) — what qualifies as a node, detection rules, the skip-list.
 - [`references/node-template.md`](references/node-template.md) — the AGENTS.md skeleton, the root `## Context tree` routing table, the pre-write checklist.
 - [`references/conflict-resolution.md`](references/conflict-resolution.md) — existing-file detection, gate and drift audit, merge-vs-overwrite, no-op refresh.

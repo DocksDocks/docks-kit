@@ -119,7 +119,7 @@ Before you list a finding, run these checks:
 - **Trace symbols.** Before you claim that a function "does X", read the function and its call sites. Do not trust the name.
 - **Show real output.** If the report says a tool, lint, or type-check command ran, include its actual output (stderr and exit code), not a paraphrase.
 
-Reject findings that fail these checks. If a tool can prevent or detect a defect class, use the [claim gate](../setup/references/claim-gate.md) to choose the first check that can hold it. If no tool can decide it, write `none` in the check field.
+Reject findings that fail these checks. If a tool can prevent or detect a defect class, use the [claim gate](skill://setup/references/claim-gate.md) to choose the first check that can hold it. If no tool can decide it, write `none` in the check field.
 
 Reject for missing **evidence**, never for low severity or imperfect **confidence**. Do not drop a finding because you are unsure of it. Report a finding with real evidence but uncertain exploitability with an explicit label (`confidence: low|medium|high`), so the user or a later verification pass does the filtering.
 

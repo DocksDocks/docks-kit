@@ -107,6 +107,10 @@
   cross-skill links of `refactor`, `security`, and `effect-ts` are `skill://` references, which omp can open.
 - `zoom-out` ships the MIT notice of its source, and the `skill-maintenance` notice names the Anthropic prompt-audit
   guide that four of its rows adapt.
+- A kit skill points to a file of another skill as `skill://<skill>/<path>` and to a rule as `rule://<name>`, the forms
+  that omp opens: a relative path out of a skill folder did not open through `skill://`. The kit skill check fails a
+  relative link or a code-span path that leaves its skill folder and names the form to write, a `rule://` reference
+  with no rule file, and a section pointer (`#<heading>`) that names no heading of its file.
 
 ## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
 

@@ -1,6 +1,6 @@
 # Major-folder heuristics — what earns a node
 
-A folder earns an `AGENTS.md` node when a reader needs local rules *before* editing there. A folder is a candidate if it hits ANY "qualifies" row and no hard skip. It qualifies only when the claim gate ([`claim-gate.md` of the `setup` skill](../../setup/references/claim-gate.md)) leaves it at least one judgment claim.
+A folder earns an `AGENTS.md` node when a reader needs local rules *before* editing there. A folder is a candidate if it hits ANY "qualifies" row and no hard skip. It qualifies only when the claim gate ([`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md)) leaves it at least one judgment claim.
 
 ## Qualifies (any one)
 
@@ -39,6 +39,6 @@ Prefer ONE node per major folder, not one per subfolder. Roll child conventions 
 
 ## Existing nodes
 
-Read existing nodes from the `node:` lines of `docks-kit agent-docs agent-first detect`. [Decode quoted paths](../../agent-first-setup/SKILL.md#path-fields) before use.
+Read existing nodes from the `node:` lines of `docks-kit agent-docs agent-first detect`. [Decode quoted paths](skill://agent-first-setup/SKILL.md#path-fields) before use.
 
 Before you scaffold a node, check whether a tool lints every markdown file in that folder (see the hard-skip table). Run that tool on a scratch `AGENTS.md` in the folder; if it fails, the folder cannot host a node.

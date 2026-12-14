@@ -14,7 +14,7 @@ Before writing anything, find folders that already have a node: a folder is an e
 
 ## Legacy CLAUDE.md (report and route)
 
-Use the [legacy context gate](../../agent-first-setup/SKILL.md#legacy-context-gate). A legacy context source stops every writing mode. `audit` reports it as `legacy-claude-md`. Route it to the `agent-first-setup` proposal. The user completes migration. Report `CLAUDE.local.md` and continue.
+Use the [legacy context gate](skill://agent-first-setup/SKILL.md#legacy-context-gate). A legacy context source stops every writing mode. `audit` reports it as `legacy-claude-md`. Route it to the `agent-first-setup` proposal. The user completes migration. Report `CLAUDE.local.md` and continue.
 
 ## Merge vs overwrite
 
@@ -38,7 +38,7 @@ When content moves *out of* the root into nodes, route it **per section**, not p
 
 ## Drift detection (`audit`): claim gate, then content accuracy
 
-`audit` runs the claim gate of [`claim-gate.md` of the `setup` skill](../../setup/references/claim-gate.md) on each claim of each node, then checks that each judgment claim **still matches current source**, re-derived from disk. `audit` is read-only: it reports findings and never auto-fixes; the user decides whether to `refresh`.
+`audit` runs the claim gate of [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md) on each claim of each node, then checks that each judgment claim **still matches current source**, re-derived from disk. `audit` is read-only: it reports findings and never auto-fixes; the user decides whether to `refresh`.
 
 <constraint>
 Vertical accuracy, not horizontal change. The node's git history proves only that text changed, never that it matches source. Ignore it here; open and read the source that each judgment claim is about. Re-derive from disk as it is now: pre-baseline drift (a claim already wrong before the last refresh) is invisible to any date- or diff-based check.
@@ -50,7 +50,7 @@ No node may be reported clean without stating how many claims were opened and cl
 
 ### Verdict per claim
 
-Decode quoted diagnostic paths as the [path field rule](../../agent-first-setup/SKILL.md#path-fields) describes.
+Decode quoted diagnostic paths as the [path field rule](skill://agent-first-setup/SKILL.md#path-fields) describes.
 
 | Verdict | Detect | Fix |
 |---|---|---|

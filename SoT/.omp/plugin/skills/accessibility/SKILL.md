@@ -23,7 +23,7 @@ Every animation ships with a `prefers-reduced-motion` guard. Scaling, panning, p
 
 ## Lint first
 
-For an assessment, report gaps without editing. Apply the [check execution rule](../code-review/SKILL.md#check-execution) to every check, including browser checks. If the user authorizes changes, enable accessibility rules through `code-guardrails`:
+For an assessment, report gaps without editing. Apply the [check execution rule](skill://code-review/SKILL.md#check-execution) to every check, including browser checks. If the user authorizes changes, enable accessibility rules through `code-guardrails`:
 
 - Oxlint: add `jsx-a11y` to the active configuration. If you add an explicit `plugins` list, preserve the default plugins too. ESLint: add `eslint-plugin-jsx-a11y` to the active configuration.
 - Set to error at least `no-static-element-interactions`, `click-events-have-key-events`, `interactive-supports-focus`, `tabindex-no-positive`, `label-has-associated-control`, `alt-text`, `aria-props`, `aria-role`, and `role-has-required-aria-props`.
