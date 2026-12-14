@@ -230,45 +230,43 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
 
   it.each([
     {
-      label: "an exempt plan diff",
+      label: "a plan diff of Status cells and results",
       edited: STATUS_EDIT(resultsEdit(body())),
       lines: 4,
-      sections: "Steps (Status cells only), Verification Results; exempt only: yes",
+      sections: "Steps (Status cells only), Verification Results",
     },
     {
       label: "a plan diff with a Research edit",
       edited: body().replace("loses mixed-case records", "loses records"),
       lines: 2,
-      sections: "Research; exempt only: no",
+      sections: "Research",
     },
     {
       label: "a plan diff with a Steps edit",
       edited: body().replace("| Fix parser |", "| Fix the parser |"),
       lines: 2,
-      sections: "Steps; exempt only: no",
+      sections: "Steps",
     },
     {
       label: "an Open questions plan diff",
       edited: body().replace("None.", "Ask the owner."),
       lines: 2,
-      sections: "Open questions; exempt only: yes",
+      sections: "Open questions",
     },
     {
-      // An unknown section heading: the raw reader refuses the body, so nothing reads as exempt.
       label: "a plan diff of an unreadable body",
       edited: `${body()}\n## Notes\n\nA note.\n`,
       lines: 4,
-      sections: "unreadable; exempt only: no",
+      sections: "unreadable",
     },
     {
-      // A line before the first heading next to a results edit: the patch holds an edit that no exempt part covers.
       label: "a plan diff before the first heading",
       edited: resultsEdit(body()).replace(
         "<!-- plan-contract: v5 -->\n",
         "<!-- plan-contract: v5 -->\nDraft.\n",
       ),
       lines: 3,
-      sections: "text before the first heading, Verification Results; exempt only: no",
+      sections: "text before the first heading, Verification Results",
     },
   ])(
     "writes $label",

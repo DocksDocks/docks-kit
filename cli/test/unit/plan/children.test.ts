@@ -388,7 +388,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
       closeChild(context, second, "COMPLETED");
       const archived = context.run("archive", String(parent));
       expectSuccess(archived, "archive a parent");
-      expect(archived.stdout).toBe(`plan #${parent} finished (all 2 children finished)\n`);
+      expect(archived.stdout).toBe(`plan #${parent} finished (2 of 2 children finished)\n`);
       const { state, stateReason, labels } = context.issue(parent);
       expect({ state, stateReason, labels }).toStrictEqual({
         state: "CLOSED",
@@ -426,7 +426,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
       setSteps(context, parent, parentRows([retired, duplicate, finished]));
       const archived = context.run("archive", String(parent));
       expectSuccess(archived, "archive a parent with retired, duplicate, and finished children");
-      expect(archived.stdout).toBe(`plan #${parent} finished (all 3 children finished)\n`);
+      expect(archived.stdout).toBe(`plan #${parent} finished (1 of 3 children finished)\n`);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1035,6 +1035,47 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
   );
 
   it(
+    "edit advises the one archive row in the Acceptance of a parent",
+    () => {
+      const context = planCliContext();
+      const { parent } = closableParent(context);
+      const advice = `advice: a parent's Acceptance holds one row: \`docks-kit plan archive ${parent}\` prints \`plan #${parent} finished\``;
+      const archiveRow = `| archive | \`docks-kit plan archive ${parent}\` | Prints \`plan #${parent} finished\` |`;
+      const cases: ReadonlyArray<readonly [string, (text: string) => string, boolean]> = [
+        ["a parent with a goal-wide row", (text) => text, true],
+        [
+          "a parent with the archive row",
+          (text) => text.replace("| A1 | node smoke.mjs | Exit 0 |", archiveRow),
+          false,
+        ],
+        [
+          "a parent with the archive row and another row",
+          (text) => text.replace(archiveRow, `${archiveRow}\n| A1 | node smoke.mjs | Exit 0 |`),
+          true,
+        ],
+        [
+          "a parent with the archive row of another plan",
+          (text) =>
+            text
+              .replace("\n| A1 | node smoke.mjs | Exit 0 |", "")
+              .replace(`archive ${parent}\``, `archive ${parent}0\``),
+          true,
+        ],
+      ];
+      for (const [name, transform, advised] of cases) {
+        const result = context.edit(parent, transform);
+        expectSuccess(result, name);
+        expect(result.stdout.split("\n").includes(advice), name).toBe(advised);
+      }
+      const plain = context.createPlan("plan without children", body("done"));
+      const edited = context.edit(plain);
+      expectSuccess(edited, "a plan without children");
+      expect(edited.stdout).not.toContain("a parent's Acceptance");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "the archive of an unassigned parent that reads closed claims it before it posts the record",
     () => {
       const context = planCliContext();
@@ -1053,7 +1094,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
       );
       const result = archive(context, String(parent));
       expectSuccess(result, "archive an unassigned closed parent");
-      expect(result.stdout).toBe(`plan #${parent} finished (all 1 children finished)\n`);
+      expect(result.stdout).toBe(`plan #${parent} finished (1 of 1 children finished)\n`);
       expect(context.issue(parent).assignees).toStrictEqual(["plan-agent"]);
       expect(parentState(context, parent).comments).toStrictEqual([parentRecord([child])]);
     },
@@ -1294,7 +1335,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
       // The rerun finishes the closed parent, whose children show no open work.
       const rerun = archive(context, String(parent));
       expectSuccess(rerun, "archive after the settle refusal");
-      expect(rerun.stdout).toBe(`plan #${parent} finished (all 1 children finished)\n`);
+      expect(rerun.stdout).toBe(`plan #${parent} finished (1 of 1 children finished)\n`);
 
       // Someone reopens the plan during the wait: archive writes nothing and refuses with the open child.
       const second = closableParent(context);
