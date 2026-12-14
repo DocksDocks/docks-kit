@@ -28,6 +28,13 @@
 
 ### Changed
 
+- Before an edit that changes a format, a location, a key, a default, or a rule text, or that moves text between files,
+  the manager lists each reader of the old form: scripts, tests, fixtures, stored records, and the tools or agents that
+  load the text. For each reader it records what the reader does with the new form, and what happens when a record, a
+  snapshot, or a diff from before the change meets the new form. The rule is in the practices Research order, and the
+  change path applies it and reports the readers in the pull request. The plan reviewer already checked the readers of
+  a plan; the author had no such rule. The review of #538 found two readers in the reviewer benchmark that the split of
+  the plan contract broke for old data.
 - A parent plan is an index. It holds the Goal, the shared decisions, and one row per child, and the Task of a row
   names the Goal outcomes that its child owns. Its Acceptance holds one row, the archive of the parent. Each child
   lands on a tested merge with the default branch, so the parent runs no check of its own. Before the row of a retired

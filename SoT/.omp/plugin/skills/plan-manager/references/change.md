@@ -35,13 +35,15 @@ pull request closes the issue only when no finding of it is open.
 
 1. Create a separate checkout on a new branch from the default branch, as the
    `workspace-hygiene` skill says.
-2. Make the change as the practices Engineering standards say. Run each check
-   that the repository instructions require for the changed paths.
+2. Make the change as the practices Engineering standards say. Before an edit
+   that changes a form or moves text, list its readers as the practices
+   Research order says. Run each check that the repository instructions
+   require for the changed paths.
 3. Commit as the `commit-discipline` skill says. Push the branch and open a
    draft pull request. Its description holds `## Goal` (the outcome and the
    reason), `## Checks` (each command that ran, and its result), and `## Risk`
-   (each signal above, checked against the diff). The pull request stays a
-   draft until step 7.
+   (each signal above, checked against the diff, and each reader of step 2
+   with its result). The pull request stays a draft until step 7.
 4. Dispatch one `reviewer` agent, the code reviewer that omp bundles, on the
    diff from the merge base to the head, with the pull request description as
    the goal. Tell it to change no file. Start the task text with the dispatch
