@@ -5,7 +5,7 @@ import { PLAN_COMMANDS, runPlan } from "../plan/commands";
 import { PlanServicesLive } from "../plan/services";
 
 const args: Argument.Argument<ReadonlyArray<string>> = Argument.String("args").pipe(
-  Argument.withDescription(`${PLAN_COMMANDS.join("|")} and their arguments`),
+  Argument.withDescription(`${[...PLAN_COMMANDS.keys()].join("|")} and their arguments`),
   Argument.variadic(),
 );
 

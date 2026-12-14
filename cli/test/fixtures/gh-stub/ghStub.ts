@@ -1412,12 +1412,6 @@ if (group === "api" && command === "graphql") {
     },
   };
   const data = selectFields(root, operationSelection(query));
-  // `afterListOnce` lands a change right after one list request, such as a plan that closes while `list` reads.
-  if (stage === "list" && state.afterListOnce) {
-    const { issue: number, ...change } = state.afterListOnce;
-    delete state.afterListOnce;
-    applyChange(issueByNumber(number), change);
-  }
   if (errors.length) failGraphql(data, errors);
   respondGraphql(data, stage);
 }

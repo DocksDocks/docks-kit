@@ -3,8 +3,9 @@ import path from "node:path";
 
 import { Effect, Predicate, Schema } from "effect";
 
+import type { RepoTarget } from "./args";
 import { OBJECT_ID } from "./objectId";
-import { PLAN_LABELS, isPhaseLabel, token, type RepoTarget } from "./records";
+import { PLAN_LABELS, isPhaseLabel, token } from "./records";
 import { stateDirectory } from "./repository";
 import {
   MAX_OUTPUT_MIB,
@@ -171,12 +172,13 @@ export const malformed = <T>(
 
 const ghCommand = (argv: ReadonlyArray<string>): string => argv.slice(0, 2).join(" ");
 
+export const GH_MISSING = "gh is not installed or not on PATH";
+
 const ghStarted = Effect.fn("plan.ghStarted")(function* (
   argv: ReadonlyArray<string>,
   result: ProcessResult,
 ) {
-  if (result.error?.code === "ENOENT")
-    return yield* new GhError({ message: "gh is not installed or not on PATH" });
+  if (result.error?.code === "ENOENT") return yield* new GhError({ message: GH_MISSING });
   if (result.error?.code === "ETIMEDOUT")
     return yield* new GhError({
       message: `gh ${ghCommand(argv)} did not finish within its deadline`,
@@ -264,19 +266,7 @@ export const graphql = Effect.fn("plan.graphql")(function* (
     return yield* graphqlData(fields);
   }
   const [owner, name] = target.nameWithOwner.split("/");
-  return yield* graphqlData([
-    "--hostname",
-    target.host,
-    "-f",
-    `query=${query}`,
-    "-f",
-    `owner=${owner}`,
-    "-f",
-    `name=${name}`,
-    ...Object.entries(variables).flatMap(([key, value]) =>
-      typeof value === "number" ? ["-F", `${key}=${value}`] : ["-f", `${key}=${value}`],
-    ),
-  ]);
+  return yield* graphqlData(pinnedFields({ host: target.host, owner, name }, query, variables));
 });
 
 export function issueConnectionSelection(
@@ -355,23 +345,25 @@ export const pinRepository = Effect.fn("plan.pinRepository")(function* (
   return pinned;
 });
 
-const pinnedFields = (
-  target: PinnedRepository,
+function pinnedFields(
+  target: Pick<PinnedRepository, "host" | "owner" | "name">,
   query: string,
   variables: Readonly<Record<string, string | number>>,
-): Array<string> => [
-  "--hostname",
-  target.host,
-  "-f",
-  `query=${query}`,
-  "-f",
-  `owner=${target.owner}`,
-  "-f",
-  `name=${target.name}`,
-  ...Object.entries(variables).flatMap(([key, value]) =>
-    typeof value === "number" ? ["-F", `${key}=${value}`] : ["-f", `${key}=${value}`],
-  ),
-];
+): Array<string> {
+  return [
+    "--hostname",
+    target.host,
+    "-f",
+    `query=${query}`,
+    "-f",
+    `owner=${target.owner}`,
+    "-f",
+    `name=${target.name}`,
+    ...Object.entries(variables).flatMap(([key, value]) =>
+      typeof value === "number" ? ["-F", `${key}=${value}`] : ["-f", `${key}=${value}`],
+    ),
+  ];
+}
 
 const NAMED_COMMENT_FIELDS = "id fullDatabaseId body author{login} lastEditedAt";
 const NamedComment = Schema.Struct({
@@ -1072,6 +1064,35 @@ export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (number: 
 });
 
 const decodeCreatedLabel = malformed(LabelWithId, "repository labels");
+
+export const addComment = Effect.fn("plan.addComment")(function* (issueId: string, body: string) {
+  return yield* graphqlData([
+    "-f",
+    "query=mutation($issue:ID!,$body:String!){addComment(input:{subjectId:$issue,body:$body}){clientMutationId}}",
+    "-f",
+    `issue=${issueId}`,
+    "-f",
+    `body=${body}`,
+  ]);
+});
+
+export const closeIssue = Effect.fn("plan.closeIssue")(function* (
+  number: number,
+  reason: "completed" | "not planned",
+  comment: string | undefined,
+) {
+  const { nameWithOwner } = yield* currentRepository();
+  yield* runGh([
+    "issue",
+    "close",
+    String(number),
+    "--reason",
+    reason,
+    ...(comment === undefined ? [] : ["--comment", comment]),
+    "--repo",
+    nameWithOwner,
+  ]);
+});
 
 export const createdLabelId = Effect.fn("plan.createdLabelId")(function* (name: string) {
   const { nameWithOwner } = yield* currentRepository();

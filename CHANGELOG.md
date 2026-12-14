@@ -4,6 +4,8 @@
 
 ### Changed
 
+- `docks-kit plan list` reads the plans and their bodies in one paged pass. It no longer reads the open plans a
+  second time, so it no longer refuses with `the plan list changed while list read it`.
 - `docks-kit skill guard` prints `score: N/16 (docks rubric; aim 14+)`. The line no longer points to a `scoring.json`
   file, which does not exist.
 - The `docks-kit` npm package holds only the bundle `cli/dist/docks-kit.js`, `README.md`, `LICENSE`, and

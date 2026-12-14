@@ -1,18 +1,17 @@
-import { Clock, Effect, Schema } from "effect";
+import { Clock, Effect } from "effect";
 
 import { engineHome } from "../engine-native/home";
 import { dispatchCosts, type DispatchCost } from "../engine-native/reviewTelemetry";
+import { parseIssueNumber, parseOptions, type FlagRules } from "./args";
 import {
-  connectionNodes,
-  graphql,
-  ISSUE_SUMMARY_FIELDS,
-  issueConnectionSelection,
-  issueSummaries,
-  malformed,
-  ParsableTime,
-} from "./github";
-import { printLine, refuse } from "./output";
-import { contractVersion, parseIssueNumber, parseOptions, statusFromIssue } from "./records";
+  listedPlans,
+  namedPlans,
+  PLAN_LIST_LIMIT,
+  type PlanSource,
+  type Selection,
+} from "./planListing";
+import { printLine } from "./output";
+import { contractVersion, statusFromIssue } from "./records";
 import {
   kindLoops,
   planRecords,
@@ -25,12 +24,13 @@ import {
 } from "./reviewLoops";
 import { isManagerResponseHeading, type ReviewKind } from "./reviews";
 import { readTimelineTrust, type TimelineTrust } from "./timelineTrust";
-import { attempt, fail, field, type IssueComment, type IssueSummary } from "./types";
+import { attempt, fail, type IssueComment } from "./types";
 
-export interface PlanListing {
-  readonly args: string;
-  readonly limit: number;
-}
+export const STATS_FLAGS: FlagRules = {
+  "--since": {},
+  "--until": {},
+  "--issue": { repeatable: true },
+};
 
 type CohortMode = RoundMode | "no-round-1";
 type Outcome = "passed" | "landing recorded" | "open" | "blocked" | "retired" | "incomplete";
@@ -46,13 +46,6 @@ type Models =
   | { readonly kind: "recorded"; readonly lines: ReadonlyArray<string> }
   | { readonly kind: "missing" };
 
-interface Repository {
-  readonly host: string;
-  readonly owner: string;
-  readonly name: string;
-  readonly nameWithOwner: string;
-}
-
 interface StatsWindow {
   readonly since: string | undefined;
   readonly until: string | undefined;
@@ -63,12 +56,6 @@ interface StatsWindow {
 interface StatsOptions {
   readonly window: StatsWindow;
   readonly issues: ReadonlyArray<number>;
-}
-
-interface PlanSource extends IssueSummary {
-  readonly body: string;
-  readonly createdAt: string;
-  readonly updatedAt: string;
 }
 
 interface RoundTelemetry {
@@ -109,13 +96,6 @@ type PlanResult =
 
 type Untrusted = Extract<TimelineTrust, { readonly kind: "untrusted" }>;
 
-interface Selection {
-  readonly repository: Repository;
-  readonly plans: ReadonlyArray<PlanSource>;
-  readonly source: "listed" | "named";
-  readonly limited: boolean;
-}
-
 const SIGNALS: Readonly<Record<ReviewKind, ReadonlyArray<Signal>>> = {
   plan: ["repaired-previous", "re-entry"],
   code: [
@@ -132,30 +112,6 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const SECTION_LINE = /^[A-Z][A-Za-z ]*:$/;
 const LIST_ITEM = /^\s*[-*+]\s+/;
 
-const PLAN_FIELDS = `${ISSUE_SUMMARY_FIELDS} body createdAt updatedAt`;
-const repositoryQuery = (variables: string, selection: string): string =>
-  `query($owner:String!,$name:String!${variables}){repository(owner:$owner,name:$name){url nameWithOwner hasIssuesEnabled ${selection}}}`;
-
-const decodeRepository = malformed(
-  Schema.Struct({
-    url: Schema.String.check(Schema.isPattern(/^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+$/)),
-    nameWithOwner: Schema.String,
-    hasIssuesEnabled: Schema.Boolean,
-  }),
-  "repository",
-);
-const decodePlanFields = malformed(
-  Schema.Array(
-    Schema.Struct({
-      number: Schema.Int,
-      body: Schema.String,
-      createdAt: ParsableTime,
-      updatedAt: ParsableTime,
-    }),
-  ),
-  "plan issues",
-);
-
 function dayStart(flag: string, value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
   const start = Date.parse(`${value}T00:00:00Z`);
@@ -169,11 +125,7 @@ function dayStart(flag: string, value: string | undefined): number | undefined {
 }
 
 function statsOptions(args: ReadonlyArray<string>): StatsOptions {
-  const { values, lists } = parseOptions(
-    args,
-    new Set(["--since", "--until", "--issue"]),
-    new Set(["--issue"]),
-  );
+  const { values, lists } = parseOptions(args, STATS_FLAGS);
   const since = values.get("--since");
   const until = values.get("--until");
   const start = dayStart("--since", since) ?? Number.NEGATIVE_INFINITY;
@@ -185,66 +137,6 @@ function statsOptions(args: ReadonlyArray<string>): StatsOptions {
   ].sort((a, b) => a - b);
   return { window: { since, until, start, end }, issues };
 }
-
-const repositoryOf = Effect.fn("plan.stats.repository")(function* (data: unknown) {
-  const read = yield* decodeRepository(field(data, "repository"));
-  if (!read.hasIssuesEnabled) return yield* refuse(`issues are disabled in ${read.nameWithOwner}`);
-  const url = new URL(read.url);
-  const [owner, name] = url.pathname.slice(1).split("/");
-  const repository: Repository = { host: url.host, owner, name, nameWithOwner: read.nameWithOwner };
-  return repository;
-});
-
-const planSources = Effect.fn("plan.stats.planSources")(function* (nodes: ReadonlyArray<object>) {
-  const summaries = yield* issueSummaries(nodes, "plan issues");
-  const fields = yield* decodePlanFields(nodes);
-  return summaries.map((summary, index): PlanSource => ({ ...summary, ...fields[index] }));
-});
-
-export const listedPlans = Effect.fn("plan.listedPlans")(function* (listing: PlanListing) {
-  const query = repositoryQuery(
-    ",$after:String",
-    issueConnectionSelection("issues", PLAN_FIELDS, listing.args, true),
-  );
-  const first = yield* graphql(query);
-  const repository = yield* repositoryOf(first);
-  const nodes = yield* connectionNodes(
-    field(field(first, "repository"), "issues"),
-    "plan issues",
-    (after) =>
-      graphql(query, { after }).pipe(
-        Effect.map((data) => field(field(data, "repository"), "issues")),
-      ),
-    listing.limit,
-  );
-  const plans = yield* planSources(nodes.slice(0, listing.limit));
-  const selection: Selection = {
-    repository,
-    plans,
-    source: "listed",
-    limited: plans.length >= listing.limit,
-  };
-  return selection;
-});
-
-const namedPlans = Effect.fn("plan.stats.namedPlans")(function* (numbers: ReadonlyArray<number>) {
-  const query = repositoryQuery(",$number:Int!", `issue(number:$number){${PLAN_FIELDS}}`);
-  const reads = yield* Effect.forEach(numbers, (number) => graphql(query, { number }));
-  const nodes: Array<object> = [];
-  for (const [index, data] of reads.entries()) {
-    const node = field(field(data, "repository"), "issue");
-    if (typeof node !== "object" || node === null)
-      return yield* refuse(`issue #${numbers[index]} was not found`);
-    nodes.push(node);
-  }
-  const selection: Selection = {
-    repository: yield* repositoryOf(reads[0]),
-    plans: yield* planSources(nodes),
-    source: "named",
-    limited: false,
-  };
-  return selection;
-});
 
 function sectionItems(
   lines: ReadonlyArray<string>,
@@ -570,14 +462,13 @@ function report(
   return lines;
 }
 
-export const planStats = Effect.fn("plan.stats")(function* (
-  args: ReadonlyArray<string>,
-  listing: PlanListing,
-) {
+export const planStats = Effect.fn("plan.stats")(function* (args: ReadonlyArray<string>) {
   const options = yield* attempt(() => statsOptions(args));
   const now = yield* Clock.currentTimeMillis;
   const selection =
-    options.issues.length === 0 ? yield* listedPlans(listing) : yield* namedPlans(options.issues);
+    options.issues.length === 0
+      ? yield* listedPlans(PLAN_LIST_LIMIT)
+      : yield* namedPlans(options.issues);
   const { window } = options;
   const candidates = selection.plans
     .filter(

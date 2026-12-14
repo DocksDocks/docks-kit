@@ -6,7 +6,7 @@ import { Effect, Predicate } from "effect";
 
 import { workingFolderBytes, type Recovered } from "./bytes";
 import { refusal } from "./gateGit";
-import type { RepoTarget } from "./records";
+import type { RepoTarget } from "./args";
 import { reviewPath } from "./repository";
 import type { ReviewKind } from "./reviews";
 import { roundGit, type InputFile } from "./roundGit";
