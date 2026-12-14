@@ -60,8 +60,9 @@
  *   (`bash-open`). omp tests each condition on the partial buffer after each
  *   streamed delta, so most real scans see no end of the string.
  *
- * Usage: `bun cli/test/lib/ompTriggerBackstop.ts [--rules-dir=<dir>]`. The
- * default rules folder is `SoT/.omp/plugin/rules`. The script prints one line
+ * Usage: `bun cli/test/lib/ompTriggerBackstop.ts [--rules-dir=<dir>]
+ * [--clock=processor|wall] [--show=<text>]`. The default rules folder is
+ * `SoT/.omp/plugin/rules`. The script prints one line
  * that starts with `FAIL` per failed check and exits 1 when any check fails.
  * Run it without `BUN_JSC_useRegExpJIT`: the budget and fire checks run in
  * this process with the regex JIT on, because omp pays that cost with the
@@ -77,8 +78,7 @@
  * pending pairs on stdin) times each pending pair again, alone. The pair
  * fails only when it fails there too.
  *
- * Each check times processor time, not wall time, so a wait for a core does
- * not count.
+ * Timings use processor time if its step is fine, else wall time.
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -100,8 +100,8 @@ const MAX_GROWTH_RATIO = 8;
  * ceiling bounds every 64 KB time.
  */
 const GROWTH_NOISE_MS = 15;
-/** About 3 times the slowest 64 KB time of the rewritten rules with the JIT off. */
-const SCALING_CEILING_MS = 100;
+/** Over a loaded 64 KB time (125 ms), under a match-limit plateau (0.9 s). */
+const SCALING_CEILING_MS = 300;
 /** A failing pair is timed this many times in all before it fails the check. */
 const PAIR_ATTEMPTS = 3;
 /**
@@ -110,7 +110,7 @@ const PAIR_ATTEMPTS = 3;
  * call, so they still fail at once.
  */
 const NOISE_LIMIT_MS = 1000;
-/** A 16 KB time under this does not set the worst ratio of the summary: it is timer noise. */
+/** A 16 KB time under this is timer noise, so it sets no worst ratio. */
 const RATIO_REPORT_MIN_MS = 0.05;
 const REGEX_JIT_ENV = "BUN_JSC_useRegExpJIT";
 const FAIL = "FAIL";
@@ -988,15 +988,59 @@ const BUDGET_BUFFERS: ReadonlyArray<{ readonly name: string; readonly text: stri
   { name: "30 KB env chain", text: quotedEnvChain(30_000) },
 ];
 
-function processorMsSince(start: NodeJS.CpuUsage): number {
-  const { user, system } = process.cpuUsage(start);
-  return (user + system) / 1000;
+type ClockName = "processor" | "wall";
+
+const CLOCKS: Readonly<Record<ClockName, () => number>> = {
+  processor: () => {
+    const { user, system } = process.cpuUsage();
+    return (user + system) / 1000;
+  },
+  wall: () => performance.now(),
+};
+
+const PROCESSOR_STEP_LIMIT_MS = 0.1;
+const STEP_CHANGES = 5;
+const STEP_PROBE_MS = 200;
+
+export function clockStep(now: () => number, wall: () => number = CLOCKS.wall): number {
+  const started = wall();
+  let last = now();
+  let step = Number.POSITIVE_INFINITY;
+  for (let changes = 0; changes < STEP_CHANGES && wall() - started < STEP_PROBE_MS;) {
+    const value = now();
+    if (value === last) continue;
+    step = Math.min(step, value - last);
+    last = value;
+    changes++;
+  }
+  return step;
 }
 
-function processorMs(run: () => unknown): number {
-  const start = process.cpuUsage();
+interface ClockChoice {
+  readonly name: ClockName;
+  readonly reason: string;
+}
+
+/** Windows `process.cpuUsage()` steps by about 15.6 ms (GetProcessTimes). */
+export function chooseClock(
+  forced: string | undefined,
+  processorStepMs: () => number,
+): ClockChoice {
+  if (forced === "processor" || forced === "wall") return { name: forced, reason: "forced" };
+  if (forced !== undefined) throw new Error(`--clock must be processor or wall, not ${forced}`);
+  const step = processorStepMs();
+  return {
+    name: step <= PROCESSOR_STEP_LIMIT_MS ? "processor" : "wall",
+    reason: `processor clock step ${step.toPrecision(3)} ms, limit ${PROCESSOR_STEP_LIMIT_MS} ms`,
+  };
+}
+
+let clockNow = CLOCKS.processor;
+
+function elapsedMs(run: () => unknown): number {
+  const start = clockNow();
   run();
-  return processorMsSince(start);
+  return clockNow() - start;
 }
 
 const formatMs = (ms: number): string => `${ms.toFixed(ms < 10 ? 2 : 1)} ms`;
@@ -1009,13 +1053,13 @@ interface PassTime {
 
 /** One pass of every condition, as omp runs it on a buffer with no match; it stops past the budget. */
 function timePass(conditions: ReadonlyArray<Condition>, text: string): PassTime {
-  const start = process.cpuUsage();
+  const start = clockNow();
   for (const [index, { regex }] of conditions.entries()) {
     regex.test(text);
-    const ms = processorMsSince(start);
+    const ms = clockNow() - start;
     if (ms > BUDGET_MS) return { ms, ran: index + 1 };
   }
-  return { ms: processorMsSince(start), ran: conditions.length };
+  return { ms: clockNow() - start, ran: conditions.length };
 }
 
 function checkBudget(conditions: ReadonlyArray<Condition>): Array<string> {
@@ -1043,7 +1087,7 @@ function checkFire(rules: ReadonlyArray<LoadedRule>): string {
   if (gitSafety === undefined) return `${FAIL} fire: no git-safety rule file`;
   const text = pythonJsonCell(20_000, 'sh("git reset --hard HEAD")');
   let fired = false;
-  const ms = processorMs(() => {
+  const ms = elapsedMs(() => {
     fired = gitSafety.conditions.some(({ regex }) => regex.test(text));
   });
   const subject = `fire: git-safety on git reset --hard after a ${text.length}-char Python cell`;
@@ -1058,30 +1102,35 @@ interface PairTime {
   readonly largeMs: number | undefined;
 }
 
-const median = (runs: ReadonlyArray<number>): number =>
-  [...runs].sort((a, b) => a - b)[Math.floor(runs.length / 2)] ?? Number.NaN;
-
 /**
- * The median of 3 calls per size, small and large in turn, so a busy moment
- * or a move to a slower core hits both sizes alike. It returns at the first
- * call past the ceiling: that call already fails the pair, and an old
- * condition takes seconds per call.
+ * The fastest of 3 calls per size, small and large in turn, as load only
+ * adds time. It returns at the first call past the ceiling, which fails the
+ * pair: an old condition takes seconds per call.
  */
-function timePair(regex: RegExp, small: string, large: string): PairTime {
-  const smallRuns: Array<number> = [];
-  const largeRuns: Array<number> = [];
+export function timePair(
+  now: () => number,
+  regex: { readonly test: (text: string) => boolean },
+  small: string,
+  large: string,
+): PairTime {
+  let smallMs = Number.POSITIVE_INFINITY;
+  let largeMs = Number.POSITIVE_INFINITY;
   for (let run = 0; run < 3; run++) {
-    const smallMs = processorMs(() => regex.test(small));
-    if (smallMs > SCALING_CEILING_MS) return { smallMs, largeMs: undefined };
-    smallRuns.push(smallMs);
-    const largeMs = processorMs(() => regex.test(large));
-    if (largeMs > SCALING_CEILING_MS) return { smallMs: median(smallRuns), largeMs };
-    largeRuns.push(largeMs);
+    let start = now();
+    regex.test(small);
+    const smallRun = now() - start;
+    if (smallRun > SCALING_CEILING_MS) return { smallMs: smallRun, largeMs: undefined };
+    smallMs = Math.min(smallMs, smallRun);
+    start = now();
+    regex.test(large);
+    const largeRun = now() - start;
+    if (largeRun > SCALING_CEILING_MS) return { smallMs, largeMs: largeRun };
+    largeMs = Math.min(largeMs, largeRun);
   }
-  return { smallMs: median(smallRuns), largeMs: median(largeRuns) };
+  return { smallMs, largeMs };
 }
 
-function pairFault({ smallMs, largeMs }: PairTime): string | undefined {
+export function pairFault({ smallMs, largeMs }: PairTime): string | undefined {
   if (largeMs === undefined || largeMs > SCALING_CEILING_MS) {
     return `over the ${SCALING_CEILING_MS} ms ceiling`;
   }
@@ -1102,7 +1151,7 @@ interface Measured {
  * fails at once.
  */
 function measurePair(regex: RegExp, small: string, large: string): Measured {
-  let time = timePair(regex, small, large);
+  let time = timePair(clockNow, regex, small, large);
   let fault = pairFault(time);
   for (
     let attempt = 1;
@@ -1111,7 +1160,7 @@ function measurePair(regex: RegExp, small: string, large: string): Measured {
     Math.max(time.smallMs, time.largeMs ?? 0) < NOISE_LIMIT_MS;
     attempt++
   ) {
-    time = timePair(regex, small, large);
+    time = timePair(clockNow, regex, small, large);
     fault = pairFault(time);
   }
   return { time, fault };
@@ -1304,8 +1353,10 @@ interface Pending {
   readonly skipped: Array<number>;
 }
 
-/** A parallel child prints each pending pair on a line with this prefix, for the parent. */
+/** The prefix of each pending pair line that a parallel child prints. */
 const PENDING = "PENDING ";
+const SHOW = "--show=";
+const shown = process.argv.flatMap((arg) => (arg.startsWith(SHOW) ? [arg.slice(SHOW.length)] : []));
 
 interface ProbeRun {
   readonly lines: Array<string>;
@@ -1345,6 +1396,9 @@ function runProbes(
       continue;
     }
     const { time, fault, sizes } = measureProbe(probe);
+    if (shown.some((text) => probe.subject.includes(text))) {
+      lines.push(`scaling: ${probe.subject} (${sizes})`);
+    }
     let skipped: Array<number> | undefined;
     if (fault !== undefined) {
       if (screen && Math.max(time.smallMs, time.largeMs ?? 0) < NOISE_LIMIT_MS) {
@@ -1440,13 +1494,21 @@ interface ChildJob {
 
 async function runChild(
   rulesDir: string,
+  clock: ClockName,
   { option, regexJitOff }: ChildJob,
   input = "",
 ): Promise<Array<string>> {
   const env = regexJitOff
     ? { ...process.env, [REGEX_JIT_ENV]: "0" }
     : Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== REGEX_JIT_ENV));
-  const command = [process.execPath, import.meta.path, `--rules-dir=${rulesDir}`, option];
+  const command = [
+    process.execPath,
+    import.meta.path,
+    `--rules-dir=${rulesDir}`,
+    option,
+    `--clock=${clock}`,
+    ...process.argv.filter((arg) => arg.startsWith(SHOW)),
+  ];
   const child = Bun.spawn(command, {
     env,
     stdin: new Blob([input]),
@@ -1473,7 +1535,7 @@ async function runChild(
  * core runs at a time. After all of them exit, one serial child per regex
  * JIT mode, one after the other, times the pending pairs again.
  */
-async function runScalingChildren(rulesDir: string): Promise<Array<string>> {
+async function runScalingChildren(rulesDir: string, clock: ClockName): Promise<Array<string>> {
   const cores = availableParallelism();
   const shapeNames = Object.keys(SHAPES);
   const shapeShares = Math.min(shapeNames.length, cores);
@@ -1492,7 +1554,7 @@ async function runScalingChildren(rulesDir: string): Promise<Array<string>> {
   const runQueue = async (): Promise<void> => {
     for (let entry = queue.shift(); entry !== undefined; entry = queue.shift()) {
       const [index, job] = entry;
-      outputs[index] = await runChild(rulesDir, job);
+      outputs[index] = await runChild(rulesDir, clock, job);
     }
   };
   await Promise.all(Array.from({ length: cores }, runQueue));
@@ -1513,7 +1575,8 @@ async function runScalingChildren(rulesDir: string): Promise<Array<string>> {
   for (const { regexJitOff, pending } of confirms) {
     if (pending.length === 0) continue;
     const option = `--confirm=${regexJitOff ? "off" : "on"}`;
-    lines.push(...(await runChild(rulesDir, { option, regexJitOff }, `[${pending.join(",")}]`)));
+    const input = `[${pending.join(",")}]`;
+    lines.push(...(await runChild(rulesDir, clock, { option, regexJitOff }, input)));
   }
   const confirmSeconds = (performance.now() - confirmStarted) / 1000;
   lines.push(
@@ -1527,55 +1590,64 @@ function optionValue(name: string): string | undefined {
   return process.argv.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
 }
 
-const rulesDir = optionValue("rules-dir") ?? join(REPO_DIR, "SoT", ".omp", "plugin", "rules");
-const rules = loadRules(rulesDir);
-const conditions = rules.flatMap((rule) => rule.conditions);
-const scalingShare = optionValue("scaling");
-const denseShare = optionValue("dense");
-const confirmMode = optionValue("confirm");
+async function main(): Promise<void> {
+  const rulesDir = optionValue("rules-dir") ?? join(REPO_DIR, "SoT", ".omp", "plugin", "rules");
+  const rules = loadRules(rulesDir);
+  const conditions = rules.flatMap((rule) => rule.conditions);
+  const scalingShare = optionValue("scaling");
+  const denseShare = optionValue("dense");
+  const confirmMode = optionValue("confirm");
+  const clock = chooseClock(optionValue("clock"), () => clockStep(CLOCKS.processor));
+  clockNow = CLOCKS[clock.name];
 
-/** The parent runs the budget and fire checks, which omp pays with the regex JIT on. */
-const parentFault = jitModeFault(false, "budget and fire");
+  /** The parent runs the budget and fire checks, which omp pays with the regex JIT on. */
+  const parentFault = jitModeFault(false, "budget and fire");
 
-let lines: Array<string>;
-if (scalingShare !== undefined) {
-  const shapeNames = new Set(scalingShare.split(","));
-  const probes = scalingProbes(conditions);
-  const indexes = probes.flatMap((probe, index) => (shapeNames.has(probe.group) ? [index] : []));
-  const fault = jitModeFault(true);
-  lines = fault !== undefined ? [fault] : screenChild(probes, indexes, scalingShare);
-} else if (denseShare !== undefined) {
-  const [share = 0, shares = 1] = denseShare.split("/").map(Number);
-  const probes = jitProbes(conditions);
-  // A child takes whole groups, so that one slow pair skips the rest of its group.
-  const groups = [...new Set(probes.map((probe) => probe.group))];
-  const ownGroups = new Set(groups.filter((_group, index) => index % shares === share));
-  const indexes = probes.flatMap((probe, index) => (ownGroups.has(probe.group) ? [index] : []));
-  const fault = jitModeFault(false);
-  lines =
-    fault !== undefined
-      ? [fault]
-      : screenChild(probes, indexes, `dense, head-run, and nested share ${share + 1}/${shares}`);
-} else if (confirmMode !== undefined) {
-  const regexJitOff = confirmMode === "off";
-  const pending = JSON.parse(await Bun.stdin.text()) as Array<Pending>;
-  const probes = regexJitOff ? scalingProbes(conditions) : jitProbes(conditions);
-  const fault = jitModeFault(regexJitOff);
-  lines =
-    fault !== undefined
-      ? [fault]
-      : confirmChild(probes, pending, `confirm with the regex JIT ${confirmMode}`);
-} else if (parentFault !== undefined) {
-  lines = [
-    `${parentFault}. Run this script without ${REGEX_JIT_ENV}: each scaling child sets its own regex JIT mode.`,
-  ];
-} else {
-  for (const { regex } of conditions) regex.test(WARM_UP_TEXT);
-  const started = performance.now();
-  lines = [`${conditions.length} conditions from ${rulesDir}`];
-  lines.push(...checkBudget(conditions), checkFire(rules));
-  lines.push(...(await runScalingChildren(rulesDir)));
-  lines.push(`ran in ${((performance.now() - started) / 1000).toFixed(1)} s`);
+  let lines: Array<string>;
+  if (scalingShare !== undefined) {
+    const shapeNames = new Set(scalingShare.split(","));
+    const probes = scalingProbes(conditions);
+    const indexes = probes.flatMap((probe, index) => (shapeNames.has(probe.group) ? [index] : []));
+    const fault = jitModeFault(true);
+    lines = fault !== undefined ? [fault] : screenChild(probes, indexes, scalingShare);
+  } else if (denseShare !== undefined) {
+    const [share = 0, shares = 1] = denseShare.split("/").map(Number);
+    const probes = jitProbes(conditions);
+    // A child takes whole groups, so that one slow pair skips the rest of its group.
+    const groups = [...new Set(probes.map((probe) => probe.group))];
+    const ownGroups = new Set(groups.filter((_group, index) => index % shares === share));
+    const indexes = probes.flatMap((probe, index) => (ownGroups.has(probe.group) ? [index] : []));
+    const fault = jitModeFault(false);
+    lines =
+      fault !== undefined
+        ? [fault]
+        : screenChild(probes, indexes, `dense, head-run, and nested share ${share + 1}/${shares}`);
+  } else if (confirmMode !== undefined) {
+    const regexJitOff = confirmMode === "off";
+    const pending = JSON.parse(await Bun.stdin.text()) as Array<Pending>;
+    const probes = regexJitOff ? scalingProbes(conditions) : jitProbes(conditions);
+    const fault = jitModeFault(regexJitOff);
+    lines =
+      fault !== undefined
+        ? [fault]
+        : confirmChild(probes, pending, `confirm with the regex JIT ${confirmMode}`);
+  } else if (parentFault !== undefined) {
+    lines = [
+      `${parentFault}. Run this script without ${REGEX_JIT_ENV}: each scaling child sets its own regex JIT mode.`,
+    ];
+  } else {
+    for (const { regex } of conditions) regex.test(WARM_UP_TEXT);
+    const started = performance.now();
+    lines = [
+      `${conditions.length} conditions from ${rulesDir}`,
+      `clock: ${clock.name} (${clock.reason})`,
+    ];
+    lines.push(...checkBudget(conditions), checkFire(rules));
+    lines.push(...(await runScalingChildren(rulesDir, clock.name)));
+    lines.push(`ran in ${((performance.now() - started) / 1000).toFixed(1)} s`);
+  }
+  for (const line of lines) console.log(line);
+  process.exitCode = lines.some((line) => line.startsWith(FAIL)) ? 1 : 0;
 }
-for (const line of lines) console.log(line);
-process.exitCode = lines.some((line) => line.startsWith(FAIL)) ? 1 : 0;
+
+if (import.meta.main) await main();
