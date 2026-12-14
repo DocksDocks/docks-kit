@@ -635,18 +635,14 @@ findings are as in Plan pass.
    findings. It files, or reuses, the one follow-up issue of the code phase
    (Follow-up issues). A pass with a confirmed finding on an edit that needed a
    plan-review round follows item 6 at any rating.
-5. The first pass of the code loop with a finding reproduced as `MEDIUM` `Bug`
-   in product code (a path that is neither a test nor a prose path of the focus
-   table, Code-review rounds) is a repair round: it does not land and does not
-   file a follow-up issue.
-   Repair or reject each open finding as Repairs says, and post its manager
-   response with the next round. It is the first such pass when no manager
-   response of an earlier pass of the loop has a `Repaired` line of such a
-   finding; a `Rejected` line does not count. Keep no other record of it. A
-   finding counts only when a locator of it in product code was itself rated
-   `MEDIUM` `Bug` on reproduction, not through a group, a locator outside
-   product code, a `Repaired` line without a reproduced rating, or a reviewer
-   tag. A later pass with such findings goes to item 4 or item 6. A pass lands
+5. Once per code loop, a pass with a reproduced open finding that a code
+   repair without a new decision fixes (Repairs item 4) is a repair round: it
+   does not land and files no follow-up issue. Repair each such finding as
+   Repairs says, reject each other finding with evidence or leave it open, and
+   post the manager response with the next round. The loop used its repair
+   round when a manager response of an earlier pass of the loop has a
+   `Repaired` line; a `Rejected` line does not count. Keep no other record of
+   it. A later pass with open findings goes to item 4 or item 6. A pass lands
    only as `show <n>` derives it: a posted `[HIGH]` or `[CRITICAL]` tag reads
    as `fixes-required`, also when the manager rejects that finding with
    evidence; then run a fresh round, a `delta` round with the rejection comment

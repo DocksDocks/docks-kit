@@ -24,6 +24,11 @@ Each of these signals sends the work to the Plan path:
 When a signal shows during the work, stop and ask the user: `Switch to a plan`
 or `Stop`.
 
+A follow-up issue of a review (the contract's Follow-up issues) that shows no
+signal runs on this path. Its pull request closes the issue, and the
+description lists each finding of the issue as `fixed in <commit>` or
+`rejected: <evidence>`.
+
 ## Flow
 
 1. Create a separate checkout on a new branch from the default branch, as the
