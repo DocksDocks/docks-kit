@@ -2,7 +2,7 @@
  * The Markdown body readers of the `agents` mode of `omp-smoke.ts`, and the expectation of one agent that the mode
  * checks. The module has no side effect at import, so unit tests can load it (`cli/test/unit/verifySmokeMarkdown.test.ts`).
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isObject } from "./smokeTalkTurns.ts";
 
@@ -57,6 +57,16 @@ export function markdownBody(
   }
   const body = read(source).trim();
   return body === "" ? { problem: `the ${label} file ${file} has no body` } : { body };
+}
+
+export function agentsWithOwnSkill(root: string): string[] {
+  const agentsDir = join(root, "agents");
+  if (!existsSync(agentsDir)) return [];
+  return readdirSync(agentsDir)
+    .filter((file) => file.endsWith(".md"))
+    .map((file) => file.slice(0, -".md".length))
+    .filter((agent) => existsSync(join(root, "skills", agent, "SKILL.md")))
+    .sort();
 }
 
 /** The expected agent body and skill body of one required agent, or the problem that stops its check. */
