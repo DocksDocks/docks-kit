@@ -5,8 +5,8 @@
 /** A node of the reactive UI tree. talk builds nodes only with `jsx`. */
 export declare class UiNode {
   private constructor();
-  /** The node kind, such as `col`, `text`, `input`, `editor`, or `picker`. */
-  readonly kind: string;
+  /** Unique per node. */
+  readonly id: number;
 }
 
 /** What a node factory, a component, or a child expression yields. */

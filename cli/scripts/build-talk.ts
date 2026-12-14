@@ -570,20 +570,14 @@ function writeReplacing(path: string, content: string): void {
 }
 
 /** The result of a freshness check of `<outDir>/talk.js`. */
-export type TalkCheck = "current" | "changed" | "missing";
+type TalkCheck = "current" | "changed" | "missing";
 
-/** Builds `entry` into a private temporary folder, compares the bytes with
+/** Builds the talk entry into a private temporary folder, compares the bytes with
  * `<outDir>/talk.js`, and removes the temporary folder. */
-export async function checkTalk({
-  entry = TALK_ENTRY,
-  outDir,
-}: {
-  readonly entry?: string;
-  readonly outDir: string;
-}): Promise<TalkCheck> {
+async function checkTalk(outDir: string): Promise<TalkCheck> {
   const buildDir = mkdtempSync(join(tmpdir(), "docks-kit-talk-check-"));
   try {
-    const { path: built } = await buildTalk({ entry, outDir: buildDir });
+    const { path: built } = await buildTalk({ entry: TALK_ENTRY, outDir: buildDir });
     let existing: Buffer;
     try {
       existing = readFileSync(join(outDir, TALK_FILE));
@@ -599,37 +593,59 @@ export async function checkTalk({
 
 const USAGE = "usage: bun cli/scripts/build-talk.ts [--check]";
 
-async function main(): Promise<void> {
+/** The exit code of one run of the script, and the lines that it prints on stdout and on stderr. */
+export interface BuildTalkRun {
+  readonly code: number;
+  readonly stdout: ReadonlyArray<string>;
+  readonly stderr: ReadonlyArray<string>;
+}
+
+/** One run of the script with the command-line arguments `args`, for the bundle in `outDir`. */
+export async function runBuildTalk(
+  args: ReadonlyArray<string>,
+  outDir: string,
+): Promise<BuildTalkRun> {
   try {
     const { values } = parseArgs({
+      args: [...args],
       options: { check: { type: "boolean" } },
       strict: true,
       allowPositionals: false,
     });
     if (values.check !== true) {
-      const { path, bytes } = await buildTalk({ entry: TALK_ENTRY, outDir: TALK_OUT_DIR });
-      console.log(`[build-talk] ${path}, ${bytes} bytes`);
-      return;
+      const { path, bytes } = await buildTalk({ entry: TALK_ENTRY, outDir });
+      return { code: 0, stdout: [`[build-talk] ${path}, ${bytes} bytes`], stderr: [] };
     }
-    const path = join(TALK_OUT_DIR, TALK_FILE);
-    const state = await checkTalk({ outDir: TALK_OUT_DIR });
-    if (state === "current") {
-      console.log(`[build-talk] ${path} is current`);
-      return;
-    }
+    const path = join(outDir, TALK_FILE);
+    const state = await checkTalk(outDir);
+    if (state === "current")
+      return { code: 0, stdout: [`[build-talk] ${path} is current`], stderr: [] };
     const reason = state === "missing" ? "is missing" : "differs from a fresh build";
-    console.error(`[build-talk] stale: ${path} ${reason}; run bun run regen`);
-    process.exit(1);
+    return {
+      code: 1,
+      stdout: [],
+      stderr: [`[build-talk] stale: ${path} ${reason}; run bun run regen`],
+    };
   } catch (error) {
     const usage =
       error instanceof Error && "code" in error && String(error.code).startsWith("ERR_PARSE_ARGS")
         ? `; ${USAGE}`
         : "";
-    console.error(
-      `[build-talk] ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}${usage}`,
-    );
-    process.exit(1);
+    return {
+      code: 1,
+      stdout: [],
+      stderr: [
+        `[build-talk] ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}${usage}`,
+      ],
+    };
   }
+}
+
+async function main(): Promise<void> {
+  const { code, stdout, stderr } = await runBuildTalk(process.argv.slice(2), TALK_OUT_DIR);
+  for (const line of stdout) console.log(line);
+  for (const line of stderr) console.error(line);
+  process.exitCode = code;
 }
 
 if (import.meta.main) await main();

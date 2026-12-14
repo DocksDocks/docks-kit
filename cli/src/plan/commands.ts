@@ -95,7 +95,6 @@ import { formatBlocked, splitBlocked } from "./blockedLine";
 import { staleDays, staleReport } from "./staleReport";
 import { reviewDirectory } from "./repository";
 import { OBJECT_ID } from "./objectId";
-import { GIT_ENV, gitResult } from "./gateGit";
 import {
   archiveKind,
   completionResponse,
@@ -150,6 +149,7 @@ import {
   fail,
   field,
   GhError,
+  GitError,
   GraphqlError,
   UnknownCreateError,
   type Closer,
@@ -921,7 +921,9 @@ const archiveParent = Effect.fn("plan.archiveParent")(function* (number: number)
     yield* claimBeforeClose(plan);
     yield* refuseChangedBeforeClose(plan);
 
-    yield* closeIssue(number, "completed", recorded(plan.issue, record) ? undefined : record);
+    const comment = recorded(plan.issue, record) ? undefined : record;
+    const { nameWithOwner } = yield* currentRepository();
+    yield* closeIssue(nameWithOwner, number, "completed", comment);
     yield* checkAfterOwnClose(number, children);
   } else {
     yield* claimBeforeClose(plan);
@@ -998,7 +1000,7 @@ const archivePlan = Effect.fn("plan.archive")(function* (args: ReadonlyArray<str
     const comment = `Closed by archive: pull request #${pullRequest.number} merged into ${defaultBranch} and closes this plan, but GitHub left the plan open.\n\n${record}`;
 
     const commented = cycleComments(observed.issue).some((entry) => entry.body === comment);
-    yield* closeIssue(number, "completed", commented ? undefined : comment);
+    yield* closeIssue(nameWithOwner, number, "completed", commented ? undefined : comment);
     yield* checkAfterOwnClose(number, observed.issue.children);
   } else {
     yield* claimBeforeClose(observed);
@@ -1025,23 +1027,29 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
   yield* writeIssueIfUnchanged(issue, { remove, verify: true });
 
   if (wrote) yield* writeIssueIfUnchanged(issue, { verify: true, phases: [] });
-  yield* closeIssue(issue.number, "not planned", scrubDashes(reason));
+  const { nameWithOwner } = yield* currentRepository();
+  yield* closeIssue(nameWithOwner, issue.number, "not planned", scrubDashes(reason));
   yield* printLine(`plan #${issue.number} retired`);
 });
 
 const bodyBlobId = Effect.fn("plan.bodyBlobId")(function* (body: string) {
-  const hashed = yield* gitResult(
-    ["hash-object", "--no-filters", "--stdin"],
-    "utf8",
-    [0],
-    GIT_ENV,
-    {
-      prefix: "",
-      input: Buffer.from(body, "utf8"),
-    },
+  const processes = yield* PlanProcess;
+  const result = yield* processes.run(
+    "git",
+    ["--no-replace-objects", "hash-object", "--no-filters", "--stdin"],
+    { input: body },
   );
-  const oid = hashed.stdout.trim();
-  if (!OBJECT_ID.test(oid)) return yield* refuse("git hash-object printed no blob ID");
+  if (result.error?.code === "ENOENT")
+    return yield* new GitError({ message: "git is not installed or not on PATH" });
+  if (result.error)
+    return yield* new GitError({ message: `git hash-object failed: ${result.error.message}` });
+  if (result.status !== 0)
+    return yield* new GitError({
+      message: `git hash-object failed: ${result.stderr.trim() || `exit ${result.status}`}`,
+    });
+  const oid = result.stdout.trim();
+  if (!OBJECT_ID.test(oid))
+    return yield* new GitError({ message: "git hash-object printed no blob ID" });
   return oid;
 });
 

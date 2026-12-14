@@ -7,18 +7,14 @@ import { REPO_DIR } from "./goldenResources";
 
 export const BUILD_TALK_SCRIPT = join(REPO_DIR, "cli", "scripts", "build-talk.ts");
 
-export interface TalkBuildOptions {
-  readonly entry: string;
-  readonly outDir: string;
-}
-
 export function runTalkBuildFunction(
-  name: "buildTalk" | "checkTalk",
-  options: TalkBuildOptions,
+  name: "buildTalk" | "runBuildTalk",
+  args: ReadonlyArray<unknown>,
   env?: NodeJS.ProcessEnv,
 ): SpawnSyncReturns<string> {
   const script = JSON.stringify(pathToFileURL(BUILD_TALK_SCRIPT).href);
-  const code = `import { ${name} } from ${script};\nconsole.log(JSON.stringify(await ${name}(${JSON.stringify(options)})));\n`;
+  const call = `${name}(...${JSON.stringify(args)})`;
+  const code = `import { ${name} } from ${script};\nconsole.log(JSON.stringify(await ${call}));\n`;
   return spawnSync(BUN_RUNTIME, ["-e", code], {
     cwd: REPO_DIR,
     encoding: "utf8",

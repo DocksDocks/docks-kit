@@ -41,7 +41,23 @@ const node = (value: unknown): JsonNode => {
   return value;
 };
 
+const READ_KEYWORDS: Readonly<Record<string, true>> = {
+  anyOf: true,
+  const: true,
+  type: true,
+  properties: true,
+  required: true,
+  additionalProperties: true,
+  items: true,
+  minLength: true,
+  pattern: true,
+  description: true,
+};
+
 const accepts = (schema: JsonNode, value: unknown): boolean => {
+  const unread = Object.keys(schema).filter((keyword) => !Object.hasOwn(READ_KEYWORDS, keyword));
+  if (unread.length > 0)
+    throw new Error(`the test reads no JSON Schema keyword ${unread.join(", ")}`);
   if (Array.isArray(schema["anyOf"]))
     return schema["anyOf"].some((member) => accepts(node(member), value));
   if ("const" in schema) return value === schema["const"];
@@ -51,11 +67,14 @@ const accepts = (schema: JsonNode, value: unknown): boolean => {
       const required: ReadonlyArray<unknown> = Array.isArray(schema["required"])
         ? schema["required"]
         : [];
+      const properties = node(schema["properties"] ?? {});
+      const unknownKeys = schema["additionalProperties"] ?? true;
       return (
         required.every((key) => Predicate.isString(key) && Object.hasOwn(value, key)) &&
-        Object.entries(node(schema["properties"])).every(
-          ([key, field]) =>
-            !Object.hasOwn(value, key) || accepts(node(field), Reflect.get(value, key)),
+        Object.entries(value).every(([key, item]) =>
+          Object.hasOwn(properties, key)
+            ? accepts(node(properties[key]), item)
+            : unknownKeys === true || (unknownKeys !== false && accepts(node(unknownKeys), item)),
         )
       );
     }
@@ -110,7 +129,6 @@ describe("the talk tool schema that omp shows the model and checks", () => {
       "a file with a language that a snippet refuses",
       { action: "send", to: "b", message: "m", attachments: [{ ...file, language: "a b" }] },
     ],
-    ["an unknown field", { action: "status", extra: 1 }],
     ["no action", { to: "beta" }],
     ["an unknown action", { action: "broadcast" }],
     ["a text field that is no string", { action: "send", to: 5 }],
@@ -129,7 +147,42 @@ describe("the talk tool schema that omp shows the model and checks", () => {
     expect(accepts(shown, args)).toBe(decodes(args));
   });
 
+  it.each([
+    ["at the top level", { action: "status", extra: 1 }, { action: "status" }],
+    [
+      "in an attachment",
+      { action: "send", attachments: [{ ...file, extra: 1 }] },
+      { action: "send", attachments: [file] },
+    ],
+  ])("takes an unknown key %s, and TalkParams ignores it", (_level, args, decoded) => {
+    expect(accepts(shown, args)).toBe(true);
+    expect(Schema.decodeUnknownSync(TalkParams)(args)).toEqual(decoded);
+  });
+
   it("names each field of TalkParams once, in its order", () => {
     expect(Object.keys(node(shown["properties"]))).toEqual(Object.keys(TalkParams.fields));
+  });
+});
+
+describe("the JSON Schema check of this test", () => {
+  const object = (additionalProperties?: unknown): JsonNode => ({
+    type: "object",
+    properties: { known: { type: "string" } },
+    required: [],
+    ...(additionalProperties === undefined ? {} : { additionalProperties }),
+  });
+
+  it.each([
+    ["an open object", object(), { known: "a", extra: 1 }, true],
+    ["a closed object, an unknown key", object(false), { known: "a", extra: 1 }, false],
+    ["a closed object, its known keys", object(false), { known: "a" }, true],
+    ["an unknown key that fits its schema", object({ type: "boolean" }), { extra: true }, true],
+    ["an unknown key that misses its schema", object({ type: "boolean" }), { extra: 1 }, false],
+  ])("judges %s by the JSON Schema rules", (_case, schema, value, accepted) => {
+    expect(accepts(schema, value)).toBe(accepted);
+  });
+
+  it("refuses to judge a keyword that it does not read", () => {
+    expect(() => accepts({ type: "string", maxLength: 3 }, "abcd")).toThrow("maxLength");
   });
 });

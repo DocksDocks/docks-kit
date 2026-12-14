@@ -1077,11 +1077,11 @@ export const addComment = Effect.fn("plan.addComment")(function* (issueId: strin
 });
 
 export const closeIssue = Effect.fn("plan.closeIssue")(function* (
+  nameWithOwner: string,
   number: number,
   reason: "completed" | "not planned",
   comment: string | undefined,
 ) {
-  const { nameWithOwner } = yield* currentRepository();
   yield* runGh([
     "issue",
     "close",
