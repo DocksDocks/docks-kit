@@ -8,9 +8,9 @@ import { sdkDeclarations } from "../../../scripts/package-smoke.ts";
 import { SDK, SDK_COMPANIONS } from "../../../scripts/sdk-check.ts";
 
 /**
- * The docks extension load check (`gateExtensions` of `scripts/ci.mjs`), ported
- * to the kit plugin: each `omp.extensions` entry is a file inside the plugin
- * folder that imports without error and has a default function export.
+ * The extension load check of the kit plugin: each `omp.extensions` entry is a
+ * file inside the plugin folder that imports without error and has a default
+ * function export.
  */
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..", "..");
 

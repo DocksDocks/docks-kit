@@ -25,7 +25,6 @@ export function platformName(pf: NodeJS.Platform = rawPlatform()): PlatformName 
 const unknown: HostOs = {
   ...linux,
   id: "unknown",
-  toolchainOs: "",
 };
 
 const HOSTS: Readonly<Record<PlatformName, HostOs>> = {

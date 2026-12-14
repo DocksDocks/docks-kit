@@ -6,7 +6,7 @@ import { errorMessage } from "./errorText";
 import { nodeError, readTextKeepingBom } from "./fileText";
 import { parseJson } from "./jq";
 import { isSameOrInside } from "./scratch";
-import { runBounded } from "./syncConcurrency";
+import { runBounded } from "./boundedPool";
 import {
   agentRoots,
   causeMessage,

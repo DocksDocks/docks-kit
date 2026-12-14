@@ -14,8 +14,6 @@ import type { Logger } from "./services";
 import { engineSync, type LockAcquireError } from "./syncDispatch";
 
 export type { Ctx } from "./engineCtx";
-export { runBounded } from "./syncConcurrency";
-export type { SyncConcurrency, SyncTask } from "./syncConcurrency";
 
 export type EngineFailure =
   | LockAcquireError

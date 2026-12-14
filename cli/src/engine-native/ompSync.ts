@@ -18,24 +18,17 @@ export interface OmpState {
   readonly agentDir: string;
 }
 
-export interface OmpWriteFolders {
-  readonly paths: OmpPaths;
-}
-
 const currentOmpPaths = (ctx: Ctx) =>
   ompPaths({ home: ctx.home, env: process.env, platform: ctx.services.platform.raw() });
 
 export const ompWriteFolders = Effect.fn("ompWriteFolders")(function* () {
-  const paths = yield* currentOmpPaths(yield* EngineContext);
-  const folders: OmpWriteFolders = { paths };
-  return folders;
+  return yield* currentOmpPaths(yield* EngineContext);
 });
 
-export const ompSync = Effect.fn("ompSync")(function* (folders: OmpWriteFolders) {
+export const ompSync = Effect.fn("ompSync")(function* (paths: OmpPaths) {
   const ctx = yield* EngineContext;
   yield* bunBootstrap(ctx, ctx.services);
 
-  const { paths } = folders;
   const agentDir = paths.agentDir;
   if (!ctx.dryRun) yield* ensureDirectory(agentDir);
 

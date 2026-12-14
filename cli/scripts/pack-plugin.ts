@@ -7,7 +7,6 @@ import { isObject, parseJson } from "../src/engine-native/jq";
 import type { JsonObject } from "../src/engine-native/sharedTypes";
 import { payloadBytes, payloadPaths, payloadText } from "../src/payload";
 
-const PACKAGE_NAME = "docks-kit-omp";
 const SOURCE_PREFIX = "SoT/.omp/plugin/";
 const SOURCE_MANIFEST = `${SOURCE_PREFIX}package.json`;
 const KEYWORDS = ["omp-plugin", "oh-my-pi", "omp"];
@@ -19,10 +18,14 @@ function jsonObject(text: string, name: string): JsonObject {
   return value;
 }
 
-function publishManifest(version: string, root: JsonObject): JsonObject {
-  const source = jsonObject(payloadText(SOURCE_MANIFEST), SOURCE_MANIFEST);
+function publishManifest(
+  name: string,
+  version: string,
+  source: JsonObject,
+  root: JsonObject,
+): JsonObject {
   const manifest: JsonObject = {
-    name: PACKAGE_NAME,
+    name,
     version,
     license: "MIT",
     homepage: "https://github.com/DocksDocks/docks-kit#readme",
@@ -49,8 +52,11 @@ export async function packPlugin(outDir: string, version?: string): Promise<stri
   if (typeof packageVersion !== "string" || packageVersion === "") {
     throw new Error("package.json has no version, and no version argument was given");
   }
+  const sourceManifest = jsonObject(payloadText(SOURCE_MANIFEST), SOURCE_MANIFEST);
+  const name = sourceManifest["name"];
+  if (typeof name !== "string" || name === "") throw new Error(`${SOURCE_MANIFEST} has no name`);
   const destination = resolve(outDir);
-  const stage = mkdtempSync(join(tmpdir(), "docks-kit-omp-pack-"));
+  const stage = mkdtempSync(join(tmpdir(), `${name}-pack-`));
   try {
     for (const source of payloadPaths(SOURCE_PREFIX)) {
       const target = join(stage, source.slice(SOURCE_PREFIX.length));
@@ -58,7 +64,7 @@ export async function packPlugin(outDir: string, version?: string): Promise<stri
       writeFileSync(
         target,
         source === SOURCE_MANIFEST
-          ? `${JSON.stringify(publishManifest(packageVersion, root), null, 2)}\n`
+          ? `${JSON.stringify(publishManifest(name, packageVersion, sourceManifest, root), null, 2)}\n`
           : payloadBytes(source),
       );
     }
@@ -74,7 +80,7 @@ export async function packPlugin(outDir: string, version?: string): Promise<stri
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
-  const tarball = join(destination, `${PACKAGE_NAME}-${packageVersion}.tgz`);
+  const tarball = join(destination, `${name}-${packageVersion}.tgz`);
   if (!existsSync(tarball)) throw new Error(`bun pm pack did not write ${tarball}`);
   return tarball;
 }

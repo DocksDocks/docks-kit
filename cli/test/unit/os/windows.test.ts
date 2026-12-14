@@ -30,7 +30,6 @@ describe("Windows host OS", () => {
     const host = hostOs("windows");
 
     expect(host.id).toBe("windows");
-    expect(host.toolchainOs).toBe("windows");
     expect(host.executableSuffixes).toEqual([".exe", ".cmd", ".bat", ""]);
     expect(host.bunExecutableName).toBe("bun.exe");
     expect(host.bunInstaller("1.4.0", "C:/Temp/bun")).toEqual({

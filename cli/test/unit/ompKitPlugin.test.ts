@@ -18,7 +18,7 @@ import type { Ctx } from "../../src/engine-native";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
 import { p } from "../../src/engine-native/exec";
 import { makeLogger } from "../../src/engine-native/logger";
-import { kitPluginDir, syncKitPlugin } from "../../src/engine-native/ompKitPlugin";
+import { KIT_PLUGIN_NAME, kitPluginDir, syncKitPlugin } from "../../src/engine-native/ompKitPlugin";
 import { makePlatform, type EngineServices } from "../../src/engine-native/services";
 import { KIT_VERSION } from "../../src/kitVersion";
 import { kitHome } from "../../src/kitHome";
@@ -81,7 +81,7 @@ describe("omp kit plugin files", () => {
       version: string;
       omp: { extensions: Array<string> };
     };
-    expect(manifest.name).toBe("docks-kit-omp");
+    expect(manifest.name).toBe(KIT_PLUGIN_NAME);
     expect(manifest.version).toBe(KIT_VERSION);
     expect(manifest.omp.extensions).toEqual([
       "./extensions/hygiene.ts",
