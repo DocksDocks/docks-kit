@@ -17,6 +17,8 @@
 - `docks-kit toolchain check` and `docks-kit toolchain outdated` now refuse an operand that starts with `--` after
   `--`, such as `toolchain check -- --example`, with the usage line and exit 2, as they refuse any other extra
   operand. Before, they ignored it and printed their report.
+- `code-guardrails` asks an agent to keep the raw-number lint rule on in test files only when the project has that
+  rule. Before, it gave the rule to every project, also to one that never adopted it.
 - `docks-kit skill guard` prints `score: N/16 (docks rubric; aim 14+)`. The line no longer points to a `scoring.json`
   file, which does not exist.
 - `docks-kit skill guard` and `docks-kit skill score` read the frontmatter with a YAML parser. A block-scalar
@@ -135,6 +137,11 @@
   relative link or a code-span path that leaves its skill folder and names the form to write, a `rule://` reference
   with no rule file, and a section pointer (`#<anchor>`) that is not the GitHub anchor of a heading of its file. The
   tables of contents of 16 skill references now use the GitHub anchors.
+- `docks-kit sync`, `docks-kit --fast`, and `docks-kit --ultrafast` now wait for a held sync lock in the same way:
+  the wait (`DOCKS_KIT_SYNC_LOCK_WAIT_MS`) starts after the lock folder is ready, a change of the system time does not
+  make it longer, and a lock that is freed at the end of the wait is taken. Before, a sync counted the time to make
+  the lock folder, a system time set back made its wait longer, and `--fast` and `--ultrafast` reported a lock that
+  was freed at the end of the wait as held.
 
 ## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
 

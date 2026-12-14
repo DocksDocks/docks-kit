@@ -65,7 +65,13 @@ export class ScratchToolScript {
       () => {
         const created = this.#created;
         return "operand" in created
-          ? [{ id: SCRATCH_REMOVE_CALL, name: "scratch_remove", arguments: { paths: [created.operand] } }]
+          ? [
+              {
+                id: SCRATCH_REMOVE_CALL,
+                name: "scratch_remove",
+                arguments: { paths: [created.operand] },
+              },
+            ]
           : [];
       },
     ];

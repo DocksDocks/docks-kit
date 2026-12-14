@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { Cause, Console, Effect, FileSystem, Option, Result, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
-import { errorMessage } from "./errorText";
+import { errnoCode, errorMessage } from "./errorText";
 import { HostProcess, refusalAsResult, type ProcessResult, type ProcessStopFailed } from "./exec";
 import { nodeError, readTextKeepingBom } from "./fileText";
 import { ensureDirectory } from "./ompFileDeploy";
@@ -42,12 +42,6 @@ class TidyCheckFailed extends Schema.TaggedError<
 
 export type TidyFailure = TidyCheckFailed | ProcessStopFailed;
 
-function errorCode(cause: unknown): string | undefined {
-  return cause instanceof Error && "code" in cause && typeof cause.code === "string"
-    ? cause.code
-    : undefined;
-}
-
 interface TaggedFailure {
   readonly _tag: string;
   readonly message: string;
@@ -64,7 +58,7 @@ export function causeMessage(cause: Cause.Cause<TaggedFailure>): string {
 function checkFailed(path: string, error: PlatformError): TidyCheckFailed {
   const cause = nodeError(error);
   return new TidyCheckFailed({
-    message: `cannot check ${path}: ${errorCode(cause) ?? errorMessage(cause)}`,
+    message: `cannot check ${path}: ${errnoCode(cause) ?? errorMessage(cause)}`,
     cause,
   });
 }
@@ -124,7 +118,7 @@ export interface TidyHost {
 function isMissingCommand(result: ProcessResult): boolean {
   const error = result.error;
   if (error === undefined) return false;
-  return errorCode(error) === "ENOENT" || error.message.startsWith("command not found on PATH");
+  return errnoCode(error) === "ENOENT" || error.message.startsWith("command not found on PATH");
 }
 
 function runTool(
@@ -282,7 +276,7 @@ const readLinuxCwd = Effect.fnUntraced(function* (pid: number) {
   return yield* fs.readLink(`/proc/${pid}/cwd`).pipe(
     Effect.map((path): CwdProbe => ({ kind: "cwd", path })),
     Effect.catchTag("PlatformError", (error) => {
-      const code = errorCode(nodeError(error));
+      const code = errnoCode(nodeError(error));
       return Effect.succeed<CwdProbe>(
         code === "ENOENT" || code === "ESRCH" ? { kind: "exited" } : { kind: "unreadable" },
       );
@@ -700,7 +694,7 @@ const lstatIfPresent = Effect.fnUntraced(function* (
   const fs = yield* FileSystem.FileSystem;
   return yield* fs.lstat(path).pipe(
     Effect.catchTag("PlatformError", (error) => {
-      const code = errorCode(nodeError(error));
+      const code = errnoCode(nodeError(error));
       return code !== undefined && absent.includes(code)
         ? Effect.undefined
         : Effect.fail(checkFailed(path, error));
@@ -1136,7 +1130,7 @@ const appendLog = Effect.fnUntraced(function* (
   const size = yield* fs.stat(log).pipe(
     Effect.map((info) => info.size),
     Effect.catchTag("PlatformError", (error) =>
-      errorCode(nodeError(error)) === "ENOENT" ? Effect.undefined : Effect.fail(logFailed(error)),
+      errnoCode(nodeError(error)) === "ENOENT" ? Effect.undefined : Effect.fail(logFailed(error)),
     ),
   );
 
@@ -1251,7 +1245,7 @@ const applyActions = Effect.fnUntraced(function* (
         }),
       ).pipe(
         Effect.map((sent) => {
-          if (Result.isSuccess(sent) || errorCode(sent.failure.cause) === "ESRCH") {
+          if (Result.isSuccess(sent) || errnoCode(sent.failure.cause) === "ESRCH") {
             done("stopped", subject);
           } else {
             failed(subject, sent.failure.message);

@@ -74,7 +74,7 @@ jobs:
         run: |
           bun audit
           bun audit --cwd cli/sdk-check
-          bun run --parallel lint format:check check:types check:generated check:unused check:comments check:payload check:skill-dates
+          bun run --parallel lint format:check typecheck check:generated check:unused check:comments check:payload check:skill-dates
       # The SDK check package has its own lockfile, so it has its own cache,
       # keyed by that lockfile; the root cache key does not change with it.
       - name: Restore the SDK check cache
@@ -139,9 +139,6 @@ jobs:
 
       - name: Generated files are fresh
         run: bun run check:generated
-
-      - name: Typecheck
-        run: bun run typecheck
 
       # install.ps1 installs the CLI with `bun add -g` and runs the Bun shim
       # $BUN_INSTALL\bin\docks-kit.exe, which runs the bundle that bin names.

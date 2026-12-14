@@ -1,8 +1,11 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Clock, Effect, FileSystem, Schema, type Scope } from "effect";
 
-export const KIT_LOCK_POLL_MS = 50;
+import { errorMessage } from "./errorText";
+
+const KIT_LOCK_POLL_MS = 50;
 
 const SQLITE_BUSY = 5;
 
@@ -32,7 +35,7 @@ function tryBegin(connection: DatabaseSync): boolean {
   }
 }
 
-export function preparePrivateLockDirectory(path: string): void {
+function preparePrivateLockDirectory(path: string): void {
   const directory = dirname(path);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   chmodSync(directory, 0o700);
@@ -73,3 +76,70 @@ export function releaseKitLock(lock: KitLock): void {
     lock.connection.close();
   }
 }
+
+export class KitLockHeld extends Schema.TaggedError<
+  KitLockHeld,
+  { readonly brand: unique symbol }
+>()("KitLockHeld", {
+  path: Schema.String,
+  message: Schema.String,
+}) {}
+
+export class LockAcquireError extends Schema.TaggedError<
+  LockAcquireError,
+  { readonly brand: unique symbol }
+>()("LockAcquireError", {
+  path: Schema.String,
+  message: Schema.String,
+  cause: Schema.Defect(),
+}) {}
+
+export const lockFailure = (path: string) => (cause: unknown) =>
+  new LockAcquireError({
+    path,
+    message: `cannot take the lock ${path}: ${errorMessage(cause)}`,
+    cause,
+  });
+
+const NANOS_PER_MS = 1_000_000n;
+
+const prepareLockFolder = Effect.fnUntraced(function* (path: string, privateDirectory: boolean) {
+  if (privateDirectory) {
+    return yield* Effect.try({
+      try: () => preparePrivateLockDirectory(path),
+      catch: lockFailure(path),
+    });
+  }
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs
+    .makeDirectory(dirname(path), { recursive: true, mode: 0o700 })
+    .pipe(Effect.mapError((error) => lockFailure(path)(error.cause ?? error)));
+});
+
+export const scopedKitLock = (
+  path: string,
+  { waitMs, privateDirectory }: { readonly waitMs: number; readonly privateDirectory: boolean },
+): Effect.Effect<KitLock, KitLockHeld | LockAcquireError, FileSystem.FileSystem | Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.gen(function* () {
+      yield* prepareLockFolder(path, privateDirectory);
+      const deadline = (yield* Clock.monotonicTimeNanos) + BigInt(waitMs) * NANOS_PER_MS;
+      for (;;) {
+        const lock = yield* Effect.try({
+          try: () => tryAcquireKitLock(path, { privateDirectory: false }),
+          catch: lockFailure(path),
+        });
+        if (lock !== undefined) return lock;
+        const remaining = deadline - (yield* Clock.monotonicTimeNanos);
+        if (remaining <= 0n) {
+          return yield* new KitLockHeld({
+            path,
+            message: `another docks-kit sync holds ${path}; run sync again after it ends`,
+          });
+        }
+        const sleepMs = Math.min(KIT_LOCK_POLL_MS, Math.ceil(Number(remaining) / 1e6));
+        yield* Effect.interruptible(Effect.sleep(sleepMs));
+      }
+    }),
+    (lock) => Effect.sync(() => releaseKitLock(lock)),
+  );

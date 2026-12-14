@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 
-import { Context, Effect, Layer, Predicate } from "effect";
+import { Context, Effect, Layer } from "effect";
 
-import { FileError, SpawnError } from "../plan/types";
+import { errorMessage } from "../engine-native/errorText";
+import { type FileError, fileOperation } from "../fileOperation";
+import { SpawnError } from "../plan/types";
 
 const OUTPUT_BUFFER = 256 * 1024 * 1024;
 
@@ -25,21 +27,7 @@ export interface FolderEntry {
   readonly kind: EntryKind;
 }
 
-const errorCode = (error: unknown): string | undefined => {
-  const code = Predicate.hasProperty(error, "code") ? error.code : undefined;
-  return Predicate.isString(code) ? code : undefined;
-};
-
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 export const errorDetail = (error: FileError): string => error.code ?? error.message;
-
-const fileOperation = <A>(operation: () => A): Effect.Effect<A, FileError> =>
-  Effect.try({
-    try: operation,
-    catch: (error) => new FileError({ message: errorMessage(error), code: errorCode(error) }),
-  });
 
 const succeeds = (operation: () => unknown): boolean => {
   try {

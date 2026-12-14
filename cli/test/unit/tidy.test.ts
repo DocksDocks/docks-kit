@@ -841,12 +841,12 @@ describe("planTidy without a verified local Docker endpoint", () => {
  *     options: { readonly apply: boolean; readonly report: boolean },
  *     inputs: TidyInputs,
  *     host: TidyHost,
- *   ): Effect.Effect<void, ProcessStopFailed | PlatformError | TidyLockFailed, FileSystem>
+ *   ): Effect.Effect<void, ProcessStopFailed | PlatformError | LockAcquireError, FileSystem>
  *
  * `tidyCommand` resolves `--repo` into `inputs.repo` and then runs
  * `runTidy({ apply, report }, inputs, yield* defaultTidyHost)`. With `apply`,
- * `runTidy` takes `<kitCacheDir(inputs.home)>/tidy-lock.db` through one
- * `tryAcquireKitLock(path, { privateDirectory: true })` before `planTidy`, and
+ * `runTidy` takes `<kitCacheDir(inputs.home)>/tidy-lock.db` through
+ * `scopedKitLock` with no wait before `planTidy`, and
  * releases it after the apply. When another holder has the lock, it prints
  * only `another docks-kit tidy run holds <path>` and leaves
  * `process.exitCode` unset. A dry run takes no lock. Each line goes out

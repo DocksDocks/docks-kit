@@ -1,14 +1,13 @@
 import { resolve } from "node:path";
 
 import { Command, Flag } from "effect/cli";
-import { Console, Effect, type FileSystem, Option, Schema } from "effect";
+import { Console, Effect, type FileSystem, Option } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { bail } from "../engine";
-import { errorMessage } from "../engine-native/errorText";
 import type { ProcessStopFailed } from "../engine-native/exec";
 import { engineHome } from "../engine-native/home";
-import { releaseKitLock, tryAcquireKitLock } from "../engine-native/kitLock";
+import { scopedKitLock, type LockAcquireError } from "../engine-native/kitLock";
 import { scratchRoot, tidyApplyLockPath } from "../engine-native/scratch";
 import {
   actionSubject,
@@ -36,14 +35,6 @@ const report = Flag.Boolean("report").pipe(
   Flag.withDescription("Also list other disk and memory use (read-only)"),
   Flag.withDefault(false),
 );
-
-class TidyLockFailed extends Schema.TaggedError<
-  TidyLockFailed,
-  { readonly brand: unique symbol }
->()("TidyLockFailed", {
-  message: Schema.String,
-  cause: Schema.Defect(),
-}) {}
 
 export interface TidyOptions {
   readonly apply: boolean;
@@ -88,28 +79,19 @@ const planAndApplyUnderLock = Effect.fnUntraced(function* (
   host: TidyHost,
 ): Effect.fn.Return<
   TidyPlan | undefined,
-  ProcessStopFailed | PlatformError | TidyLockFailed,
+  ProcessStopFailed | PlatformError | LockAcquireError,
   FileSystem.FileSystem
 > {
   const path = tidyApplyLockPath(inputs.home);
   return yield* Effect.scoped(
     Effect.gen(function* () {
-      const lock = yield* Effect.acquireRelease(
-        Effect.try({
-          try: () => tryAcquireKitLock(path, { privateDirectory: true }),
-          catch: (cause) => new TidyLockFailed({ message: errorMessage(cause), cause }),
-        }),
-        (held) =>
-          Effect.sync(() => {
-            if (held !== undefined) releaseKitLock(held);
-          }),
-      );
-      if (lock === undefined) {
-        yield* Console.log(`another docks-kit tidy run holds ${path}`);
-        return undefined;
-      }
+      yield* scopedKitLock(path, { waitMs: 0, privateDirectory: true });
       return yield* planAndApply(true, inputs, host);
     }),
+  ).pipe(
+    Effect.catchTag("KitLockHeld", () =>
+      Effect.as(Console.log(`another docks-kit tidy run holds ${path}`), undefined),
+    ),
   );
 });
 
@@ -119,7 +101,7 @@ export const runTidy = Effect.fn("runTidy")(function* (
   host: TidyHost,
 ): Effect.fn.Return<
   void,
-  ProcessStopFailed | PlatformError | TidyLockFailed,
+  ProcessStopFailed | PlatformError | LockAcquireError,
   FileSystem.FileSystem
 > {
   const plan = options.apply

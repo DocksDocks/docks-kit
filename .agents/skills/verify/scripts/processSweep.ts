@@ -136,7 +136,12 @@ function settleBy<T>(work: Promise<T>, cutoff: () => number, late: T): Promise<T
 /** The fields of `/proc/<pid>/stat` after the command name, which can hold spaces and parentheses. */
 function statFields(text: string): string[] | undefined {
   const end = text.lastIndexOf(")");
-  return end < 0 ? undefined : text.slice(end + 1).trim().split(/\s+/);
+  return end < 0
+    ? undefined
+    : text
+        .slice(end + 1)
+        .trim()
+        .split(/\s+/);
 }
 
 /** The parent (field 4) and the start in clock ticks (field 22) of `/proc/<pid>/stat`, or the read failure. */
@@ -474,7 +479,10 @@ export interface BoundedRun {
 /** Runs one short subprocess as `runBounded` does and returns it at once, so a caller can stop it (`abort`). */
 export function startBounded(call: BoundedCall): BoundedRun {
   const aborted = Promise.withResolvers<number>();
-  return { settled: boundedRun(call, aborted.promise), abort: (deadline) => aborted.resolve(deadline) };
+  return {
+    settled: boundedRun(call, aborted.promise),
+    abort: (deadline) => aborted.resolve(deadline),
+  };
 }
 
 /**
@@ -549,10 +557,7 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
   });
   // After a stall of the event loop the timer and the close can be due together; the check phase runs after the
   // pending output and close events, so a call that ended in time is not judged late.
-  const timer = setTimeout(
-    () => setImmediate(() => ended.resolve("late")),
-    workEnd - Date.now(),
-  );
+  const timer = setTimeout(() => setImmediate(() => ended.resolve("late")), workEnd - Date.now());
   const settled = await ended.promise;
   clearTimeout(timer);
   // A close that the event loop delivers only after the end of the work is no proof in time.
@@ -576,7 +581,14 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
     };
   }
   if (end === "closed" && closed !== undefined) {
-    const exit = { ok: true, pid, code: closed.code, signal: closed.signal, stdout, stderr } as const;
+    const exit = {
+      ok: true,
+      pid,
+      code: closed.code,
+      signal: closed.signal,
+      stdout,
+      stderr,
+    } as const;
     if (call.stop === "none") return { ...exit, groupEmpty: false };
     if (await awaitGroupEmpty(pid, by)) return { ...exit, groupEmpty: true };
     release();
@@ -671,12 +683,7 @@ async function procUsers(pid: number, readFile: ProcReader): Promise<number[] | 
     .toString()
     .split("\n")
     .find((each) => each.startsWith("Uid:"));
-  return line
-    ?.slice("Uid:".length)
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map(Number);
+  return line?.slice("Uid:".length).trim().split(/\s+/).slice(0, 2).map(Number);
 }
 
 /** The members of a run that one scan found. */
@@ -752,7 +759,8 @@ async function scanWork(
   if (!listed.ok) return { failure: `ps ${listed.failure}` };
   if (listed.code !== 0)
     return {
-      failure: `ps failed: exit ${String(listed.code ?? listed.signal)} ${listed.stderr.trim()}`.trim(),
+      failure:
+        `ps failed: exit ${String(listed.code ?? listed.signal)} ${listed.stderr.trim()}`.trim(),
     };
   const lines = listed.stdout.split("\n").filter((line) => line.trim() !== "");
   // The list holds at least the `ps` process itself.
@@ -961,11 +969,11 @@ export function stopDecision(
  */
 export function stoppedUnitProblem(stopJson: string, stopped: string): string | undefined {
   const unit = parseJson(stopJson);
-  if (unit === undefined || !isObject(unit))
-    return `omp ps stop ${stopped} --json printed no unit`;
+  if (unit === undefined || !isObject(unit)) return `omp ps stop ${stopped} --json printed no unit`;
   const id = unit["id"];
   if (typeof id !== "string") return `omp ps stop ${stopped} --json reported no string unit id`;
-  if (id !== stopped) return `omp ps stop ${stopped} --json reported the unit ${id}, not ${stopped}`;
+  if (id !== stopped)
+    return `omp ps stop ${stopped} --json reported the unit ${id}, not ${stopped}`;
   const state = unit["state"];
   if (typeof state !== "string") return `omp ps stop ${stopped} --json reported no string state`;
   if (!ENDED_UNIT_STATES.includes(state))
@@ -1005,7 +1013,10 @@ export function stopProblem(
   }
   const listed = new Set(before.map((unit) => unit.id));
   for (const unit of after)
-    if (!listed.has(unit.id) && (ENDED_UNIT_STATES.includes(unit.state) || unit.state === "stopping"))
+    if (
+      !listed.has(unit.id) &&
+      (ENDED_UNIT_STATES.includes(unit.state) || unit.state === "stopping")
+    )
       return `after omp ps stop ${stopped}, the unit ${unit.id}, which the first listing did not name, is ${unit.state}`;
   return undefined;
 }

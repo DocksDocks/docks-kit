@@ -11,7 +11,8 @@ import { reviewPath } from "./repository";
 import type { ReviewKind } from "./reviews";
 import { roundGit, type InputFile } from "./roundGit";
 import { PlanFiles } from "./services";
-import { attempt, type FileError } from "./types";
+import type { FileError } from "../fileOperation";
+import { attempt } from "./types";
 
 const RECORD_VERSION = "review-inputs 1";
 

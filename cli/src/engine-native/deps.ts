@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { Effect } from "effect";
 
+import { bunRoot } from "./bun";
 import {
   capture,
   captureWithin,
@@ -123,13 +124,9 @@ const findBun = (exec: ProbeExecutor, host: HostOs): Effect.Effect<FoundBun | un
       return { command: "bun", path: onPath };
     }
     const home = yield* Effect.sync(() => engineHome());
-    const bunInstall = process.env["BUN_INSTALL"];
-    const bunRoot = bunInstall !== undefined && bunInstall !== "" ? bunInstall : p(home, ".bun");
+    const root = bunRoot(home, process.env);
     for (const entry of host.bunSearch) {
-      const found = yield* whichOf(
-        exec,
-        p(entry.base === "bunRoot" ? bunRoot : home, ...entry.rest),
-      );
+      const found = yield* whichOf(exec, p(entry.base === "bunRoot" ? root : home, ...entry.rest));
       if (found !== "" && isAbsolute(found)) return { command: found, path: found };
     }
     return undefined;

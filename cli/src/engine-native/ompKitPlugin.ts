@@ -3,7 +3,7 @@ import { Effect, FileSystem, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { KIT_VERSION } from "../kitVersion";
-import { payloadBytes, payloadPaths } from "../payload";
+import { payloadBytes, payloadDisplayPath, payloadPaths } from "../payload";
 import { replaceFile } from "./atomicWrite";
 import { failureText } from "./errorText";
 import { p } from "./exec";
@@ -96,7 +96,7 @@ export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
   }));
 
   if (ctx.dryRun) {
-    yield* echo(`[dry-run] sync embedded:${SOURCE_PREFIX} -> ${pluginDir}`);
+    yield* echo(`[dry-run] sync ${payloadDisplayPath(SOURCE_PREFIX)} -> ${pluginDir}`);
     return;
   }
 

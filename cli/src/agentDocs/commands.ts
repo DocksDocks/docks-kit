@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 
-import type { FileError, SpawnError } from "../plan/types";
+import type { FileError } from "../fileOperation";
+import type { SpawnError } from "../plan/types";
 import { type AgentRefusal, type AgentUnreadable, runAgentFirst } from "./agentFirstCheck";
 import { runPrTemplate } from "./prTemplate";
 import { writeStderr, writeStdout } from "./services";
