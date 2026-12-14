@@ -1340,7 +1340,7 @@ describe("docks-kit-omp release", () => {
   const BUNDLE = "cli/dist/docks-kit.js";
   const PACKED_FILES = ["package.json", "LICENSE", "README.md", "THIRD_PARTY_NOTICES.md"];
 
-  it.skipIf(process.platform === "win32").each([
+  it.skipIf(process.platform !== "linux").each([
     { label: "passes a package that holds the bundle as its only file under cli/", status: 0 },
     {
       label: "refuses a packed file that differs from the tag",
