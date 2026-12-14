@@ -177,10 +177,7 @@ the Grade table of the `plan-reviewer` skill and completes the pass only when no
 `blocking` finding stays open.
 
 A plan-only run stops after the pass, at planned. Report the issue and verdict.
-When the pass completed with open findings, the final report also holds the
-`Open findings` entry of `references/run-summary.md`: each finding with its
-rating and the follow-up issue URL, or `not filed (follow-up reuse)` as that
-entry says. Do not create a branch or pull request, or implement, without a new
+Do not create a branch or pull request, or implement, without a new
 instruction.
 
 Done when: `show <n>` reports `plan=pass`, and the contract's Plan pass finds
@@ -188,9 +185,7 @@ plan review done for verified and current review evidence. On a resume, the
 filing check of the contract's Follow-up issues runs before any write; when it
 stops, the run stops. For a gated plan (the contract's Disposition gate), plan
 review is done, also on a resume, only once the record comment of that round
-follows its pass response and, for Plan pass item 3 filed through a pending
-response, the receipt of its follow-up issue; a legacy response that holds its
-follow-up URL needs only the record. When plan review is otherwise done, post
+follows its pass response. When plan review is otherwise done, post
 the missing record comment of that round with `docks-kit plan record`, with no
 new response and no new filing.
 
@@ -336,9 +331,8 @@ from your response to that round before the dispatch. When the plan changed
 after its last plan pass by edits that need no plan-review round, give every
 reviewer of the round the plan diff `plan.diff` that `review-inputs` writes,
 from the export of the latest plan pass to the plan copy. State in each
-dispatch that the plan diff is required and whether its `plan diff sections:`
-line reads `exempt only: yes`; `round-comment` builds the plan diff again and
-posts nothing when it differs.
+dispatch that the plan diff is required; `round-comment` builds the plan diff
+again and posts nothing when it differs.
 
 Dispatch the three lens reviewers of a `panel` round in one message, so they
 run at the same time. In each dispatch message, name each changed path that is
@@ -425,7 +419,7 @@ round and applies Code pass to no older round. For a gated plan, code review is
 done
 only once the record comment of the landing round follows its pass response and,
 for Code pass item 4 filed through a pending response, the receipt of its
-follow-up issue; a legacy response that holds its follow-up URL needs only the
+follow-up issue; a pass response that holds its follow-up URL needs only the
 record. Before the gate, post a missing record comment of that round with
 `docks-kit plan record`, with no new response and no new filing.
 
@@ -459,7 +453,7 @@ write, report the header strip and changed lines.
 
 Done when: `archive <n> --pr <pr>` prints `plan #<n> finished (closed by <pr-url>)`
 (and for the last child, `archive <parent>` prints
-`plan #<parent> finished (all <k> children finished)`) and you reported Kept
+`plan #<parent> finished (<f> of <k> children finished)`) and you reported Kept
 resources, or the user chose `Leave pull request open` and you reported the
 open pull request and Kept resources.
 

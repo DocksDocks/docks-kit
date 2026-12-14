@@ -89,7 +89,7 @@ frontmatter, then these seven second-level sections in this order:
 | Goal | Outcome, scope, and `Mode: plan-and-implement` or `Mode: plan-only` |
 | Research | Repository facts, official sources, and decisions that support the work |
 | Steps | Ordered work with dependencies, effects, state, and completion evidence |
-| Acceptance | Commands and expected observable results for the whole goal |
+| Acceptance | Commands and expected observable results for the goal; for a parent, the one archive row |
 | Do not touch | Explicit exclusions |
 | Open questions | Unresolved decisions; put `Blocked: <reason>` first when blocked |
 | Verification Results | Commands run, results, and relevant limitations |
@@ -348,9 +348,10 @@ plan-review round (`delta` when offered, with a plan diff from the passed
 export), before the first code that depends on it, or before the next
 code-review round if sooner:
 
-- An edit to Goal or Do not touch, except one that only sets the Mode line,
-  adds the delegation line (Yolo runs) that a yolo invocation decides, or
-  removes the line of a child after a newer parent event (Authority events).
+- An edit to Goal or Do not touch, except one that only adds the delegation
+  line (Yolo runs) that a yolo invocation decides, sets the Mode line in a Goal
+  that holds one yolo or ultra-yolo delegation line, or removes the line of a
+  child after a newer parent event (Authority events).
 - A removed, reordered, or renamed step, changed text around the Steps table,
   an added step whose Effect is not `local`, and a changed step, unless its
   Effect stays `local` or the edit only adds a Files path.
@@ -730,9 +731,9 @@ Code pass decides that the pass files:
 2. Right before the issue, write its body to `<file>`: the plan issue as
    `<owner>/<repo>#<n>`, and each open finding with its round, its locator,
    and its rating. In the plan repository, run
-   `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <phase> --round <k> --title 'Follow-up review findings (#<n>, <phase> pass round <k>)' --body-file <file> --reviewed-blob <oid>`,
+   `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title 'Follow-up review findings (#<n>, code pass round <k>)' --body-file <file> --reviewed-blob -`,
    with the repository that Plan target verified, on the host of its issue
-   URL, `<phase>` `code`, `<k>` the round of the pass, and `<oid>` `-`. Exit 0
+   URL, and `<k>` the round of the pass. Exit 0
    prints the issue URL. Exit 1: it created nothing. Exit 3: an issue may
    exist. After any exit other than 0, never run it again: stop, report the
    plan and the exit, and leave the pending response for the filing check.
@@ -798,7 +799,7 @@ the in-session final report.
 
 ## Helper commands and output
 
-Run `docks-kit plan <command>`. Every run needs docks-kit 0.33.34 or later and
+Run `docks-kit plan <command>`. Every run needs docks-kit 0.39.0 or later and
 Git 2.45 or later. Before the first write of a run, run `docks-kit --version`
 and `git --version` once for all plans. When either is older, stop and name the
 tool to upgrade: docks-kit (`docks-kit update`) or Git. In the docks-kit
@@ -818,10 +819,10 @@ The header strip is `#<n> · <status> · <title> · <url>`.
 | `list [--status <s>] [--stale <days>]` | `<status>\t#<n>\t<title>` per plan. `--stale` reads open plans only and writes nothing; it lists a plan idle `<days>` or more, or with no known activity, and adds the tab-separated cells `idle <d>d` (newest trusted comment of the sole assignee), `idle unknown (<failure>)`, or `idle none (no trusted comment)`; `blocked <d>d` (newest `plan:blocked` label event), `blocked unknown (<why>)`, or `not blocked`; `reason <kind>: <what>; waits on <who>`, `reason legacy: <text>` with a `(<note>)` for a malformed structured line, or `reason absent` (the `Blocked:` line); `review <YYYY-MM-DD>` or `review none`; `assignee <logins>` or `assignee none`; `owner <name>` (an `Owner:` line of Open questions) or `owner none`, each of the three `unreadable` for a body that does not parse; `body edit <date> not counted` or `body edit none`. One `advice:` line per row follows |
 | `stats [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>] [--issue <n>]...` | Read only. `window:` and `coverage:` lines, `untrusted #<n>: <failure>: <message>` per plan that fails the timeline trust read, `cohort <kind> <version> <round-1 mode> <repo>: ...` per cohort, then `loop #<n> <kind>: <outcome>; ...; segments <k> + <k>...` per loop whose first round falls in the window. With `--issue`, `round #<n> <kind> <k> <mode>: ...` per round, with its signals |
 | `archive <n> --pr <pr>` | `plan #<n> finished (closed by <pr-url>)` (Archive) |
-| `archive <n>` | For a parent: `plan #<n> finished (all <k> children finished)` (Archive) |
+| `archive <n>` | For a parent: `plan #<n> finished (<f> of <k> children finished)` (Archive) |
 | `retire <n> --reason <t>` | `plan #<n> retired`; closes the plan as not planned |
 | `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>` |
-| `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase <plan\|code> --round <k> --title <t> --body-file <f> --reviewed-blob <oid\|->` | The URL of the new issue (Follow-up issues) |
+| `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title <t> --body-file <f> --reviewed-blob -` | The URL of the new issue (Follow-up issues) |
 | `follow-ups` | Read only. Per follow-up issue: `<url>\t<state>\tfrom #<n> <phase> round <k>\t` and `in #<m> names` or `in #<m> closes` per trusted open plan, or `no link found in the scanned scope`. Then `gap: <why>` per gap, or `gaps: none` |
 | `dispositions <n> --export <file> --head <sha> --export-blob <oid> --round <K> --list` or `... --results <file>` | The rows to run, or the result per row and ID; exit 0 only when no ID is open (Disposition gate) |
 | `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate, then `land-check: all gates hold; ...` (Merge without the question) |
@@ -829,6 +830,8 @@ The header strip is `#<n> · <status> · <title> · <url>`.
 | `review-inputs <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> [--head <sha> --base <sha> [--prev <sha>] --instructions <folder>]` | The inputs folder of the round, its paths, and the delta facts (review loop, Code-review rounds) |
 | `round-comment <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> --inputs <folder> --block <file>... [--response <file>] [--instructions <folder>]` | `round-comment: posted ... comment <id>` (exit 0), `round-comment: refused: <reason>` (exit 1, nothing posted), or `round-comment: unknown: ...` (exit 3: reconcile with the issue comments before any retry) |
 | `record <n> --repo <host>/<owner>/<repo> --phase <plan\|code> --round <k> [--file <record>] [--print]` | The record comment of the pass of round `<k>` of a gated plan (Disposition gate): `record: posted ...` (exit 0), `record: refused: <reason>` (exit 1, nothing posted), or `record: unknown: ...` (exit 3: reconcile with the comments before any retry) |
+| `base-blob <commit> <path>` | The blob ID of the regular file at `<path>` in `<commit>`, through symbolic links inside the tree; exit 1 when no such file exists, exit 2 on a failure |
+| `checkout-state <checkout>` | One line per tracked or untracked path of `<checkout>` with its state on disk: blob ID, link target, submodule head, `special`, or `missing`. Ignored files are not listed |
 
 Render a body only when the user names the plan and asks to see it. After a
 write, report the header strip and changed lines, not the full body.

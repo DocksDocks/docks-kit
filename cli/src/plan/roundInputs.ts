@@ -188,10 +188,10 @@ function planDiffLines(folder: string, planDiff: PlanDiff): Array<string> {
       ];
     case "patch": {
       const { pass, file, sections } = planDiff;
-      const names = sections.names.length === 0 ? "none" : sections.names.join(", ");
+      const names = sections.length === 0 ? "none" : sections.join(", ");
       return [
         `plan diff ${folder}/plan.diff (${file.lines} lines, from plan-review round ${pass.round} blob ${pass.blob})`,
-        `plan diff sections: ${names}; exempt only: ${sections.exemptOnly ? "yes" : "no"}`,
+        `plan diff sections: ${names}`,
       ];
     }
   }

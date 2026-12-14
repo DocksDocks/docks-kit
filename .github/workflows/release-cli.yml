@@ -95,6 +95,7 @@ jobs:
           build_inputs=(
             bun.lock
             cli/scripts/build-bundle.ts
+            cli/src/payloadSource.ts
             cli/scripts/build-talk.ts
             cli/scripts/release-build.sh
             cli/scripts/tarball-proof.sh

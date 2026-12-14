@@ -7,9 +7,10 @@
 // map keeps the text of the cli/src sources only: the text of each dependency
 // source is left out, so the release asset holds no copy of a dependency.
 
-import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { parseArgs } from "node:util";
+import { readPayloadFiles } from "../src/payloadSource";
 import {
   MissingLicenseError,
   packageOfInput,
@@ -37,27 +38,83 @@ const DEBUG_ID_LINE = /^\/\/# debugId=([0-9A-Fa-f]+)$/;
 const SOURCE_MAPPING_URL_LINE = /^\/\/# sourceMappingURL=/m;
 const STRAY_OUTPUT = /\.js(\.map)?$/;
 
-// `--outfile` with a source map writes next to the entry in cli/src, so the
-// build names its output through `--outdir` and `--entry-naming`.
-const BUILD_ARGS: ReadonlyArray<string> = [
-  "build",
-  "cli/src/main.ts",
-  "--target=bun",
-  "--minify-whitespace",
-  "--minify-syntax",
-  "--sourcemap=external",
-  "--outdir",
-  "cli/dist",
-  "--entry-naming",
-  "docks-kit.js",
-  "--banner",
-  BUNDLE_BANNER,
-];
+const CLI_ENTRY = join(REPO_DIR, "cli", "src", "main.ts");
+const PAYLOAD_SOURCE_PATH = "cli/src/payloadSource.ts";
+const PAYLOAD_SOURCE_FILE = new RegExp(
+  `[\\\\/]${PAYLOAD_SOURCE_PATH.replaceAll(".", "\\.").replaceAll("/", "[\\\\/]")}$`,
+);
+
+interface CliBuild {
+  readonly config: Bun.BuildConfig;
+  readonly payloadModule: string;
+}
+
+/** A bundle of the CLI that holds the `SoT/` payload, so it reads no `SoT/` at run time. */
+function cliBuild(): CliBuild {
+  const payloadModule = `export const payloadFiles = () => new Map(${JSON.stringify([...readPayloadFiles(REPO_DIR)])});\n`;
+  const embedPayload: Bun.BunPlugin = {
+    name: "embedded-payload",
+    setup(builder) {
+      builder.onLoad({ filter: PAYLOAD_SOURCE_FILE }, () => ({
+        contents: payloadModule,
+        loader: "js",
+      }));
+    },
+  };
+  return {
+    config: {
+      entrypoints: [CLI_ENTRY],
+      target: "bun",
+      sourcemap: "external",
+      plugins: [embedPayload],
+    },
+    payloadModule,
+  };
+}
+
+async function build(config: Bun.BuildConfig): Promise<Bun.BuildOutput> {
+  const result = await Bun.build({ ...config, throw: false });
+  if (result.success) return result;
+  for (const log of result.logs) console.error(`[build-bundle] ${String(log)}`);
+  process.exit(1);
+}
+
+function requireEmbeddedPayload(
+  bundlePath: string,
+  map: SourceMapSources,
+  mapDir: string,
+  payloadModule: string,
+): void {
+  const problem = embeddedPayloadProblem(map, mapDir, REPO_DIR, payloadModule);
+  if (problem === undefined) return;
+  console.error(`[build-bundle] ${bundlePath}: ${problem}`);
+  process.exit(1);
+}
 
 /** The parts of a source map that the build edits; the other fields are kept as they are. */
 interface SourceMapSources {
   readonly sources: ReadonlyArray<string>;
   sourcesContent?: Array<string | null>;
+}
+
+/** Why the map in `mapDir` lacks `payloadModule` as the payload source of `root`. */
+export function embeddedPayloadProblem(
+  map: SourceMapSources,
+  mapDir: string,
+  root: string,
+  payloadModule: string,
+): string | undefined {
+  const payloadSource = join(root, ...PAYLOAD_SOURCE_PATH.split("/"));
+  const contents = map.sources.flatMap((source, index) =>
+    resolve(mapDir, source) === payloadSource ? [map.sourcesContent?.[index]] : [],
+  );
+  if (contents.length !== 1) {
+    return `the source map lists ${contents.length} sources ${PAYLOAD_SOURCE_PATH}, not 1`;
+  }
+  if (contents[0] !== payloadModule) {
+    return `the bundle holds the disk reader ${PAYLOAD_SOURCE_PATH}, not the embedded SoT/ payload: the embedded-payload plugin of cli/scripts/build-bundle.ts did not replace that module`;
+  }
+  return undefined;
 }
 
 /** Set the `sourcesContent` entry of each dependency source to null; give the count of those sources. */
@@ -165,14 +222,32 @@ export function bundleProblems(bundle: string): ReadonlyArray<string> {
   return problems;
 }
 
-function main(): void {
-  const build = spawnSync(process.execPath, BUILD_ARGS, { cwd: REPO_DIR, stdio: "inherit" });
-  if (build.error !== undefined || build.status !== 0) {
-    console.error(
-      `[build-bundle] bun ${BUILD_ARGS.join(" ")} failed: ${build.error?.message ?? `exit ${build.status ?? build.signal}`}`,
-    );
-    process.exit(1);
+async function main(): Promise<void> {
+  const testEntry = parseArgs({ options: { "test-entry": { type: "string" } } }).values[
+    "test-entry"
+  ];
+  if (testEntry !== undefined) {
+    const test = cliBuild();
+    const outputs = (await build(test.config)).outputs;
+    const mapOutput = outputs.find((output) => output.kind === "sourcemap");
+    const entryOutput = outputs.find((output) => output.kind === "entry-point");
+    if (mapOutput === undefined || entryOutput === undefined) {
+      console.error("[build-bundle] the test build gave no entry point or no source map");
+      process.exit(1);
+    }
+    const map = JSON.parse(await mapOutput.text()) as SourceMapSources;
+    requireEmbeddedPayload(testEntry, map, process.cwd(), test.payloadModule);
+    await Bun.write(resolve(testEntry), entryOutput);
+    return;
   }
+  const release = cliBuild();
+  await build({
+    ...release.config,
+    outdir: dirname(join(REPO_DIR, BUNDLE_PATH)),
+    naming: { entry: basename(BUNDLE_PATH) },
+    minify: { whitespace: true, syntax: true },
+    banner: BUNDLE_BANNER,
+  });
 
   const bundle = readFileSync(join(REPO_DIR, BUNDLE_PATH), "utf8");
   const problems = [
@@ -192,6 +267,8 @@ function main(): void {
   // Bun has no option that leaves dependency source text out of a map, so the build edits the map it wrote.
   const mapPath = join(REPO_DIR, `${BUNDLE_PATH}.map`);
   const map = JSON.parse(readFileSync(mapPath, "utf8")) as SourceMapSources;
+  requireEmbeddedPayload(BUNDLE_PATH, map, dirname(mapPath), release.payloadModule);
+  console.log(`[build-bundle] ${BUNDLE_PATH}: the embedded SoT/ payload`);
   const leftOut = leaveOutDependencySources(map);
   writeFileSync(mapPath, JSON.stringify(map));
   console.log(`[build-bundle] source map: dependency sources left out (${leftOut})`);
@@ -203,4 +280,4 @@ function main(): void {
   console.log(`[build-bundle] ${NOTICE_FILE}: the license of each bundled package`);
 }
 
-if (import.meta.main) main();
+if (import.meta.main) await main();

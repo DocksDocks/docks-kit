@@ -44,16 +44,6 @@ export const storedBlob = Effect.fn("plan.planPass.storedBlob")(function* (
 });
 
 const STATUS_ONLY = "Steps (Status cells only)";
-const EXEMPT: ReadonlySet<string> = new Set([
-  "Verification Results",
-  "Open questions",
-  STATUS_ONLY,
-]);
-
-interface PlanDiffSections {
-  readonly names: ReadonlyArray<string>;
-  readonly exemptOnly: boolean;
-}
 
 const PREAMBLE = "text before the first heading";
 
@@ -64,10 +54,7 @@ const planDiffSections = Effect.fn("plan.planPass.planDiffSections")(function* (
   const read = yield* Effect.result(
     attempt(() => [parseRawPlan(before), parseRawPlan(after)] as const),
   );
-  if (read._tag === "Failure") {
-    const unreadable: PlanDiffSections = { names: ["unreadable"], exemptOnly: false };
-    return unreadable;
-  }
+  if (read._tag === "Failure") return ["unreadable"];
   const [old, now] = read.success;
   const changed = [...new Set([...old.sections.keys(), ...now.sections.keys()])].flatMap((name) => {
     if (old.sections.get(name) === now.sections.get(name)) return [];
@@ -75,12 +62,7 @@ const planDiffSections = Effect.fn("plan.planPass.planDiffSections")(function* (
       ? [STATUS_ONLY]
       : [name];
   });
-  const names = rawPreamble(before) === rawPreamble(after) ? changed : [PREAMBLE, ...changed];
-  const sections: PlanDiffSections = {
-    names,
-    exemptOnly: names.length > 0 && names.every((name) => EXEMPT.has(name)),
-  };
-  return sections;
+  return rawPreamble(before) === rawPreamble(after) ? changed : [PREAMBLE, ...changed];
 });
 
 export const planPassLine = (pass: PlanPass | undefined): string =>
@@ -101,7 +83,7 @@ export type PlanDiff =
       readonly kind: "patch";
       readonly pass: PlanPass;
       readonly file: InputFile & { readonly lines: number };
-      readonly sections: PlanDiffSections;
+      readonly sections: ReadonlyArray<string>;
     };
 
 export const codePlanDiff = Effect.fn("plan.planPass.codePlanDiff")(function* (

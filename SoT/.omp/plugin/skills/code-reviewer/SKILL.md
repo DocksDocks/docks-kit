@@ -167,9 +167,10 @@ is missing or unreadable. In a `panel` round, only the `spec-and-tests` lens
 reports its `Spec` findings; in a `full` or `delta` round, you do. Check each
 edit in it against the edits after a plan pass that need a plan-review round
 (plan contract, Phases and review comments). Such an edit is a `Spec` finding,
-because it got no round: for example a Goal change other than the Mode line or
-the delegation line, a changed Do not touch, a removed or reordered step, an
-added or changed step whose Effect is not `local`, or a changed finding list.
+because it got no round: for example a Goal change other than the delegation
+line and the Mode line beside it, a changed Do not touch, a removed or
+reordered step, an added or changed step whose Effect is not `local`, or a
+changed finding list.
 Each other edit is part of the plan that the diff must deliver. It is a `Spec`
 finding when it removes or weakens the work or the proof of a Goal outcome, or
 when it contradicts a decision that Research records.
