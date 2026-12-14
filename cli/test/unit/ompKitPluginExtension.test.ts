@@ -797,10 +797,15 @@ describe("reminders", () => {
 
   it("keeps the non-production target names only in the rule, the global guidance, and the remote hint", () => {
     const [rule] = NON_PRODUCTION_LISTS;
-    const longestName = nonProductionNames(rule.file, rule.sentence)
-      .split(/, (?:or )?/)
-      .reduce((longest, name) => (name.length > longest.length ? name : longest));
-    const copy = new RegExp(`\\b${longestName}\\b`);
+    const names = nonProductionNames(rule.file, rule.sentence).split(/, (?:or )?/);
+    const longestName = names.reduce((longest, name) =>
+      name.length > longest.length ? name : longest,
+    );
+    const anyName = `\`?\\b(?:${names.join("|")})\\b\`?`;
+    const copy = new RegExp(
+      `\\b${longestName}\\b|${anyName}(?:,| or| and|, or|, and) ${anyName}`,
+      "i",
+    );
     const holders = readdirSync(SOT_DIR, { recursive: true, encoding: "utf8" })
       .filter((entry) => statSync(join(SOT_DIR, entry)).isFile())
       .filter((entry) => copy.test(readFileSync(join(SOT_DIR, entry), "utf8")))

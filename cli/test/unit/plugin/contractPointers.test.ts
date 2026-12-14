@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -19,7 +19,7 @@ const READERS = [
   join(SKILLS, "ultra-yolo", "SKILL.md"),
   RUNS,
 ];
-const RUNS_POINTER = /([A-Z][\w-]*(?: [a-z][\w-]*)*)(?: \(| in )`[^`]*runs\.md`/g;
+const RUNS_POINTER = /([A-Z][\w-]*(?: [a-z][\w-]*)*)(?: \(| in )`([^`]*runs\.md)`/g;
 const ITEM_SUFFIX = /,? items? \d+(?: (?:and|to) \d+)?$/;
 
 const flat = (text: string): string => text.replace(/\s+/g, " ");
@@ -92,10 +92,13 @@ describe("plan contract pointers", () => {
           ),
         )
         .map((name) => `${file}: ${name} without \`../../ultra-yolo/references/runs.md\``);
-      const dangling = [...text.matchAll(RUNS_POINTER)]
-        .map(([, name]) => name ?? "")
-        .filter((name) => !runsHeadings.includes(name))
-        .map((name) => `${file}: ${name} is no heading of runs.md`);
+      const dangling = [...text.matchAll(RUNS_POINTER)].flatMap(([, name = "", target = ""]) => {
+        const resolved = join(CONTRACT_REFERENCES, target);
+        if (!existsSync(resolved)) return [`${file}: ${target} does not exist`];
+        return headingsOf(readFileSync(resolved, "utf8")).includes(name)
+          ? []
+          : [`${file}: ${name} is no heading of ${target}`];
+      });
       return [...bare, ...dangling];
     });
     expect(

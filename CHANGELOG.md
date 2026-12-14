@@ -8,7 +8,8 @@
   of the plan contract, and points to the grant check of the contract.
 - The omp configuration no longer ships the hidden model role `switch_fable`, which nothing read. `docks-kit sync`
   removes its `modelRoles`, `modelTags`, and `retry.fallbackChains` entries from the deployed `config.yml` while they
-  hold a value that the kit shipped. The `fable` role stays.
+  hold a value that the kit shipped. When you chose another model for the role, it keeps all three. The `fable` role
+  stays.
 - `docks-kit plan list` reads the plans and their bodies in one paged pass. It no longer reads the open plans a
   second time, so it no longer refuses with `the plan list changed while list read it`.
 - `DOCKS_KIT_ENGINE` no longer has an effect. With `DOCKS_KIT_ENGINE=bash`, `docks-kit sync` and `docks-kit toolchain`
