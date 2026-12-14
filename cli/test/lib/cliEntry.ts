@@ -126,7 +126,7 @@ const entries = new Map<string, string>();
 
 /**
  * The bundle of `source`, built at most once per process. The environment
- * names the CLI bundle of the unit run, or the CLI source: then all run as source.
+ * names the unit run's CLI bundle, or the CLI source: then all run as source.
  */
 export function testEntry(source: string): string {
   const known = entries.get(source);
