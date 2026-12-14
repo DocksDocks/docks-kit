@@ -5,8 +5,8 @@ session lists the other live sessions, sends them messages, asks a question
 and waits for the reply, and answers the asks of other sessions. This
 document gives the model of the tool and of the delivery of a message, the
 reasons for its rules, and the known limits. The transport is in
-`cli/docs/talk-transport.md`. The `/talk` command, the views, the message
-cards, and handover are in `cli/docs/talk-ui.md`.
+`cli/talk/docs/talk-transport.md`. The `/talk` command, the views, the message
+cards, and handover are in `cli/talk/docs/talk-ui.md`.
 
 ## Contents
 
@@ -172,7 +172,7 @@ sender. So a session can only cancel or read the messages that it sent.
 ## Handover
 
 The `handover` action starts the handover flow of `/talk` (see
-`cli/docs/talk-ui.md`, "Handover") and waits until the flow ends. The user
+`cli/talk/docs/talk-ui.md`, "Handover") and waits until the flow ends. The user
 reviews the summary and types the confirm code, so the agent cannot send a
 handover alone.
 

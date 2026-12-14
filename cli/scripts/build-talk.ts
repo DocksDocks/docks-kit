@@ -80,9 +80,10 @@ export class MissingLicenseError extends Error {
   constructor(
     readonly packageName: string,
     readonly packageDir: string,
+    readonly output: string,
   ) {
     super(
-      `package ${packageName} adds code to ${TALK_FILE} but has none of ${LICENSE_FILES.join(", ")} in ${packageDir}`,
+      `package ${packageName} adds code to ${output} but has none of ${LICENSE_FILES.join(", ")} in ${packageDir}`,
     );
   }
 }
@@ -470,7 +471,7 @@ export function contributingPackages(
   );
 }
 
-function readPackageLicense({ name, dir }: ContributingPackage): string {
+export function readPackageLicense({ name, dir }: ContributingPackage, output: string): string {
   for (const file of LICENSE_FILES) {
     try {
       return readFileSync(join(dir, file), "utf8");
@@ -478,7 +479,7 @@ function readPackageLicense({ name, dir }: ContributingPackage): string {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
-  throw new MissingLicenseError(name, dir);
+  throw new MissingLicenseError(name, dir, output);
 }
 
 function portedLicenses(): ReadonlyArray<LicenseSection> {
@@ -535,7 +536,10 @@ export async function buildTalk({
   const packages = contributingPackages(outputs[0]?.inputs ?? {}, process.cwd());
   const banner = licenseBanner([
     ...portedLicenses(),
-    ...packages.map((found) => ({ source: found.name, text: readPackageLicense(found) })),
+    ...packages.map((found) => ({
+      source: found.name,
+      text: readPackageLicense(found, TALK_FILE),
+    })),
   ]);
   const bundle = `${GENERATED_HEADER}\n${banner}${code}`;
   mkdirSync(outDir, { recursive: true });

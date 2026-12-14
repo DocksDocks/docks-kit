@@ -26,9 +26,26 @@ export const SDK = "@oh-my-pi/pi-coding-agent";
 /** The packages of the SDK release that `tool-schemas.ts` imports directly. */
 export const SDK_COMPANIONS = ["@oh-my-pi/omptype", "@oh-my-pi/pi-ai"] as const;
 const SNAPSHOT = "cli/sdk-check/hygiene-tools.json";
+const SDK_SCOPE = "@oh-my-pi";
 
 // The fields of a JSON value; `Object` gives no fields for a missing section.
 const fields = (value: unknown): Readonly<Record<string, unknown>> => Object(value);
+
+export function sdkDeclarations(
+  manifest: unknown,
+  sections: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const manifestFields = fields(manifest);
+  return sections.flatMap((section) =>
+    Object.entries(fields(manifestFields[section])).flatMap(([name, range]) => {
+      if (name.startsWith(`${SDK_SCOPE}/`)) return [`${section} names ${name}`];
+      if (String(range).startsWith(`npm:${SDK_SCOPE}/`)) {
+        return [`${section} aliases ${name} to ${String(range)}`];
+      }
+      return [];
+    }),
+  );
+}
 
 /**
  * Each companion package that the check package does not declare at the exact version that the

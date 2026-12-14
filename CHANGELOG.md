@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Changed
+
+- The `docks-kit` npm package holds only the bundle `cli/dist/docks-kit.js`, `README.md`, `LICENSE`, and
+  `THIRD_PARTY_NOTICES.md`. It no longer ships the TypeScript source, the `cli/docs` files, the checkout launchers, or
+  `AGENTS.md`, and it declares no dependency: `bun add -g docks-kit` installs one package. The bundle already holds
+  the code of `effect`, `@effect/platform-bun`, `@effect/platform-node-shared`, `yaml`, and `@babel/parser`, and
+  `THIRD_PARTY_NOTICES.md` now gives the license of each one. `docks-kit docs <topic>` prints each topic from the
+  bundle as before. The `install` topic no longer has the section about a broken global install with a nested
+  `effect` copy: the package installs no `effect` copy now.
+
 ## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
 
 ### Added

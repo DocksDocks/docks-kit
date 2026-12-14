@@ -5,7 +5,7 @@ shortcut `alt+t`, views to list sessions, write a message, and confirm its
 destination, a card for each talk message, and handover. This document gives
 their design, the reasons for their rules, and the known limits. The `talk`
 tool, the delivery of a message, and the results are in
-`cli/docs/talk-tool.md`. The transport is in `cli/docs/talk-transport.md`.
+`cli/talk/docs/talk-tool.md`. The transport is in `cli/talk/docs/talk-transport.md`.
 
 ## Contents
 
@@ -38,7 +38,7 @@ with the word `handover` gets a message from the list, or by its session id
 or a session id prefix.
 
 A target resolves with the rules of the tool field `to` (see
-`cli/docs/talk-tool.md`, "Targets"). It resolves to exactly one registration
+`cli/talk/docs/talk-tool.md`, "Targets"). It resolves to exactly one registration
 pair before a view opens or a side turn starts.
 
 ### Completion
@@ -260,7 +260,7 @@ ones above. The differences:
 - `escape` in the confirm view returns to the review with the text kept, and
   the tool call still waits.
 
-`cli/docs/talk-tool.md`, "Handover", gives the tool result.
+`cli/talk/docs/talk-tool.md`, "Handover", gives the tool result.
 
 ### Privacy
 

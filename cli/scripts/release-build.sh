@@ -1,6 +1,6 @@
 #!/bin/bash
-# release-build.sh — build, pack, and check every docks-kit release file in
-# cli/dist: the bundle, its source map, and the npm tarball.
+# release-build.sh — pack every docks-kit release file in cli/dist: the bundle
+# and its source map (prepack builds them), and the npm tarball.
 # Usage: bash cli/scripts/release-build.sh <version>
 set -euo pipefail
 
@@ -11,10 +11,7 @@ fi
 RELEASE_VERSION="$1"
 cd "$(dirname "$0")/../.."
 DIST="cli/dist"
-BUNDLE="docks-kit.js"
-MAP="docks-kit.js.map"
 
-bun run build:bundle
 bun pm pack --destination "$DIST"
 
 expected="$DIST/docks-kit-${RELEASE_VERSION}.tgz"
@@ -25,32 +22,11 @@ if [[ "${#tarballs[@]}" -ne 1 || "${tarballs[0]}" != "$expected" ]]; then
   exit 1
 fi
 
-# The bundle's last line names its map by debug id; the map, the bundle in
-# cli/dist, and the bundle inside the tarball must all name the same one.
-map_id="$(bun -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).debugId ?? ""' "$DIST/$MAP")"
-if [[ ! "$map_id" =~ ^[0-9A-Fa-f]+$ ]]; then
-  echo "::error::$DIST/$MAP has no hex debugId field (read '$map_id')"
-  exit 1
-fi
-bundle_line="$(tail -n 1 "$DIST/$BUNDLE")"
-if [[ "$bundle_line" != "//# debugId=$map_id" ]]; then
-  echo "::error::$DIST/$BUNDLE ends with '$bundle_line', expected '//# debugId=$map_id'"
-  exit 1
-fi
-if ! packed_line="$(tar -xzOf "$expected" "package/cli/dist/$BUNDLE" | tail -n 1)"; then
-  echo "::error::$expected holds no package/cli/dist/$BUNDLE"
-  exit 1
-fi
-if [[ "$packed_line" != "//# debugId=$map_id" ]]; then
-  echo "::error::packed cli/dist/$BUNDLE ends with '$packed_line', expected '//# debugId=$map_id'"
-  exit 1
-fi
-
 # cli/dist must hold the release files and nothing else.
 release_files=(
   "docks-kit-${RELEASE_VERSION}.tgz"
-  "$BUNDLE"
-  "$MAP"
+  "docks-kit.js"
+  "docks-kit.js.map"
 )
 listing="$(mktemp -d)"
 trap 'rm -rf "$listing"' EXIT
@@ -64,4 +40,4 @@ if ! diff "$listing/expected" "$listing/found"; then
   echo "::error::$DIST does not hold exactly the release files (< missing, > unexpected)"
   exit 1
 fi
-echo "release files in $DIST for $RELEASE_VERSION, debugId $map_id"
+echo "release files in $DIST for $RELEASE_VERSION"

@@ -4,8 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import config from "../../../src/skills/config.json" with { type: "json" };
 import { checkExtensions } from "../../../scripts/pluginContent/extensions.ts";
-import { sdkDeclarations } from "../../../scripts/package-smoke.ts";
-import { SDK, SDK_COMPANIONS } from "../../../scripts/sdk-check.ts";
+import { SDK, SDK_COMPANIONS, sdkDeclarations } from "../../../scripts/sdk-check.ts";
 
 /**
  * The docks extension load check (`gateExtensions` of `scripts/ci.mjs`), ported
