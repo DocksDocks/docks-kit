@@ -49,7 +49,7 @@ function isUpstream(dir: string): boolean {
   if (start === -1) return false;
   const end = lines.indexOf("---", start + 1);
   if (end === -1) return false;
-  return lines.slice(start + 1, end).some((line) => /^upstream:/.test(line));
+  return lines.slice(start + 1, end).some((line) => line.startsWith("upstream:"));
 }
 
 /**
@@ -143,7 +143,7 @@ function withHash(content: string, hash: string, today: string): Edited {
   const updated = `updated: "${today}"`;
   const contentHash = `content_hash: "${hash}"`;
   const start = lines.findIndex(
-    (line, index) => index > 0 && index < close && /^metadata:/.test(line),
+    (line, index) => index > 0 && index < close && line.startsWith("metadata:"),
   );
   if (start === -1) {
     const block = ["metadata:", `  ${updated}`, `  ${contentHash}`];

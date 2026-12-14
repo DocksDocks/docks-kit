@@ -159,7 +159,7 @@ function readDescription(file: string): string | null {
   const end = lines.findIndex((line, index) => index > 0 && line === "---");
   if (end === -1) return null;
   const frontmatter = lines.slice(1, end);
-  const start = frontmatter.findIndex((line) => /^description:/.test(line));
+  const start = frontmatter.findIndex((line) => line.startsWith("description:"));
   if (start === -1) return null;
   let raw = frontmatter[start]!.replace(/^description:\s*/, "");
   for (const line of frontmatter.slice(start + 1)) {

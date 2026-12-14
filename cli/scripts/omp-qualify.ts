@@ -2232,7 +2232,7 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
       activeOutcome ?? invalid("the check did not end after the interruption"),
     );
   problems.push(...(await releaseFolders([...shutdown.folders], [runId])));
-  await Promise.allSettled([...shutdown.pending]);
+  await Promise.allSettled(shutdown.pending);
   if (problems.length > 0)
     console.error(`${problems.length} cleanup problem(s); a --report file keeps the details`);
   if (parsed.report !== undefined)

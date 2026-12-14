@@ -94,41 +94,41 @@ const MKTEMP_LONG_OPTIONS: ReadonlyArray<string> = [
 ];
 const CONTAINER_ID = /^[0-9a-f]{64}$/;
 const SAFE_WORD = /^[A-Za-z0-9_/.:@%+=,-]+$/;
-const RESERVED_WORDS: Record<string, true> = {
-  "{": true,
-  "}": true,
-  "!": true,
-  if: true,
-  then: true,
-  else: true,
-  elif: true,
-  do: true,
-  while: true,
-  until: true,
-  time: true,
-};
+const RESERVED_WORDS: ReadonlySet<string> = new Set([
+  "{",
+  "}",
+  "!",
+  "if",
+  "then",
+  "else",
+  "elif",
+  "do",
+  "while",
+  "until",
+  "time",
+]);
 /**
  * Reserved words of a conditional, a loop, or a function body, where a
  * command may run once, many times, or never. The list holds the closing
  * words too, because a segment can start with one of them.
  */
-const COMPOUND_WORDS: Record<string, true> = {
-  if: true,
-  then: true,
-  else: true,
-  elif: true,
-  fi: true,
-  for: true,
-  select: true,
-  while: true,
-  until: true,
-  do: true,
-  done: true,
-  case: true,
-  esac: true,
-  function: true,
-  coproc: true,
-};
+const COMPOUND_WORDS: ReadonlySet<string> = new Set([
+  "if",
+  "then",
+  "else",
+  "elif",
+  "fi",
+  "for",
+  "select",
+  "while",
+  "until",
+  "do",
+  "done",
+  "case",
+  "esac",
+  "function",
+  "coproc",
+]);
 /** A shell function name, as in `name()` or `name ()`. */
 const FUNCTION_NAME = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 
@@ -781,8 +781,8 @@ function setupStateKnown(separators: ReadonlySet<Separator>, skipsCommands: bool
  */
 function changesControlFlow(words: ReadonlyArray<string>): boolean {
   for (const word of words) {
-    if (word === "!" || COMPOUND_WORDS[word] === true) return true;
-    if (RESERVED_WORDS[word] !== true) return false;
+    if (word === "!" || COMPOUND_WORDS.has(word)) return true;
+    if (!RESERVED_WORDS.has(word)) return false;
   }
   return false;
 }
@@ -793,7 +793,7 @@ function changesControlFlow(words: ReadonlyArray<string>): boolean {
  */
 function definesFunction(words: ReadonlyArray<string>): boolean {
   const name = words.length === 1 ? words[0] : undefined;
-  return name !== undefined && RESERVED_WORDS[name] !== true && FUNCTION_NAME.test(name);
+  return name !== undefined && !RESERVED_WORDS.has(name) && FUNCTION_NAME.test(name);
 }
 
 /**
@@ -821,7 +821,7 @@ function commandWords(segmentWords: ReadonlyArray<string>): {
   }
   const assignments: Array<string> = [];
   let start = 0;
-  while (RESERVED_WORDS[result[start] ?? ""] === true) start++;
+  while (RESERVED_WORDS.has(result[start] ?? "")) start++;
   while (ASSIGNMENT.test(result[start] ?? "")) assignments.push(result[start++] ?? "");
   if (start === result.length) return { assignments, words: [], assignsShell: true };
   // A command under sudo runs as another user, in an environment and a

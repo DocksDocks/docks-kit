@@ -120,7 +120,7 @@ function writeToStream(
   const settled = (error?: Error | null): void => {
     state.pending -= 1;
     if (error !== undefined && error !== null) recordStreamError(state, error);
-    if (state.pending === 0) for (const idle of [...state.idle]) idle();
+    if (state.pending === 0) for (const idle of Array.from(state.idle)) idle();
   };
   try {
     stream.write(chunk, settled);

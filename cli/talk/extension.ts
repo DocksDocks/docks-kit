@@ -370,7 +370,7 @@ const createProcess = ({ makeTransport, clock, report }: ProcessOptions): TalkPr
   // every error.
   const sweep = setInterval(() => {
     try {
-      for (const owner of [...owners.values()]) {
+      for (const owner of Array.from(owners.values())) {
         if (holds(owner.isActive)) continue;
         end(owner);
         transport.withdraw(owner.registration).catch(report);

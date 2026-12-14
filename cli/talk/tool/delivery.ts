@@ -277,7 +277,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     cancelTick?.();
     cancelTick = undefined;
     cursor = undefined;
-    for (const drained of [...drainWaiters]) drained();
+    for (const drained of Array.from(drainWaiters)) drained();
   };
 
   /**
@@ -301,14 +301,14 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       }
       read.offset = entries.length;
       const now = clock.elapsed();
-      for (const watch of [...watches.values()]) {
+      for (const watch of Array.from(watches.values())) {
         if (sessionId !== watch.sessionId) endWatch(watch, "not-live");
         else if (found.has(watch)) endWatch(watch, "delivered");
         else if (now >= watch.deadline) endWatch(watch, "unknown");
       }
     } catch {
       cursor = undefined;
-      for (const watch of [...watches.values()]) endWatch(watch, "unknown");
+      for (const watch of Array.from(watches.values())) endWatch(watch, "unknown");
     }
   };
 

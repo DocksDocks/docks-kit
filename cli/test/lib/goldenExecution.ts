@@ -166,7 +166,7 @@ function runEnv(
     BUN_RUNTIME_TRANSPILER_CACHE_PATH,
     // env is constructed from scratch (no process.env spread), so engine
     // globals like DRY_RUN can never leak in from the invoking shell.
-    ...(opts.env ?? {}),
+    ...opts.env,
   };
 }
 

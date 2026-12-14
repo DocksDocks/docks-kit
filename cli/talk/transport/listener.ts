@@ -681,7 +681,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     Effect.gen(function* () {
       lastRepairFailure = "";
       if (bound === undefined) return;
-      for (const fileName of [...pendingRemovals]) {
+      for (const fileName of Array.from(pendingRemovals)) {
         const removed = yield* Effect.result(registry.remove(fileName));
         if (Result.isSuccess(removed)) pendingRemovals.delete(fileName);
       }

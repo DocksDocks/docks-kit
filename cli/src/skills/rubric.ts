@@ -37,7 +37,7 @@ export function slopCount(lines: ReadonlyArray<string>): number {
   let inFence = false;
   const prose: Array<string> = [];
   for (const line of lines) {
-    if (/^```/.test(line)) {
+    if (line.startsWith("```")) {
       inFence = !inFence;
       continue;
     }
@@ -79,7 +79,7 @@ export const upstreamCount = (lines: ReadonlyArray<string>): number =>
   countLines(lines, /^upstream:/);
 
 function rawDescription(lines: ReadonlyArray<string>): string {
-  const line = lines.find((entry) => /^description:/.test(entry)) ?? "";
+  const line = lines.find((entry) => entry.startsWith("description:")) ?? "";
   return line
     .replace(/^description:\s*/, "")
     .replace(/^"/, "")
