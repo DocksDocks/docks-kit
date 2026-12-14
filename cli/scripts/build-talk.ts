@@ -59,7 +59,7 @@ const WINDOWS_DRIVE = /^[A-Za-z]:$/;
 
 const COMMENT_END = "*/";
 
-const BUILD_ID_PLACEHOLDER = "docks-kit-talk-build-id-placeholder";
+export const BUILD_ID_PLACEHOLDER = "docks-kit-talk-build-id-placeholder";
 const BUILD_ID_LENGTH = 16;
 
 // The host-import rules check the emitted code, so they also see an import
@@ -534,7 +534,12 @@ export async function buildTalk({
   }
   const built = await artifact.text();
   const buildId = createHash("sha256").update(built).digest("hex").slice(0, BUILD_ID_LENGTH);
-  const code = built.replaceAll(BUILD_ID_PLACEHOLDER, buildId);
+  const code = built.replaceAll(JSON.stringify(BUILD_ID_PLACEHOLDER), JSON.stringify(buildId));
+  if (code.includes(BUILD_ID_PLACEHOLDER)) {
+    throw new BundleError(
+      `the code holds ${BUILD_ID_PLACEHOLDER} outside the build id; that text is reserved for the build`,
+    );
+  }
   const problems = hostImportProblems(code);
   if (problems.length > 0) throw new HostImportError(problems);
 

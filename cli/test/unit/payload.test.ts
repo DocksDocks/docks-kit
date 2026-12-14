@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { inventoryAuthoringPaths, payloadSourcePaths } from "../../scripts/generate-sot-payload";
+import { validVersion } from "../../src/kitVersion";
 import { payloadDisplayPath } from "../../src/payload";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
@@ -156,6 +157,10 @@ describe("generated SoT payload", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it.each(["", undefined, 1])("refuses %j as the package version", (value) => {
+    expect(() => validVersion(value)).toThrow("package.json has no valid version");
   });
 
   // Spawns `cli/src/main.ts` on purpose. Every other spawning suite runs a

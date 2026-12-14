@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  BUILD_ID_PLACEHOLDER,
   GENERATED_HEADER,
   lexCode,
   loaderCallProblems,
@@ -117,6 +118,10 @@ describe("talk build of cli/talk/index.ts", () => {
   it("leaves no import of effect in the code", () => {
     expect(bundle).not.toMatch(/from\s*["']effect/);
   });
+
+  it("gives the talk module its build id", () => {
+    expect(bundle).toMatch(/TALK_BUILD_ID="[0-9a-f]{16}"/);
+  });
 });
 
 describe("talk build identity", () => {
@@ -133,6 +138,19 @@ describe("talk build identity", () => {
     expect(first).toBeDefined();
     expect(buildIdOf("id-again", "export const value = 1;")).toBe(first);
     expect(buildIdOf("id-other", "export const value = 2;")).not.toBe(first);
+  });
+
+  it("fails when the code holds the reserved text outside the build id", () => {
+    const entry = tempProject(
+      "id-reserved",
+      `export const id = __TALK_BUILD_ID__;\nexport const note = "see ${BUILD_ID_PLACEHOLDER}";\n`,
+      {},
+    );
+    const outDir = tempDir("id-reserved-out");
+    const result = runBuild(["--entry", entry, "--out", outDir]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`holds ${BUILD_ID_PLACEHOLDER} outside the build id`);
+    expect(existsSync(join(outDir, "talk.js"))).toBe(false);
   });
 });
 

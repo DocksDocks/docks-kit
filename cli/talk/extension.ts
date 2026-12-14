@@ -74,9 +74,9 @@ import { safeDiagnostic } from "./ui/handover";
 import { TALK_SHORTCUT } from "./ui/views";
 
 declare const __TALK_BUILD_ID__: string | undefined;
-/** The identity of this build of the module, which the build writes; a run from source has one fixed value. */
+/** The identity of this build of the module, which the build writes; a run from source has its module URL. */
 export const TALK_BUILD_ID: string =
-  typeof __TALK_BUILD_ID__ === "undefined" ? "source" : __TALK_BUILD_ID__;
+  typeof __TALK_BUILD_ID__ === "undefined" ? import.meta.url : __TALK_BUILD_ID__;
 /** The process singleton of E12. */
 export const TALK_SINGLETON_KEY = Symbol.for("docks-kit.talk");
 /** Set once the version notice of E12 was written, so the process shows it once. */
