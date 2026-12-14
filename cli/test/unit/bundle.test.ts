@@ -7,6 +7,7 @@ import {
   bundledPackages,
   duplicatePackageProblems,
   bundleProblems,
+  embeddedPayloadProblem,
   noticeProblems,
   strayOutputs,
 } from "../../scripts/build-bundle";
@@ -30,6 +31,36 @@ const manifest = JSON.parse(
 describe("stray build outputs", () => {
   it("finds no .js or .js.map file under cli/src", () => {
     expect(strayOutputs(join(REPO_DIR, "cli", "src"))).toEqual([]);
+  });
+});
+
+describe("embedded payload proof", () => {
+  const mapDir = join(REPO_DIR, "cli", "dist");
+  const payloadModule =
+    'export const payloadFiles = () => new Map([["SoT/toolchain.json","{}"]]);\n';
+  const mapWith = (content: string) => ({
+    sources: ["../src/payload.ts", "../src/payloadSource.ts"],
+    sourcesContent: ["import {} from './payloadSource';\n", content],
+  });
+
+  it("accepts a map whose payload source is the module that the build passed in", () => {
+    expect(embeddedPayloadProblem(mapWith(payloadModule), mapDir, REPO_DIR, payloadModule)).toBe(
+      undefined,
+    );
+  });
+
+  it("names a bundle that holds the disk reader", () => {
+    const diskReader = readFileSync(join(REPO_DIR, "cli", "src", "payloadSource.ts"), "utf8");
+    expect(embeddedPayloadProblem(mapWith(diskReader), mapDir, REPO_DIR, payloadModule)).toBe(
+      "the bundle holds the disk reader cli/src/payloadSource.ts, not the embedded SoT/ payload: the embedded-payload plugin of cli/scripts/build-bundle.ts did not replace that module",
+    );
+  });
+
+  it("names a map without the payload source", () => {
+    const map = { sources: ["../src/payload.ts"], sourcesContent: [""] };
+    expect(embeddedPayloadProblem(map, mapDir, REPO_DIR, payloadModule)).toBe(
+      "the source map lists 0 sources cli/src/payloadSource.ts, not 1",
+    );
   });
 });
 
@@ -145,6 +176,8 @@ describe("package entry", () => {
 
   it("builds a fresh bundle on every pack", () => {
     expect(manifest.scripts["build:bundle"]).toBe("bun cli/scripts/build-bundle.ts");
-    expect(manifest.scripts["prepack"]).toBe("bun run check:generated && bun run build:bundle");
+    expect(manifest.scripts["prepack"]).toBe(
+      "bun run check:generated && bun run check:payload && bun run build:bundle",
+    );
   });
 });

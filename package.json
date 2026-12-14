@@ -44,11 +44,12 @@
     "build:bundle": "bun cli/scripts/build-bundle.ts",
     "smoke:package": "bun cli/scripts/package-smoke.ts",
     "check:unused": "bun --bun knip",
-    "check:generated": "bun cli/scripts/generate-sot-payload.ts --check && bun cli/scripts/build-talk.ts --check",
+    "check:generated": "bun cli/scripts/bun-pins.ts --check && bun cli/scripts/build-talk.ts --check",
+    "check:payload": "bun cli/scripts/payload-check.ts",
     "check:comments": "bun cli/scripts/comment-budget.ts",
     "check:skill-dates": "bun cli/scripts/skill-dates.ts",
-    "regen": "bun cli/scripts/skill-dates.ts --write && bun cli/scripts/build-talk.ts && bun cli/scripts/generate-sot-payload.ts && bun run format",
-    "prepack": "bun run check:generated && bun run build:bundle",
+    "regen": "bun cli/scripts/skill-dates.ts --write && bun cli/scripts/build-talk.ts && bun cli/scripts/bun-pins.ts && bun run format",
+    "prepack": "bun run check:generated && bun run check:payload && bun run build:bundle",
     "golden:dryrun": "bun cli/test/golden-dryrun.ts",
     "golden:mutation": "bun cli/test/golden-mutation.ts",
     "test:unit": "vitest run",
@@ -61,7 +62,7 @@
     "lint": "oxlint",
     "format": "bun fmt --no-script cli/src cli/test cli/scripts cli/talk cli/sdk-check vitest.config.ts",
     "format:check": "bun fmt --no-script --check cli/src cli/test cli/scripts cli/talk cli/sdk-check vitest.config.ts",
-    "check": "bun run --parallel lint check:types check:sdk check:unused check:comments check:skill-dates format:check check:generated test"
+    "check": "bun run --parallel lint check:types check:sdk check:unused check:comments check:payload check:skill-dates format:check check:generated test"
   },
   "devDependencies": {
     "@babel/parser": "8.1.6",

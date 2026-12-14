@@ -159,9 +159,7 @@ function runEnv(
     TERM: "dumb",
     // The native side runs under the bun runtime, which would otherwise drop
     // both its install cache and its >50KB transpiler cache inside the temp
-    // HOME and pollute the tree diff. The transpiler cache is keyed by source
-    // content, so leaving it in HOME makes every golden depend on the current
-    // bytes of sotPayload.ts.
+    // HOME and pollute the tree diff.
     BUN_INSTALL_CACHE_DIR,
     BUN_RUNTIME_TRANSPILER_CACHE_PATH,
     // env is constructed from scratch (no process.env spread), so engine

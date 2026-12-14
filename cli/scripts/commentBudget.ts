@@ -9,7 +9,7 @@ const FIX =
 const CODE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const JSX_FILE = /\.(?:tsx|jsx|js)$/;
 const EXCLUDED =
-  /^(?:cli\/src\/generated\/|cli\/test\/fixtures\/|cli\/test\/goldens\/|SoT\/\.omp\/plugin\/extensions\/talk\.js$)/;
+  /^(?:cli\/test\/fixtures\/|cli\/test\/goldens\/|SoT\/\.omp\/plugin\/extensions\/talk\.js$)/;
 const REGULAR_FILE = /^100(?:644|755)$/;
 
 interface Change {
