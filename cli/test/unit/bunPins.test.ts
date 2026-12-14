@@ -193,6 +193,20 @@ describe("generated blocks of the launchers and installers", () => {
       data: (targets) => JSON.stringify([...targets, targets[0]]),
       problem: (path) => `${path}: the host matrix repeats the target linux-x64`,
     },
+    {
+      label: "only Windows targets",
+      data: (targets) =>
+        JSON.stringify(targets.filter((target) => target["platform"] === "windows")),
+      problem: (path) =>
+        `${path}: the host matrix has no target with uname keys; docks-kit and install.sh need one`,
+    },
+    {
+      label: "no Windows target",
+      data: (targets) =>
+        JSON.stringify(targets.filter((target) => target["platform"] !== "windows")),
+      problem: (path) =>
+        `${path}: the host matrix has no Windows target; docks-kit.ps1 and install.ps1 need one`,
+    },
   ];
 
   it.each(

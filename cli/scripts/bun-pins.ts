@@ -203,13 +203,25 @@ function hostTargets(root: string): ReadonlyArray<HostTarget> {
       { cause: error },
     );
   }
+  let hosts: ReadonlyArray<HostTarget>;
   try {
-    return parseHostTargets(data);
+    hosts = parseHostTargets(data);
   } catch (error) {
     throw new Error(`${path}: ${error instanceof Error ? error.message : String(error)}`, {
       cause: error,
     });
   }
+  if (!hosts.some((host) => host.unameKeys.length > 0)) {
+    throw new Error(
+      `${path}: the host matrix has no target with uname keys; docks-kit and install.sh need one`,
+    );
+  }
+  if (!hosts.some((host) => host.processorArchitectures.length > 0)) {
+    throw new Error(
+      `${path}: the host matrix has no Windows target; docks-kit.ps1 and install.ps1 need one`,
+    );
+  }
+  return hosts;
 }
 
 function renderedScripts(root: string): ReadonlyArray<RenderedScript> {
