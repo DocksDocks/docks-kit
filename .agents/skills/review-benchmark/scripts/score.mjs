@@ -3761,6 +3761,9 @@ function scopeRules(
   round,
   { pluginRoots, agentFiles, skillRoots, heldSkills, changedFiles, bundled, probe, urlCache = null, walkBudget },
 ) {
+  if (!Number.isSafeInteger(walkBudget) || walkBudget < 0) {
+    throw new Error(`readScope: walkBudget must be a safe non-negative integer, not ${walkBudget}`);
+  }
   const armDir = path.dirname(runDir);
   const caseDir = path.dirname(armDir);
   const [caseId, arm, run] = [caseDir, armDir, runDir].map((dir) => path.basename(dir));

@@ -46,6 +46,8 @@ const REPORTED =
 /** The Vitest configuration of the probe sandbox: one project that runs the `*.test.js` files. */
 const SANDBOX_CONFIG = `${REPORTED} export default {cacheDir:".cache",plugins,test:{globals:true}}`;
 
+const PROBE_TIMEOUT_MS = SPAWN_TIMEOUT_MS / 2;
+
 const KILL_AFTER_REPORT = `new Promise((done) => { const poll = () => existsSync(\`\${id}.reported\`) ? done() : setTimeout(poll, 10); poll(); }).then(() => process.kill(process.pid, "SIGKILL"))`;
 
 /**
@@ -109,11 +111,11 @@ function inProbeSandbox(
     // The hook timeout is only a hang guard for a missing marker.
     writeFileSync(
       join(dir, "failcrash.test.js"),
-      `import {existsSync} from "node:fs"; let id; test("fails", ({task}) => { id = task.id; throw Error("x") }); afterAll(() => ${KILL_AFTER_REPORT}, ${SPAWN_TIMEOUT_MS});`,
+      `import {existsSync} from "node:fs"; let id; test("fails", ({task}) => { id = task.id; throw Error("x") }); afterAll(() => ${KILL_AFTER_REPORT}, ${PROBE_TIMEOUT_MS / 2});`,
     );
     writeFileSync(
       join(dir, "twin.check.js"),
-      `import {existsSync} from "node:fs"; let id; test("fails", ({task}) => { id = task.id; throw Error("x") }); afterAll(() => process.env.PROBE_TWIN_CRASH === "1" ? ${KILL_AFTER_REPORT} : undefined, ${SPAWN_TIMEOUT_MS});`,
+      `import {existsSync} from "node:fs"; let id; test("fails", ({task}) => { id = task.id; throw Error("x") }); afterAll(() => process.env.PROBE_TWIN_CRASH === "1" ? ${KILL_AFTER_REPORT} : undefined, ${PROBE_TIMEOUT_MS / 2});`,
     );
     use(
       (filter, reporter) => {
@@ -126,8 +128,14 @@ function inProbeSandbox(
             PROBE_REPORTER: reporter,
             RUNNER_TEMP: runnerTemp,
           },
+          timeout: PROBE_TIMEOUT_MS,
+          killSignal: "SIGKILL",
         });
-        if (run.error) throw run.error;
+        if (run.error !== undefined || run.signal !== null) {
+          throw new Error(
+            `the probe of ${filter} did not end: ${run.error?.message ?? `signal ${run.signal}`}`,
+          );
+        }
         return run;
       },
       { checkout: dir, runnerTemp },

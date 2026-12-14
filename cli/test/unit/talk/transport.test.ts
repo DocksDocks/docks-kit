@@ -78,17 +78,42 @@ const REPAIR_MS = 1_000;
 const MAX_UNAUTHENTICATED = 32;
 const HANDSHAKE_DEADLINE_MS = 1_000;
 
-// The peers are other processes with real timers, so fake timers cannot drive them; `waitFor` polls
-// the observed state instead of sleeping a guessed time, and the case timeout is its only bound.
+// Peers run real timers, so `waitFor` polls the observed state. The case timeout is its only bound:
+// Vitest then aborts `caseSignal`, each poll stops, and the report names the awaited condition.
 const sleep = (ms: number): Promise<void> => {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, ms);
   return promise;
 };
 
+let caseSignal = new AbortController().signal;
+const waiting = new Set<string>();
+beforeEach(({ signal, annotate }) => {
+  caseSignal = signal;
+  waiting.clear();
+  signal.addEventListener("abort", () => {
+    for (const condition of waiting) {
+      annotate(`the case ended while it waited for ${condition}`, "timeout").catch(() => undefined);
+    }
+  });
+});
+
 async function waitFor(check: () => boolean | Promise<boolean>): Promise<void> {
-  while (!(await check())) await sleep(25);
+  const signal = caseSignal;
+  const condition = String(check);
+  waiting.add(condition);
+  try {
+    while (!(await check())) {
+      if (signal.aborted) throw new Error(`the case ended while it waited for ${condition}`);
+      await sleep(25);
+    }
+  } finally {
+    waiting.delete(condition);
+  }
 }
+
+const runCase = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
+  Effect.runPromise(effect, { signal: caseSignal });
 
 const hex = (bytes: number): string => randomBytes(bytes).toString("hex");
 
@@ -340,7 +365,7 @@ function withClient<A>(
           }),
         ).pipe(Layer.provide(posix));
   const layer = clock === "test" ? Layer.merge(registry, TestClock.layer()) : registry;
-  return Effect.runPromise(
+  return runCase(
     Effect.scoped(
       Effect.gen(function* () {
         const client = yield* makeClient({
@@ -583,7 +608,7 @@ function withListener<A>(
       return wrap(yield* TalkRegistry);
     }),
   ).pipe(Layer.provide(TalkRegistry.layerPosix(folder)), Layer.provide(TalkPosixSystem.layer));
-  return Effect.runPromise(
+  return runCase(
     Effect.scoped(
       Effect.gen(function* () {
         const listener = yield* makeListener({
@@ -606,8 +631,12 @@ const statusUntil = (
   source: { readonly status: Effect.Effect<ListenerStatus> },
   check: (status: ListenerStatus) => boolean,
 ) =>
-  Effect.gen(function* () {
-    while (!check(yield* source.status)) yield* TestClock.withLive(Effect.sleep(25));
+  Effect.suspend(() => {
+    const condition = String(check);
+    waiting.add(condition);
+    return Effect.gen(function* () {
+      while (!check(yield* source.status)) yield* TestClock.withLive(Effect.sleep(25));
+    }).pipe(Effect.ensuring(Effect.sync(() => waiting.delete(condition))));
   });
 
 /** The phase of the one registration of a listener, as its status shows it. */
@@ -1218,12 +1247,10 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             if (LINUX) linkSync(oldPath, heldPath);
             unlinkSync(oldPath);
             const previous = process.umask(0o277);
-            try {
-              yield* TestClock.adjust(REPAIR_MS);
-              yield* statusUntil(listener, (s) => s.repairPasses === 1);
-            } finally {
-              process.umask(previous);
-            }
+            yield* Effect.andThen(
+              TestClock.adjust(REPAIR_MS),
+              statusUntil(listener, (s) => s.repairPasses === 1),
+            ).pipe(Effect.ensuring(Effect.sync(() => process.umask(previous))));
             const failed = yield* listener.status;
             expect(failed.lastRepairFailure).toMatch(/owner write/);
             expect(failed.endpoint).toEqual(before.endpoint);
@@ -1258,7 +1285,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
   it("closes an unauthenticated connection at the production default deadline of 1 s", async () => {
     fresh();
     try {
-      await Effect.runPromise(
+      await runCase(
         Effect.gen(function* () {
           const transport = yield* TalkTransport;
           yield* transport.register({ sessionId: "default", name: "default", cwd: base });
@@ -1327,7 +1354,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
       });
       listeners.push(first, second);
       writeEntryAt(firstPath);
-      const later = await Effect.runPromise(
+      const later = await runCase(
         Effect.gen(function* () {
           const client = yield* makeClient({ requestTimeoutMs: 5_000, probeTimeoutMs: 500 });
           const early = yield* Effect.forkChild(client.request(target, "echo", null));
@@ -1389,7 +1416,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
       // The source session of the caller; it changes with no event while the handshake waits.
       let session = "s-1";
       const guard = (): boolean => session === "s-1";
-      const outcome = await Effect.runPromise(
+      const outcome = await runCase(
         Effect.gen(function* () {
           const client = yield* makeClient({ requestTimeoutMs: 5_000, probeTimeoutMs: 500 });
           const call = yield* Effect.forkChild(
