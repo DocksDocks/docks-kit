@@ -10,11 +10,11 @@
  *
  * This is the only file of `cli/talk/` that runs effects.
  */
-import { randomBytes } from "node:crypto";
 import { isMainThread } from "node:worker_threads";
 
 import { Effect, Layer, Logger, ManagedRuntime, Option, Predicate, Result, Schema } from "effect";
 
+import { causeText, holdsUnlessThrows, newId } from "./shared";
 import { type AgentRef, type AskStore, type LiveRegistration, makeAskStore } from "./tool/asks";
 import { type TalkDelivery, makeDelivery, talkRequestHandlers } from "./tool/delivery";
 import {
@@ -316,18 +316,6 @@ export interface TalkProcess {
   readonly registrations: RegistrationDispatch;
 }
 
-/** A check that throws counts as false (E3, E7). */
-const holds = (check: () => boolean): boolean => {
-  try {
-    return check();
-  } catch {
-    return false;
-  }
-};
-
-const causeText = (cause: unknown): string =>
-  Predicate.isError(cause) ? cause.message : String(cause);
-
 interface ProcessOptions {
   readonly makeTransport: (hooks: TransportHooks) => TransportFacade;
   readonly clock: TalkClock;
@@ -356,9 +344,10 @@ const createProcess = ({ makeTransport, clock, report }: ProcessOptions): TalkPr
     // An unowned pair is admitted only while its own binding starts it.
     if (owner === undefined)
       return [...starting].some(
-        (pending) => sameTarget(pending.registration, registration) && holds(pending.isActive),
+        (pending) =>
+          sameTarget(pending.registration, registration) && holdsUnlessThrows(pending.isActive),
       );
-    if (holds(owner.admit)) return true;
+    if (holdsUnlessThrows(owner.admit)) return true;
     end(owner);
     return false;
   };
@@ -380,7 +369,7 @@ const createProcess = ({ makeTransport, clock, report }: ProcessOptions): TalkPr
   const sweep = setInterval(() => {
     try {
       for (const owner of Array.from(owners.values())) {
-        if (holds(owner.isActive)) continue;
+        if (holdsUnlessThrows(owner.isActive)) continue;
         end(owner);
         transport.withdraw(owner.registration).catch(report);
       }
@@ -824,7 +813,7 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
   let session: SessionContext | undefined;
   let identity: AgentIdentity | undefined;
   /** The ask store key of this binding's main session (E6). */
-  const bindingKey = `${env.scope}#${randomBytes(8).toString("hex")}`;
+  const bindingKey = `${env.scope}#${newId()}`;
   let markerPath: string | undefined;
   let timer: unknown;
   /** S6: the managed timer whose beats show the sweep that this subagent binding is not closed. */
@@ -881,7 +870,7 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
   const isActive = (): boolean =>
     markerPath !== undefined &&
     toolRows().some((row) => ownRow(row) && rowPath(row) === markerPath);
-  const active = (): boolean => holds(isActive);
+  const active = (): boolean => holdsUnlessThrows(isActive);
 
   const requireSession = (): SessionContext => {
     if (session === undefined) throw new Error("talk: the session has not started yet.");
@@ -976,7 +965,7 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
     if (!active() || !delivery.gateOpen) return;
     const sessionId = context.sessionId();
     // T2: the binding chooses the instance id, so admission knows the exact pair before publication.
-    const pair: Target = { instanceId: randomBytes(8).toString("hex"), sessionId };
+    const pair: Target = { instanceId: newId(), sessionId };
     const input = {
       sessionId,
       instanceId: pair.instanceId,
@@ -1407,7 +1396,7 @@ export interface TalkExtensionOptions {
 export const makeTalkExtension = (
   options: TalkExtensionOptions = {},
 ): ((pi: unknown) => Promise<void>) => {
-  const scope = randomBytes(8).toString("hex");
+  const scope = newId();
   const writeError =
     options.writeError ??
     ((text: string): void => {

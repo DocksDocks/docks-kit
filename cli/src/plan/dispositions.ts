@@ -3,6 +3,15 @@ import fs from "node:fs";
 
 import { Effect } from "effect";
 
+import {
+  isFlagProblem,
+  parseIssueNumber,
+  readFlags,
+  ROUND_NUMBER,
+  valuesAt,
+  type FlagRules,
+  type FlagValues,
+} from "./args";
 import { argumentBytes } from "./bytes";
 import { readGrantState } from "./grant";
 import { OBJECT_ID } from "./objectId";
@@ -19,17 +28,16 @@ import {
   keepsFindingLists,
   LEGACY_MARKER,
   MARKER,
-  parseIssueNumber,
   parsePlan,
   parseRawPlan,
   REPOSITORY_NAME,
-  ROUND_NUMBER,
   reviewedWorkChanges,
   STEPS_HEADER,
-  strictFenceScan,
+  fenceOpener,
+  fenceScan,
   subsectionSpan,
   token,
-  type CodeSpan,
+  spanContent,
   type ParsedPlan,
 } from "./records";
 import {
@@ -63,21 +71,17 @@ import {
 } from "./reviews";
 import { checkCheckout } from "./checkoutProof";
 import { escapeControls, gateReason, refusal, refused, requireGit, runGit } from "./gateGit";
-import { attempt, fail, field, PlanRefusal, type IssueComment } from "./types";
+import { attempt, field, PlanRefusal, type IssueComment } from "./types";
 
 const USAGE =
   "dispositions requires an issue, --export, --head, --export-blob, --round, and --list or --results";
-const VALUE_FLAGS: ReadonlySet<string> = new Set([
-  "--export",
-  "--head",
-  "--export-blob",
-  "--round",
-  "--results",
-]);
-const FLAG_FORMATS: Readonly<Record<string, RegExp>> = {
-  "--head": OBJECT_ID,
-  "--export-blob": OBJECT_ID,
-  "--round": ROUND_NUMBER,
+export const DISPOSITIONS_FLAGS: FlagRules = {
+  "--export": { required: true },
+  "--head": { format: OBJECT_ID, required: true },
+  "--export-blob": { format: OBJECT_ID, required: true },
+  "--round": { format: ROUND_NUMBER, required: true },
+  "--results": {},
+  "--list": { takesNoValue: true },
 };
 
 const PLAN_FILING_ITEM = 3;
@@ -140,15 +144,13 @@ const HELPER_NAME = /docks-kit\s+plan\s+dispositions/;
 
 const CONTAINER_RUN = /^(?:[ \t]|>|(?:[-*+]|[0-9]{1,9}[.)])(?=[ \t]|$))*/;
 
-function holdsFence(line: string): boolean {
-  const run = /^(`{3,}|~{3,})(.*)$/.exec(line.replace(CONTAINER_RUN, ""));
-  return run !== null && !(run[1][0] === "`" && run[2].includes("`"));
-}
+const holdsFence = (line: string): boolean =>
+  fenceOpener(line.replace(CONTAINER_RUN, ""), "strict") !== undefined;
 
 const FENCE_RUN = /`{3,}|~{3,}/;
 
 function goalText(goal: string): string {
-  const scan = strictFenceScan();
+  const scan = fenceScan("strict");
   const masked = goal.split("\n").map((line, index) => {
     const inside = scan.open() !== undefined;
     if (scan.step(line, index)) return "";
@@ -179,49 +181,21 @@ export interface GateArguments {
   readonly resultsFile: string | undefined;
 }
 
-function parseArguments(args: ReadonlyArray<string>): GateArguments {
-  const [issue, ...flags] = args;
-  const values = new Map<string, string>();
-  let list = false;
-  for (let index = 0; index < flags.length; index += 1) {
-    const flag = flags[index];
-    if (flag === "--list" && !list) list = true;
-    else if (VALUE_FLAGS.has(flag) && !values.has(flag) && flags[index + 1] !== undefined) {
-      values.set(flag, flags[index + 1]);
-      index += 1;
-    } else fail(USAGE);
-  }
-  const exportFile = values.get("--export");
-  const head = values.get("--head");
-  const blob = values.get("--export-blob");
-  const round = values.get("--round");
-  const resultsFile = values.get("--results");
-  if (
-    issue === undefined ||
-    issue.startsWith("--") ||
-    exportFile === undefined ||
-    head === undefined ||
-    blob === undefined ||
-    round === undefined ||
-    list === (resultsFile !== undefined)
-  )
-    return fail(USAGE);
-  for (const [flag, format] of Object.entries(FLAG_FORMATS))
-    if (!format.test(values.get(flag) ?? "")) fail(`dispositions: ${flag} is malformed`);
-  return { issue, exportFile, head, blob, round: Number(round), resultsFile };
-}
-
-function spanText(span: CodeSpan): string {
-  const { text } = span;
-  return text.length > 2 && text.startsWith(" ") && text.endsWith(" ") && text.trim() !== ""
-    ? text.slice(1, -1)
-    : text;
+function gateArguments(issue: string, { values }: FlagValues): GateArguments {
+  return {
+    issue,
+    exportFile: values.get("--export") ?? "",
+    head: values.get("--head") ?? "",
+    blob: values.get("--export-blob") ?? "",
+    round: Number(values.get("--round")),
+    resultsFile: values.get("--results"),
+  };
 }
 
 export function cellCommand(cell: string): string | undefined {
   const spans = codeSpans(cell);
   return spans.length === 1 && spans[0].start === 0 && spans[0].end === cell.length
-    ? spanText(spans[0])
+    ? spanContent(spans[0].text)
     : undefined;
 }
 
@@ -372,7 +346,7 @@ function checkHtml(text: string, label: string): void {
 const FENCE_START = /^(?:`{3,}|~{3,})/;
 
 function checkFences(text: string, label: string): void {
-  const scan = strictFenceScan();
+  const scan = fenceScan("strict");
   text
     .replaceAll("\r\n", "\n")
     .split("\n")
@@ -744,7 +718,7 @@ function mappedRows(
   }
   const stepsById = new Map<string, Array<ParsedPlan["steps"][number]>>();
   for (const step of exported.steps)
-    for (const id of new Set(codeSpans(step.doneWhen).map(spanText))) {
+    for (const id of new Set(codeSpans(step.doneWhen).map((span) => spanContent(span.text)))) {
       const naming = stepsById.get(id);
       if (naming === undefined) stepsById.set(id, [step]);
       else naming.push(step);
@@ -1098,11 +1072,23 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
 });
 
 export const dispositions = Effect.fn("plan.dispositions")(function* (args: ReadonlyArray<string>) {
-  const gate = yield* attempt(() => parseArguments(args));
+  const [issue, ...rest] = args;
+  const flags = readFlags(rest, DISPOSITIONS_FLAGS);
+  if (
+    issue === undefined ||
+    issue.startsWith("--") ||
+    isFlagProblem(flags) ||
+    flags.missing.length > 0 ||
+    flags.switches.has("--list") === flags.values.has("--results")
+  )
+    return yield* refuse(USAGE);
+  if (flags.firstMalformed !== undefined)
+    return yield* refuse(`dispositions: ${flags.firstMalformed} is malformed`);
+  const gate = gateArguments(issue, flags);
 
   const recovered = yield* argumentBytes(args);
   if (!recovered.ok) return yield* refusal(recovered.cause);
-  const paths = yield* attempt(() => parseArguments(recovered.value));
+  const paths = gateArguments(recovered.value[0], valuesAt(flags, recovered.value.slice(1)));
   const { values, header, closures, rows, results } = yield* replayDispositions(gate, paths);
   yield* printLine(`dispositions: ${values}`);
   yield* printLine(`closes: ${closures.join(", ")}`);

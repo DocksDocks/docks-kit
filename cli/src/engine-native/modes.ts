@@ -2,47 +2,45 @@ import { Effect } from "effect";
 
 import { bunBootstrap } from "./bun";
 import { EngineContext } from "./engineCtx";
-import { UsageRefused } from "./parseHelp";
 import { belowFloor, field, installedVersion, outdatedReport, present, report } from "./toolchain";
 
-const TOOLCHAIN_USAGE = "Usage: toolchain [check|ensure <tool> [--dry-run]|outdated [--refresh]]";
+export const MANAGED_TOOLS = ["bun"] as const;
 
-export const modeToolchain = Effect.fn("modeToolchain")(function* (args: ReadonlyArray<string>) {
+export type ManagedTool = (typeof MANAGED_TOOLS)[number];
+
+export const isManagedTool = (tool: string): tool is ManagedTool =>
+  MANAGED_TOOLS.some((managed) => managed === tool);
+
+export type ToolchainOperation =
+  | { readonly op: "check"; readonly verbose: boolean }
+  | {
+      readonly op: "ensure";
+      readonly tool: ManagedTool;
+      readonly verbose: boolean;
+      readonly dryRun: boolean;
+    }
+  | { readonly op: "outdated"; readonly refresh: boolean };
+
+export const modeToolchain = Effect.fn("modeToolchain")(function* (operation: ToolchainOperation) {
   const ctx = yield* EngineContext;
   const { echo, verbose, warn } = ctx.services.logger;
-  const words = args.filter((arg) => !arg.startsWith("--"));
-  const op = words[0] ?? "check";
-  const tool = words[1] ?? "";
-  for (const arg of args) {
-    if (arg === "--verbose") ctx.verbose = true;
-    else if (arg === "--dry-run") ctx.dryRun = true;
-  }
-  if (words.length > (op === "ensure" ? 2 : 1)) {
-    return yield* new UsageRefused({ message: TOOLCHAIN_USAGE });
-  }
 
-  if (op === "check") {
+  if (operation.op === "check") {
     yield* report(ctx);
     return 0;
   }
-  if (op === "outdated") {
-    yield* outdatedReport(ctx, { refresh: args.includes("--refresh") });
+  if (operation.op === "outdated") {
+    yield* outdatedReport(ctx, { refresh: operation.refresh });
     return 0;
   }
-  if (op !== "ensure") return yield* new UsageRefused({ message: TOOLCHAIN_USAGE });
-  if (tool === "") return yield* new UsageRefused({ message: "Usage: toolchain ensure <tool>" });
-  if (tool !== "bun") {
-    return yield* new UsageRefused({
-      message: "toolchain ensure supports managed tools only (bun)",
-    });
-  }
 
-  const alreadyInstalled = yield* present(ctx, "bun");
+  const { tool } = operation;
+  const alreadyInstalled = yield* present(ctx, tool);
   const runtime = yield* bunBootstrap(ctx, ctx.services);
   if (runtime.kind !== "ready") return 1;
   if (alreadyInstalled) {
-    const probed = yield* installedVersion(ctx, "bun");
-    const floor = field("bun", "floor");
+    const probed = yield* installedVersion(ctx, tool);
+    const floor = field(tool, "floor");
     const below = belowFloor(probed, floor);
     const label = probed === "" ? "version unknown" : probed;
     if (below) yield* warn(`bun ${probed} is below the kit floor ${floor}; run bun upgrade`);

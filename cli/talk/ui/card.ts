@@ -15,7 +15,7 @@ import { DateTime, Predicate } from "effect";
 
 import type { JSXNode } from "@oh-my-pi/pi-tui";
 
-import { literal, oneLine } from "../tool/attachments";
+import { ANY_LINE_BREAK, literal, oneLine } from "../tool/attachments";
 import { replyHint, replyNote } from "../tool/format";
 import { type TalkDetails, decodeTalkMessage } from "../tool/host";
 import type { HostUi } from "./host";
@@ -29,8 +29,6 @@ export type TalkCardRenderer = (
   options: unknown,
   theme: unknown,
 ) => JSXNode | undefined;
-
-const LINE_BREAKS = /\r\n|[\n\r\u2028\u2029]/gu;
 
 /** The cleaned lines that a card shows, and the number of lines after them. */
 interface BodyLines {
@@ -48,7 +46,7 @@ const bodyLines = (body: string, limit: number): BodyLines => {
   if (body === "") return { shown, hidden: 0 };
   let start = 0;
   let hidden = 0;
-  for (const match of body.matchAll(LINE_BREAKS)) {
+  for (const match of body.matchAll(ANY_LINE_BREAK)) {
     if (shown.length === limit) {
       hidden += 1;
       continue;

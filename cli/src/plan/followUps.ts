@@ -1,8 +1,10 @@
 import { Effect } from "effect";
 
-import { ghResult } from "./github";
+import { parseOptions } from "./args";
+import { ghResult, parseJson } from "./github";
 import { printLine } from "./output";
-import { blankFencedRegions, closingReferences, parseOptions, REPOSITORY_NAME } from "./records";
+import { listedPlans, PLAN_LIST_LIMIT } from "./planListing";
+import { blankFencedRegions, closingReferences, REPOSITORY_NAME } from "./records";
 import {
   decisionLines,
   followUpUrl,
@@ -14,7 +16,6 @@ import {
   responseRound,
   type ReviewKind,
 } from "./reviews";
-import { listedPlans, type PlanListing } from "./stats";
 import { readTimelineTrust } from "./timelineTrust";
 import { at, attempt, field, type IssueComment, list, sameName, text } from "./types";
 
@@ -126,8 +127,9 @@ const readStates = Effect.fn("plan.followUps.readStates")(function* (
     "-f",
     `query=${followUpStatesQuery(numbers)}`,
   ]);
-  const parsed = yield* Effect.result(attempt((): unknown => JSON.parse(result.stdout)));
-  const response = parsed._tag === "Success" ? parsed.success : undefined;
+  const response = yield* parseJson(result.stdout, "gh api graphql").pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
   const failure = result.stderr.trim() || `the state read exited ${result.status}`;
   for (const number of numbers) {
     const alias = `i${number}`;
@@ -148,15 +150,14 @@ const readStates = Effect.fn("plan.followUps.readStates")(function* (
 
 export const planFollowUps = Effect.fn("plan.followUps")(function* (
   args: ReadonlyArray<string>,
-  listing: PlanListing,
+  limit = PLAN_LIST_LIMIT,
 ) {
-  yield* attempt(() => parseOptions(args, new Set()));
-  const selection = yield* listedPlans(listing);
+  yield* attempt(() => parseOptions(args, {}));
+  const selection = yield* listedPlans(limit);
   const { repository } = selection;
   const plans = [...selection.plans].sort((a, b) => a.number - b.number);
   const gaps: Array<string> = [];
-  if (selection.limited)
-    gaps.push(`the list stopped at ${listing.limit} plans; more plans may exist`);
+  if (selection.limited) gaps.push(`the list stopped at ${limit} plans; more plans may exist`);
   const filings: Array<Filing> = [];
   const trusted = new Set<number>();
   for (const plan of plans) {

@@ -22,8 +22,10 @@ import { Predicate } from "effect";
 
 import type { JSXNode, Signal } from "@oh-my-pi/pi-tui";
 
-import { literal, oneLine, safeMultiline } from "../tool/attachments";
-import type { ProbeResult } from "../tool/targets";
+import { ID_HEX_LENGTH } from "../shared";
+import { ANY_LINE_BREAK, literal, oneLine, safeMultiline } from "../tool/attachments";
+import { type ProbeResult, SHORT_SESSION_ID_LENGTH } from "../tool/targets";
+import { NO_LIVE_SESSIONS } from "../tool/tool";
 import type { Target } from "../transport/request";
 import type { HostUi } from "./host";
 
@@ -108,11 +110,6 @@ export interface ListRow extends Destination {
   readonly probe: ProbeResult;
 }
 
-/** The session id characters that the list shows. */
-const SHORT_SESSION_LENGTH = 8;
-/** The length of a full instance id: 16 hex digits. */
-export const INSTANCE_ID_LENGTH = 16;
-
 /** The name of a destination as a literal, for the views and the start notice of a handover (#260 H2). */
 export const shownName = (destination: Destination): string =>
   destination.name === undefined ? "(no name)" : literal(destination.name);
@@ -146,7 +143,7 @@ export const listLayout = (size: ViewSize | undefined): ListLayout => {
   const rows = Math.min(PICKER_ROW_LIMIT, size.rows - PICKER_FIXED_ROWS);
   return {
     maxRows: Math.max(1, rows),
-    fits: rows >= 1 && size.columns - PICKER_LABEL_CHROME >= INSTANCE_ID_LENGTH,
+    fits: rows >= 1 && size.columns - PICKER_LABEL_CHROME >= ID_HEX_LENGTH,
   };
 };
 
@@ -188,12 +185,11 @@ export const RESIZE_CUES: Readonly<Record<SymbolPreset, ReadonlyArray<string>>> 
   nerd: [...RESIZE_TEXTS, ...RESIZE_SYMBOLS.nerd],
   ascii: [...RESIZE_TEXTS, ...RESIZE_SYMBOLS.ascii],
 };
-const LIST_EMPTY = "No live talk sessions.";
 
 /** What Enter (`activate`) starts in the list: compose, or handover (G2, G6). */
 export type ListMode = "message" | "handover";
 
-const LIST_TITLE: Record<ListMode, string> = {
+export const LIST_TITLE: Record<ListMode, string> = {
   message: "talk sessions",
   handover: "talk: hand over to",
 };
@@ -223,7 +219,7 @@ const rowDetail = (row: ListRow): string =>
   [
     ...(row.own ? ["(this session)"] : []),
     ...(row.probe === "ok" ? [] : [`unresolved: ${row.probe}`]),
-    `session ${literal(row.sessionId.slice(0, SHORT_SESSION_LENGTH))}`,
+    `session ${literal(row.sessionId.slice(0, SHORT_SESSION_ID_LENGTH))}`,
     shownFolder(row),
   ].join(" · ");
 
@@ -284,7 +280,7 @@ export const listView = (
     },
     selected: () => (layout().fits ? selected() : null),
     // An undersized frame shows neither the empty-state text nor the key hint.
-    empty: () => (layout().fits ? LIST_EMPTY : ""),
+    empty: () => (layout().fits ? NO_LIVE_SESSIONS : ""),
     term: () => {
       const { maxRows, fits } = layout();
       return { maxRows, hint: fits ? LIST_HINT[mode] : null };
@@ -589,8 +585,6 @@ export interface ConfirmContent {
   readonly byAgent: boolean;
 }
 
-const LINE_BREAK = /\r\n|[\n\r\u2028\u2029]/u;
-
 /**
  * The confirm view: a `col` root whose first line names the full instance
  * id and the code, then the name and folder, the kind, and the first line of
@@ -618,7 +612,7 @@ export const confirmView = (
   };
   const textLine = (text: string): JSXNode => ui.jsx("text", { text });
   const dimLine = (text: string): JSXNode => ui.jsx("text", { spans: [{ t: text, s: "dim" }] });
-  const firstTextLine = content.text.split(LINE_BREAK)[0] ?? "";
+  const firstTextLine = content.text.split(ANY_LINE_BREAK)[0] ?? "";
   return ui.jsx("col", {
     children: () => {
       const shown = space();

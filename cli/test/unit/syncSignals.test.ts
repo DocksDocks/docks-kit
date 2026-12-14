@@ -3,8 +3,7 @@
  * process interrupts the engine run: the process service stops a running
  * `omp` child with SIGTERM, kills its group after the grace period when a
  * process of it stays, and waits until the group is gone; only then do the
- * locks go. The exit code is the recorded one: 130 for both on the public
- * channel, and 143 for SIGTERM and 130 for SIGINT on the raw channel, also
+ * locks go. The exit code is the recorded 130 for both, also
  * when a finalizer fails after the signal. The next sync of the same home
  * runs to its end. A signal that comes inside a started mutation, such as a
  * deploy write and its chmod (plan #296), ends the process with the same code
@@ -532,9 +531,8 @@ function launch(
   return started;
 }
 
-/** Start `docks-kit sync` on `channel` in the home of `fixture`, with the self-signal preload. */
+/** Start `docks-kit sync` in the home of `fixture`, with the self-signal preload. */
 function launchSync(
-  channel: "public" | "raw",
   fixture: Fixture,
   stubOverrides: Record<string, string>,
   options: LaunchOptions = {},
@@ -557,7 +555,6 @@ function launchSync(
       [MARKER_FILE]: join(folder, "ready"),
       [STOPPED_FILE]: join(folder, "stopped"),
       [BARRIER_FILE]: join(folder, "barrier"),
-      ...(channel === "raw" ? { DOCKS_KIT_ENGINE: "native-raw" } : {}),
     }),
     options,
   );
@@ -725,19 +722,14 @@ async function removeOwnedRoot(
 describe.skipIf(process.platform === "win32")(
   "signals during a sync (skipped on Windows: process.kill force-terminates the process there instead of delivering the signal)",
   () => {
-    for (const [channel, signal, code] of [
-      ["public", "SIGTERM", 130],
-      ["public", "SIGINT", 130],
-      ["raw", "SIGTERM", 143],
-      ["raw", "SIGINT", 130],
-    ] as const) {
+    for (const signal of ["SIGTERM", "SIGINT"] as const) {
       it(
-        `exits ${code} on one ${signal} while an omp child of the ${channel} sync waits, and the next sync runs to its end`,
+        `exits 130 on one ${signal} while an omp child of the sync waits, and the next sync runs to its end`,
         async () => {
           // One deadline for every phase of the case, inside the case timeout.
           const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
           const fixture = makeFixture();
-          const waiting = launchSync(channel, fixture, { omp: WAITING_OMP });
+          const waiting = launchSync(fixture, { omp: WAITING_OMP });
           await waitForMarker(waiting, join(waiting.folder, "ready"), deadline);
           // The sync holds its lock while the plugin pass waits for the stub.
           expect(syncLockFree(fixture.home)).toBe(false);
@@ -754,11 +746,11 @@ describe.skipIf(process.platform === "win32")(
             described(
               await endingWithin(waiting, Math.min(EXIT_BOUND_MS, deadline - performance.now())),
             ),
-          ).toBe(`exit code ${code}, signal null`);
+          ).toBe("exit code 130, signal null");
           expect(processIsAlive(Number(readFileSync(stopped, "utf8")))).toBe(false);
 
           // The next sync of the same home, with its own launch and request file, runs to its end.
-          const next = launchSync(channel, fixture, {});
+          const next = launchSync(fixture, {});
           expect(described(await endingWithin(next, deadline - performance.now()))).toBe(
             "exit code 0, signal null",
           );
@@ -887,154 +879,142 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
       return { env: { XDG_DATA_HOME: xdg }, dataRoot: join(xdg, "omp") };
     };
 
-    for (const [channel, code] of [
-      ["public", 130],
-      ["raw", 143],
-    ] as const) {
-      it(
-        `keeps every lock of the ${channel} sync until its stopped omp child ends, then exits ${code}`,
-        async () => {
-          const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
-          const fixture = makeFixture();
-          const { env, dataRoot } = xdgDataRoot(fixture);
-          const locks = syncLocks(fixture, dataRoot);
-          // The kill after the grace period waits for the barrier, so the stopped child ends
-          // there. The wrapper case below keeps the escalation of the production stop.
-          const holdKill = join(fixture.root, "hold-group-kill.mjs");
-          writeFileSync(holdKill, HOLD_GROUP_KILL_PRELOAD);
-          const waiting = launchSync(
-            channel,
-            fixture,
-            { omp: WAITING_OMP },
-            { cliEnv: env, preloads: [holdKill] },
-          );
-          await waitForMarker(waiting, join(waiting.folder, "ready"), deadline);
+    it(
+      "keeps every lock of the sync until its stopped omp child ends, then exits 130",
+      async () => {
+        const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
+        const fixture = makeFixture();
+        const { env, dataRoot } = xdgDataRoot(fixture);
+        const locks = syncLocks(fixture, dataRoot);
+        // The kill after the grace period waits for the barrier, so the stopped child ends
+        // there. The wrapper case below keeps the escalation of the production stop.
+        const holdKill = join(fixture.root, "hold-group-kill.mjs");
+        writeFileSync(holdKill, HOLD_GROUP_KILL_PRELOAD);
+        const waiting = launchSync(
+          fixture,
+          { omp: WAITING_OMP },
+          { cliEnv: env, preloads: [holdKill] },
+        );
+        await waitForMarker(waiting, join(waiting.folder, "ready"), deadline);
 
-          const agentFolder = join(fixture.home, ".omp", "agent");
-          const names = ["home", "agent", "data"] as const;
-          const otherHome = (name: string) => {
-            const home = join(fixture.root, `competitor-${name}`);
-            return { HOME: home, USERPROFILE: home };
-          };
-          const competitorEnv = {
-            home: env,
-            agent: { ...otherHome("agent"), PI_CODING_AGENT_DIR: agentFolder },
-            data: { ...otherHome("data"), ...env },
-          };
-          const held = {
-            home: heldAt(locks.home),
-            agent: heldAt(folderSyncLockPath(realpathSync.native(agentFolder))),
-            data: heldAt(folderSyncLockPath(realpathSync.native(dataRoot))),
-          };
+        const agentFolder = join(fixture.home, ".omp", "agent");
+        const names = ["home", "agent", "data"] as const;
+        const otherHome = (name: string) => {
+          const home = join(fixture.root, `competitor-${name}`);
+          return { HOME: home, USERPROFILE: home };
+        };
+        const competitorEnv = {
+          home: env,
+          agent: { ...otherHome("agent"), PI_CODING_AGENT_DIR: agentFolder },
+          data: { ...otherHome("data"), ...env },
+        };
+        const held = {
+          home: heldAt(locks.home),
+          agent: heldAt(folderSyncLockPath(realpathSync.native(agentFolder))),
+          data: heldAt(folderSyncLockPath(realpathSync.native(dataRoot))),
+        };
 
-          // The competitors start before the shutdown and wait in their preload.
-          const firstGo = join(fixture.root, "competitors-go-1");
-          const first = names.map((name) => startCompetitor(fixture, competitorEnv[name], firstGo));
-          await competitorsReady(first, deadline);
+        // The competitors start before the shutdown and wait in their preload.
+        const firstGo = join(fixture.root, "competitors-go-1");
+        const first = names.map((name) => startCompetitor(fixture, competitorEnv[name], firstGo));
+        await competitorsReady(first, deadline);
 
-          requestSignal(waiting, "SIGTERM");
-          // The CLI stops its child with a catchable signal; the child acknowledges it.
-          const stopped = join(waiting.folder, "stopped");
-          await waitForMarker(waiting, stopped, deadline);
+        requestSignal(waiting, "SIGTERM");
+        // The CLI stops its child with a catchable signal; the child acknowledges it.
+        const stopped = join(waiting.folder, "stopped");
+        await waitForMarker(waiting, stopped, deadline);
 
-          // While the child shuts down, each competitor finds its own lock held: a
-          // same-home sync the home lock, a sync of another home that shares the
-          // agent folder the agent-folder lock, and a sync of another home that
-          // shares the data root the data-root lock.
-          writeFileSync(firstGo, "");
-          const refusals = await competitorEndings(first, deadline);
-          names.forEach((name, index) => {
-            const refused = refusals[index]!;
-            expect(refused.code, refused.output).toBe(1);
-            expect(refused.output).toContain(held[name]);
-            for (const other of names) {
-              if (other !== name) expect(refused.output).not.toContain(held[other]);
-            }
-          });
-
-          const barrier = join(waiting.folder, "barrier");
-          writeFileSync(barrier, "");
-          expect(
-            described(
-              await endingWithin(waiting, Math.min(EXIT_BOUND_MS, deadline - performance.now())),
-            ),
-          ).toBe(`exit code ${code}, signal null`);
-          // The child ended at the barrier, which it saw before it exited.
-          expect(existsSync(`${barrier}.seen`)).toBe(true);
-          expect(processIsAlive(Number(readFileSync(stopped, "utf8")))).toBe(false);
-
-          // After the shutdown, each competitor in turn takes its lock and runs to its end;
-          // they share folders, so they run one after the other.
-          const laterGo = join(fixture.root, "competitors-go-2");
-          writeFileSync(laterGo, "");
-          for (const name of names) {
-            const [ending] = await competitorEndings(
-              [startCompetitor(fixture, competitorEnv[name], laterGo)],
-              deadline,
-            );
-            expect(ending?.code, ending?.output).toBe(0);
+        // While the child shuts down, each competitor finds its own lock held: a
+        // same-home sync the home lock, a sync of another home that shares the
+        // agent folder the agent-folder lock, and a sync of another home that
+        // shares the data root the data-root lock.
+        writeFileSync(firstGo, "");
+        const refusals = await competitorEndings(first, deadline);
+        names.forEach((name, index) => {
+          const refused = refusals[index]!;
+          expect(refused.code, refused.output).toBe(1);
+          expect(refused.output).toContain(held[name]);
+          for (const other of names) {
+            if (other !== name) expect(refused.output).not.toContain(held[other]);
           }
-        },
-        CASE_TIMEOUT_MS,
-      );
+        });
 
-      it(
-        `keeps every lock of the ${channel} sync until the group of a wrapper child is gone, then exits ${code}`,
-        async () => {
-          const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
-          const fixture = makeFixture();
-          const { env, dataRoot } = xdgDataRoot(fixture);
-          const locks = syncLocks(fixture, dataRoot);
-          const writerFile = join(fixture.root, "writer");
-          const waiting = launchSync(
-            channel,
-            fixture,
-            { omp: WAITING_OMP },
-            { cliEnv: { ...env, [WRITER_FILE]: writerFile } },
+        const barrier = join(waiting.folder, "barrier");
+        writeFileSync(barrier, "");
+        expect(
+          described(
+            await endingWithin(waiting, Math.min(EXIT_BOUND_MS, deadline - performance.now())),
+          ),
+        ).toBe("exit code 130, signal null");
+        // The child ended at the barrier, which it saw before it exited.
+        expect(existsSync(`${barrier}.seen`)).toBe(true);
+        expect(processIsAlive(Number(readFileSync(stopped, "utf8")))).toBe(false);
+
+        // After the shutdown, each competitor in turn takes its lock and runs to its end;
+        // they share folders, so they run one after the other.
+        const laterGo = join(fixture.root, "competitors-go-2");
+        writeFileSync(laterGo, "");
+        for (const name of names) {
+          const [ending] = await competitorEndings(
+            [startCompetitor(fixture, competitorEnv[name], laterGo)],
+            deadline,
           );
-          await waitForMarker(waiting, join(waiting.folder, "ready"), deadline);
-          await waitForMarker(waiting, writerFile, deadline);
-          const writer = Number(readFileSync(writerFile, "utf8"));
+          expect(ending?.code, ending?.output).toBe(0);
+        }
+      },
+      CASE_TIMEOUT_MS,
+    );
 
-          // The wrapper exits on the SIGTERM; its writer ignores it until the SIGKILL of the group.
-          requestSignal(waiting, "SIGTERM");
-          let ending: Ending | undefined;
-          void waiting.ended.then((value) => {
-            ending = value;
-          });
-          // No lock is free while a process of the group runs; the test helps nothing end.
-          while (processIsAlive(writer)) {
-            expect(ending).toBeUndefined();
-            expect(lockFree(locks.home)).toBe(false);
-            expect(lockFree(locks.agent)).toBe(false);
-            expect(lockFree(locks.data)).toBe(false);
-            if (performance.now() > deadline) throw new Error("the writer of the group still runs");
-            await sleep(50);
-          }
+    it(
+      "keeps every lock of the sync until the group of a wrapper child is gone, then exits 130",
+      async () => {
+        const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
+        const fixture = makeFixture();
+        const { env, dataRoot } = xdgDataRoot(fixture);
+        const locks = syncLocks(fixture, dataRoot);
+        const writerFile = join(fixture.root, "writer");
+        const waiting = launchSync(
+          fixture,
+          { omp: WAITING_OMP },
+          { cliEnv: { ...env, [WRITER_FILE]: writerFile } },
+        );
+        await waitForMarker(waiting, join(waiting.folder, "ready"), deadline);
+        await waitForMarker(waiting, writerFile, deadline);
+        const writer = Number(readFileSync(writerFile, "utf8"));
 
-          expect(
-            described(
-              await endingWithin(waiting, Math.min(EXIT_BOUND_MS, deadline - performance.now())),
-            ),
-          ).toBe(`exit code ${code}, signal null`);
-          expect([lockFree(locks.home), lockFree(locks.agent), lockFree(locks.data)]).toEqual([
-            true,
-            true,
-            true,
-          ]);
-        },
-        CASE_TIMEOUT_MS,
-      );
-    }
+        // The wrapper exits on the SIGTERM; its writer ignores it until the SIGKILL of the group.
+        requestSignal(waiting, "SIGTERM");
+        let ending: Ending | undefined;
+        void waiting.ended.then((value) => {
+          ending = value;
+        });
+        // No lock is free while a process of the group runs; the test helps nothing end.
+        while (processIsAlive(writer)) {
+          expect(ending).toBeUndefined();
+          expect(lockFree(locks.home)).toBe(false);
+          expect(lockFree(locks.agent)).toBe(false);
+          expect(lockFree(locks.data)).toBe(false);
+          if (performance.now() > deadline) throw new Error("the writer of the group still runs");
+          await sleep(50);
+        }
 
-    for (const [channel, signal, code] of [
-      ["public", "SIGTERM", 130],
-      ["public", "SIGINT", 130],
-      ["raw", "SIGTERM", 143],
-      ["raw", "SIGINT", 130],
-    ] as const) {
+        expect(
+          described(
+            await endingWithin(waiting, Math.min(EXIT_BOUND_MS, deadline - performance.now())),
+          ),
+        ).toBe("exit code 130, signal null");
+        expect([lockFree(locks.home), lockFree(locks.agent), lockFree(locks.data)]).toEqual([
+          true,
+          true,
+          true,
+        ]);
+      },
+      CASE_TIMEOUT_MS,
+    );
+
+    for (const signal of ["SIGTERM", "SIGINT"] as const) {
       it(
-        `exits ${code} on a ${signal} between a deploy write and its chmod of the ${channel} sync, after the chmod`,
+        `exits 130 on a ${signal} between a deploy write and its chmod of the sync, after the chmod`,
         async () => {
           const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
           const fixture = makeFixture();
@@ -1046,14 +1026,13 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
 
           // The chmod of the rewritten AGENTS.md raises the signal on the CLI, before it runs.
           const run = launchSync(
-            channel,
             fixture,
             {},
             { cliEnv: { [SIGNAL_AT_CHMOD]: `${signal}:${agents}` } },
           );
 
           expect(described(await endingWithin(run, deadline - performance.now()))).toBe(
-            `exit code ${code}, signal null`,
+            "exit code 130, signal null",
           );
           expect(readFileSync(agents, "utf8")).toBe(payloadText("SoT/.omp/AGENTS.md"));
           expect(statSync(agents).mode & 0o777).toBe(0o600);
@@ -1076,7 +1055,7 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
           try {
             const run = launch(
               fixture,
-              [BUN_RUNTIME, "--no-env-file", ENGINE_ENTRY, "sync"],
+              [BUN_RUNTIME, "--no-env-file", ENGINE_ENTRY],
               {},
               (folder) => ({
                 DOCKS_KIT_SYNC_LOCK_WAIT_MS: String(CASE_TIMEOUT_MS),
@@ -1107,15 +1086,10 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
       async () => {
         const deadline = performance.now() + CASE_TIMEOUT_MS - CASE_REPORT_MARGIN_MS;
         const fixture = makeFixture();
-        const run = launch(
-          fixture,
-          [BUN_RUNTIME, "--no-env-file", ENGINE_ENTRY, "sync"],
-          {},
-          (folder) => ({
-            SIGNAL_ENTRY_BEFORE_ENGINE: "1",
-            SIGNAL_ENTRY_SLEEP_MARKER: join(folder, "ready"),
-          }),
-        );
+        const run = launch(fixture, [BUN_RUNTIME, "--no-env-file", ENGINE_ENTRY], {}, (folder) => ({
+          SIGNAL_ENTRY_BEFORE_ENGINE: "1",
+          SIGNAL_ENTRY_SLEEP_MARKER: join(folder, "ready"),
+        }));
         await waitForMarker(run, join(run.folder, "ready"), deadline);
 
         // The signal comes in the sleep before the engine, as in the update nudge of sync.
@@ -1138,7 +1112,7 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
         // A file in place of the record folder: the start record and the exit-record rename fail.
         rmdirSync(records);
         writeFileSync(records, "");
-        const run = launchSync("public", fixture, {}, { supervisorEnv: faultSupervisor() });
+        const run = launchSync(fixture, {}, { supervisorEnv: faultSupervisor() });
         try {
           const ending = await endingWithin(run, deadline - performance.now());
           expect(ending !== "timed out" && ending.kind).toBe("exit");

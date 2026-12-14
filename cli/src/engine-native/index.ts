@@ -4,10 +4,10 @@ import type { PlatformError } from "effect/PlatformError";
 import type { KitHomeInvalid } from "../kitHome";
 import { DependencyManagerService, LoggerService, PlatformService } from "../services";
 import type { BunInstallFolderFailed } from "./bun";
-import { EngineContext, makeCtx } from "./engineCtx";
+import { EngineContext, makeCtx, type RunFlags } from "./engineCtx";
 import type { HostProcess, ProcessStopFailed } from "./exec";
 import type { LeaseHeld, LoggerWriteFailed } from "./logger";
-import { modeToolchain } from "./modes";
+import { modeToolchain, type ToolchainOperation } from "./modes";
 import type { PluginFileRemoveFailed, PluginFolderRemoveFailed } from "./ompKitPlugin";
 import type { OmpYamlInvalid } from "./ompYaml";
 import type { Logger } from "./services";
@@ -27,17 +27,17 @@ export type EngineFailure =
   | ProcessStopFailed
   | LoggerWriteFailed;
 
+export type EngineOperation =
+  | ({ readonly command: "sync" } & RunFlags)
+  | ({ readonly command: "toolchain" } & ToolchainOperation);
+
 export const runEngineNative: (
-  argv: ReadonlyArray<string>,
-  options?: { readonly envGlobals?: boolean },
+  operation: EngineOperation,
 ) => Effect.Effect<
   number,
   EngineFailure,
   LoggerService | DependencyManagerService | PlatformService | HostProcess | FileSystem.FileSystem
-> = Effect.fn("runEngineNative")(function* (
-  argv: ReadonlyArray<string>,
-  options: { readonly envGlobals?: boolean } = {},
-) {
+> = Effect.fn("runEngineNative")(function* (operation: EngineOperation) {
   const baseLogger = yield* LoggerService;
   const logger: Logger = {
     change: (msg) => baseLogger.change(msg),
@@ -53,21 +53,16 @@ export const runEngineNative: (
   };
   const ctx = yield* makeCtx(
     { logger, deps: yield* DependencyManagerService, platform: yield* PlatformService },
-    { envGlobals: options.envGlobals === true },
+    {
+      dryRun: "dryRun" in operation && operation.dryRun,
+      verbose: "verbose" in operation && operation.verbose,
+    },
   );
-  const operation =
-    argv[0] === "toolchain"
-      ? modeToolchain(argv.slice(1))
-      : engineSync(argv[0] === "sync" ? argv.slice(1) : argv);
-  const refused = (message: string) => Effect.as(logger.err(message), 2);
+  const run = operation.command === "sync" ? engineSync() : modeToolchain(operation);
   const exit = yield* Effect.exit(
-    operation.pipe(
+    run.pipe(
       Effect.provideService(EngineContext, ctx),
-      Effect.catchTags({
-        HelpShown: () => Effect.succeed(0),
-        UsageRefused: (refusal) => refused(refusal.message),
-        LockWaitInvalid: (invalid) => refused(invalid.message),
-      }),
+      Effect.catchTag("LockWaitInvalid", (invalid) => Effect.as(logger.err(invalid.message), 2)),
     ),
   );
 

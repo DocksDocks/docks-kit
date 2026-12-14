@@ -13,6 +13,7 @@ import {
   type Sender as SenderSchema,
   acceptsDelivery,
 } from "./protocol";
+import { holdsUnlessThrows } from "../shared";
 import type { Target } from "../transport/request";
 
 type AskRoute = typeof AskRouteSchema.Type;
@@ -173,15 +174,6 @@ type Acknowledgement =
 
 type FirstEnd = Acknowledgement | { readonly _tag: "Waited"; readonly ended: WaitResult };
 
-/** A binding check that throws counts as false. */
-const holds = (check: () => boolean): boolean => {
-  try {
-    return check();
-  } catch {
-    return false;
-  }
-};
-
 const waited = (ended: WaitResult, result: DeliverResult | undefined, sent: boolean): AskOutcome =>
   ended._tag === "Replied"
     ? { _tag: "Replied", result, reply: ended.reply }
@@ -205,7 +197,7 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
   const replyAddress = (agent: AgentRef): AskRoute | undefined => {
     if (agent.main) {
       const own = registrations.get(agent.id);
-      return own === undefined || !holds(() => own.isCurrent())
+      return own === undefined || !holdsUnlessThrows(() => own.isCurrent())
         ? undefined
         : { origin: "main", replyTo: own.registration };
     }
@@ -215,7 +207,7 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
       const live = registrations.get(ancestor);
       // The nearest registration decides: a stale one gives no address, never a farther one.
       if (live !== undefined)
-        return holds(() => live.isCurrent())
+        return holdsUnlessThrows(() => live.isCurrent())
           ? { origin: "sub", replyTo: live.registration }
           : undefined;
       seen.add(ancestor);

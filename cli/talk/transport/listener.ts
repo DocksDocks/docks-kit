@@ -20,11 +20,11 @@ import {
   bindEndpoint,
   closeEndpoint,
   endpointState,
-  randomNameHex,
 } from "./endpoint";
 import { evictOldest } from "./evict";
 import {
   InstanceId,
+  KEY_BYTES,
   PROTOCOL_VERSION,
   type RequestFrame,
   SessionId,
@@ -43,8 +43,7 @@ import {
   entryFileName,
 } from "./registry";
 import { PING_KIND, type RequestHandler, type ResponseResult, type Target } from "./request";
-
-const SECRET_BYTES = 32;
+import { newId } from "../shared";
 
 const KEPT_ENDED_REGISTRATIONS = 1_024;
 
@@ -537,12 +536,12 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
         yield* registry.prepare;
         if (bound === undefined) bound = yield* bind;
         // A generated id is never a reserved one, so no pending removal names its entry.
-        const instanceId = chosen ?? firstUnreserved(servedIds, randomNameHex);
+        const instanceId = chosen ?? firstUnreserved(servedIds, newId);
         const identity: ServedIdentity = {
           instanceId,
           sessionId,
           startTime: yield* Clock.currentTimeMillis,
-          secret: randomBytes(SECRET_BYTES),
+          secret: randomBytes(KEY_BYTES),
         };
         // One reading of the name and folder: the entry and the registration get the same ones.
         const { name, cwd } = input;

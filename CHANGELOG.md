@@ -4,6 +4,13 @@
 
 ### Changed
 
+- `docks-kit plan list` reads the plans and their bodies in one paged pass. It no longer reads the open plans a
+  second time, so it no longer refuses with `the plan list changed while list read it`.
+- `DOCKS_KIT_ENGINE` no longer has an effect. With `DOCKS_KIT_ENGINE=bash`, `docks-kit sync` and `docks-kit toolchain`
+  exited 2 with a pointer to a `bash-engine-final` tag that does not exist; they now run as without the variable.
+- `docks-kit toolchain check` and `docks-kit toolchain outdated` now refuse an operand that starts with `--` after
+  `--`, such as `toolchain check -- --example`, with the usage line and exit 2, as they refuse any other extra
+  operand. Before, they ignored it and printed their report.
 - `docks-kit skill guard` prints `score: N/16 (docks rubric; aim 14+)`. The line no longer points to a `scoring.json`
   file, which does not exist.
 - `docks-kit skill guard` and `docks-kit skill score` read the frontmatter with a YAML parser. A block-scalar
@@ -60,6 +67,9 @@
   longer refuses as ambiguous. Entries of release 0.39.0 have no token and keep `unreachable`.
 - `talk` writes its transport warnings to stderr, not to stdout, so they no longer reach the JSON-RPC stream of an RPC
   session.
+- `talk`: the tool schema that the model sees comes from the parameter schema that talk checks. The `to` field names
+  the 4-character minimum of a session id prefix, and omp refuses an attachment with an empty `name` before talk
+  gets the call.
 - On a finished contract v5 plan, `docks-kit plan step` names `new` for the work of a step that is not done, not
   `reopen`, which refuses a v5 plan. On every finished plan, it refuses to change a `done` or `skipped` step.
 - `docks-kit plan archive <parent>` prints `plan #<n> finished (<f> of <k> children finished)`: it counts the

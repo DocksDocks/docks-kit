@@ -4,10 +4,9 @@
  * `cli/talk/extension.ts` runs; this module runs no effect. The transport
  * reaches it as plain functions that return promises (E12).
  */
-import { randomBytes } from "node:crypto";
+import { Effect, type JsonSchema, Predicate, Result, Schema } from "effect";
 
-import { Effect, Predicate, Result, Schema } from "effect";
-
+import { ID_HEX_LENGTH, causeText, newId, present } from "../shared";
 import type { AgentRef, AskOutcome, AskStore, PendingAsk, PendingAsks } from "./asks";
 import { Attachment, formatAttachment, literal, oneLine } from "./attachments";
 import { TRUST_LINE } from "./format";
@@ -20,7 +19,6 @@ import {
   type DeliverBody,
   type DeliverKind,
   DeliverResult,
-  MessageId,
   REPLY_KIND,
   type ReplyBody,
   type TalkBodyInvalid,
@@ -32,11 +30,15 @@ import {
   encodeCancelBody,
   encodeDeliverBody,
   encodeReplyBody,
+  isMessageId,
 } from "./protocol";
 import {
   type Candidate,
+  MIN_PREFIX_LENGTH,
   type ProbeResult,
+  SHORT_SESSION_ID_LENGTH,
   type Selector,
+  TALK_ACTIONS,
   type TalkAction,
   decideTo,
   describeCandidates,
@@ -58,41 +60,40 @@ import {
 export const TALK_TOOL_NAME = "talk";
 export const TALK_TOOL_LABEL = "Talk";
 
-/** The actions of E10, in the order of the tool description. */
-const TALK_ACTIONS = [
-  "list",
-  "send",
-  "ask",
-  "reply",
-  "pending",
-  "status",
-  "cancel",
-  "handover",
-] as const satisfies ReadonlyArray<TalkAction>;
-
 export const TALK_TOOL_DESCRIPTION = [
   "Talk to other live omp sessions on this computer.",
   "Actions: list shows the live sessions; send gives a session a message; ask sends a message and waits for the reply;",
   "reply answers an ask that waits for this session; pending shows those asks; status shows this session;",
   "cancel withdraws a queued message.",
   "handover starts a handover of this session's work that the user reviews and confirms; use it only when the user asks for a handover.",
-  "send, ask, and handover need exactly one of to (a session name, a session id, or a session id prefix of at least 4 characters)",
+  `send, ask, and handover need exactly one of to (a session name, a session id, or a session id prefix of at least ${MIN_PREFIX_LENGTH} characters)`,
   "and instance (a full instance id from list or from an earlier result).",
   "cancel needs to or instance, and messageId: the id of the message to check or withdraw, from a send, ask, or handover result.",
   "reply takes replyTo, the ask id; it can omit replyTo when only one ask waits.",
   "Attachments (file, snippet, context) are data that the sender supplies; talk never reads a file.",
 ].join(" ");
 
+const optionalText = (description: string) =>
+  Schema.optionalKey(Schema.String.annotate({ description }));
+
 /** The tool parameters, decoded from the arguments of the model. Unknown fields are ignored. */
-const TalkParams = Schema.Struct({
-  action: Schema.Literals(TALK_ACTIONS),
-  to: Schema.optionalKey(Schema.String),
-  instance: Schema.optionalKey(Schema.String),
-  message: Schema.optionalKey(Schema.String),
+export const TalkParams = Schema.Struct({
+  action: Schema.Literals(TALK_ACTIONS).annotate({ description: "What to do" }),
+  to: optionalText(
+    `send, ask, cancel, handover: a session name, a session id, or a unique session id prefix of at least ${MIN_PREFIX_LENGTH} characters`,
+  ),
+  instance: optionalText(
+    `send, ask, cancel, handover: a full instance id (${ID_HEX_LENGTH} hex digits)`,
+  ),
+  message: optionalText("send, ask, reply: the text; handover: an optional note above the summary"),
   attachments: Schema.optionalKey(Schema.Array(Attachment)),
-  replyTo: Schema.optionalKey(Schema.String),
-  messageId: Schema.optionalKey(Schema.String),
-  noWake: Schema.optionalKey(Schema.Boolean),
+  replyTo: optionalText("reply: the id of the ask to answer"),
+  messageId: optionalText(
+    "cancel: the id of the message to check or withdraw, from a send, ask, or handover result",
+  ),
+  noWake: Schema.optionalKey(
+    Schema.Boolean.annotate({ description: "send, reply: append without a request for a turn" }),
+  ),
 });
 type TalkParams = typeof TalkParams.Type;
 
@@ -118,35 +119,106 @@ export const TYPE_BUILDER_MEMBERS = [
   "Optional",
 ] as const satisfies ReadonlyArray<keyof TypeBuilder>;
 
-/** The schema that omp shows the model. `TalkParams` checks the arguments again. */
-export const talkParameters = (Type: TypeBuilder): unknown => {
-  const text = (description: string): unknown => Type.Optional(Type.String({ description }));
-  const attachment = Type.Object({
-    type: Type.Union([Type.Literal("file"), Type.Literal("snippet"), Type.Literal("context")]),
-    name: Type.String({ description: "A label; for a file, the name as the sender gives it" }),
-    content: Type.String(),
-    language: Type.Optional(Type.String({ description: "The fence language of a snippet" })),
-  });
-  return Type.Object({
-    action: Type.Union(
-      TALK_ACTIONS.map((action) => Type.Literal(action)),
-      { description: "What to do" },
-    ),
-    to: text(
-      "send, ask, cancel, handover: a session name, a session id, or a unique session id prefix",
-    ),
-    instance: text("send, ask, cancel, handover: a full instance id (16 hex digits)"),
-    message: text("send, ask, reply: the text; handover: an optional note above the summary"),
-    attachments: Type.Optional(Type.Array(attachment)),
-    replyTo: text("reply: the id of the ask to answer"),
-    messageId: text(
-      "cancel: the id of the message to check or withdraw, from a send, ask, or handover result",
-    ),
-    noWake: Type.Optional(
-      Type.Boolean({ description: "send, reply: append without a request for a turn" }),
-    ),
-  });
+const unshownForm = (node: unknown): Error =>
+  new Error(`talk: the tool schema has no form for the JSON Schema ${JSON.stringify(node)}`);
+
+const schemaNode = (value: unknown): JsonSchema.JsonSchema => {
+  if (!Predicate.isObject(value) || Array.isArray(value)) throw unshownForm(value);
+  return value;
 };
+
+const propertiesOf = (node: JsonSchema.JsonSchema): JsonSchema.JsonSchema =>
+  schemaNode(node["properties"]);
+
+const requiredOf = (node: JsonSchema.JsonSchema): ReadonlyArray<unknown> =>
+  Array.isArray(node["required"]) ? node["required"] : [];
+
+/** One object for a union of objects: it refuses nothing that a member takes, and `TalkParams` checks the members again. */
+const mergedObject = (members: ReadonlyArray<JsonSchema.JsonSchema>): JsonSchema.JsonSchema => {
+  const keys = [...new Set(members.flatMap((member) => Object.keys(propertiesOf(member))))];
+  const fields = keys.map((key) => {
+    const schemas = members.flatMap((member) => {
+      const field = propertiesOf(member)[key];
+      return field === undefined ? [] : [schemaNode(field)];
+    });
+    const literals = schemas.flatMap((field) =>
+      Array.isArray(field["enum"]) && field["enum"].length === 1 ? field["enum"] : [],
+    );
+    if (literals.length === members.length) return [key, { enum: literals }];
+    const [first = {}] = schemas;
+    if (schemas.length < members.length) {
+      const { type, description } = first;
+      return [key, description === undefined ? { type } : { type, description }];
+    }
+    if (schemas.some((field) => JSON.stringify(field) !== JSON.stringify(first)))
+      throw unshownForm(members);
+    return [key, first];
+  });
+  const required = keys.filter((key) =>
+    members.every((member) => requiredOf(member).includes(key)),
+  );
+  return { type: "object", properties: Object.fromEntries(fields), required };
+};
+
+const STRUCTURE_KEYWORDS: Readonly<Record<string, true>> = {
+  type: true,
+  properties: true,
+  required: true,
+  items: true,
+  anyOf: true,
+  enum: true,
+};
+
+const shownSchema = (Type: TypeBuilder, node: JsonSchema.JsonSchema): unknown => {
+  const { type, items, anyOf, enum: literals } = node;
+  const shownKeywords = Object.fromEntries(
+    Object.entries(node).filter(
+      ([key, value]) =>
+        !Object.hasOwn(STRUCTURE_KEYWORDS, key) &&
+        !(key === "additionalProperties" && value === true),
+    ),
+  );
+  const options = Object.keys(shownKeywords).length === 0 ? undefined : shownKeywords;
+  if (Array.isArray(anyOf)) {
+    const members = anyOf.map(schemaNode);
+    return members.every((member) => member["type"] === "object")
+      ? shownSchema(Type, { ...mergedObject(members), ...shownKeywords })
+      : Type.Union(
+          members.map((member) => shownSchema(Type, member)),
+          options,
+        );
+  }
+  if (Array.isArray(literals)) {
+    const shown = literals.map((value) => {
+      if (!Predicate.isString(value)) throw unshownForm(node);
+      return Type.Literal(value);
+    });
+    return shown.length === 1 && options === undefined ? shown[0] : Type.Union(shown, options);
+  }
+  switch (type) {
+    case "object": {
+      const requiredKeys = requiredOf(node);
+      const shown = Object.entries(propertiesOf(node)).map(([key, value]) => {
+        const field = shownSchema(Type, schemaNode(value));
+        return [key, requiredKeys.includes(key) ? field : Type.Optional(field)];
+      });
+      return Type.Object(Object.fromEntries(shown), options);
+    }
+    case "array":
+      return Type.Array(shownSchema(Type, schemaNode(items)), options);
+    case "boolean":
+      return Type.Boolean(options);
+    case "string":
+      return Type.String(options);
+  }
+  throw unshownForm(node);
+};
+
+const TALK_PARAMS_JSON_SCHEMA = Schema.toJsonSchemaDocument(TalkParams).schema;
+
+/** The schema that omp shows the model and checks: the JSON Schema of `TalkParams`. */
+export const talkParameters = (Type: TypeBuilder): unknown =>
+  shownSchema(Type, TALK_PARAMS_JSON_SCHEMA);
 
 /** A listed registration, without its secret. */
 export interface ListedPeer {
@@ -286,13 +358,8 @@ class TalkAskRequestFailed extends Schema.TaggedError<
   reason: Schema.String,
 }) {}
 
-/** The number of session id characters that `list` and `status` show. */
-const SHORT_ID_LENGTH = 8;
 /** The number of instance id characters that `list` shows as display only (E8). */
 const INSTANCE_DISPLAY_LENGTH = 4;
-const MESSAGE_ID_BYTES = 8;
-
-const newMessageId = (): string => randomBytes(MESSAGE_ID_BYTES).toString("hex");
 
 interface FailureIds {
   readonly messageId?: string;
@@ -305,9 +372,6 @@ interface FailureIds {
 const fail = (message: string, ids: FailureIds = {}): Effect.Effect<never, TalkToolFailed> =>
   Effect.fail(new TalkToolFailed({ message, ...ids }));
 
-const causeText = (cause: unknown): string =>
-  Predicate.isError(cause) ? cause.message : String(cause);
-
 /** A transport call; a rejection becomes a failure of the call, with the host error as its diagnostic. */
 const transportCall = <A>(what: string, run: () => Promise<A>): Effect.Effect<A, TalkToolFailed> =>
   Effect.tryPromise({
@@ -317,11 +381,6 @@ const transportCall = <A>(what: string, run: () => Promise<A>): Effect.Effect<A,
       return new TalkToolFailed({ message: `talk: ${diagnostic}`, diagnostic });
     },
   });
-
-const present = (value: string | undefined): string | undefined => {
-  const trimmed = value?.trim() ?? "";
-  return trimmed === "" ? undefined : trimmed;
-};
 
 const requireMessage = (
   action: TalkAction,
@@ -394,7 +453,7 @@ const peerLine = (row: SessionRow): string => {
   const unresolved = probeState(row.probe) === "unresolved" ? `; unresolved: ${row.probe}` : "";
   return (
     `- ${literal(row.name)} [${row.instanceId.slice(0, INSTANCE_DISPLAY_LENGTH)}]${own}: ` +
-    `session ${literal(row.sessionId.slice(0, SHORT_ID_LENGTH))}, folder ${literal(row.cwd)}, ` +
+    `session ${literal(row.sessionId.slice(0, SHORT_SESSION_ID_LENGTH))}, folder ${literal(row.cwd)}, ` +
     `instance ${row.instanceId}${unresolved}`
   );
 };
@@ -614,7 +673,7 @@ const afterDispatch = <A>(
   });
 
 /** The headline of each outcome of a `deliver` or `reply` request (E5). */
-const OUTCOME_TEXT: Record<DeliverResult["outcome"] | "not-found", string> = {
+export const OUTCOME_TEXT: Record<DeliverResult["outcome"] | "not-found", string> = {
   delivered: "Delivered: the message is in the session.",
   queued:
     "Queued: the session is busy or changes its session, so talk holds the message and sends it when it can. cancel can withdraw it.",
@@ -680,7 +739,7 @@ const sendTo = Effect.fnUntraced(function* (
   target: ResolvedTarget,
   input: SendInput,
 ) {
-  const messageId = newMessageId();
+  const messageId = newId();
   const json = yield* encodeDeliverBody({
     messageId,
     from: sender(context.self),
@@ -861,7 +920,7 @@ const runAsk = Effect.fnUntraced(function* (
   const route = context.asks.replyAddress(context.self.agent);
   if (route === undefined) return yield* fail(NO_REPLY_ADDRESS);
   const target = yield* resolveTarget(context, selector);
-  const askId = newMessageId();
+  const askId = newId();
   const json = yield* encodeDeliverBody({
     messageId: askId,
     from: sender(context.self),
@@ -895,7 +954,7 @@ const runAsk = Effect.fnUntraced(function* (
 });
 
 const askLine = (ask: PendingAsk): string =>
-  `- ${ask.askId} from ${literal(ask.from.name)} (session ${literal(ask.from.sessionId.slice(0, SHORT_ID_LENGTH))}), ` +
+  `- ${ask.askId} from ${literal(ask.from.name)} (session ${literal(ask.from.sessionId.slice(0, SHORT_SESSION_ID_LENGTH))}), ` +
   `${Math.floor(ask.ageMs / 1_000)} s ago: ${literal(ask.preview)}`;
 
 /** The rows of a nonempty set of asks. Their previews are peer text, so the trust line comes first. */
@@ -921,7 +980,7 @@ const runReply = Effect.fnUntraced(function* (context: ToolContext, params: Talk
       break;
   }
   const { ask } = selection;
-  const messageId = newMessageId();
+  const messageId = newId();
   const target: ResolvedTarget = { target: ask.route.replyTo, name: ask.from.name };
   const json = yield* encodeReplyBody({
     messageId,
@@ -959,8 +1018,6 @@ const CANCEL_TEXT: Record<CancelOutcome, string> = {
   "not-found": "Not cancelled: the receiver has no message with this id from this session.",
 };
 
-const isMessageId = Schema.is(MessageId);
-
 const runCancel = Effect.fnUntraced(function* (
   context: ToolContext,
   params: TalkParams,
@@ -969,7 +1026,7 @@ const runCancel = Effect.fnUntraced(function* (
   const messageId = present(params.messageId) ?? "";
   if (!isMessageId(messageId))
     return yield* fail(
-      "talk: messageId takes the id (16 lowercase hex digits) of the message to check or withdraw, from a send, ask, or handover result.",
+      `talk: messageId takes the id (${ID_HEX_LENGTH} lowercase hex digits) of the message to check or withdraw, from a send, ask, or handover result.`,
     );
   const target = yield* resolveTarget(context, selector);
   const json = yield* encodeCancelBody({ messageId, senderSessionId: context.self.sessionId });
@@ -988,12 +1045,14 @@ const runCancel = Effect.fnUntraced(function* (
   } satisfies TalkToolOutcome;
 });
 
+export const NO_LIVE_SESSIONS = "No live talk sessions.";
+
 const runList = Effect.fnUntraced(function* (context: ToolContext) {
   // E8: `list` omits registrations proven ended and marks unresolved ones.
   const rows = yield* listSessions(context);
   const text =
     rows.length === 0
-      ? "No live talk sessions."
+      ? NO_LIVE_SESSIONS
       : `Talk sessions (${rows.length}); use the full instance id as instance:\n` +
         rows.map(peerLine).join("\n");
   return { ok: true, text, details: { action: "list" } } satisfies TalkToolOutcome;
@@ -1013,7 +1072,7 @@ const runPending = (context: ToolContext): TalkToolOutcome => {
 
 const runStatus = Effect.fnUntraced(function* (context: ToolContext) {
   const { self } = context;
-  const head = `This session: ${oneLine(self.name)} (session ${self.sessionId.slice(0, SHORT_ID_LENGTH)}), folder ${oneLine(self.cwd)}`;
+  const head = `This session: ${oneLine(self.name)} (session ${self.sessionId.slice(0, SHORT_SESSION_ID_LENGTH)}), folder ${oneLine(self.cwd)}`;
   const registration =
     self.registration === undefined
       ? self.agent.main

@@ -1,4 +1,4 @@
-import { spawnSync, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -16,16 +16,15 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   GENERATED_HEADER,
+  TALK_ENTRY,
   lexCode,
   loaderCallProblems,
   packageOfInput,
-  quoteShellArgument,
-  staleDiagnostic,
 } from "../../../scripts/build-talk";
 import { BUN_RUNTIME } from "../../lib/cliEntry";
 import { REPO_DIR } from "../../lib/goldenResources";
+import { BUILD_TALK_SCRIPT, runTalkBuildFunction } from "../../lib/talkBuild";
 
-const BUILD_SCRIPT = join(REPO_DIR, "cli", "scripts", "build-talk.ts");
 const FIXTURE_ENTRY = join(REPO_DIR, "cli", "test", "fixtures", "talk", "host-import.fixture.js");
 const PI_INTERCOM_LICENSE = readFileSync(
   join(REPO_DIR, "cli", "talk", "licenses", "pi-intercom.txt"),
@@ -42,16 +41,12 @@ function tempDir(label: string): string {
   return dir;
 }
 
-function runBuild(
-  args: ReadonlyArray<string>,
-  env?: SpawnSyncOptions["env"],
-): SpawnSyncReturns<string> {
-  return spawnSync(BUN_RUNTIME, [BUILD_SCRIPT, ...args], {
-    cwd: REPO_DIR,
-    encoding: "utf8",
-    ...(env === undefined ? {} : { env }),
-  });
+function runBuild(args: ReadonlyArray<string>): SpawnSyncReturns<string> {
+  return spawnSync(BUN_RUNTIME, [BUILD_TALK_SCRIPT, ...args], { cwd: REPO_DIR, encoding: "utf8" });
 }
+
+const buildOf = (entry: string, outDir: string): SpawnSyncReturns<string> =>
+  runTalkBuildFunction("buildTalk", { entry, outDir });
 
 /** A temporary project: one entry file and packages under its node_modules. A
  * package key is its folder under node_modules, such as `outer/node_modules/inner`. */
@@ -87,17 +82,18 @@ describe("talk build of cli/talk/index.ts", () => {
 
   beforeAll(() => {
     outDir = tempDir("entry");
-    result = runBuild(["--out", outDir]);
+    result = buildOf(TALK_ENTRY, outDir);
     const outFile = join(outDir, "talk.js");
     if (existsSync(outFile)) bundle = readFileSync(outFile, "utf8");
   });
 
-  it("exits 0 and prints the output path and its size", () => {
+  it("exits 0 and gives the output path and its size", () => {
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
-    const outFile = join(outDir, "talk.js");
-    expect(result.stdout).toContain(outFile);
-    expect(result.stdout).toContain(`${Buffer.byteLength(bundle)} bytes`);
+    expect(JSON.parse(result.stdout)).toEqual({
+      path: join(outDir, "talk.js"),
+      bytes: Buffer.byteLength(bundle),
+    });
   });
 
   it("starts with the generated-file header that names the rebuild command", () => {
@@ -129,7 +125,7 @@ describe("talk build identity", () => {
   const buildIdOf = (label: string, body: string): string | undefined => {
     const entry = tempProject(label, `export const id = __TALK_BUILD_ID__;\n${body}\n`, {});
     const outDir = tempDir(`${label}-out`);
-    const result = runBuild(["--entry", entry, "--out", outDir]);
+    const result = buildOf(entry, outDir);
     expect(result.stderr).toBe("");
     return /^var __TALK_BUILD_ID__="([0-9a-f]{16})";$/m.exec(
       readFileSync(join(outDir, "talk.js"), "utf8"),
@@ -176,7 +172,7 @@ describe("talk build license banner", () => {
       "junction",
     );
     const outDir = tempDir("order-out");
-    const result = runBuild(["--entry", entry, "--out", outDir]);
+    const result = buildOf(entry, outDir);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     const bundle = readFileSync(join(outDir, "talk.js"), "utf8");
@@ -194,7 +190,7 @@ describe("talk build license banner", () => {
       { "no-license-pkg": { code: 'export const value = () => "x-" + Math.random();\n' } },
     );
     const outDir = tempDir("nolicense-out");
-    const result = runBuild(["--entry", entry, "--out", outDir]);
+    const result = buildOf(entry, outDir);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("MissingLicenseError");
     expect(result.stderr).toContain("no-license-pkg");
@@ -214,7 +210,7 @@ describe("talk build license banner", () => {
       "outer/node_modules/inner": { code: innerCode, license: innerLicense },
     });
     const outDir = tempDir("nested-out");
-    const result = runBuild(["--entry", entry, "--out", outDir]);
+    const result = buildOf(entry, outDir);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     const bundle = readFileSync(join(outDir, "talk.js"), "utf8");
@@ -228,7 +224,7 @@ describe("talk build license banner", () => {
       "outer/node_modules/inner": { code: innerCode },
     });
     const outDir = tempDir("nested-nolicense-out");
-    const result = runBuild(["--entry", entry, "--out", outDir]);
+    const result = buildOf(entry, outDir);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("MissingLicenseError: package inner ");
     expect(existsSync(join(outDir, "talk.js"))).toBe(false);
@@ -307,7 +303,7 @@ describe("talk build output file", () => {
       const other = join(outDir, "other.txt");
       writeFileSync(other, "other\n");
       symlinkSync(other, join(outDir, "talk.js"));
-      const result = runBuild(["--entry", FIXTURE_ENTRY, "--out", outDir]);
+      const result = buildOf(FIXTURE_ENTRY, outDir);
       expect(result.stderr).toBe("");
       expect(result.status).toBe(0);
       expect(readFileSync(other, "utf8")).toBe("other\n");
@@ -320,7 +316,7 @@ describe("talk build output file", () => {
   it("removes its temporary file when it cannot replace talk.js", () => {
     const outDir = tempDir("blocked-out");
     mkdirSync(join(outDir, "talk.js", "inside"), { recursive: true });
-    const result = runBuild(["--entry", FIXTURE_ENTRY, "--out", outDir]);
+    const result = buildOf(FIXTURE_ENTRY, outDir);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("talk.js");
     expect(readdirSync(outDir)).toEqual(["talk.js"]);
@@ -328,12 +324,11 @@ describe("talk build output file", () => {
 });
 
 describe("talk build freshness check", () => {
-  const REBUILD = "bun cli/scripts/build-talk.ts";
   let builtDir = "";
 
   beforeAll(() => {
     builtDir = tempDir("check-built");
-    const result = runBuild(["--entry", FIXTURE_ENTRY, "--out", builtDir]);
+    const result = buildOf(FIXTURE_ENTRY, builtDir);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
   });
@@ -345,193 +340,54 @@ describe("talk build freshness check", () => {
     return dir;
   }
 
-  /** Runs `--check` with a private temporary folder, and returns the result and that folder. */
-  function runCheck(outDir: string): {
-    readonly result: SpawnSyncReturns<string>;
-    readonly tmp: string;
-  } {
+  /** Runs `checkTalk` with a private temporary folder, and returns its state and that folder. */
+  function runCheck(outDir: string): { readonly state: unknown; readonly tmp: string } {
     const tmp = tempDir("check-tmp");
-    const result = runBuild(["--check", "--entry", FIXTURE_ENTRY, "--out", outDir], {
-      ...process.env,
-      TMPDIR: tmp,
-      TEMP: tmp,
-      TMP: tmp,
-    });
-    return { result, tmp };
-  }
-
-  /** The one stale line, with the rebuild command for the shell of this host. */
-  function staleLine(outDir: string, reason: string): string {
-    const rebuildWith =
-      process.platform === "win32" ? "rebuild with (PowerShell):" : "rebuild with:";
-    const entry = quoteShellArgument(FIXTURE_ENTRY, process.platform);
-    const out = quoteShellArgument(resolve(outDir), process.platform);
-    return `[build-talk] stale: ${join(resolve(outDir), "talk.js")} ${reason}; ${rebuildWith} ${REBUILD} --entry ${entry} --out ${out}`;
-  }
-
-  /** Asserts the complete stale diagnostic: a path can hold a line break, so no split. */
-  function expectStale(result: SpawnSyncReturns<string>, outDir: string, reason: string): void {
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toBe(`${staleLine(outDir, reason)}\n`);
-  }
-
-  it("exits 0 when the file has the bytes of a fresh build, and removes its build folder", () => {
-    const outDir = copiedBuild("check-equal");
-    const before = readFileSync(join(outDir, "talk.js"));
-    const { result, tmp } = runCheck(outDir);
+    const result = runTalkBuildFunction(
+      "checkTalk",
+      { entry: FIXTURE_ENTRY, outDir },
+      { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp },
+    );
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain(join(outDir, "talk.js"));
+    return { state: JSON.parse(result.stdout), tmp };
+  }
+
+  it("finds the file current when it has the bytes of a fresh build, and removes its build folder", () => {
+    const outDir = copiedBuild("check-equal");
+    const before = readFileSync(join(outDir, "talk.js"));
+    const { state, tmp } = runCheck(outDir);
+    expect(state).toBe("current");
     expect(readFileSync(join(outDir, "talk.js")).equals(before)).toBe(true);
     expect(readdirSync(tmp)).toEqual([]);
   });
 
-  it("exits 1, names the stale file and the rebuild command, and keeps the file, after one changed byte", () => {
+  it("finds the file changed, and keeps it, after one changed byte", () => {
     const outDir = copiedBuild("check-changed");
     const file = join(outDir, "talk.js");
     const changed = readFileSync(file);
     const at = changed.length - 2;
     changed[at] = (changed[at] ?? 0) ^ 1;
     writeFileSync(file, changed);
-    const { result, tmp } = runCheck(outDir);
-    expectStale(result, outDir, "differs from a fresh build");
+    const { state, tmp } = runCheck(outDir);
+    expect(state).toBe("changed");
     expect(readFileSync(file).equals(changed)).toBe(true);
     expect(readdirSync(tmp)).toEqual([]);
   });
 
-  it("exits 1 and names the missing file and the rebuild command", () => {
+  it("finds the file missing", () => {
     const outDir = tempDir("check-missing");
-    const { result, tmp } = runCheck(outDir);
-    expectStale(result, outDir, "is missing");
+    const { state, tmp } = runCheck(outDir);
+    expect(state).toBe("missing");
     expect(readdirSync(outDir)).toEqual([]);
     expect(readdirSync(tmp)).toEqual([]);
-  });
-
-  it("quotes an output path with a space and an apostrophe, so that the shell of the host reads the rebuild command as the same arguments", () => {
-    // The test controls the last folder name; the system temporary parent can hold anything.
-    const outDir = tempDir("check with space and it's");
-    const { result } = runCheck(outDir);
-    expectStale(result, outDir, "is missing");
-    // POSIX quotes end around the apostrophe; PowerShell doubles it.
-    const quotedName =
-      process.platform === "win32" ? "with space and it''s-" : String.raw`with space and it'\''s-`;
-    expect(result.stderr).toContain(quotedName);
-    // Where a POSIX shell is present, it prints each argument of the printed
-    // command with a NUL after it; a path can hold a line break, but no NUL.
-    if (process.platform === "win32" || !existsSync("/bin/sh")) return;
-    // The command starts after the exact prefix up to the known stale path; a
-    // `rebuild with: ` inside that path is not a delimiter.
-    const prefix = `[build-talk] stale: ${join(resolve(outDir), "talk.js")} is missing; rebuild with: `;
-    const rebuild = result.stderr.slice(prefix.length, -"\n".length);
-    const parsed = spawnSync("/bin/sh", ["-c", `printf '%s\\0' ${rebuild}`], {
-      encoding: "utf8",
-    });
-    expect(parsed.status).toBe(0);
-    expect(parsed.stdout.split("\0")).toEqual([
-      "bun",
-      "cli/scripts/build-talk.ts",
-      "--entry",
-      FIXTURE_ENTRY,
-      "--out",
-      resolve(outDir),
-      "",
-    ]);
-  });
-});
-
-describe("talk build stale diagnostic of each shell", () => {
-  it.each([
-    [
-      "POSIX, given options, a path with a space",
-      "linux",
-      {
-        path: "/tmp/build output/talk.js",
-        state: "missing",
-        entry: "/repo/e.js",
-        outDir: "/tmp/build output",
-      },
-      "[build-talk] stale: /tmp/build output/talk.js is missing; rebuild with: bun cli/scripts/build-talk.ts --entry /repo/e.js --out '/tmp/build output'",
-    ],
-    [
-      "Windows, given options, a path with a space",
-      "win32",
-      {
-        path: String.raw`C:\build output\talk.js`,
-        state: "changed",
-        entry: String.raw`C:\repo\e.js`,
-        outDir: String.raw`C:\build output`,
-      },
-      String.raw`[build-talk] stale: C:\build output\talk.js differs from a fresh build; rebuild with (PowerShell): bun cli/scripts/build-talk.ts --entry C:\repo\e.js --out 'C:\build output'`,
-    ],
-    [
-      "POSIX, the default options",
-      "darwin",
-      { path: "/repo/SoT/talk.js", state: "changed", entry: undefined, outDir: undefined },
-      "[build-talk] stale: /repo/SoT/talk.js differs from a fresh build; run bun run regen",
-    ],
-    [
-      "Windows, the default options",
-      "win32",
-      {
-        path: String.raw`C:\repo\SoT\talk.js`,
-        state: "missing",
-        entry: undefined,
-        outDir: undefined,
-      },
-      String.raw`[build-talk] stale: C:\repo\SoT\talk.js is missing; run bun run regen`,
-    ],
-    [
-      "POSIX, a path with an apostrophe",
-      "linux",
-      { path: "/tmp/it's/talk.js", state: "missing", entry: undefined, outDir: "/tmp/it's" },
-      String.raw`[build-talk] stale: /tmp/it's/talk.js is missing; rebuild with: bun cli/scripts/build-talk.ts --out '/tmp/it'\''s'`,
-    ],
-    [
-      "Windows, a path with an apostrophe",
-      "win32",
-      {
-        path: String.raw`C:\it's\talk.js`,
-        state: "missing",
-        entry: undefined,
-        outDir: String.raw`C:\it's`,
-      },
-      String.raw`[build-talk] stale: C:\it's\talk.js is missing; rebuild with (PowerShell): bun cli/scripts/build-talk.ts --out 'C:\it''s'`,
-    ],
-  ] as const)("prints the line for %s", (_name, platform, stale, line) => {
-    expect(staleDiagnostic(stale, platform)).toBe(line);
-  });
-});
-
-describe("talk build shell quoting of the rebuild command", () => {
-  it.each([
-    ["a POSIX path of safe characters", "/tmp/talk-out_1/a.b+c=d:e@f%g,h", "linux", null],
-    ["a POSIX path with a space", "/tmp/build output", "linux", "'/tmp/build output'"],
-    ["a POSIX path with a single quote", "/tmp/it's", "darwin", String.raw`'/tmp/it'\''s'`],
-    ["a POSIX path with a backslash", String.raw`/tmp/a\b`, "linux", String.raw`'/tmp/a\b'`],
-    ["a Windows path of safe characters", String.raw`C:\talk\out-1\a.b`, "win32", null],
-    [
-      "a Windows path with a space",
-      String.raw`C:\build output`,
-      "win32",
-      String.raw`'C:\build output'`,
-    ],
-    [
-      "a Windows path with straight and typographic single quotes",
-      "C:\\it's \u2018a\u2019",
-      "win32",
-      "'C:\\it''s \u2018\u2018a\u2019\u2019'",
-    ],
-    ["a Windows path with a comma", String.raw`C:\a,b`, "win32", String.raw`'C:\a,b'`],
-  ] as const)("quotes %s for the shell of the host", (_name, argument, platform, quoted) => {
-    expect(quoteShellArgument(argument, platform)).toBe(quoted ?? argument);
   });
 });
 
 describe("talk build host imports", () => {
   it("keeps a literal dynamic host import external and literal", () => {
     const outDir = tempDir("fixture-out");
-    const result = runBuild(["--entry", FIXTURE_ENTRY, "--out", outDir]);
+    const result = buildOf(FIXTURE_ENTRY, outDir);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     expect(readFileSync(join(outDir, "talk.js"), "utf8")).toContain(HOST_LITERAL);
@@ -557,7 +413,7 @@ describe("talk build host imports", () => {
       {},
     );
     const outDir = tempDir("import-like-text-out");
-    const result = runBuild(["--entry", entry, "--out", outDir]);
+    const result = buildOf(entry, outDir);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     const bundle = readFileSync(join(outDir, "talk.js"), "utf8");
@@ -592,7 +448,7 @@ describe("talk build host imports", () => {
       {},
     );
     const outDir = tempDir("methods-out");
-    const result = runBuild(["--entry", entry, "--out", outDir]);
+    const result = buildOf(entry, outDir);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     const bundle = readFileSync(join(outDir, "talk.js"), "utf8");
@@ -623,7 +479,7 @@ describe("talk build host imports", () => {
       {},
     );
     const outDir = tempDir("private-methods-out");
-    const result = runBuild(["--entry", entry, "--out", outDir]);
+    const result = buildOf(entry, outDir);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     const bundle = readFileSync(join(outDir, "talk.js"), "utf8");
@@ -654,7 +510,7 @@ describe("talk build host imports", () => {
       {},
     );
     const outDir = tempDir("unicode-members-out");
-    const result = runBuild(["--entry", entry, "--out", outDir]);
+    const result = buildOf(entry, outDir);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     const bundle = readFileSync(join(outDir, "talk.js"), "utf8");
@@ -723,7 +579,7 @@ describe("talk build host imports", () => {
   it.each(rejected)("fails on %s with HostImportError", (label, source, problem) => {
     const entry = tempProject(label.replaceAll(" ", "-"), source, {});
     const outDir = tempDir("rejected-out");
-    const result = runBuild(["--entry", entry, "--out", outDir]);
+    const result = buildOf(entry, outDir);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("HostImportError");
     expect(result.stderr).toContain(problem);
@@ -886,9 +742,7 @@ describe("talk build command line", () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("--outdir");
-    expect(result.stderr).toContain(
-      "usage: bun cli/scripts/build-talk.ts [--out <dir>] [--entry <file>] [--check]",
-    );
+    expect(result.stderr).toContain("usage: bun cli/scripts/build-talk.ts [--check]");
     expect(readdirSync(outDir)).toEqual([]);
   });
 });

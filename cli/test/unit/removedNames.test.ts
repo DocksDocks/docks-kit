@@ -32,13 +32,11 @@ writeFileSync(stubCalls, "");
 
 // The CLI reads its home from USERPROFILE on Windows and from HOME elsewhere.
 // The four agent-folder variables are empty, so the child resolves
-// `<home>/.omp/agent` and never a real profile folder; an empty
-// DOCKS_KIT_ENGINE keeps the public parser.
+// `<home>/.omp/agent` and never a real profile folder.
 const envFor = (root: string) =>
   childEnv({
     HOME: root,
     USERPROFILE: root,
-    DOCKS_KIT_ENGINE: "",
     PI_CODING_AGENT_DIR: "",
     OMP_PROFILE: "",
     PI_PROFILE: "",
@@ -158,6 +156,57 @@ describe("names removed by the omp-only cutover", () => {
       expect(ompCalls).toEqual([]);
       expect(readFileSync(configPath, "utf8")).toBe(CONFIG);
       expect(existsSync(join(ompHome, ".docks-kit", "kit.db"))).toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each(["native-raw", "bash"])(
+    "runs each command as without it when the removed engine selector DOCKS_KIT_ENGINE=%s is set",
+    (engine) => {
+      for (const args of [
+        ["docs", "platforms"],
+        ["toolchain", "check"],
+      ]) {
+        const result = spawnSync(BUN_RUNTIME, [CLI, ...args], {
+          encoding: "utf8",
+          env: { ...envFor(home), DOCKS_KIT_ENGINE: engine },
+          timeout: SPAWN_TIMEOUT_MS,
+        });
+        expect(result.status, `${args.join(" ")}: ${result.stderr}`).toBe(0);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "writes the omp files on a sync when the removed DRY_RUN=1 is set",
+    () => {
+      const root = temporaryDir("removed-names-dry-run-");
+      const result = spawnSync(BUN_RUNTIME, [CLI, "sync"], {
+        encoding: "utf8",
+        env: { ...envFor(root), DRY_RUN: "1" },
+        timeout: SPAWN_TIMEOUT_MS,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(join(root, ".omp", "agent", "AGENTS.md"))).toBe(true);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "prints no verbose-only line on a dry run when the removed DOCKS_KIT_VERBOSE=1 is set",
+    () => {
+      const root = temporaryDir("removed-names-verbose-");
+      const result = spawnSync(BUN_RUNTIME, [CLI, "sync", "--dry-run"], {
+        encoding: "utf8",
+        env: { ...envFor(root), DOCKS_KIT_VERBOSE: "1" },
+        timeout: SPAWN_TIMEOUT_MS,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("--- Sync complete ---");
+      expect(result.stdout).not.toContain(
+        "Restart omp to load any refreshed plugins, skills, or tools.",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );

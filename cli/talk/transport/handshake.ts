@@ -3,30 +3,28 @@
  * challenge-response. Flow: `hello` → `challenge` → `proof` → `ready` (or `ended` for a registration that ended).
  * After `ready`, the client sends `request` frames and the listener answers each with a `response` frame.
  */
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 
 import { Effect, Schema } from "effect";
+
+import { ID_BYTES, lowercaseHex, randomHex } from "../shared";
 
 /** The protocol version that `hello` carries. A listener rejects any other version. */
 export const PROTOCOL_VERSION = 1;
 
-/** The byte count of each random nonce. */
-const NONCE_BYTES = 32;
+/** The byte count of a nonce, a digest, and a secret. */
+export const KEY_BYTES = 32;
 
 /** A random 32-byte nonce as 64 lowercase hex characters. */
-export const Nonce = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)).pipe(
-  Schema.brand("TalkNonce"),
-);
+export const Nonce = lowercaseHex(KEY_BYTES).pipe(Schema.brand("TalkNonce"));
 export type Nonce = typeof Nonce.Type;
 
 /** An HMAC-SHA-256 digest as 64 lowercase hex characters. */
-export const Hmac = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)).pipe(
-  Schema.brand("TalkHmac"),
-);
+export const Hmac = lowercaseHex(KEY_BYTES).pipe(Schema.brand("TalkHmac"));
 export type Hmac = typeof Hmac.Type;
 
 /** The instance id of a registration: 16 lowercase hex characters (#249 E5 Names). */
-export const InstanceId = Schema.String.check(Schema.isPattern(/^[0-9a-f]{16}$/));
+export const InstanceId = lowercaseHex(ID_BYTES);
 
 /** The session id of a registration: any non-empty string. Entries and `hello` use it. */
 export const SessionId = Schema.NonEmptyString;
@@ -118,10 +116,7 @@ export const decodeHandshakeEnd = decoderFor(HandshakeEnd, "ready or ended");
 export const decodeRequest = decoderFor(RequestFrame, "request");
 export const decodeResponse = decoderFor(ResponseFrame, "response");
 
-/** Make a fresh random nonce. */
-export const makeNonce: Effect.Effect<Nonce> = Effect.sync(() =>
-  Nonce.make(randomBytes(NONCE_BYTES).toString("hex")),
-);
+export const makeNonce: Effect.Effect<Nonce> = Effect.sync(() => Nonce.make(randomHex(KEY_BYTES)));
 
 /** The side that computes a proof. The role is part of the HMAC input, so one side cannot replay the other's proof. */
 type ProofRole = "listener" | "client";

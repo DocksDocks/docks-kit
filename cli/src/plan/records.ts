@@ -28,13 +28,10 @@ export const STEPS_HEADER = "| # | Id | Task | Files | Depends | Effect | Status
 export const STEPS_SEPARATOR = "|---:|---|---|---|---|---|---|---|";
 export const ACCEPTANCE_HEADER = "| ID | Command | Expected |";
 export const ACCEPTANCE_SEPARATOR = "|---|---|---|";
-export const PLAN_LABELS = [
+export const PLAN_LABELS: ReadonlyArray<string> = [
   "plan",
-  "plan:drafting",
-  "plan:planned",
-  "plan:ongoing",
-  "plan:blocked",
-] as const;
+  ...[...PLAN_STATUSES].map((status) => `plan:${status}`),
+];
 
 const MACHINE_PATH_BODY =
   String.raw`(?:\/(?:home|Users|root|mnt|media|Volumes|run\/(?:user|media))\/[^\s/` +
@@ -191,35 +188,57 @@ export interface NormalizeOptions {
   readonly marker?: string;
 }
 
-interface OpenFence {
+export type FenceRules = "strict" | "legacy" | "comment";
+
+interface FenceRun {
   readonly char: string;
   readonly length: number;
+}
+
+interface OpenFence extends FenceRun {
   readonly line: number;
 }
 
-export interface StrictFenceScan {
+export interface FenceScan {
   readonly open: () => OpenFence | undefined;
 
   readonly step: (line: string, index: number) => boolean;
 }
 
-const STRICT_FENCE = /^(`{3,}|~{3,})(.*)$/;
-const LEGACY_OPENER = /^ {0,3}(`{3,}|~{3,})/;
+const FENCE_OPENER = /^( {0,3})(`{3,}|~{3,})([\s\S]*)$/;
+const FENCE_CLOSER = /^( {0,3})(`{3,}|~{3,})[ \t]*$/;
+const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
 
-export function strictFenceScan(): StrictFenceScan {
+export function fenceOpener(line: string, rules: FenceRules): FenceRun | undefined {
+  const run = FENCE_OPENER.exec(line);
+  if (run === null) return undefined;
+  const [, indent, marks, info] = run;
+  const opens =
+    rules === "legacy" ||
+    (indent === "" &&
+      !(marks[0] === "`" && info.includes("`")) &&
+      (rules === "comment" || !LINE_TERMINATOR.test(info)));
+  return opens ? { char: marks[0], length: marks.length } : undefined;
+}
+
+export function fenceScan(rules: FenceRules): FenceScan {
   let open: OpenFence | undefined;
   return {
     open: () => open,
     step: (line, index) => {
-      const run = STRICT_FENCE.exec(line);
-      if (run === null) return false;
-      const [, marks, after] = run;
       if (open === undefined) {
-        if (marks[0] === "`" && after.includes("`")) return false;
-        open = { char: marks[0], length: marks.length, line: index + 1 };
+        const opener = fenceOpener(line, rules);
+        if (opener === undefined) return false;
+        open = { ...opener, line: index + 1 };
         return true;
       }
-      if (marks[0] !== open.char || marks.length < open.length || !/^[ \t]*$/.test(after))
+      const closer = FENCE_CLOSER.exec(line);
+      if (
+        closer === null ||
+        (rules === "strict" && closer[1] !== "") ||
+        closer[2][0] !== open.char ||
+        closer[2].length < open.length
+      )
         return false;
       open = undefined;
       return true;
@@ -227,33 +246,27 @@ export function strictFenceScan(): StrictFenceScan {
   };
 }
 
+export function scanFences(
+  lines: ReadonlyArray<string>,
+  rules: FenceRules,
+): { readonly fenced: Array<boolean>; readonly open: OpenFence | undefined } {
+  const scan = fenceScan(rules);
+  const fenced = lines.map((line, index) => {
+    const inside = scan.open() !== undefined;
+    return scan.step(line, index) || inside;
+  });
+  return { fenced, open: scan.open() };
+}
+
 const blankLine = (line: string): string => line.replace(/[^\r]/g, " ");
 
 export function blankFencedRegions(text: string, strictInfo = false): string {
   const lines = text.split("\n");
-  if (strictInfo) {
-    const scan = strictFenceScan();
-    return lines
-      .map((line, index) => {
-        const inside = scan.open() !== undefined;
-        return scan.step(line, index) || inside ? blankLine(line) : line;
-      })
-      .join("\n");
-  }
-  let closer: RegExp | undefined;
-  return lines
-    .map((line) => {
-      if (closer === undefined) {
-        const opener = LEGACY_OPENER.exec(line);
-        if (opener === null) return line;
-        closer = new RegExp(`^ {0,3}${opener[1][0]}{${opener[1].length},}[ \\t]*$`);
-      } else if (closer.test(line)) closer = undefined;
-      return blankLine(line);
-    })
-    .join("\n");
+  const { fenced } = scanFences(lines, strictInfo ? "strict" : "legacy");
+  return lines.map((line, index) => (fenced[index] ? blankLine(line) : line)).join("\n");
 }
 
-const spanContent = (content: string): string =>
+export const spanContent = (content: string): string =>
   content.startsWith(" ") && content.endsWith(" ") && /[^ ]/.test(content)
     ? content.slice(1, -1)
     : content;
@@ -963,54 +976,6 @@ export function changedLines(before: string, after: string): Array<string> {
     }
   }
   return changes;
-}
-
-export const ROUND_NUMBER = /^[1-9][0-9]{0,5}$/;
-
-export function parseIssueNumber(value: string | undefined, kind = "plan issue"): number {
-  const match = /^#?([1-9]\d*)$/.exec(String(value ?? ""));
-  if (!match) return fail(`invalid ${kind}: ${value ?? "(missing)"}`);
-  return Number(match[1]);
-}
-
-export interface RepoTarget {
-  readonly host: string;
-  readonly owner: string;
-  readonly name: string;
-}
-
-export function parseRepoTarget(value: string): RepoTarget {
-  const target = /^([^/\s]+)\/([^/\s]+)\/([^/\s]+)$/.exec(value);
-  if (!target) return fail(`invalid --repo: ${value} (use <host>/<owner>/<repo>)`);
-  const [, host, owner, name] = target;
-  return { host, owner, name };
-}
-
-export interface ParsedOptions {
-  readonly values: ReadonlyMap<string, string>;
-  readonly lists: ReadonlyMap<string, ReadonlyArray<string>>;
-}
-
-export function parseOptions(
-  args: ReadonlyArray<string>,
-  allowed: ReadonlySet<string>,
-  repeatable: ReadonlySet<string> = new Set(),
-): ParsedOptions {
-  const values = new Map<string, string>();
-  const lists = new Map<string, Array<string>>();
-  for (let index = 0; index < args.length; index += 2) {
-    const flag = args[index];
-    const value = args[index + 1];
-    if (!allowed.has(flag) || value === undefined || (!repeatable.has(flag) && values.has(flag))) {
-      fail(`invalid option: ${flag ?? "(missing)"}`);
-    }
-    if (repeatable.has(flag)) {
-      const list = lists.get(flag) ?? [];
-      list.push(value);
-      lists.set(flag, list);
-    } else values.set(flag, value);
-  }
-  return { values, lists };
 }
 
 function statusFromLabels(labels: ReadonlyArray<NamedLabel>): string {
