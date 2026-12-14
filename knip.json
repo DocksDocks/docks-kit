@@ -2,7 +2,6 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
     "cli/src/main.ts",
-    "cli/scripts/comment-budget.ts",
     "cli/scripts/omp-qualify.ts",
     "cli/scripts/skill-content-hash.ts",
     "cli/scripts/verify-ci-tools.ts",
