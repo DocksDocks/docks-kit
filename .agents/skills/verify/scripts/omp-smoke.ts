@@ -227,6 +227,7 @@ const REQUIRED_SKILLS = [
   "refactor",
   "report-skill-issue",
   "security",
+  "self-improvement",
   "setup",
   "skill-maintenance",
   "solid",

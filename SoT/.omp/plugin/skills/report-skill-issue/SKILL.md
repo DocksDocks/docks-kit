@@ -4,8 +4,8 @@ description: "Use when reporting a problem with a skill, reviewer agent, omp ext
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "a1a7633ffb92c77cff75ae963b3b619ffb71325ebcf61767a8593592ece8bbd0"
+  updated: "2026-12-14"
+  content_hash: "5cd905e492e420258ec8726a3aedfc170900bad0c411add7a709c96e2fd65c2b"
 ---
 
 # Report a Skill Issue
@@ -29,7 +29,8 @@ Report problems in what ships with the docks-kit kit plugin: skills, reviewer ag
 | A shipped skill, reviewer agent, omp extension, or script | Use this skill |
 | A shipped item, and it exposes secrets, runs unsafe commands, or weakens access control | Write a private draft (see "Security problems"); file no issue |
 | The user's own project code | Not a skill problem; use `fix-workflow` |
-| Your own run: you skipped a step, changed a command, or acted on an assumption that the skill does not state | Not a report; correct the run and tell the user |
+| A shipped skill that is not wrong, but that did not stop a failure of your work: a rule or a check is missing | Use `self-improvement`; it writes its draft with this skill |
+| Your own run: you skipped a step, changed a command, or acted on an assumption that the skill does not state | Not a report; correct the run and tell the user. Only `self-improvement` drafts one, for a cause that repeats |
 | A skill from another source: another plugin, a project-local skill in `.agents/skills/` or `.claude/skills/`, or a personal skill | Not a DocksDocks report; tell the user which source owns it |
 | The skill text in a checkout of DocksDocks/docks-kit that you were asked to change | Edit it with `write-skill` or `skill-maintenance`; no issue |
 
@@ -81,11 +82,13 @@ Search open and closed issues with the skill name and two or three words from th
 ```bash
 gh issue list --repo github.com/DocksDocks/docks-kit --state all --search "<skill name> <key words>"
 gh issue view <n> --repo github.com/DocksDocks/docks-kit --comments
+gh pr list --repo github.com/DocksDocks/docks-kit --state open --search "<skill name> <key words>"
 ```
 
 | Search result | Action |
 |---|---|
 | An open issue describes the same problem | Draft a comment that adds only new facts: another version, another runtime, or a new reproduction |
+| An open pull request fixes the problem | Draft a comment only when a fact is missing: on the issue that it closes, or on the pull request when it closes none. Otherwise file nothing, and tell the user that the fix is on its way |
 | A closed issue fixed it in a later docks-kit version | File nothing; tell the user to update docks-kit (`docks-kit update`) |
 | A closed issue matches, and the problem is still in the latest version | Draft a new issue that links the closed one |
 | No match | Draft a new issue |

@@ -74,4 +74,6 @@ pull request closes the issue only when no finding of it is open.
    that gate again on the new pair. The one review of this path replaces none
    of these gates.
 8. Merge only with a fresh `Merge now` answer of the user (the Safety rules).
-   After the merge, remove the checkout and the branch.
+   After the merge, remove the checkout and the branch. Then run the
+   `self-improvement` skill when the change had one of its events, such as a
+   confirmed finding of step 5.

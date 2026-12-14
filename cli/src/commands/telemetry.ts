@@ -54,6 +54,6 @@ export const telemetryCommand = Command.make("telemetry", { action }, (config) =
   ),
 ).pipe(
   Command.withDescription(
-    "Local review telemetry of the plan and code reviewers: on, off (the default), or status. When on, the kit plugin stores one row per reviewer dispatch in ~/.docks-kit/kit.db; nothing leaves the machine.",
+    "Local review telemetry of the plan and code reviewers: on, off (the default), or status. When on, the kit plugin stores one row per reviewer dispatch in ~/.docks-kit/kit.db; nothing leaves the machine. When on, an agent can also draft a kit issue with the self-improvement skill; it files nothing without your approval.",
   ),
 );

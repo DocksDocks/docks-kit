@@ -112,6 +112,12 @@ that time, and `off` clears it. A dispatch gets a row only when it starts
 while telemetry is on and at or after that time, so `off` and `on` during a
 dispatch drop its row. While telemetry is off, nothing is stored.
 
+Telemetry is also the opt-in of the `self-improvement` skill. With telemetry
+on, an agent can start that skill by itself at the end of work that had a
+failure, and draft an issue or a comment for DocksDocks/docks-kit. It files
+nothing until you approve the exact text. With telemetry off, the skill runs
+only when you ask for it.
+
 `status`, `off` while telemetry is off, and `record` while telemetry is off
 read `kit.db` read-only: they never create it, migrate it, or write to it. A
 `kit.db` from before telemetry reads as off; `telemetry on` migrates it.

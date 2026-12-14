@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "62cefd575be9f92b370da603735a0b64de5896cee3c617717a134ad80da7243d"
+  content_hash: "9ce9b0ae1a75965705f3ecdb21098b4a21460d8a85f76c7becd8bbba35337388"
 ---
 
 # Plan Manager
@@ -454,7 +454,8 @@ and stop when it stops; then set its parent row done; when
 `show <parent>` lists no open child and a `done` row owns each Goal outcome
 (the contract's Record and mode), run `archive <parent>`, as the contract's
 Archive says. After archive, run the contract's Teardown. Without `Merge now`, run
-Teardown's exit without a merge. Report Kept resources in both cases.
+Teardown's exit without a merge. Report Kept resources in both cases. Then run
+the `self-improvement` skill when the run had one of its events.
 
 Render the body only when the user names the plan and asks to see it. After a
 write, report the header strip and changed lines.
