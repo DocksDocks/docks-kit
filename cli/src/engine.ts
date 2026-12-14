@@ -20,7 +20,7 @@ const failureDetail = (error: EngineFailure): string => {
   switch (error._tag) {
     case "KitHomeInvalid":
     case "OmpYamlInvalid":
-    case "OmpTargetReadOnly":
+    case "OmpTargetRefused":
     case "PluginFolderRemoveFailed":
     case "PluginFileRemoveFailed":
     case "BunInstallFolderFailed":
