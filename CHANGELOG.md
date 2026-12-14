@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- A third path between direct implementation and a plan: the change. Work that fits one pull request and shows no risk
+  signal runs without a plan issue, a plan review, or a Mode. It gets a draft pull request with its goal, checks, and
+  risk signals, one read-only review of the diff by the `reviewer` agent that omp bundles, and one more review only
+  after a confirmed `P0`, `P1`, or security finding. `references/change.md` of the `plan-manager`
+  skill owns the path and lists the risk signals that send work to a plan: an open decision of the user, a public
+  contract or cross-subsystem change, security-sensitive or destructive work, an effect outside the repository other
+  than the push and the pull request, more than one pull request, and a grant. The pull request stays a draft until
+  each finding has an outcome. The gates of the repository for a ready pull request and the fresh `Merge now` answer
+  stay as they are. In the audit on #507, 25 of 129 landed plans changed at most 200 lines, and two plans of 15,470
+  and 16,740 characters changed 2 lines each.
+
 ### Changed
 
 - The plan reviewer blocks a plan only for a defect that the repository shows now: a step or an Acceptance command
