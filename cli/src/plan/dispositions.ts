@@ -5,6 +5,7 @@ import { Effect } from "effect";
 
 import {
   isFlagProblem,
+  NO_VALUE,
   parseIssueNumber,
   readFlags,
   ROUND_NUMBER,
@@ -1074,9 +1075,10 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
 export const dispositions = Effect.fn("plan.dispositions")(function* (args: ReadonlyArray<string>) {
   const [issue, ...rest] = args;
   const flags = readFlags(rest, DISPOSITIONS_FLAGS);
+  if (issue === undefined || issue.startsWith("--")) return yield* refuse(USAGE);
+  if (isFlagProblem(flags) && flags.kind === "no value")
+    return yield* refuse(`dispositions: ${flags.flag} ${NO_VALUE}`);
   if (
-    issue === undefined ||
-    issue.startsWith("--") ||
     isFlagProblem(flags) ||
     flags.missing.length > 0 ||
     flags.switches.has("--list") === flags.values.has("--results")

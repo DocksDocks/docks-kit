@@ -47,6 +47,8 @@ export interface FlagProblem {
   readonly flag: string;
 }
 
+export const NO_VALUE = "has no value";
+
 export const isFlagProblem = (read: Flags | FlagProblem): read is FlagProblem => "kind" in read;
 
 export function readFlags(args: ReadonlyArray<string>, rules: FlagRules): Flags | FlagProblem {
@@ -67,7 +69,8 @@ export function readFlags(args: ReadonlyArray<string>, rules: FlagRules): Flags 
     }
     index += 1;
     const value = args[index];
-    if (value === undefined) return { kind: "no value", flag };
+    if (value === undefined || value === "" || Object.hasOwn(rules, value))
+      return { kind: "no value", flag };
     if (firstMalformed === undefined && rule.format !== undefined && !rule.format.test(value))
       firstMalformed = flag;
     valuePositions.set(flag, [...(valuePositions.get(flag) ?? []), index]);
@@ -91,5 +94,8 @@ export function valuesAt(flags: Flags, args: ReadonlyArray<string>): FlagValues 
 
 export function parseOptions(args: ReadonlyArray<string>, rules: FlagRules): Flags {
   const read = readFlags(args, rules);
-  return isFlagProblem(read) ? fail(`invalid option: ${read.flag}`) : read;
+  if (!isFlagProblem(read)) return read;
+  return fail(
+    read.kind === "no value" ? `${read.flag} ${NO_VALUE}` : `invalid option: ${read.flag}`,
+  );
 }
