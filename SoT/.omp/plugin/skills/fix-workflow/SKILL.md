@@ -1,6 +1,6 @@
 ---
 name: fix-workflow
-description: Use when fixing a specific bug, security finding, performance regression, or dead-code report — given either a path to scan, a bug description, or a list of findings (e.g. from the security skill or code-review). Produces a tiered fix plan with blast-radius analysis, test strategy, and revert triggers per change. Not for full security audits (use security), dependency audits, CVE advisories, or package upgrades (use dep-vuln-workflow), or refactoring-driven cleanup (use refactor).
+description: Use when fixing a specific bug, security finding, vulnerable code path behind a CVE advisory, performance regression, or dead-code report — given a path to scan, a bug description, or a list of findings (e.g. from security or code-review). Produces a tiered fix plan with blast-radius analysis, test strategy, and revert triggers per change. Not for full security audits (use security), dependency audits or package upgrades (use dep-vuln-workflow), or refactoring-driven cleanup (use refactor).
 metadata:
   updated: "2026-12-14"
 ---
@@ -32,7 +32,7 @@ Tier fixes by blast radius. Tier 1 = local change, single file, has a test (low 
 
 NOT for:
 - Full adversarial security audits: use the `security` skill
-- Dependency audits, CVE / GHSA advisories, and package upgrades: use the `dep-vuln-workflow` skill
+- Dependency audits, advisory triage, and package upgrades: use the `dep-vuln-workflow` skill. The code fix of the vulnerable path stays here, also when it goes with a version bump.
 - Architectural refactors with per-principle SOLID analysis: use the `refactor` skill
 - New features (use `tests` for test-first, or write the code)
 

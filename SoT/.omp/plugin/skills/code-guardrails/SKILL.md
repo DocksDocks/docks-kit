@@ -191,14 +191,14 @@ in 2 or more files, with the file count, the value, and each `file:line` locatio
 
 ```bash
 \command /usr/bin/env -u POSIXLY_CORRECT -u BASH_COMPAT -u BASH_XTRACEFD -u TMOUT \
-  -u FUNCNEST -u EXECIGNORE bash --noprofile --norc -p -s '*.ts' '*.rs' '*.swift' '*.py' '*.sh' \
+  -u FUNCNEST -u EXECIGNORE bash --noprofile --norc -p -s -- \
   < skill://code-guardrails/scripts/find-scattered-values.sh
 ```
 
-- The arguments are git pathspecs. Replace the patterns with the project languages.
-  To skip a vendored or generated folder that git tracks, add a pathspec such as
-  `':!vendor/'`. A file name that holds a newline gives wrong results; leave such a
-  file out with a pathspec.
+- Scope: `*.ts *.rs *.swift *.py *.sh` by default. Add git pathspecs at the end of the
+  command: a positive pathspec such as `'*.go'` replaces the default list, and an
+  exclusion such as `':!vendor/'` narrows it. A file name that holds a newline gives
+  wrong results; leave such a file out with an exclusion.
 - Outside the omp bash tool, replace `skill://code-guardrails` with the path of this
   skill folder.
 

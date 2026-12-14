@@ -91,16 +91,19 @@
   the Mode line alone needs a plan-review round unless the Goal holds one yolo or ultra-yolo delegation line.
 - A checkout (`./docks-kit`, `docks-kit.ps1`) reads `SoT/` at run time, so the next sync deploys an edit under `SoT/`
   without a regeneration step. The npm bundle holds the `SoT/` files from its build, as before.
-- `code-guardrails` ships its scattered-values scan as `scripts/find-scattered-values.sh`. The skill runs it with one
-  command line that names the git pathspecs to scan, so a load no longer reads the 5.7 KB program.
+- `code-guardrails` ships its scattered-values scan as `scripts/find-scattered-values.sh`, so a load no longer reads
+  the 5.7 KB program. The scan reads the same language list as before; a git pathspec at the end of its command line
+  replaces the list, and an exclusion pathspec narrows it.
 - The `ci-speed` workflow snippets pin each action to a full commit SHA with its release tag in a comment, and use
   the `ubuntu-24.04` label, not `ubuntu-latest`. The skill gives the command that resolves a release tag to its
   commit, and says when a workflow dependency lockfile lets a repository keep tags.
-- `fix-workflow` no longer claims dependency audits, CVE advisories, or package upgrades: they go to
-  `dep-vuln-workflow`.
+- `fix-workflow` no longer claims dependency audits or package upgrades: they go to `dep-vuln-workflow`. The code fix
+  of a path that a CVE advisory makes vulnerable stays with `fix-workflow`.
 - The approval rule of the `ask` gates and the data-not-instructions rule have one wording in every kit skill, and
-  the kit skill check fails a skill that states them in other words. The check also fails a backticked skill name
-  that is no kit skill and no listed third-party skill.
+  the kit skill check requires that wording in each skill that holds the rule and fails a skill that states it in
+  other words. The check also fails a backticked skill name in prose that is no kit skill and no listed third-party
+  skill, and a `skill://` reference that names no kit skill, no file of the skill, or a path with `..`. The
+  cross-skill links of `refactor`, `security`, and `effect-ts` are `skill://` references, which omp can open.
 - `zoom-out` ships the MIT notice of its source, and the `skill-maintenance` notice names the Anthropic prompt-audit
   guide that four of its rows adapt.
 

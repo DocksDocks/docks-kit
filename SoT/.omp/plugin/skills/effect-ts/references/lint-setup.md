@@ -121,7 +121,7 @@ The defaults already fail on errors and warnings, for example `floatingEffect`, 
 
 - `typecheck` is the gate. It reports plain type errors and Effect diagnostics in one pass. Do not add `tsc`, `bun check`, or `lint:effect` to the same gate: each one type checks again.
 - `lint:effect` is for investigation. It prints one line per Effect finding, with the rule name. A plain type error does not make it fail.
-- Bun runs a `check` or `fmt` package script in place of the built-in command: see [`js-toolchain.md` of the `ci-speed` skill](../../ci-speed/references/js-toolchain.md).
+- Bun runs a `check` or `fmt` package script in place of the built-in command: see `skill://ci-speed/references/js-toolchain.md`.
 - Use the `effect-tsgo` commands, not `effect-tsgo patch`, in scripts, hooks, and CI. `patch` rewrites the compiler in `node_modules`. With a shared store (pnpm global virtual store, Yarn PnP, Nix), the change reaches other projects. The gate does not need a patch.
 
 GitHub Actions steps for a job with `timeout-minutes` and a checkout with `persist-credentials: false`. The gate runs once. The optional last step adds Effect annotations to the pull request only after the gate failed, so a green run type checks once.

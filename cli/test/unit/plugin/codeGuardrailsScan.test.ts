@@ -107,6 +107,7 @@ interface ScanOptions {
   readonly after?: string;
   /** The scan program, by default the shipped one. */
   readonly program?: string;
+  readonly pathspecs?: ReadonlyArray<string>;
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -124,7 +125,7 @@ function scan(fx: Fixture, cwd: string, options: ScanOptions = {}): ScanRun {
   }
   writeFileSync(
     script,
-    `${options.before ?? ""}\n${launchLine(program)}\n${options.after ?? ""}\n`,
+    `${options.before ?? ""}\n${[launchLine(program).trimEnd(), ...(options.pathspecs ?? []).map(shellQuote)].join(" ")}\n${options.after ?? ""}\n`,
   );
   // A timeout stops a scan that hangs, so the case fails with its name instead of blocking the run.
   const child = spawnSync("bash", [...(options.flags ?? []), script], {
@@ -204,6 +205,59 @@ const UTF8_LOCALE = WINDOWS
  */
 const KEPT_NAMES =
   "^(PATH|HOME|TMPDIR|XDG_CONFIG_HOME|LANG|LC_[A-Z_]*|GIT_[A-Za-z0-9_]*|PWD|SHLVL|_)=";
+
+const SCOPE_VALUE = "424242";
+const DEFAULT_LANGUAGES = ["*.ts", "*.rs", "*.swift", "*.py", "*.sh"];
+
+function scopeRepo(fx: Fixture): string {
+  const names = ["a.ts", "b.rs", "c.swift", "d.py", "e.sh", "-dash.py", "f.md", "g.md", "h.json"];
+  return repo(
+    fx,
+    join(fx.root, "scope"),
+    Object.fromEntries(names.map((name) => [name, `x = ${SCOPE_VALUE}\n`])),
+  );
+}
+
+function scannedFiles(run: ScanRun): Array<string> {
+  expect(run.status, run.stderr).toBe(0);
+  const row = lines(run.stdout).find((line) => line.split("\t")[1] === SCOPE_VALUE);
+  return (row?.split("\t")[2] ?? "")
+    .trim()
+    .split(" ")
+    .filter((location) => location !== "")
+    .map((location) => location.replace(/:\d+$/, ""))
+    .sort();
+}
+
+describe.skipIf(WINDOWS)("code-guardrails scan scope", () => {
+  const BASE_SET = ["-dash.py", "a.ts", "b.rs", "c.swift", "d.py", "e.sh"];
+
+  it("reads the default language list without a pathspec", () => {
+    const fx = fixture();
+    const dir = scopeRepo(fx);
+    expect(scannedFiles(scan(fx, dir))).toEqual(BASE_SET);
+    expect(scannedFiles(scan(fx, dir, { pathspecs: DEFAULT_LANGUAGES }))).toEqual(BASE_SET);
+  });
+
+  it("narrows the default list with an exclusion alone", () => {
+    const fx = fixture();
+    const dir = scopeRepo(fx);
+    const narrowed = BASE_SET.filter((name) => name !== "e.sh" && name !== "d.py");
+    expect(scannedFiles(scan(fx, dir, { pathspecs: [":!e.sh", ":(exclude)d.py"] }))).toEqual(
+      narrowed,
+    );
+  });
+
+  it("replaces the default list with a positive pathspec, also one that starts with -", () => {
+    const fx = fixture();
+    const dir = scopeRepo(fx);
+    expect(scannedFiles(scan(fx, dir, { pathspecs: ["*.md"] }))).toEqual(["f.md", "g.md"]);
+    expect(scannedFiles(scan(fx, dir, { pathspecs: ["-dash.py", "d.py"] }))).toEqual([
+      "-dash.py",
+      "d.py",
+    ]);
+  });
+});
 
 describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
   describe("earlier behavior", () => {
