@@ -45,6 +45,13 @@
   advice of the narrower list before that. A parent plan, and a plan with a finding list or a closing
   reference in its Goal, keep the earlier rule: no code round reads a parent, and the disposition gate replays the
   reviewed export. In the audit on #507, 647 of 1,501 plan rounds came after the first plan pass.
+- The repair round of a code loop now takes every confirmed finding. Before, only a `MEDIUM` bug in product code made
+  the first pass a repair round, and each other finding went to a follow-up issue: 7 of the 31 plans of Dec 7 to 13
+  fixed the findings of an earlier plan, three of them in one chain after #429. Now the first pass with a confirmed
+  finding that a code repair without a new decision fixes is the one repair round of the loop. A `delta` round checks
+  the fixes, and it can add a new finding only for a security defect, a `HIGH` or `CRITICAL` defect, or a break of
+  behavior. The reviewed head still lands unchanged. A follow-up issue stays for a finding that needs a decision, and
+  it runs as a change when it shows no risk signal.
 - Each shared reference file now has one owner: `plan-workspace` owns `pull-request-template.md` and
   `verify-skill-template.md`, and `setup` owns `claim-gate.md`. The other skills (`agent-first-setup`, `context-tree`,
   `skill-maintenance`, and `write-skill`) link the file of the owner and hold no copy. The plugin content checks of
