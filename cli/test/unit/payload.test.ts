@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { inventoryAuthoringPaths, payloadSourcePaths } from "../../scripts/generate-sot-payload";
+import { validVersion } from "../../src/kitVersion";
 import { payloadDisplayPath } from "../../src/payload";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
@@ -143,7 +144,7 @@ describe("generated SoT payload", () => {
     },
   );
 
-  it("fails --check when package.json version changes", () => {
+  it("stays current when the package.json version changes, so a release regenerates nothing", () => {
     const root = copyGeneratorRoot();
     try {
       const path = join(root, "package.json");
@@ -151,28 +152,15 @@ describe("generated SoT payload", () => {
       manifest["version"] = "9.8.7";
       writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
       const result = check(root);
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain(
-        "generated payload is stale: cli/src/generated/sotPayload.ts",
-      );
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("rejects an invalid package.json version", () => {
-    const root = copyGeneratorRoot();
-    try {
-      const path = join(root, "package.json");
-      const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-      manifest["version"] = "";
-      writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
-      const result = check(root);
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain("package.json has no valid version");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+  it.each(["", undefined, 1])("refuses %j as the package version", (value) => {
+    expect(() => validVersion(value)).toThrow("package.json has no valid version");
   });
 
   // Spawns `cli/src/main.ts` on purpose. Every other spawning suite runs a

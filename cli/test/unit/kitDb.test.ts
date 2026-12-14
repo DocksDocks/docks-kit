@@ -32,7 +32,7 @@ import {
   withKitDb,
   writeCache,
 } from "../../src/engine-native/kitDb";
-import { GENERATED_PACKAGE_VERSION } from "../../src/generated/sotPayload";
+import { KIT_VERSION } from "../../src/kitVersion";
 import { createV1Store, storeSchema } from "../lib/kitStore";
 
 /** Run `effect` on the real file system. */
@@ -262,13 +262,13 @@ describe("kit store", () => {
     {
       label: "older than the maximum age",
       hitAt: NOW + DAY_MS,
-      fingerprint: GENERATED_PACKAGE_VERSION,
+      fingerprint: KIT_VERSION,
       missAt: NOW + DAY_MS + 1,
     },
     {
       label: "fetched after now",
       hitAt: NOW,
-      fingerprint: GENERATED_PACKAGE_VERSION,
+      fingerprint: KIT_VERSION,
       missAt: NOW - 1,
     },
   ])("misses a cached row $label", async ({ hitAt, fingerprint, missAt }) => {
