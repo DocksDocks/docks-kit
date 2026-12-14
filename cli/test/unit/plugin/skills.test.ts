@@ -1108,6 +1108,22 @@ describe("kit plugin skills: shared texts and skill names", () => {
     expect(failures).toHaveLength(2);
   });
 
+  it("keeps the punctuation of a fragment in a link destination, and drops it in a sentence", () => {
+    const root = copyFixture();
+    const target = "skill://zoom-out/references/frag.md";
+    plant(root, `${SKILLS}/zoom-out/references/frag.md`, "# Frag\n\n## Setup\n");
+    edit(
+      root,
+      skillFile("zoom-out"),
+      (text) =>
+        `${text}\nRead ${target}#setup. Then [setup](${target}#setup) and [dot](${target}#setup.) and [file](${target}.).\n`,
+    );
+    expect(checkPointers(root)).toEqual([
+      `${skillFile("zoom-out")}: skill://zoom-out/references/frag.md names no heading #setup. of its file`,
+      `${skillFile("zoom-out")}: skill://zoom-out/references/frag.md. names no file of that skill`,
+    ]);
+  });
+
   it("removes a line selector from a code-span path before it resolves the file", () => {
     const root = copyFixture();
     plant(

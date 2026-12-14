@@ -166,6 +166,7 @@ const kitSkillNames = (repoRoot: string): Array<string> =>
 
 const SKILL_URL =
   /skill:\/\/([a-z0-9][a-z0-9-]*)((?:\/[A-Za-z0-9_.-]+)*)(?:#([^\s`()<>[\]"']*[^\s`()<>[\]"'.,;:!?]))?/g;
+const SKILL_LINK = /^skill:\/\/([a-z0-9][a-z0-9-]*)((?:\/[A-Za-z0-9_.-]+)*)\/?(?:#(.*))?$/;
 const RULE_URL = /rule:\/\/([a-z0-9][a-z0-9-]*)/g;
 const CODE_SPAN = /`([^`\s]+)`/g;
 const RELATIVE_PARENT_PATH = /^(?:\.\.?\/)*\.\.\//;
@@ -260,12 +261,26 @@ export function checkPointers(repoRoot: string): Array<string> {
   const anchors = anchorIndex(files, scans);
   const failures: Array<string> = [];
   files.forEach((file, index) => {
-    const report = (problem: string): number =>
+    const problems = new Set<string>();
+    const report = (problem: string): void => {
+      if (problems.has(problem)) return;
+      problems.add(problem);
       failures.push(`${shown(repoRoot, file)}: ${problem}`);
+    };
     for (const [, name, rawPath, fragment] of texts[index]!.matchAll(SKILL_URL)) {
       const path = rawPath!.replace(/\.+$/, "");
       const problem = skillUrlProblem(skills, names, anchors, [name!, path, fragment]);
       if (problem !== undefined) report(`skill://${name}${path} ${problem}`);
+    }
+    for (const href of scans[index]!.links) {
+      if (!href.startsWith("skill://")) continue;
+      const [, name, path = "", fragment] = SKILL_LINK.exec(href) ?? [];
+      const problem =
+        name === undefined
+          ? `the link ${href} is no skill://<name>/<path> reference`
+          : skillUrlProblem(skills, names, anchors, [name, path, fragment]);
+      if (problem !== undefined)
+        report(name === undefined ? problem : `skill://${name}${path} ${problem}`);
     }
     for (const [, name] of texts[index]!.matchAll(RULE_URL)) {
       if (!existsSync(join(plugin, "rules", `${name}.md`))) {
