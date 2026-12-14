@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { payloadPaths, payloadText } from "../../src/payload";
 import {
   normalizeOutput,
+  pinNormalizer,
   seededTreeProblems,
   snapshotTree,
   snapshotTreeResult,
@@ -35,12 +36,47 @@ describe("snapshotTree", () => {
       if (copied === undefined || changed === undefined) throw new Error("no two payload rules");
       writeFileSync(join(root, "copy.md"), payloadText(copied));
       writeFileSync(join(root, "changed.md"), `${payloadText(changed)}x`);
+      writeFileSync(join(root, "crlf.md"), payloadText(copied).replaceAll("\n", "\r\n"));
 
       expect(snapshotTree(root)).toEqual({
         "copy.md": `payload:${copied}`,
         "changed.md": expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
+        "crlf.md": expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
       });
     });
+  });
+});
+
+describe("pinNormalizer", () => {
+  const row = (cells: ReadonlyArray<string>): string =>
+    cells.map((cell, index) => (index < cells.length - 1 ? cell.padEnd(9) : cell)).join(" ");
+  const report = (installed: string, floor: string, verified: string): string =>
+    `${row(["omp", installed, floor, verified, "ok"])}\n`;
+  const pins = (floor: string, verified: string) => ({ omp: { floor, verified }, git: {} });
+
+  it("gives the same text for a pin of another length, and keeps a value that is no pin", () => {
+    const short = pinNormalizer(pins("19.5.1", "19.5.1"))(report("19.5.1", "19.5.1", "19.5.1"));
+    const long = pinNormalizer(pins("19.10.1", "19.10.1"))(report("19.10.1", "19.10.1", "19.10.1"));
+    const stale = pinNormalizer(pins("19.10.1", "19.10.1"))(report("19.5.1", "19.10.1", "19.10.1"));
+
+    expect(long).toBe(short);
+    expect(short).toContain("<PIN:omp.floor|omp.verified> <PIN:omp.floor|omp.verified> ok");
+    expect(stale).not.toBe(short);
+    expect(stale).toContain("19.5.1");
+  });
+
+  it("names the floor and the verified pin apart when their values differ", () => {
+    expect(pinNormalizer(pins("19.4.0", "19.5.1"))(report("19.5.1", "19.4.0", "19.5.1"))).toBe(
+      `${"omp".padEnd(9)} <PIN:omp.verified> <PIN:omp.floor> <PIN:omp.verified> ok\n`,
+    );
+  });
+
+  it("replaces a pin only as a whole version", () => {
+    const normalize = pinNormalizer({ bun: { floor: "1.4.5", verified: "1.4.5-beta" } });
+
+    expect(normalize("bun 1.4.5-beta, 1.4.5, 11.4.5, 1.4.50, 1.4.5.1, bun-v1.4.5, 1.4.5.")).toBe(
+      "bun <PIN:bun.verified>, <PIN:bun.floor>, 11.4.5, 1.4.50, 1.4.5.1, bun-v1.4.5, <PIN:bun.floor>.",
+    );
   });
 });
 
