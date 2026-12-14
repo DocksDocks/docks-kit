@@ -119,7 +119,7 @@ import {
   sessionRegistryChecks,
 } from "./smokeScan.ts";
 import { LAUNCHER_NAME, writeLauncherScript } from "./smokeLauncher.ts";
-import { agentExpectation, agentsWithOwnSkill } from "./smokeMarkdown.ts";
+import { agentExpectation, requiredAgents as requiredAgentsOf } from "./smokeMarkdown.ts";
 import {
   strayRowProblem,
   TELEMETRY_AGENT,
@@ -2199,7 +2199,7 @@ async function loadChecks(
     model: MODEL_ID,
     prompt: SESSION_PROMPT,
     ownAgents: plugin === null ? new Set<string>() : pluginAgentNames(plugin.realPath),
-    requiredAgents: agentsWithOwnSkill(pluginDir),
+    requiredAgents: requiredAgentsOf(pluginDir),
   });
   lines.push(
     `agents: ${verdict.agents.join(",")}`,
@@ -3027,7 +3027,7 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
     check("install", `plugin folder ${pluginDir} does not exist`);
     return { lines: checks, registry: null };
   }
-  const requiredAgents = agentsWithOwnSkill(pluginDir);
+  const requiredAgents = requiredAgentsOf(pluginDir);
   const realBefore = await realStateSnapshot();
   const installFailures: string[] = [];
   const run = await install(installFailures);
