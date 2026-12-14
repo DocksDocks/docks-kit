@@ -3,15 +3,15 @@
 ## Contents
 
 - [Detection](#detection)
-- [File Layout — Unit vs Integration](#file-layout-unit-vs-integration)
+- [File Layout — Unit vs Integration](#file-layout--unit-vs-integration)
 - [Assertion Idioms](#assertion-idioms)
 - [Async Tests](#async-tests)
 - [Mocking](#mocking)
 - [Running](#running)
 - [Coverage](#coverage)
 - [Common Gotchas](#common-gotchas)
-- [Perf Tuning & Parallelism](#perf-tuning-parallelism)
-- [Coverage Scope — What NOT to Test](#coverage-scope-what-not-to-test)
+- [Perf Tuning & Parallelism](#perf-tuning--parallelism)
+- [Coverage Scope — What NOT to Test](#coverage-scope--what-not-to-test)
 - [See Also](#see-also)
 
 Read this file when the project runs its tests with `cargo test`.

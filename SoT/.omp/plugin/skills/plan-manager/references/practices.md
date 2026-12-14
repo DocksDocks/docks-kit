@@ -33,7 +33,7 @@ holds that grant. Each practice names the question that the grant answers.
 - Do not stash, move, commit, or delete work that the user made.
 - Do not merge without a fresh `Merge now` answer. Only an ultra-yolo run
   merges without it, when every gate of Merge without the question
-  (`../../ultra-yolo/references/runs.md`) holds.
+  (`skill://ultra-yolo/references/runs.md`) holds.
 - Before each issue, comment, commit, or pull request write, remove secrets,
   tokens, credentials, private hostnames, environment values, and absolute
   machine paths. Name a secret by its variable name, not its value. The
@@ -551,7 +551,7 @@ reviews read-only and runs no project checks.
   skill, and apply `code-clarity` in each.
 - Without the docks skills, apply the lens reference of this plugin's `code-reviewer`
   skill in each self-review: `correctness.md`, `spec-and-tests.md`, and
-  `text-and-safety.md` in `../../code-reviewer/references/`. Apply the rules at
+  `text-and-safety.md` in `skill://code-reviewer/references/`. Apply the rules at
   the end of Engineering standards in each.
 
 Reproduce each finding before you fix it. Fix each
@@ -666,7 +666,7 @@ A `Self-review` comment, an authority event (`Delegation grant:` or
 or a pass response, is not a round. Check the latest trusted authority event,
 as the contract's Delegated decisions says, before you act on a grant. In an
 ultra-yolo run, run the Verified-grant check
-(`../../ultra-yolo/references/runs.md`) of each plan; a plan that fails it
+(`skill://ultra-yolo/references/runs.md`) of each plan; a plan that fails it
 stops. For a parent, `show <n>` lists each child; run `show <c>` for each child
 to find the one that this run works on.
 

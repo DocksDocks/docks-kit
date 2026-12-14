@@ -4,7 +4,7 @@
 
 - [When this applies](#when-this-applies)
 - [The rule](#the-rule)
-- [BAD / GOOD](#bad-good)
+- [BAD / GOOD](#bad--good)
 - [Anti-patterns that should not be classes](#anti-patterns-that-should-not-be-classes)
 - ["But I need private fields"](#but-i-need-private-fields)
 - ["But I want dependency injection"](#but-i-want-dependency-injection)

@@ -40,7 +40,7 @@ For each resource, write its path, id, port, or remote name.
 
 - A local workstation resource is always a development resource. This includes worktrees, local compose stacks, local servers and processes, scratch directories, and temporary files and directories. Remove it as this skill says, without an additional question.
 - A remote resource is a resource that you reach through SSH or a provider CLI, for example `wrangler`, `vercel`, `netlify`, `fly`, `supabase`, `neonctl`, `pscale`, `kubectl`, or `gh`. A Docker host that `DOCKER_HOST`, `DOCKER_CONTEXT`, or `docker --context` selects is also remote.
-- A remote target is a development target only when the [`remote-cleanup` rule](../../rules/remote-cleanup.md) (`rule://remote-cleanup`) names it as not production. Every other target is production.
+- A remote target is a development target only when the `remote-cleanup` rule (`rule://remote-cleanup`) names it as not production. Every other target is production.
 - Clean up a remote resource with a development target as this skill says.
 - Stop, remove, undeploy, or delete a production resource only after an `ask` in the main session immediately before the action. Do this rarely. A yolo run does not answer this ask.
 - In a subagent, never clean up a production resource. Name it in your final report.

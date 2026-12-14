@@ -45,12 +45,12 @@ intent is not permission. If confirmation is unavailable, block the step and
 plan with a reason. The settled mode covers routine issue publication and
 linked-branch landing work. Every merge needs a fresh `Merge now` answer,
 except the merge that Merge without the question in
-`../ultra-yolo/references/runs.md` allows. A production cleanup in the
+`skill://ultra-yolo/references/runs.md` allows. A production cleanup in the
 contract's Teardown needs its own in-session question.
 A grant in the contract's Delegated decisions answers none of these questions.
 In a yolo run, the contract's Yolo runs section replaces every question in this
 skill except the merge and production cleanup questions. In an ultra-yolo run,
-`../ultra-yolo/references/runs.md` also replaces the merge question while every
+`skill://ultra-yolo/references/runs.md` also replaces the merge question while every
 gate of its Merge without the question holds.
 </constraint>
 

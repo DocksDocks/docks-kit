@@ -39,7 +39,7 @@ brackets, quotes, or code-like punctuation.
    present. If absent, search the skill body and `references/` for paths,
    exported names, CLI commands, env vars, routes, table names, and error names.
 5. **Update only affected skills.** Run the claim gate in
-   [`claim-gate.md` of the `setup` skill](../setup/references/claim-gate.md) on each claim that
+   [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md) on each claim that
    the source change touches: delete a claim that restates code or records
    history instead of refreshing it, and turn an enforceable claim into a
    check. Refresh the judgment claims, references, examples, and trigger
@@ -113,7 +113,7 @@ description: "Use when editing routes: checkout, account, webhook, or fixing esl
 | Loader says invalid YAML | Read `SKILL.md` frontmatter | Quote/fix frontmatter, then re-validate |
 | Description over 1024 chars | Count parsed description chars | Move enumerations to body or references |
 | Source path changed | Compare `metadata.source_files` with filesystem | Update paths; run the claim gate on the claims that cite them |
-| Line-number citation: a `lines` range in `metadata.source_files`, a `path:NN` anchor that the line-anchor rule of `../write-skill/references/durable-anchors.md` reports, or a line range of a cited file in the text | Search the frontmatter, the body, and `references/` for a line number next to a cited path | Cite the path and a named anchor (module, function, heading) instead, as the durable-anchor rules of the write-skill skill say (its `references/durable-anchors.md`); never cite such an anchor or another value that changes with ordinary edits |
+| Line-number citation: a `lines` range in `metadata.source_files`, a `path:NN` anchor that the line-anchor rule of `skill://write-skill/references/durable-anchors.md` reports, or a line range of a cited file in the text | Search the frontmatter, the body, and `references/` for a line number next to a cited path | Cite the path and a named anchor (module, function, heading) instead, as the durable-anchor rules of the write-skill skill say (its `references/durable-anchors.md`); never cite such an anchor or another value that changes with ordinary edits |
 | Reference file missing | List `references/` and links from body | Restore file or remove pointer |
 | Skill no longer triggers | Inspect first 150 chars of description | Put concrete trigger words first |
 | Wrong sibling skill fires for a task | Compare both descriptions with near-miss prompts that share keywords | Sharpen triggers; route the near-miss via a "Not ..." clause |

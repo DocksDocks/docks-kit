@@ -9,8 +9,8 @@
 - [Common Mock-Shape Mismatches](#common-mock-shape-mismatches)
 - [React Testing Library (when React is in the project)](#react-testing-library-when-react-is-in-the-project)
 - [Coverage](#coverage)
-- [Perf Tuning & Parallelism](#perf-tuning-parallelism)
-- [Coverage Scope — What NOT to Test](#coverage-scope-what-not-to-test)
+- [Perf Tuning & Parallelism](#perf-tuning--parallelism)
+- [Coverage Scope — What NOT to Test](#coverage-scope--what-not-to-test)
 - [See Also](#see-also)
 
 Read this file when the project runs its tests with Jest or Vitest.

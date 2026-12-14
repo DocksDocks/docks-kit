@@ -17,7 +17,7 @@ import {
   checkDurableAnchors,
   checkReferences,
   checkSkillNames,
-  checkSkillUrls,
+  checkPointers,
   skillRootLinks,
 } from "../../../scripts/pluginContent/references.ts";
 import {
@@ -104,7 +104,7 @@ describe("kit plugin skills: live tree", () => {
   it("passes the shared text and skill name checks", () => {
     expect(checkSharedTexts(REPO_ROOT)).toEqual([]);
     expect(checkSkillNames(REPO_ROOT)).toEqual([]);
-    expect(checkSkillUrls(REPO_ROOT)).toEqual([]);
+    expect(checkPointers(REPO_ROOT)).toEqual([]);
   });
 
   it("gives each skill folder one score row at or above the floor", () => {
@@ -633,7 +633,7 @@ describe("kit plugin skills: references", () => {
         "# Link forms",
         "",
         "[angle](<real file.md>) [angle missing](<my notes.md>)",
-        '[title](../SKILL.md "Title") [anchor](../SKILL.md#workflow)',
+        '[title](../SKILL.md "Title") [anchor](../SKILL.md#lint-first)',
         "[encoded](sp%20ace.md) [encoded missing](no%20such.md)",
         "[encoded hash](notes%23draft.md) [fragment](notes#draft.md) [encoded separator](..%2FSKILL.md)",
         "[guide][g] [shortcut]",
@@ -1029,7 +1029,7 @@ describe("kit plugin skills: shared texts and skill names", () => {
       (text) =>
         `${text}\nRead skill://zoom-in/SKILL.md, skill://solid/references/none.md, and skill://refactor/references/../../solid/SKILL.md.\n`,
     );
-    const failures = checkSkillUrls(root);
+    const failures = checkPointers(root);
     expectFailure(failures, skillFile("zoom-out"), "skill://zoom-in/SKILL.md names no kit skill");
     expectFailure(
       failures,
@@ -1038,6 +1038,133 @@ describe("kit plugin skills: shared texts and skill names", () => {
     );
     expectFailure(failures, skillFile("zoom-out"), "omp refuses `..`");
     expect(failures).toHaveLength(3);
+  });
+
+  it("fails a relative link that leaves its skill folder and names the skill:// form", () => {
+    const root = copyFixture();
+    edit(root, skillFile("setup"), (text) =>
+      text.replace(
+        "](skill://agent-first-setup/SKILL.md#legacy-context-gate)",
+        "](../agent-first-setup/SKILL.md#legacy-context-gate)",
+      ),
+    );
+    plant(
+      root,
+      `${config.pluginDir}/agents/probe.md`,
+      "# Probe\n\nSee [the gate](../skills/setup/SKILL.md) and [the rule](../rules/remote-cleanup.md).\n",
+    );
+    const failures = checkReferences(root);
+    expectFailure(
+      failures,
+      skillFile("setup"),
+      "write skill://agent-first-setup/SKILL.md#legacy-context-gate",
+    );
+    expectFailure(failures, "agents/probe.md", "write skill://setup/SKILL.md");
+    expectFailure(failures, "agents/probe.md", "write rule://remote-cleanup");
+  });
+
+  it("checks a section pointer against the headings of its target file", () => {
+    const root = copyFixture();
+    edit(
+      root,
+      skillFile("zoom-out"),
+      (text) =>
+        `${text}\nRead skill://ci-speed/SKILL.md#full-ci-gate, skill://ci-speed/SKILL.md#no-such-section, and [x](#no-such-heading).\n`,
+    );
+    expectFailure(
+      checkPointers(root),
+      skillFile("zoom-out"),
+      "skill://ci-speed/SKILL.md names no heading #no-such-section",
+    );
+    expect(checkPointers(root)).toHaveLength(1);
+    expectFailure(
+      checkReferences(root),
+      skillFile("zoom-out"),
+      "names no heading #no-such-heading",
+    );
+  });
+
+  it("reads a whole fragment, decodes it, and compares it with the GitHub anchors", () => {
+    const root = copyFixture();
+    const target = "skill://zoom-out/references/frag.md";
+    plant(
+      root,
+      `${SKILLS}/zoom-out/references/frag.md`,
+      "# Frag\n\n## Revisão\n\n## Setup\n\n## Setup 1\n\n## Setup\n\n## A -- B\n\n## A B\n\n## S — Single\n",
+    );
+    edit(root, skillFile("zoom-out"), (text) =>
+      [
+        text,
+        `Read ${target}#revisão and ${target}#revis%C3%A3o.`,
+        `Read ${target}#setup-2, then ${target}#setup.`,
+        `See [b](${target}#a----b) and (${target}#a-b).`,
+        `Not ${target}#setup-1.bogus and not ${target}#s-single.`,
+        "",
+      ].join("\n"),
+    );
+    const failures = checkPointers(root);
+    expectFailure(failures, skillFile("zoom-out"), "names no heading #setup-1.bogus");
+    expectFailure(failures, skillFile("zoom-out"), "names no heading #s-single");
+    expect(failures).toHaveLength(2);
+  });
+
+  it("keeps the punctuation of a fragment in a link destination, and drops it in a sentence", () => {
+    const root = copyFixture();
+    const target = "skill://zoom-out/references/frag.md";
+    plant(root, `${SKILLS}/zoom-out/references/frag.md`, "# Frag\n\n## Setup\n");
+    edit(
+      root,
+      skillFile("zoom-out"),
+      (text) =>
+        `${text}\nRead ${target}#setup. Then [setup](${target}#setup) and [dot](${target}#setup.) and [file](${target}.).\nThe [folder](skill://zoom-out/references/) and a [name](skill://Zoom_Out/SKILL.md).\n`,
+    );
+    expect(checkPointers(root)).toEqual([
+      `${skillFile("zoom-out")}: skill://zoom-out/references/frag.md names no heading #setup. of its file`,
+      `${skillFile("zoom-out")}: skill://zoom-out/references/frag.md. names no file of that skill`,
+      `${skillFile("zoom-out")}: the link skill://Zoom_Out/SKILL.md is no skill://<name>/<path> reference`,
+    ]);
+  });
+
+  it("removes a line selector from a code-span path before it resolves the file", () => {
+    const root = copyFixture();
+    plant(
+      root,
+      `${SKILLS}/zoom-out/references/lines.md`,
+      "# Lines\n\nRead `../../setup/SKILL.md:12` and `../../setup/SKILL.md:12-20`.\n",
+    );
+    const failures = checkPointers(root);
+    expect(failures).toEqual([
+      `${SKILLS}/zoom-out/references/lines.md: \`../../setup/SKILL.md:12\` leaves its folder; write skill://setup/SKILL.md`,
+      `${SKILLS}/zoom-out/references/lines.md: \`../../setup/SKILL.md:12-20\` leaves its folder; write skill://setup/SKILL.md`,
+    ]);
+  });
+
+  it("fails a rule:// reference with no rule file", () => {
+    const root = copyFixture();
+    edit(
+      root,
+      skillFile("zoom-out"),
+      (text) => `${text}\nFollow rule://remote-cleanup and rule://no-such-rule.\n`,
+    );
+    const failures = checkPointers(root);
+    expectFailure(failures, skillFile("zoom-out"), "rule://no-such-rule names no rule file");
+    expect(failures).toHaveLength(1);
+  });
+
+  it("fails a code-span path to a file of another skill, and passes a sample path", () => {
+    const root = copyFixture();
+    plant(
+      root,
+      `${SKILLS}/zoom-out/references/spans.md`,
+      "# Spans\n\nRead `../../setup/references/claim-gate.md`. A sample: `../src/x.ts`, `../SKILL.md`.\n\n```text\n../../setup/references/claim-gate.md\n```\n",
+    );
+    const failures = checkPointers(root);
+    expectFailure(
+      failures,
+      "zoom-out/references/spans.md",
+      "write skill://setup/references/claim-gate.md",
+    );
+    expect(failures).toHaveLength(1);
   });
 
   it("fails a skill name that is no skill folder and no listed third-party skill", () => {

@@ -18,7 +18,7 @@ If a node grows past 500 lines, the folder probably needs to split.
 
 ## Pre-write checklist (run before writing each node)
 
-- [ ] Each claim passed the claim gate ([`claim-gate.md` of the `setup` skill](../../setup/references/claim-gate.md)) as judgment; no claim restates code, records history, or states a rule that a check can enforce
+- [ ] Each claim passed the claim gate ([`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md)) as judgment; no claim restates code, records history, or states a rule that a check can enforce
 - [ ] Each enforceable claim that the run removed has a check, and the check failed on a violating probe
 - [ ] Each pointer is a backticked repo-root-relative path that resolves; no "see root" or "refer to parent" without a path (no `dead-pointer`)
 - [ ] Reads correctly if it's the ONLY context file loaded (the agent opened it from the root table, or a task subagent read it)
@@ -38,7 +38,7 @@ node only when the session starts in that folder or below it.
 | `<folder>/AGENTS.md` | <one-line purpose> |
 ```
 
-Keep one routing table under `## Context tree`. Use `Node | Governs` as the header. Check C2 also accepts `Node | Scope`. Put each live `node:` path in the first column as a code span. [Decode quoted paths](../../agent-first-setup/SKILL.md#path-fields) before use. Do not use a bare `@<folder>/AGENTS.md` import. When `refresh` removes the last node, delete the section.
+Keep one routing table under `## Context tree`. Use `Node | Governs` as the header. Check C2 also accepts `Node | Scope`. Put each live `node:` path in the first column as a code span. [Decode quoted paths](skill://agent-first-setup/SKILL.md#path-fields) before use. Do not use a bare `@<folder>/AGENTS.md` import. When `refresh` removes the last node, delete the section.
 
 ## Per-section relocation table (the approval gate)
 

@@ -1,7 +1,7 @@
 # Ultra-yolo runs
 
 This reference holds the Ultra-yolo runs rules of the plan contract
-(`../../plan-manager/references/contract-grants.md`). Every other contract rule
+(`skill://plan-manager/references/contract-grants.md`). Every other contract rule
 applies. "The contract's" names a section of the plan contract; a section name
 without it names a section of this file.
 
@@ -400,7 +400,7 @@ branch: the processes and stacks to stop, the worktree to remove,
 the plan (and of its parent when the parent archives after it). The fallback
 `Merge now` option names only those. After the merge, each remote resource gets
 its own question (the contract's Production resources). The final report lists
-what the run removed (`../../plan-manager/references/run-summary.md`).
+what the run removed (`skill://plan-manager/references/run-summary.md`).
 
 The landing files of `land-check` and `land-confirm` stay in the review folder
 of the common git folder (`git rev-parse --git-common-dir`); worktree removal
