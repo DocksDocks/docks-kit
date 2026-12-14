@@ -100,12 +100,22 @@ describe("toolchain report", () => {
 });
 
 describe("public toolchain operands", () => {
-  it.each(["check", "outdated"])(
-    "rejects extra operands after %s before printing a report",
-    (operation) => {
+  it.each([
+    ["check", ["extra"]],
+    ["outdated", ["extra"]],
+    ["check", ["--", "--example"]],
+    ["outdated", ["--", "--example"]],
+  ])(
+    "rejects the extra operand of %s %j before printing a report",
+    (operation, operand) => {
       const nativeHost = { nativeHost: true } as const;
       const stubs = makeStubDir({}, nativeHost);
-      const run = runPublicCli(["toolchain", operation, "extra"], "home-fresh", stubs, nativeHost);
+      const run = runPublicCli(
+        ["toolchain", operation, ...operand],
+        "home-fresh",
+        stubs,
+        nativeHost,
+      );
 
       try {
         expect(run.exitCode).toBe(2);

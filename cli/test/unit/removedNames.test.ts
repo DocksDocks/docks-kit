@@ -179,6 +179,39 @@ describe("names removed by the omp-only cutover", () => {
   );
 
   it(
+    "writes the omp files on a sync when the removed DRY_RUN=1 is set",
+    () => {
+      const root = temporaryDir("removed-names-dry-run-");
+      const result = spawnSync(BUN_RUNTIME, [CLI, "sync"], {
+        encoding: "utf8",
+        env: { ...envFor(root), DRY_RUN: "1" },
+        timeout: SPAWN_TIMEOUT_MS,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(join(root, ".omp", "agent", "AGENTS.md"))).toBe(true);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "prints no verbose-only line on a dry run when the removed DOCKS_KIT_VERBOSE=1 is set",
+    () => {
+      const root = temporaryDir("removed-names-verbose-");
+      const result = spawnSync(BUN_RUNTIME, [CLI, "sync", "--dry-run"], {
+        encoding: "utf8",
+        env: { ...envFor(root), DOCKS_KIT_VERBOSE: "1" },
+        timeout: SPAWN_TIMEOUT_MS,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("--- Sync complete ---");
+      expect(result.stdout).not.toContain(
+        "Restart omp to load any refreshed plugins, skills, or tools.",
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "refuses the removed toolchain upgrade operation",
     () => {
       const result = run(["toolchain", "upgrade"]);

@@ -31,7 +31,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { basename, delimiter, join, resolve } from "node:path";
 
 import { hostOs } from "../../src/engine-native/os";
-import { REPO_DIR, processIsAlive } from "./goldenResources";
+import { REPO_DIR, processIsAlive, removeAtExit } from "./goldenResources";
 
 /** Env var naming the entry to spawn; set by the shared build, or by hand. */
 export const CLI_ENTRY_ENV = "DOCKS_KIT_TEST_CLI_ENTRY";
@@ -65,6 +65,7 @@ export const BUN_RUNTIME = locateBunRuntime();
  */
 export function buildCliEntry(outFile: string, source = CLI_SOURCE): string {
   mkdirSync(BUILD_DIR, { recursive: true });
+  sweepDeadCliEntries();
   const result = spawnSync(
     BUN_RUNTIME,
     [BUILD_SCRIPT, "--test-entry", outFile, "--source", source],
@@ -103,7 +104,7 @@ export function removeCliEntry(outFile: string): void {
  * A bundle whose owner process is still alive belongs to a parallel lane,
  * so this sweep leaves it untouched.
  */
-export function sweepDeadCliEntries(): void {
+function sweepDeadCliEntries(): void {
   let names: ReadonlyArray<string>;
   try {
     names = readdirSync(BUILD_DIR);
@@ -139,7 +140,7 @@ export function testEntry(source: string): string {
     if (source === CLI_SOURCE) return shared;
   }
   const owned = buildCliEntry(processCliEntryPath(source), source);
-  process.on("exit", () => removeCliEntry(owned));
+  removeAtExit(owned);
   entries.set(source, owned);
   return owned;
 }
