@@ -25,8 +25,6 @@ interface BunInstaller {
 export interface HostOs {
   readonly id: PlatformName;
 
-  readonly toolchainOs: string;
-
   readonly installHint: (tool: HintedTool) => string;
 
   readonly executableSuffixes: ReadonlyArray<string>;

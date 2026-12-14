@@ -11,7 +11,6 @@ describe("Darwin host OS", () => {
     const host = hostOs("darwin");
 
     expect(host.id).toBe("darwin");
-    expect(host.toolchainOs).toBe("darwin");
     expect(host.executableSuffixes).toEqual([""]);
     expect(Result.getOrThrow(host.invoke("/usr/local/bin/npm", ["-v"]))).toEqual({
       command: "/usr/local/bin/npm",

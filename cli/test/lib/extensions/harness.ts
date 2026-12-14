@@ -1,11 +1,9 @@
 /**
- * The extension suites' harness, ported from the helpers of DocksDocks/docks
- * `scripts/tests/unit/context-tree-nudge.test.mjs`.
- *
- * The suites load an omp extension adapter of the kit plugin by its path, run
- * its factory with a fake `pi` that records each handler and tool, and drive
- * that handler with omp events. At run time the adapters import only `node:`
- * modules and their relative core. They get the host types only through
+ * The extension suites' harness. The suites load an omp extension adapter of
+ * the kit plugin by its path, run its factory with a fake `pi` that records
+ * each handler and tool, and drive that handler with omp events. At run time
+ * the adapters import only `node:` modules and their relative core. They get
+ * the host types only through
  * `import type` from `@oh-my-pi/pi-coding-agent`, which Bun erases, so they
  * load outside omp without a package install.
  */

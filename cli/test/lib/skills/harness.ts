@@ -102,7 +102,7 @@ export const skillText = (
 
 /** The score line of the validator for `points`. */
 export const scoreLine = (points: number): string =>
-  `  score: ${points}/16 (docks rubric; per-file floor set by the project's scoring.json; aim 14+)`;
+  `  score: ${points}/16 (docks rubric; aim 14+)`;
 
 /** The validator's warning for a body of `lines` lines outside the 80-310 target. */
 export const bodyWarning = (lines: number): string =>

@@ -306,8 +306,7 @@ export function slopFindings(lines: ReadonlyArray<string>): Array<Finding> {
     : [];
 }
 
-export const scoreLine = (score: number): string =>
-  `  score: ${score}/16 (docks rubric; per-file floor set by the project's scoring.json; aim 14+)`;
+export const scoreLine = (score: number): string => `  score: ${score}/16 (docks rubric; aim 14+)`;
 
 export const walkSkillFiles = Effect.fn("skills.walkSkillFiles")(function* (root: string) {
   const files = yield* SkillFiles;
