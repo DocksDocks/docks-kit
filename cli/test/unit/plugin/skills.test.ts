@@ -1116,11 +1116,12 @@ describe("kit plugin skills: shared texts and skill names", () => {
       root,
       skillFile("zoom-out"),
       (text) =>
-        `${text}\nRead ${target}#setup. Then [setup](${target}#setup) and [dot](${target}#setup.) and [file](${target}.).\n`,
+        `${text}\nRead ${target}#setup. Then [setup](${target}#setup) and [dot](${target}#setup.) and [file](${target}.).\nThe [folder](skill://zoom-out/references/) and a [name](skill://Zoom_Out/SKILL.md).\n`,
     );
     expect(checkPointers(root)).toEqual([
       `${skillFile("zoom-out")}: skill://zoom-out/references/frag.md names no heading #setup. of its file`,
       `${skillFile("zoom-out")}: skill://zoom-out/references/frag.md. names no file of that skill`,
+      `${skillFile("zoom-out")}: the link skill://Zoom_Out/SKILL.md is no skill://<name>/<path> reference`,
     ]);
   });
 
