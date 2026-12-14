@@ -120,7 +120,8 @@ is sent anywhere. After a yes, the agent sends two things to GitHub, under
 your `gh` account: a search of the public repository DocksDocks/docks-kit
 with the skill name and two or three words of the proposed change, and then
 only the issue or comment text that you approve. With telemetry off, the
-skill runs only when you ask for it.
+skill runs only when you ask for it, for example for a retro, and it asks
+in the same way before it searches.
 
 `status`, `off` while telemetry is off, and `record` while telemetry is off
 read `kit.db` read-only: they never create it, migrate it, or write to it. A

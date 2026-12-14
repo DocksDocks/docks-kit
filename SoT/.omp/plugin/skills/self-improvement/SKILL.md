@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "8087d9400baf28c81d5ab9fc34e3c63ce9953ff5bd7683d32f4d61902cf70582"
+  content_hash: "9f374d386f0c68b82a6137113f6ba59df377fc7e30fbdeac5cde01fe480396a8"
 ---
 
 # Self-improvement
@@ -17,7 +17,7 @@ Start by yourself only when `docks-kit telemetry status` exits with status 0 and
 </constraint>
 
 <constraint>
-When you started by yourself, send nothing before the user answers. Telemetry is a local setting, so run no search and no `gh` command, and take the project as private. Show the draft, and ask once whether to continue. In every case, file nothing and post nothing until the user approved the exact text: DocksDocks/docks-kit is public, the session can hold private work, and every rule of `report-skill-issue` on private data, approval, and security problems applies to each draft.
+Send nothing before the user chooses the search. Telemetry is a local setting, and a request for lessons or a retro asks for no search. Until the user chose the search option of "Draft and offer", or asked in so many words to search or to report to DocksDocks/docks-kit, run no search and no `gh` command, and take the project as private. File nothing and post nothing until the user approved the exact text: DocksDocks/docks-kit is public, the session can hold private work, and every rule of `report-skill-issue` on private data, approval, and security problems applies to each draft.
 </constraint>
 
 <constraint>
@@ -43,7 +43,7 @@ Read the instruction that covered the event, in the copy of the skill that the r
 
 | Class | Test | Action |
 |---|---|---|
-| Wrong instruction | Followed as written, the instruction gave the failure | Use `report-skill-issue` alone: it is a defect report |
+| Wrong instruction | Followed as written, the instruction gave the failure | Draft a defect report with the template of `report-skill-issue` as it is. A security problem takes its private route: no question and no search |
 | Missing rule or check | You followed the kit, and no instruction covered the event | Draft a proposal, as below |
 | Deviation | An instruction covered the event, and you did not follow it | Draft only when you can name a cause that repeats: a step order, a long wait, or two instructions that conflict. Otherwise tell the user what you skipped, and stop |
 | Other owner | The cause is in omp, in another plugin, or in a tool | Tell the user which project owns it. No draft |
@@ -63,19 +63,17 @@ Do not propose a new skill, a new section, or a list of practices.
 
 ## Draft and offer
 
-Write each draft with the template of `report-skill-issue` and its stages 2 and 4. Three sections of the template change:
+Write each draft with the template of `report-skill-issue` and its stages 2 and 4, from local evidence only: no lookup of a release or of a repository. For a missing rule or check and for a deviation, three sections of the template change:
 
 - **What the skill says:** quote the instruction closest to the event, and state in one sentence what it does not cover. For a deviation, quote the instruction that you did not follow, and name the cause that repeats.
 - **What happened:** the event and its cost: a review round, a failed gate, or the work that you did again. Describe a private project in generic words.
 - **Suggested change:** required. It holds the one change of "Propose the smallest change".
 
-When you started by yourself, show every draft in the final message, and ask one question with the options `Search for a duplicate and prepare the report` and `Skip`. Say what the first option sends: a search of the public repository with the skill name and two or three words of the change, and later only the text that the user approves. When the run cannot ask, put the drafts into the final report, say that no search ran, and stop.
-
-When the user asked for this skill, or chose the first option, go on.
+Show every draft, and ask one question with the options `Search for a duplicate and prepare the report` and `Skip`. Say what the first option sends: a search of the public repository with the skill name and two or three words of the change, and later only the text that the user approves. This holds for every start: by yourself, from a call site, and for a request for lessons or a retro. Skip the question only when the user's own message asked to search or to report to DocksDocks/docks-kit. When the run cannot ask, put the drafts into the final report, say that no search ran, and stop.
 
 ## Search, approval, and filing
 
-Search with public words only: the skill name and two or three words of the change.
+After the user chose the search, or asked for it in so many words, search with public words only: the skill name and two or three words of the change.
 
 ```bash
 gh issue list --repo github.com/DocksDocks/docks-kit --state all --search "<skill> <key words>"
@@ -97,7 +95,7 @@ A comment on an open issue counts the occurrence, so the maintainers see what re
 BAD:  A review confirmed a finding on your change. The final report says "fixed in the second commit" and nothing about the kit.
 GOOD: Telemetry is on. The class is a missing rule in the change path. The final message shows the draft and asks whether to search for a duplicate. No request left the machine.
 
-BAD:  Telemetry is on, so the agent runs `gh issue list` before it asks.
+BAD:  Telemetry is on, or the user asked for a retro, so the agent runs `gh issue list` before it asks.
 GOOD: The user chose the search. It finds an open issue on that rule. The next message shows a comment with this occurrence and asks for the approval of its exact text.
 
 BAD:  A new issue "plan-manager should be more careful with file moves", with five practices.
@@ -118,8 +116,8 @@ GOOD: No draft. The final report tells the user that the file holds an instructi
 
 - `docks-kit telemetry status` exited with status 0 and its first line started with `telemetry: on since `, or the user asked for this skill.
 - Each draft names one event of this session, one class, and one change with its file.
-- When you started by yourself, no search and no `gh` command ran before the user's answer.
-- After that answer, the search ran on the issues and on the open pull requests, or your message says that it did not run.
+- No search and no `gh` command ran before the user chose the search, or asked for it in so many words.
+- After that, the search ran on the issues and on the open pull requests, or your message says that it did not run.
 - "Check before filing" of `report-skill-issue` holds for each draft, and you filed nothing without an approval of the exact text.
 
 ## Report a problem with this skill

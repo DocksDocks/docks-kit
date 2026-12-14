@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "30d54a31b7d4adbae0f07ddf2d07db8bc098e3fb398aaf3533f0b471798d56f9"
+  content_hash: "dad303fd99bd8afb33fadbf4908d6330b31b15e7071ac7fd77f16859a537124e"
 ---
 
 # Report a Skill Issue
@@ -37,6 +37,8 @@ Report problems in what ships with the docks-kit kit plugin: skills, reviewer ag
 ## Workflow
 
 Do every stage in order, also in a text-only run. Each stage states what it must establish; choose the commands that fit the runtime. Do not skip the search in stage 3: a duplicate report splits the evidence across two issues.
+
+When the user did not ask you to report, ask before the first request to GitHub. This is the case when `self-improvement` or the section "Report a problem with this skill" of a skill sends you here. Do stages 1 and 2 without a gh command. Write the draft of stage 4 from local evidence, and take the project and every other repository as private. Show the draft, and ask one question with the options `Search for a duplicate and prepare the report` and `Skip`. Say what the first option sends: a search of DocksDocks/docks-kit with the skill name and two or three words of the problem, and later only the text that the user approves. Run stage 3 and the lookups of stages 2 and 4 only after the user chose the first option. When the run cannot ask, use the draft-only route, and say that no search ran. A security problem keeps its private route.
 
 Every gh command in this skill names the host `github.com`: `--repo github.com/DocksDocks/docks-kit`, `gh repo view github.com/<owner>/<repo>`, or `gh api --hostname github.com`. Without the host, `GH_HOST` can send the command to another GitHub host. Do not use `gh search issues`: its `--repo` flag takes no host.
 
