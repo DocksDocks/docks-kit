@@ -949,8 +949,6 @@ describe("type check coverage", () => {
         "ls-files",
         "-z",
         "--cached",
-        "--others",
-        "--exclude-standard",
         "--",
         "*.ts",
         "*.mts",
