@@ -121,10 +121,28 @@ export function noticeProblems(
     );
 }
 
-function bundleNoticeProblems(map: SourceMapSources): ReadonlyArray<string> {
+export function duplicatePackageProblems(
+  packages: ReadonlyArray<ContributingPackage>,
+): ReadonlyArray<string> {
+  const dirsByName = new Map<string, Array<string>>();
+  for (const { name, dir } of packages) {
+    dirsByName.set(name, [...(dirsByName.get(name) ?? []), dir]);
+  }
+  return [...dirsByName]
+    .filter(([, dirs]) => dirs.length > 1)
+    .map(
+      ([name, dirs]) =>
+        `the bundle holds ${dirs.length} copies of ${name} (${dirs.join(", ")}): pin one version of it in package.json, so that one copy is installed`,
+    );
+}
+
+function bundlePackageProblems(map: SourceMapSources): ReadonlyArray<string> {
   const mapDir = dirname(join(REPO_DIR, BUNDLE_PATH));
+  const packages = bundledPackages(map.sources, mapDir);
+  const duplicates = duplicatePackageProblems(packages);
+  if (duplicates.length > 0) return duplicates;
   try {
-    const licenses = bundledPackages(map.sources, mapDir).map((found) => ({
+    const licenses = packages.map((found) => ({
       source: found.name,
       text: readPackageLicense(found, basename(BUNDLE_PATH)),
     }));
@@ -177,7 +195,7 @@ function main(): void {
   const leftOut = leaveOutDependencySources(map);
   writeFileSync(mapPath, JSON.stringify(map));
   console.log(`[build-bundle] source map: dependency sources left out (${leftOut})`);
-  const notices = bundleNoticeProblems(map);
+  const notices = bundlePackageProblems(map);
   if (notices.length > 0) {
     for (const problem of notices) console.error(`[build-bundle] ${problem}`);
     process.exit(1);
