@@ -1200,9 +1200,9 @@ test('a reviewer that read outside its inputs makes the run invalid, also withou
   assert.equal(legacy.summaries[0].runs, 1);
 });
 // Changed export:
-// - readScope also allows, for each plugin root P, the file `P/skills/plan-manager/references/plan-contract.md` or
-//   `P/skills/<folder>/plan-manager/references/plan-contract.md`: the plan-reviewer checklist tells the reviewer to
-//   read this contract in its own plugin. It also allows a path under
+// - readScope also allows, for each plugin root P, a file `P/skills/plan-manager/references/<file>` or
+//   `P/skills/<folder>/plan-manager/references/<file>` of the plan contract: the plan-reviewer checklist tells the
+//   reviewer to read this contract in its own plugin. It also allows a path under
 //   `<any>/plugins/cache/plugins/<plugin dir>/skills/[<folder>/]<skill>/`, where skill is code-review or code-clarity,
 //   when the path as the reviewer wrote it has no `..` segment: a `skill://` URI of these skills can resolve to this
 //   installed copy. A glob follows the glob rule above. The other skills of the repository that holds P stay outside,
@@ -1223,6 +1223,8 @@ test('readScope allows the plan contract of a plugin root and an installed cache
     ...reads(
       `${LIVE_PLUGIN}/skills/plan-manager/references/plan-contract.md:120-160`,
       `${LIVE_PLUGIN}/skills/plan-manager/references/plan-contract.md`,
+      `${LIVE_PLUGIN}/skills/plan-manager/references/contract-landing.md`,
+      `${LIVE_PLUGIN}/skills/plan-manager/references/contract-grants.md`,
       `${cache}/engineering/code-review/references/security.md`,
       `${cache}/code-clarity/SKILL.md:1-40`,
       // A `..` segment that stays among the allowed skills reads the path that it reaches (see normalizeLocal).
@@ -1240,7 +1242,7 @@ test('readScope allows the plan contract of a plugin root and an installed cache
     // repository is under the snapshot root.
     `${LIVE}/plugins/docks/skills/code-review/references/perf.md`,
     `${LIVE}/plugins/docks/skills/**/code-clarity/SKILL.md`,
-    // Only the plan contract file of a plugin root of the reviewer.
+    // Only the plan contract of a plugin root of the reviewer.
     `${LIVE_PLUGIN}/skills/plan-manager/references/other.md`,
     `${LIVE_PLUGIN}/skills/plan-manager/references/*.md`,
     `${LIVE_PLUGIN}/skills/a/b/plan-manager/references/plan-contract.md`,
@@ -1295,6 +1297,8 @@ test('readScope puts an optional instruction read outside when the case changes 
   assert.deepEqual(score.readScope(allowed, scope), { outside: [] });
   const outside = [
     `${LIVE_PLUGIN}/skills/plan-manager/references/plan-contract.md`,
+    `${LIVE_PLUGIN}/skills/plan-manager/references/contract-landing.md`,
+    `${LIVE_PLUGIN}/skills/plan-manager/references/contract-grants.md`,
     `${cache}/engineering/code-review/SKILL.md`,
     'skill://code-review',
     // The folder before the first glob segment holds the changed SKILL.md.
@@ -1303,6 +1307,21 @@ test('readScope puts an optional instruction read outside when the case changes 
   assert.deepEqual(score.readScope(reads(...outside), scope), { outside });
   // A case that changes none of these files allows the same reads.
   assert.deepEqual(score.readScope(reads(...outside), { ...scope, changedFiles: [] }), { outside: [] });
+});
+test('readScope keeps a part of the plan contract inside when the snapshot of the case holds it', () => {
+  const caseDir = path.join(scratch(), 'ws', 'plan-3');
+  const references = 'SoT/.omp/plugin/skills/plan-manager/references';
+  put(caseDir, `snapshot/${references}/contract-grants.md`, '# Grants\n');
+  const scope = {
+    runDir: path.join(caseDir, 'P0-low', 'run-1'),
+    cwd: LIVE,
+    pluginRoots: [LIVE_PLUGIN],
+    changedFiles: [`${references}/plan-contract.md`],
+  };
+  const [contract, landing, grants] = ['plan-contract.md', 'contract-landing.md', 'contract-grants.md'].map(
+    (file) => `${LIVE_PLUGIN}/skills/plan-manager/references/${file}`,
+  );
+  assert.deepEqual(score.readScope(reads(contract, landing, grants), scope), { outside: [contract, landing] });
 });
 test('transcripts command takes the changed files of a plan case from the Files cells of its Steps table', () => {
   const root = scratch();

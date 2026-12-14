@@ -110,3 +110,5 @@ the kind that fits the defect.
   - Confirmation: each destructive, publish, release, or other non-local effect
     waits for the confirmation that the contract requires before it runs. In a
     yolo run, the effect table of the contract's Yolo runs section applies.
+    That section is in `plan-manager/references/contract-grants.md` in this
+    plugin.

@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-12"
-  content_hash: "0199c74c57a9e401d99b4125140fd992644d749140daf5d7660edd7c10a9a8e6"
+  updated: "2026-12-14"
+  content_hash: "fa5fa14d2cb1b47f9d484ecba461420680bda1ec21c890e7a7613fd0096bde08"
 ---
 
 # Yolo
@@ -19,8 +19,13 @@ Read these files from this skill's directory before you start. They are in the
 same installed docks-kit kit plugin (`docks-kit-omp`):
 
 - `../plan-manager/SKILL.md` owns the six phases.
-- `../plan-manager/references/plan-contract.md` owns the rules. Its Yolo runs
-  section replaces the contract questions for this run.
+- `../plan-manager/references/plan-contract.md` owns the rules, with its two
+  parts below.
+- `../plan-manager/references/contract-grants.md` holds the Delegated decisions
+  and Yolo runs sections. Its Yolo runs section replaces the contract questions
+  for this run.
+- `../plan-manager/references/contract-landing.md` holds the Plan target,
+  Linked branch, and landing rules that adoption, Draft, and Landing use.
 - `../plan-manager/references/github-issue-publication.md` owns the preflight.
 - `../plan-manager/references/practices.md` owns the practices of every run.
   This skill names each practice where the run uses it. The contract's

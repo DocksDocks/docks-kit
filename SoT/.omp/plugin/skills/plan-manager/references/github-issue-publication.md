@@ -1,8 +1,8 @@
 # GitHub issue publication
 
-Read [the canonical contract](plan-contract.md) for commands, review trust,
-linked-branch setup, and landing policy. This reference covers publication
-preflight only.
+Read [the canonical contract](plan-contract.md) for commands and review trust,
+and its part [`contract-landing.md`](contract-landing.md) for linked-branch
+setup and landing policy. This reference covers publication preflight only.
 
 ## Preflight
 
