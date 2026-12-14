@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "7ca290c34b420606c5eecd182f988d3a6457a639c9affe89c44d526970ec8aac"
+  content_hash: "45ce4d68a22a5b00a162cb08c3cdcde7597efff4623a61a84dbe48dc2a9fc6c5"
 ---
 
 # Plan Manager
@@ -95,6 +95,9 @@ the plan drafting while those claims remain provisional. When the work needs mor
 than one landing pull request, also for independent areas (the practices Split
 by area), draft a parent plan with no linked branch, and create one child per
 pull request with `new --parent <n>`, as the contract's Record and mode says.
+The parent is an index: the Task of each row names the Goal outcomes that its
+child owns, and its Acceptance holds the one archive row of the contract.
+Write no proof of a child outcome into the parent.
 The parent runs phases 3 and 4 only. Each child runs these
 six phases as its own plan, and starts only after the parent passes plan review.
 
@@ -146,6 +149,12 @@ each panel lens and for each new dispatch of a round:
 - `new-head`: a code round on a new head for another cause.
 
 The line feeds `docks-kit telemetry` only; it changes no review.
+
+In each plan round, put one more line after it: `Children: #<a>, #<b>`, with
+the number of each `child #` line that `docks-kit plan show <n>` prints, or
+`Children: none` when it prints no such line. The reviewer reads from it
+whether the plan is a parent. Without the line, it returns no block for a plan
+with parent rows: dispatch it again with the line.
 
 Before the post, run the publication preflight of
 `references/github-issue-publication.md` on the exact block and response
@@ -442,7 +451,8 @@ runs after the merge. Once every step is terminal, run `archive <n> --pr <pr>`
 with the landing pull request. For a child, run the filing check of the
 contract's Follow-up issues on its parent before the first write on the parent,
 and stop when it stops; then set its parent row done; when
-`show <parent>` lists no open child, run `archive <parent>`, as the contract's
+`show <parent>` lists no open child and a `done` row owns each Goal outcome
+(the contract's Record and mode), run `archive <parent>`, as the contract's
 Archive says. After archive, run the contract's Teardown. Without `Merge now`, run
 Teardown's exit without a merge. Report Kept resources in both cases.
 

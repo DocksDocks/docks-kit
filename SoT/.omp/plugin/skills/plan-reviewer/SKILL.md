@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "808b2458f5dfc7860745a9dc8b9c7d2c9ea75f629a8d0b1a6f4851be88534416"
+  content_hash: "696db8f3e8b23d4bb711055501d0944e3e843da340edf2f77a1d79b856f7016c"
 ---
 
 # Plan Reviewer
@@ -159,6 +159,43 @@ finding that meets the finding bar cites its effect, so it is `blocking`, also
 when its reach rests on an inferred step. Any other finding whose blocking
 effect rests on an inferred step is a note; say what is inferred. Write each
 note in the `Notes:` list, not as a finding line.
+
+## Parent plans
+
+A plan is a parent only when all of these hold:
+
+- every Steps row has Files `-` and Done when `child #<c> finished`;
+- no two rows name the same child;
+- the numbers of the `Children: #<a>, #<b>` line of the dispatch are the
+  numbers of the rows, one to one. `Children: none` names no child.
+
+The manager copies that line from the helper; do not fetch the issue. When the
+rows have the parent form and the dispatch holds no line `Children:` with
+`none` or with issue numbers, review nothing and return no block. Reply only:
+`No review: the dispatch of a plan with parent rows needs its Children line.`
+When the line is present and another condition fails, the plan is not a
+parent, and the helper does not archive it as one. Report that as `blocking`,
+and review the plan by the other sections. Examples: rows 1 and 2 both name
+child #101, and the dispatch lists `Children: #101, #102`; or one row names
+child #101, and the dispatch reads `Children: none`.
+
+Each child of a parent is a plan with its own review. In a parent, in a `full`
+round and in a `delta` round, review the Goal, the decisions of Research, and
+the split:
+
+- Each Goal outcome has a child row whose Task owns it. An outcome without such
+  a row is `blocking`.
+- No two rows own the same work, and each Depends cell names the rows that its
+  child needs.
+- The Acceptance holds the one row that the contract's Record and mode gives:
+  the archive of the parent. Another Acceptance row is a note: its proof
+  belongs to the child that owns the outcome.
+
+Report no finding for an outcome that the parent does not prove, for a test or
+a case that a child will design, or for the strength of a proof of a child. The
+review of that child judges them. The Grade table applies with these changes:
+in a parent, a required Goal outcome needs a child row, not an Acceptance row,
+and a driven surface needs no end-to-end row.
 
 ## Verdict
 

@@ -866,6 +866,33 @@ for (const folder of ['project', 'review project']) {
     assert.deepEqual(score.readScope(reads(own), { runDir: run, cwd: LIVE }), { outside: [own] });
   });
 }
+test('the opening of a plan case with parent rows names the children of its rows', () => {
+  const root = neutralScratch();
+  const plan = (...rows) =>
+    [
+      '## Goal',
+      '',
+      'Ship both parts.',
+      '',
+      '## Steps',
+      '',
+      '| # | Id | Task | Files | Depends | Effect | Status | Done when |',
+      '|---:|---|---|---|---|---|---|---|',
+      ...rows.map(([files, done], index) => `| ${index + 1} | s${index + 1} | Part | ${files} | - | local | planned | ${done} |`),
+      '',
+    ].join('\n');
+  const opening = (name, text) => {
+    put(root, name, text);
+    const paths = { snapshot: path.join(root, 'snapshot'), plan: path.join(root, name) };
+    return prepare.buildOpening({ kind: 'plan', issue: 5, round: 1 }, paths).split('\n');
+  };
+  const parent = opening('parent.md', plan(['-', 'child #101 finished'], ['-', 'child #102 finished']));
+  assert.equal(parent[parent.indexOf(`Plan export: ${path.join(root, 'parent.md')}`) + 1], 'Children: #101, #102');
+  const twice = opening('twice.md', plan(['-', 'child #101 finished'], ['-', 'child #101 finished']));
+  assert.ok(twice.includes('Children: #101'));
+  const own = opening('own.md', plan(['a.ts', 'the test passes'], ['-', 'child #102 finished']));
+  assert.equal(own.some((line) => line.startsWith('Children:')), false);
+});
 test('transcripts gives no read-scope allowance to a self-review agent file in .claude/agents', () => {
   const { root, project, agentDir } = selfReviewAgents();
   const ws = path.join(root, 'ws');

@@ -40,13 +40,18 @@ child plan per pull request. Independent areas (practices Split by area,
 `practices.md`) land in separate pull requests, unless a plan-review round
 records that practice's split proposal for areas that cannot split.
 `new --parent <n>` creates each child as a sub-issue of parent `<n>`, at most
-100 per parent. The parent holds the Goal, the shared Research and decisions,
-the Acceptance for the whole goal, and one Steps row per child, with Files `-`,
-Effect `local`, and Done when `child #<c> finished`. A plan is a parent only
+100 per parent. The parent is an index: it holds the Goal, the shared Research
+and decisions, and one Steps row per child, with Files `-`, Effect `local`, and
+Done when `child #<c> finished`. The Task of a row names the Goal outcomes that
+its child owns. Its Acceptance holds one row: `docks-kit plan archive <n>`
+prints `plan #<n> finished`. Each child proves its own outcomes in its own
+plan and lands on a tested merge with the default branch of that time (Checks
+and merge), so the parent runs no check of its own. A plan is a parent only
 when every Steps row has Files `-` and Done when `child #<c> finished`, it has
 children, every `<c>` is one of its sub-issues, and each child is named once.
-Any other plan with children archives with `--pr`. The parent gets plan review,
-but no linked branch and no code
+Any other plan with children archives with `--pr`. The parent gets plan review
+of its decisions and its split, with the repairs and the rounds of every plan
+review, but no linked branch and no code
 review. Each child is a full plan with its own review, linked branch, and
 `Closes #<c>` landing pull request.
 
@@ -59,7 +64,12 @@ that owns and proves every requirement of an issue closes it.
 Start the first child only after the parent's plan pass, and move the parent to
 ongoing then. Set each parent row `in-flight` when its child starts, `done` when
 the child is finished, and `skipped`, with the reason in the record, when the
-child is retired or a duplicate. Then archive the parent. Before the
+child is retired or a duplicate. Before a row becomes `skipped`, give each Goal
+outcome that it owns to a new child or to a child that has not finished, whose
+plan then takes the outcome into its Goal, or remove the outcome from the Goal:
+the archive of a parent needs only one finished child. A row that is `done`
+takes no outcome. Archive the parent only when the Task of a `done` row owns
+each Goal outcome. Before the
 first parent write of a run on any child path, run the filing check of Follow-up
 issues on the parent. When it stops, stop.
 
