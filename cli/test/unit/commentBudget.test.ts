@@ -229,7 +229,6 @@ describe("comment budget against the merge base with origin/main", () => {
   it("skips the generated, fixture, and golden paths and every file that is not code", () => {
     const dir = branchFrom({ "README.md": "base\n" });
     commit(dir, {
-      "cli/src/generated/a.ts": ONE,
       "cli/test/fixtures/b.ts": ONE,
       "cli/test/goldens/c.ts": ONE,
       "SoT/.omp/plugin/extensions/talk.js": ONE,

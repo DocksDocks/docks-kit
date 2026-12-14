@@ -25,6 +25,8 @@
   `metadata.content_hash`.
 - The `write-skill` template has no `user-invocable` and no `metadata.pattern` line, and `write-skill` and
   `skill-maintenance` describe `metadata.updated` as the date of the last change of the skill folder.
+- A checkout (`./docks-kit`, `docks-kit.ps1`) reads `SoT/` at run time, so the next sync deploys an edit under `SoT/`
+  without a regeneration step. The npm bundle holds the `SoT/` files from its build, as before.
 
 ## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
 

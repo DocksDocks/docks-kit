@@ -26,8 +26,8 @@ bunx docks-kit toolchain check
 `--no-cache` makes Bun fetch the package data again. Without it, a Bun cache
 from before a release can resolve `docks-kit@latest` to the older release.
 
-The npm package runs one JavaScript bundle of the CLI and its generated
-payload (`cli/dist/docks-kit.js`). The package holds only that bundle,
+The npm package runs one JavaScript bundle of the CLI with the `SoT/` files
+embedded (`cli/dist/docks-kit.js`). The package holds only that bundle,
 `README.md`, the license, and `THIRD_PARTY_NOTICES.md`, and it installs no
 other package. It does not ship the `SoT/` tree. The
 source map is a GitHub release asset (`docks-kit.js.map`), matched by the

@@ -1,164 +1,93 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
-import { inventoryAuthoringPaths, payloadSourcePaths } from "../../scripts/generate-sot-payload";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { payloadTrackingProblems } from "../../scripts/payload-check";
 import { validVersion } from "../../src/kitVersion";
 import { payloadDisplayPath } from "../../src/payload";
+import { payloadSourcePaths, readPayloadFiles } from "../../src/payloadSource";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
-const GENERATOR = join(REPO_DIR, "cli", "scripts", "generate-sot-payload.ts");
 
-function copyGeneratorRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), "docks-payload-"));
-  cpSync(join(REPO_DIR, "SoT"), join(root, "SoT"), { recursive: true });
-  cpSync(join(REPO_DIR, "docks-kit"), join(root, "docks-kit"));
-  cpSync(join(REPO_DIR, "install.sh"), join(root, "install.sh"));
-  cpSync(join(REPO_DIR, "docks-kit.ps1"), join(root, "docks-kit.ps1"));
-  cpSync(join(REPO_DIR, "install.ps1"), join(root, "install.ps1"));
-  cpSync(join(REPO_DIR, "package.json"), join(root, "package.json"));
-  mkdirSync(join(root, "cli", "src"), { recursive: true });
-  cpSync(join(REPO_DIR, "cli", "src", "generated"), join(root, "cli", "src", "generated"), {
-    recursive: true,
-  });
-  return root;
+const FIXED_FILES = [
+  "SoT/toolchain.json",
+  "SoT/.omp/AGENTS.md",
+  "SoT/.omp/config.yml",
+  "SoT/.omp/mcp.json",
+  "SoT/.omp/models.yml",
+];
+const PLUGIN_FILE = "SoT/.omp/plugin/skills/probe/SKILL.md";
+
+let root: string;
+
+function write(path: string, content: string | Buffer): void {
+  const file = join(root, ...path.split("/"));
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, content);
 }
 
-function check(root: string) {
-  return spawnSync(process.execPath, [GENERATOR, "--check", "--source-root", root], {
-    encoding: "utf8",
-  });
-}
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "docks-payload-"));
+  for (const path of [...FIXED_FILES, PLUGIN_FILE]) write(path, `${path}\n`);
+});
 
-function generate(root: string) {
-  return spawnSync(process.execPath, [GENERATOR, "--source-root", root], { encoding: "utf8" });
-}
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
 
-describe("generated SoT payload", () => {
-  it("embeds every live SoT file in the payload", () => {
-    const expected = payloadSourcePaths(REPO_DIR)
-      .filter((path) => path.startsWith("SoT/"))
-      .sort();
-    expect(inventoryAuthoringPaths(REPO_DIR)).toEqual(expected);
-  });
+describe("SoT payload", () => {
+  it("reads the fixed files and every nested plugin file with their exact bytes", () => {
+    const bytes = Buffer.from("\uFEFF# probe\r\n");
+    write(PLUGIN_FILE, bytes);
+    write("SoT/.omp/plugin/rules/a.md", "a\n");
 
-  it("labels generated payload sources as embedded", () => {
-    expect(payloadDisplayPath("SoT/toolchain.json")).toBe("embedded:SoT/toolchain.json");
-  });
+    const files = readPayloadFiles(root);
 
-  it("fails --check when an embedded SoT file changes, and keeps --source-root in the repair hint", () => {
-    const root = copyGeneratorRoot();
-    try {
-      const path = join(root, "SoT", ".omp", "AGENTS.md");
-      writeFileSync(path, `${readFileSync(path, "utf8")}# changed\n`);
-      const result = check(root);
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain(
-        "generated payload is stale: cli/src/generated/sotPayload.ts; run bun cli/scripts/generate-sot-payload.ts with the same --source-root and without --check",
-      );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("adds a new plugin file to the payload with no list edit", () => {
-    const root = copyGeneratorRoot();
-    try {
-      const path = join(root, "SoT", ".omp", "plugin", "skills", "probe", "SKILL.md");
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, "# probe\n");
-      const stale = check(root);
-      expect(stale.status).toBe(1);
-      expect(stale.stderr).toContain("generated payload is stale: cli/src/generated/sotPayload.ts");
-
-      expect(generate(root).status).toBe(0);
-      const module = readFileSync(join(root, "cli", "src", "generated", "sotPayload.ts"), "utf8");
-      expect(module).toContain('"SoT/.omp/plugin/skills/probe/SKILL.md": "# probe\\n"');
-      const paths = module.slice(module.indexOf("GENERATED_PAYLOAD_PATHS"));
-      expect(paths).toContain('"SoT/.omp/plugin/skills/probe/SKILL.md"');
-      expect(check(root).status).toBe(0);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    expect([...files.keys()]).toEqual([...FIXED_FILES, "SoT/.omp/plugin/rules/a.md", PLUGIN_FILE]);
+    expect(Buffer.from(files.get(PLUGIN_FILE) ?? "").equals(bytes)).toBe(true);
   });
 
   it("refuses a plugin file that is not valid UTF-8", () => {
-    const root = copyGeneratorRoot();
-    try {
-      const path = join(root, "SoT", ".omp", "plugin", "rules", "binary.md");
-      writeFileSync(path, Buffer.from([0x23, 0x20, 0xff, 0x0a]));
-      const result = check(root);
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain("SoT/.omp/plugin/rules/binary.md is not valid UTF-8");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    write("SoT/.omp/plugin/rules/binary.md", Buffer.from([0x23, 0x20, 0xff, 0x0a]));
+    expect(() => readPayloadFiles(root)).toThrow(
+      "SoT/.omp/plugin/rules/binary.md is not valid UTF-8",
+    );
   });
 
-  it("writes payload text that holds an Effect directive without the directive", async () => {
-    const root = copyGeneratorRoot();
-    try {
-      // Joined at run time: the Effect language service would read the literal directive here too.
-      const directive = ["@effect", "diagnostics"].join("-");
-      const text = `Use \`// ${directive}-next-line floatingEffect:off\` only with a reason.\n`;
-      writeFileSync(join(root, "SoT", ".omp", "plugin", "rules", "directive.md"), text);
-      expect(generate(root).status).toBe(0);
-      const modulePath = join(root, "cli", "src", "generated", "sotPayload.ts");
-      expect(readFileSync(modulePath, "utf8")).not.toContain(directive);
-      // The module is generated into a temporary root at run time, so no static import can name it.
-      const generated = (await import(modulePath)) as {
-        GENERATED_PAYLOAD_TEXT: Record<string, string>;
-      };
-      expect(generated.GENERATED_PAYLOAD_TEXT["SoT/.omp/plugin/rules/directive.md"]).toBe(text);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+  it("labels payload sources as embedded", () => {
+    expect(payloadDisplayPath("SoT/toolchain.json")).toBe("embedded:SoT/toolchain.json");
+  });
+});
+
+describe("payload tracking check", () => {
+  it("passes when the files that the CLI reads are the tracked files", () => {
+    expect(payloadTrackingProblems(root, payloadSourcePaths(root))).toEqual([]);
   });
 
-  it.each([
-    ["docks-kit", /BUN_PIN="[^"]+"/, 'BUN_PIN="0.0.0"'],
-    ["docks-kit", /BUN_FLOOR="[^"]+"/, 'BUN_FLOOR="0.0.0"'],
-    ["docks-kit.ps1", /\$BunPin = "[^"]+"/, '$BunPin = "0.0.0"'],
-    ["docks-kit.ps1", /\$BunFloor = "[^"]+"/, '$BunFloor = "0.0.0"'],
-    ["install.sh", /BUN_PIN="[^"]+"/, 'BUN_PIN="0.0.0"'],
-    ["install.ps1", /\$BunPin = "[^"]+"/, '$BunPin = "0.0.0"'],
-  ] as const)(
-    "fails --check when a generated Bun assignment changes in %s",
-    (script, assignment, replacement) => {
-      const root = copyGeneratorRoot();
-      try {
-        const path = join(root, script);
-        const original = readFileSync(path, "utf8");
-        const modified = original.replace(assignment, replacement);
-        if (modified === original) throw new Error(`${script} has no matching Bun assignment`);
-        writeFileSync(path, modified);
-
-        const result = check(root);
-
-        expect(result.status).toBe(1);
-        expect(result.stderr).toContain(`generated payload is stale: ${script}`);
-      } finally {
-        rmSync(root, { recursive: true, force: true });
-      }
-    },
-  );
-
-  it("stays current when the package.json version changes, so a release regenerates nothing", () => {
-    const root = copyGeneratorRoot();
-    try {
-      const path = join(root, "package.json");
-      const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-      manifest["version"] = "9.8.7";
-      writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
-      const result = check(root);
-      expect(result.stderr).toBe("");
-      expect(result.status).toBe(0);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+  it("names a file that git does not track", () => {
+    write("SoT/.omp/plugin/skills/probe/.DS_Store", "x");
+    expect(payloadTrackingProblems(root, [...FIXED_FILES, PLUGIN_FILE])).toEqual([
+      "SoT/.omp/plugin/skills/probe/.DS_Store is not tracked, so a checkout deploys it and a release does not: add it with git add, or delete it",
+    ]);
   });
 
+  it("names a tracked file that is missing", () => {
+    unlinkSync(join(root, ...PLUGIN_FILE.split("/")));
+    expect(payloadTrackingProblems(root, [...FIXED_FILES, PLUGIN_FILE])).toEqual([
+      `${PLUGIN_FILE} is missing: restore it, or delete it with git rm`,
+    ]);
+  });
+
+  it("names a tracked file that the CLI does not read", () => {
+    write("SoT/notes.md", "x");
+    expect(payloadTrackingProblems(root, [...FIXED_FILES, PLUGIN_FILE, "SoT/notes.md"])).toEqual([
+      "SoT/notes.md is tracked but outside the payload: move it under SoT/.omp/plugin/, or delete it with git rm",
+    ]);
+  });
+});
+
+describe("package version", () => {
   it.each(["", undefined, 1])("refuses %j as the package version", (value) => {
     expect(() => validVersion(value)).toThrow("package.json has no valid version");
   });
