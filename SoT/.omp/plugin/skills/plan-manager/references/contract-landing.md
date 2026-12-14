@@ -559,8 +559,9 @@ and refusals.
 
 A child is terminal when it is `finished`, `retired`, or `duplicate`. Archive
 a parent with `archive <n>`, without `--pr`, when every child is terminal, at
-least one child is finished, and every parent step is terminal. When no child
-finished, retire the parent.
+least one child is finished, every parent step is terminal, and a `done` row
+owns each Goal outcome (Record and mode). When no child finished, retire the
+parent.
 
 Archive posts the record `Archived as parent: children #<a>, #<b>` or
 `Archived with landing pull request #<p>` as the acting owner.

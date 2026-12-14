@@ -17,6 +17,18 @@
 
 ### Changed
 
+- A parent plan is an index. It holds the Goal, the shared decisions, and one row per child, and the Task of a row
+  names the Goal outcomes that its child owns. Its Acceptance holds one row, the archive of the parent. Each child
+  lands on a tested merge with the default branch, so the parent runs no check of its own. Before the row of a retired
+  or duplicate child becomes `skipped`, another child takes each Goal outcome that it owned, or the Goal drops the
+  outcome, and the parent archives only when a `done` row owns each Goal outcome. The plan reviewer reviews the
+  decisions and the split of a parent, and reports no finding for an outcome that a child proves in its own plan. It
+  takes a plan as a parent only when the rows name each child of the `Children:` line of the dispatch once, which the
+  manager copies from `docks-kit plan show` into each plan round, as `Children: none` for a plan without children.
+  Without that line, it returns no block for a plan with parent rows, and the manager dispatches again. An outcome of
+  a retired child goes only to a new child or to a child that has not finished. Before, the parent held "the
+  Acceptance for the whole goal". No step ran that Acceptance, and the reviewer asked it to prove tests and cases that
+  no child had designed: plan #527 stalled on this at round 3, after its Acceptance grew from 536 to 8,069 characters.
 - The plan contract is three files in `references/` of the `plan-manager` skill: `plan-contract.md` (the path, the
   record, the review loop, and the helper commands), `contract-landing.md` (landing and archive proof), and
   `contract-grants.md` (delegated decisions, yolo runs, and ultra-yolo runs). No rule changed. The Contents table of
