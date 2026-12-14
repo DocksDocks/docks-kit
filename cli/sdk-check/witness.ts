@@ -28,17 +28,33 @@ import type {
   WriteToolCallEvent,
   WriteToolResultEvent,
 } from "@oh-my-pi/pi-coding-agent";
+import type * as Tui from "@oh-my-pi/pi-tui";
+import type * as Width from "@oh-my-pi/pi-tui/text/width";
+import type * as DeclaredTui from "../talk/types/pi-tui.d.ts";
+import type * as DeclaredWidth from "../talk/types/pi-tui/text/width.d.ts";
 import contextTreeNudge from "../../SoT/.omp/plugin/extensions/context-tree-nudge.ts";
 import hygiene from "../../SoT/.omp/plugin/extensions/hygiene.ts";
 import reviewTelemetry from "../../SoT/.omp/plugin/extensions/review-telemetry.ts";
 import talk from "../talk/index.ts";
-import type { Holds, Same } from "./typeEquality.ts";
+import type { Holds, Same, StandsIn } from "./typeEquality.ts";
 
 export const factories: ReadonlyArray<ExtensionFactory> = [
   hygiene,
   contextTreeNudge,
   reviewTelemetry,
   talk,
+];
+
+export type TalkHostDeclarations = [
+  Holds<Same<typeof Width.visibleWidth, typeof DeclaredWidth.visibleWidth>>,
+  Holds<Same<typeof Width.truncate, typeof DeclaredWidth.truncate>>,
+  Holds<Same<typeof Width.wrap, typeof DeclaredWidth.wrap>>,
+  Holds<Same<typeof Tui.signal, typeof DeclaredTui.signal>>,
+  Holds<Same<Tui.Signal<unknown>, DeclaredTui.Signal<unknown>>>,
+  Holds<StandsIn<typeof Tui.jsx, typeof DeclaredTui.jsx>>,
+  Holds<StandsIn<typeof Tui.isUiNode, typeof DeclaredTui.isUiNode>>,
+  Holds<StandsIn<Tui.UiNode, DeclaredTui.UiNode>>,
+  Holds<StandsIn<Tui.JSXNode, DeclaredTui.JSXNode>>,
 ];
 
 type EditDetails = NonNullable<EditToolResultEvent["details"]>;

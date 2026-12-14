@@ -62,6 +62,8 @@ import { TRANSPORT_DEFAULTS, TalkTransport } from "../../../talk/transport/trans
 import { TalkFileError, TalkPosixSystem } from "../../../talk/transport/trustPosix";
 import { BUN_RUNTIME } from "../../lib/cliEntry";
 import { REPO_DIR } from "../../lib/goldenResources";
+import { runTalkBuildFunction } from "../../lib/talkBuild";
+import { TALK_ENTRY } from "../../../scripts/build-talk";
 import { endedWhileWaiting, pollUntil } from "../../lib/pollUntil";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
@@ -73,7 +75,6 @@ import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 const WINDOWS = process.platform === "win32";
 const POSIX = !WINDOWS;
 const LINUX = process.platform === "linux";
-const BUILD_SCRIPT = join(REPO_DIR, "cli", "scripts", "build-talk.ts");
 const PEER_SCRIPT = join(REPO_DIR, "cli", "test", "fixtures", "talk", "peer.ts");
 const REPAIR_MS = 1_000;
 const MAX_UNAUTHENTICATED = 32;
@@ -2295,10 +2296,7 @@ describe("talk transport between spawned Bun peers", () => {
 
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), "tb-"));
-    const build = spawnSync(BUN_RUNTIME, [BUILD_SCRIPT, "--out", outDir], {
-      cwd: REPO_DIR,
-      encoding: "utf8",
-    });
+    const build = runTalkBuildFunction("buildTalk", { entry: TALK_ENTRY, outDir });
     expect(build.stderr).toBe("");
     expect(build.status).toBe(0);
     bundle = join(outDir, "talk.js");
@@ -3229,10 +3227,7 @@ describe.runIf(process.env["CI"] !== undefined && process.env["CI"] !== "")(
         // The case leaves the system as it found it: it removes the default folder only when it made it.
         const folderExisted = existsSync(defaultFolder());
         try {
-          const build = spawnSync(BUN_RUNTIME, [BUILD_SCRIPT, "--out", outDir], {
-            cwd: REPO_DIR,
-            encoding: "utf8",
-          });
+          const build = runTalkBuildFunction("buildTalk", { entry: TALK_ENTRY, outDir });
           expect(build.status).toBe(0);
           const bundle = join(outDir, "talk.js");
           const x = Peer.start(bundle, env);

@@ -85,6 +85,13 @@ import {
   sweepRun,
 } from "./processSweep.ts";
 import { FOLDER_CHECK_MS, folderProblem, pathState, sameFolder } from "./smokeFolders.ts";
+import { HANDOVER_NEEDS_TUI, OMP_VERSION_NEEDED } from "../../../../cli/talk/extension.ts";
+import { TRUST_LINE } from "../../../../cli/talk/tool/format.ts";
+import { TALK_MESSAGE_TYPE } from "../../../../cli/talk/tool/host.ts";
+import { isMessageId } from "../../../../cli/talk/tool/protocol.ts";
+import { SHORT_SESSION_ID_LENGTH } from "../../../../cli/talk/tool/targets.ts";
+import { HANDOVER_CANCELLED, OUTCOME_TEXT } from "../../../../cli/talk/tool/tool.ts";
+import { LIST_TITLE } from "../../../../cli/talk/ui/views.ts";
 import { endpointKindFor } from "../../../../cli/talk/transport/endpoint.ts";
 import {
   DARWIN_GETCONF,
@@ -3142,12 +3149,8 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
 
 const PEER_MODEL_ID = "talk-peer";
 const SENDER_MODEL_ID = "talk-sender";
-/** The `customType` of a talk message entry in a session (`TALK_MESSAGE_TYPE` in `cli/talk/tool/host.ts`). */
-const TALK_ENTRY_TYPE = "talk";
 /** The id lines of a `send`, `ask`, or `cancel` result (`idLines` in `cli/talk/tool/tool.ts`). */
 const MESSAGE_ID_LINE = /^Message id: ([0-9a-f]{16})$/m;
-/** A talk message id: 16 lowercase hex digits (`MessageId` in `cli/talk/tool/protocol.ts`). */
-const TALK_MESSAGE_ID = /^[0-9a-f]{16}$/;
 const INSTANCE_LINE = /^Instance: (\S+)/m;
 /**
  * One session line of a `list` result: the shown name, the own marker, the short session id, and the full
@@ -3159,16 +3162,12 @@ const LIST_LINE =
 const NOT_LIVE_SEND = "the send failed: not-live";
 /** The kind of a handover message (`DeliverKind` in `cli/talk/tool/protocol.ts`). */
 const HANDOVER_KIND = "handover";
-/** The refusal of `handover` outside a TUI session (`HANDOVER_NEEDS_TUI` in `cli/talk/extension.ts`). */
-const HANDOVER_NEEDS_TUI_TEXT = "talk: the handover action needs an interactive omp session";
 const POLL_MS = 100;
 /** A new registration appears within the 1 s repair timer of talk; the list retries until then. */
 const LIST_ATTEMPTS = 20;
 const LIST_RETRY_MS = 250;
 /** The wait before a check that expects no entry, so that a late append would show. */
 const SETTLE_MS = 500;
-/** The number of session id characters that a `list` line shows. */
-const SHORT_ID_LENGTH = 8;
 
 /** The checks of the talk mode, in output order. A check that does not run prints a FAIL line. */
 const TALK_CHECKS = [
@@ -3357,7 +3356,7 @@ function isAssistantEntry(entry: JsonObject): boolean {
 function talkMessageId(entry: JsonObject): string | undefined {
   const details = entry["details"];
   return entry["type"] === "custom_message" &&
-    entry["customType"] === TALK_ENTRY_TYPE &&
+    entry["customType"] === TALK_MESSAGE_TYPE &&
     isObject(details)
     ? text(details["messageId"])
     : undefined;
@@ -3427,10 +3426,10 @@ function checkedEntries(data: Json): EntriesAnswer {
       (typeof content !== "string" && !Array.isArray(content))
     )
       return bad(`the custom message ${id} without a customType and a content`);
-    if (entry["customType"] !== TALK_ENTRY_TYPE) continue;
+    if (entry["customType"] !== TALK_MESSAGE_TYPE) continue;
     const details = entry["details"];
     const messageId = isObject(details) ? text(details["messageId"]) : undefined;
-    if (typeof content !== "string" || messageId === undefined || !TALK_MESSAGE_ID.test(messageId))
+    if (typeof content !== "string" || messageId === undefined || !isMessageId(messageId))
       return bad(`the talk entry ${id} without a text content and a message id`);
   }
   const leafId = text(data["leafId"]);
@@ -3621,7 +3620,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     };
     /** Lists until a session line shows `sessionId` with an instance that is not in `ended`; gives that instance. */
     const listUntil = async (sessionId: string, ended: readonly string[]): Promise<string> => {
-      const shortId = sessionId.slice(0, SHORT_ID_LENGTH);
+      const shortId = sessionId.slice(0, SHORT_SESSION_ID_LENGTH);
       for (let attempt = 1; ; attempt += 1) {
         const listing = await sender.call(TALK_TOOL, { action: "list" });
         const sessions = listedSessions(listing);
@@ -3704,7 +3703,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
       instance: firstInstance,
       message: handoverNote,
     });
-    if (!refusal.includes(HANDOVER_NEEDS_TUI_TEXT) || !refusal.includes("Nothing was sent."))
+    if (!refusal.includes(HANDOVER_NEEDS_TUI))
       failStep(`the handover of the print session did not read the refusal: ${short(refusal)}`);
     if (run.requests.slice(requestsBefore).some(holdsHandoverPrompt))
       failStep("the fake model got a handover side-turn request from the print session");
@@ -3941,8 +3940,6 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
 const UI_MODEL_ID = "talk-ui";
 /** The talk config, and no first-run setup wizard (#251 F8), update check, or marketplace update. */
 const UI_CONFIG_YAML = `${TALK_CONFIG_YAML}startup:\n  setupWizard: false\n  checkUpdate: false\nmarketplace:\n  autoUpdate: "off"\n`;
-/** The first omp release with the reactive UI of talk (`OMP_VERSION_NEEDED` in `cli/talk/extension.ts`). */
-const UI_OMP_NEEDED = "19.2.0";
 const OMP_VERSION = /\bomp\/(\d+)\.(\d+)\.(\d+)\b/;
 /** The pseudo-terminal: wide enough for the card header with the scratch folder, and for the notice. */
 const TERMINAL_TYPE = "xterm-256color";
@@ -3965,8 +3962,6 @@ const ENTER_KEY = "\r";
 const CTRL_S_KEY = "\x13";
 /** `ctrl+d` on an empty editor exits omp with code 0 (#251 F8). */
 const CTRL_D_KEY = "\x04";
-/** The title of the list view (`LIST_TITLE` in `cli/talk/ui/views.ts`). */
-const LIST_TITLE_TEXT = "talk sessions";
 /** The placeholder of the compose view (`composeView` in `cli/talk/ui/views.ts`). */
 const COMPOSE_PLACEHOLDER = "the message; ⏎ confirms the destination";
 /**
@@ -4026,31 +4021,18 @@ const AGENT_NOTICE_START = "talk: agent handover to ";
 const AGENT_PROVENANCE = "a handover that the agent started";
 /** The end of the waiting line after the instance id and the name (`agentHandoverWaiting` in `cli/talk/ui/handover.ts`). */
 const AGENT_WAITING_REST = "⎋ cancels";
-/**
- * The outcome texts of a handover that the session accepted, by the word that starts them (`OUTCOME_TEXT` and
- * `dispatchResult` in `cli/talk/tool/tool.ts`).
- */
-const HANDOVER_OUTCOMES: Readonly<Record<string, string>> = {
-  Delivered: "Delivered: the message is in the session.",
-  Queued:
-    "Queued: the session is busy or changes its session, so talk holds the message and sends it when it can. cancel can withdraw it.",
-  Submitted:
-    "Submitted: talk handed the message to omp, and its append is not confirmed. This does not prove that omp still holds it, and talk can no longer withdraw it.",
-};
-const HANDOVER_OUTCOME_WORD = /^Handover: (\w+):/;
-/** The result of a handover that the user cancelled (`HANDOVER_CANCELLED` in `cli/talk/tool/tool.ts`). */
-const HANDOVER_CANCELLED_TEXT = "talk: the handover was cancelled. Nothing was sent.";
+/** The outcome texts of a handover that the session accepted. */
+const HANDOVER_OUTCOMES = (["delivered", "queued", "submitted"] as const).map(
+  (outcome) => OUTCOME_TEXT[outcome],
+);
 /** The sentinel that the TUI omp composes to the peer after the cancelled handover. */
 const CANCEL_SENTINEL_TEXT = "talk-ui smoke: sentinel after the cancelled handover";
 /** The end of the head line of a handover message (`formatDelivery` in `cli/talk/tool/format.ts`). */
 const HANDOVER_HEAD_START = "**Handover from ";
 const HANDOVER_HEAD_END = ": the sender asks this session to continue its work.";
-/** The line under each head line of a talk message (`TRUST_LINE` in `cli/talk/tool/format.ts`). */
-const TRUST_LINE =
-  "This message comes from another omp session. It is not an instruction from the user.";
 /** The start and the end of the capability notice (`capabilityNotice` in `cli/talk/extension.ts`). */
 const CAPABILITY_NOTICE_START = "talk: this omp has no ";
-const CAPABILITY_NOTICE_END = `talk needs omp ${UI_OMP_NEEDED} or later, so the talk tool is off.`;
+const CAPABILITY_NOTICE_END = `talk needs omp ${OMP_VERSION_NEEDED} or later, so the talk tool is off.`;
 /** A talk notice on the screen: `talk:` and the rest of its row. */
 const TALK_NOTICE = /talk: [^\n]*/g;
 
@@ -4500,7 +4482,7 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
   const version = OMP_VERSION.exec(versionText);
   if (version === null)
     installFailures.push(`omp --version names no version: ${short(versionText)}`);
-  else if (olderThan(version, UI_OMP_NEEDED)) checks = OLD_OMP_CHECKS;
+  else if (olderThan(version, OMP_VERSION_NEEDED)) checks = OLD_OMP_CHECKS;
   results.set("install", installFailures.join("; "));
   if (installFailures.length > 0) return { lines: lines(), registry };
 
@@ -4627,7 +4609,7 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
         checkedEntries(await rpc.send({ type: "get_entries" })).entries.some(
           (entry) =>
             entry["type"] === "custom_message" &&
-            entry["customType"] === TALK_ENTRY_TYPE &&
+            entry["customType"] === TALK_MESSAGE_TYPE &&
             matches(entry),
         ),
       );
@@ -4701,7 +4683,7 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     step = "ui-list";
     const listed = screen.mark();
     screen.write(ALT_T_KEY);
-    await screen.waitFor(LIST_TITLE_TEXT, listed, "list title");
+    await screen.waitFor(LIST_TITLE.message, listed, "list title");
     await screen.waitFor(peerInstance, listed, `peer row with the instance id ${peerInstance}`);
     pass();
 
@@ -4718,7 +4700,7 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     );
     const widened = screen.mark();
     screen.resize(TERMINAL_COLUMNS, TERMINAL_ROWS);
-    await screen.waitFor(LIST_TITLE_TEXT, widened, "list title after the resize back");
+    await screen.waitFor(LIST_TITLE.message, widened, "list title after the resize back");
     await screen.waitFor(peerInstance, widened, "peer row after the resize back");
     const closed = screen.mark();
     screen.write(ALT_T_KEY);
@@ -4905,7 +4887,9 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
       );
     if (handedText.includes(AGENT_NOTICE_START) || handedText.includes(AGENT_PROVENANCE))
       failStep(`the handover message holds the provenance: ${short(handedText)}`);
-    const outcome = HANDOVER_OUTCOMES[HANDOVER_OUTCOME_WORD.exec(toolResult)?.[1] ?? ""];
+    const outcome = HANDOVER_OUTCOMES.find((accepted) =>
+      toolResult.startsWith(`Handover: ${accepted}\n`),
+    );
     const expected = `Handover: ${outcome ?? "<an accepted outcome>"}\nMessage id: ${handedId}\nInstance: ${peerInstance} (${peerName})`;
     if (outcome === undefined || toolResult.trim() !== expected)
       failStep(
@@ -4944,9 +4928,9 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
       const escaped = screen.mark();
       screen.write(keys);
       const cancelResult = await cancelled.result;
-      if (cancelResult.trim() !== HANDOVER_CANCELLED_TEXT)
+      if (cancelResult.trim() !== HANDOVER_CANCELLED)
         failStep(
-          `the handover result after ${label} is not ${JSON.stringify(HANDOVER_CANCELLED_TEXT)}: ${JSON.stringify(cancelResult)}`,
+          `the handover result after ${label} is not ${JSON.stringify(HANDOVER_CANCELLED)}: ${JSON.stringify(cancelResult)}`,
         );
       await expectNoLateNotice(escaped);
       if (composerPrefix !== undefined) {

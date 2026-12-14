@@ -5,6 +5,7 @@
  */
 import { Effect, Schema } from "effect";
 
+import { ID_BYTES, lowercaseHex } from "../shared";
 import { MAX_FRAME_BYTES } from "../transport/frame";
 import { InstanceId, SessionId } from "../transport/handshake";
 import { Attachment } from "./attachments";
@@ -20,7 +21,8 @@ export const CANCEL_KIND = "cancel";
 export const MAX_MESSAGE_BYTES = MAX_FRAME_BYTES / 2;
 
 /** The random id of one message; the id of an ask is also its ask id. */
-export const MessageId = Schema.String.check(Schema.isPattern(/^[0-9a-f]{16}$/));
+export const MessageId = lowercaseHex(ID_BYTES);
+export const isMessageId = Schema.is(MessageId);
 
 /** Where an ask started: in a main session or in a subagent session (E6). */
 const Origin = Schema.Literals(["main", "sub"]);

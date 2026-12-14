@@ -46,6 +46,9 @@
   longer refuses as ambiguous. Entries of release 0.39.0 have no token and keep `unreachable`.
 - `talk` writes its transport warnings to stderr, not to stdout, so they no longer reach the JSON-RPC stream of an RPC
   session.
+- `talk`: the tool schema that the model sees comes from the parameter schema that talk checks. The `to` field names
+  the 4-character minimum of a session id prefix, and omp refuses an attachment with an empty `name` before talk
+  gets the call.
 - On a finished contract v5 plan, `docks-kit plan step` names `new` for the work of a step that is not done, not
   `reopen`, which refuses a v5 plan. On every finished plan, it refuses to change a `done` or `skipped` step.
 - `docks-kit plan archive <parent>` prints `plan #<n> finished (<f> of <k> children finished)`: it counts the

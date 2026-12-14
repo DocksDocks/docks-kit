@@ -20,6 +20,15 @@ export type Same<Actual, Expected> =
           : false
         : false;
 
+export type StandsIn<Actual, Declared> =
+  IsAny<Actual> extends true
+    ? false
+    : IsAny<Declared> extends true
+      ? false
+      : [Actual] extends [Declared]
+        ? true
+        : false;
+
 /** Compiles only when `Condition` is `true`. */
 export type Holds<Condition extends true> = Condition;
 
@@ -28,4 +37,6 @@ export type HelperChecks = [
   Holds<Same<Same<any, string>, false>>,
   Holds<Same<Same<string, any>, false>>,
   Holds<Same<Same<any, any>, false>>,
+  Holds<Same<StandsIn<any, string>, false>>,
+  Holds<Same<StandsIn<string, any>, false>>,
 ];

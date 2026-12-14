@@ -6,11 +6,11 @@
  * never changes the mode of a socket path. Windows: TCP on 127.0.0.1 with a
  * port that the system picks, and no socket file.
  */
-import { randomBytes } from "node:crypto";
 import { type Server, type Socket, createServer } from "node:net";
 import { posix } from "node:path";
 import { Effect, Schema } from "effect";
 
+import { newId } from "../shared";
 import { type EntryStat, isSameFile, liveView } from "./trustPosix";
 
 /**
@@ -18,9 +18,6 @@ import { type EntryStat, isSameFile, liveView } from "./trustPosix";
  * where `<pid>` is the process id of the owner, without leading zeros.
  */
 export const SOCKET_NAME = /^([1-9][0-9]{0,9})-[0-9a-f]{16}\.sock$/;
-
-/** The byte count of the random part of a talk name: 16 hex characters. */
-const NAME_RANDOM_BYTES = 8;
 
 /** The size of `sun_path` with its terminating null byte (#248 F9). */
 export const SUN_PATH_BYTES = { linux: 108, darwin: 104 } as const;
@@ -57,11 +54,8 @@ export class TalkEndpointError extends Schema.TaggedError<
   reason: Schema.String,
 }) {}
 
-/** A fresh random talk name part: 16 lowercase hex characters. */
-export const randomNameHex = (): string => randomBytes(NAME_RANDOM_BYTES).toString("hex");
-
 /** A fresh socket name of the process `processId`. */
-export const socketFileName = (processId: number): string => `${processId}-${randomNameHex()}.sock`;
+export const socketFileName = (processId: number): string => `${processId}-${newId()}.sock`;
 
 /** The owner process id that a talk socket name carries; `undefined` for any other name. */
 export function socketProcessId(name: string): number | undefined {

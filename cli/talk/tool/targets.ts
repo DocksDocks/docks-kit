@@ -7,30 +7,33 @@ import { Result, Schema } from "effect";
 
 import { InstanceId } from "../transport/handshake";
 import type { RequestOutcome, Target } from "../transport/request";
+import { ID_HEX_LENGTH, present } from "../shared";
 import { literal } from "./attachments";
 
 /** The shortest session id prefix that `to` accepts. */
-const MIN_PREFIX_LENGTH = 4;
+export const MIN_PREFIX_LENGTH = 4;
 
-/** The number of session id characters in a fallback name. */
-const FALLBACK_ID_LENGTH = 8;
+/** The session id characters of a short form. */
+export const SHORT_SESSION_ID_LENGTH = 8;
 
 /** The trimmed session name, else `session-` and the first 8 characters of the session id. */
 export const sessionName = (name: string | undefined, sessionId: string): string => {
   const trimmed = name?.trim() ?? "";
-  return trimmed === "" ? `session-${sessionId.slice(0, FALLBACK_ID_LENGTH)}` : trimmed;
+  return trimmed === "" ? `session-${sessionId.slice(0, SHORT_SESSION_ID_LENGTH)}` : trimmed;
 };
 
 /** The actions of the `talk` tool (E10, #260 H1). */
-export type TalkAction =
-  | "list"
-  | "send"
-  | "ask"
-  | "reply"
-  | "pending"
-  | "status"
-  | "cancel"
-  | "handover";
+export const TALK_ACTIONS = [
+  "list",
+  "send",
+  "ask",
+  "reply",
+  "pending",
+  "status",
+  "cancel",
+  "handover",
+] as const;
+export type TalkAction = (typeof TALK_ACTIONS)[number];
 
 /** The target fields of one tool call. A missing or blank field counts as unset. */
 export interface TargetFields {
@@ -59,7 +62,7 @@ const FAULT_TEXT: Record<SelectorFault, string> = {
   "both-targets": "takes only one of to and instance, not both",
   "unexpected-target": "takes neither to nor instance",
   "missing-message-id": "needs messageId",
-  "invalid-instance": "takes only a full instance id (16 lowercase hex digits) as instance",
+  "invalid-instance": `takes only a full instance id (${ID_HEX_LENGTH} lowercase hex digits) as instance`,
 };
 
 /** The target fields of a call do not fit its action. */
@@ -76,11 +79,6 @@ export class TalkSelectorError extends Schema.TaggedError<
 }
 
 const isInstanceId = Schema.is(InstanceId);
-
-const present = (value: string | undefined): string | undefined => {
-  const trimmed = value?.trim() ?? "";
-  return trimmed === "" ? undefined : trimmed;
-};
 
 /**
  * Checks the target fields against the action: `send`, `ask`, and

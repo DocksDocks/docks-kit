@@ -1,8 +1,6 @@
-// Declarations of the `@oh-my-pi/pi-tui/text/width` 19.2.1 exports that talk
-// uses (plan #251 G7, #248 D3b). `cli/tsconfig.json` maps the module name to
-// this file, so no host package is installed. omp supplies the module at run
-// time; `cli/talk/ui/host.ts` loads it and checks each export by type. The
-// signatures copy `src/text/width.ts` of the npm package.
+// Declarations of the `@oh-my-pi/pi-tui/text/width` exports that talk uses,
+// for the type check of `cli/tsconfig.json`, which installs no omp.
+// `bun run check:sdk` holds them to the pinned omp in `cli/sdk-check/witness.ts`.
 
 /** Cells `text` occupies on a terminal row. */
 export declare function visibleWidth(text: string): number;

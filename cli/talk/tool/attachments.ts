@@ -7,13 +7,14 @@
  */
 import { DateTime, Schema } from "effect";
 
-/** The attachment kinds, in the order of E9. */
-export const ATTACHMENT_KINDS = ["file", "snippet", "context"] as const;
-
-const AttachmentName = Schema.NonEmptyString;
+const AttachmentName = Schema.NonEmptyString.annotate({
+  description: "A label; for a file, the name as the sender gives it",
+});
 
 /** A fence info word. Backticks and white space would end the fence line early, so they are refused. */
-const Language = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_+#.-]{1,64}$/));
+const Language = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_+#.-]{1,64}$/)).annotate({
+  description: "The fence language of a snippet",
+});
 
 export const FileAttachment = Schema.Struct({
   type: Schema.Literal("file"),
@@ -37,12 +38,17 @@ export const ContextAttachment = Schema.Struct({
 export const Attachment = Schema.Union([FileAttachment, SnippetAttachment, ContextAttachment]);
 export type Attachment = typeof Attachment.Type;
 
+/** The attachment kinds, in the order of E9. */
+export const ATTACHMENT_KINDS = Attachment.members.map((member) => member.fields.type.literal);
+
 /**
  * Text from a peer for one line of the message: every run of control
  * characters or line separators becomes one space, so a name cannot start a
  * line of its own.
  */
 export const oneLine = (text: string): string => text.replaceAll(/[\p{Cc}\u2028\u2029]+/gu, " ");
+
+export const ANY_LINE_BREAK = /\r\n|[\n\r\u2028\u2029]/gu;
 
 /** CRLF, a lone CR, and the Unicode line and paragraph separators. */
 const LINE_BREAKS = /\r\n?|[\u2028\u2029]/gu;
