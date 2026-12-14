@@ -15,7 +15,6 @@ const JSX_FILE = /\.(?:tsx|jsx|js)$/;
 const EXCLUDED =
   /^(?:cli\/src\/generated\/|cli\/test\/fixtures\/|cli\/test\/goldens\/|SoT\/\.omp\/plugin\/extensions\/talk\.js$)/;
 const REGULAR_FILE = /^100(?:644|755)$/;
-const NEW_FILE_MODE = "000000";
 
 interface GitOptions {
   readonly env?: NodeJS.ProcessEnv;
@@ -105,6 +104,10 @@ function diffAgainst(root: string, base: string): string {
   }
 }
 
+function checked(mode: string, path: string): boolean {
+  return REGULAR_FILE.test(mode) && CODE_FILE.test(path) && !EXCLUDED.test(path);
+}
+
 function changedCodeFiles(root: string, base: string): ReadonlyArray<Change> {
   const fields = diffAgainst(root, base).split("\0");
   const changes: Array<Change> = [];
@@ -116,8 +119,11 @@ function changedCodeFiles(root: string, base: string): ReadonlyArray<Change> {
     const basePath = fields[index + 1] ?? "";
     const path = paired ? (fields[index + 2] ?? "") : basePath;
     index += paired ? 3 : 2;
-    if (!REGULAR_FILE.test(mode) || !CODE_FILE.test(path) || EXCLUDED.test(path)) continue;
-    changes.push({ path, base: baseMode === NEW_FILE_MODE ? undefined : { path: basePath, blob } });
+    if (!checked(mode, path)) continue;
+    changes.push({
+      path,
+      base: checked(baseMode, basePath) ? { path: basePath, blob } : undefined,
+    });
   }
   return changes;
 }

@@ -114,6 +114,31 @@ describe("comment budget against the merge base with origin/main", () => {
     expect(budgetFindings(dir)).toEqual([]);
   });
 
+  it.each([
+    ["an excluded path", "cli/test/fixtures/f.ts", "cli/src/f.ts"],
+    ["a file that is not code", "notes.txt", "notes.ts"],
+  ])("gives a file that moves in from %s a budget of 0", (_name, from, to) => {
+    const dir = branchFrom({ [from]: TWO });
+    mkdirSync(dirname(join(dir, to)), { recursive: true });
+    sandbox.git(dir, "mv", from, to);
+    expect(budgetFindings(dir)).toEqual([
+      expect.stringContaining(`${to}: 12 new comment bytes, 12 against 0 in no file `),
+    ]);
+  });
+
+  it("gives a regular file that replaces a link a budget of 0", () => {
+    const dir = clone();
+    write(dir, { target: "// one" });
+    const blob = sandbox.git(dir, "hash-object", "-w", "target").trim();
+    sandbox.git(dir, "update-index", "--add", "--cacheinfo", `120000,${blob},a.ts`);
+    sandbox.git(dir, "commit", "-q", "-m", "link");
+    publish(dir);
+    write(dir, { "a.ts": ONE });
+    expect(budgetFindings(dir)).toEqual([
+      expect.stringContaining("a.ts: 6 new comment bytes, 6 against 0 in no file "),
+    ]);
+  });
+
   it("measures each part of a split file against its own path, so a moved comment is new", () => {
     const dir = branchFrom({ "a.ts": TWO });
     commit(dir, { "a.ts": ONE, "b.ts": `// two\n${CODE.replace("value", "split")}` });
