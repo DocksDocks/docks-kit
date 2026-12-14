@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { Effect } from "effect";
 import { SkillFiles } from "../../src/skills/files.ts";
@@ -200,26 +200,47 @@ interface SharedText {
   readonly name: string;
   readonly text: string;
   readonly variant: string;
+  readonly files: ReadonlyArray<string>;
 }
 
+const CONTAINER_MARKERS = /^[ \t]*(?:>[ \t]?)*[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?/gm;
 const WHITESPACE_RUN = /\s+/g;
+
+const flowText = (text: string): string =>
+  text.replace(CONTAINER_MARKERS, "").replace(WHITESPACE_RUN, " ");
 
 export function checkSharedTexts(
   repoRoot: string,
   texts: ReadonlyArray<SharedText> = config.sharedTexts,
 ): Array<string> {
   const failures: Array<string> = [];
+  const skills = skillsDir(repoRoot);
   const shared = texts.map((entry) => ({
     ...entry,
-    canonical: entry.text.replace(WHITESPACE_RUN, " "),
+    canonical: flowText(entry.text),
     variant: new RegExp(entry.variant, "i"),
+    files: new Set(entry.files.map((file) => join(skills, file))),
   }));
   for (const file of markdownFiles(pluginDir(repoRoot), new Set()).sort()) {
-    const text = readFileSync(file, "utf8").replace(WHITESPACE_RUN, " ");
-    for (const { name, canonical, variant } of shared) {
+    const text = flowText(readFileSync(file, "utf8"));
+    for (const { name, canonical, variant, files } of shared) {
+      if (files.has(file) && !text.includes(canonical)) {
+        failures.push(
+          `${shown(repoRoot, file)}: lacks the ${name}; write the ${name} text of config.json sharedTexts verbatim`,
+        );
+      }
       if (variant.test(text.split(canonical).join(" "))) {
         failures.push(
           `${shown(repoRoot, file)}: states the ${name} in its own words; write the ${name} text of config.json sharedTexts verbatim`,
+        );
+      }
+    }
+  }
+  for (const { name, files } of shared) {
+    for (const file of files) {
+      if (!existsSync(file)) {
+        failures.push(
+          `config.json sharedTexts: the ${name} names ${shown(repoRoot, file)}, which does not exist`,
         );
       }
     }

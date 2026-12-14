@@ -1,6 +1,8 @@
 # Find scattered values: the scan of the code-guardrails skill. Run it with the launch line
 # of its SKILL.md, which feeds this file to a new bash on standard input. The arguments are
-# the git pathspecs to scan.
+# git pathspecs. Without a positive pathspec the scan reads the default language list, and
+# an exclusion pathspec (`:!dir`, `:^dir`, `:(exclude)dir`) narrows that list; a positive
+# pathspec replaces the list.
 #
 # The launch line runs the scan in a new bash in privileged mode (-p): it reads no startup
 # file and no BASH_ENV, takes no function from the environment, and ignores SHELLOPTS and
@@ -55,7 +57,14 @@ group() {
   local s=("${PIPESTATUS[@]}")
   [ "${s[0]}" -eq 0 ] && [ "${s[1]}" -eq 0 ]
 }
-langs=("$@")
+langs=('*.ts' '*.rs' '*.swift' '*.py' '*.sh')
+for spec in "$@"; do
+  case $spec in
+    ':!'* | ':^'* | ':('*exclude*')'*) ;;
+    *) langs=(); break ;;
+  esac
+done
+langs+=("$@")
 
 # Print the matches as 3 lines each. Return the git grep status, or 2 when tr fails.
 # git grep reads no input, so it cannot take the script of this shell.
