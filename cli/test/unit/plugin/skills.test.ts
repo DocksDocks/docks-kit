@@ -615,6 +615,7 @@ describe("kit plugin skills: references", () => {
     const reference = `${folder}/link-forms.md`;
     plant(root, `${folder}/real file.md`, "# Real\n");
     plant(root, `${folder}/sp ace.md`, "# Space\n");
+    plant(root, `${folder}/notes#draft.md`, "# Draft\n");
     plant(root, `${config.pluginDir}/../outside.md`, "# Outside\n");
     plant(
       root,
@@ -625,6 +626,7 @@ describe("kit plugin skills: references", () => {
         "[angle](<real file.md>) [angle missing](<my notes.md>)",
         '[title](../SKILL.md "Title") [anchor](../SKILL.md#workflow)',
         "[encoded](sp%20ace.md) [encoded missing](no%20such.md)",
+        "[encoded hash](notes%23draft.md) [fragment](notes#draft.md) [encoded separator](..%2FSKILL.md)",
         "[guide][g] [shortcut]",
         "",
         "[g]: missing-ref.md",
@@ -670,6 +672,8 @@ describe("kit plugin skills: references", () => {
       [
         "broken local link -> my notes.md",
         "broken local link -> no%20such.md",
+        "broken local link -> notes#draft.md",
+        "local link with an encoded path separator -> ..%2FSKILL.md; write the separator as /",
         "broken local link -> missing-ref.md",
         "broken local link -> table-missing.md",
         "broken local link -> quote-missing.md",
