@@ -411,7 +411,8 @@ Complete each repair before you commit a code repair or publish a plan repair.
 3. Before round k+1, give each finding of round k, and each locator that a split
    moves, its `Repaired`, `Rejected`, or `Transferred` line. Repair or reject
    each one that has none. The open findings of a code pass that lands or a plan
-   pass that completes need no repair and no rejection.
+   pass that completes need no repair and no rejection, and neither does a
+   finding that Code pass item 5 leaves open.
 4. A code repair that adds no decision edits only paths that a Files cell lists,
    and no plan section except Verification Results. It adds no step, no Research
    text, and no plan-review round; a reworded exact change that Research quotes,
@@ -635,14 +636,17 @@ findings are as in Plan pass.
    findings. It files, or reuses, the one follow-up issue of the code phase
    (Follow-up issues). A pass with a confirmed finding on an edit that needed a
    plan-review round follows item 6 at any rating.
-5. Once per code loop, a pass with a reproduced open finding that a code
-   repair without a new decision fixes (Repairs item 4) is a repair round: it
-   does not land and files no follow-up issue. Repair each such finding as
-   Repairs says, reject each other finding with evidence or leave it open, and
-   post the manager response with the next round. The loop used its repair
-   round when a manager response of an earlier pass of the loop has a
-   `Repaired` line; a `Rejected` line does not count. Keep no other record of
-   it. A later pass with open findings goes to item 4 or item 6. A pass lands
+5. Once per code loop, a pass that item 3 or item 6 does not take, with a
+   reproduced open finding that a code repair without a new decision fixes
+   (Repairs item 4), is a repair round: it does not land and files no
+   follow-up issue. Repair each such finding as Repairs says, and reject each
+   finding that does not reproduce. A confirmed finding whose fix needs a
+   decision stays open and gets no line: the next round settles it as a
+   previous finding, and its pass goes to item 4. Post the manager response
+   with the next round. The loop used its repair round when a manager response
+   of an earlier pass of the loop has a `Repaired` line; a `Rejected` line
+   does not count. Keep no other record of it. A later pass with open findings
+   goes to item 4 or item 6. A pass lands
    only as `show <n>` derives it: a posted `[HIGH]` or `[CRITICAL]` tag reads
    as `fixes-required`, also when the manager rejects that finding with
    evidence; then run a fresh round, a `delta` round with the rejection comment

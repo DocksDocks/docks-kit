@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "ba58ffa5727f9363c238ddab7c0076255e1dab93c5e98352917ffa6f794d3180"
+  content_hash: "775aa0fd9901863db71c6274f285a475f21375d1ab967ae06b4453d7fe9aa32e"
 ---
 
 # Plan Manager
@@ -353,7 +353,11 @@ pass that enters Code pass item 5 is a repair round: repair or reject its
 findings as for any repair round; land only on a `pass` that `show <n>`
 derives, after a fresh round when you reject a posted HIGH or CRITICAL
 finding, a delta round only when the contract's Code-review rounds allows
-one. After
+one. Example: round 1 passes with findings A and B. A code repair fixes A, and
+B needs a decision. The response to round 1 has a `Repaired` line for A and no
+line for B. Round 2 reviews the new head and repeats B as open. Its pass lands
+under item 4 with the follow-up issue for B, and no second repair round runs.
+After
 `fixes-required`, or a pass that Code pass item 6 keeps open, fix or reject
 every finding of the round before the next round, as the contract's Repairs
 says. When a finding returns after a repair, redesign the fix yourself,
