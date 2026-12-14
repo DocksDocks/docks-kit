@@ -3,7 +3,7 @@
 Deep per-principle analysis of surviving code (skip files the dead-code scan marked SAFE — they're about to be deleted). Read the Phase 1 abstractions map and Phase 2 findings first.
 
 <constraint>
-TypeScript class-justification gate. Before suggesting a pattern that introduces a NEW class in `.ts`/`.tsx` (Extract Class, Strategy/Factory-as-classes, Builder, Repository hierarchy, abstract base + subclasses), it must match one of three sweet spots: (1) `Error` subtype, (2) long-lived stateful object with invariants + lifecycle (pool, parser, FSM, evicting cache), (3) framework-mandated shape (NestJS `@Injectable`, TypeORM/Mikro-ORM `@Entity`, class-validator DTO, RxJS `Subject`). Otherwise switch to the function form. Does NOT apply to `.rs`/`.kt`/`.py` — classes/structs are idiomatic there.
+TypeScript class gate. Before you suggest a pattern that adds a NEW class in `.ts`/`.tsx` (Extract Class, Strategy or Factory as classes, Builder, Repository hierarchy, abstract base and subclasses), apply the class gate of the `type-safety-discipline` skill, section 9 of `skill://type-safety-discipline/SKILL.md`. A class that fails the gate becomes the function form. The gate does not apply to `.rs`/`.kt`/`.py`: classes and structs are idiomatic there.
 </constraint>
 
 ## Step 1 — Component inventory
@@ -16,13 +16,7 @@ Highest first: classes >200 lines, >10 methods, most inbound imports (hot paths)
 
 ## Step 3 — Per-principle evaluation
 
-| Principle | Signs | Example violation |
-|---|---|---|
-| S (SRP) | multiple responsibilities; >3 reasons to change; "and" in names; god class (>300 lines) | `UserService` handles auth + profile CRUD + email + billing |
-| O (OCP) | switch/if-else chains modified per new variant; growing enum dispatch | `switch(plan.type)` with 7 cases, edited for each new plan |
-| L (LSP) | subclass throws on inherited method; override breaks parent contract; `instanceof` gating | `Square extends Rectangle` overrides `setWidth` to also set height |
-| I (ISP) | fat interface forcing unused stubs; "not supported" throws; props >10 optional mixed | `IRepo` 14 methods; `UserRepo` throws on `archive/restore/purge` |
-| D (DIP) | `new Concrete()` in business logic; importing impls not abstractions; singleton coupling | `new StripeClient()` inside `processOrder()` |
+Evaluate each principle by the smells and **Indicators** of the `solid` skill (`skill://solid/SKILL.md`).
 
 Monorepo (if detected): cross-package coupling — backend importing frontend types, shared package depending on app code, cross-app imports. Report as principle `X`.
 
@@ -39,5 +33,3 @@ Strategy, Factory, Adapter, Extract Class/Module, Split Interface, Dependency In
 | Gotcha | Fix |
 |---|---|
 | Flagging a 2-case switch as an OCP violation | Reserve OCP for chains that genuinely grow per variant; small switches are fine |
-
-Maintenance: the rubric copies the `solid` skill, and the TS class gate copies `type-safety-discipline` §9. Change all copies together.

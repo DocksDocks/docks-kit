@@ -1,6 +1,6 @@
 # Security-Fix Templates
 
-Per-finding-type expansion of the parent SKILL.md Step 4 plan template. Load when the fix list contains CVE / GHSA / RUSTSEC advisories, OWASP findings, or any security audit output.
+Per-finding-type expansion of the parent SKILL.md Step 4 plan template. Load when the fix list contains OWASP findings, security audit output, or the code path behind a CVE / GHSA / RUSTSEC advisory.
 
 ## Triage Before Fix
 

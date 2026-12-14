@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { extractFrontmatter } from "../../src/skills/frontmatter.ts";
+import config from "./config.json" with { type: "json" };
 import { markdownScans } from "./markdownScan.ts";
 import { findSkillFiles, pluginDir, skillsDir } from "./pluginTree.ts";
 
@@ -119,6 +120,66 @@ export function checkReferences(repoRoot: string): Array<string> {
   return failures;
 }
 
+const SKILL_MENTION = /`([a-z0-9][a-z0-9-]*)` skill\b/g;
+
+export function checkSkillNames(
+  repoRoot: string,
+  external: ReadonlyArray<string> = config.externalSkills,
+): Array<string> {
+  const known = new Set([...external, ...kitSkillNames(repoRoot)]);
+  const failures: Array<string> = [];
+  const files = markdownFiles(pluginDir(repoRoot), new Set()).sort();
+  markdownScans(files.map((file) => readFileSync(file, "utf8"))).forEach(({ prose }, index) => {
+    const unknown = new Set(
+      [...prose.matchAll(SKILL_MENTION)]
+        .map((match) => match[1]!)
+        .filter((name) => !known.has(name)),
+    );
+    for (const name of unknown) {
+      failures.push(
+        `${shown(repoRoot, files[index]!)}: names the \`${name}\` skill, which is no kit skill; name an existing skill, or add a third-party skill to externalSkills of config.json`,
+      );
+    }
+  });
+  return failures;
+}
+
+const kitSkillNames = (repoRoot: string): Array<string> =>
+  findSkillFiles(skillsDir(repoRoot)).map((file) => basename(dirname(file)));
+
+const SKILL_URL = /skill:\/\/([a-z0-9][a-z0-9-]*)((?:\/[A-Za-z0-9_.-]+)*)/g;
+
+function skillUrlProblem(
+  skills: string,
+  names: ReadonlySet<string>,
+  name: string,
+  path: string,
+): string | undefined {
+  if (!names.has(name)) return "names no kit skill";
+  if (path.split("/").includes("..")) {
+    return "leaves its skill folder; omp refuses `..` in a skill:// path";
+  }
+  return path === "" || existsSync(join(skills, name, path))
+    ? undefined
+    : "names no file of that skill";
+}
+
+export function checkSkillUrls(repoRoot: string): Array<string> {
+  const skills = skillsDir(repoRoot);
+  const names = new Set(kitSkillNames(repoRoot));
+  const failures: Array<string> = [];
+  for (const file of markdownFiles(pluginDir(repoRoot), new Set()).sort()) {
+    for (const [, name, rawPath] of readFileSync(file, "utf8").matchAll(SKILL_URL)) {
+      const path = rawPath!.replace(/\.+$/, "");
+      const problem = skillUrlProblem(skills, names, name!, path);
+      if (problem !== undefined) {
+        failures.push(`${shown(repoRoot, file)}: skill://${name}${path} ${problem}`);
+      }
+    }
+  }
+  return failures;
+}
+
 /** Folder names that the docks anchor guard skipped, and the kit build output folders. */
 const SKIPPED_NAMES: ReadonlyArray<string> = [
   ".git",
@@ -133,7 +194,7 @@ const SKIPPED_PATHS: ReadonlyArray<string> = ["cli/dist", "cli/dist-test"];
  * Each markdown file below `root` outside the folders in `skip`. The walk
  * skips symbolic links and the skipped folders.
  */
-function markdownFiles(
+export function markdownFiles(
   root: string,
   skip: ReadonlySet<string>,
   dir: string = root,

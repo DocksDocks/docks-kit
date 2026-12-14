@@ -24,11 +24,11 @@ Deep reference for the "Classes — narrow sweet spot" trigger in the parent `SK
 
 ## The rule
 
-Default to a top-level function or a factory closure. A TypeScript `class` is the right tool in exactly three situations:
+The rule is the class gate in section 9 of the parent `SKILL.md`. Why each of its three cases needs a class:
 
-1. **Error subtypes** — `class NotFoundError extends Error`. Preserves the prototype chain so `instanceof` works in a `catch`, preserves the captured stack, and is what every observability tool (Sentry, OpenTelemetry, browser devtools) expects. A tagged plain-object error is strictly worse here — `throw` machinery and source maps assume real `Error` instances.
-2. **Long-lived stateful objects with invariants** — a connection pool, a parser holding a tokenizer position, a finite state machine, a `Map`-backed cache with eviction, a `Subject`-like event bus. Methods share `this` and a documented lifecycle (`open`/`close`, `subscribe`/`dispose`); rebuilding that with a closure means a returned record-of-functions with worse types and no obvious place to put the lifecycle methods.
-3. **Framework-mandated shapes** — NestJS controllers/providers (`@Injectable()` reads metadata off the class via `Reflect.metadata`), TypeORM / Mikro-ORM entities (decorators + `instanceof` at the ORM level), `class-validator` DTOs, `RxJS` operators that subclass `Subject`, Angular components. Fighting the framework here is more ceremony than embracing it.
+1. **Error subtypes** keep the prototype chain, so `instanceof` works in a `catch`, and keep the captured stack. Observability tools (Sentry, OpenTelemetry, browser devtools), `throw` machinery, and source maps expect real `Error` instances. A tagged plain-object error is worse here.
+2. **Long-lived stateful objects** share `this` and a lifecycle (`open`/`close`, `subscribe`/`dispose`). A closure gives a record of functions with worse types and no clear place for the lifecycle methods.
+3. **Framework-mandated shapes** carry metadata that the framework reads off the class: NestJS `@Injectable()` reads it through `Reflect.metadata`, and ORM entities use decorators and `instanceof`. Fighting the framework costs more than a class.
 
 Everything else is a closure with extra ceremony that:
 
