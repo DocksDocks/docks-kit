@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { onTestFinished, test, vi } from 'vitest';
 import { BUN_RUNTIME } from '../../../../cli/test/lib/cliEntry.ts';
+import { contractFiles } from '../../../../cli/test/lib/contractFiles.ts';
 import * as score from '../scripts/score.mjs';
 import { dispatchName, namesCommand, renderReport, scoreRuns, transcriptsCommand } from '../scripts/score.mjs';
 import {
@@ -1307,6 +1308,13 @@ test('readScope puts an optional instruction read outside when the case changes 
   assert.deepEqual(score.readScope(reads(...outside), scope), { outside });
   // A case that changes none of these files allows the same reads.
   assert.deepEqual(score.readScope(reads(...outside), { ...scope, changedFiles: [] }), { outside: [] });
+});
+test('the benchmark knows every file that the Contents table of the plan contract names', () => {
+  assert.deepEqual(
+    contractFiles(),
+    [score.CONTRACT_COPY, ...score.CONTRACT_PARTS].sort(),
+    'add each new file of the Contents table of plan-contract.md to CONTRACT_PARTS of score.mjs: the read scope and the contract overlay take their files from it',
+  );
 });
 test('readScope keeps a part of the plan contract inside when the snapshot of the case holds it', () => {
   const caseDir = path.join(scratch(), 'ws', 'plan-3');

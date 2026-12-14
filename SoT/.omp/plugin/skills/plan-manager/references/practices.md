@@ -53,6 +53,14 @@ Answer each open question in this order. Stop at the first step that settles it.
    Record the command and its output. Write the scratch expression, not its
    absolute path.
 
+When the work changes a format, a location, a key, a default, or a rule text,
+or moves text from one file to another, list each reader of the old form before
+you edit: scripts, tests, fixtures, stored records, text that states the rule
+again, and the tools or agents that load the text. For each reader, record what
+it does with the new form. Record also what it does when a record, a snapshot,
+or a diff from before the change meets the new form. Update each reader that
+fails, in the same pull request.
+
 Read the instruction files that apply to each path in the Files cells:
 `AGENTS.md`, `CLAUDE.md`, and `CONTRIBUTING.md` in that folder and its parent
 folders. Add one Acceptance row for each check that they require for the change.
