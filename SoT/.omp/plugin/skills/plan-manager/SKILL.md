@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "07b575168c28b598af8612981d81a4b5c56d1588a766bf13a7a6c178628d4060"
+  content_hash: "e9811956a70e288341606aa340ac0c4b74c2813d46f711bad3830c332291863b"
 ---
 
 # Plan Manager
@@ -153,7 +153,8 @@ The line feeds `docks-kit telemetry` only; it changes no review.
 In a plan round of a plan with children, put one more line after it:
 `Children: #<a>, #<b>`, with the number of each `child #` line that
 `docks-kit plan show <n>` prints. The reviewer reads from it whether the plan
-is a parent.
+is a parent. Without the line, it returns no block for a plan with parent
+rows: dispatch it again with the line.
 
 Before the post, run the publication preflight of
 `references/github-issue-publication.md` on the exact block and response

@@ -98,6 +98,7 @@ import {
   verifiedPinAdvice,
 } from './omp.mjs';
 import { baseBlobSync } from '../../../../cli/src/plan/checkout.ts';
+import { parentRowChildren, parsePlan } from '../../../../cli/src/plan/records.ts';
 import { belowFloor, isNewer } from '../../../../cli/src/engine-native/toolchain.ts';
 
 const SCRIPT_PATH = fs.realpathSync(fileURLToPath(import.meta.url));
@@ -599,6 +600,16 @@ export function workspacePaths(caseDir, caseData) {
   };
 }
 
+function rowChildrenLine(planFile) {
+  let named;
+  try {
+    named = parentRowChildren(parsePlan(fs.readFileSync(planFile, 'utf8')));
+  } catch {
+    return [];
+  }
+  return named === undefined ? [] : [`Children: ${[...new Set(named)].map((child) => `#${child}`).join(', ')}`];
+}
+
 // The opening is the same for every reviewer of a round, so a runtime can reuse the prompt prefix. `round` is the
 // round number that the prompt names: the case round, or a later round of a loop. `paths.contract` is set only for a
 // run of a variant with a contract overlay: it is the copy of the plan contract in the run folder (see
@@ -621,7 +632,7 @@ export function buildOpening(caseData, paths, round = caseData.round) {
     `Round: ${round}`,
     `Repository snapshot root: ${paths.snapshot}`,
     `Plan export: ${paths.plan}`,
-    ...(code ? [`Base instructions: ${paths.baseInstructions}`] : []),
+    ...(code ? [`Base instructions: ${paths.baseInstructions}`] : rowChildrenLine(paths.plan)),
     '',
     'Rules:',
     `- The snapshot root holds the repository files for this review, without Git history. Take repository evidence only from files under the snapshot root and the files that this message names. You may read official documentation on the web, but no page of ${REPOSITORY_PAGES}. You may also read your own agent instructions and the skill and reference files that those instructions tell you to load.`,

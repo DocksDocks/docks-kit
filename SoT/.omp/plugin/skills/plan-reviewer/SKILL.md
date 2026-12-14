@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "f7040b9bbb109080005046aa8b13792b7d497542c42e68131629830e9db9b99e"
+  content_hash: "818cccf4a6a488a2d715c2a5e2096fcbc6104746a7cdaa9699018c02e700dbfb"
 ---
 
 # Plan Reviewer
@@ -170,12 +170,13 @@ A plan is a parent only when all of these hold:
   numbers of the rows, one to one.
 
 The manager copies that line from the helper; do not fetch the issue. When the
-dispatch holds no such line, take the rows as the children, and write a note
-that the dispatch gave no child list. When the rows have the parent form and
-another condition fails, the plan is not a parent, and the helper does not
-archive it as one. Report that as `blocking`, and review the plan by the other
-sections. Example: rows 1 and 2 both name child #101, and the dispatch lists
-`Children: #101, #102`.
+rows have the parent form and the dispatch holds no such line, review nothing
+and return no block. Reply only:
+`No review: the dispatch of a plan with parent rows needs its Children line.`
+When the line is present and another condition fails, the plan is not a
+parent, and the helper does not archive it as one. Report that as `blocking`,
+and review the plan by the other sections. Example: rows 1 and 2 both name
+child #101, and the dispatch lists `Children: #101, #102`.
 
 Each child of a parent is a plan with its own review. In a parent, in a `full`
 round and in a `delta` round, review the Goal, the decisions of Research, and

@@ -65,9 +65,11 @@ Start the first child only after the parent's plan pass, and move the parent to
 ongoing then. Set each parent row `in-flight` when its child starts, `done` when
 the child is finished, and `skipped`, with the reason in the record, when the
 child is retired or a duplicate. Before a row becomes `skipped`, give each Goal
-outcome that it owns to another row, or remove the outcome from the Goal: the
-archive of a parent needs only one finished child. Archive the parent only when
-the Task of a `done` row owns each Goal outcome. Before the
+outcome that it owns to a new child or to a child that has not finished, whose
+plan then takes the outcome into its Goal, or remove the outcome from the Goal:
+the archive of a parent needs only one finished child. A row that is `done`
+takes no outcome. Archive the parent only when the Task of a `done` row owns
+each Goal outcome. Before the
 first parent write of a run on any child path, run the filing check of Follow-up
 issues on the parent. When it stops, stop.
 
