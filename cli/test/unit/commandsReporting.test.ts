@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
+import { p } from "../../src/engine-native/exec";
 import { KIT_VERSION } from "../../src/kitVersion";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { childEnv, cleanupTemporaryDirs, makeStubDir } from "../lib/goldenResources";
@@ -116,10 +117,10 @@ describe("update install detection", () => {
       const bin = temporaryDirectory("docks-update-bin-");
       const checkout = join(home, "node_modules", "checkout");
       const installed = join(home, "node_modules", "docks-kit");
-      mkdirSync(join(checkout, ".git"), { recursive: true });
+      mkdirSync(p(checkout, ".git"), { recursive: true });
       mkdirSync(installed, { recursive: true });
       for (const directory of [checkout, installed]) {
-        writeFileSync(join(directory, "package.json"), '{"name":"docks-kit","version":"0.1.0"}\n');
+        writeFileSync(p(directory, "package.json"), '{"name":"docks-kit","version":"0.1.0"}\n');
       }
       fakeCommand(
         bin,
@@ -177,7 +178,7 @@ process.exit(9);
       const globalRoot = join(home, ".bun", "install", "global");
       const installed = join(globalRoot, "node_modules", "docks-kit");
       mkdirSync(installed, { recursive: true });
-      writeFileSync(join(installed, "package.json"), '{"name":"docks-kit","version":"0.1.0"}\n');
+      writeFileSync(p(installed, "package.json"), '{"name":"docks-kit","version":"0.1.0"}\n');
       // A stale cache resolves @latest to the installed release, so only an
       // install that bypasses the cache gets the new one.
       fakeCommand(
@@ -187,7 +188,7 @@ process.exit(9);
 const args = process.argv.slice(2);
 if (args[0] === "add") {
   if (args.includes("--no-cache")) {
-    writeFileSync(${JSON.stringify(join(installed, "package.json"))}, '{"name":"docks-kit","version":"0.2.0"}\\n');
+    writeFileSync(${JSON.stringify(p(installed, "package.json"))}, '{"name":"docks-kit","version":"0.2.0"}\\n');
   }
   process.exit(0);
 }
@@ -215,7 +216,7 @@ process.exit(9);
     "rejects a kit home that is neither a checkout nor a global package",
     () => {
       const home = temporaryDirectory("docks-update-unrecognized-");
-      writeFileSync(join(home, "package.json"), '{"name":"docks-kit","version":"0.1.0"}\n');
+      writeFileSync(p(home, "package.json"), '{"name":"docks-kit","version":"0.1.0"}\n');
 
       const result = runCli(["update", "--no-sync"], home, { DOCKS_KIT_HOME: home });
       expect(result.status).toBe(2);

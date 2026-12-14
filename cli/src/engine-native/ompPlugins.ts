@@ -1,7 +1,6 @@
-import { join } from "node:path";
 import { Effect, FileSystem, Option, Result } from "effect";
 
-import { processFailureSummary } from "./exec";
+import { p, processFailureSummary } from "./exec";
 import { recordFailure } from "./failures";
 import { readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
@@ -91,7 +90,7 @@ const kitPluginRecordedByNpm = Effect.fnUntraced(function* (
   paths: OmpPaths,
 ): Effect.fn.Return<boolean, never, FileSystem.FileSystem> {
   const read = yield* Effect.result(
-    readTextKeepingBom(join(paths.dataRoot, "plugins", "package.json")),
+    readTextKeepingBom(p(paths.dataRoot, "plugins", "package.json")),
   );
   if (Result.isFailure(read)) return false;
   const manifest = parseJson(read.success);
@@ -149,7 +148,7 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
   } else {
     const piIntercom = installed.npm.get(PI_INTERCOM);
     if (piIntercom !== undefined) {
-      yield* echo(piIntercomNotice(join(paths.dataRoot, "plugins"), piIntercom.version));
+      yield* echo(piIntercomNotice(p(paths.dataRoot, "plugins"), piIntercom.version));
     }
   }
 

@@ -140,11 +140,6 @@
   make it longer, and a lock that is freed at the end of the wait is taken. Before, a sync counted the time to make
   the lock folder, a system time set back made its wait longer, and `--fast` and `--ultrafast` reported a lock that
   was freed at the end of the wait as held.
-- On Windows, a file path that `docks-kit sync`, `--fast`, `--ultrafast`, `update`, or `telemetry` prints now uses `\`
-  in each part, for example `C:\Users\me\.omp\agent\config.yml` instead of `C:\Users\me/.omp/agent/config.yml`. The
-  `omp:` line of the sync summary keeps its form.
-- `docks-kit tests guard` now shows an invisible format character in a path or a message as an escape, such as
-  `\u202e`, as it already did for a control character.
 
 ## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
 

@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { bail } from "../engine";
 import { isKitCheckout, kitHome } from "../kitHome";
-import { HostProcess, SPAWN_SYNC_MAX_OUTPUT, type ProcessOptions } from "../engine-native/exec";
+import { HostProcess, p, SPAWN_SYNC_MAX_OUTPUT, type ProcessOptions } from "../engine-native/exec";
 import { engineHome } from "../engine-native/home";
 import { hasOmpFullSync } from "../engine-native/ompFullSync";
 import { KIT_PLUGIN_NAME } from "../engine-native/ompKitPlugin";
@@ -98,7 +98,7 @@ const packageBinEntry = (home: string): PackageBinEntry => {
 };
 
 const readPackageVersion = (home: string): string => {
-  const doc = readPackageManifest(join(home, "package.json"));
+  const doc = readPackageManifest(p(home, "package.json"));
   if (doc === null || typeof doc !== "object" || !("version" in doc)) return "";
   return typeof doc.version === "string" ? doc.version : "";
 };
@@ -178,7 +178,7 @@ export const resolveGlobalPackageHome = Effect.fnUntraced(function* <E, R>(
     const root = result.stdout.trim();
     return root === ""
       ? { ok: false, diagnostic: "npm root -g failed: empty output" }
-      : { ok: true, home: join(root, "docks-kit") };
+      : { ok: true, home: p(root, "docks-kit") };
   }
 
   const globalHeader = result.stdout
@@ -191,7 +191,7 @@ export const resolveGlobalPackageHome = Effect.fnUntraced(function* <E, R>(
       : /^(.*) node_modules(?: \(.*\))?$/.exec(globalHeader)?.[1];
   return globalDir === undefined || globalDir === ""
     ? { ok: false, diagnostic: "bun pm -g ls did not report its global package root" }
-    : { ok: true, home: join(globalDir, "node_modules", "docks-kit") };
+    : { ok: true, home: p(globalDir, "node_modules", "docks-kit") };
 });
 
 export const packageUpdateResult = (
@@ -306,7 +306,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
     const afterVersion = readPackageVersion(updated.home);
     if (afterVersion === "") {
       return yield* bail(
-        `global package update completed, but ${join(updated.home, "package.json")} has no readable version`,
+        `global package update completed, but ${p(updated.home, "package.json")} has no readable version`,
         1,
       );
     }

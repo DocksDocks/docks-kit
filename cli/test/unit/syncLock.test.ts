@@ -40,7 +40,7 @@ import { Cause, Clock, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option 
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import { runEngineNative } from "../../src/engine-native";
-import { HostProcess, liveHostProcess } from "../../src/engine-native/exec";
+import { HostProcess, liveHostProcess, p } from "../../src/engine-native/exec";
 import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
 import { ompPaths } from "../../src/engine-native/ompPaths";
 import { kitCacheDir } from "../../src/engine-native/scratch";
@@ -468,8 +468,8 @@ describe("folder locks of a shared omp folder", () => {
         const intercom = join(shared, "intercom");
         mkdirSync(intercom);
         chmodSync(intercom, 0o755);
-        mkdirSync(join(home, ".pi"));
-        symlinkSync(shared, join(home, ".pi", "agent"), "junction");
+        mkdirSync(p(home, ".pi"));
+        symlinkSync(shared, p(home, ".pi", "agent"), "junction");
 
         await holdingFolderLock(intercom, async (lock) => {
           const mode = statSync(intercom).mode;
@@ -542,6 +542,29 @@ describe("folder locks of a shared omp folder", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "writes each deployed file into the omp agent folder that its lock names when PI_CONFIG_DIR holds a symbolic link and ..",
+    async () => {
+      await withHome(async (home) => {
+        await withSharedFolder(async (shared) => {
+          mkdirSync(join(shared, "deep"));
+          symlinkSync(join(shared, "deep"), join(home, "link"));
+          process.env["PI_CONFIG_DIR"] = "link/../omp-root";
+          const lockedAgentDir = join(shared, "omp-root", "agent");
+
+          expect(await runEngine(SYNC, recordingServices([]))).toBe(0);
+
+          expect(
+            ["AGENTS.md", "mcp.json", "config.yml", "models.yml", FOLDER_LOCK].filter((name) =>
+              existsSync(join(lockedAgentDir, name)),
+            ),
+          ).toEqual(["AGENTS.md", "mcp.json", "config.yml", "models.yml", FOLDER_LOCK]);
+          expect(existsSync(join(home, "omp-root"))).toBe(false);
+        });
+      });
+    },
+  );
+
   it("takes no omp folder lock in a dry run", async () => {
     await withHome(async (home) => {
       await withSharedFolder(async (shared) => {
@@ -572,7 +595,7 @@ describe("omp children of a sync", () => {
             process.env["XDG_DATA_HOME"] = shared;
             if (profile !== undefined) process.env["OMP_PROFILE"] = profile;
             const configRoot =
-              profile === undefined ? `${home}/.omp` : `${home}/.omp/profiles/${profile}`;
+              profile === undefined ? p(home, ".omp") : p(home, ".omp", "profiles", profile);
             // omp adopts this candidate as its data root once it exists.
             const candidate =
               profile === undefined

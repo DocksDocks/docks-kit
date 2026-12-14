@@ -1,11 +1,11 @@
 import { mkdtemp, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Deferred, Effect, Schema } from "effect";
 
 import { failureText } from "./errorText";
 import {
   HostProcess,
+  p,
   refusalAsResult,
   type ProcessOptions,
   type ProcessResult,
@@ -48,11 +48,11 @@ const installFolderFailed = (path: string, cause: unknown): BunInstallFolderFail
 
 export function bunRoot(home: string, env: NodeJS.ProcessEnv): string {
   const configured = env["BUN_INSTALL"];
-  return configured !== undefined && configured !== "" ? configured : join(home, ".bun");
+  return configured !== undefined && configured !== "" ? configured : p(home, ".bun");
 }
 
 function predictedExecutable(ctx: Ctx, host: HostOs = hostOs()): string {
-  return join(bunRoot(ctx.home, process.env), "bin", host.bunExecutableName);
+  return p(bunRoot(ctx.home, process.env), "bin", host.bunExecutableName);
 }
 
 type BunInstallResult =
@@ -128,7 +128,7 @@ export const bunBootstrap = (
   );
 
 const withInstallFolder = <A, E, R>(use: (folder: string) => Effect.Effect<A, E, R>) => {
-  const folderPrefix = join(tmpdir(), INSTALL_FOLDER_PREFIX);
+  const folderPrefix = p(tmpdir(), INSTALL_FOLDER_PREFIX);
   return Effect.acquireUseRelease(
     Effect.callback<string, BunInstallFolderFailed>((resume) => {
       mkdtemp(folderPrefix, (error, folder) =>

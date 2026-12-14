@@ -1,6 +1,7 @@
-import { join, win32 } from "node:path";
+import { win32 } from "node:path";
 import { Result } from "effect";
 
+import { p } from "../exec";
 import { HostArgumentRefused, type HostOs, type Invocation } from "./types";
 
 const metaCharsRegExp = /([()\][%!^"`<>&|;, *?])/g;
@@ -92,7 +93,7 @@ export const windows: HostOs = {
     { base: "home", rest: [".bun", "bin", "bun.exe"] },
   ],
   bunInstaller: (pin, directory) => {
-    const scriptPath = join(directory, "install.ps1");
+    const scriptPath = p(directory, "install.ps1");
     return {
       scriptPath,
       download: {

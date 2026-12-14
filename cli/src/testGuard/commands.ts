@@ -19,7 +19,10 @@ class TestGuardRefusal extends Schema.TaggedError<
 export const displayPath = (path: string, platform: NodeJS.Platform): string =>
   platform === "win32" ? path.replaceAll("\\", "/") : path;
 
-const show = (path: string): string => printable(displayPath(path, process.platform));
+const EDITOR_READABLE = { keepFormatCharacters: true } as const;
+
+const show = (path: string): string =>
+  printable(displayPath(path, process.platform), EDITOR_READABLE);
 
 const isWindows = (): boolean => process.platform === "win32";
 
@@ -66,7 +69,7 @@ const refuse = (message: string) => Effect.fail(new TestGuardRefusal({ message }
 
 const cannotRead =
   (path: string) => (error: { readonly code?: string; readonly message: string }) =>
-    refuse(`cannot read ${show(path)}: ${printable(error.code ?? error.message)}`);
+    refuse(`cannot read ${show(path)}: ${printable(error.code ?? error.message, EDITOR_READABLE)}`);
 
 const entryType = (path: string): Effect.Effect<TestEntryType, TestGuardRefusal, TestFiles> =>
   TestFiles.use((files) => files.entryType(path)).pipe(
@@ -159,7 +162,7 @@ const guard = Effect.fnUntraced(function* (operands: ReadonlyArray<string>) {
     if ("unparsable" in result) {
       const { line, column, message } = result.unparsable;
       return yield* refuse(
-        `cannot parse ${show(path)} at ${line}:${column}: ${printable(message)}`,
+        `cannot parse ${show(path)} at ${line}:${column}: ${printable(message, EDITOR_READABLE)}`,
       );
     }
     for (const finding of result.findings) {

@@ -160,7 +160,7 @@ it("the walk keeps each operand as written and refuses an empty, linked, or file
     ["a.test.ts/.", notFolder],
     ["", "an empty operand names no path"],
     ["bad\nname", "cannot read bad\\u000aname: ENOENT"],
-    ["bad\u202ename", "cannot read bad\\u202ename: ENOENT"],
+    ["bad\u200dname", "cannot read bad\u200dname: ENOENT"],
   ];
   expect(await Promise.all(refused.map(([operand]) => refusal(operand)))).toEqual(
     refused.map(([, message]) => message),
