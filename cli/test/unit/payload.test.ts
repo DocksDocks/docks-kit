@@ -79,6 +79,23 @@ describe("payload tracking check", () => {
     ]);
   });
 
+  it("names a tracked file that is a folder on disk", () => {
+    unlinkSync(join(root, "SoT", ".omp", "config.yml"));
+    mkdirSync(join(root, "SoT", ".omp", "config.yml"));
+    expect(payloadTrackingProblems(root, payloadSourcePaths(root))).toEqual([
+      expect.stringMatching(
+        /^SoT\/\.omp\/config\.yml cannot be read: .*; the CLI cannot load it: make it a readable UTF-8 file, or delete it$/,
+      ),
+    ]);
+  });
+
+  it("names a tracked file that is not valid UTF-8", () => {
+    write(PLUGIN_FILE, Buffer.from([0xff]));
+    expect(payloadTrackingProblems(root, payloadSourcePaths(root))).toEqual([
+      `${PLUGIN_FILE} is not valid UTF-8; the CLI cannot load it: make it a readable UTF-8 file, or delete it`,
+    ]);
+  });
+
   it("names a tracked file that the CLI does not read", () => {
     write("SoT/notes.md", "x");
     expect(payloadTrackingProblems(root, [...FIXED_FILES, PLUGIN_FILE, "SoT/notes.md"])).toEqual([

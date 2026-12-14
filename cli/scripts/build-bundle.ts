@@ -49,8 +49,8 @@ interface CliBuild {
   readonly payloadModule: string;
 }
 
-/** A bundle of the CLI at `outfile` that holds the `SoT/` payload, so it reads no `SoT/` at run time. */
-function cliBuild(outfile: string): CliBuild {
+/** A bundle of the CLI that holds the `SoT/` payload, so it reads no `SoT/` at run time. */
+function cliBuild(): CliBuild {
   const payloadModule = `export const payloadFiles = () => new Map(${JSON.stringify([...readPayloadFiles(REPO_DIR)])});\n`;
   const embedPayload: Bun.BunPlugin = {
     name: "embedded-payload",
@@ -65,18 +65,29 @@ function cliBuild(outfile: string): CliBuild {
     config: {
       entrypoints: [CLI_ENTRY],
       target: "bun",
-      outdir: dirname(outfile),
-      naming: { entry: basename(outfile) },
+      sourcemap: "external",
       plugins: [embedPayload],
     },
     payloadModule,
   };
 }
 
-async function build(config: Bun.BuildConfig): Promise<void> {
+async function build(config: Bun.BuildConfig): Promise<Bun.BuildOutput> {
   const result = await Bun.build({ ...config, throw: false });
-  if (result.success) return;
+  if (result.success) return result;
   for (const log of result.logs) console.error(`[build-bundle] ${String(log)}`);
+  process.exit(1);
+}
+
+function requireEmbeddedPayload(
+  bundlePath: string,
+  map: SourceMapSources,
+  mapDir: string,
+  payloadModule: string,
+): void {
+  const problem = embeddedPayloadProblem(map, mapDir, REPO_DIR, payloadModule);
+  if (problem === undefined) return;
+  console.error(`[build-bundle] ${bundlePath}: ${problem}`);
   process.exit(1);
 }
 
@@ -216,14 +227,25 @@ async function main(): Promise<void> {
     "test-entry"
   ];
   if (testEntry !== undefined) {
-    await build(cliBuild(resolve(testEntry)).config);
+    const test = cliBuild();
+    const outputs = (await build(test.config)).outputs;
+    const mapOutput = outputs.find((output) => output.kind === "sourcemap");
+    const entryOutput = outputs.find((output) => output.kind === "entry-point");
+    if (mapOutput === undefined || entryOutput === undefined) {
+      console.error("[build-bundle] the test build gave no entry point or no source map");
+      process.exit(1);
+    }
+    const map = JSON.parse(await mapOutput.text()) as SourceMapSources;
+    requireEmbeddedPayload(testEntry, map, process.cwd(), test.payloadModule);
+    await Bun.write(resolve(testEntry), entryOutput);
     return;
   }
-  const release = cliBuild(join(REPO_DIR, BUNDLE_PATH));
+  const release = cliBuild();
   await build({
     ...release.config,
+    outdir: dirname(join(REPO_DIR, BUNDLE_PATH)),
+    naming: { entry: basename(BUNDLE_PATH) },
     minify: { whitespace: true, syntax: true },
-    sourcemap: "external",
     banner: BUNDLE_BANNER,
   });
 
@@ -245,16 +267,7 @@ async function main(): Promise<void> {
   // Bun has no option that leaves dependency source text out of a map, so the build edits the map it wrote.
   const mapPath = join(REPO_DIR, `${BUNDLE_PATH}.map`);
   const map = JSON.parse(readFileSync(mapPath, "utf8")) as SourceMapSources;
-  const payloadProblem = embeddedPayloadProblem(
-    map,
-    dirname(mapPath),
-    REPO_DIR,
-    release.payloadModule,
-  );
-  if (payloadProblem !== undefined) {
-    console.error(`[build-bundle] ${BUNDLE_PATH}: ${payloadProblem}`);
-    process.exit(1);
-  }
+  requireEmbeddedPayload(BUNDLE_PATH, map, dirname(mapPath), release.payloadModule);
   console.log(`[build-bundle] ${BUNDLE_PATH}: the embedded SoT/ payload`);
   const leftOut = leaveOutDependencySources(map);
   writeFileSync(mapPath, JSON.stringify(map));
