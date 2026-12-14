@@ -23,6 +23,7 @@
     "tool-schemas.ts",
     "approval-cases.ts",
     "approval-check.ts",
+    "catalog-check.ts",
     "../../SoT/.omp/plugin/extensions/*.ts"
   ]
 }

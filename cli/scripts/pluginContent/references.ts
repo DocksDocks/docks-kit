@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { findSkillFiles, pluginDir, skillsDir } from "../../src/skills/frontmatter.ts";
+import { extractFrontmatter } from "../../src/skills/frontmatter.ts";
+import { findSkillFiles, pluginDir, skillsDir } from "./pluginTree.ts";
 
 /**
  * The reference checks of the DocksDocks/docks gate, ported to the kit plugin:
@@ -47,26 +48,44 @@ function analyzeReference(content: string): ReferenceShape {
   return { lineCount, headings, hasToc };
 }
 
-/** The `references/` and `assets/` link targets of a markdown text, relative to its skill. */
-function localLinkTargets(content: string): Set<string> {
-  const pattern = /\]\(\s*(?:\.\/)?((?:references|assets)\/[^)\s#]+)(?:#[^)]*)?\s*\)/g;
-  return new Set([...content.matchAll(pattern)].map((match) => match[1]!));
+const FENCE = /^\s*(`{3,}|~{3,})/;
+const CODE_SPAN = /(`+)[^`].*?\1/g;
+const LINK_TARGET = /\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g;
+const NOT_RELATIVE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/|#)/;
+
+function relativeLinkTargets(content: string): Set<string> {
+  const extracted = extractFrontmatter(content);
+  const targets = new Set<string>();
+  let fence = "";
+  for (const line of (extracted.ok ? extracted.body : content).split(/\r?\n/)) {
+    const marker = FENCE.exec(line)?.[1];
+    if (marker !== undefined) {
+      if (fence === "") fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = "";
+      continue;
+    }
+    if (fence !== "") continue;
+    for (const match of line.replace(CODE_SPAN, "").matchAll(LINK_TARGET)) {
+      const target = match[1]!.split("#", 1)[0]!;
+      if (target !== "" && !NOT_RELATIVE.test(target)) targets.add(target);
+    }
+  }
+  return targets;
 }
 
-/**
- * For each skill: each local link resolves, each reference file is named in
- * SKILL.md, and each reference over 100 lines with 3 or more headings has a
- * `## Contents` section. A mention of another skill's path is not a local link.
- */
 export function checkReferences(repoRoot: string): Array<string> {
   const failures: Array<string> = [];
+  for (const file of markdownFiles(pluginDir(repoRoot), new Set()).sort()) {
+    for (const target of relativeLinkTargets(readFileSync(file, "utf8"))) {
+      if (!existsSync(resolve(dirname(file), decodeURI(target)))) {
+        failures.push(`${shown(repoRoot, file)}: broken local link -> ${target}`);
+      }
+    }
+  }
   for (const file of findSkillFiles(skillsDir(repoRoot))) {
     const dir = dirname(file);
     const name = shown(repoRoot, file);
     const content = readFileSync(file, "utf8");
-    for (const target of localLinkTargets(content)) {
-      if (!existsSync(join(dir, target))) failures.push(`${name}: broken local link -> ${target}`);
-    }
     const referencesDir = join(dir, "references");
     if (!existsSync(referencesDir) || !statSync(referencesDir).isDirectory()) continue;
     for (const entry of readdirSync(referencesDir)) {

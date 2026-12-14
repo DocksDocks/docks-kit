@@ -11,8 +11,8 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import config from "../../../src/skills/config.json" with { type: "json" };
-import { skillCandidateDirs } from "../../../src/skills/frontmatter.ts";
+import config from "../../../scripts/pluginContent/config.json" with { type: "json" };
+import { skillCandidateDirs } from "../../../scripts/pluginContent/pluginTree.ts";
 import {
   checkDurableAnchors,
   checkReferences,
@@ -24,7 +24,7 @@ import {
   checkSkillLayout,
   checkTransformGuard,
   scoreSkills,
-} from "../../../src/skills/kitGate.ts";
+} from "../../../scripts/pluginContent/kitGate.ts";
 import { checkTriggerCollisions } from "../../../scripts/pluginContent/triggers.ts";
 
 /**
@@ -120,7 +120,7 @@ describe("kit plugin skills: layout and name", () => {
     edit(root, skillFile("accessibility"), (text) =>
       text.replace("name: accessibility", "name: accessible"),
     );
-    expectFailure(checkSkillLayout(root), skillFile("accessibility"), "'accessible'");
+    expect(checkSkillLayout(root)).toEqual([]);
     expectFailure(checkSkillFrontmatter(root), skillFile("accessibility"), "must match directory");
   });
 
@@ -145,23 +145,34 @@ describe("kit plugin skills: frontmatter rules", () => {
     {
       rule: "a missing description",
       change: (text) => text.replace(/^description: .*\n/m, ""),
-      detail: "`description` must be a non-empty string",
+      detail: "description must be non-empty",
+    },
+    {
+      rule: "a missing name",
+      change: (text) => text.replace(/^name: .*\n/m, ""),
+      detail: "frontmatter `name` must be set to the folder name",
     },
     {
       rule: "a description without Use when",
       change: (text) => text.replace('description: "Use when', 'description: "For'),
-      detail: "must start with `Use when`",
+      detail: "description should start with 'Use when'",
+    },
+    {
+      rule: "a description longer than 500 characters",
+      change: (text) =>
+        text.replace('description: "Use when', `description: "Use when ${"x".repeat(500)}`),
+      detail: "chars (>500 crowds the aggregate listing budget)",
     },
     {
       rule: "a description longer than 1024 characters",
       change: (text) =>
         text.replace('description: "Use when', `description: "Use when ${"x".repeat(1024)}`),
-      detail: "description exceeds maximum length",
+      detail: "description exceeds 1024 chars",
     },
     {
       rule: "a plain description with a comment hazard",
       change: (text) => text.replace(/^description: .*$/m, "description: Use when a #tag"),
-      detail: "contains `#`",
+      detail: "unquoted description contains '#'",
     },
     {
       rule: "a front matter key that omp does not read",
@@ -188,7 +199,7 @@ describe("kit plugin skills: frontmatter rules", () => {
     {
       rule: "a missing frontmatter fence",
       change: (text) => text.replace(/^---\n/, ""),
-      detail: "must start with YAML frontmatter fence",
+      detail: "must start with the YAML frontmatter fence",
     },
     {
       rule: "invalid YAML",
@@ -198,7 +209,12 @@ describe("kit plugin skills: frontmatter rules", () => {
     {
       rule: "a body over 500 lines",
       change: (text) => `${text}${"line\n".repeat(500)}`,
-      detail: "(cap: 500)",
+      detail: "(hard cap 500)",
+    },
+    {
+      rule: "a body over 30000 bytes on few lines",
+      change: (text) => `${text}${"x".repeat(30_000)}\n`,
+      detail: "bytes (cap: 30000",
     },
   ];
 
@@ -548,6 +564,32 @@ describe("kit plugin skills: references", () => {
       skillFile("accessibility"),
       "broken local link -> references/missing.md",
     );
+  });
+
+  it("resolves each relative link of each plugin markdown file against its own folder", () => {
+    const root = copyFixture();
+    const reference = `${SKILLS}/accessibility/references/link-note.md`;
+    const agent = `${config.pluginDir}/agents/code-reviewer.md`;
+    plant(root, reference, "# Note\n\nSee [ok](../SKILL.md) and [gone](gone.md#part).\n");
+    edit(root, skillFile("accessibility"), (text) =>
+      [
+        text,
+        "See [sibling](../zoom-out/SKILL.md), [lost](../no-such-skill/SKILL.md), and references/link-note.md.",
+        "Code: `[x](../code-span.md)`.",
+        "```md",
+        "[x](../fenced.md)",
+        "```",
+        "",
+      ].join("\n"),
+    );
+    edit(root, agent, (text) => `${text}\nSee [skill](<../skills/missing/SKILL.md> "t").\n`);
+    expect(
+      checkReferences(root).filter((failure) => failure.includes("broken local link")),
+    ).toEqual([
+      `${agent}: broken local link -> ../skills/missing/SKILL.md`,
+      `${skillFile("accessibility")}: broken local link -> ../no-such-skill/SKILL.md`,
+      `${reference}: broken local link -> gone.md`,
+    ]);
   });
 
   it("fails an orphan reference", () => {

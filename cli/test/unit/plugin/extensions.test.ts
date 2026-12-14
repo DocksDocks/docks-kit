@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import config from "../../../src/skills/config.json" with { type: "json" };
+import config from "../../../scripts/pluginContent/config.json" with { type: "json" };
 import { checkExtensions } from "../../../scripts/pluginContent/extensions.ts";
 import { SDK, SDK_COMPANIONS, sdkDeclarations } from "../../../scripts/sdk-check.ts";
 import { TALK_ENTRY, TALK_FILE, TALK_OUT_DIR } from "../../../scripts/build-talk.ts";

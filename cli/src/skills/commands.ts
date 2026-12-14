@@ -8,11 +8,12 @@ import {
   type Finding,
   frontFindings,
   NESTED_REFERENCES,
+  scoreFolder,
   scoreLine,
   slopFindings,
   walkSkillFiles,
 } from "./guard";
-import { scoreSkill, splitLines } from "./rubric";
+import { scoreSkill } from "./rubric";
 
 const USAGE = "usage: docks-kit skill guard [--strict] <dir>... | score [--per-file] [root]";
 const GUARD_USAGE = "usage: docks-kit skill guard [--strict] <skill-dir|skills-root> ...";
@@ -41,17 +42,11 @@ const score = Effect.fn("skills.score")(function* (args: ReadonlyArray<string>) 
   const root =
     args.find((arg) => !arg.startsWith("--")) ||
     join(yield* files.workingFolder, DEFAULT_SCORE_ROOT);
-  const names = (yield* files.readFolder(root)).map((entry) => entry.name).sort();
   let total = 0;
-  for (const name of names) {
-    const folder = join(root, name);
-    if (!(yield* files.isDirectory(folder))) continue;
-    const file = join(folder, "SKILL.md");
-    if (!(yield* files.exists(file))) continue;
-    const points = scoreSkill(yield* files.readFile(file), nowMillis);
-    if (perFile) yield* writeStdout(`${name} ${points}\n`);
-    total += points;
-  }
+  yield* scoreFolder(root, nowMillis, (row) => {
+    total += row.score;
+    return perFile ? writeStdout(`${row.name} ${row.score}\n`) : Effect.void;
+  });
   if (!perFile) yield* writeStdout(`${total}\n`);
   return 0;
 });
@@ -78,16 +73,13 @@ const guard = Effect.fn("skills.guard")(function* (args: ReadonlyArray<string>) 
     yield* writeStdout(`== ${dir}\n`);
     checked += 1;
     const content = yield* files.readFile(join(dir, "SKILL.md"));
-    const lines = splitLines(content);
-    yield* Effect.forEach(frontFindings(dir, content, lines, nowMillis), report, {
-      discard: true,
-    });
+    yield* Effect.forEach(frontFindings(dir, content, nowMillis), report, { discard: true });
     const references = join(dir, "references");
     if ((yield* files.exists(references)) && (yield* files.isDirectory(references))) {
       const entries = yield* files.readFolder(references);
       if (entries.some((entry) => entry.isDirectory)) yield* report(NESTED_REFERENCES);
     }
-    yield* Effect.forEach(slopFindings(lines), report, { discard: true });
+    yield* Effect.forEach(slopFindings(content), report, { discard: true });
     yield* writeStdout(`${scoreLine(scoreSkill(content, nowMillis))}\n`);
   });
 

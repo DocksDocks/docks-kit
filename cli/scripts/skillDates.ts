@@ -1,12 +1,11 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import config from "../src/skills/config.json" with { type: "json" };
+import config from "./pluginContent/config.json" with { type: "json" };
 import {
-  extractFrontmatter,
   type FrontmatterMapping,
   mappingField,
-  parseFrontmatter,
+  readFrontmatter,
 } from "../src/skills/frontmatter.ts";
 import {
   BASE_REF,
@@ -58,10 +57,8 @@ function isCalendarDate(value: string): boolean {
 }
 
 function frontmatterOf(text: string): FrontmatterMapping | undefined {
-  const extracted = extractFrontmatter(text);
-  if (!extracted.ok) return undefined;
-  const parsed = parseFrontmatter(extracted.text);
-  return parsed.ok ? parsed.value : undefined;
+  const read = readFrontmatter(text);
+  return read.ok ? read.value : undefined;
 }
 
 function updatedOf(text: string | undefined): string | undefined {

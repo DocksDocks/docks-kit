@@ -44,12 +44,10 @@ exits 0.
 ## Qualify an omp release before a pin change
 
 For a pin bump, follow the pin procedure of topic `omp-models`: check the
-checksum, run the bundled SDK catalog check, and then run this command with
-`--checks config,rules,discovery,smoke`. The command tests one omp release
-binary against the kit. It needs no login, no model call, and no live omp
-home. Without `--checks`, it runs every check, `catalog` included. That
-default run is a diagnostic, not a pass. Run it from a checkout on Linux or
-macOS.
+checksum, run `bun run check:sdk` at the incoming release, and then run this
+command. The command tests one omp release binary against the kit. It needs
+no login, no model call, and no live omp home. Run it from a checkout on
+Linux or macOS.
 
 The command runs the binary, so check the checksum first. Download the
 release asset and run the chained command of the Pin bump section of
@@ -73,8 +71,6 @@ of the run is left.
 | `config` | Each value of the shipped `config.yml` with its effective value in omp |
 | `rules` | Each trigger case of `cli/test/lib/ompTriggerCases.ts` against its rule file |
 | `discovery` | The first wrong and the first correct case of each rule, with the kit plugin linked: each kit rule must come from the linked plugin |
-| `catalog` | `models --json` in an empty home, then with the shipped `config.yml` and `models.yml`, for each non-web selector of `modelRoles` and `retry.fallbackChains` |
-| `approval` | The SDK approval check of `cli/sdk-check/` on a staged copy of the checkout |
 | `smoke` | The V6 load, `hooks`, `agents`, `plugin-only`, `talk`, and `talk-ui` modes. `--no-talk` skips the two talk modes. |
 
 The command prints one summary line per check: `PASS`, `MISMATCH`,
@@ -86,12 +82,3 @@ Exit codes: 0 when every check passes, 1 on a mismatch or an invalid result,
 2 on a usage error or on Windows, and 3 when every other check passes and one
 or more checks are unavailable. Exit 3 is not a pass. An interrupted run
 exits 130 or 143.
-
-The `approval` check covers the SDK package that `cli/sdk-check/package.json`
-pins, not the compiled binary, and its install needs the npm registry. For
-another release, it reports `UNAVAILABLE approval`.
-
-The `catalog` check runs without logins, so a home without logins has no
-`anthropic` or `openai-codex` rows, and those selectors are `unavailable`.
-So this check does not qualify a pin. The pin procedure reads the selectors
-from the bundled SDK catalog instead (topic `omp-models`).

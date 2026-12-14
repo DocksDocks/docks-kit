@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { kitDbFile, MIGRATIONS } from "../../src/engine-native/kitDb";
 import { KIT_VERSION } from "../../src/kitVersion";
-import config from "../../src/skills/config.json" with { type: "json" };
+import config from "../../scripts/pluginContent/config.json" with { type: "json" };
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { childEnv } from "../lib/goldenResources";
 import { createV1Store, storeSchema } from "../lib/kitStore";

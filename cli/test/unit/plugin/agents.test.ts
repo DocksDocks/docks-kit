@@ -2,13 +2,8 @@ import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  checkAgentFiles,
-  checkAgentGuard,
-  scoreAgent,
-  scoreAgents,
-} from "../../../scripts/pluginContent/agents.ts";
-import config from "../../../src/skills/config.json" with { type: "json" };
+import { checkAgentGuard, scoreAgent, scoreAgents } from "../../../scripts/pluginContent/agents.ts";
+import config from "../../../scripts/pluginContent/config.json" with { type: "json" };
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..", "..");
 const AGENTS = `${config.pluginDir}/agents`;
@@ -44,8 +39,7 @@ function expectFailure(failures: ReadonlyArray<string>, file: string, detail: st
 }
 
 describe("kit plugin agents: live tree", () => {
-  it("passes the agent file gate and the agent guard", () => {
-    expect(checkAgentFiles(REPO_ROOT)).toEqual([]);
+  it("passes the agent guard", () => {
     expect(checkAgentGuard(REPO_ROOT)).toEqual([]);
   });
 
@@ -68,21 +62,18 @@ describe("kit plugin agents: planted violations", () => {
   it("fails a model key", () => {
     const root = copyFixture();
     edit(root, REVIEWER, (text) => text.replace("tools: ", "model: some-model\ntools: "));
-    expectFailure(checkAgentFiles(root), REVIEWER, "has a model key");
     expectFailure(checkAgentGuard(root), REVIEWER, "remove 'model: some-model'");
   });
 
   it("fails a missing description", () => {
     const root = copyFixture();
     edit(root, REVIEWER, (text) => text.replace(/^description: .*\n/m, ""));
-    expectFailure(checkAgentFiles(root), REVIEWER, "has no description");
     expectFailure(checkAgentGuard(root), REVIEWER, "description missing or too short");
   });
 
   it("fails a ${VAR} variable", () => {
     const root = copyFixture();
     edit(root, REVIEWER, (text) => `${text}\nRead \${PLUGIN_ROOT}/notes.md.\n`);
-    expectFailure(checkAgentFiles(root), REVIEWER, "names ${PLUGIN_ROOT}, which omp does not set");
     expectFailure(checkAgentGuard(root), REVIEWER, "remove ${PLUGIN_ROOT}");
   });
 

@@ -28,7 +28,6 @@ import {
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, sep } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { parse, stringify } from "yaml";
 
 import { isObject, type Json, parseJson } from "../../src/engine-native/jq";
 import type { JsonObject } from "../../src/engine-native/sharedTypes";
@@ -51,8 +50,6 @@ const PLATFORM_LINE = "omp-qualify.ts runs on Linux and macOS only";
  * gate one case can take tens of seconds, so every case has this ceiling.
  */
 const CASE_TIMEOUT_MS = 120_000;
-/** The exit status of the `bun` stub when the command asks it to install packages. */
-const INSTALL_REFUSED = 97;
 
 interface Run {
   readonly code: number | null;
@@ -127,7 +124,6 @@ function stubOmp(commands: {
   version?: string;
   config?: string;
   ttsr?: string;
-  models?: string;
   ttsrInput?: string;
 }): string {
   stubCount += 1;
@@ -147,7 +143,6 @@ function stubOmp(commands: {
       `  --version) ${commands.version ?? "echo omp/9.9.9"} ;;`,
       `  config) ${commands.config ?? "echo '{}'"} ;;`,
       `  ttsr) ${input}; ${commands.ttsr ?? "echo '{}'"} ;;`,
-      `  models) ${commands.models ?? `echo '{"models":[]}'`} ;;`,
       "  *) exit 0 ;;",
       "esac",
       "",
@@ -336,45 +331,6 @@ async function interruptWhen(options: {
   return { code, stderr };
 }
 
-/** The version of the SDK that `cli/sdk-check/package.json` pins. */
-function pinnedSdkVersion(): Json | undefined {
-  const manifest = parseJson(
-    readFileSync(join(REPO_DIR, "cli", "sdk-check", "package.json"), "utf8"),
-  );
-  const devDependencies =
-    manifest !== undefined && isObject(manifest) ? manifest["devDependencies"] : undefined;
-  return devDependencies !== undefined && isObject(devDependencies)
-    ? devDependencies["@oh-my-pi/pi-coding-agent"]
-    : undefined;
-}
-
-/**
- * A folder that holds only a `bun` stub, which appends one line per call to `log`, each argument in brackets so that
- * the argument boundaries stay. When its subcommand (the first argument) is `install` or `i`, it refuses (exit
- * `INSTALL_REFUSED`) without running Bun; it runs the real Bun for every other command, so the checkout launcher
- * still works. Put it first on PATH to see each Bun command that the command starts.
- */
-function bunLogger(log: string): string {
-  return dirname(
-    writeExecutable(
-      "bun",
-      [
-        `for argument in "$@"; do printf '[%s]' "$argument"; done >> ${shellQuote(log)}`,
-        `printf '\\n' >> ${shellQuote(log)}`,
-        `case "$1" in install | i) echo 'bun stub: install refused' >&2; exit ${String(INSTALL_REFUSED)} ;; esac`,
-        `exec ${shellQuote(BUN_RUNTIME)} "$@"`,
-      ].join("\n"),
-    ),
-  );
-}
-
-/** The install calls that the `bun` stub logged: the calls whose first argument is `install` or `i`. */
-function installCalls(log: string): string[] {
-  return (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []).filter(
-    (call) => call.startsWith("[install]") || call.startsWith("[i]"),
-  );
-}
-
 /** The input text of each `rules` call of the shared trigger cases, as the gate must pass it to `ttsr test`. */
 function expectedRuleInputs(): string[] {
   return TRIGGER_RULE_NAMES.flatMap((rule) => {
@@ -469,20 +425,6 @@ function expectSummary(run: Run, line: string, code: number): void {
     run.lines.filter((each) => each.startsWith("PASS ") && !each.startsWith("PASS version")),
   ).toEqual([]);
   expect(run.code).toBe(code);
-}
-
-/** The per-selector results of the catalog check in the report. */
-function selectorResults(run: Run): Record<string, { status: string; reason: string }> {
-  const details = check(run, "catalog")["details"];
-  const selectors = details !== undefined && isObject(details) ? details["selectors"] : undefined;
-  const results: Record<string, { status: string; reason: string }> = {};
-  for (const item of Array.isArray(selectors) ? selectors : []) {
-    if (!isObject(item)) continue;
-    const { selector, status, reason } = item;
-    if (typeof selector === "string" && typeof status === "string" && typeof reason === "string")
-      results[selector] = { status, reason };
-  }
-  return results;
 }
 
 describe.skipIf(!WINDOWS)("omp-qualify on Windows", () => {
@@ -607,14 +549,14 @@ describe.skipIf(WINDOWS)(
     it("exits 1 with a diagnostic without paths and leaves no temporary file when the report cannot be renamed into place", () => {
       const reportPath = join(root, "report-folder");
       mkdirSync(reportPath);
-      // Without the report error, the command exits 3: the SDK check pins another version.
+      const copy = checkoutCopy({ "SoT/.omp/config.yml": "zz: 1\n" });
       const run = qualify(
-        stubOmp({ version: "echo omp/19.2.1" }),
-        ["--checks", "approval"],
-        "19.2.1",
-        { reportPath },
+        stubOmp({ config: `echo '{"zz":{"type":"number","value":1}}'` }),
+        ["--checks", "config"],
+        "9.9.9",
+        { reportPath, script: join(copy, "cli", "scripts", "omp-qualify.ts") },
       );
-      expect(run.lines).toContain("UNAVAILABLE approval");
+      expect(run.lines).toContainEqual(expect.stringMatching(/^PASS config(?: |$)/));
       expect(run.code).toBe(1);
       expect(run.stderr).toMatch(
         /^the report could not be written: rename the temporary file into place failed with E[A-Z]+$/m,
@@ -640,107 +582,6 @@ describe.skipIf(WINDOWS)(
       );
       expectSummary(run, "INVALID discovery", 1);
       expect(check(run, "discovery")["counts"]).toMatchObject({ invalid: 12 });
-    });
-
-    it("reports a models.yml error that only the shipped files cause as config-rejected", () => {
-      const models = [
-        'if [ -f "$HOME/.omp-qualify/agent/models.yml" ]; then',
-        "echo 'Warning: models.yml validation failed' >&2; fi;",
-        `echo '{"models":[]}'`,
-      ].join(" ");
-      const run = qualify(stubOmp({ models }), ["--checks", "catalog"]);
-      expectSummary(run, "MISMATCH catalog", 1);
-      expect(check(run, "catalog")["reason"]).toBe("config-rejected");
-    });
-
-    it("reports a models --json failure in both homes as invalid, not as config-rejected", () => {
-      const run = qualify(stubOmp({ models: "echo 'auth storage failed' >&2; exit 1" }), [
-        "--checks",
-        "catalog",
-      ]);
-      expectSummary(run, "INVALID catalog", 1);
-      expect(check(run, "catalog")["reason"]).not.toBe("config-rejected");
-      expect(check(run, "catalog")["reason"]).toMatch(/control models --json/);
-    });
-
-    it("reports an empty catalog as unavailable with exit 3", () => {
-      const run = qualify(stubOmp({}), ["--checks", "catalog"]);
-      expectSummary(run, "UNAVAILABLE catalog", 3);
-      expect(JSON.stringify(check(run, "catalog")["details"])).toContain("missing login");
-    });
-
-    it("classifies each selector against the catalog rows of its provider", () => {
-      const rows = {
-        models: [
-          {
-            provider: "anthropic",
-            id: "claude-opus-5-5",
-            thinking: ["low", "medium", "high", "xhigh", "max"],
-          },
-          { provider: "openai-codex", id: "gpt-6.2-sol", thinking: ["low", "medium"] },
-        ],
-      };
-      const run = qualify(stubOmp({ models: `echo '${JSON.stringify(rows)}'` }), [
-        "--checks",
-        "catalog",
-      ]);
-      expectSummary(run, "MISMATCH catalog", 1);
-      const results = selectorResults(run);
-      expect(results["anthropic/claude-opus-5-5:high"]?.status).toBe("exact");
-      expect(results["openai-codex/gpt-6.2-sol:medium"]?.status).toBe("exact");
-      expect(results["anthropic/claude-fable-5-2:medium"]).toEqual({
-        status: "mismatch",
-        reason: "the provider has rows, but not this id",
-      });
-      expect(results["openai-codex/gpt-6.2-sol:high"]?.status).toBe("mismatch");
-      expect(results["openai-codex/gpt-6.2-sol:high"]?.reason).toMatch(/lacks high/);
-    });
-
-    it("reports approval as invalid without an install when cli/sdk-check/bun.lock is missing", () => {
-      const copy = checkoutCopy({ "cli/sdk-check/bun.lock": null });
-      const bunLog = join(root, `bun-${String(stubCount)}.log`);
-      const run = qualify(stubOmp({}), ["--checks", "approval"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-        pathFirst: bunLogger(bunLog),
-      });
-      expectSummary(run, "INVALID approval", 1);
-      expect(check(run, "approval")["reason"]).toMatch(/bun\.lock is missing/);
-      expect(installCalls(bunLog)).toEqual([]);
-    });
-
-    it.each([
-      ["no pin", "{}\n"],
-      ["a version range", '{"devDependencies":{"@oh-my-pi/pi-coding-agent":"^9.9.9"}}\n'],
-    ])("reports approval as invalid without an install when the SDK manifest has %s", (_, text) => {
-      const copy = checkoutCopy({ "cli/sdk-check/package.json": text });
-      const bunLog = join(root, `bun-${String(stubCount)}.log`);
-      const run = qualify(stubOmp({}), ["--checks", "approval"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-        pathFirst: bunLogger(bunLog),
-      });
-      expectSummary(run, "INVALID approval", 1);
-      expect(check(run, "approval")["reason"]).toMatch(
-        /does not pin .* to one exact x\.y\.z version/,
-      );
-      expect(installCalls(bunLog)).toEqual([]);
-    });
-
-    it("reports approval as unavailable without an install when the SDK pins another version", () => {
-      const pinned = pinnedSdkVersion();
-      expect(pinned).not.toBe("19.2.1");
-      stubCount += 1;
-      const bunLog = join(root, `bun-${String(stubCount)}.log`);
-      const run = qualify(
-        stubOmp({ version: "echo omp/19.2.1" }),
-        ["--checks", "approval"],
-        "19.2.1",
-        { pathFirst: bunLogger(bunLog) },
-      );
-      expectSummary(run, "UNAVAILABLE approval", 3);
-      expect(check(run, "approval")["reason"]).toContain(
-        `pins @oh-my-pi/pi-coding-agent ${String(pinned)}`,
-      );
-      expect(installCalls(bunLog)).toEqual([]);
     });
 
     it("on SIGINT during rules cases, starts no new case, stops each case, removes its home, and exits 130", async () => {
@@ -771,54 +612,11 @@ describe.skipIf(WINDOWS)(
       expect(folders.filter((folder) => existsSync(folder))).toEqual([]);
     });
 
-    it("on SIGINT during the SDK install, stops the install, removes its home, reports the stopped check, and exits 130", async () => {
-      const pinned = pinnedSdkVersion();
-      expect(typeof pinned).toBe("string");
-      const pids = join(root, "install-pids.txt");
-      const folders = join(root, "install-folders.txt");
-      const reportPath = join(root, "interrupted-report.json");
-      const release = releaseAfterTest(pids);
-      const bin = dirname(
-        writeExecutable(
-          "bun",
-          [
-            `if [ "$1" = install ]; then pwd >> ${shellQuote(folders)}; echo $$ >> ${shellQuote(pids)}; ${waitForRelease(shellQuote(release))}; exit 0; fi`,
-            `exec ${shellQuote(BUN_RUNTIME)} "$@"`,
-          ].join("\n"),
-        ),
-      );
-      const run = await interruptWhen({
-        omp: stubOmp({ version: `echo omp/${String(pinned)}` }),
-        extra: ["--checks", "approval"],
-        version: String(pinned),
-        pathFirst: bin,
-        reportPath,
-        ready: () => fileLines(pids).length >= 1,
-      });
-      expect(run.code).toBe(130);
-      expect(fileLines(pids)).toHaveLength(1);
-      expect(
-        fileLines(pids)
-          .map(Number)
-          .filter((pid) => !processGone(pid)),
-      ).toEqual([]);
-      // The install runs in `<home folder>/checkout/cli/sdk-check`.
-      const [stage] = fileLines(folders);
-      expect(stage).toBeDefined();
-      expect(existsSync(dirname(dirname(dirname(stage!))))).toBe(false);
-      const report = parseJson(readFileSync(reportPath, "utf8"));
-      expect(report).toMatchObject({
-        exitCode: 130,
-        interrupted: { signal: "SIGINT", problems: [] },
-        checks: { approval: { result: "invalid", details: { install: { code: null } } } },
-      });
-    });
-
     /**
      * Code for the start of `provisionRegistry` in a qualifier copy: it creates `<dir>/paused` (exclusively), then
      * waits until the test creates `<dir>/release`, at most `LIFETIME_STEPS` steps of 0.1 s, so the copy pauses
      * before it makes the registry folder of each smoke mode. Only the copy of one test has this code; it uses the
-     * `existsSync` and `writeFileSync` that the qualifier imports. The test is another process that reports through a
+     * `lstatSync` and `writeFileSync` that the qualifier imports. The test is another process that reports through a
      * file, so the copy polls for it.
      */
     function registryPause(dir: string): string {
@@ -826,7 +624,7 @@ describe.skipIf(WINDOWS)(
       const release = JSON.stringify(join(dir, "release"));
       return [
         `  writeFileSync(${paused}, "", { flag: "wx" });`,
-        `  for (let step = 0; step < ${String(LIFETIME_STEPS)} && !existsSync(${release}); step += 1) {`,
+        `  for (let step = 0; step < ${String(LIFETIME_STEPS)} && lstatSync(${release}, { throwIfNoEntry: false }) === undefined; step += 1) {`,
         "    const pause = Promise.withResolvers<void>();",
         "    setTimeout(pause.resolve, 100);",
         "    await pause.promise;",
@@ -1783,135 +1581,31 @@ describe.skipIf(WINDOWS)(
       expect(folders().filter(existsSync)).toEqual([]);
     });
 
-    it.each([
-      ["config", "MISMATCH config", 1, "zzSnapshot"],
-      ["catalog", "UNAVAILABLE catalog", 3, "zz/snapshot"],
-    ] as const)("reads one shipped snapshot: %s", (name, summary, code, added) => {
+    it("reads one shipped snapshot", () => {
       const copy = checkoutCopy({});
       const shipped = shellQuote(join(copy, "SoT", ".omp", "config.yml"));
-      // In a home with the shipped files, the stub changes the shipped config.yml of the copy once.
-      const edit =
-        name === "config"
-          ? `printf 'zzSnapshot: 1\\n' >> ${shipped}`
-          : `awk '{ print } /^modelRoles:$/ { print "  zz: zz/snapshot" }' ${shipped} > ${shipped}.new && mv ${shipped}.new ${shipped}`;
-      const change = `if [ -f "$HOME/.omp-qualify/agent/config.yml" ] && ! grep -q ${shellQuote(added)} ${shipped}; then ${edit}; fi`;
-      const stub = stubOmp(
-        name === "config"
-          ? { config: `${change}; echo '{}'` }
-          : { models: `${change}; echo '{"models":[]}'` },
+      const change = `if [ -f "$HOME/.omp-qualify/agent/config.yml" ] && ! grep -q zzSnapshot ${shipped}; then printf 'zzSnapshot: 1\\n' >> ${shipped}; fi`;
+      const run = qualify(
+        stubOmp({ config: `${change}; echo '{}'` }),
+        ["--checks", "config"],
+        "9.9.9",
+        {
+          script: join(copy, "cli", "scripts", "omp-qualify.ts"),
+        },
       );
-      const run = qualify(stub, ["--checks", name], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
-      expectSummary(run, summary, code);
-      expect(readFileSync(join(copy, "SoT", ".omp", "config.yml"), "utf8")).toContain(added);
-      expect(JSON.stringify(check(run, name))).not.toContain(added);
+      expectSummary(run, "MISMATCH config", 1);
+      expect(readFileSync(join(copy, "SoT", ".omp", "config.yml"), "utf8")).toContain("zzSnapshot");
+      expect(JSON.stringify(check(run, "config"))).not.toContain("zzSnapshot");
     });
 
-    it("reports a missing shipped file as INVALID catalog", () => {
+    it("reports a missing shipped file as INVALID config", () => {
       const copy = checkoutCopy({ "SoT/.omp/models.yml": null });
-      const run = qualify(stubOmp({}), ["--checks", "catalog"], "9.9.9", {
+      const run = qualify(stubOmp({}), ["--checks", "config"], "9.9.9", {
         script: join(copy, "cli", "scripts", "omp-qualify.ts"),
       });
-      expectSummary(run, "INVALID catalog", 1);
-      expect(check(run, "catalog")["reason"]).toMatch(/models\.yml/);
+      expectSummary(run, "INVALID config", 1);
+      expect(check(run, "config")["reason"]).toMatch(/models\.yml/);
     });
-
-    /** The parts of the shipped `config.yml` that the selector cases change. */
-    interface ShippedConfig {
-      modelRoles: Record<string, unknown>;
-      retry: Record<string, unknown> & { fallbackChains: unknown };
-    }
-
-    /** The text of the shipped `config.yml` of the checkout after `change`. */
-    function shippedConfig(change: (config: ShippedConfig) => void): string {
-      const config: ShippedConfig = parse(
-        readFileSync(join(REPO_DIR, "SoT", ".omp", "config.yml"), "utf8"),
-      );
-      change(config);
-      return stringify(config);
-    }
-
-    /** The `catalog` check of a checkout copy whose shipped `config.yml` is `config`, with its stub omp. */
-    function catalogWith(config: string): { run: Run; stub: string } {
-      const copy = checkoutCopy({ "SoT/.omp/config.yml": config });
-      const stub = stubOmp({});
-      const run = qualify(stub, ["--checks", "catalog"], "9.9.9", {
-        script: join(copy, "cli", "scripts", "omp-qualify.ts"),
-      });
-      return { run, stub };
-    }
-
-    it.each<[string, string, (config: ShippedConfig) => void]>([
-      [
-        "string chain",
-        "retry.fallbackChains.default",
-        (config) => {
-          config.retry.fallbackChains = { default: "openai-codex/gpt-6.2-sol:high" };
-        },
-      ],
-      [
-        "number entry",
-        "retry.fallbackChains.default[0]",
-        (config) => {
-          config.retry.fallbackChains = { default: [5] };
-        },
-      ],
-      [
-        "list of chains",
-        "retry.fallbackChains",
-        (config) => {
-          config.retry.fallbackChains = [["openai-codex/gpt-6.2-sol:high"]];
-        },
-      ],
-      [
-        "number role",
-        "modelRoles.default",
-        (config) => {
-          config.modelRoles["default"] = 5;
-        },
-      ],
-      [
-        "role without provider",
-        "modelRoles.default",
-        (config) => {
-          config.modelRoles["default"] = "claude-opus-5-5";
-        },
-      ],
-    ])("rejects a malformed selector list: %s", (_, path, change) => {
-      const { run, stub } = catalogWith(shippedConfig(change));
-      expectSummary(run, "INVALID catalog", 1);
-      const prefix = `the shipped config.yml has a malformed ${path}: `;
-      expect(String(check(run, "catalog")["reason"]).slice(0, prefix.length)).toBe(prefix);
-      expect(ompCalls(stub).filter((call) => call.startsWith("models"))).toEqual([]);
-    });
-
-    it.each(["@smol", "x/y:inherit", "x/y,z/w", "openrouter/google/*"])(
-      "reports an unsupported selector: %s",
-      (selector) => {
-        // The pinned alias forms, padded as a quoted YAML value can be: the gate trims each value once and reports
-        // the trimmed form.
-        const aliases = ["*", " pi/smol ", " @smol ", "x/y:inherit "];
-        const { run } = catalogWith(
-          shippedConfig((config) => {
-            config.modelRoles["default"] = selector;
-            config.retry.fallbackChains = {
-              ...Object(config.retry.fallbackChains),
-              zzAliases: aliases,
-            };
-          }),
-        );
-        const unsupported = new Set([selector, ...aliases.map((alias) => alias.trim())]);
-        expect(run.lines).toContainEqual(
-          expect.stringMatching(
-            new RegExp(`^UNAVAILABLE catalog .*\\bunsupported=${String(unsupported.size)}(?: |$)`),
-          ),
-        );
-        expect(run.code).toBe(3);
-        for (const each of unsupported)
-          expect(selectorResults(run)[each]?.status).toBe("unsupported");
-      },
-    );
 
     it.each([
       ["linked rule file", "rules", "is a symbolic link"],

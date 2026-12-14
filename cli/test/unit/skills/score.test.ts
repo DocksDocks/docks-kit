@@ -179,9 +179,9 @@ const RUBRIC: ReadonlyArray<RubricRow> = [
   },
   { label: "no description line: no points", frontmatter: ["name: probe"], points: 2 },
   {
-    label: "a block description: the first line holds only the indicator",
+    label: "a block description: the points of its YAML value",
     frontmatter: ["name: probe", "description: >-", "  Use when probing the rubric."],
-    points: 4,
+    points: 6,
   },
   {
     label: "metadata.updated 180 days ago: +1",
@@ -219,8 +219,7 @@ const RUBRIC: ReadonlyArray<RubricRow> = [
     points: 5,
   },
   {
-    label:
-      "use when after the start, with metadata.upstream in a front matter that does not parse: no points",
+    label: "a front matter that does not parse: no description points",
     frontmatter: [
       ...described("Probes it; use when testing."),
       "metadata:",
@@ -228,7 +227,7 @@ const RUBRIC: ReadonlyArray<RubricRow> = [
       "    repo: example/probe",
       "name: probe",
     ],
-    points: 4,
+    points: 2,
   },
   {
     label: "vendored_at without metadata.upstream: no point",
@@ -308,12 +307,10 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill score rubric", { timeout: SPAWN_T
     const fx = fixture({
       git: false,
       files: {
-        "skills/crlf/SKILL.md":
-          "---\r\nname: crlf\r\ndescription: Use when probing.\r\n---\r\n# crlf\r\n",
+        "skills/crlf/SKILL.md": `---\r\nname: crlf\r\ndescription: Use when probing.\r\n---\r\n${bodyLines(80).join("\r\n")}\r\n`,
         "skills/open/SKILL.md": "---\nname: open\ndescription: Use when probing.\n---\n# open",
       },
     });
-    // A CRLF fence is not `---`, so the body is empty; the description keeps its CR and still starts with Use when.
-    expectRun(run("score", ["--per-file", "skills"], fx), 0, ["crlf 6", "open 6"]);
+    expectRun(run("score", ["--per-file", "skills"], fx), 0, ["crlf 8", "open 6"]);
   });
 });
