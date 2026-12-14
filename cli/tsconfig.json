@@ -34,10 +34,11 @@
   },
   "include": [
     "src/**/*.ts",
-    "src/**/*.d.ts",
     "test/**/*.ts",
     "scripts/**/*.ts",
     "talk/**/*.ts",
-    "../SoT/.omp/plugin/extensions/*-core.ts"
+    "../SoT/.omp/plugin/extensions/*-core.ts",
+    "../.agents/skills/verify/scripts/*.ts",
+    "../vitest.config.ts"
   ]
 }

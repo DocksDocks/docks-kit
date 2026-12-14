@@ -17,6 +17,8 @@
 - `docks-kit toolchain check` and `docks-kit toolchain outdated` now refuse an operand that starts with `--` after
   `--`, such as `toolchain check -- --example`, with the usage line and exit 2, as they refuse any other extra
   operand. Before, they ignored it and printed their report.
+- `code-guardrails` asks an agent to keep the raw-number lint rule on in test files only when the project has that
+  rule. Before, it gave the rule to every project, also to one that never adopted it.
 - `docks-kit skill guard` prints `score: N/16 (docks rubric; aim 14+)`. The line no longer points to a `scoring.json`
   file, which does not exist.
 - `docks-kit skill guard` and `docks-kit skill score` read the frontmatter with a YAML parser. A block-scalar

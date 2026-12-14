@@ -59,9 +59,10 @@ directory. When the command cannot run here, report that verification did not ru
 </constraint>
 
 <constraint>
-Keep the raw-number lint rule on in test files. In tests, import production
-constants for inputs and configuration. When a test checks a constant or a value
-computed from constants, put the expected result in a named literal constant.
+When the project has the raw-number lint rule, keep it on in test files. In tests,
+import production constants for inputs and configuration. When a test checks a
+constant or a value computed from constants, put the expected result in a named
+literal constant.
 An assertion such as `expect(MIB).toBe(BINARY_STEP * KIB)` repeats the code under test,
 so it passes even when the definition is wrong.
 </constraint>

@@ -23,7 +23,7 @@ Keep unrelated rules, plugins, ignores, and overrides.
 Add missing rules and never loosen a stricter setting.
 Use these keys inside `defineConfig({ ... })` for an existing `oxlint.config.ts` or `oxlint.config.mts`.
 Do not keep both config formats in one directory.
-Keep `eslint/no-magic-numbers` on in test files: add no override that turns it off there, and ask the user before you remove an existing one.
+When the config has `eslint/no-magic-numbers`, keep it on in test files: add no override that turns it off there, and ask the user before you remove an existing one.
 The rule does not report a literal that is the whole `const` initializer, so a test holds an expected literal in a named `const`. It reports a literal inside an expression, such as the `8` in `8 * MIB`.
 
 ```json

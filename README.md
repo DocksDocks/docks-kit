@@ -44,9 +44,8 @@ command and flag, and `docks-kit docs` for the documentation topics.
 The CLI is a typed Effect 4 front-end on Bun; all mutation runs through
 EngineNative in `cli/src/engine-native/`, with golden-regression coverage for
 dry-run output, mutation snapshots, and command arguments. `package.json` pins
-Effect, its Bun and Node adapters, and Vitest. `bun run check:types` reports
-TypeScript errors and Effect diagnostics in one pass. `bun run typecheck` runs
-the native Bun checker without Effect diagnostics. For the editor, use
+Effect, its Bun and Node adapters, and Vitest. `bun run typecheck` reports
+TypeScript errors and Effect diagnostics in one pass. For the editor, use
 `node_modules/.bin/effect-tsgo tsc --lsp --stdio`.
 
 ### Pull request checks

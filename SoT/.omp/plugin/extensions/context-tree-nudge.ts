@@ -15,9 +15,9 @@
 // At run time the module imports only `node:` modules and its core. The host types come only
 // through `import type` from the omp SDK, which Bun erases, so omp loads the module without a
 // package install.
-import path from 'node:path';
-import type { ExtensionAPI, ToolResultEvent } from '@oh-my-pi/pi-coding-agent';
-import { nudgeText } from './context-tree-core.ts';
+import path from "node:path";
+import type { ExtensionAPI, ToolResultEvent } from "@oh-my-pi/pi-coding-agent";
+import { nudgeText } from "./context-tree-core.ts";
 
 // A tool path with a scheme, such as `local://notes.md` or `xd://bash`, names no file in a repository.
 const URL_TARGET = /^[a-z][a-z0-9+.-]*:\/\//iu;
@@ -27,7 +27,9 @@ const record = (value: unknown): Record<string, unknown> => Object(value);
 
 // The strings of one value or of a list of values.
 const strings = (values: unknown): string[] =>
-  (Array.isArray(values) ? values : [values]).filter((value): value is string => typeof value === 'string');
+  (Array.isArray(values) ? values : [values]).filter(
+    (value): value is string => typeof value === "string",
+  );
 
 // The paths of an edit result: each file of a multi-file result, with the source of a move.
 function editPaths(details: Record<string, unknown>): string[] {
@@ -42,7 +44,7 @@ function editPaths(details: Record<string, unknown>): string[] {
 function writePaths(input: Record<string, unknown>, details: Record<string, unknown>): string[] {
   if (!URL_TARGET.test(String(input.path))) return strings(details.resolvedPath);
   const inner = record(record(details.xdev).inner);
-  if (inner.sourceToolName !== 'ast_edit' || inner.action !== 'apply') return [];
+  if (inner.sourceToolName !== "ast_edit" || inner.action !== "apply") return [];
   return strings(record(inner.sourceResultDetails).files);
 }
 
@@ -51,13 +53,13 @@ function editedPaths(event: ToolResultEvent): string[] {
   // the payload is read as unknown data before the tool name narrows the event.
   const payload: unknown = event.details;
   const details = record(payload);
-  if (event.toolName === 'edit') return editPaths(details);
-  if (event.toolName === 'write') return writePaths(record(event.input), details);
+  if (event.toolName === "edit") return editPaths(details);
+  if (event.toolName === "write") return writePaths(record(event.input), details);
   return [];
 }
 
 export default function contextTreeNudge(pi: ExtensionAPI): void {
-  pi.on('tool_result', async (event, ctx) => {
+  pi.on("tool_result", async (event, ctx) => {
     if (event.isError) return undefined;
     try {
       const files = editedPaths(event).map((file) => path.resolve(ctx.cwd, file));

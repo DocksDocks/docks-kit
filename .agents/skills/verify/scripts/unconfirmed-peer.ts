@@ -4,29 +4,26 @@ import { ScriptedSession } from "./smokeTalkTurns.ts";
 
 const realShutdown = shutdown.peerShutdown;
 let afterClose = false;
-mock.module(
-  import.meta.resolve("./smokePeerShutdown.ts"),
-  () => ({
-    ...shutdown,
-    peerShutdown(...args: Parameters<typeof realShutdown>): shutdown.PeerShutdown {
-      const peer = realShutdown(...args);
-      return {
-        ...peer,
-        async close() {
-          const result = await peer.close();
-          if (result.kind !== "exited" || result.code !== 0)
-            throw new Error("the control requires a clean real peer exit");
-          afterClose = true;
-          return {
-            kind: "unconfirmed",
-            reason: "fixture: peer exit was not confirmed after SIGKILL",
-            stderr: `${result.stderr}\nfixture shutdown diagnostic`,
-          };
-        },
-      };
-    },
-  }),
-);
+mock.module(import.meta.resolve("./smokePeerShutdown.ts"), () => ({
+  ...shutdown,
+  peerShutdown(...args: Parameters<typeof realShutdown>): shutdown.PeerShutdown {
+    const peer = realShutdown(...args);
+    return {
+      ...peer,
+      async close() {
+        const result = await peer.close();
+        if (result.kind !== "exited" || result.code !== 0)
+          throw new Error("the control requires a clean real peer exit");
+        afterClose = true;
+        return {
+          kind: "unconfirmed",
+          reason: "fixture: peer exit was not confirmed after SIGKILL",
+          stderr: `${result.stderr}\nfixture shutdown diagnostic`,
+        };
+      },
+    };
+  },
+}));
 
 const realCall = ScriptedSession.prototype.call;
 spyOn(ScriptedSession.prototype, "call").mockImplementation(function (
