@@ -930,14 +930,20 @@ test('readScope refuses a search of / or of another folder outside the inputs by
 test('readScope refuses a search whose walk lists more entries than its walk budget', () => {
   const root = scratch();
   const { snapshot, scope } = snapshotScope(root, 'code-7');
-  // 50,001 empty files in one folder: more entries than the walk budget of one readScope call (score.mjs
-  // MAX_WALK_ENTRIES, 50,000), although no link is in the tree.
+  const budgeted = { ...scope, walkBudget: 4 };
   const many = path.join(snapshot, 'many');
   fs.mkdirSync(many);
-  for (let index = 0; index < 50_001; index += 1) fs.closeSync(fs.openSync(path.join(many, `f${index}`), 'w'));
-  assert.deepEqual(score.readScope([{ name: 'grep', path: snapshot }], scope), { outside: [snapshot] });
-  // A search of a small folder of the same snapshot stays inside the budget and so inside the scope.
-  assert.deepEqual(score.readScope([{ name: 'grep', path: path.join(snapshot, 'src') }], scope), { outside: [] });
+  const addFile = (name) => fs.closeSync(fs.openSync(path.join(many, name), 'w'));
+  for (const name of ['f0', 'f1', 'f2', 'f3']) addFile(name);
+  // Each listed entry takes one unit: four files use the budget up, a fifth one leaves it.
+  assert.deepEqual(score.readScope([{ name: 'grep', path: many }], budgeted), { outside: [] });
+  addFile('f4');
+  assert.deepEqual(score.readScope([{ name: 'grep', path: many }], budgeted), { outside: [many] });
+  // The folders on the way take units too: `src`, `src/sync.mjs`, `many`, and its five files.
+  assert.deepEqual(score.readScope([{ name: 'grep', path: snapshot }], { ...scope, walkBudget: 8 }), { outside: [] });
+  assert.deepEqual(score.readScope([{ name: 'grep', path: snapshot }], { ...scope, walkBudget: 7 }), {
+    outside: [snapshot],
+  });
 });
 test('readScope of a loop round allows the tree copies of its run up to that round and nothing fixed after it', () => {
   const run = `${SCOPE_CASE}/B0-low/run-1`;
