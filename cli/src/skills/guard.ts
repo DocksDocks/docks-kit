@@ -1,7 +1,7 @@
 import { basename, join } from "node:path";
 
 import { Effect } from "effect";
-import { isAlias, isScalar } from "yaml";
+import { type Document, isAlias, isMap, isScalar } from "yaml";
 
 import { SkillFiles } from "./files";
 import {
@@ -32,6 +32,7 @@ const MAX_BODY_LINES = 500;
 
 type Rule =
   | "frontmatter"
+  | "duplicate-key"
   | "name"
   | "description"
   | "description-length"
@@ -52,7 +53,7 @@ const warn = (rule: Rule, message: string): Finding => ({ level: "warn", rule, m
 
 function nameFindings(folder: string, front: FrontmatterMapping): Array<Finding> {
   const field = front["name"];
-  const name = field === undefined || field === null ? folder : String(field);
+  const name = field === undefined || field === null || field === "" ? folder : String(field);
   const findings: Array<Finding> = [];
   if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) {
     findings.push(fail("name", `name '${name}' must be lowercase hyphen-case`));
@@ -65,12 +66,21 @@ function nameFindings(folder: string, front: FrontmatterMapping): Array<Finding>
   return findings;
 }
 
+const hasMergeKey = (document: Document.Parsed): boolean =>
+  isMap(document.contents) &&
+  document.contents.items.some((item) => isScalar(item.key) && item.key.value === "<<");
+
 function descriptionFindings(
   front: FrontmatterMapping,
-  node: unknown,
+  document: Document.Parsed,
   vendored: boolean,
 ): Array<Finding> {
-  if (isAlias(node) || (isScalar(node) && (node.anchor !== undefined || node.tag !== undefined))) {
+  const node = fieldNode(document, "description");
+  if (
+    hasMergeKey(document) ||
+    isAlias(node) ||
+    (isScalar(node) && (node.anchor !== undefined || node.tag !== undefined))
+  ) {
     return [
       fail(
         "description",
@@ -78,8 +88,22 @@ function descriptionFindings(
       ),
     ];
   }
+  const field = front["description"];
+  if (field !== undefined && field !== null && typeof field !== "string") {
+    const kind = Array.isArray(field)
+      ? "list"
+      : typeof field === "object"
+        ? "mapping"
+        : typeof field;
+    return [
+      fail(
+        "description",
+        `description must be a YAML string; omp reads a ${kind} as no description — quote it`,
+      ),
+    ];
+  }
   const description = textField(front, "description");
-  if (description === "") return [fail("description", "description must be non-empty")];
+  if (description.trim() === "") return [fail("description", "description must be non-empty")];
   const findings: Array<Finding> = [];
   const length = [...description].length;
   if (length > MAX_DESCRIPTION_LENGTH) {
@@ -157,8 +181,14 @@ export function frontFindings(dir: string, content: string, nowMillis: number): 
   if (parsed.ok) {
     const vendored = metadataUpstream(parsed.value) !== undefined;
     findings.push(
+      ...parsed.duplicateKeys.map((duplicate) =>
+        warn(
+          "duplicate-key",
+          `frontmatter repeats a key (${duplicate}); omp reads only the last value`,
+        ),
+      ),
       ...nameFindings(basename(dir), parsed.value),
-      ...descriptionFindings(parsed.value, fieldNode(parsed.document, "description"), vendored),
+      ...descriptionFindings(parsed.value, parsed.document, vendored),
       ...updatedFindings(parsed.value, vendored, nowMillis),
     );
   } else {

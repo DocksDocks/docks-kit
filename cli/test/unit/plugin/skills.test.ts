@@ -202,9 +202,19 @@ describe("kit plugin skills: frontmatter rules", () => {
       detail: "must start with the YAML frontmatter fence",
     },
     {
-      rule: "invalid YAML",
+      rule: "a key given twice",
       change: (text) => text.replace("name: accessibility", "name: accessibility\nname: twice"),
+      detail: "frontmatter repeats a key",
+    },
+    {
+      rule: "invalid YAML",
+      change: (text) => text.replace(/^description: .*$/m, "description: Use when: x"),
       detail: "invalid YAML frontmatter",
+    },
+    {
+      rule: "a name of only spaces",
+      change: (text) => text.replace("name: accessibility", 'name: "  "'),
+      detail: "frontmatter `name` must be set to the folder name",
     },
     {
       rule: "a body over 500 lines",
@@ -225,6 +235,13 @@ describe("kit plugin skills: frontmatter rules", () => {
       expectFailure(checkSkillFrontmatter(root), file, detail);
     });
   }
+
+  it("fails a vendored skill whose description is only spaces", () => {
+    const root = copyFixture();
+    const vendored = skillFile("make-interfaces-feel-better");
+    edit(root, vendored, (text) => text.replace(/^description: .*$/m, 'description: "   "'));
+    expectFailure(checkSkillFrontmatter(root), vendored, "description must be non-empty");
+  });
 
   it("fails a nested folder under references/", () => {
     const root = copyFixture();
@@ -536,7 +553,7 @@ describe("kit plugin skills: report section", () => {
       vi.stubEnv("PATH", join(root, "bin"));
       try {
         expect(checkReportSection(root)).toContainEqual(
-          expect.stringContaining("did not write one valid heading scan per text"),
+          expect.stringContaining("did not write one valid Markdown scan per text"),
         );
       } finally {
         vi.unstubAllEnvs();
@@ -588,8 +605,82 @@ describe("kit plugin skills: references", () => {
     ).toEqual([
       `${agent}: broken local link -> ../skills/missing/SKILL.md`,
       `${skillFile("accessibility")}: broken local link -> ../no-such-skill/SKILL.md`,
-      `${reference}: broken local link -> gone.md`,
+      `${reference}: broken local link -> gone.md#part`,
     ]);
+  });
+
+  it("reads each CommonMark link form and fails a target outside the plugin folder", () => {
+    const root = copyFixture();
+    const folder = `${SKILLS}/accessibility/references`;
+    const reference = `${folder}/link-forms.md`;
+    plant(root, `${folder}/real file.md`, "# Real\n");
+    plant(root, `${folder}/sp ace.md`, "# Space\n");
+    plant(root, `${config.pluginDir}/../outside.md`, "# Outside\n");
+    plant(
+      root,
+      reference,
+      [
+        "# Link forms",
+        "",
+        "[angle](<real file.md>) [angle missing](<my notes.md>)",
+        '[title](../SKILL.md "Title") [anchor](../SKILL.md#workflow)',
+        "[encoded](sp%20ace.md) [encoded missing](no%20such.md)",
+        "[guide][g] [shortcut]",
+        "",
+        "[g]: missing-ref.md",
+        "[shortcut]: <../SKILL.md>",
+        "",
+        "| a | b |",
+        "|---|---|",
+        "| [in table](table-missing.md) | x |",
+        "",
+        "> [in quote](quote-missing.md)",
+        "",
+        "<constraint>",
+        '[in constraint](constraint-missing.md) and `<a href="code.md">`',
+        "</constraint>",
+        "",
+        "[outside](../../../../outside.md) [absolute](/etc/hosts) [web](https://example.com/x.md)",
+        '<a href="raw.md">raw</a>',
+        "",
+        "```md",
+        "[f](fence-a.md)",
+        "```not-a-closer",
+        "[f](fence-b.md)",
+        "~~~",
+        "[f](fence-c.md)",
+        "~~~",
+        "```   ",
+        "[after a closer with spaces](after-spaces-missing.md)",
+        "",
+        "````",
+        "[f](fence-d.md)",
+        "`````",
+        "[after a longer closer](after-longer-missing.md)",
+        "",
+      ].join("\n"),
+    );
+    const outside = "the deployed plugin holds only its own files";
+    expect(
+      checkReferences(root)
+        .filter((failure) => failure.startsWith(`${reference}: `))
+        .map((failure) => failure.slice(reference.length + 2))
+        .sort(),
+    ).toEqual(
+      [
+        "broken local link -> my notes.md",
+        "broken local link -> no%20such.md",
+        "broken local link -> missing-ref.md",
+        "broken local link -> table-missing.md",
+        "broken local link -> quote-missing.md",
+        "broken local link -> constraint-missing.md",
+        "broken local link -> after-spaces-missing.md",
+        "broken local link -> after-longer-missing.md",
+        `local link outside the plugin folder -> ../../../../outside.md; ${outside}`,
+        `local link outside the plugin folder -> /etc/hosts; ${outside}`,
+        "raw HTML link -> raw.md; write it as a Markdown link, which the link check reads",
+      ].sort(),
+    );
   });
 
   it("fails an orphan reference", () => {

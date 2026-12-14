@@ -58,7 +58,7 @@ function isCalendarDate(value: string): boolean {
 
 function frontmatterOf(text: string): FrontmatterMapping | undefined {
   const read = readFrontmatter(text);
-  return read.ok ? read.value : undefined;
+  return read.ok && read.duplicateKeys.length === 0 ? read.value : undefined;
 }
 
 function updatedOf(text: string | undefined): string | undefined {

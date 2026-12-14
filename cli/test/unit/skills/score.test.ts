@@ -225,9 +225,14 @@ const RUBRIC: ReadonlyArray<RubricRow> = [
       "metadata:",
       "  upstream:",
       "    repo: example/probe",
-      "name: probe",
+      "owner: probe: twice",
     ],
     points: 2,
+  },
+  {
+    label: "a key given twice: the points of the last value, as omp reads it",
+    frontmatter: [...described("Probes it."), "description: Use when probing the rubric."],
+    points: 6,
   },
   {
     label: "vendored_at without metadata.upstream: no point",

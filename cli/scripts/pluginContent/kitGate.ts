@@ -1,9 +1,6 @@
-import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
-import { which } from "../../src/engine-native/exec.ts";
 import { SkillFiles } from "../../src/skills/files.ts";
 import {
   extractFrontmatter,
@@ -20,7 +17,7 @@ import {
 } from "../../src/skills/guard.ts";
 import { metadataUpstream } from "../../src/skills/rubric.ts";
 import config from "./config.json" with { type: "json" };
-import { type HeadingScan, scanHeadings } from "./markdownHeadings.ts";
+import { type MarkdownScan, markdownScans } from "./markdownScan.ts";
 import { findSkillByName, findSkillFiles, skillCandidateDirs, skillsDir } from "./pluginTree.ts";
 
 export interface ScoreResult {
@@ -47,12 +44,14 @@ export function checkSkillLayout(repoRoot: string): Array<string> {
 const kitFails = (finding: Finding, vendored: boolean): boolean =>
   finding.level === "fail" ||
   finding.rule === "description-length" ||
+  finding.rule === "duplicate-key" ||
   (finding.rule === "use-when" && !vendored);
 
 function docksErrors(frontmatter: FrontmatterMapping, vendored: boolean): Array<string> {
   const errors: Array<string> = [];
   const metadata = mappingField(frontmatter, "metadata");
-  if (typeof frontmatter["name"] !== "string") {
+  const name = frontmatter["name"];
+  if (typeof name !== "string" || name.trim() === "") {
     errors.push("frontmatter `name` must be set to the folder name");
   }
   for (const key of Object.keys(frontmatter)) {
@@ -115,41 +114,6 @@ export function checkSkillFrontmatter(repoRoot: string): Array<string> {
   return failures;
 }
 
-function isHeadingScan(value: unknown): value is HeadingScan {
-  if (typeof value !== "object" || value === null) return false;
-  const { count, htmlHeadings } = value as { count?: unknown; htmlHeadings?: unknown };
-  return (
-    Number.isInteger(count) &&
-    (count as number) >= 0 &&
-    Array.isArray(htmlHeadings) &&
-    htmlHeadings.every((position) => Number.isInteger(position) && position >= 1)
-  );
-}
-
-function headingScans(texts: ReadonlyArray<string>, title: string): Array<HeadingScan> {
-  if (process.versions["bun"] !== undefined) return scanHeadings(texts, title);
-  const bun = which("bun");
-  if (bun === "") throw new Error("the bun executable is not on PATH");
-  const script = fileURLToPath(new URL("./markdownHeadings.ts", import.meta.url));
-  const child = spawnSync(bun, [script], {
-    input: JSON.stringify({ texts, title }),
-    encoding: "utf8",
-  });
-  if (child.error !== undefined) throw child.error;
-  if (child.status !== 0) {
-    throw new Error(
-      `${bun} ${script} ended with ${String(child.status ?? child.signal)}: ${child.stderr.trim()}`,
-    );
-  }
-  const scans: unknown = JSON.parse(child.stdout);
-  if (!Array.isArray(scans) || scans.length !== texts.length || !scans.every(isHeadingScan)) {
-    throw new Error(
-      `${bun} ${script} did not write one valid heading scan per text: ${child.stdout}`,
-    );
-  }
-  return scans;
-}
-
 function markdownBody(text: string): string {
   const extracted = extractFrontmatter(text);
   return extracted.ok ? extracted.body : text;
@@ -186,9 +150,9 @@ export function checkReportSection(
       );
     }
   }
-  let scans: Array<HeadingScan>;
+  let scans: Array<MarkdownScan>;
   try {
-    scans = headingScans(
+    scans = markdownScans(
       ended.flatMap(({ text, before }) => [text, before]),
       heading.slice("## ".length),
     );
@@ -244,7 +208,8 @@ export function checkTransformGuard(
       );
       continue;
     }
-    const body = markdownBody(readFileSync(file, "utf8"));
+    const extracted = extractFrontmatter(readFileSync(file, "utf8"));
+    const body = extracted.ok ? extracted.body : "";
     let missing = "";
     if (!PRESERVATION_PATTERN.test(body)) missing += "preservation <constraint>; ";
     if (!VERIFY_HEADING_PATTERN.test(body)) missing += "## Verification block; ";

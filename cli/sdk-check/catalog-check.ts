@@ -1,12 +1,17 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getBundledModel, getSupportedEfforts } from "@oh-my-pi/pi-catalog";
+import { resolveConfiguredModelPatterns } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import {
+  MAX_THINKING_SUFFIX_OPTIONS,
+  splitThinkingSuffix,
+} from "@oh-my-pi/pi-coding-agent/config/model-selector";
 
 const SOT = resolve(import.meta.dirname, "../../SoT/.omp");
 const PACKAGES = resolve(import.meta.dirname, "node_modules/@oh-my-pi");
-const ROLE_ALIAS = /^(?:\*(?::\S+)?|@[^\s/@,]+|pi\/[^\s/@,]+)$/;
-const CANDIDATE = /^([^\s/@,]+)\/(.+?)(?::([a-z]+))?$/;
-const LEVELS_WITHOUT_EFFORT = ["off", "auto", "inherit"];
+const PROVIDER_SELECTOR = /^[^\s/@,*]+\/\S+$/;
+const LEVELS_WITHOUT_EFFORT = ["off", "auto"];
+const WEB_PREFIX = "web/";
 
 const fields = (value: unknown): Readonly<Record<string, unknown>> => Object(value);
 
@@ -19,7 +24,35 @@ function selectors(config: Readonly<Record<string, unknown>>): Array<string> {
   );
   return [...new Set([...Object.values(fields(config.modelRoles)), ...chains].map(String))]
     .map((selector) => selector.trim())
-    .filter((selector) => !selector.startsWith("web/"));
+    .filter((selector) => !selector.startsWith(WEB_PREFIX));
+}
+
+function patternDifference(pattern: string, models: unknown, release: string): string | undefined {
+  if (!PROVIDER_SELECTOR.test(pattern)) {
+    return `${pattern} is no <provider>/<id> selector: a role alias with no role, or a form that this step cannot read`;
+  }
+  const slash = pattern.indexOf("/");
+  const { level } = splitThinkingSuffix(pattern, slash, MAX_THINKING_SUFFIX_OPTIONS);
+  let base = pattern;
+  for (let split = splitThinkingSuffix(base, slash, MAX_THINKING_SUFFIX_OPTIONS); split.level;) {
+    base = split.base;
+    split = splitThinkingSuffix(base, slash, MAX_THINKING_SUFFIX_OPTIONS);
+  }
+  const provider = base.slice(0, slash);
+  const id = base.slice(slash + 1);
+  const row = getBundledModel(provider, id);
+  if (row === undefined) {
+    return `${provider}/${id} is no row of the bundled catalog of @oh-my-pi/pi-catalog ${release}`;
+  }
+  if (level === undefined || LEVELS_WITHOUT_EFFORT.includes(level)) return undefined;
+  const override = fields(fields(fields(fields(models).providers)[provider]).modelOverrides)[id];
+  const overrideList = fields(fields(override).thinking).efforts;
+  const efforts = Array.isArray(overrideList)
+    ? overrideList.map(String)
+    : getSupportedEfforts(row).map(String);
+  return efforts.includes(level)
+    ? undefined
+    : `the efforts [${efforts.join(", ")}] of ${provider}/${id} in @oh-my-pi/pi-catalog ${release} lack ${level}`;
 }
 
 function catalogDifferences(
@@ -27,38 +60,25 @@ function catalogDifferences(
   models: unknown,
   release: string,
 ): { readonly checked: number; readonly differences: ReadonlyArray<string> } {
+  const roles = fields(config.modelRoles);
+  const lookup = {
+    getModelRole: (role: string): string | undefined =>
+      typeof roles[role] === "string" ? roles[role] : undefined,
+  };
   const differences: Array<string> = [];
   let checked = 0;
   for (const selector of selectors(config)) {
-    for (const candidate of selector.split(",").map((part) => part.trim())) {
-      if (ROLE_ALIAS.test(candidate)) continue;
+    const patterns = resolveConfiguredModelPatterns(selector, lookup).filter(
+      (pattern) => !pattern.startsWith(WEB_PREFIX),
+    );
+    if (patterns.length === 0) {
       checked += 1;
-      const match = CANDIDATE.exec(candidate);
-      if (match === null) {
-        differences.push(`${selector}: ${candidate} is neither a role alias nor <provider>/<id>`);
-        continue;
-      }
-      const [, provider = "", id = "", level] = match;
-      const row = getBundledModel(provider, id);
-      if (row === undefined) {
-        differences.push(
-          `${selector}: ${provider}/${id} is no row of the bundled catalog of @oh-my-pi/pi-catalog ${release}`,
-        );
-        continue;
-      }
-      if (level === undefined || LEVELS_WITHOUT_EFFORT.includes(level)) continue;
-      const override = fields(fields(fields(fields(models).providers)[provider]).modelOverrides)[
-        id
-      ];
-      const overrideList = fields(fields(override).thinking).efforts;
-      const efforts = Array.isArray(overrideList)
-        ? overrideList.map(String)
-        : getSupportedEfforts(row).map(String);
-      if (!efforts.includes(level)) {
-        differences.push(
-          `${selector}: the efforts [${efforts.join(", ")}] of ${provider}/${id} in @oh-my-pi/pi-catalog ${release} lack ${level}`,
-        );
-      }
+      differences.push(`${selector}: resolves to no model selector (a cycle of role aliases)`);
+    }
+    for (const pattern of patterns) {
+      checked += 1;
+      const difference = patternDifference(pattern, models, release);
+      if (difference !== undefined) differences.push(`${selector}: ${difference}`);
     }
   }
   return { checked, differences };

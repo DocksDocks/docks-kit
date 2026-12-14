@@ -1,4 +1,4 @@
-import { type Document, isMap, parseDocument } from "yaml";
+import { type Document, isMap, parseDocument, type YAMLError } from "yaml";
 
 export type FrontmatterMapping = { readonly [key: string]: unknown };
 
@@ -7,7 +7,12 @@ export type Extracted =
   | { readonly ok: false; readonly error: string };
 
 export type Parsed =
-  | { readonly ok: true; readonly value: FrontmatterMapping; readonly document: Document.Parsed }
+  | {
+      readonly ok: true;
+      readonly value: FrontmatterMapping;
+      readonly document: Document.Parsed;
+      readonly duplicateKeys: ReadonlyArray<string>;
+    }
   | { readonly ok: false; readonly error: string };
 
 export type Frontmatter =
@@ -15,6 +20,7 @@ export type Frontmatter =
       readonly ok: true;
       readonly value: FrontmatterMapping;
       readonly document: Document.Parsed;
+      readonly duplicateKeys: ReadonlyArray<string>;
       readonly body: string;
     }
   | { readonly ok: false; readonly error: string };
@@ -43,23 +49,20 @@ export function parseFrontmatter(text: string): Parsed {
     uniqueKeys: true,
     stringKeys: true,
   });
-  if (document.errors.length > 0) {
-    return {
-      ok: false,
-      error: document.errors
-        .map((error) => error.message.split("\n", 1)[0]!.replace(/:$/, ""))
-        .join("; "),
-    };
-  }
+  const firstLine = (error: YAMLError): string =>
+    error.message.split("\n", 1)[0]!.replace(/:$/, "");
+  const errors = document.errors.filter((error) => error.code !== "DUPLICATE_KEY");
+  if (errors.length > 0) return { ok: false, error: errors.map(firstLine).join("; ") };
+  const duplicateKeys = document.errors.map(firstLine);
   let value: unknown;
   try {
     value = document.toJS();
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
-  if (value === null) return { ok: true, value: {}, document };
+  if (value === null) return { ok: true, value: {}, document, duplicateKeys };
   if (!isMapping(value)) return { ok: false, error: "frontmatter must be a YAML mapping/object" };
-  return { ok: true, value, document };
+  return { ok: true, value, document, duplicateKeys };
 }
 
 export function readFrontmatter(content: string): Frontmatter {

@@ -167,15 +167,21 @@ type NodeRow = {
 const NODES: ReadonlyArray<NodeRow> = [
   {
     name: "alias",
-    description: [`summary: &text "${text(1100)}"`, "description: *text"],
+    description: [`summary: &text "${text(100)}"`, "description: *text"],
     bad: true,
-    points: 5,
+    points: 7,
   },
   {
     name: "alias-next-line",
-    description: [`summary: &text "${text(1100)}"`, "description:", "  *text"],
+    description: [`summary: &text "${text(100)}"`, "description:", "  *text"],
     bad: true,
-    points: 5,
+    points: 7,
+  },
+  {
+    name: "merge-key",
+    description: ["base: &base", `  description: "${text(100)}"`, "<<: *base"],
+    bad: true,
+    points: 3,
   },
   { name: "anchor", description: [`description: &a ${text(100)}`], bad: true, points: 7 },
   { name: "tag", description: [`description: !!str ${text(100)}`], bad: true, points: 7 },
@@ -245,9 +251,8 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)(
       },
     );
 
-    // Each node case warns only about its one-line body.
     it.each(NODES)(
-      "$name: a YAML alias, anchor, or tag fails: $bad (docks author-tooling.mjs:851)",
+      "$name: a YAML alias, anchor, tag, or merge key fails: $bad (docks author-tooling.mjs:851)",
       ({ name, description, bad, points }) => {
         const fx = fixture({
           git: false,
@@ -322,8 +327,10 @@ const FAILS: ReadonlyArray<FailRow> = [
   },
   {
     label: "a front matter that is not valid YAML",
-    files: plant([...BASE_FRONTMATTER, "name: probe"]),
-    lines: ["  FAIL: invalid YAML frontmatter: Map keys must be unique at line 6, column 1"],
+    files: plant(replaced("description:", "description: Use when: probing")),
+    lines: [
+      "  FAIL: invalid YAML frontmatter: Nested mappings are not allowed in compact mappings at line 2, column 14",
+    ],
     fails: 1,
     warns: 0,
     points: 4,
@@ -355,6 +362,25 @@ const FAILS: ReadonlyArray<FailRow> = [
     points: BASE_POINTS,
   },
   {
+    label: "a name of only spaces",
+    files: plant(replaced("name:", 'name: "  "')),
+    lines: [
+      "  FAIL: name '  ' must be lowercase hyphen-case",
+      "  FAIL: name '  ' must match directory 'probe'",
+    ],
+    fails: 2,
+    warns: 0,
+    points: BASE_POINTS,
+  },
+  {
+    label: "a name that YAML reads as a number",
+    files: plant(replaced("name:", "name: 123")),
+    lines: ["  FAIL: name '123' must match directory 'probe'"],
+    fails: 1,
+    warns: 0,
+    points: BASE_POINTS,
+  },
+  {
     label: "a YAML anchor in the description",
     files: plant(replaced("description:", "description: &d Use when probing the validator.")),
     lines: [NODE_FAIL],
@@ -362,6 +388,37 @@ const FAILS: ReadonlyArray<FailRow> = [
     warns: 0,
     points: BASE_POINTS,
   },
+  ...(
+    [
+      ["null", "description: null", 5],
+      ["~", "description: ~", 5],
+      ["only spaces", 'description: "   "', 7],
+    ] as const
+  ).map(([kind, line, points]): FailRow => ({
+    label: `a description of ${kind}`,
+    files: plant(replaced("description:", line)),
+    lines: ["  FAIL: description must be non-empty"],
+    fails: 1,
+    warns: 0,
+    points,
+  })),
+  ...(
+    [
+      ["true", "boolean"],
+      ["123", "number"],
+      ["{}", "mapping"],
+      ["[a, b]", "list"],
+    ] as const
+  ).map(([value, kind]): FailRow => ({
+    label: `a description of ${value}`,
+    files: plant(replaced("description:", `description: ${value}`)),
+    lines: [
+      `  FAIL: description must be a YAML string; omp reads a ${kind} as no description — quote it`,
+    ],
+    fails: 1,
+    warns: 0,
+    points: 5,
+  })),
   {
     label: "an empty description",
     files: plant(replaced("description:", "description:")),
@@ -431,6 +488,20 @@ type WarnRow = {
 };
 
 const WARNS: ReadonlyArray<WarnRow> = [
+  {
+    label: "a key given twice, which omp reads as its last value",
+    frontmatter: [...BASE_FRONTMATTER, "name: probe"],
+    warnings: [
+      "frontmatter repeats a key (Map keys must be unique at line 6, column 1); omp reads only the last value",
+    ],
+    points: BASE_POINTS,
+  },
+  ...["yes", "2026-12-14"].map((value): WarnRow => ({
+    label: `a description of ${value}, which YAML and omp read as text`,
+    frontmatter: replaced("description:", `description: ${value}`),
+    warnings: ["description should start with 'Use when'"],
+    points: 7,
+  })),
   {
     label: "a description of 501 characters",
     frontmatter: replaced("description:", `description: ${text(501)}`),
@@ -564,6 +635,18 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
     expectRun(run("guard", ["skills/probe"], fx), 0, [
       "== skills/probe",
       scoreLine(9),
+      passed(1, 0),
+    ]);
+  });
+
+  it("a skill with an empty name takes the folder name", () => {
+    const fx = fixture({
+      git: false,
+      files: { "skills/probe/SKILL.md": skillText(replaced("name:", 'name: ""'), BASE_BODY) },
+    });
+    expectRun(run("guard", ["skills/probe"], fx), 0, [
+      "== skills/probe",
+      scoreLine(BASE_POINTS),
       passed(1, 0),
     ]);
   });
