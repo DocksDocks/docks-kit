@@ -52,6 +52,12 @@ function gitOutput(root: string, args: ReadonlyArray<string>, options?: GitOptio
 }
 
 export function mergeBaseWithMain(root: string, checkName: string): MergeBase {
+  if (!git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).ok) {
+    return {
+      ok: false,
+      problem: `HEAD names no commit, so the ${checkName} has no base. Commit first.`,
+    };
+  }
   if (!git(root, ["rev-parse", "--verify", "--quiet", `${BASE_REF}^{commit}`]).ok) {
     return {
       ok: false,
@@ -71,6 +77,31 @@ export function mergeBaseWithMain(root: string, checkName: string): MergeBase {
 export function commitUtcDate(root: string, commit: string): string {
   const seconds = Number(gitOutput(root, ["show", "-s", "--format=%ct", commit]).toString("utf8"));
   return new Date(seconds * 1000).toISOString().slice(0, 10);
+}
+
+export function uncommittedPaths(root: string, pathspec: string): ReadonlyArray<string> {
+  const fields = gitOutput(root, [
+    "--no-optional-locks",
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+    "--",
+    pathspec,
+  ])
+    .toString("utf8")
+    .split("\0");
+  const paths: Array<string> = [];
+  for (let index = 0; index < fields.length; index += 1) {
+    const field = fields[index] ?? "";
+    if (field === "") continue;
+    paths.push(field.slice(3));
+    if (/[RC]/.test(field.slice(0, 2))) {
+      index += 1;
+      paths.push(fields[index] ?? "");
+    }
+  }
+  return paths;
 }
 
 function rawDiff(root: string, base: string, scope: DiffScope): string {

@@ -161,16 +161,38 @@ describe("skill dates against the merge base with origin/main", () => {
     },
   );
 
-  it("fails a date later than tomorrow, and the write replaces it with today", () => {
+  it("fails a committed date two days after the HEAD commit, on any day of the run", () => {
     const dir = changedSkill(day(-30), D, day(2));
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(`${D}T12:00:00Z`));
-    expect(skillDateFindings(dir)).toEqual([
+    commitOn(dir, D, "change");
+    const findings = [
       `${skillFile("alpha")}: the folder of the skill alpha differs from the merge base with origin/main (committed on ${D}), but its metadata.updated "${day(2)}" is in the future, later than ${day(1)}; run bun run regen`,
-    ]);
+    ];
+    expect(skillDateFindings(dir)).toEqual(findings);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(`${day(400)}T12:00:00Z`));
+    expect(skillDateFindings(dir)).toEqual(findings);
+  });
+
+  it("passes a committed date one day after the HEAD commit", () => {
+    const dir = changedSkill(day(-30), D, day(1));
+    commitOn(dir, D, "change");
+    expect(skillDateFindings(dir)).toEqual([]);
+  });
+
+  it("passes a future date in an uncommitted edit, and the write replaces it with today", () => {
+    const dir = changedSkill(day(-30), D, day(2));
+    expect(skillDateFindings(dir)).toEqual([]);
     expect(stampSkillDates(dir, D)).toEqual({ dated: ["alpha"], failures: [] });
     expect(read(dir, skillFile("alpha"))).toBe(skill("alpha", datedMetadata(D), CHANGED));
-    expect(skillDateFindings(dir)).toEqual([]);
+  });
+
+  it("fails when HEAD names no commit", () => {
+    cases += 1;
+    const dir = join(sandbox.base, `case-${cases}`);
+    sandbox.git(sandbox.base, "init", "-q", dir);
+    expect(skillDateFindings(dir)).toEqual([
+      "HEAD names no commit, so the skill date check has no base. Commit first.",
+    ]);
   });
 
   it("writes no byte and reports a failure when the value at the merge base is in the future", () => {

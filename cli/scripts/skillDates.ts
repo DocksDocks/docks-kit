@@ -14,6 +14,7 @@ import {
   commitUtcDate,
   mergeBaseWithMain,
   objectTexts,
+  uncommittedPaths,
 } from "./baseDiff.ts";
 
 const SKILLS_DIR = `${config.pluginDir}/skills`;
@@ -39,6 +40,8 @@ interface UndatedSkills {
   readonly baseDate: string;
   readonly skills: ReadonlyArray<UndatedSkill>;
 }
+
+type FutureLimit = { readonly from: "head" } | { readonly from: "writer"; readonly today: string };
 
 export interface StampResult {
   readonly dated: ReadonlyArray<string>;
@@ -72,19 +75,39 @@ function dateProblem(
   updated: string | undefined,
   baseUpdated: string | undefined,
   baseDate: string,
-  latest: string,
+  latest: string | undefined,
 ): string | undefined {
   if (updated === undefined) return "is missing or not a real YYYY-MM-DD date";
-  if (updated > latest) return `"${updated}" is in the future, later than ${latest}`;
+  if (latest !== undefined && updated > latest) {
+    return `"${updated}" is in the future, later than ${latest}`;
+  }
   if (baseUpdated === undefined || updated > baseUpdated) return undefined;
   if (updated === baseUpdated && updated >= baseDate) return undefined;
   return `"${updated}" is not later than "${baseUpdated}" there`;
 }
 
-function undatedSkills(root: string, latest: string): { readonly problem: string } | UndatedSkills {
+function skillNameOf(path: string): string | undefined {
+  return SKILL_FOLDER_FILE.exec(path)?.[1];
+}
+
+function latestDateOf(root: string, limit: FutureLimit): (name: string) => string | undefined {
+  if (limit.from === "writer") {
+    const latest = latestDate(limit.today);
+    return () => latest;
+  }
+  const latest = latestDate(commitUtcDate(root, "HEAD"));
+  const uncommitted = new Set(uncommittedPaths(root, SKILLS_DIR).map(skillNameOf));
+  return (name) => (uncommitted.has(name) ? undefined : latest);
+}
+
+function undatedSkills(
+  root: string,
+  limit: FutureLimit,
+): { readonly problem: string } | UndatedSkills {
   const mergeBase = mergeBaseWithMain(root, CHECK_NAME);
   if (!mergeBase.ok) return { problem: mergeBase.problem };
   const baseDate = commitUtcDate(root, mergeBase.commit);
+  const latestFor = latestDateOf(root, limit);
   const names = new Set<string>();
   const entries = changedFiles(root, mergeBase.commit, {
     untracked: (path) => SKILL_FOLDER_FILE.test(path),
@@ -92,7 +115,7 @@ function undatedSkills(root: string, latest: string): { readonly problem: string
   });
   for (const { basePath, path } of entries) {
     for (const changed of [basePath, path]) {
-      const name = SKILL_FOLDER_FILE.exec(changed)?.[1];
+      const name = skillNameOf(changed);
       if (name !== undefined) names.add(name);
     }
   }
@@ -107,14 +130,14 @@ function undatedSkills(root: string, latest: string): { readonly problem: string
   const skills = present.flatMap(({ name, file }) => {
     const updated = updatedOf(readFileSync(join(root, file), "utf8"));
     const baseUpdated = updatedOf(baseTexts.get(`${mergeBase.commit}:${file}`));
-    const problem = dateProblem(updated, baseUpdated, baseDate, latest);
+    const problem = dateProblem(updated, baseUpdated, baseDate, latestFor(name));
     return problem === undefined ? [] : [{ name, file, updated, baseUpdated, problem }];
   });
   return { baseDate, skills };
 }
 
 export function skillDateFindings(root: string): ReadonlyArray<string> {
-  const undated = undatedSkills(root, latestDate(utcDate(Date.now())));
+  const undated = undatedSkills(root, { from: "head" });
   if ("problem" in undated) return [undated.problem];
   return undated.skills.map(
     ({ name, file, problem }) =>
@@ -173,7 +196,7 @@ function stamp(root: string, file: string, today: string): string | undefined {
 
 export function stampSkillDates(root: string, today: string = utcDate(Date.now())): StampResult {
   const latest = latestDate(today);
-  const undated = undatedSkills(root, latest);
+  const undated = undatedSkills(root, { from: "writer", today });
   if ("problem" in undated) return { dated: [], failures: [undated.problem] };
   const dated: Array<string> = [];
   const failures: Array<string> = [];
