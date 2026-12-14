@@ -1,12 +1,26 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { payloadTrackingProblems } from "../../scripts/payload-check";
 import { validVersion } from "../../src/kitVersion";
 import { payloadDisplayPath } from "../../src/payload";
-import { fileKindProblem, payloadSourcePaths, readPayloadFiles } from "../../src/payloadSource";
+import {
+  fileKindProblem,
+  payloadSourcePaths,
+  readPayloadFile,
+  readPayloadFiles,
+} from "../../src/payloadSource";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 
@@ -119,6 +133,74 @@ describe("payload tracking check", () => {
     ]);
   });
 });
+
+describe.skipIf(process.platform === "win32")(
+  "a symbolic link in place of a payload folder",
+  () => {
+    const PLUGIN_FOLDERS = ["SoT", "SoT/.omp", "SoT/.omp/plugin"] as const;
+    const NO_LISTING = "the CLI cannot list the payload files";
+    let outside: string;
+
+    beforeEach(() => {
+      outside = mkdtempSync(join(tmpdir(), "docks-payload-outside-"));
+    });
+
+    afterEach(() => {
+      rmSync(outside, { recursive: true, force: true });
+    });
+
+    function replaceWithLink(folder: string, target: string): void {
+      const place = join(root, ...folder.split("/"));
+      rmSync(place, { recursive: true });
+      symlinkSync(target, place, "dir");
+    }
+
+    function expectRefused(folder: string): void {
+      const problem = `${folder} is a symbolic link, not a folder`;
+      expect(() => readPayloadFiles(root)).toThrow(problem);
+      expect(() => readPayloadFile(root, PLUGIN_FILE)).toThrow(problem);
+      expect(payloadTrackingProblems(root, [...FIXED_FILES, PLUGIN_FILE])).toEqual([
+        `${problem}; ${NO_LISTING}`,
+      ]);
+    }
+
+    it.each(PLUGIN_FOLDERS)(
+      "refuses %s as a link to a folder that holds the same files",
+      (folder) => {
+        const target = join(outside, "copy");
+        cpSync(join(root, ...folder.split("/")), target, { recursive: true });
+        replaceWithLink(folder, target);
+
+        expectRefused(folder);
+      },
+    );
+
+    it.each(PLUGIN_FOLDERS)(
+      "refuses %s as a link with no target, with no read through the link",
+      (folder) => {
+        replaceWithLink(folder, join(outside, "absent"));
+
+        expectRefused(folder);
+      },
+    );
+
+    it("refuses a linked folder below the plugin folder, as an entry and as the parent of a tracked file", () => {
+      const folder = "SoT/.omp/plugin/skills/probe";
+      const target = join(outside, "copy");
+      cpSync(join(root, ...folder.split("/")), target, { recursive: true });
+      replaceWithLink(folder, target);
+
+      expect(() => readPayloadFiles(root)).toThrow(`${folder} is a symbolic link`);
+      expect(() => readPayloadFile(root, PLUGIN_FILE)).toThrow(
+        `${folder} is a symbolic link, not a folder`,
+      );
+      expect(payloadTrackingProblems(root, [...FIXED_FILES, PLUGIN_FILE])).toEqual([
+        `${folder} is a symbolic link; the CLI cannot load it: make it a readable UTF-8 file, or delete it`,
+        `${folder} is a symbolic link, not a folder; the CLI reads no payload file through it: make it a real folder, or delete it`,
+      ]);
+    });
+  },
+);
 
 describe("package version", () => {
   it.each(["", undefined, 1])("refuses %j as the package version", (value) => {
