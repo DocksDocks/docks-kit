@@ -22,6 +22,7 @@ import {
   endpointState,
   randomNameHex,
 } from "./endpoint";
+import { evictOldest } from "./evict";
 import {
   InstanceId,
   PROTOCOL_VERSION,
@@ -45,6 +46,8 @@ import { PING_KIND, type RequestHandler, type ResponseResult, type Target } from
 
 const SECRET_BYTES = 32;
 
+const KEPT_ENDED_REGISTRATIONS = 1_024;
+
 const decodeSessionId = Schema.decodeUnknownEffect(SessionId);
 const decodeInstanceId = Schema.decodeUnknownEffect(InstanceId);
 
@@ -58,6 +61,7 @@ export interface ListenerOptions {
   readonly handshakeTimeoutMs: number;
   /** The most connections that the listener admits before `ready`. */
   readonly maxUnauthenticated: number;
+  readonly keptEndedRegistrations?: number | undefined;
   /** Asked in the tick that the listener admits a request; `undefined` admits every request. */
   readonly admit?: AdmissionCheck | undefined;
 }
@@ -229,7 +233,6 @@ type Publication =
 
 type LivePublication = Extract<Publication, { readonly _tag: "Live" }>;
 
-/** A registration that this listener served; ended ones stay until the process ends. */
 interface Served extends ServedIdentity {
   /** `update` changes the name and the folder; the identity stays. */
   name: string;
@@ -292,6 +295,9 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
   const registrations = new Map<string, Served>();
   /** The instance id of every registration that `registrations` keeps, withdrawn ones included. */
   const servedIds = new Set<string>();
+  const endedInEndOrder = new Map<string, Served>();
+  const keptEndedRegistrations = options.keptEndedRegistrations ?? KEPT_ENDED_REGISTRATIONS;
+  const ownProcessStart = yield* registry.processStart(process.pid);
   const handlers = new Map<string, RequestHandler>([[PING_KIND, () => Effect.succeed("pong")]]);
   const pendingRemovals = new Set<string>();
   // Accepted sockets whose handshake has not ended; disposal destroys them.
@@ -315,8 +321,21 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     processId: process.pid,
     endpoint,
     startTime: identity.startTime,
+    ...(ownProcessStart === undefined ? {} : { processStart: ownProcessStart }),
     secret: identity.secret.toString("hex"),
   });
+
+  const forgetOldestEnded = (): void => {
+    const forgotten = evictOldest(
+      endedInEndOrder,
+      keptEndedRegistrations,
+      (ended) => !pendingRemovals.has(ended.fileName),
+    );
+    for (const { instanceId, sessionId } of forgotten) {
+      registrations.delete(targetKey(instanceId, sessionId));
+      servedIds.delete(instanceId);
+    }
+  };
 
   // --- Handshake and requests ---------------------------------------------------
 
@@ -380,7 +399,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
       // A response that cannot go out (for example above the frame cap) closes the connection,
       // so the client fails at once.
       yield* Effect.logWarning(
-        `talk: the response to ${request.kind} failed: ${describeFailure(written.failure)}`,
+        `the response to ${request.kind} failed: ${describeFailure(written.failure)}`,
       );
       yield* link.connection.close;
     }
@@ -414,7 +433,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
           answer(link, served, request).pipe(
             Effect.catchDefect((defect) =>
               Effect.andThen(
-                Effect.logWarning(`talk: the handler of ${request.kind} failed`, defect),
+                Effect.logWarning(`the handler of ${request.kind} failed`, defect),
                 closeAfterDefect(link.held, request.id, connection),
               ),
             ),
@@ -604,14 +623,16 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     served.connections.clear();
     // The registration drops the descriptor and its stale mark; the release then closes it.
     served.publication = { _tag: "Ended" };
+    endedInEndOrder.set(served.fileName, served);
     yield* registry.release(live.entry);
     const removed = yield* Effect.result(registry.remove(served.fileName));
     if (Result.isFailure(removed)) {
       pendingRemovals.add(served.fileName);
       yield* Effect.logWarning(
-        `talk: removal of ${served.fileName} failed and is retried: ${describeFailure(removed.failure)}`,
+        `removal of ${served.fileName} failed and is retried: ${describeFailure(removed.failure)}`,
       );
     }
+    forgetOldestEnded();
   }, Effect.uninterruptible);
 
   const withdraw = Effect.fn("TalkListener.withdraw")(function* (registration: Target) {
@@ -631,7 +652,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
 
   const noteRepairFailure = (subject: string, error: unknown) => {
     lastRepairFailure = `${subject}: ${describeFailure(error)}`;
-    return Effect.logWarning(`talk: repair of ${lastRepairFailure}`);
+    return Effect.logWarning(`repair of ${lastRepairFailure}`);
   };
 
   // One entry: check it, and publish it again when it is stale or replaced.
@@ -685,6 +706,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
         const removed = yield* Effect.result(registry.remove(fileName));
         if (Result.isSuccess(removed)) pendingRemovals.delete(fileName);
       }
+      forgetOldestEnded();
       yield* repairRound;
       // The socket can go away between the check and the publication, for example when another
       // process removes the folder and creates it again. Then the entries name a socket that is
@@ -710,9 +732,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
             .refresh(published)
             .pipe(
               Effect.catch((error) =>
-                Effect.logWarning(
-                  `talk: refresh of ${published.path} failed: ${describeFailure(error)}`,
-                ),
+                Effect.logWarning(`refresh of ${published.path} failed: ${describeFailure(error)}`),
               ),
             );
         },

@@ -14,6 +14,7 @@ import { Deferred, Effect, Option, Predicate, Result, Schema, Semaphore } from "
 
 import { type Connection, makeConnection } from "./connection";
 import type { Endpoint } from "./endpoint";
+import { evictOldest } from "./evict";
 import {
   PROTOCOL_VERSION,
   computeHmac,
@@ -44,11 +45,14 @@ import {
 /** #250 E8: the most connections that this process opens to one target process id at a time. */
 export const DIAL_SLOTS = 8;
 
+const KEPT_ENTRIES = 1_024;
+
 export interface ClientOptions {
   /** The default timeout of a request. */
   readonly requestTimeoutMs: number;
   /** The timeout of a probe and of the connect test before pruning. */
   readonly probeTimeoutMs: number;
+  readonly keptEntries?: number | undefined;
 }
 
 /** A listed registration, without its secret. */
@@ -58,7 +62,6 @@ interface Peer {
   readonly name: string;
   readonly cwd: string;
   readonly processId: number;
-  readonly startTime: number;
   readonly endpoint: Endpoint;
 }
 
@@ -193,6 +196,15 @@ const connectSocket = (endpoint: Endpoint) =>
     });
   });
 
+type Holder = "none" | "owner" | "other";
+
+const HOLDER_TEXT: Record<Holder, (processId: number) => string> = {
+  none: (processId) => `no process holds process id ${processId}`,
+  owner: (processId) => `process id ${processId} is in use`,
+  other: (processId) =>
+    `process id ${processId} belongs to another process than the one that registered`,
+};
+
 const failed = (outcome: RequestOutcome, reason: string): TalkRequestFailed =>
   new TalkRequestFailed({ outcome, reason });
 
@@ -241,18 +253,35 @@ export class TalkListError extends Schema.TaggedError<
 
 export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
   const registry = yield* TalkRegistry;
-  // The entry of each target that this client listed, retained, or reached (E8 Client outcomes).
+  // The entry of each target that this client listed, retained, or reached last (E8 Client outcomes).
   const kept = new Map<string, RegistryEntry>();
-  // The pair of each kept instance id, for `known`.
-  const keptPairs = new Map<string, Target>();
+  const keptEntries = options.keptEntries ?? KEPT_ENTRIES;
   // The dial slots of each target process id and the count of dials that use them.
   const slotPools = new Map<number, { readonly slots: Semaphore.Semaphore; users: number }>();
   let nextRequestId = 0;
 
   const keep = (entry: RegistryEntry): void => {
-    kept.set(targetKey(entry), entry);
-    keptPairs.set(entry.instanceId, { instanceId: entry.instanceId, sessionId: entry.sessionId });
+    const key = targetKey(entry);
+    kept.delete(key);
+    kept.set(key, entry);
+    evictOldest(kept, keptEntries, () => true);
   };
+
+  const known = (instanceId: string): Option.Option<Target> => {
+    let pair: Target | undefined;
+    for (const entry of kept.values()) {
+      if (entry.instanceId === instanceId)
+        pair = { instanceId: entry.instanceId, sessionId: entry.sessionId };
+    }
+    return Option.fromNullishOr(pair);
+  };
+
+  const holderOf = Effect.fnUntraced(function* (entry: RegistryEntry): Effect.fn.Return<Holder> {
+    if (!processAlive(entry.processId)) return "none";
+    if (entry.processStart === undefined) return "owner";
+    const current = yield* registry.processStart(entry.processId);
+    return current === undefined || current === entry.processStart ? "owner" : "other";
+  });
 
   /**
    * #250 E8: every connection to one target process id holds one of its
@@ -535,10 +564,13 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
           "auth-failed",
           "the listener proof does not match the secret of the entry",
         );
-      case "Absent":
-        return yield* processAlive(last.processId)
-          ? failed("unreachable", `${outcome.reason}; process id ${last.processId} is in use`)
-          : failed("not-live", `${outcome.reason}; no process holds process id ${last.processId}`);
+      case "Absent": {
+        const holder = yield* holderOf(last);
+        return yield* failed(
+          holder === "owner" ? "unreachable" : "not-live",
+          `${outcome.reason}; ${HOLDER_TEXT[holder](last.processId)}`,
+        );
+      }
       case "Unreachable":
         return yield* failed("unreachable", outcome.reason);
       case "LookupFailed":
@@ -600,7 +632,7 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
     const sockets = yield* Effect.result(registry.sockets);
     if (Result.isFailure(sockets)) {
       return yield* Effect.logWarning(
-        `talk: the socket sweep failed: ${describeFailure(sockets.failure)}`,
+        `the socket sweep failed: ${describeFailure(sockets.failure)}`,
       );
     }
     for (const socket of sockets.success) {
@@ -609,7 +641,7 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
       const removed = yield* Effect.result(registry.removeSocket(endpoint));
       if (Result.isFailure(removed)) {
         yield* Effect.logWarning(
-          `talk: removing ${socket.path} failed: ${describeFailure(removed.failure)}`,
+          `removing ${socket.path} failed: ${describeFailure(removed.failure)}`,
         );
       }
     }
@@ -629,11 +661,10 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
         if (Result.isSuccess(removed)) pruned.push(fileName);
         else
           yield* Effect.logWarning(
-            `talk: pruning ${fileName} failed: ${describeFailure(removed.failure)}`,
+            `pruning ${fileName} failed: ${describeFailure(removed.failure)}`,
           );
         continue;
       }
-      // A listing replaces the kept entry; a kept entry that it omits, pruned ones too, stays.
       keep(entry);
       peers.push({
         instanceId: entry.instanceId,
@@ -641,7 +672,6 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
         name: entry.name,
         cwd: entry.cwd,
         processId: entry.processId,
-        startTime: entry.startTime,
         endpoint: entry.endpoint,
       });
     }
@@ -663,7 +693,7 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
     request,
     probeAll,
     retain,
-    known: (instanceId) => Effect.sync(() => Option.fromNullishOr(keptPairs.get(instanceId))),
+    known: (instanceId) => Effect.sync(() => known(instanceId)),
   };
   return client;
 });

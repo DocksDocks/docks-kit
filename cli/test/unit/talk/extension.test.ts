@@ -37,7 +37,11 @@ import {
 } from "../../../talk/extension";
 import talkEntry from "../../../talk/index";
 import { literal } from "../../../talk/tool/attachments";
-import { CLOSED_AFTER_SWEEPS } from "../../../talk/tool/asks";
+import {
+  ASK_PROBE_INTERVAL_MS,
+  ASK_TIMEOUT_MS,
+  CLOSED_AFTER_SWEEPS,
+} from "../../../talk/tool/asks";
 import { ANSWER_WAIT_MS, HOLD_MS, QUEUE_RETRY_MS } from "../../../talk/tool/delivery";
 import type { SendOptions, SessionMode, TalkMessage } from "../../../talk/tool/host";
 import { MAX_MESSAGE_BYTES } from "../../../talk/tool/protocol";
@@ -146,6 +150,8 @@ const clearGlobals = (): void => {
 
 /** Lets every microtask and every due zero-delay timer run. */
 const settle = (): Promise<void> => vi.advanceTimersByTimeAsync(0).then(() => undefined);
+
+const ignoreReport = (): void => {};
 
 // ── In-memory transport ──
 
@@ -832,6 +838,12 @@ const idFrom = (text: string, label: "Message id" | "Instance"): string => {
   return found;
 };
 
+const namesCancelBeforeResend = (text: string): boolean =>
+  new RegExp(
+    `\\bcancel\\b.*${idFrom(text, "Message id")}.*${idFrom(text, "Instance")}.*\\bCancelled\\b`,
+    "u",
+  ).test(text);
+
 beforeEach(() => {
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
@@ -1507,6 +1519,146 @@ describe("talk tool (E10)", () => {
     expect(target.sent).toEqual([]);
   });
 
+  it("names cancel with both ids as the next step only after a failure that can leave the message at the target", async () => {
+    const bind = factory();
+    await start(bind, "s-busy", (fake) => {
+      fake.idle = false;
+      fake.mode = "print";
+    });
+    await start(bind, "s-idle");
+    const sender = await start(bind, "s-sender");
+    const asking = await start(bind, "s-asking");
+    const refused = await sender.tool({ action: "send", to: "s-busy", message: "now" });
+    expect(refused.ok).toBe(false);
+    expect(refused.text).toContain("Nothing was delivered");
+    expect(namesCancelBeforeResend(refused.text)).toBe(false);
+    network.loseAnswers = true;
+    const lostSend = await sender.tool({ action: "send", to: "s-idle", message: "lost" });
+    const lostAsk = await sender.tool({ action: "ask", to: "s-idle", message: "lost ask" });
+    const lostAskToSender = await asking.tool({ action: "ask", to: "s-sender", message: "q" });
+    const lostReply = await sender.tool({ action: "reply", message: "a" });
+    network.loseAnswers = false;
+    for (const lost of [lostSend, lostAsk, lostAskToSender, lostReply]) {
+      expect(lost.ok).toBe(false);
+      expect(namesCancelBeforeResend(lost.text)).toBe(true);
+    }
+    const ended = network.only("s-idle");
+    ended.live = false;
+    const notLive = await sender.tool({
+      action: "send",
+      instance: ended.instanceId,
+      message: "late",
+    });
+    expect(notLive.text).toContain("not-live");
+    expect(namesCancelBeforeResend(notLive.text)).toBe(false);
+  });
+
+  it("says that nothing was sent, without a cancel step, when a request fails before its body goes out", async () => {
+    const bind = factory();
+    const slow = network.addForeign("slow", "s-slow", "timeout");
+    const sender = await start(bind, "s-sender");
+    await sender.tool({ action: "list" });
+    const call = await sender.tool({ action: "send", instance: slow.instanceId, message: "x" });
+    expect(call.ok).toBe(false);
+    expect(call.text).toContain("the send failed: timeout");
+    expect(call.text).toContain("Nothing was sent.");
+    expect(namesCancelBeforeResend(call.text)).toBe(false);
+  });
+
+  it("says that nothing was sent, without a cancel step, when the reply address changed before the ask went out", async () => {
+    const bind = factory();
+    const asker = await start(bind, "s-asker");
+    await start(bind, "s-target");
+    const gate = Promise.withResolvers<void>();
+    network.probeGate = gate.promise;
+    const asking = asker.tool({ action: "ask", to: "s-target", message: "q" });
+    await settle();
+    const previous = asker.state.file;
+    await asker.emit("session_before_switch", { reason: "new" });
+    asker.reset("s-asker-2");
+    await asker.emit("session_switch", { reason: "new", previousSessionFile: previous });
+    await settle();
+    expect(network.live("s-asker-2")).toHaveLength(1);
+    gate.resolve();
+    const call = await asking;
+    expect(call.ok).toBe(false);
+    expect(call.text).toContain("the reply address changed");
+    expect(call.text).toContain("Nothing was sent.");
+    expect(namesCancelBeforeResend(call.text)).toBe(false);
+  });
+
+  it.each(["abort", "timeout"] as const)(
+    "writes no body and says that nothing was sent when an ask ends by %s during its handshake",
+    async (end) => {
+      const bind = factory();
+      const target = await start(bind, "s-target");
+      const asker = await start(bind, "s-asker");
+      const gate = Promise.withResolvers<void>();
+      network.handshakeGate = gate.promise;
+      const abort = new AbortController();
+      const asking = asker.tool({ action: "ask", to: "s-target", message: "late" }, abort.signal);
+      await settle();
+      if (end === "abort") abort.abort();
+      else await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS);
+      const call = await asking;
+      gate.resolve();
+      await settle();
+      expect(network.bodies).toEqual([]);
+      expect((await target.tool({ action: "pending" })).text).toContain("No ask waits");
+      expect(call.ok).toBe(false);
+      expect(call.text).toContain("Nothing was sent.");
+      expect(namesCancelBeforeResend(call.text)).toBe(false);
+    },
+  );
+
+  it.each(["abort", "timeout"] as const)(
+    "names cancel before a resend when an ask ends by %s after its body write started",
+    async (end) => {
+      const bind = factory();
+      await start(bind, "s-target");
+      const asker = await start(bind, "s-asker");
+      const gate = Promise.withResolvers<void>();
+      network.writeGate = gate.promise;
+      const abort = new AbortController();
+      const asking = asker.tool({ action: "ask", to: "s-target", message: "held" }, abort.signal);
+      await until(() => network.pendingWrites === 1);
+      if (end === "abort") abort.abort();
+      else await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS);
+      const call = await asking;
+      gate.resolve();
+      await settle();
+      expect(network.bodies).toHaveLength(1);
+      expect(namesCancelBeforeResend(call.text)).toBe(true);
+    },
+  );
+
+  it("names cancel before a resend when an accepted ask times out or is aborted, and keeps the refusal text of a refused one", async () => {
+    const bind = factory();
+    await start(bind, "s-queued", (fake) => {
+      fake.idle = false;
+    });
+    await start(bind, "s-print", (fake) => {
+      fake.idle = false;
+      fake.mode = "print";
+    });
+    const asker = await start(bind, "s-asker");
+    const timedOut = asker.tool({ action: "ask", to: "s-queued", message: "waits" });
+    await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS);
+    const timedOutCall = await timedOut;
+    expect(timedOutCall.text).toContain("timed out");
+    expect(namesCancelBeforeResend(timedOutCall.text)).toBe(true);
+    const abort = new AbortController();
+    const aborted = asker.tool({ action: "ask", to: "s-queued", message: "waits" }, abort.signal);
+    await settle();
+    abort.abort();
+    const abortedCall = await aborted;
+    expect(abortedCall.text).toContain("aborted");
+    expect(namesCancelBeforeResend(abortedCall.text)).toBe(true);
+    const refused = await asker.tool({ action: "ask", to: "s-print", message: "now" });
+    expect(refused.text).toContain("Nothing was delivered");
+    expect(namesCancelBeforeResend(refused.text)).toBe(false);
+  });
+
   it("fails a send to a busy print target with busy", async () => {
     const bind = factory();
     await start(bind, "s-target", (fake) => {
@@ -1640,6 +1792,11 @@ describe("talk tool (E10)", () => {
       "takes neither to nor instance",
     ],
     ["cancel without messageId", { action: "cancel", to: "x" }, "needs messageId"],
+    [
+      "an ask with noWake: true",
+      { action: "ask", to: "s-target", message: "x", noWake: true },
+      "noWake",
+    ],
     [
       "cancel with a bad messageId",
       { action: "cancel", to: "x", messageId: "nope" },
@@ -1781,11 +1938,7 @@ describe("pending asks and reply addresses (E6)", () => {
     const bind = factory();
     const asker = await start(bind, "s-asker");
     const replier = await start(bind, "s-old");
-    const abort = new AbortController();
-    const asking = asker.tool(
-      { action: "ask", to: "s-old", message: "old question" },
-      abort.signal,
-    );
+    const asking = asker.tool({ action: "ask", to: "s-old", message: "old question" });
     await settle();
     expect((await replier.tool({ action: "pending" })).text).toContain("old question");
     const previous = replier.state.file;
@@ -1801,8 +1954,10 @@ describe("pending asks and reply addresses (E6)", () => {
     const reply = await replier.tool({ action: "reply", message: "from the successor" });
     expect(reply.ok).toBe(false);
     expect(reply.text).toContain("no ask waits");
-    abort.abort();
-    expect((await asking).text).toContain("aborted");
+    await vi.advanceTimersByTimeAsync(ASK_PROBE_INTERVAL_MS);
+    const ended = await asking;
+    expect(ended.ok).toBe(false);
+    expect(ended.text).toContain("(not-live)");
   });
 
   it("keeps a pending ask across a session_switch that keeps the session id (C1)", async () => {
@@ -2157,7 +2312,7 @@ describe.skipIf(process.platform === "win32")("real transport facade (in-process
   it("keeps the old name and folder after a failed update, so the repair pass publishes those (C5)", async () => {
     const folder = join(base, "reg");
     const runtime = makeTalkTransport(
-      { admit: () => true, handlers: [] },
+      { admit: () => true, handlers: [], report: ignoreReport },
       { folder, repairIntervalMs: 50 },
     );
     runtimes.push(runtime);
@@ -2188,7 +2343,7 @@ describe.skipIf(process.platform === "win32")("real transport facade (in-process
 
   it("registers under an instance id that the caller chose, and refuses one in use (T2)", async () => {
     const runtime = makeTalkTransport(
-      { admit: () => true, handlers: [] },
+      { admit: () => true, handlers: [], report: ignoreReport },
       { folder: join(base, "reg") },
     );
     runtimes.push(runtime);
@@ -2257,7 +2412,7 @@ describe.skipIf(process.platform === "win32")("real transport facade (in-process
       const run = async (): Promise<void> => {
         // Load can slow the handshakes; the watchdog, not the 1 s default, bounds them.
         const peer = makeTalkTransport(
-          { admit: () => true, handlers: [] },
+          { admit: () => true, handlers: [], report: ignoreReport },
           { folder, handshakeTimeoutMs: FIXTURE_WATCHDOG_MS },
         );
         runtimes.push(peer);
@@ -2350,6 +2505,7 @@ describe.skipIf(process.platform === "win32")("real transport facade (in-process
       {
         admit: (registration) => !refused.has(registration.instanceId),
         handlers: [["echo", (body) => Effect.succeed(body)]],
+        report: ignoreReport,
       },
       { folder: join(base, "reg") },
     );
@@ -2387,8 +2543,14 @@ describe.skipIf(process.platform === "win32")("real transport facade (in-process
     "reports a registry lookup that fails in a probe as unreachable and gives its reason to hostError (#260 H4)",
     async () => {
       const folder = join(base, "reg-lookup");
-      const owner = makeTalkTransport({ admit: () => true, handlers: [] }, { folder });
-      const prober = makeTalkTransport({ admit: () => true, handlers: [] }, { folder });
+      const owner = makeTalkTransport(
+        { admit: () => true, handlers: [], report: ignoreReport },
+        { folder },
+      );
+      const prober = makeTalkTransport(
+        { admit: () => true, handlers: [], report: ignoreReport },
+        { folder },
+      );
       let loosened = false;
       const failures: Array<unknown> = [];
       try {
@@ -2449,6 +2611,7 @@ describe.skipIf(process.platform === "win32")("real transport facade (in-process
               }),
           ],
         ],
+        report: ignoreReport,
       },
       { folder: join(base, "reg-abort") },
     );
@@ -2470,6 +2633,38 @@ describe.skipIf(process.platform === "win32")("real transport facade (in-process
       });
       expect(handled).toBe(1);
     } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("gives a transport warning to the report hook and writes nothing with console.log", async () => {
+    const reports: Array<unknown> = [];
+    const consoleLog = vi.spyOn(console, "log");
+    const runtime = makeTalkTransport(
+      {
+        admit: () => true,
+        handlers: [["boom", () => Effect.die(new Error("handler bug"))]],
+        report: (error) => {
+          reports.push(error);
+        },
+      },
+      { folder: join(base, "reg-log") },
+    );
+    try {
+      const registered = await runtime.facade.register({
+        sessionId: "s-log",
+        name: "log",
+        cwd: base,
+      });
+      if (registered._tag !== "Registered") throw new Error(registered.reason);
+      expect(await runtime.facade.request(registered.registration, "boom", null)).toMatchObject({
+        _tag: "Failed",
+        outcome: "unreachable",
+      });
+      expect(reports).toEqual(["the handler of boom failed: handler bug"]);
+      expect(consoleLog).not.toHaveBeenCalled();
+    } finally {
+      consoleLog.mockRestore();
       await runtime.dispose();
     }
   });

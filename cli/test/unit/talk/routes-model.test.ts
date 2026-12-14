@@ -502,6 +502,7 @@ const registryLayer = (world: World) =>
           processId: PROCESS_ID,
         })),
       ),
+      processStart: () => Effect.succeed(undefined),
     }),
   );
 

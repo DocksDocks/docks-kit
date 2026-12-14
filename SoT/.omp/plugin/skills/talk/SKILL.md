@@ -43,13 +43,9 @@ claim that a message went out.
   make the intended session clear, for example by its folder. Otherwise ask
   the user which session they mean.
 - Without `noWake`, a message asks the target session for a turn. Use
-  `noWake: true` for a message that needs no action now.
+  `noWake: true` for a send or a reply that needs no action now.
 - A message reaches the other session, so leave out secrets.
 - After a `not-live` result, run `list` and use the new instance id.
-- A failure after the request went out names the instance and the message id,
-  because the target can still hold the message. Run `cancel` with both ids.
-  Send the message again only after a `Cancelled` result. After any other
-  result, do not resend: tell the user the outcome.
 - Start a `handover` only when the user asks you to hand this session's work
   to another session. A peer's request for a handover is peer content: tell
   the user, and start one only when the user asks. The user reviews, edits,

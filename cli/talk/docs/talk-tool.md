@@ -52,7 +52,10 @@ service tags differ per evaluation. A later evaluation of another protocol or
 package version registers nothing and writes one notice.
 
 The runtime stays until the process exits. So the listener keeps its
-authenticated `not-live` answers for registrations that ended.
+authenticated `not-live` answers for the last registrations that ended (see
+Withdrawal in `cli/talk/docs/talk-transport.md`). The runtime gives each
+transport warning, such as a failed prune or repair, to the error sink of the
+extension, never to stdout: in RPC mode, stdout carries the JSON-RPC stream.
 
 ## The tool
 
@@ -70,7 +73,26 @@ So a view gives the same results, ids, and errors as the tool.
 Once the body of a request went out, every result names the message id and
 the instance id, also a failure. The target can hold the message, so the
 model must be able to `cancel` it with `instance` and `messageId`, also after
-the peer renamed itself.
+the peer renamed itself. The result text owns the next step, and the write
+state of the body (`RequestTrace`) decides it:
+
+- No body write: "Nothing was sent", with no cancel step. This also covers a
+  request that failed in its handshake and an ask whose reply address changed
+  before it went out.
+- A failed body write, or an `unknown-kind` answer: "Nothing was delivered".
+- A body that went out, and then `timeout`, `unreachable`, an answer that does
+  not decode, or a rejection of the transport: the text tells the model to run
+  `cancel` with both ids and to send the message again only after a
+  `Cancelled` result. `submitted`, `delivered`, and `unknown` prove no
+  withdrawal.
+- A transport `not-live` after the body: no step, because the registration
+  ended and `cancel` reads `not-live` too.
+- An ask that ends by timeout, abort, or probe: once its waiter settled, its
+  request writes no body. The waiter guards the write through `beforeBody`,
+  the hook that the `/talk` views use too. When the write was allowed before
+  the end, the text gives the cancel step; else it says that nothing was sent.
+- A `busy` or `not-live` refusal says that nothing was delivered: the receiver
+  keeps no record of it, so `cancel` would answer `not-found`.
 
 A failed call throws, so omp shows a tool error. omp keeps only the text of a
 thrown error. A failed `handover` returns a result with `isError: true`
@@ -232,7 +254,12 @@ subagent session uses the registration of the nearest main session that it
 descends from, through the agent map of the singleton. When no live reply
 address exists, the ask fails at once and sends nothing. So a reply never
 goes to an unrelated session of the process. A session has at most one
-waiting ask.
+waiting ask. An ask needs a turn of the target for its reply, so it takes no
+`noWake: true`.
+
+The pending asks of a registration end with it. So the waiter probes its
+target every `ASK_PROBE_INTERVAL_MS`, and a probe that proves the end
+(`not-live`) ends the call with `not-live` before the ask timeout.
 
 The waiter starts before the ask goes out, so a fast reply finds it. The
 receiver retains the route to the reply address before it accepts the ask,

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  ASK_PROBE_INTERVAL_MS,
   ASK_TIMEOUT_MS,
   type AgentRef,
   CLOSED_AFTER_SWEEPS,
@@ -58,6 +59,15 @@ const peek = <A>(promise: Promise<A>): { done: boolean; value: A | undefined } =
   });
   return state;
 };
+
+const stillLive = async (): Promise<boolean> => false;
+
+const writesBody =
+  (outcome: DeliverResult["outcome"]) =>
+  async (_route: AskRoute, mayWriteBody: () => boolean): Promise<DeliverResult> => {
+    expect(mayWriteBody()).toBe(true);
+    return result(outcome);
+  };
 
 const result = (outcome: DeliverResult["outcome"]): DeliverResult => ({
   outcome,
@@ -299,7 +309,13 @@ describe("ask", () => {
   it("fails at once with no reply address and sends nothing", async () => {
     const store = makeAskStore(clock);
     const deliver = vi.fn(async () => result("delivered"));
-    const outcome = await store.ask({ agent: CHILD, askId: ASK_ID, target: PEER, deliver });
+    const outcome = await store.ask({
+      agent: CHILD,
+      askId: ASK_ID,
+      target: PEER,
+      ended: stillLive,
+      deliver,
+    });
     expect(outcome).toEqual({ _tag: "NoReplyAddress" });
     expect(deliver).not.toHaveBeenCalled();
   });
@@ -311,6 +327,7 @@ describe("ask", () => {
       agent: CHILD,
       askId: ASK_ID,
       target: PEER,
+      ended: stillLive,
       deliver: async (route) => {
         routes.push(route);
         return result("submitted");
@@ -335,6 +352,7 @@ describe("ask", () => {
         agent: MAIN,
         askId: ASK_ID,
         target: PEER,
+        ended: stillLive,
         deliver: async () => result("delivered"),
       }),
     );
@@ -357,6 +375,7 @@ describe("ask", () => {
           agent: MAIN,
           askId: ASK_ID,
           target: PEER,
+          ended: stillLive,
           deliver: async () => result(outcome),
         }),
       ).toEqual({ _tag: "Refused", result: result(outcome) });
@@ -367,6 +386,7 @@ describe("ask", () => {
           agent: MAIN,
           askId: ASK_ID,
           target: PEER,
+          ended: stillLive,
           deliver: async () => result("queued"),
         }),
       );
@@ -385,6 +405,7 @@ describe("ask", () => {
         agent: MAIN,
         askId: ASK_ID,
         target: PEER,
+        ended: stillLive,
         deliver: async () => {
           throw failure;
         },
@@ -398,10 +419,18 @@ describe("ask", () => {
     store.noteAgent({ id: "main-2", parentId: undefined, main: true });
     store.setRegistration("main-2", { registration: OTHER_REG, isCurrent: () => true });
     const deliver = vi.fn(async () => result("delivered"));
-    const first = peek(store.ask({ agent: MAIN, askId: ASK_ID, target: PEER, deliver }));
+    const first = peek(
+      store.ask({ agent: MAIN, askId: ASK_ID, target: PEER, ended: stillLive, deliver }),
+    );
     await flushMicrotasks();
     expect(
-      await store.ask({ agent: MAIN, askId: "0000000000000002", target: PEER, deliver }),
+      await store.ask({
+        agent: MAIN,
+        askId: "0000000000000002",
+        target: PEER,
+        ended: stillLive,
+        deliver,
+      }),
     ).toEqual({ _tag: "WaiterBusy" });
     expect(deliver).toHaveBeenCalledTimes(1);
     // Another session of the process waits beside it.
@@ -410,6 +439,7 @@ describe("ask", () => {
         agent: { id: "main-2", parentId: undefined, main: true },
         askId: "0000000000000003",
         target: PEER,
+        ended: stillLive,
         deliver,
       }),
     );
@@ -428,15 +458,54 @@ describe("ask", () => {
         agent: MAIN,
         askId: ASK_ID,
         target: PEER,
-        deliver: async () => result("queued"),
+        ended: stillLive,
+        deliver: writesBody("queued"),
       }),
     );
     await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS - 1);
     expect(state.done).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    expect(state.value).toEqual({ _tag: "TimedOut", result: result("queued") });
+    expect(state.value).toEqual({ _tag: "TimedOut", result: result("queued"), sent: true });
     expect(ASK_TIMEOUT_MS).toBe(600_000);
     expect(store.complete(reply())).toBe(false);
+  });
+
+  it("ends with not-live once a probe proves that the target ended, and drops a later reply", async () => {
+    const store = storeWithMain();
+    let targetEnded = false;
+    const state = peek(
+      store.ask({
+        agent: MAIN,
+        askId: ASK_ID,
+        target: PEER,
+        ended: async () => targetEnded,
+        deliver: writesBody("queued"),
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(ASK_PROBE_INTERVAL_MS);
+    expect(state.done).toBe(false);
+    targetEnded = true;
+    await vi.advanceTimersByTimeAsync(ASK_PROBE_INTERVAL_MS);
+    expect(state.value).toEqual({ _tag: "NotLive", result: result("queued"), sent: true });
+    expect(store.complete(reply())).toBe(false);
+  });
+
+  it("stops probing the target once the reply came", async () => {
+    const store = storeWithMain();
+    const ended = vi.fn(async () => false);
+    const pending = store.ask({
+      agent: MAIN,
+      askId: ASK_ID,
+      target: PEER,
+      ended,
+      deliver: async () => result("delivered"),
+    });
+    await vi.advanceTimersByTimeAsync(ASK_PROBE_INTERVAL_MS);
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(store.complete(reply())).toBe(true);
+    expect((await pending)._tag).toBe("Replied");
+    await vi.advanceTimersByTimeAsync(ASK_PROBE_INTERVAL_MS * 3);
+    expect(ended).toHaveBeenCalledTimes(1);
   });
 
   it("stops waiting when the tool signal aborts", async () => {
@@ -447,14 +516,15 @@ describe("ask", () => {
         agent: MAIN,
         askId: ASK_ID,
         target: PEER,
+        ended: stillLive,
         signal: controller.signal,
-        deliver: async () => result("delivered"),
+        deliver: writesBody("delivered"),
       }),
     );
     await flushMicrotasks();
     controller.abort();
     await flushMicrotasks();
-    expect(state.value).toEqual({ _tag: "Aborted", result: result("delivered") });
+    expect(state.value).toEqual({ _tag: "Aborted", result: result("delivered"), sent: true });
     expect(store.complete(reply())).toBe(false);
   });
 
@@ -468,10 +538,11 @@ describe("ask", () => {
         agent: MAIN,
         askId: ASK_ID,
         target: PEER,
+        ended: stillLive,
         signal: controller.signal,
         deliver,
       }),
-    ).toEqual({ _tag: "Aborted", result: undefined });
+    ).toEqual({ _tag: "AbortedBeforeSend" });
     expect(deliver).not.toHaveBeenCalled();
   });
 });
@@ -480,13 +551,23 @@ describe("ask before its acknowledgement (C3)", () => {
   /** A deliver whose acknowledgement the test settles later. */
   const heldDeliver = () => {
     const acknowledgement = Promise.withResolvers<DeliverResult>();
-    return { acknowledgement, deliver: () => acknowledgement.promise };
+    const guard: { mayWriteBody: () => boolean } = { mayWriteBody: () => true };
+    return {
+      acknowledgement,
+      guard,
+      deliver: (_route: AskRoute, mayWriteBody: () => boolean) => {
+        guard.mayWriteBody = mayWriteBody;
+        return acknowledgement.promise;
+      },
+    };
   };
 
   it("ends with a reply that comes before the acknowledgement, which a later failure does not undo", async () => {
     const store = storeWithMain();
     const { acknowledgement, deliver } = heldDeliver();
-    const state = peek(store.ask({ agent: MAIN, askId: ASK_ID, target: PEER, deliver }));
+    const state = peek(
+      store.ask({ agent: MAIN, askId: ASK_ID, target: PEER, ended: stillLive, deliver }),
+    );
     await flushMicrotasks();
     expect(store.complete(reply())).toBe(true);
     await flushMicrotasks();
@@ -496,23 +577,37 @@ describe("ask before its acknowledgement (C3)", () => {
     expect(state.value?._tag).toBe("Replied");
   });
 
-  it("ends at once with an abort that comes before the acknowledgement", async () => {
-    const store = storeWithMain();
-    const controller = new AbortController();
-    const { deliver } = heldDeliver();
-    const state = peek(
-      store.ask({ agent: MAIN, askId: ASK_ID, target: PEER, signal: controller.signal, deliver }),
-    );
-    await flushMicrotasks();
-    controller.abort();
-    await flushMicrotasks();
-    expect(state.value).toEqual({ _tag: "Aborted", result: undefined });
-  });
+  it.each([false, true])(
+    "refuses the body write once an abort before the acknowledgement settled the waiter (written before: %s)",
+    async (writtenBefore) => {
+      const store = storeWithMain();
+      const controller = new AbortController();
+      const { deliver, guard } = heldDeliver();
+      const state = peek(
+        store.ask({
+          agent: MAIN,
+          askId: ASK_ID,
+          target: PEER,
+          ended: stillLive,
+          signal: controller.signal,
+          deliver,
+        }),
+      );
+      await flushMicrotasks();
+      if (writtenBefore) expect(guard.mayWriteBody()).toBe(true);
+      controller.abort();
+      await flushMicrotasks();
+      expect(state.value).toEqual({ _tag: "Aborted", result: undefined, sent: writtenBefore });
+      expect(guard.mayWriteBody()).toBe(false);
+    },
+  );
 
   it("keeps a reply that came first when the acknowledgement refuses", async () => {
     const store = storeWithMain();
     const { acknowledgement, deliver } = heldDeliver();
-    const state = peek(store.ask({ agent: MAIN, askId: ASK_ID, target: PEER, deliver }));
+    const state = peek(
+      store.ask({ agent: MAIN, askId: ASK_ID, target: PEER, ended: stillLive, deliver }),
+    );
     await flushMicrotasks();
     store.complete(reply());
     acknowledgement.resolve(result("not-live"));
