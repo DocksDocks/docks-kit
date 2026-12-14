@@ -5,8 +5,8 @@ user-invocable: true
 disable-model-invocation: true
 metadata:
   pattern: pipeline
-  updated: "2026-12-12"
-  content_hash: "9fb2a9688686a852a3cb92628eaa8f0c9e4505be814276a99fb62adf3e60fa26"
+  updated: "2026-12-14"
+  content_hash: "c8c8b91dcb20f33db67de7cf103860007d1785e327b275c9304cc75cf13ce345"
 ---
 
 # Ultra-yolo
@@ -26,8 +26,10 @@ docks-kit kit plugin (`docks-kit-omp`):
   Delegation line and grant event, Startup, Verified-grant check, Inherited
   grants, Adoption across kinds, Continuation, Stalls, Merge without the
   question, Gates that differ, and Teardown.
-- `../plan-manager/references/plan-contract.md` owns every other rule of the
-  run, its Yolo runs section included.
+- `../plan-manager/references/plan-contract.md`, with its parts
+  `../plan-manager/references/contract-grants.md` and
+  `../plan-manager/references/contract-landing.md`, owns every other rule of
+  the run, the Yolo runs section of `contract-grants.md` included.
 - The other files that the yolo skill lists.
 
 If these files are missing, stop and name the missing docks-kit kit plugin.

@@ -4,8 +4,8 @@ description: Use when a task creates or ends with worktrees, temporary files or 
 user-invocable: false
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "9ef75701ec822ef4eaf941b3a5a4514afe4e528de867861aac9d8582a15a933d"
+  updated: "2026-12-14"
+  content_hash: "b37dfcd3ab85e6ba05a134b5ac5264f34fae0e9643a89708ec54a8bf9727560d"
 ---
 
 # Workspace hygiene
@@ -68,7 +68,7 @@ Report the other items to the user.
 
 ## Plan runs
 
-- For a plan run, follow the Teardown rule in the plan contract of the docks-kit kit plugin (`plan-manager/references/plan-contract.md`). That rule decides when the run stops stacks and processes, removes the linked worktree, deletes the branch, and keeps a resource.
+- For a plan run, follow the Teardown rule in the plan contract of the docks-kit kit plugin (`plan-manager/references/contract-landing.md`). That rule decides when the run stops stacks and processes, removes the linked worktree, deletes the branch, and keeps a resource.
 
 ## Automatic sweep
 

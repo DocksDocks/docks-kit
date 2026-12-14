@@ -5,15 +5,28 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "9b9a12798dd84e875a1b41f989bc66ba076e2ff5a0d3343fefdb0749e33c3472"
+  content_hash: "77bcd64883f2b692aa97b50aac992d0373470afe6be0f3bcac36da5e15f88549"
 ---
 
 # Plan Manager
 
 Own the user goal through six phases. Read
 [`references/plan-contract.md`](references/plan-contract.md) before phase 1.
-The contract owns the path criteria, record shapes, commands, normalization,
-ownership, the review loop, review trust, and landing safeguards. This skill
+Read [`references/contract-landing.md`](references/contract-landing.md) before
+the first step that confirms the plan target, sets up the linked branch, or
+drafts a gated plan (a Goal with a closing reference, the contract's
+Disposition gate): in phase 2 for a gated plan, in a run that resumes a plan,
+in a recovery after compaction, in phase 5, and in the Startup of a yolo or
+ultra-yolo run. Read it again before the landing pull request when a
+compaction happened since. Read
+[`references/contract-grants.md`](references/contract-grants.md) before phase 1
+in a yolo or ultra-yolo run, when the Goal holds a delegation line, or when
+`show <n>` prints a `grant:` line that does not read `none`, and before you
+write a grant line when the user hands the decisions to you. A change, and a
+new plan-only run that drafts no gated plan and holds no grant, read neither
+part. The contract, with these two parts, owns the path criteria, record
+shapes, commands, normalization, ownership, the review loop, review trust, and
+landing safeguards. This skill
 owns the phase order and what each phase must finish. Do not copy contract rules here.
 
 <constraint>

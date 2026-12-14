@@ -1200,9 +1200,9 @@ test('a reviewer that read outside its inputs makes the run invalid, also withou
   assert.equal(legacy.summaries[0].runs, 1);
 });
 // Changed export:
-// - readScope also allows, for each plugin root P, the file `P/skills/plan-manager/references/plan-contract.md` or
-//   `P/skills/<folder>/plan-manager/references/plan-contract.md`: the plan-reviewer checklist tells the reviewer to
-//   read this contract in its own plugin. It also allows a path under
+// - readScope also allows, for each plugin root P, a file `P/skills/plan-manager/references/<file>` or
+//   `P/skills/<folder>/plan-manager/references/<file>` of the plan contract: the plan-reviewer checklist tells the
+//   reviewer to read this contract in its own plugin. It also allows a path under
 //   `<any>/plugins/cache/plugins/<plugin dir>/skills/[<folder>/]<skill>/`, where skill is code-review or code-clarity,
 //   when the path as the reviewer wrote it has no `..` segment: a `skill://` URI of these skills can resolve to this
 //   installed copy. A glob follows the glob rule above. The other skills of the repository that holds P stay outside,
@@ -1223,6 +1223,8 @@ test('readScope allows the plan contract of a plugin root and an installed cache
     ...reads(
       `${LIVE_PLUGIN}/skills/plan-manager/references/plan-contract.md:120-160`,
       `${LIVE_PLUGIN}/skills/plan-manager/references/plan-contract.md`,
+      `${LIVE_PLUGIN}/skills/plan-manager/references/contract-landing.md`,
+      `${LIVE_PLUGIN}/skills/plan-manager/references/contract-grants.md`,
       `${cache}/engineering/code-review/references/security.md`,
       `${cache}/code-clarity/SKILL.md:1-40`,
       // A `..` segment that stays among the allowed skills reads the path that it reaches (see normalizeLocal).
@@ -1240,7 +1242,7 @@ test('readScope allows the plan contract of a plugin root and an installed cache
     // repository is under the snapshot root.
     `${LIVE}/plugins/docks/skills/code-review/references/perf.md`,
     `${LIVE}/plugins/docks/skills/**/code-clarity/SKILL.md`,
-    // Only the plan contract file of a plugin root of the reviewer.
+    // Only the plan contract of a plugin root of the reviewer.
     `${LIVE_PLUGIN}/skills/plan-manager/references/other.md`,
     `${LIVE_PLUGIN}/skills/plan-manager/references/*.md`,
     `${LIVE_PLUGIN}/skills/a/b/plan-manager/references/plan-contract.md`,

@@ -1,7 +1,7 @@
 # Ultra-yolo runs
 
 This reference holds the Ultra-yolo runs rules of the plan contract
-(`../../plan-manager/references/plan-contract.md`). Every other contract rule
+(`../../plan-manager/references/contract-grants.md`). Every other contract rule
 applies. "The contract's" names a section of the plan contract; a section name
 without it names a section of this file.
 

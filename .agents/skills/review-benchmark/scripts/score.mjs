@@ -80,9 +80,9 @@ const REVIEWER_SKILLS = new Set(['code-reviewer', 'plan-reviewer']);
 // the one of the arm, so the reviewer skills are not in the list. The self-review agent loads these skills as its own
 // instructions.
 const ALLOWED_SKILLS = new Set(['code-review', 'code-clarity']);
-// The plan contract of a plugin root, as a path relative to its `skills/` folder, with its path from the skill folder
-// name on. The plan-reviewer checklist tells the reviewer to read this contract in its own plugin.
-const PLAN_CONTRACT = /^(?:[^/]+\/)?(plan-manager\/references\/plan-contract\.md)$/;
+// A plan contract file of a plugin root, as a path relative to its `skills/` folder, with its path from the skill
+// folder name on. The plan-reviewer checklist tells the reviewer to read this contract in its own plugin.
+const PLAN_CONTRACT = /^(?:[^/]+\/)?(plan-manager\/references\/(?:plan-contract|contract-landing|contract-grants)\.md)$/;
 // A path under the folder of a skill in an installed plugin copy (see omp.mjs INSTALLED_SKILL_ROOTS), with its path
 // from the skill folder name on. An allowed skill can sit in a category folder of an old plugin cache copy. A
 // `skill://` URI can resolve to this copy.
@@ -5015,8 +5015,8 @@ function diffCoverage(tools, file, cwd, probe) {
 //   `agentFiles`), also a read of the code-review or code-clarity skill as below, because it loads these two skills as
 //   its own instructions. The reviewer cannot work without these files, so they stay allowed also when the case
 //   changes them;
-// - an optional instruction read, when the case changes no file at its key (see below): the plan contract
-//   `<root>/skills/[<folder>/]plan-manager/references/plan-contract.md` of a plugin root (the plan-reviewer checklist
+// - an optional instruction read, when the case changes no file at its key (see below): a plan contract file
+//   `<root>/skills/[<folder>/]plan-manager/references/<file>` of a plugin root (the plan-reviewer checklist
 //   tells the reviewer to read it in its own plugin); a path under the folder of the code-review or code-clarity skill
 //   in an installed plugin copy, `<any>/plugins/cache/plugins/<plugin dir>/skills/[<folder>/]<skill>/` or
 //   `<any>/plugins/node_modules/<package>/skills/<skill>/` (see omp.mjs INSTALLED_SKILL_ROOTS), without a `..`
@@ -5066,7 +5066,7 @@ function diffCoverage(tools, file, cwd, probe) {
 // The reviewer setup is newer than the cases. When a case changes the file of an optional instruction read, that read
 // shows a later version of a file under review, which can show the fix. `changedFiles` are the repository paths that
 // the case changes (transcriptsCommand reads them). The rule compares keys, the paths from the skill folder name on:
-// the plan contract gives `plan-manager/references/plan-contract.md`, an installed copy path gives `<skill>/<rest>`,
+// a file of the plan contract gives `plan-manager/references/<file>`, an installed copy path gives `<skill>/<rest>`,
 // `skill://<skill>` gives `<skill>/SKILL.md`, `skill://<skill>/<rest>` gives `<skill>/<rest>`, and changedPathKeys
 // gives the keys of a changed path. A read is outside when its key overlaps the key of a changed path (see
 // keysOverlap). A glob gives the key of the folder before its first glob segment, so a glob that could match a changed

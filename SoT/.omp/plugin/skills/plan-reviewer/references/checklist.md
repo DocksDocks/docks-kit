@@ -109,4 +109,5 @@ the kind that fits the defect.
     requires, and machine paths stay out of durable records.
   - Confirmation: each destructive, publish, release, or other non-local effect
     waits for the confirmation that the contract requires before it runs. In a
-    yolo run, the effect table of the contract's Yolo runs section applies.
+    yolo run, the effect table of the contract's Yolo runs section in
+    `../../plan-manager/references/contract-grants.md` applies.

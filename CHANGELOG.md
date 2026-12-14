@@ -17,6 +17,12 @@
 
 ### Changed
 
+- The plan contract is three files in `references/` of the `plan-manager` skill: `plan-contract.md` (the path, the
+  record, the review loop, and the helper commands), `contract-landing.md` (landing and archive proof), and
+  `contract-grants.md` (delegated decisions, yolo runs, and ultra-yolo runs). No rule changed. The Contents table of
+  `plan-contract.md` names the file of each section. The manager reads the landing part before the linked branch (and
+  before a plan target check or a gated draft), and the grants part only for a run with a grant. The three files hold
+  53,575, 34,858, and 14,568 characters; the one file held 99,996. The size test has one limit per file.
 - The plan reviewer blocks a plan only for a defect that the repository shows now: a step or an Acceptance command
   that fails as written or breaks a stated requirement, a Goal outcome without a step or a row, a row that passes
   without the change, a driven surface without an end-to-end row, a Research claim that a source contradicts, or a
