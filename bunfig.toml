@@ -1,5 +1,19 @@
 [fmt]
-# Keep the existing code style: 100 columns, with .gitignore respected. The
-# ignored path holds intentionally invalid files.
+# Keep the existing code style: 100 columns, with .gitignore respected.
+# `bun run format` formats the whole repository except these patterns; a later
+# pattern overrides an earlier one. Documents and configuration files outside
+# cli/ keep their own layout. The test fixtures hold intentionally invalid
+# files, talk.js is generated, and an open benchmark measures the
+# review-benchmark files byte for byte.
 flavor = "oxfmt"
-ignorePatterns = ["cli/test/fixtures/"]
+ignorePatterns = [
+  "**/*.md",
+  "**/*.json",
+  "**/*.yml",
+  "**/*.html",
+  "!cli/**",
+  "cli/docs/",
+  "cli/test/fixtures/",
+  "SoT/.omp/plugin/extensions/talk.js",
+  ".agents/skills/review-benchmark/",
+]

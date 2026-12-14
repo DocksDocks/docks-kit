@@ -2493,7 +2493,11 @@ function bash(id: string, commandText: string): ToolCall[] {
 /** An `edit` call in the default sloppy payload format that replaces the line `find` of `path` with `line`. */
 function sloppyEdit(id: string, path: string, find: string, line: string): ToolCall[] {
   return [
-    { id, name: "edit", arguments: { input: `@@:open ${path}\n@@:find\n${find}\n@@:rep\n${line}\n` } },
+    {
+      id,
+      name: "edit",
+      arguments: { input: `@@:open ${path}\n@@:find\n${find}\n@@:rep\n${line}\n` },
+    },
   ];
 }
 
@@ -3029,10 +3033,7 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
   const firstRequests = new Map<string, JsonObject>();
   const agentRequests = new Map<string, number>();
   const telemetryOn = await shortCall(launcher, ["telemetry", "on"], { env: run.env });
-  check(
-    "telemetry-on",
-    telemetryOn.ok && telemetryOn.code === 0 ? "" : callFailure(telemetryOn),
-  );
+  check("telemetry-on", telemetryOn.ok && telemetryOn.code === 0 ? "" : callFailure(telemetryOn));
   let taskSchema: Json | undefined;
   const dispatchProblems: string[] = [];
   // A subagent request has the agent body in its system prompt and offers no task tool.
@@ -3107,7 +3108,9 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
   const status = await shortCall(launcher, ["telemetry", "status"], { env: run.env });
   check(
     "telemetry-status",
-    status.ok && status.code === 0 && status.stdout.includes(`review dispatch rows: ${rows.length}\n`)
+    status.ok &&
+      status.code === 0 &&
+      status.stdout.includes(`review dispatch rows: ${rows.length}\n`)
       ? ""
       : `telemetry status did not report ${rows.length} row(s): ${callFailure(status)}`,
   );

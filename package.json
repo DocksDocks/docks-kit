@@ -38,8 +38,7 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "typecheck": "bun check --no-script -b -p cli",
-    "check:types": "effect-tsgo tsc --noEmit -p cli",
+    "typecheck": "effect-tsgo tsc --noEmit -p cli",
     "check:sdk": "bun cli/scripts/sdk-check.ts",
     "build:bundle": "bun cli/scripts/build-bundle.ts",
     "smoke:package": "bun cli/scripts/package-smoke.ts",
@@ -60,9 +59,9 @@
     "test:integration": "bun run --parallel golden:dryrun golden:mutation",
     "test": "bun run --parallel test:unit test:integration",
     "lint": "oxlint",
-    "format": "bun fmt --no-script cli/src cli/test cli/scripts cli/talk cli/sdk-check vitest.config.ts",
-    "format:check": "bun fmt --no-script --check cli/src cli/test cli/scripts cli/talk cli/sdk-check vitest.config.ts",
-    "check": "bun run --parallel lint check:types check:sdk check:unused check:comments check:payload check:skill-dates format:check check:generated test"
+    "format": "bun fmt --no-script .",
+    "format:check": "bun fmt --no-script --check .",
+    "check": "bun run --parallel lint typecheck check:sdk check:unused check:comments check:payload check:skill-dates format:check check:generated test"
   },
   "devDependencies": {
     "@babel/parser": "8.1.6",

@@ -919,3 +919,50 @@ describe("vendored text", () => {
     ).toBe("bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e");
   });
 });
+
+describe("type check coverage", () => {
+  const TSGO = join(REPO, "node_modules", "@effect", "tsgo", "dist", "effect-tsgo.cjs");
+  const TYPE_CHECK_PROJECTS = [
+    { project: "cli", script: "typecheck" },
+    { project: "cli/sdk-check", script: "check:sdk" },
+  ];
+  const TYPE_CHECK_EXCLUSIONS = [
+    {
+      prefix: ".agents/skills/review-benchmark/",
+      reason: "an open benchmark measures these files byte for byte",
+    },
+  ];
+
+  const projectFiles = ({ project }: { readonly project: string }): Array<string> =>
+    execFileSync(process.execPath, [TSGO, "tsc", "-p", join(REPO, project), "--listFilesOnly"], {
+      cwd: REPO,
+      encoding: "utf8",
+    })
+      .split(/\r?\n/)
+      .filter((file) => file !== "")
+      .map((file) => relative(REPO, file).split(sep).join("/"));
+
+  it("type checks each TypeScript file of the repository in a project, or names why not", () => {
+    const files = execFileSync(
+      "git",
+      [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--",
+        "*.ts",
+        "*.mts",
+        "*.cts",
+        ...TYPE_CHECK_EXCLUSIONS.map(({ prefix }) => `:(exclude)${prefix}`),
+      ],
+      { cwd: REPO, encoding: "utf8" },
+    )
+      .split("\0")
+      .filter((path) => path !== "" && existsSync(join(REPO, path)));
+    const covered = new Set(TYPE_CHECK_PROJECTS.flatMap(projectFiles));
+    expect(
+      files.filter((file) => !covered.has(file)),
+      `add each file to the include of a type-check project (${TYPE_CHECK_PROJECTS.map(({ project, script }) => `${project}/tsconfig.json, run by ${script}`).join("; ")}), or add its path prefix with a reason to TYPE_CHECK_EXCLUSIONS in cli/test/unit/repoRules.test.ts`,
+    ).toEqual([]);
+  });
+});
