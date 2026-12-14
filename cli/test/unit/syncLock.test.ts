@@ -1,9 +1,7 @@
 /**
- * Spec for the sync lock (plans #161 and #164). `engineSync` parses its
- * arguments first: an unknown argument exits 2, and `-h` or `--help` exits 0,
- * before any lock. It then takes `<kitCacheDir(home)>/sync-lock.db` as a
- * scoped `kitLock.ts` lock, unless the run is a dry run (`--dry-run`, or the
- * `DRY_RUN` env global, which sets `ctx.dryRun`).
+ * Spec for the sync lock (plans #161 and #164). `engineSync` takes
+ * `<kitCacheDir(home)>/sync-lock.db` as a scoped `kitLock.ts` lock, unless
+ * the run is a dry run.
  * When another holder keeps the lock past the wait bound, the run prints
  * `another docks-kit sync holds <path>; run sync again after it ends` and
  * returns exit code 1.
@@ -76,15 +74,14 @@ const recordingOmp = (spawned: OmpSpawns): Layer.Layer<HostProcess> =>
   );
 
 const WAIT_MS = "100";
-const UNKNOWN_ARG_ERROR = "Unknown arg: --bogus";
+const SYNC = { command: "sync", dryRun: false, verbose: false } as const;
+const DRY_RUN_SYNC = { ...SYNC, dryRun: true } as const;
 const WAIT_ERROR = "DOCKS_KIT_SYNC_LOCK_WAIT_MS must be a non-negative safe integer";
 
 const ENV_KEYS = [
   "HOME",
   "USERPROFILE",
   "DOCKS_KIT_HOME",
-  "DRY_RUN",
-  "DOCKS_KIT_VERBOSE",
   "DOCKS_KIT_SYNC_LOCK_WAIT_MS",
   "PI_CODING_AGENT_DIR",
   "OMP_PROFILE",
@@ -288,7 +285,7 @@ describe("sync under the sync lock", () => {
         const before = snapshot(home);
         const records: Array<string> = [];
 
-        expect(await runEngine(["sync"], recordingServices(records))).toBe(1);
+        expect(await runEngine(SYNC, recordingServices(records))).toBe(1);
 
         expect(records).toContain(heldLine(home));
         expect(snapshot(home)).toEqual(before);
@@ -340,7 +337,7 @@ describe("sync under the sync lock", () => {
         }),
       };
       const fiber = Effect.runFork(
-        runEngineNative(["sync"]).pipe(
+        runEngineNative(SYNC).pipe(
           Effect.provide(engineLayer(services, Layer.succeed(HostProcess, waiting))),
         ),
       );
@@ -381,83 +378,9 @@ describe("sync under the sync lock", () => {
       await holdingLock(home, async () => {
         const records: Array<string> = [];
 
-        expect(await runEngine(["sync", "--dry-run"], recordingServices(records))).toBe(0);
+        expect(await runEngine(DRY_RUN_SYNC, recordingServices(records))).toBe(0);
 
         expect(records).not.toContain(heldLine(home));
-      });
-    });
-  });
-
-  it("takes no lock when the DRY_RUN env global is 1", async () => {
-    await withHome(async (home) => {
-      await withSharedFolder(async (shared) => {
-        process.env["DRY_RUN"] = "1";
-        process.env["PI_CODING_AGENT_DIR"] = shared;
-
-        await holdingLock(home, async () => {
-          const before = { home: snapshot(home), shared: snapshot(shared) };
-          const records: Array<string> = [];
-
-          // Only the raw channel reads the env globals.
-          expect(await runEngine(["sync"], recordingServices(records), { envGlobals: true })).toBe(
-            0,
-          );
-
-          expect(records).not.toContain(heldLine(home));
-          expect({ home: snapshot(home), shared: snapshot(shared) }).toEqual(before);
-        });
-      });
-    });
-  });
-
-  it("waits for the lock when the DRY_RUN env global is 1 but the run reads no env globals", async () => {
-    await withHome(async (home) => {
-      process.env["DRY_RUN"] = "1";
-
-      await holdingLock(home, async () => {
-        const before = snapshot(home);
-        const records: Array<string> = [];
-
-        // The public CLI ignores DRY_RUN, so this run writes and must wait.
-        expect(await runEngine(["sync"], recordingServices(records))).toBe(1);
-
-        expect(records).toContain(heldLine(home));
-        expect(snapshot(home)).toEqual(before);
-      });
-    });
-  });
-
-  it("prints the help with -h and --help while another sync holds the lock", async () => {
-    await withHome(async (home) => {
-      await holdingLock(home, async () => {
-        for (const flag of ["-h", "--help"]) {
-          const records: Array<string> = [];
-
-          expect(await runEngine(["sync", flag], recordingServices(records))).toBe(0);
-
-          expect(records).not.toContain(heldLine(home));
-        }
-      });
-    });
-  });
-
-  it("rejects an unknown argument with exit 2 before it takes the lock", async () => {
-    await withHome(async (home) => {
-      const failed: Array<string> = [];
-
-      expect(await runEngine(["sync", "--bogus"], recordingServices(failed))).toBe(2);
-
-      expect(failed).toContain(UNKNOWN_ARG_ERROR);
-      expect(existsSync(syncLock(home))).toBe(false);
-
-      // A held lock does not delay the error: the run parses its arguments first.
-      await holdingLock(home, async () => {
-        const blocked: Array<string> = [];
-
-        expect(await runEngine(["sync", "--bogus"], recordingServices(blocked))).toBe(2);
-
-        expect(blocked).toContain(UNKNOWN_ARG_ERROR);
-        expect(blocked).not.toContain(heldLine(home));
       });
     });
   });
@@ -470,7 +393,7 @@ describe("sync under the sync lock", () => {
         process.env["DOCKS_KIT_SYNC_LOCK_WAIT_MS"] = waitMs;
         const records: Array<string> = [];
 
-        expect(await runEngine(["sync"], recordingServices(records))).toBe(2);
+        expect(await runEngine(SYNC, recordingServices(records))).toBe(2);
 
         expect(records).toContain(WAIT_ERROR);
         expect(snapshot(home)).toEqual(before);
@@ -507,7 +430,7 @@ describe("folder locks of a shared omp folder", () => {
           const before = snapshot(shared);
           const records: Array<string> = [];
 
-          expect(await runEngine(["sync"], recordingServices(records))).toBe(1);
+          expect(await runEngine(SYNC, recordingServices(records))).toBe(1);
 
           expect(records).toContain(heldLineFor(lock));
           expect(snapshot(shared)).toEqual(before);
@@ -529,7 +452,7 @@ describe("folder locks of a shared omp folder", () => {
           const before = snapshot(shared);
           const records: Array<string> = [];
 
-          expect(await runEngine(["sync"], recordingServices(records))).toBe(1);
+          expect(await runEngine(SYNC, recordingServices(records))).toBe(1);
 
           expect(records).toContain(heldLineFor(lock));
           expect(snapshot(shared)).toEqual(before);
@@ -556,7 +479,7 @@ describe("folder locks of a shared omp folder", () => {
           const before = snapshot(intercom);
           const records: Array<string> = [];
 
-          expect(await runEngine(["sync"], recordingServices(records))).toBe(0);
+          expect(await runEngine(SYNC, recordingServices(records))).toBe(0);
 
           expect(records).not.toContain(heldLineFor(lock));
           expect(snapshot(intercom)).toEqual(before);
@@ -581,7 +504,7 @@ describe("folder locks of a shared omp folder", () => {
             const before = snapshot(shared);
             const records: Array<string> = [];
 
-            expect(await runEngine(["sync"], recordingServices(records))).toBe(1);
+            expect(await runEngine(SYNC, recordingServices(records))).toBe(1);
 
             expect(records).toContain(heldLineFor(lock));
             expect(snapshot(shared)).toEqual(before);
@@ -602,7 +525,7 @@ describe("folder locks of a shared omp folder", () => {
         process.env["PI_CONFIG_DIR"] = configDir;
 
         // The first sync creates the missing data root and takes its lock.
-        expect(await runEngine(["sync"], recordingServices([]))).toBe(0);
+        expect(await runEngine(SYNC, recordingServices([]))).toBe(0);
         expect(existsSync(join(dataRoot, FOLDER_LOCK))).toBe(true);
 
         await withHome(async (secondHome) => {
@@ -611,7 +534,7 @@ describe("folder locks of a shared omp folder", () => {
           await holdingFolderLock(dataRoot, async (lock) => {
             const records: Array<string> = [];
 
-            expect(await runEngine(["sync"], recordingServices(records))).toBe(1);
+            expect(await runEngine(SYNC, recordingServices(records))).toBe(1);
 
             expect(records).toContain(heldLineFor(lock));
           });
@@ -631,7 +554,7 @@ describe("folder locks of a shared omp folder", () => {
           const before = { home: snapshot(home), shared: snapshot(shared) };
           const records: Array<string> = [];
 
-          expect(await runEngine(["sync", "--dry-run"], recordingServices(records))).toBe(0);
+          expect(await runEngine(DRY_RUN_SYNC, recordingServices(records))).toBe(0);
 
           expect(records).not.toContain(heldLineFor(lock));
           expect({ home: snapshot(home), shared: snapshot(shared) }).toEqual(before);
@@ -666,9 +589,7 @@ describe("omp children of a sync", () => {
 
             // A later omp process adopts the candidate and does not see the
             // plugins of the locked root, so the sync must not report success.
-            expect(
-              await runEngine(["sync"], services, { hostProcess: recordingOmp(spawned) }),
-            ).toBe(1);
+            expect(await runEngine(SYNC, services, { hostProcess: recordingOmp(spawned) })).toBe(1);
             const moved = `omp data root moved to ${candidate} during the sync; run docks-kit sync again`;
             expect(records).toContain(moved);
             expect(records).toContain("--- Failures ---");
@@ -755,7 +676,7 @@ describe("interrupt of a sync", () => {
           },
         };
         const fiber = Effect.runFork(
-          runEngineNative(["sync"]).pipe(Effect.provide(engineLayer(services))),
+          runEngineNative(SYNC).pipe(Effect.provide(engineLayer(services))),
         );
         let caseError: unknown;
         try {
@@ -831,7 +752,7 @@ describe("interrupt of a sync", () => {
                   )
                 : fs.writeFileString(path, data, options),
           });
-          return yield* runEngineNative(["sync"]).pipe(
+          return yield* runEngineNative(SYNC).pipe(
             Effect.provideService(FileSystem.FileSystem, gated),
           );
         });
@@ -885,7 +806,7 @@ describe("lock wait deadline", () => {
     await withHome(async (home) => {
       const records: Array<string> = [];
       const exit = await Effect.runPromise(
-        releasedAtDeadline(home, runEngineNative(["sync"])).pipe(
+        releasedAtDeadline(home, runEngineNative(SYNC)).pipe(
           Effect.provide(engineLayer(recordingServices(records))),
         ),
       );

@@ -1,15 +1,17 @@
 import { Argument, Command, Flag } from "effect/cli";
 import { Effect, Option } from "effect";
 import { bail, engine } from "../engine";
+import { isManagedTool, MANAGED_TOOLS } from "../engine-native/modes";
+import { LoggerService } from "../services";
 
-const MANAGED = ["bun"];
+const TOOLCHAIN_USAGE = "Usage: toolchain [check|ensure <tool> [--dry-run]|outdated [--refresh]]";
 
 const op = Argument.String("op").pipe(
   Argument.withDescription("check (default) | ensure <tool> | outdated"),
   Argument.optional,
 );
 const tool = Argument.String("tool").pipe(
-  Argument.withDescription(`Managed tool for ensure: ${MANAGED.join(", ")}`),
+  Argument.withDescription(`Managed tool for ensure: ${MANAGED_TOOLS.join(", ")}`),
   Argument.optional,
 );
 const verbose = Flag.Boolean("verbose").pipe(
@@ -26,39 +28,41 @@ const dryRun = Flag.Boolean("dry-run").pipe(
   Flag.withDefault(false),
 );
 
+const refuseOperand = Effect.gen(function* () {
+  const logger = yield* LoggerService;
+  yield* logger.err(TOOLCHAIN_USAGE);
+  yield* logger.settle;
+  return yield* Effect.sync(() => process.exit(2));
+});
+
 export const toolchainCommand = Command.make(
   "toolchain",
   { op, tool, verbose, refresh, dryRun },
   (config) =>
     Effect.gen(function* () {
       const operation = Option.getOrElse(config.op, () => "check");
-      const flags = config.verbose ? ["--verbose"] : [];
       const operand = Option.getOrUndefined(config.tool);
-      const words = operand === undefined ? [] : [operand];
 
       switch (operation) {
         case "check":
-          return yield* engine(["toolchain", "check", ...words, ...flags]);
-        case "ensure": {
-          const t = Option.getOrUndefined(config.tool);
-          if (t === undefined || !MANAGED.includes(t)) {
-            return yield* bail(`toolchain ensure needs a managed tool: ${MANAGED.join(", ")}`);
+          if (operand !== undefined) return yield* refuseOperand;
+          return yield* engine({ command: "toolchain", op: "check", verbose: config.verbose });
+        case "ensure":
+          if (operand === undefined || !isManagedTool(operand)) {
+            return yield* bail(
+              `toolchain ensure needs a managed tool: ${MANAGED_TOOLS.join(", ")}`,
+            );
           }
-          return yield* engine([
-            "toolchain",
-            "ensure",
-            t,
-            ...flags,
-            ...(config.dryRun ? ["--dry-run"] : []),
-          ]);
-        }
+          return yield* engine({
+            command: "toolchain",
+            op: "ensure",
+            tool: operand,
+            verbose: config.verbose,
+            dryRun: config.dryRun,
+          });
         case "outdated":
-          return yield* engine([
-            "toolchain",
-            "outdated",
-            ...words,
-            ...(config.refresh ? ["--refresh"] : []),
-          ]);
+          if (operand !== undefined) return yield* refuseOperand;
+          return yield* engine({ command: "toolchain", op: "outdated", refresh: config.refresh });
         default:
           return yield* bail(
             `Unknown toolchain op '${operation}' (valid: check, ensure, outdated)`,

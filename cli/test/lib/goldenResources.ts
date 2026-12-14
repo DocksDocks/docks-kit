@@ -34,6 +34,11 @@ const HARNESS_TEMP_PREFIXES = [
 const STALE_TEMP_DIR_AGE_MS = 60 * 60 * 1000;
 const OWNER_PID_SUFFIX = ".owner-pid";
 const TEMP_DIRS = new Set<string>();
+const FILES_REMOVED_AT_EXIT = new Set<string>();
+
+export function removeAtExit(file: string): void {
+  FILES_REMOVED_AT_EXIT.add(file);
+}
 
 /**
  * Heal externally killed runs by using recorded owner liveness.
@@ -486,6 +491,13 @@ function removeOwnerMarker(dir: string): Array<string> {
 /** Run the exit sweep and print each folder that stays. */
 function reportTemporaryDirCleanup(): void {
   for (const problem of removeTemporaryDirs()) console.error(problem);
+  for (const file of FILES_REMOVED_AT_EXIT) {
+    try {
+      rmSync(file, { force: true });
+    } catch (error) {
+      console.error(`golden: ${file} cannot be removed: ${errorMessage(error)}`);
+    }
+  }
 }
 
 /**

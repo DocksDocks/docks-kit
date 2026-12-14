@@ -36,7 +36,6 @@ const runCli = (
     env: childEnv({
       HOME: home,
       USERPROFILE: home,
-      DOCKS_KIT_ENGINE: "",
       DOCKS_KIT_HOME: REPO_DIR,
       PATH: `${toolStubs}${delimiter}${process.env["PATH"] ?? ""}`,
       ...environment,

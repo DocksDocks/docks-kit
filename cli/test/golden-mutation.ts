@@ -255,11 +255,9 @@ function channelInvariantProblems(): Array<string> {
     problems.push("  channel: summary block leaked to stderr (sync)");
   }
 
-  // Dry-run under verbose env: the report must stay a complete stdout
+  // Verbose dry-run: the report must stay a complete stdout
   // inspection artifact and no log prefix may ride along on stdout.
-  const drySplit = runEngineSplit(["sync", "--dry-run"], "home-drift", defaultStubs, {
-    env: { DOCKS_KIT_VERBOSE: "1" },
-  });
+  const drySplit = runEngineSplit(["sync", "--dry-run", "--verbose"], "home-drift", defaultStubs);
   if (!drySplit.stdout.includes("[dry-run]")) {
     problems.push("  channel: no [dry-run] lines on stdout (sync --dry-run)");
   }
@@ -332,7 +330,7 @@ function channelInvariantProblems(): Array<string> {
   }
 
   // Verbosity contract: default second run is quiet about the status quo;
-  // --verbose (public flag, short alias, and raw-channel env) brings it back.
+  // --verbose (engine, public flag, and short alias) brings it back.
   // Exact demoted no-op shapes — NOT a loose /already/ match: change lines
   // may legitimately embed count phrasing like "(+1 new, 0 already present)".
   const NOOP_RE = /already in sync|up to date|\bpresent \(|left as-is/;
@@ -341,12 +339,11 @@ function channelInvariantProblems(): Array<string> {
   if (NOOP_RE.test(second.stderr)) {
     problems.push("  verbosity: no-op confirmation leaked into default second-run stderr");
   }
-  const secondVerbose = runEngineSplit(["sync"], "home-fresh", defaultStubs, {
+  const secondVerbose = runEngineSplit(["sync", "--verbose"], "home-fresh", defaultStubs, {
     reuseHome: first.home,
-    env: { DOCKS_KIT_VERBOSE: "1" },
   });
   if (!NOOP_RE.test(secondVerbose.stderr)) {
-    problems.push("  verbosity: DOCKS_KIT_VERBOSE=1 second run shows no no-op confirmations");
+    problems.push("  verbosity: verbose second run shows no no-op confirmations");
   }
   // Public-flag forwarding: each command surface and spelling must reach
   // EngineNative's verbosity gate — a known verbose-only line must land on
