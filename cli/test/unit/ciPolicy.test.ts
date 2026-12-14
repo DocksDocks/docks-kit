@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,6 +18,7 @@ import { type Document, isMap, isSeq, parseDocument, type YAMLSeq } from "yaml";
 import { tempDir } from "../lib/extensions/harness";
 import { gitEnv, git as runGit } from "../lib/gitFixture";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
+import { verifiedVersion } from "../lib/toolchainManifest";
 
 /** The checkout root: the dependencies and the manifest come from here, whatever `CI_WORKFLOWS` names. */
 const checkout = join(import.meta.dirname, "../../..");
@@ -27,6 +29,25 @@ const ci = load("parity.yml");
 const jobs = ci.get("jobs", true);
 const probe = load("probe.yml");
 const gate = ["jobs", "gate"];
+const SETUP_ACTION = "./.github/actions/setup-bun-cache";
+const workflowFiles = readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name));
+
+const stepField = (step: unknown, path: ReadonlyArray<string>): string =>
+  isMap(step) ? String(step.getIn(path) ?? "") : "";
+
+function runBashStep(
+  script: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): SpawnSyncReturns<string> {
+  const step = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, BASH_ENV: undefined, ENV: undefined, ...env },
+  });
+  if (step.error) throw step.error;
+  return step;
+}
 
 function producerIds(): string[] {
   if (!isMap(jobs)) throw new Error("Missing CI jobs");
@@ -163,7 +184,7 @@ describe("on-demand CI", () => {
     expect(load("release-cli.yml").hasIn(["on", "workflow_dispatch", "inputs", "tag"])).toBe(true);
   });
   it("never starts routine CI for a push, open, update or timer", () => {
-    for (const file of readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name))) {
+    for (const file of workflowFiles) {
       const events = load(file).get("on", true);
       if (!isMap(events)) throw new Error(`Unexpected triggers in ${file}`);
       if (file === "release-cli.yml") {
@@ -353,6 +374,239 @@ describe("on-demand CI", () => {
   );
 });
 
+describe("Bun setup action", () => {
+  const action = parseDocument(readFileSync(join(checkout, SETUP_ACTION, "action.yml"), "utf8"));
+  const stepList = action.getIn(["runs", "steps"], true);
+  if (!isSeq(stepList)) throw new Error("Missing the steps of the Bun setup action");
+  const steps = stepList.items;
+  const pin = steps.findIndex((step) => stepField(step, ["id"]) === "pin");
+  const setup = steps.findIndex((step) =>
+    stepField(step, ["uses"]).startsWith("oven-sh/setup-bun@"),
+  );
+  const cache = steps.findIndex((step) => stepField(step, ["uses"]).startsWith("actions/cache@"));
+  const PIN_OUTPUT = "${{ steps.pin.outputs.bun-version }}";
+  const CACHE_DIR = stepField(steps[pin], ["env", "CACHE_DIR"]);
+
+  it("sets up the Bun of SoT/toolchain.json and keys and places its cache by the pin step", () => {
+    expect(pin, "the pin step runs first").toBe(0);
+    expect(setup, "setup-bun runs after the pin step").toBeGreaterThan(pin);
+    expect(cache, "the cache restore runs after setup-bun").toBeGreaterThan(setup);
+    expect(stepField(steps[setup], ["with", "bun-version"])).toBe(PIN_OUTPUT);
+    expect(stepField(steps[cache], ["with", "key"])).toBe(
+      `\${{ runner.os }}-bun-${PIN_OUTPUT}-\${{ hashFiles('bun.lock') }}`,
+    );
+    expect(stepField(steps[cache], ["with", "restore-keys"]).trim()).toBe(
+      `\${{ runner.os }}-bun-${PIN_OUTPUT}-`,
+    );
+    expect(stepField(steps[cache], ["with", "path"])).toBe("${{ steps.pin.outputs.cache-dir }}");
+    expect(String(action.getIn(["outputs", "bun-version", "value"]))).toBe(PIN_OUTPUT);
+    expect(CACHE_DIR).toBe("${{ runner.temp }}/bun-install-cache");
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    {
+      label: "writes the verified pin of the checkout and the cache folder",
+      manifest: undefined,
+      version: verifiedVersion("bun"),
+      error: undefined,
+    },
+    {
+      label: "writes the verified pin, not the floor",
+      manifest: { tools: { bun: { floor: "1.0.0", verified: "9.8.7" } } },
+      version: "9.8.7",
+      error: undefined,
+    },
+    {
+      label: "refuses a manifest without a verified Bun version",
+      manifest: { tools: { bun: { floor: "1.0.0" } } },
+      version: undefined,
+      error: "::error::SoT/toolchain.json has no verified Bun version: 'null'",
+    },
+    {
+      label: "refuses a verified Bun version that is not an exact release",
+      manifest: { tools: { bun: { verified: "latest" } } },
+      version: undefined,
+      error: "::error::SoT/toolchain.json has no verified Bun version: 'latest'",
+    },
+  ])("pin step $label", ({ manifest, version, error }) => {
+    const dir = tempDir("ci-bun-pin-");
+    mkdirSync(join(dir, "SoT"));
+    const toolchain = join(dir, "SoT", "toolchain.json");
+    if (manifest === undefined) {
+      writeFileSync(toolchain, readFileSync(join(checkout, "SoT", "toolchain.json")));
+    } else {
+      writeFileSync(toolchain, JSON.stringify(manifest));
+    }
+    const runnerTemp = join(dir, "runner-temp");
+    const outputs = join(dir, "github-output");
+    const envFile = join(dir, "github-env");
+    writeFileSync(outputs, "");
+    writeFileSync(envFile, "");
+    const cacheDir = CACHE_DIR.replace("${{ runner.temp }}", runnerTemp);
+    const step = runBashStep(stepField(steps[pin], ["run"]), dir, {
+      CACHE_DIR: cacheDir,
+      GITHUB_OUTPUT: outputs,
+      GITHUB_ENV: envFile,
+    });
+    if (error === undefined) {
+      expect(step.status, step.stdout + step.stderr).toBe(0);
+      expect(readFileSync(outputs, "utf8")).toBe(
+        `bun-version=${version ?? ""}\ncache-dir=${cacheDir}\n`,
+      );
+      expect(readFileSync(envFile, "utf8")).toBe(`BUN_INSTALL_CACHE_DIR=${cacheDir}\n`);
+    } else {
+      expect(step.status).toBe(1);
+      expect(step.stdout).toContain(error);
+      expect(readFileSync(outputs, "utf8") + readFileSync(envFile, "utf8")).toBe("");
+    }
+  });
+
+  it("installs the locked dependencies as its last step, after the cache restore", () => {
+    const install = steps.length - 1;
+    expect(install).toBeGreaterThan(cache);
+    expect(stepField(steps[install], ["run"])).toBe("bun install --frozen-lockfile");
+    expect(stepField(steps[install], ["shell"])).toBe("bash");
+    expect(stepField(steps[install], ["if"])).toBe("");
+    expect(stepField(steps[install], ["env"])).toBe("");
+  });
+
+  const workflowJobs = workflowFiles.flatMap((file) => {
+    const fileJobs = load(file).get("jobs", true);
+    if (!isMap(fileJobs)) throw new Error(`Missing jobs in ${file}`);
+    return fileJobs.items.map(({ key, value }) => {
+      const jobSteps = isMap(value) ? value.get("steps", true) : undefined;
+      return {
+        file,
+        job: String(key),
+        env: isMap(value) ? String(value.getIn(["env", "BUN_INSTALL_CACHE_DIR"]) ?? "") : "",
+        steps: isSeq(jobSteps) ? jobSteps.items : [],
+      };
+    });
+  });
+
+  it("leaves the root install and its cache folder to the action in every workflow job", () => {
+    const faults = workflowJobs.flatMap(({ file, job, env, steps: jobSteps }) => [
+      ...(env === CACHE_DIR ? [`${file} ${job} sets the root cache folder in its env`] : []),
+      ...jobSteps.flatMap((step, index) => [
+        ...(/^\s*bun install --frozen-lockfile\s*$/m.test(stepField(step, ["run"]))
+          ? [`${file} ${job} step ${String(index)} runs the root install`]
+          : []),
+        ...(stepField(step, ["env", "BUN_INSTALL_CACHE_DIR"]) === CACHE_DIR
+          ? [`${file} ${job} step ${String(index)} sets the root cache folder`]
+          : []),
+      ]),
+    ]);
+    expect(faults, "the Bun setup action owns the root install and its cache folder").toEqual([]);
+  });
+
+  const RUNS_BUN = /\bbun\b(?![-./])/;
+
+  it("sets up Bun once, after a full checkout and before the first step that runs bun, in each job that runs bun", () => {
+    const bunJobs = workflowJobs.filter(({ steps: jobSteps }) =>
+      jobSteps.some((step) => RUNS_BUN.test(stepField(step, ["run"]))),
+    );
+    expect(bunJobs.length).toBeGreaterThan(0);
+    const faults = bunJobs.flatMap(({ file, job, steps: jobSteps }) => {
+      const name = `${file} ${job}`;
+      const uses = jobSteps.map((step) => stepField(step, ["uses"]));
+      const firstBun = jobSteps.findIndex((step) => RUNS_BUN.test(stepField(step, ["run"])));
+      const setupSteps = uses.flatMap((ref, index) => (ref === SETUP_ACTION ? [index] : []));
+      const setupStep = setupSteps[0] ?? -1;
+      const checkoutStep = uses.findIndex((ref) => ref.startsWith("actions/checkout@"));
+      if (setupSteps.length !== 1) {
+        return [
+          `${name} runs bun in step ${String(firstBun)} but uses the Bun setup action ${String(setupSteps.length)} times, not once`,
+        ];
+      }
+      return [
+        ...(setupStep > firstBun
+          ? [
+              `${name} runs bun in step ${String(firstBun)} before the Bun setup in step ${String(setupStep)}`,
+            ]
+          : []),
+        ...(checkoutStep === -1 || checkoutStep > setupStep
+          ? [`${name} has no checkout before the Bun setup`]
+          : []),
+        ...(stepField(jobSteps[checkoutStep], ["with", "sparse-checkout"]) === ""
+          ? []
+          : [`${name} checks out sparsely before the Bun setup`]),
+      ];
+    });
+    expect(faults).toEqual([]);
+  });
+});
+
+describe("golden prove-red steps", () => {
+  const PROVE_RED = "cli/scripts/prove-red.sh";
+
+  it.each([
+    ["golden-dryrun", "golden:dryrun"],
+    ["golden-mutation", "golden:mutation"],
+  ])("runs the shared prove-red script in the %s job", (job, script) => {
+    const steps = ci.getIn(["jobs", job, "steps"], true);
+    if (!isSeq(steps)) throw new Error(`Missing ${job} steps`);
+    const proofs = steps.items.filter((step) => /prove-red/.test(stepField(step, ["run"])));
+    expect(proofs.map((step) => stepField(step, ["run"]))).toEqual([`bash ${PROVE_RED} ${script}`]);
+    expect(stepField(proofs[0], ["if"])).toBe("");
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    {
+      label: "passes when the suite exits 1 with its proof line",
+      status: 1,
+      line: "prove-red OK: golden-dryrun compared 2 case(s) and detected 2 planted comparator mismatch(es); intentionally exiting 1",
+      error: undefined,
+    },
+    {
+      label: "fails when the suite exits 0",
+      status: 0,
+      line: "prove-red OK: golden-dryrun compared 2 case(s)",
+      error: "::error::prove-red unexpectedly exited 0",
+    },
+    {
+      label: "fails when the suite fails without its proof line",
+      status: 1,
+      line: "prove-red FAILED: golden-dryrun compared 2 case(s) and detected 0 comparator mismatch(es)",
+      error: "::error::prove-red failed without proving the planted mismatch",
+    },
+    {
+      label: "fails on the proof line of another suite",
+      status: 1,
+      line: "prove-red OK: golden-mutation compared 2 case(s)",
+      error: "::error::prove-red failed without proving the planted mismatch",
+    },
+  ])("prove-red script $label", ({ status, line, error }) => {
+    const dir = tempDir("ci-prove-red-");
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const script = join(dir, "with space", "prove-red.sh");
+    mkdirSync(join(dir, "with space"));
+    copyFileSync(join(checkout, PROVE_RED), script);
+    const calls = join(dir, "bun-calls");
+    writeFileSync(
+      join(bin, "bun"),
+      '#!/bin/sh\nprintf "%s\\n" "$*" > "$BUN_CALLS"\necho "$FAKE_LINE" >&2\nexit "$FAKE_STATUS"\n',
+      { mode: 0o755 },
+    );
+    const step = runBashStep('bash "$PROVE_RED_SCRIPT" golden:dryrun', dir, {
+      PROVE_RED_SCRIPT: script,
+      PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+      BUN_CALLS: calls,
+      FAKE_LINE: line,
+      FAKE_STATUS: String(status),
+    });
+    expect(readFileSync(calls, "utf8")).toBe("run golden:dryrun --prove-red\n");
+    expect(step.stdout).toContain(line);
+    if (error === undefined) {
+      expect(step.status, step.stdout).toBe(0);
+      expect(step.stdout).not.toContain("::error::");
+    } else {
+      expect(step.status).toBe(1);
+      expect(step.stdout).toContain(error);
+    }
+  });
+});
+
 describe("SDK check cache", () => {
   /**
    * The reviewed `test:ci` script. `check:sdk` runs in the `--parallel` list after `check:generated`,
@@ -385,7 +639,12 @@ describe("SDK check cache", () => {
       : `check:sdk is ${JSON.stringify(script)}, not the reviewed ${JSON.stringify(CANONICAL_CHECK_SDK)}`;
 
   /** The `${{ ... }}` expressions of an SDK check cache key, in order: the lockfile hash is the only file input. */
-  const SDK_KEY_EXPRESSIONS = ["runner.os", "hashFiles('cli/sdk-check/bun.lock')"];
+  const SDK_KEY_EXPRESSIONS = [
+    "runner.os",
+    "steps.bun.outputs.bun-version",
+    "hashFiles('cli/sdk-check/bun.lock')",
+  ];
+  const SDK_LOCK_HASH = "${{ hashFiles('cli/sdk-check/bun.lock') }}";
   const EXPRESSION = /\$\{\{(.*?)\}\}/g;
 
   /**
@@ -430,12 +689,7 @@ describe("SDK check cache", () => {
     {
       job: "build",
       step: "Prove the release build inputs are the tag's content",
-      sha256: "8fab0d563a4733436d88872185a3d0b03639f2f704b2d562c61e06cf6aefaf18",
-    },
-    {
-      job: "build",
-      step: "Install dependencies",
-      sha256: "ed6ae2ba19763eb56c4691c7113c556bc1dc78a2b5868187f418bcb53ecd3ffd",
+      sha256: "582fda816d1d131ead9e710210e3f9cd04bcb6d20c514d44a2e944ad040a3597",
     },
     {
       job: "build",
@@ -584,8 +838,12 @@ describe("SDK check cache", () => {
         action.startsWith("actions/cache@") && cacheKeyProblem(keys[index] ?? "") === undefined,
     );
     return {
+      ids: field(["id"]),
+      uses,
       runs: field(["run"]),
       paths: field(["with", "path"]),
+      keys,
+      restoreKeys: field(["with", "restore-keys"]),
       cacheDirs: field(["env", "BUN_INSTALL_CACHE_DIR"]),
       conditions: field(["if"]),
       sdkCache,
@@ -646,23 +904,40 @@ describe("SDK check cache", () => {
   it.each([
     {
       label: "of main passes",
-      key: "${{ runner.os }}-sdk-${{ hashFiles('cli/sdk-check/bun.lock') }}",
+      key: "${{ runner.os }}-bun-${{ steps.bun.outputs.bun-version }}-sdk-${{ hashFiles('cli/sdk-check/bun.lock') }}",
       expressions: undefined,
     },
     {
       label: "behind false && fails",
-      key: "${{ runner.os }}-sdk-${{ false && hashFiles('cli/sdk-check/bun.lock') }}",
-      expressions: ["runner.os", "false && hashFiles('cli/sdk-check/bun.lock')"],
+      key: "${{ runner.os }}-bun-${{ steps.bun.outputs.bun-version }}-sdk-${{ false && hashFiles('cli/sdk-check/bun.lock') }}",
+      expressions: [
+        "runner.os",
+        "steps.bun.outputs.bun-version",
+        "false && hashFiles('cli/sdk-check/bun.lock')",
+      ],
     },
     {
       label: "in a quoted string fails",
-      key: "${{ runner.os }}-sdk-${{ 'hashFiles(cli/sdk-check/bun.lock)' }}",
-      expressions: ["runner.os", "'hashFiles(cli/sdk-check/bun.lock)'"],
+      key: "${{ runner.os }}-bun-${{ steps.bun.outputs.bun-version }}-sdk-${{ 'hashFiles(cli/sdk-check/bun.lock)' }}",
+      expressions: [
+        "runner.os",
+        "steps.bun.outputs.bun-version",
+        "'hashFiles(cli/sdk-check/bun.lock)'",
+      ],
     },
     {
       label: "with a second lockfile fails",
-      key: "${{ runner.os }}-sdk-${{ hashFiles('cli/sdk-check/bun.lock', 'bun.lock') }}",
-      expressions: ["runner.os", "hashFiles('cli/sdk-check/bun.lock', 'bun.lock')"],
+      key: "${{ runner.os }}-bun-${{ steps.bun.outputs.bun-version }}-sdk-${{ hashFiles('cli/sdk-check/bun.lock', 'bun.lock') }}",
+      expressions: [
+        "runner.os",
+        "steps.bun.outputs.bun-version",
+        "hashFiles('cli/sdk-check/bun.lock', 'bun.lock')",
+      ],
+    },
+    {
+      label: "with a literal Bun version fails",
+      key: "${{ runner.os }}-bun-1.4.5-sdk-${{ hashFiles('cli/sdk-check/bun.lock') }}",
+      expressions: ["runner.os", "hashFiles('cli/sdk-check/bun.lock')"],
     },
   ])("cache key $label", ({ key, expressions }) => {
     expect(cacheKeyProblem(key)).toBe(
@@ -726,8 +1001,24 @@ describe("SDK check cache", () => {
   ])(
     "restores a cache keyed by cli/sdk-check/bun.lock before the SDK install in %s %s",
     (file, job, consumer) => {
-      const { runs, paths, cacheDirs, sdkCache: restore } = stepFields(file, job);
+      const {
+        ids,
+        uses,
+        runs,
+        paths,
+        keys,
+        restoreKeys,
+        cacheDirs,
+        sdkCache: restore,
+      } = stepFields(file, job);
       expect(restore, "no cache step keyed by cli/sdk-check/bun.lock").toBeGreaterThanOrEqual(0);
+      const setup = ids.indexOf("bun");
+      expect(uses[setup], "the step with id bun must be the Bun setup action").toBe(SETUP_ACTION);
+      expect(setup, "the Bun setup must run before the SDK cache").toBeLessThan(restore);
+      expect(
+        restoreKeys[restore]?.trim(),
+        "the restore key must be the cache key without the lockfile hash",
+      ).toBe(keys[restore]?.replace(SDK_LOCK_HASH, ""));
       const install = runs.findIndex((run) => consumer.test(run));
       expect(install, "no step installs the check package after the cache").toBeGreaterThan(
         restore,
@@ -1007,6 +1298,10 @@ describe("docks-kit-omp release", () => {
       label: "refuses a docks-kit-omp pack script that differs from the tag",
       changed: "cli/scripts/pack-plugin.ts",
     },
+    {
+      label: "refuses a Bun pin of SoT/toolchain.json that differs from the tag",
+      changed: "SoT/toolchain.json",
+    },
   ])("build inputs proof $label", ({ changed }) => {
     const proof = jobSteps("build").find(
       ({ name }) => name === "Prove the release build inputs are the tag's content",
@@ -1014,7 +1309,11 @@ describe("docks-kit-omp release", () => {
     if (proof === undefined) throw new Error("Missing the release build inputs proof");
     const dir = tempDir("ci-plugin-inputs-");
     const tag = `cli-v${VERSION}`;
-    const files = ["SoT/.omp/plugin/skills/demo/SKILL.md", "cli/scripts/pack-plugin.ts"];
+    const files = [
+      "SoT/.omp/plugin/skills/demo/SKILL.md",
+      "cli/scripts/pack-plugin.ts",
+      "SoT/toolchain.json",
+    ];
     for (const file of files) {
       mkdirSync(join(dir, file, ".."), { recursive: true });
       writeFileSync(join(dir, file), "tagged\n");

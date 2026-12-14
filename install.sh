@@ -41,6 +41,7 @@ path_has_entry() {
 # Stop before any download: the package installs on every host, but the
 # engine refuses a host outside the matrix at the first sync.
 HOST="$(uname -s)-$(uname -m)"
+# BEGIN GENERATED HOSTS
 case "$HOST" in
   Linux-x86_64|Linux-aarch64|Darwin-arm64) ;;
   *)
@@ -48,6 +49,7 @@ case "$HOST" in
     exit 1
     ;;
 esac
+# END GENERATED HOSTS
 
 if ! BUN="$(find_bun)"; then
   command -v curl >/dev/null 2>&1 || { err "curl is required to bootstrap Bun. Install Bun manually: https://bun.sh"; exit 1; }

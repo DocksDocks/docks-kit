@@ -1,14 +1,36 @@
 name: Setup pinned Bun and cache
-description: Install the kit-verified Bun runtime and restore its package cache.
+description: Install the kit-verified Bun runtime of SoT/toolchain.json, restore its package cache, and install the locked dependencies.
+outputs:
+  bun-version:
+    description: The verified Bun version of SoT/toolchain.json.
+    value: ${{ steps.pin.outputs.bun-version }}
 runs:
   using: composite
   steps:
+    # GITHUB_ENV gives the cache folder to every later step of the job; a
+    # step env (the SDK check cache) still overrides it for that step.
+    - id: pin
+      shell: bash
+      env:
+        CACHE_DIR: ${{ runner.temp }}/bun-install-cache
+      run: |
+        version="$(jq -j .tools.bun.verified SoT/toolchain.json)"
+        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::SoT/toolchain.json has no verified Bun version: '$version'"
+          exit 1
+        fi
+        printf 'bun-version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+        printf 'cache-dir=%s\n' "$CACHE_DIR" >> "$GITHUB_OUTPUT"
+        printf 'BUN_INSTALL_CACHE_DIR=%s\n' "$CACHE_DIR" >> "$GITHUB_ENV"
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with:
-        bun-version: 1.4.5
+        bun-version: ${{ steps.pin.outputs.bun-version }}
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ runner.temp }}/bun-install-cache
-        key: ${{ runner.os }}-bun-1.4.5-${{ hashFiles('bun.lock') }}
+        path: ${{ steps.pin.outputs.cache-dir }}
+        key: ${{ runner.os }}-bun-${{ steps.pin.outputs.bun-version }}-${{ hashFiles('bun.lock') }}
         restore-keys: |
-          ${{ runner.os }}-bun-1.4.5-
+          ${{ runner.os }}-bun-${{ steps.pin.outputs.bun-version }}-
+    - name: Install dependencies
+      shell: bash
+      run: bun install --frozen-lockfile

@@ -23,6 +23,7 @@ $ProcessorArchitecture = if (-not [string]::IsNullOrWhiteSpace($env:PROCESSOR_AR
 if ([string]::IsNullOrWhiteSpace($ProcessorArchitecture)) {
   $ProcessorArchitecture = '<unknown>'
 }
+# BEGIN GENERATED HOSTS
 switch ($ProcessorArchitecture) {
   'AMD64' { }
   default {
@@ -31,6 +32,7 @@ switch ($ProcessorArchitecture) {
     exit 1
   }
 }
+# END GENERATED HOSTS
 
 function Find-Bun {
   $Command = Get-Command bun -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1

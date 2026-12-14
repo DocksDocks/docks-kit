@@ -1,0 +1,30 @@
+[
+  {
+    "id": "linux-x64",
+    "platform": "linux",
+    "arch": "x64",
+    "unameKeys": ["Linux-x86_64"],
+    "processorArchitectures": []
+  },
+  {
+    "id": "linux-arm64",
+    "platform": "linux",
+    "arch": "arm64",
+    "unameKeys": ["Linux-aarch64"],
+    "processorArchitectures": []
+  },
+  {
+    "id": "darwin-arm64",
+    "platform": "darwin",
+    "arch": "arm64",
+    "unameKeys": ["Darwin-arm64"],
+    "processorArchitectures": []
+  },
+  {
+    "id": "windows-x64",
+    "platform": "windows",
+    "arch": "x64",
+    "unameKeys": [],
+    "processorArchitectures": ["AMD64"]
+  }
+]

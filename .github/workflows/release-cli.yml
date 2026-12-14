@@ -82,7 +82,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # A dispatch builds the release from the branch, so the lockfile, the
-      # build and proof scripts, the pinned Bun setup, and the SDK check
+      # build and proof scripts, the pinned Bun setup and the Bun pin of
+      # SoT/toolchain.json that it reads, and the SDK check
       # (cli/sdk-check and cli/scripts/sdk-check.ts, which test:ci runs) must
       # match the tag before the job installs or builds anything. A tag push
       # checks out the tag, so only the tree can drift there.
@@ -100,6 +101,7 @@ jobs:
             cli/scripts/release-build.sh
             cli/scripts/tarball-proof.sh
             .github/actions/setup-bun-cache/action.yml
+            SoT/toolchain.json
             cli/sdk-check
             cli/scripts/sdk-check.ts
             cli/scripts/pack-plugin.ts
@@ -119,16 +121,11 @@ jobs:
             exit 1
           fi
 
-      - uses: ./.github/actions/setup-bun-cache
-
-      - name: Install dependencies
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
-        run: bun install --frozen-lockfile
+      - id: bun
+        uses: ./.github/actions/setup-bun-cache
 
       - name: Validate release version
         env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
           RELEASE_VERSION: ${{ needs.resolve.outputs.release_version }}
         run: |
           package_version="$(bun -p 'require("./package.json").version')"
@@ -146,9 +143,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/bun-sdk-check-cache
-          key: ${{ runner.os }}-bun-1.4.5-sdk-check-${{ hashFiles('cli/sdk-check/bun.lock') }}
+          key: ${{ runner.os }}-bun-${{ steps.bun.outputs.bun-version }}-sdk-check-${{ hashFiles('cli/sdk-check/bun.lock') }}
           restore-keys: |
-            ${{ runner.os }}-bun-1.4.5-sdk-check-
+            ${{ runner.os }}-bun-${{ steps.bun.outputs.bun-version }}-sdk-check-
 
       - name: Install the SDK check package
         env:
@@ -161,21 +158,17 @@ jobs:
           bun install --frozen-lockfile --cwd cli/sdk-check
 
       - name: Full test gate
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: bun run test:ci
 
       # Packs the tarball (its prepack builds the bundle and its map), then
       # fails unless cli/dist holds exactly those files.
       - name: Build, pack, and check the release files
         env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
           RELEASE_VERSION: ${{ needs.resolve.outputs.release_version }}
         run: bash cli/scripts/release-build.sh "$RELEASE_VERSION"
 
       - name: Prove the packed tarball is the tag's content
         env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
           RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
           RELEASE_VERSION: ${{ needs.resolve.outputs.release_version }}
         run: |
@@ -193,7 +186,6 @@ jobs:
 
       - name: Build the plugin tarball
         env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
           RELEASE_VERSION: ${{ needs.resolve.outputs.release_version }}
         run: bun cli/scripts/pack-plugin.ts cli/dist/plugin "$RELEASE_VERSION"
 
@@ -221,8 +213,6 @@ jobs:
       # `github-release` and `npm-publish` declare `needs: build`, so a failure
       # here stops both.
       - name: Clean-room package install smoke
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-install-cache
         run: bun run smoke:package cli/dist/docks-kit-${{ needs.resolve.outputs.release_version }}.tgz cli/dist/docks-kit.js.map
 
   github-release:
