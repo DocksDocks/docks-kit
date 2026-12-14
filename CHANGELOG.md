@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
+
 ### Added
 
 - The `self-improvement` skill. At the end of work that had a confirmed review finding, a gate that failed after "done",
