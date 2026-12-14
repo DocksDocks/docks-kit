@@ -220,7 +220,7 @@ Each command must exit 0. A failed check means that you fix the code. It never m
 
 | Gotcha | What to do |
 |---|---|
-| `bun check` ignores `compilerOptions.plugins`, so it reports no Effect diagnostics. When `package.json` has a `check` script, `bun check` runs that script, not the type checker (`bun fmt` and a `fmt` script act the same way) | Use `bun check --no-script` only for fast plain type feedback, outside the gate. Keep the Effect gate (`effect-tsgo tsc` by default) |
+| `bun check` reports no Effect diagnostics. Its other limits are in [`js-toolchain.md` of the `ci-speed` skill](../ci-speed/references/js-toolchain.md) | Use `bun check --no-script` only for fast plain type feedback, outside the gate. Keep the Effect gate (`effect-tsgo tsc` by default) |
 | `effect-tsgo patch` rewrites files in `node_modules`. With a shared pnpm store, it changes the compiler for every project that links it | Use the `effect-tsgo` commands in scripts and CI |
 | Each tsgo version supports only the TypeScript versions in its README table. Without a version selector, `effect-tsgo tsc` silently falls back to its latest supported build when the installed TypeScript is not listed | Pin both packages exactly to one supported pair, and confirm the pair with the [support table check](references/lint-setup.md#support-table-check). Do not use `tsc@latest`, `tsc@beta`, or `tsc@next` in a gate |
 | Effect unstable modules (`http`, `sql`, `cli`, `ai`, and others) can break in minor releases | Pin exact versions of every Effect library package |

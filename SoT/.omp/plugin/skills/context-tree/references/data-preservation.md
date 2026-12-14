@@ -26,7 +26,7 @@ Render at the approval gate — alongside the node list — a row for EVERY sect
 ```text
 | Section (root heading) | Gate class   | Destination                    | Reason                                  |
 |------------------------|--------------|--------------------------------|-----------------------------------------|
-| ## Authoring skills    | judgment     | plugins/docks/skills/AGENTS.md | folder-local authoring rules            |
+| ## Authoring skills    | judgment     | skills/AGENTS.md               | folder-local authoring rules            |
 | ## CI triggers         | judgment     | .github/AGENTS.md              | CI config change axis                   |
 | ## Repository purpose  | judgment     | KEEP in root                   | cross-cutting; not folder-local         |
 | ## Skill frontmatter   | enforceable  | CHECK: skill validator         | the validator prints the rule and fix   |

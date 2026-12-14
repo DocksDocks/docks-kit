@@ -18,7 +18,14 @@ import {
 import { metadataUpstream } from "../../src/skills/rubric.ts";
 import config from "./config.json" with { type: "json" };
 import { type MarkdownScan, markdownScans } from "./markdownScan.ts";
-import { findSkillByName, findSkillFiles, skillCandidateDirs, skillsDir } from "./pluginTree.ts";
+import {
+  findSkillByName,
+  findSkillFiles,
+  pluginDir,
+  skillCandidateDirs,
+  skillsDir,
+} from "./pluginTree.ts";
+import { markdownFiles } from "./references.ts";
 
 export interface ScoreResult {
   readonly rows: ReadonlyArray<ScoreRow>;
@@ -186,6 +193,37 @@ export function checkReportSection(
       );
     }
   });
+  return failures;
+}
+
+interface SharedText {
+  readonly name: string;
+  readonly text: string;
+  readonly variant: string;
+}
+
+const WHITESPACE_RUN = /\s+/g;
+
+export function checkSharedTexts(
+  repoRoot: string,
+  texts: ReadonlyArray<SharedText> = config.sharedTexts,
+): Array<string> {
+  const failures: Array<string> = [];
+  const shared = texts.map((entry) => ({
+    ...entry,
+    canonical: entry.text.replace(WHITESPACE_RUN, " "),
+    variant: new RegExp(entry.variant, "i"),
+  }));
+  for (const file of markdownFiles(pluginDir(repoRoot), new Set()).sort()) {
+    const text = readFileSync(file, "utf8").replace(WHITESPACE_RUN, " ");
+    for (const { name, canonical, variant } of shared) {
+      if (variant.test(text.split(canonical).join(" "))) {
+        failures.push(
+          `${shown(repoRoot, file)}: states the ${name} in its own words; write the ${name} text of config.json sharedTexts verbatim`,
+        );
+      }
+    }
+  }
   return failures;
 }
 

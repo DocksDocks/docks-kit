@@ -14,7 +14,7 @@ A split/migration *adds* scaffolding (new headings, `@AGENTS.md` imports, siblin
 2. **Account for every section.** Each source section must end up in some destination, or be **explicitly marked DROP** by the user at the gate. No silent omission.
 3. **Route MIXED content paragraph-by-paragraph.** When a section is part-keep/part-move, split on blank lines and route each paragraph; default the unclassified remainder to **STAY** in the source.
 4. **Show the plan, not just the targets.** The approval gate renders a `Section | Destination | Reason` table — never just a folder/file list. The user cannot catch a lost section they never see.
-5. **Blocking approval gate.** The pause is a call to the omp `ask` tool; the agent writes nothing until the user answers. If `ask` is not available (a headless subagent or a print-mode run), the fallback is to *end the turn* (Template B).
+5. **Blocking approval gate.** The pause is a call to the omp `ask` tool; the agent writes nothing until the user answers. Copy the approval rule of Template B verbatim: the kit content check holds every copy equal.
 6. **Two-phase write for relocations.** Write the new destinations first and verify they parse; prune the source **only after** a second confirmation. A halt mid-way then leaves *duplicated* (recoverable) content, never *lost* content.
 7. **Copy verbatim when relocating.** Reformatting (heading level, list markers) is fine; **rewording is not**. Relocation must be content-preserving, not a paraphrase.
 8. **Back up before destructive writes.** Copy each file that the run changes to a folder outside the repository, with relative paths kept. Never use `git stash` as a backup: it reverts the working tree.
@@ -43,14 +43,16 @@ Place near the top so the agent reads it before any step. Write it as a literal 
 <constraint>
 **Approval gate — blocking, not a soft pause.** At the "propose" step: print the
 Section→Destination table, then ask for approval with the omp `ask` tool. Send
-one form per call, with every open question in that form. An error, a cancel,
-or a timeout result is not approval: write nothing and end the turn. If `ask`
-is not available or returns an error (for example, in a headless subagent or a
-print-mode run), print the question as your FINAL message and end the turn; do
-not invent a tool call.
-Do NOT call `write`, `edit`, `git mv`, or a writing `bash` command until the
-user answers. Silence is not consent; ambiguous answers → re-show the table and
-ask again.
+one form per call, with every open question in that form. Do NOT call `write`,
+`edit`, `git mv`, or a writing `bash` command until the user answers. An error,
+cancel, timeout, empty, or default result of `ask` is not approval, and silence
+is not consent: do not take the step, put the proposal and the open questions in
+your final message, and end the turn. An ambiguous answer is not approval: show
+the proposal again and ask again. When `ask` is not available (for example, in a
+headless subagent or a print-mode run), do the same as after an error. Do not
+ask in plain reply text when `ask` is available. Do not invent a tool call. An
+approval covers only the action that the user approved. Here the proposal is the
+Section→Destination table.
 </constraint>
 ```
 

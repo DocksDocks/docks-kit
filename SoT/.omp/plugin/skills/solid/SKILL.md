@@ -98,7 +98,7 @@ Split the map by domain when it grows further: `DASHBOARD_FORMATTERS` + `WORKFLO
 
 "Subtypes must be substitutable for the base contract." In function-first code this maps to **discriminated unions** over runtime type checks: a shared `kind` tag carries which variant of a sum type a value is, and the compiler enforces exhaustiveness in every consumer.
 
-**Indicators:** the same field carries different semantics depending on another field's value; optional fields that are "required in some configurations" (documented in comments, not types); `?.` chains gating behavior at runtime instead of types narrowing it at compile time.
+**Indicators:** the same field carries different semantics depending on another field's value; optional fields that are "required in some configurations" (documented in comments, not types); `?.` chains or `instanceof` checks gating behavior at runtime instead of types narrowing it at compile time; a subclass that throws on an inherited method or breaks the parent contract (`Square extends Rectangle` overrides `setWidth` to also set the height).
 
 Per-language idioms: TS discriminated unions, Rust `enum` + pattern matching, Python dataclass tagged unions / `match` statement, Go interface-as-sum-type + type switch. Deep examples in the per-language references.
 
@@ -108,7 +108,7 @@ Per-language idioms: TS discriminated unions, Rust `enum` + pattern matching, Py
 
 Split the interface along the **caller boundary**: read-only callers get a read interface; admin operations live behind an admin interface. A request handler that only reads doesn't need to mock 8 admin methods to be tested.
 
-**Indicators:** interface has 10+ methods; some methods are "only relevant in mode X" (documented in comments, not types); tests need stub placeholders for methods the unit under test never calls.
+**Indicators:** interface has 10+ methods; some methods are "only relevant in mode X" (documented in comments, not types); an implementation throws "not supported" (`UserRepo` throws on `archive`, `restore`, and `purge` of a 14-method `IRepo`); a component has more than 10 optional props for mixed modes; tests need stub placeholders for methods the unit under test never calls.
 
 ## D — Dependency Inversion
 
@@ -116,7 +116,7 @@ Split the interface along the **caller boundary**: read-only callers get a read 
 
 In codebases without a DI container, **function arguments are the abstraction**. A `checkout(amount, charge)` function takes the charge fn — tests pass a stub, prod passes the SDK adapter.
 
-**Indicators:** a business-logic file imports a concrete SDK directly (`new StripeClient`, `new PrismaClient`, `redis.createClient`); "we can't run this in tests without a real database / API"; "we can't swap providers without rewriting half the codebase."
+**Indicators:** a business-logic file imports a concrete implementation, an SDK, or a singleton directly, not an abstraction (`new StripeClient`, `new PrismaClient`, `redis.createClient`); "we can't run this in tests without a real database / API"; "we can't swap providers without rewriting half the codebase."
 
 ## Before a new abstraction
 
@@ -127,7 +127,6 @@ In codebases without a DI container, **function arguments are the abstraction**.
 
 - Companion skill: `react-component-patterns` for React component composition patterns (compound, polymorphic, headless, slots), which are distinct from SOLID's structural concerns
 - Companion skill: `type-safety-discipline` for discriminated-union ergonomics referenced in the L section
-- Maintenance: the `refactor` skill's `references/solid-analyzer.md` copies this per-principle rubric. Change both together.
 - `references/depth-and-seams.md` adapts Matt Pocock's `codebase-design` skill (MIT); see `THIRD_PARTY_NOTICES`.
 
 ## Report a problem with this skill

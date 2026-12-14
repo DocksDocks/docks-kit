@@ -1,6 +1,6 @@
 ---
 name: fix-workflow
-description: Use when fixing a specific bug, security finding, performance regression, dependency vulnerability, or dead-code report — given either a path to scan, a bug description, or a list of findings (e.g. from the security skill or code-review). Produces a tiered fix plan with blast-radius analysis, test strategy, and revert triggers per change. Not for full security audits (use the security skill). Not for refactoring-driven cleanup (use the refactor skill).
+description: Use when fixing a specific bug, security finding, performance regression, or dead-code report — given either a path to scan, a bug description, or a list of findings (e.g. from the security skill or code-review). Produces a tiered fix plan with blast-radius analysis, test strategy, and revert triggers per change. Not for full security audits (use security), dependency audits, CVE advisories, or package upgrades (use dep-vuln-workflow), or refactoring-driven cleanup (use refactor).
 metadata:
   updated: "2026-12-14"
 ---
@@ -26,13 +26,13 @@ Tier fixes by blast radius. Tier 1 = local change, single file, has a test (low 
 ## When to Use
 
 - A bug is reported: the user describes a failure, and you find and fix the root cause
-- A security finding (from the `security` skill, the `code-review` skill, or a dependency advisory) needs a fix
-- A dependency audit (`bun audit` / `pnpm audit` / `npm audit` / `pip-audit`) returns vulnerable packages
+- A security finding (from the `security` skill or the `code-review` skill) needs a fix, including the vulnerable code path behind an advisory
 - A linter or type-checker reports issues across a path, and the user wants them resolved
 - A dead-code report (`knip` / `depcheck` / `ts-prune` / `vulture`) needs cleanup
 
 NOT for:
 - Full adversarial security audits: use the `security` skill
+- Dependency audits, CVE / GHSA advisories, and package upgrades: use the `dep-vuln-workflow` skill
 - Architectural refactors with per-principle SOLID analysis: use the `refactor` skill
 - New features (use `tests` for test-first, or write the code)
 
@@ -43,7 +43,7 @@ The six-step procedure below applies to every fix. For test strategies, revert t
 | Finding type | Reference file |
 |---|---|
 | Building / iterating / debugging the loop itself (Step 0 + Step 2) | `references/feedback-loops.md` |
-| CVE / GHSA / dependency vulnerability / security audit finding | `references/security-fix-templates.md` |
+| Security audit finding, or the code path behind an advisory | `references/security-fix-templates.md` |
 | Performance regression / slow query / N+1 / render cascade | `references/perf-fix-templates.md` |
 | Functional bug reproducible via test / crash / wrong-output | `references/bug-fix-templates.md` |
 
@@ -56,13 +56,12 @@ Establish what runs and what's in scope:
 - Test runner: `package.json` `scripts.test` / `pytest.ini` / `cargo test` / `go test ./...`
 - Type-checker: `npx tsc --noEmit` / `mypy` / `ruff check`
 - Linter: `npx eslint` / `ruff` / `golangci-lint`
-- Audit tool: `bun audit` / `pnpm audit` / `npm audit` / `pip-audit` / `cargo audit`
 
 Run `git status --short` and `git log --oneline -5` for context. If the working tree isn't clean, ask the user whether to stash, commit, or proceed — fixing on a dirty tree pollutes the diff.
 
 ### Step 2 — Reproduce (only when fixing a specific bug)
 
-Skip this step if scope is "scan a directory" or "fix the audit report." Run it when the user gave you a bug description.
+Skip this step if scope is "scan a directory" or "fix the findings." Run it when the user gave you a bug description.
 
 This step uses the feedback loop of Step 0. If you skipped Step 0 because the loop felt obvious, check the ranked menu in `references/feedback-loops.md`: it often has a sharper, more deterministic option.
 
@@ -73,11 +72,9 @@ This step uses the feedback loop of Step 0. If you skipped Step 0 because the lo
 - For non-deterministic bugs: raise the reproduction rate before debugging (loop 100×, pin clock/RNG, freeze network). 1%-flake is not debuggable; 50% is. See `references/feedback-loops.md` § Non-deterministic bugs.
 - Once the loop is red, minimise the repro before Step 3 — see `references/feedback-loops.md` § Minimise.
 
-### Step 3 — Discover (parallel by default)
+### Step 3 — Discover
 
-Run two passes against the scope, ideally in the same turn — whenever you have multiple independent operations (reads, greps, fetches, independent edits), invoke them concurrently rather than sequentially:
-
-**Code-quality pass** — find bugs, dead code, refactoring opportunities, performance issues:
+Find bugs, dead code, refactoring opportunities, and performance issues in the scope. Run independent reads, searches, fetches, and edits in parallel, in one turn:
 
 ```bash
 # Adapt to project's actual tools — these are starting points
@@ -86,16 +83,6 @@ npx eslint src/ --max-warnings=0            # lint errors
 npx knip --reporter=compact                 # dead exports
 ruff check . && mypy .                      # python equivalent
 go vet ./... && staticcheck ./...           # go equivalent
-```
-
-**Dependency pass** — vulnerabilities, outdated, unused, missing peers:
-
-```bash
-bun audit --audit-level=high                # high-and-critical JS CVEs
-pnpm audit --prod                           # runtime CVEs
-pip-audit                                   # python CVEs
-cargo audit                                 # rust CVEs
-govulncheck ./...                           # go CVEs (reachability-aware)
 ```
 
 Capture each tool's actual output (stderr + stdout, exit code). Don't paraphrase.
@@ -118,7 +105,7 @@ For each finding, fill in this template before writing any code:
 Normalize upstream findings into these fields before planning. For a `security` finding, map `location` plus `evidence` to **Files/Before**, `remediation` to **After**, `CWE` plus `exploitation` to **Why/Blast radius**, and derive **Test strategy/Revert trigger** from the exploitation path and its narrowest deterministic signal. For a `code-review` line (`SEVERITY / category / locator / defect / fix`), map `locator` plus `defect` to **Files/Before**, `fix` to **After**, `SEVERITY` plus `category` and `defect` to **Why/Blast radius**, and derive **Test strategy/Revert trigger** from the defect's observable behavior.
 
 Route any fix with non-local effects through the `plan-manager` skill (from the docks-kit kit plugin); do not treat the local fix table as approval to bypass that lifecycle.
-Show the user the table grouped by tier. If the plan contains any Tier 2/3 fix, ask for approval with the omp `ask` tool. Put all open questions for this plan in one form; `ask` takes one form per call. Do not call `edit` or `write` until the user approves. An error, a cancel, or a timeout result is not approval: write nothing and end the turn. Silence is not consent; an ambiguous answer means show the table again. A plain-text "Approve? yes/no" in the reply is wrong when `ask` is available. If `ask` is not available or returns an error (for example, in a headless subagent or a print-mode run), put the table and the open questions in your final answer and end the turn. Do not invent a tool call. A Tier-1-only plan may proceed directly.
+Show the user the table grouped by tier. If the plan contains any Tier 2/3 fix, ask for approval with the omp `ask` tool. Put all open questions for this plan in one form; `ask` takes one form per call. Do not call `edit` or `write` until the user approves. An error, cancel, timeout, empty, or default result of `ask` is not approval, and silence is not consent: do not take the step, put the proposal and the open questions in your final message, and end the turn. An ambiguous answer is not approval: show the proposal again and ask again. When `ask` is not available (for example, in a headless subagent or a print-mode run), do the same as after an error. Do not ask in plain reply text when `ask` is available. Do not invent a tool call. An approval covers only the action that the user approved. Here the proposal is the tier table, and "Approve? yes/no" in reply text is the wrong form. A Tier-1-only plan may proceed directly.
 
 ### Step 5 — Pre-verify against the codebase
 

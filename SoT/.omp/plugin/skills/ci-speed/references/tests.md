@@ -64,27 +64,27 @@ jobs:
   test: # add test and report to both the aggregate's needs and its required-ID check
     needs: request
     if: github.run_attempt == '1' # a re-run reuses the first authorization
-    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 20
     strategy: { matrix: { shard: [1, 2, 3, 4] } }
     steps:   # install steps follow the checkout
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - run: pnpm exec vitest run --reporter=blob --shard=${{ matrix.shard }}/${{ strategy.job-total }}
       - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "blob-${{ matrix.shard }}", path: <report-dir>, include-hidden-files: true, retention-days: 1 }
   report:
     needs: test
     if: ${{ github.run_attempt == '1' && !cancelled() }}
-    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:   # install steps follow the checkout
       - if: needs.test.result != 'success' # a missing blob still merges with exit 0
         run: exit 1
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: blob-*, path: <report-dir>, merge-multiple: true }
       - run: pnpm exec vitest --merge-reports
 ```

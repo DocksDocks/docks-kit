@@ -37,7 +37,7 @@ Before each write, show the proposal and ask for approval with `ask`. After appr
 
 ## Asking the user
 
-Ask every question with the omp `ask` tool. This includes approval gates, owner choices, and missing build, test, or lint commands. The tool blocks until the user answers and records the answer in the transcript. A question in plain reply text does neither. Put all open questions for one gate into one call. An error, an empty result, or a default result is not approval: print the question, write nothing, and end the turn. If the `ask` tool is not available (for example, in a headless or print-mode run), print the questions, take no write, and end the turn.
+Ask every question with the omp `ask` tool. This includes approval gates, owner choices, and missing build, test, or lint commands. The tool blocks until the user answers and records the answer in the transcript. A question in plain reply text does neither. Put all open questions for one gate into one call. An error, cancel, timeout, empty, or default result of `ask` is not approval, and silence is not consent: do not take the step, put the proposal and the open questions in your final message, and end the turn. An ambiguous answer is not approval: show the proposal again and ask again. When `ask` is not available (for example, in a headless subagent or a print-mode run), do the same as after an error. Do not ask in plain reply text when `ask` is available. Do not invent a tool call. An approval covers only the action that the user approved.
 
 ## When to Use
 

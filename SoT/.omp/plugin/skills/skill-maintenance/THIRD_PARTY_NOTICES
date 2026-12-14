@@ -2,6 +2,7 @@ Third-party notice
 
 Source: https://github.com/anthropics/skills (Apache License 2.0)
 references/blind-comparison.md adapts skills/skill-creator/agents/comparator.md and agents/analyzer.md. Changes: paraphrased, adapted to omp (each role runs in an omp task subagent or a new omp session), merged into one reference with docks decision rules.
+The four prompt-style rows of the Drift Detection table in SKILL.md (pressure language, history narrative, enumerated trigger list, one-incident rule) adapt skills/claude-api/shared/prompt-audit.md. Changes: paraphrased into rows of a maintenance check with a detection step and an action each, adapted to omp skills.
 The rest of this skill is docks content under the repository license.
 
 

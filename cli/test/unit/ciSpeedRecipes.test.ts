@@ -1,6 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { BUN_RUNTIME } from "../lib/cliEntry";
@@ -290,6 +297,31 @@ describe.skipIf(process.platform === "win32")("measure.md run recipes", () => {
     });
     expect(failedRun.stderr).toContain("run 11: read failed");
     expect(failedRun.stdout).toBe("12\tlint\tsuccess\t60\n");
+  });
+});
+
+describe("ci-speed workflow snippets", () => {
+  it("pin each action to a full commit SHA with its tag in a comment", () => {
+    const files = [
+      join(dirname(REFERENCES), "SKILL.md"),
+      ...readdirSync(REFERENCES)
+        .filter((name) => name.endsWith(".md"))
+        .map((name) => join(REFERENCES, name)),
+    ];
+    const floating = files.flatMap((file) =>
+      [...readFileSync(file, "utf8").matchAll(/```ya?ml\n([\s\S]*?)\n```/g)].flatMap(([, block]) =>
+        [...block!.matchAll(/^\s*(?:-\s+)?uses:\s*(\S+)(.*)$/gm)]
+          .filter(
+            ([, ref, rest]) =>
+              !ref!.startsWith("./") && !(/@[0-9a-f]{40}$/.test(ref!) && /^\s+# v\d/.test(rest!)),
+          )
+          .map(([line]) => `${file}: ${line!.trim()}`),
+      ),
+    );
+    expect(
+      floating,
+      "pin each action of a snippet to a full commit SHA and keep the tag in a comment (`uses: owner/action@<sha> # vN`)",
+    ).toEqual([]);
   });
 });
 

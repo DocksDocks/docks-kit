@@ -111,7 +111,7 @@ For diagnostics, use a `workflow_dispatch` workflow with one runner and one test
 
 | Runner class | Use it for | Limits |
 |---|---|---|
-| GitHub-hosted standard (`ubuntu-latest`, `ubuntu-24.04`, `ubuntu-24.04-arm`) | The default for every job | Specs differ for public and private repositories. Free in public repositories. |
+| GitHub-hosted standard (`ubuntu-24.04`, `ubuntu-24.04-arm`) | The default for every job. Write an image label: `ubuntu-latest` moves to a new image ([migration](https://github.com/actions/runner-images#latest-migration-process)) | Specs differ for public and private repositories. Free in public repositories. |
 | `ubuntu-slim` | Small gate jobs: aggregate checks, API-only jobs, small format checks | 1 vCPU, 15-minute job limit, unprivileged container, no Docker-in-Docker |
 | GitHub larger runners | CPU-bound jobs on Team or Enterprise Cloud plans | Billed in public repositories too. Smaller pools can add queue time. |
 | Checklane | Private Linux x64 jobs, evaluated first, after owner approval | Linux x64 only. Separate bill. The vendor runs your code with the job secrets. Public repositories stay on free GitHub-hosted runners. |
@@ -128,17 +128,21 @@ Rule: each `runs-on` that reads a variable keeps a literal GitHub-hosted fallbac
 
 ## BAD / GOOD
 
-Snippets pin action majors. The release marked Latest can be an older major. So before you copy a snippet, read the highest release tag of each action:
+Snippets pin each action to a full commit SHA, with its release tag in a comment: a tag can move ([secure use](https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions)). Before you copy a snippet, resolve the highest release tag of each action to its commit. The release marked Latest can be an older major:
 
 ```bash
-git ls-remote --tags --refs https://github.com/<owner>/<repo> | sed 's|.*/||' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1
+repo=https://github.com/<owner>/<repo>
+tag=$(git ls-remote --tags --refs "$repo" | sed 's|.*/||' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -1)
+echo "$tag $(git ls-remote "$repo" "refs/tags/$tag" "refs/tags/$tag^{}" | tail -1 | cut -f1)" # an annotated tag lists its commit last
 ```
+
+With a [workflow dependency lockfile](https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles) (`gh actions-lock`), `uses:` can keep tags: the lockfile pins the commits.
 
 Cache key ([dependency caching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching)):
 
 ```yaml
 # BAD: a new key on every commit, so every run misses and uploads a new entry
-- uses: actions/cache@v6
+- uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
   with:
     path: ~/.bun/install/cache
     key: deps-${{ github.sha }}
@@ -147,14 +151,14 @@ Cache key ([dependency caching](https://docs.github.com/en/actions/reference/wor
 ```yaml
 # GOOD: the key changes only with the lockfile. A gate run writes only its pull request scope.
 - id: deps
-  uses: actions/cache/restore@v6
+  uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
   with:
     path: ~/.bun/install/cache
     key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
     restore-keys: bun-${{ runner.os }}- # gate runs also restore the cache that a dispatch on main seeded
 - run: bun ci
 - if: steps.deps.outputs.cache-hit != 'true'
-  uses: actions/cache/save@v6
+  uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
   with: { path: ~/.bun/install/cache, key: "${{ steps.deps.outputs.cache-primary-key }}" }
 ```
 
@@ -182,7 +186,7 @@ permissions: { contents: read }
 jobs:
   request:
     if: github.run_attempt == '1'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - env:
@@ -198,10 +202,10 @@ jobs:
   test:
     needs: request
     if: github.run_attempt == '1' # a partial re-run would otherwise reuse the old request
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - run: <full test command, no affected-only filter> # the default; an eligible monorepo uses the affected job of references/affected-and-hooks.md
   full-ci:
@@ -209,7 +213,7 @@ jobs:
     needs: [request, test] # every gating job
     if: always()
     permissions: {}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - env: { RESULTS: "${{ toJSON(needs) }}" }
@@ -229,7 +233,7 @@ runs-on: ${{ vars.CI_RUNNER_LINUX }}
 
 ```yaml
 # GOOD: an unset or empty variable falls back to a GitHub-hosted label
-runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
 ```
 
 ## Gotchas

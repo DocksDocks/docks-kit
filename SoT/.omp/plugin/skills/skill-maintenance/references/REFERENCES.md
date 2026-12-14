@@ -7,12 +7,11 @@
 - [YAML-Safe Frontmatter](#yaml-safe-frontmatter)
 - [Source-File Targeting](#source-file-targeting)
 - [Idempotent Update Algorithm](#idempotent-update-algorithm)
-- [Local `skill-maintenance` Decision Table](#local-skill-maintenance-decision-table)
 - [Validation Without Project Scripts](#validation-without-project-scripts)
 
 Use this file for the details that should not crowd the `SKILL.md` body. Keep
 the active workflow in `SKILL.md`; load this reference when validating a tricky
-skill set or cleaning up local maintenance skills.
+skill set.
 
 ## Loader Warnings
 
@@ -95,29 +94,10 @@ Use this algorithm to avoid timestamp churn:
    today's date.
 6. Re-run the project validator or loader smoke test.
 
-## Local `skill-maintenance` Decision Table
-
-| Local content | docks-kit kit plugin available | Decision |
-|---|---|---|
-| Generic rules only | yes | Propose removal; delete only after user approval |
-| Generic plus stale rules | yes | Propose removal; note stale rules |
-| Project-specific checks | yes | Keep local or rename to project-specific maintenance |
-| Project-specific checks | no | Keep local |
-| Invalid YAML or overlong description | any | Fix first, then decide whether it is still needed |
-
 ## Validation Without Project Scripts
 
-When a project has no validator, use direct inspection:
-
-```bash
-find .agents/skills .claude/skills -name SKILL.md -maxdepth 3 -print 2>/dev/null
-# omp loader check: read the "warnings" array; a missing skill is not in "skills".
-# It does not check YAML validity or the 1024 cap of a project skill; check YAML
-# syntax with the parser command below.
-omp skill list --json
-```
-
-If the project has Node dependencies and the `yaml` package installed, parse
+When a project has no validator, run the checks of the Verification section of
+`SKILL.md`. If the project has Node dependencies and the `yaml` package installed, parse
 frontmatter with the same family of parser used by the docks-kit content checks:
 
 ```bash
