@@ -1,4 +1,5 @@
 import { ompStubBody } from "./goldenResources";
+import { verifiedVersion } from "./toolchainManifest";
 import type { SeededTree } from "./goldenSnapshot";
 
 export interface MutationMatrixCase {
@@ -61,7 +62,7 @@ export const MATRIX: Array<MutationMatrixCase> = [
     cmd: ["sync"],
     stubs: {
       omp: `if (args[0] === "--version") {
-  console.log("omp/19.5.1")
+  console.log("omp/${verifiedVersion("omp")}")
 } else if (args[0] === "plugin" && args[1] === "list") {
   console.log('{"npm":[],"marketplace":[]}')
 } else {

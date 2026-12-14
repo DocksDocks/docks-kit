@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import { hostOs, type PlatformName } from "../../src/engine-native/os";
 import { STUB_EXITED_SUFFIX, STUB_STARTED_SUFFIX } from "./supervisedRun";
+import { verifiedVersion } from "./toolchainManifest";
 
 export const REPO_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 export const FIXTURES_DIR = join(REPO_DIR, "cli", "test", "fixtures");
@@ -558,7 +559,7 @@ export function ompStubBody(
 ): string {
   const stores = { "": npm, ...profiles };
   return `if (args[0] === "--version") {
-  console.log("omp/19.5.1")
+  console.log("omp/${verifiedVersion("omp")}")
 } else if (args[0] === "plugin" && args[1] === "list") {
   const stores = ${JSON.stringify(stores)}
   const profile = process.env["OMP_PROFILE"] ?? process.env["PI_PROFILE"] ?? ""
@@ -584,7 +585,7 @@ const STUB_BODIES: Record<string, string> = {
   // that needs inventory rows overrides this body with `ompStubBody(rows)`.
   omp: ompStubBody(),
   npm: `if (args[0] === "view") console.log("0.0.1")`,
-  bun: `if (args[0] === "--version") console.log("1.4.5")`,
+  bun: `if (args[0] === "--version") console.log("${verifiedVersion("bun")}")`,
   curl: ``,
   // Windows user-environment persistence. A real `setx` writes HKCU and then
   // broadcasts WM_SETTINGCHANGE, which blocks for seconds on a headless runner
