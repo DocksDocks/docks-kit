@@ -198,8 +198,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         ["plan", "9007199254740993", "invalid --round: 9007199254740993"],
         // A numeric spelling that is not decimal digits is a malformed round.
         ["plan", "3e0", "invalid --round: 3e0"],
-        // An empty value is a malformed round, not a missing option.
-        ["plan", "", "invalid --round: "],
+        // An empty value is a missing value.
+        ["plan", "", "--round has no value"],
         ["code", "0", "invalid --round: 0"],
       ];
       for (const [phase, round, error] of cases) {

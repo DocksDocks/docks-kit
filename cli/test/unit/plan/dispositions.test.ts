@@ -2956,6 +2956,84 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
   // The thread of `passedThread` without its code record.
   const unrecorded = (values: Values): Array<Entry> => passedThread(values).slice(0, 5);
 
+  const dashPrintFile = (g: Gate): void =>
+    writeFileSync(join(g.context.scratch, "--print"), `${codeRecord(g.R, g.S)}\n`);
+
+  it.each([
+    { args: [...CODE_ROUND, "--print", "--file"], reason: "--file has no value" },
+    { args: [...CODE_ROUND, "--file", "--print"], reason: "--file has no value" },
+    {
+      args: [...CODE_ROUND, "--file", "--print"],
+      reason: "--file has no value",
+      dashFile: true,
+    },
+    {
+      args: ["--phase", "code", "--file", "--round", "1", "--print"],
+      reason: "--file has no value",
+    },
+    { args: [...CODE_ROUND, "--print", "--file="], reason: "invalid option: --file=" },
+    { args: [...CODE_ROUND, "--print", "--file", ""], reason: "--file has no value" },
+    {
+      args: [...CODE_ROUND, "--print", "--file", "a", "--file", "b"],
+      reason: "invalid option: --file",
+    },
+    { args: [...CODE_ROUND, "--print", "--print"], reason: "invalid option: --print" },
+    { args: ["--phase", "code", "--round", "--print", "1"], reason: "--round has no value" },
+    { args: ["--phase", "", "--round", "1", "--print"], reason: "--phase has no value" },
+  ])(
+    "refuses $args (a file named --print: $dashFile) with no GitHub call: $reason",
+    ({ args, reason, dashFile }) => {
+      const g = stored({ thread: unrecorded });
+      if (dashFile) dashPrintFile(g);
+      g.context.updateState((state) => {
+        state.calls = [];
+      });
+      const result = record(g, args);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toBe(`${RECORD_REFUSED}${reason}\n`);
+      expect(g.context.loadState().calls).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a --repo that takes the --print flag as its value with no GitHub call",
+    () => {
+      const g = stored({ thread: unrecorded });
+      g.context.updateState((state) => {
+        state.calls = [];
+      });
+      const result = g.context.runWithEnv(
+        {},
+        "record",
+        String(g.number),
+        "--repo",
+        "--print",
+        ...CODE_ROUND,
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr).toBe(`${RECORD_REFUSED}--repo has no value\n`);
+      expect(g.context.loadState().calls).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reads a record file named --print through a path that does not start with --",
+    () => {
+      const g = stored({ thread: unrecorded });
+      dashPrintFile(g);
+      g.context.updateState((state) => {
+        state.clock = 1_000;
+      });
+      const result = record(g, [...CODE_ROUND, "--file", "./--print"]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toMatch(/^record: posted the record of code round 1 of plan #\d+/);
+      expect(postCalls(g)).toBe(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it(
     "prints the code record of a gated plan",
     () => {
