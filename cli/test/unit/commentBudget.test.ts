@@ -128,6 +128,7 @@ describe("comment budget against the merge base with origin/main", () => {
 
   it("gives a regular file that replaces a link a budget of 0", () => {
     const dir = clone();
+    sandbox.git(dir, "config", "core.symlinks", "true");
     write(dir, { target: "// one" });
     const blob = sandbox.git(dir, "hash-object", "-w", "target").trim();
     sandbox.git(dir, "update-index", "--add", "--cacheinfo", `120000,${blob},a.ts`);
