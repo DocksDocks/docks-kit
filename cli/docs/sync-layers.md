@@ -48,9 +48,9 @@ omp, because omp loads extensions only at startup.
 
 A dry run starts no omp subcommand and reads no inventory. So it prints the
 plugin commands that a real sync can run: an uninstall of each retired id, the
-marketplace removal when `marketplaces.json` lists `docks`, and the link. A
-real sync skips an uninstall with no user-scope install and a link that is
-already current. Without Git, a dry run prints no plugin command.
+marketplace removal when `marketplaces.json` lists `docks`, and the link. Each
+uninstall and link line names the inventory condition under which a real sync
+runs it. Without Git, a dry run prints no plugin command.
 
 The agent directory is `<config root>/agent`. The config root is
 `~/<PI_CONFIG_DIR or .omp>`, plus `profiles/<name>` under an active profile

@@ -1,5 +1,5 @@
 /**
- * Test-only Bun preload for the spawned signal cases (`bun --preload
+ * Bun preload for the spawned signal cases (`bun --preload
  * signalSelfPreload.ts <entry> ...`).
  *
  * First, when `SIGNAL_PID_RECORD` names a file, it publishes the pid of this
@@ -13,8 +13,8 @@
  * process signals only itself, so no pid can name another process. Its timer
  * does not keep the process alive.
  *
- * When `SIGNAL_AT_CHMOD` holds `<SIGTERM|SIGINT>:<path>`, the first `fs.chmod`
- * of that path raises the signal on this process instead of running, and a
+ * When `SIGNAL_AT_CHMOD` holds `<SIGTERM|SIGINT>:<regex>`, the first `fs.chmod`
+ * of a path matching it raises the signal on this process instead of running, and a
  * listener of that signal runs the chmod. The listener comes after the
  * listeners of the entry, so an entry that exited at once on the signal would
  * end before the chmod, and an entry whose mutation region waits for the
@@ -33,11 +33,11 @@ const atChmod = /^(SIGTERM|SIGINT):(.+)$/.exec(process.env["SIGNAL_AT_CHMOD"] ??
 
 if (atChmod !== null) {
   const signal = atChmod[1] === "SIGTERM" ? "SIGTERM" : "SIGINT";
-  const target = atChmod[2];
+  const targetPath = new RegExp(atChmod[2] ?? "");
   const chmod = nodeFs.chmod;
   let raised = false;
   const chmodAfterSignal = (path: PathLike, mode: Mode, callback: NoParamCallback): void => {
-    if (raised || String(path) !== target) return chmod(path, mode, callback);
+    if (raised || !targetPath.test(String(path))) return chmod(path, mode, callback);
     raised = true;
     process.once(signal, () => chmod(path, mode, callback));
     process.kill(process.pid, signal);

@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { Effect, FileSystem, type Result } from "effect";
+import { Effect, FileSystem, Schema, type Result } from "effect";
 
 import { payloadDisplayPath, payloadText } from "../payload";
 import type { PayloadPath } from "../payloadSource";
@@ -11,6 +11,28 @@ import { mutationRegion } from "./signalGuard";
 
 export type OmpTextPayloadPath = Extract<PayloadPath, `SoT/.omp/${string}`>;
 
+export class OmpTargetReadOnly extends Schema.TaggedError<
+  OmpTargetReadOnly,
+  { readonly brand: unique symbol }
+>()("OmpTargetReadOnly", {
+  message: Schema.String,
+}) {}
+
+const refuseReadOnly = Effect.fnUntraced(function* (target: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const writable = yield* fs.access(target, { writable: true }).pipe(
+    Effect.as(true),
+    Effect.catchIf(
+      (error) => error.reason._tag === "PermissionDenied",
+      () => Effect.succeed(false),
+    ),
+  );
+  if (writable) return;
+  return yield* new OmpTargetReadOnly({
+    message: `${target} is read-only; sync does not replace it. Make it writable, then run docks-kit sync again`,
+  });
+});
+
 export const ensureDirectory = Effect.fn("ensureDirectory")(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
   yield* mutationRegion(
@@ -18,13 +40,6 @@ export const ensureDirectory = Effect.fn("ensureDirectory")(function* (directory
       fs.makeDirectory(directory, { recursive: true, mode: 0o700 }),
       fs.chmod(directory, 0o700),
     ),
-  );
-});
-
-const writePrivateFile = Effect.fnUntraced(function* (target: string, content: string) {
-  const fs = yield* FileSystem.FileSystem;
-  yield* mutationRegion(
-    Effect.andThen(fs.writeFileString(target, content, { mode: 0o600 }), fs.chmod(target, 0o600)),
   );
 });
 
@@ -55,8 +70,11 @@ export const syncWholeFile = Effect.fn("syncWholeFile")(function* (
     return;
   }
 
-  if (yield* pathExists(target)) yield* backupPrivateFile(target);
-  yield* writePrivateFile(target, content);
+  if (yield* pathExists(target)) {
+    yield* backupPrivateFile(target);
+    yield* refuseReadOnly(target);
+  }
+  yield* replaceFile(target, content, { mode: 0o600 });
   yield* change(syncedMessage);
   ctx.nextStepTriggers.ompRestart = true;
 });
@@ -77,7 +95,7 @@ export const syncMergedYaml = Effect.fn("syncMergedYaml")(function* (
       yield* echo(`[dry-run] cp ${source} -> ${target}`);
       return false;
     }
-    yield* writePrivateFile(target, sotText);
+    yield* replaceFile(target, sotText, { mode: 0o600 });
     yield* change(`omp ${name} installed`);
     ctx.nextStepTriggers.ompRestart = true;
     return false;

@@ -666,10 +666,10 @@ describe("omp plugin inventory", () => {
           .split("\n")
           .filter((line) => line.startsWith("[dry-run] omp "));
         expect(lines).toEqual([
-          `[dry-run] omp ${UNINSTALL_DOCKS}`,
-          `[dry-run] omp ${UNINSTALL_PLAN}`,
+          `[dry-run] omp ${UNINSTALL_DOCKS} (only if omp lists it in the user scope)`,
+          `[dry-run] omp ${UNINSTALL_PLAN} (only if omp lists it in the user scope)`,
           ...(removal ? [`[dry-run] omp ${REMOVE_MARKETPLACE}`] : []),
-          `[dry-run] omp ${kitLink(root)}`,
+          `[dry-run] omp ${kitLink(root)} (unless omp lists the kit plugin as linked there)`,
         ]);
         expect(ompCommands()).toEqual([]);
       },
@@ -963,7 +963,9 @@ describe("omp plugin inventory", () => {
     await syncOmp(makeCtx(root, { dryRun: true, output }));
 
     const lines = output.join("").split("\n");
-    expect(lines).toContain(`[dry-run] omp plugin link ${root}/.docks-kit/omp-plugin`);
+    expect(lines).toContain(
+      `[dry-run] omp ${kitLink(root)} (unless omp lists the kit plugin as linked there)`,
+    );
     expect(ompCommands()).toEqual([]);
   });
 

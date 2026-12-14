@@ -271,7 +271,9 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
     if (gitMissing) return undefined;
 
     for (const pluginId of RETIRED_PLUGIN_IDS) {
-      yield* echo(`[dry-run] omp plugin uninstall --scope user ${pluginId}`);
+      yield* echo(
+        `[dry-run] omp plugin uninstall --scope user ${pluginId} (only if omp lists it in the user scope)`,
+      );
     }
     const registry = yield* docksRegistryState(paths);
     if (registry.kind === "unreadable") {
@@ -279,7 +281,9 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
     } else if (registry.kind === "listed") {
       yield* echo(`[dry-run] omp plugin marketplace remove ${RETIRED_MARKETPLACE}`);
     }
-    yield* echo(`[dry-run] omp plugin link ${kitPluginDir(ctx.home)}`);
+    yield* echo(
+      `[dry-run] omp plugin link ${kitPluginDir(ctx.home)} (unless omp lists the kit plugin as linked there)`,
+    );
     return undefined;
   }
 

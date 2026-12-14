@@ -1,4 +1,4 @@
-import { configDefaults, defineConfig } from "vitest/config";
+import { configDefaults, defineConfig, type Plugin } from "vitest/config";
 import { TEST_TIMEOUT_MS } from "./cli/test/lib/spawnTimeout";
 
 /**
@@ -34,6 +34,12 @@ const REVIEW_BENCHMARK_PROJECTS =
         },
       ];
 
+const markdownAsText: Plugin = {
+  name: "markdown-as-text",
+  transform: (code, id) =>
+    id.endsWith(".md") ? { code: `export default ${JSON.stringify(code)};`, map: null } : undefined,
+};
+
 export default defineConfig({
   test: {
     // The root global setups run once per run; the projects do not inherit them.
@@ -42,6 +48,7 @@ export default defineConfig({
     testTimeout: TEST_TIMEOUT_MS,
     projects: [
       {
+        plugins: [markdownAsText],
         test: {
           name: "unit",
           include: ["cli/test/unit/**/*.test.ts"],

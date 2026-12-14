@@ -8,6 +8,7 @@ import { EngineContext, makeCtx, type RunFlags } from "./engineCtx";
 import type { HostProcess, ProcessStopFailed } from "./exec";
 import type { LeaseHeld, LoggerWriteFailed } from "./logger";
 import { modeToolchain, type ToolchainOperation } from "./modes";
+import type { OmpTargetReadOnly } from "./ompFileDeploy";
 import type { PluginFileRemoveFailed, PluginFolderRemoveFailed } from "./ompKitPlugin";
 import type { OmpYamlInvalid } from "./ompYaml";
 import type { Logger } from "./services";
@@ -21,6 +22,7 @@ export type EngineFailure =
   | LeaseHeld
   | PlatformError
   | OmpYamlInvalid
+  | OmpTargetReadOnly
   | PluginFolderRemoveFailed
   | PluginFileRemoveFailed
   | BunInstallFolderFailed

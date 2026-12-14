@@ -86,6 +86,17 @@
   the Mode line alone needs a plan-review round unless the Goal holds one yolo or ultra-yolo delegation line.
 - A checkout (`./docks-kit`, `docks-kit.ps1`) reads `SoT/` at run time, so the next sync deploys an edit under `SoT/`
   without a regeneration step. The npm bundle holds the `SoT/` files from its build, as before.
+- `docks-kit sync --dry-run` names the condition of each omp plugin command that a real sync runs only when the omp
+  plugin inventory allows it: `(only if omp lists it in the user scope)` after the uninstall of `docks@docks` and
+  `plan-lifecycle@docks`, and `(unless omp lists the kit plugin as linked there)` after the link. A dry run still
+  starts no omp command.
+- Sync writes `AGENTS.md`, `mcp.json`, and a new `config.yml` or `models.yml` through a temporary file and a rename, as
+  it already wrote a merge. A crash or a full disk during the write leaves the old file, not a part of the new one. A
+  read-only `AGENTS.md` or `mcp.json` still stops the sync, now with `<file> is read-only; sync does not replace it`.
+  Each file that the kit replaces keeps its owner and group when the user may set them, for example when root runs
+  sync on a file of another user.
+- In the list that `docks-kit` prints without a command, the `docs` and `skill` descriptions start in the same column
+  as the others. `docks-kit --help` describes `sync` as `Deploy the SoT to this machine.`
 
 ## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
 
