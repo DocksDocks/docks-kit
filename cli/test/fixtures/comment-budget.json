@@ -9,7 +9,7 @@
   ".agents/skills/review-benchmark/scripts/outcomes.mjs": 2966,
   ".agents/skills/review-benchmark/scripts/prepare.mjs": 65761,
   ".agents/skills/review-benchmark/scripts/redact.mjs": 9817,
-  ".agents/skills/review-benchmark/scripts/score.mjs": 137421,
+  ".agents/skills/review-benchmark/scripts/score.mjs": 137418,
   ".agents/skills/review-benchmark/tests/bun-driver.mjs": 459,
   ".agents/skills/review-benchmark/tests/capture-flow.test.mjs": 2183,
   ".agents/skills/review-benchmark/tests/escapes-outcomes.test.mjs": 9333,

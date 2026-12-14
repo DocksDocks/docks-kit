@@ -39,6 +39,7 @@ import {
   BUNDLED_DIR,
   BUNDLED_OMP_VERSION,
   CONTRACT_COPY,
+  CONTRACT_PARTS,
   CONTROL_PREFIX,
   caseFilePath,
   checkPreparationRuns,
@@ -2834,6 +2835,24 @@ function selectConfigs(options, repo) {
   };
 }
 
+function contractParts(repo, file, commit) {
+  return CONTRACT_PARTS.map((part) => {
+    const beside = path.posix.join(path.posix.dirname(file), part);
+    if (commit === undefined) {
+      const local = path.join(repo, beside);
+      return fs.existsSync(local) ? fs.readFileSync(local, 'utf8') : null;
+    }
+    const blob = runGit(repo, ['cat-file', 'blob', `${commit}:${beside}`]);
+    return blob.status === 0 ? blob.stdout.toString() : null;
+  });
+}
+
+const ONE_FILE = `a contract overlay carries ${CONTRACT_COPY} only`;
+function refuseChangedPart(before, after, message) {
+  const at = before.findIndex((text, index) => text !== after[index]);
+  if (at !== -1) fail(message(CONTRACT_PARTS[at], ONE_FILE));
+}
+
 // The diff of the plan contract from the baseline commit `sha` (at the ref `ref`) to the working tree: the contract
 // change of the candidate code reviewer for `agents --candidate-contract-overlay`. A ref of another layout, or a ref
 // before the native omp packages, holds the contract at another path (see CONTRACT_FILE). Then git compares the text
@@ -2845,6 +2864,12 @@ function candidateContractOverlay(repo, sha, ref) {
   if (before === null || after === null) {
     fail(`${label}: ${before === null ? ref : 'the working tree'} has no ${CONTRACT_PATH_FORM}`);
   }
+  refuseChangedPart(
+    contractParts(repo, before, sha),
+    contractParts(repo, after),
+    (part, why) =>
+      `${label}: the working tree changes ${part} against ${ref}, and ${why}; give a --baseline-ref with the same ${part}`,
+  );
   // A ref before the native omp packages holds the contract at another path. `--no-index` then compares the contract
   // of the ref, which it reads from stdin (`-`), with the file of the working tree.
   const diff = (
@@ -2872,6 +2897,12 @@ function variantContractOverlay(repo, sha, ref, label) {
       `${label}: ${before === null ? parent : ref} has no ${CONTRACT_PATH_FORM}; leave it out of --contract-overlay`,
     );
   }
+  refuseChangedPart(
+    contractParts(repo, before, `${sha}^1`),
+    contractParts(repo, after, sha),
+    (part, why) =>
+      `${label}: ${ref} changes ${part} against its first parent, and ${why}; leave it out of --contract-overlay`,
+  );
   const range =
     before === after ? [`${sha}^1`, sha, '--', `:(literal)${after}`] : [`${sha}^1:${before}`, `${sha}:${after}`];
   const diff = git(repo, ['diff', ...DIFF_FLAGS, ...range]).toString();

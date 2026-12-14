@@ -1386,6 +1386,35 @@ test('the contract overlay stops when a tree it compares has no plan contract', 
   });
   assert.deepEqual(treeState(root), withoutContract);
 });
+test('the contract overlay stops when a tree it compares changes a part of the plan contract', () => {
+  const fixture = historicalRepo();
+  const { root, repo, agentDir } = fixture;
+  put(repo, `${path.posix.dirname(KIT_CONTRACT)}/contract-landing.md`, '# Landing\n\nRule 7 moved.\n');
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'split');
+  gitIn(repo, 'tag', 'split');
+  put(repo, KIT_CONTRACT, rulesContract(MOVED_RULES, ['Rule 10.']));
+  const state = treeState(root);
+  const changes = (tree, base) =>
+    `${tree} changes contract-landing.md against ${base}, and a contract overlay carries plan-contract.md only`;
+  const refusals = [
+    [
+      { variants: 's=split', 'contract-overlay': 's' },
+      `variant s: ${changes('split', 'its first parent')}; leave it out of --contract-overlay`,
+    ],
+    [
+      { 'baseline-ref': 'kit', 'candidate-contract-overlay': true },
+      `agents --candidate-contract-overlay: ${changes('the working tree', 'kit')}; give a --baseline-ref with the same contract-landing.md`,
+    ],
+  ];
+  for (const [more, message] of refusals) {
+    assert.throws(() => agentsOnBun(historicalOptions(fixture, more), repo), { message });
+    assert.deepEqual(treeState(root), state);
+  }
+  agentsOnBun(historicalOptions(fixture, { 'baseline-ref': 'split', 'candidate-contract-overlay': true }), repo);
+  const candidateDiff = readJson(path.join(agentDir, 'review-bench-configs.json')).candidateContractDiff;
+  assert.deepEqual(diffChanges(candidateDiff), ['-Rule 9.', '+Rule 10.']);
+});
 test('readScope allows the contract copy of its own run, also when the case changes the plan contract', () => {
   const caseDir = `${SCOPE_WS}/plan-3`;
   const runDir = `${caseDir}/Va-low/run-1`;

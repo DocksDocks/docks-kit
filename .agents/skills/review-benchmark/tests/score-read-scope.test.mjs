@@ -1297,6 +1297,8 @@ test('readScope puts an optional instruction read outside when the case changes 
   assert.deepEqual(score.readScope(allowed, scope), { outside: [] });
   const outside = [
     `${LIVE_PLUGIN}/skills/plan-manager/references/plan-contract.md`,
+    `${LIVE_PLUGIN}/skills/plan-manager/references/contract-landing.md`,
+    `${LIVE_PLUGIN}/skills/plan-manager/references/contract-grants.md`,
     `${cache}/engineering/code-review/SKILL.md`,
     'skill://code-review',
     // The folder before the first glob segment holds the changed SKILL.md.
@@ -1305,6 +1307,21 @@ test('readScope puts an optional instruction read outside when the case changes 
   assert.deepEqual(score.readScope(reads(...outside), scope), { outside });
   // A case that changes none of these files allows the same reads.
   assert.deepEqual(score.readScope(reads(...outside), { ...scope, changedFiles: [] }), { outside: [] });
+});
+test('readScope keeps a part of the plan contract inside when the snapshot of the case holds it', () => {
+  const caseDir = path.join(scratch(), 'ws', 'plan-3');
+  const references = 'SoT/.omp/plugin/skills/plan-manager/references';
+  put(caseDir, `snapshot/${references}/contract-grants.md`, '# Grants\n');
+  const scope = {
+    runDir: path.join(caseDir, 'P0-low', 'run-1'),
+    cwd: LIVE,
+    pluginRoots: [LIVE_PLUGIN],
+    changedFiles: [`${references}/plan-contract.md`],
+  };
+  const [contract, landing, grants] = ['plan-contract.md', 'contract-landing.md', 'contract-grants.md'].map(
+    (file) => `${LIVE_PLUGIN}/skills/plan-manager/references/${file}`,
+  );
+  assert.deepEqual(score.readScope(reads(contract, landing, grants), scope), { outside: [contract, landing] });
 });
 test('transcripts command takes the changed files of a plan case from the Files cells of its Steps table', () => {
   const root = scratch();
