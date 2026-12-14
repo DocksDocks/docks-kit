@@ -1,12 +1,11 @@
-/** Bun preload for the V6 failure control. Never pass it to either omp child. */
 import { mock, spyOn } from "bun:test";
-import * as shutdown from "../../../../.agents/skills/verify/scripts/smokePeerShutdown.ts";
-import { ScriptedSession } from "../../../../.agents/skills/verify/scripts/smokeTalkTurns.ts";
+import * as shutdown from "./smokePeerShutdown.ts";
+import { ScriptedSession } from "./smokeTalkTurns.ts";
 
 const realShutdown = shutdown.peerShutdown;
 let afterClose = false;
 mock.module(
-  import.meta.resolve("../../../../.agents/skills/verify/scripts/smokePeerShutdown.ts"),
+  import.meta.resolve("./smokePeerShutdown.ts"),
   () => ({
     ...shutdown,
     peerShutdown(...args: Parameters<typeof realShutdown>): shutdown.PeerShutdown {

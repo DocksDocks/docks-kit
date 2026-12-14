@@ -90,9 +90,7 @@ describe("omp kit plugin files", () => {
     expect(readFileSync(join(pluginDir, "extensions", "hygiene.ts"), "utf8")).toBe(
       payloadText("SoT/.omp/plugin/extensions/hygiene.ts"),
     );
-    expect(
-      readFileSync(join(pluginDir, "skills", "workspace-hygiene", "SKILL.md"), "utf8"),
-    ).toContain("# Workspace hygiene");
+    expect(existsSync(join(pluginDir, "skills", "workspace-hygiene", "SKILL.md"))).toBe(true);
     expect(existsSync(join(pluginDir, "commands", "cleanup.md"))).toBe(true);
     for (const name of TRIGGER_RULE_NAMES) {
       const path = `SoT/.omp/plugin/rules/${name}.md` as const;

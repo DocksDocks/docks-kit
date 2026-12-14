@@ -4,7 +4,8 @@ import { dirname, join } from "node:path";
 import { Effect, Layer } from "effect";
 import { afterEach, expect, it } from "vitest";
 
-import { TESTS_USAGE, runTestsCli } from "../../lib/testGuard/entry";
+import { runCli } from "../../lib/cliEntry";
+import { TESTS_USAGE } from "../../lib/testGuard/entry";
 
 const IMPORT = 'import { expect, it } from "vitest";';
 const roots: Array<string> = [];
@@ -30,7 +31,7 @@ function fixture(
 
 /** Run `docks-kit tests <words>` in `cwd`. */
 const guardIn = (cwd: string, words: ReadonlyArray<string>) =>
-  runTestsCli(words, { cwd, env: process.env });
+  runCli(["tests", ...words], { cwd, env: process.env });
 
 it("guard prints each finding with its path, line, column, and form, then the summary, and exits 1", () => {
   const cwd = fixture({

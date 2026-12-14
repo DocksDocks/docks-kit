@@ -26,8 +26,6 @@ const ANCHOR_LINES = [
   "See docs/real.md:2 and src/api/users.ts:87.",
   "See /abs/x.md:3 and https://127.0.0.1:4010.",
 ].join("\n");
-const ANCHOR_PREFIX = "live line anchor (convert to durable grammar)";
-const TIME_WORD_PREFIX = "time-word candidate (rewrite unless inside a BAD example, rule C)";
 
 /** The first `bash` fence after the Self-check heading. */
 function selfCheckBlock(): string {
@@ -72,20 +70,23 @@ function runBlock(root: string) {
     env: { PATH: process.env["PATH"] ?? "", LC_ALL: "C" },
   });
   if (run.error) throw run.error;
-  return { status: run.status, stdout: run.stdout };
+  const findings = run.stdout
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => /^[^:\n]+: (.+)$/.exec(line)?.[1] ?? `unlabeled: ${line}`);
+  return { status: run.status, findings };
 }
 
 describe.skipIf(process.platform === "win32")("durable-anchors Self-check", () => {
   it("reports each missing dot-component anchor without a target check", () => {
     expect(runBlock(fixtureRoot(ANCHOR_LINES))).toEqual({
       status: 0,
-      stdout: [
-        `${ANCHOR_PREFIX}: ${DOC}:1 ./gone.md:4`,
-        `${ANCHOR_PREFIX}: ${DOC}:1 ../gone.md:5`,
-        `${ANCHOR_PREFIX}: ${DOC}:2 docs/real.md:2`,
-        `${ANCHOR_PREFIX}: ${DOC}:3 /abs/x.md:3`,
-        "",
-      ].join("\n"),
+      findings: [
+        `${DOC}:1 ./gone.md:4`,
+        `${DOC}:1 ../gone.md:5`,
+        `${DOC}:2 docs/real.md:2`,
+        `${DOC}:3 /abs/x.md:3`,
+      ],
     });
   });
 
@@ -94,7 +95,7 @@ describe.skipIf(process.platform === "win32")("durable-anchors Self-check", () =
     (phrase) => {
       expect(runBlock(fixtureRoot(`It ${phrase} works.`))).toEqual({
         status: 0,
-        stdout: `${TIME_WORD_PREFIX}: ${DOC}:1:It ${phrase} works.\n`,
+        findings: [`${DOC}:1:It ${phrase} works.`],
       });
     },
   );

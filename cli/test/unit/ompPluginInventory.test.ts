@@ -61,6 +61,7 @@ import {
   makeEngineServices,
   makePlatform,
 } from "../../src/engine-native/services";
+import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
 
 /** The fixed part of the pi-intercom notice, after the store and the version. */
 const NOTICE_TAIL =
@@ -76,14 +77,7 @@ const roots: Array<string> = [];
  * override on the developer's machine would send these writes outside the
  * temporary root. Each case starts from a cleared set.
  */
-const OMP_ENV_KEYS = [
-  "XDG_DATA_HOME",
-  "OMP_PROFILE",
-  "PI_PROFILE",
-  "PI_CONFIG_DIR",
-  "PI_CODING_AGENT_DIR",
-] as const;
-const ORIGINAL_OMP_ENV = new Map(OMP_ENV_KEYS.map((key) => [key, process.env[key]] as const));
+const ORIGINAL_OMP_ENV = new Map(OMP_PATH_ENV_KEYS.map((key) => [key, process.env[key]] as const));
 
 const DOCKS_USER_ROW = { id: "docks@docks", scope: "user", entries: [{ version: "0.29.2" }] };
 const PLAN_USER_ROW = {
@@ -314,7 +308,7 @@ describe("omp plugin inventory", () => {
       throw new Error(`Unexpected payload: ${path}`);
     });
     mocks.processRun.mockReset();
-    for (const key of OMP_ENV_KEYS) delete process.env[key];
+    for (const key of OMP_PATH_ENV_KEYS) delete process.env[key];
   });
 
   afterEach(() => {

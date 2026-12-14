@@ -10,11 +10,13 @@ const PINNED_SCRIPTS = ["docks-kit", "install.sh", "docks-kit.ps1", "install.ps1
 
 let root: string;
 
-function check() {
-  return spawnSync(process.execPath, [BUN_PINS, "--check", "--source-root", root], {
+function run(...flags: ReadonlyArray<string>) {
+  return spawnSync(process.execPath, [BUN_PINS, ...flags, "--source-root", root], {
     encoding: "utf8",
   });
 }
+
+const check = () => run("--check");
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "docks-bun-pins-"));
@@ -50,6 +52,34 @@ describe("Bun pins of the launchers", () => {
       expect(result.stderr).toContain(
         `the Bun pin of ${script} differs from SoT/toolchain.json; run bun cli/scripts/bun-pins.ts with the same --source-root and without --check`,
       );
+    },
+  );
+
+  it.each([
+    ["docks-kit", "PIN", "--check"],
+    ["docks-kit", "FLOOR", "--check"],
+    ["docks-kit.ps1", "PIN", "--check"],
+    ["docks-kit.ps1", "FLOOR", "--check"],
+    ["install.sh", "PIN", "--check"],
+    ["install.ps1", "PIN", "--check"],
+    ["install.sh", "PIN", "the writer"],
+    ["docks-kit.ps1", "FLOOR", "the writer"],
+  ] as const)(
+    "refuses a second generated block in %s (BUN %s) with %s and writes no file",
+    (script, kind, mode) => {
+      const path = join(root, script);
+      const start = `# BEGIN GENERATED BUN ${kind}`;
+      const end = `# END GENERATED BUN ${kind}`;
+      const original = readFileSync(path, "utf8");
+      const block = original.slice(original.indexOf(start), original.indexOf(end) + end.length);
+      const doubled = `${original}\n${block.replace(/"[^"]+"/, '"0.0.0"')}\n`;
+      writeFileSync(path, doubled);
+
+      const result = mode === "--check" ? check() : run();
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`${script} holds more than one ${start} marker`);
+      expect(readFileSync(path, "utf8")).toBe(doubled);
     },
   );
 });

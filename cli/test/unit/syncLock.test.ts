@@ -53,6 +53,7 @@ import {
 import { folderLockPaths, homeAndFolderLocks } from "../../src/engine-native/syncDispatch";
 import { payloadText } from "../../src/payload";
 import { engineLayer, runEngine } from "../lib/engineRun";
+import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
 import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 /** The `omp` children of one sync, with the environment that each one got. */
@@ -83,11 +84,7 @@ const ENV_KEYS = [
   "USERPROFILE",
   "DOCKS_KIT_HOME",
   "DOCKS_KIT_SYNC_LOCK_WAIT_MS",
-  "PI_CODING_AGENT_DIR",
-  "OMP_PROFILE",
-  "PI_PROFILE",
-  "PI_CONFIG_DIR",
-  "XDG_DATA_HOME",
+  ...OMP_PATH_ENV_KEYS,
 ] as const;
 
 /**

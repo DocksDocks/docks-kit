@@ -62,17 +62,50 @@ function show(
 const grantLine = (context: PlanCliContext, number: number): string | undefined =>
   show(context, number).grant;
 
+function draftPlan(context: PlanCliContext, title: string, text = body()): number {
+  const number = context.stubPlan(text);
+  context.updateIssue(number, (entry) => {
+    entry.title = title;
+    entry.labels = ["plan", "plan:drafting"];
+  });
+  return number;
+}
+
 // A child plan of `parent` whose Goal holds `lines`.
 function childWithGoal(
   context: PlanCliContext,
   parent: number,
   ...lines: ReadonlyArray<string>
 ): number {
-  const child = context.createChild("child plan", parent).number;
-  context.updateIssue(child, (entry) => {
-    entry.body = withGoal(...lines);
+  const child = draftPlan(context, "child plan", withGoal(...lines));
+  context.updateIssue(parent, (entry) => {
+    entry.subIssues = [...(entry.subIssues ?? []), child];
   });
   return child;
+}
+
+// The SHA-256 of the stored body of comment `id`, which the authority line prints.
+function bodyHash(context: PlanCliContext, number: number, id: string): string {
+  const comment = context.issue(number).comments?.find((entry) => String(entry.id) === id);
+  if (comment === undefined) throw new Error(`plan #${number} has no comment ${id}`);
+  return createHash("sha256").update(comment.body, "utf8").digest("hex");
+}
+
+const latestLine = (context: PlanCliContext, number: number, id: string): string =>
+  `authority: latest comment ${id} sha256 ${bodyHash(context, number, id)}`;
+
+function linkedUltraChild(context: PlanCliContext): {
+  readonly plan: number;
+  readonly again: string;
+  readonly child: number;
+  readonly linked: string;
+} {
+  const plan = draftPlan(context, "authority line", withGoal(ULTRA_LINE));
+  const again = postUltra(context, plan, "none");
+  const child = childWithGoal(context, plan, ULTRA_LINE);
+  const started = post(context, child, "The ultra-yolo run started.");
+  const linked = post(context, child, ultraEvent(QUOTE, "none", runStart(Number(started)), again));
+  return { plan, again, child, linked };
 }
 
 const endedAdvice = (parent: number, id: string): string =>
@@ -83,7 +116,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "show prints grant: none for a plan without an authority event or a delegation line",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("no grant");
+      const plan = draftPlan(context, "no grant");
       expect(grantLine(context, plan)).toBe("grant: none");
       post(context, plan, "## Plan review (round 1)\n\nplan-review: pass");
       post(context, plan, "Delegation granted to the agent, as discussed.");
@@ -96,7 +129,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "a trusted grant event with its matching Delegated line is in force",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("delegated grant", withGoal(delegatedLine(QUOTE)));
+      const plan = draftPlan(context, "delegated grant", withGoal(delegatedLine(QUOTE)));
       const grant = post(context, plan, `Delegation grant: ${QUOTE}`);
       expect(grantLine(context, plan)).toBe(`grant: in force (delegated) by comment ${grant}`);
       // The quotes compare after trimming and without one pair of surrounding double quotes.
@@ -110,7 +143,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "a trusted yolo grant event with the yolo line is in force",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("yolo grant", withGoal(YOLO_LINE));
+      const plan = draftPlan(context, "yolo grant", withGoal(YOLO_LINE));
       const grant = post(context, plan, "Delegation grant: yolo: go for the best durable solution");
       expect(grantLine(context, plan)).toBe(`grant: in force (yolo) by comment ${grant}`);
     },
@@ -121,7 +154,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "a revocation ends the grant, also when the user types it by hand",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("revoked grant", withGoal(YOLO_LINE));
+      const plan = draftPlan(context, "revoked grant", withGoal(YOLO_LINE));
       for (const revocation of [
         "Delegation revoked",
         'Delegation revoked\n"stop deciding for me"',
@@ -146,7 +179,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "only trusted events count: an untrusted author and two assignees give no grant",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("untrusted grant", withGoal(YOLO_LINE));
+      const plan = draftPlan(context, "untrusted grant", withGoal(YOLO_LINE));
       post(context, plan, "Delegation grant: yolo: go", "foreign-agent");
       const untrusted = "grant: none; the Goal delegation line has no trusted authority event";
       expect(grantLine(context, plan)).toBe(untrusted);
@@ -169,7 +202,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     () => {
       const context = planCliContext();
       for (const line of [YOLO_LINE, delegatedLine(QUOTE)]) {
-        const plan = context.createPlan("line without event", withGoal(line));
+        const plan = draftPlan(context, "line without event", withGoal(line));
         expect(grantLine(context, plan)).toBe(
           "grant: none; the Goal delegation line has no trusted authority event",
         );
@@ -208,7 +241,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
         ["no line", [], "Delegation grant: yolo: go", noLine],
       ];
       for (const [name, lines, event, reason] of cases) {
-        const plan = context.createPlan(name, lines.length ? withGoal(...lines) : body());
+        const plan = draftPlan(context, name, lines.length ? withGoal(...lines) : body());
         const id = post(context, plan, event);
         expect(grantLine(context, plan), name).toBe(`grant: none; ${reason(id)}`);
       }
@@ -220,7 +253,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "a quoted, decorated, or fenced event line and a fenced or indented Goal line do not count",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("quoted events", withGoal(YOLO_LINE));
+      const plan = draftPlan(context, "quoted events", withGoal(YOLO_LINE));
       for (const text of [
         "> Delegation grant: yolo: go",
         "**Delegation grant: yolo: go**",
@@ -236,7 +269,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
         "grant: none; the Goal delegation line has no trusted authority event",
       );
       for (const lines of [["```text", YOLO_LINE, "```"], [`    ${YOLO_LINE}`]]) {
-        const example = context.createPlan("example line", withGoal(...lines));
+        const example = draftPlan(context, "example line", withGoal(...lines));
         const grant = post(context, example, "Delegation grant: yolo: go");
         expect(grantLine(context, example)).toBe(
           `grant: none; the Goal has no delegation line for comment ${grant}`,
@@ -250,7 +283,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "a narrowed yolo grant is in force as the narrower Delegated grant",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("narrowed yolo", withGoal(YOLO_LINE));
+      const plan = draftPlan(context, "narrowed yolo", withGoal(YOLO_LINE));
       post(context, plan, "Delegation grant: yolo: go");
       post(context, plan, "Delegation revoked");
       const narrowed = post(context, plan, `Delegation grant: ${QUOTE}`);
@@ -269,7 +302,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "a child grant with a Parent event link holds only while that event is the parent latest",
     () => {
       const context = planCliContext();
-      const parent = context.createPlan("parent plan", withGoal(YOLO_LINE));
+      const parent = draftPlan(context, "parent plan", withGoal(YOLO_LINE));
       const parentGrant = post(context, parent, "Delegation grant: yolo: go");
       const child = childWithGoal(context, parent, YOLO_LINE);
       const childGrant = post(
@@ -314,7 +347,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "a child grant without a Parent event link ends at a parent event that is not older",
     () => {
       const context = planCliContext();
-      const parent = context.createPlan("parent plan", withGoal(YOLO_LINE));
+      const parent = draftPlan(context, "parent plan", withGoal(YOLO_LINE));
       post(context, parent, "Delegation grant: yolo: go");
       const child = childWithGoal(context, parent, YOLO_LINE);
       // A child without a grant event gives no grant and does not read the parent.
@@ -350,7 +383,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "a Parent event line on a plan without a parent gives no grant",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("no parent", withGoal(YOLO_LINE));
+      const plan = draftPlan(context, "no parent", withGoal(YOLO_LINE));
       const grant = post(context, plan, "Delegation grant: yolo: go\nParent event: 6982300228");
       expect(grantLine(context, plan)).toBe(
         `grant: none; comment ${grant} names a parent event, but the plan has no parent`,
@@ -363,7 +396,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "a parent in another repository, an unreadable parent, or a parent without trusted events gives no grant",
     () => {
       const context = planCliContext();
-      const foreign = context.createPlan("foreign parent", withGoal(YOLO_LINE));
+      const foreign = draftPlan(context, "foreign parent", withGoal(YOLO_LINE));
       context.updateIssue(foreign, (entry) => {
         entry.foreignParent = { number: 7, nameWithOwner: "DocksDocks/other" };
       });
@@ -372,7 +405,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
         "grant: none; parent #7 is in another repository (DocksDocks/other)",
       );
 
-      const parent = context.createPlan("unreadable parent", withGoal(YOLO_LINE));
+      const parent = draftPlan(context, "unreadable parent", withGoal(YOLO_LINE));
       const child = childWithGoal(context, parent, YOLO_LINE);
       post(context, child, "Delegation grant: yolo: go");
       context.updateIssue(parent, (entry) => {
@@ -380,7 +413,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       });
       expect(grantLine(context, child)).toBe(`grant: none; parent #${parent} cannot be read`);
 
-      const shared = context.createPlan("shared parent", withGoal(YOLO_LINE));
+      const shared = draftPlan(context, "shared parent", withGoal(YOLO_LINE));
       const parentGrant = post(context, shared, "Delegation grant: yolo: go");
       const linked = childWithGoal(context, shared, YOLO_LINE);
       post(context, linked, `Delegation grant: yolo: go\nParent event: ${parentGrant}`);
@@ -398,7 +431,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "show advises the removal of a child line only when a parent event ended the grant",
     () => {
       const context = planCliContext();
-      const parent = context.createPlan("parent plan", withGoal(YOLO_LINE));
+      const parent = draftPlan(context, "parent plan", withGoal(YOLO_LINE));
       const parentGrant = post(context, parent, "Delegation grant: yolo: go");
       const child = childWithGoal(context, parent, YOLO_LINE);
       post(context, child, `Delegation grant: yolo: go\nParent event: ${parentGrant}`);
@@ -428,7 +461,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "show --body writes the grant line to stderr with the other metadata",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("body grant", withGoal(YOLO_LINE));
+      const plan = draftPlan(context, "body grant", withGoal(YOLO_LINE));
       const grant = post(context, plan, "Delegation grant: yolo: go");
       const shown = context.run("show", String(plan), "--body");
       expectSuccess(shown, "show --body");
@@ -446,7 +479,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "an ultra-yolo grant with its prior event and the ultra-yolo line is in force until a revocation",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("ultra-yolo grant", withGoal(ULTRA_LINE));
+      const plan = draftPlan(context, "ultra-yolo grant", withGoal(ULTRA_LINE));
       const grant = postUltra(context, plan, "none");
       expect(grantLine(context, plan)).toBe(`grant: in force (ultra-yolo) by comment ${grant}`);
       const revoked = post(context, plan, "Delegation revoked");
@@ -462,12 +495,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "an ultra-yolo grant must match the ultra-yolo line",
     () => {
       const context = planCliContext();
-      const yolo = context.createPlan("ultra-yolo event, yolo line", withGoal(YOLO_LINE));
+      const yolo = draftPlan(context, "ultra-yolo event, yolo line", withGoal(YOLO_LINE));
       const grant = postUltra(context, yolo, "none");
       expect(grantLine(context, yolo)).toBe(
         `grant: none; the Goal delegation line does not match comment ${grant}`,
       );
-      const ultra = context.createPlan("yolo event, ultra-yolo line", withGoal(ULTRA_LINE));
+      const ultra = draftPlan(context, "yolo event, ultra-yolo line", withGoal(ULTRA_LINE));
       const yoloGrant = post(context, ultra, "Delegation grant: yolo: go");
       expect(grantLine(context, ultra)).toBe(
         `grant: none; the Goal delegation line does not match comment ${yoloGrant}`,
@@ -481,7 +514,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     () => {
       const context = planCliContext();
       const quote = `ultra-yolo: ${QUOTE}`;
-      const plan = context.createPlan("old prefix", withGoal(delegatedLine(quote)));
+      const plan = draftPlan(context, "old prefix", withGoal(delegatedLine(quote)));
       const grant = post(context, plan, `Delegation grant: ${quote}`);
       expect(grantLine(context, plan)).toBe(`grant: in force (delegated) by comment ${grant}`);
     },
@@ -614,7 +647,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "an ultra-yolo grant is refused for %s",
     (name, build) => {
       const context = planCliContext();
-      const plan = context.createPlan(name, withGoal(ULTRA_LINE));
+      const plan = draftPlan(context, name, withGoal(ULTRA_LINE));
       const reason = build(context, plan);
       expect(grantLine(context, plan)).toBe(`grant: none; ${reason}`);
     },
@@ -625,7 +658,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "an ultra-yolo grant with one terminal line ending is in force",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("terminal line ending", withGoal(ULTRA_LINE));
+      const plan = draftPlan(context, "terminal line ending", withGoal(ULTRA_LINE));
       let prior = "none";
       for (const ending of ["\n", "\r\n"]) {
         const started = post(context, plan, "The ultra-yolo run started.");
@@ -643,15 +676,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "show names the latest trusted authority event, a hand-typed revocation included",
     () => {
       const context = planCliContext();
-      // The SHA-256 of the stored body of comment `id`, which the authority line prints.
-      const hashOf = (number: number, id: string): string => {
-        const comment = context.issue(number).comments?.find((entry) => String(entry.id) === id);
-        if (comment === undefined) throw new Error(`plan #${number} has no comment ${id}`);
-        return createHash("sha256").update(comment.body, "utf8").digest("hex");
-      };
-      const latest = (number: number, id: string): string =>
-        `authority: latest comment ${id} sha256 ${hashOf(number, id)}`;
-      const plan = context.createPlan("authority line", withGoal(ULTRA_LINE));
+      const hashOf = (number: number, id: string): string => bodyHash(context, number, id);
+      const latest = (number: number, id: string): string => latestLine(context, number, id);
+      const plan = draftPlan(context, "authority line", withGoal(ULTRA_LINE));
       expect(show(context, plan).authority).toBe("authority: none");
       post(context, plan, "Delegation grant: yolo: go", "foreign-agent");
       post(context, plan, "The run started.");
@@ -693,6 +720,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       expect(childShown.authority).toBe(
         `${latest(child, linked)} parent comment ${again} sha256 ${hashOf(plan, again)}`,
       );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "show --body refuses a linked child whose body, events, or parent link change between its reads",
+    () => {
+      const context = planCliContext();
+      const hashOf = (number: number, id: string): string => bodyHash(context, number, id);
+      const latest = (number: number, id: string): string => latestLine(context, number, id);
+      const { plan, again, child, linked } = linkedUltraChild(context);
       // show --body reads the child again after its parent and comment reads and refuses a change in between: a
       // removed record, then a revocation. Each change lands at the next read of the parent.
       const bare = context.issue(child).body;
@@ -818,9 +856,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
         ),
       });
       refusedFor("the trusted authority events");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "show --body refuses a plan with two comment pages whose body changes at the second page",
+    () => {
+      const context = planCliContext();
       // A plan with more than one comment page: a record removed while the second read pages the comments is seen by
       // the last read of the body. A plan with no trusted event refuses a change of its owners alone.
-      const paged = context.createPlan("paged plan", withGoal(ULTRA_LINE));
+      const paged = draftPlan(context, "paged plan", withGoal(ULTRA_LINE));
       const pagedBody = context.issue(paged).body;
       context.updateIssue(paged, (entry) => {
         entry.body = `${pagedBody}- Verified grant: comment 1, run start Wed, 02 Dec 2026 10:00:00 GMT\n`;
@@ -841,9 +887,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       expect(pagedResult.status).toBe(1);
       expect(pagedResult.stderr).toContain(`plan #${paged} changed while show read it (the body)`);
       expect(pagedResult.stdout).toBe("");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "show --body refuses a change of the owners or the body that only one read sees",
+    () => {
+      const context = planCliContext();
       // A change that only the paged re-read sees (it lands there and is undone at the last read), or only the last
       // read sees: each comparison refuses on its own.
-      const owned = context.createPlan("owned plan", withGoal(ULTRA_LINE));
+      const owned = draftPlan(context, "owned plan", withGoal(ULTRA_LINE));
       const { assignees: owners = [], body: ownedBody } = context.issue(owned);
       const refusesOwned = (
         change: Record<string, unknown>,
@@ -872,6 +926,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       refusesOwned(twoOwners, { assignees: owners }, "the owners");
       refusesOwned(twoOwners, undefined, "the owners");
       refusesOwned({ body: `${ownedBody}\nnote\n` }, { body: ownedBody }, "the body");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "show names no parent comment for a child event without a Parent event line or a child without a delegation line",
+    () => {
+      const context = planCliContext();
+      const latest = (number: number, id: string): string => latestLine(context, number, id);
+      const { plan, again } = linkedUltraChild(context);
       // A child event without `Parent event:` names no parent comment on the line.
       const direct = childWithGoal(context, plan, ULTRA_LINE);
       const directStart = post(context, direct, "The ultra-yolo run started.");
@@ -900,7 +964,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "a linked child event with a displaced Parent event line is refused, not read as a direct grant",
     () => {
       const context = planCliContext();
-      const parent = context.createPlan("ultra-yolo parent", withGoal(ULTRA_LINE));
+      const parent = draftPlan(context, "ultra-yolo parent", withGoal(ULTRA_LINE));
       const parentGrant = postUltra(context, parent, "none");
       const child = childWithGoal(context, parent, ULTRA_LINE);
       const started = post(context, child, "The ultra-yolo run started.");
@@ -919,7 +983,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       const context = planCliContext();
       const round = /plan review passed before this edit/;
       const removeLine = (text: string): string => text.replace(`\n${ULTRA_LINE}\n`, "");
-      const parent = context.createPlan("ultra-yolo parent", withGoal(ULTRA_LINE));
+      const parent = draftPlan(context, "ultra-yolo parent", withGoal(ULTRA_LINE));
       const parentGrant = postUltra(context, parent, "none");
       const child = childWithGoal(context, parent, ULTRA_LINE);
       postUltra(context, child, "none", { parentEvent: parentGrant });
@@ -933,7 +997,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
       expect(removal.stdout).not.toMatch(round);
 
       // The removal after the plan's own revocation, and a removal beside another Goal change, stay reviewed work.
-      const own = context.createPlan("own revocation", withGoal(ULTRA_LINE));
+      const own = draftPlan(context, "own revocation", withGoal(ULTRA_LINE));
       postUltra(context, own, "none");
       post(context, own, "### Plan review round 1\n\nPlan-review: pass\n\nNone.");
       post(context, own, "Delegation revoked");
@@ -957,7 +1021,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "an inherited ultra-yolo grant holds while the parent ultra-yolo grant is the parent latest",
     () => {
       const context = planCliContext();
-      const parent = context.createPlan("ultra-yolo parent", withGoal(ULTRA_LINE));
+      const parent = draftPlan(context, "ultra-yolo parent", withGoal(ULTRA_LINE));
       const parentGrant = postUltra(context, parent, "none");
       const child = childWithGoal(context, parent, ULTRA_LINE);
       const childGrant = postUltra(context, child, "none", { parentEvent: parentGrant });
@@ -976,7 +1040,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "a grandchild gets no inherited ultra-yolo grant, so merge authority passes one level down only",
     () => {
       const context = planCliContext();
-      const parent = context.createPlan("ultra-yolo parent", withGoal(ULTRA_LINE));
+      const parent = draftPlan(context, "ultra-yolo parent", withGoal(ULTRA_LINE));
       const parentGrant = postUltra(context, parent, "none");
       const child = childWithGoal(context, parent, ULTRA_LINE);
       const childGrant = postUltra(context, child, "none", { parentEvent: parentGrant });
@@ -993,7 +1057,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "an inherited ultra-yolo grant needs a parent grant that passes its own prior-event check",
     () => {
       const context = planCliContext();
-      const parent = context.createPlan("unbound parent", withGoal(ULTRA_LINE));
+      const parent = draftPlan(context, "unbound parent", withGoal(ULTRA_LINE));
       const earlier = post(context, parent, "Delegation revoked");
       const parentGrant = postUltra(context, parent, "none");
       const child = childWithGoal(context, parent, ULTRA_LINE);
@@ -1009,14 +1073,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "a yolo parent grant, or an ultra-yolo parent grant with another quote, passes no ultra-yolo grant down",
     () => {
       const context = planCliContext();
-      const yoloParent = context.createPlan("yolo parent", withGoal(YOLO_LINE));
+      const yoloParent = draftPlan(context, "yolo parent", withGoal(YOLO_LINE));
       const yoloGrant = post(context, yoloParent, `Delegation grant: yolo: ${QUOTE}`);
       const yoloChild = childWithGoal(context, yoloParent, ULTRA_LINE);
       postUltra(context, yoloChild, "none", { parentEvent: yoloGrant });
       expect(grantLine(context, yoloChild)).toBe(
         `grant: none; parent #${yoloParent} comment ${yoloGrant} is not an ultra-yolo grant`,
       );
-      const otherParent = context.createPlan("other quote", withGoal(ULTRA_LINE));
+      const otherParent = draftPlan(context, "other quote", withGoal(ULTRA_LINE));
       const otherGrant = postUltra(context, otherParent, "none", { quote: "merge it all" });
       const otherChild = childWithGoal(context, otherParent, ULTRA_LINE);
       postUltra(context, otherChild, "none", { parentEvent: otherGrant });
@@ -1032,7 +1096,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     readonly parent: number;
     readonly child: number;
   } {
-    const parent = context.createPlan("yolo parent", withGoal(YOLO_LINE));
+    const parent = draftPlan(context, "yolo parent", withGoal(YOLO_LINE));
     const parentGrant = post(context, parent, "Delegation grant: yolo: go");
     const child = childWithGoal(context, parent, YOLO_LINE);
     post(context, child, `Delegation grant: yolo: go\nParent event: ${parentGrant}`);
@@ -1067,7 +1131,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan grant", () => {
     "edit checks the delegation lines of an unassigned plan with the owner that its claim confirmed (#313)",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("unassigned plan", withGoal(YOLO_LINE));
+      const plan = draftPlan(context, "unassigned plan", withGoal(YOLO_LINE));
       const grant = post(context, plan, "Delegation grant: yolo: go");
       context.updateIssue(plan, (entry) => {
         entry.assignees = [];

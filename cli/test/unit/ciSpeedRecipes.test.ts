@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { BUN_RUNTIME } from "../lib/cliEntry";
+import type { StubState } from "../fixtures/gh-stub/state.ts";
 import { tempDir } from "../lib/extensions/harness";
+import { gitEnv, git as runGit } from "../lib/gitFixture";
+import { GH_STUB_DIR } from "../lib/plan/harness";
 
 /**
  * Replays the shell recipes of the ci-speed references as users copy them: the
@@ -15,8 +17,6 @@ import { tempDir } from "../lib/extensions/harness";
 const REFERENCES =
   process.env["CI_SPEED_REFERENCES"] ??
   join(import.meta.dirname, "../../../SoT/.omp/plugin/skills/ci-speed/references");
-const STUB = join(import.meta.dirname, "../lib/ghReplayStub.ts");
-
 beforeAll(() => {
   if (process.platform === "win32") return;
   const jq = spawnSync("jq", ["--version"], { encoding: "utf8" });
@@ -25,8 +25,8 @@ beforeAll(() => {
   }
 });
 
-type Entry = { readonly pages: ReadonlyArray<unknown> } | { readonly exit: number };
-type Fixture = Readonly<Record<string, Entry>>;
+type Fixture = NonNullable<StubState["pages"]>;
+type Entry = Fixture[string];
 
 interface Replay {
   readonly stdout: string;
@@ -64,31 +64,34 @@ function measureRecipe(firstLine: string): string {
 }
 
 function replay(script: string, fixture: Fixture): Replay {
-  const dir = tempDir("ci-speed-replay-");
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "gh"), '#!/bin/sh\nexec "$GH_STUB_BUN" "$GH_STUB_SCRIPT" "$@"\n', {
-    mode: 0o755,
-  });
-  const fixturePath = join(dir, "fixture.json");
-  writeFileSync(fixturePath, JSON.stringify(fixture));
-  const calls = join(dir, "calls");
-  writeFileSync(calls, "");
+  const statePath = join(tempDir("ci-speed-replay-"), "gh-state.json");
+  const state: StubState = {
+    repo: { nameWithOwner: "o/r", visibility: "PUBLIC" },
+    labels: {},
+    issues: [],
+    prs: [],
+    nextIssue: 1,
+    calls: [],
+    pages: fixture,
+  };
+  writeFileSync(statePath, JSON.stringify(state));
   const run = spawnSync("bash", ["--norc", "--noprofile", "-c", script], {
     encoding: "utf8",
     env: {
       ...process.env,
       BASH_ENV: undefined,
       ENV: undefined,
-      PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}`,
-      GH_STUB_BUN: BUN_RUNTIME,
-      GH_STUB_SCRIPT: STUB,
-      GH_FIXTURE: fixturePath,
-      GH_CALLS: calls,
+      PATH: `${GH_STUB_DIR}${delimiter}${process.env["PATH"] ?? ""}`,
+      GH_STUB_STATE: statePath,
     },
   });
   if (run.error) throw run.error;
-  return { stdout: run.stdout, stderr: run.stderr, calls: readFileSync(calls, "utf8") };
+  const { calls } = JSON.parse(readFileSync(statePath, "utf8")) as StubState;
+  return {
+    stdout: run.stdout,
+    stderr: run.stderr,
+    calls: calls.map((call) => `${call.join(" ")}\n`).join(""),
+  };
 }
 
 const RUN = "repos/o/r/actions/runs/7";
@@ -293,44 +296,8 @@ describe.skipIf(process.platform === "win32")("measure.md run recipes", () => {
   });
 });
 
-/**
- * The script of the gitlink step of the affected-only gate runs as users copy it, with git that
- * has no user or system configuration and a fixed identity, so that each case starts alike.
- */
-const GIT_ENV = {
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_AUTHOR_NAME: "t",
-  GIT_AUTHOR_EMAIL: "t@example.invalid",
-  GIT_COMMITTER_NAME: "t",
-  GIT_COMMITTER_EMAIL: "t@example.invalid",
-};
-
-/**
- * The one child environment of fixture setup and the scan. Like `cli/test/lib/gitSandbox.ts`, it
- * clears the inherited git variables before it sets its own: a git hook exports `GIT_DIR` and
- * `GIT_INDEX_FILE`, and they would point each fixture command at the caller's repository. It
- * clears every `GIT_*` name, so the repository-selection, index, and configuration overrides
- * (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) go too.
- */
-function gitEnv(extra: Readonly<Record<string, string | undefined>> = {}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (!key.startsWith("GIT_")) env[key] = value;
-  }
-  return { ...env, ...GIT_ENV, ...extra };
-}
-
-function git(cwd: string, ...args: ReadonlyArray<string>): string {
-  const run = spawnSync("git", ["-c", "protocol.file.allow=always", ...args], {
-    cwd,
-    encoding: "utf8",
-    env: gitEnv(),
-  });
-  if (run.error) throw run.error;
-  if (run.status !== 0) throw new Error(`git ${args.join(" ")}: ${run.stderr}`);
-  return run.stdout.trim();
-}
+const git = (cwd: string, ...args: ReadonlyArray<string>): string =>
+  runGit(cwd, ["-c", "protocol.file.allow=always", ...args]).trim();
 
 function write(dir: string, file: string, text: string): void {
   const full = join(dir, file);

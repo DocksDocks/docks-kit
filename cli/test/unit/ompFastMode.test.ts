@@ -40,7 +40,8 @@ import { mergeOmpConfig } from "../../src/engine-native/ompYaml";
 import { syncLockPath } from "../../src/engine-native/scratch";
 import { payloadText } from "../../src/payload";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
-import { childEnv } from "../lib/goldenResources";
+import { isolatedHomeEnv } from "../lib/goldenResources";
+import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const roots: Array<string> = [];
@@ -648,9 +649,7 @@ function fastHome(waitMs: string): { readonly home: string; readonly agentDir: s
   // engineHome reads USERPROFILE on win32, so both keys point at the temp home.
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
-  for (const key of ["PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE", "PI_CONFIG_DIR"]) {
-    vi.stubEnv(key, undefined);
-  }
+  for (const key of OMP_PATH_ENV_KEYS) vi.stubEnv(key, undefined);
   vi.stubEnv("DOCKS_KIT_SYNC_LOCK_WAIT_MS", waitMs);
   return { home, agentDir: join(home, ".omp", "agent") };
 }
@@ -974,18 +973,12 @@ describe("--fast write failures", () => {
   );
 });
 
-/**
- * Run the bundled `docks-kit --fast` with the real Bun reader on a
- * deployed config.yml in a temporary home. The four agent-folder variables
- * are empty, so the child resolves `<home>/.omp/agent` and never a real
- * profile folder.
- */
-function spawnFast(config: string): {
-  readonly status: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly after: string;
-} {
+interface DeployedHome {
+  readonly home: string;
+  readonly configPath: string;
+}
+
+function deployedHome(config: string): DeployedHome {
   const created = mkdtempSync(join(tmpdir(), "omp-fast-spawn-"));
   roots.push(created);
   const home = realpathSync.native(created);
@@ -993,18 +986,22 @@ function spawnFast(config: string): {
   mkdirSync(agentDir, { recursive: true });
   const configPath = join(agentDir, "config.yml");
   writeFileSync(configPath, config);
+  return { home, configPath };
+}
 
-  const run = spawnSync(BUN_RUNTIME, [cliEntry(), "--fast"], {
+/** Run the bundled `docks-kit <flag>` with the real Bun reader in a home from `deployedHome`. */
+function spawnToggle(
+  { home, configPath }: DeployedHome,
+  flag: "--fast" | "--ultrafast",
+): {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly after: string;
+} {
+  const run = spawnSync(BUN_RUNTIME, [cliEntry(), flag], {
     encoding: "utf8",
-    env: childEnv({
-      HOME: home,
-      USERPROFILE: home,
-      PI_CODING_AGENT_DIR: "",
-      OMP_PROFILE: "",
-      PI_PROFILE: "",
-      PI_CONFIG_DIR: "",
-      DOCKS_KIT_SYNC_LOCK_WAIT_MS: "100",
-    }),
+    env: isolatedHomeEnv(home, { DOCKS_KIT_SYNC_LOCK_WAIT_MS: "100" }),
     timeout: SPAWN_TIMEOUT_MS,
   });
   return {
@@ -1014,6 +1011,31 @@ function spawnFast(config: string): {
     after: readFileSync(configPath, "utf8"),
   };
 }
+
+const spawnFast = (config: string) => spawnToggle(deployedHome(config), "--fast");
+
+describe("spawned docks-kit --ultrafast", () => {
+  it(
+    "turns ultrafast on and off and keeps the other keys",
+    () => {
+      const home = deployedHome(CONFIG);
+
+      const on = spawnToggle(home, "--ultrafast");
+      expect(on.stderr).toBe("");
+      expect(on.status).toBe(0);
+      expect(parse(on.after)).toEqual({
+        tier: { openai: "ultrafast", anthropic: "none" },
+        advisor: { enabled: true },
+      });
+
+      const off = spawnToggle(home, "--ultrafast");
+      expect(off.stderr).toBe("");
+      expect(off.status).toBe(0);
+      expect(off.after).toBe(CONFIG);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+});
 
 describe("spawned docks-kit --fast", () => {
   it.each([

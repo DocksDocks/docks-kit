@@ -167,6 +167,11 @@ export type StubState = {
    * replay in order. With no entry left, the other handlers serve the call.
    */
   recorded?: Array<{ args: Array<string>; stdout?: string; stderr?: string; status?: number }>;
+  /**
+   * Endpoint replay: the pages of each `gh api` endpoint, or of `run list`, or the exit code of a failed request. A
+   * call to a missing key fails as a 404.
+   */
+  pages?: Record<string, { pages: Array<unknown> } | { exit: number }>;
   remoteChange?: { issue: number; viewsBeforeChange: number; body?: string };
   /**
    * A call with exactly the argv `args`, or with an argument that contains `contains`, gives issue `issue` this body,

@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type Document, isMap, isSeq, parseDocument, type YAMLSeq } from "yaml";
 import { tempDir } from "../lib/extensions/harness";
+import { gitEnv, git as runGit } from "../lib/gitFixture";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 /** The checkout root: the dependencies and the manifest come from here, whatever `CI_WORKFLOWS` names. */
@@ -825,15 +826,6 @@ describe("docks-kit-omp release", () => {
   const PLUGIN_JOB = "npm-publish-plugin";
   const VERSION = "9.8.7";
   const VERSION_EXPRESSION = "${{ needs.resolve.outputs.release_version }}";
-  const GIT_ENV = {
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_AUTHOR_NAME: "ci",
-    GIT_AUTHOR_EMAIL: "ci@example.invalid",
-    GIT_COMMITTER_NAME: "ci",
-    GIT_COMMITTER_EMAIL: "ci@example.invalid",
-  };
-
   function jobSteps(
     job: string,
   ): ReadonlyArray<{ name: string; run: string; uses: string; path: string }> {
@@ -873,20 +865,13 @@ describe("docks-kit-omp release", () => {
     const step = spawnSync("bash", ["--norc", "--noprofile", "-e", "-c", run], {
       cwd,
       encoding: "utf8",
-      env: { ...process.env, BASH_ENV: undefined, ENV: undefined, ...env },
+      env: gitEnv({ BASH_ENV: undefined, ENV: undefined, ...env }),
     });
     if (step.error) throw step.error;
     return step;
   }
 
-  function git(cwd: string, ...args: ReadonlyArray<string>): void {
-    const result = spawnSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      env: { ...process.env, ...GIT_ENV },
-    });
-    if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
-  }
+  const git = (cwd: string, ...args: ReadonlyArray<string>): string => runGit(cwd, args);
 
   it("runs the docks-kit-omp publish after the CLI publish with only an OIDC token", () => {
     const needs = release.getIn(["jobs", PLUGIN_JOB, "needs"], true);
@@ -1043,7 +1028,7 @@ describe("docks-kit-omp release", () => {
       git(dir, "commit", "-q", "-am", "branch");
     }
     git(dir, "remote", "add", "origin", dir);
-    const step = runStep(proof.run, dir, { ...GIT_ENV, RELEASE_TAG: tag });
+    const step = runStep(proof.run, dir, { RELEASE_TAG: tag });
     if (changed === undefined) {
       expect(step.status, step.stdout + step.stderr).toBe(0);
     } else {

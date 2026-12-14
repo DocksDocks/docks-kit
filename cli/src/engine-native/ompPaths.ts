@@ -22,9 +22,24 @@ export interface OmpPaths {
   readonly dataRoot: string;
 }
 
+export const OMP_PATH_ENV_KEYS = [
+  "PI_CODING_AGENT_DIR",
+  "OMP_PROFILE",
+  "PI_PROFILE",
+  "PI_CONFIG_DIR",
+  "XDG_DATA_HOME",
+] as const;
+
+type OmpPathEnv = Readonly<Record<string, string | undefined>>;
+
+const ompPathVariable = (
+  env: OmpPathEnv,
+  key: (typeof OMP_PATH_ENV_KEYS)[number],
+): string | undefined => env[key];
+
 export interface OmpPathInputs {
   readonly home: string;
-  readonly env: Record<string, string | undefined>;
+  readonly env: OmpPathEnv;
   readonly platform: NodeJS.Platform;
 }
 
@@ -38,19 +53,19 @@ function normalizeProfile(value: string | undefined): string | undefined {
 
 export const ompPaths = Effect.fn("ompPaths")(function* ({ home, env, platform }: OmpPathInputs) {
   const profile = normalizeProfile(
-    env["OMP_PROFILE"] !== undefined ? env["OMP_PROFILE"] : env["PI_PROFILE"],
+    ompPathVariable(env, "OMP_PROFILE") ?? ompPathVariable(env, "PI_PROFILE"),
   );
 
-  const configDirName = env["PI_CONFIG_DIR"];
+  const configDirName = ompPathVariable(env, "PI_CONFIG_DIR");
   const baseRoot = p(
     home,
     configDirName !== undefined && configDirName !== "" ? configDirName : DEFAULT_CONFIG_DIR_NAME,
   );
   const configRoot = profile === undefined ? baseRoot : p(baseRoot, "profiles", profile);
 
-  const agentOverride = env["PI_CODING_AGENT_DIR"];
+  const agentOverride = ompPathVariable(env, "PI_CODING_AGENT_DIR");
   const defaultAgentDir = p(configRoot, "agent");
-  const legacyProfile = normalizeProfile(env["PI_PROFILE"]);
+  const legacyProfile = normalizeProfile(ompPathVariable(env, "PI_PROFILE"));
   const overrideIgnored =
     profile === undefined &&
     legacyProfile !== undefined &&
@@ -77,7 +92,7 @@ export const ompPaths = Effect.fn("ompPaths")(function* ({ home, env, platform }
 });
 
 function xdgDataCandidate(
-  env: Record<string, string | undefined>,
+  env: OmpPathEnv,
   platform: NodeJS.Platform,
   profile: string | undefined,
   agentDirIsDefault: boolean,
@@ -85,7 +100,7 @@ function xdgDataCandidate(
   if (!agentDirIsDefault) return undefined;
   if (platform !== "linux" && platform !== "darwin") return undefined;
 
-  const dataHome = env["XDG_DATA_HOME"];
+  const dataHome = ompPathVariable(env, "XDG_DATA_HOME");
   if (dataHome === undefined || dataHome === "") return undefined;
 
   const appRoot = p(dataHome, APP_NAME);

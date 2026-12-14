@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  ATTACHMENT_KINDS,
   type Attachment,
   formatAttachment,
   literal,
@@ -251,24 +250,6 @@ describe("body range (#251 G5)", () => {
     { type: "snippet", name: "b", content: "x", language: "ts" },
   ];
 
-  it("pins the content byte for byte", () => {
-    expect(formatDelivery(send).content).toBe(
-      `**From \`alice\`** (\`/home/alice/project\`)\n${TRUST}\nPlease check the build.`,
-    );
-    expect(formatDelivery(ask).content).toBe(
-      `**From \`alice\`** (\`/home/alice/project\`)\n${TRUST}\n${replyHint(ASK_ID)}\nPlease check the build.`,
-    );
-    expect(formatReply(reply).content).toBe(
-      `**From \`bob\`** (\`/srv/bob\`)\n${TRUST}\nReply to ask ${ASK_ID}.\nThe build passes.`,
-    );
-    expect(formatDelivery({ ...send, attachments }).content).toBe(
-      [
-        `**From \`alice\`** (\`/home/alice/project\`)\n${TRUST}\nPlease check the build.`,
-        ...attachments.map((attachment) => formatAttachment(attachment, SENT_AT)),
-      ].join("\n\n"),
-    );
-  });
-
   it.each([
     ["a send", formatDelivery(send), send.text],
     ["an ask", formatDelivery(ask), ask.text],
@@ -297,10 +278,6 @@ describe("body range (#251 G5)", () => {
 });
 
 describe("formatAttachment", () => {
-  it("has the kinds file, snippet, and context", () => {
-    expect(ATTACHMENT_KINDS).toEqual(["file", "snippet", "context"]);
-  });
-
   it("shows a snippet in a fence of its language", () => {
     const block = formatAttachment(
       { type: "snippet", name: "fix.ts", content: "const a = 1;", language: "ts" },

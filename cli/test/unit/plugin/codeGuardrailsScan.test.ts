@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { IS_ROOT } from "../../lib/agentDocs/harness.ts";
+import { git as runGit } from "../../lib/gitFixture";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 /**
@@ -67,15 +68,8 @@ function fixture(): Fixture {
   return { root, home, tmp, env };
 }
 
-function git(fx: Fixture, cwd: string, ...args: ReadonlyArray<string>): void {
-  const child = spawnSync("git", [...args], {
-    cwd,
-    env: fx.env,
-    encoding: "utf8",
-    timeout: SPAWN_TIMEOUT_MS,
-  });
-  expect(child.status, child.stderr).toBe(0);
-}
+const git = (fx: Fixture, cwd: string, ...args: ReadonlyArray<string>): string =>
+  runGit(cwd, args, fx.env);
 
 /** A Git repository at `dir` with `files` added to the index. */
 function repo(fx: Fixture, dir: string, files: Record<string, string>): string {

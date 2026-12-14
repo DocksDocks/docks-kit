@@ -84,6 +84,11 @@ function pinnedScript(root: string, script: GeneratedScript, versions: BunVersio
     if (start === -1 || end === -1 || end < start) {
       throw new Error(`${script.path} is missing the ${block.start}/${block.end} markers`);
     }
+    if (pinned.indexOf(block.start, start + block.start.length) !== -1) {
+      throw new Error(
+        `${script.path} holds more than one ${block.start} marker; keep one ${block.start}/${block.end} block`,
+      );
+    }
     const replacement = `${block.start}\n${block.renderAssignment(versions[block.version])}\n${block.end}`;
     pinned = pinned.slice(0, start) + replacement + pinned.slice(end + block.end.length);
   }

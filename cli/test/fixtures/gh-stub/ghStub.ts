@@ -4,7 +4,8 @@
  *
  * Protocol: `GH_STUB_STATE` names a JSON state file (see `state.ts`). Each
  * call appends its argv to `state.calls`, replays a recorded response for its
- * argv when `state.recorded` holds one, or else serves the request from the
+ * argv when `state.recorded` holds one, answers from `state.pages` when it is
+ * set, or else serves the request from the
  * state, and writes the state back. The fake gh simulates issues, labels, comments,
  * pull requests, commits, and sub-issues. A GraphQL response holds only the
  * fields that the query selects, so a query that selects too little fails as
@@ -123,6 +124,62 @@ function emit(text: string): void {
   writeAll(1, `${text}\n`);
 }
 
+/** The options of `gh api` and `gh run list` that take a value. */
+const OPTIONS_WITH_VALUE = new Set([
+  "--jq",
+  "-q",
+  "-X",
+  "--method",
+  "-f",
+  "--raw-field",
+  "-F",
+  "--field",
+  "-H",
+  "--header",
+  "-R",
+  "--repo",
+  "-w",
+  "--workflow",
+  "-e",
+  "--event",
+  "-L",
+  "--limit",
+  "--json",
+  "--hostname",
+]);
+
+/** The endpoint of `gh api` (`run list` for `gh run list`), its paging flags, and its `--jq` filter. */
+function invocation(): {
+  readonly key: string;
+  readonly paginate: boolean;
+  readonly slurp: boolean;
+  readonly filter: string | undefined;
+} {
+  const runList = args[0] === "run" && args[1] === "list";
+  let endpoint: string | undefined;
+  let paginate = false;
+  let slurp = false;
+  let filter: string | undefined;
+  for (let index = runList ? 2 : 1; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--paginate") paginate = true;
+    else if (arg === "--slurp") slurp = true;
+    else if (OPTIONS_WITH_VALUE.has(arg)) {
+      if (arg === "--jq" || arg === "-q") filter = args[index + 1];
+      index += 1;
+    } else if (!arg.startsWith("-") && endpoint === undefined) endpoint = arg;
+  }
+  return { key: runList ? "run list" : (endpoint ?? ""), paginate, slurp, filter };
+}
+
+// Like gh 2.106.0, refuse `--slurp` without `--paginate` and `--slurp` with `--jq` before any request.
+if (args[0] === "api") {
+  const call = invocation();
+  if (call.slurp && !call.paginate) die("`--paginate` required when passing `--slurp`");
+  if (call.slurp && call.filter !== undefined)
+    die("the `--slurp` option is not supported with `--jq` or `--template`");
+}
+
 // A recorded response answers its argv before every other handler, once: the first remaining entry with equal argv
 // is removed, so identical calls replay in order across processes.
 const recordedIndex = (state.recorded ?? []).findIndex(
@@ -136,6 +193,35 @@ if (recordedIndex >= 0) {
   if (reply?.stdout) writeAll(1, reply.stdout);
   if (reply?.stderr) writeAll(2, reply.stderr);
   process.exit(reply?.status ?? 0);
+}
+
+// With `state.pages`, `gh api <endpoint>` and `gh run list` answer from the pages of their key, as gh prints them:
+// the first page, or every page with `--paginate`, as one array with `--slurp`, each through `jq -r` with `--jq`.
+if (state.pages !== undefined && (args[0] === "api" || (args[0] === "run" && args[1] === "list"))) {
+  const call = invocation();
+  const entry = state.pages[call.key];
+  if (entry === undefined) die("gh: Not Found (HTTP 404)");
+  save();
+  if ("exit" in entry) {
+    console.error(`gh: request failed for ${call.key}`);
+    process.exit(entry.exit);
+  }
+  const pages = call.paginate ? entry.pages : entry.pages.slice(0, 1);
+  if (call.slurp) emit(JSON.stringify(pages));
+  for (const page of call.slurp ? [] : pages) {
+    if (call.filter === undefined) {
+      emit(JSON.stringify(page));
+      continue;
+    }
+    const jq = spawnSync("jq", ["-r", call.filter], { input: JSON.stringify(page), encoding: "utf8" });
+    if (jq.error) throw jq.error;
+    writeAll(1, jq.stdout);
+    if (jq.status !== 0) {
+      console.error(jq.stderr.trimEnd());
+      process.exit(jq.status ?? 1);
+    }
+  }
+  process.exit(0);
 }
 
 function values(flag: string): Array<string> {

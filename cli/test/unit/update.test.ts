@@ -32,6 +32,7 @@ import {
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
 
 const updateCheckout = (home: string, skipSync: boolean) =>
   checkoutUpdate(home, skipSync).pipe(Effect.provide(BunServices.layer));
@@ -345,7 +346,7 @@ const useUserHome = (label: string, kitPlugin: KitPluginState): string => {
 
 beforeEach(() => {
   const home = useUserHome("home", "manifest");
-  for (const key of OMP_ENV_KEYS) vi.stubEnv(key, undefined);
+  for (const key of OMP_PATH_ENV_KEYS) vi.stubEnv(key, undefined);
   const configRoot = p(home, ".omp");
   const agentDir = p(configRoot, "agent");
   mkdirSync(agentDir, { recursive: true });
@@ -527,14 +528,6 @@ const captureLog = (): Array<string> => {
   });
   return lines;
 };
-
-const OMP_ENV_KEYS = [
-  "XDG_DATA_HOME",
-  "OMP_PROFILE",
-  "PI_PROFILE",
-  "PI_CONFIG_DIR",
-  "PI_CODING_AGENT_DIR",
-] as const;
 
 type MissingTool = "omp" | "git" | undefined;
 

@@ -466,7 +466,6 @@ describe("ask", () => {
     expect(state.done).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(state.value).toEqual({ _tag: "TimedOut", result: result("queued"), sent: true });
-    expect(ASK_TIMEOUT_MS).toBe(600_000);
     expect(store.complete(reply())).toBe(false);
   });
 

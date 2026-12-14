@@ -29,27 +29,11 @@ import {
   docksKitShimEnv,
 } from "../../lib/plan/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
+import { gitEnv, git as runGit } from "../../lib/gitFixture";
 
 type Env = Readonly<Record<string, string>>;
 
-// A git hook exports these, and they would point every command at the caller's repository.
-const INHERITED_GIT_KEYS: ReadonlyArray<string> = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
-
-const GIT_ENV: Env = {
-  ...Object.fromEntries(
-    Object.entries(process.env).filter(
-      (entry): entry is [string, string] =>
-        entry[1] !== undefined && !INHERITED_GIT_KEYS.includes(entry[0]),
-    ),
-  ),
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_AUTHOR_NAME: "Base instructions test",
-  GIT_AUTHOR_EMAIL: "base-instructions@example.invalid",
-  GIT_COMMITTER_NAME: "Base instructions test",
-  GIT_COMMITTER_EMAIL: "base-instructions@example.invalid",
-  LC_ALL: "C",
-};
+const GIT_ENV = gitEnv();
 
 function sh(cwd: string, script: string, env: Env = {}): SpawnSyncReturns<string> {
   return spawnSync("bash", ["-c", script], {
@@ -59,11 +43,7 @@ function sh(cwd: string, script: string, env: Env = {}): SpawnSyncReturns<string
   });
 }
 
-function git(cwd: string, ...args: ReadonlyArray<string>): string {
-  const result = spawnSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" });
-  expect(result.status, `git ${args.join(" ")}: ${result.stderr}`).toBe(0);
-  return result.stdout;
-}
+const git = (cwd: string, ...args: ReadonlyArray<string>): string => runGit(cwd, args, GIT_ENV);
 
 function put(repo: string, file: string, text: string): void {
   mkdirSync(dirname(join(repo, file)), { recursive: true });

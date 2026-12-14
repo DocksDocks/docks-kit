@@ -3,10 +3,9 @@
  * `scripts/tests/unit/agent-docs-scripts.test.mjs`.
  *
  * Each case builds its fixture folders under the system temporary directory,
- * runs a helper there through `entry.ts`, and compares the whole stdout, the
+ * runs a helper there through `runCli`, and compares the whole stdout, the
  * whole stderr, and the exit status. The folders go away when the case ends.
  */
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -20,11 +19,13 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { expect, onTestFinished } from "vitest";
 
-import { type Helper, type HelperResult, runHelper, usageLine } from "./entry";
+import { type CliResult, runCli } from "../cliEntry";
+import { gitEnv, git as runGit } from "../gitFixture";
+import { type Helper, usageLine } from "./entry";
 
 /**
  * The fixtures need symlinks, a FIFO, and POSIX modes, and the helpers report
@@ -50,18 +51,6 @@ export const CASE_SENSITIVE_NAMES = ((): boolean => {
 })();
 export const CASE_INSENSITIVE_SKIP =
   "the file system does not keep names that differ only in letter case apart";
-
-/**
- * Variables that would point git at another repository: a git hook exports
- * `GIT_DIR` and `GIT_INDEX_FILE`.
- */
-const GIT_REPOSITORY_ENV = [
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_COMMON_DIR",
-  "GIT_OBJECT_DIRECTORY",
-];
 
 export type FixtureOptions = {
   readonly git?: boolean;
@@ -94,24 +83,15 @@ export function fixture({
     for (const path of locked) chmodSync(path, 0o700);
     rmSync(dir, { recursive: true, force: true });
   });
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_CONFIG_NOSYSTEM: "1",
+  const env = gitEnv({
     // The global ignore file ($XDG_CONFIG_HOME/git/ignore) applies also without a global config file.
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "core.excludesFile",
-    GIT_CONFIG_VALUE_0: "/dev/null",
+    GIT_CONFIG_VALUE_0: devNull,
     // Outside git, no repository above the fixture may answer `git rev-parse`.
     GIT_CEILING_DIRECTORIES: dirname(dir),
-    // The cases compare git's messages on stderr whole, so git must not translate them.
-    LC_ALL: "C",
-  };
-  for (const name of GIT_REPOSITORY_ENV) delete env[name];
-  if (git) {
-    const init = spawnSync("git", ["init", "-q"], { cwd: dir, env, encoding: "utf8" });
-    expect(init.status, `git init: ${init.stderr}`).toBe(0);
-  }
+  });
+  if (git) runGit(dir, ["init", "-q"], env);
   const at = (path: string): string => {
     const abs = join(dir, path);
     mkdirSync(dirname(abs), { recursive: true });
@@ -130,13 +110,8 @@ export function fixture({
 }
 
 /** Run `<helper> <args>` in the fixture folder, or in its subfolder `sub`. */
-export function run(
-  helper: Helper,
-  args: ReadonlyArray<string>,
-  fx: Fixture,
-  sub = "",
-): HelperResult {
-  return runHelper(helper, args, { cwd: join(fx.dir, sub), env: fx.env });
+export function run(helper: Helper, args: ReadonlyArray<string>, fx: Fixture, sub = ""): CliResult {
+  return runCli(["agent-docs", helper, ...args], { cwd: join(fx.dir, sub), env: fx.env });
 }
 
 /** The stdout of a run that prints `lines`: each line ends with a newline. */
@@ -146,7 +121,7 @@ export function output(lines: ReadonlyArray<string>): string {
 
 /** The whole stdout, the whole stderr, and the status of one run. */
 export function expectRun(
-  result: HelperResult,
+  result: CliResult,
   status: number,
   lines: ReadonlyArray<string>,
   stderr = "",
@@ -159,7 +134,7 @@ export function expectRun(
 }
 
 /** A usage error: exit 1, no stdout, and the usage line of the entry on stderr. */
-export function expectUsage(result: HelperResult, helper: Helper): void {
+export function expectUsage(result: CliResult, helper: Helper): void {
   expectRun(result, 1, [], `${usageLine(helper)}\n`);
 }
 

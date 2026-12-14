@@ -43,6 +43,7 @@ import type { Ctx } from "../../src/engine-native";
 import { makeLogger } from "../../src/engine-native/logger";
 import { makePlatform, type EngineServices } from "../../src/engine-native/services";
 import { kitHome } from "../../src/kitHome";
+import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
 
 const roots: Array<string> = [];
 const KIT_HOME = await Effect.runPromise(kitHome().pipe(Effect.provide(BunServices.layer)));
@@ -102,15 +103,8 @@ function deployConfig(content: string): { file: string; root: string } {
  * temporary root.
  */
 async function runOmpSync(root: string, dryRun = false): Promise<Array<string>> {
-  const ompEnvKeys = [
-    "XDG_DATA_HOME",
-    "OMP_PROFILE",
-    "PI_PROFILE",
-    "PI_CONFIG_DIR",
-    "PI_CODING_AGENT_DIR",
-  ] as const;
   const restore: Record<string, string | undefined> = {};
-  for (const key of ompEnvKeys) {
+  for (const key of OMP_PATH_ENV_KEYS) {
     restore[key] = process.env[key];
     delete process.env[key];
   }

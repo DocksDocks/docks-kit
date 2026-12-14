@@ -17,6 +17,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { hostOs, type PlatformName } from "../../src/engine-native/os";
+import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
 import { STUB_EXITED_SUFFIX, STUB_STARTED_SUFFIX } from "./supervisedRun";
 import { verifiedVersion } from "./toolchainManifest";
 
@@ -623,6 +624,14 @@ export function childEnv(overrides: Record<string, string>): Record<string, stri
     inherited[name] = value;
   }
   return { ...inherited, ...overrides };
+}
+
+export function isolatedHomeEnv(
+  home: string,
+  extra: Record<string, string> = {},
+): Record<string, string> {
+  const cleared = Object.fromEntries(OMP_PATH_ENV_KEYS.map((key) => [key, ""]));
+  return childEnv({ ...cleared, HOME: home, USERPROFILE: home, ...extra });
 }
 
 /** The host a child runs as: native recording host, or Linux via the preload. */

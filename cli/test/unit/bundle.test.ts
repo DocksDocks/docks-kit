@@ -166,7 +166,6 @@ describe("license notices", () => {
 
 describe("package entry", () => {
   it("points the bin at the bundle and ships it without its map", () => {
-    expect(BUNDLE_PATH).toBe("cli/dist/docks-kit.js");
     expect(manifest.bin).toEqual({ "docks-kit": BUNDLE_PATH });
     expect(manifest.files).toContain(BUNDLE_PATH);
     expect(

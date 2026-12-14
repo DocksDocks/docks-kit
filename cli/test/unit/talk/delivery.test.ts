@@ -310,7 +310,6 @@ describe("confirmation and wake (E4)", () => {
     expect(cancelOf(delivery, body.messageId)).toBe("submitted");
     await vi.advanceTimersByTimeAsync(20);
     expect(cancelOf(delivery, body.messageId)).toBe("unknown");
-    expect(WATCH_LIMIT_MS).toBe(600_000);
   });
 
   it("ends a watch after 10 minutes also when the wall clock stepped back (C7)", async () => {

@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -13,32 +12,13 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { gitEnv, git as runGit, isGitVariable } from "./gitFixture";
+
 const HOUR_MS = 3_600_000;
 
-/** Commit identity flags, so that no global or system git config is needed. */
-const IDENTITY = [
-  "-c",
-  "user.name=Test",
-  "-c",
-  "user.email=test@example.com",
-  "-c",
-  "commit.gpgsign=false",
-];
-
-/**
- * Variables that the sandbox sets or clears. A git hook exports `GIT_DIR` and
- * `GIT_INDEX_FILE`, and they would point every sandbox command at the caller's
- * repository.
- */
-const GIT_ENV_KEYS = [
-  "GIT_CONFIG_GLOBAL",
-  "GIT_CONFIG_NOSYSTEM",
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_COMMON_DIR",
-  "GIT_OBJECT_DIRECTORY",
-] as const;
+function removeGitVariables(): void {
+  for (const key of Object.keys(process.env)) if (isGitVariable(key)) delete process.env[key];
+}
 
 interface SandboxWorktrees {
   /** `-b merged`, one commit merged into `origin/main`; clean; idle 48 h. */
@@ -95,22 +75,21 @@ export function createGitSandbox(): GitSandbox {
   // The native real path also expands a Windows 8.3 short name (`RUNNER~1`),
   // so sandbox paths equal the long paths that git prints on every host.
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "tidy-")));
-  const saved = new Map(GIT_ENV_KEYS.map((key) => [key, process.env[key]]));
+  const saved = Object.entries(process.env).flatMap(([key, value]) =>
+    isGitVariable(key) && value !== undefined ? [[key, value] as const] : [],
+  );
   const globalConfig = join(base, "gitconfig");
   writeFileSync(globalConfig, "");
-  for (const key of GIT_ENV_KEYS) delete process.env[key];
+  removeGitVariables();
   process.env["GIT_CONFIG_GLOBAL"] = globalConfig;
   process.env["GIT_CONFIG_NOSYSTEM"] = "1";
 
-  const git = (cwd: string, ...args: ReadonlyArray<string>): string => {
-    const result = spawnSync("git", [...IDENTITY, ...args], { cwd, encoding: "utf8" });
-    if (result.status !== 0) {
-      throw new Error(
-        `git ${args.join(" ")} failed in ${cwd}: ${result.stderr}${result.error?.message ?? ""}`,
-      );
-    }
-    return result.stdout;
-  };
+  const git = (cwd: string, ...args: ReadonlyArray<string>): string =>
+    runGit(
+      cwd,
+      args,
+      gitEnv(Object.fromEntries(Object.entries(process.env).filter(([key]) => isGitVariable(key)))),
+    );
   const commit = (cwd: string, file: string, message: string): void => {
     writeFileSync(join(cwd, file), `${message}\n`);
     git(cwd, "add", "--", file);
@@ -171,10 +150,8 @@ export function createGitSandbox(): GitSandbox {
     doneBranch,
     git,
     dispose: () => {
-      for (const [key, value] of saved) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      removeGitVariables();
+      for (const [key, value] of saved) process.env[key] = value;
       rmSync(base, { recursive: true, force: true });
     },
   };
