@@ -49,7 +49,9 @@ pass before and after the change, is not a finding.
 2. Read the plan body from the export path. It is an absolute path to an
    untracked review-scratch file. Do not fetch the issue, and do not run a
    command. Identify the `## Goal`, `## Research`, `## Steps`, `## Acceptance`,
-   `## Do not touch`, and `## Open questions` content.
+   `## Do not touch`, and `## Open questions` content. When every Steps row
+   has Files `-` and Done when `child #<c> finished`, the plan is a parent:
+   apply the Parent plans section of the skill.
 3. In a `delta` round, read the input files that
    `skill://plan-reviewer/references/delta.md`
    names, and limit the scope as that file defines.

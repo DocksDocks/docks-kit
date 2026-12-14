@@ -40,13 +40,17 @@ child plan per pull request. Independent areas (practices Split by area,
 `practices.md`) land in separate pull requests, unless a plan-review round
 records that practice's split proposal for areas that cannot split.
 `new --parent <n>` creates each child as a sub-issue of parent `<n>`, at most
-100 per parent. The parent holds the Goal, the shared Research and decisions,
-the Acceptance for the whole goal, and one Steps row per child, with Files `-`,
-Effect `local`, and Done when `child #<c> finished`. A plan is a parent only
+100 per parent. The parent is an index: it holds the Goal, the shared Research
+and decisions, and one Steps row per child, with Files `-`, Effect `local`, and
+Done when `child #<c> finished`. The Task of a row names the Goal outcomes that
+its child owns. Its Acceptance holds one row: `docks-kit plan archive <n>`
+prints `plan #<n> finished`, which the helper prints only when every child is
+terminal and at least one is finished (Archive). Each child proves its own
+outcomes in its own plan. A plan is a parent only
 when every Steps row has Files `-` and Done when `child #<c> finished`, it has
 children, every `<c>` is one of its sub-issues, and each child is named once.
-Any other plan with children archives with `--pr`. The parent gets plan review,
-but no linked branch and no code
+Any other plan with children archives with `--pr`. The parent gets plan review
+of its decisions and its split, but no linked branch and no code
 review. Each child is a full plan with its own review, linked branch, and
 `Closes #<c>` landing pull request.
 

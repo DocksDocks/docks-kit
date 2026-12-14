@@ -13,6 +13,9 @@ They do not limit the review. Report any defect that meets the finding bar in
 the failure meets that bar. The kind after each check is the usual kind. Use
 the kind that fits the defect.
 
+For a parent plan, apply Parent plans of `SKILL.md` in place of the Steps and
+Acceptance checks. The Research and Whole plan checks apply.
+
 ## Steps
 
 - The Files cell of each step names every file that the step changes. Look for

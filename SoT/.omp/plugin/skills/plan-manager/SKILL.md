@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "77bcd64883f2b692aa97b50aac992d0373470afe6be0f3bcac36da5e15f88549"
+  content_hash: "eed2c57841846ce7ad0dab927e99beb6672739c3efb598def1b8dce373590c0a"
 ---
 
 # Plan Manager
@@ -95,6 +95,9 @@ the plan drafting while those claims remain provisional. When the work needs mor
 than one landing pull request, also for independent areas (the practices Split
 by area), draft a parent plan with no linked branch, and create one child per
 pull request with `new --parent <n>`, as the contract's Record and mode says.
+The parent is an index: the Task of each row names the Goal outcomes that its
+child owns, and its Acceptance holds the one archive row of the contract.
+Write no proof of a child outcome into the parent.
 The parent runs phases 3 and 4 only. Each child runs these
 six phases as its own plan, and starts only after the parent passes plan review.
 

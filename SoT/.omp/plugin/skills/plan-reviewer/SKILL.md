@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "808b2458f5dfc7860745a9dc8b9c7d2c9ea75f629a8d0b1a6f4851be88534416"
+  content_hash: "1d47cc4daa801d20936277e0fef7866a66e5ddf89d64ea55da1e2737b78c64b5"
 ---
 
 # Plan Reviewer
@@ -159,6 +159,26 @@ finding that meets the finding bar cites its effect, so it is `blocking`, also
 when its reach rests on an inferred step. Any other finding whose blocking
 effect rests on an inferred step is a note; say what is inferred. Write each
 note in the `Notes:` list, not as a finding line.
+
+## Parent plans
+
+A parent plan holds only Steps rows with Files `-` and Done when
+`child #<c> finished`. Each child is a plan with its own review. In a parent,
+review the Goal, the decisions of Research, and the split:
+
+- Each Goal outcome has a child row whose Task owns it. An outcome without such
+  a row is `blocking`.
+- No two rows own the same work, and each Depends cell names the rows that its
+  child needs.
+- The Acceptance holds the one row that the contract's Record and mode gives:
+  the archive of the parent. Another Acceptance row is a note: its proof
+  belongs to the child that owns the outcome.
+
+Report no finding for an outcome that the parent does not prove, for a test or
+a case that a child will design, or for the strength of a proof of a child. The
+review of that child judges them. The Grade table applies with these changes:
+in a parent, a required Goal outcome needs a child row, not an Acceptance row,
+and a driven surface needs no end-to-end row.
 
 ## Verdict
 
