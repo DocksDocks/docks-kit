@@ -15,7 +15,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  BUILD_ID_PLACEHOLDER,
   GENERATED_HEADER,
   lexCode,
   loaderCallProblems,
@@ -119,8 +118,10 @@ describe("talk build of cli/talk/index.ts", () => {
     expect(bundle).not.toMatch(/from\s*["']effect/);
   });
 
-  it("gives the talk module its build id", () => {
-    expect(bundle).toMatch(/TALK_BUILD_ID="[0-9a-f]{16}"/);
+  it("declares the build id, and the talk module reads it", () => {
+    const [declared, ...read] = bundle.match(/__TALK_BUILD_ID__(="[0-9a-f]{16}";\n)?/g) ?? [];
+    expect(declared).toMatch(/^__TALK_BUILD_ID__="[0-9a-f]{16}";\n$/);
+    expect(read).toContain("__TALK_BUILD_ID__");
   });
 });
 
@@ -130,7 +131,9 @@ describe("talk build identity", () => {
     const outDir = tempDir(`${label}-out`);
     const result = runBuild(["--entry", entry, "--out", outDir]);
     expect(result.stderr).toBe("");
-    return /"([0-9a-f]{16})"/.exec(readFileSync(join(outDir, "talk.js"), "utf8"))?.[1];
+    return /^var __TALK_BUILD_ID__="([0-9a-f]{16})";$/m.exec(
+      readFileSync(join(outDir, "talk.js"), "utf8"),
+    )?.[1];
   };
 
   it("gives the same code the same build id, and other code another one", () => {
@@ -138,19 +141,6 @@ describe("talk build identity", () => {
     expect(first).toBeDefined();
     expect(buildIdOf("id-again", "export const value = 1;")).toBe(first);
     expect(buildIdOf("id-other", "export const value = 2;")).not.toBe(first);
-  });
-
-  it("fails when the code holds the reserved text outside the build id", () => {
-    const entry = tempProject(
-      "id-reserved",
-      `export const id = __TALK_BUILD_ID__;\nexport const note = "see ${BUILD_ID_PLACEHOLDER}";\n`,
-      {},
-    );
-    const outDir = tempDir("id-reserved-out");
-    const result = runBuild(["--entry", entry, "--out", outDir]);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain(`holds ${BUILD_ID_PLACEHOLDER} outside the build id`);
-    expect(existsSync(join(outDir, "talk.js"))).toBe(false);
   });
 });
 
