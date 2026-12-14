@@ -8,6 +8,7 @@ import { isObject, parseJson } from "../../src/engine-native/jq";
 import type { JsonObject } from "../../src/engine-native/sharedTypes";
 import { payloadBytes, payloadPaths, payloadText } from "../../src/payload";
 import { removeFolder, tempDir } from "../lib/extensions/harness";
+import { missingModules } from "../lib/moduleClosure";
 
 const checkout = join(import.meta.dirname, "../../..");
 const SOURCE_PREFIX = "SoT/.omp/plugin/";
@@ -91,10 +92,10 @@ describe("docks-kit-omp package", () => {
       type: sourceManifest["type"],
       description: sourceManifest["description"],
       omp: sourceManifest["omp"],
-      license: "MIT",
+      license: rootManifest["license"],
       repository: rootManifest["repository"],
-      homepage: "https://github.com/DocksDocks/docks-kit#readme",
-      bugs: { url: "https://github.com/DocksDocks/docks-kit/issues" },
+      homepage: rootManifest["homepage"],
+      bugs: rootManifest["bugs"],
       keywords: ["omp-plugin", "oh-my-pi", "omp"],
     });
   });
@@ -106,22 +107,11 @@ describe("docks-kit-omp package", () => {
     },
   );
 
-  it.each([
-    { entry: "hygiene.ts", core: "extensions/hygiene-core.ts" },
-    { entry: "tool-name-guard.ts", core: "extensions/tool-name-guard-core.ts" },
-    { entry: "context-tree-nudge.ts", core: "extensions/context-tree-core.ts" },
-    { entry: "review-telemetry.ts", core: "extensions/review-telemetry-core.ts" },
-    { entry: "talk.js", core: undefined },
-  ])("ships the extension $entry with its local imports", ({ entry, core }) => {
-    expect(manifest).toMatchObject({
-      omp: { extensions: expect.arrayContaining([`./extensions/${entry}`]) },
-    });
-    const code = readFileSync(join(extracted, "package", "extensions", entry), "utf8");
-    const imports = [...code.matchAll(/\bfrom\s*["'](\.{1,2}\/[^"']+)["']/g)].map(
-      ([, specifier = ""]) => posix.join("extensions", specifier),
-    );
-    if (core !== undefined) expect(imports).toContain(core);
-    expect(imports.filter((path) => !members.includes(`package/${path}`))).toEqual([]);
+  it("ships each manifest extension with every module that it imports by a relative path", () => {
+    const omp = manifest["omp"];
+    const entries = isObject(omp) && Array.isArray(omp["extensions"]) ? omp["extensions"] : [];
+    expect(entries).not.toEqual([]);
+    expect(missingModules(join(extracted, "package"), entries.map(String))).toEqual([]);
   });
 
   it.each(["config.yml", "models.yml", "mcp.json", "AGENTS.md"])("leaves out %s", (name) => {

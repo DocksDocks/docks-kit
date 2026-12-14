@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { resolveDocksKit } from "./hygiene-core.ts";
+import { resolveDocksKit } from "./docks-kit-cli-core.ts";
 import {
   type Dispatch,
   dispatchRow,

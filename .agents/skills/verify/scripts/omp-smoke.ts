@@ -13,7 +13,7 @@
  * Commands:
  *   (default)  Read what omp loads with its default settings: the linked package, the skills, the task-tool
  *              agents, the extension entries, the `talk` tool, and the warnings.
- *   hooks      Drive the tool-name-guard, context-tree-nudge, and hygiene extensions in `omp -p` sessions in a
+ *   hooks      Drive the context-tree-nudge and hygiene extensions in `omp -p` sessions in a
  *              scratch git repository. The fake model plays scripted tool calls. Prints `ok <name>` or
  *              `FAIL <name>: <reason>` for each check.
  *   agents     Run one `omp -p` session in which the fake model calls `task` once for each plugin agent that has
@@ -2459,8 +2459,6 @@ async function pluginOnlyMode(): Promise<{ lines: string[]; registry: string | n
 
 // ---------- hooks ----------
 
-/** The refusal of the tool-name-guard for a named service that runs the `tidy_report` tool command. */
-const SERVICE_REASON = "tool-name-guard: a named service cannot run the tool command `tidy_report`.";
 const NUDGE_TEXT = "Edited files inside context-tree node(s): scripts";
 const NUDGE_PREFIX = "Edited files inside context-tree node(s)";
 /** The new file that the real `write` tool creates inside the `scripts` node, and its content. */
@@ -2909,28 +2907,6 @@ async function hooks(): Promise<{ lines: string[]; registry: string | null }> {
             ? `scratch_remove got ${short(JSON.stringify(recheck.removals))} after the repeated request failed the folder check`
             : null,
   );
-
-  // A named service whose line is a tool command of the session: the tool-name-guard refuses the bash call.
-  const service = await session("service-tool-command", {
-    turns: [
-      [
-        {
-          id: "service-tool-command",
-          name: "bash",
-          arguments: { command: "tidy_report", name: "smoke-report" },
-        },
-      ],
-    ],
-  });
-  const serviceCall = callOutcome(service.messages, "service-tool-command");
-  if (!serviceCall) check("service-tool-command-refused", "no tool result in the event stream");
-  else
-    check(
-      "service-tool-command-refused",
-      serviceCall.isError && serviceCall.text.includes(SERVICE_REASON)
-        ? null
-        : `the call was not refused with the named-service reason: ${short(serviceCall.text)}`,
-    );
 
   const warnings = countWarnings(
     [],

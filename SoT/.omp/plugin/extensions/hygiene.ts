@@ -16,7 +16,7 @@
  *
  * The rules live in `hygiene-core.ts`; this file turns the omp events into
  * calls of the core and keeps the state that the handlers share. It imports
- * only node: modules, its core, and SDK types that Bun erases, so omp loads
+ * only node: modules, cores, and SDK types that Bun erases, so omp loads
  * it without a package install. No subprocess uses a command interpreter.
  */
 import { spawn } from "node:child_process";
@@ -31,21 +31,22 @@ import type {
   ToolResultEvent,
 } from "@oh-my-pi/pi-coding-agent";
 import {
-  claimSweep,
   cliVersionNotice,
+  npmInstallVersion,
+  resolveDocksKit,
+  runDocksKit,
+  toError,
+} from "./docks-kit-cli-core.ts";
+import {
+  claimSweep,
   createdStashes,
   creationReminder,
   detectResources,
   type HygieneResource,
-  LABEL_ERROR,
-  LABEL_PATTERN,
   lastAbsoluteLine,
   mtimeMs,
-  npmInstallVersion,
   REPORT_TIMEOUT_MS,
-  resolveDocksKit,
   resourceKey,
-  runDocksKit,
   SCRATCH_TIMEOUT_MS,
   STAMP_FILE,
   STASH_SNAPSHOT_TIMEOUT_MS,
@@ -53,7 +54,6 @@ import {
   stillExists,
   stopReminder,
   sweepDue,
-  toError,
   TRIGGER,
 } from "./hygiene-core.ts";
 
@@ -181,7 +181,13 @@ async function resourceLines(
 // ------------------------------------------------------------- extension ----
 
 export default function docksKitOmp(pi: ExtensionAPI): void {
-  const { Type } = pi.typebox;
+  const type = pi.arktype;
+  const scratchNewParameters = type({
+    label: type.string.describe("Short name: letters, digits, dot, underscore, or hyphen"),
+  });
+  const scratchRemoveParameters = type({
+    paths: type.string.array().describe("Absolute paths"),
+  });
   /**
    * The message of the error that stopped the last sweep start. The next tool
    * result of the main session shows it one time.
@@ -194,16 +200,11 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
     label: "Scratch New",
     description:
       "Create a private temporary directory under the docks-kit scratch root and return its path. Prefer it over /tmp, also for a single temporary file. Remove it with scratch_remove when the task no longer needs it.",
-    parameters: Type.Object({
-      label: Type.String({
-        description: "Short name: letters, digits, dot, underscore, or hyphen",
-      }),
-    }),
+    parameters: scratchNewParameters,
     async execute(_toolCallId, params, signal) {
       try {
-        if (!LABEL_PATTERN.test(params.label)) throw new Error(LABEL_ERROR);
         const output = await runDocksKit(
-          ["scratch", "new", params.label],
+          ["scratch", "new", "--", params.label],
           signal,
           SCRATCH_TIMEOUT_MS,
         );
@@ -222,10 +223,8 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
     name: "scratch_remove",
     label: "Scratch Remove",
     description:
-      "Remove temporary files and directories that you created. Use it instead of gio trash, which does not work on a tmpfs /tmp. Accepts only absolute paths inside the docks-kit scratch root, the system temporary directory, or /var/tmp; refuses every other path.",
-    parameters: Type.Object({
-      paths: Type.Array(Type.String(), { description: "Absolute paths" }),
-    }),
+      "Remove temporary files and directories that you created. Use it instead of gio trash, which does not work on a tmpfs /tmp. Accepts only absolute paths inside the docks-kit scratch root, the system temporary directory, /tmp, or /var/tmp (on Windows, only the first two); refuses every other path.",
+    parameters: scratchRemoveParameters,
     async execute(_toolCallId, params, signal) {
       try {
         if (params.paths.length === 0) throw new Error("paths must not be empty");
@@ -248,7 +247,7 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
     label: "Tidy Report",
     description:
       "List agent leftovers and other disk and memory use (worktrees, containers, orphaned processes, scratch, /tmp, caches, Trash, branches, scheduled jobs, global installs). Read-only.",
-    parameters: Type.Object({}),
+    parameters: type({}),
     async execute(_toolCallId, _params, signal) {
       try {
         const output = await runDocksKit(["tidy", "--report"], signal, REPORT_TIMEOUT_MS);

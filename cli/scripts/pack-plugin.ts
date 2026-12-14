@@ -24,22 +24,17 @@ function publishManifest(
   source: JsonObject,
   root: JsonObject,
 ): JsonObject {
-  const manifest: JsonObject = {
-    name,
-    version,
-    license: "MIT",
-    homepage: "https://github.com/DocksDocks/docks-kit#readme",
-    bugs: { url: "https://github.com/DocksDocks/docks-kit/issues" },
-    keywords: KEYWORDS,
-  };
+  const manifest: JsonObject = { name, version, keywords: KEYWORDS };
   for (const key of ["type", "description", "omp"]) {
     const value = source[key];
     if (value === undefined) throw new Error(`${SOURCE_MANIFEST} has no ${key} field`);
     manifest[key] = value;
   }
-  const repository = root["repository"];
-  if (repository === undefined) throw new Error("package.json has no repository field");
-  manifest["repository"] = repository;
+  for (const key of ["license", "repository", "homepage", "bugs"]) {
+    const value = root[key];
+    if (value === undefined) throw new Error(`package.json has no ${key} field`);
+    manifest[key] = value;
+  }
   return manifest;
 }
 

@@ -75,13 +75,21 @@ describe("createScratchDir", () => {
     }
   });
 
-  it.each(["", "../x", "a/b", ".hidden", "a".repeat(65)])("rejects the label %j", async (label) => {
+  it.each(["a", "0", "build.v2_x-y", "a".repeat(64)])("accepts the label %j", async (label) => {
     const { scratch } = await sandbox();
-    expect(await run(Effect.flip(createScratchDir(scratch, label)))).toMatchObject({
-      _tag: "ScratchLabelInvalid",
-      message: "label must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
-    });
+    expect(statSync(await run(createScratchDir(scratch, label))).isDirectory()).toBe(true);
   });
+
+  it.each(["", "../x", "a/b", ".hidden", "-flag", "_x", "a b", "a\n", "é", "a".repeat(65)])(
+    "rejects the label %j",
+    async (label) => {
+      const { scratch } = await sandbox();
+      expect(await run(Effect.flip(createScratchDir(scratch, label)))).toMatchObject({
+        _tag: "ScratchLabelInvalid",
+        message: "label must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      });
+    },
+  );
 });
 
 describe("removeTemporaryPath", () => {

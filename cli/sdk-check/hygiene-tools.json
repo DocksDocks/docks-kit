@@ -16,7 +16,7 @@
   },
   "scratch_remove": {
     "label": "Scratch Remove",
-    "description": "Remove temporary files and directories that you created. Use it instead of gio trash, which does not work on a tmpfs /tmp. Accepts only absolute paths inside the docks-kit scratch root, the system temporary directory, or /var/tmp; refuses every other path.",
+    "description": "Remove temporary files and directories that you created. Use it instead of gio trash, which does not work on a tmpfs /tmp. Accepts only absolute paths inside the docks-kit scratch root, the system temporary directory, /tmp, or /var/tmp (on Windows, only the first two); refuses every other path.",
     "parameters": {
       "type": "object",
       "properties": {

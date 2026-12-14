@@ -25,6 +25,15 @@
   `metadata.content_hash`.
 - The `write-skill` template has no `user-invocable` and no `metadata.pattern` line, and `write-skill` and
   `skill-maintenance` describe `metadata.updated` as the date of the last change of the skill folder.
+- The kit plugin no longer has the `tool-name-guard` extension, so it no longer refuses a named bash call (a service)
+  because of its command text. A service line that ends in `wait`, writes to a log with `>`, or reads `$PORT` now
+  starts. A service line that runs an omp tool command, such as `tidy_report`, now starts and exits at once, and the
+  bash result shows the service log line `tidy_report: command not found`.
+- The `scratch_remove` tool and `docks-kit scratch` name all the roots that a removal accepts: the scratch root, the
+  system temporary directory, `/tmp`, and `/var/tmp`, and on Windows only the first two. They named `/var/tmp` but not
+  `/tmp`.
+- `scratch_new` gives a label that starts with `-` to `docks-kit scratch new` as the label, so the tool reports the
+  label rule. Before, such a label ran as an option of the command, and `--version` or `--help` gave a wrong error.
 - `talk`: a result that can leave the message at the target tells the model to run `cancel` with both ids and to send
   again only after a `Cancelled` result: a request whose body went out and then failed, and an ask that timed out or
   was aborted after its body went out. An ask that ends before its body goes out no longer sends it later. A request

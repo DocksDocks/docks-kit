@@ -8,7 +8,7 @@ import { p } from "./exec";
 import { nodeError } from "./fileText";
 import { rawPlatform } from "./os";
 
-export const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 class ScratchLabelInvalid extends Schema.TaggedError<
   ScratchLabelInvalid,

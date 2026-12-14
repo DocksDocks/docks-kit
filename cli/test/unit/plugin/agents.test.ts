@@ -10,11 +10,6 @@ import {
 } from "../../../scripts/pluginContent/agents.ts";
 import config from "../../../src/skills/config.json" with { type: "json" };
 
-/**
- * The docks agent checks (`gateAgentFiles` of `scripts/ci.mjs`,
- * `scripts/agents/guard.mjs`, and `scripts/agents/score.mjs` with its floor),
- * ported to the kit plugin agents.
- */
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..", "..");
 const AGENTS = `${config.pluginDir}/agents`;
 const REVIEWER = `${AGENTS}/code-reviewer.md`;

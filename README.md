@@ -112,8 +112,7 @@ plugin-only install. The kit plugin content comes from `SoT/.omp/plugin/`:
   `plan-manager`, `plan-workspace`, `code-review`, `security`, and
   `refactor`, plus the `workspace-hygiene` and `talk` skills.
 - **Agents** — the `code-reviewer` and `plan-reviewer` task agents.
-- **Extensions** — `tool-name-guard` refuses a named bash call that runs an
-  omp tool command, `context-tree-nudge` names the context-tree node of
+- **Extensions** — `context-tree-nudge` names the context-tree node of
   each edited file, `hygiene` gives the agent cleanup tools and reminders,
   and `talk` lets live omp sessions send messages and questions to each
   other: the `talk` tool, the `/talk` command, `alt+t`, and `/talk handover`.

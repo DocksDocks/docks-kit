@@ -13,7 +13,12 @@ import {
   telemetryEnabledSince,
 } from "../../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
 import { kitDbFile } from "../../../src/engine-native/kitDb";
-import { parseDispatchRow } from "../../../src/engine-native/reviewTelemetry";
+import {
+  CODE_LENSES,
+  PLAN_LENSES,
+  parseDispatchRow,
+  REASONS,
+} from "../../../src/engine-native/reviewTelemetry";
 import { BUN_RUNTIME, cliEntry } from "../../lib/cliEntry";
 import {
   EXTENSIONS_DIR,
@@ -29,7 +34,6 @@ import { shellQuote } from "../../lib/plan/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 const EXTENSION = path.join(EXTENSIONS_DIR, "review-telemetry.ts");
-const REASONS = ["first-round", "repair-check", "new-head", "base-moved", "re-entry", "redispatch"];
 const LINE = "Dispatch: github.com/DocksDocks/fixture#7 code round 3 correctness; reason new-head";
 const DISPATCH: Dispatch = {
   repository: "github.com/DocksDocks/fixture",
@@ -81,10 +85,7 @@ describe("parseDispatch", () => {
 
   it.each([
     ["no Dispatch line", "Review round 3 of plan #7."],
-    ["an unknown reason", LINE.replace("new-head", "extra-pass")],
     ["no reason", LINE.replace("; reason new-head", "")],
-    ["a panel lens on a plan round", LINE.replace("code round", "plan round")],
-    ["an unknown lens", LINE.replace("correctness", "style")],
     ["round 0", LINE.replace("round 3", "round 0")],
     ["a repository without a host", LINE.replace("github.com/", "")],
     ["trailing words", `${LINE} please`],
@@ -143,10 +144,20 @@ describe("dispatchRow", () => {
     ompVersion: FAKE_OMP_VERSION,
   };
 
-  it.each(REASONS)("builds a row that the record command accepts, with the reason %s", (reason) => {
-    const row = dispatchRow({ ...run, dispatch: { ...DISPATCH, reason }, routes: undefined });
-    expect(parseDispatchRow(JSON.stringify(row))).toStrictEqual(row);
-  });
+  it.each([
+    ...REASONS.map((reason) => ({ phase: "code", lens: "full", reason })),
+    ...CODE_LENSES.map((lens) => ({ phase: "code", lens, reason: "new-head" })),
+    ...PLAN_LENSES.map((lens) => ({ phase: "plan", lens, reason: "new-head" })),
+  ])(
+    "builds a row that the record command accepts from the line of a $phase round $lens; reason $reason",
+    ({ phase, lens, reason }) => {
+      const line = `Dispatch: github.com/DocksDocks/fixture#7 ${phase} round 3 ${lens}; reason ${reason}`;
+      const dispatch = parseDispatch(line);
+      expect(dispatch).toBeDefined();
+      const row = dispatchRow({ ...run, dispatch: dispatch ?? DISPATCH, routes: undefined });
+      expect(parseDispatchRow(JSON.stringify(row))).toStrictEqual(row);
+    },
+  );
 
   it("splits the spawn patterns into the intended route and its fallbacks, or null when unknown", () => {
     expect(dispatchRow({ ...run, routes: ["a/one:high", "b/two:high"] })).toMatchObject({

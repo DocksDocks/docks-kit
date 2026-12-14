@@ -1,33 +1,30 @@
 /**
  * docks-kit-omp extension core: the host-neutral rules of workspace hygiene.
  *
- * It holds the subprocess runner, the docks-kit lookup, the shell parser, the
- * resource detection, the reminder text, the resource checks, and the sweep
- * claim. `hygiene.ts` turns the omp events into calls of these functions and
- * keeps the state that the handlers share.
+ * It holds the shell parser, the resource detection, the reminder text, the
+ * resource checks, and the sweep claim. `hygiene.ts` turns the omp events
+ * into calls of these functions and keeps the state that the handlers share.
  *
- * The module imports only node: modules. No subprocess uses a command
- * interpreter, so a tool argument never gets to a shell.
+ * The module imports only node: modules and docks-kit-cli-core.ts. No
+ * subprocess uses a command interpreter, so a tool argument never gets to a
+ * shell.
  */
-import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import {
-  accessSync,
   chmodSync,
   closeSync,
-  constants,
   existsSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   statSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { errorCode, run } from "./docks-kit-cli-core.ts";
 
 // ------------------------------------------------------------- constants ----
 
@@ -44,20 +41,7 @@ export const STASH_SNAPSHOT_TIMEOUT_MS = 1000;
 const STASH_LIST_FORMAT = "--format=%H%x00%h%x00%gs";
 export const SCRATCH_TIMEOUT_MS = 60_000;
 export const REPORT_TIMEOUT_MS = 120_000;
-const OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024;
 const COMMAND_TEXT_LIMIT = 120;
-export const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-export const LABEL_ERROR = "label must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$";
-const NOT_ON_PATH = "docks-kit is not on PATH; install docks-kit and run docks-kit sync";
-const UNRELEASED_VERSION = "0.0.0";
-const VERSION_CHECK_TIMEOUT_MS = 10_000;
-const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$/;
-
-class DocksKitNotOnPath extends Error {
-  constructor() {
-    super(NOT_ON_PATH);
-  }
-}
 
 /**
  * A bash command that does not match this pattern creates no tracked
@@ -317,182 +301,6 @@ interface ShellToken {
   quoted: boolean;
   /** The source index of the last character that the word took without quoting, else -1. */
   lastUnquoted: number;
-}
-
-export interface RunOptions {
-  readonly signal?: AbortSignal;
-  readonly timeoutMs: number;
-  readonly env?: NodeJS.ProcessEnv;
-}
-
-export interface RunResult {
-  /** The exit code, or null when a signal or the timeout stopped the process. */
-  readonly code: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-// ------------------------------------------------------------ subprocess ----
-
-/**
- * Runs `command` with `args` through execFile without a shell. Each argument
- * gets to the child as one literal argv entry. A non-zero exit, a signal, or
- * the timeout resolves; a spawn failure or an abort rejects.
- */
-export function run(
-  command: string,
-  args: ReadonlyArray<string>,
-  options: RunOptions,
-): Promise<RunResult> {
-  const { promise, resolve: resolveRun, reject: rejectRun } = Promise.withResolvers<RunResult>();
-  execFile(
-    command,
-    [...args],
-    {
-      encoding: "utf8",
-      env: options.env,
-      maxBuffer: OUTPUT_LIMIT_BYTES,
-      shell: false,
-      signal: options.signal,
-      timeout: options.timeoutMs,
-      windowsHide: true,
-    },
-    (error, stdout, stderr) => {
-      if (error === null) resolveRun({ code: 0, stdout, stderr });
-      else if (typeof error.code === "number") resolveRun({ code: error.code, stdout, stderr });
-      else if (
-        error.name !== "AbortError" &&
-        (error.killed === true || (error.signal ?? null) !== null)
-      ) {
-        resolveRun({ code: null, stdout, stderr });
-      } else rejectRun(error);
-    },
-  );
-  return promise;
-}
-
-/**
- * Finds docks-kit on PATH. Windows accepts only `docks-kit.exe`, because
- * execFile without a shell cannot start a `.cmd` or `.bat` shim. A relative
- * PATH entry is skipped.
- */
-export function resolveDocksKit(
-  env: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform,
-): string {
-  const windows = platform === "win32";
-  const paths = windows ? win32 : posix;
-  const searchPath = env["PATH"] ?? env["Path"] ?? "";
-  for (const entry of searchPath.split(windows ? ";" : ":")) {
-    const directory = entry.replace(/^"(.*)"$/, "$1");
-    if (directory === "" || !paths.isAbsolute(directory)) continue;
-    const candidate = paths.join(directory, windows ? "docks-kit.exe" : "docks-kit");
-    if (isRunnableFile(candidate, windows)) return candidate;
-  }
-  throw new DocksKitNotOnPath();
-}
-
-function isRunnableFile(path: string, windows: boolean): boolean {
-  try {
-    if (!statSync(path).isFile()) return false;
-    if (!windows) accessSync(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function errorCode(error: unknown): unknown {
-  return typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
-}
-
-export function toError(error: unknown, npmVersion?: string): Error {
-  if (error instanceof DocksKitNotOnPath || errorCode(error) === "ENOENT") {
-    return new Error(notOnPath(npmVersion));
-  }
-  return error instanceof Error ? error : new Error(String(error));
-}
-
-function cliInstallCommand(version: string): string {
-  return `bun add -g docks-kit@${version}`;
-}
-
-function notOnPath(npmVersion: string | undefined): string {
-  return npmVersion === undefined
-    ? NOT_ON_PATH
-    : `docks-kit is not on PATH; tell the user to install it with: ${cliInstallCommand(npmVersion)}`;
-}
-
-function realPathOf(path: string): string | undefined {
-  try {
-    return realpathSync(path);
-  } catch {
-    return undefined;
-  }
-}
-
-export function npmInstallVersion(packageRoot: string, home: string): string | undefined {
-  const root = realPathOf(packageRoot);
-  if (root === undefined || root === realPathOf(join(home, ".docks-kit", "omp-plugin"))) {
-    return undefined;
-  }
-  try {
-    const manifest: unknown = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-    const version =
-      typeof manifest === "object" && manifest !== null && "version" in manifest
-        ? manifest.version
-        : undefined;
-    return typeof version === "string" && version !== UNRELEASED_VERSION ? version : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function compareVersions(left: string, right: string): number | undefined {
-  const a = RELEASE_VERSION.exec(left);
-  const b = RELEASE_VERSION.exec(right);
-  if (a === null || b === null) return undefined;
-  for (const index of [1, 2, 3]) {
-    const difference = Number(a[index]) - Number(b[index]);
-    if (difference !== 0) return Math.sign(difference);
-  }
-  if ((a[4] === undefined) === (b[4] === undefined)) return 0;
-  return a[4] === undefined ? 1 : -1;
-}
-
-function versionNotice(pluginVersion: string, cliVersion: string | undefined): string | undefined {
-  if (cliVersion === undefined) {
-    return `The docks-kit-omp plugin ${pluginVersion} needs the docks-kit CLI on PATH for its plan, scratch, and tidy commands. Tell the user to install the CLI with: ${cliInstallCommand(pluginVersion)}`;
-  }
-  const order = compareVersions(cliVersion, pluginVersion);
-  if (order === undefined || order === 0) return undefined;
-  return order < 0
-    ? `The docks-kit CLI on PATH is ${cliVersion}, older than the docks-kit-omp plugin ${pluginVersion}. Tell the user to update the CLI with: ${cliInstallCommand(pluginVersion)}`
-    : `The docks-kit-omp plugin is ${pluginVersion}, older than the docks-kit CLI ${cliVersion} on PATH. Tell the user to update the plugin with: omp plugin upgrade docks-kit-omp`;
-}
-
-export async function cliVersionNotice(pluginVersion: string): Promise<string | undefined> {
-  let docksKit: string;
-  try {
-    docksKit = resolveDocksKit();
-  } catch {
-    return versionNotice(pluginVersion, undefined);
-  }
-  const result = await run(docksKit, ["--version"], { timeoutMs: VERSION_CHECK_TIMEOUT_MS });
-  if (result.code !== 0) return undefined;
-  return versionNotice(pluginVersion, result.stdout.trim().split("\n")[0]?.trim() ?? "");
-}
-
-export async function runDocksKit(
-  args: ReadonlyArray<string>,
-  signal: AbortSignal | undefined,
-  timeoutMs: number,
-): Promise<string> {
-  const result = await run(resolveDocksKit(), args, { signal, timeoutMs });
-  const output = [result.stdout.trim(), result.stderr.trim()].filter((text) => text !== "");
-  if (result.code === 0) return result.stdout;
-  const status = result.code === null ? "was stopped" : `exited with code ${result.code}`;
-  throw new Error(output.length > 0 ? output.join("\n") : `docks-kit ${args.join(" ")} ${status}`);
 }
 
 // --------------------------------------------------------- shell parsing ----
