@@ -14,7 +14,7 @@ Checks enforce most repository rules, and each failure message names the fix. Th
 - Keep secrets out of `SoT/`: every file there is committed and shipped.
 - Write shipped prompts and agent instructions as rules an agent acts on. Put rationale and provenance in `CHANGELOG.md` or the commit message.
 - Split an engine change and a configuration change into separate pull requests, unless one needs the other.
-- Iterate with the focused test files. Run `bun run check` once, before the commit.
+- Iterate with the focused test files. Read your whole diff, then run `bun run check` once, before the commit. Do not edit the checkout while it runs: a pass then proves other bytes than the commit holds.
 - In a shallow clone, run `git fetch --unshallow` first: the review-benchmark tests need `origin/main`.
 
 ## Landing changes

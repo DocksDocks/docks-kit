@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import config from "../../../src/skills/config.json" with { type: "json" };
@@ -12,6 +12,16 @@ const BUDGETS = [
 ];
 
 describe("plan contract size", () => {
+  it("gives every plan contract file a budget", () => {
+    const files = readdirSync(REFERENCES).filter((name) =>
+      /^(plan-contract|contract-.+)\.md$/.test(name),
+    );
+    expect(
+      files.sort(),
+      "give each plan contract file of plan-manager/references a budget in BUDGETS (#507)",
+    ).toEqual(BUDGETS.map(({ file }) => file).sort());
+  });
+
   it.each(BUDGETS)("keeps $file at or under $budget characters", ({ file, budget }) => {
     const size = [...readFileSync(join(REFERENCES, file), "utf8")].length;
     expect(

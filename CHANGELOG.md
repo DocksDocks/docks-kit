@@ -17,6 +17,13 @@
 
 ### Changed
 
+- Before an edit that changes a format, a location, a key, a default, or a rule text, or that moves text between files,
+  the manager lists each reader of the old form: scripts, tests, fixtures, stored records, and the tools or agents that
+  load the text. For each reader it records what the reader does with the new form, and what happens when a record, a
+  snapshot, or a diff from before the change meets the new form. The rule is in the practices Research order, and the
+  change path applies it and reports the readers in the pull request. The plan reviewer already checked the readers of
+  a plan; the author had no such rule. The review of #538 found two readers in the reviewer benchmark that the split of
+  the plan contract broke for old data.
 - The plan contract is three files in `references/` of the `plan-manager` skill: `plan-contract.md` (the path, the
   record, the review loop, and the helper commands), `contract-landing.md` (landing and archive proof), and
   `contract-grants.md` (delegated decisions, yolo runs, and ultra-yolo runs). No rule changed. The Contents table of
