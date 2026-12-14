@@ -147,11 +147,13 @@ The grant does not answer these questions; ask each as this contract says:
   (`../../ultra-yolo/references/runs.md`) allows an ultra-yolo run.
 - A production cleanup.
 - A destructive action on the user's work.
-- Secrets, and the publication of a sensitive finding.
+- Secrets.
+- The publication of a sensitive finding.
 - A temporary workaround.
 - A fact that only the user holds, such as the meaning of an ambiguous request
   or the target account.
 - The dirty-checkout question of Linked branch.
+- A failed repository hook.
 
 Ask a question that is on both lists.
 

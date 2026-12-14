@@ -121,12 +121,28 @@ const NON_PRODUCTION_LISTS = [
     sentence: /A remote target is production unless it is named ([^.]+)\./,
   },
 ] as const;
+const KEPT_LIST = /The grant does not answer these questions[^\n]*\n\n([\s\S]*?)\n\n/;
+const GLOBAL_KEPT_SENTENCE = /A grant never answers ([^.]+)\./;
+const KEPT_ITEM_FORMS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/, such as .*$/, ""],
+  [/, except .*$/, ""],
+  [/\bthe user's\b/, "my"],
+  [/\bthe user holds\b/, "I hold"],
+];
 const HOME = resolve("/h");
 const HOUR_MS = 60 * 60 * 1000;
 const CONTAINER_ID = "0123456789abcdef".repeat(4);
 const SHORT_ID = CONTAINER_ID.slice(0, 12);
 const DEFAULT_DAEMON: DockerTarget = { environment: {}, options: [] };
 const roots: Array<string> = [];
+
+function keptItems(list: ReadonlyArray<string>): Array<string> {
+  return list
+    .flatMap((item) => item.split(/, (?:and |or )?/))
+    .map((item) => item.trim().replace(/^or /, ""))
+    .map((item) => item.charAt(0).toLowerCase() + item.slice(1))
+    .sort();
+}
 
 function nonProductionNames(file: string, sentence: RegExp): string {
   const names = sentence.exec(readFileSync(join(SOT_DIR, file), "utf8"))?.[1];
@@ -798,6 +814,32 @@ describe("reminders", () => {
       ".omp/plugin/extensions/hygiene-core.ts",
       ".omp/plugin/rules/remote-cleanup.md",
     ]);
+  });
+
+  it("keeps the kept questions of the global guidance equal to the kept list of the contract", () => {
+    const grants = readFileSync(
+      join(SOT_DIR, ".omp/plugin/skills/plan-manager/references/contract-grants.md"),
+      "utf8",
+    );
+    const contractList = KEPT_LIST.exec(grants)?.[1]
+      ?.split(/^- /m)
+      .map((item) => item.replace(/\s+/g, " ").trim().replace(/\.$/, ""))
+      .filter((item) => item !== "")
+      .map((item) =>
+        KEPT_ITEM_FORMS.reduce((text, [form, value]) => text.replace(form, value), item),
+      );
+    const globalList = GLOBAL_KEPT_SENTENCE.exec(
+      readFileSync(join(SOT_DIR, ".omp/AGENTS.md"), "utf8"),
+    )?.[1];
+    expect(contractList, "contract-grants.md has no list of kept questions").toBeDefined();
+    expect(
+      globalList,
+      "SoT/.omp/AGENTS.md has no sentence that starts with A grant never answers",
+    ).toBeDefined();
+    expect(
+      keptItems([globalList ?? ""]),
+      "the A grant never answers sentence of SoT/.omp/AGENTS.md and the kept list of contract-grants.md name the same questions: change the copy in AGENTS.md",
+    ).toEqual(keptItems(contractList ?? []));
   });
 });
 

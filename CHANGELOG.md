@@ -4,6 +4,8 @@
 
 ### Changed
 
+- The global guidance that `docks-kit sync` deploys names the questions that a plan grant never answers in the words
+  of the plan contract, and points to the grant check of the contract.
 - The omp configuration no longer ships the hidden model role `switch_fable`, which nothing read. `docks-kit sync`
   removes its `modelRoles`, `modelTags`, and `retry.fallbackChains` entries from the deployed `config.yml` while they
   hold a value that the kit shipped. The `fable` role stays.
