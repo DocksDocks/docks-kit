@@ -19,10 +19,7 @@ import { BUN_RUNTIME } from "../lib/cliEntry";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const BACKSTOP_SCRIPT = fileURLToPath(new URL("../lib/ompTriggerBackstop.ts", import.meta.url));
-/**
- * A hang guard only: the checks time processor time, so load makes the run
- * longer but does not fail a check. The run takes about 6 s on 20 cores.
- */
+/** A hang guard only: the run takes about 6 s on 20 cores. */
 const BACKSTOP_TIMEOUT_MS = 2 * SPAWN_TIMEOUT_MS;
 /** Time left after the script's own timeout to report its output. */
 const BACKSTOP_REPORT_MS = 5_000;
