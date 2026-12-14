@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-14 - docks-kit 0.40.0: Fixes of the repository audit: atomic sync writes, a stricter plan helper, and skill references that omp can open
+
 ### Changed
 
 - The global guidance that `docks-kit sync` deploys names the questions that a plan grant never answers in the words
