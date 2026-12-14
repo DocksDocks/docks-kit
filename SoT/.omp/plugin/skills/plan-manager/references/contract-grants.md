@@ -22,7 +22,6 @@ does not read `none`, and before it writes a grant line.
   - [Round ceiling](#round-ceiling)
   - [Ended grant](#ended-grant)
   - [Merge question](#merge-question)
-  - [Published text](#published-text)
 - [Ultra-yolo runs](#ultra-yolo-runs)
 
 ## Delegated decisions
@@ -137,13 +136,14 @@ The grant answers only these questions:
 - Red baseline item 4 of the practices: write the full deliberation record in
   a Verification Results entry, fix the test, and run the baseline again.
 - The first stall of a landing check (Stall rule); in an ultra-yolo run, every
-  stall (Stalls).
+  stall (Stalls in `../../ultra-yolo/references/runs.md`).
 
 The grant does not answer these questions; ask each as this contract says:
 
 - The path and the Mode.
 - Each non-local Effect step.
-- The merge, except as Merge without the question allows an ultra-yolo run.
+- The merge, except as Merge without the question
+  (`../../ultra-yolo/references/runs.md`) allows an ultra-yolo run.
 - A production cleanup.
 - A destructive action on the user's work.
 - Secrets, and the publication of a sensitive finding.
@@ -173,7 +173,8 @@ premise or a broken effect.
 
 A review loop stalls as review loop item 5 says, and landing as Checks and
 merge says. Under a grant, the first stall of a landing check is a delegated
-decision, and in an ultra-yolo run each stall (Stalls):
+decision, and in an ultra-yolo run each stall (Stalls in
+`../../ultra-yolo/references/runs.md`):
 
 1. Research the class again, and choose an untried approach that has
    evidence. For two failed dispatches, choose another dispatch path with the
@@ -229,21 +230,7 @@ Set up the linked branch right after `new`, before research; for a child, when
 the run starts it. The status stays `drafting`. Run Linked branch item 1. When
 the checkout is clean, continue with items 3 to
 5. When it is dirty, do not ask: run the checkout check of Worktree hooks, and
-when it passes, run these steps instead:
-
-1. Find the plan's branch, as Linked branch defines it. Only when neither
-   source names a branch, run
-   `gh issue develop <n> --repo <owner/repo> --base <default>`.
-2. Find the plan's branch again and read its name. Run the Branch check of
-   Linked branch for it.
-3. Run `git fetch origin <branch>`.
-4. Run `git worktree add <worktree> <branch>`, where `<worktree>` is the
-   literal absolute path
-   `<data>/agent-worktrees/<repository-name>/issue-<n>`. `<data>` is the
-   output of `printenv XDG_DATA_HOME`, or `.local/share` under the output of
-   `printenv HOME` when the first command prints nothing. Write the path out
-   in full, without a shell expansion.
-5. Run the worktree check of Worktree hooks in that worktree.
+when it passes, run the Worktree steps of Linked branch instead.
 
 When a check of Worktree hooks fails or prints a hook, follow its item 3, set
 the plan `blocked` with that reason, run Teardown's exit without a merge, and
@@ -261,29 +248,21 @@ Teardown's exit without a merge, and report.
 ### Ended grant
 
 When the Grant check finds that the grant has ended, or the Verified-grant check
-fails, stop the run at once and decide nothing more. Run Work preservation first
-when implementation changed files. On an active plan, post one issue comment
-that names the failure that the check observed, and the ending event only when
-one exists. Keep the plan status unchanged, and report. Do not ask the merge
-question.
+(`../../ultra-yolo/references/runs.md`) fails, stop the run at once and decide
+nothing more. Run Work preservation first when implementation changed files.
+On an active plan, post one issue comment that names the failure that the
+check observed, and the ending event only when one exists. Keep the plan
+status unchanged, and report. Do not ask the merge question.
 
 An active plan is a plan on which this run already wrote, such as a plan past
-Startup step 4 or a child that the run selected. When a check fails before the
-run writes on a plan, write nothing on that plan, also no comment: skip it and
-report it.
+step 4 of Startup (`../../ultra-yolo/references/runs.md`) or a child that the
+run selected. When a check fails before the run writes on a plan, write
+nothing on that plan, also no comment: skip it and report it.
 
 ### Merge question
 
 After checks pass, run the landing self-check of Checks and merge, and print the
 run summary from `run-summary.md`. Then ask the question of Checks and merge.
-
-### Published text
-
-Before each issue, comment, commit, or pull request write, remove secrets,
-tokens, credentials, private hostnames, environment values, and absolute
-machine paths. Name a secret by its variable name, not its value. When the
-request would make an undisclosed vulnerability, credential location, or other
-sensitive finding public, stop before any write and report.
 
 ## Ultra-yolo runs
 

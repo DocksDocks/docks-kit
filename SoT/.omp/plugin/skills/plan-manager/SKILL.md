@@ -13,7 +13,7 @@ Read [`references/contract-landing.md`](references/contract-landing.md) before
 the first step that confirms the plan target, sets up the linked branch, or
 drafts a gated plan (a Goal with a closing reference, the contract's
 Disposition gate): in phase 2 for a gated plan, in a run that resumes a plan,
-in a recovery after compaction, in phase 5, and in the Startup of a yolo or
+in a recovery after compaction, in phase 5, and at the start of a yolo or
 ultra-yolo run. Read it again before the landing pull request when a
 compaction happened since. Read
 [`references/contract-grants.md`](references/contract-grants.md) before phase 1
@@ -37,21 +37,6 @@ Main context owns mode selection, questions, edits, implementation, review
 publication, and lifecycle changes. Reviewers stay read-only. Use
 `plan-workspace` for repository setup and `plan-reviewer` for plan review.
 Deliver the durable solution that the contract defines.
-</constraint>
-
-<constraint>
-Ask in-session immediately before running a non-local Effect step. Persisted
-intent is not permission. If confirmation is unavailable, block the step and
-plan with a reason. The settled mode covers routine issue publication and
-linked-branch landing work. Every merge needs a fresh `Merge now` answer,
-except the merge that Merge without the question in
-`../ultra-yolo/references/runs.md` allows. A production cleanup in the
-contract's Teardown needs its own in-session question.
-A grant in the contract's Delegated decisions answers none of these questions.
-In a yolo run, the contract's Yolo runs section replaces every question in this
-skill except the merge and production cleanup questions. In an ultra-yolo run,
-`../ultra-yolo/references/runs.md` also replaces the merge question while every
-gate of its Merge without the question holds.
 </constraint>
 
 ## Resolve the helper
@@ -194,10 +179,11 @@ new response and no new filing.
 Confirm the plan target as the contract's Plan target says, then move the plan
 to ongoing. Set up the linked branch with the contract's Linked branch steps
 before you change code. Set each step in-flight, implement or delegate it, run
-its proof, then mark it done. Honor the Effect confirmation gate; before any
-block after implementation changed files, run the contract's
-Work preservation. Follow the practices Engineering standards, Red baseline, Commits,
-Checks that fail outside the goal, and Delegated work. Before you mark
+its proof, then mark it done. Ask before each non-local step as the contract's
+Steps, acceptance, and effects says. Before any block after implementation
+changed files, run the contract's Work preservation. Follow the practices
+Engineering standards, Red baseline, Commits, Checks that fail outside the
+goal, and Delegated work. Before you mark
 acceptance, run each Acceptance row that runs a driven surface end to end.
 Run it through a flow of the project `verify` skill
 (`.agents/skills/verify/SKILL.md`) when a flow covers that row, and directly
@@ -210,9 +196,8 @@ says. Once work starts, put new work into a child plan, and act on split
 advice, as the contract's Status, ownership, and frozen state says.
 
 Every commit that you make, also each candidate and repair commit, carries a
-`Verified:` trailer. The `commit-discipline` skill owns the trailer format. List
-the commands that ran on the committed bytes, as `Verified: <command>[; <command>]`.
-When no command ran on them, write `Verified: none - <reason>`.
+`Verified:` trailer in the format of the `commit-discipline` skill. When no
+command ran on the committed bytes, write `Verified: none - <reason>`.
 
 Done when: every step that can run before the merge is done or skipped, and
 Verification Results hold real acceptance results.

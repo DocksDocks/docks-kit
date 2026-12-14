@@ -41,15 +41,30 @@ A yolo run uses Linked branch timing (Yolo runs) instead.
    stash, move, or commit ambient work to make it clean.
 2. If the checkout is dirty, run the checkout check of Worktree hooks. When it
    passes, ask through `ask` whether to use a separate clean worktree. On
-   approval, set it up with Linked branch timing items 1 to 5, and skip items
-   3 to 5 here. Otherwise block the plan, and report the dirty paths as
-   Worktree hooks says.
+   approval, run the Worktree steps, and skip items 3 to 5. Otherwise block
+   the plan, and report the dirty paths as Worktree hooks says.
 3. Find the plan's branch from both sources below. Reuse it.
 4. Only when neither source names a branch, run
    `gh issue develop <n> --repo <owner/repo> --base <default> --checkout`.
 5. If a call fails, find the plan's branch again. Continue only when the
    Branch check passes. Otherwise block the plan. Never work on an unlinked
    branch or on the default branch.
+
+Worktree steps:
+
+1. Find the plan's branch from both sources below. Only when neither source
+   names a branch, run
+   `gh issue develop <n> --repo <owner/repo> --base <default>`.
+2. Find the plan's branch again and read its name. Run the Branch check for
+   it.
+3. Run `git fetch origin <branch>`.
+4. Run `git worktree add <worktree> <branch>`, where `<worktree>` is the
+   literal absolute path
+   `<data>/agent-worktrees/<repository-name>/issue-<n>`. `<data>` is the
+   output of `printenv XDG_DATA_HOME`, or `.local/share` under the output of
+   `printenv HOME` when the first command prints nothing. Write the path out
+   in full, without a shell expansion.
+5. Run the worktree check of Worktree hooks in that worktree.
 
 The plan's branch is the branch that
 `gh issue develop <n> --list --repo <owner/repo>` lists with a URL that starts
@@ -475,7 +490,8 @@ fix attempt.
 
 When the same check still fails after the third fix attempt on one plan, stop
 fixing it: that is a stall. In a yolo run, follow Round ceiling; in an
-ultra-yolo run, Stalls. Otherwise, under a grant, apply the Stall rule first.
+ultra-yolo run, Stalls (`../../ultra-yolo/references/runs.md`). Otherwise,
+under a grant, apply the Stall rule first.
 Without a grant, or when the Stall rule asks, ask with the options
 `Continue fixing` (three more fix attempts) and `Leave plan blocked`. On
 `Leave plan blocked`, or without an answer, run Work preservation, set the
@@ -529,7 +545,8 @@ Merge with
 and the merge-method flag that the repository allows. Known limit: it binds the
 head only and does not see a base move after the last read. A prior plan
 approval never authorizes a merge. An ultra-yolo run merges without this
-question only as Merge without the question says.
+question only as Merge without the question
+(`../../ultra-yolo/references/runs.md`) says.
 
 ### Steps after the landing merge
 
@@ -550,7 +567,8 @@ request. On approval, add `Closes #<n>` and run archive again; otherwise stop
 and report.
 
 `archive --pr` also reads the landing files of `land-check` and `land-confirm`;
-on its refusal for them, follow Teardown of Ultra-yolo runs.
+on its refusal for them, follow Teardown
+(`../../ultra-yolo/references/runs.md`).
 
 Archive closes a plan that GitHub left open as completed. Do not close the
 plan by hand. When archive fails after it closed the plan, run the same command

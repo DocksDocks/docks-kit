@@ -110,12 +110,31 @@ import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const HYGIENE_CORE = join(EXTENSIONS_DIR, "hygiene-core.ts");
+const SOT_DIR = resolve(EXTENSIONS_DIR, "..", "..", "..");
+const NON_PRODUCTION_LISTS = [
+  {
+    file: ".omp/plugin/rules/remote-cleanup.md",
+    sentence: /only when its target is named ([^.]+)\./,
+  },
+  {
+    file: ".omp/AGENTS.md",
+    sentence: /A remote target is production unless it is named ([^.]+)\./,
+  },
+] as const;
 const HOME = resolve("/h");
 const HOUR_MS = 60 * 60 * 1000;
 const CONTAINER_ID = "0123456789abcdef".repeat(4);
 const SHORT_ID = CONTAINER_ID.slice(0, 12);
 const DEFAULT_DAEMON: DockerTarget = { environment: {}, options: [] };
 const roots: Array<string> = [];
+
+function nonProductionNames(file: string, sentence: RegExp): string {
+  const names = sentence.exec(readFileSync(join(SOT_DIR, file), "utf8"))?.[1];
+  if (names === undefined) {
+    throw new Error(`SoT/${file} has no sentence that names the non-production targets`);
+  }
+  return names;
+}
 
 function sandbox(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "omp-hygiene-")));
@@ -752,9 +771,33 @@ describe("reminders", () => {
     const [remote] = detect("supabase branches create t").resources;
     const hint = remote?.kind === "other" ? remote.hint : "";
     expect(hint).toContain("For a production target, ask the user first.");
-    expect(hint).toContain(
-      "only when its target is local, development, dev, test, homolog, homologation, staging, or preview,",
-    );
+    for (const { file, sentence } of NON_PRODUCTION_LISTS) {
+      expect(
+        hint,
+        `the remote hint of hygiene-core.ts and SoT/${file} name the same non-production targets`,
+      ).toContain(`only when its target is ${nonProductionNames(file, sentence)},`);
+    }
+  });
+
+  it("keeps the non-production target names only in the rule, the global guidance, and the remote hint", () => {
+    const [rule] = NON_PRODUCTION_LISTS;
+    const longestName = nonProductionNames(rule.file, rule.sentence)
+      .split(/, (?:or )?/)
+      .reduce((longest, name) => (name.length > longest.length ? name : longest));
+    const copy = new RegExp(`\\b${longestName}\\b`);
+    const holders = readdirSync(SOT_DIR, { recursive: true, encoding: "utf8" })
+      .filter((entry) => statSync(join(SOT_DIR, entry)).isFile())
+      .filter((entry) => copy.test(readFileSync(join(SOT_DIR, entry), "utf8")))
+      .map((entry) => entry.split("\\").join("/"))
+      .sort();
+    expect(
+      holders,
+      "the remote-cleanup rule owns the non-production target names in the plugin; SoT/.omp/AGENTS.md and the remote hint of hygiene-core.ts repeat them: point every other text to rule://remote-cleanup",
+    ).toEqual([
+      ".omp/AGENTS.md",
+      ".omp/plugin/extensions/hygiene-core.ts",
+      ".omp/plugin/rules/remote-cleanup.md",
+    ]);
   });
 });
 
