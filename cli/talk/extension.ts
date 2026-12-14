@@ -15,7 +15,6 @@ import { isMainThread } from "node:worker_threads";
 
 import { Effect, Layer, ManagedRuntime, Option, Predicate, Result, Schema } from "effect";
 
-import { version as packageVersion } from "../../package.json" with { type: "json" };
 import { type AgentRef, type AskStore, type LiveRegistration, makeAskStore } from "./tool/asks";
 import { type TalkDelivery, makeDelivery, talkRequestHandlers } from "./tool/delivery";
 import {
@@ -74,10 +73,10 @@ import { type HostModuleLoader, type HostUi, hostModuleLoader, probeHost } from 
 import { safeDiagnostic } from "./ui/handover";
 import { TALK_SHORTCUT } from "./ui/views";
 
-/** The version of the singleton facade and of the request bodies. A change needs a new number. */
-export const TALK_PROTOCOL_VERSION = 1;
-/** The docks-kit version that built this module. */
-export const TALK_PACKAGE_VERSION: string = packageVersion;
+declare const __TALK_BUILD_ID__: string | undefined;
+/** The identity of this build of the module, which the build writes; a run from source has one fixed value. */
+export const TALK_BUILD_ID: string =
+  typeof __TALK_BUILD_ID__ === "undefined" ? "source" : __TALK_BUILD_ID__;
 /** The process singleton of E12. */
 export const TALK_SINGLETON_KEY = Symbol.for("docks-kit.talk");
 /** Set once the version notice of E12 was written, so the process shows it once. */
@@ -301,10 +300,9 @@ interface RegistrationDispatch {
   readonly starting: (registration: StartingRegistration) => () => void;
 }
 
-/** The plain facade under `TALK_SINGLETON_KEY`, shared by each module evaluation of the same versions. */
+/** The plain facade under `TALK_SINGLETON_KEY`, shared by each module evaluation of the same build. */
 export interface TalkProcess {
-  readonly protocolVersion: number;
-  readonly packageVersion: string;
+  readonly buildId: string;
   readonly transport: TransportFacade;
   readonly asks: AskStore;
   readonly registrations: RegistrationDispatch;
@@ -385,8 +383,7 @@ const createProcess = ({ makeTransport, clock, report }: ProcessOptions): TalkPr
   sweep.unref();
 
   return {
-    protocolVersion: TALK_PROTOCOL_VERSION,
-    packageVersion: TALK_PACKAGE_VERSION,
+    buildId: TALK_BUILD_ID,
     transport,
     asks,
     registrations: {
@@ -406,14 +403,11 @@ const createProcess = ({ makeTransport, clock, report }: ProcessOptions): TalkPr
   };
 };
 
-/** Another evaluation stores a facade of its own versions; only equal versions share it (E12). */
-const sameVersions = (value: unknown): value is TalkProcess =>
-  Predicate.hasProperty(value, "protocolVersion") &&
-  value.protocolVersion === TALK_PROTOCOL_VERSION &&
-  Predicate.hasProperty(value, "packageVersion") &&
-  value.packageVersion === TALK_PACKAGE_VERSION;
+/** Another evaluation stores a facade of its own build; only the same build shares it (E12). */
+const sameBuild = (value: unknown): value is TalkProcess =>
+  Predicate.hasProperty(value, "buildId") && value.buildId === TALK_BUILD_ID;
 
-/** The process singleton; undefined when another version holds it. */
+/** The process singleton; undefined when another build holds it. */
 const processSingleton = (options: ProcessOptions): TalkProcess | undefined => {
   const existing: unknown = Reflect.get(globalThis, TALK_SINGLETON_KEY);
   if (existing === undefined) {
@@ -421,7 +415,7 @@ const processSingleton = (options: ProcessOptions): TalkProcess | undefined => {
     Reflect.set(globalThis, TALK_SINGLETON_KEY, created);
     return created;
   }
-  return sameVersions(existing) ? existing : undefined;
+  return sameBuild(existing) ? existing : undefined;
 };
 
 // ── omp API access (E11) ──

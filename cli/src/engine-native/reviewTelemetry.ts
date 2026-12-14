@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 
-import { GENERATED_PACKAGE_VERSION } from "../generated/sotPayload";
+import { KIT_VERSION } from "../kitVersion";
 import { inTransaction, probeKitDb, sqlite, withKitDb } from "./kitDb";
 
 const TELEMETRY_SCHEMA = 2;
@@ -170,7 +170,7 @@ export const recordDispatch = Effect.fnUntraced(function* (
           tokens?.total ?? null,
           row.cost,
           row.ompVersion,
-          GENERATED_PACKAGE_VERSION,
+          KIT_VERSION,
         );
         return true;
       }),

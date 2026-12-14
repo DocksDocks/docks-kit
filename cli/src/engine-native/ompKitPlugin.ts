@@ -2,7 +2,7 @@ import { rmdirSync, unlinkSync } from "node:fs";
 import { Effect, FileSystem, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
-import { GENERATED_PACKAGE_VERSION } from "../generated/sotPayload";
+import { KIT_VERSION } from "../kitVersion";
 import { payloadBytes, payloadPaths } from "../payload";
 import { replaceFile } from "./atomicWrite";
 import { failureText } from "./errorText";
@@ -106,7 +106,7 @@ export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
     let content = payloadBytes(source);
     if (source === `${SOURCE_PREFIX}package.json`) {
       const manifest = JSON.parse(content.toString("utf8")) as Record<string, unknown>;
-      manifest["version"] = GENERATED_PACKAGE_VERSION;
+      manifest["version"] = KIT_VERSION;
       content = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
     }
     yield* ensureDirectory(target.slice(0, target.lastIndexOf("/")));
@@ -121,9 +121,9 @@ export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
 
   if (changed) {
     yield* change(
-      before === undefined || before === GENERATED_PACKAGE_VERSION
+      before === undefined || before === KIT_VERSION
         ? "omp kit plugin files synced"
-        : `omp kit plugin files synced (${KIT_PLUGIN_NAME} ${before} -> ${GENERATED_PACKAGE_VERSION})`,
+        : `omp kit plugin files synced (${KIT_PLUGIN_NAME} ${before} -> ${KIT_VERSION})`,
     );
     ctx.nextStepTriggers.ompRestart = true;
   } else {

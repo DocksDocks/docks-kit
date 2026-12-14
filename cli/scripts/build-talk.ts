@@ -8,7 +8,7 @@
 // license text of each source that it holds code of. --check builds into a
 // private temporary folder and compares the bytes with the existing file.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   mkdirSync,
@@ -58,6 +58,9 @@ const SCOPE_PREFIX = "@";
 const WINDOWS_DRIVE = /^[A-Za-z]:$/;
 
 const COMMENT_END = "*/";
+
+const BUILD_ID_PLACEHOLDER = "docks-kit-talk-build-id-placeholder";
+const BUILD_ID_LENGTH = 16;
 
 // The host-import rules check the emitted code, so they also see an import
 // that a dependency adds. Bun reports the static forms. lexCode() finds the
@@ -515,6 +518,7 @@ export async function buildTalk({
     target: "bun",
     external: ["@oh-my-pi/*"],
     minify: { whitespace: true, syntax: true },
+    define: { __TALK_BUILD_ID__: JSON.stringify(BUILD_ID_PLACEHOLDER) },
     metafile: true,
     throw: false,
   });
@@ -528,7 +532,9 @@ export async function buildTalk({
       `expected one output and its metafile entry, got ${result.outputs.length}`,
     );
   }
-  const code = await artifact.text();
+  const built = await artifact.text();
+  const buildId = createHash("sha256").update(built).digest("hex").slice(0, BUILD_ID_LENGTH);
+  const code = built.replaceAll(BUILD_ID_PLACEHOLDER, buildId);
   const problems = hostImportProblems(code);
   if (problems.length > 0) throw new HostImportError(problems);
 
