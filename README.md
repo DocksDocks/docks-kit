@@ -120,6 +120,11 @@ plugin-only install. The kit plugin content comes from `SoT/.omp/plugin/`:
   `talk` needs omp 19.2.0 or later. `review-telemetry` stores one local row
   per reviewer dispatch in `~/.docks-kit/kit.db` after
   `docks-kit telemetry on`; it is off by default and sends nothing anywhere.
+  With telemetry on, the `self-improvement` skill also drafts a report for
+  the kit, on your machine, at the end of a session that had a failure, and
+  asks you whether to continue. Only after your answer does it search
+  DocksDocks/docks-kit for a duplicate, without the name of your project,
+  and it files only the text that you approve.
 - **Rules and commands** — six trigger rules that teach the safe form of a
   risky command, and the `/cleanup` command.
 

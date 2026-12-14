@@ -112,6 +112,18 @@ that time, and `off` clears it. A dispatch gets a row only when it starts
 while telemetry is on and at or after that time, so `off` and `on` during a
 dispatch drop its row. While telemetry is off, nothing is stored.
 
+Telemetry is also the opt-in of the `self-improvement` skill. With telemetry
+on, an agent can start that skill by itself at the end of work that had a
+failure. It then writes a draft of an issue for DocksDocks/docks-kit on your
+machine, shows it, and asks whether to continue. Up to your answer, nothing
+is sent anywhere. After a yes, the agent sends only these requests to GitHub, under
+your `gh` account: a search of the public repository DocksDocks/docks-kit
+with the skill name and two or three words of the proposed change, a read
+of the issues and pull requests that it finds, a read of your account
+name, and then only the issue or comment text that you approve. It sends no name of your project or of another repository. With telemetry off, the
+skill runs only when you ask for it, for example for a retro, and it asks
+in the same way before it searches.
+
 `status`, `off` while telemetry is off, and `record` while telemetry is off
 read `kit.db` read-only: they never create it, migrate it, or write to it. A
 `kit.db` from before telemetry reads as off; `telemetry on` migrates it.
