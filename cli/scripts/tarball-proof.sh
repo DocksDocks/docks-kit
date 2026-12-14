@@ -102,7 +102,7 @@ if [[ "${#members[@]}" -eq "${#listed[@]}" ]]; then
   exit 1
 fi
 mv "$packed_dir/$BUNDLE" "$lists/packed-bundle.js"
-rmdir --ignore-fail-on-non-empty "$packed_dir/cli/dist"
+( cd "$packed_dir" && rmdir --ignore-fail-on-non-empty -p "$(dirname "$BUNDLE")" )
 if [[ "${#members[@]}" -eq 0 ]]; then
   echo "::error::tarball '$tgz' unpacked to no files"
   exit 1
