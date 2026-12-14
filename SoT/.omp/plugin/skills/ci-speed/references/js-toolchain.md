@@ -74,7 +74,7 @@ TypeScript 7.0 has no programmatic application programming interface (API). Tool
 
 - It writes no `.tsbuildinfo`, so every run is a full check. It emits no `.d.ts` or JavaScript, so keep `tsc` for declarations.
 - It ignores `compilerOptions.plugins`, so it gives no language-service plugin diagnostics, such as Effect diagnostics.
-- If `package.json` has a `check` script, `bun check` runs that script. Pass `--no-script`, or name the script `typecheck`. Do not define `"check": "bun check"`: a Bun version without the checker runs it in an endless loop.
+- If `package.json` has a `check` script, `bun check` runs that script. `bun run <name>` always runs the script. Pass `--no-script`, or name the script `typecheck`. Do not define `"check": "bun check"`: a Bun version without the checker runs it in an endless loop.
 - Inside GitHub Actions, it prints `::error` annotations. Add `--threads <n>` on shared runners.
 
 Before you switch checkers, prove parity on the same commit. The script `parity.sh` below compares error codes and counts, because the output formats differ. Run `bash parity.sh` on the commit. Then run `bash parity.sh <code>` on a commit with one planted error of that code, for example `TS2322`. Exit 1 means that the counts differ. Exit 2 means that a checker did not start, one checker passed while the other found errors, a code filter failed or found an indented error header, a failing checker printed no error record, or an output lacks the planted code.
@@ -105,19 +105,19 @@ jobs:
   check:
     needs: request
     if: github.run_attempt == '1' # a re-run reuses the first authorization
-    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: oven-sh/setup-bun@v2            # version from packageManager
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0; version from packageManager
       - run: bun fmt --no-script --check      # needs no install, so it fails first
       - id: deps
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: { path: ~/.bun/install/cache, key: "bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}", restore-keys: "bun-${{ runner.os }}-" }
       - run: bun ci
       - if: steps.deps.outputs.cache-hit != 'true' # a gate run writes only its pull request scope
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: { path: ~/.bun/install/cache, key: "${{ steps.deps.outputs.cache-primary-key }}" }
       - run: bun x --no-install oxlint --type-aware --deny-warnings
       - run: bun x --no-install tsc --noEmit   # one type checker; bun check --no-script is the faster option without plugins
@@ -131,12 +131,12 @@ jobs:
   check:
     needs: request
     if: github.run_attempt == '1' # a re-run reuses the first authorization
-    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: pnpm/setup@v3                   # pnpm from packageManager; runs a frozen install
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0; pnpm from packageManager; runs a frozen install
         with: { runtime: "node@<major>", cache: true, save-cache: true } # a gate run writes only its pull request scope
       - run: pnpm exec prettier . --check     # the project formatter, first after the install
       - run: pnpm exec oxlint --type-aware --deny-warnings

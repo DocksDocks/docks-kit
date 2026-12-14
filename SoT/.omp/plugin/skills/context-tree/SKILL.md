@@ -10,11 +10,11 @@ metadata:
 A *context tree* is a repo where each major folder carries its own `AGENTS.md` (conventions for that area). When a session starts, omp loads the `AGENTS.md` of the working directory and of each folder above it, up to the repository root, one project context file per folder depth. omp does not load a node below the working directory, so the agent opens that node from the root routing table. So the **root context file stays sparse**: per-area rules load when the session starts in that area, or when the agent follows the root table to the node. This skill scaffolds, audits, and refreshes that structure.
 
 <constraint>
-**A node is a single `<folder>/AGENTS.md`. Never write a `CLAUDE.md`.** Run the [legacy context gate](../agent-first-setup/SKILL.md#legacy-context-gate) in `init` and every form of `refresh`. Repeat it after approval and before any repository write. Stop if the gate does not clear. Report `CLAUDE.local.md` without changing it; omp does not load it by default.
+**A node is a single `<folder>/AGENTS.md`. Never write a `CLAUDE.md`.** Run the [legacy context gate](skill://agent-first-setup/SKILL.md#legacy-context-gate) in `init` and every form of `refresh`. Repeat it after approval and before any repository write. Stop if the gate does not clear. Report `CLAUDE.local.md` without changing it; omp does not load it by default.
 </constraint>
 
 <constraint>
-**Claim gate: a node holds judgment only.** Apply [`claim-gate.md` of the `setup` skill](../setup/references/claim-gate.md) before writing a claim and to existing claims during `audit` and `refresh`. Before deleting an enforceable claim, show that its check rejects a violation and names the fix. Then revert the violation. A folder with no judgment claim gets no node.
+**Claim gate: a node holds judgment only.** Apply [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md) before writing a claim and to existing claims during `audit` and `refresh`. Before deleting an enforceable claim, show that its check rejects a violation and names the fix. Then revert the violation. A folder with no judgment claim gets no node.
 </constraint>
 
 <constraint>
@@ -22,10 +22,10 @@ A *context tree* is a repo where each major folder carries its own `AGENTS.md` (
 </constraint>
 
 <constraint>
-**Intent gate — NOT Plan Mode.** `audit`, `--dry-run`, and an explicit preview/proposal request are read-only and end after the report. An explicit `init`, `refresh`, or "fix the audit findings" request renders the node list and the per-section relocation table; when a canonical plan is warranted, the unified `plan-manager` creates and freshly reviews it first. Then the approval gate applies: print the tables, then ask for approval with the omp `ask` tool, all open questions in one call. An error, empty, or default result is not approval: print the question, write nothing, and end the turn. If the session has no `ask` tool (headless or print-mode runs), print the question as the final message and end the turn. Do not write until the user answers; silence is not consent; an ambiguous answer re-shows the tables. After approval, write Phase A. Before Phase B prunes root, show the exact lines to remove and ask again, as a separate question. No lifecycle command beyond these two approvals is required. Unclassified sections stay in root; a `DROP`, `CHANGELOG`, or `CHECK` row needs the user's approval of that row.
+**Intent gate — NOT Plan Mode.** `audit`, `--dry-run`, and an explicit preview/proposal request are read-only and end after the report. An explicit `init`, `refresh`, or "fix the audit findings" request renders the node list and the per-section relocation table; when a canonical plan is warranted, the unified `plan-manager` creates and freshly reviews it first. Then the approval gate applies: print the tables, then ask for approval with the omp `ask` tool, all open questions in one call. Do not write until the user answers. An error, cancel, timeout, empty, or default result of `ask` is not approval, and silence is not consent: do not take the step, put the proposal and the open questions in your final message, and end the turn. An ambiguous answer is not approval: show the proposal again and ask again. When `ask` is not available (for example, in a headless subagent or a print-mode run), do the same as after an error. Do not ask in plain reply text when `ask` is available. Do not invent a tool call. An approval covers only the action that the user approved. Here the proposal is the node and relocation tables. After approval, write Phase A. Before Phase B prunes root, show the exact lines to remove and ask again, as a separate question. No lifecycle command beyond these two approvals is required. Unclassified sections stay in root; a `DROP`, `CHANGELOG`, or `CHECK` row needs the user's approval of that row.
 </constraint>
 
-Prerequisite: the docks-kit kit plugin (`docks-kit-omp`) must be installed. If `plan-workspace` or `plan-manager` is unavailable, STOP, name the missing docks-kit kit plugin, and do not create or mutate a plan.
+If `plan-workspace` or `plan-manager` is unavailable, stop, name the missing skill, and do not create or change a plan.
 
 <constraint>
 **Preserve each section.** Account for every section in the approved relocation table. Keep unclassified text in the root. Write and verify each replacement before pruning the root. Keep the source wording unless the user approves a change. Follow [references/data-preservation.md](references/data-preservation.md).
@@ -51,7 +51,7 @@ A folder earns a node when the claim gate leaves it at least one judgment claim 
 ## The node (the core pattern)
 
 ```text
-plugins/docks/skills/
+skills/
 └── AGENTS.md      # the judgment claims for editing files in this folder
 ```
 
@@ -68,7 +68,7 @@ For authoring rules, see root.
 The folder currently holds 42 skills.
 
 <!-- GOOD: the validator enforces the frontmatter and prints the fix; the node keeps judgment only -->
-# Authoring skills (plugins/docks/skills/)
+# Authoring skills (skills/)
 Write the description for the task that the user names, not for the files that the skill edits.
 ```
 
@@ -112,7 +112,7 @@ Verify every approved row at its actual destination using [references/data-prese
 
 ## References
 
-- [`claim-gate.md` of the `setup` skill](../setup/references/claim-gate.md): the four claim classes, the enforcement order, and the context cost of each file kind.
+- [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md): the four claim classes, the enforcement order, and the context cost of each file kind.
 - [`references/major-folder-heuristics.md`](references/major-folder-heuristics.md) — what qualifies as a node, detection rules, the skip-list.
 - [`references/node-template.md`](references/node-template.md) — the AGENTS.md skeleton, the root `## Context tree` routing table, the pre-write checklist.
 - [`references/conflict-resolution.md`](references/conflict-resolution.md) — existing-file detection, gate and drift audit, merge-vs-overwrite, no-op refresh.

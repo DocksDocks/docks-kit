@@ -72,10 +72,10 @@ Label format: `blacksmith-<N>vcpu-<os>-<version>[-arm]`, where `<N>` is the virt
 Replace the two Docker steps. Remove `cache-from` and `cache-to` (https://docs.blacksmith.sh/blacksmith-caching/docker-builds). Before you copy the snippet, read the highest release tag of each action with the `git ls-remote` command in SKILL.md, section BAD / GOOD.
 
 ```yaml
-- uses: useblacksmith/setup-docker-builder@v2   # replaces docker/setup-buildx-action
+- uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0; replaces docker/setup-buildx-action
   with:
     cache-key: <image-name>                     # required in v2; use one key per unrelated image
-- uses: useblacksmith/build-push-action@v2      # replaces docker/build-push-action
+- uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2.3.0; replaces docker/build-push-action
   with:
     push: true
     tags: <registry>/<image>:<tag>

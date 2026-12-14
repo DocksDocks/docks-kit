@@ -738,16 +738,16 @@ describe("interrupt of a sync", () => {
           // The write of AGENTS.md waits for the test, inside its started mutation.
           const gated = FileSystem.FileSystem.of({
             ...fs,
-            writeFileString: (path, data, options) =>
-              path === target
+            writeFile: (path, data, options) =>
+              path.startsWith(`${target}.`)
                 ? Effect.andThen(
                     Effect.promise(() => {
                       entered.resolve();
                       return release.promise;
                     }),
-                    fs.writeFileString(path, data, options),
+                    fs.writeFile(path, data, options),
                   )
-                : fs.writeFileString(path, data, options),
+                : fs.writeFile(path, data, options),
           });
           return yield* runEngineNative(SYNC).pipe(
             Effect.provideService(FileSystem.FileSystem, gated),

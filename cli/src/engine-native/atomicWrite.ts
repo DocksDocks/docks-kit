@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
-import { Cause, Effect, Exit, FileSystem } from "effect";
+import { Cause, Effect, Exit, FileSystem, Option } from "effect";
 
 import { nodeError } from "./fileText";
 import { processExited } from "./processes";
@@ -30,11 +30,36 @@ const writeTarget = Effect.fnUntraced(function* (target: string) {
     );
 });
 
-const permissionBits = Effect.fnUntraced(function* (file: string) {
+interface ReplacedFile {
+  readonly permissionBits: number;
+  readonly uid: number | undefined;
+  readonly gid: number | undefined;
+}
+
+const replacedFile = Effect.fnUntraced(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
   return yield* fs.stat(file).pipe(
-    Effect.map((info): number | undefined => info.mode & 0o777),
+    Effect.map((info): ReplacedFile | undefined => ({
+      permissionBits: info.mode & 0o777,
+      uid: Option.getOrUndefined(info.uid),
+      gid: Option.getOrUndefined(info.gid),
+    })),
     Effect.orElseSucceed(() => undefined),
+  );
+});
+
+const keepOwner = Effect.fnUntraced(function* (temporary: string, { uid, gid }: ReplacedFile) {
+  const fs = yield* FileSystem.FileSystem;
+  if (uid === undefined || gid === undefined) return;
+  const written = yield* fs.stat(temporary);
+  if (Option.getOrUndefined(written.uid) === uid && Option.getOrUndefined(written.gid) === gid) {
+    return;
+  }
+  yield* fs.chown(temporary, uid, gid).pipe(
+    Effect.catchIf(
+      (error) => error.reason._tag === "PermissionDenied",
+      () => Effect.void,
+    ),
   );
 });
 
@@ -114,7 +139,8 @@ export const replaceFile = (
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const file = yield* writeTarget(target);
-      const mode = options.mode ?? (yield* permissionBits(file));
+      const replaced = yield* replacedFile(file);
+      const mode = options.mode ?? replaced?.permissionBits;
       const temporary = temporaryPath(file);
       const data = typeof content === "string" ? new TextEncoder().encode(content) : content;
       const written = yield* Effect.exit(
@@ -126,6 +152,7 @@ export const replaceFile = (
           );
 
           if (mode !== undefined) yield* fs.chmod(temporary, mode);
+          if (replaced !== undefined) yield* keepOwner(temporary, replaced);
           yield* fs.rename(temporary, file);
         }),
       );

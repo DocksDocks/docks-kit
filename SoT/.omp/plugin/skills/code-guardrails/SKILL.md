@@ -33,10 +33,14 @@ do not run the step until the user approves. A network step is any command that 
 reach the network: an install, a download, a package runner, a dependency resolve, a
 build or plugin that resolves packages, a remote config, or a remote lookup such as
 `git ls-remote`. When you cannot tell that a command stays offline, treat it as a
-network step. An error, a cancel, or a timeout result is not approval: do not run the
-step, and end the turn. If `ask` is not available, put the question in your final
-message and end the turn. An approval covers only the action that the user approved:
-an install approval does not create or change a config.
+network step. An error, cancel, timeout, empty, or default result of `ask` is not
+approval, and silence is not consent: do not take the step, put the proposal and the
+open questions in your final message, and end the turn. An ambiguous answer is not
+approval: show the proposal again and ask again. When `ask` is not available (for
+example, in a headless subagent or a print-mode run), do the same as after an error.
+Do not ask in plain reply text when `ask` is available. Do not invent a tool call. An
+approval covers only the action that the user approved. An install approval does not
+create or change a config.
 
 To create or change a config, follow the Detect rules of the matching reference.
 Propose a first config only for the exact file that the Verify command loads: the
@@ -181,122 +185,22 @@ Copied data is the same defect as a copied constant. Check these cases:
 
 ## Find scattered values
 
-Run this block from the repository root. It reads the files that git tracks and the
-new files that `.gitignore` does not exclude. It lists each value that appears in 2 or
-more files, with the file count, the value, and each `file:line` location. Change
-`langs` to match the project languages. To skip a vendored or generated folder that
-git tracks, add a pathspec such as `':!vendor/'`. A file name that holds a newline
-gives wrong results; leave such a file out with a pathspec.
+Run this command from the repository root. The scan reads the files that git tracks
+and the new files that `.gitignore` does not exclude. It lists each value that appears
+in 2 or more files, with the file count, the value, and each `file:line` location.
 
 ```bash
-# Run the scan in a new bash in privileged mode (-p): it reads no startup file and no
-# BASH_ENV, takes no function from the environment, and ignores SHELLOPTS and
-# BASHOPTS there. The system env (`\command /usr/bin/env`: no alias, function, command
-# cache, or command search of the calling shell) starts it without the exported variables
-# that change how bash starts and runs (POSIXLY_CORRECT, BASH_COMPAT, BASH_XTRACEFD,
-# TMOUT, FUNCNEST, EXECIGNORE) and finds bash on PATH. So the functions, debug hooks,
-# variables, and settings of the calling shell do not change what runs inside it. The
-# backslash keeps an alias named `command` from replacing that word; this needs the
-# `command` builtin, so a function named `command` or `enable -n command` still changes
-# this line. A debug hook of the calling shell still runs before this one line, as it
-# runs before any command.
 \command /usr/bin/env -u POSIXLY_CORRECT -u BASH_COMPAT -u BASH_XTRACEFD -u TMOUT \
-  -u FUNCNEST -u EXECIGNORE bash --noprofile --norc -p -s <<'SCAN'
-# The commands of the scan get only these environment variables: PATH, HOME, TMPDIR,
-# XDG_CONFIG_HOME (Git reads its user config from HOME and XDG_CONFIG_HOME), LANG,
-# LC_*, and GIT_*. `env -0` lists every entry of the real environment, also the
-# function entries that bash did not take, and `run` removes each other entry by name
-# with `env -u`, so no value goes into a command line. An empty record after the list
-# shows that `env -0` succeeded. The reader uses the C locale, so a byte that starts a
-# multibyte character cannot hide the NUL after it.
-drop=() listed=
-while LC_ALL=C IFS= read -r -d '' entry; do
-  if [ -z "$entry" ]; then listed=yes; break; fi
-  case ${entry%%=*} in
-    '' | PATH | HOME | TMPDIR | XDG_CONFIG_HOME | LANG | LC_* | GIT_*) ;;
-    *) drop+=(-u "${entry%%=*}") ;;
-  esac
-done < <(command env -0 < /dev/null && printf '\0')
-if [ "$listed" != yes ]; then
-  echo "scan failed: env -0 cannot list the environment" >&2; exit 2
-fi
-run() { command env "${drop[@]}" "$@"; }
-
-# Print each value that appears in 2 or more files: file count, value, locations.
-# Input: 3 lines per match: file name, line number, matched text.
-# Returns failure when awk or sort fails.
-group() {
-  run awk '
-    NR % 3 == 1 { file = $0; next }
-    NR % 3 == 2 { line = $0; next }
-    {
-      v = $0
-      if (v ~ /^["\047]/) { v = substr(v, 2, length(v) - 2); if (length(v) < 4) next }
-      else {
-        if (v !~ /^0[xXbBoO]/) sub(/_?f(32|64)$/, "", v)
-        sub(/_?[iu](8|16|32|64|128|size)$/, "", v); gsub(/_/, "", v)
-      }
-      if (!((v, file) in seen)) { seen[v, file] = 1; files[v]++ }
-      where[v] = where[v] " " file ":" line
-    }
-    END { for (v in files) if (files[v] > 1) print files[v] "\t" v "\t" where[v] }' | run sort -rn
-  local s=("${PIPESTATUS[@]}")
-  [ "${s[0]}" -eq 0 ] && [ "${s[1]}" -eq 0 ]
-}
-langs=('*.ts' '*.rs' '*.swift' '*.py' '*.sh')
-
-# Print the matches as 3 lines each. Return the git grep status, or 2 when tr fails.
-# git grep reads no input, so it cannot take the script of this shell.
-matches() {
-  run git grep --untracked --no-recurse-submodules --no-column --no-color -z -I -n -o \
-    "$@" -- "${langs[@]}" < /dev/null | run tr '\0' '\n'
-  local s=("${PIPESTATUS[@]}")
-  [ "${s[1]}" -eq 0 ] || return 2
-  return "${s[0]}"
-}
-
-# git grep exits with 1 when nothing matches; a higher status is a failed scan.
-# git grep also exits with 0 or 1 after a read error, so any error output fails the scan.
-# The scan holds the matches in memory and groups them only after these checks pass.
-scan() {
-  local status found errors end part
-  export -n status found errors end part
-  # Read the status, the matches, the error output, and an end mark as 4 fields that
-  # each end with a NUL character. The fields are data: the scan runs no text that it
-  # reads. Descriptor 4 carries the first 2 fields; no command that the scan starts
-  # gets it. The error output goes through a pipe to the read builtin, which keeps line
-  # breaks and turns each NUL into `?`, so all error output stays visible. The end mark
-  # follows the complete error field. The readers use the C locale, so a byte that
-  # starts a multibyte character cannot hide the NUL after it.
-  if ! { LC_ALL=C IFS= read -r -d '' status && LC_ALL=C IFS= read -r -d '' found &&
-    LC_ALL=C IFS= read -r -d '' errors && LC_ALL=C IFS= read -r -d '' end; } < <( {
-    { status=0; found=$(matches "$@" 4>&-) || status=$?
-      printf '%s\0%s\0' "$status" "$found" >&4; } 2>&1 |
-      { LC_ALL=C; segments=()
-        while IFS= read -r -d '' part; do segments+=("$part"); done
-        segments+=("$part"); IFS='?'
-        printf '%s\0%s\0' "${segments[*]}" end; } 4>&-; } 4>&1 ) ||
-    [ "$end" != end ]; then
-    echo "scan failed: cannot read the matches" >&2; return 2
-  fi
-  case $status in '' | *[!0-9]*) echo "scan failed: cannot read the matches" >&2; return 2 ;; esac
-  if [ "$status" -le 1 ] && [ -n "$errors" ]; then status=2; fi
-  if [ "$status" -gt 1 ]; then
-    echo "scan failed with status $status" >&2; printf '%s\n' "$errors" >&2; return "$status"
-  fi
-  if [ -z "$found" ]; then return 0; fi
-  printf '%s\n' "$found" | group || { echo "scan failed: grouping failed" >&2; return 1; }
-}
-
-# Numbers: hexadecimal, binary, and octal literals, and decimal numbers with
-# 2 or more digits, with an optional Rust type suffix such as u64.
-# Single digits are left out because they are mostly counters and indexes.
-scan -w -E '(0[xXbBoO][0-9a-fA-F_]+|[0-9][0-9_.]*[0-9])(_?([iu](8|16|32|64|128|size)|f32|f64))?' &&
-
-# Quoted strings on one line. The grouping drops strings under 4 characters.
-scan -E "\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'"
-SCAN
+  -u FUNCNEST -u EXECIGNORE bash --noprofile --norc -p -s -- \
+  < skill://code-guardrails/scripts/find-scattered-values.sh
 ```
+
+- Scope: `*.ts *.rs *.swift *.py *.sh` by default. Add git pathspecs at the end of the
+  command: a positive pathspec such as `'*.go'` replaces the default list, and an
+  exclusion such as `':!vendor/'` narrows it. A file name that holds a newline gives
+  wrong results; leave such a file out with an exclusion.
+- Outside the omp bash tool, replace `skill://code-guardrails` with the path of this
+  skill folder.
 
 The checks match candidates on one line only. They count `'cache.key'` and
 `"cache.key"` as one string. They count `1_024` and the Rust literal `1024u64` as
@@ -307,13 +211,14 @@ an apostrophe in a comment.
 A failed scan prints a line that starts with `scan failed` and returns a nonzero
 status. Do not read the empty output of a failed scan as "no repeated values".
 
-Before you run the block, remove a shell function named `command`, and turn on a
+Before you run the command, remove a shell function named `command`, and turn on a
 `command` builtin that `enable -n command` turned off: each one changes the start
-line. The commands of the scan get only the environment variables that the comment
-above `drop=()` names. When a Git setting of your project lives in another environment
-variable, add that name to that list. The block needs `/usr/bin/env` with the `-u`
-option, and an `env` on `PATH` with the `-0` and `-u` options (GNU coreutils and macOS
-have both).
+line. The commands of the scan get only these environment variables: `PATH`, `HOME`,
+`TMPDIR`, `XDG_CONFIG_HOME`, `LANG`, `LC_*`, and `GIT_*`. When a Git setting of the
+project lives in another environment variable, run a copy of the script with that name
+added to its `case` list. The command needs
+`/usr/bin/env` with the `-u` option, and an `env` on `PATH` with the `-0` and `-u`
+options (GNU coreutils and macOS have both).
 
 The output is a list of candidates, not a list of defects. The checks include test
 files, so they also find a production value copied into a test constant. Short

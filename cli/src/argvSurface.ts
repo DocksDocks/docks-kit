@@ -16,6 +16,7 @@ export interface CommandValue {
 export interface ArgvSurfaces {
   readonly rootSurface: FlagSurface;
   readonly commandSurfaces: ReadonlyMap<string, FlagSurface>;
+  readonly rawArgumentCommands: ReadonlySet<string>;
   readonly globalSurface: GlobalFlagSurface;
 }
 
@@ -88,21 +89,40 @@ const flagSurface = (params: ReadonlyArray<unknown>): FlagSurface => {
   return { longFlags, aliases, valueFlags, repeatableFlags };
 };
 
-const buildCommandSurface = (command: CommandValue): FlagSurface => {
+const commandParams = (
+  command: CommandValue,
+): { readonly flags: ReadonlyArray<unknown>; readonly arguments: ReadonlyArray<unknown> } => {
   if (!("config" in command)) {
-    throw new Error(`Effect CLI did not expose flags for '${command.name}'`);
+    throw new Error(`Effect CLI did not expose the parameters of '${command.name}'`);
   }
   const config = command.config;
   if (
     typeof config !== "object" ||
     config === null ||
     !("flags" in config) ||
-    !Array.isArray(config.flags)
+    !Array.isArray(config.flags) ||
+    !("arguments" in config) ||
+    !Array.isArray(config.arguments)
   ) {
-    throw new Error(`Effect CLI did not expose flags for '${command.name}'`);
+    throw new Error(`Effect CLI did not expose the parameters of '${command.name}'`);
   }
+  return { flags: config.flags, arguments: config.arguments };
+};
 
-  return flagSurface(config.flags);
+const buildCommandSurface = (command: CommandValue): FlagSurface =>
+  flagSurface(commandParams(command).flags);
+
+const onlyVariadicArgument = (command: CommandValue): boolean => {
+  const params = commandParams(command);
+  const [argument] = params.arguments;
+  return (
+    params.flags.length === 0 &&
+    params.arguments.length === 1 &&
+    typeof argument === "object" &&
+    argument !== null &&
+    "_tag" in argument &&
+    argument._tag === "Variadic"
+  );
 };
 
 const globalSurface = (builtIns: unknown): GlobalFlagSurface => {
@@ -141,6 +161,9 @@ export const buildSurfaces = (
   return {
     rootSurface: buildCommandSurface(root),
     commandSurfaces,
+    rawArgumentCommands: new Set(
+      commands.filter(onlyVariadicArgument).map((command) => command.name),
+    ),
     globalSurface: globalSurface(builtIns),
   };
 };

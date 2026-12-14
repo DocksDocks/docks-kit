@@ -199,14 +199,14 @@ concurrency: # diagnostics only; never on the full gate
 
 ```yaml
 - id: deps
-  uses: actions/cache/restore@v6
+  uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
   with:
     path: ~/.bun/install/cache
     key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
     restore-keys: bun-${{ runner.os }}-
 - run: bun ci
 - if: steps.deps.outputs.cache-hit != 'true' # a gate run writes its pull request scope; a dispatch on main writes the shared scope
-  uses: actions/cache/save@v6
+  uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
   with: { path: ~/.bun/install/cache, key: "${{ steps.deps.outputs.cache-primary-key }}" }
 ```
 
@@ -232,5 +232,4 @@ concurrency: # diagnostics only; never on the full gate
 
 - Standard runner specs differ for public and private repositories. Read the [spec table](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) before you set worker counts.
 - [Larger runners](https://docs.github.com/en/actions/reference/runners/larger-runners) need a Team or Enterprise Cloud plan, and GitHub bills them in public repositories too. Their pools are smaller than standard pools, so a job can wait for a new virtual machine.
-- `ubuntu-latest` moves to newer Ubuntu releases over time. If the image matters, pin a label such as `ubuntu-24.04`.
 - The manual gate does not use a merge queue, except the queue variant of the [affected-only gate rule](affected-and-hooks.md#affected-only-required-gate), whose queue run reports `Full CI` after the full suite passes. That variant requires the queue setting **Only merge non-failing pull requests** (ruleset `grouping_strategy: ALLGREEN`). A `merge_group` trigger runs CI for each queued entry without a ready request ([`merge_group`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#merge_group)). The strict up-to-date rule gives each merge a tested tree.

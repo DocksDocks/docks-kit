@@ -28,7 +28,7 @@ In backfill mode, production code is read-only: report a defect that a test find
 | A refactor or a port needs the current behavior pinned | Backfill (characterization) | `references/backfill.md` |
 | Any other request to add tests, also with examples of inputs and outputs | Backfill, after the code | `references/backfill.md` |
 
-Run one mode at a time. Test-first tests define behavior that does not exist yet. Backfill tests pin behavior that exists. In both modes, stop after the third failed attempt on the same test and ask (the lint-loop 3-strike rule).
+Run one mode at a time. Test-first tests define behavior that does not exist yet. Backfill tests pin behavior that exists. In both modes, stop after the third failed attempt on the same test and ask.
 
 ## Choose the test type
 

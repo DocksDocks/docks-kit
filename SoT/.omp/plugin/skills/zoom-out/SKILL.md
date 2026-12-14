@@ -41,7 +41,7 @@ Cap the map at ~7 modules. More than 7 means you haven't zoomed out far enough �
 
 - You already have a mental model and the next action is obvious — just take the action.
 - The bug is in one function with no upstream / downstream callers — read the function, fix it, don't draw a map.
-- A research question better served by `Explore` ("where is X defined", "find all callers of Y") — that's grep + Glob, not zoom-out.
+- A lookup ("where is X defined", "find all callers of Y"): use the `grep` and `glob` tools, or the `scout` agent for a wider search, not zoom-out.
 - The user asked for an implementation, not an explanation — implement, then briefly describe; don't gate work behind a diagram.
 
 ## BAD / GOOD
@@ -81,14 +81,6 @@ your question restated:
   goes Client → Foo → Bar but skips Baz. Baz's notifications are not lifecycle-
   bound to Bar's rows. Fix is at the Foo→Bar→Baz seam, not inside Bar.
 ```
-
-## Companion skills
-
-- `Explore` (built-in) — for "find where X is" lookups. Faster than a full zoom-out when you just need a location.
-
-## Source
-
-Pattern adapted from Matt Pocock's `zoom-out` skill (MIT): <https://github.com/mattpocock/skills/blob/801a01cc7d265e06dd9dbcef5a4c471add05a0b3/skills/engineering/zoom-out/SKILL.md>.
 
 ## Report a problem with this skill
 

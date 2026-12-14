@@ -39,7 +39,7 @@ A check replaces prose only when it fails on a planted violation. Plant one viol
 
 ### 1. Inventory
 
-Run the [legacy context gate](../agent-first-setup/SKILL.md#legacy-context-gate) before any repository write. If the gate stops, report its result and wait for it to clear.
+Run the [legacy context gate](skill://agent-first-setup/SKILL.md#legacy-context-gate) before any repository write. If the gate stops, report its result and wait for it to clear.
 
 List tracked instruction and reference files that still exist. Include `AGENTS.md`, skills, agent files, trigger rules, and architecture documents.
 

@@ -24,18 +24,12 @@ frontmatter checks of Verification. Quote descriptions that contain `: `, `#`,
 brackets, quotes, or code-like punctuation.
 </constraint>
 
-<constraint>
-Project-local `skill-maintenance` copies are disposable only after inspection.
-If the installed docks-kit kit plugin (`docks-kit-omp`) already provides `skill-maintenance`, compare the
-local skill for project-specific rules. Propose removal only when it adds no
-local behavior, and wait for explicit user approval before deleting files.
-</constraint>
-
 ## Workflow
 
 1. **Locate skill roots.** Prefer `.agents/skills/`; also inspect
-   `.claude/skills/` for symlinks or legacy copies. In plugin repos, inspect
-   `plugins/*/skills/` when the user asks about shipped skills.
+   `.claude/skills/` for symlinks or legacy copies. In a plugin repository,
+   inspect the skill folder of each plugin when the user asks about shipped
+   skills.
 2. **Read the warning or diff.** Capture exact loader errors, changed source
    paths, or user-reported drift. If there is no trigger, run a read-only audit.
 3. **Parse frontmatter.** Validate YAML before judging content. A line like
@@ -45,7 +39,7 @@ local behavior, and wait for explicit user approval before deleting files.
    present. If absent, search the skill body and `references/` for paths,
    exported names, CLI commands, env vars, routes, table names, and error names.
 5. **Update only affected skills.** Run the claim gate in
-   [`claim-gate.md` of the `setup` skill](../setup/references/claim-gate.md) on each claim that
+   [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md) on each claim that
    the source change touches: delete a claim that restates code or records
    history instead of refreshing it, and turn an enforceable claim into a
    check. Refresh the judgment claims, references, examples, and trigger
@@ -119,7 +113,7 @@ description: "Use when editing routes: checkout, account, webhook, or fixing esl
 | Loader says invalid YAML | Read `SKILL.md` frontmatter | Quote/fix frontmatter, then re-validate |
 | Description over 1024 chars | Count parsed description chars | Move enumerations to body or references |
 | Source path changed | Compare `metadata.source_files` with filesystem | Update paths; run the claim gate on the claims that cite them |
-| Line-number citation: a `lines` range in `metadata.source_files`, a `path:NN` anchor that the line-anchor rule of `../write-skill/references/durable-anchors.md` reports, or a line range of a cited file in the text | Search the frontmatter, the body, and `references/` for a line number next to a cited path | Cite the path and a named anchor (module, function, heading) instead, as the durable-anchor rules of the write-skill skill say (its `references/durable-anchors.md`); never cite such an anchor or another value that changes with ordinary edits |
+| Line-number citation: a `lines` range in `metadata.source_files`, a `path:NN` anchor that the line-anchor rule of `skill://write-skill/references/durable-anchors.md` reports, or a line range of a cited file in the text | Search the frontmatter, the body, and `references/` for a line number next to a cited path | Cite the path and a named anchor (module, function, heading) instead, as the durable-anchor rules of the write-skill skill say (its `references/durable-anchors.md`); never cite such an anchor or another value that changes with ordinary edits |
 | Reference file missing | List `references/` and links from body | Restore file or remove pointer |
 | Skill no longer triggers | Inspect first 150 chars of description | Put concrete trigger words first |
 | Wrong sibling skill fires for a task | Compare both descriptions with near-miss prompts that share keywords | Sharpen triggers; route the near-miss via a "Not ..." clause |
@@ -129,13 +123,12 @@ description: "Use when editing routes: checkout, account, webhook, or fixing esl
 | History narrative (incident, PR, or session story) | Search for incident IDs, PR numbers, dates, "this caught" stories | Keep the rule, move the story to the changelog. Keep the source references of a review rule, because Review-Rule Pruning reads them |
 | Enumerated trigger list in the description | Check whether the description grew one missed query at a time | Name categories of intent; confirm with the write-skill trigger check |
 | One-incident rule (a single stumble made permanent) | Ask whether the rule still prevents a repeat failure in current use | Generalize it or delete it; removal is a hypothesis, so re-run a baseline check. For a review rule, use Review-Rule Pruning |
-| Local maintenance skill exists | Compare to the docks-kit kit plugin skill | Keep only if it adds project-specific rules |
+| A local `skill-maintenance` copy exists | Compare it to the plugin skill | Follow Local Skill-Maintenance Cleanup |
 
 The four prompt-style rows above are spot checks for a skill already being
 maintained. For an audit of all agent text in the repository, use the `setup`
-skill. These rows adapt the prompt-audit guide of Anthropic's
-claude-api skill (Apache-2.0):
-https://github.com/anthropics/skills/blob/main/skills/claude-api/shared/prompt-audit.md
+skill. These rows adapt Anthropic's claude-api prompt-audit guide
+(Apache-2.0); see `THIRD_PARTY_NOTICES`.
 
 ## Idempotency Rules
 
@@ -180,10 +173,12 @@ remove a rule that no longer finds defects.
 When `.agents/skills/skill-maintenance/` or `.claude/skills/skill-maintenance/`
 already exists:
 
-1. Read its `SKILL.md` and references.
+1. Read its `SKILL.md` and references. Fix invalid YAML or an overlong
+   description first.
 2. Classify each rule as generic maintenance, project-specific, or stale.
 3. If every rule is generic or stale and the `skill-maintenance` of the docks-kit kit plugin is available,
-   propose deleting the local copy.
+   propose deleting the local copy, and name each stale rule. Without the
+   plugin skill, keep it.
 4. If project-specific rules exist, either keep the local skill or move those
    rules into a project-specific skill such as `project-skill-maintenance`.
 5. Never delete the local copy without explicit approval.
@@ -195,7 +190,6 @@ already exists:
 | Rewrite all skills after touching one source file | Update only skills whose `source_files` or references mention the changed area |
 | Shorten a long description by deleting trigger words | Move secondary detail to `references/`, keep the first trigger concrete |
 | Fix the YAML by removing `# noqa` from the trigger list | Quote the YAML string so the trigger remains visible |
-| Delete local `skill-maintenance` because the plugin ships one | Compare first; preserve project-specific rules or ask before deleting |
 | Cite `src/orders.ts` with `lines: "1-400"`, or `src/orders.ts:212` in the body | Cite `src/orders.ts` and a named anchor such as `orders.ts createOrder`; a line number moves with every edit above it |
 
 ## Verification
@@ -227,8 +221,8 @@ the Compatibility Matrix. Never depend on the command.
 ## References
 
 Read `references/REFERENCES.md` when a maintenance run involves several
-skill roots, source-file targeting, local `skill-maintenance` cleanup, or a
-loader warning that is not fixed by quoting the description.
+skill roots, source-file targeting, a full YAML check without project tooling,
+or a loader warning that is not fixed by quoting the description.
 
 Read `references/blind-comparison.md` when running the optional old-vs-new
 comparison.

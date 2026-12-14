@@ -33,7 +33,7 @@ holds that grant. Each practice names the question that the grant answers.
 - Do not stash, move, commit, or delete work that the user made.
 - Do not merge without a fresh `Merge now` answer. Only an ultra-yolo run
   merges without it, when every gate of Merge without the question
-  (`../../ultra-yolo/references/runs.md`) holds.
+  (`skill://ultra-yolo/references/runs.md`) holds.
 - Before each issue, comment, commit, or pull request write, remove secrets,
   tokens, credentials, private hostnames, environment values, and absolute
   machine paths. Name a secret by its variable name, not its value. The
@@ -64,17 +64,11 @@ fails, in the same pull request.
 Read the instruction files that apply to each path in the Files cells:
 `AGENTS.md`, `CLAUDE.md`, and `CONTRIBUTING.md` in that folder and its parent
 folders. Add one Acceptance row for each check that they require for the change.
-When a step's Files change the code or configuration of a surface that a user
-or another program drives, such as a CLI command, a hook, a service, or a UI,
-add at least one Acceptance row that runs that surface end to end and names
-the observable result. A test file that starts the real surface counts; a
-unit-test command that only calls internal functions does not. A change to
-prose or skill text alone needs no such row. Each test that an Acceptance row
-names meets the test-purpose rule of the `tests` skill
-(`references/test-purpose.md`). The contract's Steps, acceptance, and effects
-states the rule.
+Each test that an Acceptance row names meets the test-purpose rule of the
+`tests` skill (`references/test-purpose.md`).
 
-When the plan has such a row, run
+When the plan has an Acceptance row that drives a surface end to end (the
+contract's Steps, acceptance, and effects), run
 `docks-kit agent-docs verify-skill detect` from the
 repository root. The `references/verify-skill-template.md` of the installed
 `plan-workspace` skill describes
@@ -430,7 +424,8 @@ f=docs/rules.md; if test -s "$f" && t=$(tr '\r\n\t' '   ' < "$f"); then t=$(tr -
    `git worktree remove -- <path>` and `git worktree prune`. `<path>` is the
    literal absolute path
    `<data>/agent-worktrees/<repository-name>/check-<short-sha>`, with
-   `<data>` as the contract's Linked branch timing item 4 defines it.
+   `<data>` as item 4 of the Worktree steps of the contract's Linked branch
+   defines it.
    Do not put it under `/tmp` or inside `.git`.
 3. Commit the candidate before each code-review round, as the contract's
    Code-review rounds says. Leave no staged, unstaged, or untracked change of
@@ -556,7 +551,7 @@ reviews read-only and runs no project checks.
   skill, and apply `code-clarity` in each.
 - Without the docks skills, apply the lens reference of this plugin's `code-reviewer`
   skill in each self-review: `correctness.md`, `spec-and-tests.md`, and
-  `text-and-safety.md` in `../../code-reviewer/references/`. Apply the rules at
+  `text-and-safety.md` in `skill://code-reviewer/references/`. Apply the rules at
   the end of Engineering standards in each.
 
 Reproduce each finding before you fix it. Fix each
@@ -671,7 +666,7 @@ A `Self-review` comment, an authority event (`Delegation grant:` or
 or a pass response, is not a round. Check the latest trusted authority event,
 as the contract's Delegated decisions says, before you act on a grant. In an
 ultra-yolo run, run the Verified-grant check
-(`../../ultra-yolo/references/runs.md`) of each plan; a plan that fails it
+(`skill://ultra-yolo/references/runs.md`) of each plan; a plan that fails it
 stops. For a parent, `show <n>` lists each child; run `show <c>` for each child
 to find the one that this run works on.
 

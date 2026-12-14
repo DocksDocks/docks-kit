@@ -12,6 +12,8 @@ export interface MarkdownScan {
   readonly links: ReadonlyArray<string>;
 
   readonly htmlTargets: ReadonlyArray<string>;
+
+  readonly prose: string;
 }
 
 const TAG_LIKE = /<[A-Za-z/!?]/;
@@ -23,6 +25,28 @@ const HTML_TARGET = /\s(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>=`]+))
 interface Chunk {
   readonly text: string;
   code: boolean;
+  span?: string;
+  ends?: boolean;
+}
+
+function markLineEnds(chunks: ReadonlyArray<Chunk>, children: string): void {
+  let index = chunks.length - 1;
+  const last = chunks[index];
+  if (last === undefined) return;
+  last.ends = true;
+  let at = children.length;
+  while (at > 0 && index >= 0) {
+    const chunk = chunks[index]!;
+    if (children.endsWith(chunk.text, at)) {
+      at -= chunk.text.length;
+      index -= 1;
+    } else if (children[at - 1] === "\n") {
+      chunk.ends = true;
+      at -= 1;
+    } else {
+      return;
+    }
+  }
 }
 
 function trailing(chunks: ReadonlyArray<Chunk>, length: number): ReadonlyArray<Chunk> | null {
@@ -53,15 +77,35 @@ function scanText(text: string, title: string): MarkdownScan {
       return chunk;
     },
     codespan: (children) => {
-      for (const chunk of trailing(chunks, children.length) ?? []) chunk.code = true;
+      (trailing(chunks, children.length) ?? []).forEach((chunk, index) => {
+        chunk.code = true;
+        chunk.span = index === 0 ? `\`${children.replaceAll("`", "'")}\`` : "";
+      });
       return children;
     },
     code: (children) => {
       for (const chunk of trailing(chunks, children.length) ?? []) chunk.code = true;
       return children;
     },
+    paragraph: (children) => {
+      markLineEnds(chunks, children);
+      return children;
+    },
+    listItem: (children) => {
+      markLineEnds(chunks, children);
+      return children;
+    },
+    th: (children) => {
+      markLineEnds(chunks, children);
+      return children;
+    },
+    td: (children) => {
+      markLineEnds(chunks, children);
+      return children;
+    },
     heading: (children, meta) => {
       headings += 1;
+      markLineEnds(chunks, children);
       const own = trailing(chunks, children.length);
       const headingText = children.replace(/\s+/g, " ").trim();
       headingList.push({ level: meta.level, text: headingText });
@@ -92,12 +136,15 @@ function scanText(text: string, title: string): MarkdownScan {
   for (const chunk of chunks) {
     if (!chunk.code && WHOLE_TAG.test(chunk.text)) htmlTargets.push(...htmlTargetsOf(chunk.text));
   }
+  const prose = chunks
+    .map((chunk) => (chunk.code ? (chunk.span ?? "\n") : chunk.text) + (chunk.ends ? "\n" : ""))
+    .join("");
   for (const block of htmlBlocks) {
     const inner = scanText(block, title);
     links.push(...inner.links);
     htmlTargets.push(...inner.htmlTargets);
   }
-  return { count, htmlHeadings, headings: headingList, links, htmlTargets };
+  return { count, htmlHeadings, headings: headingList, links, htmlTargets, prose };
 }
 
 const scanMarkdown = (texts: ReadonlyArray<string>, title: string): Array<MarkdownScan> =>
@@ -108,8 +155,12 @@ const isStrings = (value: unknown): value is ReadonlyArray<string> =>
 
 function isMarkdownScan(value: unknown): value is MarkdownScan {
   if (typeof value !== "object" || value === null) return false;
-  const { count, htmlHeadings, headings, links, htmlTargets } = value as Record<string, unknown>;
+  const { count, htmlHeadings, headings, links, htmlTargets, prose } = value as Record<
+    string,
+    unknown
+  >;
   return (
+    typeof prose === "string" &&
     Number.isInteger(count) &&
     (count as number) >= 0 &&
     Array.isArray(htmlHeadings) &&

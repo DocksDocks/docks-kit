@@ -15,25 +15,21 @@ question before the merge. Ask the user once, after the pull request exists.
 Read these files from this skill's directory before you start. They are in the
 same installed docks-kit kit plugin (`docks-kit-omp`):
 
-- `../plan-manager/SKILL.md` owns the six phases.
-- `../plan-manager/references/plan-contract.md` owns the rules, with its two
+- `skill://plan-manager/SKILL.md` owns the six phases.
+- `skill://plan-manager/references/plan-contract.md` owns the rules, with its two
   parts below.
-- `../plan-manager/references/contract-grants.md` holds the Delegated decisions
+- `skill://plan-manager/references/contract-grants.md` holds the Delegated decisions
   and Yolo runs sections. Its Yolo runs section replaces the contract questions
   for this run.
-- `../plan-manager/references/contract-landing.md` holds the Plan target,
+- `skill://plan-manager/references/contract-landing.md` holds the Plan target,
   Linked branch, and landing rules that adoption, Draft, and Landing use.
-- `../plan-manager/references/github-issue-publication.md` owns the preflight.
-- `../plan-manager/references/practices.md` owns the practices of every run.
+- `skill://plan-manager/references/github-issue-publication.md` owns the preflight.
+- `skill://plan-manager/references/practices.md` owns the practices of every run.
   This skill names each practice where the run uses it. The contract's
   Delegated decisions section owns each question that the grant of this run
   answers in them.
 
-Run the helper as `docks-kit plan` from the target repository root, through one
-launcher for the whole run, and check the docks-kit and Git versions before the
-first write of the run, as the contract's Helper commands and output says.
-These checks cover every plan of the run. If the files above are missing, stop
-and name the missing docks-kit kit plugin.
+If the files above are missing, stop and name the missing docks-kit kit plugin.
 
 <constraint>
 Start only when the user's own message invokes yolo: `/skill:yolo` or a
@@ -118,7 +114,7 @@ To adopt a plan:
 2. Export the plan. Add the yolo delegation line to Goal when Goal has no
    delegation line. When Goal has a live delegation line of another kind, a
    `Delegated:` line or the ultra-yolo line of
-   `../ultra-yolo/references/runs.md`, replace that line with the yolo line, so
+   `skill://ultra-yolo/references/runs.md`, replace that line with the yolo line, so
    Goal keeps exactly one delegation line. Set `Mode: plan-and-implement`, and
    publish that edit with `edit` at once.
 3. Post only the grant event of this invocation,
@@ -201,7 +197,7 @@ the order that the contract's review loop item 2 and Code-review rounds give:
 a plan round's `Reviewed export:` line, which Plan pass needs, and a code
 round's `Reviewed head:` line. That comment counts as one round of the
 ceiling. Right before each post, run the publication preflight of
-`../plan-manager/references/github-issue-publication.md` on the exact block and
+`skill://plan-manager/references/github-issue-publication.md` on the exact block and
 response files. When they would make an undisclosed vulnerability, a
 credential location, or another sensitive finding public, post nothing and
 stop the run: that disclosure needs the user's approval, which a yolo run
@@ -237,19 +233,16 @@ When a finding returns after a repair, redesign the fix and record it under
 `Redesigned`, as item 5 of the contract's review loop says. A tradeoff follows
 the contract's Delegated decisions and the effect table of Yolo runs.
 
-When a review loop stalls, ask the stall question of item 5 of the contract's
-review loop, as the contract's Round ceiling says. Post the pending manager
-response after the answer, before the next dispatch, or before the block when
-no answer arrives. Dispatch only when the `loops:` line of `show <n>` leaves
-room, as that item says. When the answer is `Leave plan blocked`, or no answer
-is possible, run the contract's Teardown for an exit without a merge. The
-contract's Round ceiling also says this.
+When a review loop stalls, follow item 5 of the contract's review loop and the
+contract's Round ceiling. Dispatch only when the `loops:` line of `show <n>`
+leaves room, as that item says. When the answer is `Leave plan blocked`, or no
+answer is possible, run the contract's Teardown for an exit without a merge.
 
 ## Landing
 
 Read the target repository's landing rules and workflow triggers before opening
 the pull request. If CI runs on `pull_request: ready_for_review`, use the
-[Full CI gate](../ci-speed/SKILL.md#full-ci-gate) as follows:
+[Full CI gate](skill://ci-speed/SKILL.md#full-ci-gate) as follows:
 
 - Create new pull requests with `gh pr create --draft` in step 5. For an
   existing ready pull request, reuse a verified passing or active run for the
@@ -259,7 +252,7 @@ the pull request. If CI runs on `pull_request: ready_for_review`, use the
   still match the reviewed commits; if either changed, update and review
   again. With push access, run `gh pr ready <url>` on the verified draft to
   request CI before waiting, also after a repair. Never rerun an older
-  candidate; the current one can take the [infrastructure re-run](../ci-speed/references/github-actions.md#re-runs-of-failed-jobs).
+  candidate; the current one can take the [infrastructure re-run](skill://ci-speed/references/github-actions.md#re-runs-of-failed-jobs).
 - Wait for the required run on that candidate and verify its result before
   asking to merge. If the request fails or the required check never appears,
   leave the PR open. A local pass or a diagnostic workflow cannot replace it.
@@ -275,7 +268,7 @@ trigger, follow the repository's documented request procedure instead.
 3. Run the Branch check of the contract's Linked branch, then push the linked
    branch with the push command of that section. When a repository hook
    fails, follow the contract's Repository hooks. Never skip the hook.
-4. Write the run summary from `../plan-manager/references/run-summary.md`, as
+4. Write the run summary from `skill://plan-manager/references/run-summary.md`, as
    the practices Run summary says.
 5. When the contract's Linked branch finds the plan's pull request, update its
    body with `gh pr edit <url> --body-file <file>`, using the URL that the

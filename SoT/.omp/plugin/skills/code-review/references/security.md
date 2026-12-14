@@ -4,7 +4,7 @@ Per-axis expansion of the parent SKILL.md Step 3 (security bucket). Load when tr
 
 ## OWASP Top 10 (2025) → Finding-Template Mapping
 
-Edition: OWASP Top 10:**2025**. Re-check the A-numbers at <https://owasp.org/Top10/2025/> before you cite them. The `security` skill's `references/vulnerability-scanner.md` uses the same numbering: change both files together.
+Edition: OWASP Top 10:**2025**. Re-check the A-numbers at <https://owasp.org/Top10/2025/> before you cite them.
 
 | OWASP | Symptom in code | Starting severity | False-positive guard |
 |---|---|---|---|
@@ -18,7 +18,7 @@ Edition: OWASP Top 10:**2025**. Re-check the A-numbers at <https://owasp.org/Top
 | A07:2025 Authentication Failures | No rate limit on login; reusable session tokens; missing MFA on sensitive ops | HIGH | Rate limit may live in middleware/proxy/WAF — verify before reporting |
 | A08:2025 Software or Data Integrity Failures (deserialization) | `pickle.loads(user_input)`, `yaml.load` without `SafeLoader`, dynamic `import()` of user-controlled string | CRITICAL | Yaml may use `safe_load` despite the variable name |
 | A09:2025 Security Logging & Alerting Failures | Logging secrets/PII; no audit log on sensitive ops; no structured logs | MEDIUM | Logger may have a redactor — check the formatter config |
-| A10:2025 Mishandling of Exceptional Conditions | Blanket `catch` that fails open (error in an auth/authz check → request proceeds); swallowed exceptions on security-relevant ops; error paths skipping cleanup | HIGH if fail-open on an auth path, else MEDIUM | The broad catch may re-throw or fail closed further up — read the handler chain |
+| A10:2025 Mishandling of Exceptional Conditions | Blanket `catch` that fails open (error in an auth/authz check → request proceeds); swallowed exceptions on security-relevant ops; error paths skipping cleanup; data exposure on an error path | HIGH if fail-open on an auth path, else MEDIUM | The broad catch may re-throw or fail closed further up — read the handler chain |
 
 ## Severity Calibration
 

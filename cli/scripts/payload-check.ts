@@ -1,14 +1,31 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { payloadSourcePaths, readPayloadFile, type PayloadPath } from "../src/payloadSource";
+import {
+  folderOf,
+  payloadSourcePaths,
+  readPayloadFile,
+  realFolderProblem,
+  type PayloadPath,
+} from "../src/payloadSource";
 
-function readProblem(root: string, path: PayloadPath): string | undefined {
+const NOT_A_REAL_FOLDER =
+  "the CLI reads no payload file through it: make it a real folder, or delete it";
+const NO_LISTING = "the CLI cannot list the payload files";
+
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+function readProblem(
+  root: string,
+  path: PayloadPath,
+  realFolders: Set<string>,
+): string | undefined {
   try {
-    readPayloadFile(root, path);
+    readPayloadFile(root, path, realFolders);
     return undefined;
   } catch (error) {
-    return `${error instanceof Error ? error.message : String(error)}; the CLI cannot load it: make it a readable UTF-8 file, or delete it`;
+    return `${messageOf(error)}; the CLI cannot load it: make it a readable UTF-8 file, or delete it`;
   }
 }
 
@@ -17,33 +34,42 @@ export function payloadTrackingProblems(
   trackedPaths: ReadonlyArray<string>,
 ): ReadonlyArray<string> {
   const tracked = new Set(trackedPaths);
-  const listed = payloadSourcePaths(root);
-  const read = new Set<string>(listed);
-  const unreadable = new Map<string, string>(
-    listed.flatMap((path) => {
-      const problem = readProblem(root, path);
-      return problem === undefined ? [] : [[path, problem] as const];
-    }),
-  );
-  const problems: Array<string> = [];
-  for (const path of [...new Set([...read, ...tracked])].sort()) {
+  let listed: ReadonlyArray<PayloadPath>;
+  try {
+    listed = payloadSourcePaths(root);
+  } catch (error) {
+    return [`${messageOf(error)}; ${NO_LISTING}`];
+  }
+  const read = new Map<string, PayloadPath>(listed.map((path) => [path, path]));
+  const realFolders = new Set<string>();
+  const problems = new Set<string>();
+  for (const path of [...new Set([...read.keys(), ...tracked])].sort()) {
+    const folderProblem = realFolderProblem(root, folderOf(path), realFolders);
+    if (folderProblem !== undefined) {
+      problems.add(`${folderProblem}; ${NOT_A_REAL_FOLDER}`);
+      continue;
+    }
     const present = lstatSync(join(root, ...path.split("/")), { throwIfNoEntry: false });
-    const readFailure = unreadable.get(path);
+    const listedPath = read.get(path);
+    const readFailure =
+      present !== undefined && listedPath !== undefined
+        ? readProblem(root, listedPath, realFolders)
+        : undefined;
     if (present === undefined) {
-      problems.push(`${path} is missing: restore it, or delete it with git rm`);
+      problems.add(`${path} is missing: restore it, or delete it with git rm`);
     } else if (readFailure !== undefined) {
-      problems.push(readFailure);
+      problems.add(readFailure);
     } else if (!tracked.has(path)) {
-      problems.push(
+      problems.add(
         `${path} is not tracked, so a checkout deploys it and a release does not: add it with git add, or delete it`,
       );
-    } else if (!read.has(path)) {
-      problems.push(
+    } else if (listedPath === undefined) {
+      problems.add(
         `${path} is tracked but outside the payload: move it under SoT/.omp/plugin/, or delete it with git rm`,
       );
     }
   }
-  return problems;
+  return [...problems];
 }
 
 if (import.meta.main) {

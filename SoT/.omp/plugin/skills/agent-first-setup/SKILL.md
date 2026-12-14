@@ -17,7 +17,7 @@ Give a repository the file layout that an omp agent expects. An agent-first repo
 This skill proposes legacy migration and `.claude/` cleanup. It can create a missing root `AGENTS.md`, add a project `verify` skill, and offer a pull-request template. Use `context-tree` for nested nodes and `setup` for the full pass.
 
 <constraint>
-Claim gate. Run [`claim-gate.md` of the `setup` skill](../setup/references/claim-gate.md) on each claim before you write it into an `AGENTS.md`: each filled line of the template, and each section of a legacy `CLAUDE.md`. Write only judgment claims. A restated claim is deleted, a history claim goes to the changelog, and an enforceable claim becomes a `CHECK` row that the report hands to `setup`, with its enforcement level.
+Claim gate. Run [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md) on each claim before you write it into an `AGENTS.md`: each filled line of the template, and each section of a legacy `CLAUDE.md`. Write only judgment claims. A restated claim is deleted, a history claim goes to the changelog, and an enforceable claim becomes a `CHECK` row that the report hands to `setup`, with its enforcement level.
 </constraint>
 
 <constraint>
@@ -37,7 +37,7 @@ Before each write, show the proposal and ask for approval with `ask`. After appr
 
 ## Asking the user
 
-Ask every question with the omp `ask` tool. This includes approval gates, owner choices, and missing build, test, or lint commands. The tool blocks until the user answers and records the answer in the transcript. A question in plain reply text does neither. Put all open questions for one gate into one call. An error, an empty result, or a default result is not approval: print the question, write nothing, and end the turn. If the `ask` tool is not available (for example, in a headless or print-mode run), print the questions, take no write, and end the turn.
+Ask every question with the omp `ask` tool. This includes approval gates, owner choices, and missing build, test, or lint commands. The tool blocks until the user answers and records the answer in the transcript. A question in plain reply text does neither. Put all open questions for one gate into one call. An error, cancel, timeout, empty, or default result of `ask` is not approval, and silence is not consent: do not take the step, put the proposal and the open questions in your final message, and end the turn. An ambiguous answer is not approval: show the proposal again and ask again. When `ask` is not available (for example, in a headless subagent or a print-mode run), do the same as after an error. Do not ask in plain reply text when `ask` is available. Do not invent a tool call. An approval covers only the action that the user approved.
 
 ## When to Use
 
@@ -71,8 +71,8 @@ The first line is the repository root. Run every later command from that root. R
 - `root AGENTS.md: missing`, `legacy:`, `legacy link:`, and `personal:` lines: Step 1.
 - `node:` lines: Step 2.
 - `legacy skills`, `legacy agents`, `legacy settings`, `legacy other`, and `not-a-symlink` lines: Step 2a.
-- `verify skill:` and `verify unverified:` lines: Step 2b ([`verify-skill-template.md` of the `plan-workspace` skill](../plan-workspace/references/verify-skill-template.md)).
-- `pull-request template:` lines: Step 2c ([`pull-request-template.md` of the `plan-workspace` skill](../plan-workspace/references/pull-request-template.md)).
+- `verify skill:` and `verify unverified:` lines: Step 2b ([`verify-skill-template.md` of the `plan-workspace` skill](skill://plan-workspace/references/verify-skill-template.md)).
+- `pull-request template:` lines: Step 2c ([`pull-request-template.md` of the `plan-workspace` skill](skill://plan-workspace/references/pull-request-template.md)).
 
 Report each `ERROR` line. An error is not a missing item: an `ERROR` line of the template detection is not a missing template. After an `ERROR` line, the command exits with status 2 and its cause is on stderr; read every line that it printed.
 
@@ -117,7 +117,7 @@ Report settings files and external links without following the links. omp can re
 
 ### Step 2b — Create the project `verify` skill
 
-Follow Create or re-verify in [`verify-skill-template.md` of the `plan-workspace` skill](../plan-workspace/references/verify-skill-template.md). Ask each question with `ask`. If the tool is unavailable, report Step 2b as blocked and stop.
+Follow Create or re-verify in [`verify-skill-template.md` of the `plan-workspace` skill](skill://plan-workspace/references/verify-skill-template.md). Ask each question with `ask`. If the tool is unavailable, report Step 2b as blocked and stop.
 
 - When the section stops without a write, record its reason for the report, for example "no runnable surface" or an occupied `.agents/skills/verify`, and go to Step 2c.
 - Step 2b is complete only when the section leaves the skill verified: each command ran and showed its expected result, and the skill holds no `not observed:` entry. A failed command stays in the report with its output.
@@ -126,7 +126,7 @@ In `audit` mode, use the Step 0 output and run only step 4 and step 5 of that se
 
 ### Step 2c — Offer the pull-request template
 
-This skill owns this write, behind its own approval gate. Follow [`pull-request-template.md` of the `plan-workspace` skill](../plan-workspace/references/pull-request-template.md). Offer the template only when Step 0 printed `pull-request template: none`, and list each `unusable` line with it. On a usable template, make no change; on an `ERROR` line, report the error and write nothing. Fill in the check command from the root `AGENTS.md` (or `Checks pass` when it names none), print the draft and the path `.github/pull_request_template.md`, and ask with the `ask` tool. After approval, run the write gate of the reference, `docks-kit agent-docs pr-template gate`, and write only on `target free`. On `target occupied`, report the entry that occupies the path and write nothing; the user resolves it. Never write through a symlink. Tell the user that GitHub uses the template only after it is on the default branch. In `audit` mode, record the Step 0 lines only.
+This skill owns this write, behind its own approval gate. Follow [`pull-request-template.md` of the `plan-workspace` skill](skill://plan-workspace/references/pull-request-template.md). Offer the template only when Step 0 printed `pull-request template: none`, and list each `unusable` line with it. On a usable template, make no change; on an `ERROR` line, report the error and write nothing. Fill in the check command from the root `AGENTS.md` (or `Checks pass` when it names none), print the draft and the path `.github/pull_request_template.md`, and ask with the `ask` tool. After approval, run the write gate of the reference, `docks-kit agent-docs pr-template gate`, and write only on `target free`. On `target occupied`, report the entry that occupies the path and write nothing; the user resolves it. Never write through a symlink. Tell the user that GitHub uses the template only after it is on the default branch. In `audit` mode, record the Step 0 lines only.
 
 ### Step 3 — Agent-first check (read-only)
 
@@ -144,7 +144,7 @@ Read each `FINDING` line before you report it. Mark these `accepted`, with the r
 
 - C1: a build, test, or lint command that the repository does not have, or that one gate covers.
 - C4: a settings file that the user keeps.
-- C5: a line anchor that the line-anchor rule of `../write-skill/references/durable-anchors.md` does not report, a count that is a stated policy threshold, a time phrase inside a quoted BAD example, and a value inside a dated record (a file or sentence that carries its own date, such as an incident note or "Measured <date>").
+- C5: a line anchor that the line-anchor rule of `skill://write-skill/references/durable-anchors.md` does not report, a count that is a stated policy threshold, a time phrase inside a quoted BAD example, and a value inside a dated record (a file or sentence that carries its own date, such as an incident note or "Measured <date>").
 - C9: a missing `verify` skill in a repository with no runnable surface.
 - C10: no pull-request template in a repository that wants none.
 
@@ -207,9 +207,9 @@ GOOD — Report it as FINDING with the fix owner; context-tree refresh makes
 
 ## References
 
-- [`claim-gate.md` of the `setup` skill](../setup/references/claim-gate.md): the claim classes and the enforcement order (Step 1).
+- [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md): the claim classes and the enforcement order (Step 1).
 - [references/agents-md-template.md](references/agents-md-template.md) — the root `AGENTS.md` template (Step 1).
-- [`verify-skill-template.md` of the `plan-workspace` skill](../plan-workspace/references/verify-skill-template.md) — the project `verify` skill template, surface recipes, and a worked example (Step 2b).
+- [`verify-skill-template.md` of the `plan-workspace` skill](skill://plan-workspace/references/verify-skill-template.md) — the project `verify` skill template, surface recipes, and a worked example (Step 2b).
 - `context-tree` — nested AGENTS.md nodes (Step 2).
 - `setup`: the full agent-text pass: builds the `CHECK` rows and runs the ablation.
 - `skill-maintenance` — fixes for C5 and C6 findings in SKILL.md files.

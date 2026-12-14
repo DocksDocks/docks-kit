@@ -24,17 +24,21 @@ import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
  * `git`, `tr`, `awk`, `sort`, and POSIX file modes, so the suite does not run on Windows.
  */
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..", "..");
-const SKILL = join(REPO_ROOT, "SoT/.omp/plugin/skills/code-guardrails/SKILL.md");
+const SKILL_DIR = join(REPO_ROOT, "SoT/.omp/plugin/skills/code-guardrails");
+const SCRIPT_URI = "skill://code-guardrails/scripts/find-scattered-values.sh";
+const SHIPPED_SCRIPT = join(SKILL_DIR, "scripts/find-scattered-values.sh");
 const FENCE = "```bash\n";
 /** The last write of the capture: the error field and the end mark. */
 const END_WRITE = `printf '%s\\0%s\\0' "\${segments[*]}" end`;
 
-/** The bash block of the "Find scattered values" section of the shipped skill. */
-function scanBlock(): string {
-  const text = readFileSync(SKILL, "utf8");
+/** The launch line of the "Find scattered values" section, run on `program`. */
+function launchLine(program: string): string {
+  const text = readFileSync(join(SKILL_DIR, "SKILL.md"), "utf8");
   const section = text.slice(text.indexOf("## Find scattered values"));
   const start = section.indexOf(FENCE) + FENCE.length;
-  return section.slice(start, section.indexOf("\n```", start) + 1);
+  const line = section.slice(start, section.indexOf("\n```", start) + 1);
+  expect(line).toContain(SCRIPT_URI);
+  return line.replace(SCRIPT_URI, shellQuote(program));
 }
 
 const roots: Array<string> = [];
@@ -95,8 +99,9 @@ interface ScanOptions {
   readonly before?: string;
   /** Shell code that runs after the block; it ends the script. */
   readonly after?: string;
-  /** The block to run, by default the shipped one. */
-  readonly block?: string;
+  /** The scan program, by default the shipped one. */
+  readonly program?: string;
+  readonly pathspecs?: ReadonlyArray<string>;
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -105,10 +110,16 @@ const SCAN_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 /** Runs the block with `bash` in `cwd`, as an agent sources it. */
 function scan(fx: Fixture, cwd: string, options: ScanOptions = {}): ScanRun {
-  const script = join(mkdtempSync(join(fx.root, "scan-")), "scan.sh");
+  const dir = mkdtempSync(join(fx.root, "scan-"));
+  const script = join(dir, "scan.sh");
+  let program = SHIPPED_SCRIPT;
+  if (options.program !== undefined) {
+    program = join(dir, "program.sh");
+    writeFileSync(program, options.program);
+  }
   writeFileSync(
     script,
-    `${options.before ?? ""}\n${options.block ?? scanBlock()}\n${options.after ?? ""}\n`,
+    `${options.before ?? ""}\n${[launchLine(program).trimEnd(), ...(options.pathspecs ?? []).map(shellQuote)].join(" ")}\n${options.after ?? ""}\n`,
   );
   // A timeout stops a scan that hangs, so the case fails with its name instead of blocking the run.
   const child = spawnSync("bash", [...(options.flags ?? []), script], {
@@ -188,6 +199,59 @@ const UTF8_LOCALE = WINDOWS
  */
 const KEPT_NAMES =
   "^(PATH|HOME|TMPDIR|XDG_CONFIG_HOME|LANG|LC_[A-Z_]*|GIT_[A-Za-z0-9_]*|PWD|SHLVL|_)=";
+
+const SCOPE_VALUE = "424242";
+const DEFAULT_LANGUAGES = ["*.ts", "*.rs", "*.swift", "*.py", "*.sh"];
+
+function scopeRepo(fx: Fixture): string {
+  const names = ["a.ts", "b.rs", "c.swift", "d.py", "e.sh", "-dash.py", "f.md", "g.md", "h.json"];
+  return repo(
+    fx,
+    join(fx.root, "scope"),
+    Object.fromEntries(names.map((name) => [name, `x = ${SCOPE_VALUE}\n`])),
+  );
+}
+
+function scannedFiles(run: ScanRun): Array<string> {
+  expect(run.status, run.stderr).toBe(0);
+  const row = lines(run.stdout).find((line) => line.split("\t")[1] === SCOPE_VALUE);
+  return (row?.split("\t")[2] ?? "")
+    .trim()
+    .split(" ")
+    .filter((location) => location !== "")
+    .map((location) => location.replace(/:\d+$/, ""))
+    .sort();
+}
+
+describe.skipIf(WINDOWS)("code-guardrails scan scope", () => {
+  const BASE_SET = ["-dash.py", "a.ts", "b.rs", "c.swift", "d.py", "e.sh"];
+
+  it("reads the default language list without a pathspec", () => {
+    const fx = fixture();
+    const dir = scopeRepo(fx);
+    expect(scannedFiles(scan(fx, dir))).toEqual(BASE_SET);
+    expect(scannedFiles(scan(fx, dir, { pathspecs: DEFAULT_LANGUAGES }))).toEqual(BASE_SET);
+  });
+
+  it("narrows the default list with an exclusion alone", () => {
+    const fx = fixture();
+    const dir = scopeRepo(fx);
+    const narrowed = BASE_SET.filter((name) => name !== "e.sh" && name !== "d.py");
+    expect(scannedFiles(scan(fx, dir, { pathspecs: [":!e.sh", ":(exclude)d.py"] }))).toEqual(
+      narrowed,
+    );
+  });
+
+  it("replaces the default list with a positive pathspec, also one that starts with -", () => {
+    const fx = fixture();
+    const dir = scopeRepo(fx);
+    expect(scannedFiles(scan(fx, dir, { pathspecs: ["*.md"] }))).toEqual(["f.md", "g.md"]);
+    expect(scannedFiles(scan(fx, dir, { pathspecs: ["-dash.py", "d.py"] }))).toEqual([
+      "-dash.py",
+      "d.py",
+    ]);
+  });
+});
 
 describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
   describe("earlier behavior", () => {
@@ -312,10 +376,10 @@ describe.skipIf(WINDOWS)("code-guardrails scan block", () => {
       ["with another end mark", `printf '%s\\0%s\\0' "\${segments[*]}" ends`],
     ])("fails when the capture ends %s", (_, write) => {
       const fx = fixture();
-      const block = scanBlock();
-      expect(block).toContain(END_WRITE);
+      const program = readFileSync(SHIPPED_SCRIPT, "utf8");
+      expect(program).toContain(END_WRITE);
       const run = scan(fx, pairRepo(fx, join(fx.root, "pair")), {
-        block: block.replace(END_WRITE, write),
+        program: program.replace(END_WRITE, write),
       });
       expect(run.status).toBe(2);
       expect(lines(run.stderr)).toContain("scan failed: cannot read the matches");

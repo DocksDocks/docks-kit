@@ -26,7 +26,7 @@ Render at the approval gate — alongside the node list — a row for EVERY sect
 ```text
 | Section (root heading) | Gate class   | Destination                    | Reason                                  |
 |------------------------|--------------|--------------------------------|-----------------------------------------|
-| ## Authoring skills    | judgment     | plugins/docks/skills/AGENTS.md | folder-local authoring rules            |
+| ## Authoring skills    | judgment     | skills/AGENTS.md               | folder-local authoring rules            |
 | ## CI triggers         | judgment     | .github/AGENTS.md              | CI config change axis                   |
 | ## Repository purpose  | judgment     | KEEP in root                   | cross-cutting; not folder-local         |
 | ## Skill frontmatter   | enforceable  | CHECK: skill validator         | the validator prints the rule and fix   |
@@ -34,7 +34,7 @@ Render at the approval gate — alongside the node list — a row for EVERY sect
 | ## 2024 migration      | history      | CHANGELOG: release entry       | record the approved bullet text         |
 ```
 
-The `Gate class` column holds the class that [`claim-gate.md` of the `setup` skill](../../setup/references/claim-gate.md) gives each section. A section routed to a node is judgment. A section of another class gets its gate row: `DROP` (restates code), `CHANGELOG` (history), or `CHECK` (enforceable; name the check). Root-wide sections stay `KEEP in root`.
+The `Gate class` column holds the class that [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md) gives each section. A section routed to a node is judgment. A section of another class gets its gate row: `DROP` (restates code), `CHANGELOG` (history), or `CHECK` (enforceable; name the check). Root-wide sections stay `KEEP in root`.
 
 Keep unclassified text in the root file. Each `DROP`, `CHANGELOG`, and `CHECK` row needs the user's approval. A legacy `CLAUDE.md` stops relocation. Report the `agent-first-setup` proposal and wait for the user to complete migration.
 

@@ -4,6 +4,12 @@
 
 ### Changed
 
+- The global guidance that `docks-kit sync` deploys names the questions that a plan grant never answers in the words
+  of the plan contract, and points to the grant check of the contract.
+- The omp configuration no longer ships the hidden model role `switch_fable`, which nothing read. `docks-kit sync`
+  removes its `modelRoles`, `modelTags`, and `retry.fallbackChains` entries from the deployed `config.yml` while they
+  hold a value that the kit shipped. When you chose another model for the role, it keeps all three. The `fable` role
+  stays.
 - `docks-kit plan list` reads the plans and their bodies in one paged pass. It no longer reads the open plans a
   second time, so it no longer refuses with `the plan list changed while list read it`.
 - `DOCKS_KIT_ENGINE` no longer has an effect. With `DOCKS_KIT_ENGINE=bash`, `docks-kit sync` and `docks-kit toolchain`
@@ -86,6 +92,39 @@
   the Mode line alone needs a plan-review round unless the Goal holds one yolo or ultra-yolo delegation line.
 - A checkout (`./docks-kit`, `docks-kit.ps1`) reads `SoT/` at run time, so the next sync deploys an edit under `SoT/`
   without a regeneration step. The npm bundle holds the `SoT/` files from its build, as before.
+- `docks-kit sync --dry-run` adds the condition `(unless omp lists the kit plugin as linked there)` to the line of the
+  kit plugin link, which a real sync skips when omp lists the link already. A dry run still starts no omp command.
+- `docks-kit sync` no longer removes the items that releases up to 0.25.0 retired: the `docks@docks` and
+  `plan-lifecycle@docks` plugins, the `docks` marketplace, the `~/.cache/docks-kit/omp-plugin-upgrades/` folder, the
+  retired `config.yml` keys and `bash.patterns` rules, and the retired `models.yml` blocks. A machine that still runs a
+  release older than 0.25.0 must update through 0.39.0 first. Each later retirement ends five minor releases after its
+  own release. The warning for an unreadable plugin inventory no longer names the marketplace plugins.
+- Sync writes `AGENTS.md`, `mcp.json`, and a new `config.yml` or `models.yml` through a temporary file and a rename, as
+  it already wrote a merge. A crash or a full disk during the write leaves the old file, not a part of the new one. A
+  read-only `AGENTS.md` or `mcp.json` still stops the sync, now with `<file> is read-only; sync does not replace it`.
+  Each file that the kit replaces keeps its owner and group when the user may set them, for example when root runs
+  sync on a file of another user.
+- In the list that `docks-kit` prints without a command, the `docs` and `skill` descriptions start in the same column
+  as the others. `docks-kit --help` describes `sync` as `Deploy the SoT to this machine.`
+- `code-guardrails` ships its scattered-values scan as `scripts/find-scattered-values.sh`, so a load no longer reads
+  the 5.7 KB program. The scan reads the same language list as before; a git pathspec at the end of its command line
+  replaces the list, and an exclusion pathspec narrows it.
+- The `ci-speed` workflow snippets pin each action to a full commit SHA with its release tag in a comment, and use
+  the `ubuntu-24.04` label, not `ubuntu-latest`. The skill gives the command that resolves a release tag to its
+  commit, and says when a workflow dependency lockfile lets a repository keep tags.
+- `fix-workflow` no longer claims dependency audits or package upgrades: they go to `dep-vuln-workflow`. The code fix
+  of a path that a CVE advisory makes vulnerable stays with `fix-workflow`.
+- The approval rule of the `ask` gates and the data-not-instructions rule have one wording in every kit skill, and
+  the kit skill check requires that wording in each skill that holds the rule and fails a skill that states it in
+  other words. The check also fails a backticked skill name in prose that is no kit skill and no listed third-party
+  skill, and a `skill://` reference that names no kit skill, no file of the skill, or a path with `..`. The
+  cross-skill links of `refactor`, `security`, and `effect-ts` are `skill://` references, which omp can open.
+- `zoom-out` ships the MIT notice of its source, and the `skill-maintenance` notice names the Anthropic prompt-audit
+  guide that four of its rows adapt.
+- A kit skill points to a file of another skill as `skill://<skill>/<path>` and to a rule as `rule://<name>`, the forms
+  that omp opens: a relative path out of a skill folder did not open through `skill://`. The kit skill check fails a
+  relative link or a code-span path that leaves its skill folder and names the form to write, a `rule://` reference
+  with no rule file, and a section pointer (`#<heading>`) that names no heading of its file.
 
 ## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
 

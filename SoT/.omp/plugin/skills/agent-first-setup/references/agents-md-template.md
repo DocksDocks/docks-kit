@@ -1,6 +1,6 @@
 # Embedded Template — `AGENTS.md`
 
-Scaffold for the root `AGENTS.md` when it does not exist. Fill each `<!-- TODO -->` marker, then run the claim gate of [`claim-gate.md` of the `setup` skill](../../setup/references/claim-gate.md) on each filled line. Delete a section that the gate leaves empty.
+Scaffold for the root `AGENTS.md` when it does not exist. Fill each `<!-- TODO -->` marker, then run the claim gate of [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md) on each filled line. Delete a section that the gate leaves empty.
 
 The format follows the [agents.md open standard](https://agents.md/): plain Markdown, any headings.
 
