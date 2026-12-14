@@ -4,6 +4,12 @@
 
 ### Changed
 
+- The global guidance that `docks-kit sync` deploys names the questions that a plan grant never answers in the words
+  of the plan contract, and points to the grant check of the contract.
+- The omp configuration no longer ships the hidden model role `switch_fable`, which nothing read. `docks-kit sync`
+  removes its `modelRoles`, `modelTags`, and `retry.fallbackChains` entries from the deployed `config.yml` while they
+  hold a value that the kit shipped. When you chose another model for the role, it keeps all three. The `fable` role
+  stays.
 - A `docks-kit plan` call with a missing option value is refused with a usage error that names the option, before
   any GitHub call. An empty value, or a value that is another option of the same command (`--file --print`), counts
   as missing. Write a file name that starts with `--` as a path, such as `./--print`.

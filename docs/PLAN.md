@@ -24,9 +24,7 @@ An optional `docs/PLAN-QUEUE.md` is a human note only. No helper reads it.
 These rules apply in this repository in addition to the contract.
 
 1. A step that runs after the landing merge, such as a release, a deploy, or a
-   sync, starts its Task with `After the landing merge`. It stays `planned`
-   until that merge and runs only after an in-session `ask`. The contract
-   section "Steps after the landing merge" owns the rest.
+   sync, starts its Task with `After the landing merge`.
 2. A `plan`-labelled issue is a record, not an invitation. Only the manager
    run that owns the plan moves it.
 3. Topic labels such as `security` are project-owned. Attach them with
@@ -35,10 +33,7 @@ These rules apply in this repository in addition to the contract.
    the repository root, with no `cd` to an absolute path. Name another
    repository as `OWNER/REPO`, and write a closing keyword for it as
    `OWNER/REPO#<issue>`.
-5. An issue body has no reviewable diff, no `git blame`, no CODEOWNERS, and no
-   presubmit check. This repository accepts that loss, because the reviewed
-   artifact is the pull-request diff, and the plan issue points at it.
-6. The `## Landing changes` section of the root `AGENTS.md` says which changes
+5. The `## Landing changes` section of the root `AGENTS.md` says which changes
    need a pull request.
-7. Kit plugin content, such as skills, agents, extensions, rules, and
+6. Kit plugin content, such as skills, agents, extensions, rules, and
    commands, belongs in `SoT/.omp/plugin/` of this repository.

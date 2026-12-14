@@ -304,6 +304,66 @@ describe("retired omp config keys", () => {
     });
   });
 
+  const switchFableConfig = (role: string | undefined, tagName: string): string =>
+    [
+      "modelRoles:",
+      "  default: anthropic/claude-opus-5-5:high",
+      ...(role === undefined ? [] : [`  switch_fable: ${role}`]),
+      "modelTags:",
+      "  switch_fable:",
+      `    name: ${tagName}`,
+      "    hidden: true",
+      "retry:",
+      "  fallbackChains:",
+      "    switch_fable: []",
+      "",
+    ].join("\n");
+
+  it.each([
+    "anthropic/claude-fable-5:high",
+    "anthropic/claude-fable-5-1:medium",
+    "anthropic/claude-fable-5-2:medium",
+  ])(
+    "prunes the switch_fable role at the shipped model %s with its tag and chain",
+    async (role) => {
+      const { file, root } = deployConfig(switchFableConfig(role, "Fable switch default"));
+
+      expect(await prune(testCtx(root), file, false)).toBe(4);
+      expect(parse(readFileSync(file, "utf8"))).toEqual({
+        modelRoles: { default: "anthropic/claude-opus-5-5:high" },
+      });
+    },
+  );
+
+  it("keeps the whole switch_fable role when the user chose its model", async () => {
+    const source = switchFableConfig("openai-codex/gpt-6.2-sol:high", "Fable switch default");
+    const { file, root } = deployConfig(source);
+
+    expect(await prune(testCtx(root), file, false)).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe(source);
+  });
+
+  it("prunes the shipped switch_fable tag and chain when the role has no model", async () => {
+    const { file, root } = deployConfig(switchFableConfig(undefined, "Fable switch default"));
+
+    expect(await prune(testCtx(root), file, false)).toBe(3);
+    expect(parse(readFileSync(file, "utf8"))).toEqual({
+      modelRoles: { default: "anthropic/claude-opus-5-5:high" },
+    });
+  });
+
+  it("keeps a switch_fable tag name that the user chose and prunes the shipped rest", async () => {
+    const { file, root } = deployConfig(
+      switchFableConfig("anthropic/claude-fable-5-2:medium", "My Fable"),
+    );
+
+    expect(await prune(testCtx(root), file, false)).toBe(3);
+    expect(parse(readFileSync(file, "utf8"))).toEqual({
+      modelRoles: { default: "anthropic/claude-opus-5-5:high" },
+      modelTags: { switch_fable: { name: "My Fable" } },
+    });
+  });
+
   it("keeps advisor settings and a non-empty advisor chain the user changed", async () => {
     const source = [
       "advisor:",
