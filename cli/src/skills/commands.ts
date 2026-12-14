@@ -79,7 +79,9 @@ const guard = Effect.fn("skills.guard")(function* (args: ReadonlyArray<string>) 
     checked += 1;
     const content = yield* files.readFile(join(dir, "SKILL.md"));
     const lines = splitLines(content);
-    yield* Effect.forEach(frontFindings(dir, lines, nowMillis), report, { discard: true });
+    yield* Effect.forEach(frontFindings(dir, content, lines, nowMillis), report, {
+      discard: true,
+    });
     const references = join(dir, "references");
     if ((yield* files.exists(references)) && (yield* files.isDirectory(references))) {
       const entries = yield* files.readFolder(references);

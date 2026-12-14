@@ -109,7 +109,7 @@ describe("skill dates against the merge base with origin/main", () => {
       [skillFile("undated")]: skill("undated", ""),
     });
     expect(skillDateFindings(dir)).toEqual([
-      `${skillFile("undated")}: the folder of the skill undated differs from the merge base with origin/main (committed on ${D}), but its metadata.updated is missing or not a YYYY-MM-DD date; run bun run regen`,
+      `${skillFile("undated")}: the folder of the skill undated differs from the merge base with origin/main (committed on ${D}), but its metadata.updated is missing or not a real YYYY-MM-DD date; run bun run regen`,
     ]);
     expect(stampSkillDates(dir, D)).toEqual({ dated: ["undated"], failures: [] });
     expect(read(dir, skillFile("undated"))).toBe(skill("undated", datedMetadata(D)));
@@ -146,6 +146,43 @@ describe("skill dates against the merge base with origin/main", () => {
     });
     commitOn(dir, day(1), "change");
     expect(stampSkillDates(dir, day(1)).dated).toEqual(["files", "refs", "tools"]);
+  });
+
+  it.each(["9999-99-99", "2026-02-30"])(
+    "fails the impossible date %s and the write repairs it",
+    (impossible) => {
+      const dir = changedSkill(day(-30), D, impossible);
+      expect(skillDateFindings(dir)).toEqual([
+        expect.stringContaining("is missing or not a real YYYY-MM-DD date; run bun run regen"),
+      ]);
+      expect(stampSkillDates(dir, D)).toEqual({ dated: ["alpha"], failures: [] });
+      expect(read(dir, skillFile("alpha"))).toBe(skill("alpha", datedMetadata(D), CHANGED));
+      expect(skillDateFindings(dir)).toEqual([]);
+    },
+  );
+
+  it("fails a date later than tomorrow, and the write replaces it with today", () => {
+    const dir = changedSkill(day(-30), D, day(2));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(`${D}T12:00:00Z`));
+    expect(skillDateFindings(dir)).toEqual([
+      `${skillFile("alpha")}: the folder of the skill alpha differs from the merge base with origin/main (committed on ${D}), but its metadata.updated "${day(2)}" is in the future, later than ${day(1)}; run bun run regen`,
+    ]);
+    expect(stampSkillDates(dir, D)).toEqual({ dated: ["alpha"], failures: [] });
+    expect(read(dir, skillFile("alpha"))).toBe(skill("alpha", datedMetadata(D), CHANGED));
+    expect(skillDateFindings(dir)).toEqual([]);
+  });
+
+  it("writes no byte and reports a failure when the value at the merge base is in the future", () => {
+    const dir = changedSkill(day(30), D, day(-1));
+    const before = read(dir, skillFile("alpha"));
+    expect(stampSkillDates(dir, D)).toEqual({
+      dated: [],
+      failures: [
+        `${skillFile("alpha")}: metadata.updated is "${day(30)}" at the merge base with origin/main, so today's date "${D}" cannot pass the skill date check; correct that date on origin/main first`,
+      ],
+    });
+    expect(read(dir, skillFile("alpha"))).toBe(before);
   });
 
   it("refuses a metadata shape that a line edit cannot set and leaves the file", () => {

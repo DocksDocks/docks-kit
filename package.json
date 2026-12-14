@@ -47,7 +47,7 @@
     "check:generated": "bun cli/scripts/generate-sot-payload.ts --check && bun cli/scripts/build-talk.ts --check",
     "check:comments": "bun cli/scripts/comment-budget.ts",
     "check:skill-dates": "bun cli/scripts/skill-dates.ts",
-    "regen": "bun cli/scripts/skill-dates.ts --write && bun cli/scripts/build-talk.ts && bun cli/scripts/generate-sot-payload.ts && bun cli/test/golden-dryrun.ts --update-goldens && bun cli/test/golden-mutation.ts --update-goldens && bun run format",
+    "regen": "bun cli/scripts/skill-dates.ts --write && bun cli/scripts/build-talk.ts && bun cli/scripts/generate-sot-payload.ts && bun run format",
     "prepack": "bun run check:generated && bun run build:bundle",
     "golden:dryrun": "bun cli/test/golden-dryrun.ts",
     "golden:mutation": "bun cli/test/golden-mutation.ts",

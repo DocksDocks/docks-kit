@@ -20,8 +20,9 @@
   `metadata.upstream` block. A top-level `upstream:` key no longer gives the vendored rules: move it under `metadata`.
 - The kit skills drop the frontmatter fields that no tool reads: `user-invocable`, `paths`, `metadata.pattern`, and
   `metadata.content_hash`. `metadata.updated` stays and is the date of the last change of the skill folder.
-- `report-skill-issue` identifies the skill text by the docks-kit version and no longer asks for the skill's
-  `metadata.updated` and `metadata.content_hash`.
+- `report-skill-issue` identifies the skill text by the docks-kit version and the first 12 characters of the SHA-256
+  digest of the `SKILL.md` that it read, and no longer asks for the skill's `metadata.updated` and
+  `metadata.content_hash`.
 - The `write-skill` template has no `user-invocable` and no `metadata.pattern` line, and `write-skill` and
   `skill-maintenance` describe `metadata.updated` as the date of the last change of the skill folder.
 

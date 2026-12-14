@@ -8,8 +8,8 @@ import {
   bodyAfterFrontmatter,
   dateSeconds,
   FRESH_DAYS,
-  hasMetadataUpstream,
   metadataUpdated,
+  metadataUpstream,
   slopCount,
 } from "./rubric";
 
@@ -207,6 +207,7 @@ function readDescription(lines: ReadonlyArray<string>): Description {
 
 export function frontFindings(
   dir: string,
+  content: string,
   lines: ReadonlyArray<string>,
   nowMillis: number,
 ): Array<Finding> {
@@ -230,7 +231,7 @@ export function frontFindings(
   if (name !== folder) findings.push(fail(`name '${name}' must match directory '${folder}'`));
 
   const description = readDescription(lines);
-  const vendored = hasMetadataUpstream(lines);
+  const vendored = metadataUpstream(content) !== undefined;
   if (description.node) {
     findings.push(
       fail(

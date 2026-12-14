@@ -53,7 +53,7 @@ Then run `bun .agents/skills/verify/scripts/omp-smoke.ts hooks --omp <scratch fo
 
 | Sign | Meaning | Next step |
 |---|---|---|
-| `=== GOLDEN MISMATCH` in V3 | The CLI output changed | Read the diff. When the change is intended, run `bun run regen` |
+| `=== GOLDEN MISMATCH` in V3 | The CLI output changed | Read the diff. When the change is intended, run `bun cli/test/golden-dryrun.ts --update-goldens`, then `bun run format`, and review the golden diff |
 | V2 status `below-floor` or `above-verified` | The installed omp differs from `SoT/toolchain.json` | Check the omp release against the kit with [Pin bump](#pin-bump) before you move the pin |
 | V5 prints `No rules triggered.` for `big-reset`, or takes seconds | A condition scans the buffer in more than linear time, or hits the JavaScriptCore match limit | Run `bunx vitest run cli/test/unit/ompTriggerRules.test.ts cli/test/unit/ompTriggerBackstop.test.ts` and fix the condition that the shape guard or the Bun backstop names (`cli/docs/command-guards.md`) |
 | V6 prints `cleanup: retained` or `cleanup: unconfirmed` and exits 3 | The run could not confirm process cleanup or folder removal | A problem before the first removal keeps both folders. Remove such a folder with `./docks-kit scratch remove <path>` only when its `cleanup: retained` line names `the fresh member scan found no run member` and every other process group and daemon that the run reports has stopped. Otherwise, leave it. For a `cleanup: unconfirmed` line, or a `cleanup: retained` line that follows a removal, confirm that every reported process group, daemon, possible run member, and prior removal has stopped. If any state is unconfirmed, leave both folders. Otherwise remove what remains with `./docks-kit scratch remove <path>` |

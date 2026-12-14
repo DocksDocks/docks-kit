@@ -490,7 +490,7 @@ for (const [label, actual] of Object.entries(actualCases)) {
   if (expected === undefined) {
     goldenFailures++;
     banner(`MISSING GOLDEN ${label}`);
-    console.log("  run bun run regen to record this case");
+    console.log("  run with --update-goldens to record this case");
     continue;
   }
   checked++;
@@ -520,7 +520,7 @@ if (proveRed !== undefined) {
 const failures = invariantFailures + goldenFailures;
 if (failures > 0) {
   console.error(
-    `\ngolden-mutation: ${failures} failure(s) (${invariantFailures} invariant, ${goldenFailures} golden)${goldenFailures > 0 ? "; when a golden change is intended, run bun run regen" : ""}`,
+    `\ngolden-mutation: ${failures} failure(s) (${invariantFailures} invariant, ${goldenFailures} golden)${goldenFailures > 0 ? "; when a golden change is intended, run bun cli/test/golden-mutation.ts --update-goldens and review the golden diff" : ""}`,
   );
   process.exit(1);
 }

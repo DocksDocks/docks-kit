@@ -17,7 +17,7 @@ import {
   skillsDir,
 } from "./frontmatter";
 import { type HeadingScan, scanHeadings } from "./markdownHeadings";
-import { bodyAfterFrontmatter, hasMetadataUpstream, scoreSkill, splitLines } from "./rubric";
+import { bodyAfterFrontmatter, metadataUpstream, scoreSkill, splitLines } from "./rubric";
 
 interface ScoreRow {
   readonly name: string;
@@ -401,7 +401,7 @@ export function scoreSkills(
 
     const content = readFileSync(file).toString("utf8");
     rows.push({ name, score: scoreSkill(content, nowMillis) });
-    if (hasMetadataUpstream(splitLines(content))) exempt.add(name);
+    if (metadataUpstream(content) !== undefined) exempt.add(name);
   }
   const failures = scoreFloorFailures({
     kind: "skill",

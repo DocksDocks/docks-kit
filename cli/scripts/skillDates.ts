@@ -31,14 +31,27 @@ interface DatedSkill {
   readonly baseUpdated: string | undefined;
 }
 
+interface UndatedSkill extends DatedSkill {
+  readonly problem: string;
+}
+
 interface UndatedSkills {
   readonly baseDate: string;
-  readonly skills: ReadonlyArray<DatedSkill>;
+  readonly skills: ReadonlyArray<UndatedSkill>;
 }
 
 export interface StampResult {
   readonly dated: ReadonlyArray<string>;
   readonly failures: ReadonlyArray<string>;
+}
+
+const DAY_MS = 86_400_000;
+const utcDate = (millis: number): string => new Date(millis).toISOString().slice(0, 10);
+const latestDate = (today: string): string => utcDate(Date.parse(`${today}T00:00:00Z`) + DAY_MS);
+
+function isCalendarDate(value: string): boolean {
+  const millis = Date.parse(`${value}T00:00:00Z`);
+  return DATE.test(value) && !Number.isNaN(millis) && utcDate(millis) === value;
 }
 
 function frontmatterOf(text: string): FrontmatterMapping | undefined {
@@ -52,16 +65,23 @@ function updatedOf(text: string | undefined): string | undefined {
   const frontmatter = text === undefined ? undefined : frontmatterOf(text);
   const value = frontmatter === undefined ? undefined : mappingField(frontmatter, "metadata");
   const updated = value?.["updated"];
-  return typeof updated === "string" && DATE.test(updated) ? updated : undefined;
+  return typeof updated === "string" && isCalendarDate(updated) ? updated : undefined;
 }
 
-function isDated({ updated, baseUpdated }: DatedSkill, baseDate: string): boolean {
-  if (updated === undefined) return false;
-  if (baseUpdated === undefined || updated > baseUpdated) return true;
-  return updated === baseUpdated && updated >= baseDate;
+function dateProblem(
+  updated: string | undefined,
+  baseUpdated: string | undefined,
+  baseDate: string,
+  latest: string,
+): string | undefined {
+  if (updated === undefined) return "is missing or not a real YYYY-MM-DD date";
+  if (updated > latest) return `"${updated}" is in the future, later than ${latest}`;
+  if (baseUpdated === undefined || updated > baseUpdated) return undefined;
+  if (updated === baseUpdated && updated >= baseDate) return undefined;
+  return `"${updated}" is not later than "${baseUpdated}" there`;
 }
 
-function undatedSkills(root: string): { readonly problem: string } | UndatedSkills {
+function undatedSkills(root: string, latest: string): { readonly problem: string } | UndatedSkills {
   const mergeBase = mergeBaseWithMain(root, CHECK_NAME);
   if (!mergeBase.ok) return { problem: mergeBase.problem };
   const baseDate = commitUtcDate(root, mergeBase.commit);
@@ -84,23 +104,21 @@ function undatedSkills(root: string): { readonly problem: string } | UndatedSkil
     root,
     present.map(({ file }) => `${mergeBase.commit}:${file}`),
   );
-  const skills = present
-    .map(({ name, file }) => ({
-      name,
-      file,
-      updated: updatedOf(readFileSync(join(root, file), "utf8")),
-      baseUpdated: updatedOf(baseTexts.get(`${mergeBase.commit}:${file}`)),
-    }))
-    .filter((skill) => !isDated(skill, baseDate));
+  const skills = present.flatMap(({ name, file }) => {
+    const updated = updatedOf(readFileSync(join(root, file), "utf8"));
+    const baseUpdated = updatedOf(baseTexts.get(`${mergeBase.commit}:${file}`));
+    const problem = dateProblem(updated, baseUpdated, baseDate, latest);
+    return problem === undefined ? [] : [{ name, file, updated, baseUpdated, problem }];
+  });
   return { baseDate, skills };
 }
 
 export function skillDateFindings(root: string): ReadonlyArray<string> {
-  const undated = undatedSkills(root);
+  const undated = undatedSkills(root, latestDate(utcDate(Date.now())));
   if ("problem" in undated) return [undated.problem];
   return undated.skills.map(
-    ({ name, file, updated, baseUpdated }) =>
-      `${file}: the folder of the skill ${name} differs from the merge base with ${BASE_REF} (committed on ${undated.baseDate}), but its metadata.updated ${updated === undefined ? "is missing or not a YYYY-MM-DD date" : `"${updated}" is not later than "${baseUpdated}" there`}; ${REPAIR}`,
+    ({ name, file, problem }) =>
+      `${file}: the folder of the skill ${name} differs from the merge base with ${BASE_REF} (committed on ${undated.baseDate}), but its metadata.updated ${problem}; ${REPAIR}`,
   );
 }
 
@@ -153,18 +171,26 @@ function stamp(root: string, file: string, today: string): string | undefined {
   return undefined;
 }
 
-export function stampSkillDates(
-  root: string,
-  today: string = new Date().toISOString().slice(0, 10),
-): StampResult {
-  const undated = undatedSkills(root);
+export function stampSkillDates(root: string, today: string = utcDate(Date.now())): StampResult {
+  const latest = latestDate(today);
+  const undated = undatedSkills(root, latest);
   if ("problem" in undated) return { dated: [], failures: [undated.problem] };
   const dated: Array<string> = [];
   const failures: Array<string> = [];
-  for (const { name, file } of undated.skills) {
-    const failure = stamp(root, file, today);
-    if (failure === undefined) dated.push(name);
-    else failures.push(failure);
+  for (const { name, file, baseUpdated } of undated.skills) {
+    if (dateProblem(today, baseUpdated, undated.baseDate, latest) !== undefined) {
+      failures.push(
+        `${file}: metadata.updated is "${String(baseUpdated)}" at the merge base with ${BASE_REF}, so today's date "${today}" cannot pass the skill date check; correct that date on ${BASE_REF} first`,
+      );
+      continue;
+    }
+    const refusal = stamp(root, file, today);
+    const after = updatedOf(readFileSync(join(root, file), "utf8"));
+    const problem = dateProblem(after, baseUpdated, undated.baseDate, latest);
+    if (refusal !== undefined) failures.push(refusal);
+    else if (problem !== undefined) {
+      failures.push(`${file}: after the write, metadata.updated ${problem}; set it by hand`);
+    } else dated.push(name);
   }
   return { dated, failures };
 }

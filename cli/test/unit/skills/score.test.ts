@@ -214,6 +214,23 @@ const RUBRIC: ReadonlyArray<RubricRow> = [
     points: 5,
   },
   {
+    label: "a flow-form metadata.upstream.vendored_at recent: +1",
+    frontmatter: withBase(`metadata: { upstream: { vendored_at: "${RECENT}" } }`),
+    points: 5,
+  },
+  {
+    label:
+      "use when after the start, with metadata.upstream in a front matter that does not parse: no points",
+    frontmatter: [
+      ...described("Probes it; use when testing."),
+      "metadata:",
+      "  upstream:",
+      "    repo: example/probe",
+      "name: probe",
+    ],
+    points: 4,
+  },
+  {
     label: "vendored_at without metadata.upstream: no point",
     frontmatter: withBase("metadata:", "  source:", `    vendored_at: "${RECENT}"`),
     points: 4,

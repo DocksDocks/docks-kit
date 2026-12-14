@@ -446,6 +446,27 @@ const WARNS: ReadonlyArray<WarnRow> = [
     points: 7,
   },
   {
+    label: "a flow-form metadata.upstream skill whose description lacks Use when",
+    frontmatter: [
+      "name: probe",
+      "description: Probes the validator.",
+      `metadata: { upstream: { repo: example/probe, vendored_at: "${RECENT}" } }`,
+    ],
+    warnings: ["description should contain 'Use when'"],
+    points: 7,
+  },
+  {
+    label: "a metadata.upstream in a front matter that does not parse, which is not vendored",
+    frontmatter: [
+      ...replaced("description:", "description: Probes the validator; use when testing."),
+      "  upstream:",
+      "    repo: example/probe",
+      "name: probe",
+    ],
+    warnings: ["description should start with 'Use when'"],
+    points: 7,
+  },
+  {
     label: "a top-level upstream, which does not make a skill vendored",
     frontmatter: [
       ...replaced("description:", "description: Probes the validator; use when testing."),
