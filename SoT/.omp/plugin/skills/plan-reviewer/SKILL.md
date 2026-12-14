@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "818cccf4a6a488a2d715c2a5e2096fcbc6104746a7cdaa9699018c02e700dbfb"
+  content_hash: "696db8f3e8b23d4bb711055501d0944e3e843da340edf2f77a1d79b856f7016c"
 ---
 
 # Plan Reviewer
@@ -167,16 +167,17 @@ A plan is a parent only when all of these hold:
 - every Steps row has Files `-` and Done when `child #<c> finished`;
 - no two rows name the same child;
 - the numbers of the `Children: #<a>, #<b>` line of the dispatch are the
-  numbers of the rows, one to one.
+  numbers of the rows, one to one. `Children: none` names no child.
 
 The manager copies that line from the helper; do not fetch the issue. When the
-rows have the parent form and the dispatch holds no such line, review nothing
-and return no block. Reply only:
+rows have the parent form and the dispatch holds no line `Children:` with
+`none` or with issue numbers, review nothing and return no block. Reply only:
 `No review: the dispatch of a plan with parent rows needs its Children line.`
 When the line is present and another condition fails, the plan is not a
 parent, and the helper does not archive it as one. Report that as `blocking`,
-and review the plan by the other sections. Example: rows 1 and 2 both name
-child #101, and the dispatch lists `Children: #101, #102`.
+and review the plan by the other sections. Examples: rows 1 and 2 both name
+child #101, and the dispatch lists `Children: #101, #102`; or one row names
+child #101, and the dispatch reads `Children: none`.
 
 Each child of a parent is a plan with its own review. In a parent, in a `full`
 round and in a `delta` round, review the Goal, the decisions of Research, and
