@@ -36,9 +36,9 @@ pull request closes the issue only when no finding of it is open.
 1. Create a separate checkout on a new branch from the default branch, as the
    `workspace-hygiene` skill says.
 2. Make the change as the practices Engineering standards say. Before an edit
-   that changes a form or moves text, list its readers as the practices
-   Research order says. Run each check that the repository instructions
-   require for the changed paths.
+   that changes a form, moves or renames a file, or moves text, list its
+   readers as the practices Research order says. Run each check that the
+   repository instructions require for the changed paths.
 3. Commit as the `commit-discipline` skill says. Push the branch and open a
    draft pull request. Its description holds `## Goal` (the outcome and the
    reason), `## Checks` (each command that ran, and its result), and `## Risk`

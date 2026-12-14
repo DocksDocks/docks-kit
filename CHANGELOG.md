@@ -13,8 +13,11 @@
   it runs only on request. In every case it writes the draft on the machine and asks first: no search and no other
   request leaves the machine before the user chooses the search. `report-skill-issue` now asks in the same way when
   the user did not ask for the report. The plan manager runs the new skill after the teardown, and the change path
-  after the merge. `report-skill-issue` now also searches the open pull requests; for a pull request that fixes the
-  problem it files nothing new.
+  after the merge. After a yes, the only requests to GitHub are the search with the skill name and two or three words
+  of the change, a read of the issues and pull requests that it finds, a read of the account name, and the approved
+  text: no name of the project or of another repository leaves the machine. `report-skill-issue` now also searches
+  the open pull requests; for a pull request that fixes the problem it files nothing new. Step 2 of the change path
+  names a moved or renamed file as an edit that needs the reader list.
 - A third path between direct implementation and a plan: the change. Work that fits one pull request and shows no risk
   signal runs without a plan issue, a plan review, or a Mode. It gets a draft pull request with its goal, checks, and
   risk signals, one read-only review of the diff by the `reviewer` agent that omp bundles, and one more review only

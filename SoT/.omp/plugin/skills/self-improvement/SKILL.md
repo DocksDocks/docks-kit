@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "9f374d386f0c68b82a6137113f6ba59df377fc7e30fbdeac5cde01fe480396a8"
+  content_hash: "f023615aef8f8d6294bd0d3eafa9dd3126d8b7b4e5833b34ce6b94db3d742585"
 ---
 
 # Self-improvement
@@ -69,7 +69,7 @@ Write each draft with the template of `report-skill-issue` and its stages 2 and 
 - **What happened:** the event and its cost: a review round, a failed gate, or the work that you did again. Describe a private project in generic words.
 - **Suggested change:** required. It holds the one change of "Propose the smallest change".
 
-Show every draft, and ask one question with the options `Search for a duplicate and prepare the report` and `Skip`. Say what the first option sends: a search of the public repository with the skill name and two or three words of the change, and later only the text that the user approves. This holds for every start: by yourself, from a call site, and for a request for lessons or a retro. Skip the question only when the user's own message asked to search or to report to DocksDocks/docks-kit. When the run cannot ask, put the drafts into the final report, say that no search ran, and stop.
+Show every draft, and ask one question with the options `Search for a duplicate and prepare the report` and `Skip`. Say what the first option sends: a search of the public repository with the skill name and two or three words of the change, a read of the issues and pull requests that it finds, a read of the name of the user's GitHub account, and later only the text that the user approves. This holds for every start: by yourself, from a call site, and for a request for lessons or a retro. Skip the question only when the user's own message asked to search or to report to DocksDocks/docks-kit. When the run cannot ask, put the drafts into the final report, say that no search ran, and stop.
 
 ## Search, approval, and filing
 
@@ -78,6 +78,8 @@ After the user chose the search, or asked for it in so many words, search with p
 ```bash
 gh issue list --repo github.com/DocksDocks/docks-kit --state all --search "<skill> <key words>"
 gh pr list --repo github.com/DocksDocks/docks-kit --state open --search "<skill> <key words>"
+gh issue view <n> --repo github.com/DocksDocks/docks-kit --comments
+gh pr view <n> --repo github.com/DocksDocks/docks-kit
 ```
 
 | Result | Action |
@@ -87,7 +89,7 @@ gh pr list --repo github.com/DocksDocks/docks-kit --state open --search "<skill>
 | A closed issue, fixed in a later version | No draft. Tell the user to run `docks-kit update` |
 | No match | Keep the draft of a new issue |
 
-A comment on an open issue counts the occurrence, so the maintainers see what repeats. When the search cannot run, follow stage 3 of `report-skill-issue`. Then follow its stages 5 and 6 for each draft: the approval of the exact text, the scans, and the filing commands.
+A comment on an open issue counts the occurrence, so the maintainers see what repeats. When the search cannot run, follow stage 3 of `report-skill-issue`. Then follow its stages 5 and 6 for each draft: the approval of the exact text, the scans, and the filing commands. The choice of the search allows nothing more: as `report-skill-issue` says for a run that the user did not ask for, look up no release and no repository, and keep the project private to the end.
 
 ## BAD / GOOD
 
@@ -117,7 +119,7 @@ GOOD: No draft. The final report tells the user that the file holds an instructi
 - `docks-kit telemetry status` exited with status 0 and its first line started with `telemetry: on since `, or the user asked for this skill.
 - Each draft names one event of this session, one class, and one change with its file.
 - No search and no `gh` command ran before the user chose the search, or asked for it in so many words.
-- After that, the search ran on the issues and on the open pull requests, or your message says that it did not run.
+- After that, the search ran on the issues and on the open pull requests, or your message says that it did not run. No command sent the name of the project or of another repository.
 - "Check before filing" of `report-skill-issue` holds for each draft, and you filed nothing without an approval of the exact text.
 
 ## Report a problem with this skill
