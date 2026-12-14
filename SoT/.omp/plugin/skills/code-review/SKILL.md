@@ -1,11 +1,8 @@
 ---
 name: code-review
 description: Use when reviewing code for bugs, security vulnerabilities (OWASP Top 10), performance issues, maintainability problems, or AI slop — on a path, a diff, or the working tree. Produces a categorized findings list with file:line references, severity, and suggested fixes. Optional fix-application phase after the user approves. Not for full security audits (use the security skill's sequential OWASP pipeline) or refactoring sprees (use the refactor skill).
-user-invocable: false
 metadata:
-  pattern: tool-wrapper
-  updated: "2026-12-10"
-  content_hash: "bf9ff0a536b703f05ba1366e91db53d5e43360a63ea84ceb8c81325c4626363e"
+  updated: "2026-12-14"
 ---
 
 # Code Review

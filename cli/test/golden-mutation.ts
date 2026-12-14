@@ -520,7 +520,7 @@ if (proveRed !== undefined) {
 const failures = invariantFailures + goldenFailures;
 if (failures > 0) {
   console.error(
-    `\ngolden-mutation: ${failures} failure(s) (${invariantFailures} invariant, ${goldenFailures} golden)`,
+    `\ngolden-mutation: ${failures} failure(s) (${invariantFailures} invariant, ${goldenFailures} golden)${goldenFailures > 0 ? "; when a golden change is intended, run bun cli/test/golden-mutation.ts --update-goldens and review the golden diff" : ""}`,
   );
   process.exit(1);
 }

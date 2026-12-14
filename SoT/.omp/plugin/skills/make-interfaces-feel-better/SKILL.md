@@ -1,21 +1,13 @@
 ---
 name: make-interfaces-feel-better
 description: "Use when building or reviewing UI components; fixing positioning that feels off; placing popovers/dropdowns/tooltips; or polishing animations, hover/press states, shadows, borders, typography, icons, and enter/exit transitions. Triggers on 'make it feel better', 'feels off', 'looks weird', or visual-detail polish. Not for color/token systems (use design-tokenization) or composition APIs (use react-component-patterns). Not for accessibility semantics/keyboard/ARIA (use accessibility)."
-user-invocable: true
 metadata:
-  pattern: upstream-adapted
-  updated: "2026-12-08"
+  updated: "2026-12-14"
   upstream:
     source: https://github.com/jakubkrehel/make-interfaces-feel-better
     license: MIT
     vendored_at: "2026-08-25"
     commit: "5a4076ac611d6610b9cb4d67f5275cb4f869411b"
-    patches:
-      - "2026-08-25: SKILL.md keeps docks frontmatter and relocates reference links under references/; upstream agents/openai.yaml is omitted because docks carries distribution metadata in SKILL.md"
-      - "2026-08-25: SKILL.md description and icons.md route accessibility semantics, keyboard, and ARIA work to accessibility"
-      - "2026-08-25: SKILL.md and surfaces.md distinguish WCAG 2.2 Target Size (Minimum) AA 24×24px from 44×44px touch and 40×40px dense-desktop usability heuristics"
-      - "2026-08-25: animations.md, surfaces.md, and typography.md add Contents tables required by docks reference hygiene"
-  content_hash: "179028c8220eebbed69933838b056c186393638e6ef3004e4b749eb8c9ff6fa8"
 ---
 
 # Details that make interfaces feel better

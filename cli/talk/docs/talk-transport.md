@@ -10,8 +10,8 @@ in `cli/talk/`, outside the npm `files` list.
 `bun cli/scripts/build-talk.ts` bundles the source into
 `SoT/.omp/plugin/extensions/talk.js`, the file that the kit plugin ships.
 The generated payload `cli/src/generated/sotPayload.ts` embeds `talk.js`. So
-after a change under `cli/talk/`, run the build and then
-`bun cli/scripts/generate-sot-payload.ts`.
+after a change under `cli/talk/`, run `bun run regen`: it runs the build, then
+the payload generator.
 
 The bundle starts with the complete license text of the ported pi-intercom
 source and of each package that adds code, so each copy of `talk.js` carries

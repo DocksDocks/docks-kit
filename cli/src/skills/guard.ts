@@ -5,13 +5,12 @@ import { Effect } from "effect";
 import { SkillFiles } from "./files";
 import {
   ageDays,
-  anyLine,
   bodyAfterFrontmatter,
   dateSeconds,
   FRESH_DAYS,
   metadataUpdated,
+  metadataUpstream,
   slopCount,
-  upstreamCount,
 } from "./rubric";
 
 const MAX_NAME_LENGTH = 64;
@@ -208,6 +207,7 @@ function readDescription(lines: ReadonlyArray<string>): Description {
 
 export function frontFindings(
   dir: string,
+  content: string,
   lines: ReadonlyArray<string>,
   nowMillis: number,
 ): Array<Finding> {
@@ -231,7 +231,7 @@ export function frontFindings(
   if (name !== folder) findings.push(fail(`name '${name}' must match directory '${folder}'`));
 
   const description = readDescription(lines);
-  const vendored = upstreamCount(lines) > 0;
+  const vendored = metadataUpstream(content) !== undefined;
   if (description.node) {
     findings.push(
       fail(
@@ -263,9 +263,6 @@ export function frontFindings(
     } else if (!/^use when/i.test(description.value)) {
       findings.push(warn("description should start with 'Use when'"));
     }
-  }
-  if (!anyLine(lines, /^user-invocable:\s*(true|false)/)) {
-    findings.push(warn("frontmatter 'user-invocable' missing"));
   }
   const updated = metadataUpdated(lines);
   if (updated === "") {

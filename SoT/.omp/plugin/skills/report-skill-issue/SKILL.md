@@ -1,11 +1,8 @@
 ---
 name: report-skill-issue
 description: "Use when reporting a problem with a skill, reviewer agent, omp extension, or script of the docks-kit kit plugin: a wrong, outdated, or unsafe instruction, or a shipped script that fails. Drafts a redacted, reproducible issue for DocksDocks/docks-kit and files it with gh only after the user approves the exact text. Not for fixing the skill in place (use write-skill or skill-maintenance) or bugs in the user's own code (use fix-workflow). A security problem never becomes a public issue."
-user-invocable: true
 metadata:
-  pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "48a46a753bd84b5a4e537a3e2f9ca1c0365b7e8acc93f6d815d59863eb04dbf8"
 ---
 
 # Report a Skill Issue
@@ -57,13 +54,13 @@ If the quoted text does not say what the user reports, or says the opposite, do 
 
 Read the copy of the skill that the runtime loaded for the run. Do not read it from a checkout of DocksDocks/docks-kit or from another copy. Their text and version can differ, and a report that quotes the wrong copy blames the wrong text. Most runtimes show the path or base directory of a skill when they load it. If the problem happened in an earlier session, use the copy that the session loaded when its log shows it. Otherwise, use the installed copy and say so in the draft.
 
-In that copy, the plugin root is the folder that holds `skills/<skill>/SKILL.md`. For an agent, omp extension, or script, it is the folder that holds `package.json`. Collect these facts. Write `unknown` for any fact that you cannot read; never guess a version or a hash.
+In that copy, the plugin root is the folder that holds `skills/<skill>/SKILL.md`. For an agent, omp extension, or script, it is the folder that holds `package.json`. Collect these facts. Write `unknown` for any fact that you cannot read; never guess a version or a digest.
 
 | Fact | Where to read it |
 |---|---|
 | `<plugin>:<skill>` | `name` in the plugin root's `package.json`, and `name` in the skill's frontmatter. For an agent, omp extension, or script, use its path relative to the plugin root |
 | docks-kit version | `version` in the plugin root's `package.json`. Sync writes the docks-kit version there, so it equals the output of `docks-kit --version`. If the two differ, give both in the draft |
-| Skill metadata | `metadata.updated` and the first 12 characters of `metadata.content_hash` in the skill's frontmatter |
+| SKILL.md digest | The first 12 characters of the SHA-256 digest of the `SKILL.md` that you read. Compute it when you write the report; write `unknown` when neither `sha256sum` nor `shasum` is there |
 | omp version | The output of `omp --version` |
 | Model | The model name, if the runtime shows it |
 
@@ -72,10 +69,10 @@ In that copy, the plugin root is the folder that holds `skills/<skill>/SKILL.md`
 grep -m1 '"name"' package.json
 grep -m1 '"version"' package.json
 docks-kit --version
-grep -E '^  (updated|content_hash):' skills/<skill>/SKILL.md
+{ sha256sum skills/<skill>/SKILL.md 2>/dev/null || shasum -a 256 skills/<skill>/SKILL.md; } | cut -c1-12
 ```
 
-The version and the hash tell the maintainer which text you read. Release tags have the form `cli-v<version>` (`gh release list --repo github.com/DocksDocks/docks-kit` lists them). If the user's version is older than the latest release, say so in the draft.
+The docks-kit version and the digest tell the maintainer which text you read. A maintainer compares the digest with `git show cli-v<version>:SoT/.omp/plugin/skills/<skill>/SKILL.md | sha256sum`. Release tags have the form `cli-v<version>` (`gh release list --repo github.com/DocksDocks/docks-kit` lists them). If the user's version is older than the latest release, say so in the draft.
 
 ### 3. Search for an existing report
 
@@ -187,7 +184,7 @@ Title: <plugin>:<skill>: <symptom in one line>
 
 - Skill: `<plugin>:<skill>` (or the agent, omp extension, or script path relative to the plugin root)
 - docks-kit version: <x.y.z or unknown>
-- Skill metadata: updated <YYYY-MM-DD>, content_hash <first 12 characters>
+- SKILL.md digest: <first 12 characters of the SHA-256 digest, or unknown>
 - omp: <version or unknown>
 - Model: <model name or unknown>
 

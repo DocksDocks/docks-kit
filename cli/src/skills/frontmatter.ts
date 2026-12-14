@@ -113,8 +113,5 @@ export function skillCandidateDirs(root: string): Array<SkillDir> {
     .filter(({ dir }) => statSync(dir).isDirectory());
 }
 
-export const skillDirs = (root: string): Array<SkillDir> =>
-  skillCandidateDirs(root).filter(({ file }) => existsSync(file));
-
 export const findSkillByName = (root: string, name: string): string | null =>
   findSkillFiles(root).find((file) => basename(dirname(file)) === name) ?? null;

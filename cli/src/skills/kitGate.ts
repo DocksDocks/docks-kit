@@ -17,7 +17,7 @@ import {
   skillsDir,
 } from "./frontmatter";
 import { type HeadingScan, scanHeadings } from "./markdownHeadings";
-import { bodyAfterFrontmatter, scoreSkill, splitLines } from "./rubric";
+import { bodyAfterFrontmatter, metadataUpstream, scoreSkill, splitLines } from "./rubric";
 
 interface ScoreRow {
   readonly name: string;
@@ -34,7 +34,9 @@ const MAX_DESCRIPTION_LENGTH = 1024;
 const MAX_BODY_LINES = 500;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const NAME_PATTERN = /^[a-z0-9-]+$/;
-const HASH_PATTERN = /^[0-9a-f]{64}$/;
+const OMP_FRONTMATTER_KEYS = ["name", "description", "disable-model-invocation", "hide", "enabled"];
+const FRONTMATTER_KEYS = [...OMP_FRONTMATTER_KEYS, "metadata"];
+const METADATA_KEYS = ["updated", "upstream"];
 
 const shown = (repoRoot: string, file: string): string =>
   relative(repoRoot, file).split(sep).join("/") || file;
@@ -137,27 +139,31 @@ function structureErrors(file: string, body: string): Array<string> {
 
 function docksErrors(frontmatter: FrontmatterMapping): Array<string> {
   const errors: Array<string> = [];
-  const upstream = Boolean(frontmatter["upstream"]);
-  const description = frontmatter["description"];
   const metadata = mappingField(frontmatter, "metadata");
-  if (!upstream && typeof description === "string" && !/^use when/i.test(description)) {
-    errors.push("description must start with `Use when` unless the skill has an `upstream:` block");
+  const upstream = mappingField(metadata ?? {}, "upstream") !== undefined;
+  const description = frontmatter["description"];
+  for (const key of Object.keys(frontmatter)) {
+    if (FRONTMATTER_KEYS.includes(key)) continue;
+    errors.push(
+      `frontmatter key \`${key}\` is not allowed; the allowed keys are the omp fields ${OMP_FRONTMATTER_KEYS.join(", ")}, and metadata`,
+    );
   }
-  if (!upstream && typeof frontmatter["user-invocable"] !== "boolean") {
-    errors.push("frontmatter `user-invocable` must be present and boolean");
+  for (const key of Object.keys(metadata ?? {})) {
+    if (METADATA_KEYS.includes(key)) continue;
+    errors.push(
+      `metadata key \`${key}\` is not allowed; the allowed metadata keys are ${METADATA_KEYS.join(", ")}`,
+    );
+  }
+  if (!upstream && typeof description === "string" && !/^use when/i.test(description)) {
+    errors.push(
+      "description must start with `Use when` unless the skill has a `metadata.upstream` block",
+    );
   }
   if (!upstream) {
     const updated = metadata?.["updated"];
     if (typeof updated !== "string" || !DATE_PATTERN.test(updated)) {
       errors.push("metadata.updated must be present in YYYY-MM-DD format");
     }
-  }
-  const contentHash = metadata?.["content_hash"];
-  if (
-    contentHash !== undefined &&
-    (typeof contentHash !== "string" || !HASH_PATTERN.test(contentHash))
-  ) {
-    errors.push("metadata.content_hash must be a 64-character lowercase hex string when present");
   }
   return errors;
 }
@@ -395,7 +401,7 @@ export function scoreSkills(
 
     const content = readFileSync(file).toString("utf8");
     rows.push({ name, score: scoreSkill(content, nowMillis) });
-    if (/^upstream:/m.test(content)) exempt.add(name);
+    if (metadataUpstream(content) !== undefined) exempt.add(name);
   }
   const failures = scoreFloorFailures({
     kind: "skill",

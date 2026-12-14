@@ -1,11 +1,8 @@
 ---
 name: tests
 description: "Use when writing, changing, or judging tests: tests or coverage for code that already exists, test-first work when the user asks for TDD, test-first, or red-green-refactor, characterization before a refactor or a port, the choice of a test type, a flaky test, or whether a test still guards a defect. Runs docks-kit tests guard on JavaScript and TypeScript. Not for slow CI or test runs (use ci-speed), a bug fix with its regression test (use fix-workflow), or tests of Effect code (use effect-ts)."
-user-invocable: false
 metadata:
-  pattern: tool-wrapper
-  updated: "2026-12-10"
-  content_hash: "65247a6d9d2506f6c303c97f711b88ea767b8d3b5e63b30e0eba057cf6a4044a"
+  updated: "2026-12-14"
 ---
 
 # Tests

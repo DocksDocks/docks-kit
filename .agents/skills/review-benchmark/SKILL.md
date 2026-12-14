@@ -1,10 +1,8 @@
 ---
 name: review-benchmark
 description: "Use when measuring a change to the kit reviewers in this repository (code-reviewer or plan-reviewer prompts, skills, lenses, or delta rounds) or to their model, effort, or service tier, or the model of the bundled omp reviewer and security-reviewer agents: replays recorded and seeded review cases through baseline and candidate arms at each configuration, scores recall, wrong findings, time, and tokens with a blind judge, and records the keep-or-drop decision. Not for reviewing a plan or a diff (use plan-manager), skill trigger checks (use write-skill), or CI gates."
-user-invocable: true
 metadata:
-  pattern: tool-wrapper
-  updated: "2026-12-04"
+  updated: "2026-12-14"
 ---
 
 # Review benchmark

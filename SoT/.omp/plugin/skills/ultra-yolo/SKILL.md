@@ -1,12 +1,9 @@
 ---
 name: ultra-yolo
 description: "Use when the user explicitly invokes ultra-yolo with a request and wants the yolo plan lifecycle with reviews until each phase passes and a merge without the merge question when the grant, the reviewed head, the required checks, and every Checklist item hold. Not for runs that keep the merge question (use yolo), user checkpoints (use plan-manager), workspace setup (use plan-workspace), or production deploys, publishing, and releases."
-user-invocable: true
 disable-model-invocation: true
 metadata:
-  pattern: pipeline
   updated: "2026-12-14"
-  content_hash: "c8c8b91dcb20f33db67de7cf103860007d1785e327b275c9304cc75cf13ce345"
 ---
 
 # Ultra-yolo

@@ -1,11 +1,8 @@
 ---
 name: accessibility
 description: "Use when making UI accessible: focus trap + restore-on-close in modals, roving tabindex, :focus-visible, skip links, Escape/Enter/Space + arrow-key handling, ARIA roles/states, accessible names, live regions, landmarks, visually-hidden text, prefers-reduced-motion guards; APG dialog/menu/combobox/tabs/disclosure; WCAG 2.2. Not for color contrast (use design-tokenization), touch-target size or visual polish (use make-interfaces-feel-better), or composition APIs (use react-component-patterns)."
-user-invocable: false
 metadata:
-  pattern: tool-wrapper
-  updated: "2026-12-09"
-  content_hash: "0ec0125aeb076248200ec3e2ea8dd2e45dc2d81945112da4fa491d466f4683a3"
+  updated: "2026-12-14"
 ---
 
 # Accessibility

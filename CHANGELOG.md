@@ -13,6 +13,18 @@
   `THIRD_PARTY_NOTICES.md` now gives the license of each one. `docks-kit docs <topic>` prints each topic from the
   bundle as before. The `install` topic no longer has the section about a broken global install with a nested
   `effect` copy: the package installs no `effect` copy now.
+- `docks-kit skill guard` no longer warns when a skill has no `user-invocable` field: omp does not read it. To keep a
+  skill out of the model's skill listing, set `disable-model-invocation: true`. A skill that keeps `user-invocable` or
+  `metadata.content_hash` still passes the guard and keeps its score.
+- `docks-kit skill guard` and `docks-kit skill score` now treat a skill as vendored when its frontmatter has a
+  `metadata.upstream` block. A top-level `upstream:` key no longer gives the vendored rules: move it under `metadata`.
+- The kit skills drop the frontmatter fields that no tool reads: `user-invocable`, `paths`, `metadata.pattern`, and
+  `metadata.content_hash`. `metadata.updated` stays and is the date of the last change of the skill folder.
+- `report-skill-issue` identifies the skill text by the docks-kit version and the first 12 characters of the SHA-256
+  digest of the `SKILL.md` that it read, and no longer asks for the skill's `metadata.updated` and
+  `metadata.content_hash`.
+- The `write-skill` template has no `user-invocable` and no `metadata.pattern` line, and `write-skill` and
+  `skill-maintenance` describe `metadata.updated` as the date of the last change of the skill folder.
 
 ## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
 

@@ -193,7 +193,9 @@ if (proveRed !== undefined) {
 }
 
 if (failures > 0) {
-  console.error(`\ngolden-dryrun: ${failures} mismatch(es)`);
+  console.error(
+    `\ngolden-dryrun: ${failures} mismatch(es); when the change is intended, run bun cli/test/golden-dryrun.ts --update-goldens and review the golden diff`,
+  );
   process.exit(1);
 }
 console.log(`golden-dryrun: OK (${checked} case(s))`);

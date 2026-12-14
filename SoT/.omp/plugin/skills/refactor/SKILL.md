@@ -1,11 +1,8 @@
 ---
 name: refactor
 description: "Use when auditing a codebase for structural issues — dead code, duplication, missing abstractions, SOLID violations (all 5 incl. Liskov), modernization candidates. Runs exploration → dead-code scan → duplication scan → SOLID analysis → planning → pre-verify sequentially, gates on the plan lifecycle, then implements one change at a time with test-revert and a post-verify SOLID delta. Not for security audits (use security) or single bug fixes (use fix-workflow)."
-user-invocable: true
 metadata:
-  pattern: pipeline
-  updated: "2026-12-08"
-  content_hash: "ad3f5db0faedf78f194ee8c9293d029ad24ff8f7215cebb56a21629a8ae1e614"
+  updated: "2026-12-14"
 ---
 
 # Refactor (sequential pipeline)

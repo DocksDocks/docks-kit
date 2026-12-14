@@ -1,11 +1,8 @@
 ---
 name: skill-maintenance
 description: "Use when project-local SKILL.md files need validation or refresh after source changes, a skill has invalid YAML or a description over 1024 chars, omp does not list a skill or warns about it, a .claude/skills copy shadows .agents/skills, stale source_files/metadata.updated/content_hash need no-op maintenance, review rules need pruning, or a skill rewrite needs a blind old-vs-new comparison. Not for authoring new Docks plugin skills (use write-skill), a whole-repository setup or audit of agent text (use setup), or prose docs."
-user-invocable: false
 metadata:
-  pattern: reviewer
-  updated: "2026-12-13"
-  content_hash: "768ade884bb02e34502ded04b0169e8ecfb286ed29700aeebda48d6a8fb9d3d6"
+  updated: "2026-12-14"
 ---
 
 # Skill Maintenance
@@ -60,8 +57,10 @@ local behavior, and wait for explicit user approval before deleting files.
 6. **Refresh metadata only on meaning change.** When the project provides
    content-hash tooling, use it to re-sync `metadata.content_hash` and
    `metadata.updated` after normalized body or reference content changes.
-   Otherwise, bump `metadata.updated` manually. Do not update metadata for a
-   pure formatting no-op.
+   In the docks-kit repository, run `bun run regen`: it sets
+   `metadata.updated` of each changed kit skill. Otherwise, bump
+   `metadata.updated` manually. Do not update metadata for a pure formatting
+   no-op.
 7. **Verify loading.** Re-run the narrow validator or startup command available
    in the project, then list any residual risk.
 
@@ -92,7 +91,7 @@ Judge and analyzer prompts, the rubric, and the decision table are in
 | `name` is lowercase hyphen-case | required, max 64 chars, equal to the folder name | Rename folder or frontmatter so they match |
 | Description length | 1-1024 chars | Move detail to body or `references/` |
 | Description trigger quality | omp puts every name and description in the system prompt | Start with concrete "Use when..." triggers |
-| `user-invocable` | omp keeps unknown keys as metadata | Keep boolean in Docks-style project skills |
+| `user-invocable` | omp does not read it | Delete it; to keep a skill out of the model's listing, set `disable-model-invocation: true` |
 | `metadata.source_files` | optional | List repository paths only, with no line range; use it for maintenance targeting |
 | Body length | under 500 lines and 5000 tokens | Split detailed material into `references/` |
 

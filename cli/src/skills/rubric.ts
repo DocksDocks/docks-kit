@@ -1,3 +1,10 @@
+import {
+  extractFrontmatter,
+  type FrontmatterMapping,
+  mappingField,
+  parseFrontmatter,
+} from "./frontmatter";
+
 const SECONDS_PER_DAY = 86_400;
 
 export const FRESH_DAYS = 180;
@@ -72,11 +79,13 @@ function blockDate(lines: ReadonlyArray<string>, block: RegExp, key: string): st
 export const metadataUpdated = (lines: ReadonlyArray<string>): string =>
   blockDate(lines, /^metadata:/, "updated");
 
-const upstreamVendored = (lines: ReadonlyArray<string>): string =>
-  blockDate(lines, /^upstream:/, "vendored_at");
-
-export const upstreamCount = (lines: ReadonlyArray<string>): number =>
-  countLines(lines, /^upstream:/);
+export function metadataUpstream(content: string): FrontmatterMapping | undefined {
+  const extracted = extractFrontmatter(content);
+  const parsed = extracted.ok ? parseFrontmatter(extracted.text) : undefined;
+  if (parsed?.ok !== true) return undefined;
+  const metadata = mappingField(parsed.value, "metadata");
+  return metadata === undefined ? undefined : mappingField(metadata, "upstream");
+}
 
 function rawDescription(lines: ReadonlyArray<string>): string {
   const line = lines.find((entry) => entry.startsWith("description:")) ?? "";
@@ -92,13 +101,15 @@ export function scoreSkill(content: string, nowMillis: number): number {
   const lines = splitLines(content);
   const nowSeconds = Math.floor(nowMillis / 1000);
   let points = 0;
-  const vendored = upstreamCount(lines) > 0;
+  const upstream = metadataUpstream(content);
+  const vendored = upstream !== undefined;
   const description = rawDescription(lines);
   const descriptionLength = [...description].length;
   if (vendored ? /use when/i.test(description) : /^use when/i.test(description)) points += 2;
   if (descriptionLength > 0 && descriptionLength <= MAX_SHORT_DESCRIPTION) points += 2;
   else if (descriptionLength > 0 && descriptionLength <= MAX_LONG_DESCRIPTION) points += 1;
-  const updated = metadataUpdated(lines) || (vendored ? upstreamVendored(lines) : "");
+  const vendoredAt = upstream?.["vendored_at"];
+  const updated = metadataUpdated(lines) || (typeof vendoredAt === "string" ? vendoredAt : "");
   if (updated !== "") {
     const seconds = dateSeconds(updated);
     if (seconds > 0 && ageDays(nowSeconds, seconds) <= FRESH_DAYS) points += 1;
