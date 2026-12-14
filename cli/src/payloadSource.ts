@@ -19,21 +19,6 @@ export type PayloadFiles = ReadonlyMap<PayloadPath, string>;
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-function entriesUnder(dir: string): Array<string> {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
-    entry.isDirectory()
-      ? entriesUnder(join(dir, entry.name)).map((name) => `${entry.name}/${name}`)
-      : [entry.name],
-  );
-}
-
-export function payloadSourcePaths(root: string): ReadonlyArray<PayloadPath> {
-  const pluginPaths = entriesUnder(join(root, ...PLUGIN_PAYLOAD_DIR.split("/")))
-    .map((entry): PayloadPath => `${PLUGIN_PAYLOAD_DIR}/${entry}`)
-    .sort();
-  return [...FIXED_PAYLOAD_PATHS, ...pluginPaths];
-}
-
 type FileKind = Pick<Stats, "isFile" | "isDirectory" | "isSymbolicLink" | "isFIFO">;
 
 export function fileKindProblem(kind: FileKind): string | undefined {
@@ -44,12 +29,64 @@ export function fileKindProblem(kind: FileKind): string | undefined {
   return "is not a regular file";
 }
 
+const errorCode = (error: unknown): unknown =>
+  error instanceof Error && "code" in error ? error.code : undefined;
+
+export const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+
+export function realFolderProblem(
+  root: string,
+  folder: string,
+  realFolders: Set<string>,
+): string | undefined {
+  let checked = "";
+  for (const part of folder === "" ? [] : folder.split("/")) {
+    checked = checked === "" ? part : `${checked}/${part}`;
+    if (realFolders.has(checked)) continue;
+    let stats: Stats;
+    try {
+      stats = lstatSync(join(root, ...checked.split("/")));
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return undefined;
+      const reason = error instanceof Error ? error.message : String(error);
+      return `${checked} cannot be read: ${reason}`;
+    }
+    if (stats.isSymbolicLink()) return `${checked} is a symbolic link, not a folder`;
+    if (!stats.isDirectory()) return `${checked} is not a folder`;
+    realFolders.add(checked);
+  }
+  return undefined;
+}
+
+function entriesUnder(dir: string): Array<string> {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory()
+      ? entriesUnder(join(dir, entry.name)).map((name) => `${entry.name}/${name}`)
+      : [entry.name],
+  );
+}
+
+export function payloadSourcePaths(root: string): ReadonlyArray<PayloadPath> {
+  const folderProblem = realFolderProblem(root, PLUGIN_PAYLOAD_DIR, new Set());
+  if (folderProblem !== undefined) throw new Error(folderProblem);
+  const pluginPaths = entriesUnder(join(root, ...PLUGIN_PAYLOAD_DIR.split("/")))
+    .map((entry): PayloadPath => `${PLUGIN_PAYLOAD_DIR}/${entry}`)
+    .sort();
+  return [...FIXED_PAYLOAD_PATHS, ...pluginPaths];
+}
+
 function unreadable(path: PayloadPath, error: unknown): Error {
   const reason = error instanceof Error ? error.message : String(error);
   return new Error(`${path} cannot be read: ${reason}`, { cause: error });
 }
 
-export function readPayloadFile(root: string, path: PayloadPath): string {
+export function readPayloadFile(
+  root: string,
+  path: PayloadPath,
+  realFolders: Set<string> = new Set(),
+): string {
+  const folderProblem = realFolderProblem(root, folderOf(path), realFolders);
+  if (folderProblem !== undefined) throw new Error(folderProblem);
   const file = join(root, ...path.split("/"));
   let stats: Stats;
   try {
@@ -73,7 +110,10 @@ export function readPayloadFile(root: string, path: PayloadPath): string {
 }
 
 export function readPayloadFiles(root: string): PayloadFiles {
-  return new Map(payloadSourcePaths(root).map((path) => [path, readPayloadFile(root, path)]));
+  const realFolders = new Set<string>();
+  return new Map(
+    payloadSourcePaths(root).map((path) => [path, readPayloadFile(root, path, realFolders)]),
+  );
 }
 
 export function payloadFiles(): PayloadFiles {

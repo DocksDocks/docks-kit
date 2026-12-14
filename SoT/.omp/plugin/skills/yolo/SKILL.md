@@ -29,11 +29,7 @@ same installed docks-kit kit plugin (`docks-kit-omp`):
   Delegated decisions section owns each question that the grant of this run
   answers in them.
 
-Run the helper as `docks-kit plan` from the target repository root, through one
-launcher for the whole run, and check the docks-kit and Git versions before the
-first write of the run, as the contract's Helper commands and output says.
-These checks cover every plan of the run. If the files above are missing, stop
-and name the missing docks-kit kit plugin.
+If the files above are missing, stop and name the missing docks-kit kit plugin.
 
 <constraint>
 Start only when the user's own message invokes yolo: `/skill:yolo` or a
@@ -237,13 +233,10 @@ When a finding returns after a repair, redesign the fix and record it under
 `Redesigned`, as item 5 of the contract's review loop says. A tradeoff follows
 the contract's Delegated decisions and the effect table of Yolo runs.
 
-When a review loop stalls, ask the stall question of item 5 of the contract's
-review loop, as the contract's Round ceiling says. Post the pending manager
-response after the answer, before the next dispatch, or before the block when
-no answer arrives. Dispatch only when the `loops:` line of `show <n>` leaves
-room, as that item says. When the answer is `Leave plan blocked`, or no answer
-is possible, run the contract's Teardown for an exit without a merge. The
-contract's Round ceiling also says this.
+When a review loop stalls, follow item 5 of the contract's review loop and the
+contract's Round ceiling. Dispatch only when the `loops:` line of `show <n>`
+leaves room, as that item says. When the answer is `Leave plan blocked`, or no
+answer is possible, run the contract's Teardown for an exit without a merge.
 
 ## Landing
 

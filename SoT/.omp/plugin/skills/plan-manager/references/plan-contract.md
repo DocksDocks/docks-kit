@@ -172,8 +172,9 @@ advice and authorizes no effect. Finish dependencies before you start dependent
 work.
 
 A non-production target is one that repository configuration or documentation
-names local, development, dev, test, homolog, homologation, staging, or
-preview. Every other target is production.
+names with a non-production name of the
+[`remote-cleanup` rule](../../../rules/remote-cleanup.md)
+(`rule://remote-cleanup`). Every other target is production.
 
 ## Status, ownership, and frozen state
 
@@ -260,8 +261,9 @@ Run this review loop for plan review and for code review:
    relevant change. Ask the user only on a stall, or for a fix that needs a
    tradeoff that the user owns: accepting a known limit, changing the Goal or
    the scope, or a non-local effect. Under a grant, follow the answered and kept
-   lists of Delegated decisions; an ultra-yolo run follows Stalls. On a stall,
-   also under a grant, ask: `Narrow the scope`, `Split the plan`,
+   lists of Delegated decisions; an ultra-yolo run follows Stalls
+   (`../../ultra-yolo/references/runs.md`). On a stall, also under a grant,
+   ask: `Narrow the scope`, `Split the plan`,
    `Accept a known limit`, `Continue 4 rounds` (with the extension unused), or
    `Leave plan blocked`. `Continue 4 rounds`, and at the ceiling each answer
    but `Leave plan blocked`, uses the extension; at the ceiling with it used,
@@ -643,8 +645,8 @@ findings are as in Plan pass.
 3. A pass with an open `Security` finding does not land in any run. A
    `Security` finding never goes to a
    follow-up issue, also in a private repository. Fix it and review again
-   (review loop item 5), or stop as Published text (Yolo runs) says when a
-   write would make it public.
+   (review loop item 5), or stop before any write that would make it public,
+   and report.
 4. In any round, a pass lands when it holds an open finding but no open
    `Security` finding and no `HIGH` or `CRITICAL` finding that item 2
    confirms, unless it enters item 5. Change no reviewed byte for its open
@@ -762,8 +764,9 @@ filing, and no pending line. List each open finding that the issue does not
 hold under Open findings in the run summary.
 
 Filing check: every later reader runs it before its first write: a resume, an
-adoption, recovery after compaction, Startup (Ultra-yolo runs), the landing
-replay of dispositions (Disposition gate), and each child path on its parent
+adoption, recovery after compaction, Startup
+(`../../ultra-yolo/references/runs.md`), the landing replay of dispositions
+(Disposition gate), and each child path on its parent
 (Record and mode). Decide only from one paginated read on the host that Plan
 target verified:
 
@@ -825,8 +828,8 @@ The header strip is `#<n> · <status> · <title> · <url>`.
 | `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title <t> --body-file <f> --reviewed-blob -` | The URL of the new issue (Follow-up issues) |
 | `follow-ups` | Read only. Per follow-up issue: `<url>\t<state>\tfrom #<n> <phase> round <k>\t` and `in #<m> names` or `in #<m> closes` per trusted open plan, or `no link found in the scanned scope`. Then `gap: <why>` per gap, or `gaps: none` |
 | `dispositions <n> --export <file> --head <sha> --export-blob <oid> --round <K> --list` or `... --results <file>` | The rows to run, or the result per row and ID; exit 0 only when no ID is open (Disposition gate) |
-| `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate, then `land-check: all gates hold; ...` (Merge without the question) |
-| `land-confirm --pr <pr> --merge <sha> --base <sha> --head <sha>` | `check <i> <name>: ok` per check, then `land-confirm: the landing holds (<path> path)` (Merge without the question) |
+| `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate, then `land-check: all gates hold; ...` (Merge without the question in `../../ultra-yolo/references/runs.md`) |
+| `land-confirm --pr <pr> --merge <sha> --base <sha> --head <sha>` | `check <i> <name>: ok` per check, then `land-confirm: the landing holds (<path> path)` (Merge without the question in `../../ultra-yolo/references/runs.md`) |
 | `review-inputs <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> [--head <sha> --base <sha> [--prev <sha>] --instructions <folder>]` | The inputs folder of the round, its paths, and the delta facts (review loop, Code-review rounds) |
 | `round-comment <n> --repo <host>/<owner>/<repo> --kind <plan\|code> --round <k> --inputs <folder> --block <file>... [--response <file>] [--instructions <folder>]` | `round-comment: posted ... comment <id>` (exit 0), `round-comment: refused: <reason>` (exit 1, nothing posted), or `round-comment: unknown: ...` (exit 3: reconcile with the issue comments before any retry) |
 | `record <n> --repo <host>/<owner>/<repo> --phase <plan\|code> --round <k> [--file <record>] [--print]` | The record comment of the pass of round `<k>` of a gated plan (Disposition gate): `record: posted ...` (exit 0), `record: refused: <reason>` (exit 1, nothing posted), or `record: unknown: ...` (exit 3: reconcile with the comments before any retry) |

@@ -13,7 +13,7 @@ Read [`references/contract-landing.md`](references/contract-landing.md) before
 the first step that confirms the plan target, sets up the linked branch, or
 drafts a gated plan (a Goal with a closing reference, the contract's
 Disposition gate): in phase 2 for a gated plan, in a run that resumes a plan,
-in a recovery after compaction, in phase 5, and in the Startup of a yolo or
+in a recovery after compaction, in phase 5, and at the start of a yolo or
 ultra-yolo run. Read it again before the landing pull request when a
 compaction happened since. Read
 [`references/contract-grants.md`](references/contract-grants.md) before phase 1
@@ -210,9 +210,8 @@ says. Once work starts, put new work into a child plan, and act on split
 advice, as the contract's Status, ownership, and frozen state says.
 
 Every commit that you make, also each candidate and repair commit, carries a
-`Verified:` trailer. The `commit-discipline` skill owns the trailer format. List
-the commands that ran on the committed bytes, as `Verified: <command>[; <command>]`.
-When no command ran on them, write `Verified: none - <reason>`.
+`Verified:` trailer in the format of the `commit-discipline` skill. When no
+command ran on the committed bytes, write `Verified: none - <reason>`.
 
 Done when: every step that can run before the merge is done or skipped, and
 Verification Results hold real acceptance results.

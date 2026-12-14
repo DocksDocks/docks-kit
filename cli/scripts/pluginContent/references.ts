@@ -32,12 +32,20 @@ const insideFolder = (folder: string, path: string): boolean => {
   return rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
 };
 
+const ENCODED_PATH_SEPARATOR = /%2f|%5c/i;
+
 function linkFailure(plugin: string, file: string, href: string): string | undefined {
   const target = href.split("#", 1)[0]!.split("?", 1)[0]!;
   if (target === "" || URL_SCHEME.test(target)) return undefined;
+  if (ENCODED_PATH_SEPARATOR.test(target)) {
+    return `local link with an encoded path separator -> ${href}; write the separator as /`;
+  }
   let decoded: string;
   try {
-    decoded = decodeURI(target);
+    decoded = target
+      .split("/")
+      .map((segment) => decodeURIComponent(segment))
+      .join("/");
   } catch {
     return `undecodable local link -> ${href}`;
   }
