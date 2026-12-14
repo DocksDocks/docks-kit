@@ -11,7 +11,8 @@
 // Request kinds: `echo` answers its body, `whoami` answers the pair of the
 // registration that received it, `wait` never answers, and `die` fails with
 // a defect.
-// Environment: `TALK_PEER_REPAIR_MS` sets the repair interval (default 1000).
+// Environment: `TALK_PEER_REPAIR_MS` sets the repair interval (default 1000),
+// and `TALK_PEER_HANDSHAKE_MS` the handshake deadline (default: the transport's).
 
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
@@ -26,12 +27,14 @@ if (bundle === undefined) throw new Error("usage: bun peer.ts <talk.js>");
 const talk = (await import(pathToFileURL(bundle).href)) as typeof Talk;
 
 const repairIntervalMs = Number(process.env["TALK_PEER_REPAIR_MS"] ?? "1000");
+const handshake = process.env["TALK_PEER_HANDSHAKE_MS"];
 // The targets that the admission hook refuses, by `<instance id>/<session id>`.
 const refused = new Set<string>();
 const pairKey = (pair: Talk.Target): string => `${pair.instanceId}/${pair.sessionId}`;
 const runtime = ManagedRuntime.make(
   talk.TalkTransport.layer({
     repairIntervalMs,
+    handshakeTimeoutMs: handshake === undefined ? undefined : Number(handshake),
     admit: (registration) => !refused.has(pairKey(registration)),
   }),
 );
