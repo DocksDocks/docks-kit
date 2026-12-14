@@ -4,8 +4,20 @@ export function errorMessage(cause: unknown): string {
   return Predicate.isError(cause) ? cause.message : String(cause);
 }
 
-export function printable(text: string): string {
-  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => {
+export function errnoCode(cause: unknown): string | undefined {
+  const code = Predicate.hasProperty(cause, "code") ? cause.code : undefined;
+  return Predicate.isString(code) ? code : undefined;
+}
+
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+const LINE_BREAKING_OR_CONTROL = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
+
+export function printable(
+  text: string,
+  { keepFormatCharacters = false }: { readonly keepFormatCharacters?: boolean } = {},
+): string {
+  return text.replace(keepFormatCharacters ? LINE_BREAKING_OR_CONTROL : UNPRINTABLE, (char) => {
     const code = char.codePointAt(0) ?? 0;
     return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, "0")}`;
   });

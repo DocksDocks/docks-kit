@@ -8,7 +8,7 @@
  *   releaseKitLock(lock: KitLock): void;
  *
  * A caller that waits polls `tryAcquireKitLock` on its own loop
- * (`syncDispatch.ts scopedKitLock`; the `RACER` fixture below).
+ * (`scopedKitLock`; the `RACER` fixture below).
  * The lock is an SQLite `BEGIN IMMEDIATE` transaction on `path`. Another
  * connection, in this process or in another process, cannot take it while the
  * holder keeps it. The OS releases it when the holder process ends.

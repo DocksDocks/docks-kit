@@ -1,6 +1,8 @@
 import { Effect, FileSystem } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
+import { errnoCode } from "./errorText";
+
 const UTF8_KEEPING_BOM = new TextDecoder("utf-8", { ignoreBOM: true });
 
 export const readTextKeepingBom = Effect.fnUntraced(function* (path: string) {
@@ -22,12 +24,5 @@ export function nodeError(error: PlatformError): unknown {
 
 export function pathMissing(error: PlatformError): boolean {
   if (error.reason._tag === "NotFound") return true;
-  const cause = nodeError(error);
-  return (
-    error.reason._tag === "BadResource" &&
-    typeof cause === "object" &&
-    cause !== null &&
-    "code" in cause &&
-    cause.code === "ENOTDIR"
-  );
+  return error.reason._tag === "BadResource" && errnoCode(nodeError(error)) === "ENOTDIR";
 }

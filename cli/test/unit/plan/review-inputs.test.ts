@@ -24,7 +24,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { printPlanInputs } from "../../../src/plan/roundInputs";
 import { writeInputs } from "../../../src/plan/roundRecord";
 import { PlanFiles } from "../../../src/plan/services";
-import { FileError } from "../../../src/plan/types";
+import { FileError } from "../../../src/fileOperation";
 
 import {
   PLAN_CLI_HOST_SUPPORTED,

@@ -2,12 +2,14 @@ import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_p
 import fs from "node:fs";
 import os from "node:os";
 
-import { Clock, Context, Duration, Effect, FileSystem, Layer, Predicate } from "effect";
+import { Clock, Context, Duration, Effect, FileSystem, Layer } from "effect";
 
+import { errnoCode } from "../engine-native/errorText";
 import { nodeError } from "../engine-native/fileText";
 import { engineHome } from "../engine-native/home";
 import { createScratchDir, scratchRoot } from "../engine-native/scratch";
-import { FileError, LateStartError, SpawnError, type RepositoryInfo } from "./types";
+import { FileError, fileOperation } from "../fileOperation";
+import { LateStartError, SpawnError, type RepositoryInfo } from "./types";
 
 export const MAX_OUTPUT_MIB = 256;
 
@@ -101,11 +103,6 @@ export interface ProcessResult {
 
 export type FilePath = string | Buffer;
 
-const errorCode = (error: unknown): string | undefined => {
-  const code = Predicate.hasProperty(error, "code") ? error.code : undefined;
-  return Predicate.isString(code) ? code : undefined;
-};
-
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
@@ -186,7 +183,7 @@ export class PlanProcess extends Context.Service<
           error:
             result.error === undefined
               ? undefined
-              : { code: errorCode(result.error), message: result.error.message },
+              : { code: errnoCode(result.error), message: result.error.message },
         };
       };
       const asSpawnError = (error: unknown) => new SpawnError({ message: errorMessage(error) });
@@ -273,12 +270,6 @@ export class PlanProcess extends Context.Service<
   );
 }
 
-const fileOperation = <A>(operation: () => A): Effect.Effect<A, FileError> =>
-  Effect.try({
-    try: operation,
-    catch: (error) => new FileError({ message: errorMessage(error), code: errorCode(error) }),
-  });
-
 export type CheckoutEntry =
   | { readonly kind: "link"; readonly target: string }
   | { readonly kind: "file"; readonly executable: boolean }
@@ -315,7 +306,7 @@ const unlessMissing = <A>(operation: () => A): Effect.Effect<A | undefined, File
     try {
       return operation();
     } catch (error) {
-      if (errorCode(error) === "ENOENT") return undefined;
+      if (errnoCode(error) === "ENOENT") return undefined;
       throw error;
     }
   });
@@ -335,7 +326,7 @@ const unlessOtherKind = <A>(
     try {
       return operation();
     } catch (error) {
-      const code = errorCode(error);
+      const code = errnoCode(error);
       if (code !== undefined && OTHER_KIND_CODES.has(code)) return undefined;
       throw error;
     }
@@ -427,7 +418,7 @@ export class PlanFiles extends Context.Service<
               const cause = error._tag === "PlatformError" ? nodeError(error) : undefined;
               return new FileError({
                 message: cause === undefined ? error.message : errorMessage(cause),
-                code: errorCode(error._tag === "ScratchOperationFailed" ? error.cause : cause),
+                code: errnoCode(error._tag === "ScratchOperationFailed" ? error.cause : cause),
               });
             }),
           ),

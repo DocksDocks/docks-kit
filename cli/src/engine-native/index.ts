@@ -6,13 +6,14 @@ import { DependencyManagerService, LoggerService, PlatformService } from "../ser
 import type { BunInstallFolderFailed } from "./bun";
 import { EngineContext, makeCtx, type RunFlags } from "./engineCtx";
 import type { HostProcess, ProcessStopFailed } from "./exec";
+import type { LockAcquireError } from "./kitLock";
 import type { LeaseHeld, LoggerWriteFailed } from "./logger";
 import { modeToolchain, type ToolchainOperation } from "./modes";
 import type { OmpTargetRefused } from "./ompFileDeploy";
 import type { PluginFileRemoveFailed, PluginFolderRemoveFailed } from "./ompKitPlugin";
 import type { OmpYamlInvalid } from "./ompYaml";
 import type { Logger } from "./services";
-import { engineSync, type LockAcquireError } from "./syncDispatch";
+import { engineSync } from "./syncDispatch";
 
 export type { Ctx } from "./engineCtx";
 

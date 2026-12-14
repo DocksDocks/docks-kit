@@ -36,7 +36,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { BunServices } from "@effect/platform-bun";
-import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option } from "effect";
+import { Cause, Clock, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import { runEngineNative } from "../../src/engine-native";
@@ -542,6 +542,29 @@ describe("folder locks of a shared omp folder", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "writes each deployed file into the omp agent folder that its lock names when PI_CONFIG_DIR holds a symbolic link and ..",
+    async () => {
+      await withHome(async (home) => {
+        await withSharedFolder(async (shared) => {
+          mkdirSync(join(shared, "deep"));
+          symlinkSync(join(shared, "deep"), join(home, "link"));
+          process.env["PI_CONFIG_DIR"] = "link/../omp-root";
+          const lockedAgentDir = join(shared, "omp-root", "agent");
+
+          expect(await runEngine(SYNC, recordingServices([]))).toBe(0);
+
+          expect(
+            ["AGENTS.md", "mcp.json", "config.yml", "models.yml", FOLDER_LOCK].filter((name) =>
+              existsSync(join(lockedAgentDir, name)),
+            ),
+          ).toEqual(["AGENTS.md", "mcp.json", "config.yml", "models.yml", FOLDER_LOCK]);
+          expect(existsSync(join(home, "omp-root"))).toBe(false);
+        });
+      });
+    },
+  );
+
   it("takes no omp folder lock in a dry run", async () => {
     await withHome(async (home) => {
       await withSharedFolder(async (shared) => {
@@ -813,19 +836,110 @@ describe("lock wait deadline", () => {
     });
   });
 
-  it("reports a lock that its holder releases at the deadline as held on the tier toggle poll", async () => {
+  it("takes a home lock that its holder releases at the deadline on the tier toggle, with one last try", async () => {
     await withHome(async (home) => {
       const exit = await Effect.runPromise(
         releasedAtDeadline(
           home,
-          Effect.flip(Effect.scoped(homeAndFolderLocks(home, [join(home, "agent")]))),
+          Effect.scoped(homeAndFolderLocks(home, [join(home, "agent")])),
         ).pipe(Effect.provide(BunServices.layer)),
       );
 
-      expect(exit).toMatchObject({
-        _tag: "Success",
-        value: { _tag: "KitLockHeld", message: heldLine(home) },
-      });
+      expect(exit).toMatchObject({ _tag: "Success" });
     });
   });
+
+  const shiftedClock = (
+    test: TestClock.TestClock,
+    wallStepBackMs: () => number,
+    elapsedBeyondTestClockMs: () => number,
+    onSleep: () => void = () => {},
+  ): Clock.Clock => {
+    const wallMs = () =>
+      test.currentTimeMillisUnsafe() - wallStepBackMs() + elapsedBeyondTestClockMs();
+    const monotonicNanos = () =>
+      test.monotonicTimeNanosUnsafe() + BigInt(elapsedBeyondTestClockMs()) * 1_000_000n;
+    return {
+      currentTimeMillisUnsafe: wallMs,
+      currentTimeMillis: Effect.sync(wallMs),
+      currentTimeNanosUnsafe: () => BigInt(wallMs()) * 1_000_000n,
+      currentTimeNanos: Effect.sync(() => BigInt(wallMs()) * 1_000_000n),
+      monotonicTimeNanosUnsafe: monotonicNanos,
+      monotonicTimeNanos: Effect.sync(monotonicNanos),
+      sleep: (duration) => Effect.andThen(Effect.sync(onSleep), test.sleep(duration)),
+    };
+  };
+
+  it("ends the wait of a sync at its bound when the wall clock steps back during the wait", async () => {
+    await withHome(async (home) => {
+      const records: Array<string> = [];
+      let wallShiftMs = 0;
+      let sleeps = 0;
+      const untilSleeps = (count: number) =>
+        Effect.gen(function* () {
+          for (let turn = 0; turn < 1000; turn += 1) {
+            if (sleeps >= count) return;
+            yield* Effect.promise(() => nextTurn());
+          }
+          throw new Error(`the lock wait did not reach sleep ${count}`);
+        });
+      const exit = await Effect.runPromise(
+        Effect.gen(function* () {
+          const held = tryAcquireKitLock(syncLock(home), { privateDirectory: true });
+          if (held === undefined) throw new Error(`expected a free lock at ${syncLock(home)}`);
+          const clock = shiftedClock(
+            yield* TestClock.testClockWith(Effect.succeed),
+            () => wallShiftMs,
+            () => 0,
+            () => void (sleeps += 1),
+          );
+          const fiber = yield* Effect.forkChild(
+            Effect.provideService(runEngineNative(SYNC), Clock.Clock, clock),
+            { startImmediately: true },
+          );
+          yield* untilSleeps(1);
+          yield* TestClock.adjust(50);
+          yield* untilSleeps(2);
+          wallShiftMs = 1000;
+          yield* TestClock.adjust(50);
+          releaseKitLock(held);
+          yield* TestClock.adjust(50);
+          return yield* Fiber.await(fiber);
+        }).pipe(
+          Effect.provide(Layer.merge(TestClock.layer(), engineLayer(recordingServices(records)))),
+        ),
+      );
+
+      expect(exit).toMatchObject({ _tag: "Success", value: 1 });
+      expect(records).toContain(heldLine(home));
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "starts the wait of a sync after the lock folder is ready",
+    async () => {
+      await withHome(async (home) => {
+        const records: Array<string> = [];
+        const folder = kitCacheDir(home);
+        const attempt = Effect.flatMap(TestClock.testClockWith(Effect.succeed), (test) => {
+          chmodSync(folder, 0o755);
+          const preparationTookOneSecond = () =>
+            (statSync(folder).mode & 0o777) === 0o700 ? 1000 : 0;
+          return Effect.provideService(
+            runEngineNative(SYNC),
+            Clock.Clock,
+            shiftedClock(test, () => 0, preparationTookOneSecond),
+          );
+        });
+        const exit = await Effect.runPromise(
+          releasedAtDeadline(home, attempt).pipe(
+            Effect.provide(engineLayer(recordingServices(records))),
+          ),
+        );
+
+        expect(exit).toMatchObject({ _tag: "Success", value: 0 });
+        expect(records).not.toContain(heldLine(home));
+      });
+    },
+  );
 });

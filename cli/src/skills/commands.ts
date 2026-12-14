@@ -2,7 +2,7 @@ import { dirname, join } from "node:path";
 
 import { Clock, Effect, Schema } from "effect";
 
-import type { FileError } from "../plan/types";
+import type { FileError } from "../fileOperation";
 import { SkillFiles } from "./files";
 import {
   type Finding,

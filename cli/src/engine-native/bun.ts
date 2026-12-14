@@ -46,12 +46,13 @@ const INSTALL_FOLDER_PREFIX = "docks-kit-bun-";
 const installFolderFailed = (path: string, cause: unknown): BunInstallFolderFailed =>
   new BunInstallFolderFailed({ path, message: failureText(cause), cause });
 
+export function bunRoot(home: string, env: NodeJS.ProcessEnv): string {
+  const configured = env["BUN_INSTALL"];
+  return configured !== undefined && configured !== "" ? configured : p(home, ".bun");
+}
+
 function predictedExecutable(ctx: Ctx, host: HostOs = hostOs()): string {
-  const root =
-    process.env["BUN_INSTALL"] !== undefined && process.env["BUN_INSTALL"] !== ""
-      ? process.env["BUN_INSTALL"]!
-      : p(ctx.home, ".bun");
-  return p(root, "bin", host.bunExecutableName);
+  return p(bunRoot(ctx.home, process.env), "bin", host.bunExecutableName);
 }
 
 type BunInstallResult =

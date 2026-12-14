@@ -1,19 +1,17 @@
 import { Command, Flag } from "effect/cli";
 import { Effect } from "effect";
-import { join } from "node:path";
 import { bail, engine } from "../engine";
 import { HostProcess, SPAWN_SYNC_MAX_OUTPUT } from "../engine-native/exec";
-import { pathExists } from "../engine-native/fileText";
 import type { Logger } from "../engine-native/logger";
 import { belowFloor } from "../engine-native/toolchain";
-import { kitHome } from "../kitHome";
+import { isKitCheckout, kitHome } from "../kitHome";
 import { KIT_VERSION } from "../kitVersion";
 import { LoggerService } from "../services";
 
 export const updateNudge = Effect.fn("updateNudge")(
   function* (logger: Logger) {
     const home = yield* kitHome().pipe(Effect.orElseSucceed(() => undefined));
-    if (home === undefined || !(yield* pathExists(join(home, ".git")))) return;
+    if (home === undefined || !(yield* isKitCheckout(home))) return;
     const hostProcess = yield* HostProcess;
     const fetch = yield* hostProcess.run("git", ["-C", home, "fetch", "--quiet"], {
       stdio: "ignore",
@@ -52,7 +50,7 @@ const VERSION_LINE = /^\d+\.\d+\.\d+$/;
 export const installedVersionNudge = Effect.fn("installedVersionNudge")(
   function* (logger: Logger) {
     const home = yield* kitHome().pipe(Effect.orElseSucceed(() => undefined));
-    if (home === undefined || !(yield* pathExists(join(home, ".git")))) return;
+    if (home === undefined || !(yield* isKitCheckout(home))) return;
     const res = yield* (yield* HostProcess).run("docks-kit", ["--version"], {
       stdio: ["ignore", "pipe", "ignore"],
       timeoutMs: 4000,

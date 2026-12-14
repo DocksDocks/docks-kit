@@ -2,17 +2,13 @@ import fs from "node:fs";
 
 import { Context, Effect, Layer, Predicate } from "effect";
 
-import { FileError } from "../plan/types";
+import { errnoCode } from "../engine-native/errorText";
+import { FileError } from "../fileOperation";
 
 export interface SkillFolderEntry {
   readonly name: string;
   readonly isDirectory: boolean;
 }
-
-const errorCode = (error: unknown): string | undefined => {
-  const code = Predicate.hasProperty(error, "code") ? error.code : undefined;
-  return Predicate.isString(code) ? code : undefined;
-};
 
 function errorMessage(error: unknown, file: string): string {
   if (!(error instanceof Error)) return String(error);
@@ -24,7 +20,7 @@ function errorMessage(error: unknown, file: string): string {
 const fileOperation = <A>(file: string, operation: () => A): Effect.Effect<A, FileError> =>
   Effect.try({
     try: operation,
-    catch: (error) => new FileError({ message: errorMessage(error, file), code: errorCode(error) }),
+    catch: (error) => new FileError({ message: errorMessage(error, file), code: errnoCode(error) }),
   });
 
 export class SkillFiles extends Context.Service<

@@ -5,7 +5,8 @@ import { Effect } from "effect";
 import { argumentBytes, asBytes, utf8Text, workingFolderBytes } from "./bytes";
 import { OBJECT_ID } from "./objectId";
 import { PlanFiles, PlanProcess, type ProcessOptions, type ProcessResult } from "./services";
-import type { FileError, SpawnError } from "./types";
+import type { FileError } from "../fileOperation";
+import type { SpawnError } from "./types";
 
 const BASE_BLOB_USAGE = "usage: docks-kit plan base-blob <commit> <path>";
 const CHECKOUT_STATE_USAGE = "usage: docks-kit plan checkout-state <checkout>";
