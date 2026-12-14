@@ -82,7 +82,7 @@ function expectFailure(failures: ReadonlyArray<string>, file: string, detail: st
 
 /** A minimal skill that passes the frontmatter rules. */
 const minimalSkill = (name: string, description: string, body = "# Body\n"): string =>
-  `---\nname: ${name}\ndescription: "${description}"\nuser-invocable: false\nmetadata:\n  updated: "2026-01-01"\n---\n\n${body}`;
+  `---\nname: ${name}\ndescription: "${description}"\nmetadata:\n  updated: "2026-01-01"\n---\n\n${body}`;
 
 describe("kit plugin skills: live tree", () => {
   it("passes the layout, frontmatter, and report section checks", () => {
@@ -164,19 +164,21 @@ describe("kit plugin skills: frontmatter rules", () => {
       detail: "contains `#`",
     },
     {
-      rule: "a missing user-invocable",
-      change: (text) => text.replace(/^user-invocable: .*\n/m, ""),
-      detail: "`user-invocable` must be present and boolean",
+      rule: "a front matter key that omp does not read",
+      change: (text) => text.replace(/^metadata:$/m, "user-invocable: false\nmetadata:"),
+      detail:
+        "frontmatter key `user-invocable` is not allowed; the allowed keys are the omp fields name, description, disable-model-invocation, hide, enabled, and metadata",
+    },
+    {
+      rule: "a metadata key that no kit tool reads",
+      change: (text) => text.replace(/^metadata:$/m, "metadata:\n  content_hash: x"),
+      detail:
+        "metadata key `content_hash` is not allowed; the allowed metadata keys are updated, upstream",
     },
     {
       rule: "a bad metadata.updated",
       change: (text) => text.replace(/updated: "[^"]*"/, 'updated: "October"'),
       detail: "metadata.updated must be present",
-    },
-    {
-      rule: "a bad metadata.content_hash",
-      change: (text) => text.replace(/content_hash: "[^"]*"/, 'content_hash: "ABC"'),
-      detail: "metadata.content_hash must be a 64-character",
     },
     {
       rule: "a name that is not hyphen-case",
@@ -190,8 +192,7 @@ describe("kit plugin skills: frontmatter rules", () => {
     },
     {
       rule: "invalid YAML",
-      change: (text) =>
-        text.replace("user-invocable: false", "user-invocable: false\nuser-invocable: true"),
+      change: (text) => text.replace("name: accessibility", "name: accessibility\nname: twice"),
       detail: "invalid YAML frontmatter",
     },
     {

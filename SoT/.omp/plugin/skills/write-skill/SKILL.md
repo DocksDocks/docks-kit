@@ -1,11 +1,8 @@
 ---
 name: write-skill
 description: "Use when authoring a new skill for the docks-kit kit plugin skill tree or a kit that follows docks conventions. Guides the `Use when…` description, body size and `references/` split, constraint blocks, BAD/GOOD pairs, baseline and trigger checks, and the `docks-kit skill` scorer and validator. Not for refreshing an existing skill after source changes (use skill-maintenance) or measured benchmarks and description optimization (follow the agentskills.io guides)."
-user-invocable: true
 metadata:
-  pattern: meta-skill
   updated: "2026-12-14"
-  content_hash: "c6bfdf95d2c0ab5799df1796564bd69f5b5c1b572383dbaaf7e2bc4e4b011bf8"
 ---
 
 # Write a Skill (docks conventions)
@@ -23,7 +20,7 @@ Body sweet spot: 80–310 lines. The agentskills.io specification asks for a bod
 </constraint>
 
 <constraint>
-Bookkeeping is part of the edit, but the tooling does it. After any change to a skill's meaning, run the project's content-hash backfill (in the docks-kit repository: `bun cli/scripts/skill-content-hash.ts --write`). It re-syncs the stored hash AND stamps `metadata.updated` in the same write, and only when the hash differs. So a meaning-preserving edit leaves both fields untouched, and the date keeps describing the last real change. Readers use `metadata.updated` to judge staleness, so a date bumped by a formatting pass is worse than no date at all. Never hand-edit the hash, and do not bump `updated:` by hand for a change that the hash covers. If the project has no hash tooling, do not add a hash.
+Bookkeeping is part of the edit. `metadata.updated` is the date of the last change of the skill folder: `SKILL.md`, `references/`, `scripts/`, and `assets/`. Readers use it to judge staleness. In the docks-kit repository, never set it by hand: `bun run regen` sets it for each kit skill whose folder differs from `origin/main`, and `bun run check` fails until you ran it. In another project, use the project's metadata tooling if it has one; otherwise set the date in the same edit. If the project has no hash tooling, do not add a hash.
 </constraint>
 
 ## The minimum viable docks skill
@@ -32,10 +29,8 @@ Bookkeeping is part of the edit, but the tooling does it. After any change to a 
 ---
 name: <kebab-case-name>           # must match directory name
 description: "Use when <specific trigger words and contexts>. <Concrete pattern keywords>. <When NOT to use — narrows the match surface>."
-user-invocable: false             # true only for slash-command-style skills (e.g., zoom-out)
 metadata:
-  pattern: tool-wrapper           # or: micro-skill, meta-skill
-  updated: "YYYY-MM-DD"           # bump ONLY on a real content change
+  updated: "YYYY-MM-DD"           # the date of the last change of the skill folder
 ---
 
 # Skill Name
@@ -140,7 +135,7 @@ Reference file sweet spot: 30–150 lines. Past 150, split again. Give a long re
 | `scripts/<tool>` | Every invocation would re-derive the same helper — the smell: three test runs each wrote the same `create_docx.py` | Execution is token-free; only stdout enters context |
 | `assets/<file>` | Output needs a template or binary copied, never read (HTML shells, fonts, dashboard masters) | Zero until copied |
 
-State intent explicitly: "Run `scripts/x.py`" (execute) vs "Read `scripts/x.py`" (load as reference). The content hash covers only `SKILL.md` and `references/`: bump `metadata.updated` by hand when `scripts/` or `assets/` change.
+State intent explicitly: "Run `scripts/x.py`" (execute) vs "Read `scripts/x.py`" (load as reference).
 
 ## Constraint block discipline
 
@@ -200,7 +195,7 @@ A skill that MOVES, SPLITS, or REWRITES existing files can drop content with no 
 ## When this skill does NOT apply
 
 - Authoring an **agent** (not a skill) — the agent checks in `cli/scripts/pluginContent/agents.ts` of the docks-kit repository are the source of truth for agents.
-- Modifying an existing skill — use `skill-maintenance`. Read the skill first, preserve constraint blocks, re-sync metadata with the project's content-hash backfill (never bump `metadata.updated` by hand), and re-score before commit.
+- Modifying an existing skill — use `skill-maintenance`. Read the skill first, preserve constraint blocks, set `metadata.updated` as the bookkeeping constraint says, and re-score before commit.
 
 ## Source attribution
 

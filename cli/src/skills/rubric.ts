@@ -73,10 +73,21 @@ export const metadataUpdated = (lines: ReadonlyArray<string>): string =>
   blockDate(lines, /^metadata:/, "updated");
 
 const upstreamVendored = (lines: ReadonlyArray<string>): string =>
-  blockDate(lines, /^upstream:/, "vendored_at");
+  blockDate(lines, /^metadata:/, "vendored_at");
 
-export const upstreamCount = (lines: ReadonlyArray<string>): number =>
-  countLines(lines, /^upstream:/);
+export function hasMetadataUpstream(lines: ReadonlyArray<string>): boolean {
+  const fence = /^---\r?$/;
+  if (!fence.test(lines[0] ?? "")) return false;
+  let inMetadata = false;
+  for (let index = 1; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    if (fence.test(line)) return false;
+    if (/^metadata:/.test(line)) inMetadata = true;
+    else if (/^\S/.test(line)) inMetadata = false;
+    else if (inMetadata && /^[ \t]+upstream:/.test(line)) return true;
+  }
+  return false;
+}
 
 function rawDescription(lines: ReadonlyArray<string>): string {
   const line = lines.find((entry) => /^description:/.test(entry)) ?? "";
@@ -92,7 +103,7 @@ export function scoreSkill(content: string, nowMillis: number): number {
   const lines = splitLines(content);
   const nowSeconds = Math.floor(nowMillis / 1000);
   let points = 0;
-  const vendored = upstreamCount(lines) > 0;
+  const vendored = hasMetadataUpstream(lines);
   const description = rawDescription(lines);
   const descriptionLength = [...description].length;
   if (vendored ? /use when/i.test(description) : /^use when/i.test(description)) points += 2;

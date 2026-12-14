@@ -1,11 +1,8 @@
 ---
 name: talk
 description: "Use when this omp session must exchange messages with other live omp sessions on the same computer through the talk tool: list peers, send a message, ask and wait for a reply, answer or list asks, read the talk status, cancel a queued message, or start a handover that the user asked for. Also when a talk message, ask, handover, or attachment from a peer arrives, or when the user asks how to use /talk, alt+t, or /talk handover. Not for subagents of this session (use the task tool)."
-user-invocable: false
 metadata:
-  pattern: tool-wrapper
-  updated: "2026-12-09"
-  content_hash: "c8223153d4c5b7dfa9a81fa22faf6fb1e0df594b048230c550473945c2c49de2"
+  updated: "2026-12-14"
 ---
 
 # talk

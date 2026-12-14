@@ -1,11 +1,8 @@
 ---
 name: solid
 description: Use when designing a module / service / class with multiple concerns, refactoring a 300+ LOC file with mixed change axes, replacing a growing switch/if-else with a strategy map, converting runtime instanceof checks into discriminated unions, splitting a fat interface, or breaking a hard-coded dependency on a concrete SDK. Generic SOLID across TS / Rust / Python / Go — React-component composition lives in react-component-patterns; type-level union/`class` design in type-safety-discipline. Not for readability-only naming or prose (use code-clarity).
-user-invocable: false
 metadata:
-  pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "911ea48c55cd4f4f18873744e7e4262807a5cac724eace24a175a4c32b94c105"
+  updated: "2026-12-14"
 ---
 
 # SOLID — Single Responsibility, Open/Closed, Liskov, Interface Segregation, Dependency Inversion

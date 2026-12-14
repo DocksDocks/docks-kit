@@ -1,11 +1,8 @@
 ---
 name: plan-manager
 description: "Use when a goal may need the six-phase plan flow: decide, draft, research, plan review, implement, code review; an issue-backed canonical plan; the change path, one reviewed pull request without a plan issue; or lifecycle handling. Not for workspace setup (use plan-workspace), plan criticism (use plan-reviewer), or code-review agent work."
-user-invocable: true
 metadata:
-  pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "1261151cad6bb72082f2aef3b1204fdbf49d253575441a355de67fdc2b9097d2"
 ---
 
 # Plan Manager

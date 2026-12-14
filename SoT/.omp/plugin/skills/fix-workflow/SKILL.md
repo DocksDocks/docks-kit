@@ -1,11 +1,8 @@
 ---
 name: fix-workflow
 description: Use when fixing a specific bug, security finding, performance regression, dependency vulnerability, or dead-code report — given either a path to scan, a bug description, or a list of findings (e.g. from the security skill or code-review). Produces a tiered fix plan with blast-radius analysis, test strategy, and revert triggers per change. Not for full security audits (use the security skill). Not for refactoring-driven cleanup (use the refactor skill).
-user-invocable: false
 metadata:
-  pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "a6661a2016b784c59279e8b2cffa52a69a02914fa36803edf688c635cdc958c0"
+  updated: "2026-12-14"
 ---
 
 # Fix Workflow

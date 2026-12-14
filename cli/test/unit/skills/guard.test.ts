@@ -444,23 +444,21 @@ const WARNS: ReadonlyArray<WarnRow> = [
     label: "an upstream skill whose description lacks Use when",
     frontmatter: [
       ...replaced("description:", "description: Probes the validator."),
-      "upstream:",
-      "  repo: example/probe",
+      "  upstream:",
+      "    repo: example/probe",
     ],
     warnings: ["description should contain 'Use when'"],
     points: 7,
   },
   {
-    label: "no user-invocable",
-    frontmatter: replaced("user-invocable:"),
-    warnings: ["frontmatter 'user-invocable' missing"],
-    points: BASE_POINTS,
-  },
-  {
-    label: "a user-invocable that is no boolean",
-    frontmatter: replaced("user-invocable:", "user-invocable: yes"),
-    warnings: ["frontmatter 'user-invocable' missing"],
-    points: BASE_POINTS,
+    label: "a top-level upstream, which does not make a skill vendored",
+    frontmatter: [
+      ...replaced("description:", "description: Probes the validator; use when testing."),
+      "upstream:",
+      "  repo: example/probe",
+    ],
+    warnings: ["description should start with 'Use when'"],
+    points: 7,
   },
   {
     label: "no metadata.updated",
@@ -542,8 +540,9 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
             "name: probe",
             "description: Probes the validator; use when testing.",
             "user-invocable: true",
-            "upstream:",
-            `  vendored_at: "${RECENT}"`,
+            "metadata:",
+            "  upstream:",
+            `    vendored_at: "${RECENT}"`,
           ],
           BASE_BODY,
         ),
@@ -601,7 +600,10 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
     const fx = fixture({
       git: false,
       files: {
-        "skills/probe/SKILL.md": skillText(replaced("user-invocable:"), BASE_BODY),
+        "skills/probe/SKILL.md": skillText(
+          replaced("description:", "description: Probes the validator; use when testing."),
+          BASE_BODY,
+        ),
         "notes.txt": "notes\n",
       },
       dirs: ["empty"],
@@ -612,8 +614,8 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
       1,
       [
         "== skills/probe",
-        "  WARN: frontmatter 'user-invocable' missing",
-        scoreLine(BASE_POINTS),
+        "  WARN: description should start with 'Use when'",
+        scoreLine(7),
         failed(3, 1, 1),
       ],
       "FAIL: no SKILL.md found under empty\nFAIL: not a directory: missing\nFAIL: not a directory: notes.txt\n",

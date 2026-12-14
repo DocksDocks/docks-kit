@@ -3,7 +3,6 @@
   "entry": [
     "cli/src/main.ts",
     "cli/scripts/omp-qualify.ts",
-    "cli/scripts/skill-content-hash.ts",
     "cli/scripts/verify-ci-tools.ts",
     "cli/talk/extension.ts",
     "cli/test/golden-*.ts",

@@ -1,11 +1,8 @@
 ---
 name: self-improvement
 description: "Use when finishing work in which a review found a defect of yours, a check failed after you said done, you redid work, or the user corrected you, and when the user asks what to improve or for a retro. Finds what a docks-kit skill, agent, or check must change, searches its issues and pull requests, and drafts an issue or comment for approval. Self-starts only with docks-kit telemetry on. Not for a wrong or failing skill instruction (use report-skill-issue) or project bugs (use fix-workflow)."
-user-invocable: true
 metadata:
-  pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "f023615aef8f8d6294bd0d3eafa9dd3126d8b7b4e5833b34ce6b94db3d742585"
 ---
 
 # Self-improvement

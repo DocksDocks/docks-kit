@@ -133,11 +133,12 @@ const RUBRIC: ReadonlyArray<RubricRow> = [
     points: 4,
   },
   {
-    label: "use when after the start, with upstream: +2",
+    label: "use when after the start, with metadata.upstream: +2",
     frontmatter: [
       ...described("Probes it; use when testing."),
-      "upstream:",
-      "  repo: example/probe",
+      "metadata:",
+      "  upstream:",
+      "    repo: example/probe",
     ],
     points: 6,
   },
@@ -208,13 +209,13 @@ const RUBRIC: ReadonlyArray<RubricRow> = [
     points: 4,
   },
   {
-    label: "upstream.vendored_at recent without metadata.updated: +1",
-    frontmatter: withBase("upstream:", `  vendored_at: "${RECENT}"`),
+    label: "metadata.upstream.vendored_at recent without metadata.updated: +1",
+    frontmatter: withBase("metadata:", "  upstream:", `    vendored_at: "${RECENT}"`),
     points: 5,
   },
   {
-    label: "upstream.vendored_at without upstream: no point",
-    frontmatter: withBase("source:", `  vendored_at: "${RECENT}"`),
+    label: "vendored_at without metadata.upstream: no point",
+    frontmatter: withBase("metadata:", "  source:", `    vendored_at: "${RECENT}"`),
     points: 4,
   },
   { label: "one constraint line: +1", body: constraints(1), points: 5 },

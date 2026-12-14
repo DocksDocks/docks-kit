@@ -1,11 +1,8 @@
 ---
 name: ci-speed
 description: "Use when CI or test runs are slow or costly, or a pull request needs its manual full CI gate before merge: queue time, routine runs, slow checkout or installs, cache misses, slow lint, type-check, or test jobs, sharding, affected-only feedback, pre-push hooks, or Checklane, Blacksmith, or other runners with a GitHub-hosted fallback. Measures queue, setup, and work. Not for writing tests (use tests), lint rules (use code-guardrails), or CVEs (use dep-vuln-workflow)."
-user-invocable: false
 metadata:
-  pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "5256067803355d5dba84e66b1581d1148404fc3e2ad0a175818ee77b8d8968df"
+  updated: "2026-12-14"
 ---
 
 # CI Speed

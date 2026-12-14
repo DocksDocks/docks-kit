@@ -1,11 +1,8 @@
 ---
 name: code-clarity
 description: "Use when code is hard to understand without narration; improving names, types, function boundaries, comments, docstrings, error messages, or test names; deciding what belongs in code versus documentation; or removing prose that merely restates mechanics. Not for dead-code/duplication sweeps (use refactor), demonstrated SOLID design patterns (use solid), correctness/security review (use code-review), or type design alone (use type-safety-discipline)."
-user-invocable: false
 metadata:
-  pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "e20ee27316a87c15f1c0dae392a7c6ceca1ee9bf475727ccacd43b889aa8d422"
+  updated: "2026-12-14"
 ---
 
 # Code Clarity

@@ -154,7 +154,7 @@ for (const { fixture, cmd, public: usePublic = false } of MATRIX) {
   if (expected === undefined) {
     failures++;
     banner(`MISSING GOLDEN ${label}`);
-    console.log("  run with --update-goldens to record this case");
+    console.log("  run bun run regen to record this case");
     continue;
   }
   const actual = runCase(fixture, cmd, usePublic);
@@ -193,7 +193,9 @@ if (proveRed !== undefined) {
 }
 
 if (failures > 0) {
-  console.error(`\ngolden-dryrun: ${failures} mismatch(es)`);
+  console.error(
+    `\ngolden-dryrun: ${failures} mismatch(es); when the change is intended, run bun run regen`,
+  );
   process.exit(1);
 }
 console.log(`golden-dryrun: OK (${checked} case(s))`);

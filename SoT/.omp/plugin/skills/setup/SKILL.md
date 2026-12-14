@@ -1,11 +1,8 @@
 ---
 name: setup
 description: "Use when setting up or auditing a repository so that agents maintain it with the least context: inventory the agent-facing text, turn enforceable claims into checks, delete restated and historical prose, keep only judgment rules, fix stale pointers, and measure the kept text with a blinded ablation. Not for one step alone: use the skill that the step names."
-user-invocable: true
 metadata:
-  pattern: pipeline
-  updated: "2026-12-10"
-  content_hash: "0acddc59be1fd25f81d8787453864a7c5043fb27ace90ddc8adbe7d1161a07a2"
+  updated: "2026-12-14"
 ---
 
 # Setup

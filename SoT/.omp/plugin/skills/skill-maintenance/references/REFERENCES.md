@@ -52,9 +52,7 @@ Prefer this shape:
 ---
 name: checkout-context
 description: "Use when editing checkout routes, STRIPE_WEBHOOK_SECRET handling, CartExpiredError, order state transitions, or pnpm seed:orders fixtures. Not for generic React UI work."
-user-invocable: false
 metadata:
-  pattern: context
   source_files:
     - app/routes/checkout.ts
     - app/services/orders.ts

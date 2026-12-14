@@ -1,16 +1,8 @@
 ---
 name: react-component-patterns
 description: "Use when designing or reviewing React components — `useEffect`/`react-hooks` errors, composition APIs, Next.js RSC boundaries, or reusable shadcn/ui, Base UI, and Radix primitives. Inventory and reuse existing components first; React 19 uses ref-as-prop. Not for accessibility semantics/keyboard/ARIA (use accessibility), Tailwind/color/theme token work (use design-tokenization), visual polish (use make-interfaces-feel-better), or speculative one-caller abstractions."
-user-invocable: false
-paths:
-  - "**/*.tsx"
-  - "**/*.jsx"
-  - "**/*.ts"
-  - "**/*.js"
 metadata:
-  pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "f70a1873dd7bc94861d70ad438237f39144c10d4bfe14b9b09ead6bb3048f57a"
+  updated: "2026-12-14"
 ---
 
 # React Component Patterns

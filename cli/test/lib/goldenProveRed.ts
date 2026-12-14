@@ -5,7 +5,7 @@ export function readGolden<Case>(goldenPath: string): {
   readonly cases: Record<string, Case>;
 } {
   if (!existsSync(goldenPath)) {
-    console.error(`${goldenPath} does not exist; run with --update-goldens first`);
+    console.error(`${goldenPath} does not exist; run bun run regen first`);
     process.exit(1);
   }
 

@@ -1,11 +1,8 @@
 ---
 name: effect-ts
 description: "Use when writing, reviewing, or setting up TypeScript code that uses Effect v4 (effect, @effect/*): services and layers, typed errors, Schema, @effect/vitest tests, Effect language-service diagnostics as lint rules in the editor and CI, or agent rules that keep code on the installed Effect version. Not for React useEffect (use react-component-patterns), generic lint rules (use code-guardrails), or CI speed (use ci-speed)."
-user-invocable: false
 metadata:
-  pattern: tool-wrapper
-  updated: "2026-12-08"
-  content_hash: "a4fb80c47612e77ed0ced4694a73c9e01a4c2d881683375a3d3e92c40fad5e85"
+  updated: "2026-12-14"
 ---
 
 # Effect (TypeScript)

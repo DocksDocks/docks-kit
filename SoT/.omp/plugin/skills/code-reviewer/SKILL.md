@@ -1,11 +1,8 @@
 ---
 name: code-reviewer
 description: "Use when plan-manager dispatches a read-only code-review round for a plan's candidate diff: a full round, one panel lens (correctness, spec-and-tests, or text-and-safety), or a delta re-review of repairs. Returns one verdict block with Standards and Spec findings. Not for ad hoc or user-requested code review (use docks code-review), security audits (use docks security), plan review (use plan-reviewer), applying fixes, or direct user invocation."
-user-invocable: false
 metadata:
-  pattern: tool-wrapper
-  updated: "2026-12-13"
-  content_hash: "871e7e20b95bbaa4205ec983c333151108e386a33ad3eb569e1cb22202f6bec8"
+  updated: "2026-12-14"
 ---
 
 # Code Reviewer

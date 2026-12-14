@@ -1,12 +1,9 @@
 ---
 name: yolo
 description: "Use when the user explicitly invokes yolo with a request and wants the whole plan lifecycle run without questions: issue, linked branch, codebase and web research, plan review, implementation with docks engineering skills, code review until pass, and a pull request, then one merge question with a run summary. Not for a merge without the merge question (use ultra-yolo), user checkpoints (use plan-manager), workspace setup (use plan-workspace), or production deploys, publishing, and releases."
-user-invocable: true
 disable-model-invocation: true
 metadata:
-  pattern: pipeline
   updated: "2026-12-14"
-  content_hash: "fa5fa14d2cb1b47f9d484ecba461420680bda1ec21c890e7a7613fd0096bde08"
 ---
 
 # Yolo

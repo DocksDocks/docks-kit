@@ -1,11 +1,8 @@
 ---
 name: agent-first-setup
 description: "Use when giving a repository the agent-first file layout or auditing it. Proposes legacy Claude context migration and .claude cleanup without writes, creates a missing root AGENTS.md and project verify skill behind approval, and runs the check. Not for the full agent-text pass (use setup), nested nodes (use context-tree), or plan workspace setup (use plan-workspace)."
-user-invocable: true
 metadata:
-  pattern: pipeline
-  updated: "2026-12-13"
-  content_hash: "4b5a4980395b0f5227950e9a94ea6f277fa56e8af121bc10747b2f5bdb9cd007"
+  updated: "2026-12-14"
 ---
 
 # Agent-First Setup

@@ -1,11 +1,8 @@
 ---
 name: security
 description: "Use when running a security audit on a codebase — OWASP Top 10, injection (SQLi/XSS/command/path), auth & authz weaknesses, IDOR, SSRF, crypto misuse, race conditions, mass assignment, dependency CVEs. Runs discovery → vulnerability scan → logic analysis → adversarial hunt → synthesis sequentially in one context. Read-only; pipe findings to fix-workflow. Not for dependency-only triage (use dep-vuln-workflow)."
-user-invocable: true
 metadata:
-  pattern: pipeline
-  updated: "2026-12-08"
-  content_hash: "264dd96c25a56e85daa6785e369d123c0cee77049b5188778cbe059b1a894804"
+  updated: "2026-12-14"
 ---
 
 # Security Audit (sequential pipeline)
