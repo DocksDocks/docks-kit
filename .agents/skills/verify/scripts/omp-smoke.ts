@@ -16,8 +16,8 @@
  *   hooks      Drive the tool-name-guard, context-tree-nudge, and hygiene extensions in `omp -p` sessions in a
  *              scratch git repository. The fake model plays scripted tool calls. Prints `ok <name>` or
  *              `FAIL <name>: <reason>` for each check.
- *   agents     Run one `omp -p` session in which the fake model calls `task` once for each plugin agent with
- *              `autoloadSkills`. The first request of each subagent must hold the body of
+ *   agents     Run one `omp -p` session in which the fake model calls `task` once for each plugin agent that has
+ *              a skill of its own name. The first request of each subagent must hold the body of
  *              `skill://<agent>/SKILL.md` (`autoloadSkills`), and only the dispatch with a `Dispatch:` line
  *              stores a telemetry row. Prints ok/FAIL lines.
  *   talk       Link a copy of the plugin, start one omp as an RPC peer and drive a second omp in print mode, both
@@ -119,7 +119,7 @@ import {
   sessionRegistryChecks,
 } from "./smokeScan.ts";
 import { LAUNCHER_NAME, writeLauncherScript } from "./smokeLauncher.ts";
-import { agentExpectation } from "./smokeMarkdown.ts";
+import { agentExpectation, agentsWithOwnSkill } from "./smokeMarkdown.ts";
 import {
   strayRowProblem,
   TELEMETRY_AGENT,
@@ -1805,27 +1805,10 @@ function parseJson(source: string, label: string, failures: string[]): JsonObjec
   return null;
 }
 
-function frontmatterBlock(file: string): string | undefined {
-  return /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(file, "utf8"))?.[1];
-}
-
 function frontmatterName(file: string): string | null {
-  const block = frontmatterBlock(file);
-  const name = block === undefined ? null : /^name:\s*(.+?)\s*$/m.exec(block);
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(file, "utf8"));
+  const name = match?.[1] === undefined ? null : /^name:\s*(.+?)\s*$/m.exec(match[1]);
   return name?.[1] === undefined ? null : name[1].replace(/^["']|["']$/g, "");
-}
-
-function autoloadAgentNames(root: string): string[] {
-  const agentsDir = join(root, "agents");
-  if (!existsSync(agentsDir)) return [];
-  return readdirSync(agentsDir)
-    .filter(
-      (file) =>
-        file.endsWith(".md") &&
-        /^(?:autoloadSkills|autoload-skills):/m.test(frontmatterBlock(join(agentsDir, file)) ?? ""),
-    )
-    .map((file) => file.slice(0, -".md".length))
-    .sort();
 }
 
 function pluginAgentNames(root: string): Set<string> {
@@ -2216,7 +2199,7 @@ async function loadChecks(
     model: MODEL_ID,
     prompt: SESSION_PROMPT,
     ownAgents: plugin === null ? new Set<string>() : pluginAgentNames(plugin.realPath),
-    requiredAgents: autoloadAgentNames(pluginDir),
+    requiredAgents: agentsWithOwnSkill(pluginDir),
   });
   lines.push(
     `agents: ${verdict.agents.join(",")}`,
@@ -3030,8 +3013,8 @@ function taskArguments(
 }
 
 /**
- * The `agents` mode: one `omp -p` session in which the fake model calls `task` once for each plugin agent with
- * `autoloadSkills` and answers each subagent with a final text. The first request of each subagent must hold
+ * The `agents` mode: one `omp -p` session in which the fake model calls `task` once for each plugin agent that
+ * has a skill of its own name and answers each subagent with a final text. The first request of each subagent must hold
  * the body of `skill://<agent>/SKILL.md` of the linked plugin, which omp sends when the agent file names the
  * skill in `autoloadSkills`.
  */
@@ -3044,7 +3027,7 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
     check("install", `plugin folder ${pluginDir} does not exist`);
     return { lines: checks, registry: null };
   }
-  const requiredAgents = autoloadAgentNames(pluginDir);
+  const requiredAgents = agentsWithOwnSkill(pluginDir);
   const realBefore = await realStateSnapshot();
   const installFailures: string[] = [];
   const run = await install(installFailures);
