@@ -1,10 +1,8 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import config from "../../../src/skills/config.json" with { type: "json" };
+import { CONTRACT_REFERENCES, contractFiles, contractFilesOf } from "../../lib/contractFiles";
 
-const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..", "..");
-const REFERENCES = join(REPO_ROOT, config.pluginDir, "skills", "plan-manager", "references");
 const BUDGETS = [
   { file: "plan-contract.md", budget: 56_000 },
   { file: "contract-landing.md", budget: 37_000 },
@@ -12,18 +10,34 @@ const BUDGETS = [
 ];
 
 describe("plan contract size", () => {
-  it("gives every plan contract file a budget", () => {
-    const files = readdirSync(REFERENCES).filter((name) =>
-      /^(plan-contract|contract-.+)\.md$/.test(name),
-    );
+  it("takes the contract files from the File column of the Contents table, whatever their names", () => {
+    const contract = [
+      "# Plan contract",
+      "",
+      "## Contents",
+      "",
+      "| Section | File | Subsections |",
+      "|---|---|---|",
+      "| [Record](#record) | `plan-contract.md` | none |",
+      "| [Rounds](review-loop.md#rounds) | `review-loop.md` | Repairs |",
+      "| [Passes](review-loop.md#passes) | `review-loop.md` | none |",
+      "",
+      "## Record",
+      "",
+      "| [Examples](contract-examples.md) | `contract-examples.md` | none |",
+    ].join("\n");
+    expect(contractFilesOf(contract)).toEqual(["plan-contract.md", "review-loop.md"]);
+  });
+
+  it("gives every file of the Contents table a budget", () => {
     expect(
-      files.sort(),
-      "give each plan contract file of plan-manager/references a budget in BUDGETS (#507)",
+      contractFiles(),
+      "give each file that the Contents table of plan-contract.md names a budget in BUDGETS (#507)",
     ).toEqual(BUDGETS.map(({ file }) => file).sort());
   });
 
   it.each(BUDGETS)("keeps $file at or under $budget characters", ({ file, budget }) => {
-    const size = [...readFileSync(join(REFERENCES, file), "utf8")].length;
+    const size = [...readFileSync(join(CONTRACT_REFERENCES, file), "utf8")].length;
     expect(
       size,
       `${file} holds ${size} characters, over the budget of ${budget}: remove text before you add text (#507)`,
