@@ -91,10 +91,13 @@
   the Mode line alone needs a plan-review round unless the Goal holds one yolo or ultra-yolo delegation line.
 - A checkout (`./docks-kit`, `docks-kit.ps1`) reads `SoT/` at run time, so the next sync deploys an edit under `SoT/`
   without a regeneration step. The npm bundle holds the `SoT/` files from its build, as before.
-- `docks-kit sync --dry-run` names the condition of each omp plugin command that a real sync runs only when the omp
-  plugin inventory allows it: `(only if omp lists it in the user scope)` after the uninstall of `docks@docks` and
-  `plan-lifecycle@docks`, and `(unless omp lists the kit plugin as linked there)` after the link. A dry run still
-  starts no omp command.
+- `docks-kit sync --dry-run` adds the condition `(unless omp lists the kit plugin as linked there)` to the line of the
+  kit plugin link, which a real sync skips when omp lists the link already. A dry run still starts no omp command.
+- `docks-kit sync` no longer removes the items that releases up to 0.25.0 retired: the `docks@docks` and
+  `plan-lifecycle@docks` plugins, the `docks` marketplace, the `~/.cache/docks-kit/omp-plugin-upgrades/` folder, the
+  retired `config.yml` keys and `bash.patterns` rules, and the retired `models.yml` blocks. A machine that still runs a
+  release older than 0.25.0 must update through 0.39.0 first. Each later retirement ends five minor releases after its
+  own release. The warning for an unreadable plugin inventory no longer names the marketplace plugins.
 - Sync writes `AGENTS.md`, `mcp.json`, and a new `config.yml` or `models.yml` through a temporary file and a rename, as
   it already wrote a merge. A crash or a full disk during the write leaves the old file, not a part of the new one. A
   read-only `AGENTS.md` or `mcp.json` still stops the sync, now with `<file> is read-only; sync does not replace it`.

@@ -51,11 +51,11 @@ const keepEveryKey: DropDeployedKey = () => false;
 
 const keepSotSequence: MergeSequence = () => {};
 
-export function bashRuleKey(match: string, approval: string): string {
+function bashRuleKey(match: string, approval: string): string {
   return `${approval.trim().toLowerCase()}\u0000${match.trim().replace(/\s+/gu, " ")}`;
 }
 
-export function bashPatternKey(node: unknown): string | undefined {
+function bashPatternKey(node: unknown): string | undefined {
   if (!isMap(node)) return undefined;
   const match = node.get("match");
   const approval = node.get("approval");

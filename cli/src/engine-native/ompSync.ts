@@ -10,7 +10,7 @@ import { ensureDirectory, syncMergedYaml, syncWholeFile } from "./ompFileDeploy"
 import { recordOmpFullSync } from "./ompFullSync";
 import { syncKitPlugin } from "./ompKitPlugin";
 import { syncPlugins } from "./ompPlugins";
-import { syncOmpModelRemovals, syncOmpRemovals } from "./ompRemovals";
+import { syncOmpRemovals } from "./ompRemovals";
 
 export interface OmpState {
   readonly pluginsInstalled: number | undefined;
@@ -55,14 +55,7 @@ export const ompSync = Effect.fn("ompSync")(function* (paths: OmpPaths) {
   );
 
   yield* syncOmpRemovals(ctx, configFile, configBackedUp);
-  const modelsFile = p(agentDir, "models.yml");
-  const modelsBackedUp = yield* syncMergedYaml(
-    ctx,
-    "SoT/.omp/models.yml",
-    modelsFile,
-    mergeOmpModels,
-  );
-  yield* syncOmpModelRemovals(ctx, modelsFile, modelsBackedUp);
+  yield* syncMergedYaml(ctx, "SoT/.omp/models.yml", p(agentDir, "models.yml"), mergeOmpModels);
 
   yield* syncKitPlugin(ctx);
 

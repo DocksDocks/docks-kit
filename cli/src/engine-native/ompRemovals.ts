@@ -6,192 +6,32 @@ import { replaceFile } from "./atomicWrite";
 import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
 import { backupPrivateFile } from "./ompFileDeploy";
-import { bashPatternKey, bashRuleKey, yamlText } from "./ompYaml";
+import { yamlText } from "./ompYaml";
 
-type RetiredValue = string | number | boolean | ReadonlyArray<string>;
+export const RETIREMENT_MINORS = 5;
 
-export const OMP_RETIRED_VALUES: ReadonlyArray<readonly [string, RetiredValue]> = [
-  ["symbolPreset", "unicode"],
-  ["theme.dark", "titanium"],
-  ["statusLine.preset", "default"],
-  ["statusLine.showHookStatus", true],
-  ["statusLine.sessionAccent", true],
-  ["statusLine.transparent", false],
-  ["terminal.showProgress", false],
-  ["tui.textSizing", false],
-  ["tui.tight", false],
-  ["display.shimmer", "classic"],
-  ["omitThinking", false],
-  ["hideThinkingBlock", false],
-  ["autocompleteMaxVisible", 10],
-  ["emojiAutocomplete", true],
-  ["readLineNumbers", false],
-  ["interruptMode", "immediate"],
-  ["autoResume", false],
-  ["startup.changelogMode", "summary"],
-  ["retry.usageAwareFallback", true],
-  ["defaultThinkingLevel", "high"],
-  ["tier.anthropic", "none"],
-  ["advisor.enabled", true],
-  ["advisor.enabled", false],
-  ["advisor.syncBacklog", "1"],
-  ["task.softRequestBudget", 200],
-  ["task.softRequestBudgetNotice", true],
-  ["task.batch", true],
-  ["task.enableEffort", false],
-  ["modelRoles.advisor", "anthropic/claude-opus-5-5:medium"],
-  ["modelRoles.switch_fable", "anthropic/claude-fable-5:high"],
-  ["modelRoles.switch_fable", "anthropic/claude-fable-5-1:medium"],
-  ["modelRoles.switch_fable", "anthropic/claude-fable-5-2:medium"],
-  ["modelTags.switch_fable.name", "Fable switch default"],
-  ["modelTags.switch_fable.hidden", true],
-  ["providers.anthropic.serverSideFallback", false],
-  ["providers.fetch", "auto"],
-  ["retry.fallbackChains.advisor", []],
-  ["retry.fallbackChains.switch_fable", []],
-  ["includeWorkspaceTree", false],
-  ["commands.enableOpencodeUser", false],
-  ["skills.enableClaudeUser", false],
-  ["skills.enableCodexUser", false],
-  ["skills.enableAgentsUser", true],
-  ["compaction.thresholdTokens", -1],
-  ["compaction.thresholdTokens", 231200],
-  ["textVerbosity", "low"],
-  ["codexResets.autoRedeem", "no"],
-  ["tools.approvalMode", "yolo"],
-  ["task.maxConcurrency", 16],
-  ["task.maxEffort", "xhigh"],
-  ["task.maxRuntimeMs", 3600000],
-  ["task.agentIdleTtlMs", 120000],
-  ["task.enableLsp", true],
-  ["task.eager", "always"],
-  ["task.showResolvedModelBadge", true],
-  ["find.enabled", true],
-  ["providers.webSearchTimeoutSeconds", 30],
-  ["browser.idleCloseSec", 600],
-  ["steeringMode", "all"],
-  ["doubleEscapeAction", "tree"],
-  ["features.unexpectedStopDetection", "smart"],
-  ["compaction.idleEnabled", true],
-  ["compaction.handoffSaveToDisk", true],
-  ["commands.enableOpencodeProject", false],
-  ["statusLine.compactThinkingLevel", false],
-  ["github.enabled", true],
-];
-
-export const OMP_RETIRED_KEYS: ReadonlyArray<string> = ["providers.webSearchOrder"];
-
-const OMP_RETIRED_MODEL_BLOCKS: ReadonlyArray<readonly [string, unknown]> = [
-  [
-    "providers.anthropic.modelOverrides.claude-opus-5-5",
-    {
-      name: "Claude Opus 5.5",
-      reasoning: true,
-      input: ["text", "image"],
-      contextWindow: 1000000,
-      maxTokens: 128000,
-      cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
-      thinking: {
-        mode: "effort",
-        efforts: ["low", "medium", "high", "xhigh", "max"],
-        defaultLevel: "high",
-      },
-    },
-  ],
-  [
-    "providers.openai-codex.modelOverrides.gpt-6-astra",
-    {
-      thinking: {
-        mode: "effort",
-        efforts: ["low", "medium", "high", "xhigh", "max"],
-        defaultLevel: "xhigh",
-      },
-    },
-  ],
-];
-
-function shortClusters(first: string, second: string): Array<string> {
-  return [...first].flatMap((a) => [...second].map((b) => `-${a}${b}`));
+export interface OmpRetiredValue {
+  readonly path: string;
+  readonly value: string | boolean | ReadonlyArray<string>;
+  readonly retiredIn: string;
 }
 
-function optionRules(command: string, options: ReadonlyArray<string>): Array<string> {
-  return options.flatMap((option) => [`${command} ${option}*`, `${command} * ${option}*`]);
-}
-
-const RETIRED_PROMPT_MATCHES: ReadonlyArray<string> = [
-  "git clean",
-  "git clean *",
-  "git reset *--hard*",
-  ...optionRules("git push", ["-f", ...shortClusters("vqdnu46", "vqdnu46f"), "--f", "--mi", "+"]),
-  "*git * --no-v*",
-  ...optionRules("*git commit", ["-n", ...shortClusters("qvseaipoz", "qvseaipnoz")]),
-  ...optionRules("*git am", ["-n", ...shortClusters("i3qsukmcr", "in3qsukmcr")]),
-  "*git *core.hooksPath*",
-  "*git *core.hookspath*",
-  "*GIT_CONFIG_PARAMETERS*",
-  "*GIT_CONFIG_COUNT*",
+export const OMP_RETIRED_VALUES: ReadonlyArray<OmpRetiredValue> = [
+  { path: "modelRoles.switch_fable", value: "anthropic/claude-fable-5:high", retiredIn: "0.40.0" },
+  {
+    path: "modelRoles.switch_fable",
+    value: "anthropic/claude-fable-5-1:medium",
+    retiredIn: "0.40.0",
+  },
+  {
+    path: "modelRoles.switch_fable",
+    value: "anthropic/claude-fable-5-2:medium",
+    retiredIn: "0.40.0",
+  },
+  { path: "modelTags.switch_fable.name", value: "Fable switch default", retiredIn: "0.40.0" },
+  { path: "modelTags.switch_fable.hidden", value: true, retiredIn: "0.40.0" },
+  { path: "retry.fallbackChains.switch_fable", value: [], retiredIn: "0.40.0" },
 ];
-
-const OMP_RETIRED_BASH_RULES: ReadonlyArray<{
-  readonly match: string;
-  readonly approval: "allow" | "prompt";
-}> = [
-  { match: "git rm -- *", approval: "allow" },
-  { match: "git worktree remove -- *", approval: "allow" },
-  { match: "gio trash -- *", approval: "allow" },
-  { match: "rm", approval: "prompt" },
-  { match: "rm *", approval: "prompt" },
-  { match: "*/rm", approval: "prompt" },
-  { match: "*/rm *", approval: "prompt" },
-  { match: "xargs rm", approval: "prompt" },
-  { match: "xargs rm *", approval: "prompt" },
-  { match: "xargs * rm", approval: "prompt" },
-  { match: "xargs * rm *", approval: "prompt" },
-  { match: "env * rm", approval: "prompt" },
-  { match: "env * rm *", approval: "prompt" },
-  { match: "command rm", approval: "prompt" },
-  { match: "command rm *", approval: "prompt" },
-  { match: "exec rm", approval: "prompt" },
-  { match: "exec rm *", approval: "prompt" },
-  { match: "nohup rm", approval: "prompt" },
-  { match: "nohup rm *", approval: "prompt" },
-  { match: "nice rm", approval: "prompt" },
-  { match: "nice rm *", approval: "prompt" },
-  { match: "nice * rm", approval: "prompt" },
-  { match: "nice * rm *", approval: "prompt" },
-  { match: "time rm", approval: "prompt" },
-  { match: "time rm *", approval: "prompt" },
-  { match: "timeout * rm", approval: "prompt" },
-  { match: "timeout * rm *", approval: "prompt" },
-  { match: "stdbuf * rm", approval: "prompt" },
-  { match: "stdbuf * rm *", approval: "prompt" },
-  { match: "find -delete*", approval: "prompt" },
-  { match: "find * -delete*", approval: "prompt" },
-  { match: "find -exec*rm *", approval: "prompt" },
-  { match: "find * -exec*rm *", approval: "prompt" },
-  { match: "git rm", approval: "prompt" },
-  { match: "git rm *", approval: "prompt" },
-  { match: "git worktree remove", approval: "prompt" },
-  { match: "git worktree remove *", approval: "prompt" },
-  { match: "gio trash", approval: "prompt" },
-  { match: "gio trash *", approval: "prompt" },
-  { match: "git push $*", approval: "prompt" },
-  { match: "git push * $*", approval: "prompt" },
-  { match: "git push `*", approval: "prompt" },
-  { match: "git push * `*", approval: "prompt" },
-  ...RETIRED_PROMPT_MATCHES.map((match) => ({ match, approval: "prompt" as const })),
-];
-
-const OMP_RETIRED_BASH_KEYS: ReadonlyMap<string, string> = new Map(
-  OMP_RETIRED_BASH_RULES.map(({ match, approval }) => [
-    bashRuleKey(match, approval),
-    `bash.patterns "${match}" (${approval})`,
-  ]),
-);
-
-type RetiredEntry = readonly [string, (node: unknown) => boolean];
-
-type Pruner = (root: YAMLMap) => Array<string>;
 
 function indexOfKey(mapping: YAMLMap, key: string): number {
   return mapping.items.findIndex((pair) => {
@@ -254,105 +94,52 @@ function deletePath(
   return true;
 }
 
-function retiredKeys(entries: ReadonlyArray<RetiredEntry>): Pruner {
-  return (root) => {
-    const pruned: Array<string> = [];
-    for (const [path, matches] of entries) {
-      if (deletePath(root, path.split("."), matches)) pruned.push(path);
-    }
-    return pruned;
-  };
-}
+const retiredValueMatches =
+  ({ value }: OmpRetiredValue) =>
+  (node: unknown): boolean =>
+    Array.isArray(value)
+      ? isSeq(node) && isDeepStrictEqual(node.toJSON(), value)
+      : isScalar(node) && node.value === value;
 
-const retiredBashRules: Pruner = (root) => {
-  const bash: unknown = root.get("bash");
-  const patterns: unknown = isMap(bash) ? bash.get("patterns") : undefined;
-  if (!isSeq(patterns)) return [];
-  const pruned: Array<string> = [];
-  patterns.items = patterns.items.filter((item) => {
-    const key = bashPatternKey(item);
-    const name = key === undefined ? undefined : OMP_RETIRED_BASH_KEYS.get(key);
-    if (name === undefined) return true;
-    pruned.push(name);
-    return false;
-  });
-  return pruned;
-};
-
-const pruneRetired = Effect.fnUntraced(function* (
+export const syncOmpRemovals = Effect.fnUntraced(function* (
   ctx: Ctx,
-  file: string,
-  label: string,
-  pruners: ReadonlyArray<Pruner>,
+  configFile: string,
   alreadyBackedUp: boolean,
 ) {
   const { change, echo, verbose, warn } = ctx.services.logger;
-  if (!(yield* pathExists(file))) return 0;
+  if (!(yield* pathExists(configFile))) return 0;
 
-  const doc = parseDocument(yield* readTextKeepingBom(file));
+  const doc = parseDocument(yield* readTextKeepingBom(configFile));
   const parseError = doc.errors[0];
   if (parseError !== undefined) {
-    yield* warn(`omp ${label} unreadable, retired entries not pruned: ${parseError.message}`);
+    yield* warn(`omp config.yml unreadable, retired entries not pruned: ${parseError.message}`);
     return 0;
   }
   const contents = doc.contents;
   if (!isMap(contents)) return 0;
 
-  const pruned = pruners.flatMap((prune) => prune(contents));
+  const pruned: Array<string> = [];
+  for (const entry of OMP_RETIRED_VALUES) {
+    if (deletePath(contents, entry.path.split("."), retiredValueMatches(entry))) {
+      pruned.push(entry.path);
+    }
+  }
 
   if (pruned.length === 0) {
-    yield* verbose(`omp ${label} carries no retired entries`);
+    yield* verbose("omp config.yml carries no retired entries");
     return 0;
   }
   if (ctx.dryRun) {
-    yield* echo(`[dry-run] prune ${file}: ${pruned.join(", ")}`);
+    yield* echo(`[dry-run] prune ${configFile}: ${pruned.join(", ")}`);
     return pruned.length;
   }
-  if (!alreadyBackedUp) yield* backupPrivateFile(file);
+  if (!alreadyBackedUp) yield* backupPrivateFile(configFile);
   const text = yield* Effect.fromResult(yamlText(doc));
 
-  yield* replaceFile(file, text, { mode: 0o600 });
-  const backupNote = alreadyBackedUp ? "" : ` (backup at ${label}.bak)`;
+  yield* replaceFile(configFile, text, { mode: 0o600 });
+  const backupNote = alreadyBackedUp ? "" : " (backup at config.yml.bak)";
   yield* change(
-    `omp ${label} pruned ${pruned.length} retired entr(ies): ${pruned.join(", ")}${backupNote}`,
+    `omp config.yml pruned ${pruned.length} retired entr(ies): ${pruned.join(", ")}${backupNote}`,
   );
   return pruned.length;
 });
-
-export function syncOmpRemovals(ctx: Ctx, configFile: string, alreadyBackedUp: boolean) {
-  return pruneRetired(
-    ctx,
-    configFile,
-    "config.yml",
-    [
-      retiredKeys([
-        ...OMP_RETIRED_VALUES.map(([path, value]): RetiredEntry => [
-          path,
-          Array.isArray(value)
-            ? (node) => isSeq(node) && isDeepStrictEqual(node.toJSON(), value)
-            : (node) => isScalar(node) && node.value === value,
-        ]),
-        ...OMP_RETIRED_KEYS.map((path): RetiredEntry => [path, () => true]),
-      ]),
-      retiredBashRules,
-    ],
-    alreadyBackedUp,
-  );
-}
-
-export function syncOmpModelRemovals(ctx: Ctx, modelsFile: string, alreadyBackedUp: boolean) {
-  return pruneRetired(
-    ctx,
-    modelsFile,
-    "models.yml",
-    [
-      retiredKeys(
-        OMP_RETIRED_MODEL_BLOCKS.map(([path, block]): RetiredEntry => [
-          path,
-          (node) => isMap(node) && isDeepStrictEqual(node.toJSON(), block),
-        ]),
-      ),
-    ],
-    alreadyBackedUp,
-  );
-}

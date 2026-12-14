@@ -1,29 +1,22 @@
 /**
  * `omp plugin list --json` keys marketplace rows on a composite `id`
  * ("<plugin>@<marketplace>") with a `scope`, and npm rows on `name`, with an
- * optional `version` and `path`. The marketplace rows drive the retirement of
- * the old docks marketplace plugins: the sync uninstalls each user-scope row,
- * warns about each project-scope row, and then removes the `docks`
- * marketplace. The npm rows drive the kit plugin link (the kit links its
+ * optional `version` and `path`. The npm rows drive the kit plugin link (the kit links its
  * directory unless the kit plugin entry already resolves to it) and the
  * pi-intercom notice: sync no longer installs, updates, or configures
  * pi-intercom, and it prints one notice while the store lists it.
  */
 import {
-  chmodSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -50,7 +43,6 @@ import { EngineContext } from "../../src/engine-native/engineCtx";
 import { HostArgumentRefused, HostProcess, type ProcessResult } from "../../src/engine-native/exec";
 import { piIntercomNotice, syncPlugins } from "../../src/engine-native/ompPlugins";
 import {
-  ompNextSteps,
   ompSummary,
   ompSync,
   ompWriteFolders,
@@ -85,39 +77,24 @@ const OMP_ENV_KEYS = [
 ] as const;
 const ORIGINAL_OMP_ENV = new Map(OMP_ENV_KEYS.map((key) => [key, process.env[key]] as const));
 
-const DOCKS_USER_ROW = { id: "docks@docks", scope: "user", entries: [{ version: "0.29.2" }] };
-const PLAN_USER_ROW = {
-  id: "plan-lifecycle@docks",
-  scope: "user",
-  entries: [{ version: "0.27.0" }],
-};
-const UNINSTALL_DOCKS = "plugin uninstall --scope user docks@docks";
-const UNINSTALL_PLAN = "plugin uninstall --scope user plan-lifecycle@docks";
-const REMOVE_MARKETPLACE = "plugin marketplace remove docks";
 const UNINSTALL_KIT = "plugin uninstall docks-kit-omp";
-const RESTART_NEXT_STEP = "Restart omp to load any refreshed plugins, skills, or tools.";
 /** The warning of an unavailable inventory when git is present: the pass still links the kit plugin. */
 const INVENTORY_UNAVAILABLE =
-  "omp plugin inventory unavailable — the pi-intercom check and the retirement of the docks marketplace plugins are skipped until the next sync; sync runs omp plugin link for the kit plugin";
+  "omp plugin inventory unavailable — the pi-intercom check is skipped until the next sync; sync runs omp plugin link for the kit plugin";
 /** The warning of an unavailable inventory when git is missing: the pass changes no plugin. */
 const INVENTORY_UNAVAILABLE_NO_GIT =
   "omp plugin inventory unavailable — the pi-intercom check is skipped until the next sync; without git, sync runs no omp plugin change";
 
 /**
  * An inventory whose npm rows hold the kit plugin linked to the kit
- * directory under `root` and the given extra rows, with the given
- * marketplace rows.
+ * directory under `root` and the given extra rows.
  */
-function inventory(
-  root: string,
-  marketplace: ReadonlyArray<object> = [],
-  npm: ReadonlyArray<object> = [],
-): string {
+function inventory(root: string, npm: ReadonlyArray<object> = []): string {
   const kitDir = join(root, ".docks-kit", "omp-plugin");
   mkdirSync(kitDir, { recursive: true });
   return JSON.stringify({
     npm: [...npm, { name: "docks-kit-omp", version: "0.0.0", path: kitDir }],
-    marketplace,
+    marketplace: [],
   });
 }
 const INVENTORY_EMPTY = JSON.stringify({ npm: [], marketplace: [] });
@@ -132,26 +109,6 @@ function makeRoot(): string {
   roots.push(root);
   mkdirSync(join(root, ".omp"), { recursive: true });
   return root;
-}
-
-/** Writes `<dir>/marketplaces.json` with one entry for each name. */
-function writeRegistry(dir: string, names: ReadonlyArray<string>): void {
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    join(dir, "marketplaces.json"),
-    JSON.stringify({ version: 1, marketplaces: names.map((name) => ({ name })) }),
-  );
-}
-
-/**
- * Sets an XDG data root whose omp folder exists, so omp and the sync use it
- * as the active data root. The legacy registry stays in `<root>/.omp`.
- */
-function useXdgDataRoot(root: string): string {
-  const dataHome = join(root, "xdg");
-  mkdirSync(join(dataHome, "omp"), { recursive: true });
-  process.env["XDG_DATA_HOME"] = dataHome;
-  return join(dataHome, "omp");
 }
 
 function makeCtx(
@@ -298,11 +255,6 @@ function messageLines(output: ReadonlyArray<string>, start: string): Array<strin
     .map((line) => line.slice(line.indexOf(start)));
 }
 
-/** The folder of the retired upgrade log under `root`, as `kitCacheDir` gives it. */
-function upgradeLog(root: string): string {
-  return join(root, ".cache", "docks-kit", "omp-plugin-upgrades");
-}
-
 describe("omp plugin inventory", () => {
   beforeEach(() => {
     mocks.payloadText.mockReset().mockImplementation((path) => {
@@ -325,355 +277,17 @@ describe("omp plugin inventory", () => {
     }
   });
 
-  describe("retirement of the docks marketplace plugins", () => {
-    it("uninstalls each user-scope retired plugin", async () => {
-      const root = makeRoot();
-      respondWithInventory(inventory(root, [DOCKS_USER_ROW, PLAN_USER_ROW]));
-      const output: Array<string> = [];
-      const ctx = makeCtx(root, { output });
+  it("warns when the inventory cannot be read and still links the kit plugin", async () => {
+    const root = makeRoot();
+    respondWithInventory("not json");
+    const output: Array<string> = [];
+    const ctx = makeCtx(root, { output });
 
-      const installed = await syncOmpPlugins(ctx);
+    await syncOmpPlugins(ctx);
 
-      expect(ompCommands()).toEqual(["plugin list --json", UNINSTALL_DOCKS, UNINSTALL_PLAN]);
-      expect(installed).toBe(1);
-      expect(pluginSummary(output)).toBe(
-        "omp plugins synced: docks@docks uninstalled, plan-lifecycle@docks uninstalled",
-      );
-      expect(ctx.failures).toEqual([]);
-      expect(ctx.nextStepTriggers.ompRestart).toBe(true);
-      expect(ompNextSteps(ctx)).toEqual([RESTART_NEXT_STEP]);
-    });
-
-    it("warns about a project-scope row and runs nothing for it", async () => {
-      const root = makeRoot();
-      respondWithInventory(
-        inventory(root, [
-          { id: "docks@docks", scope: "project", entries: [{ version: "0.29.2" }] },
-          PLAN_USER_ROW,
-        ]),
-      );
-      const output: Array<string> = [];
-      const ctx = makeCtx(root, { output });
-
-      await syncOmpPlugins(ctx);
-
-      expect(ompCommands()).toEqual(["plugin list --json", UNINSTALL_PLAN]);
-      expect(messageLines(output, "omp plugin docks@docks")).toEqual([
-        "omp plugin docks@docks is installed at project scope and docks-kit no longer ships it; run from that project: omp plugin uninstall --scope project docks@docks",
-      ]);
-      expect(ctx.failures).toEqual([]);
-    });
-
-    it("uninstalls the user-scope row and warns about the project-scope row of one plugin", async () => {
-      const root = makeRoot();
-      respondWithInventory(
-        inventory(root, [{ ...DOCKS_USER_ROW, scope: "project" }, DOCKS_USER_ROW]),
-      );
-      const output: Array<string> = [];
-
-      await syncOmpPlugins(makeCtx(root, { output }));
-
-      expect(ompCommands()).toEqual(["plugin list --json", UNINSTALL_DOCKS]);
-      expect(messageLines(output, "omp plugin docks@docks is installed")).toHaveLength(1);
-    });
-
-    it("removes the marketplace after the uninstalls when the active registry lists docks", async () => {
-      const root = makeRoot();
-      writeRegistry(join(root, ".omp"), ["docks"]);
-      respondWithInventory(inventory(root, [DOCKS_USER_ROW, PLAN_USER_ROW]));
-      const output: Array<string> = [];
-
-      await syncOmpPlugins(makeCtx(root, { output }));
-
-      expect(ompCommands()).toEqual([
-        "plugin list --json",
-        UNINSTALL_DOCKS,
-        UNINSTALL_PLAN,
-        REMOVE_MARKETPLACE,
-      ]);
-      expect(pluginSummary(output)).toBe(
-        "omp plugins synced: docks@docks uninstalled, plan-lifecycle@docks uninstalled, docks marketplace removed",
-      );
-    });
-
-    it("reads a registry that keys each marketplace by its name", async () => {
-      const root = makeRoot();
-      writeFileSync(
-        join(root, ".omp", "marketplaces.json"),
-        JSON.stringify({ docks: { source: "git" } }),
-      );
-      respondWithInventory(inventory(root));
-
-      await syncOmpPlugins(makeCtx(root));
-
-      expect(ompCommands()).toEqual(["plugin list --json", REMOVE_MARKETPLACE]);
-    });
-
-    it("removes the marketplace when the active XDG registry lists docks", async () => {
-      const root = makeRoot();
-      writeRegistry(useXdgDataRoot(root), ["docks"]);
-      writeRegistry(join(root, ".omp"), ["another-marketplace"]);
-      respondWithInventory(inventory(root));
-
-      await syncOmpPlugins(makeCtx(root));
-
-      expect(ompCommands()).toEqual(["plugin list --json", REMOVE_MARKETPLACE]);
-    });
-
-    it("removes the marketplace when only the legacy registry lists docks and no active registry exists", async () => {
-      const root = makeRoot();
-      useXdgDataRoot(root);
-      writeRegistry(join(root, ".omp"), ["docks"]);
-      respondWithInventory(inventory(root, [DOCKS_USER_ROW]));
-
-      await syncOmpPlugins(makeCtx(root));
-
-      expect(ompCommands()).toEqual(["plugin list --json", UNINSTALL_DOCKS, REMOVE_MARKETPLACE]);
-    });
-
-    it("removes no marketplace when the active registry exists without docks and the legacy registry lists it", async () => {
-      const root = makeRoot();
-      writeRegistry(useXdgDataRoot(root), ["another-marketplace"]);
-      writeRegistry(join(root, ".omp"), ["docks"]);
-      respondWithInventory(inventory(root, [DOCKS_USER_ROW, PLAN_USER_ROW]));
-
-      await syncOmpPlugins(makeCtx(root));
-
-      expect(ompCommands()).toEqual(["plugin list --json", UNINSTALL_DOCKS, UNINSTALL_PLAN]);
-    });
-
-    it("removes no marketplace when no registry lists docks", async () => {
-      const root = makeRoot();
-      writeRegistry(join(root, ".omp"), ["another-marketplace"]);
-      respondWithInventory(inventory(root));
-      const ctx = makeCtx(root);
-
-      await syncOmpPlugins(ctx);
-
-      expect(ompCommands()).toEqual(["plugin list --json"]);
-      expect(ctx.nextStepTriggers.ompRestart).toBe(false);
-    });
-
-    it("warns and removes no marketplace when the active registry cannot be parsed", async () => {
-      const root = makeRoot();
-      const registry = join(root, ".omp", "marketplaces.json");
-      writeFileSync(registry, '{ "docks": ');
-      respondWithInventory(inventory(root, [DOCKS_USER_ROW]));
-      const output: Array<string> = [];
-
-      await syncOmpPlugins(makeCtx(root, { output }));
-
-      expect(ompCommands()).toEqual(["plugin list --json", UNINSTALL_DOCKS]);
-      // The engine joins its paths with `/` on every host, so the message names that form.
-      const named = `${root}/.omp/marketplaces.json`;
-      expect(messageLines(output, `omp marketplace registry ${named} cannot be read`)).toHaveLength(
-        1,
-      );
-    });
-
-    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-      "warns and does not fall back to the legacy registry when the active registry cannot be read",
-      async () => {
-        const root = makeRoot();
-        const dataRoot = useXdgDataRoot(root);
-        writeRegistry(dataRoot, ["docks"]);
-        writeRegistry(join(root, ".omp"), ["docks"]);
-        respondWithInventory(inventory(root, [DOCKS_USER_ROW]));
-        const output: Array<string> = [];
-        // No search permission on the folder: the registry exists, but its read fails with EACCES.
-        chmodSync(dataRoot, 0o000);
-        try {
-          await syncOmpPlugins(makeCtx(root, { output }));
-        } finally {
-          chmodSync(dataRoot, 0o700);
-        }
-
-        expect(ompCommands()).toEqual(["plugin list --json", UNINSTALL_DOCKS]);
-        expect(
-          messageLines(output, `omp marketplace registry ${join(dataRoot, "marketplaces.json")}`),
-        ).toHaveLength(1);
-      },
-    );
-
-    it("removes no marketplace after a failed uninstall", async () => {
-      const root = makeRoot();
-      writeRegistry(join(root, ".omp"), ["docks"]);
-      respondWithInventory(inventory(root, [DOCKS_USER_ROW, PLAN_USER_ROW]), UNINSTALL_DOCKS);
-      const output: Array<string> = [];
-      const ctx = makeCtx(root, { output });
-
-      await syncOmpPlugins(ctx);
-
-      expect(ompCommands()).toEqual(["plugin list --json", UNINSTALL_DOCKS, UNINSTALL_PLAN]);
-      expect(ctx.failures).toEqual([
-        "omp plugin operation failed for docks@docks: stub omp operation failure; run manually: omp plugin uninstall --scope user docks@docks",
-      ]);
-      expect(pluginSummary(output)).toBe("omp plugins synced: plan-lifecycle@docks uninstalled");
-      expect(ctx.nextStepTriggers.ompRestart).toBe(true);
-    });
-
-    it("records a failed marketplace removal", async () => {
-      const root = makeRoot();
-      writeRegistry(join(root, ".omp"), ["docks"]);
-      respondWithInventory(inventory(root), REMOVE_MARKETPLACE);
-      const ctx = makeCtx(root);
-
-      await syncOmpPlugins(ctx);
-
-      expect(ompCommands()).toEqual(["plugin list --json", REMOVE_MARKETPLACE]);
-      expect(ctx.failures).toEqual([
-        "omp plugin operation failed for docks marketplace: stub omp operation failure; run manually: omp plugin marketplace remove docks",
-      ]);
-    });
-
-    it("warns and skips the retirement when the inventory cannot be read", async () => {
-      const root = makeRoot();
-      writeRegistry(join(root, ".omp"), ["docks"]);
-      respondWithInventory("not json");
-      const output: Array<string> = [];
-      const ctx = makeCtx(root, { output });
-
-      await syncOmpPlugins(ctx);
-
-      expect(ompCommands()).toEqual(["plugin list --json", kitLink(root)]);
-      expect(messageLines(output, "omp plugin inventory")).toEqual([INVENTORY_UNAVAILABLE]);
-      expect(ctx.failures).toEqual([]);
-    });
-
-    it.each([
-      ["an empty inventory", (): string => INVENTORY_EMPTY],
-      ["an unreadable inventory", (): string => "not json"],
-      ["an inventory without the retired plugins", (root: string): string => inventory(root)],
-    ])("installs no marketplace plugin and adds no marketplace for %s", async (_name, answer) => {
-      const root = makeRoot();
-      respondWithInventory(answer(root));
-
-      await syncOmp(makeCtx(root));
-
-      expect(
-        ompCommands().filter((command) =>
-          /^plugin (install|upgrade) |^plugin marketplace (add|update|list)/.test(command),
-        ),
-      ).toEqual([]);
-    });
-
-    it("runs no omp mutation on a second sync after a successful retirement", async () => {
-      const root = makeRoot();
-      writeRegistry(join(root, ".omp"), ["docks"]);
-      respondWithInventory(inventory(root, [DOCKS_USER_ROW, PLAN_USER_ROW]));
-      await syncOmp(makeCtx(root));
-      expect(ompCommands()).toEqual([
-        "plugin list --json",
-        UNINSTALL_DOCKS,
-        UNINSTALL_PLAN,
-        REMOVE_MARKETPLACE,
-      ]);
-
-      // The state that the omp commands of the first sync left.
-      writeRegistry(join(root, ".omp"), []);
-      mocks.processRun.mockReset();
-      respondWithInventory(inventory(root));
-      const output: Array<string> = [];
-      const ctx = makeCtx(root, { output });
-      await syncOmp(ctx);
-
-      expect(ompCommands()).toEqual(["plugin list --json"]);
-      expect(pluginSummary(output)).toBeUndefined();
-      expect(ctx.failures).toEqual([]);
-      expect(ctx.nextStepTriggers.ompRestart).toBe(false);
-    });
-
-    it("removes the retired upgrade log folder in a real sync", async () => {
-      const root = makeRoot();
-      mkdirSync(upgradeLog(root), { recursive: true });
-      writeFileSync(join(upgradeLog(root), "1000-aa.json"), "{}\n");
-      respondWithInventory(inventory(root));
-
-      await syncOmp(makeCtx(root));
-
-      expect(existsSync(upgradeLog(root))).toBe(false);
-      expect(existsSync(join(root, ".cache", "docks-kit"))).toBe(true);
-    });
-
-    it("warns once when the status line of the removed upgrade log fails with a message that reads only once", async () => {
-      const root = makeRoot();
-      mkdirSync(upgradeLog(root), { recursive: true });
-      respondWithInventory(inventory(root));
-      let reads = 0;
-      const sinkError = new Error();
-      Object.defineProperty(sinkError, "message", {
-        get: () => {
-          reads += 1;
-          if (reads > 1) throw new Error("message read twice");
-          return "status sink closed";
-        },
-      });
-      const output: Array<string> = [];
-      const ctx = makeCtx(root, { output });
-      // The status line of the removal fails; every other line reaches the output.
-      const write = (chunk: string): void => {
-        if (chunk.includes("removed the retired omp plugin upgrade log")) throw sinkError;
-        output.push(chunk);
-      };
-      const logger = makeEngineServices({ sinks: { stderr: write, stdout: write } }).logger;
-
-      await expect(
-        syncOmp({ ...ctx, services: { ...ctx.services, logger } }),
-      ).resolves.toBeDefined();
-
-      expect(existsSync(upgradeLog(root))).toBe(false);
-      // Every warning line, so a second warning of any text fails the case.
-      expect(messageLines(output, "[warn]").map((line) => stripVTControlCharacters(line))).toEqual([
-        "[warn] retired omp plugin upgrade log not removed: status sink closed",
-      ]);
-      expect(reads).toBe(1);
-    });
-
-    it("keeps the retired upgrade log folder in a dry run", async () => {
-      const root = makeRoot();
-      mkdirSync(upgradeLog(root), { recursive: true });
-
-      await syncOmp(makeCtx(root, { dryRun: true }));
-
-      expect(existsSync(upgradeLog(root))).toBe(true);
-    });
-
-    it("leaves a link at the retired upgrade log path alone when its target is missing", async () => {
-      const root = makeRoot();
-      mkdirSync(join(root, ".cache", "docks-kit"), { recursive: true });
-      symlinkSync(join(root, "missing-upgrades"), upgradeLog(root), "junction");
-      respondWithInventory(inventory(root));
-
-      await syncOmp(makeCtx(root));
-
-      expect(lstatSync(upgradeLog(root)).isSymbolicLink()).toBe(true);
-    });
-
-    it.each([
-      ["lists docks", ["docks"], true],
-      ["does not list docks", ["another-marketplace"], false],
-    ])(
-      "previews the retirement in a dry run when the registry %s",
-      async (_name, names, removal) => {
-        const root = makeRoot();
-        writeRegistry(join(root, ".omp"), names);
-        const output: Array<string> = [];
-
-        await syncOmp(makeCtx(root, { dryRun: true, output }));
-
-        const lines = output
-          .join("")
-          .split("\n")
-          .filter((line) => line.startsWith("[dry-run] omp "));
-        expect(lines).toEqual([
-          `[dry-run] omp ${UNINSTALL_DOCKS} (only if omp lists it in the user scope)`,
-          `[dry-run] omp ${UNINSTALL_PLAN} (only if omp lists it in the user scope)`,
-          ...(removal ? [`[dry-run] omp ${REMOVE_MARKETPLACE}`] : []),
-          `[dry-run] omp ${kitLink(root)} (unless omp lists the kit plugin as linked there)`,
-        ]);
-        expect(ompCommands()).toEqual([]);
-      },
-    );
+    expect(ompCommands()).toEqual(["plugin list --json", kitLink(root)]);
+    expect(messageLines(output, "omp plugin inventory")).toEqual([INVENTORY_UNAVAILABLE]);
+    expect(ctx.failures).toEqual([]);
   });
 
   it("counts no plugin when the kit plugin link fails", async () => {
@@ -738,9 +352,8 @@ describe("omp plugin inventory", () => {
 
   it("reads only the inventory and changes no plugin when git is unavailable", async () => {
     const root = makeRoot();
-    writeRegistry(join(root, ".omp"), ["docks"]);
-    // Every plugin change would run with git: two uninstalls, the marketplace removal, the link.
-    respondWithInventory(JSON.stringify({ npm: [], marketplace: [DOCKS_USER_ROW, PLAN_USER_ROW] }));
+    // The kit plugin link would run with git.
+    respondWithInventory(INVENTORY_EMPTY);
     const output: Array<string> = [];
     const ctx = makeCtx(root, { missingTool: "git", output });
 
@@ -761,7 +374,6 @@ describe("omp plugin inventory", () => {
     "warns about %s of the inventory without git, counts no plugin, and changes no plugin",
     async (_name, failingCommand) => {
       const root = makeRoot();
-      writeRegistry(join(root, ".omp"), ["docks"]);
       respondWithInventory("not json", failingCommand);
       const output: Array<string> = [];
       const ctx = makeCtx(root, { missingTool: "git", output });
@@ -795,8 +407,6 @@ describe("omp plugin inventory", () => {
 
   it("previews no omp command in a dry run when omp is unavailable", async () => {
     const root = makeRoot();
-    // A registry that lists docks would make a dry run with omp preview its removal.
-    writeRegistry(join(root, ".omp"), ["docks"]);
     const output: Array<string> = [];
 
     await syncOmp(makeCtx(root, { missingTool: "omp", dryRun: true, output }));
@@ -993,7 +603,7 @@ describe("omp plugin inventory", () => {
         version: "0.19.0",
         path: `${store(root)}/node_modules/pi-intercom`,
       };
-      respondWithInventory(inventory(root, [], [row]));
+      respondWithInventory(inventory(root, [row]));
       const output: Array<string> = [];
       const ctx = makeCtx(root, { output });
 
@@ -1012,7 +622,7 @@ describe("omp plugin inventory", () => {
     it("names a link without a version as unknown version", async () => {
       const root = makeRoot();
       respondWithInventory(
-        inventory(root, [], [{ name: "pi-intercom", path: "/opt/src/pi-intercom" }]),
+        inventory(root, [{ name: "pi-intercom", path: "/opt/src/pi-intercom" }]),
       );
       const output: Array<string> = [];
 
@@ -1032,7 +642,7 @@ describe("omp plugin inventory", () => {
       ["a number", 19],
     ])("names a version with %s as unknown version", async (_name, version) => {
       const root = makeRoot();
-      respondWithInventory(inventory(root, [], [{ name: "pi-intercom", version }]));
+      respondWithInventory(inventory(root, [{ name: "pi-intercom", version }]));
       const output: Array<string> = [];
 
       await syncOmpPlugins(makeCtx(root, { output }));
@@ -1045,7 +655,7 @@ describe("omp plugin inventory", () => {
       const root = makeRoot();
       const version = `1.0.0-rc.1+build.${"a".repeat(47)}`;
       expect(version).toHaveLength(64);
-      respondWithInventory(inventory(root, [], [{ name: "pi-intercom", version }]));
+      respondWithInventory(inventory(root, [{ name: "pi-intercom", version }]));
       const output: Array<string> = [];
 
       await syncOmpPlugins(makeCtx(root, { output }));
@@ -1070,8 +680,8 @@ describe("omp plugin inventory", () => {
       const profiles: Array<string | undefined> = [];
       respondByProfile(
         {
-          "": inventory(root, [], [{ name: "pi-intercom", version: "0.18.0" }]),
-          work: inventory(root, [], [{ name: "pi-intercom", version: "0.19.0" }]),
+          "": inventory(root, [{ name: "pi-intercom", version: "0.18.0" }]),
+          work: inventory(root, [{ name: "pi-intercom", version: "0.19.0" }]),
         },
         profiles,
       );
@@ -1089,12 +699,8 @@ describe("omp plugin inventory", () => {
 
     it("prints the notice without git, reads only the inventory, and changes no plugin", async () => {
       const root = makeRoot();
-      writeRegistry(join(root, ".omp"), ["docks"]);
       respondWithInventory(
-        JSON.stringify({
-          npm: [{ name: "pi-intercom", version: "0.19.0" }],
-          marketplace: [DOCKS_USER_ROW],
-        }),
+        JSON.stringify({ npm: [{ name: "pi-intercom", version: "0.19.0" }], marketplace: [] }),
       );
       const output: Array<string> = [];
       const ctx = makeCtx(root, { missingTool: "git", output });
@@ -1111,7 +717,7 @@ describe("omp plugin inventory", () => {
 
     it("spawns nothing and prints no notice in a dry run", async () => {
       const root = makeRoot();
-      respondWithInventory(inventory(root, [], [{ name: "pi-intercom", version: "0.19.0" }]));
+      respondWithInventory(inventory(root, [{ name: "pi-intercom", version: "0.19.0" }]));
       const output: Array<string> = [];
 
       await syncOmp(makeCtx(root, { dryRun: true, output }));
@@ -1123,7 +729,7 @@ describe("omp plugin inventory", () => {
 
     it("reads no inventory and prints no notice when omp is unavailable", async () => {
       const root = makeRoot();
-      respondWithInventory(inventory(root, [], [{ name: "pi-intercom", version: "0.19.0" }]));
+      respondWithInventory(inventory(root, [{ name: "pi-intercom", version: "0.19.0" }]));
       const output: Array<string> = [];
 
       const state = await syncOmp(makeCtx(root, { missingTool: "omp", output }));

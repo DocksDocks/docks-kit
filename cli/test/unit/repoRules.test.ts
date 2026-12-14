@@ -11,7 +11,7 @@ import { parse as parseSyntax } from "@babel/parser";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import type { SectionTable } from "../../src/agentDocs/routingTable";
-import { OMP_RETIRED_KEYS, OMP_RETIRED_VALUES } from "../../src/engine-native/ompRemovals";
+import { OMP_RETIRED_VALUES } from "../../src/engine-native/ompRemovals";
 import { extractFrontmatter, parseFrontmatter } from "../../src/skills/frontmatter";
 
 const REPO = resolve(import.meta.dirname, "..", "..", "..");
@@ -706,9 +706,8 @@ describe("omp SoT", () => {
   it("retires every config key that the SoT stops shipping", () => {
     const ledgerFile = "cli/test/fixtures/omp-config-shipped-keys.json";
     const ledger = new Set(JSON.parse(read(ledgerFile)) as Array<string>);
-    // OMP_RETIRED_BASH_RULES owns the removal of bash.patterns rules.
-    const shipped = leafPaths(config).filter((path) => path !== "bash.patterns");
-    const retired = new Set([...OMP_RETIRED_VALUES.map(([path]) => path), ...OMP_RETIRED_KEYS]);
+    const shipped = leafPaths(config);
+    const retired = new Set(OMP_RETIRED_VALUES.map(({ path }) => path));
 
     expect(
       shipped.filter((path) => !ledger.has(path)),
@@ -717,7 +716,7 @@ describe("omp SoT", () => {
     const current = new Set(shipped);
     expect(
       [...ledger].filter((path) => !current.has(path) && !retired.has(path)),
-      "SoT/.omp/config.yml no longer ships these keys, and the merge is additive, so deployed copies keep them: add [key, last shipped value] to OMP_RETIRED_VALUES in cli/src/engine-native/ompRemovals.ts (prune while the user has not changed it), or the key to OMP_RETIRED_KEYS (prune at any value)",
+      `SoT/.omp/config.yml no longer ships these keys, and the merge is additive, so deployed copies keep them: add { path, last shipped value, retiredIn: the next release } to OMP_RETIRED_VALUES in cli/src/engine-native/ompRemovals.ts. A key leaves ${ledgerFile} when the end rule of RETIREMENT_MINORS deletes its last entry`,
     ).toEqual([]);
   });
 

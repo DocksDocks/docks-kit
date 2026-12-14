@@ -509,7 +509,7 @@
       "argvLog": "omp\tplugin list --json\nomp\tplugin link <HOME>/.docks-kit/omp-plugin\n",
       "command": ["sync", "--verbose"],
       "exitCode": 0,
-      "output": "\u001b[1;32m[ok]\u001b[0m omp AGENTS.md already in sync\n\u001b[1;32m[ok]\u001b[0m omp mcp.json already in sync\n\u001b[1;32m[ok]\u001b[0m omp config.yml already in sync\n\u001b[1;32m[ok]\u001b[0m omp config.yml carries no retired entries\n\u001b[1;32m[ok]\u001b[0m omp models.yml already in sync\n\u001b[1;32m[ok]\u001b[0m omp models.yml carries no retired entries\n\u001b[1;32m[ok]\u001b[0m omp kit plugin files already in sync\n\u001b[1;32m[ok]\u001b[0m omp plugins synced: docks-kit-omp linked\n\n--- Sync complete ---\nRepo:     <REPO>\nomp:      <HOME>/.omp/agent\nomp plugins: 1 installed\n\nRestart omp to load any refreshed plugins, skills, or tools.\n",
+      "output": "\u001b[1;32m[ok]\u001b[0m omp AGENTS.md already in sync\n\u001b[1;32m[ok]\u001b[0m omp mcp.json already in sync\n\u001b[1;32m[ok]\u001b[0m omp config.yml already in sync\n\u001b[1;32m[ok]\u001b[0m omp config.yml carries no retired entries\n\u001b[1;32m[ok]\u001b[0m omp models.yml already in sync\n\u001b[1;32m[ok]\u001b[0m omp kit plugin files already in sync\n\u001b[1;32m[ok]\u001b[0m omp plugins synced: docks-kit-omp linked\n\n--- Sync complete ---\nRepo:     <REPO>\nomp:      <HOME>/.omp/agent\nomp plugins: 1 installed\n\nRestart omp to load any refreshed plugins, skills, or tools.\n",
       "tree": {
         ".bashrc": "sha256:5461960202d63cb2b4eb32e0c26c061954d832f1cc33d4016d071b49584ceabb",
         ".cache/": "dir",
