@@ -19,7 +19,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { expect, onTestFinished } from "vitest";
 
@@ -87,7 +87,7 @@ export function fixture({
     // The global ignore file ($XDG_CONFIG_HOME/git/ignore) applies also without a global config file.
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "core.excludesFile",
-    GIT_CONFIG_VALUE_0: devNull,
+    GIT_CONFIG_VALUE_0: "/dev/null",
     // Outside git, no repository above the fixture may answer `git rev-parse`.
     GIT_CEILING_DIRECTORIES: dirname(dir),
   });

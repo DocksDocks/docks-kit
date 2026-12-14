@@ -4,7 +4,6 @@
     "cli/src/main.ts",
     "cli/scripts/*-*.ts",
     "cli/talk/extension.ts",
-    "cli/talk/index.ts",
     "cli/test/fixtures/**/*.{ts,js}",
     "cli/test/lib/{goldenEngineEntry,goldenPlatform,sectionTableStdin,signalEngineEntry,signalSelfPreload,signalSupervisor}.ts",
     "SoT/.omp/plugin/extensions/*.ts",

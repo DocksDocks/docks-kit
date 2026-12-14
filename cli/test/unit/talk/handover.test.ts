@@ -82,6 +82,14 @@ describe("handover template (G6)", () => {
       OMP_REPLY_CAP_BYTES,
     );
   });
+
+  it("asks for a reply in UTF-8 bytes below omp's cap", () => {
+    const budgets = [...HANDOVER_PROMPT.matchAll(/under (\d+) bytes of UTF-8/g)].map((match) =>
+      Number(match[1]),
+    );
+    expect(budgets).toHaveLength(1);
+    expect(budgets[0]).toBeLessThan(OMP_REPLY_CAP_BYTES);
+  });
 });
 
 describe("/talk handover <target> (G2, G6)", () => {

@@ -16,6 +16,7 @@ import { Effect, type Layer, Predicate, type Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as extensionModule from "../../../talk/extension";
 import {
   HANDOVER_FLOW_OPEN,
   HANDOVER_IN_SUBAGENT,
@@ -34,6 +35,7 @@ import {
   makeTalkExtension,
   makeTalkTransport,
 } from "../../../talk/extension";
+import talkEntry from "../../../talk/index";
 import { literal } from "../../../talk/tool/attachments";
 import {
   ASK_PROBE_INTERVAL_MS,
@@ -854,6 +856,13 @@ afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
   clearGlobals();
+});
+
+describe("talk extension entry", () => {
+  it("default-exports the factory from cli/talk/index.ts", () => {
+    expect(talkEntry).toBe(extensionModule.default);
+    expect(typeof talkEntry).toBe("function");
+  });
 });
 
 describe("capability probe (E11)", () => {
