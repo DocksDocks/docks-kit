@@ -573,6 +573,26 @@ describe("omp plugin inventory", () => {
     expect(ompCommands()).toEqual([]);
   });
 
+  it("previews the uninstall of omp's npm record of docks-kit-omp and an unconditional link in a dry run", async () => {
+    const root = makeRoot();
+    mkdirSync(join(root, ".omp", "plugins"), { recursive: true });
+    writeFileSync(
+      join(root, ".omp", "plugins", "package.json"),
+      JSON.stringify({ name: "omp-plugins", dependencies: { "docks-kit-omp": "0.34.0" } }),
+    );
+    const output: Array<string> = [];
+
+    await syncOmp(makeCtx(root, { dryRun: true, output }));
+
+    expect(
+      output
+        .join("")
+        .split("\n")
+        .filter((line) => line.startsWith("[dry-run] omp ")),
+    ).toEqual([`[dry-run] omp ${UNINSTALL_KIT}`, `[dry-run] omp ${kitLink(root)}`]);
+    expect(ompCommands()).toEqual([]);
+  });
+
   describe("pi-intercom notice", () => {
     /** The omp plugin store of the default profile under `root`, as the engine names it. */
     function store(root: string): string {

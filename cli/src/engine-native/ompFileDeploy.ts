@@ -1,9 +1,9 @@
 import { basename } from "node:path";
-import { Effect, FileSystem, Schema, type Result } from "effect";
+import { Effect, FileSystem, Option, Schema, type Result } from "effect";
 
 import { payloadDisplayPath, payloadText } from "../payload";
 import type { PayloadPath } from "../payloadSource";
-import { replaceFile } from "./atomicWrite";
+import { replaceFile, replaceFileKeepingOwner } from "./atomicWrite";
 import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
 import type { OmpYamlInvalid } from "./ompYaml";
@@ -11,14 +11,14 @@ import { mutationRegion } from "./signalGuard";
 
 export type OmpTextPayloadPath = Extract<PayloadPath, `SoT/.omp/${string}`>;
 
-export class OmpTargetReadOnly extends Schema.TaggedError<
-  OmpTargetReadOnly,
+export class OmpTargetRefused extends Schema.TaggedError<
+  OmpTargetRefused,
   { readonly brand: unique symbol }
->()("OmpTargetReadOnly", {
+>()("OmpTargetRefused", {
   message: Schema.String,
 }) {}
 
-const refuseReadOnly = Effect.fnUntraced(function* (target: string) {
+const refuseUnreplaceable = Effect.fnUntraced(function* (target: string) {
   const fs = yield* FileSystem.FileSystem;
   const writable = yield* fs.access(target, { writable: true }).pipe(
     Effect.as(true),
@@ -27,10 +27,17 @@ const refuseReadOnly = Effect.fnUntraced(function* (target: string) {
       () => Effect.succeed(false),
     ),
   );
-  if (writable) return;
-  return yield* new OmpTargetReadOnly({
-    message: `${target} is read-only; sync does not replace it. Make it writable, then run docks-kit sync again`,
-  });
+  if (!writable) {
+    return yield* new OmpTargetRefused({
+      message: `${target} is read-only; sync does not replace it. Make it writable, then run docks-kit sync again`,
+    });
+  }
+  const links = Option.getOrUndefined((yield* fs.stat(target)).nlink);
+  if (links !== undefined && links > 1n) {
+    return yield* new OmpTargetRefused({
+      message: `${target} has more than one hard link; sync does not replace it, because its other names would keep the old text. Remove the other links, then run docks-kit sync again`,
+    });
+  }
 });
 
 export const ensureDirectory = Effect.fn("ensureDirectory")(function* (directory: string) {
@@ -72,9 +79,17 @@ export const syncWholeFile = Effect.fn("syncWholeFile")(function* (
 
   if (yield* pathExists(target)) {
     yield* backupPrivateFile(target);
-    yield* refuseReadOnly(target);
+    yield* refuseUnreplaceable(target);
   }
-  yield* replaceFile(target, content, { mode: 0o600 });
+  yield* replaceFileKeepingOwner(target, content, { mode: 0o600 }).pipe(
+    Effect.catchTag("OwnerNotKept", () =>
+      Effect.fail(
+        new OmpTargetRefused({
+          message: `${target} has an owner or group that sync cannot keep; sync does not replace it. Run docks-kit sync as its owner, or give the file to the sync user, then run docks-kit sync again`,
+        }),
+      ),
+    ),
+  );
   yield* change(syncedMessage);
   ctx.nextStepTriggers.ompRestart = true;
 });

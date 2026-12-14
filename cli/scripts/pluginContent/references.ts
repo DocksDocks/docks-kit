@@ -164,25 +164,30 @@ export function checkSkillNames(
 const kitSkillNames = (repoRoot: string): Array<string> =>
   findSkillFiles(skillsDir(repoRoot)).map((file) => basename(dirname(file)));
 
-const SKILL_URL = /skill:\/\/([a-z0-9][a-z0-9-]*)((?:\/[A-Za-z0-9_.-]+)*)(?:#([\w-]+))?/g;
+const SKILL_URL =
+  /skill:\/\/([a-z0-9][a-z0-9-]*)((?:\/[A-Za-z0-9_.-]+)*)(?:#([^\s`()<>[\]"']*[^\s`()<>[\]"'.,;:!?]))?/g;
+const SKILL_LINK = /^skill:\/\/([a-z0-9][a-z0-9-]*)((?:\/[A-Za-z0-9_.-]+)*)\/?(?:#(.*))?$/;
 const RULE_URL = /rule:\/\/([a-z0-9][a-z0-9-]*)/g;
 const CODE_SPAN = /`([^`\s]+)`/g;
 const RELATIVE_PARENT_PATH = /^(?:\.\.?\/)*\.\.\//;
+const LINE_SELECTOR = /:\d+(?:-\d+)?$/;
 
 function githubHeadingAnchors(scan: MarkdownScan): Set<string> {
-  const seen = new Map<string, number>();
-  const anchors = new Set<string>();
+  const occurrences = new Map<string, number>();
   for (const { text } of scan.headings) {
     const base = text
       .toLowerCase()
-      .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+      .replace(/[^\p{L}\p{M}\p{N}\p{Pc}\s-]/gu, "")
       .replace(/\s/g, "-");
-    const count = seen.get(base) ?? 0;
-    seen.set(base, count + 1);
-    const anchor = count === 0 ? base : `${base}-${count}`;
-    anchors.add(anchor).add(anchor.replace(/-+/g, "-"));
+    let anchor = base;
+    while (occurrences.has(anchor)) {
+      const count = occurrences.get(base)! + 1;
+      occurrences.set(base, count);
+      anchor = `${base}-${count}`;
+    }
+    occurrences.set(anchor, 0);
   }
-  return anchors;
+  return new Set(occurrences.keys());
 }
 
 const anchorIndex = (
@@ -197,9 +202,14 @@ function sectionFailure(
   fragment: string | undefined,
 ): string | undefined {
   const known = anchors.get(target);
-  return fragment === undefined || known === undefined || known.has(fragment)
-    ? undefined
-    : `names no heading #${fragment} of its file`;
+  if (fragment === undefined || known === undefined) return undefined;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(fragment);
+  } catch {
+    return `has an undecodable fragment #${fragment}`;
+  }
+  return known.has(decoded) ? undefined : `names no heading #${fragment} of its file`;
 }
 
 function skillFolderOrOwnFolder(plugin: string, file: string): string {
@@ -233,8 +243,8 @@ function skillUrlProblem(
 
 function codeSpanPointerProblem(plugin: string, file: string, span: string): string | undefined {
   if (!RELATIVE_PARENT_PATH.test(span)) return undefined;
-  const [target = "", fragment] = span.split("#");
-  const path = resolve(dirname(file), target);
+  const [pathWithSelector = "", fragment] = span.split("#");
+  const path = resolve(dirname(file), pathWithSelector.replace(LINE_SELECTOR, ""));
   const isSampleForAnotherRepository = !insideFolder(plugin, path) || !existsSync(path);
   return isSampleForAnotherRepository || insideFolder(skillFolderOrOwnFolder(plugin, file), path)
     ? undefined
@@ -251,12 +261,26 @@ export function checkPointers(repoRoot: string): Array<string> {
   const anchors = anchorIndex(files, scans);
   const failures: Array<string> = [];
   files.forEach((file, index) => {
-    const report = (problem: string): number =>
+    const problems = new Set<string>();
+    const report = (problem: string): void => {
+      if (problems.has(problem)) return;
+      problems.add(problem);
       failures.push(`${shown(repoRoot, file)}: ${problem}`);
+    };
     for (const [, name, rawPath, fragment] of texts[index]!.matchAll(SKILL_URL)) {
       const path = rawPath!.replace(/\.+$/, "");
       const problem = skillUrlProblem(skills, names, anchors, [name!, path, fragment]);
       if (problem !== undefined) report(`skill://${name}${path} ${problem}`);
+    }
+    for (const href of scans[index]!.links) {
+      if (!href.startsWith("skill://")) continue;
+      const [, name, path = "", fragment] = SKILL_LINK.exec(href) ?? [];
+      const problem =
+        name === undefined
+          ? `the link ${href} is no skill://<name>/<path> reference`
+          : skillUrlProblem(skills, names, anchors, [name, path, fragment]);
+      if (problem !== undefined)
+        report(name === undefined ? problem : `skill://${name}${path} ${problem}`);
     }
     for (const [, name] of texts[index]!.matchAll(RULE_URL)) {
       if (!existsSync(join(plugin, "rules", `${name}.md`))) {

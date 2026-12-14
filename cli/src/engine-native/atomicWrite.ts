@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
-import { Cause, Effect, Exit, FileSystem, Option } from "effect";
+import { Cause, Effect, Exit, FileSystem, Option, Schema } from "effect";
+import { PlatformError } from "effect/PlatformError";
 
 import { nodeError } from "./fileText";
 import { processExited } from "./processes";
@@ -48,20 +49,35 @@ const replacedFile = Effect.fnUntraced(function* (file: string) {
   );
 });
 
-const keepOwner = Effect.fnUntraced(function* (temporary: string, { uid, gid }: ReplacedFile) {
-  const fs = yield* FileSystem.FileSystem;
-  if (uid === undefined || gid === undefined) return;
-  const written = yield* fs.stat(temporary);
-  if (Option.getOrUndefined(written.uid) === uid && Option.getOrUndefined(written.gid) === gid) {
-    return;
-  }
-  yield* fs.chown(temporary, uid, gid).pipe(
-    Effect.catchIf(
-      (error) => error.reason._tag === "PermissionDenied",
-      () => Effect.void,
-    ),
-  );
-});
+class OwnerNotKept extends Schema.TaggedError<OwnerNotKept, { readonly brand: unique symbol }>()(
+  "OwnerNotKept",
+  {
+    file: Schema.String,
+  },
+) {}
+
+type OwnerDenied<E> = (file: string) => Effect.Effect<void, E>;
+
+const keepOwner = <E>(
+  file: string,
+  temporary: string,
+  { uid, gid }: ReplacedFile,
+  ownerDenied: OwnerDenied<E>,
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    if (uid === undefined || gid === undefined) return;
+    const written = yield* fs.stat(temporary);
+    if (Option.getOrUndefined(written.uid) === uid && Option.getOrUndefined(written.gid) === gid) {
+      return;
+    }
+    yield* fs.chown(temporary, uid, gid).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "PermissionDenied",
+        () => ownerDenied(file),
+      ),
+    );
+  });
 
 function nameTag(name: string): string {
   return createHash("sha256").update(name).digest("hex").slice(0, 16);
@@ -130,10 +146,11 @@ function errorSyscall(error: unknown): unknown {
     : undefined;
 }
 
-export const replaceFile = (
+const replaceWith = <E>(
   target: string,
   content: string | Uint8Array,
-  options: ReplaceFileOptions = {},
+  options: ReplaceFileOptions,
+  ownerDenied: OwnerDenied<E>,
 ) =>
   mutationRegion(
     Effect.gen(function* () {
@@ -152,17 +169,31 @@ export const replaceFile = (
           );
 
           if (mode !== undefined) yield* fs.chmod(temporary, mode);
-          if (replaced !== undefined) yield* keepOwner(temporary, replaced);
+          if (replaced !== undefined) yield* keepOwner(file, temporary, replaced, ownerDenied);
           yield* fs.rename(temporary, file);
         }),
       );
       if (Exit.isFailure(written)) {
         const failure = written.cause.reasons.find(Cause.isFailReason);
         const openFailed =
-          failure !== undefined && errorSyscall(nodeError(failure.error)) === "open";
+          failure !== undefined &&
+          failure.error instanceof PlatformError &&
+          errorSyscall(nodeError(failure.error)) === "open";
         if (!openFailed) yield* fs.remove(temporary).pipe(Effect.ignore);
         return yield* written;
       }
       yield* removeStaleTemporariesOf(file);
     }),
   );
+
+export const replaceFile = (
+  target: string,
+  content: string | Uint8Array,
+  options: ReplaceFileOptions = {},
+) => replaceWith(target, content, options, () => Effect.void);
+
+export const replaceFileKeepingOwner = (
+  target: string,
+  content: string | Uint8Array,
+  options: ReplaceFileOptions = {},
+) => replaceWith(target, content, options, (file) => Effect.fail(new OwnerNotKept({ file })));

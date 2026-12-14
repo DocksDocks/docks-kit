@@ -3,16 +3,16 @@
 ## Contents
 
 - [Detection](#detection)
-- [File Naming + Layout](#file-naming-layout)
+- [File Naming + Layout](#file-naming--layout)
 - [Assertion Idioms](#assertion-idioms)
-- [Table-Driven Tests + Subtests](#table-driven-tests-subtests)
-- [Helpers + Cleanup](#helpers-cleanup)
+- [Table-Driven Tests + Subtests](#table-driven-tests--subtests)
+- [Helpers + Cleanup](#helpers--cleanup)
 - [Mocking](#mocking)
 - [Running](#running)
 - [Coverage](#coverage)
 - [Common Gotchas](#common-gotchas)
-- [Perf Tuning & Parallelism](#perf-tuning-parallelism)
-- [Coverage Scope — What NOT to Test](#coverage-scope-what-not-to-test)
+- [Perf Tuning & Parallelism](#perf-tuning--parallelism)
+- [Coverage Scope — What NOT to Test](#coverage-scope--what-not-to-test)
 - [See Also](#see-also)
 
 Read this file when the project runs its tests with `go test`.

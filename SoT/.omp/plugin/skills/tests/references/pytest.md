@@ -3,15 +3,15 @@
 ## Contents
 
 - [Detection](#detection)
-- [File Naming + Discovery](#file-naming-discovery)
+- [File Naming + Discovery](#file-naming--discovery)
 - [Assertion Idioms](#assertion-idioms)
 - [Fixtures](#fixtures)
 - [Mocking](#mocking)
 - [Async Tests](#async-tests)
 - [Coverage](#coverage)
 - [Common Gotchas](#common-gotchas)
-- [Perf Tuning & Parallelism](#perf-tuning-parallelism)
-- [Coverage Scope — What NOT to Test](#coverage-scope-what-not-to-test)
+- [Perf Tuning & Parallelism](#perf-tuning--parallelism)
+- [Coverage Scope — What NOT to Test](#coverage-scope--what-not-to-test)
 - [See Also](#see-also)
 
 Read this file when the project runs its tests with pytest.

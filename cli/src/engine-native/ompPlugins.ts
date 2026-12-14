@@ -128,9 +128,14 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
 
   if (ctx.dryRun) {
     if (gitMissing) return undefined;
-    yield* echo(
-      `[dry-run] omp plugin link ${kitPluginDir(ctx.home)} (unless omp lists the kit plugin as linked there)`,
-    );
+    if (yield* kitPluginRecordedByNpm(paths)) {
+      yield* echo(`[dry-run] omp plugin uninstall ${KIT_PLUGIN_NAME}`);
+      yield* echo(`[dry-run] omp plugin link ${kitPluginDir(ctx.home)}`);
+    } else {
+      yield* echo(
+        `[dry-run] omp plugin link ${kitPluginDir(ctx.home)} (unless omp lists the kit plugin as linked there)`,
+      );
+    }
     return undefined;
   }
 

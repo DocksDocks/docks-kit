@@ -8,7 +8,13 @@ writes the kit plugin to `~/.docks-kit/omp-plugin`.
 
 ## omp (→ resolved agent dir)
 
-AGENTS.md and mcp.json are whole-file deploys.
+AGENTS.md and mcp.json are whole-file deploys. Sync writes the new file beside
+the real target and renames it over that target, so a crash leaves the old
+file or the new one, and a symbolic link at the deployed path stays a link.
+Sync refuses to replace a deployed file, and stops with a message that names
+it, when the file is read-only, when it has more than one hard link, or when
+the new file cannot get its owner and group.
+
 config.yml and models.yml are deep-merged: SoT keys win, mappings merge, and
 keys that only the deployed file holds survive, except a config.yml key with
 `/` directly under `retry.fallbackChains`, which the merge drops. A SoT list
@@ -23,9 +29,15 @@ inventory is `OMP_RETIRED_VALUES` in `ompRemovals.ts`.
 Each retirement names the release that stopped shipping the item, and it
 stays for `RETIREMENT_MINORS` (5) minor releases after that release; a major
 release ends every older retirement. A unit test fails with "delete this
-entry" when an entry is older. Sync no longer removes the items that releases
-up to 0.25.0 retired: update a machine on an older release through 0.39.0
-first.
+entry" when an entry is older.
+
+Sync no longer removes the items that releases up to 0.25.0 retired. When a
+home (an omp profile folder) may still hold them, run a sync of docks-kit
+0.39.0 against that same home until it succeeds, for example
+`bunx docks-kit@0.39.0 sync` with the same `HOME` and `OMP_PROFILE`, before you
+update to a later release. Then `omp plugin list --json` lists no
+`docks@docks` or `plan-lifecycle@docks` row, and `omp plugin marketplace list`
+lists no `docks` marketplace.
 
 Then the plugin pass reads `omp plugin list --json` and links the kit plugin
 `docks-kit-omp`.
@@ -44,9 +56,11 @@ already links loads the new files after a restart.
 After a plugin change or a changed deployed file, sync tells you to restart
 omp, because omp loads extensions only at startup.
 
-A dry run starts no omp subcommand and reads no inventory. So it prints the
-link that a real sync can run, with the inventory condition under which a real
-sync runs it. Without Git, a dry run prints no plugin command.
+A dry run starts no omp subcommand and reads no inventory. When the
+`package.json` of the omp plugin store records `docks-kit-omp`, it prints the
+uninstall of that record and the link, as a real sync runs both. Otherwise it
+prints the link with the inventory condition under which a real sync runs it.
+Without Git, a dry run prints no plugin command.
 
 The agent directory is `<config root>/agent`. The config root is
 `~/<PI_CONFIG_DIR or .omp>`, plus `profiles/<name>` under an active profile

@@ -4,7 +4,7 @@
 
 - [Newtype for ID safety](#newtype-for-id-safety)
   - [Validated newtype](#validated-newtype)
-  - [`From` / `TryFrom` for conversion](#from-tryfrom-for-conversion)
+  - [`From` / `TryFrom` for conversion](#from--tryfrom-for-conversion)
 - [Discriminated unions (enums)](#discriminated-unions-enums)
   - [Pattern matching with guards](#pattern-matching-with-guards)
 - [Parse-don't-validate with serde](#parse-dont-validate-with-serde)

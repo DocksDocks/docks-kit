@@ -3,16 +3,16 @@
 ## Contents
 
 - [When this applies](#when-this-applies)
-- [Anti-patterns → Replacement](#anti-patterns-replacement)
+- [Anti-patterns → Replacement](#anti-patterns--replacement)
 - [Acceptable `useEffect` (the 3 allowed categories)](#acceptable-useeffect-the-3-allowed-categories)
-  - [1. Subscribing to a DOM / browser API event](#1-subscribing-to-a-dom-browser-api-event)
+  - [1. Subscribing to a DOM / browser API event](#1-subscribing-to-a-dom--browser-api-event)
   - [2. Synchronizing React state into an external system that has no subscription surface](#2-synchronizing-react-state-into-an-external-system-that-has-no-subscription-surface)
   - [3. Timers and async work tied to user input](#3-timers-and-async-work-tied-to-user-input)
-- [Replacement Patterns — Concrete](#replacement-patterns-concrete)
-  - [`useSyncExternalStore` for media queries / browser state](#usesyncexternalstore-for-media-queries-browser-state)
+- [Replacement Patterns — Concrete](#replacement-patterns--concrete)
+  - [`useSyncExternalStore` for media queries / browser state](#usesyncexternalstore-for-media-queries--browser-state)
   - [Derived state instead of mirror-via-effect](#derived-state-instead-of-mirror-via-effect)
-  - [SSR/CSR hydration gating — no effect needed](#ssrcsr-hydration-gating-no-effect-needed)
-  - [Debounced value — one generic hook](#debounced-value-one-generic-hook)
+  - [SSR/CSR hydration gating — no effect needed](#ssrcsr-hydration-gating--no-effect-needed)
+  - [Debounced value — one generic hook](#debounced-value--one-generic-hook)
 - [Gotchas](#gotchas)
 - [References](#references)
 
