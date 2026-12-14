@@ -76,7 +76,7 @@ const LENGTHS: ReadonlyArray<LengthRow> = [
     ],
     length: 514,
     warnings: ["  WARN: description should start with 'Use when'"],
-    points: 5,
+    points: 4,
   },
   {
     name: "literal-keep",
@@ -123,13 +123,13 @@ const LENGTHS: ReadonlyArray<LengthRow> = [
       ...indent([word(500), `say \\"hi\\" ${word(30)}"`]),
     ],
     length: 1041,
-    points: 7,
+    points: 5,
   },
   {
     name: "double-escaped-break",
     description: [`description: "${text(500)}\\`, ...indent([`${word(524)}"`])],
     length: 1024,
-    points: 6,
+    points: 5,
   },
   {
     name: "double-one-line",
@@ -141,19 +141,19 @@ const LENGTHS: ReadonlyArray<LengthRow> = [
     name: "single-quoted",
     description: [`description: '${text(500)} it''s`, "", ...indent([`${word(520)}'`])],
     length: 1026,
-    points: 6,
+    points: 5,
   },
   {
     name: "plain-multi-line",
     description: [`description: ${text(600)}`, ...indent([word(500)])],
     length: 1101,
-    points: 6,
+    points: 5,
   },
   {
     name: "plain-next-line",
     description: ["description:", ...indent([text(600), word(500)])],
     length: 1101,
-    points: 3,
+    points: 5,
   },
 ];
 
@@ -167,23 +167,29 @@ type NodeRow = {
 const NODES: ReadonlyArray<NodeRow> = [
   {
     name: "alias",
-    description: [`summary: &text "${text(1100)}"`, "description: *text"],
+    description: [`summary: &text "${text(100)}"`, "description: *text"],
     bad: true,
-    points: 5,
+    points: 7,
   },
   {
     name: "alias-next-line",
-    description: [`summary: &text "${text(1100)}"`, "description:", "  *text"],
+    description: [`summary: &text "${text(100)}"`, "description:", "  *text"],
+    bad: true,
+    points: 7,
+  },
+  {
+    name: "merge-key",
+    description: ["base: &base", `  description: "${text(100)}"`, "<<: *base"],
     bad: true,
     points: 3,
   },
-  { name: "anchor", description: [`description: &a ${text(100)}`], bad: true, points: 5 },
-  { name: "tag", description: [`description: !!str ${text(100)}`], bad: true, points: 5 },
+  { name: "anchor", description: [`description: &a ${text(100)}`], bad: true, points: 7 },
+  { name: "tag", description: [`description: !!str ${text(100)}`], bad: true, points: 7 },
   {
     name: "tag-next-line",
     description: ["description:", `  !!str ${text(100)}`],
     bad: true,
-    points: 3,
+    points: 7,
   },
   { name: "plain", description: [`description: ${text(100)}`], bad: false, points: 7 },
   { name: "quoted", description: [`description: "${text(100)} & more"`], bad: false, points: 7 },
@@ -191,7 +197,7 @@ const NODES: ReadonlyArray<NodeRow> = [
     name: "block",
     description: ["description: >-", `  ${text(100)}`, "  *not an alias"],
     bad: false,
-    points: 5,
+    points: 7,
   },
 ];
 
@@ -245,9 +251,8 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)(
       },
     );
 
-    // Each node case warns only about its one-line body.
     it.each(NODES)(
-      "$name: a YAML alias, anchor, or tag fails: $bad (docks author-tooling.mjs:851)",
+      "$name: a YAML alias, anchor, tag, or merge key fails: $bad (docks author-tooling.mjs:851)",
       ({ name, description, bad, points }) => {
         const fx = fixture({
           git: false,
@@ -305,20 +310,30 @@ const FAILS: ReadonlyArray<FailRow> = [
     label: "no opening frontmatter fence",
     files: { "SKILL.md": `${[...BASE_FRONTMATTER, "---", ...BASE_BODY].join("\n")}\n` },
     lines: [
-      "  FAIL: SKILL.md must start with YAML frontmatter fence ---",
+      "  FAIL: the file must start with the YAML frontmatter fence ---",
       `  WARN: ${bodyWarning(0)}`,
     ],
     fails: 1,
     warns: 1,
-    points: 7,
+    points: 2,
   },
   {
     label: "a frontmatter fence that is not closed",
     files: { "SKILL.md": `${["---", ...BASE_FRONTMATTER, ...BASE_BODY].join("\n")}\n` },
-    lines: ["  FAIL: frontmatter fence is not closed", `  WARN: ${bodyWarning(0)}`],
+    lines: ["  FAIL: the frontmatter fence is not closed", `  WARN: ${bodyWarning(0)}`],
     fails: 1,
     warns: 1,
-    points: 7,
+    points: 2,
+  },
+  {
+    label: "a front matter that is not valid YAML",
+    files: plant(replaced("description:", "description: Use when: probing")),
+    lines: [
+      "  FAIL: invalid YAML frontmatter: Nested mappings are not allowed in compact mappings at line 2, column 14",
+    ],
+    fails: 1,
+    warns: 0,
+    points: 4,
   },
   {
     label: "a name that is not lower-case hyphen-case",
@@ -347,13 +362,63 @@ const FAILS: ReadonlyArray<FailRow> = [
     points: BASE_POINTS,
   },
   {
+    label: "a name of only spaces",
+    files: plant(replaced("name:", 'name: "  "')),
+    lines: [
+      "  FAIL: name '  ' must be lowercase hyphen-case",
+      "  FAIL: name '  ' must match directory 'probe'",
+    ],
+    fails: 2,
+    warns: 0,
+    points: BASE_POINTS,
+  },
+  {
+    label: "a name that YAML reads as a number",
+    files: plant(replaced("name:", "name: 123")),
+    lines: ["  FAIL: name '123' must match directory 'probe'"],
+    fails: 1,
+    warns: 0,
+    points: BASE_POINTS,
+  },
+  {
     label: "a YAML anchor in the description",
     files: plant(replaced("description:", "description: &d Use when probing the validator.")),
     lines: [NODE_FAIL],
     fails: 1,
     warns: 0,
-    points: 7,
+    points: BASE_POINTS,
   },
+  ...(
+    [
+      ["null", "description: null", 5],
+      ["~", "description: ~", 5],
+      ["only spaces", 'description: "   "', 7],
+    ] as const
+  ).map(([kind, line, points]): FailRow => ({
+    label: `a description of ${kind}`,
+    files: plant(replaced("description:", line)),
+    lines: ["  FAIL: description must be non-empty"],
+    fails: 1,
+    warns: 0,
+    points,
+  })),
+  ...(
+    [
+      ["true", "boolean"],
+      ["123", "number"],
+      ["{}", "mapping"],
+      ["[a, b]", "list"],
+    ] as const
+  ).map(([value, kind]): FailRow => ({
+    label: `a description of ${value}`,
+    files: plant(replaced("description:", `description: ${value}`)),
+    lines: [
+      `  FAIL: description must be a YAML string; omp reads a ${kind} as no description — quote it`,
+    ],
+    fails: 1,
+    warns: 0,
+    points: 5,
+  })),
   {
     label: "an empty description",
     files: plant(replaced("description:", "description:")),
@@ -424,6 +489,20 @@ type WarnRow = {
 
 const WARNS: ReadonlyArray<WarnRow> = [
   {
+    label: "a key given twice, which omp reads as its last value",
+    frontmatter: [...BASE_FRONTMATTER, "name: probe"],
+    warnings: [
+      "frontmatter repeats a key (Map keys must be unique at line 6, column 1); omp reads only the last value",
+    ],
+    points: BASE_POINTS,
+  },
+  ...["yes", "2026-12-14"].map((value): WarnRow => ({
+    label: `a description of ${value}, which YAML and omp read as text`,
+    frontmatter: replaced("description:", `description: ${value}`),
+    warnings: ["description should start with 'Use when'"],
+    points: 7,
+  })),
+  {
     label: "a description of 501 characters",
     frontmatter: replaced("description:", `description: ${text(501)}`),
     warnings: [DESCRIPTION_WARNING(501)],
@@ -453,17 +532,6 @@ const WARNS: ReadonlyArray<WarnRow> = [
       `metadata: { upstream: { repo: example/probe, vendored_at: "${RECENT}" } }`,
     ],
     warnings: ["description should contain 'Use when'"],
-    points: 7,
-  },
-  {
-    label: "a metadata.upstream in a front matter that does not parse, which is not vendored",
-    frontmatter: [
-      ...replaced("description:", "description: Probes the validator; use when testing."),
-      "  upstream:",
-      "    repo: example/probe",
-      "name: probe",
-    ],
-    warnings: ["description should start with 'Use when'"],
     points: 7,
   },
   {
@@ -567,6 +635,18 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
     expectRun(run("guard", ["skills/probe"], fx), 0, [
       "== skills/probe",
       scoreLine(9),
+      passed(1, 0),
+    ]);
+  });
+
+  it("a skill with an empty name takes the folder name", () => {
+    const fx = fixture({
+      git: false,
+      files: { "skills/probe/SKILL.md": skillText(replaced("name:", 'name: ""'), BASE_BODY) },
+    });
+    expectRun(run("guard", ["skills/probe"], fx), 0, [
+      "== skills/probe",
+      scoreLine(BASE_POINTS),
       passed(1, 0),
     ]);
   });

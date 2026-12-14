@@ -2,8 +2,8 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  approvalResult,
   companionPinMismatches,
+  countResult,
   sdkCheck,
   sdkDeclarations,
 } from "../../scripts/sdk-check";
@@ -80,17 +80,18 @@ describe("check:sdk", () => {
     ]);
   });
 
-  it("passes the approval check only on exit 0 with a summary of at least one case and no difference", () => {
-    expect(approvalResult(true, "approval: 12 cases, 0 differences\n")).toEqual({
+  it("passes a count check only on exit 0 with its own summary of at least one case and no difference", () => {
+    expect(countResult("approval", true, "approval: 12 cases, 0 differences\n")).toEqual({
       ok: true,
       line: "approval: 12 cases, 0 differences",
     });
-    expect(approvalResult(true, "")).toEqual({
+    expect(countResult("catalog", true, "")).toEqual({
       ok: false,
-      line: "approval: the check printed no count",
+      line: "catalog: the check printed no count",
     });
-    expect(approvalResult(true, "approval: 0 cases, 0 differences\n").ok).toBe(false);
-    expect(approvalResult(true, "approval: 3 cases, 1 differences\n").ok).toBe(false);
-    expect(approvalResult(false, "approval: 12 cases, 0 differences\n").ok).toBe(false);
+    expect(countResult("approval", true, "approval: 0 cases, 0 differences\n").ok).toBe(false);
+    expect(countResult("approval", true, "approval: 3 cases, 1 differences\n").ok).toBe(false);
+    expect(countResult("approval", false, "approval: 12 cases, 0 differences\n").ok).toBe(false);
+    expect(countResult("catalog", true, "approval: 12 cases, 0 differences\n").ok).toBe(false);
   });
 });

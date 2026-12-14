@@ -1,6 +1,6 @@
 ---
 name: solid
-description: Use when designing a module / service / class with multiple concerns, refactoring a 300+ LOC file with mixed change axes, replacing a growing switch/if-else with a strategy map, converting runtime instanceof checks into discriminated unions, splitting a fat interface, or breaking a hard-coded dependency on a concrete SDK. Generic SOLID across TS / Rust / Python / Go — React-component composition lives in react-component-patterns; type-level union/`class` design in type-safety-discipline. Not for readability-only naming or prose (use code-clarity).
+description: Use when designing a module / service / class with multiple concerns, refactoring a 300+ LOC file with mixed change axes, replacing a growing switch/if-else with a strategy map, converting runtime instanceof checks into discriminated unions, splitting a fat interface, or breaking a hard-coded dependency on a concrete SDK. SOLID in TS / Rust / Python / Go. Not for React-component composition (use react-component-patterns) or type-level union/`class` design (use type-safety-discipline).
 metadata:
   updated: "2026-12-14"
 ---

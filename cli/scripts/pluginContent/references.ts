@@ -1,6 +1,8 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { findSkillFiles, pluginDir, skillsDir } from "../../src/skills/frontmatter.ts";
+import { extractFrontmatter } from "../../src/skills/frontmatter.ts";
+import { markdownScans } from "./markdownScan.ts";
+import { findSkillFiles, pluginDir, skillsDir } from "./pluginTree.ts";
 
 /**
  * The reference checks of the DocksDocks/docks gate, ported to the kit plugin:
@@ -15,58 +17,69 @@ const TOC_HEADING_MIN = 3;
 const shown = (repoRoot: string, file: string): string =>
   relative(repoRoot, file).split(sep).join("/") || file;
 
-interface ReferenceShape {
-  readonly lineCount: number;
-  readonly headings: number;
-  readonly hasToc: boolean;
-}
+const TOC_LINES = 30;
+const URL_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 
-/**
- * Count the `##` and `###` headings outside code fences, and find a contents
- * heading in the first 30 lines. A fence closes only on a marker at least as
- * long as its opener. The line count is the `wc -l` count.
- */
-function analyzeReference(content: string): ReferenceShape {
-  const lines = content.split(/\r?\n/);
-  let fenceLength = 0;
-  let headings = 0;
-  let hasToc = false;
-  for (const [index, line] of lines.entries()) {
-    const fence = /^(`{3,}|~{3,})/.exec(line);
-    if (fence !== null) {
-      const length = fence[1]!.length;
-      if (fenceLength === 0) fenceLength = length;
-      else if (length >= fenceLength) fenceLength = 0;
-      continue;
-    }
-    if (fenceLength > 0) continue;
-    if (index < 30 && /^##\s+(Contents|Table of contents)\b/i.test(line)) hasToc = true;
-    if (/^#{2,3}\s+\S/.test(line)) headings += 1;
+const markdownText = (file: string): string => {
+  const text = readFileSync(file, "utf8");
+  const extracted = extractFrontmatter(text);
+  return extracted.ok ? extracted.body : text;
+};
+
+const insideFolder = (folder: string, path: string): boolean => {
+  const rest = relative(folder, path);
+  return rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
+};
+
+const ENCODED_PATH_SEPARATOR = /%2f|%5c/i;
+
+function linkFailure(plugin: string, file: string, href: string): string | undefined {
+  const target = href.split("#", 1)[0]!.split("?", 1)[0]!;
+  if (target === "" || URL_SCHEME.test(target)) return undefined;
+  if (ENCODED_PATH_SEPARATOR.test(target)) {
+    return `local link with an encoded path separator -> ${href}; write the separator as /`;
   }
-  const lineCount = content.endsWith("\n") ? lines.length - 1 : lines.length;
-  return { lineCount, headings, hasToc };
+  let decoded: string;
+  try {
+    decoded = target
+      .split("/")
+      .map((segment) => decodeURIComponent(segment))
+      .join("/");
+  } catch {
+    return `undecodable local link -> ${href}`;
+  }
+  const path = resolve(dirname(file), decoded);
+  if (target.startsWith("/") || !insideFolder(plugin, path)) {
+    return `local link outside the plugin folder -> ${href}; the deployed plugin holds only its own files`;
+  }
+  return existsSync(path) ? undefined : `broken local link -> ${href}`;
 }
 
-/** The `references/` and `assets/` link targets of a markdown text, relative to its skill. */
-function localLinkTargets(content: string): Set<string> {
-  const pattern = /\]\(\s*(?:\.\/)?((?:references|assets)\/[^)\s#]+)(?:#[^)]*)?\s*\)/g;
-  return new Set([...content.matchAll(pattern)].map((match) => match[1]!));
+function htmlTargetFailure(target: string): string | undefined {
+  return target === "" || target.startsWith("#") || URL_SCHEME.test(target)
+    ? undefined
+    : `raw HTML link -> ${target}; write it as a Markdown link, which the link check reads`;
 }
 
-/**
- * For each skill: each local link resolves, each reference file is named in
- * SKILL.md, and each reference over 100 lines with 3 or more headings has a
- * `## Contents` section. A mention of another skill's path is not a local link.
- */
 export function checkReferences(repoRoot: string): Array<string> {
   const failures: Array<string> = [];
+  const plugin = pluginDir(repoRoot);
+  const files = markdownFiles(plugin, new Set()).sort();
+  markdownScans(files.map(markdownText)).forEach((scan, index) => {
+    const file = files[index]!;
+    const problems = new Set([
+      ...scan.links.map((href) => linkFailure(plugin, file, href)),
+      ...scan.htmlTargets.map(htmlTargetFailure),
+    ]);
+    for (const problem of problems) {
+      if (problem !== undefined) failures.push(`${shown(repoRoot, file)}: ${problem}`);
+    }
+  });
+  const longReferences: Array<{ readonly file: string; readonly text: string }> = [];
   for (const file of findSkillFiles(skillsDir(repoRoot))) {
     const dir = dirname(file);
     const name = shown(repoRoot, file);
     const content = readFileSync(file, "utf8");
-    for (const target of localLinkTargets(content)) {
-      if (!existsSync(join(dir, target))) failures.push(`${name}: broken local link -> ${target}`);
-    }
     const referencesDir = join(dir, "references");
     if (!existsSync(referencesDir) || !statSync(referencesDir).isDirectory()) continue;
     for (const entry of readdirSync(referencesDir)) {
@@ -77,20 +90,32 @@ export function checkReferences(repoRoot: string): Array<string> {
           `${name}: orphan reference references/${entry} (never mentioned in SKILL.md)`,
         );
       }
-      if (entry.endsWith(".md")) {
-        const shape = analyzeReference(readFileSync(reference, "utf8"));
-        if (
-          shape.lineCount > TOC_LINE_THRESHOLD &&
-          shape.headings >= TOC_HEADING_MIN &&
-          !shape.hasToc
-        ) {
-          failures.push(
-            `${shown(repoRoot, reference)}: ${shape.lineCount} lines, ${shape.headings} headings, no "## Contents" TOC (rule: TOC for reference files > 100 lines)`,
-          );
-        }
+      if (!entry.endsWith(".md")) continue;
+      const text = readFileSync(reference, "utf8");
+      const lines = text.split(/\r?\n/);
+      if ((text.endsWith("\n") ? lines.length - 1 : lines.length) > TOC_LINE_THRESHOLD) {
+        longReferences.push({ file: reference, text });
       }
     }
   }
+  const scans = markdownScans(
+    longReferences.flatMap(({ text }) => [
+      text,
+      text.split(/\r?\n/).slice(0, TOC_LINES).join("\n"),
+    ]),
+  );
+  longReferences.forEach(({ file, text }, index) => {
+    const headings = scans[2 * index]!.headings.filter(({ level }) => level === 2 || level === 3);
+    const hasToc = scans[2 * index + 1]!.headings.some(
+      ({ level, text: title }) => level === 2 && /^(?:Contents|Table of contents)\b/i.test(title),
+    );
+    if (headings.length >= TOC_HEADING_MIN && !hasToc) {
+      const lineCount = text.split(/\r?\n/).length - (text.endsWith("\n") ? 1 : 0);
+      failures.push(
+        `${shown(repoRoot, file)}: ${lineCount} lines, ${headings.length} headings, no "## Contents" TOC (rule: TOC for reference files > 100 lines)`,
+      );
+    }
+  });
   return failures;
 }
 

@@ -64,6 +64,7 @@ import { parseArgs } from "node:util";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Option, Result } from "effect";
 import { ompPaths } from "../../../../cli/src/engine-native/ompPaths.ts";
+import { readFrontmatter } from "../../../../cli/src/skills/frontmatter.ts";
 import {
   awaitGroupEmpty,
   groupEmptyNow,
@@ -1813,9 +1814,9 @@ function parseJson(source: string, label: string, failures: string[]): JsonObjec
 }
 
 function frontmatterName(file: string): string | null {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(file, "utf8"));
-  const name = match?.[1] === undefined ? null : /^name:\s*(.+?)\s*$/m.exec(match[1]);
-  return name?.[1] === undefined ? null : name[1].replace(/^["']|["']$/g, "");
+  const front = readFrontmatter(readFileSync(file, "utf8"));
+  const name = front.ok ? front.value["name"] : undefined;
+  return typeof name === "string" && name !== "" ? name : null;
 }
 
 function pluginAgentNames(root: string): Set<string> {

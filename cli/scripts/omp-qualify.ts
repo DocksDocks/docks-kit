@@ -8,8 +8,8 @@
  * the gate runs the binary. `--omp` is a filesystem path, resolved once; the gate never searches PATH for omp.
  *
  * Check `version` runs first and needs the trimmed `<binary> --version` output to equal `omp/<x.y.z>`; when it fails,
- * no other check runs. `--checks` selects a comma-separated subset of `config`, `rules`, `discovery`, `catalog`,
- * `approval`, and `smoke`, each at most once. Each check runs omp in a disposable home in a scratch folder that the
+ * no other check runs. `--checks` selects a comma-separated subset of `config`, `rules`, `discovery`, and `smoke`,
+ * each at most once. Each check runs omp in a disposable home in a scratch folder that the
  * checkout launcher `./docks-kit` creates and removes when the check ends, also after a setup error, with the
  * environment of verify flow V6, and decodes each output once into `pass`, `mismatch`, `unavailable`, or `invalid`
  * (missing, malformed, or unexpected output). The gate resolves the temporary root (`TMPDIR`) once, from the folder
@@ -50,8 +50,6 @@ import {
   chmodSync,
   closeSync,
   constants,
-  copyFileSync,
-  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -75,7 +73,6 @@ import { engineHome } from "../src/engine-native/home.ts";
 import { isObject, type Json, parseJson } from "../src/engine-native/jq.ts";
 import { scratchRoot } from "../src/engine-native/scratch.ts";
 import type { JsonObject } from "../src/engine-native/sharedTypes";
-import { approvalResult, SDK } from "./sdk-check.ts";
 import { CASES, shellCalls } from "../test/lib/ompTriggerCases.ts";
 import {
   TRIGGER_RULE_NAMES,
@@ -109,7 +106,7 @@ process.env["TMPDIR"] = resolve(tmpdir());
 
 const USAGE =
   "usage: bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> [--checks <list>] [--no-talk] [--report <file>]";
-const CHECKS = ["config", "rules", "discovery", "catalog", "approval", "smoke"] as const;
+const CHECKS = ["config", "rules", "discovery", "smoke"] as const;
 type CheckName = "version" | (typeof CHECKS)[number];
 type Result = "pass" | "mismatch" | "unavailable" | "invalid";
 
@@ -119,22 +116,6 @@ const smokeScript = join(repo, ".agents", "skills", "verify", "scripts", "omp-sm
 const pluginDir = join(repo, "SoT", ".omp", "plugin");
 /** The real path of the checkout; each source file that the gate reads or stages must resolve inside it. */
 const realRepo = realpathSync(repo);
-/** The SDK approval check of the checkout, which the `approval` check runs in a staged copy. */
-const SDK_CHECK_DIR = join("cli", "sdk-check");
-/** The files that the stage of the `approval` check holds, relative to the checkout; nothing else is copied. */
-const SDK_STAGE_FILES = [
-  join(SDK_CHECK_DIR, "package.json"),
-  join(SDK_CHECK_DIR, "bun.lock"),
-  join(SDK_CHECK_DIR, "tsconfig.json"),
-  join(SDK_CHECK_DIR, "approval-check.ts"),
-  join(SDK_CHECK_DIR, "approval-cases.ts"),
-  join("SoT", ".omp", "config.yml"),
-];
-/** The variables that the Bun processes of the `approval` check get from the environment, beside `HOME`. */
-const SDK_ENV_ALLOWLIST = ["PATH", "LANG", "TERM"];
-/** The count line of the SDK approval check. */
-const APPROVAL_COUNT = /^approval: (\d+) cases, (\d+) differences$/;
-
 /** The config root name below each disposable home; omp joins PI_CONFIG_DIR to HOME. */
 const CONFIG_DIR_NAME = ".omp-qualify";
 /** The parent variables that omp gets, as in verify flow V6; no credential and no omp session variable. */
@@ -172,20 +153,7 @@ const RULE_PARALLELISM = 8;
 const RULE_BATCH_TIMEOUT_MS = 1_200_000;
 /** The `sourceProvider` of a rule from a linked plugin in the `ttsr test` report. */
 const PLUGIN_SOURCE_PROVIDER = "omp-plugins";
-/** A model selector: `provider/id` with an optional thinking level. */
-const SELECTOR = /^([^/]+)\/(.+?)(?::(off|minimal|low|medium|high|xhigh|max))?$/;
 const SMOKE_MODES = ["load", "hooks", "agents", "plugin-only", "talk", "talk-ui"] as const;
-/**
- * A role alias of the pinned omp: the default-role alias `*` (also `*:<level>`), `@<role>`, and the legacy
- * `pi/<role>`. omp 19.4.1 defines them in `src/config/model-roles.ts` (`DEFAULT_MODEL_ROLE_ALIAS`,
- * `MODEL_ROLE_ALIAS_PREFIX`, `LEGACY_MODEL_ROLE_ALIAS_PREFIX`), and `modelRoleAliasPrefixLength` of
- * `src/config/model-resolver.ts` reads a trimmed value as an alias before it matches a concrete selector.
- */
-const ROLE_ALIAS = /^(?:\*(?::\S+)?|@[^\s/@,]+|pi\/[^\s/@,]+)$/;
-/** A concrete candidate that the gate does not check: `:auto`, `:inherit`, or a selector with `*`. */
-const UNSUPPORTED_CANDIDATE = /\*|:(?:auto|inherit)$/;
-/** One concrete candidate of a selector: `<provider>/<rest>`. */
-const SELECTOR_CANDIDATE = /^[^\s/@,]+\/\S+$/;
 const TALK_MODES: readonly string[] = ["talk", "talk-ui"];
 
 function usage(message: string): never {
@@ -1056,70 +1024,6 @@ function pluginInput(snapshot?: {
   return { plugin };
 }
 
-/** The selectors of the shipped config: the ones that the catalog check compares, and the pinned forms it does not. */
-interface SelectorPolicy {
-  readonly qualified: string[];
-  readonly unsupported: string[];
-}
-
-/**
- * The selector policy of the catalog check for the shipped `config.yml`: each value of `modelRoles` and each entry
- * of `retry.fallbackChains`, without `web/` entries, once. Each value is trimmed once and split at commas into
- * trimmed candidates, as the pinned omp does (`normalizeModelPatternList`). The lists must have the pinned shape:
- * `modelRoles` and `retry` maps, `retry.fallbackChains` a map of lists, each value a non-empty string, and each
- * candidate a role alias (`ROLE_ALIAS`) or `<provider>/<rest>`; otherwise the result is the malformed path and its
- * problem. The role aliases are classified first, as the pinned resolver reads them before a concrete selector. A
- * role alias, a comma-separated candidate list, `:auto`, `:inherit`, and a selector with `*` are unsupported; the rest
- * qualify.
- */
-function selectorPolicy(config: Json): SelectorPolicy | { readonly malformed: string } {
-  const malformed = (path: string, problem: string): { readonly malformed: string } => ({
-    malformed: `the shipped config.yml has a malformed ${path}: ${problem}`,
-  });
-  if (!isObject(config)) return malformed("top level", "it is not a map");
-  const values: Array<{ readonly path: string; readonly value: Json }> = [];
-  const roles = config["modelRoles"];
-  if (roles !== undefined) {
-    if (!isObject(roles)) return malformed("modelRoles", "it is not a map");
-    for (const [name, value] of Object.entries(roles))
-      values.push({ path: `modelRoles.${name}`, value });
-  }
-  const retry = config["retry"];
-  if (retry !== undefined) {
-    if (!isObject(retry)) return malformed("retry", "it is not a map");
-    const chains = retry["fallbackChains"];
-    if (chains !== undefined) {
-      if (!isObject(chains)) return malformed("retry.fallbackChains", "it is not a map");
-      for (const [name, chain] of Object.entries(chains)) {
-        if (!Array.isArray(chain))
-          return malformed(`retry.fallbackChains.${name}`, "it is not a list");
-        for (const [index, value] of chain.entries())
-          values.push({ path: `retry.fallbackChains.${name}[${String(index)}]`, value });
-      }
-    }
-  }
-  const qualified = new Set<string>();
-  const unsupported = new Set<string>();
-  for (const { path, value } of values) {
-    const selector = typeof value === "string" ? value.trim() : "";
-    if (selector === "") return malformed(path, "it is not a non-empty string");
-    if (selector.startsWith("web/")) continue;
-    const candidates = selector.split(",").map((candidate) => candidate.trim());
-    const aliases = candidates.filter((candidate) => ROLE_ALIAS.test(candidate));
-    const shapeless = candidates.find(
-      (candidate) => !ROLE_ALIAS.test(candidate) && !SELECTOR_CANDIDATE.test(candidate),
-    );
-    if (shapeless !== undefined)
-      return malformed(path, `${selector} is neither a role alias nor <provider>/<id>`);
-    const unchecked =
-      candidates.length > 1 ||
-      aliases.length > 0 ||
-      candidates.some((candidate) => UNSUPPORTED_CANDIDATE.test(candidate));
-    (unchecked ? unsupported : qualified).add(selector);
-  }
-  return { qualified: [...qualified], unsupported: [...unsupported] };
-}
-
 // ---------- outcomes ----------
 
 interface CheckOutcome {
@@ -1476,220 +1380,7 @@ async function discoveryCheck(): Promise<CheckOutcome> {
   });
 }
 
-// ---------- catalog ----------
-
-interface CatalogRow {
-  readonly provider: string;
-  readonly id: string;
-  readonly thinking: readonly string[] | null;
-}
-
-function decodeCatalog(text: string): CatalogRow[] | undefined {
-  const value = parseJson(text);
-  if (value === undefined || !isObject(value) || !Array.isArray(value["models"])) return undefined;
-  const rows: CatalogRow[] = [];
-  for (const row of value["models"]) {
-    if (!isObject(row) || typeof row["provider"] !== "string" || typeof row["id"] !== "string")
-      return undefined;
-    const thinking = row["thinking"];
-    rows.push({
-      provider: row["provider"],
-      id: row["id"],
-      thinking: Array.isArray(thinking)
-        ? thinking.filter((level): level is string => typeof level === "string")
-        : null,
-    });
-  }
-  return rows;
-}
-
-/** The stderr lines that name `config.yml` or `models.yml`. */
-function configLines(stderr: string): string[] {
-  return stderr
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.includes("config.yml") || line.includes("models.yml"));
-}
-
-/**
- * The catalog check: the selector policy of the shipped snapshot (`selectorPolicy`) before any home, `models --json`
- * in an empty control home, then with the shipped files. Each qualified selector is `exact`, `mismatch`, or
- * `unavailable` by the rows of its provider; each unsupported selector is `unsupported`, which makes the check at
- * best `unavailable`.
- */
-async function catalogCheck(): Promise<CheckOutcome> {
-  const input = shippedInput();
-  if (!("configText" in input)) return input;
-  const policy = selectorPolicy(input.config);
-  if ("malformed" in policy) return invalid(policy.malformed);
-  if (policy.qualified.length + policy.unsupported.length === 0)
-    return invalid(
-      "the shipped config.yml names no model selector in modelRoles or retry.fallbackChains",
-    );
-  let controlRows: CatalogRow[] | undefined;
-  let controlDetails: { exit: ExitStatus; stderr: string } | undefined;
-  // The control is judged inside its home, so a failed removal of the home keeps the failure record of the control.
-  const controlOutcome = await withHome("catalog-control", async (home) => {
-    const control = await home.omp(["models", "--json"]);
-    const stopped = unfinished("the control models --json", control);
-    if (stopped !== undefined) return stopped;
-    controlRows = control.code === 0 ? decodeCatalog(control.stdout) : undefined;
-    if (controlRows === undefined)
-      return invalid(
-        `the control models --json exited ${String(control.code)} without a valid catalog: ${firstLine(control.stderr || control.stdout)}`,
-        { control: failure(control) },
-      );
-    controlDetails = { exit: control.code, stderr: control.stderr };
-    return { result: "pass", counts: {} };
-  });
-  const control = controlDetails;
-  if (controlOutcome.result !== "pass" || controlRows === undefined || control === undefined)
-    return controlOutcome;
-  const known = new Set(configLines(control.stderr));
-  return withHome("catalog-shipped", async (home) => {
-    writeShippedFiles(home, input);
-    const shipped = await home.omp(["models", "--json"]);
-    const stopped = unfinished("the shipped models --json", shipped);
-    if (stopped !== undefined) return stopped;
-    const rows = shipped.code === 0 ? decodeCatalog(shipped.stdout) : undefined;
-    const rejectedLines = configLines(shipped.stderr).filter((line) => !known.has(line));
-    const base = {
-      control: { ...control, valid: true },
-      shipped:
-        rows === undefined ? failure(shipped) : { exit: shipped.code, stderr: shipped.stderr },
-    };
-    if (rows === undefined || rejectedLines.length > 0)
-      return {
-        result: "mismatch",
-        counts: { rejected: 1 },
-        reason: "config-rejected",
-        details: { ...base, reason: "config-rejected", lines: rejectedLines },
-      };
-    const qualified = policy.qualified.map((selector) => {
-      const match = SELECTOR.exec(selector);
-      const [, provider = "", id = "", level] = match ?? [];
-      const providerRows = rows.filter((row) => row.provider === provider);
-      const row = providerRows.find((candidate) => candidate.id === id);
-      const status =
-        providerRows.length === 0
-          ? "unavailable"
-          : row === undefined || (level !== undefined && !(row.thinking ?? []).includes(level))
-            ? "mismatch"
-            : "exact";
-      const reason =
-        status === "unavailable"
-          ? "missing login: the catalog has no row of the provider"
-          : status === "mismatch"
-            ? row === undefined
-              ? "the provider has rows, but not this id"
-              : `the thinking ladder ${JSON.stringify(row.thinking)} lacks ${String(level)}`
-            : "";
-      return { selector, status, reason };
-    });
-    const selectors = [
-      ...qualified,
-      ...policy.unsupported.map((selector) => ({
-        selector,
-        status: "unsupported",
-        reason:
-          "the gate does not qualify a role alias, a candidate list, :auto, :inherit, or a selector with *",
-      })),
-    ];
-    const count = (status: string): number =>
-      selectors.filter((item) => item.status === status).length;
-    const counts = {
-      selectors: selectors.length,
-      exact: count("exact"),
-      mismatch: count("mismatch"),
-      unavailable: count("unavailable"),
-      unsupported: count("unsupported"),
-    };
-    const result: Result =
-      counts.mismatch > 0
-        ? "mismatch"
-        : counts.unavailable > 0 || counts.unsupported > 0
-          ? "unavailable"
-          : "pass";
-    return { result, counts, details: { ...base, selectors } };
-  });
-}
-
-// ---------- approval and smoke ----------
-
-/**
- * Runs the SDK approval check of this checkout (`cli/sdk-check/approval-check.ts`) in a staged copy. A checkout
- * without `cli/sdk-check/bun.lock` is invalid, and an SDK pin other than `--omp-version` is unavailable; neither
- * starts an install. The stage holds only `SDK_STAGE_FILES`, so no registry configuration of the checkout applies,
- * and the Bun processes get only the allowlisted variables and an empty home folder.
- */
-async function approvalCheck(): Promise<CheckOutcome> {
-  if (!existsSync(join(repo, SDK_CHECK_DIR, "bun.lock")))
-    return invalid("cli/sdk-check/bun.lock is missing, so no install ran");
-  let sources: string[];
-  let pinned: Json | undefined;
-  try {
-    sources = SDK_STAGE_FILES.map(checkoutFile);
-    const manifest = parseJson(readFileSync(checkoutFile(SDK_STAGE_FILES[0]!), "utf8"));
-    const devDependencies =
-      manifest !== undefined && isObject(manifest) ? manifest["devDependencies"] : undefined;
-    pinned =
-      devDependencies !== undefined && isObject(devDependencies) ? devDependencies[SDK] : undefined;
-  } catch (error) {
-    return invalid(
-      `the SDK check files cannot be staged: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-  if (typeof pinned !== "string" || !/^\d+\.\d+\.\d+$/.test(pinned))
-    return invalid(`cli/sdk-check/package.json does not pin ${SDK} to one exact x.y.z version`, {
-      pinned: pinned ?? null,
-    });
-  if (pinned !== expectedVersion)
-    return {
-      result: "unavailable",
-      counts: {},
-      reason: `the SDK check pins ${SDK} ${pinned}, not ${expectedVersion}`,
-    };
-  return withHome("approval", async (home) => {
-    const stage = join(home.folder, "checkout");
-    for (const [index, file] of SDK_STAGE_FILES.entries()) {
-      mkdirSync(dirname(join(stage, file)), { recursive: true });
-      copyFileSync(sources[index]!, join(stage, file));
-    }
-    const sdkHome = join(home.folder, "sdk-home");
-    mkdirSync(sdkHome);
-    const env: NodeJS.ProcessEnv = { HOME: sdkHome };
-    for (const [key, value] of Object.entries(process.env)) {
-      if (value !== undefined && (SDK_ENV_ALLOWLIST.includes(key) || key.startsWith("LC_")))
-        env[key] = value;
-    }
-    const cwd = join(stage, SDK_CHECK_DIR);
-    const install = await runProgram("bun", ["install", "--no-env-file", "--frozen-lockfile"], {
-      cwd,
-      env,
-      owner: home.owner,
-    });
-    if (install.code !== 0)
-      return invalid(`bun install of the locked SDK check exited ${String(install.code)}`, {
-        install,
-      });
-    const check = await runProgram("bun", ["--no-env-file", "approval-check.ts"], {
-      cwd,
-      env,
-      owner: home.owner,
-    });
-    const checkStopped = unfinished("approval-check.ts", check);
-    if (checkStopped !== undefined) return checkStopped;
-    const { ok, line } = approvalResult(check.code === 0, check.stdout);
-    const count = APPROVAL_COUNT.exec(line);
-    const details = { exit: check.code, stdout: check.stdout, stderr: check.stderr };
-    if (count === null)
-      return invalid(`the SDK approval check printed no valid count line: ${line}`, details);
-    const counts = { cases: Number(count[1]), differences: Number(count[2]) };
-    if (ok) return { result: "pass", counts, details };
-    if (counts.differences > 0) return { result: "mismatch", counts, reason: line, details };
-    return invalid(`the SDK approval check exited ${String(check.code)}: ${line}`, details);
-  });
-}
+// ---------- smoke ----------
 
 /** The result of one smoke mode in the report. */
 interface SmokeMode {
@@ -2068,8 +1759,6 @@ const RUNNERS: Readonly<Record<(typeof CHECKS)[number], () => Promise<CheckOutco
   config: configCheck,
   rules: rulesCheck,
   discovery: discoveryCheck,
-  catalog: catalogCheck,
-  approval: approvalCheck,
   smoke: smokeCheck,
 };
 

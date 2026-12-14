@@ -1,39 +1,32 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { basename, dirname, join, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-import { which } from "../engine-native/exec";
-import config from "./config.json" with { type: "json" };
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
+import { Effect } from "effect";
+import { SkillFiles } from "../../src/skills/files.ts";
 import {
   extractFrontmatter,
-  findSkillByName,
-  findSkillFiles,
-  frontmatterBlock,
-  frontmatterName,
   type FrontmatterMapping,
   mappingField,
-  parseFrontmatter,
-  skillCandidateDirs,
-  skillsDir,
-} from "./frontmatter";
-import { type HeadingScan, scanHeadings } from "./markdownHeadings";
-import { bodyAfterFrontmatter, metadataUpstream, scoreSkill, splitLines } from "./rubric";
-
-interface ScoreRow {
-  readonly name: string;
-  readonly score: number;
-}
+  readFrontmatter,
+} from "../../src/skills/frontmatter.ts";
+import {
+  type Finding,
+  frontFindings,
+  NESTED_REFERENCES,
+  scoreFolder,
+  type ScoreRow,
+} from "../../src/skills/guard.ts";
+import { metadataUpstream } from "../../src/skills/rubric.ts";
+import config from "./config.json" with { type: "json" };
+import { type MarkdownScan, markdownScans } from "./markdownScan.ts";
+import { findSkillByName, findSkillFiles, skillCandidateDirs, skillsDir } from "./pluginTree.ts";
 
 export interface ScoreResult {
   readonly rows: ReadonlyArray<ScoreRow>;
   readonly failures: ReadonlyArray<string>;
 }
 
-const MAX_NAME_LENGTH = 64;
-const MAX_DESCRIPTION_LENGTH = 1024;
-const MAX_BODY_LINES = 500;
+const MAX_BODY_BYTES = 30_000;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-const NAME_PATTERN = /^[a-z0-9-]+$/;
 const OMP_FRONTMATTER_KEYS = ["name", "description", "disable-model-invocation", "hide", "enabled"];
 const FRONTMATTER_KEYS = [...OMP_FRONTMATTER_KEYS, "metadata"];
 const METADATA_KEYS = ["updated", "upstream"];
@@ -43,105 +36,24 @@ const shown = (repoRoot: string, file: string): string =>
 
 export function checkSkillLayout(repoRoot: string): Array<string> {
   const root = skillsDir(repoRoot);
-  const failures: Array<string> = [];
-  for (const file of findSkillFiles(root)) {
-    const [folder, ...rest] = relative(root, file).split(sep);
-    if (rest.length !== 1) {
-      failures.push(`${shown(repoRoot, file)} is not at skills/<name>/SKILL.md`);
-      continue;
-    }
-    const name = frontmatterName(frontmatterBlock(readFileSync(file, "utf8")) ?? "");
-    if (name !== folder) {
-      failures.push(
-        `${shown(repoRoot, file)} has the name '${String(name)}', not its folder name '${folder}'`,
-      );
-    }
-  }
-  return failures;
+  return findSkillFiles(root)
+    .filter((file) => relative(root, file).split(sep).length !== 2)
+    .map((file) => `${shown(repoRoot, file)} is not at skills/<name>/SKILL.md`);
 }
 
-function hasPlainCommentHazard(frontmatterText: string): boolean {
-  const line =
-    frontmatterText.split(/\r?\n/).find((entry) => entry.startsWith("description:")) ?? "";
-  if (line === "") return false;
-  const raw = line.replace(/^description:\s*/, "");
-  if (raw === "" || /^["'|>]/.test(raw)) return false;
-  return /(^|[ \t])#/.test(raw);
-}
+const kitFails = (finding: Finding, vendored: boolean): boolean =>
+  finding.level === "fail" ||
+  finding.rule === "description-length" ||
+  finding.rule === "duplicate-key" ||
+  (finding.rule === "use-when" && !vendored);
 
-function bodyLineCount(body: string): number {
-  if (body === "") return 0;
-  const trimmed = body.endsWith("\n") ? body.slice(0, -1) : body;
-  return trimmed === "" ? 0 : trimmed.split(/\r?\n/).length;
-}
-
-function commonErrors(
-  file: string,
-  frontmatterText: string,
-  frontmatter: FrontmatterMapping,
-): Array<string> {
-  const errors: Array<string> = [];
-  const { name, description } = frontmatter;
-  if (typeof name !== "string" || name.trim() === "") {
-    errors.push("frontmatter `name` must be a non-empty string");
-  } else {
-    if (!NAME_PATTERN.test(name)) {
-      errors.push(`name ${JSON.stringify(name)} must be lowercase hyphen-case`);
-    }
-    if (name.startsWith("-") || name.endsWith("-") || name.includes("--")) {
-      errors.push(
-        `name ${JSON.stringify(name)} cannot start/end with hyphen or contain consecutive hyphens`,
-      );
-    }
-    if (name.length > MAX_NAME_LENGTH) {
-      errors.push(`name exceeds maximum length of ${MAX_NAME_LENGTH} characters (${name.length})`);
-    }
-    const folder = basename(dirname(file));
-    if (name !== folder) {
-      errors.push(`name ${JSON.stringify(name)} must match directory ${JSON.stringify(folder)}`);
-    }
-  }
-  if (typeof description !== "string" || description.trim() === "") {
-    errors.push("frontmatter `description` must be a non-empty string");
-  } else {
-    if (description.length > MAX_DESCRIPTION_LENGTH) {
-      errors.push(
-        `description exceeds maximum length of ${MAX_DESCRIPTION_LENGTH} characters (${description.length})`,
-      );
-    }
-    if (hasPlainCommentHazard(frontmatterText)) {
-      errors.push(
-        "plain YAML description contains `#`; YAML reads ` #` as the start of a comment, so quote it",
-      );
-    }
-  }
-  return errors;
-}
-
-function structureErrors(file: string, body: string): Array<string> {
-  const errors: Array<string> = [];
-  const lines = bodyLineCount(body);
-  if (lines > MAX_BODY_LINES) {
-    errors.push(`body is ${lines} lines (cap: ${MAX_BODY_LINES}); extract detail into references/`);
-  }
-  const referencesDir = join(dirname(file), "references");
-  if (existsSync(referencesDir) && statSync(referencesDir).isDirectory()) {
-    for (const entry of readdirSync(referencesDir, { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        errors.push(
-          `references/ must stay one level deep; nested directory ${JSON.stringify(entry.name)} is not allowed (agentskills.io: avoid deep reference chains)`,
-        );
-      }
-    }
-  }
-  return errors;
-}
-
-function docksErrors(frontmatter: FrontmatterMapping): Array<string> {
+function docksErrors(frontmatter: FrontmatterMapping, vendored: boolean): Array<string> {
   const errors: Array<string> = [];
   const metadata = mappingField(frontmatter, "metadata");
-  const upstream = mappingField(metadata ?? {}, "upstream") !== undefined;
-  const description = frontmatter["description"];
+  const name = frontmatter["name"];
+  if (typeof name !== "string" || name.trim() === "") {
+    errors.push("frontmatter `name` must be set to the folder name");
+  }
   for (const key of Object.keys(frontmatter)) {
     if (FRONTMATTER_KEYS.includes(key)) continue;
     errors.push(
@@ -154,12 +66,7 @@ function docksErrors(frontmatter: FrontmatterMapping): Array<string> {
       `metadata key \`${key}\` is not allowed; the allowed metadata keys are ${METADATA_KEYS.join(", ")}`,
     );
   }
-  if (!upstream && typeof description === "string" && !/^use when/i.test(description)) {
-    errors.push(
-      "description must start with `Use when` unless the skill has a `metadata.upstream` block",
-    );
-  }
-  if (!upstream) {
+  if (!vendored) {
     const updated = metadata?.["updated"];
     if (typeof updated !== "string" || !DATE_PATTERN.test(updated)) {
       errors.push("metadata.updated must be present in YYYY-MM-DD format");
@@ -168,66 +75,43 @@ function docksErrors(frontmatter: FrontmatterMapping): Array<string> {
   return errors;
 }
 
+function bodyBudgetErrors(body: string): Array<string> {
+  const bytes = Buffer.byteLength(body);
+  return bytes > MAX_BODY_BYTES
+    ? [
+        `body is ${bytes} bytes (cap: ${MAX_BODY_BYTES}, about 7500 tokens); move detail into references/`,
+      ]
+    : [];
+}
+
+function hasNestedReferences(skillDir: string): boolean {
+  const referencesDir = join(skillDir, "references");
+  try {
+    if (!statSync(referencesDir).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  return readdirSync(referencesDir, { withFileTypes: true }).some((entry) => entry.isDirectory());
+}
+
 export function checkSkillFrontmatter(repoRoot: string): Array<string> {
   const root = skillsDir(repoRoot);
   const files = findSkillFiles(root);
   if (files.length === 0) return [`${shown(repoRoot, root)}: no SKILL.md files found`];
   const failures: Array<string> = [];
   for (const file of files) {
-    const extracted = extractFrontmatter(readFileSync(file, "utf8"));
-    const errors: Array<string> = [];
-    if (!extracted.ok) {
-      errors.push(extracted.error);
-    } else {
-      const parsed = parseFrontmatter(extracted.text);
-      if (!parsed.ok) {
-        errors.push(`invalid YAML frontmatter: ${parsed.error}`);
-      } else {
-        errors.push(
-          ...commonErrors(file, extracted.text, parsed.value),
-          ...structureErrors(file, extracted.body),
-          ...docksErrors(parsed.value),
-        );
-      }
-    }
+    const content = readFileSync(file, "utf8");
+    const front = readFrontmatter(content);
+    const vendored = front.ok && metadataUpstream(front.value) !== undefined;
+    const errors = frontFindings(dirname(file), content, Date.now())
+      .filter((finding) => kitFails(finding, vendored))
+      .map((finding) => finding.message);
+    if (front.ok)
+      errors.push(...docksErrors(front.value, vendored), ...bodyBudgetErrors(front.body));
+    if (hasNestedReferences(dirname(file))) errors.push(NESTED_REFERENCES.message);
     for (const error of errors) failures.push(`${shown(repoRoot, file)}: ${error}`);
   }
   return failures;
-}
-
-function isHeadingScan(value: unknown): value is HeadingScan {
-  if (typeof value !== "object" || value === null) return false;
-  const { count, htmlHeadings } = value as { count?: unknown; htmlHeadings?: unknown };
-  return (
-    Number.isInteger(count) &&
-    (count as number) >= 0 &&
-    Array.isArray(htmlHeadings) &&
-    htmlHeadings.every((position) => Number.isInteger(position) && position >= 1)
-  );
-}
-
-function headingScans(texts: ReadonlyArray<string>, title: string): Array<HeadingScan> {
-  if (process.versions["bun"] !== undefined) return scanHeadings(texts, title);
-  const bun = which("bun");
-  if (bun === "") throw new Error("the bun executable is not on PATH");
-  const script = fileURLToPath(new URL("./markdownHeadings.ts", import.meta.url));
-  const child = spawnSync(bun, [script], {
-    input: JSON.stringify({ texts, title }),
-    encoding: "utf8",
-  });
-  if (child.error !== undefined) throw child.error;
-  if (child.status !== 0) {
-    throw new Error(
-      `${bun} ${script} ended with ${String(child.status ?? child.signal)}: ${child.stderr.trim()}`,
-    );
-  }
-  const scans: unknown = JSON.parse(child.stdout);
-  if (!Array.isArray(scans) || scans.length !== texts.length || !scans.every(isHeadingScan)) {
-    throw new Error(
-      `${bun} ${script} did not write one valid heading scan per text: ${child.stdout}`,
-    );
-  }
-  return scans;
 }
 
 function markdownBody(text: string): string {
@@ -266,9 +150,9 @@ export function checkReportSection(
       );
     }
   }
-  let scans: Array<HeadingScan>;
+  let scans: Array<MarkdownScan>;
   try {
-    scans = headingScans(
+    scans = markdownScans(
       ended.flatMap(({ text, before }) => [text, before]),
       heading.slice("## ".length),
     );
@@ -324,7 +208,8 @@ export function checkTransformGuard(
       );
       continue;
     }
-    const body = bodyAfterFrontmatter(splitLines(readFileSync(file, "utf8"))).join("\n");
+    const extracted = extractFrontmatter(readFileSync(file, "utf8"));
+    const body = extracted.ok ? extracted.body : "";
     let missing = "";
     if (!PRESERVATION_PATTERN.test(body)) missing += "preservation <constraint>; ";
     if (!VERIFY_HEADING_PATTERN.test(body)) missing += "## Verification block; ";
@@ -393,16 +278,24 @@ export function scoreSkills(
   floor: number = config.floors.skills,
   nowMillis: number = Date.now(),
 ): ScoreResult {
-  const candidates = skillCandidateDirs(skillsDir(repoRoot));
+  const root = skillsDir(repoRoot);
   const rows: Array<ScoreRow> = [];
-  const exempt = new Set<string>();
-  for (const { name, file } of candidates) {
-    if (!existsSync(file)) continue;
-
-    const content = readFileSync(file).toString("utf8");
-    rows.push({ name, score: scoreSkill(content, nowMillis) });
-    if (metadataUpstream(content) !== undefined) exempt.add(name);
-  }
+  Effect.runSync(
+    scoreFolder(root, nowMillis, (row) =>
+      Effect.sync(() => {
+        rows.push(row);
+      }),
+    ).pipe(Effect.provide(SkillFiles.layer)),
+  );
+  const candidates = skillCandidateDirs(root);
+  const exempt = new Set(
+    rows
+      .filter(({ name }) => {
+        const front = readFrontmatter(readFileSync(join(root, name, "SKILL.md"), "utf8"));
+        return front.ok && metadataUpstream(front.value) !== undefined;
+      })
+      .map(({ name }) => name),
+  );
   const failures = scoreFloorFailures({
     kind: "skill",
     rows,

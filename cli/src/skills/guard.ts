@@ -1,305 +1,212 @@
 import { basename, join } from "node:path";
 
 import { Effect } from "effect";
+import { type Document, isAlias, isMap, isScalar } from "yaml";
 
 import { SkillFiles } from "./files";
 import {
+  extractFrontmatter,
+  fieldNode,
+  type FrontmatterMapping,
+  parseFrontmatter,
+} from "./frontmatter";
+import {
   ageDays,
-  bodyAfterFrontmatter,
+  bodyLines,
   dateSeconds,
   FRESH_DAYS,
+  LISTING_DESCRIPTION_LENGTH,
+  MAX_TARGET_BODY_LINES,
   metadataUpdated,
   metadataUpstream,
+  MIN_TARGET_BODY_LINES,
+  scoreSkill,
   slopCount,
+  splitLines,
+  textField,
 } from "./rubric";
 
 const MAX_NAME_LENGTH = 64;
 const MAX_DESCRIPTION_LENGTH = 1024;
-const LISTING_DESCRIPTION_LENGTH = 500;
 const MAX_BODY_LINES = 500;
-const MIN_TARGET_BODY_LINES = 80;
-const MAX_TARGET_BODY_LINES = 310;
+
+type Rule =
+  | "frontmatter"
+  | "duplicate-key"
+  | "name"
+  | "description"
+  | "description-length"
+  | "use-when"
+  | "updated"
+  | "body-length"
+  | "references"
+  | "slop";
 
 export interface Finding {
   readonly level: "fail" | "warn";
+  readonly rule: Rule;
   readonly message: string;
 }
 
-const fail = (message: string): Finding => ({ level: "fail", message });
-const warn = (message: string): Finding => ({ level: "warn", message });
+const fail = (rule: Rule, message: string): Finding => ({ level: "fail", rule, message });
+const warn = (rule: Rule, message: string): Finding => ({ level: "warn", rule, message });
 
-const indentOf = (line: string): number => /^ */.exec(line)?.[0].length ?? 0;
-
-const DOUBLE_QUOTE_ESCAPES: Readonly<Record<string, string>> = {
-  "0": "\0",
-  a: "\x07",
-  b: "\b",
-  t: "\t",
-  "\t": "\t",
-  n: "\n",
-  v: "\v",
-  f: "\f",
-  r: "\r",
-  e: "\x1b",
-  " ": " ",
-  '"': '"',
-  "/": "/",
-  "\\": "\\",
-  N: "\x85",
-  _: "\xa0",
-  L: "\u2028",
-  P: "\u2029",
-};
-
-const endsEscaped = (text: string): boolean => /(^|[^\\])(\\\\)*\\$/.test(text);
-
-function unescapeDouble(text: string): string {
-  return text.replace(
-    /\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)/g,
-    (match, escape: string) => {
-      if (escape.length === 1) return DOUBLE_QUOTE_ESCAPES[escape] ?? match;
-      const codePoint = Number.parseInt(escape.slice(1), 16);
-      return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
-    },
-  );
-}
-
-function frontmatterLines(lines: ReadonlyArray<string>): ReadonlyArray<string> {
-  const start = lines[0] === "---" ? 1 : 0;
-  const end = lines.indexOf("---", start);
-  return lines.slice(start, end === -1 ? undefined : end);
-}
-
-function blockScalar(
-  folded: boolean,
-  indicator: string | undefined,
-  chomp: string | undefined,
-  rest: ReadonlyArray<string>,
-): string {
-  const first = rest.find((line) => line.trim() !== "");
-  const indent = indicator ? Number(indicator) : first === undefined ? 0 : indentOf(first);
-  const body: Array<string> = [];
-  for (const line of rest) {
-    if (line.trim() === "") body.push("");
-    else if (indent > 0 && indentOf(line) >= indent) body.push(line.slice(indent));
-    else break;
-  }
-  let end = body.length;
-  while (end > 0 && body[end - 1] === "") end -= 1;
-  const trailing = body.length - end;
-  let text = "";
-  let previous: string | null = null;
-  let empties = 0;
-  for (const line of body.slice(0, end)) {
-    if (line === "") {
-      empties += 1;
-      continue;
-    }
-    if (previous === null) text = "\n".repeat(empties) + line;
-    else if (!folded || /^[ \t]/.test(previous) || /^[ \t]/.test(line)) {
-      text += "\n".repeat(empties + 1) + line;
-    } else text += (empties === 0 ? " " : "\n".repeat(empties)) + line;
-    previous = line;
-    empties = 0;
-  }
-  if (previous === null) return chomp === "+" ? "\n".repeat(trailing) : "";
-  if (chomp === "-") return text;
-  return chomp === "+" ? `${text}\n${"\n".repeat(trailing)}` : `${text}\n`;
-}
-
-interface QuotedPart {
-  readonly text: string;
-  readonly joined: boolean;
-}
-
-function quotedScalar(head: string, rest: ReadonlyArray<string>): string {
-  const quote = head[0];
-  const raw: Array<string> = [];
-  for (const [index, line] of [head.slice(1), ...rest].entries()) {
-    if (index > 0 && line.trim() !== "" && indentOf(line) === 0) break;
-    let close = -1;
-    for (let column = 0; column < line.length && close === -1; column += 1) {
-      if (quote === '"' && line[column] === "\\") column += 1;
-      else if (line[column] === quote && quote === "'" && line[column + 1] === "'") column += 1;
-      else if (line[column] === quote) close = column;
-    }
-    raw.push(close === -1 ? line : line.slice(0, close));
-    if (close !== -1) break;
-  }
-  const decode =
-    quote === '"' ? unescapeDouble : (text: string): string => text.replaceAll("''", "'");
-  const parts = raw.map((line, index): QuotedPart => {
-    let text = index === 0 ? line : line.replace(/^[ \t]+/, "");
-    if (index === raw.length - 1) return { text, joined: false };
-    if (quote === '"' && endsEscaped(text)) return { text: text.slice(0, -1), joined: true };
-    const trimmed = text.replace(/[ \t]+$/, "");
-    text = quote === '"' && endsEscaped(trimmed) ? text.slice(0, trimmed.length + 1) : trimmed;
-    return { text, joined: false };
-  });
-  const [first, ...later] = parts;
-  if (first === undefined) return "";
-  let value = decode(first.text);
-  let previous = first;
-  let empties = 0;
-  for (const [offset, part] of later.entries()) {
-    if (part.text === "" && offset + 1 < later.length) {
-      empties += 1;
-      continue;
-    }
-    value += (previous.joined || empties > 0 ? "" : " ") + "\n".repeat(empties) + decode(part.text);
-    previous = part;
-    empties = 0;
-  }
-  return value;
-}
-
-interface Description {
-  readonly value: string;
-
-  readonly comment: boolean;
-
-  readonly node: boolean;
-}
-
-function plainScalar(head: string, rest: ReadonlyArray<string>): Omit<Description, "node"> {
-  const texts: Array<string> = [];
-  let comment = false;
-  for (const [index, line] of [head, ...rest].entries()) {
-    if (index > 0 && line.trim() !== "" && indentOf(line) === 0) break;
-    const hash = /(^|[ \t])#/.exec(line);
-    texts.push((hash ? line.slice(0, hash.index) : line).trim());
-    if (hash) {
-      comment = true;
-      break;
-    }
-  }
-  let value = "";
-  let empties = 0;
-  for (const text of texts) {
-    if (text === "") {
-      empties += 1;
-      continue;
-    }
-    value += value === "" ? text : (empties === 0 ? " " : "\n".repeat(empties)) + text;
-    empties = 0;
-  }
-  return { value, comment };
-}
-
-function readDescription(lines: ReadonlyArray<string>): Description {
-  const frontmatter = frontmatterLines(lines);
-  const at = frontmatter.findIndex((line) => line.startsWith("description:"));
-  const line = frontmatter[at];
-  if (line === undefined) return { value: "", comment: false, node: false };
-  const head = line.slice("description:".length).trim();
-  const rest = frontmatter.slice(at + 1);
-  const block = /^([|>])(?:([1-9])([+-])?|([+-])([1-9])?)?(?:[ \t]+#.*)?$/.exec(head);
-  if (block) {
-    const value = blockScalar(block[1] === ">", block[2] || block[5], block[3] || block[4], rest);
-    return { value, comment: false, node: false };
-  }
-  if (head.startsWith('"') || head.startsWith("'")) {
-    return { value: quotedScalar(head, rest), comment: false, node: false };
-  }
-  const plain = plainScalar(head, rest);
-  return { ...plain, node: /^[*&!]/.test(plain.value) };
-}
-
-export function frontFindings(
-  dir: string,
-  content: string,
-  lines: ReadonlyArray<string>,
-  nowMillis: number,
-): Array<Finding> {
+function nameFindings(folder: string, front: FrontmatterMapping): Array<Finding> {
+  const field = front["name"];
+  const name = field === undefined || field === null || field === "" ? folder : String(field);
   const findings: Array<Finding> = [];
-  if (lines[0] !== "---")
-    findings.push(fail("SKILL.md must start with YAML frontmatter fence ---"));
-  else if (!lines.slice(1).some((line) => line === "---")) {
-    findings.push(fail("frontmatter fence is not closed"));
-  }
-
-  const folder = basename(dir);
-  const name =
-    (lines.find((line) => line.startsWith("name:")) ?? "")
-      .replace(/^name:\s*/, "")
-      .replace(/^["']|["']$/g, "") || folder;
-  const nameLength = [...name].length;
   if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) {
-    findings.push(fail(`name '${name}' must be lowercase hyphen-case`));
+    findings.push(fail("name", `name '${name}' must be lowercase hyphen-case`));
   }
-  if (nameLength > MAX_NAME_LENGTH) findings.push(fail(`name exceeds 64 chars (${nameLength})`));
-  if (name !== folder) findings.push(fail(`name '${name}' must match directory '${folder}'`));
+  const length = [...name].length;
+  if (length > MAX_NAME_LENGTH) findings.push(fail("name", `name exceeds 64 chars (${length})`));
+  if (name !== folder) {
+    findings.push(fail("name", `name '${name}' must match directory '${folder}'`));
+  }
+  return findings;
+}
 
-  const description = readDescription(lines);
-  const vendored = metadataUpstream(content) !== undefined;
-  if (description.node) {
-    findings.push(
+const hasMergeKey = (document: Document.Parsed): boolean =>
+  isMap(document.contents) &&
+  document.contents.items.some((item) => isScalar(item.key) && item.key.value === "<<");
+
+function descriptionFindings(
+  front: FrontmatterMapping,
+  document: Document.Parsed,
+  vendored: boolean,
+): Array<Finding> {
+  const node = fieldNode(document, "description");
+  if (
+    hasMergeKey(document) ||
+    isAlias(node) ||
+    (isScalar(node) && (node.anchor !== undefined || node.tag !== undefined))
+  ) {
+    return [
       fail(
+        "description",
         "description must be a plain, quoted, or block scalar string (no YAML alias, anchor, or tag)",
       ),
-    );
-  } else if (description.value === "") findings.push(fail("description must be non-empty"));
-  else {
-    const length = [...description.value].length;
-    if (length > MAX_DESCRIPTION_LENGTH) {
-      findings.push(fail(`description exceeds 1024 chars (${length})`));
-    }
-    if (description.comment) {
-      findings.push(
-        fail(
-          "unquoted description contains '#' — quote it (YAML reads ' #' as the start of a comment)",
-        ),
-      );
-    }
-    if (length > LISTING_DESCRIPTION_LENGTH) {
-      findings.push(
-        warn(`description is ${length} chars (>500 crowds the aggregate listing budget)`),
-      );
-    }
-    if (vendored) {
-      if (!/use when/i.test(description.value)) {
-        findings.push(warn("description should contain 'Use when'"));
-      }
-    } else if (!/^use when/i.test(description.value)) {
-      findings.push(warn("description should start with 'Use when'"));
-    }
+    ];
   }
-  const updated = metadataUpdated(lines);
-  if (updated === "") {
-    if (!vendored) findings.push(warn("metadata.updated missing (YYYY-MM-DD)"));
-  } else {
-    const seconds = dateSeconds(updated);
-    if (seconds > 0) {
-      const age = ageDays(Math.floor(nowMillis / 1000), seconds);
-      if (age > FRESH_DAYS)
-        findings.push(warn(`metadata.updated is ${age}d old (>180d reads stale)`));
-    }
+  const field = front["description"];
+  if (field !== undefined && field !== null && typeof field !== "string") {
+    const kind = Array.isArray(field)
+      ? "list"
+      : typeof field === "object"
+        ? "mapping"
+        : typeof field;
+    return [
+      fail(
+        "description",
+        `description must be a YAML string; omp reads a ${kind} as no description — quote it`,
+      ),
+    ];
   }
-
-  const bodyLines = bodyAfterFrontmatter(lines).length;
-  if (bodyLines > MAX_BODY_LINES) {
+  const description = textField(front, "description");
+  if (description.trim() === "") return [fail("description", "description must be non-empty")];
+  const findings: Array<Finding> = [];
+  const length = [...description].length;
+  if (length > MAX_DESCRIPTION_LENGTH) {
+    findings.push(fail("description-length", `description exceeds 1024 chars (${length})`));
+  }
+  if (isScalar(node) && node.type === "PLAIN" && node.comment !== undefined) {
     findings.push(
-      fail(`body is ${bodyLines} lines (hard cap 500) — extract detail into references/`),
+      fail(
+        "description",
+        "unquoted description contains '#' — quote it (YAML reads ' #' as the start of a comment)",
+      ),
     );
   }
-  if (bodyLines < MIN_TARGET_BODY_LINES || bodyLines > MAX_TARGET_BODY_LINES) {
+  if (length > LISTING_DESCRIPTION_LENGTH) {
     findings.push(
       warn(
-        `body is ${bodyLines} lines, outside the 80-310 target (agentskills.io: keep the body under 5000 tokens and 500 lines)`,
+        "description-length",
+        `description is ${length} chars (>500 crowds the aggregate listing budget)`,
+      ),
+    );
+  }
+  if (vendored) {
+    if (!/use when/i.test(description)) {
+      findings.push(warn("use-when", "description should contain 'Use when'"));
+    }
+  } else if (!/^use when/i.test(description)) {
+    findings.push(warn("use-when", "description should start with 'Use when'"));
+  }
+  return findings;
+}
+
+function updatedFindings(
+  front: FrontmatterMapping,
+  vendored: boolean,
+  nowMillis: number,
+): Array<Finding> {
+  const updated = metadataUpdated(front);
+  if (updated === "") {
+    return vendored ? [] : [warn("updated", "metadata.updated missing (YYYY-MM-DD)")];
+  }
+  const seconds = dateSeconds(updated);
+  if (seconds === 0) return [];
+  const age = ageDays(Math.floor(nowMillis / 1000), seconds);
+  return age > FRESH_DAYS
+    ? [warn("updated", `metadata.updated is ${age}d old (>180d reads stale)`)]
+    : [];
+}
+
+function bodyFindings(lines: number): Array<Finding> {
+  const findings: Array<Finding> = [];
+  if (lines > MAX_BODY_LINES) {
+    findings.push(
+      fail(
+        "body-length",
+        `body is ${lines} lines (hard cap 500) — extract detail into references/`,
+      ),
+    );
+  }
+  if (lines < MIN_TARGET_BODY_LINES || lines > MAX_TARGET_BODY_LINES) {
+    findings.push(
+      warn(
+        "body-length",
+        `body is ${lines} lines, outside the 80-310 target (agentskills.io: keep the body under 5000 tokens and 500 lines)`,
       ),
     );
   }
   return findings;
 }
 
+export function frontFindings(dir: string, content: string, nowMillis: number): Array<Finding> {
+  const extracted = extractFrontmatter(content);
+  if (!extracted.ok) return [fail("frontmatter", extracted.error), ...bodyFindings(0)];
+  const findings: Array<Finding> = [];
+  const parsed = parseFrontmatter(extracted.text);
+  if (parsed.ok) {
+    const vendored = metadataUpstream(parsed.value) !== undefined;
+    findings.push(
+      ...parsed.duplicateKeys.map((duplicate) =>
+        warn(
+          "duplicate-key",
+          `frontmatter repeats a key (${duplicate}); omp reads only the last value`,
+        ),
+      ),
+      ...nameFindings(basename(dir), parsed.value),
+      ...descriptionFindings(parsed.value, parsed.document, vendored),
+      ...updatedFindings(parsed.value, vendored, nowMillis),
+    );
+  } else {
+    findings.push(fail("frontmatter", `invalid YAML frontmatter: ${parsed.error}`));
+  }
+  findings.push(...bodyFindings(bodyLines(extracted.body).length));
+  return findings;
+}
+
 export const NESTED_REFERENCES: Finding = fail(
+  "references",
   "references/ must stay one level deep (agentskills.io: avoid deep reference chains)",
 );
 
-export function slopFindings(lines: ReadonlyArray<string>): Array<Finding> {
-  const slop = slopCount(lines);
+export function slopFindings(content: string): Array<Finding> {
+  const slop = slopCount(splitLines(content));
   return slop > 0
-    ? [warn(`${slop} slop word(s) in prose (comprehensive/robust/elegant/seamless)`)]
+    ? [warn("slop", `${slop} slop word(s) in prose (comprehensive/robust/elegant/seamless)`)]
     : [];
 }
 
@@ -321,4 +228,24 @@ export const walkSkillFiles = Effect.fn("skills.walkSkillFiles")(function* (root
   });
   yield* walk(root);
   return out.sort();
+});
+
+export interface ScoreRow {
+  readonly name: string;
+  readonly score: number;
+}
+
+export const scoreFolder = Effect.fn("skills.scoreFolder")(function* (
+  root: string,
+  nowMillis: number,
+  onRow: (row: ScoreRow) => Effect.Effect<void>,
+) {
+  const files = yield* SkillFiles;
+  for (const name of (yield* files.readFolder(root)).map((entry) => entry.name).sort()) {
+    const folder = join(root, name);
+    if (!(yield* files.isDirectory(folder))) continue;
+    const file = join(folder, "SKILL.md");
+    if (!(yield* files.exists(file))) continue;
+    yield* onRow({ name, score: scoreSkill(yield* files.readFile(file), nowMillis) });
+  }
 });

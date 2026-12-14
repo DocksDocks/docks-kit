@@ -96,17 +96,12 @@ the chained command of the Pin bump section of `.agents/skills/verify/SKILL.md`.
 That command runs the binary only after the checksum of that exact asset
 matched.
 
-Then read the model selectors from the bundled SDK catalog. Install
-`cli/sdk-check` at the incoming release, and resolve `@oh-my-pi/pi-catalog`
-from the installed `@oh-my-pi/pi-coding-agent`. Check that its version is the
-incoming release. Check that the model of each non-web selector of
-`modelRoles` and `retry.fallbackChains` is a row of its `getBundledModel`.
-When the selector names an effort, check that the `getSupportedEfforts` of
-the row holds that effort. This check needs no login and runs no second omp
-release against a live home, which would rewrite the databases of that home.
+Then raise `cli/sdk-check` to the incoming release and run `bun run check:sdk`.
+Its catalog step finds the model and the effort of each non-web selector of
+`modelRoles` and `retry.fallbackChains` in the bundled catalog of that release.
 
 Then
-`bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z> --checks config,rules,discovery,smoke`
+`bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <x.y.z>`
 (topic `toolchain`) checks the binary itself.
 
 ## OpenAI fast mode (`docks-kit --fast` and `--ultrafast`)

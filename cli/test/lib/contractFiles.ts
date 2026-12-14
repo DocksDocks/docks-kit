@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import config from "../../src/skills/config.json" with { type: "json" };
+import config from "../../scripts/pluginContent/config.json" with { type: "json" };
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..");
 const FILE_CELL = /^`([^`]+\.md)`$/;

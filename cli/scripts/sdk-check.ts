@@ -15,6 +15,8 @@
  *    hygiene tool, and the output must equal `cli/sdk-check/hygiene-tools.json`.
  * 6. `cli/sdk-check/approval-check.ts` evaluates each bash approval case of
  *    `cli/sdk-check/approval-cases.ts` with the SDK and finds no difference from its expectation.
+ * 7. `cli/sdk-check/catalog-check.ts` finds each model of the shipped `modelRoles` and
+ *    `retry.fallbackChains`, and its effort, in the bundled catalog of the SDK release.
  *
  * The script prints one line for each result and exits 1 when a result fails.
  */
@@ -78,14 +80,13 @@ function canonical(text: string): { json: string; names: ReadonlyArray<string> }
   return { json: JSON.stringify(value), names };
 }
 
-/**
- * The result of the approval check from its exit status `exitOk` and its standard output `stdout`:
- * the last output line, and whether the check passed. A pass needs exit 0 and a last line
- * `approval: <n> cases, 0 differences` with `n` above 0. A crash before the count leaves no line.
- */
-export function approvalResult(exitOk: boolean, stdout: string): { ok: boolean; line: string } {
-  const line = stdout.trim().split("\n").at(-1) || "approval: the check printed no count";
-  const summary = /^approval: (\d+) cases, 0 differences$/u.exec(line);
+export function countResult(
+  name: "approval" | "catalog",
+  exitOk: boolean,
+  stdout: string,
+): { ok: boolean; line: string } {
+  const line = stdout.trim().split("\n").at(-1) || `${name}: the check printed no count`;
+  const summary = new RegExp(`^${name}: (\\d+) cases, 0 differences$`, "u").exec(line);
   return { ok: exitOk && summary !== null && Number(summary[1]) > 0, line };
 }
 
@@ -151,11 +152,15 @@ export function sdkCheck(checkout: string): boolean {
   }
   report(schemasOk, schemaLine, schemaOutput);
 
-  const approval = bun([join(checkPackage, "approval-check.ts")]);
-  const approvalSummary = approvalResult(approval.ok, approval.stdout);
-  const approvalOk = report(approvalSummary.ok, approvalSummary.line, approval.output);
+  const countCheck = (name: "approval" | "catalog"): boolean => {
+    const run = bun([join(checkPackage, `${name}-check.ts`)]);
+    const summary = countResult(name, run.ok, run.stdout);
+    return report(summary.ok, summary.line, run.output);
+  };
+  const approvalOk = countCheck("approval");
+  const catalogOk = countCheck("catalog");
 
-  return pinsOk && typesOk && schemasOk && approvalOk;
+  return pinsOk && typesOk && schemasOk && approvalOk && catalogOk;
 }
 
 if (import.meta.main && !sdkCheck(resolve(import.meta.dirname, "../.."))) process.exit(1);

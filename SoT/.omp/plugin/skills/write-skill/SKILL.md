@@ -9,14 +9,14 @@ metadata:
 
 The description is the only thing your agent sees when deciding which skill to load. Get it wrong and the skill never fires. Get it right and the body content barely matters.
 
-This skill encodes the docks authoring conventions: the rubric of `docks-kit skill score`, the structural checks that `bun run check` runs in the docks-kit repository (`cli/src/skills/` and `cli/scripts/pluginContent/`), the body size budget, the `<constraint>` block, and the `references/` split rule.
+This skill encodes the docks authoring conventions: the rubric of `docks-kit skill score`, the structural checks that `bun run check` runs in the docks-kit repository (`cli/scripts/pluginContent/`), the body size budget, the `<constraint>` block, and the `references/` split rule.
 
 <constraint>
-Description-first. The description loads in the skill listing of every session; the body loads only on invocation. Spend disproportionate effort here. CSO rules: (1) it starts with `Use when …`; (2) it stays at or under 500 chars (the guard hard-caps it at 1024); (3) it names the categories of user intent that the skill serves and says what the skill does as well as when, with concrete nouns (commands, file types, error text) where they help, not abstract capability prose; (4) it has no slop words (`comprehensive`, `robust`, `elegant`, `seamless`). Do not grow a keyword list one missed query at a time: each added token fixes one query and widens the match surface for every near-miss. When a query misses, name the intent category it belongs to, then re-run the whole trigger check (see "Behavioral checks"). The description is done when the trigger check passes and `docks-kit skill score --per-file <skills-root> | grep <name>` gives its points.
+Description-first. The description loads in the skill listing of every session; the body loads only on invocation. Spend disproportionate effort here. CSO rules: (1) it starts with `Use when …`; (2) it stays at or under 500 chars (the guard warns above 500 and fails above 1024; the kit check fails a kit skill above 500); (3) it names the categories of user intent that the skill serves and says what the skill does as well as when, with concrete nouns (commands, file types, error text) where they help, not abstract capability prose; (4) it has no slop words (`comprehensive`, `robust`, `elegant`, `seamless`). Do not grow a keyword list one missed query at a time: each added token fixes one query and widens the match surface for every near-miss. When a query misses, name the intent category it belongs to, then re-run the whole trigger check (see "Behavioral checks"). The description is done when the trigger check passes and `docks-kit skill score --per-file <skills-root> | grep <name>` gives its points.
 </constraint>
 
 <constraint>
-Body sweet spot: 80–310 lines. The agentskills.io specification asks for a body under 5000 tokens, which is about 310 lines, and every line past that costs context on each activation. When the body crosses ~310 lines, move detail into `references/<topic>.md` files (30–150 lines each) and leave a one-line pointer in the body. Pattern: see `react-component-patterns/SKILL.md` and its `references/` folder.
+Body sweet spot: 80–310 lines; every line past that costs context on each activation. The guard fails a body over 500 lines. In the docks-kit repository, the kit check also fails a body over 30,000 bytes, so long lines do not evade the line rule. When the body crosses ~310 lines, move detail into `references/<topic>.md` files and leave a one-line pointer in the body. Pattern: see `react-component-patterns/SKILL.md` and its `references/` folder.
 </constraint>
 
 <constraint>
@@ -53,7 +53,7 @@ metadata:
 
 ## Score
 
-`docks-kit skill score --per-file <skills-root>` prints the score of each skill out of 16; `scoreSkill` in `cli/src/skills/rubric.ts` of the docks-kit repository owns the criteria. CI fails any skill below `floors.skills` in `cli/src/skills/config.json` (verify: `node -p "require('./cli/src/skills/config.json').floors.skills"`). Aim for 14+ on new skills.
+`docks-kit skill score --per-file <skills-root>` prints the score of each skill out of 16; `scoreSkill` in `cli/src/skills/rubric.ts` of the docks-kit repository owns the criteria. CI fails any skill below `floors.skills` in `cli/scripts/pluginContent/config.json` (verify: `node -p "require('./cli/scripts/pluginContent/config.json').floors.skills"`). Aim for 14+ on new skills.
 
 ## The authoring loop
 
@@ -126,7 +126,7 @@ If a near-miss has no clean route, the new skill's `Not for…` clause (or the s
 | Multiple languages share the same principle but need per-language code | One body section explaining the principle, language-specific BAD/GOOD in `references/<lang>-<topic>.md`. Pattern: `solid/references/typescript-solid.md`, `…/rust-solid.md`. |
 | A scenario applies but is the exception, not the rule | `references/` keeps it out of the per-session-loaded body. |
 
-Reference file sweet spot: 30–150 lines. Past 150, split again. Give a long reference a `## Contents` list at the top: an agent can read only a range of a long file, and the list keeps the full scope visible.
+Give a reference over 100 lines a `## Contents` list at the top: an agent can read only a range of a long file, and the list keeps the full scope visible.
 
 ### `scripts/` and `assets/` — the other two bundles
 
@@ -190,7 +190,7 @@ A failed row is a defect in the skill, not in one output: fix the template or th
 
 ## Transforming skills (split / migrate / rewrite existing content)
 
-A skill that MOVES, SPLITS, or REWRITES existing files can drop content with no error. Before authoring one, read [`references/data-preservation.md`](references/data-preservation.md): inventory → per-section approval table → two-phase write → read-back verification. Two non-negotiables, copied **inline** into the skill (never cross-linked): a preservation `<constraint>` near the top (the agent reads it before any step) and a `## Verification` block doing per-section presence + a net-shrink tripwire — NOT a byte-percentage floor, which is backwards for a split. In the docks-kit repository, add the new skill to `transformingSkills` in `cli/src/skills/config.json`; the transform check of `bun run check` then enforces both.
+A skill that MOVES, SPLITS, or REWRITES existing files can drop content with no error. Before authoring one, read [`references/data-preservation.md`](references/data-preservation.md): inventory → per-section approval table → two-phase write → read-back verification. Two non-negotiables, copied **inline** into the skill (never cross-linked): a preservation `<constraint>` near the top (the agent reads it before any step) and a `## Verification` block doing per-section presence + a net-shrink tripwire — NOT a byte-percentage floor, which is backwards for a split. In the docks-kit repository, add the new skill to `transformingSkills` in `cli/scripts/pluginContent/config.json`; the transform check of `bun run check` then enforces both.
 
 ## When this skill does NOT apply
 

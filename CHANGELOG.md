@@ -16,6 +16,24 @@
   operand. Before, they ignored it and printed their report.
 - `docks-kit skill guard` prints `score: N/16 (docks rubric; aim 14+)`. The line no longer points to a `scoring.json`
   file, which does not exist.
+- `docks-kit skill guard` and `docks-kit skill score` read the frontmatter with a YAML parser. A block-scalar
+  (`>-`, `|`) or multi-line description now gets the rubric points of its full text: a short block description
+  scores 2 points more, and a multi-line description over 500 characters can score fewer points. A frontmatter that is
+  not valid YAML, such as a plain value with `: ` in it or a tab indentation, now fails the guard with
+  `invalid YAML frontmatter: <reason>`; quote the value. A key given twice now warns: omp reads only its last value.
+  A description that YAML reads as no text (`null`, `~`, only spaces) fails as empty, and one that YAML reads as a
+  boolean, number, mapping, or list fails with `description must be a YAML string`: omp reads it as no description.
+  A YAML merge key (`<<`) fails by the alias, anchor, or tag rule. A SKILL.md with CRLF line ends now passes the fence
+  check, and its body lines count. The fence failures read `the file must start with the YAML frontmatter fence ---`
+  and `the frontmatter fence is not closed`.
+- The kit skill check fails a kit skill whose description is over 500 characters or whose body is over 30,000 bytes,
+  and it reads each link of each Markdown file of the kit plugin with Bun's Markdown parser: a target outside the
+  plugin folder and a relative raw HTML link fail. `write-skill` states these limits and no
+  longer gives a 150-line limit for a reference file. The descriptions of `design-tokenization`, `skill-maintenance`,
+  `solid`, `type-safety-discipline`, and `zoom-out` are shorter.
+- `bun run check:sdk` also checks that the model and the effort of each `modelRoles` and `retry.fallbackChains`
+  selector are in the bundled catalog of the pinned omp SDK. `omp-qualify.ts` no longer has the `catalog` and
+  `approval` checks: its default run is the pin-bump pass.
 - The `docks-kit` npm package holds only the bundle `cli/dist/docks-kit.js`, `README.md`, `LICENSE`, and
   `THIRD_PARTY_NOTICES.md`. It no longer ships the TypeScript source, the `cli/docs` files, the checkout launchers, or
   `AGENTS.md`, and it declares no dependency: `bun add -g docks-kit` installs one package. The bundle already holds

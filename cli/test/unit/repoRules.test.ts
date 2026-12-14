@@ -893,21 +893,30 @@ describe("tests", () => {
 });
 
 describe("vendored text", () => {
-  it("keeps the vendored unslop skill byte for byte", () => {
-    const hashes = Object.fromEntries(
-      ["SKILL.md", "LICENSE"].map((name) => [
-        name,
-        createHash("sha256")
-          .update(readFileSync(join(REPO, ".agents", "skills", "unslop", name)))
-          .digest("hex"),
-      ]),
+  const UNSLOP = join(".agents", "skills", "unslop");
+  const REFRESH =
+    "never edit .agents/skills/unslop: a maintainer refreshes it with `npx skills@1.7.0 add cursor/plugins -s unslop -y -a universal`";
+
+  it("keeps the vendored unslop skill as skills-lock.json records it", () => {
+    const lock = JSON.parse(read("skills-lock.json")) as {
+      skills: { unslop: { computedHash: string } };
+    };
+    const folderHash = createHash("sha256");
+    for (const file of filesUnder(UNSLOP, (name) => name !== "LICENSE")) {
+      folderHash.update(relative(UNSLOP, file).split(sep).join("/"));
+      folderHash.update(readFileSync(join(REPO, file)));
+    }
+    expect(folderHash.digest("hex"), `${REFRESH}, which also updates skills-lock.json`).toBe(
+      lock.skills.unslop.computedHash,
     );
+  });
+
+  it("keeps the license of the vendored unslop skill byte for byte", () => {
     expect(
-      hashes,
-      "never edit .agents/skills/unslop: a maintainer refreshes it with `npx skills@1.7.0 add cursor/plugins -s unslop -y -a universal` and updates these hashes in the same commit",
-    ).toEqual({
-      "SKILL.md": "181883e539caec8258ec9129e3ba5f133409144a2cbf2aa361158ab94cfc3441",
-      LICENSE: "bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e",
-    });
+      createHash("sha256")
+        .update(readFileSync(join(REPO, UNSLOP, "LICENSE")))
+        .digest("hex"),
+      `${REFRESH}, then copy the upstream LICENSE and update this hash in the same commit`,
+    ).toBe("bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e");
   });
 });

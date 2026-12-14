@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, relative, sep } from "node:path";
-import { findSkillFiles, skillsDir } from "../../src/skills/frontmatter.ts";
+import { readFrontmatter } from "../../src/skills/frontmatter.ts";
+import { textField } from "../../src/skills/rubric.ts";
+import { findSkillFiles, skillsDir } from "./pluginTree.ts";
 
 /**
  * The trigger collision check of DocksDocks/docks (`tests/skill-trigger-collision.mjs`),
@@ -149,29 +151,6 @@ function positiveSurface(description: string): string {
   return match === null ? description : description.slice(0, match.index);
 }
 
-/**
- * The `description` text of a SKILL.md, joined across continuation lines up to
- * the next top-level key. This is enough for token extraction.
- */
-function readDescription(file: string): string | null {
-  const lines = readFileSync(file, "utf8").split(/\r?\n/);
-  if (lines[0] !== "---") return null;
-  const end = lines.findIndex((line, index) => index > 0 && line === "---");
-  if (end === -1) return null;
-  const frontmatter = lines.slice(1, end);
-  const start = frontmatter.findIndex((line) => line.startsWith("description:"));
-  if (start === -1) return null;
-  let raw = frontmatter[start]!.replace(/^description:\s*/, "");
-  for (const line of frontmatter.slice(start + 1)) {
-    if (/^[a-zA-Z_-]+:/.test(line)) break;
-    raw += ` ${line.trim()}`;
-  }
-  return raw
-    .replace(/^["'|>]\s*/, "")
-    .replace(/["']\s*$/, "")
-    .trim();
-}
-
 /** A pair routes when one description names the other skill. */
 const routes = (a: TriggerSkill, b: TriggerSkill): boolean =>
   a.description.toLowerCase().includes(b.name.toLowerCase()) ||
@@ -181,8 +160,9 @@ const routes = (a: TriggerSkill, b: TriggerSkill): boolean =>
 export function checkTriggerCollisions(repoRoot: string): Array<string> {
   const skills: Array<TriggerSkill> = [];
   for (const file of findSkillFiles(skillsDir(repoRoot))) {
-    const description = readDescription(file);
-    if (description === null || description === "") continue;
+    const front = readFrontmatter(readFileSync(file, "utf8"));
+    const description = front.ok ? textField(front.value, "description") : "";
+    if (description === "") continue;
     skills.push({
       name: basename(dirname(file)),
       file: relative(repoRoot, file).split(sep).join("/"),

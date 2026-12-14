@@ -100,8 +100,7 @@
       "files": [
         "cli/src/engine-native/exec.ts",
         "cli/src/agentDocs/services.ts",
-        "cli/src/plan/services.ts",
-        "cli/src/skills/kitGate.ts"
+        "cli/src/plan/services.ts"
       ],
       "rules": {
         "no-restricted-imports": [

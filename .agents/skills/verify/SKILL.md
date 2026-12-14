@@ -41,7 +41,7 @@ curl -fsSL --fail-early --remote-name-all "https://github.com/can1357/oh-my-pi/r
 
 Do not split the chain. Each step runs only after the steps before it succeed, so the binary runs only after the attestation of the upstream release workflow, made from the commit of the release tag, which `expr` checks to be one full commit ID, verified `SHA256SUMS.txt` and the binary's own checksum matched it. Do not replace `--remote-name-all` with `-O`: `-O` saves only the first file. Do not add `--ignore-missing`: it passes when the list does not name the asset. On macOS without `sha256sum`, use `shasum -a 256 -c asset.sha256`. The binary must print `omp/<version>`.
 
-Then run `bun .agents/skills/verify/scripts/omp-smoke.ts hooks --omp <scratch folder>/<asset>` from the checkout. It must print no `FAIL` line and exit 0. Then follow the pin procedure of `cli/docs/omp-models.md`: the bundled SDK catalog check, then `bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <version> --checks config,rules,discovery,smoke`. The default run of `omp-qualify.ts`, with every check, is a diagnostic and not a pass.
+Then run `bun .agents/skills/verify/scripts/omp-smoke.ts hooks --omp <scratch folder>/<asset>` from the checkout. It must print no `FAIL` line and exit 0. Then run `bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <version>`.
 
 ### Prove that a mode fails
 
