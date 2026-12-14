@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { payloadTrackingProblems } from "../../scripts/payload-check";
 import { validVersion } from "../../src/kitVersion";
 import { payloadDisplayPath } from "../../src/payload";
-import { payloadSourcePaths, readPayloadFiles } from "../../src/payloadSource";
+import { fileKindProblem, payloadSourcePaths, readPayloadFiles } from "../../src/payloadSource";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 
@@ -83,10 +83,26 @@ describe("payload tracking check", () => {
     unlinkSync(join(root, "SoT", ".omp", "config.yml"));
     mkdirSync(join(root, "SoT", ".omp", "config.yml"));
     expect(payloadTrackingProblems(root, payloadSourcePaths(root))).toEqual([
-      expect.stringMatching(
-        /^SoT\/\.omp\/config\.yml cannot be read: .*; the CLI cannot load it: make it a readable UTF-8 file, or delete it$/,
-      ),
+      "SoT/.omp/config.yml is a folder; the CLI cannot load it: make it a readable UTF-8 file, or delete it",
     ]);
+    expect(() => readPayloadFiles(root)).toThrow("SoT/.omp/config.yml is a folder");
+  });
+
+  it.each([
+    ["a regular file", "isFile", undefined],
+    ["a folder", "isDirectory", "is a folder"],
+    ["a symbolic link", "isSymbolicLink", "is a symbolic link"],
+    ["a FIFO", "isFIFO", "is a FIFO"],
+    ["a socket", "isSocket", "is not a regular file"],
+  ] as const)("gives the kind problem of %s", (_label, kind, problem) => {
+    const is = (name: string) => () => name === kind;
+    const stats = {
+      isFile: is("isFile"),
+      isDirectory: is("isDirectory"),
+      isSymbolicLink: is("isSymbolicLink"),
+      isFIFO: is("isFIFO"),
+    };
+    expect(fileKindProblem(stats)).toBe(problem);
   });
 
   it("names a tracked file that is not valid UTF-8", () => {
