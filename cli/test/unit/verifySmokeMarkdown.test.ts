@@ -5,9 +5,9 @@ import { describe, expect, it, onTestFinished } from "vitest";
 
 import {
   agentExpectation,
-  agentsWithOwnSkill,
   markdownBody,
   ompSkillPromptBody,
+  requiredAgents,
 } from "../../../.agents/skills/verify/scripts/smokeMarkdown.ts";
 
 // Each row: the text of the agent file and the body that omp 19.4.1 gives the agent, or undefined when the file has
@@ -64,26 +64,58 @@ describe("markdownBody with the skill prompt reader", () => {
   );
 });
 
-it("agentsWithOwnSkill requires an agent by its skill folder, also when its file has no autoload key", () => {
-  const root = mkdtempSync(join(tmpdir(), "smoke-markdown-"));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  mkdirSync(join(root, "agents"));
-  for (const skill of ["keyed", "unkeyed"]) {
-    mkdirSync(join(root, "skills", skill), { recursive: true });
-    writeFileSync(join(root, "skills", skill, "SKILL.md"), `---\nname: ${skill}\n---\nBody.\n`);
-  }
-  writeFileSync(
-    join(root, "agents", "keyed.md"),
-    "---\nname: keyed\nautoloadSkills:\n  - keyed\n---\nBody.\n",
-  );
-  writeFileSync(join(root, "agents", "unkeyed.md"), "---\nname: unkeyed\n---\nBody.\n");
-  writeFileSync(
-    join(root, "agents", "solo.md"),
-    "---\nname: solo\nautoloadSkills:\n  - keyed\n---\nBody.\n",
-  );
-  writeFileSync(join(root, "agents", "notes.txt"), "no agent\n");
+describe("requiredAgents", () => {
+  const pluginWithout = (absent: ReadonlyArray<string>): string => {
+    const root = mkdtempSync(join(tmpdir(), "smoke-markdown-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, "agents"));
+    const files: ReadonlyArray<readonly [string, string]> = [
+      ["agents/code-reviewer.md", "---\nname: code-reviewer\n---\nBody.\n"],
+      ["skills/code-reviewer/SKILL.md", "---\nname: code-reviewer\n---\nBody.\n"],
+      ["agents/plan-reviewer.md", "---\nname: plan-reviewer\n---\nBody.\n"],
+      ["skills/plan-reviewer/SKILL.md", "---\nname: plan-reviewer\n---\nBody.\n"],
+      ["agents/helper.md", "---\nname: helper\nautoloadSkills:\n  - helper\n---\nBody.\n"],
+      ["skills/helper/SKILL.md", "---\nname: helper\n---\nBody.\n"],
+      ["agents/solo.md", "---\nname: solo\nautoloadSkills:\n  - helper\n---\nBody.\n"],
+      ["agents/notes.txt", "no agent\n"],
+    ];
+    for (const [path, text] of files) {
+      if (absent.includes(path)) continue;
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    return root;
+  };
 
-  expect(agentsWithOwnSkill(root)).toStrictEqual(["keyed", "unkeyed"]);
+  it("holds the reviewers with no autoload key, and each other agent that has a skill of its name", () => {
+    expect(requiredAgents(pluginWithout([]))).toStrictEqual([
+      "code-reviewer",
+      "helper",
+      "plan-reviewer",
+    ]);
+  });
+
+  it.each([
+    ["agents/plan-reviewer.md", "agent"],
+    ["skills/plan-reviewer/SKILL.md", "skill"],
+    ["agents/code-reviewer.md", "agent"],
+    ["skills/code-reviewer/SKILL.md", "skill"],
+  ])("keeps a reviewer whose %s is missing, so that its check reports the file", (path, label) => {
+    const root = pluginWithout([path]);
+    const reviewer = path.includes("plan-reviewer") ? "plan-reviewer" : "code-reviewer";
+
+    expect(requiredAgents(root)).toStrictEqual(["code-reviewer", "helper", "plan-reviewer"]);
+    expect(agentExpectation(root, reviewer).problem).toBe(
+      `the ${label} file ${join(root, path)} does not exist`,
+    );
+  });
+
+  it("holds the reviewers of a plugin with no agents folder", () => {
+    const root = mkdtempSync(join(tmpdir(), "smoke-markdown-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+
+    expect(requiredAgents(root)).toStrictEqual(["code-reviewer", "plan-reviewer"]);
+  });
 });
 
 it("agentExpectation reads the SKILL.md of an agent with the skill prompt reader and its agent file in repair mode", () => {
