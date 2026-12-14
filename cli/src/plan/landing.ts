@@ -6,6 +6,7 @@ import { parse as parseYaml } from "yaml";
 
 import {
   isFlagProblem,
+  NO_VALUE,
   parseIssueNumber,
   readFlags,
   valuesAt,
@@ -164,7 +165,7 @@ const runGate = <A, R, R2>(
 const PROBLEM_TEXT: Readonly<Record<FlagProblem["kind"], string>> = {
   unknown: "is no flag of this command",
   twice: "is given twice",
-  "no value": "has no value",
+  "no value": NO_VALUE,
 };
 
 function landingFlags(args: ReadonlyArray<string>, rules: FlagRules): Flags | string {
