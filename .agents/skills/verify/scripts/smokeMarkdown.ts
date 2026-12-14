@@ -59,14 +59,17 @@ export function markdownBody(
   return body === "" ? { problem: `the ${label} file ${file} has no body` } : { body };
 }
 
-export function agentsWithOwnSkill(root: string): string[] {
+const REVIEWER_AGENTS = ["code-reviewer", "plan-reviewer"];
+
+export function requiredAgents(root: string): string[] {
   const agentsDir = join(root, "agents");
-  if (!existsSync(agentsDir)) return [];
-  return readdirSync(agentsDir)
-    .filter((file) => file.endsWith(".md"))
-    .map((file) => file.slice(0, -".md".length))
-    .filter((agent) => existsSync(join(root, "skills", agent, "SKILL.md")))
-    .sort();
+  const paired = existsSync(agentsDir)
+    ? readdirSync(agentsDir)
+        .filter((file) => file.endsWith(".md"))
+        .map((file) => file.slice(0, -".md".length))
+        .filter((agent) => existsSync(join(root, "skills", agent, "SKILL.md")))
+    : [];
+  return Array.from(new Set([...REVIEWER_AGENTS, ...paired])).sort();
 }
 
 /** The expected agent body and skill body of one required agent, or the problem that stops its check. */
