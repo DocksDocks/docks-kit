@@ -26,8 +26,6 @@ import {
   OMP_VERSION_NEEDED,
   REPAIR_INTERVAL_MS,
   SWEEP_INTERVAL_MS,
-  TALK_PACKAGE_VERSION,
-  TALK_PROTOCOL_VERSION,
   TALK_SINGLETON_KEY,
   type RegisterAnswer,
   type TalkExtensionOptions,
@@ -1042,12 +1040,12 @@ describe("runtime (E12)", () => {
   });
 
   it.each([
-    ["the protocol version", { protocolVersion: 0, packageVersion: TALK_PACKAGE_VERSION }],
-    ["the package version", { protocolVersion: TALK_PROTOCOL_VERSION, packageVersion: "0.0.0" }],
+    ["another build", { buildId: "another" }],
+    ["a build of docks-kit 0.39.0 or older", { protocolVersion: 1, packageVersion: "0.39.0" }],
   ])(
-    "registers nothing and writes one notice when the singleton differs only in %s",
-    async (_label, versions) => {
-      Reflect.set(globalThis, TALK_SINGLETON_KEY, versions);
+    "registers nothing and writes one notice when the singleton is of %s",
+    async (_label, facade) => {
+      Reflect.set(globalThis, TALK_SINGLETON_KEY, facade);
       const first = new FakeSession("s-1");
       const second = new FakeSession("s-2");
       await factory()(first.pi);

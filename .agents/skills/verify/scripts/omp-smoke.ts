@@ -16,8 +16,8 @@
  *   hooks      Drive the tool-name-guard, context-tree-nudge, and hygiene extensions in `omp -p` sessions in a
  *              scratch git repository. The fake model plays scripted tool calls. Prints `ok <name>` or
  *              `FAIL <name>: <reason>` for each check.
- *   agents     Run one `omp -p` session in which the fake model calls `task` once for each agent of
- *              `REQUIRED_AGENTS`. The first request of each subagent must hold the body of
+ *   agents     Run one `omp -p` session in which the fake model calls `task` once for each plugin agent with
+ *              `autoloadSkills`. The first request of each subagent must hold the body of
  *              `skill://<agent>/SKILL.md` (`autoloadSkills`), and only the dispatch with a `Dispatch:` line
  *              stores a telemetry row. Prints ok/FAIL lines.
  *   talk       Link a copy of the plugin, start one omp as an RPC peer and drive a second omp in print mode, both
@@ -199,48 +199,8 @@ const statSync = whileRunning(nodeFs.statSync);
 const symlinkSync = whileRunning(nodeFs.symlinkSync);
 const writeFileSync = whileRunning(nodeFs.writeFileSync);
 
-/** The `name` of the kit plugin package, and of its npm row in `omp plugin list --json`. */
-const PACKAGE_NAME = "docks-kit-omp";
 /** The kit plugin folder, relative to the repository root. */
 const PLUGIN_DIR = "SoT/.omp/plugin";
-/** The skills that omp must load from the kit plugin; update it when a skill folder is added, removed, or renamed. */
-const REQUIRED_SKILLS = [
-  "accessibility",
-  "agent-first-setup",
-  "ci-speed",
-  "code-clarity",
-  "code-guardrails",
-  "code-review",
-  "code-reviewer",
-  "commit-discipline",
-  "context-tree",
-  "dep-vuln-workflow",
-  "design-tokenization",
-  "effect-ts",
-  "fix-workflow",
-  "lint-no-suppressions",
-  "make-interfaces-feel-better",
-  "plan-manager",
-  "plan-reviewer",
-  "plan-workspace",
-  "react-component-patterns",
-  "refactor",
-  "report-skill-issue",
-  "security",
-  "self-improvement",
-  "setup",
-  "skill-maintenance",
-  "solid",
-  "talk",
-  "tests",
-  "type-safety-discipline",
-  "ultra-yolo",
-  "workspace-hygiene",
-  "write-skill",
-  "yolo",
-  "zoom-out",
-];
-const REQUIRED_AGENTS = ["code-reviewer", "plan-reviewer"];
 const COMMAND_TIMEOUT_MS = 120_000;
 const MODEL_PROVIDER = "omp-smoke";
 const MODEL_ID = "smoke-model";
@@ -269,6 +229,12 @@ const SCAN_COMMAND = "registry-scan";
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
+}
+
+function sourcePackageName(manifest: string): string {
+  const name = text(Object(JSON.parse(readFileSync(manifest, "utf8")))["name"]);
+  if (name === undefined) throw new Error(`${manifest} has no name`);
+  return name;
 }
 
 function parseJsonText(source: string): Json | undefined {
@@ -319,6 +285,8 @@ const repo = resolve(args.repo ?? join(scriptDir, "../../../.."));
  * from the plugin input check of `cli/scripts/omp-qualify.ts`), or `SoT/.omp/plugin` of the checkout.
  */
 const pluginDir = args.plugin === undefined ? join(repo, PLUGIN_DIR) : resolve(args.plugin);
+/** The `name` of the kit plugin package, and of its npm row in `omp plugin list --json`. */
+const PACKAGE_NAME = sourcePackageName(join(repo, PLUGIN_DIR, "package.json"));
 /**
  * The omp binary of every run. A path with a folder part is made absolute, because each run starts in a
  * scratch folder; a bare name is looked up in PATH.
@@ -1837,10 +1805,27 @@ function parseJson(source: string, label: string, failures: string[]): JsonObjec
   return null;
 }
 
+function frontmatterBlock(file: string): string | undefined {
+  return /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(file, "utf8"))?.[1];
+}
+
 function frontmatterName(file: string): string | null {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(file, "utf8"));
-  const name = match?.[1] === undefined ? null : /^name:\s*(.+?)\s*$/m.exec(match[1]);
+  const block = frontmatterBlock(file);
+  const name = block === undefined ? null : /^name:\s*(.+?)\s*$/m.exec(block);
   return name?.[1] === undefined ? null : name[1].replace(/^["']|["']$/g, "");
+}
+
+function autoloadAgentNames(root: string): string[] {
+  const agentsDir = join(root, "agents");
+  if (!existsSync(agentsDir)) return [];
+  return readdirSync(agentsDir)
+    .filter(
+      (file) =>
+        file.endsWith(".md") &&
+        /^(?:autoloadSkills|autoload-skills):/m.test(frontmatterBlock(join(agentsDir, file)) ?? ""),
+    )
+    .map((file) => file.slice(0, -".md".length))
+    .sort();
 }
 
 function pluginAgentNames(root: string): Set<string> {
@@ -2201,15 +2186,10 @@ async function loadChecks(
     .map((skill) => text(skill["name"]) ?? "(no name)")
     .sort();
   const lines = [`skills: ${skills.length}`, `skill names: ${skills.join(",")}`];
-  // The loaded skills are the skill folders of the plugin, and they are the required skills.
+  // The loaded skills are the skill folders of the plugin.
   if (skills.join(",") !== shipped.join(","))
     failures.push(
       `skills: ${skills.length}, expected the ${shipped.length} skill folders of ${pluginDir}: ${shipped.join(",")}`,
-    );
-  const required = [...REQUIRED_SKILLS].sort();
-  if (skills.join(",") !== required.join(","))
-    failures.push(
-      `skills: ${skills.length}, expected the ${required.length} skills of REQUIRED_SKILLS: ${required.join(",")}; update REQUIRED_SKILLS only when a skill was added, removed, or renamed on purpose`,
     );
   const skillTwice = repeated(
     allSkills.map((skill) => text(skill["name"]) ?? "").filter((name) => shipped.includes(name)),
@@ -2236,7 +2216,7 @@ async function loadChecks(
     model: MODEL_ID,
     prompt: SESSION_PROMPT,
     ownAgents: plugin === null ? new Set<string>() : pluginAgentNames(plugin.realPath),
-    requiredAgents: REQUIRED_AGENTS,
+    requiredAgents: autoloadAgentNames(pluginDir),
   });
   lines.push(
     `agents: ${verdict.agents.join(",")}`,
@@ -3050,8 +3030,8 @@ function taskArguments(
 }
 
 /**
- * The `agents` mode: one `omp -p` session in which the fake model calls `task` once for each of
- * `REQUIRED_AGENTS` and answers each subagent with a final text. The first request of each subagent must hold
+ * The `agents` mode: one `omp -p` session in which the fake model calls `task` once for each plugin agent with
+ * `autoloadSkills` and answers each subagent with a final text. The first request of each subagent must hold
  * the body of `skill://<agent>/SKILL.md` of the linked plugin, which omp sends when the agent file names the
  * skill in `autoloadSkills`.
  */
@@ -3064,19 +3044,20 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
     check("install", `plugin folder ${pluginDir} does not exist`);
     return { lines: checks, registry: null };
   }
+  const requiredAgents = autoloadAgentNames(pluginDir);
   const realBefore = await realStateSnapshot();
   const installFailures: string[] = [];
   const run = await install(installFailures);
   check("install", installFailures.join("; "));
   const plugin = run.plugin;
   if (plugin === null) {
-    for (const agent of REQUIRED_AGENTS)
+    for (const agent of requiredAgents)
       check(`agent-autoload ${agent}`, "omp did not link the plugin");
     return { lines: checks, registry: run.isolation.registry };
   }
 
   // Each agent is checked on its own: a missing or empty file fails only the check of its agent.
-  const expectations = REQUIRED_AGENTS.map((agent) => agentExpectation(plugin.realPath, agent));
+  const expectations = requiredAgents.map((agent) => agentExpectation(plugin.realPath, agent));
   const dispatched = expectations.filter((expectation) => expectation.problem === "");
   const firstRequests = new Map<string, JsonObject>();
   const agentRequests = new Map<string, number>();

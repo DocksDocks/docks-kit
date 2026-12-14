@@ -1,10 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { Effect, Exit, FileSystem, Schema } from "effect";
 
-import { GENERATED_PACKAGE_VERSION } from "../generated/sotPayload";
+import { KIT_VERSION } from "../kitVersion";
 import { errorMessage } from "./errorText";
 import { p } from "./exec";
 import { pathExists } from "./fileText";
+import { rawPlatform } from "./os";
 
 export const MIGRATIONS: ReadonlyArray<string> = [
   `CREATE TABLE harness_selection (
@@ -152,7 +153,7 @@ export const withKitDb = Effect.fnUntraced(function* <A, E, R>(
 
   const open = sqlite(() => new DatabaseSync(file)).pipe(
     Effect.tap((db) =>
-      secure && process.platform !== "win32"
+      secure && rawPlatform() !== "win32"
         ? fs
             .chmod(file, 0o600)
             .pipe(Effect.onError(() => sqlite(() => db.close()).pipe(Effect.ignore)))
@@ -208,7 +209,7 @@ export const probeKitDb = Effect.fnUntraced(function* <A>(
   );
 });
 
-const CACHE_FINGERPRINT = GENERATED_PACKAGE_VERSION;
+const CACHE_FINGERPRINT = KIT_VERSION;
 
 export const readCache = (home: string, key: string, maxAgeMs: number, now: number) =>
   withKitDb(home, "read", (db) =>

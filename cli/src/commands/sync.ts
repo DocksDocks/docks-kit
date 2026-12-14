@@ -6,8 +6,8 @@ import { HostProcess, SPAWN_SYNC_MAX_OUTPUT } from "../engine-native/exec";
 import { pathExists } from "../engine-native/fileText";
 import type { Logger } from "../engine-native/logger";
 import { belowFloor } from "../engine-native/toolchain";
-import { GENERATED_PACKAGE_VERSION } from "../generated/sotPayload";
 import { kitHome } from "../kitHome";
+import { KIT_VERSION } from "../kitVersion";
 import { LoggerService } from "../services";
 
 export const updateNudge = Effect.fn("updateNudge")(
@@ -61,9 +61,9 @@ export const installedVersionNudge = Effect.fn("installedVersionNudge")(
     });
     if (res.error !== undefined || res.exitCode !== 0) return;
     const installed = res.stdout.trim();
-    if (!VERSION_LINE.test(installed) || !belowFloor(installed, GENERATED_PACKAGE_VERSION)) return;
+    if (!VERSION_LINE.test(installed) || !belowFloor(installed, KIT_VERSION)) return;
     yield* logger.warn(
-      `docks-kit on PATH is ${installed}, older than the ${GENERATED_PACKAGE_VERSION} skills that this sync deploys; in the docks-kit repository run every plan command through ./docks-kit, and in any other repository run docks-kit update once ${GENERATED_PACKAGE_VERSION} is released`,
+      `docks-kit on PATH is ${installed}, older than the ${KIT_VERSION} skills that this sync deploys; in the docks-kit repository run every plan command through ./docks-kit, and in any other repository run docks-kit update once ${KIT_VERSION} is released`,
     );
   },
   (nudge, logger) =>

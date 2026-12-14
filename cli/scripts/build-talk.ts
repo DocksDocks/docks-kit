@@ -8,7 +8,7 @@
 // license text of each source that it holds code of. --check builds into a
 // private temporary folder and compares the bytes with the existing file.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   mkdirSync,
@@ -60,6 +60,9 @@ const WINDOWS_DRIVE = /^[A-Za-z]:$/;
 
 const COMMENT_END = "*/";
 
+const BUILD_ID_NAME = "__TALK_BUILD_ID__";
+const BUILD_ID_LENGTH = 16;
+
 // The host-import rules check the emitted code, so they also see an import
 // that a dependency adds. Bun reports the static forms. lexCode() finds the
 // loader calls by whole tokens, so text in a string, a comment, or a regular
@@ -81,9 +84,10 @@ export class MissingLicenseError extends Error {
   constructor(
     readonly packageName: string,
     readonly packageDir: string,
+    readonly output: string,
   ) {
     super(
-      `package ${packageName} adds code to ${TALK_FILE} but has none of ${LICENSE_FILES.join(", ")} in ${packageDir}`,
+      `package ${packageName} adds code to ${output} but has none of ${LICENSE_FILES.join(", ")} in ${packageDir}`,
     );
   }
 }
@@ -471,7 +475,7 @@ export function contributingPackages(
   );
 }
 
-function readPackageLicense({ name, dir }: ContributingPackage): string {
+export function readPackageLicense({ name, dir }: ContributingPackage, output: string): string {
   for (const file of LICENSE_FILES) {
     try {
       return readFileSync(join(dir, file), "utf8");
@@ -479,7 +483,7 @@ function readPackageLicense({ name, dir }: ContributingPackage): string {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
-  throw new MissingLicenseError(name, dir);
+  throw new MissingLicenseError(name, dir, output);
 }
 
 function portedLicenses(): ReadonlyArray<LicenseSection> {
@@ -530,15 +534,19 @@ export async function buildTalk({
     );
   }
   const code = await artifact.text();
+  const buildId = createHash("sha256").update(code).digest("hex").slice(0, BUILD_ID_LENGTH);
   const problems = hostImportProblems(code);
   if (problems.length > 0) throw new HostImportError(problems);
 
   const packages = contributingPackages(outputs[0]?.inputs ?? {}, process.cwd());
   const banner = licenseBanner([
     ...portedLicenses(),
-    ...packages.map((found) => ({ source: found.name, text: readPackageLicense(found) })),
+    ...packages.map((found) => ({
+      source: found.name,
+      text: readPackageLicense(found, TALK_FILE),
+    })),
   ]);
-  const bundle = `${GENERATED_HEADER}\n${banner}${code}`;
+  const bundle = `${GENERATED_HEADER}\n${banner}var ${BUILD_ID_NAME}=${JSON.stringify(buildId)};\n${code}`;
   mkdirSync(outDir, { recursive: true });
   const path = join(outDir, TALK_FILE);
   writeReplacing(path, bundle);

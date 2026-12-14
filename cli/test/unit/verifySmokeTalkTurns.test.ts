@@ -170,7 +170,7 @@ describe("expectTalkOffered", () => {
 });
 
 describe("loadVerdict", () => {
-  /** The load fixture (`MODEL_ID`, `SESSION_PROMPT` and `REQUIRED_AGENTS` in `omp-smoke.ts`). */
+  /** The load fixture (`MODEL_ID`, `SESSION_PROMPT` and autoload agents in `omp-smoke.ts`). */
   const REVIEWERS = ["code-reviewer", "plan-reviewer"];
   const FIXTURE: LoadFixture = {
     model: "smoke-model",

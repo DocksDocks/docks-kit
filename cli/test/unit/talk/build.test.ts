@@ -117,6 +117,31 @@ describe("talk build of cli/talk/index.ts", () => {
   it("leaves no import of effect in the code", () => {
     expect(bundle).not.toMatch(/from\s*["']effect/);
   });
+
+  it("declares the build id, and the talk module reads it", () => {
+    const [declared, ...read] = bundle.match(/__TALK_BUILD_ID__(="[0-9a-f]{16}";\n)?/g) ?? [];
+    expect(declared).toMatch(/^__TALK_BUILD_ID__="[0-9a-f]{16}";\n$/);
+    expect(read).toContain("__TALK_BUILD_ID__");
+  });
+});
+
+describe("talk build identity", () => {
+  const buildIdOf = (label: string, body: string): string | undefined => {
+    const entry = tempProject(label, `export const id = __TALK_BUILD_ID__;\n${body}\n`, {});
+    const outDir = tempDir(`${label}-out`);
+    const result = runBuild(["--entry", entry, "--out", outDir]);
+    expect(result.stderr).toBe("");
+    return /^var __TALK_BUILD_ID__="([0-9a-f]{16})";$/m.exec(
+      readFileSync(join(outDir, "talk.js"), "utf8"),
+    )?.[1];
+  };
+
+  it("gives the same code the same build id, and other code another one", () => {
+    const first = buildIdOf("id-first", "export const value = 1;");
+    expect(first).toBeDefined();
+    expect(buildIdOf("id-again", "export const value = 1;")).toBe(first);
+    expect(buildIdOf("id-other", "export const value = 2;")).not.toBe(first);
+  });
 });
 
 describe("talk build license banner", () => {

@@ -32,7 +32,7 @@ import {
   withKitDb,
   writeCache,
 } from "../../src/engine-native/kitDb";
-import { GENERATED_PACKAGE_VERSION } from "../../src/generated/sotPayload";
+import { KIT_VERSION } from "../../src/kitVersion";
 import { createV1Store, storeSchema } from "../lib/kitStore";
 
 /** Run `effect` on the real file system. */
@@ -262,13 +262,13 @@ describe("kit store", () => {
     {
       label: "older than the maximum age",
       hitAt: NOW + DAY_MS,
-      fingerprint: GENERATED_PACKAGE_VERSION,
+      fingerprint: KIT_VERSION,
       missAt: NOW + DAY_MS + 1,
     },
     {
       label: "fetched after now",
       hitAt: NOW,
-      fingerprint: GENERATED_PACKAGE_VERSION,
+      fingerprint: KIT_VERSION,
       missAt: NOW - 1,
     },
   ])("misses a cached row $label", async ({ hitAt, fingerprint, missAt }) => {
@@ -577,7 +577,10 @@ describe("kit store regions", () => {
 
 // An installed store has run every shipped migration, so a changed entry would never run there.
 it("keeps every shipped migration unchanged", () => {
-  const SHIPPED = ["8fde4b72400936330b475e47e275ed247e1fb4b019f4d5cc81e5fc70e2a05086"];
+  const SHIPPED = [
+    "8fde4b72400936330b475e47e275ed247e1fb4b019f4d5cc81e5fc70e2a05086",
+    "b54d47c18495532f5ebe9ea0e0cd12fbadc882a4c5aeb8a63fdf229c2ce9c585",
+  ];
   expect(
     MIGRATIONS.slice(0, SHIPPED.length).map((sql) =>
       createHash("sha256").update(sql).digest("hex"),

@@ -4,6 +4,15 @@
 
 ### Changed
 
+- `docks-kit skill guard` prints `score: N/16 (docks rubric; aim 14+)`. The line no longer points to a `scoring.json`
+  file, which does not exist.
+- The `docks-kit` npm package holds only the bundle `cli/dist/docks-kit.js`, `README.md`, `LICENSE`, and
+  `THIRD_PARTY_NOTICES.md`. It no longer ships the TypeScript source, the `cli/docs` files, the checkout launchers, or
+  `AGENTS.md`, and it declares no dependency: `bun add -g docks-kit` installs one package. The bundle already holds
+  the code of `effect`, `@effect/platform-bun`, `@effect/platform-node-shared`, `yaml`, and `@babel/parser`, and
+  `THIRD_PARTY_NOTICES.md` now gives the license of each one. `docks-kit docs <topic>` prints each topic from the
+  bundle as before. The `install` topic no longer has the section about a broken global install with a nested
+  `effect` copy: the package installs no `effect` copy now.
 - `docks-kit skill guard` no longer warns when a skill has no `user-invocable` field: omp does not read it. To keep a
   skill out of the model's skill listing, set `disable-model-invocation: true`. A skill that keeps `user-invocable` or
   `metadata.content_hash` still passes the guard and keeps its score.

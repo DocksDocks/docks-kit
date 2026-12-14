@@ -33,13 +33,7 @@
     "docks-kit": "cli/dist/docks-kit.js"
   },
   "files": [
-    "cli/src",
     "cli/dist/docks-kit.js",
-    "cli/docs",
-    "cli/tsconfig.json",
-    "docks-kit",
-    "docks-kit.ps1",
-    "AGENTS.md",
     "README.md",
     "THIRD_PARTY_NOTICES.md"
   ],
@@ -69,21 +63,19 @@
     "format:check": "bun fmt --no-script --check cli/src cli/test cli/scripts cli/talk cli/sdk-check vitest.config.ts",
     "check": "bun run --parallel lint check:types check:sdk check:unused check:comments check:skill-dates format:check check:generated test"
   },
-  "dependencies": {
-    "@effect/platform-bun": "4.2.1",
-    "@effect/platform-node-shared": "4.2.1",
-    "effect": "4.2.1",
-    "yaml": "2.9.1"
-  },
   "devDependencies": {
     "@babel/parser": "8.1.6",
     "@babel/types": "8.1.6",
+    "@effect/platform-bun": "4.2.1",
+    "@effect/platform-node-shared": "4.2.1",
     "@effect/tsgo": "0.74.2",
     "@types/bun": "1.4.5",
+    "effect": "4.2.1",
     "fast-check": "4.11.0",
     "knip": "6.52.0",
     "oxlint": "1.97.0",
     "typescript": "7.0.2",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "yaml": "2.9.1"
   }
 }

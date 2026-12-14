@@ -216,7 +216,7 @@ function syncOmp(ctx: Ctx): Promise<OmpState> {
 /** Run the plugin pass on the omp paths that a sync of `ctx` resolves. */
 function syncOmpPlugins(ctx: Ctx): Promise<number | undefined> {
   return Effect.runPromise(
-    Effect.flatMap(ompWriteFolders(), (folders) => syncPlugins(ctx, folders.paths)).pipe(
+    Effect.flatMap(ompWriteFolders(), (paths) => syncPlugins(ctx, paths)).pipe(
       Effect.provideService(EngineContext, ctx),
       Effect.provide(Layer.mergeAll(BunServices.layer, recordingProcess)),
     ),

@@ -5,8 +5,7 @@ import config from "../../src/skills/config.json" with { type: "json" };
 import { pluginDir } from "../../src/skills/frontmatter.ts";
 
 /**
- * The extension load check of the DocksDocks/docks gate (`scripts/ci.mjs
- * gateExtensions`), ported to the kit plugin. Each `omp.extensions` entry of
+ * The extension load check of the kit plugin. Each `omp.extensions` entry of
  * the plugin `package.json` is a module with a default function export, the
  * factory that omp calls. omp skips a missing entry without a message, so this
  * check imports each entry itself.

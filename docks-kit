@@ -84,15 +84,13 @@ fi
 
 # Sentinel is a real dependency dir, not bare node_modules/ — a failed or
 # partial install leaves node_modules/ present and would suppress the repair.
-# In a checkout, the stamp is a copy of bun.lock from the last successful
-# install, so a pull that changes bun.lock installs the new dependencies. A
-# folder without bun.lock (the npm package) installs only when the sentinel is
-# missing and writes no stamp.
+# The stamp is a copy of bun.lock from the last successful install, so a pull
+# that changes bun.lock installs the new dependencies.
 LOCK_FILE="$REPO_DIR/bun.lock"
 INSTALL_STAMP="$REPO_DIR/node_modules/.docks-kit-bun.lock"
 needs_install() {
   [[ ! -d "$REPO_DIR/node_modules/effect" ]] && return 0
-  [[ -f "$LOCK_FILE" ]] && ! cmp -s "$LOCK_FILE" "$INSTALL_STAMP"
+  ! cmp -s "$LOCK_FILE" "$INSTALL_STAMP"
 }
 if needs_install; then
   BUN_VERSION="$("$BUN" --version 2>/dev/null || true)"
@@ -121,30 +119,20 @@ if needs_install; then
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  if [[ -f "$LOCK_FILE" ]]; then
-    lock_snapshot="$(mktemp)"
-    cp "$LOCK_FILE" "$lock_snapshot"
-  fi
+  lock_snapshot="$(mktemp)"
+  cp "$LOCK_FILE" "$lock_snapshot"
   rm -f "$INSTALL_STAMP"
   install_status=0
   (cd "$REPO_DIR" && "$BUN" install --frozen-lockfile >/dev/null) || install_status=$?
   if [[ "$install_status" -ne 0 ]]; then
     exit "$install_status"
   fi
-  if [[ -n "$lock_snapshot" ]]; then
-    # A folder without bun.lock reads as the npm package and skips the next
-    # install, so the lockfile must come back before docks-kit runs again.
-    if [[ ! -f "$LOCK_FILE" ]]; then
-      printf '%s\n' "[docks-kit] $LOCK_FILE went away during the install; restore it, for example with git -C $(printf '%q' "$REPO_DIR") checkout -- bun.lock, then run docks-kit again." >&2
-      exit 1
-    fi
-    if ! cmp -s "$lock_snapshot" "$LOCK_FILE"; then
-      echo "[docks-kit] bun.lock changed during the install; run docks-kit again to install it." >&2
-      exit 1
-    fi
-    mv "$lock_snapshot" "$INSTALL_STAMP"
-    lock_snapshot=""
+  if ! cmp -s "$lock_snapshot" "$LOCK_FILE"; then
+    echo "[docks-kit] bun.lock changed during the install; run docks-kit again to install it." >&2
+    exit 1
   fi
+  mv "$lock_snapshot" "$INSTALL_STAMP"
+  lock_snapshot=""
   trap - EXIT HUP INT TERM
 fi
 
