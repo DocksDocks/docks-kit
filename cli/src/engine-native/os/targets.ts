@@ -1,4 +1,4 @@
-import { platformName, type PlatformName } from "./index";
+import type { PlatformName } from "./types";
 
 type TargetId = "linux-x64" | "linux-arm64" | "darwin-arm64" | "windows-x64";
 
@@ -35,10 +35,6 @@ export const HOST_TARGETS: ReadonlyArray<HostTarget> = [
   target("windows-x64", "windows", "x64", [], ["AMD64"]),
 ];
 
-function targetFor(platform: PlatformName, arch: string): HostTarget | undefined {
+export function targetFor(platform: PlatformName, arch: string): HostTarget | undefined {
   return HOST_TARGETS.find((t) => t.platform === platform && t.arch === arch);
-}
-
-export function targetForHost(platform: NodeJS.Platform, arch: string): HostTarget | undefined {
-  return targetFor(platformName(platform), arch);
 }

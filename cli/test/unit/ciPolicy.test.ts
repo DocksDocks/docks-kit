@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -498,26 +499,40 @@ describe("Bun setup action", () => {
     expect(faults, "the Bun setup action owns the root install and its cache folder").toEqual([]);
   });
 
-  it("runs the action once per job, after a full checkout", () => {
-    const users = workflowJobs.filter(({ steps: jobSteps }) =>
-      jobSteps.some((step) => stepField(step, ["uses"]) === SETUP_ACTION),
+  const RUNS_BUN = /\bbun\b(?![-./])/;
+
+  it("sets up Bun once, after a full checkout and before the first step that runs bun, in each job that runs bun", () => {
+    const bunJobs = workflowJobs.filter(({ steps: jobSteps }) =>
+      jobSteps.some((step) => RUNS_BUN.test(stepField(step, ["run"]))),
     );
-    expect(users.length).toBeGreaterThan(0);
-    for (const { file, job, steps: jobSteps } of users) {
+    expect(bunJobs.length).toBeGreaterThan(0);
+    const faults = bunJobs.flatMap(({ file, job, steps: jobSteps }) => {
+      const name = `${file} ${job}`;
       const uses = jobSteps.map((step) => stepField(step, ["uses"]));
+      const firstBun = jobSteps.findIndex((step) => RUNS_BUN.test(stepField(step, ["run"])));
       const setupSteps = uses.flatMap((ref, index) => (ref === SETUP_ACTION ? [index] : []));
+      const setupStep = setupSteps[0] ?? -1;
       const checkoutStep = uses.findIndex((ref) => ref.startsWith("actions/checkout@"));
-      expect(setupSteps, `${file} ${job}`).toHaveLength(1);
-      expect(checkoutStep, `${file} ${job} checks out before the Bun setup`).toBeGreaterThanOrEqual(
-        0,
-      );
-      expect(checkoutStep, `${file} ${job} checks out before the Bun setup`).toBeLessThan(
-        setupSteps[0] ?? -1,
-      );
-      expect(stepField(jobSteps[checkoutStep], ["with", "sparse-checkout"]), `${file} ${job}`).toBe(
-        "",
-      );
-    }
+      if (setupSteps.length !== 1) {
+        return [
+          `${name} runs bun in step ${String(firstBun)} but uses the Bun setup action ${String(setupSteps.length)} times, not once`,
+        ];
+      }
+      return [
+        ...(setupStep > firstBun
+          ? [
+              `${name} runs bun in step ${String(firstBun)} before the Bun setup in step ${String(setupStep)}`,
+            ]
+          : []),
+        ...(checkoutStep === -1 || checkoutStep > setupStep
+          ? [`${name} has no checkout before the Bun setup`]
+          : []),
+        ...(stepField(jobSteps[checkoutStep], ["with", "sparse-checkout"]) === ""
+          ? []
+          : [`${name} checks out sparsely before the Bun setup`]),
+      ];
+    });
+    expect(faults).toEqual([]);
   });
 });
 
@@ -564,13 +579,17 @@ describe("golden prove-red steps", () => {
     const dir = tempDir("ci-prove-red-");
     const bin = join(dir, "bin");
     mkdirSync(bin);
+    const script = join(dir, "with space", "prove-red.sh");
+    mkdirSync(join(dir, "with space"));
+    copyFileSync(join(checkout, PROVE_RED), script);
     const calls = join(dir, "bun-calls");
     writeFileSync(
       join(bin, "bun"),
       '#!/bin/sh\nprintf "%s\\n" "$*" > "$BUN_CALLS"\necho "$FAKE_LINE" >&2\nexit "$FAKE_STATUS"\n',
       { mode: 0o755 },
     );
-    const step = runBashStep(`bash ${join(checkout, PROVE_RED)} golden:dryrun`, dir, {
+    const step = runBashStep('bash "$PROVE_RED_SCRIPT" golden:dryrun', dir, {
+      PROVE_RED_SCRIPT: script,
       PATH: `${bin}:${process.env["PATH"] ?? ""}`,
       BUN_CALLS: calls,
       FAKE_LINE: line,

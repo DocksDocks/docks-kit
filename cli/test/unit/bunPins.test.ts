@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 const BUN_PINS = join(REPO_DIR, "cli", "scripts", "bun-pins.ts");
 const PINNED_SCRIPTS = ["docks-kit", "install.sh", "docks-kit.ps1", "install.ps1"];
+const HOSTS_MODULE = join("cli", "src", "engine-native", "os", "targets.ts");
 
 let root: string;
 
@@ -23,6 +24,8 @@ beforeEach(() => {
   mkdirSync(join(root, "SoT"));
   cpSync(join(REPO_DIR, "SoT", "toolchain.json"), join(root, "SoT", "toolchain.json"));
   for (const script of PINNED_SCRIPTS) cpSync(join(REPO_DIR, script), join(root, script));
+  mkdirSync(join(root, HOSTS_MODULE, ".."), { recursive: true });
+  cpSync(join(REPO_DIR, HOSTS_MODULE), join(root, HOSTS_MODULE));
 });
 
 afterEach(() => {
@@ -38,6 +41,56 @@ describe("generated blocks of the launchers and installers", () => {
 
     expect(result.status, result.stderr).toBe(0);
   });
+
+  it("reads the host matrix of the selected root: one more target there fails --check and the writer renders it", () => {
+    const module = join(root, HOSTS_MODULE);
+    const original = readFileSync(module, "utf8");
+    const darwinArm = '  target("darwin-arm64", "darwin", "arm64", ["Darwin-arm64"], []),\n';
+    if (!original.includes(darwinArm)) throw new Error("targets.ts has no darwin-arm64 target");
+    writeFileSync(
+      module,
+      original.replace(
+        darwinArm,
+        `${darwinArm}  target("darwin-x64", "darwin", "x64", ["Darwin-x86_64"], []),\n`,
+      ),
+    );
+
+    const stale = check();
+
+    expect(stale.status).toBe(1);
+    expect(stale.stderr.trim().split("\n")).toEqual(
+      PINNED_SCRIPTS.map(
+        (script) =>
+          `the host matrix of ${script} differs from ${HOSTS}; run bun cli/scripts/bun-pins.ts with the same --source-root and without --check`,
+      ),
+    );
+    expect(run().status).toBe(0);
+    expect(readFileSync(join(root, "docks-kit"), "utf8")).toContain(
+      "  Linux-x86_64 | Linux-aarch64 | Darwin-arm64 | Darwin-x86_64) ;;",
+    );
+    expect(readFileSync(join(root, "install.ps1"), "utf8")).toContain(
+      "docks-kit supports Linux on x64 and arm64, macOS on arm64 and x64, and Windows on x64.",
+    );
+    expect(check().status).toBe(0);
+  });
+
+  it.each(["--check", "the writer"] as const)(
+    "refuses a root without the host matrix module with %s and writes no file",
+    (mode) => {
+      rmSync(join(root, HOSTS_MODULE));
+      const before = PINNED_SCRIPTS.map((script) => readFileSync(join(root, script), "utf8"));
+
+      const result = mode === "--check" ? check() : run();
+
+      expect(result.status).toBe(1);
+      expect(result.stderr.trim()).toBe(
+        `${join(root, HOSTS_MODULE)} is missing; it holds HOST_TARGETS`,
+      );
+      expect(PINNED_SCRIPTS.map((script) => readFileSync(join(root, script), "utf8"))).toEqual(
+        before,
+      );
+    },
+  );
 
   it.each([
     ["docks-kit", "Bun pin", TOOLCHAIN, /BUN_PIN="[^"]+"/, 'BUN_PIN="0.0.0"'],

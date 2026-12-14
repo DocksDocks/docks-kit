@@ -1,9 +1,11 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { HOST_TARGETS, type HostTarget } from "../src/engine-native/os/targets";
+import { pathToFileURL } from "node:url";
+import type { HOST_TARGETS, HostTarget } from "../src/engine-native/os/targets";
 
 const TOOLCHAIN_SOURCE = "SoT/toolchain.json";
-const HOSTS_SOURCE = "HOST_TARGETS in cli/src/engine-native/os/targets.ts";
+const HOSTS_MODULE = "cli/src/engine-native/os/targets.ts";
+const HOSTS_SOURCE = `HOST_TARGETS in ${HOSTS_MODULE}`;
 
 interface BunVersions {
   readonly verified: string;
@@ -193,8 +195,18 @@ function renderedScript(root: string, script: GeneratedScript, sources: Sources)
   return { path: script.path, content, staleBlocks };
 }
 
-function renderedScripts(root: string): ReadonlyArray<RenderedScript> {
-  const sources = { bun: bunVersions(root), hosts: HOST_TARGETS };
+async function hostTargets(root: string): Promise<ReadonlyArray<HostTarget>> {
+  const path = join(root, HOSTS_MODULE);
+  if (!existsSync(path)) throw new Error(`${path} is missing; it holds HOST_TARGETS`);
+  const module = (await import(pathToFileURL(path).href)) as {
+    HOST_TARGETS?: typeof HOST_TARGETS;
+  };
+  if (!Array.isArray(module.HOST_TARGETS)) throw new Error(`${path} exports no HOST_TARGETS array`);
+  return module.HOST_TARGETS;
+}
+
+async function renderedScripts(root: string): Promise<ReadonlyArray<RenderedScript>> {
+  const sources = { bun: bunVersions(root), hosts: await hostTargets(root) };
   return GENERATED_SCRIPTS.map((script) => renderedScript(root, script, sources));
 }
 
@@ -224,9 +236,9 @@ function parseCli(argv: ReadonlyArray<string>): CliOptions {
   return { check, root, customRoot };
 }
 
-function main(argv: ReadonlyArray<string>): number {
+async function main(argv: ReadonlyArray<string>): Promise<number> {
   const options = parseCli(argv);
-  const scripts = renderedScripts(options.root);
+  const scripts = await renderedScripts(options.root);
   if (!options.check) {
     for (const script of scripts) writeFileSync(join(options.root, script.path), script.content);
     return 0;
@@ -245,7 +257,7 @@ function main(argv: ReadonlyArray<string>): number {
 
 if (import.meta.main) {
   try {
-    process.exit(main(process.argv.slice(2)));
+    process.exit(await main(process.argv.slice(2)));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

@@ -3,12 +3,13 @@ import { Cause, Console, Effect } from "effect";
 import { runEngineNative, type EngineFailure, type EngineOperation } from "./engine-native";
 import { failureText } from "./engine-native/errorText";
 import { nodeError } from "./engine-native/fileText";
-import { targetForHost } from "./engine-native/os/targets";
+import { platformName } from "./engine-native/os";
+import { targetFor } from "./engine-native/os/targets";
 
 const requireSupportedHost = () => {
   const platform = process.platform;
   const arch = process.arch;
-  return targetForHost(platform, arch) !== undefined
+  return targetFor(platformName(platform), arch) !== undefined
     ? Effect.void
     : bail(
         `unsupported host ${platform}/${arch}; docks-kit supports Linux on x64 and arm64, macOS on arm64, and Windows on x64`,
