@@ -3,8 +3,8 @@ import { Console, Effect } from "effect";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { bail } from "../engine";
-import { kitHome } from "../kitHome";
-import { HostProcess, p, SPAWN_SYNC_MAX_OUTPUT, type ProcessOptions } from "../engine-native/exec";
+import { isKitCheckout, kitHome } from "../kitHome";
+import { HostProcess, SPAWN_SYNC_MAX_OUTPUT, type ProcessOptions } from "../engine-native/exec";
 import { engineHome } from "../engine-native/home";
 import { hasOmpFullSync } from "../engine-native/ompFullSync";
 import { KIT_PLUGIN_NAME } from "../engine-native/ompKitPlugin";
@@ -64,14 +64,17 @@ type PackageBinEntry =
   | { readonly ok: true; readonly entry: string }
   | { readonly ok: false; readonly diagnostic: string };
 
+const readPackageManifest = (manifestPath: string): unknown => {
+  try {
+    return JSON.parse(readFileSync(manifestPath, "utf8"));
+  } catch {
+    return undefined;
+  }
+};
+
 const packageBinEntry = (home: string): PackageBinEntry => {
   const manifestPath = join(home, "package.json");
-  let doc: unknown;
-  try {
-    doc = JSON.parse(readFileSync(manifestPath, "utf8"));
-  } catch {
-    doc = undefined;
-  }
+  const doc = readPackageManifest(manifestPath);
   const bin = doc !== null && typeof doc === "object" && "bin" in doc ? doc.bin : undefined;
   const named =
     typeof bin === "string"
@@ -95,13 +98,9 @@ const packageBinEntry = (home: string): PackageBinEntry => {
 };
 
 const readPackageVersion = (home: string): string => {
-  try {
-    const doc: unknown = JSON.parse(readFileSync(p(home, "package.json"), "utf8"));
-    if (doc === null || typeof doc !== "object" || !("version" in doc)) return "";
-    return typeof doc.version === "string" ? doc.version : "";
-  } catch {
-    return "";
-  }
+  const doc = readPackageManifest(join(home, "package.json"));
+  if (doc === null || typeof doc !== "object" || !("version" in doc)) return "";
+  return typeof doc.version === "string" ? doc.version : "";
 };
 
 export type PackageManager = "bun" | "npm";
@@ -179,7 +178,7 @@ export const resolveGlobalPackageHome = Effect.fnUntraced(function* <E, R>(
     const root = result.stdout.trim();
     return root === ""
       ? { ok: false, diagnostic: "npm root -g failed: empty output" }
-      : { ok: true, home: p(root, "docks-kit") };
+      : { ok: true, home: join(root, "docks-kit") };
   }
 
   const globalHeader = result.stdout
@@ -192,7 +191,7 @@ export const resolveGlobalPackageHome = Effect.fnUntraced(function* <E, R>(
       : /^(.*) node_modules(?: \(.*\))?$/.exec(globalHeader)?.[1];
   return globalDir === undefined || globalDir === ""
     ? { ok: false, diagnostic: "bun pm -g ls did not report its global package root" }
-    : { ok: true, home: p(globalDir, "node_modules", "docks-kit") };
+    : { ok: true, home: join(globalDir, "node_modules", "docks-kit") };
 });
 
 export const packageUpdateResult = (
@@ -307,7 +306,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
     const afterVersion = readPackageVersion(updated.home);
     if (afterVersion === "") {
       return yield* bail(
-        `global package update completed, but ${p(updated.home, "package.json")} has no readable version`,
+        `global package update completed, but ${join(updated.home, "package.json")} has no readable version`,
         1,
       );
     }
@@ -339,7 +338,7 @@ export const updateCommand = Command.make("update", { noSync }, (config) =>
         Effect.die(new Error(invalid.message, { cause: invalid.cause })),
       ),
     );
-    if (existsSync(p(home, ".git"))) {
+    if (yield* isKitCheckout(home)) {
       return yield* updateCheckout(home, config.noSync);
     }
     if (home.includes("node_modules")) {

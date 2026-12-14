@@ -4,6 +4,11 @@ export function errorMessage(cause: unknown): string {
   return Predicate.isError(cause) ? cause.message : String(cause);
 }
 
+export function errnoCode(cause: unknown): string | undefined {
+  const code = Predicate.hasProperty(cause, "code") ? cause.code : undefined;
+  return Predicate.isString(code) ? code : undefined;
+}
+
 export function printable(text: string): string {
   return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => {
     const code = char.codePointAt(0) ?? 0;

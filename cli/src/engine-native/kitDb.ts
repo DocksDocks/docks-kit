@@ -1,9 +1,9 @@
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Effect, Exit, FileSystem, Schema } from "effect";
 
 import { KIT_VERSION } from "../kitVersion";
 import { errorMessage } from "./errorText";
-import { p } from "./exec";
 import { pathExists } from "./fileText";
 import { rawPlatform } from "./os";
 
@@ -78,7 +78,7 @@ export const sqlite = <A>(run: () => A) =>
   });
 
 export function kitDbFile(home: string): string {
-  return p(home, ".docks-kit", "kit.db");
+  return join(home, ".docks-kit", "kit.db");
 }
 
 const userVersion = (db: DatabaseSync) =>
@@ -141,7 +141,7 @@ export const withKitDb = Effect.fnUntraced(function* <A, E, R>(
   const exists = yield* pathExists(file);
   if (access === "read" && !exists) return undefined;
 
-  const directory = p(home, ".docks-kit");
+  const directory = join(home, ".docks-kit");
 
   const secure = access === "write" || !exists;
   if (secure) {

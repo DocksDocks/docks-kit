@@ -16,7 +16,6 @@ import { Effect } from "effect";
 
 import type { Ctx } from "../../src/engine-native";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
-import { p } from "../../src/engine-native/exec";
 import { makeLogger } from "../../src/engine-native/logger";
 import { KIT_PLUGIN_NAME, kitPluginDir, syncKitPlugin } from "../../src/engine-native/ompKitPlugin";
 import { makePlatform, type EngineServices } from "../../src/engine-native/services";
@@ -32,7 +31,7 @@ const roots: Array<string> = [];
 function testCtx(dryRun = false, stdout: Array<string> = [], stderr: Array<string> = []): Ctx {
   const root = mkdtempSync(join(tmpdir(), "omp-kit-plugin-"));
   roots.push(root);
-  const home = p(root, "home");
+  const home = join(root, "home");
   const services: EngineServices = {
     logger: makeLogger({
       stderr: (chunk) => stderr.push(chunk),

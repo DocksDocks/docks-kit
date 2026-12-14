@@ -1,12 +1,12 @@
 import { rmdirSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { Effect, FileSystem, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { KIT_VERSION } from "../kitVersion";
-import { payloadBytes, payloadPaths } from "../payload";
+import { payloadBytes, payloadDisplayPath, payloadPaths } from "../payload";
 import { replaceFile } from "./atomicWrite";
 import { failureText } from "./errorText";
-import { p } from "./exec";
 import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
 import { isObject, parseJson } from "./jq";
@@ -36,7 +36,7 @@ export class PluginFileRemoveFailed extends Schema.TaggedError<
 }) {}
 
 export function kitPluginDir(home: string): string {
-  return p(home, ".docks-kit", "omp-plugin");
+  return join(home, ".docks-kit", "omp-plugin");
 }
 
 const pruneStale = (
@@ -51,7 +51,7 @@ const pruneStale = (
     const fs = yield* FileSystem.FileSystem;
     let changed = false;
     for (const name of yield* fs.readDirectory(directory)) {
-      const entry = p(directory, name);
+      const entry = join(directory, name);
       const info = yield* fs.lstat(entry);
       if (info.type === "Directory") {
         changed = (yield* pruneStale(entry, targets)) || changed;
@@ -92,15 +92,15 @@ export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
   const pluginDir = kitPluginDir(ctx.home);
   const files = payloadPaths(SOURCE_PREFIX).map((source) => ({
     source,
-    target: p(pluginDir, source.slice(SOURCE_PREFIX.length)),
+    target: join(pluginDir, source.slice(SOURCE_PREFIX.length)),
   }));
 
   if (ctx.dryRun) {
-    yield* echo(`[dry-run] sync embedded:${SOURCE_PREFIX} -> ${pluginDir}`);
+    yield* echo(`[dry-run] sync ${payloadDisplayPath(SOURCE_PREFIX)} -> ${pluginDir}`);
     return;
   }
 
-  const before = yield* deployedVersion(p(pluginDir, "package.json"));
+  const before = yield* deployedVersion(join(pluginDir, "package.json"));
   let changed = false;
   for (const { source, target } of files) {
     let content = payloadBytes(source);
@@ -109,7 +109,7 @@ export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
       manifest["version"] = KIT_VERSION;
       content = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
     }
-    yield* ensureDirectory(target.slice(0, target.lastIndexOf("/")));
+    yield* ensureDirectory(dirname(target));
     if ((yield* pathExists(target)) && content.equals(yield* fs.readFile(target))) continue;
 
     yield* replaceFile(target, content, { mode: 0o600 });

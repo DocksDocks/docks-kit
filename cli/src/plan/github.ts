@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { Effect, Predicate, Schema } from "effect";
 
+import type { FileError } from "../fileOperation";
 import type { RepoTarget } from "./args";
 import { OBJECT_ID } from "./objectId";
 import { PLAN_LABELS, isPhaseLabel, token } from "./records";
@@ -22,7 +23,6 @@ import {
   GraphqlError,
   PlanRefusal,
   type Closer,
-  type FileError,
   type IssueComment,
   type IssueSummary,
   type LabelNode,

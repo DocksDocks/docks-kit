@@ -2,6 +2,7 @@ import { resolve, win32 } from "node:path";
 
 import { Effect, Schema } from "effect";
 
+import { printable } from "../engine-native/errorText";
 import { TestFiles, type TestEntryType } from "./files";
 import { isScriptPath, isTestFileName, scanTestSource } from "./scan";
 
@@ -18,19 +19,7 @@ class TestGuardRefusal extends Schema.TaggedError<
 export const displayPath = (path: string, platform: NodeJS.Platform): string =>
   platform === "win32" ? path.replaceAll("\\", "/") : path;
 
-const isControl = (code: number): boolean =>
-  code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
-
-function escapeText(text: string): string {
-  let escaped = "";
-  for (const character of text) {
-    const code = character.codePointAt(0) ?? 0;
-    escaped += isControl(code) ? `\\u${code.toString(16).padStart(4, "0")}` : character;
-  }
-  return escaped;
-}
-
-const show = (path: string): string => escapeText(displayPath(path, process.platform));
+const show = (path: string): string => printable(displayPath(path, process.platform));
 
 const isWindows = (): boolean => process.platform === "win32";
 
@@ -77,7 +66,7 @@ const refuse = (message: string) => Effect.fail(new TestGuardRefusal({ message }
 
 const cannotRead =
   (path: string) => (error: { readonly code?: string; readonly message: string }) =>
-    refuse(`cannot read ${show(path)}: ${escapeText(error.code ?? error.message)}`);
+    refuse(`cannot read ${show(path)}: ${printable(error.code ?? error.message)}`);
 
 const entryType = (path: string): Effect.Effect<TestEntryType, TestGuardRefusal, TestFiles> =>
   TestFiles.use((files) => files.entryType(path)).pipe(
@@ -170,7 +159,7 @@ const guard = Effect.fnUntraced(function* (operands: ReadonlyArray<string>) {
     if ("unparsable" in result) {
       const { line, column, message } = result.unparsable;
       return yield* refuse(
-        `cannot parse ${show(path)} at ${line}:${column}: ${escapeText(message)}`,
+        `cannot parse ${show(path)} at ${line}:${column}: ${printable(message)}`,
       );
     }
     for (const finding of result.findings) {

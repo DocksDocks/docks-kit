@@ -1,8 +1,8 @@
+import { join } from "node:path";
 import { Effect } from "effect";
 
 import { bunBootstrap } from "./bun";
 import { EngineContext, type Ctx } from "./engineCtx";
-import { p } from "./exec";
 import { recordFailure } from "./failures";
 import { ompPaths, type OmpPaths } from "./ompPaths";
 import { mergeOmpConfig, mergeOmpModels } from "./ompYaml";
@@ -35,18 +35,18 @@ export const ompSync = Effect.fn("ompSync")(function* (paths: OmpPaths) {
   yield* syncWholeFile(
     ctx,
     "SoT/.omp/AGENTS.md",
-    p(agentDir, "AGENTS.md"),
+    join(agentDir, "AGENTS.md"),
     "omp AGENTS.md already in sync",
     "omp AGENTS.md synced",
   );
   yield* syncWholeFile(
     ctx,
     "SoT/.omp/mcp.json",
-    p(agentDir, "mcp.json"),
+    join(agentDir, "mcp.json"),
     "omp mcp.json already in sync",
     "omp mcp.json synced",
   );
-  const configFile = p(agentDir, "config.yml");
+  const configFile = join(agentDir, "config.yml");
   const configBackedUp = yield* syncMergedYaml(
     ctx,
     "SoT/.omp/config.yml",
@@ -55,7 +55,7 @@ export const ompSync = Effect.fn("ompSync")(function* (paths: OmpPaths) {
   );
 
   yield* syncOmpRemovals(ctx, configFile, configBackedUp);
-  yield* syncMergedYaml(ctx, "SoT/.omp/models.yml", p(agentDir, "models.yml"), mergeOmpModels);
+  yield* syncMergedYaml(ctx, "SoT/.omp/models.yml", join(agentDir, "models.yml"), mergeOmpModels);
 
   yield* syncKitPlugin(ctx);
 

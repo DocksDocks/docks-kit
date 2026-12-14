@@ -44,6 +44,12 @@ describe("omp path resolution", () => {
     expect(await paths({ PI_CONFIG_DIR: "" })).toEqual(expectedDefault(`${home}/.omp`));
   });
 
+  it("keeps the omp folders that the full-sync receipt stores byte for byte, also for a home that ends in a separator", async () => {
+    home = `${home}/`;
+    expect(await paths({})).toEqual(expectedDefault(`${home}/.omp`));
+    expect(await paths({ PI_CONFIG_DIR: "alt/" })).toEqual(expectedDefault(`${home}/alt/`));
+  });
+
   it("relocates the whole config root under a named profile", async () => {
     expect(await paths({ OMP_PROFILE: "work" })).toEqual({
       profile: "work",

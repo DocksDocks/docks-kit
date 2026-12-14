@@ -2,7 +2,8 @@ import path from "node:path";
 
 import { Effect, Schema } from "effect";
 
-import type { FileError, SpawnError } from "../plan/types";
+import type { FileError } from "../fileOperation";
+import type { SpawnError } from "../plan/types";
 import {
   AgentDocsFiles,
   AgentDocsGit,

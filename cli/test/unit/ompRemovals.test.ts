@@ -43,7 +43,7 @@ import {
 } from "../../src/engine-native/ompRemovals";
 import { ompSync, ompWriteFolders } from "../../src/engine-native/ompSync";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
-import { HostProcess, p } from "../../src/engine-native/exec";
+import { HostProcess } from "../../src/engine-native/exec";
 import type { Ctx } from "../../src/engine-native";
 import { makeLogger } from "../../src/engine-native/logger";
 import { makePlatform, type EngineServices } from "../../src/engine-native/services";
@@ -63,7 +63,7 @@ const recordingProcess = Layer.succeed(
 );
 
 function testCtx(root: string, dryRun = false, stdout: Array<string> = []): Ctx {
-  const home = p(root, "home");
+  const home = join(root, "home");
   const services: EngineServices = {
     logger: makeLogger({
       stderr: () => {},
@@ -396,9 +396,8 @@ describe("retired omp config keys", () => {
 
       const stdout = await runOmpSync(root, true);
 
-      // The engine appends `/.omp/agent/config.yml` to the home with `/` (`exec.ts p`), also on Windows.
       expect(stdout.join("")).toContain(
-        `[dry-run] cp embedded:SoT/.omp/config.yml -> ${root}/.omp/agent/config.yml\n`,
+        `[dry-run] cp embedded:SoT/.omp/config.yml -> ${join(root, ".omp", "agent", "config.yml")}\n`,
       );
       expect(existsSync(linkTarget)).toBe(false);
       expect(lstatSync(file).isSymbolicLink()).toBe(true);

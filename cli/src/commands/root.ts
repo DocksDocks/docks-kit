@@ -1,8 +1,8 @@
+import { join } from "node:path";
 import { Command, Flag } from "effect/cli";
 import { Console, Effect } from "effect";
 
 import { bail } from "../engine";
-import { p } from "../engine-native/exec";
 import { errorMessage, printable } from "../engine-native/errorText";
 import { engineHome } from "../engine-native/home";
 import {
@@ -75,7 +75,7 @@ const toggleTierUnderLocks = Effect.fn("toggleTierUnderLocks")(function* (
   agentDir: string,
   onTier: OpenAiOnTier,
 ) {
-  const configPath = p(agentDir, "config.yml");
+  const configPath = join(agentDir, "config.yml");
 
   yield* requireDeployedConfig(configPath);
   const toggle = yield* Effect.scoped(

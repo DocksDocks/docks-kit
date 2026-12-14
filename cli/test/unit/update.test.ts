@@ -15,7 +15,6 @@ import {
   HostArgumentRefused,
   HostProcess,
   liveHostProcess,
-  p,
   type ProcessOptions,
   type ProcessResult,
 } from "../../src/engine-native/exec";
@@ -347,8 +346,8 @@ const useUserHome = (label: string, kitPlugin: KitPluginState): string => {
 beforeEach(() => {
   const home = useUserHome("home", "manifest");
   for (const key of OMP_PATH_ENV_KEYS) vi.stubEnv(key, undefined);
-  const configRoot = p(home, ".omp");
-  const agentDir = p(configRoot, "agent");
+  const configRoot = `${home}/.omp`;
+  const agentDir = `${configRoot}/agent`;
   mkdirSync(agentDir, { recursive: true });
   writeFileSync(
     join(agentDir, ".docks-kit-full-sync.json"),
@@ -608,7 +607,7 @@ describe("plugin-only update route", () => {
       const path = join(agentDir, ".docks-kit-full-sync.json");
       if (state === "malformed") writeFileSync(path, "{");
       if (state === "wrong target") {
-        const configRoot = p(home, ".omp");
+        const configRoot = `${home}/.omp`;
         writeFileSync(
           path,
           JSON.stringify({

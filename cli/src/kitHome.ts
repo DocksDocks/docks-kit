@@ -2,8 +2,8 @@ import { dirname, join, resolve } from "node:path";
 import { Effect, Predicate, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
-import { errorMessage } from "./engine-native/errorText";
-import { nodeError, readTextKeepingBom } from "./engine-native/fileText";
+import { errnoCode, errorMessage } from "./engine-native/errorText";
+import { nodeError, pathExists, readTextKeepingBom } from "./engine-native/fileText";
 
 export class KitHomeInvalid extends Schema.TaggedError<
   KitHomeInvalid,
@@ -23,19 +23,19 @@ const parseManifest = (text: string, source: string) =>
       }),
   });
 
+const isKitManifest = (manifest: unknown): boolean =>
+  Predicate.isObject(manifest) && "name" in manifest && manifest.name === "docks-kit";
+
 const isKitHome = (dir: string) =>
   readTextKeepingBom(join(dir, "package.json")).pipe(
     Effect.flatMap((text) => parseManifest(text, dir)),
-    Effect.map(
-      (manifest) =>
-        Predicate.isObject(manifest) && "name" in manifest && manifest.name === "docks-kit",
-    ),
+    Effect.map(isKitManifest),
     Effect.orElseSucceed(() => false),
   );
 
 const unreadableManifest = (source: string, error: PlatformError): KitHomeInvalid => {
   const cause = nodeError(error);
-  const code = Predicate.isObject(cause) && "code" in cause ? String(cause.code) : undefined;
+  const code = errnoCode(cause);
   if (code === "ENOENT") {
     return new KitHomeInvalid({
       message: `DOCKS_KIT_HOME=${source} does not contain package.json`,
@@ -54,7 +54,7 @@ const explicitKitHome = Effect.fnUntraced(function* (dir: string, source: string
     Effect.mapError((error) => unreadableManifest(source, error)),
   );
   const manifest = yield* parseManifest(text, source);
-  if (!Predicate.isObject(manifest) || !("name" in manifest) || manifest.name !== "docks-kit") {
+  if (!isKitManifest(manifest)) {
     return yield* new KitHomeInvalid({
       message: `DOCKS_KIT_HOME=${source} is not a docks-kit package root (package.json name must be "docks-kit")`,
       cause: undefined,
@@ -92,6 +92,8 @@ export const resolveKitHome = Effect.fnUntraced(function* (sources: KitHomeSourc
     dirname(sources.execPath)
   );
 });
+
+export const isKitCheckout = (home: string) => pathExists(join(home, ".git"));
 
 export const kitHome = () =>
   resolveKitHome({

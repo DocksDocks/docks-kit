@@ -9,7 +9,7 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
 
 import { PlanFiles } from "../../../src/plan/services";
-import { FileError } from "../../../src/plan/types";
+import { FileError } from "../../../src/fileOperation";
 
 type Files = Parameters<typeof PlanFiles.of>[0];
 

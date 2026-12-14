@@ -1,11 +1,11 @@
 import { mkdtemp, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Deferred, Effect, Schema } from "effect";
 
 import { failureText } from "./errorText";
 import {
   HostProcess,
-  p,
   refusalAsResult,
   type ProcessOptions,
   type ProcessResult,
@@ -46,12 +46,13 @@ const INSTALL_FOLDER_PREFIX = "docks-kit-bun-";
 const installFolderFailed = (path: string, cause: unknown): BunInstallFolderFailed =>
   new BunInstallFolderFailed({ path, message: failureText(cause), cause });
 
+export function bunRoot(home: string, env: NodeJS.ProcessEnv): string {
+  const configured = env["BUN_INSTALL"];
+  return configured !== undefined && configured !== "" ? configured : join(home, ".bun");
+}
+
 function predictedExecutable(ctx: Ctx, host: HostOs = hostOs()): string {
-  const root =
-    process.env["BUN_INSTALL"] !== undefined && process.env["BUN_INSTALL"] !== ""
-      ? process.env["BUN_INSTALL"]!
-      : p(ctx.home, ".bun");
-  return p(root, "bin", host.bunExecutableName);
+  return join(bunRoot(ctx.home, process.env), "bin", host.bunExecutableName);
 }
 
 type BunInstallResult =
@@ -127,7 +128,7 @@ export const bunBootstrap = (
   );
 
 const withInstallFolder = <A, E, R>(use: (folder: string) => Effect.Effect<A, E, R>) => {
-  const folderPrefix = p(tmpdir(), INSTALL_FOLDER_PREFIX);
+  const folderPrefix = join(tmpdir(), INSTALL_FOLDER_PREFIX);
   return Effect.acquireUseRelease(
     Effect.callback<string, BunInstallFolderFailed>((resume) => {
       mkdtemp(folderPrefix, (error, folder) =>

@@ -1,7 +1,7 @@
+import { join } from "node:path";
 import { Effect, Schema } from "effect";
 
 import { replaceFile } from "./atomicWrite";
-import { p } from "./exec";
 import { readTextKeepingBom } from "./fileText";
 import type { OmpPaths } from "./ompPaths";
 
@@ -14,7 +14,7 @@ const Receipt = Schema.fromJsonString(
   }),
 );
 
-const receiptPath = (paths: OmpPaths): string => p(paths.agentDir, ".docks-kit-full-sync.json");
+const receiptPath = (paths: OmpPaths): string => join(paths.agentDir, ".docks-kit-full-sync.json");
 
 export const hasOmpFullSync = Effect.fnUntraced(function* (paths: OmpPaths) {
   const stored = yield* readTextKeepingBom(receiptPath(paths)).pipe(

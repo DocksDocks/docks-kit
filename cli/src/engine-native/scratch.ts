@@ -3,8 +3,7 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { Effect, FileSystem, Option, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
-import { errorMessage } from "./errorText";
-import { p } from "./exec";
+import { errnoCode, errorMessage } from "./errorText";
 import { nodeError } from "./fileText";
 import { rawPlatform } from "./os";
 
@@ -33,7 +32,7 @@ const failureMessage = (error: PlatformError | ScratchOperationFailed): string =
   error._tag === "PlatformError" ? errorMessage(nodeError(error)) : error.message;
 
 export function kitCacheDir(home: string): string {
-  return p(home, ".cache", "docks-kit");
+  return join(home, ".cache", "docks-kit");
 }
 
 export function tidyApplyLockPath(home: string): string {
@@ -49,7 +48,7 @@ export function folderSyncLockPath(folder: string): string {
 }
 
 export function scratchRoot(home: string): string {
-  return p(kitCacheDir(home), "scratch");
+  return join(kitCacheDir(home), "scratch");
 }
 
 export const createScratchDir = Effect.fnUntraced(function* (root: string, label: string) {
@@ -163,9 +162,7 @@ export const removeTemporaryPath = Effect.fnUntraced(function* (
   );
   if (linked._tag === "Failure") {
     const cause = nodeError(linked.failure);
-    return typeof cause === "object" && cause !== null && "code" in cause && cause.code === "ENOENT"
-      ? refuse("does not exist")
-      : refuse(errorMessage(cause));
+    return errnoCode(cause) === "ENOENT" ? refuse("does not exist") : refuse(errorMessage(cause));
   }
   if (linked.success) return refuse("is a symbolic link");
   return yield* Effect.gen(function* () {
