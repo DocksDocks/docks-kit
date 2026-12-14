@@ -5,6 +5,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 
 import {
   agentExpectation,
+  agentsWithOwnSkill,
   markdownBody,
   ompSkillPromptBody,
 } from "../../../.agents/skills/verify/scripts/smokeMarkdown.ts";
@@ -61,6 +62,28 @@ describe("markdownBody with the skill prompt reader", () => {
       expect(markdownBody(file, "skill", ompSkillPromptBody)).toStrictEqual({ body });
     },
   );
+});
+
+it("agentsWithOwnSkill requires an agent by its skill folder, also when its file has no autoload key", () => {
+  const root = mkdtempSync(join(tmpdir(), "smoke-markdown-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "agents"));
+  for (const skill of ["keyed", "unkeyed"]) {
+    mkdirSync(join(root, "skills", skill), { recursive: true });
+    writeFileSync(join(root, "skills", skill, "SKILL.md"), `---\nname: ${skill}\n---\nBody.\n`);
+  }
+  writeFileSync(
+    join(root, "agents", "keyed.md"),
+    "---\nname: keyed\nautoloadSkills:\n  - keyed\n---\nBody.\n",
+  );
+  writeFileSync(join(root, "agents", "unkeyed.md"), "---\nname: unkeyed\n---\nBody.\n");
+  writeFileSync(
+    join(root, "agents", "solo.md"),
+    "---\nname: solo\nautoloadSkills:\n  - keyed\n---\nBody.\n",
+  );
+  writeFileSync(join(root, "agents", "notes.txt"), "no agent\n");
+
+  expect(agentsWithOwnSkill(root)).toStrictEqual(["keyed", "unkeyed"]);
 });
 
 it("agentExpectation reads the SKILL.md of an agent with the skill prompt reader and its agent file in repair mode", () => {
