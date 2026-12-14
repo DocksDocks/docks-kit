@@ -18,11 +18,7 @@ import type { Ctx } from "../../src/engine-native";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
 import { p } from "../../src/engine-native/exec";
 import { makeLogger } from "../../src/engine-native/logger";
-import {
-  KIT_PLUGIN_NAME,
-  kitPluginDir,
-  syncKitPlugin,
-} from "../../src/engine-native/ompKitPlugin";
+import { KIT_PLUGIN_NAME, kitPluginDir, syncKitPlugin } from "../../src/engine-native/ompKitPlugin";
 import { makePlatform, type EngineServices } from "../../src/engine-native/services";
 import { KIT_VERSION } from "../../src/kitVersion";
 import { kitHome } from "../../src/kitHome";
