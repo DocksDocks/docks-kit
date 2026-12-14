@@ -4,8 +4,8 @@ description: "Use when a goal may need the six-phase plan flow: decide, draft, r
 user-invocable: true
 metadata:
   pattern: tool-wrapper
-  updated: "2026-12-13"
-  content_hash: "4805f893fe5afa237d1a700787732e4e745a40609747c037c1e3d858261ba609"
+  updated: "2026-12-14"
+  content_hash: "9b9a12798dd84e875a1b41f989bc66ba076e2ff5a0d3343fefdb0749e33c3472"
 ---
 
 # Plan Manager
@@ -353,7 +353,14 @@ pass that enters Code pass item 5 is a repair round: repair or reject its
 findings as for any repair round; land only on a `pass` that `show <n>`
 derives, after a fresh round when you reject a posted HIGH or CRITICAL
 finding, a delta round only when the contract's Code-review rounds allows
-one. After
+one. Example: round 1 passes with findings A and B. A code repair fixes A, and
+B needs a decision. The response to round 1 has a `Repaired` line for A and
+names B under `Open`. Round 2 reviews the new head. A `delta` round repeats B
+as open. A `full` or `panel` round, which the round rules can force, gets no
+earlier comment and can miss B: reproduce B on the new head yourself. B is an
+open finding of that pass in both cases, so the pass lands under item 4 with
+the follow-up issue for B, and no second repair round runs.
+After
 `fixes-required`, or a pass that Code pass item 6 keeps open, fix or reject
 every finding of the round before the next round, as the contract's Repairs
 says. When a finding returns after a repair, redesign the fix yourself,

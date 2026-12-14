@@ -24,6 +24,13 @@ Each of these signals sends the work to the Plan path:
 When a signal shows during the work, stop and ask the user: `Switch to a plan`
 or `Stop`.
 
+A follow-up issue of a review (the contract's Follow-up issues) that shows no
+signal runs on this path. The pull request description lists each finding of
+the issue with an outcome of step 5: `fixed in <commit>`,
+`rejected: <evidence>`, or `open: <reason>`. An `open` finding of the issue
+takes the question of step 7, as an `open` finding of the review does. The
+pull request closes the issue only when no finding of it is open.
+
 ## Flow
 
 1. Create a separate checkout on a new branch from the default branch, as the
