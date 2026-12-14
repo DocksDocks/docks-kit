@@ -3,13 +3,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { payloadPaths, payloadText } from "../../src/payload";
 import {
+  normalizeOutput,
   seededTreeProblems,
   snapshotTree,
   snapshotTreeResult,
   writeSeededTree,
   type SeededTree,
 } from "../lib/goldenSnapshot";
+import { floorVersion, verifiedVersion } from "../lib/toolchainManifest";
 
 function withSnapshotRoot(run: (root: string) => void): void {
   const root = mkdtempSync(join(tmpdir(), "golden-snapshot-test-"));
@@ -24,6 +27,32 @@ const SEED: SeededTree = {
   root: ".pi/agent/intercom",
   files: { "config.json": '{\r\n  "user": true\r\n}\r\n', "notes/marker": "kept\n" },
 };
+
+describe("snapshotTree", () => {
+  it("names a payload copy by its SoT path and records a changed copy by its digest", () => {
+    withSnapshotRoot((root) => {
+      const [copied, changed] = payloadPaths("SoT/.omp/plugin/rules/");
+      if (copied === undefined || changed === undefined) throw new Error("no two payload rules");
+      writeFileSync(join(root, "copy.md"), payloadText(copied));
+      writeFileSync(join(root, "changed.md"), `${payloadText(changed)}x`);
+
+      expect(snapshotTree(root)).toEqual({
+        "copy.md": `payload:${copied}`,
+        "changed.md": expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
+      });
+    });
+  });
+});
+
+describe("normalizeOutput", () => {
+  it("replaces each toolchain pin with a placeholder that names its tool, and keeps any other version", () => {
+    const output = `omp ${verifiedVersion("omp")} bun ${floorVersion("bun")} npm 0.0.1\n`;
+
+    expect(normalizeOutput(output, "/golden-home", "/golden-stubs")).toMatch(
+      /^omp <PIN:[a-z.|]*omp\.verified> bun <PIN:bun\.floor[a-z.|]*> npm 0\.0\.1\n$/,
+    );
+  });
+});
 
 describe("snapshotTreeResult", () => {
   it("gives the whole snapshot of a readable tree", () => {

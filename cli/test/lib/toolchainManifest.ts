@@ -1,7 +1,4 @@
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-
-const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
+import manifest from "../../../SoT/toolchain.json" with { type: "json" };
 
 /**
  * Read a tool's `verified` version from `SoT/toolchain.json`.
@@ -21,14 +18,8 @@ export function floorVersion(tool: string): string {
 }
 
 function manifestVersion(tool: string, key: "verified" | "floor"): string {
-  const manifest: unknown = JSON.parse(
-    readFileSync(join(REPO_DIR, "SoT", "toolchain.json"), "utf8"),
-  );
-  if (manifest === null || typeof manifest !== "object" || !("tools" in manifest)) {
-    throw new Error("toolchain manifest has no tools table");
-  }
-  const tools = manifest.tools;
-  if (tools === null || typeof tools !== "object" || !(tool in tools)) {
+  const tools: object = manifest.tools;
+  if (!(tool in tools)) {
     throw new Error(`toolchain manifest has no ${tool} entry`);
   }
   const entry = (tools as Record<string, unknown>)[tool];

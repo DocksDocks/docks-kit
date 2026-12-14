@@ -24,6 +24,7 @@ import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { runEngine } from "../lib/engineRun";
 import { runPublicCli } from "../lib/goldenExecution";
 import { cleanupTemporaryDirs, makeStubDir, temporaryDir } from "../lib/goldenResources";
+import { pinPlaceholder } from "../lib/goldenSnapshot";
 import { awaitProcessGroup } from "../lib/processGroup";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 import { floorVersion, verifiedVersion } from "../lib/toolchainManifest";
@@ -56,12 +57,14 @@ describe("toolchain report", () => {
       try {
         expect(run.exitCode).toBe(0);
         const omp = run.stdout.split("\n").find((line) => line.startsWith("omp "));
-        const [floor, verified] = [floorVersion("omp"), verifiedVersion("omp")].map((version) =>
-          version.replaceAll(".", "\\."),
-        );
-        expect(omp).toMatch(
-          new RegExp(`^omp\\s+check\\s+\\?\\s+${floor}\\s+${verified}\\s+unknown$`),
-        );
+        expect(omp?.split(/\s+/)).toEqual([
+          "omp",
+          "check",
+          "?",
+          pinPlaceholder(floorVersion("omp")),
+          pinPlaceholder(verifiedVersion("omp")),
+          "unknown",
+        ]);
         expect(run.stdout).not.toMatch(/^pi-intercom\s/m);
       } finally {
         rmSync(run.home, { recursive: true, force: true });
@@ -88,7 +91,7 @@ describe("toolchain report", () => {
 
       expect(run.exitCode).toBe(0);
       const bun = run.stdout.split("\n").find((line) => line.startsWith("bun "));
-      expect(bun).toMatch(/^bun\s+managed\s+\d+\.\d+\.\d+\s/);
+      expect(bun).toMatch(/^bun\s+managed\s+(\d+\.\d+\.\d+|<PIN:[a-z.|]+>)\s/);
       expect(bun).not.toContain("missing");
     },
     SPAWN_TIMEOUT_MS,
@@ -194,7 +197,7 @@ describe("public toolchain ensure", () => {
       try {
         expect(run.exitCode).toBe(0);
         expect(run.stdout).toContain(
-          `[dry-run] install Bun ${verifiedVersion("bun")} (kit-verified)`,
+          `[dry-run] install Bun ${pinPlaceholder(verifiedVersion("bun"))} (kit-verified)`,
         );
         const argvLog = readFileSync(join(run.home, ".golden-argv.log"), "utf8");
         expect(argvLog.split("\n").filter((line) => line.startsWith("curl\t"))).toEqual([]);
