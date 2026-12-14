@@ -21,6 +21,8 @@ type Sender = typeof SenderSchema.Type;
 /** The default ask timeout (#248 D2 Frames). */
 export const ASK_TIMEOUT_MS = 10 * 60 * 1_000;
 
+export const ASK_PROBE_INTERVAL_MS = 5_000;
+
 /** The characters of text that `pending` shows for each ask (F1). */
 export const PREVIEW_LENGTH = 80;
 
@@ -52,6 +54,7 @@ export interface LiveRegistration {
 type WaitResult =
   | { readonly _tag: "Replied"; readonly reply: ReplyBody }
   | { readonly _tag: "TimedOut" }
+  | { readonly _tag: "NotLive" }
   | { readonly _tag: "Aborted" };
 
 /** One ask of the `ask` action. */
@@ -67,6 +70,7 @@ interface AskRequest {
   readonly signal?: AbortSignal | undefined;
   /** Sends the ask with its route; a rejection means that the request failed. */
   readonly deliver: (route: AskRoute) => Promise<DeliverResult>;
+  readonly ended: () => Promise<boolean>;
 }
 
 /**
@@ -86,6 +90,7 @@ export type AskOutcome =
       readonly reply: ReplyBody;
     }
   | { readonly _tag: "TimedOut"; readonly result: DeliverResult | undefined }
+  | { readonly _tag: "NotLive"; readonly result: DeliverResult | undefined }
   /** `result` is also undefined when the signal aborted before the ask went out. */
   | { readonly _tag: "Aborted"; readonly result: DeliverResult | undefined };
 
@@ -239,17 +244,33 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
   const begin = (request: AskRequest): Waiter => {
     const { promise: settled, resolve } = Promise.withResolvers<WaitResult>();
     let cancelTimer: CancelTimer = () => {};
+    let cancelProbe: CancelTimer = () => {};
     const onAbort = (): void => {
       waiter.settle({ _tag: "Aborted" });
+    };
+    const waiting = (): boolean => waitersByAsk.get(request.askId) === waiter;
+    const probeLater = (): void => {
+      cancelProbe = clock.schedule(ASK_PROBE_INTERVAL_MS, () => {
+        request.ended().then(
+          (ended) => {
+            if (ended) waiter.settle({ _tag: "NotLive" });
+            else if (waiting()) probeLater();
+          },
+          () => {
+            if (waiting()) probeLater();
+          },
+        );
+      });
     };
     const waiter: Waiter = {
       expected: request.target,
       settled,
       settle: (result) => {
-        if (waitersByAsk.get(request.askId) !== waiter) return false;
+        if (!waiting()) return false;
         waitersByAsk.delete(request.askId);
         waitingAgents.delete(request.agent.id);
         cancelTimer();
+        cancelProbe();
         request.signal?.removeEventListener("abort", onAbort);
         resolve(result);
         return true;
@@ -260,6 +281,7 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
     cancelTimer = clock.schedule(request.timeoutMs ?? ASK_TIMEOUT_MS, () => {
       waiter.settle({ _tag: "TimedOut" });
     });
+    probeLater();
     request.signal?.addEventListener("abort", onAbort, { once: true });
     return waiter;
   };

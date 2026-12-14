@@ -13,7 +13,7 @@
 import { randomBytes } from "node:crypto";
 import { isMainThread } from "node:worker_threads";
 
-import { Effect, Layer, ManagedRuntime, Option, Predicate, Result, Schema } from "effect";
+import { Effect, Layer, Logger, ManagedRuntime, Option, Predicate, Result, Schema } from "effect";
 
 import { type AgentRef, type AskStore, type LiveRegistration, makeAskStore } from "./tool/asks";
 import { type TalkDelivery, makeDelivery, talkRequestHandlers } from "./tool/delivery";
@@ -125,6 +125,7 @@ export interface TransportFacade extends PeerTransport {
 export interface TransportHooks {
   readonly admit: AdmissionCheck;
   readonly handlers: ReadonlyArray<readonly [kind: string, handler: RequestHandler]>;
+  readonly report: (error: unknown) => void;
 }
 
 export interface TalkTransportRuntime {
@@ -151,7 +152,14 @@ export const makeTalkTransport = (
   hooks: TransportHooks,
   { services, ...options }: TalkRuntimeOptions = {},
 ): TalkTransportRuntime => {
-  const layer = TalkTransport.layer({ ...options, admit: hooks.admit });
+  const reportLogs = Logger.layer([
+    Logger.make(({ message }) => {
+      hooks.report((Array.isArray(message) ? message : [message]).map(causeText).join(": "));
+    }),
+  ]);
+  const layer = TalkTransport.layer({ ...options, admit: hooks.admit }).pipe(
+    Layer.provideMerge(reportLogs),
+  );
   const runtime = ManagedRuntime.make(
     services === undefined ? layer : layer.pipe(Layer.provideMerge(services)),
   );
@@ -361,6 +369,7 @@ const createProcess = ({ makeTransport, clock, report }: ProcessOptions): TalkPr
       receiverFor: (registration) => ownerOf(registration)?.receiver,
       asks,
     }),
+    report,
   });
 
   // E7, E12: the sweep withdraws each registration whose binding fails its

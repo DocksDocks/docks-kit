@@ -71,7 +71,7 @@ export class TalkTransport extends Context.Service<
       registration: Target,
       input: RegistrationUpdate,
     ) => Effect.Effect<void, TalkUpdateError>;
-    /** Ends a registration; its ids and secret stay known until the process ends. */
+    /** Ends a registration; the last ended ones keep their ids and secrets. */
     readonly withdraw: (registration: Target) => Effect.Effect<void>;
     /** Sets the handler of a request kind for every registration of the process. */
     readonly handle: (kind: string, handler: RequestHandler) => Effect.Effect<void>;

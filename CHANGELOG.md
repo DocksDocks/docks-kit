@@ -25,6 +25,15 @@
   `metadata.content_hash`.
 - The `write-skill` template has no `user-invocable` and no `metadata.pattern` line, and `write-skill` and
   `skill-maintenance` describe `metadata.updated` as the date of the last change of the skill folder.
+- `talk`: a result that can leave the message at the target (`timeout`, `unreachable`) tells the model to run
+  `cancel` with both ids before a resend. A `busy` or `not-live` refusal says that nothing was delivered, and the
+  `talk` skill no longer asks for a `cancel` after it.
+- `talk`: an ask refuses `noWake: true`. A waiting ask probes its target every 5 s and ends with `not-live` when the
+  target session ended or switched, not after the 10-minute ask timeout.
+- `talk`: a request to a crashed session whose process id another process took reads `not-live` on Linux and macOS,
+  so `list` omits that session and `to` with its name no longer refuses as ambiguous.
+- `talk` writes its transport warnings to stderr, not to stdout, so they no longer reach the JSON-RPC stream of an RPC
+  session.
 
 ## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
 

@@ -22,6 +22,7 @@ import {
   endpointState,
   randomNameHex,
 } from "./endpoint";
+import { evictOldest } from "./evict";
 import {
   InstanceId,
   PROTOCOL_VERSION,
@@ -45,6 +46,8 @@ import { PING_KIND, type RequestHandler, type ResponseResult, type Target } from
 
 const SECRET_BYTES = 32;
 
+const KEPT_REGISTRATIONS = 1_024;
+
 const decodeSessionId = Schema.decodeUnknownEffect(SessionId);
 const decodeInstanceId = Schema.decodeUnknownEffect(InstanceId);
 
@@ -58,6 +61,7 @@ export interface ListenerOptions {
   readonly handshakeTimeoutMs: number;
   /** The most connections that the listener admits before `ready`. */
   readonly maxUnauthenticated: number;
+  readonly keptRegistrations?: number | undefined;
   /** Asked in the tick that the listener admits a request; `undefined` admits every request. */
   readonly admit?: AdmissionCheck | undefined;
 }
@@ -229,7 +233,6 @@ type Publication =
 
 type LivePublication = Extract<Publication, { readonly _tag: "Live" }>;
 
-/** A registration that this listener served; ended ones stay until the process ends. */
 interface Served extends ServedIdentity {
   /** `update` changes the name and the folder; the identity stays. */
   name: string;
@@ -292,6 +295,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
   const registrations = new Map<string, Served>();
   /** The instance id of every registration that `registrations` keeps, withdrawn ones included. */
   const servedIds = new Set<string>();
+  const keptRegistrations = options.keptRegistrations ?? KEPT_REGISTRATIONS;
   const handlers = new Map<string, RequestHandler>([[PING_KIND, () => Effect.succeed("pong")]]);
   const pendingRemovals = new Set<string>();
   // Accepted sockets whose handshake has not ended; disposal destroys them.
@@ -380,7 +384,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
       // A response that cannot go out (for example above the frame cap) closes the connection,
       // so the client fails at once.
       yield* Effect.logWarning(
-        `talk: the response to ${request.kind} failed: ${describeFailure(written.failure)}`,
+        `the response to ${request.kind} failed: ${describeFailure(written.failure)}`,
       );
       yield* link.connection.close;
     }
@@ -414,7 +418,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
           answer(link, served, request).pipe(
             Effect.catchDefect((defect) =>
               Effect.andThen(
-                Effect.logWarning(`talk: the handler of ${request.kind} failed`, defect),
+                Effect.logWarning(`the handler of ${request.kind} failed`, defect),
                 closeAfterDefect(link.held, request.id, connection),
               ),
             ),
@@ -609,9 +613,15 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     if (Result.isFailure(removed)) {
       pendingRemovals.add(served.fileName);
       yield* Effect.logWarning(
-        `talk: removal of ${served.fileName} failed and is retried: ${describeFailure(removed.failure)}`,
+        `removal of ${served.fileName} failed and is retried: ${describeFailure(removed.failure)}`,
       );
     }
+    const forgotten = evictOldest(
+      registrations,
+      keptRegistrations,
+      (kept) => kept.publication._tag === "Ended" && !pendingRemovals.has(kept.fileName),
+    );
+    for (const { instanceId } of forgotten) servedIds.delete(instanceId);
   }, Effect.uninterruptible);
 
   const withdraw = Effect.fn("TalkListener.withdraw")(function* (registration: Target) {
@@ -631,7 +641,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
 
   const noteRepairFailure = (subject: string, error: unknown) => {
     lastRepairFailure = `${subject}: ${describeFailure(error)}`;
-    return Effect.logWarning(`talk: repair of ${lastRepairFailure}`);
+    return Effect.logWarning(`repair of ${lastRepairFailure}`);
   };
 
   // One entry: check it, and publish it again when it is stale or replaced.
@@ -710,9 +720,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
             .refresh(published)
             .pipe(
               Effect.catch((error) =>
-                Effect.logWarning(
-                  `talk: refresh of ${published.path} failed: ${describeFailure(error)}`,
-                ),
+                Effect.logWarning(`refresh of ${published.path} failed: ${describeFailure(error)}`),
               ),
             );
         },

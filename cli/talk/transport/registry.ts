@@ -28,6 +28,7 @@ import {
   randomNameHex,
   socketProcessId,
 } from "./endpoint";
+import { runTool } from "./folder";
 import { InstanceId, PROTOCOL_VERSION, SessionId } from "./handshake";
 import { TalkDpapi, type TalkSealError, sealEntries, unsealEntries } from "./sealWindows";
 import {
@@ -284,6 +285,7 @@ export class TalkRegistry extends Context.Service<
     readonly removeSocket: (endpoint: Endpoint) => Effect.Effect<void, RegistryError>;
     /** POSIX: every file of the talk socket pattern in the folder. Windows: none. */
     readonly sockets: Effect.Effect<ReadonlyArray<SocketFile>, RegistryError>;
+    readonly processAgeMs: (processId: number) => Effect.Effect<number | undefined>;
   }
 >()("docks-kit/talk/TalkRegistry") {
   /** POSIX: 0600 entry files under the E5 trust rules. */
@@ -300,6 +302,25 @@ export class TalkRegistry extends Context.Service<
       ? TalkRegistry.layerWindows(folder).pipe(Layer.provide(TalkDpapi.layer))
       : TalkRegistry.layerPosix(folder).pipe(Layer.provide(TalkPosixSystem.layer));
 }
+
+const PS_TIMEOUT_MS = 2_000;
+
+const PS_ELAPSED = /^\s*(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)\s*$/u;
+
+const psElapsedMs = (output: string): number | undefined => {
+  const match = PS_ELAPSED.exec(output);
+  if (match === null) return undefined;
+  const [, days = "0", hours = "0", minutes = "0", seconds = "0"] = match;
+  return (
+    (((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1_000
+  );
+};
+
+const psProcessAgeMs = (processId: number): Effect.Effect<number | undefined> =>
+  runTool("ps", ["-o", "etime=", "-p", String(processId)], "", PS_TIMEOUT_MS).pipe(
+    Effect.map((result) => (result.status === 0 ? psElapsedMs(result.stdout) : undefined)),
+    Effect.orElseSucceed(() => undefined),
+  );
 
 const makePosixRegistry = Effect.fnUntraced(function* (folder: string) {
   const system = yield* TalkPosixSystem;
@@ -435,6 +456,7 @@ const makePosixRegistry = Effect.fnUntraced(function* (folder: string) {
     remove,
     removeSocket,
     sockets,
+    processAgeMs: psProcessAgeMs,
   });
 });
 
@@ -616,5 +638,6 @@ const makeWindowsRegistry = Effect.fnUntraced(function* (folder: string, seams: 
     remove,
     removeSocket: () => Effect.void,
     sockets: Effect.succeed([]),
+    processAgeMs: () => Effect.succeed(undefined),
   });
 });

@@ -598,6 +598,7 @@ function withListener<A>(
   folder: string,
   wrap: (real: RegistryService) => RegistryService,
   body: (listener: Listener, registry: RegistryService) => Effect.Effect<A, unknown, Scope.Scope>,
+  keptRegistrations?: number,
 ): Promise<A> {
   const registry = Layer.effect(
     TalkRegistry,
@@ -614,6 +615,7 @@ function withListener<A>(
           refreshIntervalMs: IN_PROCESS_REFRESH_MS,
           handshakeTimeoutMs: HANDSHAKE_DEADLINE_MS,
           maxUnauthenticated: MAX_UNAUTHENTICATED,
+          keptRegistrations,
         });
         return yield* body(listener, yield* TalkRegistry);
       }),
@@ -1182,10 +1184,43 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
               listener.register(input("fourth", "fedcba9876543210")),
             );
             expect(accepted.result.instanceId).toBe("fedcba9876543210");
-            // Neither check read the registrations, which keep every withdrawn one.
+            // Neither check read the registrations, which keep the withdrawn ones.
             expect([...withdrawn.maps, ...accepted.maps].filter(holdsServed)).toEqual([]);
             expect((yield* listener.status).registrations).toHaveLength(22);
           }),
+      );
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it("forgets the oldest ended registrations beyond its bound, keeps each live one, and frees a forgotten id", async () => {
+    fresh();
+    try {
+      await withListener(
+        folder,
+        (real) => real,
+        (listener) =>
+          Effect.gen(function* () {
+            const live = yield* register(listener, "live");
+            const ended: Array<string> = [];
+            for (let index = 0; index < 3; index += 1) {
+              const registration = yield* register(listener, `ended-${index}`);
+              yield* listener.withdraw(registration);
+              ended.push(registration.instanceId);
+            }
+            const oldest = ended.shift();
+            const kept = (yield* listener.status).registrations.map((item) => item.instanceId);
+            expect(kept).toEqual([live.instanceId, ...ended]);
+            const reused = yield* listener.register({
+              sessionId: "reused",
+              instanceId: oldest,
+              name: "reused",
+              cwd: base,
+            });
+            expect(reused.instanceId).toBe(oldest);
+          }),
+        3,
       );
     } finally {
       cleanUp();
@@ -1670,6 +1705,61 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
         "test",
       );
       expect(cached.fake.hellos()).toBe(1);
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it("reads not-live for a missing endpoint whose process id a process that started after the registration holds, and unreachable for its owner", async () => {
+    fresh();
+    try {
+      const missing = join(folder, socketName(process.pid));
+      const owned = { instanceId: hex(8), sessionId: "owned" };
+      const reused = { instanceId: hex(8), sessionId: "reused" };
+      writePosixEntry(folder, { ...entryAt(missing, owned), startTime: Number.MAX_SAFE_INTEGER });
+      writePosixEntry(folder, { ...entryAt(missing, reused), startTime: 0 });
+      const [ownedFailure, reusedFailure] = await withClient(folder, (client) =>
+        Effect.gen(function* () {
+          const ownedCall = yield* Effect.flip(client.request(owned, "echo", null));
+          const reusedCall = yield* Effect.flip(client.request(reused, "echo", null));
+          return [ownedCall, reusedCall] as const;
+        }),
+      );
+      expect(ownedFailure.outcome).toBe("unreachable");
+      expect(reusedFailure.outcome).toBe("not-live");
+      expect(reusedFailure.reason).toMatch(/started after the registration/);
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it("keeps the entries of the targets that it reached last, up to its bound", async () => {
+    fresh();
+    try {
+      const first = { instanceId: hex(8), sessionId: "first" };
+      const second = { instanceId: hex(8), sessionId: "second" };
+      const third = { instanceId: hex(8), sessionId: "third" };
+      const pairs = [first, second, third];
+      for (const pair of pairs)
+        writePosixEntry(folder, entryAt(join(folder, socketName(process.pid)), pair));
+      const known = await runCase(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const client = yield* makeClient({
+              requestTimeoutMs: TRANSPORT_DEFAULTS.requestTimeoutMs,
+              probeTimeoutMs: TRANSPORT_DEFAULTS.probeTimeoutMs,
+              keptEntries: 2,
+            });
+            for (const pair of [first, second, first, third]) yield* client.retain(pair);
+            return yield* Effect.forEach(pairs, (pair) => client.known(pair.instanceId));
+          }),
+        ).pipe(
+          Effect.provide(
+            TalkRegistry.layerPosix(folder).pipe(Layer.provide(TalkPosixSystem.layer)),
+          ),
+        ),
+      );
+      expect(known.map(Option.getOrUndefined)).toEqual([first, undefined, third]);
     } finally {
       cleanUp();
     }

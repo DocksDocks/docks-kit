@@ -146,6 +146,17 @@ const ReplyOutcome = Schema.Literals([
 ]);
 type ReplyOutcome = typeof ReplyOutcome.Type;
 
+const ACCEPTED_REPLY: Record<ReplyOutcome, boolean> = {
+  delivered: true,
+  queued: true,
+  submitted: true,
+  busy: false,
+  "not-live": false,
+  "not-found": false,
+};
+
+export const acceptsReply = (outcome: ReplyOutcome): boolean => ACCEPTED_REPLY[outcome];
+
 /** The outcome of a `cancel` request (E5): `cancelled` for a queued message, else its current outcome. */
 const CancelOutcome = Schema.Literals([
   "cancelled",
@@ -155,7 +166,7 @@ const CancelOutcome = Schema.Literals([
   "unknown",
   "not-found",
 ]);
-type CancelOutcome = typeof CancelOutcome.Type;
+export type CancelOutcome = typeof CancelOutcome.Type;
 
 /** Each result names the message and the full instance id of the registration that received the request. */
 const resultOf = <O extends Schema.Top>(outcome: O) =>
