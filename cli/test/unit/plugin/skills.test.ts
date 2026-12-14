@@ -966,7 +966,7 @@ describe("kit plugin skills: shared texts and skill names", () => {
     expectFailure(failures, skillFile("code-review"), `lacks the ${data!.name}`);
   });
 
-  it("passes a copy wrapped in a block quote, a list item, or plain lines", () => {
+  it("passes a copy wrapped in a block quote, a list item, an HTML block, or plain lines", () => {
     const root = copyFixture();
     const words = approval!.text.split(" ");
     const wrapped = (prefix: string, first = prefix): string =>
@@ -977,12 +977,38 @@ describe("kit plugin skills: shared texts and skill names", () => {
           return rows;
         }, [])
         .join("\n");
-    const forms = { quote: wrapped("> "), item: wrapped("  ", "- "), plain: wrapped("") };
+    const forms = {
+      quote: wrapped("> "),
+      item: wrapped("  ", "- "),
+      plain: wrapped(""),
+      block: `<constraint>\n${wrapped("")}\n</constraint>`,
+    };
     for (const [form, body] of Object.entries(forms)) {
       plant(root, `${SKILLS}/zoom-out/references/${form}.md`, `# Copy\n\n${body}\n`);
     }
     const designated = Object.keys(forms).map((form) => `zoom-out/references/${form}.md`);
     expect(checkSharedTexts(root, [{ ...approval!, files: designated }])).toEqual([]);
+  });
+
+  it("fails a designated file whose only copy is a code example, and passes it as a template", () => {
+    const root = copyFixture();
+    const example = "zoom-out/references/example.md";
+    const fenced = `\`\`\`markdown\n${approval!.text}\n\`\`\``;
+    const indented = `    ${approval!.text}`;
+    plant(root, `${SKILLS}/${example}`, `# Copy\n\n${fenced}\n\nA sample:\n\n${indented}\n`);
+    expectFailure(
+      checkSharedTexts(root, [{ ...approval!, files: [example], templates: [] }]),
+      `${SKILLS}/${example}`,
+      `lacks the ${approval!.name} outside a code block`,
+    );
+    expect(checkSharedTexts(root, [{ ...approval!, files: [], templates: [example] }])).toEqual([]);
+  });
+
+  it("fails a template that lacks the shared text", () => {
+    const root = copyFixture();
+    const template = `${SKILLS}/${approval!.templates[0]!}`;
+    edit(root, template, (text) => text.replace(" Do not invent a tool call.", ""));
+    expectFailure(checkSharedTexts(root), template, `lacks the ${approval!.name} in its template`);
   });
 
   it("reads skill names in prose only, not in code blocks or code spans", () => {

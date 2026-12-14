@@ -201,13 +201,15 @@ interface SharedText {
   readonly text: string;
   readonly variant: string;
   readonly files: ReadonlyArray<string>;
+  readonly templates: ReadonlyArray<string>;
 }
 
 const CONTAINER_MARKERS = /^[ \t]*(?:>[ \t]?)*[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?/gm;
 const WHITESPACE_RUN = /\s+/g;
 
-const flowText = (text: string): string =>
-  text.replace(CONTAINER_MARKERS, "").replace(WHITESPACE_RUN, " ");
+const spaced = (text: string): string => text.replace(WHITESPACE_RUN, " ");
+
+const flowText = (text: string): string => spaced(text.replace(CONTAINER_MARKERS, ""));
 
 export function checkSharedTexts(
   repoRoot: string,
@@ -215,18 +217,29 @@ export function checkSharedTexts(
 ): Array<string> {
   const failures: Array<string> = [];
   const skills = skillsDir(repoRoot);
-  const shared = texts.map((entry) => ({
-    ...entry,
+  const paths = markdownFiles(pluginDir(repoRoot), new Set()).sort();
+  const sources = paths.map((file) => readFileSync(file, "utf8"));
+  const scans = markdownScans([...sources, ...texts.map((entry) => entry.text)]);
+  const shared = texts.map((entry, index) => ({
+    name: entry.name,
     canonical: flowText(entry.text),
+    rendered: spaced(scans[paths.length + index]!.prose).trim(),
     variant: new RegExp(entry.variant, "i"),
     files: new Set(entry.files.map((file) => join(skills, file))),
+    templates: new Set(entry.templates.map((file) => join(skills, file))),
   }));
-  for (const file of markdownFiles(pluginDir(repoRoot), new Set()).sort()) {
-    const text = flowText(readFileSync(file, "utf8"));
-    for (const { name, canonical, variant, files } of shared) {
-      if (files.has(file) && !text.includes(canonical)) {
+  paths.forEach((file, index) => {
+    const text = flowText(sources[index]!);
+    const prose = spaced(scans[index]!.prose);
+    for (const { name, canonical, rendered, variant, files, templates } of shared) {
+      if (files.has(file) && !prose.includes(rendered) && !prose.includes(canonical)) {
         failures.push(
-          `${shown(repoRoot, file)}: lacks the ${name}; write the ${name} text of config.json sharedTexts verbatim`,
+          `${shown(repoRoot, file)}: lacks the ${name} outside a code block; write the ${name} text of config.json sharedTexts verbatim`,
+        );
+      }
+      if (templates.has(file) && !text.includes(canonical)) {
+        failures.push(
+          `${shown(repoRoot, file)}: lacks the ${name} in its template; write the ${name} text of config.json sharedTexts verbatim`,
         );
       }
       if (variant.test(text.split(canonical).join(" "))) {
@@ -235,9 +248,9 @@ export function checkSharedTexts(
         );
       }
     }
-  }
-  for (const { name, files } of shared) {
-    for (const file of files) {
+  });
+  for (const { name, files, templates } of shared) {
+    for (const file of [...files, ...templates]) {
       if (!existsSync(file)) {
         failures.push(
           `config.json sharedTexts: the ${name} names ${shown(repoRoot, file)}, which does not exist`,
