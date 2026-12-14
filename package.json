@@ -51,6 +51,7 @@
     "smoke:package": "bun cli/scripts/package-smoke.ts",
     "check:unused": "bun --bun knip",
     "check:generated": "bun cli/scripts/generate-sot-payload.ts --check && bun cli/scripts/build-talk.ts --check",
+    "check:comments": "bun cli/scripts/comment-budget.ts",
     "prepack": "bun run check:generated && bun run build:bundle",
     "golden:dryrun": "bun cli/test/golden-dryrun.ts",
     "golden:mutation": "bun cli/test/golden-mutation.ts",
@@ -64,7 +65,7 @@
     "lint": "oxlint",
     "format": "bun fmt --no-script cli/src cli/test cli/scripts cli/talk cli/sdk-check vitest.config.ts",
     "format:check": "bun fmt --no-script --check cli/src cli/test cli/scripts cli/talk cli/sdk-check vitest.config.ts",
-    "check": "bun run --parallel lint check:types check:sdk check:unused format:check check:generated test"
+    "check": "bun run --parallel lint check:types check:sdk check:unused check:comments format:check check:generated test"
   },
   "dependencies": {
     "@effect/platform-bun": "4.2.1",
