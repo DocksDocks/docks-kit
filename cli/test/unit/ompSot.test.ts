@@ -156,7 +156,7 @@ describe("SoT omp tree", () => {
     expect(config["modelRoles"]).not.toHaveProperty("advisor");
     const chains = (config["retry"] as Record<string, unknown>)["fallbackChains"];
     expect(chains).not.toHaveProperty("advisor");
-    const shipped = OMP_RETIRED_VALUES.map(([path]) => path).filter((path) =>
+    const shipped = OMP_RETIRED_VALUES.map(({ path }) => path).filter((path) =>
       hasPath(config, path.split(".")),
     );
     expect(shipped).toEqual([]);

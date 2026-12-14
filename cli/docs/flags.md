@@ -4,9 +4,9 @@ The built-in flags `--help`, `--version`, `--log-level`, `--wizard`, and
 `--completions` apply to every command. A flag under Global flags applies to
 each subcommand that declares it. Every other flag belongs to its subcommand
 only. `--fast` and `--ultrafast` belong only to the bare `docks-kit` command.
-`plan`, `agent-docs`, `skill`, and `tests` read their raw arguments, so put a
-kit-wide flag before those commands: `docks-kit plan --version` prints the
-plan usage, not the kit version.
+A command whose only parameter is a list of words, such as `plan`, reads each
+word after its name as its own argument, so put a kit-wide flag before such a
+command: `docks-kit plan --version` prints the plan usage, not the kit version.
 
 ## Sync
 

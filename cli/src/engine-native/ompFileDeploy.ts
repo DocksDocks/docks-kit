@@ -1,15 +1,44 @@
 import { basename } from "node:path";
-import { Effect, FileSystem, type Result } from "effect";
+import { Effect, FileSystem, Option, Schema, type Result } from "effect";
 
 import { payloadDisplayPath, payloadText } from "../payload";
 import type { PayloadPath } from "../payloadSource";
-import { replaceFile } from "./atomicWrite";
+import { replaceFile, replaceFileKeepingOwner } from "./atomicWrite";
 import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
 import type { OmpYamlInvalid } from "./ompYaml";
 import { mutationRegion } from "./signalGuard";
 
 export type OmpTextPayloadPath = Extract<PayloadPath, `SoT/.omp/${string}`>;
+
+export class OmpTargetRefused extends Schema.TaggedError<
+  OmpTargetRefused,
+  { readonly brand: unique symbol }
+>()("OmpTargetRefused", {
+  message: Schema.String,
+}) {}
+
+const refuseUnreplaceable = Effect.fnUntraced(function* (target: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const writable = yield* fs.access(target, { writable: true }).pipe(
+    Effect.as(true),
+    Effect.catchIf(
+      (error) => error.reason._tag === "PermissionDenied",
+      () => Effect.succeed(false),
+    ),
+  );
+  if (!writable) {
+    return yield* new OmpTargetRefused({
+      message: `${target} is read-only; sync does not replace it. Make it writable, then run docks-kit sync again`,
+    });
+  }
+  const links = Option.getOrUndefined((yield* fs.stat(target)).nlink);
+  if (links !== undefined && links > 1n) {
+    return yield* new OmpTargetRefused({
+      message: `${target} has more than one hard link; sync does not replace it, because its other names would keep the old text. Remove the other links, then run docks-kit sync again`,
+    });
+  }
+});
 
 export const ensureDirectory = Effect.fn("ensureDirectory")(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -18,13 +47,6 @@ export const ensureDirectory = Effect.fn("ensureDirectory")(function* (directory
       fs.makeDirectory(directory, { recursive: true, mode: 0o700 }),
       fs.chmod(directory, 0o700),
     ),
-  );
-});
-
-const writePrivateFile = Effect.fnUntraced(function* (target: string, content: string) {
-  const fs = yield* FileSystem.FileSystem;
-  yield* mutationRegion(
-    Effect.andThen(fs.writeFileString(target, content, { mode: 0o600 }), fs.chmod(target, 0o600)),
   );
 });
 
@@ -55,8 +77,19 @@ export const syncWholeFile = Effect.fn("syncWholeFile")(function* (
     return;
   }
 
-  if (yield* pathExists(target)) yield* backupPrivateFile(target);
-  yield* writePrivateFile(target, content);
+  if (yield* pathExists(target)) {
+    yield* backupPrivateFile(target);
+    yield* refuseUnreplaceable(target);
+  }
+  yield* replaceFileKeepingOwner(target, content, { mode: 0o600 }).pipe(
+    Effect.catchTag("OwnerNotKept", () =>
+      Effect.fail(
+        new OmpTargetRefused({
+          message: `${target} has an owner or group that sync cannot keep; sync does not replace it. Run docks-kit sync as its owner, or give the file to the sync user, then run docks-kit sync again`,
+        }),
+      ),
+    ),
+  );
   yield* change(syncedMessage);
   ctx.nextStepTriggers.ompRestart = true;
 });
@@ -77,7 +110,7 @@ export const syncMergedYaml = Effect.fn("syncMergedYaml")(function* (
       yield* echo(`[dry-run] cp ${source} -> ${target}`);
       return false;
     }
-    yield* writePrivateFile(target, sotText);
+    yield* replaceFile(target, sotText, { mode: 0o600 });
     yield* change(`omp ${name} installed`);
     ctx.nextStepTriggers.ompRestart = true;
     return false;

@@ -100,4 +100,4 @@ export const syncCommand = Command.make(
       }
       yield* engine({ command: "sync", dryRun: config.dryRun, verbose: config.verbose });
     }),
-).pipe(Command.withDescription("Deploy the SoT to this machine with EngineNative."));
+).pipe(Command.withDescription("Deploy the SoT to this machine."));

@@ -47,9 +47,7 @@ that value, so a value that you changed stays.
 
 Sync cannot tell the old kit value from the same value that you set again,
 and it prunes both. To keep an old kit value, set it in a project
-configuration or in a `PI_CONFIG_FILES` file, which sync does not write. For
-example, to keep `commands.enableOpencodeProject: false`, which turns off the
-project OpenCode commands, set it there.
+configuration or in a `PI_CONFIG_FILES` file, which sync does not write.
 
 Sync finds a retired key only where `config.yml` sets it directly. It does not
 follow a YAML merge key (`<<`). It does not prune a retired value that a merge

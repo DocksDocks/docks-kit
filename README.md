@@ -38,18 +38,8 @@ Invoke-WebRequest.
 
 ## CLI
 
-```text
-docks-kit sync [--dry-run]                      deploy the omp SoT to this machine
-docks-kit update [--no-sync]                    self-update the kit (autodetects checkout vs global install), then sync a full install
-docks-kit --fast                                toggle omp fast mode for OpenAI/Codex models, then exit
-docks-kit --ultrafast                           toggle omp ultrafast mode for OpenAI/Codex models, then exit
-docks-kit toolchain [check|ensure <tool>|outdated]  verified-version floors for external tools
-docks-kit scratch new|remove                    agent temporary files and directories
-docks-kit tidy [--apply] [--report]             remove safe agent leftovers
-docks-kit telemetry on|off|status               local review telemetry, off by default
-docks-kit docs [topic]                          self-documentation topics
---help --version --wizard --completions    built-in
-```
+Run `docks-kit` for a short list of the commands, `docks-kit --help` for each
+command and flag, and `docks-kit docs` for the documentation topics.
 
 The CLI is a typed Effect 4 front-end on Bun; all mutation runs through
 EngineNative in `cli/src/engine-native/`, with golden-regression coverage for
@@ -170,7 +160,6 @@ no other package. It does not ship the source map; the bundle's last line
 
 ## Deeper docs
 
-- `docks-kit docs <topic>` - overview, sync-layers, flags, toolchain, install,
-  platforms, omp-models, omp-context, command-guards (works offline, bundled
-  with the CLI)
+- `docks-kit docs` - the documentation topics; `docks-kit docs <topic>` prints
+  one (works offline, bundled with the CLI)
 - [`AGENTS.md`](AGENTS.md) — engineering rules for agents working on the kit

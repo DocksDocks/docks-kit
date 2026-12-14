@@ -98,7 +98,7 @@ function pathForms(path: string): Array<string> {
   return [...new Set([path, forwardSlash])];
 }
 
-function escapeRegExp(value: string): string {
+export function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 

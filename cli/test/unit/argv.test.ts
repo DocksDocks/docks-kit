@@ -1,16 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { Effect } from "effect";
+import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
+import { describe, expect, it } from "vitest";
 
-vi.mock("../../docs/overview.md", () => ({ default: "" }));
-vi.mock("../../docs/flags.md", () => ({ default: "" }));
-vi.mock("../../docs/toolchain.md", () => ({ default: "" }));
-vi.mock("../../docs/sync-layers.md", () => ({ default: "" }));
-vi.mock("../../docs/install.md", () => ({ default: "" }));
-vi.mock("../../docs/platforms.md", () => ({ default: "" }));
-vi.mock("../../docs/omp-models.md", () => ({ default: "" }));
-vi.mock("../../docs/omp-context.md", () => ({ default: "" }));
-vi.mock("../../docs/command-guards.md", () => ({ default: "" }));
-
-import { COMMANDS, prepareArgv, subcommandName } from "../../src/argv";
+import { prepareArgv, subcommandName } from "../../src/argv";
+import { buildSurfaces } from "../../src/argvSurface";
+import { COMMANDS } from "../../src/commands/registry";
+import { rootCommand } from "../../src/commands/root";
 
 /** The subcommands in registration order, which is also the `--help` order. */
 const REGISTERED_SUBCOMMANDS = [
@@ -337,5 +332,22 @@ describe("registered subcommands", () => {
       args: ["skill", "--", "guard", "--strict", "--per-file", ".agents/skills"],
     });
     expect(prepareArgv(["--verbose", "skill", "score"]).kind).not.toBe("accept");
+  });
+});
+
+describe("raw argument commands", () => {
+  it("passes raw words only to a command whose only parameter is one variadic argument", () => {
+    const words = Argument.String("words").pipe(Argument.variadic());
+    const run = () => Effect.void;
+    const commands = [
+      Command.make("raw", { words }, run),
+      Command.make("flagged", { words, strict: Flag.Boolean("strict") }, run),
+      Command.make("optional", { word: Argument.String("word").pipe(Argument.optional) }, run),
+      Command.make("two", { action: Argument.String("action"), words }, run),
+    ];
+
+    const surfaces = buildSurfaces(rootCommand, commands, GlobalFlag.BuiltIns);
+
+    expect([...surfaces.rawArgumentCommands]).toEqual(["raw"]);
   });
 });

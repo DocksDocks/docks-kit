@@ -54,6 +54,7 @@ import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLo
 import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/scratch";
 import { payloadText } from "../../src/payload";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
+import { escapeRegExp } from "../lib/goldenSnapshot";
 import {
   REPO_DIR,
   makeStubDir,
@@ -1024,11 +1025,15 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
           writeFileSync(agents, "user text\n");
           chmodSync(agents, 0o644);
 
-          // The chmod of the rewritten AGENTS.md raises the signal on the CLI, before it runs.
+          // The chmod of the new AGENTS.md raises the signal on the CLI, before it runs.
           const run = launchSync(
             fixture,
             {},
-            { cliEnv: { [SIGNAL_AT_CHMOD]: `${signal}:${agents}` } },
+            {
+              cliEnv: {
+                [SIGNAL_AT_CHMOD]: `${signal}:^${escapeRegExp(agents)}\\.[0-9]+\\.[0-9a-f]{16}\\.tmp$`,
+              },
+            },
           );
 
           expect(described(await endingWithin(run, deadline - performance.now()))).toBe(
