@@ -82,7 +82,7 @@ export function hasMetadataUpstream(lines: ReadonlyArray<string>): boolean {
   for (let index = 1; index < lines.length; index += 1) {
     const line = lines[index] ?? "";
     if (fence.test(line)) return false;
-    if (/^metadata:/.test(line)) inMetadata = true;
+    if (line.startsWith("metadata:")) inMetadata = true;
     else if (/^\S/.test(line)) inMetadata = false;
     else if (inMetadata && /^[ \t]+upstream:/.test(line)) return true;
   }
