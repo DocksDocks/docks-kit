@@ -1016,11 +1016,23 @@ export function clockStep(now: () => number, wall: () => number = CLOCKS.wall): 
   return step;
 }
 
+interface ClockChoice {
+  readonly name: ClockName;
+  readonly reason: string;
+}
+
 /** Windows `process.cpuUsage()` steps by about 15.6 ms (GetProcessTimes). */
-export function chooseClock(processorStepMs: number, forced: string | undefined): ClockName {
-  if (forced === "processor" || forced === "wall") return forced;
+export function chooseClock(
+  forced: string | undefined,
+  processorStepMs: () => number,
+): ClockChoice {
+  if (forced === "processor" || forced === "wall") return { name: forced, reason: "forced" };
   if (forced !== undefined) throw new Error(`--clock must be processor or wall, not ${forced}`);
-  return processorStepMs <= PROCESSOR_STEP_LIMIT_MS ? "processor" : "wall";
+  const step = processorStepMs();
+  return {
+    name: step <= PROCESSOR_STEP_LIMIT_MS ? "processor" : "wall",
+    reason: `processor clock step ${step.toPrecision(3)} ms, limit ${PROCESSOR_STEP_LIMIT_MS} ms`,
+  };
 }
 
 let clockNow = CLOCKS.processor;
@@ -1585,10 +1597,8 @@ async function main(): Promise<void> {
   const scalingShare = optionValue("scaling");
   const denseShare = optionValue("dense");
   const confirmMode = optionValue("confirm");
-  const forcedClock = optionValue("clock");
-  const processorStep = clockStep(CLOCKS.processor);
-  const clock = chooseClock(processorStep, forcedClock);
-  clockNow = CLOCKS[clock];
+  const clock = chooseClock(optionValue("clock"), () => clockStep(CLOCKS.processor));
+  clockNow = CLOCKS[clock.name];
 
   /** The parent runs the budget and fire checks, which omp pays with the regex JIT on. */
   const parentFault = jitModeFault(false, "budget and fire");
@@ -1628,13 +1638,12 @@ async function main(): Promise<void> {
   } else {
     for (const { regex } of conditions) regex.test(WARM_UP_TEXT);
     const started = performance.now();
-    const choice = forcedClock === undefined ? `limit ${PROCESSOR_STEP_LIMIT_MS} ms` : "forced";
     lines = [
       `${conditions.length} conditions from ${rulesDir}`,
-      `clock: ${clock} (processor clock step ${processorStep.toPrecision(3)} ms, ${choice})`,
+      `clock: ${clock.name} (${clock.reason})`,
     ];
     lines.push(...checkBudget(conditions), checkFire(rules));
-    lines.push(...(await runScalingChildren(rulesDir, clock)));
+    lines.push(...(await runScalingChildren(rulesDir, clock.name)));
     lines.push(`ran in ${((performance.now() - started) / 1000).toFixed(1)} s`);
   }
   for (const line of lines) console.log(line);

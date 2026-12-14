@@ -31,20 +31,24 @@ describe("clock of the trigger backstop", () => {
       const time = timeline();
       const measured = clockStep(time.stepped(step), time.exact);
       expect(measured).toBeCloseTo(step, 6);
-      expect(chooseClock(measured, undefined)).toBe(clock);
+      expect(chooseClock(undefined, () => measured).name).toBe(clock);
     },
   );
 
-  it("takes a forced clock whatever the step, and refuses another name", () => {
-    expect(chooseClock(0.001, "wall")).toBe("wall");
-    expect(chooseClock(WINDOWS_TICK_MS, "processor")).toBe("processor");
-    expect(() => chooseClock(0.001, "cpu")).toThrow("--clock must be processor or wall, not cpu");
+  it("takes a forced clock with no measurement of the step, and refuses another name", () => {
+    const noProbe = (): number => {
+      throw new Error("a forced clock measured the processor clock step");
+    };
+    expect(chooseClock("wall", noProbe)).toEqual({ name: "wall", reason: "forced" });
+    expect(chooseClock("processor", noProbe).name).toBe("processor");
+    expect(() => chooseClock("cpu", noProbe)).toThrow("--clock must be processor or wall, not cpu");
   });
 
   it("times a linear pair of a few milliseconds with the clock that it chooses for a 15.6 ms processor step", () => {
     const time = timeline();
     const clocks = { processor: time.stepped(WINDOWS_TICK_MS), wall: time.exact };
-    const chosen = clocks[chooseClock(clockStep(clocks.processor, time.exact), undefined)];
+    const choice = chooseClock(undefined, () => clockStep(clocks.processor, time.exact));
+    const chosen = clocks[choice.name];
     const regex = {
       test: (text: string): boolean => {
         time.advance(text.length * MS_PER_CHAR);
