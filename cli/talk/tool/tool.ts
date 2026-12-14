@@ -15,6 +15,7 @@ import type { TalkClock } from "./host";
 import {
   type AskRoute,
   CANCEL_KIND,
+  type CancelOutcome,
   DELIVER_KIND,
   type DeliverBody,
   type DeliverKind,
@@ -24,6 +25,7 @@ import {
   type ReplyBody,
   type TalkBodyInvalid,
   acceptsDelivery,
+  acceptsReply,
   decodeCancelResult,
   decodeDeliverResult,
   decodeReplyResult,
@@ -45,7 +47,7 @@ import {
   selectorFor,
 } from "./targets";
 import {
-  type RequestOutcome,
+  RequestOutcome,
   type RequestTrace,
   type ResponseResult,
   type Target,
@@ -141,7 +143,7 @@ export const talkParameters = (Type: TypeBuilder): unknown => {
       "cancel: the id of the message to check or withdraw, from a send, ask, or handover result",
     ),
     noWake: Type.Optional(
-      Type.Boolean({ description: "send, ask, reply: append without a request for a turn" }),
+      Type.Boolean({ description: "send, reply: append without a request for a turn" }),
     ),
   });
 };
@@ -280,7 +282,7 @@ class TalkAskRequestFailed extends Schema.TaggedError<
   TalkAskRequestFailed,
   { readonly brand: unique symbol }
 >()("TalkAskRequestFailed", {
-  outcome: Schema.String,
+  outcome: RequestOutcome,
   reason: Schema.String,
 }) {}
 
@@ -564,27 +566,52 @@ const idLines = (messageId: string, target: ResolvedTarget): string =>
   `Message id: ${messageId}\nInstance: ${target.target.instanceId}` +
   (target.name === undefined ? "" : ` (${literal(target.name)})`);
 
+const cancelBeforeResend = (messageId: string, target: ResolvedTarget): string =>
+  `The session can still hold the message. Run cancel with messageId ${messageId} and instance ${target.target.instanceId}, and send the message again only after a Cancelled result.`;
+
+const NOTHING_SENT = "Nothing was sent.";
+
+const NOTHING_DELIVERED = "Nothing was delivered.";
+
+const nextStepAfterFailure = (
+  trace: RequestTrace,
+  outcome: string | undefined,
+  messageId: string,
+  target: ResolvedTarget,
+): string => {
+  switch (trace.write) {
+    case "none":
+      return NOTHING_SENT;
+    case "failed":
+      return NOTHING_DELIVERED;
+    case "pending":
+    case "done":
+      if (outcome === "unknown-kind") return NOTHING_DELIVERED;
+      return outcome === "not-live" ? "" : cancelBeforeResend(messageId, target);
+  }
+};
+
 /**
- * Once a request went out, its target can hold the message, so every failure
- * names the message id and the instance id, and `cancel` stays possible (E5).
+ * Once a request started, every failure names the message id and the
+ * instance id. The write state of the body decides the next step (E5).
  */
 const afterDispatch = <A>(
   effect: Effect.Effect<A, TalkToolFailed | TalkBodyInvalid>,
   messageId: string,
   target: ResolvedTarget,
+  trace: RequestTrace,
 ): Effect.Effect<A, TalkToolFailed> =>
-  Effect.mapError(effect, (error) =>
-    error._tag === "TalkToolFailed" && error.messageId !== undefined
-      ? error
-      : new TalkToolFailed({
-          message: `${error._tag === "TalkToolFailed" ? error.message : `talk: ${error.message}`}\n${idLines(messageId, target)}`,
-          messageId,
-          instanceId: target.target.instanceId,
-          ...(error._tag === "TalkToolFailed" && error.outcome !== undefined
-            ? { outcome: error.outcome }
-            : {}),
-        }),
-  );
+  Effect.mapError(effect, (error) => {
+    const outcome = error._tag === "TalkToolFailed" ? error.outcome : undefined;
+    const head = error._tag === "TalkToolFailed" ? error.message : `talk: ${error.message}`;
+    const next = nextStepAfterFailure(trace, outcome, messageId, target);
+    return new TalkToolFailed({
+      message: `${head}\n${idLines(messageId, target)}${next === "" ? "" : `\n${next}`}`,
+      messageId,
+      instanceId: target.target.instanceId,
+      ...(outcome === undefined ? {} : { outcome }),
+    });
+  });
 
 /** The headline of each outcome of a `deliver` or `reply` request (E5). */
 const OUTCOME_TEXT: Record<DeliverResult["outcome"] | "not-found", string> = {
@@ -606,35 +633,30 @@ const OUTCOME_TEXT: Record<DeliverResult["outcome"] | "not-found", string> = {
  */
 const REPLY_DELIVERED = "Delivered: the reply reached the asker.";
 
-const requestFailed = (
+const requestFailure = (
   what: string,
-  answer: Extract<RequestAnswer, { _tag: "Failed" }>,
-  messageId: string,
-  target: ResolvedTarget,
-): Effect.Effect<never, TalkToolFailed> =>
-  fail(
-    `talk: ${what} failed: ${answer.outcome} (${answer.reason}).\n${idLines(messageId, target)}`,
-    { messageId, instanceId: target.target.instanceId, outcome: answer.outcome },
-  );
+  { outcome, reason }: { readonly outcome: RequestOutcome; readonly reason: string },
+): TalkToolFailed =>
+  new TalkToolFailed({ message: `talk: ${what} failed: ${outcome} (${reason}).`, outcome });
 
-/** A request after its body went out; every failure names the ids (E5). */
+/** One request; every failure names the ids (E5). */
 const dispatched = <R>(
   what: string,
-  run: () => Promise<RequestAnswer>,
+  run: (trace: RequestTrace) => Promise<RequestAnswer>,
   decode: (json: Schema.Json) => Effect.Effect<R, TalkBodyInvalid>,
   messageId: string,
   target: ResolvedTarget,
+  trace: RequestTrace = newRequestTrace(),
 ): Effect.Effect<R, TalkToolFailed> =>
   afterDispatch(
-    transportCall(what, run).pipe(
+    transportCall(what, () => run(trace)).pipe(
       Effect.flatMap((answer): Effect.Effect<R, TalkToolFailed | TalkBodyInvalid> =>
-        answer._tag === "Failed"
-          ? requestFailed(what, answer, messageId, target)
-          : decode(answer.body),
+        answer._tag === "Failed" ? Effect.fail(requestFailure(what, answer)) : decode(answer.body),
       ),
     ),
     messageId,
     target,
+    trace,
   );
 
 /** The text and the options of one message, after its target resolved. */
@@ -671,18 +693,12 @@ const sendTo = Effect.fnUntraced(function* (
   if (input.record !== undefined) input.record.sent = { messageId, target };
   const { outcome } = yield* dispatched(
     "the send",
-    () =>
-      context.transport.request(
-        target.target,
-        DELIVER_KIND,
-        json,
-        undefined,
-        undefined,
-        input.record?.trace,
-      ),
+    (trace) =>
+      context.transport.request(target.target, DELIVER_KIND, json, undefined, undefined, trace),
     decodeDeliverResult,
     messageId,
     target,
+    input.record?.trace,
   );
   const report = `${OUTCOME_TEXT[outcome]}\n${idLines(messageId, target)}`;
   const ids = { messageId, instanceId: target.target.instanceId, outcome };
@@ -739,12 +755,25 @@ const decodeDeliverResultNow = Schema.decodeUnknownResult(Schema.toCodecJson(Del
 
 /** The ask request as a promise, for the ask store; a transport failure rejects. */
 const deliverAsk =
-  (context: ToolContext, target: Target, json: Schema.Json, route: typeof AskRoute.Type) =>
-  async (offered: typeof AskRoute.Type): Promise<DeliverResult> => {
+  (
+    context: ToolContext,
+    target: Target,
+    json: Schema.Json,
+    route: typeof AskRoute.Type,
+    trace: RequestTrace,
+  ) =>
+  async (offered: typeof AskRoute.Type, mayWriteBody: () => boolean): Promise<DeliverResult> => {
     // The body carries the route that the tool read before it encoded the body.
     if (!sameRoute(offered, route))
       throw new Error("the reply address changed while the ask started; ask again");
-    const answer = await context.transport.request(target, DELIVER_KIND, json);
+    const answer = await context.transport.request(
+      target,
+      DELIVER_KIND,
+      json,
+      undefined,
+      mayWriteBody,
+      trace,
+    );
     if (answer._tag === "Failed")
       throw new TalkAskRequestFailed({ outcome: answer.outcome, reason: answer.reason });
     const decoded = decodeDeliverResultNow(answer.body);
@@ -756,11 +785,16 @@ const deliverAsk =
 /** A rejected ask: the failed request keeps its transport outcome. */
 const askFailed = (cause: unknown): TalkToolFailed =>
   cause instanceof TalkAskRequestFailed
-    ? new TalkToolFailed({
-        message: `talk: the ask failed: ${cause.outcome} (${cause.reason}).`,
-        outcome: cause.outcome,
-      })
+    ? requestFailure("the ask", cause)
     : new TalkToolFailed({ message: `talk: the ask failed: ${causeText(cause)}` });
+
+const targetEnded = async (context: ToolContext, target: Target): Promise<boolean> => {
+  const [probe] = await context.transport.probeAll([target]);
+  return probe !== undefined && probeState(probe) === "ended";
+};
+
+const ASK_TAKES_NO_NO_WAKE =
+  "talk: an ask needs a turn of the target session for its reply, so it takes no noWake: true. Nothing was sent.";
 
 /** The reply as the result of a waiting ask: the head line, the trust line, the text, and the attachments. */
 const replyText = (reply: ReplyBody): string =>
@@ -776,11 +810,17 @@ const askOutcome = (
 ): Effect.Effect<TalkToolOutcome, TalkToolFailed> => {
   const ids = { messageId: askId, instanceId: target.target.instanceId };
   const lines = idLines(askId, target);
+  const afterWait = (sent: boolean): string =>
+    `${lines}\n${sent ? cancelBeforeResend(askId, target) : NOTHING_SENT}`;
   switch (outcome._tag) {
     case "NoReplyAddress":
       return fail(NO_REPLY_ADDRESS);
     case "WaiterBusy":
       return fail("talk: this session already waits for a reply. Nothing was sent.");
+    case "AbortedBeforeSend":
+      return fail(`talk: the ask was aborted before it went out. ${NOTHING_SENT}`, {
+        outcome: "aborted",
+      });
     case "Refused":
       return fail(`talk: ${OUTCOME_TEXT[outcome.result.outcome]}\n${lines}`, {
         ...ids,
@@ -793,12 +833,20 @@ const askOutcome = (
         details: { action: "ask", ...ids, outcome: "replied" },
       });
     case "TimedOut":
-      return fail(`talk: no reply came before the ask timed out.\n${lines}`, {
+      return fail(`talk: no reply came before the ask timed out.\n${afterWait(outcome.sent)}`, {
         ...ids,
         outcome: "timeout",
       });
+    case "NotLive":
+      return fail(
+        `talk: the session ended or moved before it replied (not-live), so no reply can come.\n${lines}`,
+        { ...ids, outcome: "not-live" },
+      );
     case "Aborted":
-      return fail(`talk: the ask was aborted.\n${lines}`, { ...ids, outcome: "aborted" });
+      return fail(`talk: the ask was aborted.\n${afterWait(outcome.sent)}`, {
+        ...ids,
+        outcome: "aborted",
+      });
   }
 };
 
@@ -808,6 +856,7 @@ const runAsk = Effect.fnUntraced(function* (
   selector: Selector,
 ) {
   const text = yield* requireMessage("ask", params.message);
+  if (params.noWake === true) return yield* fail(ASK_TAKES_NO_NO_WAKE);
   // E6: without a live reply address the ask fails at once, before any discovery, and sends nothing.
   const route = context.asks.replyAddress(context.self.agent);
   if (route === undefined) return yield* fail(NO_REPLY_ADDRESS);
@@ -819,9 +868,10 @@ const runAsk = Effect.fnUntraced(function* (
     text,
     attachments: params.attachments ?? [],
     sentAt: context.clock.now(),
-    noWake: params.noWake ?? false,
+    noWake: false,
     ask: route,
   });
+  const trace = newRequestTrace();
   // The store reads the reply address again at dispatch, against its binding's current registration.
   const outcome = yield* afterDispatch(
     Effect.tryPromise({
@@ -832,12 +882,14 @@ const runAsk = Effect.fnUntraced(function* (
           target: target.target,
           timeoutMs: context.askTimeoutMs,
           signal: context.signal,
-          deliver: deliverAsk(context, target.target, json, route),
+          deliver: deliverAsk(context, target.target, json, route, trace),
+          ended: () => targetEnded(context, target.target),
         }),
       catch: askFailed,
     }),
     askId,
     target,
+    trace,
   );
   return yield* askOutcome(outcome, askId, target);
 });
@@ -884,7 +936,8 @@ const runReply = Effect.fnUntraced(function* (context: ToolContext, params: Talk
   });
   const { outcome } = yield* dispatched(
     "the reply",
-    () => context.transport.request(ask.route.replyTo, REPLY_KIND, json),
+    (trace) =>
+      context.transport.request(ask.route.replyTo, REPLY_KIND, json, undefined, undefined, trace),
     decodeReplyResult,
     messageId,
     target,
@@ -892,13 +945,12 @@ const runReply = Effect.fnUntraced(function* (context: ToolContext, params: Talk
   const headline = outcome === "delivered" ? REPLY_DELIVERED : OUTCOME_TEXT[outcome];
   const report = `${headline}\nAsk id: ${ask.askId}\n${idLines(messageId, target)}`;
   const ids = { messageId, instanceId: ask.route.replyTo.instanceId, outcome };
-  if (outcome === "busy" || outcome === "not-live" || outcome === "not-found")
-    return yield* fail(`talk: ${report}`, ids);
+  if (!acceptsReply(outcome)) return yield* fail(`talk: ${report}`, ids);
   context.self.pending.remove(ask.askId);
   return { ok: true, text: report, details: { action: "reply", ...ids } } satisfies TalkToolOutcome;
 });
 
-const CANCEL_TEXT: Record<string, string> = {
+const CANCEL_TEXT: Record<CancelOutcome, string> = {
   cancelled: "Cancelled: the message was still queued, and talk removed it.",
   submitted: "Not cancelled: talk handed the message to omp, and its append is not confirmed yet.",
   delivered: "Not cancelled: the message is already in the session.",
@@ -923,14 +975,15 @@ const runCancel = Effect.fnUntraced(function* (
   const json = yield* encodeCancelBody({ messageId, senderSessionId: context.self.sessionId });
   const { outcome } = yield* dispatched(
     "the cancel",
-    () => context.transport.request(target.target, CANCEL_KIND, json),
+    (trace) =>
+      context.transport.request(target.target, CANCEL_KIND, json, undefined, undefined, trace),
     decodeCancelResult,
     messageId,
     target,
   );
   return {
     ok: true,
-    text: `${CANCEL_TEXT[outcome] ?? outcome}\n${idLines(messageId, target)}`,
+    text: `${CANCEL_TEXT[outcome]}\n${idLines(messageId, target)}`,
     details: { action: "cancel", messageId, instanceId: target.target.instanceId, outcome },
   } satisfies TalkToolOutcome;
 });

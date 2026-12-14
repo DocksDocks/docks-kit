@@ -1,7 +1,8 @@
 import { basename } from "node:path";
 import { Effect, FileSystem, type Result } from "effect";
 
-import { payloadDisplayPath, payloadText, type PayloadPath } from "../payload";
+import { payloadDisplayPath, payloadText } from "../payload";
+import type { PayloadPath } from "../payloadSource";
 import { replaceFile } from "./atomicWrite";
 import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";

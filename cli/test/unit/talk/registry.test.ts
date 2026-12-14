@@ -50,6 +50,7 @@ import {
   encodeEntry,
   entryFault,
   entryFileName,
+  procStatStartTicks,
   readObserved,
   sessionKey,
   temporaryFileName,
@@ -220,6 +221,14 @@ describe("entry Schema and rules", () => {
       const entry = entryFor(folder, { endpoint: { kind: "unix", path } });
       expect(entryFault(entry, fileName, folder, "unix"), path).toMatch(/socket path/);
     }
+  });
+
+  it("reads the start ticks of a /proc stat line after the last ) of a command name with spaces and parentheses", () => {
+    const after = "S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 987654 20 21";
+    expect(procStatStartTicks(`4242 (a) b (c) d) ${after}\n`)).toBe("987654");
+    expect(procStatStartTicks(`4242 (node) ${after}`)).toBe("987654");
+    expect(procStatStartTicks(`4242 (x) S 1 2`)).toBeUndefined();
+    expect(procStatStartTicks("no command field")).toBeUndefined();
   });
 
   it("wants a Unix socket on POSIX and a TCP port on Windows", () => {

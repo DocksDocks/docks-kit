@@ -40,6 +40,7 @@ import {
   encodeDeliverResult,
   encodeReplyResult,
 } from "./protocol";
+import { evictOldest } from "../transport/evict";
 import type { RequestHandler, Target } from "../transport/request";
 
 /** The longest time that a before-handler waits for the sends in flight (E2). */
@@ -259,11 +260,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
 
   const keep = (record: MessageRecord): void => {
     records.set(record.messageId, record);
-    if (records.size <= KEPT_OUTCOMES) return;
-    for (const [messageId, kept] of records) {
-      if (records.size <= KEPT_OUTCOMES) break;
-      if (FINAL[kept.state]) records.delete(messageId);
-    }
+    evictOldest(records, KEPT_OUTCOMES, (kept) => FINAL[kept.state]);
   };
 
   // ── Confirmation watch (E4) ──

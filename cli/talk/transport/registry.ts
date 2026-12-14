@@ -11,6 +11,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   readdirSync,
   renameSync,
   unlinkSync,
@@ -28,6 +29,7 @@ import {
   randomNameHex,
   socketProcessId,
 } from "./endpoint";
+import { DARWIN_ENV, DARWIN_PS, runTool } from "./folder";
 import { InstanceId, PROTOCOL_VERSION, SessionId } from "./handshake";
 import { TalkDpapi, type TalkSealError, sealEntries, unsealEntries } from "./sealWindows";
 import {
@@ -84,6 +86,7 @@ export const RegistryEntry = Schema.Struct({
   endpoint: EndpointSchema,
   /** Milliseconds since the Unix epoch. */
   startTime: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  processStart: Schema.optionalKey(Schema.String),
   secret: Secret,
 });
 export type RegistryEntry = typeof RegistryEntry.Type;
@@ -110,6 +113,7 @@ export const encodeEntry = (entry: RegistryEntry): string =>
     processId: entry.processId,
     endpoint: entry.endpoint,
     startTime: entry.startTime,
+    processStart: entry.processStart,
     secret: entry.secret,
   });
 
@@ -284,6 +288,7 @@ export class TalkRegistry extends Context.Service<
     readonly removeSocket: (endpoint: Endpoint) => Effect.Effect<void, RegistryError>;
     /** POSIX: every file of the talk socket pattern in the folder. Windows: none. */
     readonly sockets: Effect.Effect<ReadonlyArray<SocketFile>, RegistryError>;
+    readonly processStart: (processId: number) => Effect.Effect<string | undefined>;
   }
 >()("docks-kit/talk/TalkRegistry") {
   /** POSIX: 0600 entry files under the E5 trust rules. */
@@ -300,6 +305,54 @@ export class TalkRegistry extends Context.Service<
       ? TalkRegistry.layerWindows(folder).pipe(Layer.provide(TalkDpapi.layer))
       : TalkRegistry.layerPosix(folder).pipe(Layer.provide(TalkPosixSystem.layer));
 }
+
+const PS_TIMEOUT_MS = 2_000;
+
+const LINUX_BOOT_ID = "/proc/sys/kernel/random/boot_id";
+
+const START_TICKS_INDEX_AFTER_COMMAND = 19;
+
+export const procStatStartTicks = (statLine: string): string | undefined => {
+  const commandEnd = statLine.lastIndexOf(")");
+  if (commandEnd === -1) return undefined;
+  const ticks = statLine
+    .slice(commandEnd + 1)
+    .trim()
+    .split(" ")[START_TICKS_INDEX_AFTER_COMMAND];
+  return ticks !== undefined && /^\d+$/u.test(ticks) ? ticks : undefined;
+};
+
+const linuxProcessStart = (processId: number): Effect.Effect<string | undefined> =>
+  Effect.try(() => {
+    const ticks = procStatStartTicks(readFileSync(`/proc/${processId}/stat`, "utf8"));
+    const bootId = readFileSync(LINUX_BOOT_ID, "utf8").trim();
+    return ticks === undefined || bootId === "" ? undefined : `linux:${bootId}:${ticks}`;
+  }).pipe(Effect.orElseSucceed(() => undefined));
+
+const darwinProcessStart = (processId: number): Effect.Effect<string | undefined> =>
+  runTool(
+    DARWIN_ENV,
+    ["LC_ALL=C", "TZ=UTC0", DARWIN_PS, "-o", "lstart=", "-p", String(processId)],
+    "",
+    PS_TIMEOUT_MS,
+  ).pipe(
+    Effect.map((result) => {
+      const started = result.stdout.trim();
+      return result.status === 0 && started !== "" ? `darwin:${started}` : undefined;
+    }),
+    Effect.orElseSucceed(() => undefined),
+  );
+
+const posixProcessStart = (processId: number): Effect.Effect<string | undefined> => {
+  switch (process.platform) {
+    case "linux":
+      return linuxProcessStart(processId);
+    case "darwin":
+      return darwinProcessStart(processId);
+    default:
+      return Effect.succeed(undefined);
+  }
+};
 
 const makePosixRegistry = Effect.fnUntraced(function* (folder: string) {
   const system = yield* TalkPosixSystem;
@@ -435,6 +488,7 @@ const makePosixRegistry = Effect.fnUntraced(function* (folder: string) {
     remove,
     removeSocket,
     sockets,
+    processStart: posixProcessStart,
   });
 });
 
@@ -616,5 +670,6 @@ const makeWindowsRegistry = Effect.fnUntraced(function* (folder: string, seams: 
     remove,
     removeSocket: () => Effect.void,
     sockets: Effect.succeed([]),
+    processStart: () => Effect.succeed(undefined),
   });
 });

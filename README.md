@@ -137,7 +137,6 @@ Report a problem with a skill, an agent, or the kit in
 | `SoT/.omp/` | omp SoT (AGENTS.md, config.yml, models.yml, mcp.json, and the `plugin/` source of `docks-kit-omp`) |
 | `SoT/toolchain.json` | Verified-version floors |
 | `cli/src/engine-native/` | EngineNative sync/toolchain implementation |
-| `cli/src/generated/sotPayload.ts` | Generated in-memory payload used by npm installs |
 | `cli/` | docks-kit CLI (Effect 4 on Bun) + bundled docs topics |
 | `docks-kit` / `docks-kit.ps1` | POSIX and Windows launchers (Bun-from-source) |
 | `install.sh` / `install.ps1` | POSIX and Windows global installers |
@@ -161,9 +160,10 @@ Tagging `cli-v*` attaches the bundle's source map `docks-kit.js.map` to the
 GitHub release. npm publishes the exact package tarball through trusted
 publishing with OIDC provenance. Source maps and release notes are available on
 [GitHub Releases](https://github.com/DocksDocks/docks-kit/releases).
-Each `docks-kit` npm release runs one minified JavaScript bundle of the CLI and
-its generated payload (`cli/dist/docks-kit.js`), so releases are versioned config
-snapshots without shipping the authoring `SoT/` tree. The package holds only the
+Each `docks-kit` npm release runs one minified JavaScript bundle of the CLI
+(`cli/dist/docks-kit.js`) that embeds the `SoT/` files at build time, so releases
+are versioned config snapshots without shipping the authoring `SoT/` tree. A
+checkout reads `SoT/` at run time. The package holds only the
 bundle, `README.md`, the license, and `THIRD_PARTY_NOTICES.md`, and it installs
 no other package. It does not ship the source map; the bundle's last line
 `//# debugId=<hex>` matches the map of the same release.

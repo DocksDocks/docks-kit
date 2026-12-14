@@ -429,7 +429,7 @@ describe("SDK check cache", () => {
     {
       job: "build",
       step: "Prove the release build inputs are the tag's content",
-      sha256: "77c861233be584e823dcdbd799849b7d864741da67a2bea98808330c5c2c329b",
+      sha256: "8fab0d563a4733436d88872185a3d0b03639f2f704b2d562c61e06cf6aefaf18",
     },
     {
       job: "build",

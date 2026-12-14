@@ -34,6 +34,30 @@
   `/tmp`.
 - `scratch_new` gives a label that starts with `-` to `docks-kit scratch new` as the label, so the tool reports the
   label rule. Before, such a label ran as an option of the command, and `--version` or `--help` gave a wrong error.
+- `talk`: a result that can leave the message at the target tells the model to run `cancel` with both ids and to send
+  again only after a `Cancelled` result: a request whose body went out and then failed, and an ask that timed out or
+  was aborted after its body went out. An ask that ends before its body goes out no longer sends it later. A request
+  that failed before its body went out says that nothing was sent. A `busy` or `not-live` refusal says that nothing
+  was delivered, and the `talk` skill no longer asks for a `cancel` after it.
+- `talk`: an ask refuses `noWake: true`. A waiting ask probes its target every 5 s and ends with `not-live` when the
+  target session ended or switched, not after the 10-minute ask timeout.
+- `talk`: a session entry now records a start token of its process. A request to a crashed session whose process id
+  another process took reads `not-live` on Linux and macOS, so `list` omits that session and `to` with its name no
+  longer refuses as ambiguous. Entries of release 0.39.0 have no token and keep `unreachable`.
+- `talk` writes its transport warnings to stderr, not to stdout, so they no longer reach the JSON-RPC stream of an RPC
+  session.
+- On a finished contract v5 plan, `docks-kit plan step` names `new` for the work of a step that is not done, not
+  `reopen`, which refuses a v5 plan. On every finished plan, it refuses to change a `done` or `skipped` step.
+- `docks-kit plan archive <parent>` prints `plan #<n> finished (<f> of <k> children finished)`: it counts the
+  finished children, not every terminal child. `edit` advises when the Acceptance of a parent is not the one row
+  `docks-kit plan archive <n>`.
+- `docks-kit plan review-inputs` no longer adds `; exempt only:` to the `plan diff sections:` line.
+- The plan contract names docks-kit 0.39.0 as the oldest helper for the plan skills, in one place that yolo and
+  ultra-yolo follow, and its command table lists `base-blob` and `checkout-state`. A yolo run archives a parent only
+  under the contract's Archive rule, which needs a `done` row for each Goal outcome. After a plan pass, a change of
+  the Mode line alone needs a plan-review round unless the Goal holds one yolo or ultra-yolo delegation line.
+- A checkout (`./docks-kit`, `docks-kit.ps1`) reads `SoT/` at run time, so the next sync deploys an edit under `SoT/`
+  without a regeneration step. The npm bundle holds the `SoT/` files from its build, as before.
 
 ## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
 

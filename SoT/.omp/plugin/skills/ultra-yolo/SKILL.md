@@ -88,11 +88,9 @@ with evidence against the finding itself, never because fixes failed.
    `Run start:` value of every grant event of this run. When the Plan target
    check later finds another host, stop before any write and report, so that
    the user invokes the run again with that host.
-2. Read the files above. Run `docks-kit --version` and `git --version` before
-   any `new` and any Startup write; these checks cover every plan of the run.
-   When docks-kit is older than 0.33.34, stop before any write and tell the
-   user to run `docks-kit update`; when Git is older than 2.45, stop before
-   any write and tell the user to upgrade Git.
+2. Read the files above. Before any `new` and any Startup write, check the
+   docks-kit and Git versions as the contract's Helper commands and output
+   says; these checks cover every plan of the run.
    Then run the hash command check of Startup (`references/runs.md`), and
    stop before any write when it does not print the known result.
 3. Apply the yolo Existing plans and incomplete requests rule to find the

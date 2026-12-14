@@ -7,7 +7,7 @@
  * 0.045 s for a prebuilt bundle of the same entry. A full `test:ci` performs
  * about 160 launches. A shared `BUN_RUNTIME_TRANSPILER_CACHE_PATH` recovers
  * 0.01 s of that, because Bun caches only modules above a size threshold.
- * Building the bundle costs 0.03 s. The build runs once per process, or once
+ * Building the bundle costs 0.3 s. The build runs once per process, or once
  * per `test:unit` run through the shared entry below. It never reuses an
  * earlier run's bundle, so the child can never execute stale source.
  *
@@ -36,7 +36,7 @@ import { REPO_DIR, processIsAlive } from "./goldenResources";
 /** Env var naming the entry to spawn; set by the shared build, or by hand. */
 export const CLI_ENTRY_ENV = "DOCKS_KIT_TEST_CLI_ENTRY";
 
-const SOURCE_CLI_ENTRY = join(REPO_DIR, "cli", "src", "main.ts");
+const BUILD_SCRIPT = join(REPO_DIR, "cli", "scripts", "build-bundle.ts");
 
 const BUILD_DIR = join(REPO_DIR, "cli", "dist-test");
 
@@ -61,19 +61,17 @@ export const BUN_RUNTIME = locateBunRuntime();
  */
 export function buildCliEntry(outFile: string): string {
   mkdirSync(BUILD_DIR, { recursive: true });
-  const result = spawnSync(
-    BUN_RUNTIME,
-    ["build", SOURCE_CLI_ENTRY, "--target", "bun", "--outfile", outFile],
-    { cwd: REPO_DIR, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-  );
+  const result = spawnSync(BUN_RUNTIME, [BUILD_SCRIPT, "--test-entry", outFile], {
+    cwd: REPO_DIR,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   if (result.error !== undefined) {
-    throw new Error(`bundling ${SOURCE_CLI_ENTRY} failed to spawn: ${String(result.error)}`);
+    throw new Error(`bundling the CLI failed to spawn: ${String(result.error)}`);
   }
   if (result.status !== 0 || !existsSync(outFile)) {
     const detail = [result.stdout, result.stderr].filter(Boolean).join("\n").trim();
-    throw new Error(
-      `bundling ${SOURCE_CLI_ENTRY} failed (exit ${String(result.status)}):\n${detail}`,
-    );
+    throw new Error(`bundling the CLI failed (exit ${String(result.status)}):\n${detail}`);
   }
   return outFile;
 }

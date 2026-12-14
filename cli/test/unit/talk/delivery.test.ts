@@ -1258,6 +1258,7 @@ describe("request handlers", () => {
       agent: { id: "asker", parentId: undefined, main: true },
       askId,
       target: replier,
+      ended: async () => false,
       deliver: async () => ({
         outcome: "delivered",
         messageId: askId,
@@ -1284,6 +1285,7 @@ describe("request handlers", () => {
       askId,
       target: REG_A,
       timeoutMs: 1_000,
+      ended: async () => false,
       deliver: async () => ({
         outcome: "delivered",
         messageId: askId,
