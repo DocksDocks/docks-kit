@@ -26,6 +26,27 @@ interface Chunk {
   readonly text: string;
   code: boolean;
   span?: string;
+  ends?: boolean;
+}
+
+function markLineEnds(chunks: ReadonlyArray<Chunk>, children: string): void {
+  let index = chunks.length - 1;
+  const last = chunks[index];
+  if (last === undefined) return;
+  last.ends = true;
+  let at = children.length;
+  while (at > 0 && index >= 0) {
+    const chunk = chunks[index]!;
+    if (children.endsWith(chunk.text, at)) {
+      at -= chunk.text.length;
+      index -= 1;
+    } else if (children[at - 1] === "\n") {
+      chunk.ends = true;
+      at -= 1;
+    } else {
+      return;
+    }
+  }
 }
 
 function trailing(chunks: ReadonlyArray<Chunk>, length: number): ReadonlyArray<Chunk> | null {
@@ -66,8 +87,25 @@ function scanText(text: string, title: string): MarkdownScan {
       for (const chunk of trailing(chunks, children.length) ?? []) chunk.code = true;
       return children;
     },
+    paragraph: (children) => {
+      markLineEnds(chunks, children);
+      return children;
+    },
+    listItem: (children) => {
+      markLineEnds(chunks, children);
+      return children;
+    },
+    th: (children) => {
+      markLineEnds(chunks, children);
+      return children;
+    },
+    td: (children) => {
+      markLineEnds(chunks, children);
+      return children;
+    },
     heading: (children, meta) => {
       headings += 1;
+      markLineEnds(chunks, children);
       const own = trailing(chunks, children.length);
       const headingText = children.replace(/\s+/g, " ").trim();
       headingList.push({ level: meta.level, text: headingText });
@@ -98,7 +136,9 @@ function scanText(text: string, title: string): MarkdownScan {
   for (const chunk of chunks) {
     if (!chunk.code && WHOLE_TAG.test(chunk.text)) htmlTargets.push(...htmlTargetsOf(chunk.text));
   }
-  const prose = chunks.map((chunk) => (chunk.code ? (chunk.span ?? "\n") : chunk.text)).join("");
+  const prose = chunks
+    .map((chunk) => (chunk.code ? (chunk.span ?? "\n") : chunk.text) + (chunk.ends ? "\n" : ""))
+    .join("");
   for (const block of htmlBlocks) {
     const inner = scanText(block, title);
     links.push(...inner.links);
