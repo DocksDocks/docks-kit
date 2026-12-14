@@ -65,7 +65,6 @@ function run(home: string, args: ReadonlyArray<string>) {
     env: childEnv({
       HOME: home,
       USERPROFILE: home,
-      DOCKS_KIT_ENGINE: "",
       PI_CODING_AGENT_DIR: "",
       OMP_PROFILE: "",
       PI_PROFILE: "",

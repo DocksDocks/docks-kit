@@ -9,8 +9,8 @@ import type { EngineServices } from "./services";
 export interface Ctx {
   readonly repoDir: string;
   readonly home: string;
-  dryRun: boolean;
-  verbose: boolean;
+  readonly dryRun: boolean;
+  readonly verbose: boolean;
 
   readonly services: EngineServices;
   terminalLease?: TerminalLease;
@@ -28,23 +28,19 @@ export class EngineContext extends Context.Service<EngineContext, Ctx>()(
   "docks-kit/EngineContext",
 ) {}
 
-export interface CtxOptions {
-  readonly envGlobals: boolean;
+export interface RunFlags {
+  readonly dryRun: boolean;
+  readonly verbose: boolean;
 }
 
-export const makeCtx = Effect.fn("makeCtx")(function* (
-  services: EngineServices,
-  options: CtxOptions,
-) {
-  const env = process.env;
-  const home = engineHome(env);
-  const globals: NodeJS.ProcessEnv = options.envGlobals ? env : {};
+export const makeCtx = Effect.fn("makeCtx")(function* (services: EngineServices, flags: RunFlags) {
+  const home = engineHome(process.env);
   const repoDir = yield* kitHome();
   const ctx: Ctx = {
     repoDir,
     home,
-    dryRun: globals["DRY_RUN"] === "1",
-    verbose: globals["DOCKS_KIT_VERBOSE"] === "1",
+    dryRun: flags.dryRun,
+    verbose: flags.verbose,
     services,
     nextStepTriggers: {
       ompRestart: false,

@@ -583,12 +583,15 @@ describe("per-run Bun bootstrap", () => {
     expect(started).toBe(1);
 
     // Each engine run has its own run context, so each one bootstraps once.
-    expect(
-      await runEngine(["toolchain", "ensure", "bun"], services, { hostProcess: recordingProcess }),
-    ).toBe(0);
-    expect(
-      await runEngine(["toolchain", "ensure", "bun"], services, { hostProcess: recordingProcess }),
-    ).toBe(0);
+    const ensureBun = {
+      command: "toolchain",
+      op: "ensure",
+      tool: "bun",
+      verbose: false,
+      dryRun: false,
+    } as const;
+    expect(await runEngine(ensureBun, services, { hostProcess: recordingProcess })).toBe(0);
+    expect(await runEngine(ensureBun, services, { hostProcess: recordingProcess })).toBe(0);
     expect(started).toBe(3);
   });
 
