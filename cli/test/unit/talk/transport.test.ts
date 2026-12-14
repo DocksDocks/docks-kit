@@ -2296,7 +2296,7 @@ describe("talk transport between spawned Bun peers", () => {
 
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), "tb-"));
-    const build = runTalkBuildFunction("buildTalk", { entry: TALK_ENTRY, outDir });
+    const build = runTalkBuildFunction("buildTalk", [{ entry: TALK_ENTRY, outDir }]);
     expect(build.stderr).toBe("");
     expect(build.status).toBe(0);
     bundle = join(outDir, "talk.js");
@@ -3227,7 +3227,7 @@ describe.runIf(process.env["CI"] !== undefined && process.env["CI"] !== "")(
         // The case leaves the system as it found it: it removes the default folder only when it made it.
         const folderExisted = existsSync(defaultFolder());
         try {
-          const build = runTalkBuildFunction("buildTalk", { entry: TALK_ENTRY, outDir });
+          const build = runTalkBuildFunction("buildTalk", [{ entry: TALK_ENTRY, outDir }]);
           expect(build.status).toBe(0);
           const bundle = join(outDir, "talk.js");
           const x = Peer.start(bundle, env);

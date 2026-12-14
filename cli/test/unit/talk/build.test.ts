@@ -46,7 +46,7 @@ function runBuild(args: ReadonlyArray<string>): SpawnSyncReturns<string> {
 }
 
 const buildOf = (entry: string, outDir: string): SpawnSyncReturns<string> =>
-  runTalkBuildFunction("buildTalk", { entry, outDir });
+  runTalkBuildFunction("buildTalk", [{ entry, outDir }]);
 
 /** A temporary project: one entry file and packages under its node_modules. A
  * package key is its folder under node_modules, such as `outer/node_modules/inner`. */
@@ -323,12 +323,12 @@ describe("talk build output file", () => {
   });
 });
 
-describe("talk build freshness check", () => {
+describe("talk build --check", () => {
   let builtDir = "";
 
   beforeAll(() => {
     builtDir = tempDir("check-built");
-    const result = buildOf(FIXTURE_ENTRY, builtDir);
+    const result = buildOf(TALK_ENTRY, builtDir);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
   });
@@ -340,45 +340,56 @@ describe("talk build freshness check", () => {
     return dir;
   }
 
-  /** Runs `checkTalk` with a private temporary folder, and returns its state and that folder. */
-  function runCheck(outDir: string): { readonly state: unknown; readonly tmp: string } {
+  /** Runs `--check` for `outDir` with a private temporary folder, and returns the run and that folder. */
+  function runCheck(outDir: string): { readonly run: unknown; readonly tmp: string } {
     const tmp = tempDir("check-tmp");
-    const result = runTalkBuildFunction(
-      "checkTalk",
-      { entry: FIXTURE_ENTRY, outDir },
-      { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp },
-    );
+    const result = runTalkBuildFunction("runBuildTalk", [["--check"], outDir], {
+      ...process.env,
+      TMPDIR: tmp,
+      TEMP: tmp,
+      TMP: tmp,
+    });
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
-    return { state: JSON.parse(result.stdout), tmp };
+    return { run: JSON.parse(result.stdout), tmp };
   }
 
-  it("finds the file current when it has the bytes of a fresh build, and removes its build folder", () => {
+  const stale = (outDir: string, reason: string) => ({
+    code: 1,
+    stdout: [],
+    stderr: [`[build-talk] stale: ${join(outDir, "talk.js")} ${reason}; run bun run regen`],
+  });
+
+  it("exits 0 when the file has the bytes of a fresh build, and removes its build folder", () => {
     const outDir = copiedBuild("check-equal");
     const before = readFileSync(join(outDir, "talk.js"));
-    const { state, tmp } = runCheck(outDir);
-    expect(state).toBe("current");
+    const { run, tmp } = runCheck(outDir);
+    expect(run).toEqual({
+      code: 0,
+      stdout: [`[build-talk] ${join(outDir, "talk.js")} is current`],
+      stderr: [],
+    });
     expect(readFileSync(join(outDir, "talk.js")).equals(before)).toBe(true);
     expect(readdirSync(tmp)).toEqual([]);
   });
 
-  it("finds the file changed, and keeps it, after one changed byte", () => {
+  it("exits 1, names the stale file and bun run regen, and keeps the file, after one changed byte", () => {
     const outDir = copiedBuild("check-changed");
     const file = join(outDir, "talk.js");
     const changed = readFileSync(file);
     const at = changed.length - 2;
     changed[at] = (changed[at] ?? 0) ^ 1;
     writeFileSync(file, changed);
-    const { state, tmp } = runCheck(outDir);
-    expect(state).toBe("changed");
+    const { run, tmp } = runCheck(outDir);
+    expect(run).toEqual(stale(outDir, "differs from a fresh build"));
     expect(readFileSync(file).equals(changed)).toBe(true);
     expect(readdirSync(tmp)).toEqual([]);
   });
 
-  it("finds the file missing", () => {
+  it("exits 1 and names the missing file and bun run regen", () => {
     const outDir = tempDir("check-missing");
-    const { state, tmp } = runCheck(outDir);
-    expect(state).toBe("missing");
+    const { run, tmp } = runCheck(outDir);
+    expect(run).toEqual(stale(outDir, "is missing"));
     expect(readdirSync(outDir)).toEqual([]);
     expect(readdirSync(tmp)).toEqual([]);
   });
