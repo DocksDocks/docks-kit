@@ -4,6 +4,9 @@
 
 ### Changed
 
+- A `docks-kit plan` call with a missing option value is refused with a usage error that names the option, before
+  any GitHub call. An empty value, or a value that is another option of the same command (`--file --print`), counts
+  as missing. Write a file name that starts with `--` as a path, such as `./--print`.
 - `docks-kit plan list` reads the plans and their bodies in one paged pass. It no longer reads the open plans a
   second time, so it no longer refuses with `the plan list changed while list read it`.
 - `DOCKS_KIT_ENGINE` no longer has an effect. With `DOCKS_KIT_ENGINE=bash`, `docks-kit sync` and `docks-kit toolchain`
