@@ -25,13 +25,15 @@
   `metadata.content_hash`.
 - The `write-skill` template has no `user-invocable` and no `metadata.pattern` line, and `write-skill` and
   `skill-maintenance` describe `metadata.updated` as the date of the last change of the skill folder.
-- `talk`: a result that can leave the message at the target (`timeout`, `unreachable`) tells the model to run
-  `cancel` with both ids before a resend. A `busy` or `not-live` refusal says that nothing was delivered, and the
-  `talk` skill no longer asks for a `cancel` after it.
+- `talk`: a result that can leave the message at the target tells the model to run `cancel` with both ids and to send
+  again only after a `Cancelled` result: a request whose body went out and then failed, and an accepted ask that timed
+  out or was aborted. A request that failed before its body went out says that nothing was sent. A `busy` or
+  `not-live` refusal says that nothing was delivered, and the `talk` skill no longer asks for a `cancel` after it.
 - `talk`: an ask refuses `noWake: true`. A waiting ask probes its target every 5 s and ends with `not-live` when the
   target session ended or switched, not after the 10-minute ask timeout.
-- `talk`: a request to a crashed session whose process id another process took reads `not-live` on Linux and macOS,
-  so `list` omits that session and `to` with its name no longer refuses as ambiguous.
+- `talk`: a session entry now records a start token of its process. A request to a crashed session whose process id
+  another process took reads `not-live` on Linux and macOS, so `list` omits that session and `to` with its name no
+  longer refuses as ambiguous. Entries of release 0.39.0 have no token and keep `unreachable`.
 - `talk` writes its transport warnings to stderr, not to stdout, so they no longer reach the JSON-RPC stream of an RPC
   session.
 

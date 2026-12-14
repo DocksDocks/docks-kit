@@ -567,38 +567,51 @@ const idLines = (messageId: string, target: ResolvedTarget): string =>
   (target.name === undefined ? "" : ` (${literal(target.name)})`);
 
 const cancelBeforeResend = (messageId: string, target: ResolvedTarget): string =>
-  `The session can still hold the message. Run cancel with messageId ${messageId} and instance ${target.target.instanceId} before a resend.`;
+  `The session can still hold the message. Run cancel with messageId ${messageId} and instance ${target.target.instanceId}, and send the message again only after a Cancelled result.`;
 
-const BODY_MAY_HAVE_ARRIVED: Record<RequestOutcome, boolean> = {
-  timeout: true,
-  unreachable: true,
-  "not-live": false,
-  "not-found": false,
-  "auth-failed": false,
-  "unknown-kind": false,
+const NOTHING_SENT = "Nothing was sent.";
+
+const NOTHING_DELIVERED = "Nothing was delivered.";
+
+const nextStepAfterFailure = (
+  trace: RequestTrace,
+  outcome: string | undefined,
+  messageId: string,
+  target: ResolvedTarget,
+): string => {
+  switch (trace.write) {
+    case "none":
+      return NOTHING_SENT;
+    case "failed":
+      return NOTHING_DELIVERED;
+    case "pending":
+    case "done":
+      if (outcome === "unknown-kind") return NOTHING_DELIVERED;
+      return outcome === "not-live" ? "" : cancelBeforeResend(messageId, target);
+  }
 };
 
 /**
- * Once a request went out, its target can hold the message, so every failure
- * names the message id and the instance id, and `cancel` stays possible (E5).
+ * Once a request started, every failure names the message id and the
+ * instance id. The write state of the body decides the next step (E5).
  */
 const afterDispatch = <A>(
   effect: Effect.Effect<A, TalkToolFailed | TalkBodyInvalid>,
   messageId: string,
   target: ResolvedTarget,
+  trace: RequestTrace,
 ): Effect.Effect<A, TalkToolFailed> =>
-  Effect.mapError(effect, (error) =>
-    error._tag === "TalkToolFailed" && error.messageId !== undefined
-      ? error
-      : new TalkToolFailed({
-          message: `${error._tag === "TalkToolFailed" ? error.message : `talk: ${error.message}`}\n${idLines(messageId, target)}\n${cancelBeforeResend(messageId, target)}`,
-          messageId,
-          instanceId: target.target.instanceId,
-          ...(error._tag === "TalkToolFailed" && error.outcome !== undefined
-            ? { outcome: error.outcome }
-            : {}),
-        }),
-  );
+  Effect.mapError(effect, (error) => {
+    const outcome = error._tag === "TalkToolFailed" ? error.outcome : undefined;
+    const head = error._tag === "TalkToolFailed" ? error.message : `talk: ${error.message}`;
+    const next = nextStepAfterFailure(trace, outcome, messageId, target);
+    return new TalkToolFailed({
+      message: `${head}\n${idLines(messageId, target)}${next === "" ? "" : `\n${next}`}`,
+      messageId,
+      instanceId: target.target.instanceId,
+      ...(outcome === undefined ? {} : { outcome }),
+    });
+  });
 
 /** The headline of each outcome of a `deliver` or `reply` request (E5). */
 const OUTCOME_TEXT: Record<DeliverResult["outcome"] | "not-found", string> = {
@@ -623,36 +636,27 @@ const REPLY_DELIVERED = "Delivered: the reply reached the asker.";
 const requestFailure = (
   what: string,
   { outcome, reason }: { readonly outcome: RequestOutcome; readonly reason: string },
-  messageId: string,
-  target: ResolvedTarget,
 ): TalkToolFailed =>
-  new TalkToolFailed({
-    message:
-      `talk: ${what} failed: ${outcome} (${reason}).\n${idLines(messageId, target)}` +
-      (BODY_MAY_HAVE_ARRIVED[outcome] ? `\n${cancelBeforeResend(messageId, target)}` : ""),
-    messageId,
-    instanceId: target.target.instanceId,
-    outcome,
-  });
+  new TalkToolFailed({ message: `talk: ${what} failed: ${outcome} (${reason}).`, outcome });
 
-/** A request after its body went out; every failure names the ids (E5). */
+/** One request; every failure names the ids (E5). */
 const dispatched = <R>(
   what: string,
-  run: () => Promise<RequestAnswer>,
+  run: (trace: RequestTrace) => Promise<RequestAnswer>,
   decode: (json: Schema.Json) => Effect.Effect<R, TalkBodyInvalid>,
   messageId: string,
   target: ResolvedTarget,
+  trace: RequestTrace = newRequestTrace(),
 ): Effect.Effect<R, TalkToolFailed> =>
   afterDispatch(
-    transportCall(what, run).pipe(
+    transportCall(what, () => run(trace)).pipe(
       Effect.flatMap((answer): Effect.Effect<R, TalkToolFailed | TalkBodyInvalid> =>
-        answer._tag === "Failed"
-          ? Effect.fail(requestFailure(what, answer, messageId, target))
-          : decode(answer.body),
+        answer._tag === "Failed" ? Effect.fail(requestFailure(what, answer)) : decode(answer.body),
       ),
     ),
     messageId,
     target,
+    trace,
   );
 
 /** The text and the options of one message, after its target resolved. */
@@ -689,18 +693,12 @@ const sendTo = Effect.fnUntraced(function* (
   if (input.record !== undefined) input.record.sent = { messageId, target };
   const { outcome } = yield* dispatched(
     "the send",
-    () =>
-      context.transport.request(
-        target.target,
-        DELIVER_KIND,
-        json,
-        undefined,
-        undefined,
-        input.record?.trace,
-      ),
+    (trace) =>
+      context.transport.request(target.target, DELIVER_KIND, json, undefined, undefined, trace),
     decodeDeliverResult,
     messageId,
     target,
+    input.record?.trace,
   );
   const report = `${OUTCOME_TEXT[outcome]}\n${idLines(messageId, target)}`;
   const ids = { messageId, instanceId: target.target.instanceId, outcome };
@@ -757,12 +755,25 @@ const decodeDeliverResultNow = Schema.decodeUnknownResult(Schema.toCodecJson(Del
 
 /** The ask request as a promise, for the ask store; a transport failure rejects. */
 const deliverAsk =
-  (context: ToolContext, target: Target, json: Schema.Json, route: typeof AskRoute.Type) =>
+  (
+    context: ToolContext,
+    target: Target,
+    json: Schema.Json,
+    route: typeof AskRoute.Type,
+    trace: RequestTrace,
+  ) =>
   async (offered: typeof AskRoute.Type): Promise<DeliverResult> => {
     // The body carries the route that the tool read before it encoded the body.
     if (!sameRoute(offered, route))
       throw new Error("the reply address changed while the ask started; ask again");
-    const answer = await context.transport.request(target, DELIVER_KIND, json);
+    const answer = await context.transport.request(
+      target,
+      DELIVER_KIND,
+      json,
+      undefined,
+      undefined,
+      trace,
+    );
     if (answer._tag === "Failed")
       throw new TalkAskRequestFailed({ outcome: answer.outcome, reason: answer.reason });
     const decoded = decodeDeliverResultNow(answer.body);
@@ -772,12 +783,10 @@ const deliverAsk =
   };
 
 /** A rejected ask: the failed request keeps its transport outcome. */
-const askFailed =
-  (askId: string, target: ResolvedTarget) =>
-  (cause: unknown): TalkToolFailed =>
-    cause instanceof TalkAskRequestFailed
-      ? requestFailure("the ask", cause, askId, target)
-      : new TalkToolFailed({ message: `talk: the ask failed: ${causeText(cause)}` });
+const askFailed = (cause: unknown): TalkToolFailed =>
+  cause instanceof TalkAskRequestFailed
+    ? requestFailure("the ask", cause)
+    : new TalkToolFailed({ message: `talk: the ask failed: ${causeText(cause)}` });
 
 const targetEnded = async (context: ToolContext, target: Target): Promise<boolean> => {
   const [probe] = await context.transport.probeAll([target]);
@@ -801,11 +810,16 @@ const askOutcome = (
 ): Effect.Effect<TalkToolOutcome, TalkToolFailed> => {
   const ids = { messageId: askId, instanceId: target.target.instanceId };
   const lines = idLines(askId, target);
+  const held = `${lines}\n${cancelBeforeResend(askId, target)}`;
   switch (outcome._tag) {
     case "NoReplyAddress":
       return fail(NO_REPLY_ADDRESS);
     case "WaiterBusy":
       return fail("talk: this session already waits for a reply. Nothing was sent.");
+    case "AbortedBeforeSend":
+      return fail(`talk: the ask was aborted before it went out. ${NOTHING_SENT}`, {
+        outcome: "aborted",
+      });
     case "Refused":
       return fail(`talk: ${OUTCOME_TEXT[outcome.result.outcome]}\n${lines}`, {
         ...ids,
@@ -818,7 +832,7 @@ const askOutcome = (
         details: { action: "ask", ...ids, outcome: "replied" },
       });
     case "TimedOut":
-      return fail(`talk: no reply came before the ask timed out.\n${lines}`, {
+      return fail(`talk: no reply came before the ask timed out.\n${held}`, {
         ...ids,
         outcome: "timeout",
       });
@@ -828,7 +842,7 @@ const askOutcome = (
         { ...ids, outcome: "not-live" },
       );
     case "Aborted":
-      return fail(`talk: the ask was aborted.\n${lines}`, { ...ids, outcome: "aborted" });
+      return fail(`talk: the ask was aborted.\n${held}`, { ...ids, outcome: "aborted" });
   }
 };
 
@@ -853,6 +867,7 @@ const runAsk = Effect.fnUntraced(function* (
     noWake: false,
     ask: route,
   });
+  const trace = newRequestTrace();
   // The store reads the reply address again at dispatch, against its binding's current registration.
   const outcome = yield* afterDispatch(
     Effect.tryPromise({
@@ -863,13 +878,14 @@ const runAsk = Effect.fnUntraced(function* (
           target: target.target,
           timeoutMs: context.askTimeoutMs,
           signal: context.signal,
-          deliver: deliverAsk(context, target.target, json, route),
+          deliver: deliverAsk(context, target.target, json, route, trace),
           ended: () => targetEnded(context, target.target),
         }),
-      catch: askFailed(askId, target),
+      catch: askFailed,
     }),
     askId,
     target,
+    trace,
   );
   return yield* askOutcome(outcome, askId, target);
 });
@@ -916,7 +932,8 @@ const runReply = Effect.fnUntraced(function* (context: ToolContext, params: Talk
   });
   const { outcome } = yield* dispatched(
     "the reply",
-    () => context.transport.request(ask.route.replyTo, REPLY_KIND, json),
+    (trace) =>
+      context.transport.request(ask.route.replyTo, REPLY_KIND, json, undefined, undefined, trace),
     decodeReplyResult,
     messageId,
     target,
@@ -954,7 +971,8 @@ const runCancel = Effect.fnUntraced(function* (
   const json = yield* encodeCancelBody({ messageId, senderSessionId: context.self.sessionId });
   const { outcome } = yield* dispatched(
     "the cancel",
-    () => context.transport.request(target.target, CANCEL_KIND, json),
+    (trace) =>
+      context.transport.request(target.target, CANCEL_KIND, json, undefined, undefined, trace),
     decodeCancelResult,
     messageId,
     target,

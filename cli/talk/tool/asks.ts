@@ -91,7 +91,7 @@ export type AskOutcome =
     }
   | { readonly _tag: "TimedOut"; readonly result: DeliverResult | undefined }
   | { readonly _tag: "NotLive"; readonly result: DeliverResult | undefined }
-  /** `result` is also undefined when the signal aborted before the ask went out. */
+  | { readonly _tag: "AbortedBeforeSend" }
   | { readonly _tag: "Aborted"; readonly result: DeliverResult | undefined };
 
 /** The process store of E6. */
@@ -290,7 +290,7 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
     const route = replyAddress(request.agent);
     if (route === undefined) return { _tag: "NoReplyAddress" };
     if (waitingAgents.has(request.agent.id)) return { _tag: "WaiterBusy" };
-    if (request.signal?.aborted === true) return { _tag: "Aborted", result: undefined };
+    if (request.signal?.aborted === true) return { _tag: "AbortedBeforeSend" };
     const waiter = begin(request);
     const acknowledged: Promise<Acknowledgement> = request.deliver(route).then(
       (result) => ({ _tag: "Acknowledged", result }),

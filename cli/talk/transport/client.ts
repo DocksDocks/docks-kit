@@ -10,7 +10,7 @@
  */
 import { type Socket, createConnection } from "node:net";
 
-import { Clock, Deferred, Effect, Option, Predicate, Result, Schema, Semaphore } from "effect";
+import { Deferred, Effect, Option, Predicate, Result, Schema, Semaphore } from "effect";
 
 import { type Connection, makeConnection } from "./connection";
 import type { Endpoint } from "./endpoint";
@@ -46,8 +46,6 @@ import {
 export const DIAL_SLOTS = 8;
 
 const KEPT_ENTRIES = 1_024;
-
-const START_TIME_SLACK_MS = 2_000;
 
 export interface ClientOptions {
   /** The default timeout of a request. */
@@ -198,13 +196,13 @@ const connectSocket = (endpoint: Endpoint) =>
     });
   });
 
-type Holder = "none" | "owner" | "newer";
+type Holder = "none" | "owner" | "other";
 
 const HOLDER_TEXT: Record<Holder, (processId: number) => string> = {
   none: (processId) => `no process holds process id ${processId}`,
   owner: (processId) => `process id ${processId} is in use`,
-  newer: (processId) =>
-    `process id ${processId} belongs to a process that started after the registration`,
+  other: (processId) =>
+    `process id ${processId} belongs to another process than the one that registered`,
 };
 
 const failed = (outcome: RequestOutcome, reason: string): TalkRequestFailed =>
@@ -280,10 +278,9 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
 
   const holderOf = Effect.fnUntraced(function* (entry: RegistryEntry): Effect.fn.Return<Holder> {
     if (!processAlive(entry.processId)) return "none";
-    const age = yield* registry.processAgeMs(entry.processId);
-    if (age === undefined) return "owner";
-    const started = (yield* Clock.currentTimeMillis) - age;
-    return started > entry.startTime + START_TIME_SLACK_MS ? "newer" : "owner";
+    if (entry.processStart === undefined) return "owner";
+    const current = yield* registry.processStart(entry.processId);
+    return current === undefined || current === entry.processStart ? "owner" : "other";
   });
 
   /**

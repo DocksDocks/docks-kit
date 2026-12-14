@@ -535,7 +535,7 @@ describe("ask", () => {
         signal: controller.signal,
         deliver,
       }),
-    ).toEqual({ _tag: "Aborted", result: undefined });
+    ).toEqual({ _tag: "AbortedBeforeSend" });
     expect(deliver).not.toHaveBeenCalled();
   });
 });

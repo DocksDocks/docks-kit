@@ -73,11 +73,24 @@ So a view gives the same results, ids, and errors as the tool.
 Once the body of a request went out, every result names the message id and
 the instance id, also a failure. The target can hold the message, so the
 model must be able to `cancel` it with `instance` and `messageId`, also after
-the peer renamed itself. The result text owns the next step. After `timeout`,
-`unreachable`, or an answer that does not decode, the body can be at the
-target, so the text tells the model to run `cancel` with both ids before a
-resend. A `busy` or `not-live` refusal says that nothing was delivered: the
-receiver keeps no record of it, so `cancel` would answer `not-found`.
+the peer renamed itself. The result text owns the next step, and the write
+state of the body (`RequestTrace`) decides it:
+
+- No body write: "Nothing was sent", with no cancel step. This also covers a
+  request that failed in its handshake and an ask whose reply address changed
+  before it went out.
+- A failed body write, or an `unknown-kind` answer: "Nothing was delivered".
+- A body that went out, and then `timeout`, `unreachable`, an answer that does
+  not decode, or a rejection of the transport: the text tells the model to run
+  `cancel` with both ids and to send the message again only after a
+  `Cancelled` result. `submitted`, `delivered`, and `unknown` prove no
+  withdrawal.
+- A transport `not-live` after the body: no step, because the registration
+  ended and `cancel` reads `not-live` too.
+- An accepted ask that times out or is aborted: the cancel step, because the
+  receiver can still hold it.
+- A `busy` or `not-live` refusal says that nothing was delivered: the receiver
+  keeps no record of it, so `cancel` would answer `not-found`.
 
 A failed call throws, so omp shows a tool error. omp keeps only the text of a
 thrown error. A failed `handover` returns a result with `isError: true`

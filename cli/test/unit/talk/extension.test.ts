@@ -37,7 +37,11 @@ import {
 } from "../../../talk/extension";
 import talkEntry from "../../../talk/index";
 import { literal } from "../../../talk/tool/attachments";
-import { ASK_PROBE_INTERVAL_MS, CLOSED_AFTER_SWEEPS } from "../../../talk/tool/asks";
+import {
+  ASK_PROBE_INTERVAL_MS,
+  ASK_TIMEOUT_MS,
+  CLOSED_AFTER_SWEEPS,
+} from "../../../talk/tool/asks";
 import { ANSWER_WAIT_MS, HOLD_MS, QUEUE_RETRY_MS } from "../../../talk/tool/delivery";
 import type { SendOptions, SessionMode, TalkMessage } from "../../../talk/tool/host";
 import { MAX_MESSAGE_BYTES } from "../../../talk/tool/protocol";
@@ -834,6 +838,12 @@ const idFrom = (text: string, label: "Message id" | "Instance"): string => {
   return found;
 };
 
+const namesCancelBeforeResend = (text: string): boolean =>
+  new RegExp(
+    `\\bcancel\\b.*${idFrom(text, "Message id")}.*${idFrom(text, "Instance")}.*\\bCancelled\\b`,
+    "u",
+  ).test(text);
+
 beforeEach(() => {
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
@@ -1517,20 +1527,21 @@ describe("talk tool (E10)", () => {
     });
     await start(bind, "s-idle");
     const sender = await start(bind, "s-sender");
-    const namesCancel = (text: string): boolean =>
-      new RegExp(
-        `\\bcancel\\b.*${idFrom(text, "Message id")}.*${idFrom(text, "Instance")}`,
-        "u",
-      ).test(text);
+    const asking = await start(bind, "s-asking");
     const refused = await sender.tool({ action: "send", to: "s-busy", message: "now" });
     expect(refused.ok).toBe(false);
-    expect(namesCancel(refused.text)).toBe(false);
+    expect(refused.text).toContain("Nothing was delivered");
+    expect(namesCancelBeforeResend(refused.text)).toBe(false);
     network.loseAnswers = true;
     const lostSend = await sender.tool({ action: "send", to: "s-idle", message: "lost" });
     const lostAsk = await sender.tool({ action: "ask", to: "s-idle", message: "lost ask" });
+    const lostAskToSender = await asking.tool({ action: "ask", to: "s-sender", message: "q" });
+    const lostReply = await sender.tool({ action: "reply", message: "a" });
     network.loseAnswers = false;
-    expect(namesCancel(lostSend.text)).toBe(true);
-    expect(namesCancel(lostAsk.text)).toBe(true);
+    for (const lost of [lostSend, lostAsk, lostAskToSender, lostReply]) {
+      expect(lost.ok).toBe(false);
+      expect(namesCancelBeforeResend(lost.text)).toBe(true);
+    }
     const ended = network.only("s-idle");
     ended.live = false;
     const notLive = await sender.tool({
@@ -1539,7 +1550,68 @@ describe("talk tool (E10)", () => {
       message: "late",
     });
     expect(notLive.text).toContain("not-live");
-    expect(namesCancel(notLive.text)).toBe(false);
+    expect(namesCancelBeforeResend(notLive.text)).toBe(false);
+  });
+
+  it("says that nothing was sent, without a cancel step, when a request fails before its body goes out", async () => {
+    const bind = factory();
+    const slow = network.addForeign("slow", "s-slow", "timeout");
+    const sender = await start(bind, "s-sender");
+    await sender.tool({ action: "list" });
+    const call = await sender.tool({ action: "send", instance: slow.instanceId, message: "x" });
+    expect(call.ok).toBe(false);
+    expect(call.text).toContain("the send failed: timeout");
+    expect(call.text).toContain("Nothing was sent.");
+    expect(namesCancelBeforeResend(call.text)).toBe(false);
+  });
+
+  it("says that nothing was sent, without a cancel step, when the reply address changed before the ask went out", async () => {
+    const bind = factory();
+    const asker = await start(bind, "s-asker");
+    await start(bind, "s-target");
+    const gate = Promise.withResolvers<void>();
+    network.probeGate = gate.promise;
+    const asking = asker.tool({ action: "ask", to: "s-target", message: "q" });
+    await settle();
+    const previous = asker.state.file;
+    await asker.emit("session_before_switch", { reason: "new" });
+    asker.reset("s-asker-2");
+    await asker.emit("session_switch", { reason: "new", previousSessionFile: previous });
+    await settle();
+    expect(network.live("s-asker-2")).toHaveLength(1);
+    gate.resolve();
+    const call = await asking;
+    expect(call.ok).toBe(false);
+    expect(call.text).toContain("the reply address changed");
+    expect(call.text).toContain("Nothing was sent.");
+    expect(namesCancelBeforeResend(call.text)).toBe(false);
+  });
+
+  it("names cancel before a resend when an accepted ask times out or is aborted, and keeps the refusal text of a refused one", async () => {
+    const bind = factory();
+    await start(bind, "s-queued", (fake) => {
+      fake.idle = false;
+    });
+    await start(bind, "s-print", (fake) => {
+      fake.idle = false;
+      fake.mode = "print";
+    });
+    const asker = await start(bind, "s-asker");
+    const timedOut = asker.tool({ action: "ask", to: "s-queued", message: "waits" });
+    await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS);
+    const timedOutCall = await timedOut;
+    expect(timedOutCall.text).toContain("timed out");
+    expect(namesCancelBeforeResend(timedOutCall.text)).toBe(true);
+    const abort = new AbortController();
+    const aborted = asker.tool({ action: "ask", to: "s-queued", message: "waits" }, abort.signal);
+    await settle();
+    abort.abort();
+    const abortedCall = await aborted;
+    expect(abortedCall.text).toContain("aborted");
+    expect(namesCancelBeforeResend(abortedCall.text)).toBe(true);
+    const refused = await asker.tool({ action: "ask", to: "s-print", message: "now" });
+    expect(refused.text).toContain("Nothing was delivered");
+    expect(namesCancelBeforeResend(refused.text)).toBe(false);
   });
 
   it("fails a send to a busy print target with busy", async () => {

@@ -14,6 +14,8 @@ export const TALK_DIR_OVERRIDE = "DOCKS_KIT_TALK_DIR";
 export const DARWIN_LS = "/bin/ls";
 export const DARWIN_CHMOD = "/bin/chmod";
 export const DARWIN_GETCONF = "/usr/bin/getconf";
+export const DARWIN_PS = "/bin/ps";
+export const DARWIN_ENV = "/usr/bin/env";
 
 const LINUX_FOLDER_PREFIX = "/tmp/docks-kit-talk-";
 const DARWIN_FOLDER_NAME = "docks-kit-talk";

@@ -598,7 +598,7 @@ function withListener<A>(
   folder: string,
   wrap: (real: RegistryService) => RegistryService,
   body: (listener: Listener, registry: RegistryService) => Effect.Effect<A, unknown, Scope.Scope>,
-  keptRegistrations?: number,
+  keptEndedRegistrations?: number,
 ): Promise<A> {
   const registry = Layer.effect(
     TalkRegistry,
@@ -615,7 +615,7 @@ function withListener<A>(
           refreshIntervalMs: IN_PROCESS_REFRESH_MS,
           handshakeTimeoutMs: HANDSHAKE_DEADLINE_MS,
           maxUnauthenticated: MAX_UNAUTHENTICATED,
-          keptRegistrations,
+          keptEndedRegistrations,
         });
         return yield* body(listener, yield* TalkRegistry);
       }),
@@ -1220,7 +1220,84 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             });
             expect(reused.instanceId).toBe(oldest);
           }),
-        3,
+        2,
+      );
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it.skipIf(!LINUX)("publishes the start token of its own process in each entry", async () => {
+    fresh();
+    try {
+      await withListener(
+        folder,
+        (real) => real,
+        (listener, registry) =>
+          Effect.gen(function* () {
+            const registration = yield* register(listener, "token");
+            const own = yield* registry.processStart(process.pid);
+            const entry = JSON.parse(
+              readFileSync(join(folder, registration.fileName), "utf8"),
+            ) as RegistryEntry;
+            expect(own).toBeDefined();
+            expect(entry.processStart).toBe(own);
+          }),
+      );
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it("forgets the ended registration that ended first, not the one that registered first", async () => {
+    fresh();
+    try {
+      await withListener(
+        folder,
+        (real) => real,
+        (listener) =>
+          Effect.gen(function* () {
+            const first = yield* register(listener, "registered-first");
+            const second = yield* register(listener, "registered-second");
+            yield* listener.withdraw(second);
+            yield* listener.withdraw(first);
+            const kept = (yield* listener.status).registrations.map((item) => item.instanceId);
+            expect(kept).toEqual([first.instanceId]);
+          }),
+        1,
+      );
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it("trims the ended registrations to the bound once a repair pass removes their pending entries", async () => {
+    fresh();
+    let blockRemoval = true;
+    try {
+      await withListener(
+        folder,
+        (real) => ({
+          ...real,
+          remove: (fileName) =>
+            blockRemoval
+              ? Effect.fail(new TalkFileError({ path: fileName, reason: "the file is in use" }))
+              : real.remove(fileName),
+        }),
+        (listener) =>
+          Effect.gen(function* () {
+            const first = yield* register(listener, "pending-first");
+            const second = yield* register(listener, "pending-second");
+            yield* listener.withdraw(first);
+            yield* listener.withdraw(second);
+            expect((yield* listener.status).registrations).toHaveLength(2);
+            blockRemoval = false;
+            yield* TestClock.adjust(REPAIR_MS);
+            yield* statusUntil(listener, (status) => status.pendingRemovals.length === 0);
+            const kept = (yield* listener.status).registrations.map((item) => item.instanceId);
+            expect(kept).toEqual([second.instanceId]);
+          }),
+        1,
       );
     } finally {
       cleanUp();
@@ -1710,24 +1787,82 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
     }
   });
 
-  it("reads not-live for a missing endpoint whose process id a process that started after the registration holds, and unreachable for its owner", async () => {
+  it.skipIf(!LINUX)(
+    "reads not-live for a missing endpoint only when another process holds its process id, by the process start token",
+    async () => {
+      fresh();
+      try {
+        const missing = join(folder, socketName(process.pid));
+        const pairs = {
+          owner: { instanceId: hex(8), sessionId: "owner" },
+          other: { instanceId: hex(8), sessionId: "other" },
+          untokened: { instanceId: hex(8), sessionId: "untokened" },
+        };
+        const ownToken = await runCase(
+          Effect.gen(function* () {
+            return yield* (yield* TalkRegistry).processStart(process.pid);
+          }).pipe(
+            Effect.provide(
+              TalkRegistry.layerPosix(folder).pipe(Layer.provide(TalkPosixSystem.layer)),
+            ),
+          ),
+        );
+        expect(ownToken).toMatch(/^linux:[0-9a-f-]+:\d+$/u);
+        writePosixEntry(folder, {
+          ...entryAt(missing, pairs.owner),
+          ...(ownToken === undefined ? {} : { processStart: ownToken }),
+        });
+        writePosixEntry(folder, {
+          ...entryAt(missing, pairs.other),
+          processStart: `${ownToken ?? ""}0`,
+        });
+        writePosixEntry(folder, entryAt(missing, pairs.untokened));
+        const failures = await withClient(folder, (client) =>
+          Effect.forEach(Object.values(pairs), (pair) =>
+            Effect.flip(client.request(pair, "echo", null)),
+          ),
+        );
+        expect(failures.map((failure) => failure.outcome)).toEqual([
+          "unreachable",
+          "not-live",
+          "unreachable",
+        ]);
+        expect(failures[1]?.reason).toMatch(/another process than the one that registered/);
+      } finally {
+        cleanUp();
+      }
+    },
+  );
+
+  it("keeps unreachable when the start token of the process that holds the process id cannot be read", async () => {
     fresh();
     try {
-      const missing = join(folder, socketName(process.pid));
-      const owned = { instanceId: hex(8), sessionId: "owned" };
-      const reused = { instanceId: hex(8), sessionId: "reused" };
-      writePosixEntry(folder, { ...entryAt(missing, owned), startTime: Number.MAX_SAFE_INTEGER });
-      writePosixEntry(folder, { ...entryAt(missing, reused), startTime: 0 });
-      const [ownedFailure, reusedFailure] = await withClient(folder, (client) =>
+      const pair = { instanceId: hex(8), sessionId: "unreadable" };
+      writePosixEntry(folder, {
+        ...entryAt(join(folder, socketName(process.pid)), pair),
+        processStart: "linux:another-boot:1",
+      });
+      const unreadable = Layer.effect(
+        TalkRegistry,
         Effect.gen(function* () {
-          const ownedCall = yield* Effect.flip(client.request(owned, "echo", null));
-          const reusedCall = yield* Effect.flip(client.request(reused, "echo", null));
-          return [ownedCall, reusedCall] as const;
+          const inner = yield* TalkRegistry;
+          return TalkRegistry.of({ ...inner, processStart: () => Effect.succeed(undefined) });
         }),
+      ).pipe(
+        Layer.provide(TalkRegistry.layerPosix(folder).pipe(Layer.provide(TalkPosixSystem.layer))),
       );
-      expect(ownedFailure.outcome).toBe("unreachable");
-      expect(reusedFailure.outcome).toBe("not-live");
-      expect(reusedFailure.reason).toMatch(/started after the registration/);
+      const failure = await runCase(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const client = yield* makeClient({
+              requestTimeoutMs: TRANSPORT_DEFAULTS.requestTimeoutMs,
+              probeTimeoutMs: TRANSPORT_DEFAULTS.probeTimeoutMs,
+            });
+            return yield* Effect.flip(client.request(pair, "echo", null));
+          }),
+        ).pipe(Effect.provide(unreadable)),
+      );
+      expect(failure.outcome).toBe("unreachable");
     } finally {
       cleanUp();
     }

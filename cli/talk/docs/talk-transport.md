@@ -129,11 +129,12 @@ the same identity, so an entry that a client kept still reaches it.
 The listener first marks the registration ended and answers each request
 that it holds for it with `not-live`. Then it removes the entry file. A
 failed removal stays pending, and each repair pass retries it. The listener
-keeps the ids and secrets of the last registrations that ended, at most
-`KEPT_REGISTRATIONS` registrations in all, so it can still prove their end.
-It forgets the oldest ended registration first, never one whose entry removal
-is pending. A request for a forgotten registration fails the handshake and
-reads `unreachable`.
+keeps the ids and secrets of the last `KEPT_ENDED_REGISTRATIONS`
+registrations that ended, so it can still prove their end. Past that count,
+it forgets the registration that ended first, never one whose entry removal
+is pending. It counts again after each withdrawal and after each repair pass
+that completes a pending removal. A request for a forgotten registration
+fails the handshake and reads `unreachable`.
 
 ### Routes
 
@@ -157,11 +158,24 @@ result of the kept-endpoint route. A socket that the client found by its
 process id alone never replaces that result.
 
 A process counts as not alive only when `process.kill(pid, 0)` fails with
-`ESRCH`. When every route of a request finds the endpoint missing or refusing
-while the process id is alive, the client on Linux and macOS reads the age of
-that process with `ps -o etime=`. A process that started more than
-`START_TIME_SLACK_MS` after the `startTime` of the entry is not its owner, so
-the request reads `not-live`. Only this case runs `ps`.
+`ESRCH`.
+
+An entry can hold `processStart`, a start token of the process that wrote
+it, which no clock step changes:
+
+- Linux: the boot id (`/proc/sys/kernel/random/boot_id`) and the start time
+  field of `/proc/<pid>/stat`, in clock ticks since boot. The parser reads
+  the fields after the last `)`, because the command name can hold spaces and
+  parentheses.
+- macOS: `ps -o lstart=` with `LC_ALL=C` and `TZ=UTC0`. It prints the start
+  time that the kernel records once at fork (`p_start`).
+- Windows: no token.
+
+When every route of a request finds the endpoint missing or refusing while
+the process id is alive, and the entry has a token, the client reads the
+token of the process that holds the process id now. A different token reads
+`not-live`. Every other case reads `unreachable`. Release 0.39.0 ignores the
+unknown key when it reads an entry, and it writes only its own entries.
 
 ### Dial slots
 
@@ -196,10 +210,14 @@ entry files at an interval, so cleanup by age keeps them.
   longer than the system's age less the refresh interval
   (`TRANSPORT_DEFAULTS`). The system age is 10 days on systemd. When the
   process continues, the next repair pass publishes the entry again.
-- On Windows, or when `ps` gives no age, a client cannot tell a reused
-  process id from the target, so it reports `unreachable`, not `not-live`. A
-  reused process id also makes a process-id route dial the sockets of another
-  process. Those dials fail the proof and change no result.
+- A client tells a reused process id from the target only when the entry has
+  a token and the token of the current process can be read. Without one (an
+  entry of an older build, Windows, another system, or an unreadable token)
+  it reports `unreachable`, not `not-live`. The macOS token has a resolution
+  of one second, so a process that takes the process id within the second in
+  which the owner started reads as the owner. A reused process id also makes
+  a process-id route dial the sockets of another process. Those dials fail
+  the proof and change no result.
 - A listing prunes an entry only when its process id is not alive. So the
   entry of a crashed session whose process id another process took stays in
   the folder until that process ends. Its probe reads `not-live`, so `list`
