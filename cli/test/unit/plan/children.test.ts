@@ -1040,30 +1040,62 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan child plans", () => {
       const context = planCliContext();
       const { parent } = closableParent(context);
       const advice = `advice: a parent's Acceptance holds one row: \`docks-kit plan archive ${parent}\` prints \`plan #${parent} finished\``;
-      const archiveRow = `| archive | \`docks-kit plan archive ${parent}\` | Prints \`plan #${parent} finished\` |`;
-      const cases: ReadonlyArray<readonly [string, (text: string) => string, boolean]> = [
-        ["a parent with a goal-wide row", (text) => text, true],
+      const finished = `Prints \`plan #${parent} finished (1 of 1 children finished)\``;
+      const row = (command: string, expected = finished): string =>
+        `| archive | ${command} | ${expected} |`;
+      const cases: ReadonlyArray<readonly [string, ReadonlyArray<string>, boolean]> = [
+        ["a goal-wide row", ["| A1 | node smoke.mjs | Exit 0 |"], true],
+        ["the archive row in code ticks", [row(`\`docks-kit plan archive ${parent}\``)], false],
         [
-          "a parent with the archive row",
-          (text) => text.replace("| A1 | node smoke.mjs | Exit 0 |", archiveRow),
+          "the archive row through ./docks-kit",
+          [row(`\`./docks-kit plan archive ${parent}\``)],
           false,
         ],
+        ["the archive row without code ticks", [row(`docks-kit plan archive ${parent}`)], false],
+        ["the archive row with --pr", [row(`\`docks-kit plan archive ${parent} --pr 123\``)], true],
         [
-          "a parent with the archive row and another row",
-          (text) => text.replace(archiveRow, `${archiveRow}\n| A1 | node smoke.mjs | Exit 0 |`),
+          "the archive row after a prefix word",
+          [row(`\`echo docks-kit plan archive ${parent}\``)],
           true,
         ],
         [
-          "a parent with the archive row of another plan",
-          (text) =>
-            text
-              .replace("\n| A1 | node smoke.mjs | Exit 0 |", "")
-              .replace(`archive ${parent}\``, `archive ${parent}0\``),
+          "the archive row inside other text",
+          [row(`Run \`docks-kit plan archive ${parent}\``)],
+          true,
+        ],
+        [
+          "the archive row of another plan",
+          [
+            row(
+              `\`docks-kit plan archive ${parent}0\``,
+              `Prints \`plan #${parent}0 finished (1 of 1 children finished)\``,
+            ),
+          ],
+          true,
+        ],
+        [
+          "the archive row with another Expected",
+          [row(`\`docks-kit plan archive ${parent}\``, "Exit 0")],
+          true,
+        ],
+        [
+          "the archive row expecting another plan",
+          [row(`\`docks-kit plan archive ${parent}\``, `Prints \`plan #${parent}0 finished\``)],
+          true,
+        ],
+        [
+          "the archive row and another row",
+          [row(`\`docks-kit plan archive ${parent}\``), "| A1 | node smoke.mjs | Exit 0 |"],
           true,
         ],
       ];
-      for (const [name, transform, advised] of cases) {
-        const result = context.edit(parent, transform);
+      for (const [name, rows, advised] of cases) {
+        const result = context.edit(parent, (text) =>
+          text.replace(
+            /(\| ID \| Command \| Expected \|\n\|---\|---\|---\|\n)[\s\S]*?(\n\n## Do not touch)/,
+            (_match, header: string, next: string) => `${header}${rows.join("\n")}${next}`,
+          ),
+        );
         expectSuccess(result, name);
         expect(result.stdout.split("\n").includes(advice), name).toBe(advised);
       }

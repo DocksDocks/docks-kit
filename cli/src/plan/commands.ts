@@ -110,6 +110,7 @@ import {
   type GrantState,
 } from "./reviews";
 import {
+  cellCommand,
   completesPlanPass,
   dispositions,
   gatedBodyReason,
@@ -608,14 +609,15 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     extra.push(
       `check for new scope; move new work into a child plan (new --parent ${issue.number})`,
     );
-  const archiveCommand = new RegExp(
-    String.raw`(?:^|[\s\x60/])docks-kit plan archive ${issue.number}(?=[\s\x60]|$)`,
-  );
-  const { acceptance } = incomingPlan;
-  if (
-    isParentPlan({ issue, parsed: incomingPlan }) &&
-    !(acceptance.length === 1 && archiveCommand.test(acceptance[0][1] ?? ""))
-  )
+  const [archiveRow, ...otherRows] = incomingPlan.acceptance;
+  const command = cellCommand(archiveRow?.[1] ?? "") ?? archiveRow?.[1];
+  const archiveRowHolds =
+    archiveRow !== undefined &&
+    otherRows.length === 0 &&
+    (command === `docks-kit plan archive ${issue.number}` ||
+      command === `./docks-kit plan archive ${issue.number}`) &&
+    new RegExp(String.raw`\bplan #${issue.number} finished\b`).test(archiveRow[2] ?? "");
+  if (isParentPlan({ issue, parsed: incomingPlan }) && !archiveRowHolds)
     extra.push(
       `a parent's Acceptance holds one row: \`docks-kit plan archive ${issue.number}\` prints \`plan #${issue.number} finished\``,
     );
