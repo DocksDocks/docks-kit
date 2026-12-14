@@ -39,6 +39,8 @@ describe("plan contract size", () => {
     "| [Rounds](review-loop.md#rounds) | review-loop.md | none |",
     "| [Rounds](review-loop.md#rounds) | `review-loop.md` |",
     "| [Rounds](review-loop.md#rounds) | `review-loop.md` | a | b |",
+    "[Rounds](review-loop.md#rounds) | `review-loop.md` | none",
+    "The table ends without an empty line.",
   ])("refuses a malformed row of the Contents table: %s", (row) => {
     expect(() => contractFilesOf(contractWith(row))).toThrow("malformed row of the Contents table");
   });

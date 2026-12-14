@@ -34,10 +34,10 @@ export function contractFilesOf(contract: string): Array<string> {
   const width = separator.length;
   const files: Array<string> = [];
   for (const line of lines.slice(header + 2)) {
+    if (line.trim() === "") break;
     const cells = cellsOf(line);
-    if (cells === undefined) break;
-    const file = FILE_CELL.exec(cells[1] ?? "")?.[1];
-    if (cells.length !== width || file === undefined)
+    const file = FILE_CELL.exec(cells?.[1] ?? "")?.[1];
+    if (cells?.length !== width || file === undefined)
       throw new Error(`malformed row of the Contents table: ${line}`);
     files.push(file);
   }
