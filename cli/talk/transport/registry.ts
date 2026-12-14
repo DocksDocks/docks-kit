@@ -26,11 +26,11 @@ import {
   Endpoint as EndpointSchema,
   SOCKET_NAME,
   endpointKindFor,
-  randomNameHex,
   socketProcessId,
 } from "./endpoint";
 import { DARWIN_ENV, DARWIN_PS, runTool } from "./folder";
-import { InstanceId, PROTOCOL_VERSION, SessionId } from "./handshake";
+import { InstanceId, KEY_BYTES, PROTOCOL_VERSION, SessionId } from "./handshake";
+import { lowercaseHex, newId } from "../shared";
 import { TalkDpapi, type TalkSealError, sealEntries, unsealEntries } from "./sealWindows";
 import {
   type KeptFileState,
@@ -68,12 +68,12 @@ export const entryFileName = (instanceId: string, sessionId: string): string =>
   `${instanceId}-${sessionKey(sessionId)}.entry`;
 
 /** A fresh temporary file name. */
-export const temporaryFileName = (): string => `.${randomNameHex()}.tmp`;
+export const temporaryFileName = (): string => `.${newId()}.tmp`;
 
 // --- Entry ---------------------------------------------------------------------
 
 /** The registration secret: 32 random bytes as 64 lowercase hex characters. It is only an HMAC key. */
-const Secret = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
+const Secret = lowercaseHex(KEY_BYTES);
 
 /** One registration in the registry. */
 export const RegistryEntry = Schema.Struct({

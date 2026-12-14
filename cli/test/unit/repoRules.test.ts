@@ -458,7 +458,7 @@ describe("source boundaries", () => {
     check(join("cli", "src"), join("cli", "talk"));
     expect(
       crossings,
-      "cli/talk runs inside omp as the talk.js bundle and cli/src runs as the CLI; neither may import the other",
+      "cli/talk runs inside omp as the talk.js bundle and cli/src runs as the CLI; neither may import the other, so each tree keeps its own copy of a small helper that both need, such as the process liveness check",
     ).toEqual([]);
   });
 

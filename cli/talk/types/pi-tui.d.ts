@@ -1,15 +1,12 @@
-// Declarations of the `@oh-my-pi/pi-tui` 19.2.1 exports that talk uses
-// (plan #251 G7, #248 D3b). `cli/tsconfig.json` maps the module name to this
-// file, so no host package is installed. omp supplies the module at run time;
-// `cli/talk/ui/host.ts` loads it and checks each export by type. The
-// signatures copy `src/types.ts`, `src/node.ts`, `src/reactive.ts`, and
-// `src/element.ts` of the npm package.
+// Declarations of the `@oh-my-pi/pi-tui` exports that talk uses, for the type
+// check of `cli/tsconfig.json`, which installs no omp. `bun run check:sdk`
+// holds them to the pinned omp in `cli/sdk-check/witness.ts`.
 
 /** A node of the reactive UI tree. talk builds nodes only with `jsx`. */
 export declare class UiNode {
   private constructor();
-  /** The node kind, such as `col`, `text`, `input`, `editor`, or `picker`. */
-  readonly kind: string;
+  /** Unique per node. */
+  readonly id: number;
 }
 
 /** What a node factory, a component, or a child expression yields. */

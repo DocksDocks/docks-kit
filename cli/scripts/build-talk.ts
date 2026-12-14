@@ -1,9 +1,9 @@
 /// <reference types="bun" />
 
 // Builds the talk extension: one Bun bundle of cli/talk/index.ts in
-// SoT/.omp/plugin/extensions/talk.js, or in <out>/talk.js with --out. omp
-// loads that file, so the omp host modules (@oh-my-pi/*) stay external, and
-// the code may load them only through a dynamic import of one string literal.
+// SoT/.omp/plugin/extensions/talk.js. omp loads that file, so the omp host
+// modules (@oh-my-pi/*) stay external, and the code may load them only
+// through a dynamic import of one string literal.
 // The file starts with a generated-file header and a banner with the complete
 // license text of each source that it holds code of. --check builds into a
 // private temporary folder and compares the bytes with the existing file.
@@ -34,9 +34,6 @@ export const TALK_FILE = "talk.js";
 
 /** The output folder of the committed bundle, which the kit plugin ships. */
 export const TALK_OUT_DIR = join(REPO_DIR, "SoT", ".omp", "plugin", "extensions");
-
-/** The command that rebuilds the committed bundle. */
-const BUILD_COMMAND = "bun cli/scripts/build-talk.ts";
 
 /** The first line of the bundle. */
 export const GENERATED_HEADER =
@@ -573,20 +570,14 @@ function writeReplacing(path: string, content: string): void {
 }
 
 /** The result of a freshness check of `<outDir>/talk.js`. */
-export type TalkCheck = "current" | "changed" | "missing";
+type TalkCheck = "current" | "changed" | "missing";
 
-/** Builds `entry` into a private temporary folder, compares the bytes with
+/** Builds the talk entry into a private temporary folder, compares the bytes with
  * `<outDir>/talk.js`, and removes the temporary folder. */
-export async function checkTalk({
-  entry = TALK_ENTRY,
-  outDir,
-}: {
-  readonly entry?: string;
-  readonly outDir: string;
-}): Promise<TalkCheck> {
+async function checkTalk(outDir: string): Promise<TalkCheck> {
   const buildDir = mkdtempSync(join(tmpdir(), "docks-kit-talk-check-"));
   try {
-    const { path: built } = await buildTalk({ entry, outDir: buildDir });
+    const { path: built } = await buildTalk({ entry: TALK_ENTRY, outDir: buildDir });
     let existing: Buffer;
     try {
       existing = readFileSync(join(outDir, TALK_FILE));
@@ -600,104 +591,61 @@ export async function checkTalk({
   }
 }
 
-const USAGE = `usage: ${BUILD_COMMAND} [--out <dir>] [--entry <file>] [--check]`;
+const USAGE = "usage: bun cli/scripts/build-talk.ts [--check]";
 
-/** A POSIX shell argument that needs no quotes. */
-const POSIX_PLAIN = /^[\w./:@%+=,-]+$/;
-/** A PowerShell argument that needs no quotes. */
-const POWERSHELL_PLAIN = /^[\w./\\:+=-]+$/;
-/** The characters that PowerShell reads as a single quote; each one doubles inside a quoted string. */
-const POWERSHELL_QUOTES = /['\u2018\u2019\u201A\u201B]/g;
-
-/**
- * `argument` as one argument for the shell of `platform`: as it is when it
- * holds only plain characters, else in single quotes. A POSIX shell ends the
- * quotes around each `'`; PowerShell (the shell that the Windows rebuild
- * command is for) doubles each single-quote character.
- */
-export function quoteShellArgument(argument: string, platform: NodeJS.Platform): string {
-  if (platform === "win32") {
-    if (POWERSHELL_PLAIN.test(argument)) return argument;
-    return `'${argument.replace(POWERSHELL_QUOTES, "$&$&")}'`;
-  }
-  if (POSIX_PLAIN.test(argument)) return argument;
-  return `'${argument.replaceAll("'", String.raw`'\''`)}'`;
+/** The exit code of one run of the script, and the lines that it prints on stdout and on stderr. */
+export interface BuildTalkRun {
+  readonly code: number;
+  readonly stdout: ReadonlyArray<string>;
+  readonly stderr: ReadonlyArray<string>;
 }
 
-/**
- * The `--check` line for a stale `path`: the reason and the rebuild command,
- * quoted for the shell of `platform` (PowerShell on Windows, which the line
- * names). `entry` and `outDir` are the resolved options that the run got;
- * an option that the run did not get stays out of the command.
- */
-export function staleDiagnostic(
-  stale: {
-    readonly path: string;
-    readonly state: Exclude<TalkCheck, "current">;
-    readonly entry: string | undefined;
-    readonly outDir: string | undefined;
-  },
-  platform: NodeJS.Platform,
-): string {
-  const reason = stale.state === "missing" ? "is missing" : "differs from a fresh build";
-  if (stale.entry === undefined && stale.outDir === undefined) {
-    return `[build-talk] stale: ${stale.path} ${reason}; run bun run regen`;
-  }
-  const rebuild = [
-    BUILD_COMMAND,
-    ...(stale.entry === undefined ? [] : ["--entry", quoteShellArgument(stale.entry, platform)]),
-    ...(stale.outDir === undefined ? [] : ["--out", quoteShellArgument(stale.outDir, platform)]),
-  ].join(" ");
-  const shell = platform === "win32" ? " (PowerShell)" : "";
-  return `[build-talk] stale: ${stale.path} ${reason}; rebuild with${shell}: ${rebuild}`;
-}
-
-async function main(): Promise<void> {
+/** One run of the script with the command-line arguments `args`, for the bundle in `outDir`. */
+export async function runBuildTalk(
+  args: ReadonlyArray<string>,
+  outDir: string,
+): Promise<BuildTalkRun> {
   try {
     const { values } = parseArgs({
-      options: {
-        out: { type: "string" },
-        entry: { type: "string" },
-        check: { type: "boolean" },
-      },
+      args: [...args],
+      options: { check: { type: "boolean" } },
       strict: true,
       allowPositionals: false,
     });
-    const entry = resolve(values.entry ?? TALK_ENTRY);
-    const outDir = resolve(values.out ?? TALK_OUT_DIR);
     if (values.check !== true) {
-      const { path, bytes } = await buildTalk({ entry, outDir });
-      console.log(`[build-talk] ${path}, ${bytes} bytes`);
-      return;
+      const { path, bytes } = await buildTalk({ entry: TALK_ENTRY, outDir });
+      return { code: 0, stdout: [`[build-talk] ${path}, ${bytes} bytes`], stderr: [] };
     }
     const path = join(outDir, TALK_FILE);
-    const state = await checkTalk({ entry, outDir });
-    if (state === "current") {
-      console.log(`[build-talk] ${path} is current`);
-      return;
-    }
-    console.error(
-      staleDiagnostic(
-        {
-          path,
-          state,
-          entry: values.entry === undefined ? undefined : entry,
-          outDir: values.out === undefined ? undefined : outDir,
-        },
-        process.platform,
-      ),
-    );
-    process.exit(1);
+    const state = await checkTalk(outDir);
+    if (state === "current")
+      return { code: 0, stdout: [`[build-talk] ${path} is current`], stderr: [] };
+    const reason = state === "missing" ? "is missing" : "differs from a fresh build";
+    return {
+      code: 1,
+      stdout: [],
+      stderr: [`[build-talk] stale: ${path} ${reason}; run bun run regen`],
+    };
   } catch (error) {
     const usage =
       error instanceof Error && "code" in error && String(error.code).startsWith("ERR_PARSE_ARGS")
         ? `; ${USAGE}`
         : "";
-    console.error(
-      `[build-talk] ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}${usage}`,
-    );
-    process.exit(1);
+    return {
+      code: 1,
+      stdout: [],
+      stderr: [
+        `[build-talk] ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}${usage}`,
+      ],
+    };
   }
+}
+
+async function main(): Promise<void> {
+  const { code, stdout, stderr } = await runBuildTalk(process.argv.slice(2), TALK_OUT_DIR);
+  for (const line of stdout) console.log(line);
+  for (const line of stderr) console.error(line);
+  process.exitCode = code;
 }
 
 if (import.meta.main) await main();

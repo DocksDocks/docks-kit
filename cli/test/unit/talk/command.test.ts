@@ -25,6 +25,7 @@ import {
   termOf,
   typeCode,
 } from "../../lib/talkFlowHost";
+import { ID_HEX_LENGTH } from "../../../talk/shared";
 import { literal } from "../../../talk/tool/attachments";
 import type { FlowEnd } from "../../../talk/tool/tool";
 import {
@@ -35,7 +36,6 @@ import {
 } from "../../../talk/ui/command";
 import {
   CONFIRM_TOO_SMALL,
-  INSTANCE_ID_LENGTH,
   PICKER_FIXED_ROWS,
   PICKER_LABEL_CHROME,
   PICKER_ROW_LIMIT,
@@ -123,7 +123,7 @@ describe("list layout (G3)", () => {
   });
 
   it("fits only when the label budget holds the full instance id", () => {
-    const narrowest = INSTANCE_ID_LENGTH + PICKER_LABEL_CHROME;
+    const narrowest = ID_HEX_LENGTH + PICKER_LABEL_CHROME;
     expect(listLayout({ columns: narrowest, rows: 20 }).fits).toBe(true);
     expect(listLayout({ columns: narrowest - 1, rows: 20 }).fits).toBe(false);
     expect(listLayout(undefined).fits).toBe(false);
@@ -238,7 +238,7 @@ describe("list view (G3)", () => {
     ],
     [
       "the instance id does not fit",
-      { columns: INSTANCE_ID_LENGTH + PICKER_LABEL_CHROME - 1, rows: 30 },
+      { columns: ID_HEX_LENGTH + PICKER_LABEL_CHROME - 1, rows: 30 },
       "talk: enlarge the pane",
     ],
     ["the pane has one row", { columns: 12, rows: 1 }, "enlarge"],
@@ -282,7 +282,7 @@ describe("list view (G3)", () => {
     ["no item row fits", { columns: 100, rows: PICKER_FIXED_ROWS }],
     [
       "the instance id does not fit",
-      { columns: INSTANCE_ID_LENGTH + PICKER_LABEL_CHROME - 1, rows: 30 },
+      { columns: ID_HEX_LENGTH + PICKER_LABEL_CHROME - 1, rows: 30 },
     ],
   ])(
     "replaces the open list with the resize view on a resize where %s; the undersized frame reports no empty registry, and Enter and h never act",
@@ -539,7 +539,7 @@ describe("list view (G3)", () => {
 
   it("keeps the list open at the smallest size that fits", async () => {
     const h = await harness();
-    h.tui.size = { columns: INSTANCE_ID_LENGTH + PICKER_LABEL_CHROME, rows: PICKER_FIXED_ROWS + 1 };
+    h.tui.size = { columns: ID_HEX_LENGTH + PICKER_LABEL_CHROME, rows: PICKER_FIXED_ROWS + 1 };
     const flow = h.run();
     await flush();
     const list = h.tui.top.node;
