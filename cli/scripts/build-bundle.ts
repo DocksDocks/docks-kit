@@ -49,7 +49,6 @@ interface CliBuild {
   readonly payloadModule: string;
 }
 
-/** A bundle of `entry` that holds the `SoT/` payload, so it reads no `SoT/` at run time. */
 function cliBuild(entry: string): CliBuild {
   const payloadModule = `export const payloadFiles = () => new Map(${JSON.stringify([...readPayloadFiles(REPO_DIR)])});\n`;
   const embedPayload: Bun.BunPlugin = {
@@ -97,7 +96,6 @@ interface SourceMapSources {
   sourcesContent?: Array<string | null>;
 }
 
-/** Why the map in `mapDir` lacks `payloadModule` as the payload source of `root`. */
 export function embeddedPayloadProblem(
   map: SourceMapSources,
   mapDir: string,
