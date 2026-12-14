@@ -60,7 +60,7 @@ export function telemetryEnabledSince(home: string): number | undefined {
   }
 }
 
-export interface Tokens {
+interface Tokens {
   readonly input: number;
   readonly output: number;
   readonly cacheRead: number;

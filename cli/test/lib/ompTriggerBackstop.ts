@@ -76,6 +76,9 @@
  * child per regex JIT mode (`--confirm=off` and `--confirm=on`, with the
  * pending pairs on stdin) times each pending pair again, alone. The pair
  * fails only when it fails there too.
+ *
+ * Each check times processor time, not wall time, so a wait for a core does
+ * not count.
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -91,8 +94,7 @@ const SCALING_LARGE_CHARS = 64_000;
 /** Linear growth from 16 KB to 64 KB gives a ratio of about 4; quadratic growth gives 16. */
 const MAX_GROWTH_RATIO = 8;
 /**
- * Absolute allowance on top of the ratio for a busy machine: under a parallel
- * `bun run check`, a linear pair with 1.40 ms at 16 KB measured 13.9 ms at 64 KB.
+ * Absolute allowance on top of the ratio for timer and cache noise.
  * Quadratic growth still fails once the 16 KB time passes about 2 ms, where
  * 16 times the 16 KB time exceeds 8 times plus this allowance, and the
  * ceiling bounds every 64 KB time.
@@ -104,9 +106,8 @@ const SCALING_CEILING_MS = 100;
 const PAIR_ATTEMPTS = 3;
 /**
  * A call at this time or more is no load noise: its pair fails without a
- * retry and without the serial confirm step. Under the parallel children, a
- * linear pair took 4 to 7 times its time alone, up to 313 ms. The old rules
- * take seconds per call, so they still fail at once.
+ * retry and without the serial confirm step. The old rules take seconds per
+ * call, so they still fail at once.
  */
 const NOISE_LIMIT_MS = 1000;
 /** A 16 KB time under this does not set the worst ratio of the summary: it is timer noise. */
@@ -987,10 +988,15 @@ const BUDGET_BUFFERS: ReadonlyArray<{ readonly name: string; readonly text: stri
   { name: "30 KB env chain", text: quotedEnvChain(30_000) },
 ];
 
-function elapsedMs(run: () => unknown): number {
-  const start = performance.now();
+function processorMsSince(start: NodeJS.CpuUsage): number {
+  const { user, system } = process.cpuUsage(start);
+  return (user + system) / 1000;
+}
+
+function processorMs(run: () => unknown): number {
+  const start = process.cpuUsage();
   run();
-  return performance.now() - start;
+  return processorMsSince(start);
 }
 
 const formatMs = (ms: number): string => `${ms.toFixed(ms < 10 ? 2 : 1)} ms`;
@@ -1003,13 +1009,13 @@ interface PassTime {
 
 /** One pass of every condition, as omp runs it on a buffer with no match; it stops past the budget. */
 function timePass(conditions: ReadonlyArray<Condition>, text: string): PassTime {
-  const start = performance.now();
+  const start = process.cpuUsage();
   for (const [index, { regex }] of conditions.entries()) {
     regex.test(text);
-    const ms = performance.now() - start;
+    const ms = processorMsSince(start);
     if (ms > BUDGET_MS) return { ms, ran: index + 1 };
   }
-  return { ms: performance.now() - start, ran: conditions.length };
+  return { ms: processorMsSince(start), ran: conditions.length };
 }
 
 function checkBudget(conditions: ReadonlyArray<Condition>): Array<string> {
@@ -1037,7 +1043,7 @@ function checkFire(rules: ReadonlyArray<LoadedRule>): string {
   if (gitSafety === undefined) return `${FAIL} fire: no git-safety rule file`;
   const text = pythonJsonCell(20_000, 'sh("git reset --hard HEAD")');
   let fired = false;
-  const ms = elapsedMs(() => {
+  const ms = processorMs(() => {
     fired = gitSafety.conditions.some(({ regex }) => regex.test(text));
   });
   const subject = `fire: git-safety on git reset --hard after a ${text.length}-char Python cell`;
@@ -1065,10 +1071,10 @@ function timePair(regex: RegExp, small: string, large: string): PairTime {
   const smallRuns: Array<number> = [];
   const largeRuns: Array<number> = [];
   for (let run = 0; run < 3; run++) {
-    const smallMs = elapsedMs(() => regex.test(small));
+    const smallMs = processorMs(() => regex.test(small));
     if (smallMs > SCALING_CEILING_MS) return { smallMs, largeMs: undefined };
     smallRuns.push(smallMs);
-    const largeMs = elapsedMs(() => regex.test(large));
+    const largeMs = processorMs(() => regex.test(large));
     if (largeMs > SCALING_CEILING_MS) return { smallMs: median(smallRuns), largeMs };
     largeRuns.push(largeMs);
   }

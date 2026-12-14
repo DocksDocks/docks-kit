@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- `docks-kit skill guard` prints `score: N/16 (docks rubric; aim 14+)`. The line no longer points to a `scoring.json`
+  file, which does not exist.
+
 ## 2026-12-14 - docks-kit 0.39.0: Shorter plan reviews, a change path for small work, and the self-improvement skill
 
 ### Added

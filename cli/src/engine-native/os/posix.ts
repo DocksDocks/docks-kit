@@ -6,14 +6,12 @@ type PackageManagerHints = Readonly<Record<HintedTool, string>>;
 
 interface PosixHostInputs {
   readonly id: HostOs["id"];
-  readonly toolchainOs: HostOs["toolchainOs"];
   readonly packageManagerHints: PackageManagerHints;
 }
 
 export function posixHost(inputs: PosixHostInputs): HostOs {
   return {
     id: inputs.id,
-    toolchainOs: inputs.toolchainOs,
     executableSuffixes: [""],
     invoke: (executablePath, args) => Result.succeed({ command: executablePath, args }),
     bunExecutableName: "bun",

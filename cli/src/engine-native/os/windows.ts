@@ -82,7 +82,6 @@ function commandShimInvocation(
 
 export const windows: HostOs = {
   id: "windows",
-  toolchainOs: "windows",
   executableSuffixes: [".exe", ".cmd", ".bat", ""],
   invoke: (executablePath, args) =>
     /\.(?:cmd|bat)$/i.test(executablePath)

@@ -3,11 +3,3 @@
 # compares the SoT/ checkout against it byte-for-byte — a CRLF checkout
 # (core.autocrlf=true on Windows runners) makes every text file "stale".
 * text=auto eol=lf
-
-# Shell entrypoints must stay LF — a CRLF checkout breaks Git Bash with
-# `/bin/bash^M` before any logic runs.
-docks-kit text eol=lf
-*.sh text eol=lf
-
-# PowerShell entrypoints stay LF — payload `--check` compares SoT bytes, and CRLF makes every text file stale.
-*.ps1 text eol=lf

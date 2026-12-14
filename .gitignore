@@ -1,15 +1,12 @@
-autoresearch-results.tsv
 .DS_Store
 *.swp
 *.swo
 *~
 node_modules/
-settings.json.bak
 cli/dist/
 cli/dist-test/
 # A bundle build with --outfile and a source map writes next to its entry.
 cli/src/**/*.js
 cli/src/**/*.js.map
-.pi/
 # The omp project files of the review benchmark (`prepare.mjs agents`); the kit keeps its omp config in SoT/.omp.
 /.omp/

@@ -23,7 +23,7 @@ import {
   SPAWN_SYNC_MAX_OUTPUT,
 } from "../../src/engine-native/exec";
 import { makeLogger } from "../../src/engine-native/logger";
-import { GENERATED_PACKAGE_VERSION } from "../../src/generated/sotPayload";
+import { KIT_VERSION } from "../../src/kitVersion";
 import { runPublicCli } from "../lib/goldenExecution";
 import { makeStubDir } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
@@ -175,7 +175,7 @@ describe("sync update nudge", () => {
 });
 
 // The warning that an older `docks-kit` on PATH gets from a CLI of version `running`.
-const olderKit = (installed: string, running: string = GENERATED_PACKAGE_VERSION): string =>
+const olderKit = (installed: string, running: string = KIT_VERSION): string =>
   `docks-kit on PATH is ${installed}, older than the ${running} skills that this sync deploys`;
 
 describe("sync version nudge", () => {
@@ -201,7 +201,7 @@ describe("sync version nudge", () => {
   });
 
   it.each([
-    { label: "an equal version", answer: gitResult(`${GENERATED_PACKAGE_VERSION}\n`) },
+    { label: "an equal version", answer: gitResult(`${KIT_VERSION}\n`) },
     { label: "a newer version", answer: gitResult("99.0.0\n") },
     { label: "a failed probe", answer: gitResult("0.0.1\n", { exitCode: 1 }) },
     { label: "an unreadable version", answer: gitResult("docks-kit 0.0.1\n") },

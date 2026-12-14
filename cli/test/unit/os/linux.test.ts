@@ -11,7 +11,6 @@ describe("Linux host OS", () => {
     const host = hostOs("linux");
 
     expect(host.id).toBe("linux");
-    expect(host.toolchainOs).toBe("linux");
     expect(host.executableSuffixes).toEqual([""]);
     expect(Result.getOrThrow(host.invoke("/usr/bin/npm", ["-v"]))).toEqual({
       command: "/usr/bin/npm",
@@ -36,12 +35,11 @@ describe("Linux host OS", () => {
     expect(host.installHint("curl")).toBe("sudo apt install -y curl");
   });
 
-  it("leaves an unsupported platform without a toolchain OS", () => {
+  it("gives an unsupported platform the unknown host with the Linux hints", () => {
     expect(platformName("freebsd")).toBe("unknown");
     const host = hostOs("unknown");
 
     expect(host.id).toBe("unknown");
-    expect(host.toolchainOs).toBe("");
     expect(host.installHint("git")).toBe(
       "sudo apt install -y git (or your distro's package manager)",
     );

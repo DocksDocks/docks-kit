@@ -657,6 +657,27 @@ const freshAndTwoSockets = (): Array<Scenario> =>
     alive: true,
   }));
 
+const SCENARIO_GROUPS: ReadonlyArray<readonly [string, ReadonlyArray<Scenario>]> = [
+  ["no process-id socket", noSocket()],
+  ["the kept endpoint and one process-id socket", keptAndOneSocket()],
+  ["a re-read to a fresh endpoint and one process-id socket", freshAndOneSocket()],
+  ["the kept endpoint and two process-id sockets", keptAndTwoSockets()],
+  ["a re-read to a fresh endpoint and two process-id sockets", freshAndTwoSockets()],
+];
+
+const scenarioLabel = (scenario: Scenario): string =>
+  [
+    `kept ${scenario.kept}`,
+    `re-read ${scenario.reread.kind === "fresh" ? `a fresh ${scenario.reread.behavior} endpoint` : scenario.reread.kind}`,
+    `sockets [${scenario.sockets.join(", ")}]`,
+    scenario.alive ? "process alive" : "process gone",
+  ].join(", ");
+
+const SCENARIO_CASES: ReadonlyArray<readonly [string, string, Scenario]> = SCENARIO_GROUPS.flatMap(
+  ([group, scenarios]) =>
+    scenarios.map((scenario) => [group, scenarioLabel(scenario), scenario] as const),
+);
+
 beforeEach(() => {
   probesOutsideWorld = [];
   vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
@@ -676,16 +697,15 @@ afterEach(() => {
 });
 
 describe("talk request routes", () => {
-  it.each([
-    ["no process-id socket", noSocket],
-    ["the kept endpoint and one process-id socket", keptAndOneSocket],
-    ["a re-read to a fresh endpoint and one process-id socket", freshAndOneSocket],
-    ["the kept endpoint and two process-id sockets", keptAndTwoSockets],
-    ["a re-read to a fresh endpoint and two process-id sockets", freshAndTwoSockets],
-  ])("keeps every invariant in every order of %s", async (_name, scenarios) => {
-    const list = scenarios();
-    expect(list).not.toEqual([]);
-    for (const scenario of list) await explore(scenario);
-    expect(probesOutsideWorld).toEqual([]);
+  it("builds at least one scenario for each group", () => {
+    expect(SCENARIO_GROUPS.filter(([, scenarios]) => scenarios.length === 0)).toEqual([]);
   });
+
+  it.each(SCENARIO_CASES)(
+    "keeps every invariant in every order of %s: %s",
+    async (_group, _label, scenario) => {
+      await explore(scenario);
+      expect(probesOutsideWorld).toEqual([]);
+    },
+  );
 });

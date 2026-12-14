@@ -9,9 +9,6 @@
     "node": true
   },
   "ignorePatterns": [
-    "node_modules/**",
-    "cli/dist/**",
-    "cli/dist-test/**",
     "cli/src/generated/**",
     "SoT/.omp/plugin/extensions/talk.js"
   ],

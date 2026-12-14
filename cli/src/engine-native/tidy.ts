@@ -11,7 +11,7 @@ import { rawPlatform } from "./os";
 import { processExited } from "./processes";
 import { isSameOrInside, kitCacheDir, removeTemporaryPath } from "./scratch";
 import { mutationRegion } from "./signalGuard";
-import { runBounded } from "./syncConcurrency";
+import { runBounded } from "./boundedPool";
 
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;
