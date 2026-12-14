@@ -13,6 +13,8 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import toolchain from "../../../SoT/toolchain.json" with { type: "json" };
+import { payloadPaths, payloadText } from "../../src/payload";
 import { registeredTemporaryDirs } from "./goldenResources";
 
 const REPO_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -36,6 +38,45 @@ function packageVersion(): string {
  */
 const PACKAGE_VERSION = packageVersion();
 
+function replacePackageVersion(text: string): string {
+  return text.replace(new RegExp(`\\b${escapeRegExp(PACKAGE_VERSION)}\\b`, "g"), "<VERSION>");
+}
+
+export type ToolchainPins = Readonly<Record<string, object>>;
+
+function pinPlaceholders(tools: ToolchainPins): ReadonlyMap<string, string> {
+  const namesByPin = new Map<string, Array<string>>();
+  for (const [tool, entry] of Object.entries(tools)) {
+    for (const key of ["floor", "verified"]) {
+      const pin: unknown = Reflect.get(entry, key);
+      if (typeof pin !== "string") continue;
+      namesByPin.set(pin, [...(namesByPin.get(pin) ?? []), `${tool}.${key}`]);
+    }
+  }
+  return new Map([...namesByPin].map(([pin, names]) => [pin, `<PIN:${names.sort().join("|")}>`]));
+}
+
+export function pinNormalizer(tools: ToolchainPins): (text: string) => string {
+  const placeholders = pinPlaceholders(tools);
+  if (placeholders.size === 0) return (text) => text;
+  const pins = [...placeholders.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
+  const pin = new RegExp(`(?<![\\w.+-])(${pins.join("|")})(?![-+.]?[0-9A-Za-z])( *)`, "g");
+  return (text) =>
+    text.replace(
+      pin,
+      (_match, value: string, spaces: string) =>
+        `${placeholders.get(value) ?? value}${spaces === "" ? "" : " "}`,
+    );
+}
+
+const normalizePins = pinNormalizer(toolchain.tools);
+
+export function pinPlaceholder(pin: string): string {
+  const placeholder = normalizePins(pin);
+  if (placeholder === pin) throw new Error(`${pin} is not a pin of SoT/toolchain.json`);
+  return placeholder;
+}
+
 /**
  * Replace per-run temp paths so two runs' outputs are comparable. Each root is
  * scrubbed in its native and forward-slash spelling. The temp roots also get
@@ -46,10 +87,7 @@ export function normalizeOutput(out: string, home: string, stubDir: string): str
   for (const form of pathForms(home)) normalized = normalized.replaceAll(form, "<HOME>");
   for (const form of pathForms(stubDir)) normalized = normalized.replaceAll(form, "<STUBS>");
   for (const form of pathForms(REPO_DIR)) normalized = normalized.replaceAll(form, "<REPO>");
-  normalized = normalized.replace(
-    new RegExp(`\\b${escapeRegExp(PACKAGE_VERSION)}\\b`, "g"),
-    "<VERSION>",
-  );
+  normalized = normalizePins(replacePackageVersion(normalized));
   return normalized
     .replace(new RegExp(`[^\\s'"]*${escapeRegExp(basename(home))}`, "g"), "<HOME>")
     .replace(new RegExp(`[^\\s'"]*${escapeRegExp(basename(stubDir))}`, "g"), "<STUBS>");
@@ -106,8 +144,21 @@ function normalizeTreeBody(
     if (!basename(temporary).startsWith("golden-stubs-")) continue;
     for (const form of pathForms(temporary)) normalized = normalized.replaceAll(form, "<STUBS>");
   }
-  return normalized;
+  return replacePackageVersion(normalized);
 }
+
+function payloadSourceByDigest(): ReadonlyMap<string, string> {
+  const pathsByDigest = new Map<string, Array<string>>();
+  for (const path of payloadPaths("")) {
+    const body = payloadText(path);
+    if (body === "") continue;
+    const digest = createHash("sha256").update(body).digest("hex");
+    pathsByDigest.set(digest, [...(pathsByDigest.get(digest) ?? []), path]);
+  }
+  return new Map([...pathsByDigest].map(([digest, paths]) => [digest, paths.sort().join(" | ")]));
+}
+
+const PAYLOAD_SOURCE_BY_DIGEST = payloadSourceByDigest();
 
 export function snapshotTree(root: string, dir = root, acc: TreeSnapshot = {}): TreeSnapshot {
   return snapshotTreeWithTemporaryDirs(root, dir, acc, registeredTemporaryDirs());
@@ -163,6 +214,11 @@ function snapshotTreeWithTemporaryDirs(
       snapshotTreeWithTemporaryDirs(root, path, acc, temporaryDirs);
     } else {
       const bytes = readFileSync(path);
+      const source = PAYLOAD_SOURCE_BY_DIGEST.get(createHash("sha256").update(bytes).digest("hex"));
+      if (source !== undefined) {
+        acc[relative] = `payload:${source}`;
+        continue;
+      }
       const snapshotBytes = isTextArtifact(relative)
         ? Buffer.from(normalizeTreeBody(bytes.toString("utf8"), root, temporaryDirs))
         : bytes;
