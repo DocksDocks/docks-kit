@@ -1,11 +1,9 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import type { HOST_TARGETS, HostTarget } from "../src/engine-native/os/targets";
+import { type HostTarget, parseHostTargets } from "../src/engine-native/os/targetData";
 
 const TOOLCHAIN_SOURCE = "SoT/toolchain.json";
-const HOSTS_MODULE = "cli/src/engine-native/os/targets.ts";
-const HOSTS_SOURCE = `HOST_TARGETS in ${HOSTS_MODULE}`;
+const HOSTS_SOURCE = "cli/src/engine-native/os/targets.json";
 
 interface BunVersions {
   readonly verified: string;
@@ -30,7 +28,7 @@ interface GeneratedScript {
   readonly blocks: ReadonlyArray<GeneratedBlock>;
 }
 
-const PLATFORM_NAMES: Readonly<Record<string, string>> = {
+const PLATFORM_NAMES: Readonly<Record<HostTarget["platform"], string>> = {
   linux: "Linux",
   darwin: "macOS",
   windows: "Windows",
@@ -44,10 +42,8 @@ function listed(items: ReadonlyArray<string>): string {
 function matrixClause(hosts: ReadonlyArray<HostTarget>): string {
   const platforms = [...new Set(hosts.map(({ platform }) => platform))];
   const supported = platforms.map((platform) => {
-    const name = PLATFORM_NAMES[platform];
-    if (name === undefined) throw new Error(`HOST_TARGETS names the unknown platform ${platform}`);
     const archs = hosts.filter((host) => host.platform === platform).map(({ arch }) => arch);
-    return `${name} on ${archs.join(" and ")}`;
+    return `${PLATFORM_NAMES[platform]} on ${archs.join(" and ")}`;
   });
   return `docks-kit supports ${listed(supported)}`;
 }
@@ -195,18 +191,29 @@ function renderedScript(root: string, script: GeneratedScript, sources: Sources)
   return { path: script.path, content, staleBlocks };
 }
 
-async function hostTargets(root: string): Promise<ReadonlyArray<HostTarget>> {
-  const path = join(root, HOSTS_MODULE);
-  if (!existsSync(path)) throw new Error(`${path} is missing; it holds HOST_TARGETS`);
-  const module = (await import(pathToFileURL(path).href)) as {
-    HOST_TARGETS?: typeof HOST_TARGETS;
-  };
-  if (!Array.isArray(module.HOST_TARGETS)) throw new Error(`${path} exports no HOST_TARGETS array`);
-  return module.HOST_TARGETS;
+function hostTargets(root: string): ReadonlyArray<HostTarget> {
+  const path = join(root, HOSTS_SOURCE);
+  if (!existsSync(path)) throw new Error(`${path} is missing; it holds the host matrix`);
+  let data: unknown;
+  try {
+    data = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new Error(
+      `${path} is not JSON: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  try {
+    return parseHostTargets(data);
+  } catch (error) {
+    throw new Error(`${path}: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
+  }
 }
 
-async function renderedScripts(root: string): Promise<ReadonlyArray<RenderedScript>> {
-  const sources = { bun: bunVersions(root), hosts: await hostTargets(root) };
+function renderedScripts(root: string): ReadonlyArray<RenderedScript> {
+  const sources = { bun: bunVersions(root), hosts: hostTargets(root) };
   return GENERATED_SCRIPTS.map((script) => renderedScript(root, script, sources));
 }
 
@@ -236,9 +243,9 @@ function parseCli(argv: ReadonlyArray<string>): CliOptions {
   return { check, root, customRoot };
 }
 
-async function main(argv: ReadonlyArray<string>): Promise<number> {
+function main(argv: ReadonlyArray<string>): number {
   const options = parseCli(argv);
-  const scripts = await renderedScripts(options.root);
+  const scripts = renderedScripts(options.root);
   if (!options.check) {
     for (const script of scripts) writeFileSync(join(options.root, script.path), script.content);
     return 0;
@@ -257,7 +264,7 @@ async function main(argv: ReadonlyArray<string>): Promise<number> {
 
 if (import.meta.main) {
   try {
-    process.exit(await main(process.argv.slice(2)));
+    process.exit(main(process.argv.slice(2)));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

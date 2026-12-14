@@ -1,5 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -7,7 +16,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 const BUN_PINS = join(REPO_DIR, "cli", "scripts", "bun-pins.ts");
 const PINNED_SCRIPTS = ["docks-kit", "install.sh", "docks-kit.ps1", "install.ps1"];
-const HOSTS_MODULE = join("cli", "src", "engine-native", "os", "targets.ts");
+const HOSTS_DIR = join("cli", "src", "engine-native", "os");
+const HOSTS_DATA = join(HOSTS_DIR, "targets.json");
 
 let root: string;
 
@@ -24,16 +34,37 @@ beforeEach(() => {
   mkdirSync(join(root, "SoT"));
   cpSync(join(REPO_DIR, "SoT", "toolchain.json"), join(root, "SoT", "toolchain.json"));
   for (const script of PINNED_SCRIPTS) cpSync(join(REPO_DIR, script), join(root, script));
-  mkdirSync(join(root, HOSTS_MODULE, ".."), { recursive: true });
-  cpSync(join(REPO_DIR, HOSTS_MODULE), join(root, HOSTS_MODULE));
+  mkdirSync(join(root, HOSTS_DIR), { recursive: true });
+  cpSync(join(REPO_DIR, HOSTS_DATA), join(root, HOSTS_DATA));
 });
+
+function rootFiles(): ReadonlyMap<string, string> {
+  return new Map(
+    readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => {
+        const path = join(entry.parentPath, entry.name);
+        return [path, readFileSync(path).toString("base64")];
+      }),
+  );
+}
+
+const hostData = (): Array<Record<string, unknown>> =>
+  JSON.parse(readFileSync(join(root, HOSTS_DATA), "utf8")) as Array<Record<string, unknown>>;
 
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
 const TOOLCHAIN = "SoT/toolchain.json";
-const HOSTS = "HOST_TARGETS in cli/src/engine-native/os/targets.ts";
+const HOSTS = "cli/src/engine-native/os/targets.json";
+const DARWIN_X64 = {
+  id: "darwin-x64",
+  platform: "darwin",
+  arch: "x64",
+  unameKeys: ["Darwin-x86_64"],
+  processorArchitectures: [],
+};
 
 describe("generated blocks of the launchers and installers", () => {
   it("passes --check for the scripts of the checkout", () => {
@@ -43,17 +74,9 @@ describe("generated blocks of the launchers and installers", () => {
   });
 
   it("reads the host matrix of the selected root: one more target there fails --check and the writer renders it", () => {
-    const module = join(root, HOSTS_MODULE);
-    const original = readFileSync(module, "utf8");
-    const darwinArm = '  target("darwin-arm64", "darwin", "arm64", ["Darwin-arm64"], []),\n';
-    if (!original.includes(darwinArm)) throw new Error("targets.ts has no darwin-arm64 target");
-    writeFileSync(
-      module,
-      original.replace(
-        darwinArm,
-        `${darwinArm}  target("darwin-x64", "darwin", "x64", ["Darwin-x86_64"], []),\n`,
-      ),
-    );
+    const targets = hostData();
+    targets.splice(3, 0, DARWIN_X64);
+    writeFileSync(join(root, HOSTS_DATA), JSON.stringify(targets));
 
     const stale = check();
 
@@ -74,23 +97,156 @@ describe("generated blocks of the launchers and installers", () => {
     expect(check().status).toBe(0);
   });
 
-  it.each(["--check", "the writer"] as const)(
-    "refuses a root without the host matrix module with %s and writes no file",
-    (mode) => {
-      rmSync(join(root, HOSTS_MODULE));
-      const before = PINNED_SCRIPTS.map((script) => readFileSync(join(root, script), "utf8"));
-
-      const result = mode === "--check" ? check() : run();
-
-      expect(result.status).toBe(1);
-      expect(result.stderr.trim()).toBe(
-        `${join(root, HOSTS_MODULE)} is missing; it holds HOST_TARGETS`,
-      );
-      expect(PINNED_SCRIPTS.map((script) => readFileSync(join(root, script), "utf8"))).toEqual(
-        before,
-      );
+  const entry = (change: Readonly<Record<string, unknown>>, drop?: string) => {
+    const changed: Record<string, unknown> = { ...DARWIN_X64, ...change };
+    if (drop !== undefined) delete changed[drop];
+    return (targets: Array<Record<string, unknown>>) => JSON.stringify([...targets, changed]);
+  };
+  const INVALID: ReadonlyArray<{
+    readonly label: string;
+    readonly data: (targets: Array<Record<string, unknown>>) => string | undefined;
+    readonly problem: (path: string) => string;
+  }> = [
+    {
+      label: "a missing file",
+      data: () => undefined,
+      problem: (path) => `${path} is missing; it holds the host matrix`,
     },
-  );
+    {
+      label: "a file that is not JSON",
+      data: () => "[{",
+      problem: (path) => `${path} is not JSON: `,
+    },
+    {
+      label: "an object",
+      data: () => "{}",
+      problem: (path) => `${path}: the host matrix is not a non-empty array`,
+    },
+    {
+      label: "an empty array",
+      data: () => "[]",
+      problem: (path) => `${path}: the host matrix is not a non-empty array`,
+    },
+    {
+      label: "an entry without arch",
+      data: entry({}, "arch"),
+      problem: (path) => `${path}: entry 4 has no arch field`,
+    },
+    {
+      label: "an entry with an unknown field",
+      data: entry({ os: "macOS" }),
+      problem: (path) => `${path}: entry 4 has the unknown field "os"`,
+    },
+    {
+      label: "an unknown platform",
+      data: entry({ platform: "freebsd", id: "freebsd-x64" }),
+      problem: (path) =>
+        `${path}: entry 4 has the platform "freebsd", not one of linux, darwin, windows`,
+    },
+    {
+      label: "an id that is not platform-arch",
+      data: entry({ id: "mac" }),
+      problem: (path) => `${path}: entry 4 has the id "mac", not "darwin-x64"`,
+    },
+    {
+      label: "a quote in a uname key",
+      data: entry({ unameKeys: ['Darwin-x86_64"; touch pwned; "'] }),
+      problem: (path) =>
+        `${path}: entry 4 has the unameKeys value "Darwin-x86_64\\"; touch pwned; \\"", which does not match ^[A-Za-z0-9_]+-[A-Za-z0-9_]+$`,
+    },
+    {
+      label: "a command substitution in a uname key",
+      data: entry({ unameKeys: ["Darwin-$(id)"] }),
+      problem: (path) =>
+        `${path}: entry 4 has the unameKeys value "Darwin-$(id)", which does not match ^[A-Za-z0-9_]+-[A-Za-z0-9_]+$`,
+    },
+    {
+      label: "a newline in a uname key",
+      data: entry({ unameKeys: ["Darwin-x86_64\n*"] }),
+      problem: (path) =>
+        `${path}: entry 4 has the unameKeys value "Darwin-x86_64\\n*", which does not match ^[A-Za-z0-9_]+-[A-Za-z0-9_]+$`,
+    },
+    {
+      label: "a backtick in a processor architecture",
+      data: entry({
+        platform: "windows",
+        id: "windows-x64",
+        unameKeys: [],
+        processorArchitectures: ["AMD64`whoami`"],
+      }),
+      problem: (path) =>
+        `${path}: entry 4 has the processorArchitectures value "AMD64\`whoami\`", which does not match ^[A-Za-z0-9_]+$`,
+    },
+    {
+      label: "a uname key on windows",
+      data: entry({
+        platform: "windows",
+        id: "windows-arm64",
+        arch: "arm64",
+        processorArchitectures: ["ARM64"],
+      }),
+      problem: (path) =>
+        `${path}: entry 4 on windows needs processorArchitectures and no unameKeys`,
+    },
+    {
+      label: "a repeated target",
+      data: (targets) => JSON.stringify([...targets, targets[0]]),
+      problem: (path) => `${path}: the host matrix repeats the target linux-x64`,
+    },
+  ];
+
+  it.each(
+    INVALID.flatMap((invalid) =>
+      (["--check", "the writer"] as const).map((mode) => ({ ...invalid, mode })),
+    ),
+  )("refuses $label with $mode and changes no file", ({ data, problem, mode }) => {
+    const path = join(root, HOSTS_DATA);
+    const text = data(hostData());
+    if (text === undefined) rmSync(path);
+    else writeFileSync(path, text);
+    const before = rootFiles();
+
+    const result = mode === "--check" ? check() : run();
+
+    expect(result.status).toBe(1);
+    const lines = result.stderr.trim().split("\n");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.startsWith(problem(path)), result.stderr).toBe(true);
+    if (!problem(path).endsWith(": ")) expect(lines[0]).toBe(problem(path));
+    expect(rootFiles()).toEqual(before);
+  });
+
+  it.each([
+    { label: "a passing root", stale: false, status: 0 },
+    { label: "a failing root", stale: true, status: 1 },
+  ])("changes no file of $label with --check", ({ stale, status }) => {
+    if (stale) {
+      const launcher = join(root, "docks-kit");
+      writeFileSync(
+        launcher,
+        readFileSync(launcher, "utf8").replace("Darwin-arm64)", "Darwin-x86_64)"),
+      );
+    }
+    const before = rootFiles();
+
+    expect(check().status).toBe(status);
+    expect(rootFiles()).toEqual(before);
+  });
+
+  it("runs no code of the selected root", () => {
+    const marker = join(root, "loaded-marker");
+    writeFileSync(
+      join(root, HOSTS_DIR, "targets.ts"),
+      `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded");\nexport const HOST_TARGETS = [];\n`,
+    );
+
+    const checked = check();
+    expect(existsSync(marker), "--check ran targets.ts of the root").toBe(false);
+    expect(checked.status, checked.stderr).toBe(0);
+    const written = run();
+    expect(existsSync(marker), "the writer ran targets.ts of the root").toBe(false);
+    expect(written.status, written.stderr).toBe(0);
+  });
 
   it.each([
     ["docks-kit", "Bun pin", TOOLCHAIN, /BUN_PIN="[^"]+"/, 'BUN_PIN="0.0.0"'],
