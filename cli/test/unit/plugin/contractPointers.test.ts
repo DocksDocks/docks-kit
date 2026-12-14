@@ -20,7 +20,20 @@ const READERS = [
   join(SKILLS, "ultra-yolo", "SKILL.md"),
   RUNS,
 ];
-const RUNS_POINTER = /([A-Z][\w-]*(?: [a-z][\w-]*)*)(?: \(| in )`([^`]*runs\.md)`/g;
+const sectionPointers = (text: string, section: string): Array<string> =>
+  [
+    ...text.matchAll(
+      new RegExp(
+        `\\b${section.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} (?:\\(|in )\`([^\`]+)\``,
+        "g",
+      ),
+    ),
+  ].map(([, target]) => target ?? "");
+
+function pointerTarget(target: string): string | undefined {
+  if (target.startsWith("skill://")) return skillReferencePath(target);
+  return /^[\w.-]+\.md$/.test(target) ? join(CONTRACT_REFERENCES, target) : undefined;
+}
 const ITEM_SUFFIX = /,? items? \d+(?: (?:and|to) \d+)?$/;
 
 const flat = (text: string): string => text.replace(/\s+/g, " ");
@@ -93,9 +106,16 @@ describe("plan contract pointers", () => {
           ),
         )
         .map((name) => `${file}: ${name} without \`skill://ultra-yolo/references/runs.md\``);
-      const dangling = [...text.matchAll(RUNS_POINTER)].flatMap(([, name = "", target = ""]) => {
-        const resolved = skillReferencePath(target);
-        if (resolved === undefined) return [`${file}: ${target} is no skill:// reference`];
+      const pointers = runsHeadings.flatMap((name) =>
+        sectionPointers(text, name).map((target) => [name, target] as const),
+      );
+      const dangling = pointers.flatMap(([name, target]) => {
+        const resolved = pointerTarget(target);
+        if (resolved === undefined) {
+          return [
+            `${file}: ${name} (${target}) is neither a file of this folder nor a skill:// reference`,
+          ];
+        }
         if (!existsSync(resolved)) return [`${file}: ${target} does not exist`];
         return headingsOf(readFileSync(resolved, "utf8")).includes(name)
           ? []

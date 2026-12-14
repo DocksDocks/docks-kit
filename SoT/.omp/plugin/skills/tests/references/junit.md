@@ -12,8 +12,8 @@
 - [Running](#running)
 - [Coverage](#coverage)
 - [Common Gotchas](#common-gotchas)
-- [Perf Tuning & Parallelism](#perf-tuning-parallelism)
-- [Coverage Scope — What NOT to Test](#coverage-scope-what-not-to-test)
+- [Perf Tuning & Parallelism](#perf-tuning--parallelism)
+- [Coverage Scope — What NOT to Test](#coverage-scope--what-not-to-test)
 - [See Also](#see-also)
 
 Read this file when the project runs its tests with JUnit 5 (Jupiter).
