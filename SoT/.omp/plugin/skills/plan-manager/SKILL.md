@@ -5,7 +5,7 @@ user-invocable: true
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "eed2c57841846ce7ad0dab927e99beb6672739c3efb598def1b8dce373590c0a"
+  content_hash: "07b575168c28b598af8612981d81a4b5c56d1588a766bf13a7a6c178628d4060"
 ---
 
 # Plan Manager
@@ -149,6 +149,11 @@ each panel lens and for each new dispatch of a round:
 - `new-head`: a code round on a new head for another cause.
 
 The line feeds `docks-kit telemetry` only; it changes no review.
+
+In a plan round of a plan with children, put one more line after it:
+`Children: #<a>, #<b>`, with the number of each `child #` line that
+`docks-kit plan show <n>` prints. The reviewer reads from it whether the plan
+is a parent.
 
 Before the post, run the publication preflight of
 `references/github-issue-publication.md` on the exact block and response
@@ -445,7 +450,8 @@ runs after the merge. Once every step is terminal, run `archive <n> --pr <pr>`
 with the landing pull request. For a child, run the filing check of the
 contract's Follow-up issues on its parent before the first write on the parent,
 and stop when it stops; then set its parent row done; when
-`show <parent>` lists no open child, run `archive <parent>`, as the contract's
+`show <parent>` lists no open child and a `done` row owns each Goal outcome
+(the contract's Record and mode), run `archive <parent>`, as the contract's
 Archive says. After archive, run the contract's Teardown. Without `Merge now`, run
 Teardown's exit without a merge. Report Kept resources in both cases.
 

@@ -5,7 +5,7 @@ user-invocable: false
 metadata:
   pattern: tool-wrapper
   updated: "2026-12-14"
-  content_hash: "1d47cc4daa801d20936277e0fef7866a66e5ddf89d64ea55da1e2737b78c64b5"
+  content_hash: "f7040b9bbb109080005046aa8b13792b7d497542c42e68131629830e9db9b99e"
 ---
 
 # Plan Reviewer
@@ -162,9 +162,24 @@ note in the `Notes:` list, not as a finding line.
 
 ## Parent plans
 
-A parent plan holds only Steps rows with Files `-` and Done when
-`child #<c> finished`. Each child is a plan with its own review. In a parent,
-review the Goal, the decisions of Research, and the split:
+A plan is a parent only when all of these hold:
+
+- every Steps row has Files `-` and Done when `child #<c> finished`;
+- no two rows name the same child;
+- the numbers of the `Children: #<a>, #<b>` line of the dispatch are the
+  numbers of the rows, one to one.
+
+The manager copies that line from the helper; do not fetch the issue. When the
+dispatch holds no such line, take the rows as the children, and write a note
+that the dispatch gave no child list. When the rows have the parent form and
+another condition fails, the plan is not a parent, and the helper does not
+archive it as one. Report that as `blocking`, and review the plan by the other
+sections. Example: rows 1 and 2 both name child #101, and the dispatch lists
+`Children: #101, #102`.
+
+Each child of a parent is a plan with its own review. In a parent, in a `full`
+round and in a `delta` round, review the Goal, the decisions of Research, and
+the split:
 
 - Each Goal outcome has a child row whose Task owns it. An outcome without such
   a row is `blocking`.
