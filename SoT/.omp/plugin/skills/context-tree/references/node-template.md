@@ -18,7 +18,7 @@ If a node grows past 500 lines, the folder probably needs to split.
 
 ## Pre-write checklist (run before writing each node)
 
-- [ ] Each claim passed the claim gate (`claim-gate.md`) as judgment; no claim restates code, records history, or states a rule that a check can enforce
+- [ ] Each claim passed the claim gate ([`claim-gate.md` of the `setup` skill](../../setup/references/claim-gate.md)) as judgment; no claim restates code, records history, or states a rule that a check can enforce
 - [ ] Each enforceable claim that the run removed has a check, and the check failed on a violating probe
 - [ ] Each pointer is a backticked repo-root-relative path that resolves; no "see root" or "refer to parent" without a path (no `dead-pointer`)
 - [ ] Reads correctly if it's the ONLY context file loaded (the agent opened it from the root table, or a task subagent read it)

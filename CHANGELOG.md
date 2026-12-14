@@ -52,6 +52,12 @@
   the fixes, and it can add a new finding only for a security defect, a `HIGH` or `CRITICAL` defect, or a break of
   behavior. The reviewed head still lands unchanged. A follow-up issue stays for a finding that needs a decision, and
   it runs as a change when it shows no risk signal.
+- Each shared reference file now has one owner: `plan-workspace` owns `pull-request-template.md` and
+  `verify-skill-template.md`, and `setup` owns `claim-gate.md`. The other skills (`agent-first-setup`, `context-tree`,
+  `skill-maintenance`, and `write-skill`) link the file of the owner and hold no copy. The plugin content checks of
+  `bun run check` no longer have the shared-copies check. The kit plugin ships every skill in one tree, and skills
+  already link the references of other skills. The `write-skill` standard no longer says that a cross-skill link is a
+  dangling pointer: inside the kit plugin tree, a shared reference file has one owner.
 
 ### Removed
 
