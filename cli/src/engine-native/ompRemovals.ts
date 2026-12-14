@@ -10,7 +10,23 @@ import { bashPatternKey, bashRuleKey, yamlText } from "./ompYaml";
 
 type RetiredValue = string | number | boolean | ReadonlyArray<string>;
 
-export const OMP_RETIRED_VALUES: ReadonlyArray<readonly [string, RetiredValue]> = [
+interface RetiredUnlessChosen {
+  readonly path: string;
+  readonly shipped: ReadonlyArray<RetiredValue>;
+}
+
+const SWITCH_FABLE_ROLE: RetiredUnlessChosen = {
+  path: "modelRoles.switch_fable",
+  shipped: [
+    "anthropic/claude-fable-5:high",
+    "anthropic/claude-fable-5-1:medium",
+    "anthropic/claude-fable-5-2:medium",
+  ],
+};
+
+export const OMP_RETIRED_VALUES: ReadonlyArray<
+  readonly [string, RetiredValue] | readonly [string, RetiredValue, RetiredUnlessChosen]
+> = [
   ["symbolPreset", "unicode"],
   ["theme.dark", "titanium"],
   ["statusLine.preset", "default"],
@@ -40,15 +56,13 @@ export const OMP_RETIRED_VALUES: ReadonlyArray<readonly [string, RetiredValue]> 
   ["task.batch", true],
   ["task.enableEffort", false],
   ["modelRoles.advisor", "anthropic/claude-opus-5-5:medium"],
-  ["modelRoles.switch_fable", "anthropic/claude-fable-5:high"],
-  ["modelRoles.switch_fable", "anthropic/claude-fable-5-1:medium"],
-  ["modelRoles.switch_fable", "anthropic/claude-fable-5-2:medium"],
-  ["modelTags.switch_fable.name", "Fable switch default"],
-  ["modelTags.switch_fable.hidden", true],
+  ...SWITCH_FABLE_ROLE.shipped.map((value) => [SWITCH_FABLE_ROLE.path, value] as const),
+  ["modelTags.switch_fable.name", "Fable switch default", SWITCH_FABLE_ROLE],
+  ["modelTags.switch_fable.hidden", true, SWITCH_FABLE_ROLE],
   ["providers.anthropic.serverSideFallback", false],
   ["providers.fetch", "auto"],
   ["retry.fallbackChains.advisor", []],
-  ["retry.fallbackChains.switch_fable", []],
+  ["retry.fallbackChains.switch_fable", [], SWITCH_FABLE_ROLE],
   ["includeWorkspaceTree", false],
   ["commands.enableOpencodeUser", false],
   ["skills.enableClaudeUser", false],
@@ -189,7 +203,7 @@ const OMP_RETIRED_BASH_KEYS: ReadonlyMap<string, string> = new Map(
   ]),
 );
 
-type RetiredEntry = readonly [string, (node: unknown) => boolean];
+type RetiredEntry = readonly [string, (node: unknown, root: YAMLMap) => boolean];
 
 type Pruner = (root: YAMLMap) => Array<string>;
 
@@ -254,11 +268,28 @@ function deletePath(
   return true;
 }
 
+function holdsRetiredValue(node: unknown, value: RetiredValue): boolean {
+  return Array.isArray(value)
+    ? isSeq(node) && isDeepStrictEqual(node.toJSON(), value)
+    : isScalar(node) && node.value === value;
+}
+
+function userKeptChoice(root: YAMLMap, unless: RetiredUnlessChosen): boolean {
+  let node: unknown = root;
+  for (const segment of unless.path.split(".")) {
+    if (!isMap(node)) return false;
+    const index = indexOfKey(node, segment);
+    if (index < 0) return false;
+    node = node.items[index]?.value;
+  }
+  return !unless.shipped.some((value) => holdsRetiredValue(node, value));
+}
+
 function retiredKeys(entries: ReadonlyArray<RetiredEntry>): Pruner {
   return (root) => {
     const pruned: Array<string> = [];
     for (const [path, matches] of entries) {
-      if (deletePath(root, path.split("."), matches)) pruned.push(path);
+      if (deletePath(root, path.split("."), (node) => matches(node, root))) pruned.push(path);
     }
     return pruned;
   };
@@ -326,11 +357,11 @@ export function syncOmpRemovals(ctx: Ctx, configFile: string, alreadyBackedUp: b
     "config.yml",
     [
       retiredKeys([
-        ...OMP_RETIRED_VALUES.map(([path, value]): RetiredEntry => [
+        ...OMP_RETIRED_VALUES.map(([path, value, unless]): RetiredEntry => [
           path,
-          Array.isArray(value)
-            ? (node) => isSeq(node) && isDeepStrictEqual(node.toJSON(), value)
-            : (node) => isScalar(node) && node.value === value,
+          (node, root) =>
+            holdsRetiredValue(node, value) &&
+            (unless === undefined || !userKeptChoice(root, unless)),
         ]),
         ...OMP_RETIRED_KEYS.map((path): RetiredEntry => [path, () => true]),
       ]),

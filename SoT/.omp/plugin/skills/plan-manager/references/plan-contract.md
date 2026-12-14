@@ -645,8 +645,8 @@ findings are as in Plan pass.
 3. A pass with an open `Security` finding does not land in any run. A
    `Security` finding never goes to a
    follow-up issue, also in a private repository. Fix it and review again
-   (review loop item 5), or stop before any write that would make it public,
-   and report.
+   (review loop item 5), or, when a write would make it public, stop before
+   any write and report.
 4. In any round, a pass lands when it holds an open finding but no open
    `Security` finding and no `HIGH` or `CRITICAL` finding that item 2
    confirms, unless it enters item 5. Change no reviewed byte for its open

@@ -25,13 +25,15 @@ These rules apply in this repository in addition to the contract.
 
 1. A step that runs after the landing merge, such as a release, a deploy, or a
    sync, starts its Task with `After the landing merge`.
-2. Topic labels such as `security` are project-owned. Attach them with
+2. A `plan`-labelled issue is a record, not an invitation. Only the manager
+   run that owns the plan moves it.
+3. Topic labels such as `security` are project-owned. Attach them with
    `docks-kit plan new --label <name>`.
-3. A plan body uses repository-relative paths. Acceptance commands run from
+4. A plan body uses repository-relative paths. Acceptance commands run from
    the repository root, with no `cd` to an absolute path. Name another
    repository as `OWNER/REPO`, and write a closing keyword for it as
    `OWNER/REPO#<issue>`.
-4. The `## Landing changes` section of the root `AGENTS.md` says which changes
+5. The `## Landing changes` section of the root `AGENTS.md` says which changes
    need a pull request.
-5. Kit plugin content, such as skills, agents, extensions, rules, and
+6. Kit plugin content, such as skills, agents, extensions, rules, and
    commands, belongs in `SoT/.omp/plugin/` of this repository.
