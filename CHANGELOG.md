@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-15 - docks-kit 0.41.0: GPT-6.3 Astra roles on omp 19.6.1, and talk messages to a working session, asks that do not hold the turn, and group messages
+
 ### Added
 
 - `talk`: one `send` or `ask` call reaches a group of sessions: `group`, a list of at most 16 sessions, or `folder`,
