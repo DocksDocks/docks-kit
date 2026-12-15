@@ -205,6 +205,9 @@ describe("the talk tool schema that omp shows the model and checks", () => {
     expect(properties["thread"]).toMatchObject({ type: "string" });
     for (const field of ["group", "folder", "thread"])
       expect(node(properties[field])["description"]).toMatch(/^send, ask/u);
+    expect(node(properties["folder"])["description"]).toContain(
+      "The folder of a list row is a JSON string; give it as the JSON value of folder",
+    );
     const sixteen = Array.from({ length: 16 }, (_, index) => `s-${index}`);
     for (const [args, valid] of [
       [{ action: "send", group: ["beta"], message: "m" }, true],

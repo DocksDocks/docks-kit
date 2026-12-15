@@ -1690,6 +1690,7 @@ describe("talk tool (E10)", () => {
     network.endsRequestsAtAbort = true;
     const bind = factory();
     await start(bind, "s-target");
+    await start(bind, "s-ending");
     const asker = await start(bind, "s-asker");
     for (const wait of [false, true]) {
       const gate = Promise.withResolvers<void>();
@@ -1703,6 +1704,23 @@ describe("talk tool (E10)", () => {
       await settle();
       expect(network.openRequests, `wait ${wait}`).toBe(0);
       expect(call.value?.ok, `wait ${wait}`).toBe(false);
+      gate.resolve();
+      await settle();
+    }
+    for (const end of ["timeout", "probe"] as const) {
+      const gate = Promise.withResolvers<void>();
+      network.handshakeGate = gate.promise;
+      const to = end === "timeout" ? "s-target" : "s-ending";
+      const call = peekCall(asker.tool({ action: "ask", to, message: "held", wait: true }));
+      await until(() => network.waitingHandshakes === 1);
+      if (end === "timeout") await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS);
+      else {
+        network.only("s-ending").live = false;
+        await vi.advanceTimersByTimeAsync(ASK_PROBE_INTERVAL_MS);
+      }
+      await settle();
+      expect(network.openRequests, end).toBe(0);
+      expect(call.value?.ok, end).toBe(false);
       gate.resolve();
       await settle();
     }
@@ -3169,6 +3187,9 @@ describe("group messages (#505)", () => {
       expect(text).not.toMatch(/[\p{Cc}\u2028\u2029]/u);
       const match = shown.exec(text);
       expect(match?.[2], text).toMatch(/^".*"$/su);
+      const runs = (match?.[2] ?? "").match(/`+/gu) ?? [];
+      const longestRun = Math.max(0, ...runs.map((run) => run.length));
+      expect(match?.[1]?.length, text).toBeGreaterThan(longestRun);
       return JSON.parse(match?.[2] ?? "null");
     };
     const ROW_FOLDER = /folder (`+)(.+?)\1(?:,|$)/u;

@@ -368,10 +368,12 @@ text once for each session.
   other live session whose folder, as the registry last published it,
   equals the value; it uses the value without one trailing slash only
   when no session has that exact folder. Each `list` row, the `status`
-  line, and each failure text of a folder call show a folder as a JSON
-  string that names the folder exactly, in a code span, with a `\u` escape
-  for U+007F to U+009F, U+2028, and U+2029; the model gives that string as
-  the JSON value of `folder`. A failure text shows the value of the call.
+  line, and each failure text of a folder call that names a folder show it
+  as a JSON string that names the folder exactly, in a code span, with a
+  `\u` escape for U+007F to U+009F, U+2028, and U+2029; the model gives that
+  string as the JSON value of `folder`. Such a failure text shows the value
+  of the call. A failure before the folder resolution, such as a group ask
+  with `wait: true`, and a group call that no member accepted, name no folder.
   The call resolves and probes every member before it sends anything. One
   entry that does not resolve,
   or one member or one session of the folder whose probe does not answer,
@@ -446,13 +448,16 @@ A session is busy while a turn runs or while omp holds messages that wait.
   (`cli/talk/tool/delivery.ts`). So a peer cannot make the receiving process
   hold unbounded text while the session cannot take messages. A full queue
   answers `busy`. A queued message counts only the UTF-8 bytes of its text,
-  so a message whose text fits reads `queued`. The session id of its sender,
-  the reply address of an ask, and the thread of a group message are outside
-  that count: each has its own length limit (`SessionId`,
-  `MAX_THREAD_BYTES`), so the queue keeps at most `MAX_QUEUED_BYTES` of text
-  and those limits for each of its `MAX_QUEUED_MESSAGES` messages. The
-  pending ask of a queued ask keeps the sender name and the folder in the
-  one-line form that the text shows.
+  so a message whose text fits passes the byte check of the queue. The
+  session id of its sender, the reply address of an ask, and the thread of a
+  group message are outside that count: each has its own length limit
+  (`SessionId`, `MAX_THREAD_BYTES`), so the queue keeps at most
+  `MAX_QUEUED_BYTES` of text and those limits for each of its
+  `MAX_QUEUED_MESSAGES` messages. An ask can still read `busy` when the
+  budget of the pending asks, which counts its
+  reply address, is full (see [Ask](#ask)). The pending ask of a queued ask
+  keeps the sender name and the folder in the one-line form that the text
+  shows.
 
 Each aside takes a reservation of one message and its bytes: the larger of
 the UTF-8 bytes of the text that goes to omp, with its held time, and the

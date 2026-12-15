@@ -36,7 +36,7 @@ export const TALK_ACTIONS = [
 ] as const;
 export type TalkAction = (typeof TALK_ACTIONS)[number];
 
-/** The target fields of one tool call. A missing or blank field counts as unset. */
+/** Target fields: a missing or blank one is unset, a folder only when empty. */
 export interface TargetFields {
   readonly to?: string | undefined;
   readonly instance?: string | undefined;

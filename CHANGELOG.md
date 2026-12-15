@@ -17,11 +17,12 @@
   goes out names the outcome and the instance id. When no session of a `to` answered its probe and not every one
   ended, the refusal asks to check the sessions and to run `list` again.
 - `talk`: follow-ups of the talk reviews (#576, #578, #580): a queued talk message counts only the bytes of its
-  text against the byte limit of the queue, so an ask whose text fits no longer reads `Busy` because of its reply
-  address; the session ids, the reply address, and the thread have their own length limits. An ask that ends before
-  its body write ends its request at once, so it holds no connection to the target. When the user interrupts a
-  waiting ask in a main session that stays open, after its body write started and before the acknowledgement, the
-  result says that the delivery is unknown. talk shows each folder as a JSON string in `list`, `status`, and the
+  text against the byte limit of the queue, so the reply address of an ask no longer makes the queue answer `Busy`;
+  the session ids, the reply address, and the thread have their own length limits, and the budget of the asks that a
+  session can answer still counts the reply address. An ask that ends before its body write ends its request at
+  once, so it holds no connection to the target. When the user interrupts a waiting ask in a main session that
+  stays open, after its body write started and before the acknowledgement, the result says that the delivery is
+  unknown. talk shows each folder as a JSON string in `list`, `status`, and the
   failure texts of a folder call, and a `folder` call takes that string as its value, so a folder with a tab, a
   trailing slash, or only spaces is reachable; a folder that is not empty counts as given, and the `list` row of an
   empty folder names `instance`.
