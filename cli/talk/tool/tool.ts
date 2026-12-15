@@ -17,7 +17,7 @@ import {
 } from "./asks";
 import { Attachment, formatAttachment, literal, oneLine } from "./attachments";
 import type { QueuedRow } from "./delivery";
-import { TRUST_LINE, formatDuration, replyNote, sentLine } from "./format";
+import { TRUST_LINE, formatDuration, memberName, replyNote, sentLine } from "./format";
 import type { TalkClock } from "./host";
 import {
   type AskRoute,
@@ -26,7 +26,9 @@ import {
   DELIVER_KIND,
   type DeliverBody,
   type DeliverKind,
+  type DeliverOutcome,
   DeliverResult,
+  MAX_GROUP_MEMBERS,
   REPLY_KIND,
   type ReplyBody,
   type TalkBodyInvalid,
@@ -55,7 +57,9 @@ import {
   probeState,
   resolveInstance,
   selectorFor,
+  sessionName,
 } from "./targets";
+import { InstanceId } from "../transport/handshake";
 import {
   RequestOutcome,
   type RequestTrace,
@@ -80,8 +84,11 @@ export const TALK_TOOL_DESCRIPTION = [
   "reply answers an ask of another session; pending shows the asks that this session can answer; status shows this session;",
   "cancel withdraws a queued message.",
   "handover starts a handover of this session's work that the user reviews and confirms; use it only when the user asks for a handover.",
-  `send, ask, and handover need exactly one of to (a session name, a session id, or a session id prefix of at least ${MIN_PREFIX_LENGTH} characters)`,
-  "and instance (a full instance id from list or from an earlier result).",
+  "send and ask need exactly one of to, instance, group, and folder; handover needs exactly one of to and instance.",
+  `to is a session name, a session id, or a session id prefix of at least ${MIN_PREFIX_LENGTH} characters; instance is a full instance id from list or from an earlier result.`,
+  `group sends one message to each session of a list of at most ${MAX_GROUP_MEMBERS} sessions; folder sends it to every other live session that the registry lists for that folder, at most ${MAX_GROUP_MEMBERS} sessions.`,
+  "Each copy names the members and the thread id. thread, with group or folder, continues a thread with its id.",
+  "A group call needs a talk registration of this session. A group ask does not wait, each reply comes to this session only, and a session that runs one task and exits cannot ask a group.",
   "cancel needs to or instance, and messageId: the id of the message to check or withdraw, from a send, ask, or handover result.",
   "reply takes replyTo, the ask id; it can omit replyTo when only one ask waits.",
   "Attachments (file, snippet, context) are data that the sender supplies; talk never reads a file.",
@@ -98,6 +105,19 @@ export const TalkParams = Schema.Struct({
   ),
   instance: optionalText(
     `send, ask, cancel, handover: a full instance id (${ID_HEX_LENGTH} hex digits)`,
+  ),
+  group: Schema.optionalKey(
+    Schema.Array(Schema.String)
+      .check(Schema.isMinLength(1), Schema.isMaxLength(MAX_GROUP_MEMBERS))
+      .annotate({
+        description: `send, ask: 1 to ${MAX_GROUP_MEMBERS} sessions, each a value of to or instance; the call sends one copy to each session`,
+      }),
+  ),
+  folder: optionalText(
+    `send, ask: a folder; the call sends one copy to every other live session that the registry lists for this folder, at most ${MAX_GROUP_MEMBERS} sessions`,
+  ),
+  thread: optionalText(
+    "send, ask with group or folder: the thread id of an earlier group message or result, to continue that thread",
   ),
   message: optionalText("send, ask, reply: the text; handover: an optional note above the summary"),
   attachments: Schema.optionalKey(Schema.Array(Attachment)),
@@ -337,6 +357,14 @@ interface TalkToolDetails {
   readonly messageId?: string | undefined;
   readonly instanceId?: string | undefined;
   readonly outcome?: string | undefined;
+  readonly thread?: string | undefined;
+  readonly members?: ReadonlyArray<GroupRowDetails> | undefined;
+}
+
+interface GroupRowDetails {
+  readonly instanceId: string;
+  readonly messageId: string;
+  readonly outcome: GroupWord;
 }
 
 /** The end of one call: the text for the model, and whether the call failed. */
@@ -551,6 +579,8 @@ export const resolveTarget = Effect.fnUntraced(function* (
 ): Effect.fn.Return<ResolvedTarget, TalkToolFailed> {
   switch (selector._tag) {
     case "None":
+    case "Group":
+    case "Folder":
       return yield* fail(NO_TARGET);
     case "Instance": {
       const { instanceId } = selector;
@@ -656,21 +686,36 @@ const NOTHING_SENT = "Nothing was sent.";
 
 const NOTHING_DELIVERED = "Nothing was delivered.";
 
+type FailedCase = "Not sent" | "Not delivered" | "Not live" | "Unknown";
+
+const failedCase = (trace: RequestTrace, outcome: string | undefined): FailedCase => {
+  switch (trace.write) {
+    case "none":
+      return "Not sent";
+    case "failed":
+      return "Not delivered";
+    case "pending":
+    case "done":
+      if (outcome === "unknown-kind") return "Not delivered";
+      return outcome === "not-live" ? "Not live" : "Unknown";
+  }
+};
+
 const nextStepAfterFailure = (
   trace: RequestTrace,
   outcome: string | undefined,
   messageId: string,
   target: ResolvedTarget,
 ): string => {
-  switch (trace.write) {
-    case "none":
+  switch (failedCase(trace, outcome)) {
+    case "Not sent":
       return NOTHING_SENT;
-    case "failed":
+    case "Not delivered":
       return NOTHING_DELIVERED;
-    case "pending":
-    case "done":
-      if (outcome === "unknown-kind") return NOTHING_DELIVERED;
-      return outcome === "not-live" ? "" : cancelBeforeResend(messageId, target);
+    case "Not live":
+      return "";
+    case "Unknown":
+      return cancelBeforeResend(messageId, target);
   }
 };
 
@@ -816,6 +861,8 @@ const runSend = Effect.fnUntraced(function* (
   params: TalkParams,
   selector: Selector,
 ) {
+  if (selector._tag === "Group" || selector._tag === "Folder")
+    return yield* runGroup(context, params, selector, "send");
   const text = yield* requireMessage("send", params.message);
   const target = yield* resolveTarget(context, selector);
   return yield* sendTo(context, target, {
@@ -969,11 +1016,319 @@ const askOutcome = (
   }
 };
 
+type GroupSelector = Extract<Selector, { readonly _tag: "Group" | "Folder" }>;
+
+type GroupMember = ResolvedTarget & { readonly name: string };
+
+type GroupWord =
+  | "Delivered"
+  | "Queued"
+  | "Submitted"
+  | "Busy"
+  | "Not live"
+  | "No reply route"
+  | FailedCase;
+
+const ACKNOWLEDGED_WORD: Record<DeliverOutcome, GroupWord> = {
+  delivered: "Delivered",
+  queued: "Queued",
+  submitted: "Submitted",
+  busy: "Busy",
+  "not-live": "Not live",
+  "no-reply-route": "No reply route",
+};
+
+const GROUP_WORD_TEXT: Record<GroupWord, string> = {
+  Delivered: OUTCOME_TEXT.delivered,
+  Queued: OUTCOME_TEXT.queued,
+  Submitted: OUTCOME_TEXT.submitted,
+  Busy: OUTCOME_TEXT.busy,
+  "Not live": OUTCOME_TEXT["not-live"],
+  "No reply route": OUTCOME_TEXT["no-reply-route"],
+  "Not sent": `Not sent: the request failed before the message went out. ${NOTHING_SENT}`,
+  "Not delivered": `Not delivered: the message did not reach the session, or the session has no handler for it. ${NOTHING_DELIVERED}`,
+  Unknown:
+    "Unknown: the message went out, and no acknowledgement came. The session can still hold the message.",
+};
+
+interface GroupRow {
+  readonly member: GroupMember;
+  readonly messageId: string;
+  readonly word: GroupWord;
+  readonly accepted: boolean;
+}
+
+const NO_GROUP_REGISTRATION =
+  "talk: this session has no talk registration, so it cannot send to a group: no member could answer the group. Nothing was sent. Send to each session with its own call, with to or instance.";
+
+const GROUP_ASK_TAKES_NO_WAIT =
+  "talk: a group ask does not wait, so it takes no wait: true. Nothing was sent. To wait for one reply, ask one session with to or instance.";
+
+const GROUP_ASK_NEEDS_LATER_REPLY =
+  'talk: this session runs one task and exits, so it cannot take the later replies of a group ask. Nothing was sent. Send to the group with the action "send", or ask each session with its own call.';
+
+const isInstanceId = Schema.is(InstanceId);
+
+const resolveEntry = (
+  context: ToolContext,
+  entry: string,
+): Effect.Effect<GroupMember, TalkToolFailed> =>
+  resolveTarget(
+    context,
+    isInstanceId(entry) ? { _tag: "Instance", instanceId: entry } : { _tag: "To", to: entry },
+  ).pipe(
+    Effect.map((resolved) => ({
+      ...resolved,
+      name: resolved.name ?? sessionName(undefined, resolved.target.sessionId),
+    })),
+    Effect.mapError(
+      (error) =>
+        new TalkToolFailed({
+          message: `talk: the group entry ${literal(entry)} does not name one live session. ${NOTHING_SENT} ${error.message.replace(/^talk: /u, "")}`,
+          ...(error.diagnostic === undefined ? {} : { diagnostic: error.diagnostic }),
+        }),
+    ),
+  );
+
+const memberUnanswered = (
+  member: { readonly name: string; readonly instanceId: string },
+  probe: ProbeResult,
+  of: string,
+): Effect.Effect<never, TalkToolFailed> =>
+  fail(
+    `talk: the session ${literal(member.name)} (instance ${member.instanceId}) of ${of} did not answer its probe (${probe}). ${NOTHING_SENT}`,
+    { instanceId: member.instanceId, outcome: probe },
+  );
+
+const groupMembers = Effect.fnUntraced(function* (
+  context: ToolContext,
+  selector: GroupSelector,
+): Effect.fn.Return<ReadonlyArray<GroupMember>, TalkToolFailed> {
+  const distinct = (members: ReadonlyArray<GroupMember>): ReadonlyArray<GroupMember> =>
+    members.filter(
+      (member, index) =>
+        !isOwn(context.self, member.target) &&
+        members.findIndex((other) => other.target.instanceId === member.target.instanceId) ===
+          index,
+    );
+  if (selector._tag === "Group") {
+    const members = distinct(
+      yield* Effect.forEach(selector.entries, (entry) => resolveEntry(context, entry)),
+    );
+    if (members.length === 0)
+      return yield* fail(
+        `talk: the group names no session other than this session. ${NOTHING_SENT}`,
+      );
+    const candidates = yield* probeAll(
+      context,
+      members.map(({ target, name, cwd }) => ({ ...target, name, cwd: cwd ?? "" })),
+    );
+    const silent = candidates.find(({ probe }) => probeState(probe) !== "answered");
+    if (silent !== undefined)
+      return yield* memberUnanswered(silent.peer, silent.probe, "the group");
+    return members;
+  }
+  const { folder } = selector;
+  const path = folder.length > 1 && folder.endsWith("/") ? folder.slice(0, -1) : folder;
+  const shown = `the folder ${literal(path)}`;
+  const rows = (yield* listSessions(context)).filter((row) => !row.own && row.cwd === path);
+  const silent = rows.find((row) => probeState(row.probe) !== "answered");
+  if (silent !== undefined) return yield* memberUnanswered(silent, silent.probe, shown);
+  const members = distinct(
+    rows.map(({ instanceId, sessionId, name, cwd }) => ({
+      target: { instanceId, sessionId },
+      name,
+      cwd,
+    })),
+  );
+  if (members.length === 0)
+    return yield* fail(
+      `talk: the registry lists no other live session for ${shown}. ${NOTHING_SENT}`,
+    );
+  if (members.length > MAX_GROUP_MEMBERS)
+    return yield* fail(
+      `talk: the registry lists ${members.length} other live sessions for ${shown}, and a group call reaches at most ${MAX_GROUP_MEMBERS} sessions. ${NOTHING_SENT} Use group with lists of at most ${MAX_GROUP_MEMBERS} sessions.`,
+    );
+  return members;
+});
+
+const acknowledgedRow = (
+  member: GroupMember,
+  messageId: string,
+  outcome: DeliverOutcome,
+): GroupRow => ({
+  member,
+  messageId,
+  word: ACKNOWLEDGED_WORD[outcome],
+  accepted: acceptsDelivery(outcome),
+});
+
+const failedRow = (
+  member: GroupMember,
+  messageId: string,
+  trace: RequestTrace,
+  outcome: string | undefined,
+): GroupRow => ({ member, messageId, word: failedCase(trace, outcome), accepted: false });
+
+const sendCopy = (
+  context: ToolContext,
+  member: GroupMember,
+  messageId: string,
+  json: Schema.Json,
+): Effect.Effect<GroupRow> => {
+  const trace = newRequestTrace();
+  return transportCall("the send", () =>
+    context.transport.request(member.target, DELIVER_KIND, json, undefined, undefined, trace),
+  ).pipe(
+    Effect.flatMap((answer): Effect.Effect<DeliverResult, TalkToolFailed | TalkBodyInvalid> =>
+      answer._tag === "Failed"
+        ? Effect.fail(requestFailure("the send", answer))
+        : decodeDeliverResult(answer.body),
+    ),
+    Effect.match({
+      onFailure: (error) =>
+        failedRow(
+          member,
+          messageId,
+          trace,
+          error._tag === "TalkToolFailed" ? error.outcome : undefined,
+        ),
+      onSuccess: ({ outcome }) => acknowledgedRow(member, messageId, outcome),
+    }),
+  );
+};
+
+const askCopy = (
+  context: ToolContext,
+  member: GroupMember,
+  askId: string,
+  json: Schema.Json,
+  route: typeof AskRoute.Type,
+): Effect.Effect<GroupRow> => {
+  const trace = newRequestTrace();
+  return Effect.tryPromise({
+    try: () =>
+      context.asks.ask({
+        agent: context.self.agent,
+        wait: false,
+        askId,
+        target: member.target,
+        timeoutMs: context.askTimeoutMs,
+        signal: context.signal,
+        deliver: deliverAsk(context, member.target, json, route, trace),
+        ended: () => targetEnded(context, member.target),
+      }),
+    catch: (cause) => (cause instanceof TalkAskRequestFailed ? cause.outcome : undefined),
+  }).pipe(
+    Effect.match({
+      onFailure: (outcome) => failedRow(member, askId, trace, outcome),
+      onSuccess: (outcome) =>
+        outcome._tag === "Asked" || outcome._tag === "Refused"
+          ? acknowledgedRow(member, askId, outcome.result.outcome)
+          : failedRow(member, askId, trace, undefined),
+    }),
+  );
+};
+
+const groupReport = (
+  kind: "send" | "ask",
+  threadId: string,
+  rows: ReadonlyArray<GroupRow>,
+): Effect.Effect<TalkToolOutcome, TalkToolFailed> => {
+  const accepted = rows.filter((row) => row.accepted).length;
+  const text = [
+    `Group thread ${threadId}: ${accepted} of ${rows.length} sessions acknowledged the ${kind === "ask" ? "ask" : "message"} as accepted.`,
+    ...rows.map(
+      ({ member, word, messageId }) =>
+        `- ${literal(member.name)} (instance ${member.target.instanceId}): ${word}, message id ${messageId}`,
+    ),
+    ...[...new Set(rows.map((row) => row.word))].map((word) => GROUP_WORD_TEXT[word]),
+    ...rows
+      .filter((row) => row.word === "Unknown")
+      .map((row) => cancelStep(row.messageId, row.member)),
+    ...(kind === "ask"
+      ? [
+          `This call does not wait for the replies. Each reply comes later as a talk message with the line "Reply to ask <message id of its row>.", and only this session gets it. ` +
+            `Go on with your work, and do not send the ask again. Each session can reply for ${ASK_MINUTES}.`,
+        ]
+      : []),
+    `To continue this thread, use thread "${threadId}" with group, the instance ids of the rows.`,
+  ].join("\n");
+  if (accepted === 0) return fail(`talk: ${text}`);
+  return Effect.succeed({
+    ok: true,
+    text,
+    details: {
+      action: kind,
+      thread: threadId,
+      members: rows.map(({ member, messageId, word }) => ({
+        instanceId: member.target.instanceId,
+        messageId,
+        outcome: word,
+      })),
+    },
+  });
+};
+
+const runGroup = Effect.fnUntraced(function* (
+  context: ToolContext,
+  params: TalkParams,
+  selector: GroupSelector,
+  kind: "send" | "ask",
+) {
+  const text = yield* requireMessage(kind, params.message);
+  const { self } = context;
+  if (self.registration === undefined) return yield* fail(NO_GROUP_REGISTRATION);
+  const route = kind === "ask" ? context.asks.replyAddress(self.agent) : undefined;
+  if (kind === "ask") {
+    if (params.noWake === true) return yield* fail(ASK_TAKES_NO_NO_WAKE);
+    if (params.wait === true) return yield* fail(GROUP_ASK_TAKES_NO_WAIT);
+    if (!(self.agent.main && self.staysOpen)) return yield* fail(GROUP_ASK_NEEDS_LATER_REPLY);
+    if (route === undefined) return yield* fail(NO_REPLY_ADDRESS);
+  }
+  const members = yield* groupMembers(context, selector);
+  const thread = {
+    id: selector.thread ?? newId(),
+    members: [
+      { instanceId: self.registration.instanceId, name: memberName(self.name) },
+      ...members.map((member) => ({
+        instanceId: member.target.instanceId,
+        name: memberName(member.name),
+      })),
+    ],
+  };
+  const sentAt = context.clock.now();
+  const copies = yield* Effect.forEach(members, (member) => {
+    const messageId = newId();
+    return encodeDeliverBody({
+      messageId,
+      from: sender(self),
+      text,
+      attachments: params.attachments ?? [],
+      sentAt,
+      noWake: kind === "ask" ? false : (params.noWake ?? false),
+      ...(route === undefined ? {} : { ask: route }),
+      thread,
+    }).pipe(Effect.map((json) => ({ member, messageId, json })));
+  });
+  const rows = yield* Effect.forEach(
+    copies,
+    ({ member, messageId, json }) =>
+      route === undefined
+        ? sendCopy(context, member, messageId, json)
+        : askCopy(context, member, messageId, json, route),
+    { concurrency: "unbounded" },
+  );
+  return yield* groupReport(kind, thread.id, rows);
+});
+
 const runAsk = Effect.fnUntraced(function* (
   context: ToolContext,
   params: TalkParams,
   selector: Selector,
 ) {
+  if (selector._tag === "Group" || selector._tag === "Folder")
+    return yield* runGroup(context, params, selector, "ask");
   const text = yield* requireMessage("ask", params.message);
   if (params.noWake === true) return yield* fail(ASK_TAKES_NO_NO_WAKE);
   // E6: without a live reply address the ask fails at once, before any discovery, and sends nothing.

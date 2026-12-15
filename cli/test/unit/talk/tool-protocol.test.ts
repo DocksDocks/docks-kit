@@ -135,6 +135,53 @@ describe("deliver body", () => {
     expect(error).toMatchObject({ expected: "deliver body" });
   });
 
+  it("carries a thread with its id and its members, and refuses more than 17 members or a thread above 8192 bytes", () => {
+    type Member = { readonly instanceId: string; readonly name: string };
+    const member = (index: number, name = `member ${index}`): Member => ({
+      instanceId: index.toString(16).padStart(16, "0"),
+      name,
+    });
+    const withThread = (members: ReadonlyArray<Member>, id = ASK_ID) => ({
+      ...send,
+      thread: { id, members },
+    });
+    const three = withThread([member(1), member(2), member(3)]);
+    const decoded = run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(three)))));
+    expect(decoded).toEqual(three);
+    expect(Reflect.get(decoded, "thread")).toEqual({
+      id: ASK_ID,
+      members: [member(1), member(2), member(3)],
+    });
+    const asked = { ...ask, thread: three.thread };
+    expect(run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(asked)))))).toEqual(asked);
+    expect("thread" in run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(send)))))).toBe(
+      false,
+    );
+
+    const seventeen = withThread(Array.from({ length: 17 }, (_, index) => member(index + 1)));
+    expect(run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(seventeen)))))).toEqual(
+      seventeen,
+    );
+    const empty = { id: ASK_ID, members: [member(1, ""), member(2, "")] };
+    const fill = 8192 - messageBytes(empty);
+    const largest = withThread([member(1, "x".repeat(fill)), member(2, "")]);
+    expect(messageBytes(Reflect.get(largest, "thread"))).toBe(8192);
+    expect(run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(largest)))))).toEqual(largest);
+
+    for (const body of [
+      withThread(Array.from({ length: 18 }, (_, index) => member(index + 1))),
+      withThread([member(1)]),
+      withThread([member(1, "x".repeat(fill + 1)), member(2, "")]),
+      withThread([member(1), member(2)], "nope"),
+      withThread([{ instanceId: "fedc", name: "short id" }, member(2)]),
+    ]) {
+      const refused = Effect.runSyncExit(decodeDeliverBody(overTheWire(body as Schema.Json)));
+      expect(Exit.isFailure(refused)).toBe(true);
+      expect(failure(refused)).toMatchObject({ _tag: "TalkBodyInvalid", expected: "deliver body" });
+      expect(invalid(encodeDeliverBody(body))).toMatchObject({ _tag: "TalkBodyInvalid" });
+    }
+  });
+
   it("rejects an invalid body at the sender before it leaves", () => {
     const error = invalid(encodeDeliverBody({ ...send, messageId: "nope" }));
     expect(error).toMatchObject({ _tag: "TalkBodyInvalid", expected: "deliver body" });
