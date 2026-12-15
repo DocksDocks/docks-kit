@@ -38,6 +38,20 @@
   needed only before a new send. A subagent session and a session that runs one task and exits get no later reply, so
   their result keeps the `cancel` step before a new ask. A `reply` that finds no pending ask says how an ask ends and
   when a `send` can answer its sender. The `talk` skill says when to use a send, an ask, and a waiting ask (#504).
+- omp: the `astra` role and the Fable retry chain move from GPT-6.2 Astra to `openai-codex/gpt-6.3-astra:xhigh`, and
+  the switcher tag reads `GPT-6.3 Astra`. `SoT/.omp/models.yml` gives `gpt-6.3-astra` its catalog ladder, `low` to
+  `max` and the opt-in `persistent` level, with the default `xhigh`. No role selects `persistent`. Sync leaves the
+  `gpt-6.2-astra` block of a deployed `models.yml` in place.
+- omp: the three reviewer roles, `reviewer`, `code_reviewer`, and `plan_reviewer`, move to
+  `openai-codex/gpt-6.3-astra:medium` for the four review agents. The user chose this model without a run of the review
+  benchmark. At Artificial Analysis Intelligence Index v5.0.2, GPT-6.3 Astra `medium` scores 57 at $1.01 per task,
+  against 55 at $0.56 for GPT-6.2 Sol `high`. `docks-kit sync` writes the new values over the values of release 0.40.0.
+- omp: `display.usage.items` replaces `display.showTokenUsage`, which omp 19.6.0 retired. It keeps the same usage rows:
+  the turn time, tokens, and cost, and each request's stamp, input, output, cache, time to first token, and speed.
+  `docks-kit sync` removes a deployed `display.showTokenUsage: true`.
+- The omp floor and verified pin move from 19.5.1 to 19.6.1, a release that lists GPT-6.3 Astra. `docks-kit toolchain
+  check` now reports an omp 19.5.1 install as `below-floor`. To upgrade, run `omp update`, or use the manager that owns
+  the install (#584).
 
 ## 2026-12-14 - docks-kit 0.40.0: Fixes of the repository audit: atomic sync writes, a stricter plan helper, and skill references that omp can open
 
