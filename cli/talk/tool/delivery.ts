@@ -5,7 +5,7 @@
  * pending inbound asks (E6). It works on the host interface of `host.ts`,
  * which `extension.ts` fills from omp's `pi` and `ctx`.
  */
-import { createHash } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 
 import { Effect, Schema } from "effect";
 
@@ -97,8 +97,7 @@ const FINAL: Record<MessageState, boolean> = {
 /** A message that this receiver accepted: its outcome for `cancel`. */
 interface MessageRecord {
   readonly messageId: string;
-  /** A SHA-256 of the sender's session id: a record keeps no peer string. */
-  readonly senderSessionHash: string;
+  readonly cancelKey: string | undefined;
   readonly instanceId: string;
   /** The reply key of an ask, under which it is pending. */
   readonly askKey: string | undefined;
@@ -171,8 +170,11 @@ const cursorFor = (last: EntryCursor | undefined, entries: ReadonlyArray<unknown
 
 const utf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
 
-const sessionHash = (sessionId: string): string =>
-  createHash("sha256").update(Buffer.from(sessionId, "utf16le")).digest("hex");
+const sameCancelKey = (held: string | undefined, given: string | undefined): boolean =>
+  held !== undefined &&
+  given !== undefined &&
+  held.length === given.length &&
+  timingSafeEqual(Buffer.from(held, "hex"), Buffer.from(given, "hex"));
 
 /** A planned try of the queue: when it runs, and how to cancel it. */
 interface PlannedFlush {
@@ -187,7 +189,7 @@ interface Incoming {
   readonly triggerTurn: boolean;
   /** An ask: its reply key, its route, and what makes it pending when the receiver accepts it. */
   readonly ask:
-    | { readonly key: string; readonly route: typeof AskRoute.Type; readonly accept: () => void }
+    | { readonly key: string; readonly route: typeof AskRoute.Type; readonly accept: () => boolean }
     | undefined;
 }
 
@@ -269,7 +271,10 @@ export interface TalkDelivery {
 }
 
 export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDelivery => {
-  const pending = makePendingAsks(clock);
+  const pending = makePendingAsks(clock, {
+    asks: MAX_QUEUED_MESSAGES,
+    bytes: MAX_QUEUED_BYTES,
+  });
   const records = new Map<string, MessageRecord>();
   const watches = new Map<string, Watch>();
   const asideWatches = new Map<string, Watch>();
@@ -623,15 +628,15 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
         (incoming.ask === undefined ? 0 : utf8Bytes(JSON.stringify(incoming.ask.route)));
       if (queuedBytes + queueBytes > MAX_QUEUED_BYTES) return "busy";
     }
+    if (incoming.ask?.accept() === false) return "busy";
     const record: MessageRecord = {
       messageId: body.messageId,
-      senderSessionHash: sessionHash(body.from.sessionId),
+      cancelKey: body.cancelKey,
       instanceId: target.instanceId,
       askKey: incoming.ask?.key,
       state: "queued",
     };
     keep(record);
-    incoming.ask?.accept();
     if (route === "queued") {
       queue.push({
         record,
@@ -802,9 +807,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
           ask: {
             key,
             route: ask,
-            accept: () => {
-              pending.add({ ...body, ask }, target, key);
-            },
+            accept: () => pending.add({ ...body, ask }, target, key),
           },
         }),
       );
@@ -841,7 +844,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       if (
         record === undefined ||
         record.instanceId !== target.instanceId ||
-        record.senderSessionHash !== sessionHash(body.senderSessionId)
+        !sameCancelKey(record.cancelKey, body.cancelKey)
       )
         return result("not-found");
       if (record.state !== "queued") return result(record.state);

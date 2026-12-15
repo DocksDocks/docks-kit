@@ -119,6 +119,11 @@ withdrawals address a registration by its pair: the instance id and the
 session id. `register` takes an optional instance id, so the caller knows the
 exact pair before the entry is published.
 
+A session id has at most 256 UTF-16 code units (`MAX_SESSION_ID_LENGTH` in
+`cli/talk/transport/handshake.ts`). A `hello`, an entry, or a body with a
+longer session id does not decode, and `register` refuses it. omp writes
+session ids of 36 characters.
+
 `update` publishes a live registration again with a new name and folder and
 the same identity, so an entry that a client kept still reaches it.
 

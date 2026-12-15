@@ -42,7 +42,12 @@ import {
   ASK_TIMEOUT_MS,
   CLOSED_AFTER_SWEEPS,
 } from "../../../talk/tool/asks";
-import { ANSWER_WAIT_MS, HOLD_MS, QUEUE_RETRY_MS } from "../../../talk/tool/delivery";
+import {
+  ANSWER_WAIT_MS,
+  HOLD_MS,
+  MAX_QUEUED_MESSAGES,
+  QUEUE_RETRY_MS,
+} from "../../../talk/tool/delivery";
 import type { SendOptions, SessionMode, TalkMessage } from "../../../talk/tool/host";
 import {
   DELIVER_KIND,
@@ -244,6 +249,7 @@ class FakeNetwork {
   answerGate: Promise<void> | undefined;
   /** The traced requests that wait at `answerGate` now. */
   waitingAnswers = 0;
+  waitingHandshakes = 0;
   /** The body of each traced request that the client wrote or tried to write, with its target and kind. */
   readonly bodies: Array<{
     readonly target: Target;
@@ -435,7 +441,11 @@ class FakeNetwork {
         this.signals.push(signal);
         const gate = this.handshakeGate;
         this.handshakeGate = undefined;
-        if (gate !== undefined) await gate;
+        if (gate !== undefined) {
+          this.waitingHandshakes += 1;
+          await gate;
+          this.waitingHandshakes -= 1;
+        }
         // The client asks the guard after the handshake, right before the body goes out.
         if (beforeBody !== undefined && !beforeBody())
           throw new Error("interrupted before the body");
@@ -1590,20 +1600,9 @@ describe("talk tool (E10)", () => {
       instance: ended.instanceId,
       message: "late",
     });
-    expect(notLive.text).toContain("not-live");
-    expect(namesCancelBeforeResend(notLive.text)).toBe(false);
-  });
-
-  it("says that nothing was sent, without a cancel step, when a request fails before its body goes out", async () => {
-    const bind = factory();
-    const slow = network.addForeign("slow", "s-slow", "timeout");
-    const sender = await start(bind, "s-sender");
-    await sender.tool({ action: "list" });
-    const call = await sender.tool({ action: "send", instance: slow.instanceId, message: "x" });
-    expect(call.ok).toBe(false);
-    expect(call.text).toContain("the send failed: timeout");
-    expect(call.text).toContain("Nothing was sent.");
-    expect(namesCancelBeforeResend(call.text)).toBe(false);
+    expect(notLive.text).toBe(
+      `talk: the instance ${ended.instanceId} is not live (not-live). Nothing was sent.`,
+    );
   });
 
   it("says that nothing was sent, without a cancel step, when the reply address changed before the ask went out", async () => {
@@ -2564,6 +2563,48 @@ describe("pending asks and reply addresses (E6)", () => {
     expect(target.sent).toEqual([]);
   });
 
+  it("answers Busy with its cause to an ask beyond 64 pending asks of the target, and takes asks again when they expire", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+    const bind = factory();
+    const asker = await start(bind, "s-asker");
+    await start(bind, "s-target");
+    for (let count = 0; count < MAX_QUEUED_MESSAGES; count += 1)
+      expect((await asker.tool({ action: "ask", to: "s-target", message: `q${count}` })).ok).toBe(
+        true,
+      );
+    const over = await asker.tool({ action: "ask", to: "s-target", message: "over" });
+    expect(over.ok).toBe(false);
+    expect(over.text).toContain("Busy:");
+    expect(over.text).toContain("it holds as many asks to answer as talk keeps for it");
+    expect((await asker.tool({ action: "send", to: "s-target", message: "still" })).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS);
+    expect((await asker.tool({ action: "ask", to: "s-target", message: "again" })).ok).toBe(true);
+  });
+
+  it("withdraws a queued reply by the ids of its result", async () => {
+    const bind = factory();
+    const asker = await start(bind, "s-asker");
+    const replier = await start(bind, "s-replier");
+    const asked = await asker.tool({ action: "ask", to: "s-replier", message: "q" });
+    expect(asked.ok).toBe(true);
+    await settle();
+    asker.idle = false;
+    const reply = await replier.tool({ action: "reply", message: "a", noWake: true });
+    expect(reply.text).toContain("Queued");
+    const cancel = await replier.tool({
+      action: "cancel",
+      instance: idFrom(reply.text, "Instance"),
+      messageId: idFrom(reply.text, "Message id"),
+    });
+    expect(cancel.text).toContain("Cancelled");
+    const before = asker.sent.length;
+    asker.idle = true;
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 3);
+    expect(asker.sent).toHaveLength(before);
+  });
+
   it("fails an orphan subagent ask with no reply address before any discovery (S7)", async () => {
     const sub = await start(factory(), "s-sub", (fake) => {
       fake.agent = { kind: "sub", id: "sub-1", parentId: "main" };
@@ -2609,6 +2650,59 @@ describe("targets and results (E5, E8)", () => {
     expect(idFrom(call.text, "Instance")).toBe(network.only("s-peer").instanceId);
     expect(old.live).toBe(false);
     expect(peer.sent).toHaveLength(1);
+  });
+
+  it("never lets one session of a process withdraw the queued message of another, also when their session ids differ only in a lone surrogate", async () => {
+    const bind = factory();
+    const target = await start(bind, "s-target", (fake) => {
+      fake.idle = false;
+    });
+    const sender = await start(bind, "s-\ud800");
+    const other = await start(bind, "s-\ud801");
+    const call = await sender.tool({ action: "send", to: "s-target", message: "x", noWake: true });
+    expect(call.text).toContain("Queued");
+    const ids = {
+      instance: idFrom(call.text, "Instance"),
+      messageId: idFrom(call.text, "Message id"),
+    };
+    const foreign = await other.tool({ action: "cancel", ...ids });
+    expect(foreign.text).toContain(
+      "Not cancelled: the receiver has no message with this id from this session.",
+    );
+    const own = await sender.tool({ action: "cancel", ...ids });
+    expect(own.text).toContain("Cancelled");
+    target.idle = true;
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 3);
+    expect(target.sent).toEqual([]);
+  });
+
+  it("probes an instance before the request of send, ask, and cancel, and sends nothing when the probe does not answer or proves the end", async () => {
+    const bind = factory();
+    const slow = network.addForeign("slow", "s-slow", "timeout");
+    await start(bind, "s-gone");
+    const sender = await start(bind, "s-sender");
+    await sender.tool({ action: "list" });
+    const gone = network.only("s-gone");
+    gone.live = false;
+    const requests = network.requests.length;
+    const refusals = [
+      [
+        slow.instanceId,
+        `talk: the instance ${slow.instanceId} did not answer a probe (timeout). Nothing was sent. Check that session, then run the action list again.`,
+      ],
+      [
+        gone.instanceId,
+        `talk: the instance ${gone.instanceId} is not live (not-live). Nothing was sent.`,
+      ],
+    ];
+    for (const [instance, text] of refusals)
+      for (const params of [
+        { action: "send", message: "hi" },
+        { action: "ask", message: "hi" },
+        { action: "cancel", messageId: "0123456789abcdef" },
+      ])
+        expect(await sender.tool({ ...params, instance })).toEqual({ ok: false, text });
+    expect(network.requests).toHaveLength(requests);
   });
 
   it("reports a failed listing instead of not-found when the instance is not kept (C12)", async () => {
@@ -2783,6 +2877,33 @@ describe("group messages (#505)", () => {
     start(bind, id, (fake) => {
       fake.name = name;
     });
+
+  it("withdraws a queued copy by the message id and the instance id of its row", async () => {
+    const bind = factory();
+    const alpha = await named(bind, "s-alpha", "alpha");
+    const beta = await named(bind, "s-beta", "beta");
+    const sender = await named(bind, "s-sender", "planner");
+    const [alphaId, betaId] = ["s-alpha", "s-beta"].map((id) => network.only(id).instanceId);
+    beta.idle = false;
+    const call = await sender.tool({
+      action: "send",
+      group: [alphaId, betaId],
+      message: "later",
+      noWake: true,
+    });
+    const row = rowOf(call.text, betaId ?? "");
+    expect(row.word).toBe("Queued");
+    const cancel = await sender.tool({
+      action: "cancel",
+      instance: betaId,
+      messageId: row.messageId,
+    });
+    expect(cancel.text).toContain("Cancelled");
+    beta.idle = true;
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 3);
+    expect(beta.sent).toEqual([]);
+    expect(alpha.sent).toHaveLength(1);
+  });
 
   it("sends one message to each session of a group list, with one thread id and the member list in each copy", async () => {
     const bind = factory();
@@ -3071,7 +3192,12 @@ describe("group messages (#505)", () => {
     expect(missing.text).toContain("no listed session matches `nobody` (not-found)");
     const twins = await sender.tool({ action: "ask", group: ["alpha", "twin"], message: "x" });
     expect(twins.ok).toBe(false);
-    expect(twins.text).toMatch(/^talk: the group entry `twin` does not name one live session\./u);
+    const [twinOne, twinTwo] = ["s-twin-1", "s-twin-2"].map((id) => network.only(id).instanceId);
+    expect(twins.text).toBe(
+      "talk: the group entry `twin` does not name one live session. `twin` does not name exactly one live session. Nothing was sent. Use instance with one full instance id:\n" +
+        `- \`twin\` (session \`s-twin-1\`): instance ${twinOne}, answered\n` +
+        `- \`twin\` (session \`s-twin-2\`): instance ${twinTwo}, answered`,
+    );
     const ended = await sender.tool({
       action: "send",
       group: ["alpha", gone.instanceId],
@@ -3079,7 +3205,7 @@ describe("group messages (#505)", () => {
     });
     expect(ended.ok).toBe(false);
     expect(ended.text).toBe(
-      `talk: the session \`session-s-gone\` (instance ${gone.instanceId}) of the group did not answer its probe (not-live). Nothing was sent.`,
+      `talk: the group entry \`${gone.instanceId}\` does not name one live session. the instance ${gone.instanceId} is not live (not-live). Nothing was sent.`,
     );
     expect(alpha.sent).toEqual([]);
     expect(network.bodies).toEqual([]);
@@ -4095,8 +4221,8 @@ describe("/talk, alt+t, and the views (#251 G1 to G4)", () => {
     network.handshakeGate = gate.promise;
     const before = network.signals.length;
     typeCode(confirm, confirmCode(confirm).code);
-    // The send lists, looks up the pair, and waits in the handshake of its request.
-    await until(() => network.signals.length === before + 3);
+    // The send lists, looks up, probes the pair, and waits in its handshake.
+    await until(() => network.signals.length === before + 4);
     // omp moves the transcript to a new session id without a transition hook.
     alpha.reset("s-alpha-moved");
     gate.resolve();
@@ -4470,7 +4596,7 @@ describe("handover action of the talk tool (#260)", () => {
     const messageId = sentId(betaId);
     expect(result).toEqual(
       failed(
-        `talk: Handover: Busy: the session takes no message now: it runs one task and exits, the queue that talk holds for it is full, or it still holds a message with this id. Nothing was delivered.\n${idLines(messageId, betaId)}`,
+        `talk: Handover: Busy: the session takes no message now: it runs one task and exits, the queue that talk holds for it is full, it holds as many asks to answer as talk keeps for it, or it still holds a message with this id. Nothing was delivered.\n${idLines(messageId, betaId)}`,
         { messageId, instanceId: betaId, outcome: "busy" },
       ),
     );
@@ -4630,9 +4756,13 @@ describe("handover action of the talk tool (#260)", () => {
     await until(() => openKind(alpha) === "editor");
     pressKey(alpha.top.node, "ctrl+s");
     await until(() => openKind(alpha) === "col");
+    const gate = Promise.withResolvers<void>();
+    network.handshakeGate = gate.promise;
+    typeCode(alpha.top.node, confirmCode(alpha.top.node).code);
+    await until(() => network.waitingHandshakes === 1);
     // omp suspends beta's extension: admission refuses the request after its body went out.
     beta.suspended = true;
-    typeCode(alpha.top.node, confirmCode(alpha.top.node).code);
+    gate.resolve();
     const result = await call;
     const messageId = sentId(betaId);
     expect(result).toEqual(
@@ -4642,6 +4772,36 @@ describe("handover action of the talk tool (#260)", () => {
       ),
     );
     expect(network.log).toContain(`refused ${betaId}`);
+  });
+
+  it("reports not-live with the instance id and no message id when the peer ends before the probe of the send", async () => {
+    const { alpha, beta, betaId } = await sessions();
+    const { call } = startHandover(alpha, { to: "beta" });
+    await until(() => openKind(alpha) === "editor");
+    pressKey(alpha.top.node, "ctrl+s");
+    await until(() => openKind(alpha) === "col");
+    beta.suspended = true;
+    typeCode(alpha.top.node, confirmCode(alpha.top.node).code);
+    expect(await call).toEqual(
+      failed(`talk: Handover: the instance ${betaId} is not live (not-live). Nothing was sent.`, {
+        instanceId: betaId,
+        outcome: "not-live",
+      }),
+    );
+    expect(network.bodies).toEqual([]);
+  });
+
+  it("reports failed with the instance id and no message id when the reviewed text passes the probe but not the message limit", async () => {
+    const { alpha, betaId } = await sessions();
+    alpha.sideTurn = async () => ({ replyText: "x".repeat(MAX_MESSAGE_BYTES) });
+    const { call } = startHandover(alpha, { to: "beta" });
+    await approve(alpha);
+    const result = await call;
+    expect(result.text).toMatch(
+      /^talk: Handover: The message is \d+ bytes of UTF-8 JSON, above the limit of 524288 bytes\.$/u,
+    );
+    expect(result.details).toEqual({ action: "handover", instanceId: betaId, outcome: "failed" });
+    expect(network.bodies).toEqual([]);
   });
 
   it("describes messageId as the id of the message to check or withdraw, from a send, ask, or handover result", async () => {
@@ -5114,11 +5274,11 @@ describe("handover action of the talk tool (#260)", () => {
     expect(alpha.notices[1]).toContain("Delivered");
   });
 
-  it("keeps the refusal of send, ask, cancel, and /talk handover as it was at 0ba9e061 for a to whose one session did not answer", async () => {
+  it("gives send, ask, cancel, and /talk handover one refusal for a to whose one session did not answer, without the advice to use instance", async () => {
     const { alpha } = await sessions();
     const slow = network.addForeign("slow", "s-slow", "timeout");
     const old =
-      `talk: ${literal("slow")} does not name exactly one live session. Nothing was sent. Use instance with one full instance id:\n` +
+      `talk: ${literal("slow")} does not name exactly one live session. Nothing was sent. None of them answered a probe: check these sessions, then run the action list again:\n` +
       `- ${literal("slow")} (session ${literal("s-slow")}): instance ${slow.instanceId}, timeout`;
     for (const params of [
       { action: "send", to: "slow", message: "hi" },

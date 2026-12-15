@@ -1,7 +1,7 @@
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
-import { Effect, Predicate, type Schema } from "effect";
+import { Effect, Predicate, type Schema, Struct } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeAskStore } from "../../../talk/tool/asks";
@@ -51,6 +51,8 @@ const SESSION_B = "session-b";
 const REG_A: Target = { instanceId: "00000000000000a1", sessionId: SESSION_A };
 const REG_A2: Target = { instanceId: "00000000000000a2", sessionId: SESSION_A };
 const SENDER = "session-sender";
+const SENDER_KEY = "5e".repeat(32);
+const OTHER_KEY = "0f".repeat(32);
 const ASKER: Target = { instanceId: "00000000000000c1", sessionId: "session-asker" };
 
 interface FakeState {
@@ -217,6 +219,7 @@ const sendBody = (overrides: Partial<DeliverBody> = {}): DeliverBody => ({
   attachments: [],
   sentAt: 0,
   noWake: false,
+  cancelKey: SENDER_KEY,
   ...overrides,
 });
 
@@ -244,7 +247,8 @@ const setup = (retain: (pair: Target) => Promise<boolean> = async () => true) =>
 };
 
 const cancelOf = (delivery: TalkDelivery, messageId: string, registration: Target = REG_A) =>
-  delivery.cancel(registration, { messageId, senderSessionId: SENDER }).outcome;
+  delivery.cancel(registration, { messageId, senderSessionId: SENDER, cancelKey: SENDER_KEY })
+    .outcome;
 
 const measuredBytes = (body: DeliverBody, heldMs?: number): number =>
   Math.max(
@@ -884,16 +888,7 @@ describe("results, queue, and busy rules (E5)", () => {
       messageId: body.messageId,
       instanceId: REG_A.instanceId,
     });
-    // Another sender cannot cancel it.
-    expect(
-      delivery.cancel(REG_A, { messageId: body.messageId, senderSessionId: "session-other" })
-        .outcome,
-    ).toBe("not-found");
-    expect(delivery.cancel(REG_A, { messageId: body.messageId, senderSessionId: SENDER })).toEqual({
-      outcome: "cancelled",
-      messageId: body.messageId,
-      instanceId: REG_A.instanceId,
-    });
+    expect(cancelOf(delivery, body.messageId)).toBe("cancelled");
     expect(delivery.queued).toEqual([]);
     fake.idle = true;
     await vi.advanceTimersByTimeAsync(1_000);
@@ -902,16 +897,23 @@ describe("results, queue, and busy rules (E5)", () => {
     expect(cancelOf(delivery, "00000000000000ff")).toBe("not-found");
   });
 
-  it("does not cancel a message for a sender session id that differs only in a lone surrogate", async () => {
+  it("withdraws a queued message only for the cancel key of its sender, not for its sender session id alone", async () => {
     const { fake, delivery } = setup();
     fake.idle = false;
-    const from = { name: "alice", cwd: "/work/alice", sessionId: "session-\ud800" };
-    const body = sendBody({ noWake: true, from });
+    const body = sendBody({ noWake: true, cancelKey: SENDER_KEY });
     expect((await delivery.deliver(REG_A, body)).outcome).toBe("queued");
-    const cancel = (senderSessionId: string) =>
-      delivery.cancel(REG_A, { messageId: body.messageId, senderSessionId }).outcome;
-    expect(cancel("session-\ud801")).toBe("not-found");
-    expect(cancel(from.sessionId)).toBe("cancelled");
+    const cancel = (messageId: string, key: Partial<{ cancelKey: string }>) =>
+      delivery.cancel(REG_A, { messageId, senderSessionId: SENDER, ...key }).outcome;
+    expect(cancel(body.messageId, {})).toBe("not-found");
+    expect(cancel(body.messageId, { cancelKey: OTHER_KEY })).toBe("not-found");
+    expect(delivery.queued).toHaveLength(1);
+    expect(cancel(body.messageId, { cancelKey: SENDER_KEY })).toBe("cancelled");
+    expect(delivery.queued).toEqual([]);
+    const keyless = Struct.omit(sendBody({ noWake: true }), ["cancelKey"]);
+    expect((await delivery.deliver(REG_A, keyless)).outcome).toBe("queued");
+    expect(cancel(keyless.messageId, {})).toBe("not-found");
+    expect(cancel(keyless.messageId, { cancelKey: SENDER_KEY })).toBe("not-found");
+    expect(delivery.queued).toHaveLength(1);
   });
 
   it("drops the queue with the registration, which then reads not-live", async () => {
@@ -1105,6 +1107,20 @@ describe("asks and replies at the receiver (E6)", () => {
     ]);
   });
 
+  it("answers busy to an ask whose pending ask would make the pending asks keep more than 4 MiB, before it keeps a record or a pending ask", async () => {
+    const { fake, delivery } = setup();
+    const large = () =>
+      askBody({ from: { name: "a".repeat(500_000), cwd: "/w", sessionId: SENDER } });
+    for (let count = 0; count < 8; count += 1)
+      expect((await delivery.deliver(REG_A, large())).outcome).toBe("delivered");
+    const over = large();
+    expect((await delivery.deliver(REG_A, over)).outcome).toBe("busy");
+    expect(delivery.pending.list(REG_A)).toHaveLength(8);
+    expect(cancelOf(delivery, over.messageId)).toBe("not-found");
+    expect(fake.sent).toHaveLength(8);
+    expect((await delivery.deliver(REG_A, sendBody())).outcome).toBe("delivered");
+  });
+
   it("answers no-reply-route and sends nothing when the route cannot be retained", async () => {
     const { fake, delivery } = setup(async () => false);
     expect((await delivery.deliver(REG_A, askBody())).outcome).toBe("no-reply-route");
@@ -1292,7 +1308,13 @@ describe("request handlers", () => {
     expect(
       await call(
         CANCEL_KIND,
-        await run(encodeCancelBody({ messageId: body.messageId, senderSessionId: SENDER })),
+        await run(
+          encodeCancelBody({
+            messageId: body.messageId,
+            senderSessionId: SENDER,
+            cancelKey: SENDER_KEY,
+          }),
+        ),
       ),
     ).toEqual({ outcome: "cancelled", messageId: body.messageId, instanceId: REG_A.instanceId });
     expect(
@@ -1641,7 +1663,7 @@ describe("delivery to a working session (#571)", () => {
     const { fake, delivery } = setup();
     fake.idle = false;
     fake.refuseTurns = true;
-    const target = askBody({ text: "x" });
+    const target = Struct.omit(askBody({ text: "x" }), ["cancelKey"]);
     expect(Buffer.byteLength(formatDelivery(target).content, "utf8")).toBeGreaterThan(
       Buffer.byteLength(JSON.stringify(target), "utf8"),
     );
@@ -1664,19 +1686,22 @@ describe("delivery to a working session (#571)", () => {
     fake.idle = false;
     fake.refuseTurns = true;
     let reads = 0;
-    const target = askBody({
-      text: "x",
-      attachments: [
-        {
-          type: "context",
-          name: "notes",
-          get content(): string {
-            reads += 1;
-            return "c";
+    const target = Struct.omit(
+      askBody({
+        text: "x",
+        attachments: [
+          {
+            type: "context",
+            name: "notes",
+            get content(): string {
+              reads += 1;
+              return "c";
+            },
           },
-        },
-      ],
-    });
+        ],
+      }),
+      ["cancelKey"],
+    );
     const readsBefore = reads;
     const free = measuredBytes(target);
     const perFormat = reads - readsBefore - 1;
@@ -1876,10 +1901,19 @@ describe("delivery to a working session (#571)", () => {
     return make(unit.repeat(Math.floor((MAX_MESSAGE_BYTES - base) / unitBytes)));
   };
 
-  const longSessionId = (): DeliverBody =>
+  const LONGEST_SESSION_ID = "s".repeat(256);
+  const SIXTEENTH_OF_QUEUE = MAX_QUEUED_BYTES / 16;
+
+  const sixteenthText = (make: (text: string) => DeliverBody): DeliverBody => {
+    const base = Buffer.byteLength(formatDelivery(make("")).content, "utf8");
+    return make("t".repeat(SIXTEENTH_OF_QUEUE - base));
+  };
+
+  const longestSessionIdNearLimit = (): DeliverBody =>
     nearWireLimit(
-      (fill) => sendBody({ noWake: true, from: { ...FROM, sessionId: `s${fill}` } }),
-      "s",
+      (fill) =>
+        sendBody({ noWake: true, text: fill, from: { ...FROM, sessionId: LONGEST_SESSION_ID } }),
+      "t",
       1,
     );
 
@@ -1890,17 +1924,15 @@ describe("delivery to a working session (#571)", () => {
   it("counts the session id of the sender with the text, so a busy session queues no more than 4 MiB of both", async () => {
     const { fake, delivery } = setup();
     fake.idle = false;
-    const first = longSessionId();
-    expect(messageBytes(await Effect.runPromise(encodeDeliverBody(first)))).toBeLessThanOrEqual(
-      MAX_MESSAGE_BYTES,
-    );
-    const fit = Math.floor(MAX_QUEUED_BYTES / countedBytes(first));
-    expect(fit).toBeLessThan(MAX_QUEUED_MESSAGES);
-    expect((await delivery.deliver(REG_A, first)).outcome).toBe("queued");
-    for (let count = 1; count < fit; count += 1)
-      expect((await delivery.deliver(REG_A, longSessionId())).outcome).toBe("queued");
-    expect((await delivery.deliver(REG_A, longSessionId())).outcome).toBe("busy");
-    expect(delivery.queued).toHaveLength(fit);
+    const make = () =>
+      sixteenthText((text) =>
+        sendBody({ noWake: true, text, from: { ...FROM, sessionId: LONGEST_SESSION_ID } }),
+      );
+    expect(Buffer.byteLength(formatDelivery(make()).content, "utf8")).toBe(SIXTEENTH_OF_QUEUE);
+    for (let count = 1; count < 16; count += 1)
+      expect((await delivery.deliver(REG_A, make())).outcome).toBe("queued");
+    expect((await delivery.deliver(REG_A, make())).outcome).toBe("busy");
+    expect(delivery.queued).toHaveLength(15);
   });
 
   /** The held time, and the keys, ids, and numbers of the details. */
@@ -1941,7 +1973,7 @@ describe("delivery to a working session (#571)", () => {
             CONTROL_JSON_BYTES,
           ),
       ],
-      ["a session id", longSessionId],
+      ["a session id", longestSessionIdNearLimit],
     ];
     for (const [name, make] of fixtures) {
       const { fake, delivery } = setup();
@@ -1972,6 +2004,15 @@ describe("delivery to a working session (#571)", () => {
     }
   });
 
+  const longestAddresses = (body: DeliverBody): DeliverBody => ({
+    ...body,
+    from: { ...body.from, sessionId: LONGEST_SESSION_ID },
+    ask: {
+      origin: "main",
+      replyTo: { instanceId: ASKER.instanceId, sessionId: LONGEST_SESSION_ID },
+    },
+  });
+
   const askFixtures: ReadonlyArray<readonly [string, () => DeliverBody]> = [
     [
       "a sender name",
@@ -1992,23 +2033,8 @@ describe("delivery to a working session (#571)", () => {
         ),
     ],
     [
-      "a sender session id",
-      () => nearWireLimit((fill) => askBody({ from: { ...FROM, sessionId: `s${fill}` } }), "s", 1),
-    ],
-    [
-      "a session id in the reply address",
-      () =>
-        nearWireLimit(
-          (fill) =>
-            askBody({
-              ask: {
-                origin: "main",
-                replyTo: { instanceId: ASKER.instanceId, sessionId: `r${fill}` },
-              },
-            }),
-          "r",
-          1,
-        ),
+      "session ids of 256 code units",
+      () => nearWireLimit((fill) => longestAddresses(askBody({ text: fill })), "t", 1),
     ],
   ];
 
@@ -2018,22 +2044,14 @@ describe("delivery to a working session (#571)", () => {
     Buffer.byteLength(JSON.stringify(body.ask), "utf8");
 
   it("counts the reply address of a queued ask with its text and the session id of its sender, so the queue holds no more than 4 MiB of them", async () => {
-    for (const [name, make] of askFixtures.slice(2)) {
-      const { delivery } = setup();
-      await delivery.beforeTransition({ kind: "tree" });
-      const first = make();
-      expect(
-        messageBytes(await Effect.runPromise(encodeDeliverBody(first))),
-        name,
-      ).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
-      const fit = Math.floor(MAX_QUEUED_BYTES / askCountedBytes(first, first.messageId));
-      expect(fit, name).toBeLessThan(MAX_QUEUED_MESSAGES);
-      expect((await delivery.deliver(REG_A, first)).outcome, name).toBe("queued");
-      for (let count = 1; count < fit; count += 1)
-        expect((await delivery.deliver(REG_A, make())).outcome, name).toBe("queued");
-      expect((await delivery.deliver(REG_A, make())).outcome, name).toBe("busy");
-      expect(delivery.queued, name).toHaveLength(fit);
-    }
+    const { delivery } = setup();
+    await delivery.beforeTransition({ kind: "tree" });
+    const make = () => sixteenthText((text) => longestAddresses(askBody({ text })));
+    expect(Buffer.byteLength(formatDelivery(make()).content, "utf8")).toBe(SIXTEENTH_OF_QUEUE);
+    for (let count = 1; count < 16; count += 1)
+      expect((await delivery.deliver(REG_A, make())).outcome).toBe("queued");
+    expect((await delivery.deliver(REG_A, make())).outcome).toBe("busy");
+    expect(delivery.queued).toHaveLength(15);
   });
 
   it("keeps for each queued ask, with its pending ask, at most twice its counted bytes", async () => {
@@ -2116,6 +2134,7 @@ describe("asks with one id (#571)", () => {
     const second = askBody({
       messageId: first.messageId,
       from: OTHER_SENDER,
+      cancelKey: OTHER_KEY,
       ask: { origin: "main", replyTo: OTHER_ASKER },
     });
     expect((await delivery.deliver(REG_A, second)).outcome).toBe("queued");
@@ -2124,6 +2143,7 @@ describe("asks with one id (#571)", () => {
       delivery.cancel(REG_A, {
         messageId: first.messageId,
         senderSessionId: OTHER_SENDER.sessionId,
+        cancelKey: OTHER_KEY,
       }).outcome,
     ).toBe("cancelled");
     expect(pendingRows(delivery)).toEqual([

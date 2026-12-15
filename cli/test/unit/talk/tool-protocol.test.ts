@@ -89,6 +89,29 @@ describe("deliver body", () => {
     }
   });
 
+  it("refuses a session id above 256 UTF-16 code units as the sender, in the reply address, as the replier, and in a cancel body, and accepts one of 256", () => {
+    type Decode = (json: unknown) => Effect.Effect<unknown, TalkBodyInvalid | TalkMessageTooLarge>;
+    const bodies = (sessionId: string): ReadonlyArray<readonly [Decode, object, string]> => [
+      [decodeDeliverBody, { ...send, from: { ...send.from, sessionId } }, "deliver body"],
+      [
+        decodeDeliverBody,
+        { ...send, ask: { origin: "main", replyTo: { instanceId: ASKER, sessionId } } },
+        "deliver body",
+      ],
+      [decodeReplyBody, { ...reply, replier: { instanceId: RECEIVER, sessionId } }, "reply body"],
+      [decodeCancelBody, { ...cancel, senderSessionId: sessionId }, "cancel body"],
+    ];
+    for (const fits of ["s".repeat(256), "\u{1F600}".repeat(128)])
+      for (const [decode, body] of bodies(fits))
+        expect(run(decode(overTheWire(body as Schema.Json)))).toEqual(body);
+    for (const over of ["s".repeat(257), "\u{1F600}".repeat(129)])
+      for (const [decode, body, expected] of bodies(over))
+        expect(invalid(decode(overTheWire(body as Schema.Json)))).toMatchObject({
+          _tag: "TalkBodyInvalid",
+          expected,
+        });
+  });
+
   it("round-trips a handover and keeps a #250 body without kind as it is (#251 G6)", () => {
     const handover: DeliverBody = { ...send, kind: "handover" };
     expect(run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(handover)))))).toEqual(handover);
@@ -209,6 +232,24 @@ describe("reply body", () => {
 describe("cancel body", () => {
   it("round-trips a cancel", () => {
     expect(run(decodeCancelBody(overTheWire(run(encodeCancelBody(cancel)))))).toEqual(cancel);
+  });
+
+  it("carries an optional cancel key, so a cancel body without one still decodes", () => {
+    const cancelKey = "ab".repeat(32);
+    const keyed = { ...cancel, cancelKey };
+    expect(run(decodeCancelBody(overTheWire(run(encodeCancelBody(keyed)))))).toEqual(keyed);
+    expect(run(decodeCancelBody(overTheWire(cancel)))).toEqual(cancel);
+    const keyedSend = { ...send, cancelKey };
+    expect(run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(keyedSend)))))).toEqual(
+      keyedSend,
+    );
+    const keyedReply = { ...reply, cancelKey };
+    expect(run(decodeReplyBody(overTheWire(run(encodeReplyBody(keyedReply)))))).toEqual(keyedReply);
+    for (const bad of ["ab".repeat(31), "AB".repeat(32), "zz".repeat(32)])
+      expect(invalid(decodeCancelBody({ ...cancel, cancelKey: bad }))).toMatchObject({
+        _tag: "TalkBodyInvalid",
+        expected: "cancel body",
+      });
   });
 
   it.each([

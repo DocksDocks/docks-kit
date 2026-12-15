@@ -10,6 +10,7 @@
  *
  * This is the only file of `cli/talk/` that runs effects.
  */
+import { randomBytes } from "node:crypto";
 import { isMainThread } from "node:worker_threads";
 
 import { Effect, Layer, Logger, ManagedRuntime, Option, Predicate, Result, Schema } from "effect";
@@ -28,6 +29,7 @@ import {
   type TransitionKind,
   systemClock,
 } from "./tool/host";
+import { cancelKeyFor } from "./tool/protocol";
 import { type ProbeResult, sessionName } from "./tool/targets";
 import {
   HANDOVER_OWN_TARGET,
@@ -49,6 +51,7 @@ import {
   sendToPair,
   talkParameters,
 } from "./tool/tool";
+import { KEY_BYTES } from "./transport/handshake";
 import type { AdmissionCheck, RegistrationInput, RegistrationUpdate } from "./transport/listener";
 import type { RequestHandler, Target } from "./transport/request";
 import { TalkTransport, type TalkTransportOptions } from "./transport/transport";
@@ -315,6 +318,7 @@ export interface TalkProcess {
   readonly transport: TransportFacade;
   readonly asks: AskStore;
   readonly registrations: RegistrationDispatch;
+  readonly cancelKey: (sessionId: string, messageId: string) => string;
 }
 
 interface ProcessOptions {
@@ -380,11 +384,13 @@ const createProcess = ({ makeTransport, clock, report }: ProcessOptions): TalkPr
     }
   }, SWEEP_INTERVAL_MS);
   sweep.unref();
+  const cancelSecret = randomBytes(KEY_BYTES);
 
   return {
     buildId: TALK_BUILD_ID,
     transport,
     asks,
+    cancelKey: (sessionId, messageId) => cancelKeyFor(cancelSecret, sessionId, messageId),
     registrations: {
       claim: (owner) => {
         owners.set(owner.registration.instanceId, owner);
@@ -914,6 +920,7 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
     return {
       agent: agentRef(env.scope, bindingKey, context.agent()),
       sessionId,
+      cancelKey: (messageId) => talk.cancelKey(sessionId, messageId),
       name: currentName(sessionId),
       cwd: context.cwd(),
       registration: delivery.registration,

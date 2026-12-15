@@ -9,6 +9,7 @@ import {
   makeAskStore,
   makePendingAsks,
 } from "../../../talk/tool/asks";
+import { MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES } from "../../../talk/tool/delivery";
 import { type TalkClock, systemClock } from "../../../talk/tool/host";
 import type {
   AskRoute as AskRouteSchema,
@@ -17,6 +18,8 @@ import type {
   ReplyBody,
 } from "../../../talk/tool/protocol";
 import type { Target } from "../../../talk/transport/request";
+
+const PENDING_LIMITS = { asks: MAX_QUEUED_MESSAGES, bytes: MAX_QUEUED_BYTES };
 
 type AskRoute = typeof AskRouteSchema.Type;
 
@@ -780,7 +783,7 @@ describe("pending inbound asks", () => {
   });
 
   it("lists an ask with its sender, id, age, and an 80-character preview", async () => {
-    const pending = makePendingAsks(clock);
+    const pending = makePendingAsks(clock, PENDING_LIMITS);
     pending.add(ask("0000000000000001", `line one\nline two ${"x".repeat(200)}`), PEER);
     await vi.advanceTimersByTimeAsync(5_000);
     const [entry] = pending.list(PEER);
@@ -796,7 +799,7 @@ describe("pending inbound asks", () => {
   });
 
   it("keeps an ask until its reply or the ask timeout", async () => {
-    const pending = makePendingAsks(clock);
+    const pending = makePendingAsks(clock, PENDING_LIMITS);
     pending.add(ask("0000000000000001"), PEER);
     pending.add(ask("0000000000000002"), PEER);
     pending.remove("0000000000000001");
@@ -808,7 +811,7 @@ describe("pending inbound asks", () => {
   });
 
   it("expires asks from a timer of its own, without a read, and keeps no timer when empty", async () => {
-    const pending = makePendingAsks(clock);
+    const pending = makePendingAsks(clock, PENDING_LIMITS);
     expect(vi.getTimerCount()).toBe(0);
     pending.add(ask("0000000000000001"), PEER);
     await vi.advanceTimersByTimeAsync(5_000);
@@ -830,7 +833,7 @@ describe("pending inbound asks", () => {
   });
 
   it("keeps the asks in expiry order: an ask received again moves behind the others and expires at its new deadline", async () => {
-    const pending = makePendingAsks(clock);
+    const pending = makePendingAsks(clock, PENDING_LIMITS);
     pending.add(ask("0000000000000001"), PEER);
     await vi.advanceTimersByTimeAsync(1_000);
     pending.add(ask("0000000000000002"), PEER);
@@ -850,7 +853,7 @@ describe("pending inbound asks", () => {
   const MINUTE_MS = 60 * 1_000;
 
   it("expires an ask that comes after the wall clock stepped back at its own timeout (C7)", async () => {
-    const pending = makePendingAsks(clock);
+    const pending = makePendingAsks(clock, PENDING_LIMITS);
     const ids = (): Array<string> => pending.list(PEER).map((entry) => entry.askId);
     pending.add(ask("0000000000000001"), PEER);
     vi.setSystemTime(Date.now() - 30 * MINUTE_MS);
@@ -864,7 +867,7 @@ describe("pending inbound asks", () => {
   });
 
   it("gives an ask after a clock rollback no deadline of a removed later ask, and ages asks by the monotonic clock (S8)", async () => {
-    const pending = makePendingAsks(clock);
+    const pending = makePendingAsks(clock, PENDING_LIMITS);
     const ids = (): Array<string> => pending.list(PEER).map((entry) => entry.askId);
     pending.add(ask("0000000000000001"), PEER);
     await vi.advanceTimersByTimeAsync(5 * MINUTE_MS);
@@ -895,7 +898,11 @@ describe("pending inbound asks", () => {
         };
       },
     };
-    const pending = makePendingAsks(manual, 1_000);
+    const pending = makePendingAsks(
+      manual,
+      { asks: Number.POSITIVE_INFINITY, bytes: Number.POSITIVE_INFINITY },
+      1_000,
+    );
     const due = Array.from({ length: 10 }, (_, index) =>
       (index + 1).toString(16).padStart(16, "0"),
     );
@@ -941,7 +948,7 @@ describe("pending inbound asks", () => {
   });
 
   it("shows each ask only to the registration that received it (C1)", () => {
-    const pending = makePendingAsks(clock);
+    const pending = makePendingAsks(clock, PENDING_LIMITS);
     pending.add(ask("0000000000000001"), PEER);
     expect(pending.list(IMPOSTOR)).toEqual([]);
     expect(pending.list(undefined)).toEqual([]);
@@ -952,7 +959,7 @@ describe("pending inbound asks", () => {
   });
 
   it("selects the reply target by replyTo or as the only pending ask", () => {
-    const pending = makePendingAsks(clock);
+    const pending = makePendingAsks(clock, PENDING_LIMITS);
     expect(pending.select(PEER, undefined)).toEqual({ _tag: "None" });
     pending.add(ask("0000000000000001"), PEER);
     expect(pending.select(PEER, undefined)).toMatchObject({

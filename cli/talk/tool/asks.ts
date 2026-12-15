@@ -456,7 +456,7 @@ export interface PendingAsks {
     body: DeliverBody & { readonly ask: AskRoute },
     receivedBy: Target,
     askId?: string,
-  ) => void;
+  ) => boolean;
   readonly remove: (askId: string) => void;
   /** Ends every pending ask: their registration ended. */
   readonly clear: () => void;
@@ -481,6 +481,20 @@ interface StoredAsk {
   readonly preview: string;
 }
 
+export interface PendingLimits {
+  readonly asks: number;
+  readonly bytes: number;
+}
+
+const utf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
+
+const keptBytes = (stored: StoredAsk): number =>
+  utf8Bytes(stored.from.name) +
+  utf8Bytes(stored.from.cwd) +
+  utf8Bytes(stored.from.sessionId) +
+  utf8Bytes(JSON.stringify(stored.route)) +
+  utf8Bytes(stored.preview);
+
 /**
  * The store keeps the asks in expiry order: a new ask goes last, also under
  * an id that the store already holds. Receipt times and deadlines are
@@ -489,9 +503,21 @@ interface StoredAsk {
  * timer of the store, so an ask that no call reads does not stay; the timer
  * runs only while the store holds an ask.
  */
-export const makePendingAsks = (clock: TalkClock, timeoutMs = ASK_TIMEOUT_MS): PendingAsks => {
+export const makePendingAsks = (
+  clock: TalkClock,
+  limits: PendingLimits,
+  timeoutMs = ASK_TIMEOUT_MS,
+): PendingAsks => {
   const asks = new Map<string, StoredAsk>();
+  const bytesOf = new Map<string, number>();
+  let heldBytes = 0;
   let cancelExpiry: CancelTimer | undefined;
+
+  const drop = (askId: string): void => {
+    heldBytes -= bytesOf.get(askId) ?? 0;
+    bytesOf.delete(askId);
+    asks.delete(askId);
+  };
 
   const stopExpiry = (): void => {
     cancelExpiry?.();
@@ -507,7 +533,7 @@ export const makePendingAsks = (clock: TalkClock, timeoutMs = ASK_TIMEOUT_MS): P
         cancelExpiry = clock.schedule(stored.deadline - now, expire);
         return;
       }
-      asks.delete(askId);
+      drop(askId);
     }
   };
 
@@ -529,8 +555,7 @@ export const makePendingAsks = (clock: TalkClock, timeoutMs = ASK_TIMEOUT_MS): P
   return {
     add: (body, receivedBy, askId = body.messageId) => {
       const now = clock.elapsed();
-      asks.delete(askId);
-      asks.set(askId, {
+      const stored: StoredAsk = {
         askId,
         messageId: body.messageId,
         from: {
@@ -545,15 +570,26 @@ export const makePendingAsks = (clock: TalkClock, timeoutMs = ASK_TIMEOUT_MS): P
         preview: Buffer.from(oneLine(body.text).slice(0, PREVIEW_LENGTH), "utf16le").toString(
           "utf16le",
         ),
-      });
+      };
+      const bytes = keptBytes(stored);
+      const replaced = bytesOf.get(askId);
+      const count = asks.size - (replaced === undefined ? 0 : 1);
+      if (count >= limits.asks || heldBytes - (replaced ?? 0) + bytes > limits.bytes) return false;
+      drop(askId);
+      asks.set(askId, stored);
+      bytesOf.set(askId, bytes);
+      heldBytes += bytes;
       cancelExpiry ??= clock.schedule(timeoutMs, expire);
+      return true;
     },
     remove: (askId) => {
-      asks.delete(askId);
+      drop(askId);
       if (asks.size === 0) stopExpiry();
     },
     clear: () => {
       asks.clear();
+      bytesOf.clear();
+      heldBytes = 0;
       stopExpiry();
     },
     list,

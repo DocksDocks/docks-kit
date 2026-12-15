@@ -98,9 +98,11 @@ because no omp source states the deadline of a shortcut handler.
 
 Each list row and each resolved target maps to one registration pair. The
 send goes to that pair through the `instance` path of the tool, never by
-name again. Before it sends, the flow lists the registry once more. So a peer
-that ended while a view was open gets nothing, and a session that took over
-its name gets nothing.
+name again. Before it sends, the flow lists the registry once more and probes
+the pair. So a peer that ended while a view was open gets nothing, and a
+session that took over its name gets nothing. A handover whose send fails
+before its body goes out gives that failure as its tool result, with the
+outcome and the instance id.
 
 Every peer string passes the cleaners of `cli/talk/tool/attachments.ts`
 before it reaches a node.
