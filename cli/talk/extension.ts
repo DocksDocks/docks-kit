@@ -1285,7 +1285,15 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
             record,
           }).pipe(
             Effect.match({
-              onFailure: (error): SendAnswer => ({ ok: false, text: error.message }),
+              onFailure: (error): SendAnswer => ({
+                ok: false,
+                text:
+                  error._tag === "TalkToolFailed" &&
+                  error.cleanMessage === true &&
+                  error.diagnostic !== undefined
+                    ? `${error.message} Error: ${safeDiagnostic(error.diagnostic)}`
+                    : error.message,
+              }),
               onSuccess: (outcome): SendAnswer => ({ ok: true, text: outcome.text }),
             }),
           ),

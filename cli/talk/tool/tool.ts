@@ -386,9 +386,11 @@ export class TalkToolFailed extends Schema.TaggedError<
   outcome: Schema.optionalKey(Schema.String),
   /**
    * The raw error of the host when a listing, a lookup, or a probe failed
-   * (#260 H4). The message holds it too; `handover` keeps it out of its result.
+   * (#260 H4). The message holds it too, unless `cleanMessage` is set;
+   * `handover` keeps it out of its result.
    */
   diagnostic: Schema.optionalKey(Schema.String),
+  cleanMessage: Schema.optionalKey(Schema.Literal(true)),
   /** `to` matched sessions that a choice of one can resolve: several session ids, or two that answered (#260 H3). */
   ambiguous: Schema.optionalKey(Schema.Literal(true)),
   /**
@@ -416,6 +418,7 @@ interface FailureIds {
   readonly instanceId?: string;
   readonly outcome?: string;
   readonly diagnostic?: string;
+  readonly cleanMessage?: true;
   readonly ambiguous?: true;
 }
 
@@ -614,12 +617,17 @@ export const resolveTarget = Effect.fnUntraced(function* (
       if (probe === "not-live")
         return yield* fail(
           `talk: the instance ${instanceId} is not live (not-live). Nothing was sent.`,
-          { instanceId, outcome: "not-live", ...host },
+          { instanceId, outcome: "not-live", cleanMessage: true, ...host },
         );
       if (probe !== "ok")
         return yield* fail(
           `talk: the instance ${instanceId} did not answer a probe (${probe ?? "no result"}). Nothing was sent. Check that session, then run the action list again.`,
-          { instanceId, ...(probe === undefined ? {} : { outcome: probe }), ...host },
+          {
+            instanceId,
+            ...(probe === undefined ? {} : { outcome: probe }),
+            cleanMessage: true,
+            ...host,
+          },
         );
       const listed = listing.find((peer) => peer.instanceId === instanceId);
       return { target: resolution.target, name: listed?.name, cwd: listed?.cwd };
@@ -704,6 +712,8 @@ const cancelBeforeResend = (messageId: string, target: ResolvedTarget): string =
   `The session can still hold the message. ${cancelStep(messageId, target)}`;
 
 const NOTHING_SENT = "Nothing was sent.";
+
+const ASK_ABORTED_BEFORE_SEND = `talk: the ask was aborted before it went out. ${NOTHING_SENT}`;
 
 const NOTHING_DELIVERED = "Nothing was delivered.";
 
@@ -888,7 +898,10 @@ export const sendToPair = (context: ToolContext, pair: Target, input: SendInput)
         record.refused = {
           instanceId: pair.instanceId,
           outcome: known?.outcome ?? "failed",
-          text: known?.diagnostic === undefined ? error.message : undefined,
+          text:
+            known?.diagnostic === undefined || known.cleanMessage === true
+              ? error.message
+              : undefined,
         };
       }),
     ),
@@ -1015,9 +1028,7 @@ const askOutcome = (
     case "WaiterBusy":
       return fail("talk: this session already waits for a reply. Nothing was sent.");
     case "AbortedBeforeSend":
-      return fail(`talk: the ask was aborted before it went out. ${NOTHING_SENT}`, {
-        outcome: "aborted",
-      });
+      return fail(ASK_ABORTED_BEFORE_SEND, { outcome: "aborted" });
     case "Refused":
       return fail(`talk: ${OUTCOME_TEXT[outcome.result.outcome]}\n${lines}`, {
         ...ids,
@@ -1393,7 +1404,13 @@ const runAsk = Effect.fnUntraced(function* (
   // E6: without a live reply address the ask fails at once, before any discovery, and sends nothing.
   const route = context.asks.replyAddress(context.self.agent);
   if (route === undefined) return yield* fail(NO_REPLY_ADDRESS);
-  const target = yield* resolveTarget(context, selector);
+  const target = yield* resolveTarget(context, selector).pipe(
+    Effect.mapError((error) =>
+      context.signal?.aborted === true
+        ? new TalkToolFailed({ message: ASK_ABORTED_BEFORE_SEND, outcome: "aborted" })
+        : error,
+    ),
+  );
   const askId = newId();
   const json = yield* encodeDeliverBody({
     messageId: askId,
@@ -1498,7 +1515,7 @@ const CANCEL_TEXT: Record<CancelOutcome, string> = {
   delivered: "Not cancelled: the message is already in the session.",
   "not-live": "Not cancelled: the registration ended (not-live).",
   unknown: "Not cancelled: the outcome of the message is unknown.",
-  "not-found": "Not cancelled: the receiver has no message with this id from this session.",
+  "not-found": "Not cancelled: the receiver found no message with this id and this cancel key.",
 };
 
 const runCancel = Effect.fnUntraced(function* (
@@ -1711,9 +1728,10 @@ const answerOutcome = (
 
 /**
  * H4: the result follows the dispatch state of the body, not what ended the
- * flow. An answer gives its outcome; a body that may have gone out without
- * an answer gives `unknown`; a failed write gives `failed`; no write gives
- * `failed` after a result of the send, else `cancelled`.
+ * flow: an answer gives its outcome, a body without one `unknown`, a failed
+ * write `failed`. With no write, a send refused before its ids keeps its
+ * outcome and instance id, another settled send gives `failed`, else
+ * `cancelled`.
  */
 const dispatchResult = (
   { sent, refused, trace }: DispatchRecord,

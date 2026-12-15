@@ -2670,7 +2670,7 @@ describe("targets and results (E5, E8)", () => {
     };
     const foreign = await other.tool({ action: "cancel", ...ids });
     expect(foreign.text).toContain(
-      "Not cancelled: the receiver has no message with this id from this session.",
+      "Not cancelled: the receiver found no message with this id and this cancel key.",
     );
     const own = await sender.tool({ action: "cancel", ...ids });
     expect(own.text).toContain("Cancelled");
@@ -2720,7 +2720,9 @@ describe("targets and results (E5, E8)", () => {
     const messageId = idFrom(call.text, "Message id");
     const other = network.only("s-other");
     const foreign = await sender.tool({ action: "cancel", instance: other.instanceId, messageId });
-    expect(foreign.text).toContain("Not cancelled: the receiver has no message");
+    expect(foreign.text).toContain(
+      "Not cancelled: the receiver found no message with this id and this cancel key.",
+    );
     const given = network.bodies.find(
       (sent) => sent.kind === CANCEL_KIND && sent.target.instanceId === other.instanceId,
     );
@@ -2761,7 +2763,10 @@ describe("targets and results (E5, E8)", () => {
       await settle();
       controller.abort();
       gate.resolve();
-      expect((await call).ok).toBe(false);
+      const result = await call;
+      expect(result.ok).toBe(false);
+      if (params.action === "ask")
+        expect(result.text).toBe("talk: the ask was aborted before it went out. Nothing was sent.");
       const signals = network.signals.slice(before);
       expect(signals.length).toBeGreaterThan(0);
       expect(signals.every((signal) => signal === controller.signal)).toBe(true);
@@ -4853,6 +4858,24 @@ describe("handover action of the talk tool (#260)", () => {
         outcome: "not-live",
       }),
     );
+    expect(network.bodies).toEqual([]);
+  });
+
+  it("reports the probe refusal with the instance id, and gives the host error only to the notice, when a registry lookup of the probe fails after the approval", async () => {
+    const { alpha, betaId } = await sessions();
+    const { call } = startHandover(alpha, { to: "beta" });
+    await until(() => openKind(alpha) === "editor");
+    pressKey(alpha.top.node, "ctrl+s");
+    await until(() => openKind(alpha) === "col");
+    network.probeHostError = "the entry failed its trust check: /home/user/.talk/secret-entry";
+    typeCode(alpha.top.node, confirmCode(alpha.top.node).code);
+    expect(await call).toEqual(
+      failed(
+        `talk: Handover: the instance ${betaId} did not answer a probe (unreachable). Nothing was sent. Check that session, then run the action list again.`,
+        { instanceId: betaId, outcome: "unreachable" },
+      ),
+    );
+    expect(alpha.notices.some((notice) => notice.includes("secret-entry"))).toBe(true);
     expect(network.bodies).toEqual([]);
   });
 

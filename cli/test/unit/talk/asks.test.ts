@@ -901,6 +901,40 @@ describe("pending inbound asks", () => {
     expect(pending.list(PEER).map((entry) => entry.askId)).toEqual(["0000000000000002"]);
   });
 
+  it("counts the UTF-8 bytes of the name, the folder, the session id, the reply address, and the preview against the byte limit, and frees them at a removal, an expiry, and a clear", () => {
+    let time = 0;
+    const manual: TalkClock = {
+      now: () => time,
+      elapsed: () => time,
+      schedule: () => () => undefined,
+    };
+    const wide = (index: number) => ({
+      ...ask(index.toString(16).padStart(16, "0"), "Ünïcødé"),
+      from: { name: "名前", cwd: `/wörk/${"ö".repeat(300)}`, sessionId: "session-ä" },
+    });
+    const utf8 = (text: string): number => Buffer.byteLength(text, "utf8");
+    const first = wide(1);
+    const kept =
+      utf8(first.from.name) +
+      utf8(first.from.cwd) +
+      utf8(first.from.sessionId) +
+      utf8(JSON.stringify(first.ask)) +
+      utf8(first.text);
+    const pending = makePendingAsks(
+      manual,
+      { asks: Number.POSITIVE_INFINITY, bytes: 2 * kept },
+      1_000,
+    );
+    const add = (index: number): boolean => pending.add(wide(index), PEER);
+    expect([add(1), add(2), add(3)]).toEqual([true, true, false]);
+    pending.remove(first.messageId);
+    expect([add(3), add(4)]).toEqual([true, false]);
+    time = 1_000;
+    expect([add(4), add(5), add(6)]).toEqual([true, true, false]);
+    pending.clear();
+    expect([add(6), add(7), add(8)]).toEqual([true, true, false]);
+  });
+
   it("examines only the due asks and the first live ask at an expiry (S4)", () => {
     let time = 0;
     let expiry: (() => void) | undefined;

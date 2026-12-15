@@ -498,8 +498,9 @@ subagent session uses the registration of the nearest main session that it
 descends from, through the agent map of the singleton. When no live reply
 address exists, the ask fails at once and sends nothing. So a reply never
 goes to an unrelated session of the process. A session has at most one
-waiting ask. An ask that does not wait has no waiter, no timer, and no probe,
-so it does not count against that limit, and the asker keeps no record of
+waiting ask. An ask that does not wait has no waiter, no timer, and no
+periodic probe after its dispatch (the target resolution still probes), so
+it does not count against that limit, and the asker keeps no record of
 it: the model matches the reply by the ask id. An abort before its body write
 ends the call at once with nothing sent, and an abort after the write changes
 nothing. An ask needs a turn of the target for its reply, so it takes no
@@ -664,7 +665,9 @@ Other limits:
   in the queue until enough room is free or the session is not busy.
 - A message can be withdrawn only from the omp process and the talk build
   that sent it. After an omp restart or a load of another talk build, the
-  sender derives other keys, and its `cancel` reads `not-found`.
+  sender derives other keys, and its `cancel` reads `not-found`: the receiver
+  found no message with this id and this cancel key. That text does not say
+  whether the message is still queued.
 - A message from a peer without cancel keys, such as release 0.41.0, carries
   no key, so no `cancel` withdraws it at a receiver with cancel keys. A
   receiver without cancel keys still matches the session id of the sender.

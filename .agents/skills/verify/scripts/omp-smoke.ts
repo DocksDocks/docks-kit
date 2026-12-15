@@ -4098,14 +4098,17 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     );
 
     step = "closed-peer-not-live";
+    const closedFile =
+      text((await peerState())["sessionFile"]) ?? failStep("RPC get_state gives no sessionFile");
     // The smoke ends the peer here; the sender stays live until the end of the mode.
     await finalScan(peerAttributed);
     peer = { kind: "closed", result: await rpc.close() };
     if (peer.result.kind === "unconfirmed") failStep(peer.result.reason);
+    const closedText = "talk smoke: to the closed peer";
     const closed = await sender.call(TALK_TOOL, {
       action: "send",
       instance: afterFork.instance,
-      message: "talk smoke: to the closed peer",
+      message: closedText,
     });
     if (
       !closed.includes(`the instance ${afterFork.instance} ${NOT_LIVE_SEND}`) ||
@@ -4113,6 +4116,10 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     )
       failStep(
         `the send to the closed peer did not fail not-live without a message id: ${short(closed)}`,
+      );
+    if (readFileSync(closedFile, "utf8").includes(closedText))
+      failStep(
+        `the transcript ${closedFile} of the closed peer holds the text of the refused send`,
       );
     pass();
   } catch (error) {
