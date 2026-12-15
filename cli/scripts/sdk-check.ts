@@ -5,7 +5,8 @@
  *
  * 1. `cli/sdk-check/bun.lock` must exist: without it, `bun install --frozen-lockfile` resolves a
  *    fresh dependency set instead of the locked one.
- * 2. `bun install --frozen-lockfile --cwd cli/sdk-check` installs the locked SDK.
+ * 2. A frozen install in a temporary project with an allow-list environment installs the
+ *    locked SDK; `cli/sdk-check/node_modules` links to it.
  * 3. The check package declares `@oh-my-pi/omptype` and `@oh-my-pi/pi-ai`, which
  *    `tool-schemas.ts` imports, at the versions that the installed SDK requires.
  * 4. `bun check --no-script -b -p cli/sdk-check` type-checks the extensions and the witness,
@@ -21,8 +22,18 @@
  * The script prints one line for each result and exits 1 when a result fails.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 
 export const SDK = "@oh-my-pi/pi-coding-agent";
 /** The packages of the SDK release that `tool-schemas.ts` imports directly. */
@@ -90,30 +101,133 @@ export function countResult(
   return { ok: exitOk && summary !== null && Number(summary[1]) > 0, line };
 }
 
-/** Run the check in the checkout `checkout`; true when each result passed. */
-export function sdkCheck(checkout: string): boolean {
-  const checkPackage = join(checkout, "cli", "sdk-check");
-  /** Run Bun in the checkout and return the exit status and the output. */
-  const bun = (args: ReadonlyArray<string>): { ok: boolean; stdout: string; output: string } => {
+export interface BunCall {
+  readonly args: ReadonlyArray<string>;
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+}
+
+export interface BunResult {
+  readonly ok: boolean;
+  readonly stdout: string;
+  readonly output: string;
+}
+
+export interface BunRunner {
+  readonly execPath: string;
+  readonly run: (call: BunCall) => BunResult;
+}
+
+const spawnBun: BunRunner = {
+  execPath: process.execPath,
+  run: ({ args, cwd, env }) => {
     const { error, status, stdout, stderr } = spawnSync(process.execPath, [...args], {
-      cwd: checkout,
+      cwd,
+      env,
       encoding: "utf8",
     });
     if (error !== undefined) throw error;
     return { ok: status === 0, stdout, output: `${stdout}\n${stderr}`.trim() };
-  };
+  },
+};
 
+export const INSTALL_LINE = "locked install in a temporary project with an allow-list environment";
+
+export function nativeAddon(platform: string, arch: string): { leaf: string; file: string } {
+  return {
+    leaf: `@oh-my-pi/pi-natives-${platform}-${arch}`,
+    file: `pi_natives.${platform}-${arch}.node`,
+  };
+}
+
+export function allowListEnv(root: string): Readonly<Record<string, string>> {
+  const home = join(root, "home");
+  const tmp = join(root, "tmp");
+  return {
+    PATH: process.env["PATH"] ?? "",
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: join(home, "AppData", "Local"),
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local", "share"),
+    XDG_CACHE_HOME: join(home, ".cache"),
+    TMPDIR: tmp,
+    TEMP: tmp,
+    TMP: tmp,
+    PI_NATIVES_DIR: join(root, "natives"),
+    BUN_INSTALL_CACHE_DIR: join(root, "cache"),
+  };
+}
+
+const message = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/** Run the check in the checkout `checkout`; true when each result passed. */
+export function sdkCheck(checkout: string, runner: BunRunner = spawnBun): boolean {
+  const checkPackage = join(checkout, "cli", "sdk-check");
   const lockfile = join(checkPackage, "bun.lock");
   const locked = existsSync(lockfile);
   const lockLine = locked
     ? "cli/sdk-check/bun.lock exists, so the install is locked"
     : "cli/sdk-check/bun.lock is missing, so no install ran";
   if (!report(locked, lockLine)) return false;
-  const install = bun(["install", "--frozen-lockfile", "--cwd", checkPackage]);
-  if (!report(install.ok, "install of the locked cli/sdk-check packages", install.output)) {
-    return false;
-  }
 
+  let root: string;
+  try {
+    root = mkdtempSync(join(tmpdir(), "docks-kit-sdk-check-"));
+  } catch (error) {
+    return report(false, `could not create the temporary project: ${message(error)}`);
+  }
+  const linked = join(checkPackage, "node_modules");
+  let ownsLink = false;
+  try {
+    const project = join(root, "project");
+    const env = allowListEnv(root);
+    for (const dir of ["project", "home", "tmp", "natives"]) mkdirSync(join(root, dir));
+    copyFileSync(join(checkPackage, "package.json"), join(project, "package.json"));
+    copyFileSync(lockfile, join(project, "bun.lock"));
+    const install = runner.run({
+      args: ["install", "--frozen-lockfile", "--linker", "hoisted", "--no-env-file"],
+      cwd: project,
+      env,
+    });
+    if (!install.ok) {
+      return report(false, "the locked install of cli/sdk-check failed", install.output);
+    }
+    const addon = nativeAddon(process.platform, process.arch);
+    const leafAddon = join(project, "node_modules", addon.leaf, addon.file);
+    if (!lstatSync(leafAddon, { throwIfNoEntry: false })?.isFile()) {
+      return report(
+        false,
+        `the verified native addon ${addon.leaf}/${addon.file} is not in the install`,
+      );
+    }
+    const besideBun = join(dirname(runner.execPath), addon.file);
+    if (lstatSync(besideBun, { throwIfNoEntry: false }) !== undefined) {
+      return report(false, `${besideBun} could load in place of the verified native addon`);
+    }
+    rmSync(linked, { recursive: true, force: true });
+    if (lstatSync(linked, { throwIfNoEntry: false }) !== undefined) {
+      return report(false, "cli/sdk-check/node_modules is still present");
+    }
+    symlinkSync(join(project, "node_modules"), linked, "junction");
+    ownsLink = true;
+    report(true, INSTALL_LINE);
+    return runChecks(checkout, checkPackage, (args) => runner.run({ args, cwd: checkout, env }));
+  } catch (error) {
+    return report(false, `the temporary install failed: ${message(error)}`);
+  } finally {
+    if (ownsLink) rmSync(linked, { force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function runChecks(
+  checkout: string,
+  checkPackage: string,
+  bun: (args: ReadonlyArray<string>) => BunResult,
+): boolean {
   const checkManifest: unknown = JSON.parse(
     readFileSync(join(checkPackage, "package.json"), "utf8"),
   );
@@ -128,14 +242,14 @@ export function sdkCheck(checkout: string): boolean {
       : `cli/sdk-check/package.json pins differ from the SDK: ${mismatches.join("; ")}`,
   );
 
-  const types = bun(["check", "--no-script", "-b", "-p", checkPackage]);
+  const types = bun(["--no-env-file", "check", "--no-script", "-b", "-p", checkPackage]);
   const typesOk = report(
     types.ok,
     `type check of the extensions and the witness against ${SDK} ${String(fields(sdkManifest).version)}`,
     types.output,
   );
 
-  const schemas = bun([join(checkPackage, "tool-schemas.ts")]);
+  const schemas = bun(["--no-env-file", "--no-install", join(checkPackage, "tool-schemas.ts")]);
   let schemasOk = false;
   let schemaLine = `the hygiene tool definitions differ from ${SNAPSHOT}`;
   let schemaOutput = schemas.ok ? `tool-schemas.ts printed:\n${schemas.stdout}` : schemas.output;
@@ -153,7 +267,7 @@ export function sdkCheck(checkout: string): boolean {
   report(schemasOk, schemaLine, schemaOutput);
 
   const countCheck = (name: "approval" | "catalog"): boolean => {
-    const run = bun([join(checkPackage, `${name}-check.ts`)]);
+    const run = bun(["--no-env-file", "--no-install", join(checkPackage, `${name}-check.ts`)]);
     const summary = countResult(name, run.ok, run.stdout);
     return report(summary.ok, summary.line, run.output);
   };
