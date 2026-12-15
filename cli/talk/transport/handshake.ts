@@ -26,7 +26,7 @@ export type Hmac = typeof Hmac.Type;
 /** The instance id of a registration: 16 lowercase hex characters (#249 E5 Names). */
 export const InstanceId = lowercaseHex(ID_BYTES);
 
-const MAX_SESSION_ID_LENGTH = 256;
+export const MAX_SESSION_ID_LENGTH = 256;
 
 /** The session id of a registration, in UTF-16 code units. Entries and `hello` use it. */
 export const SessionId = Schema.NonEmptyString.check(Schema.isMaxLength(MAX_SESSION_ID_LENGTH));

@@ -43,6 +43,7 @@ import {
   encodeReplyBody,
   messageBytes,
 } from "../../../talk/tool/protocol";
+import { MAX_SESSION_ID_LENGTH } from "../../../talk/transport/handshake";
 import type { Target } from "../../../talk/transport/request";
 
 // The receiver of #250 E2 to E6: gate, guard, confirmation, results, queue, and cancel.
@@ -1901,12 +1902,12 @@ describe("delivery to a working session (#571)", () => {
     return make(unit.repeat(Math.floor((MAX_MESSAGE_BYTES - base) / unitBytes)));
   };
 
-  const LONGEST_SESSION_ID = "s".repeat(256);
+  const LONGEST_SESSION_ID = "s".repeat(MAX_SESSION_ID_LENGTH);
   const SIXTEENTH_OF_QUEUE = MAX_QUEUED_BYTES / 16;
 
-  const sixteenthText = (make: (text: string) => DeliverBody, otherBytes = 0): DeliverBody => {
+  const sixteenthText = (make: (text: string) => DeliverBody): DeliverBody => {
     const base = Buffer.byteLength(formatDelivery(make("")).content, "utf8");
-    return make("t".repeat(SIXTEENTH_OF_QUEUE - base - otherBytes));
+    return make("t".repeat(SIXTEENTH_OF_QUEUE - base));
   };
 
   const longestSessionIdNearLimit = (): DeliverBody =>
@@ -1917,30 +1918,16 @@ describe("delivery to a working session (#571)", () => {
       1,
     );
 
-  const countedBytes = (body: DeliverBody): number =>
+  const retainedAllowance = (body: DeliverBody): number =>
     Buffer.byteLength(formatDelivery(body).content, "utf8") +
     Buffer.byteLength(body.from.sessionId, "utf8");
-
-  it("counts the session id of the sender with the text, so a busy session queues no more than 4 MiB of both", async () => {
-    const { fake, delivery } = setup();
-    fake.idle = false;
-    const make = () =>
-      sixteenthText((text) =>
-        sendBody({ noWake: true, text, from: { ...FROM, sessionId: LONGEST_SESSION_ID } }),
-      );
-    expect(Buffer.byteLength(formatDelivery(make()).content, "utf8")).toBe(SIXTEENTH_OF_QUEUE);
-    for (let count = 1; count < 16; count += 1)
-      expect((await delivery.deliver(REG_A, make())).outcome).toBe("queued");
-    expect((await delivery.deliver(REG_A, make())).outcome).toBe("busy");
-    expect(delivery.queued).toHaveLength(15);
-  });
 
   /** The held time, and the keys, ids, and numbers of the details. */
   const KEPT_MARGIN_BYTES = 1_024;
   const CONTROL = "\u0001";
   const CONTROL_JSON_BYTES = 6;
 
-  it("keeps for each queued message at most twice its counted bytes, also for long names, folders, attachment names, and session ids", async () => {
+  it("keeps for each queued message at most twice its text and sender session id, also for long names, folders, attachment names, and session ids", async () => {
     const fixtures: ReadonlyArray<readonly [string, () => DeliverBody]> = [
       [
         "a sender name",
@@ -1997,7 +1984,7 @@ describe("delivery to a working session (#571)", () => {
         const kept =
           Buffer.byteLength(message?.content ?? "", "utf8") +
           Buffer.byteLength(JSON.stringify(message?.details), "utf8");
-        expect(kept, name).toBeLessThanOrEqual(2 * countedBytes(body) + KEPT_MARGIN_BYTES);
+        expect(kept, name).toBeLessThanOrEqual(2 * retainedAllowance(body) + KEPT_MARGIN_BYTES);
         total += kept;
       }
       expect(total, name).toBeLessThan(2 * MAX_QUEUED_BYTES);
@@ -2038,27 +2025,79 @@ describe("delivery to a working session (#571)", () => {
     ],
   ];
 
-  const askCountedBytes = (body: DeliverBody, key: string): number =>
+  const askRetainedAllowance = (body: DeliverBody, key: string): number =>
     Buffer.byteLength(formatDelivery({ ...body, messageId: key }).content, "utf8") +
     Buffer.byteLength(body.from.sessionId, "utf8") +
     Buffer.byteLength(JSON.stringify(body.ask), "utf8");
 
-  it("counts the reply address of a queued ask with its text and the session id of its sender, so the queue holds no more than 4 MiB of them", async () => {
-    const { delivery } = setup();
-    await delivery.beforeTransition({ kind: "tree" });
-    const make = () =>
-      sixteenthText((text) => longestAddresses(askBody({ text })), LONGEST_SESSION_ID.length);
-    const first = make();
-    expect(
-      Buffer.byteLength(formatDelivery(first).content, "utf8") + first.from.sessionId.length,
-    ).toBe(SIXTEENTH_OF_QUEUE);
-    for (let count = 1; count < 16; count += 1)
-      expect((await delivery.deliver(REG_A, make())).outcome).toBe("queued");
-    expect((await delivery.deliver(REG_A, make())).outcome).toBe("busy");
-    expect(delivery.queued).toHaveLength(15);
+  const threadNearWireLimit = () => {
+    const members = (nameLength: number) =>
+      Array.from({ length: 17 }, (_, index) => ({
+        instanceId: index.toString(16).padStart(16, "0"),
+        name: "m".repeat(nameLength),
+      }));
+    const base = messageBytes({ id: "a1b2c3d4e5f60718", members: members(0) });
+    return {
+      id: "a1b2c3d4e5f60718",
+      members: members(Math.floor((8_192 - base) / 17)),
+    };
+  };
+
+  const fieldBytes = (body: DeliverBody): number =>
+    Buffer.byteLength(body.from.sessionId, "utf8") +
+    (body.ask === undefined ? 0 : messageBytes(body.ask)) +
+    (body.thread === undefined ? 0 : messageBytes(body.thread));
+
+  it("admits a queued message by the bytes of its text, also with session ids, a reply address, and a thread at their limits, and keeps at most 4 MiB of text plus those limits for each message", async () => {
+    const thread = threadNearWireLimit();
+    const fixtures: ReadonlyArray<readonly [string, (text: string) => DeliverBody]> = [
+      [
+        "a sender session id",
+        (text) =>
+          sendBody({ noWake: true, text, from: { ...FROM, sessionId: LONGEST_SESSION_ID } }),
+      ],
+      ["a reply address", (text) => longestAddresses(askBody({ text }))],
+      ["a thread", (text) => sendBody({ noWake: true, text, thread })],
+    ];
+    const textBytes = (body: DeliverBody): number =>
+      Buffer.byteLength(formatDelivery(body).content, "utf8");
+    for (const [name, make] of fixtures) {
+      await Effect.runPromise(encodeDeliverBody(make("t")));
+      const filled = setup();
+      await filled.delivery.beforeTransition({ kind: "tree" });
+      for (let count = 0; count < 15; count += 1)
+        expect((await filled.delivery.deliver(REG_A, sixteenthText(make))).outcome, name).toBe(
+          "queued",
+        );
+      const fitting = sixteenthText(make);
+      const over = make(`${fitting.text}t`);
+      expect(textBytes(fitting), name).toBe(SIXTEENTH_OF_QUEUE);
+      expect((await filled.delivery.deliver(REG_A, over)).outcome, name).toBe("busy");
+      expect((await filled.delivery.deliver(REG_A, fitting)).outcome, name).toBe("queued");
+      expect(filled.delivery.queued, name).toHaveLength(16);
+
+      const { fake, delivery } = setup();
+      await delivery.beforeTransition({ kind: "tree" });
+      const bodies = Array.from({ length: MAX_QUEUED_MESSAGES }, () => make("t"));
+      for (const body of bodies)
+        expect((await delivery.deliver(REG_A, body)).outcome, name).toBe("queued");
+      expect((await delivery.deliver(REG_A, make("t"))).outcome, name).toBe("busy");
+      delivery.afterTransition({ kind: "tree" });
+      await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 2);
+      expect(fake.sentIds(), name).toEqual(bodies.map((body) => body.messageId));
+      for (const [index, body] of bodies.entries()) {
+        const message = fake.sent[index]?.message;
+        const kept =
+          Buffer.byteLength(message?.content ?? "", "utf8") +
+          Buffer.byteLength(JSON.stringify(message?.details), "utf8");
+        expect(kept, name).toBeLessThanOrEqual(
+          2 * textBytes(body) + fieldBytes(body) + KEPT_MARGIN_BYTES,
+        );
+      }
+    }
   });
 
-  it("keeps for each queued ask, with its pending ask, at most twice its counted bytes", async () => {
+  it("keeps for each queued ask, with its pending ask, at most twice its text, sender session id, and reply address", async () => {
     for (const [name, make] of askFixtures) {
       const { fake, delivery } = setup();
       await delivery.beforeTransition({ kind: "tree" });
@@ -2088,7 +2127,9 @@ describe("delivery to a working session (#571)", () => {
           Buffer.byteLength(message?.content ?? "", "utf8") +
           Buffer.byteLength(JSON.stringify(message?.details), "utf8") +
           (pendingBytes.get(key) ?? Number.POSITIVE_INFINITY);
-        expect(kept, name).toBeLessThanOrEqual(2 * askCountedBytes(body, key) + KEPT_MARGIN_BYTES);
+        expect(kept, name).toBeLessThanOrEqual(
+          2 * askRetainedAllowance(body, key) + KEPT_MARGIN_BYTES,
+        );
       }
     }
   });
@@ -2163,7 +2204,7 @@ describe("group thread (#505)", () => {
     name,
   });
 
-  it("writes the thread into the details and counts its bytes in the queue", async () => {
+  it("writes the thread into the details", async () => {
     const long = `ev\u0007e ${"z".repeat(100)}`;
     const shown = [...oneLine(long)].slice(0, 64).join("");
     const { fake, delivery } = setup();
@@ -2183,27 +2224,5 @@ describe("group thread (#505)", () => {
       kind: "ask",
       thread: { id: THREAD, members: [member(1, "a"), member(2, "b")] },
     });
-
-    const busy = setup();
-    busy.fake.idle = false;
-    const thread = {
-      id: THREAD,
-      members: Array.from({ length: 17 }, (_, index) => member(index + 1, `member ${index}`)),
-    };
-    const counted = (text: string): number =>
-      Buffer.byteLength(formatDelivery(sendBody({ thread, text })).content, "utf8") +
-      Buffer.byteLength(SENDER, "utf8");
-    const share = MAX_QUEUED_BYTES / 16;
-    const threadBytes = messageBytes(thread);
-    const text = "x".repeat(share - counted("") - threadBytes + 1);
-    expect(counted(text) + threadBytes).toBe(share + 1);
-    for (let count = 0; count < 15; count += 1)
-      expect(
-        (await busy.delivery.deliver(REG_A, sendBody({ noWake: true, thread, text }))).outcome,
-      ).toBe("queued");
-    expect(
-      (await busy.delivery.deliver(REG_A, sendBody({ noWake: true, thread, text }))).outcome,
-    ).toBe("busy");
-    expect(busy.delivery.queued).toHaveLength(15);
   });
 });

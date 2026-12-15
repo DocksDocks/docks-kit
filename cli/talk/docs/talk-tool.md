@@ -77,9 +77,10 @@ session goes on with its work and does not send the ask again, and that the
 target can reply for `ASK_TIMEOUT_MS`. A refusal fails the call as the
 refusal of a send does. With `wait: true`, the call waits for the reply, at
 most `ASK_TIMEOUT_MS` (10 minutes). In a subagent session and in a session
-that runs one task and exits (`print` or `json`), an ask always waits: a
-reply to the ask of a subagent never enters a main session, and a busy
-`print` or `json` session answers `busy`, so a later reply would be lost.
+that runs one task and exits (`print` or `json`), an ask with `to` or
+`instance` always waits: a reply to the ask of a subagent never enters a
+main session, and a busy `print` or `json` session answers `busy`, so a
+later reply would be lost.
 Each other action ignores `wait`. A waiting ask holds the turn: omp gives the
 tool of an extension no steering signal, so a user message that comes
 meanwhile waits until the reply, the timeout, or an interrupt by the user.
@@ -109,6 +110,11 @@ state of the body (`RequestTrace`) decides it:
   too) refuses the write once a waiting ask ended by a timeout, a probe, or an
   abort, and once the signal of an ask without a wait aborted. An ask without
   a wait ends at once at such an abort and does not wait for the transport.
+  Such an end before the body write ends the request of the ask too, so its
+  socket and its dial slot are free at once: the ask store gives the request
+  a signal that it aborts then, and never after the guard allowed the write,
+  so a written ask keeps its wait for the acknowledgement. A waiting ask that
+  ends by a timeout or a probe before its body write ends its request too.
 - A failed body write, or an `unknown-kind` answer: "Nothing was delivered".
 - A body that went out, and then `timeout`, `unreachable`, an answer that does
   not decode, a rejection of the transport, or the timeout or the abort of a
@@ -123,9 +129,10 @@ state of the body (`RequestTrace`) decides it:
     stays valid: the text gives no cancel step, and says that the reply comes
     as a talk message while the target holds the ask. After an
     acknowledgement that refuses the ask, the call fails with that refusal.
-    Before the acknowledgement, the text says that the target can have
-    accepted the ask and that its reply can then come as a talk message; the
-    cancel step is needed only before a new send.
+    Before the acknowledgement, the text says that the body write of the ask
+    started and that the delivery is unknown: the target can have accepted
+    the ask, and its reply can then come as a talk message; the cancel step
+    is needed only before a new send.
 
   In a subagent session and in a session that runs one task and exits, no
   later reply arrives, so an abort after the body went out gives the cancel
@@ -184,7 +191,11 @@ entries. An entry with the form of a full instance id resolves as
 of 16 lowercase hex digits as an instance id also when a session has that
 name; to reach that session, the model uses its instance id. `thread` takes
 a message id. A text field that is blank counts as a field that the call
-did not give, so a blank `thread` starts a new thread.
+did not give, so a blank `thread` starts a new thread. The one exception
+is `folder`: a folder that is not empty counts as given, also one of only
+white space, because a session can publish such a folder. An empty folder
+is unset, so the `list` row of a session with an empty folder says that a
+folder call cannot take it and names its `instance` id as the way.
 
 ## Messages and attachments
 
@@ -355,8 +366,16 @@ text once for each session.
 
 - Members. `group` names the sessions of the call. `folder` names every
   other live session whose folder, as the registry last published it,
-  equals the path without one trailing slash. The call resolves and probes
-  every member before it sends anything. One entry that does not resolve,
+  equals the value; it uses the value without one trailing slash only
+  when no session has that exact folder. Each `list` row, the `status`
+  line, and each failure text of a folder call that names a folder show it
+  as a JSON string that names the folder exactly, in a code span, with a
+  `\u` escape for U+007F to U+009F, U+2028, and U+2029; the model gives that
+  string as the JSON value of `folder`. Such a failure text shows the value
+  of the call. A failure before the folder resolution, such as a group ask
+  with `wait: true`, and a group call that no member accepted, name no folder.
+  The call resolves and probes every member before it sends anything. One
+  entry that does not resolve,
   or one member or one session of the folder whose probe does not answer,
   fails the call with that entry or session, and nothing goes out. The call
   removes a member that it resolved twice, and the calling session. It fails
@@ -386,8 +405,6 @@ text once for each session.
   and exits cannot take the later replies, so its group ask fails before any
   send; it can send to the group, or ask each session with its own call. A
   reply to a group ask goes to the asker only.
-- The queue of a receiver counts the JSON of the `thread` of a message with
-  its text.
 
 ## Handover
 
@@ -430,10 +447,17 @@ A session is busy while a turn runs or while omp holds messages that wait.
 - The queue of a registration has a count cap and a byte cap
   (`cli/talk/tool/delivery.ts`). So a peer cannot make the receiving process
   hold unbounded text while the session cannot take messages. A full queue
-  answers `busy`. A queued message counts the UTF-8 bytes of its text and of
-  the session id of its sender, and a queued ask also those of its reply
-  address as JSON. The pending ask of a queued ask keeps the sender name and
-  the folder in the one-line form that the text shows.
+  answers `busy`. A queued message counts only the UTF-8 bytes of its text,
+  so a message whose text fits passes the byte check of the queue. The
+  session id of its sender, the reply address of an ask, and the thread of a
+  group message are outside that count: each has its own length limit
+  (`SessionId`, `MAX_THREAD_BYTES`), so the queue keeps at most
+  `MAX_QUEUED_BYTES` of text and those limits for each of its
+  `MAX_QUEUED_MESSAGES` messages. An ask can still read `busy` when the
+  budget of the pending asks, which counts its
+  reply address, is full (see [Ask](#ask)). The pending ask of a queued ask
+  keeps the sender name and the folder in the one-line form that the text
+  shows.
 
 Each aside takes a reservation of one message and its bytes: the larger of
 the UTF-8 bytes of the text that goes to omp, with its held time, and the

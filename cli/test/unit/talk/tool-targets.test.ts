@@ -342,18 +342,25 @@ describe("selectorFor", () => {
     },
   );
 
-  it("treats a blank field as unset", () => {
+  it("treats a blank field as unset, and keeps each folder that is not empty as given", () => {
     expect(selectorFor("send", { to: "  ", instance: BOB.instanceId })).toEqual(
       Result.succeed({ _tag: "Instance", instanceId: BOB.instanceId }),
     );
     expect(selectorFor("list", { to: "", instance: "" })).toEqual(Result.succeed({ _tag: "None" }));
-    expect(selectorFor("send", { to: "alpha", folder: " ", thread: "" })).toEqual(
+    expect(selectorFor("send", { to: "alpha", folder: "", thread: "" })).toEqual(
       Result.succeed({ _tag: "To", to: "alpha" }),
     );
+    expect(failed(selectorFor("send", { to: "alpha", folder: " " }))).toMatchObject({
+      reason: "both-targets",
+    });
     expect(selectorFor("send", { group: ["alpha"], thread: "  " })).toEqual(
       Result.succeed({ _tag: "Group", entries: ["alpha"], thread: undefined }),
     );
-    expect(failed(selectorFor("send", { folder: "  " }))).toMatchObject({
+    for (const folder of [" ", "   ", "\t", " /work/a "])
+      expect(selectorFor("send", { folder })).toEqual(
+        Result.succeed({ _tag: "Folder", folder, thread: undefined }),
+      );
+    expect(failed(selectorFor("send", { folder: "" }))).toMatchObject({
       reason: "missing-target",
     });
     expect(selectorFor("list", { folder: "", thread: " " })).toEqual(

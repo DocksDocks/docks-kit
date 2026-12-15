@@ -35,7 +35,6 @@ import {
   talkMessageId,
 } from "./host";
 import {
-  type AskRoute,
   CANCEL_KIND,
   type CancelBody,
   type CancelResult,
@@ -117,8 +116,7 @@ interface Outgoing extends Formatted {
 
 /** A queued message keeps no body: its held text comes from the text without the held time. */
 interface QueuedMessage extends Outgoing {
-  /** The UTF-8 bytes that the queue counts: text, thread, and sender session id. */
-  readonly bytes: number;
+  /** The UTF-8 bytes of the text, which the queue counts. */
   readonly textBytes: number;
   readonly bodyBytes: number;
   readonly acceptedAt: number;
@@ -187,10 +185,8 @@ interface Incoming {
   readonly body: DeliverBody | ReplyBody;
   readonly formatted: Formatted;
   readonly triggerTurn: boolean;
-  /** An ask: its reply key, its route, and what makes it pending when the receiver accepts it. */
-  readonly ask:
-    | { readonly key: string; readonly route: typeof AskRoute.Type; readonly accept: () => boolean }
-    | undefined;
+  /** An ask: its reply key, and what makes it pending when the receiver accepts it. */
+  readonly ask: { readonly key: string; readonly accept: () => boolean } | undefined;
 }
 
 /** The details that the receiver writes for a message (#251 G5). */
@@ -560,7 +556,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       : undefined;
     if (asideBytes !== undefined && !reservationFree(asideBytes)) return;
     queue.splice(index, 1);
-    queuedBytes -= next.bytes;
+    queuedBytes -= next.textBytes;
     const held = withHeldTime({ content: next.content, body: next.details.body }, heldMs);
     send(
       {
@@ -617,16 +613,9 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     const { body } = incoming;
     // A full queue refuses before a record or a pending ask exists (E5), and
     // measures no text that its count refuses.
-    let queueBytes = 0;
     if (route === "queued") {
       if (queue.length >= MAX_QUEUED_MESSAGES) return "busy";
-      const { thread } = formatted.details;
-      queueBytes =
-        measureText() +
-        utf8Bytes(body.from.sessionId) +
-        (thread === undefined ? 0 : utf8Bytes(JSON.stringify(thread))) +
-        (incoming.ask === undefined ? 0 : utf8Bytes(JSON.stringify(incoming.ask.route)));
-      if (queuedBytes + queueBytes > MAX_QUEUED_BYTES) return "busy";
+      if (queuedBytes + measureText() > MAX_QUEUED_BYTES) return "busy";
     }
     if (incoming.ask?.accept() === false) return "busy";
     const record: MessageRecord = {
@@ -642,12 +631,11 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
         record,
         ...formatted,
         triggerTurn: incoming.triggerTurn,
-        bytes: queueBytes,
         textBytes: measureText(),
         bodyBytes: incoming.triggerTurn ? measureBody() : 0,
         acceptedAt: clock.elapsed(),
       });
-      queuedBytes += queueBytes;
+      queuedBytes += measureText();
       // A closed gate plans the next try when it opens.
       if (gateOpen()) scheduleFlush(QUEUE_RETRY_MS);
       return "queued";
@@ -806,7 +794,6 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
           triggerTurn: !body.noWake,
           ask: {
             key,
-            route: ask,
             accept: () => pending.add({ ...body, ask }, target, key),
           },
         }),
@@ -850,7 +837,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       if (record.state !== "queued") return result(record.state);
       const index = queue.findIndex((message) => message.record === record);
       const [removed] = index === -1 ? [] : queue.splice(index, 1);
-      if (removed !== undefined) queuedBytes -= removed.bytes;
+      if (removed !== undefined) queuedBytes -= removed.textBytes;
       settle(record, "cancelled");
       return result("cancelled");
     },
