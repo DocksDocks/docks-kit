@@ -902,6 +902,18 @@ describe("results, queue, and busy rules (E5)", () => {
     expect(cancelOf(delivery, "00000000000000ff")).toBe("not-found");
   });
 
+  it("does not cancel a message for a sender session id that differs only in a lone surrogate", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    const from = { name: "alice", cwd: "/work/alice", sessionId: "session-\ud800" };
+    const body = sendBody({ noWake: true, from });
+    expect((await delivery.deliver(REG_A, body)).outcome).toBe("queued");
+    const cancel = (senderSessionId: string) =>
+      delivery.cancel(REG_A, { messageId: body.messageId, senderSessionId }).outcome;
+    expect(cancel("session-\ud801")).toBe("not-found");
+    expect(cancel(from.sessionId)).toBe("cancelled");
+  });
+
   it("drops the queue with the registration, which then reads not-live", async () => {
     const { fake, delivery } = setup();
     fake.idle = false;

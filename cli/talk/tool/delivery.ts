@@ -173,7 +173,7 @@ const cursorFor = (last: EntryCursor | undefined, entries: ReadonlyArray<unknown
 const utf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
 
 const sessionHash = (sessionId: string): string =>
-  createHash("sha256").update(sessionId, "utf8").digest("hex");
+  createHash("sha256").update(Buffer.from(sessionId, "utf16le")).digest("hex");
 
 /** A planned try of the queue: when it runs, and how to cancel it. */
 interface PlannedFlush {
