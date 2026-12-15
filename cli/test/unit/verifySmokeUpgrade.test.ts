@@ -52,7 +52,10 @@ describe("upgrade smoke", () => {
         unlinkSync(join(home, "old"));
       },
     },
-    { label: "a changed mode", change: (home: string) => chmodSync(join(home, "kept"), 0o600) },
+    {
+      label: "a file made read-only",
+      change: (home: string) => chmodSync(join(home, "kept"), 0o444),
+    },
     {
       label: "a changed link target",
       change: (home: string) => {
@@ -67,7 +70,9 @@ describe("upgrade smoke", () => {
     symlinkSync("kept", join(home, "link"));
     const before = homeSnapshot(home);
     change(home);
-    expect(homeSnapshot(home)).not.toEqual(before);
+    const after = homeSnapshot(home);
+    chmodSync(join(home, "kept"), 0o644);
+    expect(after).not.toEqual(before);
   });
 
   it("requires each seeded thinking override that the SoT does not define to stay after sync", () => {

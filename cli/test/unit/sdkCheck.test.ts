@@ -128,8 +128,10 @@ describe("check:sdk", () => {
     vi.stubEnv("npm_config_registry", "https://registry.example");
     const checkout = lockedCheckout();
     const calls: Array<BunCall> = [];
+    let realRoot = "";
     const lines = checkLines(checkout, (call) => {
       calls.push(call);
+      realRoot = realpathSync.native(dirname(call.cwd));
       return { ok: false, stdout: "", output: "error: IntegrityCheckFailed" };
     });
     expect(lines).toEqual([
@@ -147,7 +149,7 @@ describe("check:sdk", () => {
     ]);
     const root = dirname(install?.cwd ?? checkout);
     expect(install?.cwd).toBe(join(root, "project"));
-    expect(root.startsWith(checkout)).toBe(false);
+    expect(realRoot.startsWith(checkout)).toBe(false);
     expect(install?.env).toEqual(allowListEnv(root));
     expect(Object.keys(install?.env ?? {}).sort()).toEqual(
       [
@@ -330,7 +332,7 @@ describe("check:sdk", () => {
           project = realpathSync.native(join(call.cwd, "node_modules"));
           return { ok: true, stdout: "", output: "" };
         }
-        seen.push(realpathSync(linked));
+        seen.push(realpathSync.native(linked));
         expect(existsSync(join(linked, "stale"))).toBe(false);
         return FAILED;
       });
