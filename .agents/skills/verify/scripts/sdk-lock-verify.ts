@@ -1,11 +1,13 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { fetchJson, runChild } from "./deadlines.ts";
 
 const OIDC_ISSUER = "https://token.actions.githubusercontent.com";
 const SLSA_V1 = "https://slsa.dev/provenance/v1";
+const CHILD_TIMEOUT_MS = 300_000;
+const FETCH_TIMEOUT_MS = 60_000;
 
 interface LockEntry {
   readonly key: string;
@@ -65,18 +67,7 @@ function run(
   cwd: string,
   env: Record<string, string> | "inherit" = childEnv,
 ): string {
-  const result = spawnSync(command, [...args], {
-    cwd,
-    env: env === "inherit" ? process.env : env,
-    encoding: "utf8",
-  });
-  if (result.error !== undefined) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(
-      `${command} ${args.join(" ")} exited ${result.status}: ${result.stderr.trim()}`,
-    );
-  }
-  return result.stdout;
+  return runChild(command, args, cwd, env === "inherit" ? process.env : env, CHILD_TIMEOUT_MS);
 }
 
 function lockEntries(text: string): ReadonlyMap<string, LockEntry> {
@@ -98,25 +89,25 @@ function lockEntries(text: string): ReadonlyMap<string, LockEntry> {
   return entries;
 }
 
-const checkout = process.cwd();
-const baseManifest = JSON.parse(
-  run("git", ["show", `${base}:cli/sdk-check/package.json`], checkout, "inherit"),
-) as Record<string, unknown>;
-for (const section of ["dependencies", "devDependencies"]) {
-  const deps = baseManifest[section];
-  if (typeof deps !== "object" || deps === null) continue;
-  for (const name of Object.keys(deps)) {
-    if (name.startsWith(scope)) (deps as Record<string, string>)[name] = version;
+function changedEntries(): Array<LockEntry> {
+  const checkout = process.cwd();
+  const baseManifest = JSON.parse(
+    run("git", ["show", `${base}:cli/sdk-check/package.json`], checkout, "inherit"),
+  ) as Record<string, unknown>;
+  for (const section of ["dependencies", "devDependencies"]) {
+    const deps = baseManifest[section];
+    if (typeof deps !== "object" || deps === null) continue;
+    for (const name of Object.keys(deps)) {
+      if (name.startsWith(scope)) (deps as Record<string, string>)[name] = version;
+    }
   }
-}
-const baseLock = run("git", ["show", `${base}:cli/sdk-check/bun.lock`], checkout, "inherit");
-writeFileSync(join(sdk, "package.json"), `${JSON.stringify(baseManifest, null, 2)}\n`);
-writeFileSync(join(sdk, "bun.lock"), baseLock);
-run(process.execPath, ["install", "--ignore-scripts", "--lockfile-only"], sdk);
+  const baseLock = run("git", ["show", `${base}:cli/sdk-check/bun.lock`], checkout, "inherit");
+  writeFileSync(join(sdk, "package.json"), `${JSON.stringify(baseManifest, null, 2)}\n`);
+  writeFileSync(join(sdk, "bun.lock"), baseLock);
+  run(process.execPath, ["install", "--ignore-scripts", "--lockfile-only"], sdk);
 
-const before = lockEntries(baseLock);
-const changed = [...lockEntries(readFileSync(join(sdk, "bun.lock"), "utf8")).values()].filter(
-  (entry) => {
+  const before = lockEntries(baseLock);
+  return [...lockEntries(readFileSync(join(sdk, "bun.lock"), "utf8")).values()].filter((entry) => {
     const old = before.get(entry.key);
     return (
       old === undefined ||
@@ -124,8 +115,16 @@ const changed = [...lockEntries(readFileSync(join(sdk, "bun.lock"), "utf8")).val
       old.version !== entry.version ||
       old.integrity !== entry.integrity
     );
-  },
-);
+  });
+}
+
+let changed: Array<LockEntry>;
+try {
+  changed = changedEntries();
+} catch (error) {
+  console.log(`FAIL lock: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
 
 async function verify(entry: LockEntry): Promise<string | undefined> {
   if (!entry.name.startsWith(scope)) return `outside ${scope}`;
@@ -138,9 +137,12 @@ async function verify(entry: LockEntry): Promise<string | undefined> {
   const bytes = readFileSync(file);
   const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
   if (integrity !== entry.integrity) return `tarball ${integrity}, lock ${entry.integrity}`;
-  const response = await fetch(`https://registry.npmjs.org/-/npm/v1/attestations/${spec}`);
+  const response = await fetchJson(
+    `https://registry.npmjs.org/-/npm/v1/attestations/${spec}`,
+    FETCH_TIMEOUT_MS,
+  );
   if (!response.ok) return `attestations HTTP ${response.status}`;
-  const body = (await response.json()) as {
+  const body = response.body as {
     attestations?: ReadonlyArray<{ predicateType?: string; bundle?: unknown }>;
   };
   const slsa = body.attestations?.find((item) => item.predicateType === SLSA_V1);

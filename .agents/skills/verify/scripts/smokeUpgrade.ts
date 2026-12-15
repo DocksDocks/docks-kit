@@ -1,4 +1,34 @@
+import { createHash } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+
+export function homeSnapshot(root: string): Array<string> {
+  const rows: Array<string> = [];
+  const walk = (dir: string): void => {
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name);
+      const stat = lstatSync(path, { bigint: true });
+      const kind = stat.isSymbolicLink()
+        ? "link"
+        : stat.isDirectory()
+          ? "dir"
+          : stat.isFile()
+            ? "file"
+            : "other";
+      const content = stat.isFile()
+        ? createHash("sha256").update(readFileSync(path)).digest("hex")
+        : stat.isSymbolicLink()
+          ? JSON.stringify(readlinkSync(path))
+          : "";
+      const identity = [stat.mode, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs];
+      rows.push(`${path.slice(root.length)} ${kind} ${identity.join(" ")} ${content}`);
+      if (kind === "dir") walk(path);
+    }
+  };
+  walk(root);
+  return rows;
+}
 
 export const SYNC_FOOTER = "--- Sync complete ---";
 
@@ -29,21 +59,51 @@ function entries(value: unknown): Array<[string, unknown]> {
     : [];
 }
 
+function thinkingOverrides(
+  models: unknown,
+): Array<[provider: string, id: string, thinking: unknown]> {
+  return entries(field(models, "providers")).flatMap(([provider, settings]) =>
+    entries(field(settings, "modelOverrides")).flatMap(
+      ([id, override]): Array<[string, string, unknown]> => {
+        const thinking = field(override, "thinking");
+        return thinking === undefined ? [] : [[provider, id, thinking]];
+      },
+    ),
+  );
+}
+
+function thinkingOf(models: unknown, provider: string, id: string): unknown {
+  return field(
+    field(field(field(field(models, "providers"), provider), "modelOverrides"), id),
+    "thinking",
+  );
+}
+
+export function keptOverrides(
+  seedModels: unknown,
+  sotModels: unknown,
+  deployedModels: unknown,
+): Array<string> {
+  return thinkingOverrides(seedModels)
+    .filter(
+      ([provider, id, thinking]) =>
+        thinkingOf(sotModels, provider, id) === undefined &&
+        !isDeepStrictEqual(thinkingOf(deployedModels, provider, id), thinking),
+    )
+    .map(
+      ([provider, id]) =>
+        `sync dropped or changed the deployed thinking override of ${provider}/${id}`,
+    );
+}
+
 export function missingOverrides(sotModels: unknown, deployedModels: unknown): Array<string> {
   const problems: Array<string> = [];
-  for (const [provider, settings] of entries(field(sotModels, "providers"))) {
-    for (const [id, override] of entries(field(settings, "modelOverrides"))) {
-      const wanted = field(override, "thinking");
-      if (wanted === undefined) continue;
-      const deployed = field(
-        field(field(field(field(deployedModels, "providers"), provider), "modelOverrides"), id),
-        "thinking",
-      );
-      if (deployed === undefined) {
-        problems.push(`the deployed models.yml has no thinking override of ${provider}/${id}`);
-      } else if (!isDeepStrictEqual(deployed, wanted)) {
-        problems.push(`the deployed thinking override of ${provider}/${id} differs from the SoT`);
-      }
+  for (const [provider, id, wanted] of thinkingOverrides(sotModels)) {
+    const deployed = thinkingOf(deployedModels, provider, id);
+    if (deployed === undefined) {
+      problems.push(`the deployed models.yml has no thinking override of ${provider}/${id}`);
+    } else if (!isDeepStrictEqual(deployed, wanted)) {
+      problems.push(`the deployed thinking override of ${provider}/${id} differs from the SoT`);
     }
   }
   return problems;

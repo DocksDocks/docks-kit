@@ -128,7 +128,7 @@ import {
   sessionRegistryChecks,
 } from "./smokeScan.ts";
 import { LAUNCHER_NAME, writeLauncherScript } from "./smokeLauncher.ts";
-import { missingOverrides, previewProblems } from "./smokeUpgrade.ts";
+import { homeSnapshot, keptOverrides, missingOverrides, previewProblems } from "./smokeUpgrade.ts";
 import { agentExpectation, requiredAgents as requiredAgentsOf } from "./smokeMarkdown.ts";
 import {
   strayRowProblem,
@@ -2471,30 +2471,6 @@ async function pluginOnlyMode(): Promise<{ lines: string[]; registry: string | n
 
 const SANDBOX = ["bwrap", "--dev-bind", "/", "/", "--unshare-net"];
 
-function homeSnapshot(root: string): string[] {
-  const rows: string[] = [];
-  const walk = (dir: string): void => {
-    for (const name of readdirSync(dir).sort()) {
-      const path = join(dir, name);
-      const stat = lstatSync(path);
-      const kind = stat.isSymbolicLink()
-        ? "link"
-        : stat.isDirectory()
-          ? "dir"
-          : stat.isFile()
-            ? "file"
-            : "other";
-      const hash = stat.isFile()
-        ? createHash("sha256").update(readFileSync(path)).digest("hex")
-        : "";
-      rows.push(`${path.slice(root.length)} ${kind} ${stat.size} ${hash}`);
-      if (kind === "dir") walk(path);
-    }
-  };
-  walk(root);
-  return rows;
-}
-
 function member(value: unknown, key: string): JsonObject {
   const field: unknown = isObject(value) ? value[key] : undefined;
   return isObject(field) ? field : {};
@@ -2620,6 +2596,10 @@ async function upgradeMode(
     readFileSync(join(repo, "SoT", ".omp", "models.yml"), "utf8"),
   );
   check("upgrade-models", missingOverrides(sotModels, models));
+  const seedModels: unknown = parseYaml(
+    readFileSync(join(seedHome, ".omp", "agent", "models.yml"), "utf8"),
+  );
+  check("upgrade-kept", keptOverrides(seedModels, sotModels, models));
   const providers = member(models, "providers");
   for (const provider of Object.keys(providers)) {
     const overrides = member(member(providers, provider), "modelOverrides");

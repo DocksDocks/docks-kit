@@ -172,9 +172,19 @@ describe("omp YAML merge", () => {
       modelTags: { astra: { name: "GPT-6.3 Astra" } },
       retry: { fallbackChains: { fable: ["openai-codex/gpt-6.3-astra:xhigh"] } },
     });
-    const models = Result.getOrThrow(
-      mergeOmpModels(read(sotDir, "models.yml"), read(RELEASE_HOME, "models.yml")),
-    );
+    const releaseModels = read(RELEASE_HOME, "models.yml");
+    const models = Result.getOrThrow(mergeOmpModels(read(sotDir, "models.yml"), releaseModels));
+    const oldOverride = ["providers", "openai-codex", "modelOverrides", "gpt-6.2-astra"];
+    const at = (value: unknown): unknown =>
+      oldOverride.reduce<unknown>(
+        (node, key) =>
+          typeof node === "object" && node !== null
+            ? (node as Record<string, unknown>)[key]
+            : undefined,
+        value,
+      );
+    expect(at(parse(releaseModels))).toBeDefined();
+    expect(at(parse(models))).toEqual(at(parse(releaseModels)));
     expect(parse(models)).toHaveProperty(
       ["providers", "openai-codex", "modelOverrides", "gpt-6.3-astra", "thinking"],
       {

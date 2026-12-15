@@ -93,13 +93,13 @@ The index measures harnesses, not omp roles.
 
 ## Pin procedure
 
-The pin procedure runs the release binary, so first check its checksum with
-the chained command of the Pin bump section of `.agents/skills/verify/SKILL.md`.
-That command runs the binary only after the checksum of that exact asset
-matched.
-
-Then raise `cli/sdk-check` to the incoming release and run `bun run check:sdk`.
-Its catalog step finds the model and the effort of each non-web selector of
+The pin procedure is the Pin bump section of `.agents/skills/verify/SKILL.md`.
+Follow it in its order. Its chained command runs the release binary only after
+the attestation, the tag commit, and the checksum of that exact asset matched.
+Then `sdk-lock-verify.ts` verifies each changed `cli/sdk-check` lock entry
+against the upstream provenance. Copy only its verified `package.json` and
+`bun.lock` into `cli/sdk-check/`, and then run `bun run check:sdk`. Its
+catalog step finds the model and the effort of each non-web selector of
 `modelRoles` and `retry.fallbackChains` in the bundled catalog of that release.
 
 Then

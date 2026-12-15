@@ -14,6 +14,7 @@ import {
   type BunCall,
   type BunResult,
   allowListEnv,
+  bunRunner,
   companionPinMismatches,
   countResult,
   nativeAddon,
@@ -221,8 +222,22 @@ describe("check:sdk", () => {
     expect(existsSync(lock)).toBe(false);
   });
 
+  it("stops a Bun child that runs past its deadline", () => {
+    const started = Date.now();
+    const result = bunRunner(200).run({
+      args: ["-e", "for (;;) {}"],
+      cwd: tempDir("sdk-child-"),
+      env: { PATH: process.env["PATH"] ?? "" },
+    });
+    expect(Date.now() - started).toBeLessThan(4000);
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain("did not end within 0.2 s");
+  });
+
   it("reports a cleanup failure and still removes the temporary project", () => {
     const checkout = lockedCheckout();
+    const tools = '{"scratch_new":{}}';
+    writeFileSync(join(checkout, "cli", "sdk-check", "hygiene-tools.json"), tools);
     const linked = join(checkout, "cli", "sdk-check", "node_modules");
     let root = "";
     const results: Array<boolean> = [];
@@ -239,18 +254,23 @@ describe("check:sdk", () => {
           mkdirSync(linked);
           writeFileSync(join(linked, "kept"), "kept");
         }
-        return FAILED;
+        const script = call.args.at(-1) ?? "";
+        const name = script.endsWith("approval-check.ts") ? "approval" : "catalog";
+        const stdout = script.endsWith("tool-schemas.ts")
+          ? tools
+          : script.endsWith("-check.ts")
+            ? `${name}: 1 cases, 0 differences\n`
+            : "";
+        return { ok: true, stdout, output: stdout };
       },
       undefined,
       results,
     );
-    expect(
-      lines.some((line) =>
-        line.startsWith(
-          `[check:sdk] FAIL could not remove ${join("cli", "sdk-check", "node_modules")}: `,
-        ),
-      ),
-    ).toBe(true);
+    const failures = lines.filter((line) => line.includes(" FAIL "));
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatch(
+      `[check:sdk] FAIL could not remove ${join("cli", "sdk-check", "node_modules")}: `,
+    );
     expect(results).toEqual([false]);
     expect(existsSync(root)).toBe(false);
     expect(existsSync(join(checkout, RUN_LOCK))).toBe(false);

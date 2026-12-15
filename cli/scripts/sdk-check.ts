@@ -119,18 +119,31 @@ export interface BunRunner {
   readonly run: (call: BunCall) => BunResult;
 }
 
-const spawnBun: BunRunner = {
-  execPath: process.execPath,
-  run: ({ args, cwd, env }) => {
-    const { error, status, stdout, stderr } = spawnSync(process.execPath, [...args], {
-      cwd,
-      env,
-      encoding: "utf8",
-    });
-    if (error !== undefined) throw error;
-    return { ok: status === 0, stdout, output: `${stdout}\n${stderr}`.trim() };
-  },
-};
+export const CHILD_TIMEOUT_MS = 300_000;
+
+export function bunRunner(timeoutMs: number): BunRunner {
+  return {
+    execPath: process.execPath,
+    run: ({ args, cwd, env }) => {
+      const { error, status, stdout, stderr } = spawnSync(process.execPath, [...args], {
+        cwd,
+        env,
+        encoding: "utf8",
+        timeout: timeoutMs,
+        killSignal: "SIGKILL",
+      });
+      const output = `${stdout}\n${stderr}`.trim();
+      if (error !== undefined && "code" in error && error.code === "ETIMEDOUT") {
+        const limit = `bun ${args.join(" ")} did not end within ${timeoutMs / 1000} s`;
+        return { ok: false, stdout, output: `${limit}\n${output}`.trim() };
+      }
+      if (error !== undefined) throw error;
+      return { ok: status === 0, stdout, output };
+    },
+  };
+}
+
+const spawnBun = bunRunner(CHILD_TIMEOUT_MS);
 
 export const INSTALL_LINE = "locked install in a temporary project with an allow-list environment";
 

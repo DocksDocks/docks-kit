@@ -1,10 +1,15 @@
+import { chmodSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  homeSnapshot,
+  keptOverrides,
   missingOverrides,
   previewProblems,
   SYNC_FOOTER,
 } from "../../../.agents/skills/verify/scripts/smokeUpgrade.ts";
+import { tempDir } from "../lib/extensions/harness";
 
 const ladder = (efforts: ReadonlyArray<string>) => ({
   thinking: { mode: "effort", efforts, defaultLevel: "xhigh" },
@@ -26,6 +31,51 @@ describe("upgrade smoke", () => {
       `no [dry-run] line before "${SYNC_FOOTER}"`,
     ]);
     expect(previewProblems(["[dry-run] would write config.yml", "", SYNC_FOOTER])).toEqual([]);
+  });
+
+  it("refuses a dry-run preview without the footer or with a line outside the dry run", () => {
+    expect(previewProblems(["[dry-run] would write config.yml"])).toEqual([
+      `no "${SYNC_FOOTER}" line`,
+    ]);
+    expect(
+      previewProblems(["[dry-run] would write config.yml", "wrote models.yml", SYNC_FOOTER]),
+    ).toEqual(["a preview line without [dry-run]: wrote models.yml"]);
+  });
+
+  it.each([
+    {
+      label: "a file replaced with equal bytes",
+      change: (home: string) => {
+        writeFileSync(join(home, "next"), "same");
+        renameSync(join(home, "kept"), join(home, "old"));
+        renameSync(join(home, "next"), join(home, "kept"));
+        unlinkSync(join(home, "old"));
+      },
+    },
+    { label: "a changed mode", change: (home: string) => chmodSync(join(home, "kept"), 0o600) },
+    {
+      label: "a changed link target",
+      change: (home: string) => {
+        unlinkSync(join(home, "link"));
+        symlinkSync("else", join(home, "link"));
+      },
+    },
+  ])("sees $label in the home snapshot", ({ change }) => {
+    const home = tempDir("upgrade-home-");
+    writeFileSync(join(home, "kept"), "same");
+    chmodSync(join(home, "kept"), 0o644);
+    symlinkSync("kept", join(home, "link"));
+    const before = homeSnapshot(home);
+    change(home);
+    expect(homeSnapshot(home)).not.toEqual(before);
+  });
+
+  it("requires each seeded thinking override that the SoT does not define to stay after sync", () => {
+    const seed = models({ "gpt-6.2-astra": OLD, "gpt-6.3-astra": OLD });
+    expect(keptOverrides(seed, SOT, SOT)).toEqual([
+      "sync dropped or changed the deployed thinking override of openai-codex/gpt-6.2-astra",
+    ]);
+    expect(keptOverrides(seed, SOT, models({ "gpt-6.2-astra": OLD }))).toEqual([]);
   });
 
   it("requires each SoT thinking override in the deployed models.yml", () => {
