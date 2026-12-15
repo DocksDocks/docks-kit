@@ -9,7 +9,7 @@ import { Effect, Schema } from "effect";
 
 import { newId } from "../shared";
 import { type AskStore, type PendingAsks, makePendingAsks } from "./asks";
-import { type BodyRange, formatDelivery, formatReply } from "./format";
+import { type BodyRange, formatDelivery, formatReply, sentLine } from "./format";
 import {
   type AfterTransition,
   type BeforeTransition,
@@ -119,7 +119,7 @@ interface QueuedMessage {
   readonly triggerTurn: boolean;
   readonly sender: string;
   readonly sentAt: number;
-  /** The larger of the UTF-8 bytes of the text and of the body as JSON. */
+  /** The UTF-8 bytes of the text without the held time. */
   readonly bytes: number;
   readonly bodyBytes: number;
   readonly acceptedAt: number;
@@ -140,7 +140,7 @@ interface Watch {
   readonly record: MessageRecord;
   readonly sessionId: string;
   readonly startedAt: number;
-  readonly aside: boolean;
+  readonly handoffId: string | undefined;
   readonly ended: Promise<WatchEnd>;
   readonly end: (outcome: WatchEnd) => void;
 }
@@ -158,11 +158,18 @@ interface EntryCursor {
   offset: number;
 }
 
+interface WeakCursor {
+  readonly entries: WeakRef<ReadonlyArray<unknown>>;
+  offset: number;
+}
+
 /** Another list, or a shorter one, is read from its start. */
 const cursorFor = (last: EntryCursor | undefined, entries: ReadonlyArray<unknown>): EntryCursor =>
   last !== undefined && last.entries === entries && entries.length >= last.offset
     ? last
     : { entries, offset: 0 };
+
+const utf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
 
 /** A planned try of the queue: when it runs, and how to cancel it. */
 interface PlannedFlush {
@@ -247,6 +254,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   const pending = makePendingAsks(clock);
   const records = new Map<string, MessageRecord>();
   const watches = new Map<string, Watch>();
+  const asideWatches = new Map<string, Watch>();
   const drainWaiters = new Set<{ readonly settled: () => boolean; readonly done: () => void }>();
   const holds = new Map<Hold, CancelTimer>();
   let queue: Array<QueuedMessage> = [];
@@ -254,11 +262,11 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   const reservations = new Map<string, Reservation>();
   let reservedBytes = 0;
   /**
-   * A cursor exists only while a watch or a reservation does, so it keeps no
-   * list that omp replaced.
+   * The watch cursor exists only while a watch runs, and the reservation
+   * cursor holds its list weakly, so neither keeps a list that omp replaced.
    */
   let cursor: EntryCursor | undefined;
-  let reservationCursor: EntryCursor | undefined;
+  let reservationCursor: WeakCursor | undefined;
   let handlersRunning = 0;
   let registration: Target | undefined;
   let plannedFlush: PlannedFlush | undefined;
@@ -293,8 +301,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   };
 
   /** A failed read ends no reservation, and neither does an outcome of a watch (E3). */
-  const endReservation = (entry: unknown): void => {
-    const handoffId = talkHandoffId(entry);
+  const endReservation = (handoffId: string | undefined): void => {
     const reservation = handoffId === undefined ? undefined : reservations.get(handoffId);
     if (handoffId === undefined || reservation === undefined) return;
     reservations.delete(handoffId);
@@ -304,13 +311,21 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
 
   // ── Confirmation watch (E4) ──
 
+  /** An aside is confirmed by its handoff id, any other send by its message id. */
+  const watchesOf = (watch: Watch): Map<string, Watch> =>
+    watch.handoffId === undefined ? watches : asideWatches;
+  const isLive = (watch: Watch): boolean =>
+    watchesOf(watch).get(watch.handoffId ?? watch.record.messageId) === watch;
+  const allWatches = (): Array<Watch> => [...watches.values(), ...asideWatches.values()];
+  const watchCount = (): number => watches.size + asideWatches.size;
+
   const endWatch = (watch: Watch, outcome: WatchEnd): void => {
-    if (watches.get(watch.record.messageId) !== watch) return;
-    watches.delete(watch.record.messageId);
+    if (!isLive(watch)) return;
+    watchesOf(watch).delete(watch.handoffId ?? watch.record.messageId);
     settle(watch.record, outcome);
     watch.end(outcome);
     for (const waiter of Array.from(drainWaiters)) if (waiter.settled()) waiter.done();
-    if (watches.size > 0) return;
+    if (watchCount() > 0) return;
     cancelTick?.();
     cancelTick = undefined;
     cursor = undefined;
@@ -329,21 +344,27 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       const found = new Set<Watch>();
       for (let index = read.offset; index < entries.length; index += 1) {
         const entry = entries[index];
-        endReservation(entry);
-        const messageId = talkMessageId(entry);
-        const watch = messageId === undefined ? undefined : watches.get(messageId);
+        const handoffId = talkHandoffId(entry);
+        endReservation(handoffId);
+        const messageId = handoffId === undefined ? talkMessageId(entry) : undefined;
+        const watch =
+          handoffId === undefined
+            ? messageId === undefined
+              ? undefined
+              : watches.get(messageId)
+            : asideWatches.get(handoffId);
         if (watch !== undefined) found.add(watch);
       }
       read.offset = entries.length;
       const now = clock.elapsed();
-      for (const watch of Array.from(watches.values())) {
+      for (const watch of allWatches()) {
         if (sessionId !== watch.sessionId) endWatch(watch, "not-live");
         else if (found.has(watch)) endWatch(watch, "delivered");
         else if (now - watch.startedAt >= WATCH_LIMIT_MS) endWatch(watch, "unknown");
       }
     } catch {
       cursor = undefined;
-      for (const watch of Array.from(watches.values())) endWatch(watch, "unknown");
+      for (const watch of allWatches()) endWatch(watch, "unknown");
     }
   };
 
@@ -355,18 +376,16 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   const tick = (): void => {
     cancelTick = undefined;
     check();
-    if (watches.size === 0) return;
+    if (watchCount() === 0) return;
     const now = clock.elapsed();
-    const young = Array.from(watches.values()).some(
-      (watch) => now - watch.startedAt < ANSWER_WAIT_MS,
-    );
+    const young = allWatches().some((watch) => now - watch.startedAt < ANSWER_WAIT_MS);
     planTick(young ? WATCH_INTERVAL_MS : LATE_WATCH_INTERVAL_MS);
   };
 
   const checkMicrotasks = async (watch: Watch): Promise<void> => {
     for (let turn = 0; turn < MICROTASK_CHECKS; turn += 1) {
       await Promise.resolve();
-      if (watches.get(watch.record.messageId) !== watch) return;
+      if (!isLive(watch)) return;
       check();
     }
   };
@@ -395,15 +414,25 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     reservationCursor = undefined;
   };
 
+  const weakEndOfList = (): WeakCursor | undefined => {
+    const end = endOfList();
+    return end === undefined
+      ? undefined
+      : { entries: new WeakRef(end.entries), offset: end.offset };
+  };
+
   const readReservations = (): void => {
     if (reservations.size === 0) return;
     try {
       const entries = host.entries();
-      const read = cursorFor(reservationCursor, entries);
-      for (let index = read.offset; index < entries.length; index += 1)
-        endReservation(entries[index]);
-      read.offset = entries.length;
-      if (reservations.size > 0) reservationCursor = read;
+      const last = reservationCursor;
+      const same =
+        last !== undefined && last.entries.deref() === entries && entries.length >= last.offset;
+      for (let index = same ? last.offset : 0; index < entries.length; index += 1)
+        endReservation(talkHandoffId(entries[index]));
+      if (reservations.size === 0) return;
+      if (same) last.offset = entries.length;
+      else reservationCursor = { entries: new WeakRef(entries), offset: entries.length };
     } catch {
       reservationCursor = undefined;
     }
@@ -412,9 +441,9 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   /** Hands a message to omp and starts its watch. Call only in the tick of a passed guard. */
   const send = (message: Outgoing, target: Target, asideBytes?: number): Watch => {
     const { record } = message;
-    if (watches.size === 0) cursor = endOfList();
+    if (watchCount() === 0) cursor = endOfList();
     const handoff = asideBytes === undefined ? undefined : { id: newId(), bytes: asideBytes };
-    if (handoff !== undefined && reservations.size === 0) reservationCursor = endOfList();
+    if (handoff !== undefined && reservations.size === 0) reservationCursor = weakEndOfList();
     try {
       host.sendMessage(
         {
@@ -431,7 +460,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     } catch (error) {
       settle(record, "unknown");
       // A batch that never started keeps no list.
-      if (watches.size === 0) cursor = undefined;
+      if (watchCount() === 0) cursor = undefined;
       if (reservations.size === 0) reservationCursor = undefined;
       throw error;
     }
@@ -445,11 +474,11 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       record,
       sessionId: target.sessionId,
       startedAt: clock.elapsed(),
-      aside: handoff !== undefined,
+      handoffId: handoff?.id,
       ended: promise,
       end: resolve,
     };
-    watches.set(record.messageId, watch);
+    watchesOf(watch).set(handoff?.id ?? record.messageId, watch);
     void checkMicrotasks(watch);
     if (cancelTick === undefined || tickInterval !== WATCH_INTERVAL_MS) {
       cancelTick?.();
@@ -501,17 +530,16 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     if (working && !LONG_LIVED[host.mode()]) return;
     const index = working ? queue.findIndex((message) => message.triggerTurn) : 0;
     const next = queue[index];
-    // The held text is longer, so `next.bytes` is a lower bound of its size.
-    if (next === undefined || (working && !reservationFree(next.bytes))) return;
-    const formatted = next.format(Math.floor(clock.elapsed() - next.acceptedAt));
-    const asideBytes = working
-      ? Math.max(Buffer.byteLength(formatted.content, "utf8"), next.bodyBytes)
-      : undefined;
+    if (next === undefined) return;
+    const heldMs = Math.floor(clock.elapsed() - next.acceptedAt);
+    const heldLineBytes =
+      utf8Bytes(sentLine(next.sentAt, heldMs)) - utf8Bytes(sentLine(next.sentAt));
+    const asideBytes = working ? Math.max(next.bytes + heldLineBytes, next.bodyBytes) : undefined;
     if (asideBytes !== undefined && !reservationFree(asideBytes)) return;
     queue.splice(index, 1);
     queuedBytes -= next.bytes;
     send(
-      { record: next.record, triggerTurn: next.triggerTurn, ...formatted },
+      { record: next.record, triggerTurn: next.triggerTurn, ...next.format(heldMs) },
       registration,
       asideBytes,
     );
@@ -528,7 +556,6 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     readReservations();
     const { messageId } = incoming.body;
     if (
-      watches.has(messageId) ||
       queue.some((message) => message.record.messageId === messageId) ||
       Array.from(reservations.values()).some((reservation) => reservation.messageId === messageId)
     )
@@ -552,19 +579,17 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     const admission = admit(target, incoming);
     if (admission === "not-live" || admission === "busy") return admission;
     const formatted = incoming.format(undefined);
-    let bodyBytes = 0;
-    const size = (): number => {
-      bodyBytes = Buffer.byteLength(JSON.stringify(incoming.body), "utf8");
-      return Math.max(Buffer.byteLength(formatted.content, "utf8"), bodyBytes);
-    };
-    let bytes = admission === "aside" ? size() : 0;
-    const route = admission === "aside" && !reservationFree(bytes) ? "queued" : admission;
+    let textBytes: number | undefined;
+    let bodyBytes: number | undefined;
+    const measureText = (): number => (textBytes ??= utf8Bytes(formatted.content));
+    const measureBody = (): number => (bodyBytes ??= utf8Bytes(JSON.stringify(incoming.body)));
+    const asideBytes = admission === "aside" ? Math.max(measureText(), measureBody()) : undefined;
+    const route = asideBytes !== undefined && !reservationFree(asideBytes) ? "queued" : admission;
     // A full queue refuses before a record or a pending ask exists (E5), and
     // measures no text that its count refuses.
     if (route === "queued") {
       if (queue.length >= MAX_QUEUED_MESSAGES) return "busy";
-      if (admission === "queued") bytes = size();
-      if (queuedBytes + bytes > MAX_QUEUED_BYTES) return "busy";
+      if (queuedBytes + measureText() > MAX_QUEUED_BYTES) return "busy";
     }
     const { body } = incoming;
     const record: MessageRecord = {
@@ -583,11 +608,11 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
         triggerTurn: incoming.triggerTurn,
         sender: body.from.name,
         sentAt: body.sentAt,
-        bytes,
-        bodyBytes,
+        bytes: measureText(),
+        bodyBytes: incoming.triggerTurn ? measureBody() : 0,
         acceptedAt: clock.elapsed(),
       });
-      queuedBytes += bytes;
+      queuedBytes += measureText();
       // A closed gate plans the next try when it opens.
       if (gateOpen()) scheduleFlush(QUEUE_RETRY_MS);
       return "queued";
@@ -596,7 +621,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       send(
         { record, triggerTurn: incoming.triggerTurn, ...formatted },
         target,
-        route === "aside" ? bytes : undefined,
+        route === "aside" ? asideBytes : undefined,
       ),
     );
   };
@@ -630,8 +655,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   const sendsSettled = ({ kind, reason }: BeforeTransition): Promise<void> => {
     const every =
       kind === "branch" || (kind === "switch" && reason !== "new" && reason !== "resume");
-    const settled = (): boolean =>
-      every ? watches.size === 0 : Array.from(watches.values()).every((watch) => watch.aside);
+    const settled = (): boolean => (every ? watchCount() : watches.size) === 0;
     if (settled()) return Promise.resolve();
     const { promise, resolve } = Promise.withResolvers<void>();
     let cancel: CancelTimer = () => {};

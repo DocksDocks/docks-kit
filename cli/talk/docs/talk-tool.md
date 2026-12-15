@@ -92,9 +92,10 @@ state of the body (`RequestTrace`) decides it:
   the hook that the `/talk` views use too. When the write was allowed before
   the end, the text gives the cancel step; else it says that nothing was sent.
 - A `busy` or `not-live` refusal says that nothing was delivered: the receiver
-  keeps no record of it. So `cancel` answers `not-found`, or, after a `busy`
-  for a message id that the receiver still holds, the state of the held
-  message.
+  keeps no record of it. So `cancel` answers `not-found`. After a `busy` for
+  a message id that the receiver still holds, `cancel` answers the state of
+  the held message for the sender and the registration of that message, and
+  `not-found` for another sender.
 
 A failed call throws, so omp shows a tool error. omp keeps only the text of a
 thrown error. A failed `handover` returns a result with `isError: true`
@@ -177,10 +178,10 @@ does one of these:
 
 To a busy session that stays open (`tui` or `rpc`), the message goes out as
 an omp aside (`deliverAs: "aside"`), when the
-[queue and busy rules](#queue-and-busy-rules) allow the handoff. omp gives
-the aside to the model at a step boundary of the running turn, normally the
-next one. It interrupts no tool call in flight, except that it ends a
-running `wait`. `talk` cannot withdraw it after the handoff.
+[queue and busy rules](#queue-and-busy-rules) allow the handoff. omp
+usually gives the aside to the model at a step boundary of the running turn,
+normally the next one. It interrupts no tool call in flight, except that it
+ends a running `wait`. `talk` cannot withdraw it after the handoff.
 
 With `noWake`, the message goes out with `triggerTurn: false`, and only to a
 session that is not busy.
@@ -188,15 +189,16 @@ session that is not busy.
 ### Confirmation
 
 After the send, the binding watches the entries of the session for the
-message id. It reads omp's live list `getEntriesView()` where omp has it,
-and each read inspects only the new entries. So a long watch does not copy or
-scan the whole transcript at each check. The `getEntries()` fallback gives a
-new array on each read, so there each read scans the whole transcript. The
-watch reads the session each `WATCH_INTERVAL_MS` (10 ms) while a watch is
-younger than `ANSWER_WAIT_MS` (1 s), and each `LATE_WATCH_INTERVAL_MS`
-(250 ms) after that. A new send returns to the short interval. A watch that
-sees neither the entry nor a session id change ends `unknown` after
-`WATCH_LIMIT_MS`.
+message id of a send, or for the handoff id of an aside, so an older entry
+with the same message id confirms no aside. It reads omp's live list
+`getEntriesView()` where omp has it, and each read inspects only the new
+entries. So a long watch does not copy or scan the whole transcript at each
+check. The `getEntries()` fallback gives a new array on each read, so there
+each read scans the whole transcript. The watch reads the session each
+`WATCH_INTERVAL_MS` (10 ms) while a watch is younger than `ANSWER_WAIT_MS`
+(1 s), and each `LATE_WATCH_INTERVAL_MS` (250 ms) after that. A new send
+returns to the short interval. A watch that sees neither the entry nor a
+session id change ends `unknown` after `WATCH_LIMIT_MS`.
 
 The request answers `delivered` or `not-live` when the watch ends so within
 `ANSWER_WAIT_MS`, else `submitted`. No deadline proves an outcome: omp can
@@ -212,14 +214,14 @@ care:
 
 - `queued`: `talk` holds the message outside the transcript, and `cancel`
   can withdraw it. The text `Queued:` names the causes: the target changes
-  its session, the message has `noWake: true` and the target is busy, omp
-  already holds as many talk messages for the target as `talk` allows, or an
-  earlier message waits.
+  its session, the message has `noWake: true` and the target is busy, `talk`
+  handed as many messages for the target to omp as it allows and the session
+  does not show them yet, or an earlier message waits.
 - `submitted`: `talk` handed the message to omp. The text `Submitted:` says
-  that this confirms the handoff, not the delivery, and is no proof that omp
-  still holds the message. It also says that omp gives a message to a
-  session that works at a step boundary of its turn, normally the next one,
-  and that `talk` can no longer withdraw it.
+  that this confirms the handoff, not the delivery: omp normally gives a
+  message to a session that works at a step boundary of its turn, but it can
+  fold the message into the context or drop it when the session changes. It
+  also says that `talk` can no longer withdraw it.
 
 The text `Busy:` names the causes of a `busy` refusal: the session runs one
 task and exits, the queue that `talk` holds for it is full, or it still
@@ -253,9 +255,9 @@ the summary or the note either.
 
 A session is busy while a turn runs or while omp holds messages that wait.
 
-- A message id that `talk` still holds, in its queue, as a reservation, or
-  in a watch that still runs, answers `busy` in every mode, also behind a
-  closed gate. The held message stays as it is.
+- A message id that `talk` still holds, in its queue or as a reservation,
+  answers `busy` in every mode, also behind a closed gate. The held message
+  stays as it is.
 - A closed gate queues the message in every mode.
 - A busy session that stays open (`ctx.mode` is `tui` or `rpc`) gets a
   message that asks for a turn as an aside, when no queued message that asks
@@ -269,22 +271,21 @@ A session is busy while a turn runs or while omp holds messages that wait.
 - The queue of a registration has a count cap and a byte cap
   (`cli/talk/tool/delivery.ts`). So a peer cannot make the receiving process
   hold unbounded text while the session cannot take messages. A full queue
-  answers `busy`. A message counts as the larger of the UTF-8 bytes of its
-  text and the UTF-8 bytes of its body as JSON.
+  answers `busy`. A queued message counts the UTF-8 bytes of its text.
 
-Each aside takes a reservation of one message and its bytes, counted as in
-the queue from the text that goes to omp, with its held time. It is under a
-handoff id that the receiver makes and writes into the details. The
-reservations have the limits of the queue: at most `MAX_QUEUED_MESSAGES`
-(64) messages and `MAX_QUEUED_BYTES` (4 MiB). A reservation ends only when
-`talk` reads an entry with its handoff id in the session of the binding,
-under any session id, or at a new session (`/new`) whose after-event ends
-its hold. `talk` reads the new entries for its reservations when it admits a
-message, at each try of the queue, in `talk status`, in each read of a
-watch, and in each before-handler of a transition. No watch outcome, no
-time limit, no value of a sender, and no other session change ends it. It
-outlasts its registration, and it can outlast its message (see
-[Known limits](#known-limits)).
+Each aside takes a reservation of one message and its bytes: the larger of
+the UTF-8 bytes of the text that goes to omp, with its held time, and the
+UTF-8 bytes of its body as JSON. It is under a handoff id that the receiver
+makes and writes into the details. The reservations have the limits of the
+queue: at most `MAX_QUEUED_MESSAGES` (64) messages and `MAX_QUEUED_BYTES`
+(4 MiB). A reservation ends only when `talk` reads an entry with its handoff
+id in the session of the binding, under any session id, or at a new session
+(`/new`) whose after-event ends its hold. `talk` reads the new entries for
+its reservations when it admits a message, at each try of the queue, in
+`talk status`, in each read of a watch, and in each before-handler of a
+transition. No watch outcome, no time limit, no value of a sender, and no
+other session change ends it. It outlasts its registration, and it can
+outlast its message (see [Known limits](#known-limits)).
 
 Each try of the queue sends one message. To a session that is not busy, it
 sends the first message. To a busy session that stays open, it sends the
@@ -467,5 +468,5 @@ Other limits:
   not the delivery.
 - A reservation whose message omp dropped stays until a new session that
   ends its hold, or until the omp process ends. When such reservations fill
-  the limits, later messages that ask for a turn wait in the queue until the
-  session is not busy.
+  the limits, later messages that ask for a turn wait in the queue until a
+  reservation ends or the session is not busy.

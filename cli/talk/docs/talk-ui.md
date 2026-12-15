@@ -230,8 +230,9 @@ the cut.
 
 After the confirm code, the flow sends the reviewed text to the exact pair
 as a `deliver` request with `kind: "handover"` and a wake. The wake is a
-request, not a promise: a busy interactive receiver gives the message to its
-running turn at a step boundary, or queues it under the rules of
+request, not a promise: for a busy interactive receiver, talk hands the
+message to omp, which usually gives it to the running turn at a step
+boundary, or talk queues it under the rules of
 `cli/talk/docs/talk-tool.md`, "Queue and busy rules". `kind` is a field of
 the deliver body and of `details`, not a tool field. An ask is never a
 handover.

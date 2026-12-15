@@ -87,7 +87,7 @@ import {
 } from "./processSweep.ts";
 import { FOLDER_CHECK_MS, folderProblem, pathState, sameFolder } from "./smokeFolders.ts";
 import { HANDOVER_NEEDS_TUI, OMP_VERSION_NEEDED } from "../../../../cli/talk/extension.ts";
-import { sentLine, TRUST_LINE } from "../../../../cli/talk/tool/format.ts";
+import { TRUST_LINE } from "../../../../cli/talk/tool/format.ts";
 import { TALK_MESSAGE_TYPE } from "../../../../cli/talk/tool/host.ts";
 import { isMessageId } from "../../../../cli/talk/tool/protocol.ts";
 import { SHORT_SESSION_ID_LENGTH } from "../../../../cli/talk/tool/targets.ts";
@@ -3784,13 +3784,10 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
       failStep(`the working peer does not hold the message ${working.messageId}`);
     const workingDetails = workingEntry["details"];
     const sentAt = isObject(workingDetails) ? workingDetails["sentAt"] : undefined;
-    const heldMs = isObject(workingDetails) ? workingDetails["heldMs"] : undefined;
     const workingContent = text(workingEntry["content"]) ?? "";
     if (
       typeof sentAt !== "number" ||
-      !workingContent.includes(
-        `\n${sentLine(sentAt, typeof heldMs === "number" ? heldMs : undefined)}\n`,
-      )
+      !workingContent.includes(`\nSent ${new Date(sentAt).toISOString()}.`)
     )
       failStep(
         `the entry of message ${working.messageId} holds no Sent line of its sentAt: ${short(workingContent)}`,

@@ -678,9 +678,9 @@ const afterDispatch = <A>(
 export const OUTCOME_TEXT: Record<DeliverResult["outcome"] | "not-found", string> = {
   delivered: "Delivered: the message is in the session.",
   queued:
-    "Queued: talk holds the message and sends it when it can. The cause is one of these: the target changes its session, the message has noWake: true and the target is busy, omp already holds as many talk messages for the target as talk allows, or an earlier message waits. cancel can withdraw it.",
+    "Queued: talk holds the message and sends it when it can. The cause is one of these: the target changes its session, the message has noWake: true and the target is busy, talk handed as many messages for the target to omp as it allows and the session does not show them yet, or an earlier message waits. cancel can withdraw it.",
   submitted:
-    "Submitted: talk handed the message to omp, and its append is not confirmed. This confirms the handoff, not the delivery, and does not prove that omp still holds the message. omp gives a message to a session that works at a step boundary of its turn, normally the next one. talk can no longer withdraw it.",
+    "Submitted: talk handed the message to omp, and its append is not confirmed. This confirms the handoff, not the delivery: omp usually gives a message to a session that works at a step boundary of its turn, but it can fold the message into the context or drop it when the session changes. talk can no longer withdraw it.",
   busy: "Busy: the session takes no message now: it runs one task and exits, the queue that talk holds for it is full, or it still holds a message with this id. Nothing was delivered.",
   "not-live": "Not live: the session ended or moved. Nothing was delivered.",
   "no-reply-route":
@@ -1100,9 +1100,10 @@ const runStatus = Effect.fnUntraced(function* (context: ToolContext) {
   const asks = self.pending.list(askReceiver(self));
   const pending =
     asks.length === 0 ? "Pending asks: none" : `Pending asks (${asks.length}):\n${askRows(asks)}`;
+  const rows = self.queued;
   const queued = [
-    `Queued messages: ${self.queued.length}`,
-    ...self.queued.map(
+    `Queued messages: ${rows.length}`,
+    ...rows.map(
       (row) =>
         `- from ${literal(row.sender)}, sent ${DateTime.formatIso(DateTime.makeUnsafe(row.sentAt))}, held for ${formatDuration(row.heldMs)}`,
     ),

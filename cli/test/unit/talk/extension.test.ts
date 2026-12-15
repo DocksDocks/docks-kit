@@ -1813,6 +1813,58 @@ describe("talk tool (E10)", () => {
     );
   });
 
+  it("shows a row for each of two queued messages with its own sender, send time, and held time in status", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 9, 0, 0));
+    const bind = factory();
+    const target = await start(bind, "s-target", (fake) => {
+      fake.idle = false;
+    });
+    const first = await start(bind, "s-first", (fake) => {
+      fake.name = "first";
+    });
+    const second = await start(bind, "s-second", (fake) => {
+      fake.name = "second";
+    });
+    const quiet = { action: "send", to: "s-target", message: "later", noWake: true };
+    expect((await first.tool(quiet)).text).toContain("Queued:");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await second.tool(quiet)).text).toContain("Queued:");
+    await vi.advanceTimersByTimeAsync(90_000);
+    const status = await target.tool({ action: "status" });
+    expect(status.text).toContain(
+      [
+        "Queued messages: 2",
+        "- from `first`, sent 2026-12-14T09:00:00.000Z, held for 2 min",
+        "- from `second`, sent 2026-12-14T09:00:30.000Z, held for 1 min",
+        "Handed to omp and not yet seen in the session: 0",
+      ].join("\n"),
+    );
+  });
+
+  it("shows in status a message that joins the queue while the status probes run", async () => {
+    const bind = factory();
+    const target = await start(bind, "s-target", (fake) => {
+      fake.idle = false;
+    });
+    const sender = await start(bind, "s-sender");
+    const gate = Promise.withResolvers<void>();
+    network.probeGate = gate.promise;
+    const status = target.tool({ action: "status" });
+    await settle();
+    const send = await sender.tool({
+      action: "send",
+      to: "s-target",
+      message: "later",
+      noWake: true,
+    });
+    expect(send.text).toContain("Queued:");
+    gate.resolve();
+    expect((await status).text).toContain("Queued messages: 1\n- from ");
+  });
+
   it("gives the aside delivery of a working session to pi.sendMessage", async () => {
     const bind = factory();
     const target = await start(bind, "s-target", (fake) => {
@@ -3453,7 +3505,7 @@ describe("handover action of the talk tool (#260)", () => {
     const messageId = sentId(betaId);
     expect(result).toEqual({
       ok: true,
-      text: `Handover: Queued: talk holds the message and sends it when it can. The cause is one of these: the target changes its session, the message has noWake: true and the target is busy, omp already holds as many talk messages for the target as talk allows, or an earlier message waits. cancel can withdraw it.\n${idLines(messageId, betaId)}`,
+      text: `Handover: Queued: talk holds the message and sends it when it can. The cause is one of these: the target changes its session, the message has noWake: true and the target is busy, talk handed as many messages for the target to omp as it allows and the session does not show them yet, or an earlier message waits. cancel can withdraw it.\n${idLines(messageId, betaId)}`,
       details: { action: "handover", messageId, instanceId: betaId, outcome: "queued" },
     });
     holdsNoSummary(result);

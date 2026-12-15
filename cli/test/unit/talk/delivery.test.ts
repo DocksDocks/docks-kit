@@ -301,8 +301,32 @@ describe("confirmation and wake (E4)", () => {
     expect(state.value?.outcome).toBe("submitted");
     expect(cancelOf(delivery, body.messageId)).toBe("submitted");
     fake.releaseHeld();
-    await vi.advanceTimersByTimeAsync(LATE_WATCH_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(LATE_WATCH_INTERVAL_MS - 1);
+    expect(cancelOf(delivery, body.messageId)).toBe("submitted");
+    await vi.advanceTimersByTimeAsync(1);
     expect(cancelOf(delivery, body.messageId)).toBe("delivered");
+  });
+
+  it("polls each 10 ms again when a new send starts during the late watch interval", async () => {
+    const { fake, delivery } = setup();
+    fake.holdAppends = true;
+    const late = sendBody();
+    void delivery.deliver(REG_A, late);
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
+    const fresh = sendBody();
+    void delivery.deliver(REG_A, fresh);
+    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS / 2);
+    fake.releaseHeld();
+    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS / 2 - 1);
+    expect([cancelOf(delivery, late.messageId), cancelOf(delivery, fresh.messageId)]).toEqual([
+      "submitted",
+      "submitted",
+    ]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([cancelOf(delivery, late.messageId), cancelOf(delivery, fresh.messageId)]).toEqual([
+      "delivered",
+      "delivered",
+    ]);
   });
 
   it("ends a send whose entry never appears as unknown after 10 minutes", async () => {
@@ -357,7 +381,9 @@ describe("confirmation and wake (E4)", () => {
     expect(state.value?.outcome).toBe("submitted");
     expect(counter.reads).toBe(0);
     fake.releaseHeld();
-    await vi.advanceTimersByTimeAsync(LATE_WATCH_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(LATE_WATCH_INTERVAL_MS - 1);
+    expect(cancelOf(delivery, body.messageId)).toBe("submitted");
+    await vi.advanceTimersByTimeAsync(1);
     expect(cancelOf(delivery, body.messageId)).toBe("delivered");
     expect(counter.reads).toBe(1);
   });
@@ -990,7 +1016,7 @@ describe("results, queue, and busy rules (E5)", () => {
     expect(tooLarge._tag).toBe("TalkMessageTooLarge");
     const nearLargest = (): DeliverBody =>
       sendBody({ noWake: true, text: "x".repeat(MAX_MESSAGE_BYTES - overhead - 64) });
-    const contentBytes = measuredBytes(nearLargest());
+    const contentBytes = Buffer.byteLength(formatDelivery(nearLargest()).content, "utf8");
     const fit = Math.floor(MAX_QUEUED_BYTES / contentBytes);
     // The byte limit, not the count limit, refuses the next one.
     expect(fit).toBeLessThan(MAX_QUEUED_MESSAGES);
@@ -1006,7 +1032,9 @@ describe("results, queue, and busy rules (E5)", () => {
     expect(cancelOf(delivery, refused.messageId)).toBe("not-found");
     // A small message still fits in the rest.
     const small = sendBody({ noWake: true });
-    expect(measuredBytes(small)).toBeLessThanOrEqual(MAX_QUEUED_BYTES - fit * contentBytes);
+    expect(Buffer.byteLength(formatDelivery(small).content, "utf8")).toBeLessThanOrEqual(
+      MAX_QUEUED_BYTES - fit * contentBytes,
+    );
     expect((await delivery.deliver(REG_A, small)).outcome).toBe("queued");
     // A cancelled message frees its bytes.
     expect(cancelOf(delivery, queued[0]?.messageId ?? "")).toBe("cancelled");
@@ -1437,8 +1465,10 @@ describe("delivery to a working session (#571)", () => {
       display: true,
       details: { messageId: first.messageId },
     });
-    await vi.advanceTimersByTimeAsync(WATCH_LIMIT_MS + 1_000);
-    expect(cancelOf(delivery, first.messageId)).toBe("delivered");
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
+    expect(cancelOf(delivery, first.messageId)).toBe("submitted");
+    await vi.advanceTimersByTimeAsync(WATCH_LIMIT_MS);
+    expect(cancelOf(delivery, first.messageId)).toBe("unknown");
     expect(cancelOf(delivery, second.messageId)).toBe("unknown");
     expect(delivery.reservationCount).toBe(2);
     await delivery.beforeTransition({ kind: "switch", reason: "fork" });
@@ -1548,15 +1578,11 @@ describe("delivery to a working session (#571)", () => {
     ]);
   });
 
-  it("reserves the bytes of the held text of a queued message, so it waits while only the bytes of its text without the held time are free", async () => {
-    const { fake, delivery } = setup();
-    fake.idle = false;
-    fake.refuseTurns = true;
-    const target = askBody({ text: "x" });
-    expect(Buffer.byteLength(formatDelivery(target).content, "utf8")).toBeGreaterThan(
-      Buffer.byteLength(JSON.stringify(target), "utf8"),
-    );
-    const free = measuredBytes(target);
+  const fillReservations = async (
+    fake: FakeSession,
+    delivery: TalkDelivery,
+    free: number,
+  ): Promise<void> => {
     const fillers = 9;
     const share = Math.floor((MAX_QUEUED_BYTES - free) / fillers);
     const empty = measuredBytes(askBody({ text: "" }));
@@ -1573,6 +1599,17 @@ describe("delivery to a working session (#571)", () => {
     for (const body of bodies) void delivery.deliver(REG_A, body);
     await flushMicrotasks();
     expect(fake.sent.map((sent) => sent.options)).toEqual(bodies.map(() => ASIDE));
+  };
+
+  it("reserves the bytes of the held text of a queued message, so it waits while only the bytes of its text without the held time are free", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    fake.refuseTurns = true;
+    const target = askBody({ text: "x" });
+    expect(Buffer.byteLength(formatDelivery(target).content, "utf8")).toBeGreaterThan(
+      Buffer.byteLength(JSON.stringify(target), "utf8"),
+    );
+    await fillReservations(fake, delivery, measuredBytes(target));
     await delivery.beforeTransition({ kind: "tree" });
     expect((await delivery.deliver(REG_A, target)).outcome).toBe("queued");
     await vi.advanceTimersByTimeAsync(2_000);
@@ -1584,6 +1621,44 @@ describe("delivery to a working session (#571)", () => {
     await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 2);
     expect(fake.sentIds().at(-1)).toBe(target.messageId);
     expect(fake.sent.at(-1)?.options).toEqual(ASIDE);
+  });
+
+  it("formats a queued message once when its held text fits, and not at each try before that", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    fake.refuseTurns = true;
+    let reads = 0;
+    const target = askBody({
+      text: "x",
+      attachments: [
+        {
+          type: "context",
+          name: "notes",
+          get content(): string {
+            reads += 1;
+            return "c";
+          },
+        },
+      ],
+    });
+    const readsBefore = reads;
+    const free = measuredBytes(target);
+    const perFormat = reads - readsBefore - 1;
+    expect(perFormat).toBeGreaterThan(0);
+    expect(Buffer.byteLength(formatDelivery(target).content, "utf8")).toBe(free);
+    await fillReservations(fake, delivery, free);
+    await delivery.beforeTransition({ kind: "tree" });
+    expect((await delivery.deliver(REG_A, target)).outcome).toBe("queued");
+    await vi.advanceTimersByTimeAsync(2_000);
+    const queuedReads = reads;
+    delivery.afterTransition({ kind: "tree" });
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 5);
+    expect(fake.sentIds()).not.toContain(target.messageId);
+    expect(reads - queuedReads).toBe(0);
+    landSent(fake, 0);
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 2);
+    expect(fake.sentIds().at(-1)).toBe(target.messageId);
+    expect(reads - queuedReads).toBe(perFormat);
   });
 
   const FROM = { name: "alice", cwd: "/work/alice", sessionId: SENDER };
@@ -1598,32 +1673,18 @@ describe("delivery to a working session (#571)", () => {
     });
   };
 
-  it("counts the raw bytes of a body whose sender name the text collapses, so a busy session queues no more than 4 MiB of them", async () => {
+  it("counts the raw bytes of a body whose sender name the text collapses, so omp gets no more than 4 MiB of asides and the next one joins the queue", async () => {
     const { fake, delivery } = setup();
     fake.idle = false;
-    const first = controlNamed({ noWake: true });
+    fake.refuseTurns = true;
+    const first = controlNamed();
     expect(messageBytes(await Effect.runPromise(encodeDeliverBody(first)))).toBeLessThanOrEqual(
       MAX_MESSAGE_BYTES,
     );
     expect(Buffer.byteLength(formatDelivery(first).content, "utf8")).toBeLessThan(1_024);
     const fit = Math.floor(MAX_QUEUED_BYTES / measuredBytes(first));
     expect(fit).toBeLessThan(MAX_QUEUED_MESSAGES);
-    expect((await delivery.deliver(REG_A, first)).outcome).toBe("queued");
-    for (let count = 1; count < fit; count += 1)
-      expect((await delivery.deliver(REG_A, controlNamed({ noWake: true }))).outcome).toBe(
-        "queued",
-      );
-    expect((await delivery.deliver(REG_A, controlNamed({ noWake: true }))).outcome).toBe("busy");
-    expect(delivery.queued).toHaveLength(fit);
-  });
-
-  it("counts the raw bytes of a body whose sender name the text collapses, so omp gets no more than 4 MiB of asides and the next one joins the queue", async () => {
-    const { fake, delivery } = setup();
-    fake.idle = false;
-    fake.refuseTurns = true;
-    const fit = Math.floor(MAX_QUEUED_BYTES / measuredBytes(controlNamed()));
-    expect(fit).toBeLessThan(MAX_QUEUED_MESSAGES);
-    const bodies = Array.from({ length: fit }, () => controlNamed());
+    const bodies = [first, ...Array.from({ length: fit - 1 }, () => controlNamed())];
     const answers = bodies.map((body) => delivery.deliver(REG_A, body));
     await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
     expect((await Promise.all(answers)).map((answer) => answer.outcome)).toEqual(
@@ -1636,22 +1697,59 @@ describe("delivery to a working session (#571)", () => {
     expect(delivery.reservationCount).toBe(fit);
   });
 
-  it("refuses a message id while the watch of an earlier message with that id runs, also after its reservation ended", async () => {
+  it("admits a second message with the id of an aside whose reservation ended, and confirms each aside only by its own entry", async () => {
     const { fake, delivery } = setup();
     fake.idle = false;
     fake.refuseTurns = true;
     const first = sendBody();
-    void delivery.deliver(REG_A, first);
+    const firstState = peek(delivery.deliver(REG_A, first));
     await flushMicrotasks();
     landSent(fake, 0);
     expect(delivery.reservationCount).toBe(0);
-    expect(cancelOf(delivery, first.messageId)).toBe("submitted");
     const second = sendBody({ messageId: first.messageId, text: "another text" });
-    expect((await delivery.deliver(REG_A, second)).outcome).toBe("busy");
-    expect(fake.sent).toHaveLength(1);
-    expect(cancelOf(delivery, first.messageId)).toBe("submitted");
-    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS);
-    expect(cancelOf(delivery, first.messageId)).toBe("delivered");
+    const secondState = peek(delivery.deliver(REG_A, second));
+    await flushMicrotasks();
+    expect(fake.sent.map((sent) => sent.options)).toEqual([ASIDE, ASIDE]);
+    expect(firstState.value?.outcome).toBe("delivered");
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
+    expect(secondState.value?.outcome).toBe("submitted");
+    expect(delivery.reservationCount).toBe(1);
+    landSent(fake, 1);
+    await vi.advanceTimersByTimeAsync(LATE_WATCH_INTERVAL_MS);
+    expect(cancelOf(delivery, second.messageId)).toBe("delivered");
+  });
+
+  it("gives a free reservation to the older queued message that asks for a turn, and queues a later one that arrives before the try", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    fake.refuseTurns = true;
+    for (let count = 0; count < MAX_QUEUED_MESSAGES; count += 1)
+      void delivery.deliver(REG_A, sendBody());
+    await flushMicrotasks();
+    const older = sendBody();
+    expect((await delivery.deliver(REG_A, older)).outcome).toBe("queued");
+    landSent(fake, 0);
+    const later = sendBody();
+    const laterState = peek(delivery.deliver(REG_A, later));
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 2);
+    expect(laterState.value?.outcome).toBe("queued");
+    expect(fake.sentIds().slice(MAX_QUEUED_MESSAGES)).toEqual([older.messageId]);
+    expect(delivery.queued).toHaveLength(1);
+  });
+
+  it("sends a queued reply with its held time in the text and in the details", async () => {
+    const { fake, delivery } = setup();
+    await delivery.beforeTransition({ kind: "tree" });
+    const body = replyBody();
+    expect((await delivery.receiveReply(REG_A, body)).outcome).toBe("queued");
+    await vi.advanceTimersByTimeAsync(3_000);
+    delivery.afterTransition({ kind: "tree" });
+    await freshTask();
+    const heldMs = fake.sent[0]?.message.details.heldMs ?? -1;
+    expect(heldMs).toBeGreaterThanOrEqual(3_000);
+    expect(heldMs).toBeLessThan(4_000);
+    expect(fake.sent[0]?.message.content).toBe(formatReply(body, heldMs).content);
+    expect(fake.sent[0]?.message.content).toContain("talk held this message for 3 s");
   });
 
   it("ends the reservation of an aside whose entry the watch or a before-handler read before the session id changed, and keeps one whose entry is not in the session", async () => {
