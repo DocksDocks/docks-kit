@@ -290,17 +290,28 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
     return waiter;
   };
 
+  const askWithoutWait = async (request: AskRequest, route: AskRoute): Promise<AskOutcome> => {
+    let refusedWrite = false;
+    const mayWriteBody = (): boolean => {
+      refusedWrite = request.signal?.aborted === true;
+      return !refusedWrite;
+    };
+    const result = await request.deliver(route, mayWriteBody).catch((error: unknown) => {
+      if (refusedWrite) return undefined;
+      throw error;
+    });
+    if (refusedWrite || result === undefined) return { _tag: "AbortedBeforeSend" };
+    return acceptsDelivery(result.outcome)
+      ? { _tag: "Asked", result }
+      : { _tag: "Refused", result };
+  };
+
   const ask = async (request: AskRequest): Promise<AskOutcome> => {
     const route = replyAddress(request.agent);
     if (route === undefined) return { _tag: "NoReplyAddress" };
     if (request.wait && waitingAgents.has(request.agent.id)) return { _tag: "WaiterBusy" };
     if (request.signal?.aborted === true) return { _tag: "AbortedBeforeSend" };
-    if (!request.wait) {
-      const result = await request.deliver(route, () => true);
-      return acceptsDelivery(result.outcome)
-        ? { _tag: "Asked", result }
-        : { _tag: "Refused", result };
-    }
+    if (!request.wait) return askWithoutWait(request, route);
     const waiter = begin(request);
     let sent = false;
     const mayWriteBody = (): boolean => {

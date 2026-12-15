@@ -373,8 +373,10 @@ address exists, the ask fails at once and sends nothing. So a reply never
 goes to an unrelated session of the process. A session has at most one
 waiting ask. An ask that does not wait has no waiter, no timer, and no probe,
 so it does not count against that limit, and the asker keeps no record of
-it: the model matches the reply by the ask id. An ask needs a turn of the
-target for its reply, so it takes no `noWake: true`.
+it: the model matches the reply by the ask id. Its body guard refuses the
+write once the tool signal aborted, so an abort before the body write ends
+the call with nothing sent, and an abort after the write changes nothing. An
+ask needs a turn of the target for its reply, so it takes no `noWake: true`.
 
 The receiver gives each accepted ask a new random reply key and keeps the
 ask as pending under it. The reply hint of its text and `details.askId`

@@ -1640,6 +1640,27 @@ describe("talk tool (E10)", () => {
     },
   );
 
+  it("writes no body and says that nothing was sent when the signal of an ask without wait aborts during its handshake", async () => {
+    const bind = factory();
+    const target = await start(bind, "s-target");
+    const asker = await start(bind, "s-asker");
+    const gate = Promise.withResolvers<void>();
+    network.handshakeGate = gate.promise;
+    const abort = new AbortController();
+    const asking = asker.tool({ action: "ask", to: "s-target", message: "late" }, abort.signal);
+    await settle();
+    abort.abort();
+    gate.resolve();
+    const call = await asking;
+    await settle();
+    expect(network.bodies).toEqual([]);
+    expect((await target.tool({ action: "pending" })).text).toContain("No ask waits");
+    expect(call).toEqual({
+      ok: false,
+      text: "talk: the ask was aborted before it went out. Nothing was sent.",
+    });
+  });
+
   it.each(["abort", "timeout"] as const)(
     "names cancel before a resend when an ask ends by %s after its body write started",
     async (end) => {

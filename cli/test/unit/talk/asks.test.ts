@@ -565,6 +565,41 @@ describe("ask", () => {
     expect(deliver).not.toHaveBeenCalled();
   });
 
+  it("refuses the body write of an ask that does not wait once the signal aborted, and keeps an abort after the write", async () => {
+    const store = storeWithMain();
+    for (const [abortBeforeWrite, expected] of [
+      [true, { _tag: "AbortedBeforeSend" }],
+      [false, { _tag: "Asked", result: result("delivered") }],
+    ] as const) {
+      const controller = new AbortController();
+      const handshake = Promise.withResolvers<void>();
+      const guards: Array<boolean> = [];
+      const state = peek(
+        store.ask({
+          agent: MAIN,
+          wait: false,
+          askId: ASK_ID,
+          target: PEER,
+          ended: stillLive,
+          signal: controller.signal,
+          deliver: async (_route, mayWriteBody) => {
+            await handshake.promise;
+            guards.push(mayWriteBody());
+            if (guards.at(-1) === false) throw new Error("interrupted before the body");
+            controller.abort();
+            return result("delivered");
+          },
+        }),
+      );
+      await flushMicrotasks();
+      if (abortBeforeWrite) controller.abort();
+      handshake.resolve();
+      await flushMicrotasks();
+      expect(guards).toEqual([!abortBeforeWrite]);
+      expect(state.value).toEqual(expected);
+    }
+  });
+
   it("returns the acknowledgement of an ask that does not wait, and keeps no waiter and no timer for it", async () => {
     const store = storeWithMain();
     const asked = peek(
