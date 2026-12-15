@@ -39,26 +39,29 @@ claim that a message went out.
 ## Tool use
 
 - Use `send` to tell a session something that needs no reply. Use `ask` for
-  a question. In a main session that stays open, the call returns when the
-  target accepted it (`Asked:`), and the reply comes later as a talk message
-  with the line `Reply to ask <id>.` Go on with your work meanwhile, and do
-  not send the ask again. The target can reply for 10 minutes.
+  a question. In a main session that stays open, an ask with `to` or
+  `instance` returns when the target accepted it (`Asked:`), and the reply
+  comes later as a talk message with the line `Reply to ask <id>.` Go on with
+  your work meanwhile, and do not send the ask again. The target can reply
+  for 10 minutes.
 - `wait: true` is for an ask to one session, with `to` or `instance`; a
   group ask refuses it. Set it only when you cannot go on without the reply.
   The call then holds your turn for at most 10 minutes, and a message of the
   user waits too.
-- When the user interrupts an ask before it went out, nothing was sent.
+- When the user interrupts an ask before its body write started, nothing was
+  sent.
 - In a main session that stays open, when the user interrupts a waiting ask
-  after it went out:
-  - Before the target acknowledged the ask, the target can have accepted it,
-    and its reply can then arrive as a talk message. Follow the cancel step
-    of the result only before you send the ask again.
+  after its body write started:
+  - Before the target acknowledged the ask, the delivery is unknown: the
+    target can have accepted it, and its reply can then arrive as a talk
+    message. Follow the cancel step of the result only before you send the
+    ask again.
   - After the target acknowledged the ask as accepted, the ask stays valid.
     Its reply arrives as a talk message while the target holds the ask.
 - In a subagent session and in a session that runs one task and exits, an
-  ask always waits, because no later talk message can reach such a session.
-  After an interrupt there, no reply arrives. When the result gives a cancel
-  step, follow it before you send a new ask.
+  ask with `to` or `instance` always waits, because no later talk message can
+  reach such a session. After an interrupt there, no reply arrives. When the
+  result gives a cancel step, follow it before you send a new ask.
 - Answer an ask with `reply`. An ask ends when it is answered or cancelled,
   when the registration of this session ends, or 10 minutes after it came.
   Then `reply` fails. When the `list` result shows the sender of an ended
@@ -100,11 +103,12 @@ claim that a message went out.
   other live session of that folder, as the registry last published it.
   talk reads an entry of 16 lowercase hex digits as an instance id, also when
   a session has that name; to reach that session, use its instance id. Use
-  `folder` only when each session of that folder needs the message. A group
-  call reaches at most 16 sessions, also for a folder. The result has one
-  row for each member with its outcome and its message id. Before you send
-  again to a member, follow the cancel step that the result gives for that
-  member, if any.
+  `folder` only when each session of that folder needs the message. The
+  folder of a list row is a JSON string; give it as the JSON value of
+  `folder`. A group call reaches at most 16 sessions, also for a folder. The
+  result has one row for each member with its outcome and its message id.
+  Before you send again to a member, follow the cancel step that the result
+  gives for that member, if any.
 - Each copy of a group message names the members and the thread id in its
   group line. That list comes from the sender, and talk does not check it.
   To answer the group, send with `thread`, that id, and `group`, the instance
