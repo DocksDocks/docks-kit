@@ -235,13 +235,14 @@ describe("the talk tool schema that omp shows the model and checks", () => {
   it("tells the model when a send, an ask, and a waiting ask apply, and which sessions always wait", () => {
     for (const rule of [
       "send gives a session a message that needs no reply",
-      "In a main session that stays open, the call returns when the target accepted it, and the reply comes later as a talk message",
+      "In a main session that stays open, an ask with to or instance returns when the target accepted it, and the reply comes later as a talk message",
       "With wait: true, the call waits for the reply, at most 10 minutes",
       "only when this session cannot go on without the reply",
-      "In a subagent session and in a session that runs one task and exits, an ask always waits",
+      "In a subagent session and in a session that runs one task and exits, an ask with to or instance always waits",
       "reply answers an ask of another session",
     ])
       expect(TALK_TOOL_DESCRIPTION).toContain(rule);
+    expect(TALK_TOOL_DESCRIPTION).not.toContain("exits, an ask always waits");
     expect(TALK_TOOL_DESCRIPTION).not.toContain("waits for the reply;");
     expect(TALK_TOOL_DESCRIPTION).not.toContain("an ask that waits for this session");
   });

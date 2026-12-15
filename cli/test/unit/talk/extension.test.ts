@@ -251,6 +251,8 @@ class FakeNetwork {
   /** The traced requests that wait at `answerGate` now. */
   waitingAnswers = 0;
   waitingHandshakes = 0;
+  endsRequestsAtAbort = false;
+  openRequests = 0;
   /** The body of each traced request that the client wrote or tried to write, with its target and kind. */
   readonly bodies: Array<{
     readonly target: Target;
@@ -442,16 +444,33 @@ class FakeNetwork {
         this.signals.push(signal);
         const gate = this.handshakeGate;
         this.handshakeGate = undefined;
-        if (gate !== undefined) {
-          this.waitingHandshakes += 1;
-          await gate;
-          this.waitingHandshakes -= 1;
+        const served = (async () => {
+          if (gate !== undefined) {
+            this.waitingHandshakes += 1;
+            await gate;
+            this.waitingHandshakes -= 1;
+          }
+          // The client asks the guard after the handshake, right before the body goes out.
+          if (beforeBody !== undefined && !beforeBody())
+            throw new Error("interrupted before the body");
+          this.requests.push({ target, kind });
+          return this.dispatch(target, kind, body, trace);
+        })();
+        served.catch(() => undefined);
+        const aborted = Promise.withResolvers<never>();
+        const onAbort = (): void => {
+          aborted.reject(new Error("the request ended at the abort of its signal"));
+        };
+        const watched = this.endsRequestsAtAbort ? signal : undefined;
+        if (watched?.aborted === true) onAbort();
+        else watched?.addEventListener("abort", onAbort, { once: true });
+        this.openRequests += 1;
+        try {
+          return await Promise.race([served, aborted.promise]);
+        } finally {
+          this.openRequests -= 1;
+          watched?.removeEventListener("abort", onAbort);
         }
-        // The client asks the guard after the handshake, right before the body goes out.
-        if (beforeBody !== undefined && !beforeBody())
-          throw new Error("interrupted before the body");
-        this.requests.push({ target, kind });
-        return this.dispatch(target, kind, body, trace);
       },
     };
   }
@@ -1655,25 +1674,37 @@ describe("talk tool (E10)", () => {
     },
   );
 
-  it("writes no body and says that nothing was sent when the signal of an ask without wait aborts during its handshake", async () => {
+  it("ends the transport request of an ask at an abort before its body write, with and without wait, and keeps the request for its answer after the write started", async () => {
+    network.endsRequestsAtAbort = true;
     const bind = factory();
-    const target = await start(bind, "s-target");
+    await start(bind, "s-target");
     const asker = await start(bind, "s-asker");
-    const gate = Promise.withResolvers<void>();
-    network.handshakeGate = gate.promise;
-    const abort = new AbortController();
-    const asking = asker.tool({ action: "ask", to: "s-target", message: "late" }, abort.signal);
-    await settle();
-    abort.abort();
-    gate.resolve();
-    const call = await asking;
-    await settle();
+    for (const wait of [false, true]) {
+      const gate = Promise.withResolvers<void>();
+      network.handshakeGate = gate.promise;
+      const abort = new AbortController();
+      const call = peekCall(
+        asker.tool({ action: "ask", to: "s-target", message: "held", wait }, abort.signal),
+      );
+      await until(() => network.waitingHandshakes === 1);
+      abort.abort();
+      await settle();
+      expect(network.openRequests, `wait ${wait}`).toBe(0);
+      expect(call.value?.ok, `wait ${wait}`).toBe(false);
+      gate.resolve();
+      await settle();
+    }
     expect(network.bodies).toEqual([]);
-    expect((await target.tool({ action: "pending" })).text).toContain("No ask waits");
-    expect(call).toEqual({
-      ok: false,
-      text: "talk: the ask was aborted before it went out. Nothing was sent.",
-    });
+    const write = Promise.withResolvers<void>();
+    network.writeGate = write.promise;
+    const abort = new AbortController();
+    const asking = asker.tool({ action: "ask", to: "s-target", message: "written" }, abort.signal);
+    await until(() => network.pendingWrites === 1);
+    abort.abort();
+    write.resolve();
+    const call = await asking;
+    expect(call.ok).toBe(true);
+    expect(call.text).toMatch(/^Asked:/u);
   });
 
   it.each(["abort", "timeout"] as const)(
@@ -1820,7 +1851,7 @@ describe("talk tool (E10)", () => {
     network.addForeign("gone", "s-gone", "not-live");
     const call = await self.tool({ action: "status" });
     expect(call.ok).toBe(true);
-    expect(call.text).toContain("This session: me (session s-self-1), folder /work/me");
+    expect(call.text).toContain('This session: me (session s-self-1), folder `"/work/me"`');
     expect(call.text).toContain(`Registration: instance ${network.only("s-self-1234").instanceId}`);
     expect(call.text).toContain("Live peers: 1");
     expect(call.text).toContain("Queued messages: 0");
@@ -2227,7 +2258,11 @@ describe("talk tool (E10)", () => {
     await settle();
     expect(call.ok).toBe(false);
     const askId = idFrom(call.text, "Message id");
-    expect(call.text).toContain("after the ask went out and before the target acknowledged it");
+    expect(call.text).toContain(
+      "after the body write of the ask started and before the target acknowledged it",
+    );
+    expect(call.text).toContain("The delivery is unknown.");
+    expect(call.text).not.toContain("went out");
     expect(call.text).toContain("The target can have accepted the ask");
     expect(call.text).toContain("The cancel step is needed only before a new send of the ask.");
     expect(call.text).toContain(`Reply to ask ${askId}.`);
@@ -2249,9 +2284,9 @@ describe("talk tool (E10)", () => {
     vi.spyOn(asks, "ask").mockImplementation((request) =>
       ask({
         ...request,
-        deliver: (route, mayWriteBody) => {
+        deliver: (route, mayWriteBody, endsBeforeWrite) => {
           const answer = Promise.withResolvers<DeliverResult>();
-          request.deliver(route, mayWriteBody).then((result) => {
+          request.deliver(route, mayWriteBody, endsBeforeWrite).then((result) => {
             answer.resolve(result);
             abort.abort();
           }, answer.reject);
@@ -2293,9 +2328,9 @@ describe("talk tool (E10)", () => {
     vi.spyOn(asks, "ask").mockImplementation((request) =>
       ask({
         ...request,
-        deliver: (route, mayWriteBody) => {
+        deliver: (route, mayWriteBody, endsBeforeWrite) => {
           const answer = Promise.withResolvers<DeliverResult>();
-          request.deliver(route, mayWriteBody).then((result) => {
+          request.deliver(route, mayWriteBody, endsBeforeWrite).then((result) => {
             answer.resolve(result);
             abort.abort();
           }, answer.reject);
@@ -3052,7 +3087,7 @@ describe("group messages (#505)", () => {
     const none = await sender.tool({ action: "send", folder: "/work/empty", message: "hi" });
     expect(none.ok).toBe(false);
     expect(none.text).toBe(
-      "talk: the registry lists no other live session for the folder `/work/empty`. Nothing was sent.",
+      'talk: the registry lists no other live session for the folder `"/work/empty"`. Nothing was sent.',
     );
 
     const delivers = (): number =>
@@ -3064,7 +3099,7 @@ describe("group messages (#505)", () => {
     expect(delivers()).toBe(deliversBefore);
     expect(many.ok).toBe(false);
     expect(many.text).toBe(
-      "talk: the registry lists 17 other live sessions for the folder `/work/many`, and a group call reaches at most 16 sessions. Nothing was sent. Use group with lists of at most 16 sessions.",
+      'talk: the registry lists 17 other live sessions for the folder `"/work/many"`, and a group call reaches at most 16 sessions. Nothing was sent. Use group with lists of at most 16 sessions.',
     );
 
     const slow = network.addForeign("slow", "s-slow", "timeout");
@@ -3073,9 +3108,83 @@ describe("group messages (#505)", () => {
     expect(delivers()).toBe(deliversBefore);
     expect(unanswered.ok).toBe(false);
     expect(unanswered.text).toBe(
-      `talk: the session \`slow\` (instance ${slow.instanceId}) of the folder \`/work/project\` did not answer its probe (timeout). Nothing was sent.`,
+      `talk: the session \`slow\` (instance ${slow.instanceId}) of the folder \`"/work/project"\` did not answer its probe (timeout). Nothing was sent.`,
     );
     expect([first.sent.length, second.sent.length]).toEqual([1, 1]);
+  });
+
+  it("copies the folder text of a list row and of a failure text into a folder call, and reaches exactly that session for each folder, or names instance for the empty folder", async () => {
+    const folders = [
+      "/work/a\tb",
+      "/work/slash/",
+      "/work/slash",
+      " ",
+      "   ",
+      "/work/`x` *y*",
+      "/work/c\u009bd",
+      "/work/e\u2028f",
+      "/work/plain",
+    ];
+    const bind = factory();
+    const sessions: Array<FakeSession> = [];
+    for (const [index, folder] of folders.entries())
+      sessions.push(
+        await start(bind, `s-folder-${index}`, (fake) => {
+          fake.cwd = folder;
+        }),
+      );
+    const empty = await start(bind, "s-folder-empty", (fake) => {
+      fake.cwd = "";
+    });
+    const sender = await start(bind, "s-sender", (fake) => {
+      fake.cwd = "/work/sender";
+    });
+    const listed = await sender.tool({ action: "list" });
+    const rowText = (id: string): string =>
+      listed.text
+        .split("\n")
+        .find((line) => line.includes(`instance ${network.only(id).instanceId}`)) ?? "";
+    const copiedFolder = (text: string, shown: RegExp): unknown => {
+      expect(text).not.toMatch(/[\p{Cc}\u2028\u2029]/u);
+      const match = shown.exec(text);
+      expect(match?.[2], text).toMatch(/^".*"$/su);
+      return JSON.parse(match?.[2] ?? "null");
+    };
+    const ROW_FOLDER = /folder (`+)(.+?)\1(?:,|$)/u;
+    const FAILED_FOLDER = /of the folder (`+)(.+?)\1 did not answer/u;
+    for (const [index, folder] of folders.entries()) {
+      const { instanceId } = network.only(`s-folder-${index}`);
+      const session = sessions[index];
+      const value = copiedFolder(rowText(`s-folder-${index}`), ROW_FOLDER);
+      expect(value).toBe(folder);
+      const call = await sender.tool({ action: "send", folder: value, message: `to ${index}` });
+      expect(headOf(call.text), folder).toMatchObject({ accepted: 1, total: 1 });
+      rowOf(call.text, instanceId);
+      const silent = network.addForeign(`silent ${index}`, `s-silent-${index}`, "timeout");
+      silent.cwd = folder;
+      const failed = await sender.tool({ action: "send", folder: value, message: "held" });
+      expect(failed.ok, folder).toBe(false);
+      const copied = copiedFolder(failed.text, FAILED_FOLDER);
+      network.entries.delete(silent.instanceId);
+      const again = await sender.tool({
+        action: "send",
+        folder: copied,
+        message: `again ${index}`,
+      });
+      expect(headOf(again.text), folder).toMatchObject({ accepted: 1, total: 1 });
+      rowOf(again.text, instanceId);
+      expect(session?.sent.length, folder).toBe(2);
+    }
+    const emptyRow = rowText("s-folder-empty");
+    expect(emptyRow).toContain('folder `""`, which a folder call cannot take; use its instance id');
+    const refused = await sender.tool({
+      action: "send",
+      folder: copiedFolder(emptyRow, ROW_FOLDER),
+      message: "lost",
+    });
+    expect(refused.ok).toBe(false);
+    expect(refused.text).toContain("instance");
+    expect(empty.sent).toEqual([]);
   });
 
   it("matches a folder whose name ends with a space only against that folder", async () => {
@@ -3157,8 +3266,8 @@ describe("group messages (#505)", () => {
     const call = await sender.tool({ action: "send", folder: "/work/many", message: "hi" });
     expect(call.ok).toBe(false);
     expect(call.text).toBe(
-      "talk: the registry lists 17 other live sessions for the folder `/work/many`, and a group call reaches at most 16 sessions. Nothing was sent. Use group with lists of at most 16 sessions. " +
-        `The session \`slow\` (instance ${slow.instanceId}) of the folder \`/work/many\` also did not answer its probe (timeout).`,
+      'talk: the registry lists 17 other live sessions for the folder `"/work/many"`, and a group call reaches at most 16 sessions. Nothing was sent. Use group with lists of at most 16 sessions. ' +
+        `The session \`slow\` (instance ${slow.instanceId}) of the folder \`"/work/many"\` also did not answer its probe (timeout).`,
     );
     expect(network.requests.filter((request) => request.kind === DELIVER_KIND)).toEqual([]);
   });

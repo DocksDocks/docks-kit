@@ -122,7 +122,7 @@ export const selectorFor = (
   const to = present(fields.to);
   const instance = present(fields.instance);
   const group = fields.group?.map((entry) => entry.trim());
-  const folder = present(fields.folder) === undefined ? undefined : fields.folder;
+  const folder = fields.folder === "" ? undefined : fields.folder;
   const thread = present(fields.thread);
   if (sendsToGroups(action)) {
     const set = [to, instance, group, folder].filter((field) => field !== undefined).length;

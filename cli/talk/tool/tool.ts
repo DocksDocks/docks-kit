@@ -15,7 +15,7 @@ import {
   type PendingAsk,
   type PendingAsks,
 } from "./asks";
-import { Attachment, formatAttachment, literal, oneLine } from "./attachments";
+import { Attachment, folderText, formatAttachment, literal, oneLine } from "./attachments";
 import type { QueuedRow } from "./delivery";
 import { TRUST_LINE, formatDuration, memberName, replyNote, sentLine } from "./format";
 import type { TalkClock } from "./host";
@@ -78,9 +78,9 @@ const ASK_MINUTES = `${ASK_TIMEOUT_MS / MS_PER_MINUTE} minutes`;
 export const TALK_TOOL_DESCRIPTION = [
   "Talk to other live omp sessions on this computer.",
   "Actions: list shows the live sessions; send gives a session a message that needs no reply;",
-  "ask sends a question. In a main session that stays open, the call returns when the target accepted it, and the reply comes later as a talk message.",
+  "ask sends a question. In a main session that stays open, an ask with to or instance returns when the target accepted it, and the reply comes later as a talk message.",
   `With wait: true, the call waits for the reply, at most ${ASK_MINUTES}: use it only when this session cannot go on without the reply.`,
-  "In a subagent session and in a session that runs one task and exits, an ask always waits.",
+  "In a subagent session and in a session that runs one task and exits, an ask with to or instance always waits.",
   "reply answers an ask of another session; pending shows the asks that this session can answer; status shows this session;",
   "cancel withdraws a queued message.",
   "handover starts a handover of this session's work that the user reviews and confirms; use it only when the user asks for a handover.",
@@ -114,7 +114,7 @@ export const TalkParams = Schema.Struct({
       }),
   ),
   folder: optionalText(
-    `send, ask: a folder; the call sends one copy to every other live session that the registry lists for this folder, at most ${MAX_GROUP_MEMBERS} sessions`,
+    `send, ask: a folder; the call sends one copy to every other live session that the registry lists for this folder, at most ${MAX_GROUP_MEMBERS} sessions. The folder of a list row is a JSON string; give it as the JSON value of folder`,
   ),
   thread: optionalText(
     "send, ask with group or folder: the thread id of an earlier group message or result, to continue that thread",
@@ -279,9 +279,8 @@ export type RequestAnswer =
  * The transport calls of the tool, as plain functions of the process
  * singleton (E12). An expected failure is a value; a rejection is a defect
  * of the transport runtime. A `signal` interrupts the call when it aborts,
- * so a `/talk` flow that ends stops its transport work (#251 G3); of the
- * tool actions, only the checks of `handover` give the signal of the call
- * (#260 H5).
+ * so a `/talk` flow that ends stops its transport work (#251 G3), and an
+ * ask that ends before its body write ends its request.
  */
 export interface PeerTransport {
   readonly list: (signal?: AbortSignal) => Promise<ListAnswer>;
@@ -506,7 +505,8 @@ const peerLine = (row: SessionRow): string => {
   const unresolved = probeState(row.probe) === "unresolved" ? `; unresolved: ${row.probe}` : "";
   return (
     `- ${literal(row.name)} [${row.instanceId.slice(0, INSTANCE_DISPLAY_LENGTH)}]${own}: ` +
-    `session ${literal(row.sessionId.slice(0, SHORT_SESSION_ID_LENGTH))}, folder ${literal(row.cwd)}, ` +
+    `session ${literal(row.sessionId.slice(0, SHORT_SESSION_ID_LENGTH))}, folder ${folderText(row.cwd)}` +
+    `${row.cwd === "" ? ", which a folder call cannot take; use its instance id" : ""}, ` +
     `instance ${row.instanceId}${unresolved}`
   );
 };
@@ -943,7 +943,11 @@ const deliverAsk =
     route: typeof AskRoute.Type,
     trace: RequestTrace,
   ) =>
-  async (offered: typeof AskRoute.Type, mayWriteBody: () => boolean): Promise<DeliverResult> => {
+  async (
+    offered: typeof AskRoute.Type,
+    mayWriteBody: () => boolean,
+    endsBeforeWrite: AbortSignal,
+  ): Promise<DeliverResult> => {
     // The body carries the route that the tool read before it encoded the body.
     if (!sameRoute(offered, route))
       throw new Error("the reply address changed while the ask started; ask again");
@@ -951,7 +955,7 @@ const deliverAsk =
       target,
       DELIVER_KIND,
       json,
-      undefined,
+      endsBeforeWrite,
       mayWriteBody,
       trace,
     );
@@ -997,7 +1001,7 @@ const abortedSentAsk = (
   const lines = idLines(askId, target);
   if (result === undefined)
     return fail(
-      `talk: the wait for the reply was aborted after the ask went out and before the target acknowledged it. The target can have accepted the ask; then its reply can come as a talk message with this line: ${replyNote(askId)}\n${lines}\n` +
+      `talk: the wait for the reply was aborted after the body write of the ask started and before the target acknowledged it. The delivery is unknown. The target can have accepted the ask; then its reply can come as a talk message with this line: ${replyNote(askId)}\n${lines}\n` +
         `The cancel step is needed only before a new send of the ask. ${cancelStep(askId, target)}`,
       ids,
     );
@@ -1154,13 +1158,14 @@ const groupMembers = Effect.fnUntraced(function* (
   context: ToolContext,
   selector: GroupSelector,
 ): Effect.fn.Return<ReadonlyArray<GroupMember>, TalkToolFailed> {
-  const distinct = (members: ReadonlyArray<GroupMember>): ReadonlyArray<GroupMember> =>
-    members.filter(
-      (member, index) =>
-        !isOwn(context.self, member.target) &&
-        members.findIndex((other) => other.target.instanceId === member.target.instanceId) ===
-          index,
-    );
+  const distinct = (members: ReadonlyArray<GroupMember>): ReadonlyArray<GroupMember> => {
+    const seen = new Set<string>();
+    return members.filter(({ target }) => {
+      if (isOwn(context.self, target) || seen.has(target.instanceId)) return false;
+      seen.add(target.instanceId);
+      return true;
+    });
+  };
   if (selector._tag === "Group") {
     let listing: Promise<ListAnswer> | undefined;
     const listedOnce: ToolContext = {
@@ -1189,8 +1194,10 @@ const groupMembers = Effect.fnUntraced(function* (
   }
   const { folder } = selector;
   const path = folder.length > 1 && folder.endsWith("/") ? folder.slice(0, -1) : folder;
-  const shown = `the folder ${literal(path)}`;
-  const rows = (yield* listSessions(context)).filter((row) => !row.own && row.cwd === path);
+  const shown = `the folder ${folderText(folder)}`;
+  const others = (yield* listSessions(context)).filter((row) => !row.own);
+  const exact = others.filter((row) => row.cwd === folder);
+  const rows = exact.length > 0 ? exact : others.filter((row) => row.cwd === path);
   const silent = rows.find((row) => probeState(row.probe) !== "answered");
   const members = distinct(
     rows
@@ -1576,7 +1583,7 @@ const runPending = (context: ToolContext): TalkToolOutcome => {
 
 const runStatus = Effect.fnUntraced(function* (context: ToolContext) {
   const { self } = context;
-  const head = `This session: ${oneLine(self.name)} (session ${self.sessionId.slice(0, SHORT_SESSION_ID_LENGTH)}), folder ${oneLine(self.cwd)}`;
+  const head = `This session: ${oneLine(self.name)} (session ${self.sessionId.slice(0, SHORT_SESSION_ID_LENGTH)}), folder ${folderText(self.cwd)}`;
   const registration =
     self.registration === undefined
       ? self.agent.main

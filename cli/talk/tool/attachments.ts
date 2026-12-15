@@ -170,6 +170,14 @@ export const literal = (text: string): string => {
   return `${fence}${pad}${flat}${pad}${fence}`;
 };
 
+export const folderText = (folder: string): string =>
+  literal(
+    JSON.stringify(folder).replaceAll(
+      /[\u007f-\u009f\u2028\u2029]/gu,
+      (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    ),
+  );
+
 /** The content in a backtick fence longer than every backtick run in it, and at least three. */
 const fenced = (content: string, language = ""): string => {
   const fence = "`".repeat(Math.max(3, longestBacktickRun(content) + 1));

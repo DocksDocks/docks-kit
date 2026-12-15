@@ -71,7 +71,11 @@ interface AskRequest {
   /** The tool `signal`: an abort ends the wait. */
   readonly signal?: AbortSignal | undefined;
   /** Sends the ask with its route; a rejection means that the request failed. */
-  readonly deliver: (route: AskRoute, mayWriteBody: () => boolean) => Promise<DeliverResult>;
+  readonly deliver: (
+    route: AskRoute,
+    mayWriteBody: () => boolean,
+    endsBeforeWrite: AbortSignal,
+  ) => Promise<DeliverResult>;
   readonly ended: () => Promise<boolean>;
 }
 
@@ -293,10 +297,12 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
   const askWithoutWait = async (request: AskRequest, route: AskRoute): Promise<AskOutcome> => {
     const body: { write: "unwritten" | "written" | "refused" } = { write: "unwritten" };
     const abortedFirst = Promise.withResolvers<{ readonly _tag: "AbortedBeforeSend" }>();
+    const unsent = new AbortController();
     const onAbort = (): void => {
       if (body.write !== "unwritten") return;
       body.write = "refused";
       abortedFirst.resolve({ _tag: "AbortedBeforeSend" });
+      unsent.abort();
     };
     const mayWriteBody = (): boolean => {
       if (body.write === "unwritten")
@@ -304,10 +310,12 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
       return body.write === "written";
     };
     request.signal?.addEventListener("abort", onAbort, { once: true });
-    const acknowledged: Promise<Acknowledgement> = request.deliver(route, mayWriteBody).then(
-      (result) => ({ _tag: "Acknowledged", result }),
-      (error: unknown) => ({ _tag: "RequestFailed", error }),
-    );
+    const acknowledged: Promise<Acknowledgement> = request
+      .deliver(route, mayWriteBody, unsent.signal)
+      .then(
+        (result) => ({ _tag: "Acknowledged", result }),
+        (error: unknown) => ({ _tag: "RequestFailed", error }),
+      );
     try {
       const first = await Promise.race([acknowledged, abortedFirst.promise]);
       if (first._tag === "AbortedBeforeSend" || body.write === "refused")
@@ -330,15 +338,18 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
     if (!request.wait) return askWithoutWait(request, route);
     const waiter = begin(request);
     let sent = false;
+    const unsent = new AbortController();
     const mayWriteBody = (): boolean => {
       if (!waiter.waiting()) return false;
       sent = true;
       return true;
     };
-    const acknowledged: Promise<Acknowledgement> = request.deliver(route, mayWriteBody).then(
-      (result) => ({ _tag: "Acknowledged", result }),
-      (error: unknown) => ({ _tag: "RequestFailed", error }),
-    );
+    const acknowledged: Promise<Acknowledgement> = request
+      .deliver(route, mayWriteBody, unsent.signal)
+      .then(
+        (result) => ({ _tag: "Acknowledged", result }),
+        (error: unknown) => ({ _tag: "RequestFailed", error }),
+      );
     // A reply or an abort can come before the acknowledgement: it ends the call at once.
     const first: FirstEnd = await Promise.race([
       acknowledged,
@@ -346,6 +357,7 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
     ]);
     switch (first._tag) {
       case "Waited":
+        if (!sent) unsent.abort();
         return waited(first.ended, undefined, sent);
       case "RequestFailed":
         // A reply that came first wins over the failure of its request.
