@@ -346,6 +346,12 @@ checks hold, it writes the confirmation that `archive --pr` requires; otherwise
 it writes a deviation mark, which a later run that holds removes. An exit 1 with
 a line that ends `run land-confirm again before archive` is a write failure, not
 a deviation: run it once more. A landing gets at most two `land-confirm` runs.
+A usage refusal ends with the usage line `usage: docks-kit plan land-confirm ...`.
+It comes before any read, so it is no run of the landing and no deviation.
+After the first usage refusal of a landing, run `land-confirm` once with the
+arguments of that line. The second usage refusal of the same landing, also
+after a run between them, stops the landing: report it in the run summary and
+the final report, and run no later step.
 When the second run does not hold, report its result or the write failure, and
 run no later step. The checks:
 
@@ -387,8 +393,9 @@ run no `land-confirm`. Read the merge commit from
 `gh api --hostname <verified host> repos/<owner>/<repo>/commits/<merge-commit>`.
 When `land-check` printed `gate 1 branch: ok` for the reviewed head and base,
 and the merge commit has two parents, run `land-confirm` with that merge commit,
-the tested base, and the reviewed head, as Merge without the question says; a
-refusal other than a write failure is a landing deviation. Any other landing
+the tested base, and the reviewed head, as Merge without the question says, its
+usage rule included; a refusal other than a write failure or a usage refusal is
+a landing deviation. Any other landing
 keeps the known limit of the contract's Checks and merge, and `archive` asks no
 confirmation of it.
 
