@@ -1623,7 +1623,7 @@ describe("delivery to a working session (#571)", () => {
     expect(fake.sent.at(-1)?.options).toEqual(ASIDE);
   });
 
-  it("formats a queued message once when its held text fits, and not at each try before that", async () => {
+  it("builds the held text of a queued message without its body, once it fits and not at each try before that", async () => {
     const { fake, delivery } = setup();
     fake.idle = false;
     fake.refuseTurns = true;
@@ -1658,7 +1658,7 @@ describe("delivery to a working session (#571)", () => {
     landSent(fake, 0);
     await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 2);
     expect(fake.sentIds().at(-1)).toBe(target.messageId);
-    expect(reads - queuedReads).toBe(perFormat);
+    expect(reads - queuedReads).toBe(0);
   });
 
   const FROM = { name: "alice", cwd: "/work/alice", sessionId: SENDER };
@@ -1793,5 +1793,114 @@ describe("delivery to a working session (#571)", () => {
     await flushMicrotasks();
     await resume(absent);
     expect(absent.delivery.reservationCount).toBe(1);
+  });
+
+  it("keeps no body of a queued message: its held text, its details, and its status row come from what talk formatted at acceptance", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    let reads = 0;
+    const bodies = Array.from({ length: MAX_QUEUED_MESSAGES }, () =>
+      controlNamed({ noWake: true }),
+    );
+    const watched = bodies.map(
+      (body) =>
+        new Proxy<DeliverBody>(body, {
+          get: (target, key, receiver) => {
+            reads += 1;
+            return Reflect.get(target, key, receiver);
+          },
+        }),
+    );
+    for (const body of watched)
+      expect((await delivery.deliver(REG_A, body)).outcome).toBe("queued");
+    const readsAtAcceptance = reads;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(delivery.queued.map((row) => row.sender)).toEqual(bodies.map((body) => body.from.name));
+    fake.idle = true;
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 2);
+    expect(fake.sentIds()).toEqual(bodies.map((body) => body.messageId));
+    expect(reads).toBe(readsAtAcceptance);
+    for (const [index, body] of bodies.entries()) {
+      const message = fake.sent[index]?.message;
+      const heldMs = message?.details.heldMs;
+      expect(heldMs).toBeGreaterThanOrEqual(1_000);
+      expect(message?.content).toBe(formatDelivery(body, heldMs).content);
+      expect(message?.details.body).toEqual(formatDelivery(body, heldMs).body);
+    }
+  });
+});
+
+describe("asks with one id (#571)", () => {
+  const OTHER_ASKER: Target = { instanceId: "00000000000000c2", sessionId: "session-other" };
+  const OTHER_SENDER = { name: "mallory", cwd: "/work/mallory", sessionId: "session-mallory" };
+
+  const expectFirstAsk = (delivery: TalkDelivery, first: DeliverBody, ageMs: number): void => {
+    const asks = delivery.pending.list(REG_A);
+    expect(asks.map((ask) => [ask.askId, ask.route.replyTo, ask.from])).toEqual([
+      [first.messageId, ASKER, first.from],
+    ]);
+    expect(asks[0]?.ageMs).toBeGreaterThanOrEqual(ageMs);
+  };
+
+  it("keeps the route, the sender, and the age of a pending ask when an idle receiver accepts a second ask with its id", async () => {
+    const { delivery } = setup();
+    const first = askBody();
+    expect((await delivery.deliver(REG_A, first)).outcome).toBe("delivered");
+    await vi.advanceTimersByTimeAsync(5_000);
+    const second = askBody({
+      messageId: first.messageId,
+      from: OTHER_SENDER,
+      ask: { origin: "main", replyTo: OTHER_ASKER },
+    });
+    expect((await delivery.deliver(REG_A, second)).outcome).toBe("delivered");
+    expectFirstAsk(delivery, first, 5_000);
+  });
+
+  it("keeps a pending ask when a second ask with its id joins the queue and its sender cancels it", async () => {
+    const { delivery } = setup();
+    const first = askBody();
+    expect((await delivery.deliver(REG_A, first)).outcome).toBe("delivered");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await delivery.beforeTransition({ kind: "tree" });
+    const second = askBody({
+      messageId: first.messageId,
+      from: OTHER_SENDER,
+      ask: { origin: "main", replyTo: OTHER_ASKER },
+    });
+    expect((await delivery.deliver(REG_A, second)).outcome).toBe("queued");
+    expect(
+      delivery.cancel(REG_A, {
+        messageId: first.messageId,
+        senderSessionId: OTHER_SENDER.sessionId,
+      }).outcome,
+    ).toBe("cancelled");
+    expectFirstAsk(delivery, first, 5_000);
+  });
+});
+
+describe("sends with one id (#571)", () => {
+  it("confirms each of two sends with one id by its own entry, oldest first, and a branch waits for the unconfirmed one", async () => {
+    const { fake, delivery } = setup();
+    fake.holdAppends = true;
+    const first = sendBody();
+    const second = sendBody({ messageId: first.messageId, text: "another text" });
+    const firstState = peek(delivery.deliver(REG_A, first));
+    const secondState = peek(delivery.deliver(REG_A, second));
+    await flushMicrotasks();
+    expect(fake.held).toHaveLength(2);
+    fake.held.shift()?.();
+    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS);
+    expect(firstState.value?.outcome).toBe("delivered");
+    expect(secondState.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
+    expect(secondState.value?.outcome).toBe("submitted");
+    expect(cancelOf(delivery, second.messageId)).toBe("submitted");
+    const branch = peek(delivery.beforeTransition({ kind: "branch", reason: "branch" }));
+    await vi.advanceTimersByTimeAsync(SEND_WAIT_MS / 2);
+    expect(branch.done).toBe(false);
+    fake.releaseHeld();
+    await vi.advanceTimersByTimeAsync(LATE_WATCH_INTERVAL_MS);
+    expect(branch.done).toBe(true);
+    expect(cancelOf(delivery, second.messageId)).toBe("delivered");
   });
 });

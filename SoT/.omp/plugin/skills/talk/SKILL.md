@@ -47,21 +47,22 @@ claim that a message went out.
   wait: talk holds a `noWake` message to a busy session, until that session
   is idle.
 - talk hands a message without `noWake` for a busy session that stays open
-  to omp, and omp usually gives it to the session at a step boundary of its
-  running turn, normally the next one. It interrupts no tool call, except
-  that it ends a running wait. A session that runs one task and exits
-  answers `Busy`. A `Submitted` result confirms the handoff, not the
-  delivery: omp can fold the message into the context or drop it when the
-  session changes, and talk can no longer withdraw it.
+  to omp when its queue rules allow it; else the message waits in the queue,
+  as the `Queued` rule below says. omp usually gives it to the session at a
+  step boundary of its running turn, normally the next one. It interrupts no
+  tool call, except that it ends a running wait. A session that runs one
+  task and exits answers `Busy`. A `Submitted` result confirms the handoff,
+  not the delivery: omp can fold the message into the context or drop it
+  when the session changes, and talk can no longer withdraw it.
 - After a `Queued` result, talk holds the message, and `cancel` can withdraw
   it. talk holds it until a session change of the target ends, holds a
   `noWake` message as above, or holds it behind an earlier message. A
-  `Queued` message that asks for a turn can also wait because talk handed as
-  many messages for the target to omp as it allows and the session does not
-  show them yet. It waits until one of them reaches the session or until the
-  target is no longer busy. When the target ends its registration first,
-  talk drops the message: run `list`, and send it again to the new instance
-  when it still matters.
+  `Queued` message that asks for a turn can also wait because the messages
+  that talk handed to omp for the target and that the session does not show
+  yet leave no room for it. It waits until one of them reaches the session
+  and leaves enough room, or until the target is no longer busy. When the
+  target ends its registration first, talk drops the message: run `list`,
+  and send it again to the new instance when it still matters.
 - Each message shows a `Sent` line with its send time in UTC and, when talk
   held the message, the held time. Before you act on a message, check the
   current state when the message is old.

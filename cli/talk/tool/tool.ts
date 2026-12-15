@@ -678,7 +678,7 @@ const afterDispatch = <A>(
 export const OUTCOME_TEXT: Record<DeliverResult["outcome"] | "not-found", string> = {
   delivered: "Delivered: the message is in the session.",
   queued:
-    "Queued: talk holds the message and sends it when it can. The cause is one of these: the target changes its session, the message has noWake: true and the target is busy, talk handed as many messages for the target to omp as it allows and the session does not show them yet, or an earlier message waits. cancel can withdraw it.",
+    "Queued: talk holds the message and sends it when it can. The cause is one of these: the target changes its session; the message has noWake: true and the target is busy; the messages that talk handed to omp for the target and that the session does not show yet leave no room for it, until enough room is free or the target is no longer busy; or an earlier message waits. cancel can withdraw it.",
   submitted:
     "Submitted: talk handed the message to omp, and its append is not confirmed. This confirms the handoff, not the delivery: omp usually gives a message to a session that works at a step boundary of its turn, but it can fold the message into the context or drop it when the session changes. talk can no longer withdraw it.",
   busy: "Busy: the session takes no message now: it runs one task and exits, the queue that talk holds for it is full, or it still holds a message with this id. Nothing was delivered.",

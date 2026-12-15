@@ -1694,7 +1694,6 @@ describe("talk tool (E10)", () => {
     expect(pending.text).toContain(`Asks that wait for a reply (1):\n${TRUST}\n- `);
     const status = await replier.tool({ action: "status" });
     expect(status.text).toContain(`Pending asks (1):\n${TRUST}\n- `);
-    const repliedAt = new Date().toISOString();
     const reply = await replier.tool({ action: "reply", message: "The answer is four." });
     expect(reply.ok).toBe(true);
     // T8: the reply completed the waiter without an append, so the text claims none.
@@ -1702,11 +1701,6 @@ describe("talk tool (E10)", () => {
     expect(reply.text).not.toContain("in the session");
     const answered = await asking;
     expect(answered.ok).toBe(true);
-    // S3: the reply body, apart from the ids below it, with the trust line under its head line.
-    const [body] = answered.text.split("\n\nMessage id:");
-    expect(body).toBe(
-      `**Reply from \`session-s-replie\`:**\n${TRUST}\nSent ${repliedAt}.\n\nThe answer is four.`,
-    );
     const empty = await replier.tool({ action: "pending" });
     expect(empty.text).toContain("No ask waits");
     expect(empty.text).not.toContain(TRUST);
@@ -1724,13 +1718,11 @@ describe("talk tool (E10)", () => {
     expect((await replier.tool({ action: "reply", message: "now" })).ok).toBe(true);
     const answered = await asking;
     expect(answered.ok).toBe(true);
-    expect(answered.text.split("\n").slice(0, 5)).toEqual([
-      "**Reply from `replier`:**",
-      TRUST,
-      "Sent 2026-12-14T09:05:07.250Z.",
-      "",
-      "now",
-    ]);
+    // S3: the reply body, apart from the ids below it, with the trust line under its head line.
+    const [body] = answered.text.split("\n\nMessage id:");
+    expect(body).toBe(
+      `**Reply from \`replier\`:**\n${TRUST}\nSent 2026-12-14T09:05:07.250Z.\n\nnow`,
+    );
   });
 
   it("fails reply without a pending ask, and with two pending asks and no replyTo", async () => {
@@ -3505,7 +3497,7 @@ describe("handover action of the talk tool (#260)", () => {
     const messageId = sentId(betaId);
     expect(result).toEqual({
       ok: true,
-      text: `Handover: Queued: talk holds the message and sends it when it can. The cause is one of these: the target changes its session, the message has noWake: true and the target is busy, talk handed as many messages for the target to omp as it allows and the session does not show them yet, or an earlier message waits. cancel can withdraw it.\n${idLines(messageId, betaId)}`,
+      text: `Handover: Queued: talk holds the message and sends it when it can. The cause is one of these: the target changes its session; the message has noWake: true and the target is busy; the messages that talk handed to omp for the target and that the session does not show yet leave no room for it, until enough room is free or the target is no longer busy; or an earlier message waits. cancel can withdraw it.\n${idLines(messageId, betaId)}`,
       details: { action: "handover", messageId, instanceId: betaId, outcome: "queued" },
     });
     holdsNoSummary(result);

@@ -92,10 +92,11 @@ state of the body (`RequestTrace`) decides it:
   the hook that the `/talk` views use too. When the write was allowed before
   the end, the text gives the cancel step; else it says that nothing was sent.
 - A `busy` or `not-live` refusal says that nothing was delivered: the receiver
-  keeps no record of it. So `cancel` answers `not-found`. After a `busy` for
-  a message id that the receiver still holds, `cancel` answers the state of
-  the held message for the sender and the registration of that message, and
-  `not-found` for another sender.
+  keeps no record of it. `cancel` with its ids answers `not-live` when the
+  registration that they name has ended, and `not-found` while it is
+  current. After a `busy` for a message id that the receiver still holds,
+  `cancel` answers the state of the held message for the sender and the
+  registration of that message, and `not-found` for another sender.
 
 A failed call throws, so omp shows a tool error. omp keeps only the text of a
 thrown error. A failed `handover` returns a result with `isError: true`
@@ -214,9 +215,10 @@ care:
 
 - `queued`: `talk` holds the message outside the transcript, and `cancel`
   can withdraw it. The text `Queued:` names the causes: the target changes
-  its session, the message has `noWake: true` and the target is busy, `talk`
-  handed as many messages for the target to omp as it allows and the session
-  does not show them yet, or an earlier message waits.
+  its session; the message has `noWake: true` and the target is busy; the
+  messages that `talk` handed to omp for the target and that the session
+  does not show yet leave no room for it, until enough room is free or the
+  target is no longer busy; or an earlier message waits.
 - `submitted`: `talk` handed the message to omp. The text `Submitted:` says
   that this confirms the handoff, not the delivery: omp normally gives a
   message to a session that works at a step boundary of its turn, but it can
@@ -467,6 +469,7 @@ Other limits:
   switch that commits, and at a rewind. `Submitted:` confirms the handoff,
   not the delivery.
 - A reservation whose message omp dropped stays until a new session that
-  ends its hold, or until the omp process ends. When such reservations fill
-  the limits, later messages that ask for a turn wait in the queue until a
-  reservation ends or the session is not busy.
+  ends its hold, or until the omp process ends. The limits count messages
+  and bytes, so such reservations can leave no room for a later message that
+  asks for a turn, also after another reservation ended. That message waits
+  in the queue until enough room is free or the session is not busy.

@@ -3787,7 +3787,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     const workingContent = text(workingEntry["content"]) ?? "";
     if (
       typeof sentAt !== "number" ||
-      !workingContent.includes(`\nSent ${new Date(sentAt).toISOString()}.`)
+      !workingContent.includes(`\nSent ${new Date(sentAt).toISOString()}.\n`)
     )
       failStep(
         `the entry of message ${working.messageId} holds no Sent line of its sentAt: ${short(workingContent)}`,

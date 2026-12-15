@@ -9,7 +9,7 @@ import { Effect, Schema } from "effect";
 
 import { newId } from "../shared";
 import { type AskStore, type PendingAsks, makePendingAsks } from "./asks";
-import { type BodyRange, formatDelivery, formatReply, sentLine } from "./format";
+import { type BodyRange, formatDelivery, formatReply, heldTime, withHeldTime } from "./format";
 import {
   type AfterTransition,
   type BeforeTransition,
@@ -111,14 +111,8 @@ interface Outgoing extends Formatted {
   readonly triggerTurn: boolean;
 }
 
-type Format = (heldMs: number | undefined) => Formatted;
-
-interface QueuedMessage {
-  readonly record: MessageRecord;
-  readonly format: Format;
-  readonly triggerTurn: boolean;
-  readonly sender: string;
-  readonly sentAt: number;
+/** A queued message keeps no body: its held text comes from the text without the held time. */
+interface QueuedMessage extends Outgoing {
   /** The UTF-8 bytes of the text without the held time. */
   readonly bytes: number;
   readonly bodyBytes: number;
@@ -180,7 +174,7 @@ interface PlannedFlush {
 /** One message on its way into the session. */
 interface Incoming {
   readonly body: DeliverBody | ReplyBody;
-  readonly format: Format;
+  readonly formatted: Formatted;
   readonly triggerTurn: boolean;
   /** Runs when the receiver accepts the message: an ask becomes pending. */
   readonly onAccept: (() => void) | undefined;
@@ -192,7 +186,6 @@ const talkDetails = (
   body: DeliverBody | ReplyBody,
   range: BodyRange,
   askId: string | undefined,
-  heldMs: number | undefined,
 ): TalkDetails => ({
   v: TALK_DETAILS_VERSION,
   messageId: body.messageId,
@@ -205,7 +198,6 @@ const talkDetails = (
     name: attachment.name,
   })),
   body: range,
-  ...(heldMs === undefined ? {} : { heldMs }),
 });
 
 type AcceptOutcome = "delivered" | "queued" | "submitted" | "busy" | "not-live";
@@ -253,7 +245,7 @@ export interface TalkDelivery {
 export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDelivery => {
   const pending = makePendingAsks(clock);
   const records = new Map<string, MessageRecord>();
-  const watches = new Map<string, Watch>();
+  const watches = new Map<string, Array<Watch>>();
   const asideWatches = new Map<string, Watch>();
   const drainWaiters = new Set<{ readonly settled: () => boolean; readonly done: () => void }>();
   const holds = new Map<Hold, CancelTimer>();
@@ -311,21 +303,47 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
 
   // ── Confirmation watch (E4) ──
 
-  /** An aside is confirmed by its handoff id, any other send by its message id. */
-  const watchesOf = (watch: Watch): Map<string, Watch> =>
-    watch.handoffId === undefined ? watches : asideWatches;
+  /**
+   * An aside is confirmed by its handoff id. Other sends are confirmed by
+   * their message id, each entry the oldest unconfirmed send with that id.
+   */
   const isLive = (watch: Watch): boolean =>
-    watchesOf(watch).get(watch.handoffId ?? watch.record.messageId) === watch;
-  const allWatches = (): Array<Watch> => [...watches.values(), ...asideWatches.values()];
-  const watchCount = (): number => watches.size + asideWatches.size;
+    watch.handoffId === undefined
+      ? (watches.get(watch.record.messageId)?.includes(watch) ?? false)
+      : asideWatches.get(watch.handoffId) === watch;
+  const allWatches = (): Array<Watch> => [
+    ...Array.from(watches.values()).flat(),
+    ...asideWatches.values(),
+  ];
+  const noWatches = (): boolean => watches.size === 0 && asideWatches.size === 0;
+
+  const addWatch = (watch: Watch): void => {
+    if (watch.handoffId !== undefined) {
+      asideWatches.set(watch.handoffId, watch);
+      return;
+    }
+    const sent = watches.get(watch.record.messageId);
+    if (sent === undefined) watches.set(watch.record.messageId, [watch]);
+    else sent.push(watch);
+  };
+
+  const removeWatch = (watch: Watch): void => {
+    if (watch.handoffId !== undefined) {
+      asideWatches.delete(watch.handoffId);
+      return;
+    }
+    const sent = watches.get(watch.record.messageId) ?? [];
+    sent.splice(sent.indexOf(watch), 1);
+    if (sent.length === 0) watches.delete(watch.record.messageId);
+  };
 
   const endWatch = (watch: Watch, outcome: WatchEnd): void => {
     if (!isLive(watch)) return;
-    watchesOf(watch).delete(watch.handoffId ?? watch.record.messageId);
+    removeWatch(watch);
     settle(watch.record, outcome);
     watch.end(outcome);
     for (const waiter of Array.from(drainWaiters)) if (waiter.settled()) waiter.done();
-    if (watchCount() > 0) return;
+    if (!noWatches()) return;
     cancelTick?.();
     cancelTick = undefined;
     cursor = undefined;
@@ -351,7 +369,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
           handoffId === undefined
             ? messageId === undefined
               ? undefined
-              : watches.get(messageId)
+              : watches.get(messageId)?.find((sent) => !found.has(sent))
             : asideWatches.get(handoffId);
         if (watch !== undefined) found.add(watch);
       }
@@ -376,7 +394,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   const tick = (): void => {
     cancelTick = undefined;
     check();
-    if (watchCount() === 0) return;
+    if (noWatches()) return;
     const now = clock.elapsed();
     const young = allWatches().some((watch) => now - watch.startedAt < ANSWER_WAIT_MS);
     planTick(young ? WATCH_INTERVAL_MS : LATE_WATCH_INTERVAL_MS);
@@ -441,7 +459,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   /** Hands a message to omp and starts its watch. Call only in the tick of a passed guard. */
   const send = (message: Outgoing, target: Target, asideBytes?: number): Watch => {
     const { record } = message;
-    if (watchCount() === 0) cursor = endOfList();
+    if (noWatches()) cursor = endOfList();
     const handoff = asideBytes === undefined ? undefined : { id: newId(), bytes: asideBytes };
     if (handoff !== undefined && reservations.size === 0) reservationCursor = weakEndOfList();
     try {
@@ -460,7 +478,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     } catch (error) {
       settle(record, "unknown");
       // A batch that never started keeps no list.
-      if (watchCount() === 0) cursor = undefined;
+      if (noWatches()) cursor = undefined;
       if (reservations.size === 0) reservationCursor = undefined;
       throw error;
     }
@@ -478,7 +496,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       ended: promise,
       end: resolve,
     };
-    watchesOf(watch).set(handoff?.id ?? record.messageId, watch);
+    addWatch(watch);
     void checkMicrotasks(watch);
     if (cancelTick === undefined || tickInterval !== WATCH_INTERVAL_MS) {
       cancelTick?.();
@@ -532,14 +550,20 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     const next = queue[index];
     if (next === undefined) return;
     const heldMs = Math.floor(clock.elapsed() - next.acceptedAt);
-    const heldLineBytes =
-      utf8Bytes(sentLine(next.sentAt, heldMs)) - utf8Bytes(sentLine(next.sentAt));
-    const asideBytes = working ? Math.max(next.bytes + heldLineBytes, next.bodyBytes) : undefined;
+    const asideBytes = working
+      ? Math.max(next.bytes + utf8Bytes(heldTime(heldMs)), next.bodyBytes)
+      : undefined;
     if (asideBytes !== undefined && !reservationFree(asideBytes)) return;
     queue.splice(index, 1);
     queuedBytes -= next.bytes;
+    const held = withHeldTime({ content: next.content, body: next.details.body }, heldMs);
     send(
-      { record: next.record, triggerTurn: next.triggerTurn, ...next.format(heldMs) },
+      {
+        record: next.record,
+        triggerTurn: next.triggerTurn,
+        content: held.content,
+        details: { ...next.details, body: held.body, heldMs },
+      },
       registration,
       asideBytes,
     );
@@ -578,7 +602,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   const accept = async (target: Target, incoming: Incoming): Promise<AcceptOutcome> => {
     const admission = admit(target, incoming);
     if (admission === "not-live" || admission === "busy") return admission;
-    const formatted = incoming.format(undefined);
+    const { formatted } = incoming;
     let textBytes: number | undefined;
     let bodyBytes: number | undefined;
     const measureText = (): number => (textBytes ??= utf8Bytes(formatted.content));
@@ -604,10 +628,8 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     if (route === "queued") {
       queue.push({
         record,
-        format: incoming.format,
+        ...formatted,
         triggerTurn: incoming.triggerTurn,
-        sender: body.from.name,
-        sentAt: body.sentAt,
         bytes: measureText(),
         bodyBytes: incoming.triggerTurn ? measureBody() : 0,
         acceptedAt: clock.elapsed(),
@@ -655,7 +677,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   const sendsSettled = ({ kind, reason }: BeforeTransition): Promise<void> => {
     const every =
       kind === "branch" || (kind === "switch" && reason !== "new" && reason !== "resume");
-    const settled = (): boolean => (every ? watchCount() : watches.size) === 0;
+    const settled = (): boolean => (every ? noWatches() : watches.size === 0);
     if (settled()) return Promise.resolve();
     const { promise, resolve } = Promise.withResolvers<void>();
     let cancel: CancelTimer = () => {};
@@ -706,8 +728,8 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     get queued() {
       const now = clock.elapsed();
       return queue.map((message): QueuedRow => ({
-        sender: message.sender,
-        sentAt: message.sentAt,
+        sender: message.details.from.name,
+        sentAt: message.details.sentAt,
         heldMs: Math.floor(now - message.acceptedAt),
       }));
     },
@@ -744,22 +766,22 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       const { ask } = body;
       // E6: an ask is accepted only after its reply route is retained.
       if (ask !== undefined && !(await retain(ask.replyTo))) return result("no-reply-route");
+      const formatted = formatDelivery(body);
+      // A second ask with a pending ask id is a message: the first keeps its route and sender.
+      const newAsk = !pending.list(target).some((held) => held.askId === body.messageId);
       return result(
         await accept(target, {
           body,
-          format: (heldMs) => {
-            const formatted = formatDelivery(body, heldMs);
-            return {
-              content: formatted.content,
-              details:
-                ask === undefined
-                  ? talkDetails(body.kind ?? "message", body, formatted.body, undefined, heldMs)
-                  : talkDetails("ask", body, formatted.body, body.messageId, heldMs),
-            };
+          formatted: {
+            content: formatted.content,
+            details:
+              ask === undefined
+                ? talkDetails(body.kind ?? "message", body, formatted.body, undefined)
+                : talkDetails("ask", body, formatted.body, body.messageId),
           },
           triggerTurn: !body.noWake,
           onAccept:
-            ask === undefined
+            ask === undefined || !newAsk
               ? undefined
               : () => {
                   pending.add({ ...body, ask }, target);
@@ -775,15 +797,13 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       });
       // A reply from a subagent's ask never enters a main session (E6).
       if (body.origin === "sub") return result("not-found");
+      const formatted = formatReply(body);
       return result(
         await accept(target, {
           body,
-          format: (heldMs) => {
-            const formatted = formatReply(body, heldMs);
-            return {
-              content: formatted.content,
-              details: talkDetails("reply", body, formatted.body, body.askId, heldMs),
-            };
+          formatted: {
+            content: formatted.content,
+            details: talkDetails("reply", body, formatted.body, body.askId),
           },
           triggerTurn: !body.noWake,
           onAccept: undefined,

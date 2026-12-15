@@ -54,11 +54,21 @@ export const formatDuration = (ms: number): string => {
   return `${Math.floor(ms / HOUR_MS)} h ${Math.floor((ms % HOUR_MS) / MINUTE_MS)} min`;
 };
 
+export const heldTime = (heldMs: number): string =>
+  ` talk held this message for ${formatDuration(heldMs)} before it gave it to this session.`;
+
 export const sentLine = (sentAt: number, heldMs?: number): string => {
   const sent = `Sent ${DateTime.formatIso(DateTime.makeUnsafe(sentAt))}.`;
-  return heldMs === undefined
-    ? sent
-    : `${sent} talk held this message for ${formatDuration(heldMs)} before it gave it to this session.`;
+  return heldMs === undefined ? sent : `${sent}${heldTime(heldMs)}`;
+};
+
+export const withHeldTime = (message: FormattedMessage, heldMs: number): FormattedMessage => {
+  const held = heldTime(heldMs);
+  const at = message.body.start - 1;
+  return {
+    content: `${message.content.slice(0, at)}${held}${message.content.slice(at)}`,
+    body: { start: message.body.start + held.length, end: message.body.end + held.length },
+  };
 };
 
 const fromLine = (from: DeliverBody["from"]): string =>
