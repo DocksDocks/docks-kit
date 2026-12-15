@@ -602,19 +602,22 @@ describe("ask", () => {
 
   it("returns the acknowledgement of an ask that does not wait, and keeps no waiter and no timer for it", async () => {
     const store = storeWithMain();
+    const ended = vi.fn(async () => false);
     const asked = peek(
       store.ask({
         agent: MAIN,
         wait: false,
         askId: ASK_ID,
         target: PEER,
-        ended: stillLive,
+        ended,
         deliver: writesBody("queued"),
       }),
     );
     await flushMicrotasks();
     expect(asked.value).toEqual({ _tag: "Asked", result: result("queued") });
     expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(ASK_PROBE_INTERVAL_MS * 2);
+    expect(ended).not.toHaveBeenCalled();
     expect(store.complete(reply())).toBe(false);
     const refused = peek(
       store.ask({

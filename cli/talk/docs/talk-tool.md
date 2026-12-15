@@ -93,29 +93,34 @@ the peer renamed itself. The result text owns the next step, and the write
 state of the body (`RequestTrace`) decides it:
 
 - No body write: "Nothing was sent", with no cancel step. This also covers a
-  request that failed in its handshake and an ask whose reply address changed
-  before it went out.
+  request that failed in its handshake, an ask whose reply address changed
+  before it went out, and an ask that ended before its body went out. The
+  body guard of an ask (`beforeBody`, the hook that the `/talk` views use
+  too) refuses the write once a waiting ask ended by a timeout, a probe, or an
+  abort, and once the signal of an ask without a wait aborted. An ask without
+  a wait ends at once at such an abort and does not wait for the transport.
 - A failed body write, or an `unknown-kind` answer: "Nothing was delivered".
 - A body that went out, and then `timeout`, `unreachable`, an answer that does
-  not decode, or a rejection of the transport: the text tells the model to run
-  `cancel` with both ids and to send the message again only after a
-  `Cancelled` result. `submitted`, `delivered`, and `unknown` prove no
-  withdrawal.
-- A transport `not-live` after the body: no step, because the registration
-  ended and `cancel` reads `not-live` too.
-- An ask that ends by timeout, abort, or probe: once its waiter settled, its
-  request writes no body. The waiter guards the write through `beforeBody`,
-  the hook that the `/talk` views use too. When the write was allowed before
-  the end, the text gives the cancel step; else it says that nothing was sent.
-- An abort of a waiting ask in a main session that stays open, after the body
-  went out: when the receiver accepted the ask, the text says that the ask
-  stays valid and that a reply comes as a message while the target still
-  holds it, with no cancel step, because the receiver keeps the pending ask.
-  When the receiver refused the ask, the call fails with that refusal. When
-  no answer came before the abort, the text says that the target can have
-  accepted the ask, and gives the cancel step before a new send. A subagent
-  session and a session that runs one task and exits keep the cancel step,
-  because no later reply reaches them.
+  not decode, a rejection of the transport, or the timeout or the abort of a
+  waiting ask: the text tells the model to run `cancel` with both ids and to
+  send the message again only after a `Cancelled` result. `submitted`,
+  `delivered`, and `unknown` prove no withdrawal. The exceptions:
+  - A transport `not-live` after the body, or a probe that proves the end of
+    the target: no step, because the registration ended and `cancel` reads
+    `not-live` too.
+  - An abort of a waiting ask in a main session that stays open, which a
+    later reply reaches. After the acknowledgement of an accepted ask, the ask
+    stays valid: the text gives no cancel step, and says that the reply comes
+    as a talk message while the target holds the ask. After an
+    acknowledgement that refuses the ask, the call fails with that refusal.
+    Before the acknowledgement, the text says that the target can have
+    accepted the ask and that its reply can then come as a talk message; the
+    cancel step is needed only before a new send.
+
+  In a subagent session and in a session that runs one task and exits, no
+  later reply arrives, so an abort after the body went out gives the cancel
+  step before a new ask.
+
 - A `busy` or `not-live` refusal says that nothing was delivered: the receiver
   keeps no record of it. `cancel` with its ids answers `not-live` when the
   registration that they name has ended, and `not-found` while it is
@@ -373,10 +378,10 @@ address exists, the ask fails at once and sends nothing. So a reply never
 goes to an unrelated session of the process. A session has at most one
 waiting ask. An ask that does not wait has no waiter, no timer, and no probe,
 so it does not count against that limit, and the asker keeps no record of
-it: the model matches the reply by the ask id. Its body guard refuses the
-write once the tool signal aborted, so an abort before the body write ends
-the call with nothing sent, and an abort after the write changes nothing. An
-ask needs a turn of the target for its reply, so it takes no `noWake: true`.
+it: the model matches the reply by the ask id. An abort before its body write
+ends the call at once with nothing sent, and an abort after the write changes
+nothing. An ask needs a turn of the target for its reply, so it takes no
+`noWake: true`.
 
 The receiver gives each accepted ask a new random reply key and keeps the
 ask as pending under it. The reply hint of its text and `details.askId`
@@ -386,14 +391,15 @@ reply to a key goes to the reply address of that ask and carries the
 message id of that ask, so the asker matches it. The cancel, the end, the
 reply, and the timeout of one ask end only its own pending ask.
 
-The pending asks of a registration end with it. So the waiter probes its
-target every `ASK_PROBE_INTERVAL_MS`, and a probe that proves the end
-(`not-live`) ends the call with `not-live` before the ask timeout.
+The pending asks of a registration end with it. So the waiter of a waiting
+ask probes its target every `ASK_PROBE_INTERVAL_MS`, and a probe that proves
+the end (`not-live`) ends the call with `not-live` before the ask timeout.
 
-The waiter starts before the ask goes out, so a fast reply finds it. The
-receiver retains the route to the reply address before it accepts the ask,
-so the reply needs no registry entry of the asker. A reply or an abort ends
-the call also before the acknowledgement of the ask arrives.
+The waiter of a waiting ask starts before the ask goes out, so a fast reply
+finds it. The receiver retains the route to the reply address before it
+accepts the ask, so the reply needs no registry entry of the asker. A reply
+or an abort ends a waiting ask also before the acknowledgement of the ask
+arrives.
 
 Each subagent binding beats from a managed timer. The sweep releases the
 agent map entry of a binding that stopped its beat, because omp can close a

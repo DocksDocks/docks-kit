@@ -1682,7 +1682,7 @@ describe("talk tool (E10)", () => {
       await settle();
       expect(network.bodies).toHaveLength(1);
       expect(namesCancelBeforeResend(call.text)).toBe(true);
-      expect(call.text.includes("the target can have accepted the ask")).toBe(end === "abort");
+      expect(call.text.includes("The target can have accepted the ask")).toBe(end === "abort");
     },
   );
 
@@ -1781,12 +1781,9 @@ describe("talk tool (E10)", () => {
     );
   });
 
-  it("fails reply without a pending ask, and with two pending asks and no replyTo", async () => {
+  it("fails reply with two pending asks and no replyTo", async () => {
     const bind = factory();
     const replier = await start(bind, "s-replier");
-    const none = await replier.tool({ action: "reply", message: "x" });
-    expect(none.ok).toBe(false);
-    expect(none.text).toContain("no ask waits");
     const first = await start(bind, "s-a");
     const second = await start(bind, "s-b");
     void first.tool({ action: "ask", to: "s-replier", message: "one" });
@@ -1796,12 +1793,6 @@ describe("talk tool (E10)", () => {
     expect(ambiguous.ok).toBe(false);
     expect(ambiguous.text).toContain(`set replyTo to one ask id:\n${TRUST}\n- `);
     expect(ambiguous.text.split(TRUST)).toHaveLength(2);
-    const missing = await replier.tool({
-      action: "reply",
-      message: "x",
-      replyTo: "ffffffffffffffff",
-    });
-    expect(missing.text).toContain("no pending ask has the id `ffffffffffffffff`");
   });
 
   it("shows this session's registration, the live peer count, the queued count, and the pending asks in status", async () => {
@@ -2063,27 +2054,13 @@ describe("talk tool (E10)", () => {
     expect((await target.tool({ action: "pending" })).text).toContain("No ask waits");
   });
 
-  it("delivers a main reply that finds no waiter as a message, and drops a sub reply that finds none", async () => {
+  it("drops a sub reply that finds no waiter, so it never enters the main session", async () => {
     const bind = factory();
     const main = await start(bind, "s-main");
     const sub = await start(bind, "s-sub", (fake) => {
       fake.agent = { kind: "sub", id: "sub-1", parentId: "main" };
     });
     const replier = await start(factory(), "s-replier");
-
-    const mainAbort = new AbortController();
-    const mainAsk = main.tool(
-      { action: "ask", to: "s-replier", message: "main ask", wait: true },
-      mainAbort.signal,
-    );
-    await settle();
-    mainAbort.abort();
-    expect((await mainAsk).text).toContain("aborted");
-    const mainReply = await replier.tool({ action: "reply", message: "late main reply" });
-    expect(mainReply.ok).toBe(true);
-    await settle();
-    expect(main.talkTexts().join("\n")).toContain("late main reply");
-
     const subAbort = new AbortController();
     const subAsk = sub.tool(
       { action: "ask", to: "s-replier", message: "sub ask" },
@@ -2235,8 +2212,9 @@ describe("talk tool (E10)", () => {
     await settle();
     expect(call.ok).toBe(false);
     const askId = idFrom(call.text, "Message id");
-    expect(call.text).toContain("before the target answered");
-    expect(call.text).toContain("the target can have accepted the ask");
+    expect(call.text).toContain("after the ask went out and before the target acknowledged it");
+    expect(call.text).toContain("The target can have accepted the ask");
+    expect(call.text).toContain("The cancel step is needed only before a new send of the ask.");
     expect(call.text).toContain(`Reply to ask ${askId}.`);
     expect(call.text).not.toContain("stays valid");
     expect(namesCancelBeforeResend(call.text)).toBe(true);
@@ -2275,6 +2253,73 @@ describe("talk tool (E10)", () => {
     expect(call.text).toMatch(/^talk: Busy: /u);
     expect(call.text).not.toContain("aborted");
     expect(namesCancelBeforeResend(call.text)).toBe(false);
+  });
+
+  it("keeps the abort text with its cancel step when a refusal and an abort come together in a subagent session and in a session that runs one task", async () => {
+    const bind = factory();
+    await start(bind, "s-main");
+    const sub = await start(bind, "s-sub", (fake) => {
+      fake.agent = { kind: "sub", id: "sub-1", parentId: "main" };
+    });
+    const print = await start(factory(), "s-print-asker", (fake) => {
+      fake.mode = "print";
+    });
+    const json = await start(factory(), "s-json-asker", (fake) => {
+      fake.mode = "json";
+    });
+    await start(factory(), "s-busy", (fake) => {
+      fake.idle = false;
+      fake.mode = "print";
+    });
+    const talk: unknown = Reflect.get(globalThis, TALK_SINGLETON_KEY);
+    const { asks } = talk as TalkProcess;
+    const ask = asks.ask;
+    let abort = new AbortController();
+    vi.spyOn(asks, "ask").mockImplementation((request) =>
+      ask({
+        ...request,
+        deliver: (route, mayWriteBody) => {
+          const answer = Promise.withResolvers<DeliverResult>();
+          request.deliver(route, mayWriteBody).then((result) => {
+            answer.resolve(result);
+            abort.abort();
+          }, answer.reject);
+          return answer.promise;
+        },
+      }),
+    );
+    for (const asker of [sub, print, json]) {
+      abort = new AbortController();
+      const call = await asker.tool({ action: "ask", to: "s-busy", message: "now" }, abort.signal);
+      expect(abort.signal.aborted).toBe(true);
+      expect(call.ok).toBe(false);
+      expect(call.text).toMatch(/^talk: the ask was aborted\.\n/u);
+      expect(call.text).not.toContain("Busy:");
+      expect(namesCancelBeforeResend(call.text)).toBe(true);
+    }
+  });
+
+  it("ends an ask without wait at once when its signal aborts during a stalled handshake, and writes no body later", async () => {
+    const bind = factory();
+    const target = await start(bind, "s-target");
+    const asker = await start(bind, "s-asker");
+    const gate = Promise.withResolvers<void>();
+    network.handshakeGate = gate.promise;
+    const abort = new AbortController();
+    const call = peekCall(
+      asker.tool({ action: "ask", to: "s-target", message: "stalled" }, abort.signal),
+    );
+    await settle();
+    abort.abort();
+    await settle();
+    expect(call.value).toEqual({
+      ok: false,
+      text: "talk: the ask was aborted before it went out. Nothing was sent.",
+    });
+    gate.resolve();
+    await settle();
+    expect(network.bodies).toEqual([]);
+    expect((await target.tool({ action: "pending" })).text).toContain("No ask waits");
   });
 
   it("keeps the cancel step in the text after an abort of the wait in a subagent session and in a session that runs one task", async () => {

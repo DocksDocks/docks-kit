@@ -291,19 +291,35 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
   };
 
   const askWithoutWait = async (request: AskRequest, route: AskRoute): Promise<AskOutcome> => {
-    let refusedWrite = false;
-    const mayWriteBody = (): boolean => {
-      refusedWrite = request.signal?.aborted === true;
-      return !refusedWrite;
+    const body: { write: "unwritten" | "written" | "refused" } = { write: "unwritten" };
+    const abortedFirst = Promise.withResolvers<{ readonly _tag: "AbortedBeforeSend" }>();
+    const onAbort = (): void => {
+      if (body.write !== "unwritten") return;
+      body.write = "refused";
+      abortedFirst.resolve({ _tag: "AbortedBeforeSend" });
     };
-    const result = await request.deliver(route, mayWriteBody).catch((error: unknown) => {
-      if (refusedWrite) return undefined;
-      throw error;
-    });
-    if (refusedWrite || result === undefined) return { _tag: "AbortedBeforeSend" };
-    return acceptsDelivery(result.outcome)
-      ? { _tag: "Asked", result }
-      : { _tag: "Refused", result };
+    const mayWriteBody = (): boolean => {
+      if (body.write === "unwritten")
+        body.write = request.signal?.aborted === true ? "refused" : "written";
+      return body.write === "written";
+    };
+    request.signal?.addEventListener("abort", onAbort, { once: true });
+    const acknowledged: Promise<Acknowledgement> = request.deliver(route, mayWriteBody).then(
+      (result) => ({ _tag: "Acknowledged", result }),
+      (error: unknown) => ({ _tag: "RequestFailed", error }),
+    );
+    try {
+      const first = await Promise.race([acknowledged, abortedFirst.promise]);
+      if (first._tag === "AbortedBeforeSend" || body.write === "refused")
+        return { _tag: "AbortedBeforeSend" };
+      if (first._tag === "RequestFailed") throw first.error;
+      const { result } = first;
+      return acceptsDelivery(result.outcome)
+        ? { _tag: "Asked", result }
+        : { _tag: "Refused", result };
+    } finally {
+      request.signal?.removeEventListener("abort", onAbort);
+    }
   };
 
   const ask = async (request: AskRequest): Promise<AskOutcome> => {

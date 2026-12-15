@@ -4090,6 +4090,7 @@ const BUILTIN_TOOL = "read";
 const PEER_LIST_MARKER = "SMOKE-LIST";
 const PEER_CARD_MARKER = "SMOKE-CARD";
 const PEER_ASK_MARKER = "SMOKE-ASK";
+const UI_ASK_TEXT = "talk-ui smoke: an ask for the TUI session";
 const UI_REPLY_MARKER = "SMOKE-UI-REPLY";
 const UI_REPLY_TEXT = "talk-ui smoke: the reply of the TUI session";
 const ACCEPTED_REPLY = /^(?:Delivered|Queued|Submitted): /;
@@ -5024,20 +5025,27 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     pass();
 
     step = "ui-ask-later";
+    const beforeAsk = screen.mark();
+    const asked = await peerCall(PEER_ASK_MARKER, {
+      action: "ask",
+      instance: uiInstance,
+      message: UI_ASK_TEXT,
+    });
+    if (!asked.startsWith("Asked:"))
+      failStep(`the ask of the peer did not return with Asked: ${short(asked)}`);
+    const askId = resultIds(asked).messageId;
+    await screen.waitFor(/\bok\b/, beforeAsk, "answer of the TUI turn of the ask");
     const replied = terminalModel.expect(
       UI_REPLY_MARKER,
       { action: "reply", message: UI_REPLY_TEXT },
       undefined,
     );
     replied.catch(() => undefined);
-    const asked = await peerCall(PEER_ASK_MARKER, {
-      action: "ask",
-      instance: uiInstance,
-      message: `${UI_REPLY_MARKER}: answer this ask with a reply.`,
-    });
-    if (!asked.startsWith("Asked:"))
-      failStep(`the ask of the peer did not return with Asked: ${short(asked)}`);
-    const askId = resultIds(asked).messageId;
+    const replyPrompt = `${UI_REPLY_MARKER}: answer the ask of the peer.`;
+    const typedReply = screen.mark();
+    screen.write(replyPrompt);
+    await screen.waitFor(replyPrompt, typedReply, "typed reply prompt");
+    screen.write(ENTER_KEY);
     const replyResult = await replied;
     if (!ACCEPTED_REPLY.test(replyResult))
       failStep(`the receiver did not accept the reply of the TUI omp: ${short(replyResult)}`);

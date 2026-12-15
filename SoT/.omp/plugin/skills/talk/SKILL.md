@@ -45,12 +45,19 @@ claim that a message went out.
   not send the ask again. The target can reply for 10 minutes.
 - Set `wait: true` only when you cannot go on without the reply. The call
   then holds your turn for at most 10 minutes, and a message of the user
-  waits too. When the user interrupts the wait after the target accepted the
-  ask, the ask stays valid, and a reply can still arrive as a talk message.
-  When the interrupt comes before the target answered, follow the cancel
-  step of the result before you send the ask again.
+  waits too.
+- When the user interrupts an ask before it went out, nothing was sent.
+- In a main session that stays open, when the user interrupts a waiting ask
+  after it went out:
+  - Before the target acknowledged the ask, the target can have accepted it,
+    and its reply can then arrive as a talk message. Follow the cancel step
+    of the result only before you send the ask again.
+  - After the target acknowledged the ask as accepted, the ask stays valid.
+    Its reply arrives as a talk message while the target holds the ask.
 - In a subagent session and in a session that runs one task and exits, an
   ask always waits, because no later talk message can reach such a session.
+  After an interrupt there, no reply arrives. When the result gives a cancel
+  step, follow it before you send a new ask.
 - Answer an ask with `reply`. An ask ends when it is answered or cancelled,
   when the registration of this session ends, or 10 minutes after it came.
   Then `reply` fails. When the `list` result shows the sender of an ended

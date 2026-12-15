@@ -646,8 +646,11 @@ const idLines = (messageId: string, target: ResolvedTarget): string =>
   `Message id: ${messageId}\nInstance: ${target.target.instanceId}` +
   (target.name === undefined ? "" : ` (${literal(target.name)})`);
 
+const cancelStep = (messageId: string, target: ResolvedTarget): string =>
+  `Run cancel with messageId ${messageId} and instance ${target.target.instanceId}, and send the message again only after a Cancelled result.`;
+
 const cancelBeforeResend = (messageId: string, target: ResolvedTarget): string =>
-  `The session can still hold the message. Run cancel with messageId ${messageId} and instance ${target.target.instanceId}, and send the message again only after a Cancelled result.`;
+  `The session can still hold the message. ${cancelStep(messageId, target)}`;
 
 const NOTHING_SENT = "Nothing was sent.";
 
@@ -896,8 +899,8 @@ const abortedSentAsk = (
   const lines = idLines(askId, target);
   if (result === undefined)
     return fail(
-      `talk: the ask was aborted before the target answered, and the target can have accepted the ask. Then a reply comes as a talk message with this line: ${replyNote(askId)}\n${lines}\n` +
-        `To send the ask again, first run cancel with messageId ${askId} and instance ${target.target.instanceId}, and send it only after a Cancelled result.`,
+      `talk: the wait for the reply was aborted after the ask went out and before the target acknowledged it. The target can have accepted the ask; then its reply can come as a talk message with this line: ${replyNote(askId)}\n${lines}\n` +
+        `The cancel step is needed only before a new send of the ask. ${cancelStep(askId, target)}`,
       ids,
     );
   if (!acceptsDelivery(result.outcome))
@@ -906,7 +909,7 @@ const abortedSentAsk = (
       outcome: result.outcome,
     });
   return fail(
-    `talk: the wait for the reply was aborted. The ask stays valid: while the target still holds it, a reply comes as a talk message with this line: ${replyNote(askId)}\n${lines}`,
+    `talk: the wait for the reply was aborted after the target acknowledged the ask. The ask stays valid: while the target still holds it, a reply comes as a talk message with this line: ${replyNote(askId)}\n${lines}`,
     ids,
   );
 };
