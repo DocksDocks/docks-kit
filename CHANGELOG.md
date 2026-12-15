@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Fixed
+
+- `talk`: four weaknesses between the sessions of one user are fixed (#586). `cancel` no longer trusts a sender
+  session id from the request: each message and each `cancel` carry a cancel key that only the omp process of the
+  sender can derive, for one receiver, so only the session that sent a message can withdraw it or read its outcome,
+  only from that omp process, and a key that reaches another session does not work at the receiver. The key takes
+  79 bytes of the message limit of 512 KiB. A receiver of this release withdraws no message of a peer without cancel
+  keys (0.41.0 and earlier), and a receiver without cancel keys still matches the session id.
+  The asks that a session can answer have the limits of its queue, 64 asks and 4 MiB, and an ask past them reads
+  `Busy`. The session id of the wire schema has at most 256 UTF-16 code units. A call with `instance` probes its
+  target before its request, as a call with `to` does, also for `cancel`, `handover`, and the sends of the `/talk`
+  views, and sends nothing when the probe does not answer; a handover whose confirmed send is refused before its text
+  goes out names the outcome and the instance id. When no session of a `to` answered its probe and not every one
+  ended, the refusal asks to check the sessions and to run `list` again.
+
 ## 2026-12-15 - docks-kit 0.41.0: GPT-6.3 Astra roles on omp 19.6.1, and talk messages to a working session, asks that do not hold the turn, and group messages
 
 ### Added

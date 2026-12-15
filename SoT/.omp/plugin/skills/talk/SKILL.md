@@ -66,7 +66,8 @@ claim that a message went out.
 - When `to` does not name exactly one live session, the call fails and sends
   nothing. Then use `instance` only when the user's words or the `list` result
   make the intended session clear, for example by its folder. Otherwise ask
-  the user which session they mean.
+  the user which session they mean. A call with `instance` also probes that
+  session first, and sends nothing when the probe does not answer.
 - Without `noWake`, a message asks the target session for a turn. Use
   `noWake: true` for a send or a reply that needs no action now and can
   wait: talk holds a `noWake` message to a busy session, until that session
@@ -82,7 +83,8 @@ claim that a message went out.
   the message into the context or drop it when the session changes, and
   talk can no longer withdraw it.
 - After a `Queued` result, talk holds the message, and `cancel` can withdraw
-  it. talk holds it until a session change of the target ends, holds a
+  it. Only the session that sent a message can withdraw it, from the same omp
+  process. talk holds it until a session change of the target ends, holds a
   `noWake` message as above, or holds it behind an earlier message. A
   `Queued` message that asks for a turn can also wait because the messages
   that talk handed to omp for the target and that the session does not show

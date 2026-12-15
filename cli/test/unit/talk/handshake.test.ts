@@ -175,6 +175,17 @@ describe("decode helpers", () => {
     }
   });
 
+  it("rejects a hello whose session id has more than 256 UTF-16 code units", () => {
+    expect(Effect.runSync(decodeHello({ ...hello, sessionId: "s".repeat(256) }))).toEqual({
+      ...hello,
+      sessionId: "s".repeat(256),
+    });
+    for (const sessionId of ["s".repeat(257), "\u{1F600}".repeat(129)]) {
+      const error = failure(Effect.runSyncExit(decodeHello({ ...hello, sessionId })));
+      expect(error.expected).toBe("hello");
+    }
+  });
+
   it("rejects a malformed challenge or proof", () => {
     const hmac = computeHmac(secret, fields);
     expect(

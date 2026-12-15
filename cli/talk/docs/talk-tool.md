@@ -116,8 +116,8 @@ state of the body (`RequestTrace`) decides it:
   send the message again only after a `Cancelled` result. `submitted`,
   `delivered`, and `unknown` prove no withdrawal. The exceptions:
   - A transport `not-live` after the body, or a probe that proves the end of
-    the target: no step, because the registration ended and `cancel` reads
-    `not-live` too.
+    the target: no step, because the registration ended, and a `cancel` with
+    those ids fails at its probe with `not-live`.
   - An abort of a waiting ask in a main session that stays open, which a
     later reply reaches. After the acknowledgement of an accepted ask, the ask
     stays valid: the text gives no cancel step, and says that the reply comes
@@ -132,11 +132,12 @@ state of the body (`RequestTrace`) decides it:
   step before a new ask.
 
 - A `busy` or `not-live` refusal says that nothing was delivered: the receiver
-  keeps no record of it. `cancel` with its ids answers `not-live` when the
-  registration that they name has ended, and `not-found` while it is
-  current. After a `busy` for a message id that the receiver still holds,
-  `cancel` answers the state of the held message for the sender and the
-  registration of that message, and `not-found` for another sender.
+  keeps no record of it. `cancel` with its ids fails at its probe with
+  `not-live` when the registration that they name has ended, and answers
+  `not-found` while it is current. After a `busy` for a message id that the
+  receiver still holds, `cancel` answers the state of the held message for
+  the sender and the registration of that message, and `not-found` for
+  another sender.
 
 A failed call throws, so omp shows a tool error. omp keeps only the text of a
 thrown error. A failed `handover` returns a result with `isError: true`
@@ -157,8 +158,22 @@ session title that equals an instance id cannot capture it. The tool looks
 for the id in the listing, then among the entries that this process kept
 (`known` of the transport). When the listing fails and no kept entry matches,
 the call fails with the listing error, because no lookup proved that the
-instance is absent. The request itself proves liveness, so a request to a
-kept target that ended never reaches a replacement.
+instance is absent. Then the tool probes that pair, as it probes each match
+of `to`, before any request. `send`, `ask`, `cancel`, `handover`, a group
+entry, and a send of the `/talk` views use this rule. A probe that proves the
+end fails the call with
+`talk: the instance <id> is not live (not-live). Nothing was sent.`, and each
+other result that is not `ok` fails it with
+`talk: the instance <id> did not answer a probe (<result>). Nothing was sent. Check that session, then run the action list again.`
+The request goes to the exact pair, so a kept target that ended never reaches
+a replacement.
+
+When no match of `to` answered its probe and at least one match did not
+prove its end, the refusal tells the model to check the listed sessions and
+to run `list` again, because an `instance` of one of them fails at the same
+probe. When one match or more answered, it tells the model to use `instance`
+with one full instance id. When every match proved its end, the call fails
+with `not-live` and gives neither advice.
 
 `send` and `ask` take exactly one of `to`, `instance`, `group`, and
 `folder`, and take `thread` only with `group` or `folder`. `handover` and
@@ -197,7 +212,11 @@ The receiving session shows each message as a custom message with versioned
   `Sent` line too.
 - The details hold the sender name, the folder, and each attachment name in
   the one-line form that the text shows, and the session id of the sender
-  as it came.
+  as it came. They hold no cancel key.
+- Each deliver body and reply body of this release carries the cancel key of
+  its message: 79 bytes of JSON, which the message limit
+  (`MAX_MESSAGE_BYTES`, 512 KiB) counts. So a message holds 79 bytes less
+  text than one of a peer without cancel keys.
 - A message of a group carries the group line after the trust line and the
   note, and before the `Sent` line:
   `Group thread <id>. The sender lists <n> sessions as its members, and talk did not check this list: <name> (instance <id>), ... When the user's instructions allow a message to each of these sessions, send to the other members with the talk tool: action "send", thread "<id>", and group, their instance ids.`
@@ -289,11 +308,21 @@ care:
   also says that `talk` can no longer withdraw it.
 
 The text `Busy:` names the causes of a `busy` refusal: the session runs one
-task and exits, the queue that `talk` holds for it is full, or it still
-holds a message with this id.
+task and exits, the queue that `talk` holds for it is full, or it still holds
+a message with this id. Only an ask can also read `busy` because the asks
+that the session can answer reach their count or byte limit.
 
-`cancel` matches the message id, the instance id, and the session id of the
-sender. So a session can only cancel or read the messages that it sent.
+`cancel` matches the message id, the instance id, and the cancel key of the
+message. The sender derives the key from a random secret of its omp process,
+its session id, the instance id of the receiver, and the message id
+(HMAC-SHA-256), and sends it in the body and in the `cancel`. So a key that
+a `cancel` gives to another registration, such as a session that took the
+name of the receiver, does not withdraw the message at the receiver. The
+receiver compares the two keys in constant time. The handshake proves only
+the secret of the target, so no connection proves the sender. So only the
+session that sent a message can cancel it or read its outcome. A `cancel`
+also carries `senderSessionId`, which a receiver without cancel keys
+matches.
 
 A group call returns one result for all copies. Its first line is
 `Group thread <id>: <a> of <n> sessions acknowledged the message as accepted.`
@@ -469,8 +498,9 @@ subagent session uses the registration of the nearest main session that it
 descends from, through the agent map of the singleton. When no live reply
 address exists, the ask fails at once and sends nothing. So a reply never
 goes to an unrelated session of the process. A session has at most one
-waiting ask. An ask that does not wait has no waiter, no timer, and no probe,
-so it does not count against that limit, and the asker keeps no record of
+waiting ask. An ask that does not wait has no waiter, no timer, and no
+periodic probe after its dispatch (the target resolution still probes), so
+it does not count against that limit, and the asker keeps no record of
 it: the model matches the reply by the ask id. An abort before its body write
 ends the call at once with nothing sent, and an abort after the write changes
 nothing. An ask needs a turn of the target for its reply, so it takes no
@@ -483,6 +513,13 @@ that was answered, cancelled, expired, or ended finds no pending ask. A
 reply to a key goes to the reply address of that ask and carries the
 message id of that ask, so the asker matches it. The cancel, the end, the
 reply, and the timeout of one ask end only its own pending ask.
+
+The pending asks of a binding have the limits of the queue: at most
+`MAX_QUEUED_MESSAGES` (64) asks and `MAX_QUEUED_BYTES` (4 MiB) of what they
+keep: the one-line sender name and folder, the sender session id, the reply
+address as JSON, and the preview. An ask past either limit gets `busy` before
+the receiver keeps a record or a pending ask. A reply, a cancel, an expiry,
+and the end of the registration free the room.
 
 The pending asks of a registration end with it. So the waiter of a waiting
 ask probes its target every `ASK_PROBE_INTERVAL_MS`, and a probe that proves
@@ -626,9 +663,14 @@ Other limits:
   and bytes, so such reservations can leave no room for a later message that
   asks for a turn, also after another reservation ended. That message waits
   in the queue until enough room is free or the session is not busy.
-- A pending ask keeps its reply address and the session id of its sender
-  until its reply, its timeout, or the end of its registration, outside the
-  byte limit of the queue.
+- A message can be withdrawn only from the omp process and the talk build
+  that sent it. After an omp restart or a load of another talk build, the
+  sender derives other keys, and its `cancel` reads `not-found`: the receiver
+  found no message with this id and this cancel key. That text does not say
+  whether the message is still queued.
+- A message from a peer without cancel keys, such as release 0.41.0, carries
+  no key, so no `cancel` withdraws it at a receiver with cancel keys. A
+  receiver without cancel keys still matches the session id of the sender.
 - A folder call compares the folder that the registry last published for
   each session. A session publishes its entry again after a change of its
   folder, in its repair timer, so for a short time a folder call can miss a
