@@ -1,15 +1,15 @@
 /**
  * The text that a receiving session shows for a talk message (#250 E9): the
- * From line, the trust line, the reply hint of an ask or the ask that a reply
- * answers, the send time, the text, and each attachment as a labeled block. A
+ * From line, the trust line, the note of an ask or a reply, the group line,
+ * the send time, the text, and each attachment as a labeled block. A
  * handover starts with the handover line instead of the From line, which
  * presents the sender's request to go on with the work (#251 G6). With the
  * text comes the range of the sender's text in it, for the message card.
  */
 import { DateTime } from "effect";
 
-import { formatAttachment, literal } from "./attachments";
-import type { DeliverBody, ReplyBody } from "./protocol";
+import { formatAttachment, literal, oneLine } from "./attachments";
+import type { DeliverBody, ReplyBody, Thread } from "./protocol";
 
 /**
  * The line that tells the receiver how it can answer an ask. The answer is
@@ -20,6 +20,21 @@ export const replyHint = (askId: string): string =>
 
 /** The line that names the ask that a reply answers. */
 export const replyNote = (askId: string): string => `Reply to ask ${askId}.`;
+
+const MAX_MEMBER_NAME_LENGTH = 64;
+
+export const memberName = (name: string): string =>
+  [...oneLine(name)].slice(0, MAX_MEMBER_NAME_LENGTH).join("");
+
+const groupLine = (thread: Thread): string => {
+  const members = thread.members
+    .map((member) => `${literal(memberName(member.name))} (instance ${member.instanceId})`)
+    .join(", ");
+  return (
+    `Group thread ${thread.id}. The sender lists ${thread.members.length} sessions as its members, and talk did not check this list: ${members}. ` +
+    `When the user's instructions allow a message to each of these sessions, send to the other members with the talk tool: action "send", thread "${thread.id}", and group, their instance ids.`
+  );
+};
 
 /** A range of UTF-16 code units: `content.slice(start, end)`. */
 export interface BodyRange {
@@ -77,11 +92,11 @@ const fromLine = (from: DeliverBody["from"]): string =>
 const formatMessage = (
   message: MessageParts,
   head: string,
-  note: string | undefined,
+  notes: ReadonlyArray<string>,
   heldMs: number | undefined,
 ): FormattedMessage => {
-  const notes = note === undefined ? "" : `${note}\n`;
-  const lead = `${head}\n${TRUST_LINE}\n${notes}${sentLine(message.sentAt, heldMs)}\n`;
+  const noteLines = notes.map((note) => `${note}\n`).join("");
+  const lead = `${head}\n${TRUST_LINE}\n${noteLines}${sentLine(message.sentAt, heldMs)}\n`;
   const blocks = message.attachments.map((attachment) =>
     formatAttachment(attachment, message.sentAt),
   );
@@ -91,16 +106,17 @@ const formatMessage = (
 
 /** The text of a send, of an ask with its reply hint, or of a handover. */
 export const formatDelivery = (body: DeliverBody, heldMs?: number): FormattedMessage => {
+  const group = body.thread === undefined ? [] : [groupLine(body.thread)];
   if (body.ask !== undefined)
-    return formatMessage(body, fromLine(body.from), replyHint(body.messageId), heldMs);
+    return formatMessage(body, fromLine(body.from), [replyHint(body.messageId), ...group], heldMs);
   if (body.kind === "handover") {
     // The handover line names the sender and presents its request as a peer request (G6).
     const head = `**Handover from ${literal(body.from.name)}** (${literal(body.from.cwd)}): the sender asks this session to continue its work.`;
-    return formatMessage(body, head, undefined, heldMs);
+    return formatMessage(body, head, group, heldMs);
   }
-  return formatMessage(body, fromLine(body.from), undefined, heldMs);
+  return formatMessage(body, fromLine(body.from), group, heldMs);
 };
 
 /** The text of a reply that reaches the session as a message (E6). */
 export const formatReply = (body: ReplyBody, heldMs?: number): FormattedMessage =>
-  formatMessage(body, fromLine(body.from), replyNote(body.askId), heldMs);
+  formatMessage(body, fromLine(body.from), [replyNote(body.askId)], heldMs);

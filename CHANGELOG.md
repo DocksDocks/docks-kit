@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added
+
+- `talk`: one `send` or `ask` call reaches a group of sessions: `group`, a list of at most 16 sessions, or `folder`,
+  every other live session that the registry last published for that folder, also at most 16. The call resolves and
+  probes every member before it sends, and sends one copy to each member. Each copy carries one thread id and the
+  member list, which the message shows as the list of the sender that talk did not check, and the message card shows
+  the group. A call with `thread` and `group` continues the thread, when the instructions of the user allow a message
+  to each member. The result names each member with its outcome and its message id. A group ask does not wait, and
+  each reply goes to the asker only. A session without a talk registration, such as a subagent session, cannot send
+  to a group, and a session that runs one task and exits cannot ask a group. A member with an older talk version
+  shows the message without the group (#505).
+
 ### Changed
 
 - `talk`: a message that asks for a turn no longer waits for the end of the turn only because its target, a session

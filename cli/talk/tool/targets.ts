@@ -9,6 +9,7 @@ import { InstanceId } from "../transport/handshake";
 import type { RequestOutcome, Target } from "../transport/request";
 import { ID_HEX_LENGTH, present } from "../shared";
 import { literal } from "./attachments";
+import { isMessageId } from "./protocol";
 
 /** The shortest session id prefix that `to` accepts. */
 export const MIN_PREFIX_LENGTH = 4;
@@ -39,6 +40,9 @@ export type TalkAction = (typeof TALK_ACTIONS)[number];
 export interface TargetFields {
   readonly to?: string | undefined;
   readonly instance?: string | undefined;
+  readonly group?: ReadonlyArray<string> | undefined;
+  readonly folder?: string | undefined;
+  readonly thread?: string | undefined;
   readonly messageId?: string | undefined;
 }
 
@@ -46,24 +50,48 @@ export interface TargetFields {
 export type Selector =
   | { readonly _tag: "None" }
   | { readonly _tag: "To"; readonly to: string }
-  | { readonly _tag: "Instance"; readonly instanceId: string };
+  | { readonly _tag: "Instance"; readonly instanceId: string }
+  | {
+      readonly _tag: "Group";
+      readonly entries: ReadonlyArray<string>;
+      readonly thread: string | undefined;
+    }
+  | { readonly _tag: "Folder"; readonly folder: string; readonly thread: string | undefined };
 
 const SelectorFault = Schema.Literals([
   "missing-target",
   "both-targets",
   "unexpected-target",
+  "unexpected-group",
   "missing-message-id",
   "invalid-instance",
+  "invalid-thread",
+  "thread-without-group",
+  "blank-group-entry",
 ]);
 type SelectorFault = typeof SelectorFault.Type;
 
-const FAULT_TEXT: Record<SelectorFault, string> = {
-  "missing-target": "needs exactly one of to and instance",
-  "both-targets": "takes only one of to and instance, not both",
-  "unexpected-target": "takes neither to nor instance",
-  "missing-message-id": "needs messageId",
-  "invalid-instance": `takes only a full instance id (${ID_HEX_LENGTH} lowercase hex digits) as instance`,
+const TARGET_NAMES = "to and instance";
+const GROUP_TARGET_NAMES = "to, instance, group, and folder";
+
+const FAULT_TEXT: Record<SelectorFault, (targets: string) => string> = {
+  "missing-target": (targets) => `needs exactly one of ${targets}`,
+  "both-targets": (targets) =>
+    targets === TARGET_NAMES
+      ? "takes only one of to and instance, not both"
+      : `takes only one of ${targets}`,
+  "unexpected-target": () => "takes neither to nor instance",
+  "unexpected-group": () => "takes no group, folder, or thread",
+  "missing-message-id": () => "needs messageId",
+  "invalid-instance": () =>
+    `takes only a full instance id (${ID_HEX_LENGTH} lowercase hex digits) as instance`,
+  "invalid-thread": () =>
+    `takes only a message id (${ID_HEX_LENGTH} lowercase hex digits) as thread`,
+  "thread-without-group": () => "takes thread only with group or folder",
+  "blank-group-entry": () => "takes no blank entry in group",
 };
+
+const sendsToGroups = (action: string): boolean => action === "send" || action === "ask";
 
 /** The target fields of a call do not fit its action. */
 export class TalkSelectorError extends Schema.TaggedError<
@@ -74,16 +102,17 @@ export class TalkSelectorError extends Schema.TaggedError<
   reason: SelectorFault,
 }) {
   override get message(): string {
-    return `The action ${this.action} ${FAULT_TEXT[this.reason]}.`;
+    const targets = sendsToGroups(this.action) ? GROUP_TARGET_NAMES : TARGET_NAMES;
+    return `The action ${this.action} ${FAULT_TEXT[this.reason](targets)}.`;
   }
 }
 
 const isInstanceId = Schema.is(InstanceId);
 
 /**
- * Checks the target fields against the action: `send`, `ask`, and
- * `handover` need exactly one of `to` and `instance`, `cancel` needs one
- * beside `messageId`, and `reply`, `list`, `pending`, and `status` take neither.
+ * Checks the target fields against the action: `send` and `ask` need one of
+ * `to`, `instance`, `group`, and `folder`, `handover` one of `to` and
+ * `instance`, `cancel` one beside `messageId`; the others take none.
  */
 export const selectorFor = (
   action: TalkAction,
@@ -92,6 +121,20 @@ export const selectorFor = (
   const fail = (reason: SelectorFault) => Result.fail(new TalkSelectorError({ action, reason }));
   const to = present(fields.to);
   const instance = present(fields.instance);
+  const group = fields.group?.map((entry) => entry.trim());
+  const folder = present(fields.folder) === undefined ? undefined : fields.folder;
+  const thread = present(fields.thread);
+  if (sendsToGroups(action)) {
+    const set = [to, instance, group, folder].filter((field) => field !== undefined).length;
+    if (set > 1) return fail("both-targets");
+    if (thread !== undefined && group === undefined && folder === undefined)
+      return fail("thread-without-group");
+    if (thread !== undefined && !isMessageId(thread)) return fail("invalid-thread");
+    if (group?.includes("") === true) return fail("blank-group-entry");
+    if (group !== undefined) return Result.succeed({ _tag: "Group", entries: group, thread });
+    if (folder !== undefined) return Result.succeed({ _tag: "Folder", folder, thread });
+  } else if (group !== undefined || folder !== undefined || thread !== undefined)
+    return fail("unexpected-group");
   switch (action) {
     case "reply":
     case "list":

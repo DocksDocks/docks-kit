@@ -55,6 +55,8 @@ const READ_KEYWORDS: Readonly<Record<string, true>> = {
   additionalProperties: true,
   items: true,
   minLength: true,
+  minItems: true,
+  maxItems: true,
   pattern: true,
   description: true,
 };
@@ -83,8 +85,15 @@ const accepts = (schema: JsonNode, value: unknown): boolean => {
         )
       );
     }
-    case "array":
-      return Array.isArray(value) && value.every((item) => accepts(node(schema["items"]), item));
+    case "array": {
+      const { minItems, maxItems } = schema;
+      return (
+        Array.isArray(value) &&
+        (typeof minItems !== "number" || value.length >= minItems) &&
+        (typeof maxItems !== "number" || value.length <= maxItems) &&
+        value.every((item) => accepts(node(schema["items"]), item))
+      );
+    }
     case "boolean":
       return Predicate.isBoolean(value);
     case "string": {
@@ -171,7 +180,7 @@ describe("the talk tool schema that omp shows the model and checks", () => {
   it("offers wait as an optional boolean of the tool", () => {
     expect(node(shown["properties"])["wait"]).toEqual({
       type: "boolean",
-      description: "ask: wait in this call for the reply, at most 10 minutes",
+      description: "ask with to or instance: wait in this call for the reply, at most 10 minutes",
     });
     expect(shown["required"]).toEqual(["action"]);
     for (const [args, valid] of [
@@ -182,6 +191,45 @@ describe("the talk tool schema that omp shows the model and checks", () => {
       expect(accepts(shown, args)).toBe(valid);
       expect(decodes(args)).toBe(valid);
     }
+  });
+
+  it("offers group, folder, and thread, and tells the model how a group and its thread work", () => {
+    const properties = node(shown["properties"]);
+    expect(properties["group"]).toMatchObject({
+      type: "array",
+      items: { type: "string" },
+      minItems: 1,
+      maxItems: 16,
+    });
+    expect(properties["folder"]).toMatchObject({ type: "string" });
+    expect(properties["thread"]).toMatchObject({ type: "string" });
+    for (const field of ["group", "folder", "thread"])
+      expect(node(properties[field])["description"]).toMatch(/^send, ask/u);
+    const sixteen = Array.from({ length: 16 }, (_, index) => `s-${index}`);
+    for (const [args, valid] of [
+      [{ action: "send", group: ["beta"], message: "m" }, true],
+      [{ action: "send", group: sixteen, message: "m" }, true],
+      [{ action: "send", group: [...sixteen, "s-16"], message: "m" }, false],
+      [{ action: "send", group: [], message: "m" }, false],
+      [{ action: "send", group: "beta", message: "m" }, false],
+      [{ action: "send", group: [5], message: "m" }, false],
+      [{ action: "ask", folder: "/work/project", thread: "0011223344556677", message: "q" }, true],
+      [{ action: "ask", folder: 5, message: "q" }, false],
+      [{ action: "send", group: ["beta"], thread: 5, message: "m" }, false],
+    ] as const) {
+      expect(accepts(shown, args)).toBe(valid);
+      expect(decodes(args)).toBe(valid);
+    }
+    for (const rule of [
+      "send and ask need exactly one of to, instance, group, and folder",
+      "at most 16 sessions",
+      "every other live session that the registry lists for that folder",
+      "Each copy names the members and the thread id",
+      "thread, with group or folder, continues a thread with its id",
+      "A group call needs a talk registration of this session",
+      "A group ask does not wait",
+    ])
+      expect(TALK_TOOL_DESCRIPTION).toContain(rule);
   });
 
   it("tells the model when a send, an ask, and a waiting ask apply, and which sessions always wait", () => {

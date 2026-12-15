@@ -2,11 +2,11 @@
  * The message card of a talk message (plan #251 G5). The factory registers
  * the renderer for the `talk` custom type. omp calls it for each draw and
  * again when the card is expanded or collapsed. The card shows the header
- * `talk <kind> from <name> · <folder> · <YYYY-MM-DD HH:MM>`, then the reply
- * hint of an ask or the reply note, the attachment names, and the body.
+ * `talk <kind> from <name> · <folder> · <YYYY-MM-DD HH:MM>`, then the note
+ * of an ask or a reply, the group line, the attachment names, and the body.
  *
  * The renderer returns undefined for a message whose details do not decode,
- * such as a message of #250, so omp draws its default card with the text.
+ * such as a message of #250, so omp draws its default card.
  * Every peer string passes the #250 cleaners: one-line fields go through
  * `literal`, and each body line goes through `oneLine`, so no peer text can
  * add a line to the header or send a control character to the terminal.
@@ -90,8 +90,16 @@ export const makeTalkCardRenderer = (ui: HostUi): TalkCardRenderer => {
       expanded ? Number.POSITIVE_INFINITY : COLLAPSED_BODY_LINES,
     );
     const note = noteOf(details);
+    const { thread } = details;
     const children = [
       ...(note === undefined ? [] : [dim(note)]),
+      ...(thread === undefined
+        ? []
+        : [
+            dim(
+              `Group thread ${thread.id}: ${thread.members.map((member) => literal(member.name)).join(", ")}`,
+            ),
+          ]),
       ...details.attachments.map((attachment) =>
         dim(`Attachment (${attachment.kind}): ${literal(attachment.name)}`),
       ),

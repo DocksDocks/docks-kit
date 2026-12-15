@@ -191,8 +191,13 @@ The card reads the versioned `details` of the message (the Schema in
 the model reads the same text. The card head reads
 `talk <kind> from <name> · <folder> · <YYYY-MM-DD HH:MM>`, with the local
 date and time of the send, and ends with ` · held <duration>` for a message
-that talk held. The card leaves out the head line, the trust line, and the
-`Sent` line, and shows no attachment content. It passes each shown line
+that talk held. Under the head come the note of an ask or a reply, then, for
+a message of a group, one dim line `Group thread <id>: <names>` with the
+thread id and each member name of the details as a literal. Only the card
+draws this line with a colon: the group line of the message text has a
+period after the id. The card leaves out the head line, the trust line, the
+group line of the text, and the `Sent` line, and shows no attachment
+content. It passes each shown line
 through `oneLine`, so a peer cannot send a control character to the
 terminal. A collapsed card cleans only the lines that it shows. When the
 details do not decode, omp draws its default card with the text.

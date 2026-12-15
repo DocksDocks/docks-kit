@@ -8,7 +8,7 @@ import { Option, Predicate, Schema } from "effect";
 import { ID_BYTES, lowercaseHex } from "../shared";
 import type { Target } from "../transport/request";
 import { ATTACHMENT_KINDS } from "./attachments";
-import { MessageId, MessageKind, Sender, SentAt } from "./protocol";
+import { MessageId, MessageKind, Sender, SentAt, Thread } from "./protocol";
 
 /** The `customType` of every talk message in a transcript. */
 export const TALK_MESSAGE_TYPE = "talk";
@@ -64,6 +64,7 @@ export const TalkDetails = Schema.Struct({
   body: BodyRange,
   heldMs: Schema.optionalKey(WholeNumber),
   handoffId: Schema.optionalKey(lowercaseHex(ID_BYTES)),
+  thread: Schema.optionalKey(Thread),
 }).check(
   Schema.makeFilter((details) =>
     NAMES_ASK[details.kind] === (details.askId !== undefined)

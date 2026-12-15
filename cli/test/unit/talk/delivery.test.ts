@@ -2131,3 +2131,55 @@ describe("asks with one id (#571)", () => {
     ]);
   });
 });
+
+describe("group thread (#505)", () => {
+  const THREAD = "0011223344556677";
+  const member = (index: number, name: string) => ({
+    instanceId: index.toString(16).padStart(16, "0"),
+    name,
+  });
+
+  it("writes the thread into the details and counts its bytes in the queue", async () => {
+    const long = `ev\u0007e ${"z".repeat(100)}`;
+    const shown = [...oneLine(long)].slice(0, 64).join("");
+    const { fake, delivery } = setup();
+    const body = sendBody({
+      thread: { id: THREAD, members: [member(1, "alice"), member(2, long), member(3, "carol")] },
+    });
+    expect((await delivery.deliver(REG_A, body)).outcome).toBe("delivered");
+    const landed = decodeTalkMessage(fake.state.entries[0]);
+    expect(landed?.content).toBe(formatDelivery(body).content);
+    expect(landed?.details).toMatchObject({
+      messageId: body.messageId,
+      thread: { id: THREAD, members: [member(1, "alice"), member(2, shown), member(3, "carol")] },
+    });
+    const asked = askBody({ thread: { id: THREAD, members: [member(1, "a"), member(2, "b")] } });
+    expect((await delivery.deliver(REG_A, asked)).outcome).toBe("delivered");
+    expect(fake.sent[1]?.message.details).toMatchObject({
+      kind: "ask",
+      thread: { id: THREAD, members: [member(1, "a"), member(2, "b")] },
+    });
+
+    const busy = setup();
+    busy.fake.idle = false;
+    const thread = {
+      id: THREAD,
+      members: Array.from({ length: 17 }, (_, index) => member(index + 1, `member ${index}`)),
+    };
+    const counted = (text: string): number =>
+      Buffer.byteLength(formatDelivery(sendBody({ thread, text })).content, "utf8") +
+      Buffer.byteLength(SENDER, "utf8");
+    const share = MAX_QUEUED_BYTES / 16;
+    const threadBytes = messageBytes(thread);
+    const text = "x".repeat(share - counted("") - threadBytes + 1);
+    expect(counted(text) + threadBytes).toBe(share + 1);
+    for (let count = 0; count < 15; count += 1)
+      expect(
+        (await busy.delivery.deliver(REG_A, sendBody({ noWake: true, thread, text }))).outcome,
+      ).toBe("queued");
+    expect(
+      (await busy.delivery.deliver(REG_A, sendBody({ noWake: true, thread, text }))).outcome,
+    ).toBe("busy");
+    expect(busy.delivery.queued).toHaveLength(15);
+  });
+});

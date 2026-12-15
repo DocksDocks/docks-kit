@@ -227,6 +227,41 @@ describe("message card (#251 G5)", () => {
     expect(card.rows).toEqual([...note, "one", "two", "three", "four", "five"]);
   });
 
+  it("shows the group line of a group message under the head", async () => {
+    const THREAD = "0011223344556677";
+    const thread = {
+      id: THREAD,
+      members: [
+        { instanceId: "aaaaaaaaaaaaaaaa", name: "alice" },
+        { instanceId: "bbbbbbbbbbbbbbbb", name: "bob\u001b[2J" },
+      ],
+    };
+    const groupLine = "Group thread 0011223344556677: `alice`, `bob [2J`";
+    const sentBody = deliverBody({ text: "one" });
+    const sentText = formatDelivery(sentBody);
+    const sent = messageOf(sentText.content, {
+      ...detailsFor("message", sentBody, sentText, undefined),
+      thread,
+    });
+    expect(cardOf(await render(sent, false)).rows).toEqual([groupLine, "one"]);
+    const askBody = deliverBody({
+      messageId: ASK_ID,
+      text: "one\ntwo",
+      ask: { origin: "main", replyTo: { instanceId: "fedcba9876543210", sessionId: "s" } },
+    });
+    const askText = formatDelivery(askBody);
+    const asked = messageOf(askText.content, {
+      ...detailsFor("ask", askBody, askText, ASK_ID),
+      thread,
+    });
+    expect(cardOf(await render(asked, true)).rows).toEqual([
+      replyHint(ASK_ID),
+      groupLine,
+      "one",
+      "two",
+    ]);
+  });
+
   it("shows an ask body of the collapsed line count whole, collapsed and expanded, with no more-lines row", async () => {
     const bodyLines = Array.from({ length: COLLAPSED_BODY_LINES }, (_, index) => `line ${index}`);
     const message = talkMessage("ask", bodyLines.join("\n"));

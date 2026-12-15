@@ -4094,6 +4094,12 @@ const UI_ASK_TEXT = "talk-ui smoke: an ask for the TUI session";
 const UI_REPLY_MARKER = "SMOKE-UI-REPLY";
 const UI_REPLY_TEXT = "talk-ui smoke: the reply of the TUI session";
 const ACCEPTED_REPLY = /^(?:Delivered|Queued|Submitted): /;
+const PEER_GROUP_MARKER = "SMOKE-GROUP";
+const PEER_GROUP_TEXT = "talk-ui smoke: a folder message for the group";
+const UI_GROUP_MARKER = "SMOKE-UI-GROUP";
+const UI_GROUP_TEXT = "talk-ui smoke: the answer of the TUI session to the group";
+const GROUP_HEAD =
+  /^Group thread ([0-9a-f]{16}): 1 of 1 sessions acknowledged the message as accepted\./;
 
 /** The checks of the talk-ui mode on omp 19.2.0 or later, in output order. */
 const UI_CHECKS = [
@@ -4107,6 +4113,7 @@ const UI_CHECKS = [
   "ui-tool-handover",
   "ui-tool-handover-cancel",
   "ui-ask-later",
+  "ui-group-thread",
   "extensions-loaded",
   "sessions",
   "isolated",
@@ -4386,13 +4393,13 @@ type FixtureProcess<Handle, Completion> =
 /** One `talk` call of the RPC peer that the driver waits for. */
 interface MarkedCall {
   phase:
-    | { readonly kind: "prompt"; readonly marker: string; readonly call: ToolCall }
+    | { readonly kind: "prompt"; readonly marker: string; readonly call: ModelCall }
     | { readonly kind: "result"; readonly id: string };
   readonly result: Deferred<string>;
 }
 
 /** Issue the call once, on the matching prompt. Only its result ID matters after that. */
-function issueMarkedCall(pending: MarkedCall, prompt: string | undefined): readonly ToolCall[] {
+function issueMarkedCall(pending: MarkedCall, prompt: string | undefined): readonly ModelCall[] {
   const phase = pending.phase;
   if (phase.kind !== "prompt" || prompt?.includes(phase.marker) !== true) return [];
   pending.phase = { kind: "result", id: phase.call.id };
@@ -4408,7 +4415,7 @@ class PeerCalls {
   #count = 0;
 
   /** Makes the turn of the next prompt with `marker` call `talk` with `toolArgs`; gives its tool result. */
-  expect(marker: string, toolArgs: Readonly<Record<string, string>>): Promise<string> {
+  expect(marker: string, toolArgs: JsonObject): Promise<string> {
     this.#count += 1;
     const result = Promise.withResolvers<string>();
     this.#pending = {
@@ -4422,7 +4429,7 @@ class PeerCalls {
     return withTimeout(
       result.promise,
       STEP_TIMEOUT_MS,
-      `the ${toolArgs["action"] ?? TALK_TOOL} call of the peer`,
+      `the ${text(toolArgs["action"]) ?? TALK_TOOL} call of the peer`,
     );
   }
 
@@ -4458,11 +4465,7 @@ class TerminalModel {
    * Makes the turn of the next prompt with `marker` call `talk` with `toolArgs`, and the side turn of a
    * handover get `draft`; gives the tool result that the request after the call carries.
    */
-  expect(
-    marker: string,
-    toolArgs: Readonly<Record<string, string>>,
-    draft: string | undefined,
-  ): Promise<string> {
+  expect(marker: string, toolArgs: JsonObject, draft: string | undefined): Promise<string> {
     this.#count += 1;
     const id = `tui-${this.#count}`;
     const result = Promise.withResolvers<string>();
@@ -4626,10 +4629,7 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     const waitPeerIdle = (): Promise<void> =>
       waitFor("idle peer", async () => (await peerState())["isStreaming"] === false);
     /** One prompt of the peer whose turn makes the expected `talk` call; gives its tool result. */
-    const peerCall = async (
-      marker: string,
-      toolArgs: Readonly<Record<string, string>>,
-    ): Promise<string> => {
+    const peerCall = async (marker: string, toolArgs: JsonObject): Promise<string> => {
       const result = peerCalls.expect(marker, toolArgs);
       result.catch(() => undefined);
       await rpc.send({ type: "prompt", message: `${marker}: do the scripted step.` });
@@ -4696,6 +4696,7 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
 
     // The peer lists until it sees the TUI omp; its own row gives the peer instance id.
     let uiInstance: string | undefined;
+    let uiName: string | undefined;
     let peerInstance: string | undefined;
     let peerName: string | undefined;
     for (let attempt = 1; uiInstance === undefined; attempt += 1) {
@@ -4709,11 +4710,12 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
         peerInstance = own.instance;
         peerName = own.name;
         uiInstance = others[0].instance;
+        uiName = others[0].name;
       } else if (attempt >= LIST_ATTEMPTS)
         failStep(`${attempt} lists of the peer show no other session: ${short(listing)}`);
       else await sleep(LIST_RETRY_MS);
     }
-    if (peerInstance === undefined || peerName === undefined)
+    if (peerInstance === undefined || peerName === undefined || uiName === undefined)
       return failStep("the peer list has no own row");
     pass();
 
@@ -4762,9 +4764,10 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     if (!cardResult.includes("Delivered:"))
       failStep(`the send of the peer did not read Delivered: ${short(cardResult)}`);
     const header = await screen.waitFor(CARD_HEADER, carded, "card header");
+    const peerFolder = header[1] ?? "";
     const folders = new Set([run.workDir, realpathSync(run.workDir)]);
-    if (!folders.has(header[1] ?? ""))
-      failStep(`the card header names the folder ${header[1]}, expected ${run.workDir}`);
+    if (!folders.has(peerFolder))
+      failStep(`the card header names the folder ${peerFolder}, expected ${run.workDir}`);
     for (const line of CARD_LINES.slice(0, 3))
       await screen.waitFor(line, carded, `card line ${JSON.stringify(line)}`);
     await screen.waitFor(CARD_MORE, carded, `card row ${JSON.stringify(CARD_MORE)}`);
@@ -5056,6 +5059,47 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
         details["kind"] === "reply" &&
         details["askId"] === askId &&
         text(entry["content"])?.includes(UI_REPLY_TEXT) === true
+      );
+    });
+    pass();
+
+    step = "ui-group-thread";
+    const beforeGroup = screen.mark();
+    const grouped = await peerCall(PEER_GROUP_MARKER, {
+      action: "send",
+      folder: peerFolder,
+      message: PEER_GROUP_TEXT,
+    });
+    const threadId =
+      GROUP_HEAD.exec(grouped)?.[1] ??
+      failStep(`the folder send of the peer did not reach 1 of 1 sessions: ${short(grouped)}`);
+    await screen.waitFor(
+      `Group thread ${threadId}: ${peerName}, ${uiName}`,
+      beforeGroup,
+      `card line of the group thread ${threadId}`,
+    );
+    await screen.waitFor(/\bok\b/, beforeGroup, "answer of the TUI turn of the group message");
+    const answered = terminalModel.expect(
+      UI_GROUP_MARKER,
+      { action: "send", thread: threadId, group: [peerInstance], message: UI_GROUP_TEXT },
+      undefined,
+    );
+    answered.catch(() => undefined);
+    const groupPrompt = `${UI_GROUP_MARKER}: answer the group of the peer.`;
+    const typedGroup = screen.mark();
+    screen.write(groupPrompt);
+    await screen.waitFor(groupPrompt, typedGroup, "typed group prompt");
+    screen.write(ENTER_KEY);
+    const answer = await answered;
+    if (!answer.startsWith(`Group thread ${threadId}: 1 of 1 sessions acknowledged`))
+      failStep(`the group send of the TUI omp was not accepted: ${short(answer)}`);
+    await peerTalkEntry(`talk entry of the group thread ${threadId}`, (entry) => {
+      const details = entry["details"];
+      const thread = isObject(details) ? details["thread"] : undefined;
+      return (
+        isObject(thread) &&
+        thread["id"] === threadId &&
+        text(entry["content"])?.includes(UI_GROUP_TEXT) === true
       );
     });
     pass();

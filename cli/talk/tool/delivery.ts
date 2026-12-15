@@ -12,7 +12,14 @@ import { Effect, Schema } from "effect";
 import { newId } from "../shared";
 import { type AskStore, type PendingAsks, makePendingAsks } from "./asks";
 import { oneLine } from "./attachments";
-import { type BodyRange, formatDelivery, formatReply, heldTime, withHeldTime } from "./format";
+import {
+  type BodyRange,
+  formatDelivery,
+  formatReply,
+  heldTime,
+  memberName,
+  withHeldTime,
+} from "./format";
 import {
   type AfterTransition,
   type BeforeTransition,
@@ -111,7 +118,7 @@ interface Outgoing extends Formatted {
 
 /** A queued message keeps no body: its held text comes from the text without the held time. */
 interface QueuedMessage extends Outgoing {
-  /** The UTF-8 bytes that the queue counts: the text and the session id of the sender. */
+  /** The UTF-8 bytes that the queue counts: text, thread, and sender session id. */
   readonly bytes: number;
   readonly textBytes: number;
   readonly bodyBytes: number;
@@ -206,6 +213,17 @@ const talkDetails = (
     name: oneLine(attachment.name),
   })),
   body: range,
+  ...("thread" in body && body.thread !== undefined
+    ? {
+        thread: {
+          id: body.thread.id,
+          members: body.thread.members.map(({ instanceId, name }) => ({
+            instanceId,
+            name: memberName(name),
+          })),
+        },
+      }
+    : {}),
 });
 
 type AcceptOutcome = "delivered" | "queued" | "submitted" | "busy" | "not-live";
@@ -597,9 +615,11 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     let queueBytes = 0;
     if (route === "queued") {
       if (queue.length >= MAX_QUEUED_MESSAGES) return "busy";
+      const { thread } = formatted.details;
       queueBytes =
         measureText() +
         utf8Bytes(body.from.sessionId) +
+        (thread === undefined ? 0 : utf8Bytes(JSON.stringify(thread))) +
         (incoming.ask === undefined ? 0 : utf8Bytes(JSON.stringify(incoming.ask.route)));
       if (queuedBytes + queueBytes > MAX_QUEUED_BYTES) return "busy";
     }

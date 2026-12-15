@@ -58,11 +58,17 @@ import {
   HANDOVER_OWN_TARGET,
   HANDOVER_SIDE_TURN_FAILED,
   HANDOVER_WRITE_FAILED,
+  OUTCOME_TEXT,
 } from "../../../talk/tool/tool";
 import { DIAL_SLOTS } from "../../../talk/transport/client";
 import { socketFileName } from "../../../talk/transport/endpoint";
 import { entryFileName } from "../../../talk/transport/registry";
-import { PING_KIND, type RequestTrace, type Target } from "../../../talk/transport/request";
+import {
+  PING_KIND,
+  type RequestOutcome,
+  type RequestTrace,
+  type Target,
+} from "../../../talk/transport/request";
 import { HANDOVER_TARGET_IS_THIS_SESSION, VIEWS_NEED_TUI } from "../../../talk/ui/command";
 import { HANDOVER_NO_SIDE_TURN, HANDOVER_PROMPT } from "../../../talk/ui/handover";
 import type { HostModuleLoader } from "../../../talk/ui/host";
@@ -192,6 +198,10 @@ class FakeNetwork {
   listReason = "the folder is unreadable";
   /** True runs each handler but loses its answer, as a lost acknowledgement. */
   loseAnswers = false;
+  readonly lostAnswers = new Set<string>();
+  readonly requests: Array<{ readonly target: Target; readonly kind: string }> = [];
+  readonly answerOutcomes = new Map<string, RequestOutcome>();
+  listReads = 0;
   /** Set: each `register` waits for it before it creates the entry. */
   registerGate: Promise<void> | undefined;
   /** Set: each `register` creates and publishes its entry, then waits for it before it answers. */
@@ -320,6 +330,8 @@ class FakeNetwork {
         await gate;
         this.waitingAnswers -= 1;
       }
+      const scripted = this.answerOutcomes.get(entry.instanceId);
+      if (scripted !== undefined) return { _tag: "Failed", outcome: scripted, reason: "scripted" };
     }
     if (!entry.hooks.admit(target)) {
       entry.live = false;
@@ -331,7 +343,8 @@ class FakeNetwork {
     const handler = entry.hooks.handlers.find(([name]) => name === kind)?.[1];
     if (handler === undefined) return { _tag: "Failed", outcome: "unknown-kind", reason: kind };
     const answer = await Effect.runPromise(handler(body, { registration: target, kind }));
-    if (this.loseAnswers) return { _tag: "Failed", outcome: "timeout", reason: "answer lost" };
+    if (this.loseAnswers || this.lostAnswers.has(entry.instanceId))
+      return { _tag: "Failed", outcome: "timeout", reason: "answer lost" };
     if (trace !== undefined) trace.answer = { status: "ok", body: answer };
     return { _tag: "Answered", body: answer };
   }
@@ -385,6 +398,7 @@ class FakeNetwork {
       },
       list: async (signal): Promise<ListAnswer> => {
         this.signals.push(signal);
+        this.listReads += 1;
         const read = this.listReadGate;
         this.listReadGate = undefined;
         if (read !== undefined) await read;
@@ -425,6 +439,7 @@ class FakeNetwork {
         // The client asks the guard after the handshake, right before the body goes out.
         if (beforeBody !== undefined && !beforeBody())
           throw new Error("interrupted before the body");
+        this.requests.push({ target, kind });
         return this.dispatch(target, kind, body, trace);
       },
     };
@@ -1954,12 +1969,12 @@ describe("talk tool (E10)", () => {
     [
       "send without a target",
       { action: "send", message: "x" },
-      "needs exactly one of to and instance",
+      "needs exactly one of to, instance, group, and folder",
     ],
     [
       "send with both targets",
       { action: "send", to: "x", instance: "0000000000000001", message: "x" },
-      "not both",
+      "takes only one of to, instance, group, and folder",
     ],
     ["list with a target", { action: "list", to: "x" }, "takes neither to nor instance"],
     [
@@ -2735,6 +2750,507 @@ describe("targets and results (E5, E8)", () => {
     expect(text).toContain("as the sender gave it");
     expect(text).toMatch(/sent \d{4}-\d{2}-\d{2}T[^;]+; freshness unknown\./u);
     expect(text).not.toMatch(/\b(open|read) the file\b/iu);
+  });
+});
+
+describe("group messages (#505)", () => {
+  const HEAD =
+    /^Group thread ([0-9a-f]{16}): (\d+) of (\d+) sessions acknowledged the (message|ask) as accepted\.$/mu;
+
+  const headOf = (text: string) => {
+    expect(text).toMatch(HEAD);
+    const match = HEAD.exec(text);
+    if (match === null) throw new Error(`no group head in: ${text}`);
+    const [, id = "", accepted = "", total = "", kind = ""] = match;
+    return { id, accepted: Number(accepted), total: Number(total), kind };
+  };
+
+  const rowOf = (text: string, instanceId: string) => {
+    const row = new RegExp(
+      `^- .+ \\(instance ${instanceId}\\): ([A-Za-z ]+), message id ([0-9a-f]{16})$`,
+      "mu",
+    );
+    expect(text).toMatch(row);
+    const match = row.exec(text);
+    if (match === null) throw new Error(`no row of ${instanceId} in: ${text}`);
+    return { word: match[1], messageId: match[2] ?? "" };
+  };
+
+  const threads = (session: FakeSession) =>
+    session.sent.map((sent) => Reflect.get(sent.message.details, "thread"));
+
+  const named = async (bind: (pi: unknown) => Promise<void>, id: string, name: string) =>
+    start(bind, id, (fake) => {
+      fake.name = name;
+    });
+
+  it("sends one message to each session of a group list, with one thread id and the member list in each copy", async () => {
+    const bind = factory();
+    const alpha = await named(bind, "s-alpha", "alpha");
+    const beta = await named(bind, "s-beta", "beta");
+    const gamma = await named(bind, "s-gamma", "gamma");
+    const sender = await named(bind, "s-sender", "planner");
+    const [alphaId, betaId, senderId] = ["s-alpha", "s-beta", "s-sender"].map(
+      (id) => network.only(id).instanceId,
+    );
+    const call = await sender.tool({
+      action: "send",
+      group: ["alpha", alphaId, betaId, senderId],
+      message: "The merge is done.",
+    });
+    expect(call.ok).toBe(true);
+    const head = headOf(call.text);
+    expect(head).toMatchObject({ accepted: 2, total: 2, kind: "message" });
+    expect(call.text.split("\n")[0]).toBe(
+      `Group thread ${head.id}: 2 of 2 sessions acknowledged the message as accepted.`,
+    );
+    const members = [
+      { instanceId: senderId, name: "planner" },
+      { instanceId: alphaId, name: "alpha" },
+      { instanceId: betaId, name: "beta" },
+    ];
+    for (const target of [alpha, beta]) {
+      expect(threads(target)).toEqual([{ id: head.id, members }]);
+      expect(target.sent[0]?.message.content).toContain(
+        `Group thread ${head.id}. The sender lists 3 sessions as its members, and talk did not check this list: \`planner\` (instance ${senderId}), \`alpha\` (instance ${alphaId}), \`beta\` (instance ${betaId}).`,
+      );
+      expect(target.sent[0]?.message.content).toContain("The merge is done.");
+    }
+    expect(gamma.sent).toEqual([]);
+    expect(sender.sent).toEqual([]);
+    const alphaRow = rowOf(call.text, alphaId ?? "");
+    const betaRow = rowOf(call.text, betaId ?? "");
+    expect([alphaRow.word, betaRow.word]).toEqual(["Delivered", "Delivered"]);
+    expect(alphaRow.messageId).not.toBe(betaRow.messageId);
+    expect(alpha.sent[0]?.message.details.messageId).toBe(alphaRow.messageId);
+    expect(beta.sent[0]?.message.details.messageId).toBe(betaRow.messageId);
+    expect(call.text).toContain(
+      `To continue this thread, use thread "${head.id}" with group, the instance ids of the rows.`,
+    );
+    expect(call.details).toEqual({
+      action: "send",
+      thread: head.id,
+      members: [
+        { instanceId: alphaId, messageId: alphaRow.messageId, outcome: "Delivered" },
+        { instanceId: betaId, messageId: betaRow.messageId, outcome: "Delivered" },
+      ],
+    });
+    const wire = network.bodies.filter((sent) => sent.kind === DELIVER_KIND);
+    expect(wire.map((sent) => Reflect.get(Object(sent.body), "thread"))).toEqual([
+      { id: head.id, members },
+      { id: head.id, members },
+    ]);
+  });
+
+  it("sends to every other live session that the registry lists for a folder, and fails when the folder has none, more than 16, or a session whose probe does not answer", async () => {
+    const bind = factory();
+    const first = await start(bind, "s-first");
+    const second = await start(bind, "s-second");
+    const other = await start(bind, "s-other", (fake) => {
+      fake.cwd = "/work/other";
+    });
+    const sender = await start(bind, "s-sender");
+    network.addForeign("gone", "s-gone", "not-live").cwd = "/work/project";
+    const call = await sender.tool({ action: "send", folder: "/work/project/", message: "hi" });
+    expect(call.ok).toBe(true);
+    expect(headOf(call.text)).toMatchObject({ accepted: 2, total: 2 });
+    for (const id of ["s-first", "s-second"]) rowOf(call.text, network.only(id).instanceId);
+    expect([first.sent.length, second.sent.length, other.sent.length]).toEqual([1, 1, 0]);
+    expect(sender.sent).toEqual([]);
+
+    const none = await sender.tool({ action: "send", folder: "/work/empty", message: "hi" });
+    expect(none.ok).toBe(false);
+    expect(none.text).toBe(
+      "talk: the registry lists no other live session for the folder `/work/empty`. Nothing was sent.",
+    );
+
+    const delivers = (): number =>
+      network.requests.filter((request) => request.kind === DELIVER_KIND).length;
+    const deliversBefore = delivers();
+    for (let index = 0; index < 17; index += 1)
+      network.addForeign(`many ${index}`, `s-many-${index}`, "ok").cwd = "/work/many";
+    const many = await sender.tool({ action: "send", folder: "/work/many", message: "hi" });
+    expect(delivers()).toBe(deliversBefore);
+    expect(many.ok).toBe(false);
+    expect(many.text).toBe(
+      "talk: the registry lists 17 other live sessions for the folder `/work/many`, and a group call reaches at most 16 sessions. Nothing was sent. Use group with lists of at most 16 sessions.",
+    );
+
+    const slow = network.addForeign("slow", "s-slow", "timeout");
+    slow.cwd = "/work/project";
+    const unanswered = await sender.tool({ action: "send", folder: "/work/project", message: "x" });
+    expect(delivers()).toBe(deliversBefore);
+    expect(unanswered.ok).toBe(false);
+    expect(unanswered.text).toBe(
+      `talk: the session \`slow\` (instance ${slow.instanceId}) of the folder \`/work/project\` did not answer its probe (timeout). Nothing was sent.`,
+    );
+    expect([first.sent.length, second.sent.length]).toEqual([1, 1]);
+  });
+
+  it("matches a folder whose name ends with a space only against that folder", async () => {
+    const bind = factory();
+    const project = await start(bind, "s-project");
+    const spaced = await start(bind, "s-spaced", (fake) => {
+      fake.cwd = "/work/project ";
+    });
+    const sender = await start(bind, "s-sender", (fake) => {
+      fake.cwd = "/work/sender";
+    });
+    const call = await sender.tool({ action: "send", folder: "/work/project ", message: "hi" });
+    expect(call.ok).toBe(true);
+    rowOf(call.text, network.only("s-spaced").instanceId);
+    expect([project.sent.length, spaced.sent.length]).toEqual([0, 1]);
+  });
+
+  it("names the reply only for the rows that accepted a group ask, and says that the other sessions did not get it", async () => {
+    const bind = factory();
+    await named(bind, "s-alpha", "alpha");
+    for (const id of ["s-busy", "s-busy-2"])
+      await start(bind, id, (fake) => {
+        fake.name = id;
+        fake.idle = false;
+        fake.mode = "print";
+      });
+    const asker = await named(bind, "s-asker", "asker");
+    const [alphaId, busyId, busyId2] = ["s-alpha", "s-busy", "s-busy-2"].map(
+      (id) => network.only(id).instanceId,
+    );
+    const reply =
+      'This call does not wait for the replies. For each row that reads Delivered, Queued, or Submitted, the reply comes later as a talk message with the line "Reply to ask <message id of its row>.", and only this session gets it. ' +
+      "Do not send the ask again to these sessions, and go on with your work. Each of them can reply for 10 minutes.";
+    const others =
+      "A session whose row does not read Delivered, Queued, or Submitted did not get the ask, or for an Unknown row talk does not know. You can ask each such session again with its own call; for an Unknown row, follow its cancel step first.";
+    const some = peekCall(
+      asker.tool({ action: "ask", group: [alphaId, busyId], message: "Which tests fail?" }),
+    );
+    await settle();
+    expect(some.value?.ok).toBe(true);
+    const someText = some.value?.text ?? "";
+    expect(headOf(someText)).toMatchObject({ accepted: 1, total: 2, kind: "ask" });
+    expect(someText).toContain(reply);
+    expect(someText).toContain(others);
+    expect(someText).not.toContain("Each reply comes later");
+
+    const none = await asker.tool({ action: "ask", group: [busyId, busyId2], message: "q" });
+    expect(none.ok).toBe(false);
+    expect(headOf(none.text.slice("talk: ".length))).toMatchObject({ accepted: 0, total: 2 });
+    expect(none.text).not.toContain("reply comes later");
+    expect(none.text).not.toContain("can reply for");
+    expect(none.text).toContain(others);
+  });
+
+  it("reads the registry once for a group of instance ids and names", async () => {
+    const bind = factory();
+    const alpha = await named(bind, "s-alpha", "alpha");
+    const beta = await named(bind, "s-beta", "beta");
+    const gamma = await named(bind, "s-gamma", "gamma");
+    const sender = await start(bind, "s-sender");
+    const before = network.listReads;
+    const call = await sender.tool({
+      action: "send",
+      group: [network.only("s-alpha").instanceId, network.only("s-beta").instanceId, "gamma"],
+      message: "x",
+    });
+    expect(network.listReads - before).toBe(1);
+    expect(call.ok).toBe(true);
+    expect([alpha.sent.length, beta.sent.length, gamma.sent.length]).toEqual([1, 1, 1]);
+  });
+
+  it("gives the session count and the way with lists for a folder above the limit, also when one session did not answer", async () => {
+    const bind = factory();
+    const sender = await start(bind, "s-sender");
+    for (let index = 0; index < 17; index += 1)
+      network.addForeign(`many ${index}`, `s-many-${index}`, "ok").cwd = "/work/many";
+    const slow = network.addForeign("slow", "s-slow", "timeout");
+    slow.cwd = "/work/many";
+    const call = await sender.tool({ action: "send", folder: "/work/many", message: "hi" });
+    expect(call.ok).toBe(false);
+    expect(call.text).toBe(
+      "talk: the registry lists 17 other live sessions for the folder `/work/many`, and a group call reaches at most 16 sessions. Nothing was sent. Use group with lists of at most 16 sessions. " +
+        `The session \`slow\` (instance ${slow.instanceId}) of the folder \`/work/many\` also did not answer its probe (timeout).`,
+    );
+    expect(network.requests.filter((request) => request.kind === DELIVER_KIND)).toEqual([]);
+  });
+
+  it("sends the copy of a member while the acknowledgement of an earlier member waits", async () => {
+    const bind = factory();
+    const alpha = await named(bind, "s-alpha", "alpha");
+    const beta = await named(bind, "s-beta", "beta");
+    const sender = await start(bind, "s-sender");
+    const gate = Promise.withResolvers<void>();
+    network.answerGate = gate.promise;
+    const call = peekCall(
+      sender.tool({
+        action: "send",
+        group: [network.only("s-alpha").instanceId, network.only("s-beta").instanceId],
+        message: "x",
+      }),
+    );
+    await settle();
+    expect(network.waitingAnswers).toBe(1);
+    expect(alpha.sent).toEqual([]);
+    expect(beta.sent).toHaveLength(1);
+    gate.resolve();
+    await settle();
+    expect(call.value?.ok).toBe(true);
+    expect(alpha.sent).toHaveLength(1);
+  });
+
+  it.each<[string, string, (target: NetEntry) => void]>([
+    [
+      "a request that fails before the body",
+      "Not sent",
+      (target) => {
+        target.live = false;
+      },
+    ],
+    [
+      "a failed body write",
+      "Not delivered",
+      () => {
+        network.writeFails = true;
+      },
+    ],
+    [
+      "the outcome unknown-kind",
+      "Not delivered",
+      (target) => {
+        network.answerOutcomes.set(target.instanceId, "unknown-kind");
+      },
+    ],
+    [
+      "a not-live answer after the write",
+      "Not live",
+      (target) => {
+        network.answerOutcomes.set(target.instanceId, "not-live");
+      },
+    ],
+    [
+      "no acknowledgement",
+      "Unknown",
+      (target) => {
+        network.lostAnswers.add(target.instanceId);
+      },
+    ],
+  ])("gives the group row of %s the word %s", async (_case, word, fault) => {
+    const bind = factory();
+    await named(bind, "s-target", "target");
+    const sender = await start(bind, "s-sender");
+    const target = network.only("s-target");
+    const gate = Promise.withResolvers<void>();
+    network.handshakeGate = gate.promise;
+    const call = sender.tool({ action: "send", group: [target.instanceId], message: "x" });
+    await settle();
+    fault(target);
+    gate.resolve();
+    const { text } = await call;
+    const row = rowOf(text, target.instanceId);
+    expect(row.word).toBe(word);
+    expect(text.includes(`Run cancel with messageId ${row.messageId}`)).toBe(word === "Unknown");
+  });
+
+  it("sends nothing when one entry of a group names no single live session, also for a kept instance id of a session that ended", async () => {
+    const bind = factory();
+    const alpha = await named(bind, "s-alpha", "alpha");
+    await named(bind, "s-twin-1", "twin");
+    await named(bind, "s-twin-2", "twin");
+    await named(bind, "s-gone", "gone");
+    const sender = await start(bind, "s-sender");
+    const gone = network.only("s-gone");
+    expect((await sender.tool({ action: "list" })).text).toContain(gone.instanceId);
+    gone.live = false;
+    const missing = await sender.tool({
+      action: "send",
+      group: ["alpha", "nobody"],
+      message: "x",
+    });
+    expect(missing.ok).toBe(false);
+    expect(missing.text).toMatch(
+      /^talk: the group entry `nobody` does not name one live session\. Nothing was sent\. /u,
+    );
+    expect(missing.text).toContain("no listed session matches `nobody` (not-found)");
+    const twins = await sender.tool({ action: "ask", group: ["alpha", "twin"], message: "x" });
+    expect(twins.ok).toBe(false);
+    expect(twins.text).toMatch(/^talk: the group entry `twin` does not name one live session\./u);
+    const ended = await sender.tool({
+      action: "send",
+      group: ["alpha", gone.instanceId],
+      message: "x",
+    });
+    expect(ended.ok).toBe(false);
+    expect(ended.text).toBe(
+      `talk: the session \`session-s-gone\` (instance ${gone.instanceId}) of the group did not answer its probe (not-live). Nothing was sent.`,
+    );
+    expect(alpha.sent).toEqual([]);
+    expect(network.bodies).toEqual([]);
+  });
+
+  it("reports each member with its outcome and its message id, counts the acknowledged copies, and gives the cancel step for a copy without an acknowledgement", async () => {
+    const bind = factory();
+    await named(bind, "s-ok", "ok");
+    await start(bind, "s-busy", (fake) => {
+      fake.name = "busy";
+      fake.idle = false;
+      fake.mode = "print";
+    });
+    await named(bind, "s-lost", "lost");
+    const sender = await start(bind, "s-sender");
+    const [okId, busyId, lostId] = ["s-ok", "s-busy", "s-lost"].map(
+      (id) => network.only(id).instanceId,
+    );
+    network.lostAnswers.add(lostId ?? "");
+    const call = await sender.tool({
+      action: "send",
+      group: [okId, busyId, lostId],
+      message: "x",
+    });
+    expect(call.ok).toBe(true);
+    expect(headOf(call.text)).toMatchObject({ accepted: 1, total: 3 });
+    const rows = [okId, busyId, lostId].map((id) => rowOf(call.text, id ?? ""));
+    expect(rows.map((row) => row.word)).toEqual(["Delivered", "Busy", "Unknown"]);
+    for (const text of [OUTCOME_TEXT.delivered, OUTCOME_TEXT.busy])
+      expect(call.text.split(text)).toHaveLength(2);
+    const lostRow = rows[2]?.messageId ?? "";
+    expect(call.text).toContain(
+      `Run cancel with messageId ${lostRow} and instance ${lostId}, and send the message again only after a Cancelled result.`,
+    );
+    for (const row of rows.slice(0, 2))
+      expect(call.text).not.toContain(`Run cancel with messageId ${row.messageId}`);
+    expect(call.details).toMatchObject({
+      members: [
+        { instanceId: okId, outcome: "Delivered" },
+        { instanceId: busyId, outcome: "Busy" },
+        { instanceId: lostId, messageId: lostRow, outcome: "Unknown" },
+      ],
+    });
+  });
+
+  it("fails a group call that no member acknowledged as accepted, with the row of each member in its text", async () => {
+    const bind = factory();
+    for (const id of ["s-busy-1", "s-busy-2"])
+      await start(bind, id, (fake) => {
+        fake.idle = false;
+        fake.mode = "print";
+      });
+    const sender = await start(bind, "s-sender");
+    const ids = ["s-busy-1", "s-busy-2"].map((id) => network.only(id).instanceId);
+    const busy = await sender.tool({ action: "send", group: ids, message: "x" });
+    expect(busy.ok).toBe(false);
+    expect(busy.details).toBeUndefined();
+    expect(busy.text.startsWith("talk: Group thread ")).toBe(true);
+    expect(headOf(busy.text.slice("talk: ".length))).toMatchObject({ accepted: 0, total: 2 });
+    for (const id of ids) expect(rowOf(busy.text, id).word).toBe("Busy");
+    expect(busy.text.split(OUTCOME_TEXT.busy)).toHaveLength(2);
+    network.loseAnswers = true;
+    const lost = await sender.tool({ action: "send", group: ids, message: "x" });
+    network.loseAnswers = false;
+    expect(lost.ok).toBe(false);
+    for (const id of ids) {
+      const row = rowOf(lost.text, id);
+      expect(row.word).toBe("Unknown");
+      expect(lost.text).toContain(`Run cancel with messageId ${row.messageId} and instance ${id}`);
+    }
+  });
+
+  it("continues a thread with its id, so each copy carries that id and the members of the call", async () => {
+    const bind = factory();
+    const alpha = await named(bind, "s-alpha", "alpha");
+    const beta = await named(bind, "s-beta", "beta");
+    const sender = await named(bind, "s-sender", "planner");
+    const [alphaId, betaId, senderId] = ["s-alpha", "s-beta", "s-sender"].map(
+      (id) => network.only(id).instanceId,
+    );
+    const opened = await sender.tool({ action: "send", group: [alphaId, betaId], message: "a" });
+    const { id } = headOf(opened.text);
+    const answer = await beta.tool({
+      action: "send",
+      thread: id,
+      group: [senderId, alphaId],
+      message: "b",
+    });
+    expect(answer.ok).toBe(true);
+    expect(headOf(answer.text).id).toBe(id);
+    const members = [
+      { instanceId: betaId, name: "beta" },
+      { instanceId: senderId, name: "planner" },
+      { instanceId: alphaId, name: "alpha" },
+    ];
+    expect(threads(sender)).toEqual([{ id, members }]);
+    expect(threads(alpha).at(-1)).toEqual({ id, members });
+    const byFolder = await alpha.tool({
+      action: "ask",
+      thread: id,
+      folder: "/work/project",
+      message: "c",
+    });
+    expect(byFolder.ok).toBe(true);
+    expect(headOf(byFolder.text)).toMatchObject({ id, total: 2, kind: "ask" });
+    expect(threads(beta).at(-1)).toMatchObject({ id });
+  });
+
+  it("refuses a group call of a session without a registration, such as a subagent session", async () => {
+    const bind = factory();
+    await start(bind, "s-main");
+    const alpha = await named(bind, "s-alpha", "alpha");
+    const sub = await start(bind, "s-sub", (fake) => {
+      fake.agent = { kind: "sub", id: "sub-1", parentId: "main" };
+    });
+    const before = network.signals.length;
+    for (const fields of [
+      { action: "send", group: ["alpha"] },
+      { action: "ask", folder: "/work/project" },
+    ]) {
+      const call = await sub.tool({ ...fields, message: "x" });
+      expect(call.ok).toBe(false);
+      expect(call.text).toBe(
+        "talk: this session has no talk registration, so it cannot send to a group: no member could answer the group. Nothing was sent. Send to each session with its own call, with to or instance.",
+      );
+    }
+    expect(network.signals).toHaveLength(before);
+    expect(alpha.sent).toEqual([]);
+  });
+
+  it("asks each member of a group without a wait, and refuses a group ask with wait true or in a session that cannot take a later reply", async () => {
+    const bind = factory();
+    const alpha = await named(bind, "s-alpha", "alpha");
+    const beta = await named(bind, "s-beta", "beta");
+    const asker = await named(bind, "s-asker", "asker");
+    const ids = ["s-alpha", "s-beta"].map((id) => network.only(id).instanceId);
+    const call = peekCall(asker.tool({ action: "ask", group: ids, message: "Which tests fail?" }));
+    await settle();
+    expect(call.value?.ok).toBe(true);
+    const text = call.value?.text ?? "";
+    expect(headOf(text)).toMatchObject({ accepted: 2, total: 2, kind: "ask" });
+    const [alphaRow, betaRow] = ids.map((id) => rowOf(text, id));
+    expect([alphaRow?.word, betaRow?.word]).toEqual(["Delivered", "Delivered"]);
+    expect(text).toContain(
+      'For each row that reads Delivered, Queued, or Submitted, the reply comes later as a talk message with the line "Reply to ask <message id of its row>.", and only this session gets it.',
+    );
+    expect(text).not.toContain("did not get the ask");
+    expect(alpha.sent[0]?.message.content).toContain('action "reply"');
+    expect(alpha.sent[0]?.message.content).toContain(`Group thread ${headOf(text).id}.`);
+    expect((await alpha.tool({ action: "pending" })).text).toContain("Which tests fail?");
+    expect((await alpha.tool({ action: "reply", message: "None fail." })).ok).toBe(true);
+    await settle();
+    expect(asker.talkTexts().join("\n")).toContain("None fail.");
+    expect(asker.talkTexts().join("\n")).toContain(`Reply to ask ${alphaRow?.messageId}.`);
+    expect(beta.talkTexts().join("\n")).not.toContain("None fail.");
+
+    const sentBefore = alpha.sent.length + beta.sent.length;
+    const waiting = await asker.tool({ action: "ask", group: ids, message: "q", wait: true });
+    expect(waiting.ok).toBe(false);
+    expect(waiting.text).toBe(
+      "talk: a group ask does not wait, so it takes no wait: true. Nothing was sent. To wait for one reply, ask one session with to or instance.",
+    );
+    const print = await start(factory(), "s-print", (fake) => {
+      fake.mode = "print";
+    });
+    const once = await print.tool({ action: "ask", group: ids, message: "q" });
+    expect(once.ok).toBe(false);
+    expect(once.text).toBe(
+      'talk: this session runs one task and exits, so it cannot take the later replies of a group ask. Nothing was sent. Send to the group with the action "send", or ask each session with its own call.',
+    );
+    expect(alpha.sent.length + beta.sent.length).toBe(sentBefore);
   });
 });
 

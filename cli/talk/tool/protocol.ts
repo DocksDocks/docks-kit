@@ -65,6 +65,31 @@ export type DeliverKind = typeof DeliverKind.Type;
 /** The ask part of a deliver body: the origin flag and the reply address (E6). */
 export const AskRoute = Schema.Struct({ origin: Origin, replyTo: RegistrationPair });
 
+const utf8Encoder = new TextEncoder();
+
+/** The size of a value as UTF-8 JSON, as the frame sends it. */
+export const messageBytes = (value: unknown): number =>
+  utf8Encoder.encode(JSON.stringify(value)).byteLength;
+
+export const MAX_GROUP_MEMBERS = 16;
+const MAX_THREAD_BYTES = 8192;
+
+const ThreadMembers = Schema.Array(Schema.Struct({ instanceId: InstanceId, name: Schema.String }));
+
+export const Thread = Schema.Struct({
+  id: MessageId,
+  members: ThreadMembers.check(Schema.isMinLength(2), Schema.isMaxLength(MAX_GROUP_MEMBERS + 1)),
+});
+export type Thread = typeof Thread.Type;
+
+const BoundedThread = Thread.check(
+  Schema.makeFilter((thread) =>
+    messageBytes(thread) > MAX_THREAD_BYTES
+      ? `a thread above ${MAX_THREAD_BYTES} bytes of JSON`
+      : undefined,
+  ),
+);
+
 const messageFields = {
   messageId: MessageId,
   from: Sender,
@@ -82,6 +107,7 @@ export const DeliverBody = Schema.Struct({
   ...messageFields,
   kind: Schema.optionalKey(DeliverKind),
   ask: Schema.optionalKey(AskRoute),
+  thread: Schema.optionalKey(BoundedThread),
 }).check(
   Schema.makeFilter((body) =>
     body.ask !== undefined && body.kind === "handover" ? "an ask cannot be a handover" : undefined,
@@ -202,12 +228,6 @@ export class TalkMessageTooLarge extends Schema.TaggedError<
     return `The message is ${this.bytes} bytes of UTF-8 JSON, above the limit of ${this.limit} bytes.`;
   }
 }
-
-const utf8Encoder = new TextEncoder();
-
-/** The size of a value as UTF-8 JSON, as the frame sends it. */
-export const messageBytes = (value: unknown): number =>
-  utf8Encoder.encode(JSON.stringify(value)).byteLength;
 
 const checkSize = (json: unknown): Effect.Effect<void, TalkMessageTooLarge> => {
   const bytes = messageBytes(json);

@@ -347,6 +347,83 @@ describe("selectorFor", () => {
       Result.succeed({ _tag: "Instance", instanceId: BOB.instanceId }),
     );
     expect(selectorFor("list", { to: "", instance: "" })).toEqual(Result.succeed({ _tag: "None" }));
+    expect(selectorFor("send", { to: "alpha", folder: " ", thread: "" })).toEqual(
+      Result.succeed({ _tag: "To", to: "alpha" }),
+    );
+    expect(selectorFor("send", { group: ["alpha"], thread: "  " })).toEqual(
+      Result.succeed({ _tag: "Group", entries: ["alpha"], thread: undefined }),
+    );
+    expect(failed(selectorFor("send", { folder: "  " }))).toMatchObject({
+      reason: "missing-target",
+    });
+    expect(selectorFor("list", { folder: "", thread: " " })).toEqual(
+      Result.succeed({ _tag: "None" }),
+    );
+  });
+
+  it("takes exactly one of to, instance, group, and folder for a send and an ask, a thread only with a group or a folder, and no group field for another action", () => {
+    const THREAD = "a1b2c3d4e5f60718";
+    const group = [BOB.instanceId, " carol "];
+    for (const action of ["send", "ask"] as const) {
+      expect(selectorFor(action, { group })).toEqual(
+        Result.succeed({ _tag: "Group", entries: [BOB.instanceId, "carol"], thread: undefined }),
+      );
+      expect(selectorFor(action, { group, thread: THREAD })).toEqual(
+        Result.succeed({ _tag: "Group", entries: [BOB.instanceId, "carol"], thread: THREAD }),
+      );
+      expect(selectorFor(action, { folder: "/work/project", thread: THREAD })).toEqual(
+        Result.succeed({ _tag: "Folder", folder: "/work/project", thread: THREAD }),
+      );
+      for (const fields of [
+        { to: "bob", group },
+        { instance: BOB.instanceId, folder: "/work" },
+        { group, folder: "/work" },
+        { to: "bob", instance: BOB.instanceId, group, folder: "/work" },
+      ])
+        expect(failed(selectorFor(action, fields))).toMatchObject({
+          action,
+          reason: "both-targets",
+        });
+      const missing = failed(selectorFor(action, {}));
+      expect(missing).toMatchObject({ reason: "missing-target" });
+      expect(missing.message).toBe(
+        `The action ${action} needs exactly one of to, instance, group, and folder.`,
+      );
+      for (const fields of [
+        { to: "bob", thread: THREAD },
+        { instance: BOB.instanceId, thread: THREAD },
+      ])
+        expect(failed(selectorFor(action, fields))).toMatchObject({
+          reason: "thread-without-group",
+        });
+      expect(failed(selectorFor(action, { group, thread: "nope" }))).toMatchObject({
+        reason: "invalid-thread",
+      });
+      expect(failed(selectorFor(action, { group: ["bob", "  "] }))).toMatchObject({
+        reason: "blank-group-entry",
+      });
+    }
+    for (const action of [
+      "handover",
+      "cancel",
+      "reply",
+      "list",
+      "pending",
+      "status",
+    ] as const satisfies ReadonlyArray<TalkAction>)
+      for (const fields of [{ group }, { folder: "/work" }, { thread: THREAD }]) {
+        const refusal = failed(
+          selectorFor(action, { to: "bob", messageId: "a1b2c3d4e5f60718", ...fields }),
+        );
+        expect(refusal).toMatchObject({ action, reason: "unexpected-group" });
+        expect(refusal.message).toBe(`The action ${action} takes no group, folder, or thread.`);
+      }
+  });
+
+  it("keeps a folder as the call gives it, also with a space at its end", () => {
+    expect(selectorFor("send", { folder: "/work/project " })).toEqual(
+      Result.succeed({ _tag: "Folder", folder: "/work/project ", thread: undefined }),
+    );
   });
 
   it("trims a to selector", () => {
