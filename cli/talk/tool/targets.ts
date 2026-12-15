@@ -36,7 +36,7 @@ export const TALK_ACTIONS = [
 ] as const;
 export type TalkAction = (typeof TALK_ACTIONS)[number];
 
-/** The target fields of one tool call. A missing or blank field counts as unset. */
+/** The target fields of one call; a blank field other than folder is unset. */
 export interface TargetFields {
   readonly to?: string | undefined;
   readonly instance?: string | undefined;
@@ -68,6 +68,7 @@ const SelectorFault = Schema.Literals([
   "invalid-thread",
   "thread-without-group",
   "blank-group-entry",
+  "blank-folder",
 ]);
 type SelectorFault = typeof SelectorFault.Type;
 
@@ -89,6 +90,7 @@ const FAULT_TEXT: Record<SelectorFault, (targets: string) => string> = {
     `takes only a message id (${ID_HEX_LENGTH} lowercase hex digits) as thread`,
   "thread-without-group": () => "takes thread only with group or folder",
   "blank-group-entry": () => "takes no blank entry in group",
+  "blank-folder": () => "takes no blank folder",
 };
 
 const sendsToGroups = (action: string): boolean => action === "send" || action === "ask";
@@ -122,7 +124,7 @@ export const selectorFor = (
   const to = present(fields.to);
   const instance = present(fields.instance);
   const group = fields.group?.map((entry) => entry.trim());
-  const folder = present(fields.folder);
+  const { folder } = fields;
   const thread = present(fields.thread);
   if (sendsToGroups(action)) {
     const set = [to, instance, group, folder].filter((field) => field !== undefined).length;
@@ -131,6 +133,7 @@ export const selectorFor = (
       return fail("thread-without-group");
     if (thread !== undefined && !isMessageId(thread)) return fail("invalid-thread");
     if (group?.includes("") === true) return fail("blank-group-entry");
+    if (folder?.trim() === "") return fail("blank-folder");
     if (group !== undefined) return Result.succeed({ _tag: "Group", entries: group, thread });
     if (folder !== undefined) return Result.succeed({ _tag: "Folder", folder, thread });
   } else if (group !== undefined || folder !== undefined || thread !== undefined)

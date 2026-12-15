@@ -359,7 +359,7 @@ describe("selectorFor", () => {
       expect(selectorFor(action, { group, thread: THREAD })).toEqual(
         Result.succeed({ _tag: "Group", entries: [BOB.instanceId, "carol"], thread: THREAD }),
       );
-      expect(selectorFor(action, { folder: " /work/project ", thread: THREAD })).toEqual(
+      expect(selectorFor(action, { folder: "/work/project", thread: THREAD })).toEqual(
         Result.succeed({ _tag: "Folder", folder: "/work/project", thread: THREAD }),
       );
       for (const fields of [
@@ -406,6 +406,16 @@ describe("selectorFor", () => {
         expect(refusal).toMatchObject({ action, reason: "unexpected-group" });
         expect(refusal.message).toBe(`The action ${action} takes no group, folder, or thread.`);
       }
+  });
+
+  it("keeps a folder as the call gives it, also with a space at its end, and refuses a blank folder", () => {
+    expect(selectorFor("send", { folder: "/work/project " })).toEqual(
+      Result.succeed({ _tag: "Folder", folder: "/work/project ", thread: undefined }),
+    );
+    expect(failed(selectorFor("ask", { folder: "  " }))).toMatchObject({
+      action: "ask",
+      reason: "blank-folder",
+    });
   });
 
   it("trims a to selector", () => {

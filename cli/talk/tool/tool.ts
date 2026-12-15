@@ -1246,10 +1246,15 @@ const groupReport = (
     ...rows
       .filter((row) => row.word === "Unknown")
       .map((row) => cancelStep(row.messageId, row.member)),
-    ...(kind === "ask"
+    ...(kind === "ask" && accepted > 0
       ? [
-          `This call does not wait for the replies. Each reply comes later as a talk message with the line "Reply to ask <message id of its row>.", and only this session gets it. ` +
-            `Go on with your work, and do not send the ask again. Each session can reply for ${ASK_MINUTES}.`,
+          `This call does not wait for the replies. For each row that reads Delivered, Queued, or Submitted, the reply comes later as a talk message with the line "Reply to ask <message id of its row>.", and only this session gets it. ` +
+            `Do not send the ask again to these sessions, and go on with your work. Each of them can reply for ${ASK_MINUTES}.`,
+        ]
+      : []),
+    ...(kind === "ask" && accepted < rows.length
+      ? [
+          "A session whose row does not read Delivered, Queued, or Submitted did not get the ask, or for an Unknown row talk does not know. You can ask each such session again with its own call; for an Unknown row, follow its cancel step first.",
         ]
       : []),
     `To continue this thread, use thread "${threadId}" with group, the instance ids of the rows.`,

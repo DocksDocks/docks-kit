@@ -294,9 +294,16 @@ A group call returns one result for all copies. Its first line is
 (`the ask` for an ask). Then come one row for each member, in member order,
 with its name, its instance id, one outcome word, and the message id of its
 copy; the text of each outcome that a row holds, once; the cancel step of
-each `Unknown` row; for an ask, the sentence that each reply comes later as
-a talk message with the line `Reply to ask <message id of its row>.`; and the
-line `To continue this thread, use thread "<id>" with group, the instance ids of the rows.`
+each `Unknown` row; for an ask, when at least one row reads `Delivered`,
+`Queued`, or `Submitted`, the sentence that the reply for each such row
+comes later as a talk message with the line
+`Reply to ask <message id of its row>.`, and that the model does not send
+the ask again to these sessions; for an ask, when at least one row reads
+another word,
+the sentence that those sessions did not get the ask, or that talk does not
+know it for an `Unknown` row, and that each of them can get a new ask with
+its own call, after the cancel step of an `Unknown` row; and the line
+`To continue this thread, use thread "<id>" with group, the instance ids of the rows.`
 The outcome word is the acknowledged outcome (`Delivered`, `Queued`,
 `Submitted`, `Busy`, `Not live`, or `No reply route`), or, for a request that
 failed, the case of the next step of a send: `Not sent`, `Not delivered`,
