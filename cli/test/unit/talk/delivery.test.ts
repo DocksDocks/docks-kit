@@ -1311,6 +1311,7 @@ describe("request handlers", () => {
     const replier = REG_A;
     const waiting = asks.ask({
       agent: { id: "asker", parentId: undefined, main: true },
+      wait: true,
       askId,
       target: replier,
       ended: async () => false,
@@ -1337,6 +1338,7 @@ describe("request handlers", () => {
     const askId = nextMessageId();
     const waiting = asks.ask({
       agent: { id: "asker", parentId: undefined, main: true },
+      wait: true,
       askId,
       target: REG_A,
       timeoutMs: 1_000,

@@ -311,6 +311,7 @@ describe("ask", () => {
     const deliver = vi.fn(async () => result("delivered"));
     const outcome = await store.ask({
       agent: CHILD,
+      wait: true,
       askId: ASK_ID,
       target: PEER,
       ended: stillLive,
@@ -325,6 +326,7 @@ describe("ask", () => {
     const routes: Array<AskRoute> = [];
     const pending = store.ask({
       agent: CHILD,
+      wait: true,
       askId: ASK_ID,
       target: PEER,
       ended: stillLive,
@@ -350,6 +352,7 @@ describe("ask", () => {
     const state = peek(
       store.ask({
         agent: MAIN,
+        wait: true,
         askId: ASK_ID,
         target: PEER,
         ended: stillLive,
@@ -373,6 +376,7 @@ describe("ask", () => {
       expect(
         await store.ask({
           agent: MAIN,
+          wait: true,
           askId: ASK_ID,
           target: PEER,
           ended: stillLive,
@@ -384,6 +388,7 @@ describe("ask", () => {
       const again = peek(
         store.ask({
           agent: MAIN,
+          wait: true,
           askId: ASK_ID,
           target: PEER,
           ended: stillLive,
@@ -403,6 +408,7 @@ describe("ask", () => {
     await expect(
       store.ask({
         agent: MAIN,
+        wait: true,
         askId: ASK_ID,
         target: PEER,
         ended: stillLive,
@@ -420,12 +426,20 @@ describe("ask", () => {
     store.setRegistration("main-2", { registration: OTHER_REG, isCurrent: () => true });
     const deliver = vi.fn(async () => result("delivered"));
     const first = peek(
-      store.ask({ agent: MAIN, askId: ASK_ID, target: PEER, ended: stillLive, deliver }),
+      store.ask({
+        agent: MAIN,
+        wait: true,
+        askId: ASK_ID,
+        target: PEER,
+        ended: stillLive,
+        deliver,
+      }),
     );
     await flushMicrotasks();
     expect(
       await store.ask({
         agent: MAIN,
+        wait: true,
         askId: "0000000000000002",
         target: PEER,
         ended: stillLive,
@@ -437,6 +451,7 @@ describe("ask", () => {
     const other = peek(
       store.ask({
         agent: { id: "main-2", parentId: undefined, main: true },
+        wait: true,
         askId: "0000000000000003",
         target: PEER,
         ended: stillLive,
@@ -456,6 +471,7 @@ describe("ask", () => {
     const state = peek(
       store.ask({
         agent: MAIN,
+        wait: true,
         askId: ASK_ID,
         target: PEER,
         ended: stillLive,
@@ -475,6 +491,7 @@ describe("ask", () => {
     const state = peek(
       store.ask({
         agent: MAIN,
+        wait: true,
         askId: ASK_ID,
         target: PEER,
         ended: async () => targetEnded,
@@ -494,6 +511,7 @@ describe("ask", () => {
     const ended = vi.fn(async () => false);
     const pending = store.ask({
       agent: MAIN,
+      wait: true,
       askId: ASK_ID,
       target: PEER,
       ended,
@@ -513,6 +531,7 @@ describe("ask", () => {
     const state = peek(
       store.ask({
         agent: MAIN,
+        wait: true,
         askId: ASK_ID,
         target: PEER,
         ended: stillLive,
@@ -535,6 +554,7 @@ describe("ask", () => {
     expect(
       await store.ask({
         agent: MAIN,
+        wait: true,
         askId: ASK_ID,
         target: PEER,
         ended: stillLive,
@@ -543,6 +563,83 @@ describe("ask", () => {
       }),
     ).toEqual({ _tag: "AbortedBeforeSend" });
     expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it("returns the acknowledgement of an ask that does not wait, and keeps no waiter and no timer for it", async () => {
+    const store = storeWithMain();
+    const asked = peek(
+      store.ask({
+        agent: MAIN,
+        wait: false,
+        askId: ASK_ID,
+        target: PEER,
+        ended: stillLive,
+        deliver: writesBody("queued"),
+      }),
+    );
+    await flushMicrotasks();
+    expect(asked.value).toEqual({ _tag: "Asked", result: result("queued") });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(store.complete(reply())).toBe(false);
+    const refused = peek(
+      store.ask({
+        agent: MAIN,
+        wait: false,
+        askId: "0000000000000002",
+        target: PEER,
+        ended: stillLive,
+        deliver: async () => result("busy"),
+      }),
+    );
+    await flushMicrotasks();
+    expect(refused.value).toEqual({ _tag: "Refused", result: result("busy") });
+    const waiting = peek(
+      store.ask({
+        agent: MAIN,
+        wait: true,
+        askId: "0000000000000003",
+        target: PEER,
+        ended: stillLive,
+        deliver: async () => result("delivered"),
+      }),
+    );
+    await flushMicrotasks();
+    expect(store.complete(reply({ askId: "0000000000000003" }))).toBe(true);
+    await flushMicrotasks();
+    expect(waiting.value?._tag).toBe("Replied");
+  });
+
+  it("lets an ask that does not wait go out while another ask of the session waits", async () => {
+    const store = storeWithMain();
+    const deliver = vi.fn(async () => result("delivered"));
+    const waiting = peek(
+      store.ask({
+        agent: MAIN,
+        wait: true,
+        askId: ASK_ID,
+        target: PEER,
+        ended: stillLive,
+        deliver,
+      }),
+    );
+    await flushMicrotasks();
+    const asked = peek(
+      store.ask({
+        agent: MAIN,
+        wait: false,
+        askId: "0000000000000002",
+        target: PEER,
+        ended: stillLive,
+        deliver,
+      }),
+    );
+    await flushMicrotasks();
+    expect(asked.value).toEqual({ _tag: "Asked", result: result("delivered") });
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(waiting.done).toBe(false);
+    expect(store.complete(reply())).toBe(true);
+    await flushMicrotasks();
+    expect(waiting.value?._tag).toBe("Replied");
   });
 });
 
@@ -565,7 +662,14 @@ describe("ask before its acknowledgement (C3)", () => {
     const store = storeWithMain();
     const { acknowledgement, deliver } = heldDeliver();
     const state = peek(
-      store.ask({ agent: MAIN, askId: ASK_ID, target: PEER, ended: stillLive, deliver }),
+      store.ask({
+        agent: MAIN,
+        wait: true,
+        askId: ASK_ID,
+        target: PEER,
+        ended: stillLive,
+        deliver,
+      }),
     );
     await flushMicrotasks();
     expect(store.complete(reply())).toBe(true);
@@ -585,6 +689,7 @@ describe("ask before its acknowledgement (C3)", () => {
       const state = peek(
         store.ask({
           agent: MAIN,
+          wait: true,
           askId: ASK_ID,
           target: PEER,
           ended: stillLive,
@@ -605,7 +710,14 @@ describe("ask before its acknowledgement (C3)", () => {
     const store = storeWithMain();
     const { acknowledgement, deliver } = heldDeliver();
     const state = peek(
-      store.ask({ agent: MAIN, askId: ASK_ID, target: PEER, ended: stillLive, deliver }),
+      store.ask({
+        agent: MAIN,
+        wait: true,
+        askId: ASK_ID,
+        target: PEER,
+        ended: stillLive,
+        deliver,
+      }),
     );
     await flushMicrotasks();
     store.complete(reply());

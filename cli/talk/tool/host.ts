@@ -19,6 +19,13 @@ export const TALK_MESSAGE_TYPE = "talk";
  */
 export type SessionMode = "tui" | "rpc" | "print" | "json";
 
+export const STAYS_OPEN: Record<SessionMode, boolean> = {
+  tui: true,
+  rpc: true,
+  print: false,
+  json: false,
+};
+
 /** The version of the `details` of a talk message (#251 G5). */
 export const TALK_DETAILS_VERSION = 1;
 

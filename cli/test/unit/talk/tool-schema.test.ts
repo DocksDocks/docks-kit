@@ -1,7 +1,12 @@
 import { Predicate, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { TalkParams, type TypeBuilder, talkParameters } from "../../../talk/tool/tool";
+import {
+  TALK_TOOL_DESCRIPTION,
+  TalkParams,
+  type TypeBuilder,
+  talkParameters,
+} from "../../../talk/tool/tool";
 
 type JsonNode = Readonly<Record<string, unknown>>;
 
@@ -161,6 +166,36 @@ describe("the talk tool schema that omp shows the model and checks", () => {
 
   it("names each field of TalkParams once, in its order", () => {
     expect(Object.keys(node(shown["properties"]))).toEqual(Object.keys(TalkParams.fields));
+  });
+
+  it("offers wait as an optional boolean of the tool", () => {
+    expect(node(shown["properties"])["wait"]).toEqual({
+      type: "boolean",
+      description: "ask: wait in this call for the reply, at most 10 minutes",
+    });
+    expect(shown["required"]).toEqual(["action"]);
+    for (const [args, valid] of [
+      [{ action: "ask", to: "beta", message: "q", wait: true }, true],
+      [{ action: "ask", to: "beta", message: "q", wait: false }, true],
+      [{ action: "ask", to: "beta", message: "q", wait: "yes" }, false],
+    ] as const) {
+      expect(accepts(shown, args)).toBe(valid);
+      expect(decodes(args)).toBe(valid);
+    }
+  });
+
+  it("tells the model when a send, an ask, and a waiting ask apply, and which sessions always wait", () => {
+    for (const rule of [
+      "send gives a session a message that needs no reply",
+      "In a main session that stays open, the call returns when the target accepted it, and the reply comes later as a talk message",
+      "With wait: true, the call waits for the reply, at most 10 minutes",
+      "only when this session cannot go on without the reply",
+      "In a subagent session and in a session that runs one task and exits, an ask always waits",
+      "reply answers an ask of another session",
+    ])
+      expect(TALK_TOOL_DESCRIPTION).toContain(rule);
+    expect(TALK_TOOL_DESCRIPTION).not.toContain("waits for the reply;");
+    expect(TALK_TOOL_DESCRIPTION).not.toContain("an ask that waits for this session");
   });
 });
 

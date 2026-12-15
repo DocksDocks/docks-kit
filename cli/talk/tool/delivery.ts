@@ -17,7 +17,7 @@ import {
   type AfterTransition,
   type BeforeTransition,
   type CancelTimer,
-  type SessionMode,
+  STAYS_OPEN,
   TALK_DETAILS_VERSION,
   TALK_MESSAGE_TYPE,
   type TalkDetails,
@@ -74,14 +74,6 @@ export const MAX_QUEUED_MESSAGES = 64;
 export const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 /** The finished outcomes that a receiver keeps for `cancel` answers; older ones read `not-found`. */
 const KEPT_OUTCOMES = 1_024;
-
-/** `tui` and `rpc` stay open; a busy `print` or `json` session answers `busy` (E5). */
-const LONG_LIVED: Record<SessionMode, boolean> = {
-  tui: true,
-  rpc: true,
-  print: false,
-  json: false,
-};
 
 type MessageState = "queued" | "submitted" | "delivered" | "not-live" | "unknown" | "cancelled";
 type WatchEnd = "delivered" | "not-live" | "unknown";
@@ -535,7 +527,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     }
     readReservations();
     const working = busy();
-    if (working && !LONG_LIVED[host.mode()]) return;
+    if (working && !STAYS_OPEN[host.mode()]) return;
     const index = working ? queue.findIndex((message) => message.triggerTurn) : 0;
     const next = queue[index];
     if (next === undefined) return;
@@ -581,7 +573,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       return "not-live";
     }
     if (busy()) {
-      if (!LONG_LIVED[host.mode()]) return "busy";
+      if (!STAYS_OPEN[host.mode()]) return "busy";
       return incoming.triggerTurn && !queue.some((message) => message.triggerTurn)
         ? "aside"
         : "queued";
