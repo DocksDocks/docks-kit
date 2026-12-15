@@ -2,9 +2,10 @@
 
 The `talk` extension gives each live omp session the tool `talk`. With it, a
 session lists the other live sessions, sends them messages, asks a question
-and waits for the reply, and answers the asks of other sessions. This
-document gives the model of the tool and of the delivery of a message, the
-reasons for its rules, and the known limits. The transport is in
+and gets the reply later as a message or waits for it, and answers the asks
+of other sessions. This document gives the model of the tool and of the
+delivery of a message, the reasons for its rules, and the known limits. The
+transport is in
 `cli/talk/docs/talk-transport.md`. The `/talk` command, the views, the message
 cards, and handover are in `cli/talk/docs/talk-ui.md`.
 
@@ -63,6 +64,21 @@ extension, never to stdout: in RPC mode, stdout carries the JSON-RPC stream.
 without a load mode under Bash. There, a long call moves to a background job,
 and the Bash deadline can end the wait of an `ask`.
 
+In a main session that stays open (`tui` or `rpc`), `ask` returns when the
+receiver answered its request. For an accepted ask, the result starts with
+`Asked:`, holds the ask id and the outcome text of a send, and says that the
+reply comes later as a message with the line `Reply to ask <id>.`, that the
+session goes on with its work and does not send the ask again, and that the
+target can reply for `ASK_TIMEOUT_MS`. A refusal fails the call as the
+refusal of a send does. With `wait: true`, the call waits for the reply, at
+most `ASK_TIMEOUT_MS` (10 minutes). In a subagent session and in a session
+that runs one task and exits (`print` or `json`), an ask always waits: a
+reply to the ask of a subagent never enters a main session, and a busy
+`print` or `json` session answers `busy`, so a later reply would be lost.
+Each other action ignores `wait`. A waiting ask holds the turn: omp gives the
+tool of an extension no steering signal, so a user message that comes
+meanwhile waits until the reply, the timeout, or an interrupt by the user.
+
 The hidden marker tool `talk_active` exists only for the
 [activity check](#activity-check).
 
@@ -91,6 +107,15 @@ state of the body (`RequestTrace`) decides it:
   request writes no body. The waiter guards the write through `beforeBody`,
   the hook that the `/talk` views use too. When the write was allowed before
   the end, the text gives the cancel step; else it says that nothing was sent.
+- An abort of a waiting ask in a main session that stays open, after the body
+  went out: when the receiver accepted the ask, the text says that the ask
+  stays valid and that a reply comes as a message while the target still
+  holds it, with no cancel step, because the receiver keeps the pending ask.
+  When the receiver refused the ask, the call fails with that refusal. When
+  no answer came before the abort, the text says that the target can have
+  accepted the ask, and gives the cancel step before a new send. A subagent
+  session and a session that runs one task and exits keep the cancel step,
+  because no later reply reaches them.
 - A `busy` or `not-live` refusal says that nothing was delivered: the receiver
   keeps no record of it. `cancel` with its ids answers `not-live` when the
   registration that they name has ended, and `not-found` while it is
@@ -346,8 +371,10 @@ subagent session uses the registration of the nearest main session that it
 descends from, through the agent map of the singleton. When no live reply
 address exists, the ask fails at once and sends nothing. So a reply never
 goes to an unrelated session of the process. A session has at most one
-waiting ask. An ask needs a turn of the target for its reply, so it takes no
-`noWake: true`.
+waiting ask. An ask that does not wait has no waiter, no timer, and no probe,
+so it does not count against that limit, and the asker keeps no record of
+it: the model matches the reply by the ask id. An ask needs a turn of the
+target for its reply, so it takes no `noWake: true`.
 
 The receiver gives each accepted ask a new random reply key and keeps the
 ask as pending under it. The reply hint of its text and `details.askId`
@@ -386,10 +413,16 @@ At the asker's process:
 2. Otherwise a reply to a subagent's ask reads `not-found` and is dropped. It
    never enters a main session.
 3. Otherwise the reply reaches the main session as a message, under the
-   delivery rules of a send.
+   delivery rules of a send. This is the path of an ask that did not wait,
+   and of an ask whose wait ended by an abort.
 
 When the reply address ended before the reply, the replier gets the result
 of the transport, not a reroute.
+
+A reply that finds no pending ask, by its key or as the only one, fails. Its
+text says how an ask ends, and that a send answers the sender of an ended
+ask when the action `list` shows that sender. The sender of an ask can be a
+subagent session, which no send reaches.
 
 ## Session scope
 
@@ -476,7 +509,10 @@ Other limits:
   can be lost.
 - A message to an idle ACP peer waits for that peer's next client prompt. It
   reads `delivered` only when a prompt appends it within `ANSWER_WAIT_MS`,
-  else `submitted`. An ask to it can time out before the prompt comes.
+  else `submitted`. A waiting ask to it can time out before the prompt comes.
+- The asker keeps no record of an ask that did not wait. When the target
+  never replies, or replies after its pending ask ended, no message comes,
+  and nothing tells the asker that the ask ended.
 - After the handoff, the delivery of an aside is omp's work, with no bound
   and no signal for `talk`. omp skips the aside poll of a boundary whose step
   took live steering. It folds the aside into the context in plan mode or
