@@ -119,8 +119,9 @@ interface QueuedMessage {
   readonly triggerTurn: boolean;
   readonly sender: string;
   readonly sentAt: number;
-  /** UTF-8 bytes, counted against `MAX_QUEUED_BYTES`. */
+  /** The larger of the UTF-8 bytes of the text and of the body as JSON. */
   readonly bytes: number;
+  readonly bodyBytes: number;
   readonly acceptedAt: number;
 }
 
@@ -171,7 +172,7 @@ interface PlannedFlush {
 
 /** One message on its way into the session. */
 interface Incoming {
-  readonly body: Pick<DeliverBody, "messageId" | "from" | "sentAt">;
+  readonly body: DeliverBody | ReplyBody;
   readonly format: Format;
   readonly triggerTurn: boolean;
   /** Runs when the receiver accepts the message: an ask becomes pending. */
@@ -291,6 +292,16 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     evictOldest(records, KEPT_OUTCOMES, (kept) => FINAL[kept.state]);
   };
 
+  /** A failed read ends no reservation, and neither does an outcome of a watch (E3). */
+  const endReservation = (entry: unknown): void => {
+    const handoffId = talkHandoffId(entry);
+    const reservation = handoffId === undefined ? undefined : reservations.get(handoffId);
+    if (handoffId === undefined || reservation === undefined) return;
+    reservations.delete(handoffId);
+    reservedBytes -= reservation.bytes;
+    if (reservations.size === 0) reservationCursor = undefined;
+  };
+
   // ── Confirmation watch (E4) ──
 
   const endWatch = (watch: Watch, outcome: WatchEnd): void => {
@@ -317,7 +328,9 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       cursor = read;
       const found = new Set<Watch>();
       for (let index = read.offset; index < entries.length; index += 1) {
-        const messageId = talkMessageId(entries[index]);
+        const entry = entries[index];
+        endReservation(entry);
+        const messageId = talkMessageId(entry);
         const watch = messageId === undefined ? undefined : watches.get(messageId);
         if (watch !== undefined) found.add(watch);
       }
@@ -382,21 +395,15 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     reservationCursor = undefined;
   };
 
-  /** A failed read ends no reservation (E3). */
   const readReservations = (): void => {
     if (reservations.size === 0) return;
     try {
       const entries = host.entries();
       const read = cursorFor(reservationCursor, entries);
-      for (let index = read.offset; index < entries.length; index += 1) {
-        const handoffId = talkHandoffId(entries[index]);
-        const reservation = handoffId === undefined ? undefined : reservations.get(handoffId);
-        if (handoffId === undefined || reservation === undefined) continue;
-        reservations.delete(handoffId);
-        reservedBytes -= reservation.bytes;
-      }
+      for (let index = read.offset; index < entries.length; index += 1)
+        endReservation(entries[index]);
       read.offset = entries.length;
-      reservationCursor = reservations.size === 0 ? undefined : read;
+      if (reservations.size > 0) reservationCursor = read;
     } catch {
       reservationCursor = undefined;
     }
@@ -494,14 +501,19 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     if (working && !LONG_LIVED[host.mode()]) return;
     const index = working ? queue.findIndex((message) => message.triggerTurn) : 0;
     const next = queue[index];
+    // The held text is longer, so `next.bytes` is a lower bound of its size.
     if (next === undefined || (working && !reservationFree(next.bytes))) return;
+    const formatted = next.format(Math.floor(clock.elapsed() - next.acceptedAt));
+    const asideBytes = working
+      ? Math.max(Buffer.byteLength(formatted.content, "utf8"), next.bodyBytes)
+      : undefined;
+    if (asideBytes !== undefined && !reservationFree(asideBytes)) return;
     queue.splice(index, 1);
     queuedBytes -= next.bytes;
-    const formatted = next.format(Math.floor(clock.elapsed() - next.acceptedAt));
     send(
       { record: next.record, triggerTurn: next.triggerTurn, ...formatted },
       registration,
-      working ? next.bytes : undefined,
+      asideBytes,
     );
     scheduleFlush(0);
   };
@@ -516,6 +528,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     readReservations();
     const { messageId } = incoming.body;
     if (
+      watches.has(messageId) ||
       queue.some((message) => message.record.messageId === messageId) ||
       Array.from(reservations.values()).some((reservation) => reservation.messageId === messageId)
     )
@@ -539,7 +552,11 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     const admission = admit(target, incoming);
     if (admission === "not-live" || admission === "busy") return admission;
     const formatted = incoming.format(undefined);
-    const size = (): number => Buffer.byteLength(formatted.content, "utf8");
+    let bodyBytes = 0;
+    const size = (): number => {
+      bodyBytes = Buffer.byteLength(JSON.stringify(incoming.body), "utf8");
+      return Math.max(Buffer.byteLength(formatted.content, "utf8"), bodyBytes);
+    };
     let bytes = admission === "aside" ? size() : 0;
     const route = admission === "aside" && !reservationFree(bytes) ? "queued" : admission;
     // A full queue refuses before a record or a pending ask exists (E5), and
@@ -567,6 +584,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
         sender: body.from.name,
         sentAt: body.sentAt,
         bytes,
+        bodyBytes,
         acceptedAt: clock.elapsed(),
       });
       queuedBytes += bytes;
@@ -675,6 +693,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     },
     pending,
     beforeTransition: async (event) => {
+      readReservations();
       handlersRunning += 1;
       try {
         await sendsSettled(event);

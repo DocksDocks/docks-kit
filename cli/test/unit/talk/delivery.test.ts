@@ -246,6 +246,12 @@ const setup = (retain: (pair: Target) => Promise<boolean> = async () => true) =>
 const cancelOf = (delivery: TalkDelivery, messageId: string, registration: Target = REG_A) =>
   delivery.cancel(registration, { messageId, senderSessionId: SENDER }).outcome;
 
+const measuredBytes = (body: DeliverBody, heldMs?: number): number =>
+  Math.max(
+    Buffer.byteLength(formatDelivery(body, heldMs).content, "utf8"),
+    Buffer.byteLength(JSON.stringify(body), "utf8"),
+  );
+
 describe("confirmation and wake (E4)", () => {
   it("sends with triggerTurn and answers delivered once the append lands, without a timer", async () => {
     const { fake, delivery } = setup();
@@ -984,7 +990,7 @@ describe("results, queue, and busy rules (E5)", () => {
     expect(tooLarge._tag).toBe("TalkMessageTooLarge");
     const nearLargest = (): DeliverBody =>
       sendBody({ noWake: true, text: "x".repeat(MAX_MESSAGE_BYTES - overhead - 64) });
-    const contentBytes = Buffer.byteLength(formatDelivery(nearLargest()).content, "utf8");
+    const contentBytes = measuredBytes(nearLargest());
     const fit = Math.floor(MAX_QUEUED_BYTES / contentBytes);
     // The byte limit, not the count limit, refuses the next one.
     expect(fit).toBeLessThan(MAX_QUEUED_MESSAGES);
@@ -1000,9 +1006,7 @@ describe("results, queue, and busy rules (E5)", () => {
     expect(cancelOf(delivery, refused.messageId)).toBe("not-found");
     // A small message still fits in the rest.
     const small = sendBody({ noWake: true });
-    expect(Buffer.byteLength(formatDelivery(small).content, "utf8")).toBeLessThanOrEqual(
-      MAX_QUEUED_BYTES - fit * contentBytes,
-    );
+    expect(measuredBytes(small)).toBeLessThanOrEqual(MAX_QUEUED_BYTES - fit * contentBytes);
     expect((await delivery.deliver(REG_A, small)).outcome).toBe("queued");
     // A cancelled message frees its bytes.
     expect(cancelOf(delivery, queued[0]?.messageId ?? "")).toBe("cancelled");
@@ -1542,5 +1546,154 @@ describe("delivery to a working session (#571)", () => {
       { sender: "alice", sentAt: send.sentAt, heldMs: 2_500 },
       { sender: "bob", sentAt: reply.sentAt, heldMs: 500 },
     ]);
+  });
+
+  it("reserves the bytes of the held text of a queued message, so it waits while only the bytes of its text without the held time are free", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    fake.refuseTurns = true;
+    const target = askBody({ text: "x" });
+    expect(Buffer.byteLength(formatDelivery(target).content, "utf8")).toBeGreaterThan(
+      Buffer.byteLength(JSON.stringify(target), "utf8"),
+    );
+    const free = measuredBytes(target);
+    const fillers = 9;
+    const share = Math.floor((MAX_QUEUED_BYTES - free) / fillers);
+    const empty = measuredBytes(askBody({ text: "" }));
+    const bodies = Array.from({ length: fillers }, (_, index) =>
+      askBody({
+        text: "x".repeat(
+          (index === 0 ? MAX_QUEUED_BYTES - free - share * (fillers - 1) : share) - empty,
+        ),
+      }),
+    );
+    expect(bodies.reduce((sum, body) => sum + measuredBytes(body), 0)).toBe(
+      MAX_QUEUED_BYTES - free,
+    );
+    for (const body of bodies) void delivery.deliver(REG_A, body);
+    await flushMicrotasks();
+    expect(fake.sent.map((sent) => sent.options)).toEqual(bodies.map(() => ASIDE));
+    await delivery.beforeTransition({ kind: "tree" });
+    expect((await delivery.deliver(REG_A, target)).outcome).toBe("queued");
+    await vi.advanceTimersByTimeAsync(2_000);
+    delivery.afterTransition({ kind: "tree" });
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 3);
+    expect(fake.sentIds()).not.toContain(target.messageId);
+    expect(delivery.queued).toHaveLength(1);
+    landSent(fake, 0);
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 2);
+    expect(fake.sentIds().at(-1)).toBe(target.messageId);
+    expect(fake.sent.at(-1)?.options).toEqual(ASIDE);
+  });
+
+  const FROM = { name: "alice", cwd: "/work/alice", sessionId: SENDER };
+  const controlNamed = (overrides: Partial<DeliverBody> = {}): DeliverBody => {
+    const base = Buffer.byteLength(
+      JSON.stringify(sendBody({ ...overrides, from: { ...FROM, name: "" } })),
+      "utf8",
+    );
+    return sendBody({
+      ...overrides,
+      from: { ...FROM, name: "\u0001".repeat(Math.floor((MAX_MESSAGE_BYTES - base) / 6)) },
+    });
+  };
+
+  it("counts the raw bytes of a body whose sender name the text collapses, so a busy session queues no more than 4 MiB of them", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    const first = controlNamed({ noWake: true });
+    expect(messageBytes(await Effect.runPromise(encodeDeliverBody(first)))).toBeLessThanOrEqual(
+      MAX_MESSAGE_BYTES,
+    );
+    expect(Buffer.byteLength(formatDelivery(first).content, "utf8")).toBeLessThan(1_024);
+    const fit = Math.floor(MAX_QUEUED_BYTES / measuredBytes(first));
+    expect(fit).toBeLessThan(MAX_QUEUED_MESSAGES);
+    expect((await delivery.deliver(REG_A, first)).outcome).toBe("queued");
+    for (let count = 1; count < fit; count += 1)
+      expect((await delivery.deliver(REG_A, controlNamed({ noWake: true }))).outcome).toBe(
+        "queued",
+      );
+    expect((await delivery.deliver(REG_A, controlNamed({ noWake: true }))).outcome).toBe("busy");
+    expect(delivery.queued).toHaveLength(fit);
+  });
+
+  it("counts the raw bytes of a body whose sender name the text collapses, so omp gets no more than 4 MiB of asides and the next one joins the queue", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    fake.refuseTurns = true;
+    const fit = Math.floor(MAX_QUEUED_BYTES / measuredBytes(controlNamed()));
+    expect(fit).toBeLessThan(MAX_QUEUED_MESSAGES);
+    const bodies = Array.from({ length: fit }, () => controlNamed());
+    const answers = bodies.map((body) => delivery.deliver(REG_A, body));
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
+    expect((await Promise.all(answers)).map((answer) => answer.outcome)).toEqual(
+      bodies.map(() => "submitted"),
+    );
+    const next = delivery.deliver(REG_A, controlNamed());
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
+    expect((await next).outcome).toBe("queued");
+    expect(fake.sent).toHaveLength(fit);
+    expect(delivery.reservationCount).toBe(fit);
+  });
+
+  it("refuses a message id while the watch of an earlier message with that id runs, also after its reservation ended", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    fake.refuseTurns = true;
+    const first = sendBody();
+    void delivery.deliver(REG_A, first);
+    await flushMicrotasks();
+    landSent(fake, 0);
+    expect(delivery.reservationCount).toBe(0);
+    expect(cancelOf(delivery, first.messageId)).toBe("submitted");
+    const second = sendBody({ messageId: first.messageId, text: "another text" });
+    expect((await delivery.deliver(REG_A, second)).outcome).toBe("busy");
+    expect(fake.sent).toHaveLength(1);
+    expect(cancelOf(delivery, first.messageId)).toBe("submitted");
+    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS);
+    expect(cancelOf(delivery, first.messageId)).toBe("delivered");
+  });
+
+  it("ends the reservation of an aside whose entry the watch or a before-handler read before the session id changed, and keeps one whose entry is not in the session", async () => {
+    const watched = setup();
+    watched.fake.idle = false;
+    const seen = sendBody();
+    void watched.delivery.deliver(REG_A, seen);
+    await flushMicrotasks();
+    expect(cancelOf(watched.delivery, seen.messageId)).toBe("delivered");
+    watched.fake.reset(SESSION_B);
+    expect(watched.delivery.reservationCount).toBe(0);
+
+    const resume = async ({
+      fake,
+      delivery,
+    }: {
+      readonly fake: FakeSession;
+      readonly delivery: TalkDelivery;
+    }): Promise<void> => {
+      await delivery.beforeTransition({ kind: "switch", reason: "resume" });
+      const old = fake.reset(SESSION_B);
+      delivery.afterTransition({
+        kind: "switch",
+        reason: "resume",
+        previousSessionFile: old.file,
+      });
+    };
+    const handled = setup();
+    handled.fake.idle = false;
+    handled.fake.refuseTurns = true;
+    void handled.delivery.deliver(REG_A, sendBody());
+    await flushMicrotasks();
+    landSent(handled.fake, 0);
+    await resume(handled);
+    expect(handled.delivery.reservationCount).toBe(0);
+
+    const absent = setup();
+    absent.fake.idle = false;
+    absent.fake.refuseTurns = true;
+    void absent.delivery.deliver(REG_A, sendBody());
+    await flushMicrotasks();
+    await resume(absent);
+    expect(absent.delivery.reservationCount).toBe(1);
   });
 });

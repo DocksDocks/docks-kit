@@ -253,9 +253,9 @@ the summary or the note either.
 
 A session is busy while a turn runs or while omp holds messages that wait.
 
-- A message id that `talk` still holds, in its queue or as a reservation,
-  answers `busy` in every mode, also behind a closed gate. The held message
-  stays as it is.
+- A message id that `talk` still holds, in its queue, as a reservation, or
+  in a watch that still runs, answers `busy` in every mode, also behind a
+  closed gate. The held message stays as it is.
 - A closed gate queues the message in every mode.
 - A busy session that stays open (`ctx.mode` is `tui` or `rpc`) gets a
   message that asks for a turn as an aside, when no queued message that asks
@@ -269,17 +269,22 @@ A session is busy while a turn runs or while omp holds messages that wait.
 - The queue of a registration has a count cap and a byte cap
   (`cli/talk/tool/delivery.ts`). So a peer cannot make the receiving process
   hold unbounded text while the session cannot take messages. A full queue
-  answers `busy`.
+  answers `busy`. A message counts as the larger of the UTF-8 bytes of its
+  text and the UTF-8 bytes of its body as JSON.
 
-Each aside takes a reservation of one message and its bytes, under a
+Each aside takes a reservation of one message and its bytes, counted as in
+the queue from the text that goes to omp, with its held time. It is under a
 handoff id that the receiver makes and writes into the details. The
 reservations have the limits of the queue: at most `MAX_QUEUED_MESSAGES`
 (64) messages and `MAX_QUEUED_BYTES` (4 MiB). A reservation ends only when
-an entry with its handoff id appears in the session of the binding, under
-any session id, or at a new session (`/new`) whose after-event ends its
-hold. No watch outcome, no time limit, no value of a sender, and no other
-session change ends it. It outlasts its registration, and it can outlast its
-message (see [Known limits](#known-limits)).
+`talk` reads an entry with its handoff id in the session of the binding,
+under any session id, or at a new session (`/new`) whose after-event ends
+its hold. `talk` reads the new entries for its reservations when it admits a
+message, at each try of the queue, in `talk status`, in each read of a
+watch, and in each before-handler of a transition. No watch outcome, no
+time limit, no value of a sender, and no other session change ends it. It
+outlasts its registration, and it can outlast its message (see
+[Known limits](#known-limits)).
 
 Each try of the queue sends one message. To a session that is not busy, it
 sends the first message. To a busy session that stays open, it sends the
