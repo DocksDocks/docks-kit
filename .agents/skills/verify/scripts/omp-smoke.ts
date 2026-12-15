@@ -3328,7 +3328,7 @@ const INSTANCE_LINE = /^Instance: (\S+)/m;
  */
 const LIST_LINE =
   /^- (.*) \[[^\]]*\]( \(this session\))?: session `([^`\s]+)`, folder .*, instance ([^\s;]+)/;
-const NOT_LIVE_SEND = "the send failed: not-live";
+const NOT_LIVE_SEND = "is not live (not-live). Nothing was sent.";
 /** The kind of a handover message (`DeliverKind` in `cli/talk/tool/protocol.ts`). */
 const HANDOVER_KIND = "handover";
 const POLL_MS = 100;
@@ -3348,6 +3348,7 @@ const TALK_CHECKS = [
   "talk-ask-reply",
   "talk-working",
   "talk-not-withdrawn",
+  "talk-cancel-queued",
   "new-session-list",
   "new-session-send",
   "new-session-old-instance-not-live",
@@ -3932,13 +3933,34 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
       messageId: working.messageId,
     });
     if (
-      !cancelResult.includes("Not cancelled:") ||
+      !cancelResult.includes("Not cancelled: talk handed the message to omp") ||
       resultIds(cancelResult).messageId !== working.messageId
     )
       failStep(
-        `the cancel of message ${working.messageId} did not read Not cancelled: ${short(cancelResult)}`,
+        `the cancel of message ${working.messageId} did not read the Not cancelled text of a submitted message: ${short(cancelResult)}`,
       );
     pass();
+
+    step = "talk-cancel-queued";
+    const queuedText = "talk smoke: queued, then cancelled";
+    const queuedResult = await sender.call(TALK_TOOL, {
+      action: "send",
+      instance: firstInstance,
+      message: queuedText,
+      noWake: true,
+    });
+    if (!queuedResult.includes("Queued:"))
+      failStep(`the noWake send to the working peer did not read Queued: ${short(queuedResult)}`);
+    const queued = resultIds(queuedResult);
+    const withdrawn = await sender.call(TALK_TOOL, {
+      action: "cancel",
+      instance: queued.instance,
+      messageId: queued.messageId,
+    });
+    if (!withdrawn.includes("Cancelled:"))
+      failStep(
+        `the cancel of message ${queued.messageId} did not read Cancelled: ${short(withdrawn)}`,
+      );
 
     step = "talk-working";
     peerModel.release();
@@ -3968,6 +3990,10 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     peerModel.release();
     await slow;
     await waitPeerIdle();
+    pass();
+
+    step = "talk-cancel-queued";
+    await expectAbsent(await peerAnswer(), firstInstance, queued.messageId, queuedText);
     pass();
 
     /**
@@ -4040,11 +4066,10 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
         instance: before.instance,
         message: staleText,
       });
-      if (!stale.includes(NOT_LIVE_SEND))
+      if (!stale.includes(`the instance ${before.instance} ${NOT_LIVE_SEND}`))
         failStep(`the send to the old instance did not fail not-live: ${short(stale)}`);
-      const staleId = resultIds(stale).messageId;
       await sleep(SETTLE_MS);
-      await expectAbsent(delivered.answer, instance, staleId, staleText);
+      await expectAbsent(delivered.answer, instance, undefined, staleText);
       const current = await peerSessionId();
       if (current !== sessionId) failStep(`the peer moved to session ${current}`);
       pass();
@@ -4077,7 +4102,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
       instance: afterFork.instance,
       message: "talk smoke: to the closed peer",
     });
-    if (!closed.includes(NOT_LIVE_SEND))
+    if (!closed.includes(`the instance ${afterFork.instance} ${NOT_LIVE_SEND}`))
       failStep(`the send to the closed peer did not fail not-live: ${short(closed)}`);
     pass();
   } catch (error) {

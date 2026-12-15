@@ -27,7 +27,7 @@ export function objects(value: unknown): JsonObject[] {
 export interface ToolCall {
   readonly id: string;
   readonly name: string;
-  readonly arguments: Readonly<Record<string, string>>;
+  readonly arguments: Readonly<Record<string, string | boolean>>;
 }
 
 /** A promise with the functions that settle it, as `Promise.withResolvers` gives them. */
@@ -404,7 +404,7 @@ export class ScriptedSession {
   }
 
   /** Makes the next turn of the session call `name` with `args`; gives the text of its tool result. */
-  call(name: string, toolArgs: Readonly<Record<string, string>>): Promise<string> {
+  call(name: string, toolArgs: Readonly<Record<string, string | boolean>>): Promise<string> {
     if (this.#call.state === "aborted") return Promise.reject(this.#call.error);
     this.#count += 1;
     const id = `${this.#label}-${this.#count}`;
