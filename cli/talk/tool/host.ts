@@ -29,10 +29,10 @@ const NAMES_ASK: Record<MessageKind, boolean> = {
   handover: false,
 };
 
-const Offset = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const WholeNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /** The UTF-16 start and end of the sender's text in `content`. */
-const BodyRange = Schema.Struct({ start: Offset, end: Offset }).check(
+const BodyRange = Schema.Struct({ start: WholeNumber, end: WholeNumber }).check(
   Schema.makeFilter((range) =>
     range.start <= range.end ? undefined : "the body range ends before it starts",
   ),
@@ -54,6 +54,7 @@ export const TalkDetails = Schema.Struct({
     Schema.Struct({ kind: Schema.Literals(ATTACHMENT_KINDS), name: Schema.NonEmptyString }),
   ),
   body: BodyRange,
+  heldMs: Schema.optionalKey(WholeNumber),
 }).check(
   Schema.makeFilter((details) =>
     NAMES_ASK[details.kind] === (details.askId !== undefined)

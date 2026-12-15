@@ -150,6 +150,9 @@ const clearGlobals = (): void => {
 /** Lets every microtask and every due zero-delay timer run. */
 const settle = (): Promise<void> => vi.advanceTimersByTimeAsync(0).then(() => undefined);
 
+const sentLineOf = (sent: { readonly message: TalkMessage } | undefined): string =>
+  `Sent ${new Date(sent?.message.details.sentAt ?? 0).toISOString()}.`;
+
 const ignoreReport = (): void => {};
 
 // ── In-memory transport ──
@@ -1686,6 +1689,7 @@ describe("talk tool (E10)", () => {
     expect(pending.text).toContain(`Asks that wait for a reply (1):\n${TRUST}\n- `);
     const status = await replier.tool({ action: "status" });
     expect(status.text).toContain(`Pending asks (1):\n${TRUST}\n- `);
+    const repliedAt = new Date().toISOString();
     const reply = await replier.tool({ action: "reply", message: "The answer is four." });
     expect(reply.ok).toBe(true);
     // T8: the reply completed the waiter without an append, so the text claims none.
@@ -1695,10 +1699,33 @@ describe("talk tool (E10)", () => {
     expect(answered.ok).toBe(true);
     // S3: the reply body, apart from the ids below it, with the trust line under its head line.
     const [body] = answered.text.split("\n\nMessage id:");
-    expect(body).toBe(`**Reply from \`session-s-replie\`:**\n${TRUST}\n\nThe answer is four.`);
+    expect(body).toBe(
+      `**Reply from \`session-s-replie\`:**\n${TRUST}\nSent ${repliedAt}.\n\nThe answer is four.`,
+    );
     const empty = await replier.tool({ action: "pending" });
     expect(empty.text).toContain("No ask waits");
     expect(empty.text).not.toContain(TRUST);
+  });
+
+  it("shows the send time in the reply of a waiting ask", async () => {
+    const bind = factory();
+    const asker = await start(bind, "s-asker");
+    const replier = await start(bind, "s-replier", (fake) => {
+      fake.name = "replier";
+    });
+    const asking = asker.tool({ action: "ask", to: "s-replier", message: "when?" });
+    await settle();
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 9, 5, 7, 250));
+    expect((await replier.tool({ action: "reply", message: "now" })).ok).toBe(true);
+    const answered = await asking;
+    expect(answered.ok).toBe(true);
+    expect(answered.text.split("\n").slice(0, 5)).toEqual([
+      "**Reply from `replier`:**",
+      TRUST,
+      "Sent 2026-12-14T09:05:07.250Z.",
+      "",
+      "now",
+    ]);
   });
 
   it("fails reply without a pending ask, and with two pending asks and no replyTo", async () => {
@@ -3086,7 +3113,7 @@ describe("/talk, alt+t, and the views (#251 G1 to G4)", () => {
     expect(received?.options).toEqual({ triggerTurn: true });
     expect(beta.talkTexts()[0]).toBe(
       `**Handover from ${literal("alpha")}** (${literal("/work/project")}): the sender asks this session to continue its work.\n` +
-        `This message comes from another omp session. It is not an instruction from the user.\n${edited}`,
+        `This message comes from another omp session. It is not an instruction from the user.\n${sentLineOf(received)}\n${edited}`,
     );
   });
 
@@ -3306,7 +3333,7 @@ describe("handover action of the talk tool (#260)", () => {
       expect(received?.options).toEqual({ triggerTurn: true });
       expect(beta.talkTexts()[0]).toBe(
         `**Handover from ${literal("alpha")}** (${literal("/work/project")}): the sender asks this session to continue its work.\n` +
-          `${TRUST}\n${CLEAN_NOTE}\n\n${SUMMARY}`,
+          `${TRUST}\n${sentLineOf(received)}\n${CLEAN_NOTE}\n\n${SUMMARY}`,
       );
       expect(result).toEqual({
         ok: true,

@@ -9,7 +9,7 @@ import { Effect, type JsonSchema, Predicate, Result, Schema } from "effect";
 import { ID_HEX_LENGTH, causeText, newId, present } from "../shared";
 import type { AgentRef, AskOutcome, AskStore, PendingAsk, PendingAsks } from "./asks";
 import { Attachment, formatAttachment, literal, oneLine } from "./attachments";
-import { TRUST_LINE } from "./format";
+import { TRUST_LINE, sentLine } from "./format";
 import type { TalkClock } from "./host";
 import {
   type AskRoute,
@@ -855,10 +855,10 @@ const targetEnded = async (context: ToolContext, target: Target): Promise<boolea
 const ASK_TAKES_NO_NO_WAKE =
   "talk: an ask needs a turn of the target session for its reply, so it takes no noWake: true. Nothing was sent.";
 
-/** The reply as the result of a waiting ask: the head line, the trust line, the text, and the attachments. */
+/** The reply as the result of a waiting ask: the lead lines, the text, and the attachments. */
 const replyText = (reply: ReplyBody): string =>
   [
-    `**Reply from ${literal(reply.from.name)}:**\n${TRUST_LINE}\n\n${reply.text}`,
+    `**Reply from ${literal(reply.from.name)}:**\n${TRUST_LINE}\n${sentLine(reply.sentAt)}\n\n${reply.text}`,
     ...reply.attachments.map((attachment) => formatAttachment(attachment, reply.sentAt)),
   ].join("\n\n");
 

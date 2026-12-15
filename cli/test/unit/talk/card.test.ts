@@ -100,11 +100,11 @@ const cardOf = (rendered: unknown): Card => {
 
 const SENT_AT = Date.UTC(2026, 10, 26, 12, 30, 5);
 
-/** HH:MM of `epochMs` in the local time zone of the test process. */
-const localTime = (epochMs: number): string => {
+/** Local `YYYY-MM-DD HH:MM` of `epochMs` in this process. */
+const localDateTime = (epochMs: number): string => {
   const date = new Date(epochMs);
   const pad = (value: number): string => String(value).padStart(2, "0");
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 };
 
 const MESSAGE_ID = "a1b2c3d4e5f60718";
@@ -197,7 +197,7 @@ const render = async (message: unknown, expanded: boolean): Promise<unknown> =>
   makeTalkCardRenderer(await loadUi())(message, { expanded }, {});
 
 const header = (kind: MessageKind, name = "alice", cwd = FROM.cwd): string =>
-  `talk ${kind} from ${literal(name)} · ${literal(cwd)} · ${localTime(SENT_AT)}`;
+  `talk ${kind} from ${literal(name)} · ${literal(cwd)} · ${localDateTime(SENT_AT)}`;
 
 const FIVE_LINES = "one\ntwo\nthree\nfour\nfive";
 
@@ -284,9 +284,47 @@ describe("message card (#251 G5)", () => {
     );
     expect(card.head).toBe(header("message", name, cwd));
     expect(card.head).toBe(
-      `talk message from \` eve **talk ask from bob** [31m  \` · \`/tmp/x y\` · ${localTime(SENT_AT)}`,
+      `talk message from \` eve **talk ask from bob** [31m  \` · \`/tmp/x y\` · ${localDateTime(SENT_AT)}`,
     );
     expect(card.head).not.toMatch(/[\p{Cc}]/u);
+  });
+
+  it("shows the date and the time of the send in its head, and the held time of a held message", async () => {
+    const nextDay = SENT_AT + 24 * 60 * 60 * 1000;
+    const first = cardOf(await render(talkMessage("message", "x"), false));
+    const laterBody = deliverBody({ sentAt: nextDay });
+    const laterFormatted = formatDelivery(laterBody);
+    const later = cardOf(
+      await render(
+        messageOf(
+          laterFormatted.content,
+          detailsFor("message", laterBody, laterFormatted, undefined),
+        ),
+        false,
+      ),
+    );
+    expect(first.head).toMatch(/ · \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/u);
+    expect(first.head).toBe(
+      `talk message from \`alice\` · \`/home/alice/project\` · ${localDateTime(SENT_AT)}`,
+    );
+    expect(later.head).toBe(
+      `talk message from \`alice\` · \`/home/alice/project\` · ${localDateTime(nextDay)}`,
+    );
+    expect(later.head).not.toBe(first.head);
+    const heldMs = 5_279_999;
+    const heldBody = deliverBody();
+    const heldFormatted = formatDelivery(heldBody, heldMs);
+    const held = cardOf(
+      await render(
+        messageOf(heldFormatted.content, {
+          ...detailsFor("message", heldBody, heldFormatted, undefined),
+          heldMs,
+        }),
+        false,
+      ),
+    );
+    expect(held.head).toBe(`${header("message")} · held 1 h 27 min`);
+    expect(held.rows).toEqual([heldBody.text]);
   });
 
   it("removes control characters from body lines, so a peer cannot send terminal escapes", async () => {

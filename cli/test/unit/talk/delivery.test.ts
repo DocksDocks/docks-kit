@@ -981,13 +981,15 @@ describe("results, queue, and busy rules (E5)", () => {
       ),
     );
     expect(tooLarge._tag).toBe("TalkMessageTooLarge");
-    const contentBytes = Buffer.byteLength(formatDelivery(largest()).content, "utf8");
+    const nearLargest = (): DeliverBody =>
+      sendBody({ text: "x".repeat(MAX_MESSAGE_BYTES - overhead - 64) });
+    const contentBytes = Buffer.byteLength(formatDelivery(nearLargest()).content, "utf8");
     const fit = Math.floor(MAX_QUEUED_BYTES / contentBytes);
     // The byte limit, not the count limit, refuses the next one.
     expect(fit).toBeLessThan(MAX_QUEUED_MESSAGES);
     const queued: Array<DeliverBody> = [];
     for (let count = 0; count < fit; count += 1) {
-      const body = largest();
+      const body = nearLargest();
       queued.push(body);
       expect((await delivery.deliver(REG_A, body)).outcome).toBe("queued");
     }
@@ -1010,7 +1012,7 @@ describe("results, queue, and busy rules (E5)", () => {
     expect(delivery.queuedCount).toBe(0);
     fake.idle = false;
     for (let count = 0; count < fit; count += 1)
-      expect((await delivery.deliver(REG_A, largest())).outcome).toBe("queued");
+      expect((await delivery.deliver(REG_A, nearLargest())).outcome).toBe("queued");
     expect((await delivery.deliver(REG_A, largest())).outcome).toBe("busy");
   });
 
