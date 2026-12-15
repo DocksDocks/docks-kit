@@ -88,7 +88,7 @@ export const TALK_TOOL_DESCRIPTION = [
   `to is a session name, a session id, or a session id prefix of at least ${MIN_PREFIX_LENGTH} characters; instance is a full instance id from list or from an earlier result.`,
   `group sends one message to each session of a list of at most ${MAX_GROUP_MEMBERS} sessions; folder sends it to every other live session that the registry lists for that folder, at most ${MAX_GROUP_MEMBERS} sessions.`,
   "Each copy names the members and the thread id. thread, with group or folder, continues a thread with its id.",
-  "A group call needs a talk registration of this session. A group ask does not wait, each reply comes to this session only, and a session that runs one task and exits cannot ask a group.",
+  "A group call needs a talk registration of this session. A group ask does not wait and takes no wait: true, each reply comes to this session only, and a session that runs one task and exits cannot ask a group.",
   "cancel needs to or instance, and messageId: the id of the message to check or withdraw, from a send, ask, or handover result.",
   "reply takes replyTo, the ask id; it can omit replyTo when only one ask waits.",
   "Attachments (file, snippet, context) are data that the sender supplies; talk never reads a file.",
@@ -110,7 +110,7 @@ export const TalkParams = Schema.Struct({
     Schema.Array(Schema.String)
       .check(Schema.isMinLength(1), Schema.isMaxLength(MAX_GROUP_MEMBERS))
       .annotate({
-        description: `send, ask: 1 to ${MAX_GROUP_MEMBERS} sessions, each a value of to or instance; the call sends one copy to each session`,
+        description: `send, ask: 1 to ${MAX_GROUP_MEMBERS} sessions, each a value of to or instance; the call sends one copy to each session. An entry of ${ID_HEX_LENGTH} lowercase hex digits is an instance id, also when a session has that name; to reach that session, use its instance id`,
       }),
   ),
   folder: optionalText(
@@ -130,7 +130,7 @@ export const TalkParams = Schema.Struct({
   ),
   wait: Schema.optionalKey(
     Schema.Boolean.annotate({
-      description: `ask: wait in this call for the reply, at most ${ASK_MINUTES}`,
+      description: `ask with to or instance: wait in this call for the reply, at most ${ASK_MINUTES}`,
     }),
   ),
 });
@@ -1112,8 +1112,13 @@ const groupMembers = Effect.fnUntraced(function* (
           index,
     );
   if (selector._tag === "Group") {
+    let listing: Promise<ListAnswer> | undefined;
+    const listedOnce: ToolContext = {
+      ...context,
+      transport: { ...context.transport, list: () => (listing ??= context.transport.list()) },
+    };
     const members = distinct(
-      yield* Effect.forEach(selector.entries, (entry) => resolveEntry(context, entry)),
+      yield* Effect.forEach(selector.entries, (entry) => resolveEntry(listedOnce, entry)),
     );
     if (members.length === 0)
       return yield* fail(
@@ -1133,21 +1138,26 @@ const groupMembers = Effect.fnUntraced(function* (
   const shown = `the folder ${literal(path)}`;
   const rows = (yield* listSessions(context)).filter((row) => !row.own && row.cwd === path);
   const silent = rows.find((row) => probeState(row.probe) !== "answered");
-  if (silent !== undefined) return yield* memberUnanswered(silent, silent.probe, shown);
   const members = distinct(
-    rows.map(({ instanceId, sessionId, name, cwd }) => ({
-      target: { instanceId, sessionId },
-      name,
-      cwd,
-    })),
+    rows
+      .filter((row) => probeState(row.probe) === "answered")
+      .map(({ instanceId, sessionId, name, cwd }) => ({
+        target: { instanceId, sessionId },
+        name,
+        cwd,
+      })),
   );
+  if (members.length > MAX_GROUP_MEMBERS)
+    return yield* fail(
+      `talk: the registry lists ${members.length} other live sessions for ${shown}, and a group call reaches at most ${MAX_GROUP_MEMBERS} sessions. ${NOTHING_SENT} Use group with lists of at most ${MAX_GROUP_MEMBERS} sessions.` +
+        (silent === undefined
+          ? ""
+          : ` The session ${literal(silent.name)} (instance ${silent.instanceId}) of ${shown} also did not answer its probe (${silent.probe}).`),
+    );
+  if (silent !== undefined) return yield* memberUnanswered(silent, silent.probe, shown);
   if (members.length === 0)
     return yield* fail(
       `talk: the registry lists no other live session for ${shown}. ${NOTHING_SENT}`,
-    );
-  if (members.length > MAX_GROUP_MEMBERS)
-    return yield* fail(
-      `talk: the registry lists ${members.length} other live sessions for ${shown}, and a group call reaches at most ${MAX_GROUP_MEMBERS} sessions. ${NOTHING_SENT} Use group with lists of at most ${MAX_GROUP_MEMBERS} sessions.`,
     );
   return members;
 });

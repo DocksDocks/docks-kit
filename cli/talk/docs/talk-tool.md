@@ -66,6 +66,9 @@ extension, never to stdout: in RPC mode, stdout carries the JSON-RPC stream.
 without a load mode under Bash. There, a long call moves to a background job,
 and the Bash deadline can end the wait of an `ask`.
 
+This paragraph describes an ask with `to` or `instance`. A group ask does
+not wait and takes no `wait: true`: see
+[Groups and threads](#groups-and-threads).
 In a main session that stays open (`tui` or `rpc`), `ask` returns when the
 receiver answered its request. For an accepted ask, the result starts with
 `Asked:`, holds the ask id and the outcome text of a send, and says that the
@@ -162,8 +165,11 @@ kept target that ended never reaches a replacement.
 `cancel` take exactly one of `to` and `instance`. Each other action refuses
 `group`, `folder`, and `thread`. `group` holds 1 to `MAX_GROUP_MEMBERS` (16)
 entries. An entry with the form of a full instance id resolves as
-`instance` does, and each other entry as `to` does. `thread` takes a message
-id.
+`instance` does, and each other entry as `to` does. So `talk` reads an entry
+of 16 lowercase hex digits as an instance id also when a session has that
+name; to reach that session, the model uses its instance id. `thread` takes
+a message id. A text field that is blank counts as a field that the call
+did not give, so a blank `thread` starts a new thread.
 
 ## Messages and attachments
 
@@ -342,9 +348,10 @@ text once for each session.
   17 members, or above `MAX_THREAD_BYTES` (8,192 bytes) of JSON.
 - Answers. The group line names each member with its instance id, so one
   call with `thread` and `group` answers every other member. The list comes
-  from the sender, and `talk` does not check it. Each recipient of a call
-  comes from the arguments of that call; no session stores the members of a
-  thread.
+  from the sender, and `talk` does not check it. A later call does not read
+  its recipients from a kept member list: each recipient comes from the
+  arguments of that call. The details of a message in the transcript of the
+  receiver hold the thread of that copy.
 - Asks. A group ask sends each copy as an ask without a wait. It does not
   wait, so `wait: true` fails before any send. A session that runs one task
   and exits cannot take the later replies, so its group ask fails before any

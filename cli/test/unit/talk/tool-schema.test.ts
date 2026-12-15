@@ -180,7 +180,7 @@ describe("the talk tool schema that omp shows the model and checks", () => {
   it("offers wait as an optional boolean of the tool", () => {
     expect(node(shown["properties"])["wait"]).toEqual({
       type: "boolean",
-      description: "ask: wait in this call for the reply, at most 10 minutes",
+      description: "ask with to or instance: wait in this call for the reply, at most 10 minutes",
     });
     expect(shown["required"]).toEqual(["action"]);
     for (const [args, valid] of [

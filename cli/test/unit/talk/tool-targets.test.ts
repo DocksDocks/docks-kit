@@ -347,6 +347,18 @@ describe("selectorFor", () => {
       Result.succeed({ _tag: "Instance", instanceId: BOB.instanceId }),
     );
     expect(selectorFor("list", { to: "", instance: "" })).toEqual(Result.succeed({ _tag: "None" }));
+    expect(selectorFor("send", { to: "alpha", folder: " ", thread: "" })).toEqual(
+      Result.succeed({ _tag: "To", to: "alpha" }),
+    );
+    expect(selectorFor("send", { group: ["alpha"], thread: "  " })).toEqual(
+      Result.succeed({ _tag: "Group", entries: ["alpha"], thread: undefined }),
+    );
+    expect(failed(selectorFor("send", { folder: "  " }))).toMatchObject({
+      reason: "missing-target",
+    });
+    expect(selectorFor("list", { folder: "", thread: " " })).toEqual(
+      Result.succeed({ _tag: "None" }),
+    );
   });
 
   it("takes exactly one of to, instance, group, and folder for a send and an ask, a thread only with a group or a folder, and no group field for another action", () => {
@@ -408,14 +420,10 @@ describe("selectorFor", () => {
       }
   });
 
-  it("keeps a folder as the call gives it, also with a space at its end, and refuses a blank folder", () => {
+  it("keeps a folder as the call gives it, also with a space at its end", () => {
     expect(selectorFor("send", { folder: "/work/project " })).toEqual(
       Result.succeed({ _tag: "Folder", folder: "/work/project ", thread: undefined }),
     );
-    expect(failed(selectorFor("ask", { folder: "  " }))).toMatchObject({
-      action: "ask",
-      reason: "blank-folder",
-    });
   });
 
   it("trims a to selector", () => {

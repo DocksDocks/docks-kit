@@ -148,10 +148,6 @@ describe("deliver body", () => {
     const three = withThread([member(1), member(2), member(3)]);
     const decoded = run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(three)))));
     expect(decoded).toEqual(three);
-    expect(Reflect.get(decoded, "thread")).toEqual({
-      id: ASK_ID,
-      members: [member(1), member(2), member(3)],
-    });
     const asked = { ...ask, thread: three.thread };
     expect(run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(asked)))))).toEqual(asked);
     expect("thread" in run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(send)))))).toBe(
@@ -162,16 +158,18 @@ describe("deliver body", () => {
     expect(run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(seventeen)))))).toEqual(
       seventeen,
     );
+    const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), "utf8");
     const empty = { id: ASK_ID, members: [member(1, ""), member(2, "")] };
-    const fill = 8192 - messageBytes(empty);
-    const largest = withThread([member(1, "x".repeat(fill)), member(2, "")]);
-    expect(messageBytes(Reflect.get(largest, "thread"))).toBe(8192);
+    const wide = "é".repeat(1000);
+    const fill = 8192 - jsonBytes(empty) - jsonBytes(wide) + 2;
+    const largest = withThread([member(1, `${wide}${"x".repeat(fill)}`), member(2, "")]);
+    expect(jsonBytes(largest.thread)).toBe(8192);
     expect(run(decodeDeliverBody(overTheWire(run(encodeDeliverBody(largest)))))).toEqual(largest);
 
     for (const body of [
       withThread(Array.from({ length: 18 }, (_, index) => member(index + 1))),
       withThread([member(1)]),
-      withThread([member(1, "x".repeat(fill + 1)), member(2, "")]),
+      withThread([member(1, `${wide}${"x".repeat(fill + 1)}`), member(2, "")]),
       withThread([member(1), member(2)], "nope"),
       withThread([{ instanceId: "fedc", name: "short id" }, member(2)]),
     ]) {

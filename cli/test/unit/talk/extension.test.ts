@@ -63,7 +63,12 @@ import {
 import { DIAL_SLOTS } from "../../../talk/transport/client";
 import { socketFileName } from "../../../talk/transport/endpoint";
 import { entryFileName } from "../../../talk/transport/registry";
-import { PING_KIND, type RequestTrace, type Target } from "../../../talk/transport/request";
+import {
+  PING_KIND,
+  type RequestOutcome,
+  type RequestTrace,
+  type Target,
+} from "../../../talk/transport/request";
 import { HANDOVER_TARGET_IS_THIS_SESSION, VIEWS_NEED_TUI } from "../../../talk/ui/command";
 import { HANDOVER_NO_SIDE_TURN, HANDOVER_PROMPT } from "../../../talk/ui/handover";
 import type { HostModuleLoader } from "../../../talk/ui/host";
@@ -195,6 +200,8 @@ class FakeNetwork {
   loseAnswers = false;
   readonly lostAnswers = new Set<string>();
   readonly requests: Array<{ readonly target: Target; readonly kind: string }> = [];
+  readonly answerOutcomes = new Map<string, RequestOutcome>();
+  listReads = 0;
   /** Set: each `register` waits for it before it creates the entry. */
   registerGate: Promise<void> | undefined;
   /** Set: each `register` creates and publishes its entry, then waits for it before it answers. */
@@ -323,6 +330,8 @@ class FakeNetwork {
         await gate;
         this.waitingAnswers -= 1;
       }
+      const scripted = this.answerOutcomes.get(entry.instanceId);
+      if (scripted !== undefined) return { _tag: "Failed", outcome: scripted, reason: "scripted" };
     }
     if (!entry.hooks.admit(target)) {
       entry.live = false;
@@ -389,6 +398,7 @@ class FakeNetwork {
       },
       list: async (signal): Promise<ListAnswer> => {
         this.signals.push(signal);
+        this.listReads += 1;
         const read = this.listReadGate;
         this.listReadGate = undefined;
         if (read !== undefined) await read;
@@ -2927,6 +2937,116 @@ describe("group messages (#505)", () => {
     expect(none.text).not.toContain("reply comes later");
     expect(none.text).not.toContain("can reply for");
     expect(none.text).toContain(others);
+  });
+
+  it("reads the registry once for a group of instance ids and names", async () => {
+    const bind = factory();
+    const alpha = await named(bind, "s-alpha", "alpha");
+    const beta = await named(bind, "s-beta", "beta");
+    const gamma = await named(bind, "s-gamma", "gamma");
+    const sender = await start(bind, "s-sender");
+    const before = network.listReads;
+    const call = await sender.tool({
+      action: "send",
+      group: [network.only("s-alpha").instanceId, network.only("s-beta").instanceId, "gamma"],
+      message: "x",
+    });
+    expect(network.listReads - before).toBe(1);
+    expect(call.ok).toBe(true);
+    expect([alpha.sent.length, beta.sent.length, gamma.sent.length]).toEqual([1, 1, 1]);
+  });
+
+  it("gives the session count and the way with lists for a folder above the limit, also when one session did not answer", async () => {
+    const bind = factory();
+    const sender = await start(bind, "s-sender");
+    for (let index = 0; index < 17; index += 1)
+      network.addForeign(`many ${index}`, `s-many-${index}`, "ok").cwd = "/work/many";
+    const slow = network.addForeign("slow", "s-slow", "timeout");
+    slow.cwd = "/work/many";
+    const call = await sender.tool({ action: "send", folder: "/work/many", message: "hi" });
+    expect(call.ok).toBe(false);
+    expect(call.text).toBe(
+      "talk: the registry lists 17 other live sessions for the folder `/work/many`, and a group call reaches at most 16 sessions. Nothing was sent. Use group with lists of at most 16 sessions. " +
+        `The session \`slow\` (instance ${slow.instanceId}) of the folder \`/work/many\` also did not answer its probe (timeout).`,
+    );
+    expect(network.requests.filter((request) => request.kind === DELIVER_KIND)).toEqual([]);
+  });
+
+  it("sends the copy of a member while the acknowledgement of an earlier member waits", async () => {
+    const bind = factory();
+    const alpha = await named(bind, "s-alpha", "alpha");
+    const beta = await named(bind, "s-beta", "beta");
+    const sender = await start(bind, "s-sender");
+    const gate = Promise.withResolvers<void>();
+    network.answerGate = gate.promise;
+    const call = peekCall(
+      sender.tool({
+        action: "send",
+        group: [network.only("s-alpha").instanceId, network.only("s-beta").instanceId],
+        message: "x",
+      }),
+    );
+    await settle();
+    expect(network.waitingAnswers).toBe(1);
+    expect(alpha.sent).toEqual([]);
+    expect(beta.sent).toHaveLength(1);
+    gate.resolve();
+    await settle();
+    expect(call.value?.ok).toBe(true);
+    expect(alpha.sent).toHaveLength(1);
+  });
+
+  it.each<[string, string, (target: NetEntry) => void]>([
+    [
+      "a request that fails before the body",
+      "Not sent",
+      (target) => {
+        target.live = false;
+      },
+    ],
+    [
+      "a failed body write",
+      "Not delivered",
+      () => {
+        network.writeFails = true;
+      },
+    ],
+    [
+      "the outcome unknown-kind",
+      "Not delivered",
+      (target) => {
+        network.answerOutcomes.set(target.instanceId, "unknown-kind");
+      },
+    ],
+    [
+      "a not-live answer after the write",
+      "Not live",
+      (target) => {
+        network.answerOutcomes.set(target.instanceId, "not-live");
+      },
+    ],
+    [
+      "no acknowledgement",
+      "Unknown",
+      (target) => {
+        network.lostAnswers.add(target.instanceId);
+      },
+    ],
+  ])("gives the group row of %s the word %s", async (_case, word, fault) => {
+    const bind = factory();
+    await named(bind, "s-target", "target");
+    const sender = await start(bind, "s-sender");
+    const target = network.only("s-target");
+    const gate = Promise.withResolvers<void>();
+    network.handshakeGate = gate.promise;
+    const call = sender.tool({ action: "send", group: [target.instanceId], message: "x" });
+    await settle();
+    fault(target);
+    gate.resolve();
+    const { text } = await call;
+    const row = rowOf(text, target.instanceId);
+    expect(row.word).toBe(word);
+    expect(text.includes(`Run cancel with messageId ${row.messageId}`)).toBe(word === "Unknown");
   });
 
   it("sends nothing when one entry of a group names no single live session, also for a kept instance id of a session that ended", async () => {

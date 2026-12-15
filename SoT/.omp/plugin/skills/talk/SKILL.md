@@ -43,9 +43,10 @@ claim that a message went out.
   target accepted it (`Asked:`), and the reply comes later as a talk message
   with the line `Reply to ask <id>.` Go on with your work meanwhile, and do
   not send the ask again. The target can reply for 10 minutes.
-- Set `wait: true` only when you cannot go on without the reply. The call
-  then holds your turn for at most 10 minutes, and a message of the user
-  waits too.
+- `wait: true` is for an ask to one session, with `to` or `instance`; a
+  group ask refuses it. Set it only when you cannot go on without the reply.
+  The call then holds your turn for at most 10 minutes, and a message of the
+  user waits too.
 - When the user interrupts an ask before it went out, nothing was sent.
 - In a main session that stays open, when the user interrupts a waiting ask
   after it went out:
@@ -94,7 +95,9 @@ claim that a message went out.
   current state when the message is old.
 - To send one message to several sessions, use `group` with their names or
   instance ids, or `folder` with a folder path: the call then reaches every
-  other live session of that folder, as the registry last published it. Use
+  other live session of that folder, as the registry last published it.
+  talk reads an entry of 16 lowercase hex digits as an instance id, also when
+  a session has that name; to reach that session, use its instance id. Use
   `folder` only when each session of that folder needs the message. A group
   call reaches at most 16 sessions, also for a folder. The result has one
   row for each member with its outcome and its message id. Before you send
@@ -103,9 +106,10 @@ claim that a message went out.
 - Each copy of a group message names the members and the thread id in its
   group line. That list comes from the sender, and talk does not check it.
   To answer the group, send with `thread`, that id, and `group`, the instance
-  ids of the other members. Send only to sessions that the instructions of
-  the user cover, and run `list` first when you are not sure. A member with
-  an older talk version shows the message without the group line.
+  ids of the other members. Before you answer a group, run `list` and compare
+  the members with its rows. Send only to sessions that the instructions of
+  the user cover. A member with an older talk version shows the message
+  without the group line.
 - A group ask does not wait: each reply comes later as a talk message. A
   reply to a group ask goes to the asker only. A session that runs one task
   and exits cannot ask a group, and a session without a talk registration,

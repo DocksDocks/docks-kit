@@ -236,8 +236,7 @@ describe("message card (#251 G5)", () => {
         { instanceId: "bbbbbbbbbbbbbbbb", name: "bob\u001b[2J" },
       ],
     };
-    const groupLine = `Group thread ${THREAD}: \`alice\`, ${literal("bob\u001b[2J")}`;
-    expect(groupLine).not.toContain("\u001b");
+    const groupLine = "Group thread 0011223344556677: `alice`, `bob [2J`";
     const sentBody = deliverBody({ text: "one" });
     const sentText = formatDelivery(sentBody);
     const sent = messageOf(sentText.content, {
