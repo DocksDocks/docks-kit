@@ -426,7 +426,19 @@ class FakeNetwork {
         this.signals.push(signal);
         const gate = this.probeGate;
         this.probeGate = undefined;
-        if (gate !== undefined) await gate;
+        if (gate !== undefined) {
+          const waited = Promise.withResolvers<void>();
+          const onAbort = (): void => {
+            waited.reject(new Error("the probe ended at the abort of its signal"));
+          };
+          if (this.endsRequestsAtAbort) signal?.addEventListener("abort", onAbort, { once: true });
+          gate.then(waited.resolve, waited.reject);
+          try {
+            await waited.promise;
+          } finally {
+            signal?.removeEventListener("abort", onAbort);
+          }
+        }
         if (this.probeError !== undefined) throw this.probeError;
         return Promise.all(
           targets.map(async (target) => {
@@ -1695,16 +1707,25 @@ describe("talk tool (E10)", () => {
       await settle();
     }
     expect(network.bodies).toEqual([]);
-    const write = Promise.withResolvers<void>();
-    network.writeGate = write.promise;
-    const abort = new AbortController();
-    const asking = asker.tool({ action: "ask", to: "s-target", message: "written" }, abort.signal);
-    await until(() => network.pendingWrites === 1);
-    abort.abort();
-    write.resolve();
-    const call = await asking;
-    expect(call.ok).toBe(true);
-    expect(call.text).toMatch(/^Asked:/u);
+    for (const wait of [false, true]) {
+      const write = Promise.withResolvers<void>();
+      network.writeGate = write.promise;
+      const abort = new AbortController();
+      const asking = asker.tool(
+        { action: "ask", to: "s-target", message: "written", wait },
+        abort.signal,
+      );
+      await until(() => network.pendingWrites === 1);
+      abort.abort();
+      await settle();
+      expect(network.openRequests, `wait ${wait}`).toBe(1);
+      write.resolve();
+      const call = await asking;
+      await settle();
+      expect(network.openRequests, `wait ${wait}`).toBe(0);
+      if (wait) expect(call.text).toContain("The delivery is unknown.");
+      else expect(call.text).toMatch(/^Asked:/u);
+    }
   });
 
   it.each(["abort", "timeout"] as const)(
@@ -3185,6 +3206,52 @@ describe("group messages (#505)", () => {
     expect(refused.ok).toBe(false);
     expect(refused.text).toContain("instance");
     expect(empty.sent).toEqual([]);
+
+    network.addForeign("fallback", "s-fallback", "timeout").cwd = "/work/fallback";
+    const fellBack = await sender.tool({ action: "send", folder: "/work/fallback/", message: "x" });
+    expect(fellBack.ok).toBe(false);
+    expect(copiedFolder(fellBack.text, FAILED_FOLDER)).toBe("/work/fallback/");
+  });
+
+  it("uses the exact folder of the calling session, so a slash that only this session publishes reaches no session without it", async () => {
+    const bind = factory();
+    const other = await start(bind, "s-other", (fake) => {
+      fake.cwd = "/work/project";
+    });
+    const sender = await start(bind, "s-sender", (fake) => {
+      fake.cwd = "/work/project/";
+    });
+    const call = await sender.tool({ action: "send", folder: "/work/project/", message: "hi" });
+    expect(call.text).toBe(
+      'talk: the registry lists no other live session for the folder `"/work/project/"`. Nothing was sent.',
+    );
+    expect(other.sent).toEqual([]);
+  });
+
+  it("ends a folder ask at once when its signal aborts during a stalled probe, and sends nothing", async () => {
+    network.endsRequestsAtAbort = true;
+    const bind = factory();
+    const target = await start(bind, "s-target");
+    const asker = await start(bind, "s-asker", (fake) => {
+      fake.cwd = "/work/asker";
+    });
+    const gate = Promise.withResolvers<void>();
+    network.probeGate = gate.promise;
+    const abort = new AbortController();
+    const call = peekCall(
+      asker.tool({ action: "ask", folder: "/work/project", message: "stalled" }, abort.signal),
+    );
+    await settle();
+    abort.abort();
+    await settle();
+    expect(call.value).toEqual({
+      ok: false,
+      text: "talk: the ask was aborted before it went out. Nothing was sent.",
+    });
+    gate.resolve();
+    await settle();
+    expect(target.sent).toEqual([]);
+    expect(network.bodies).toEqual([]);
   });
 
   it("matches a folder whose name ends with a space only against that folder", async () => {

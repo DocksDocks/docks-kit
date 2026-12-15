@@ -529,9 +529,10 @@ export interface SessionRow extends ListedPeer {
  */
 export const listSessions = Effect.fnUntraced(function* (
   context: ToolContext,
+  signal?: AbortSignal,
 ): Effect.fn.Return<ReadonlyArray<SessionRow>, TalkToolFailed> {
   const publish = context.snapshot?.();
-  const candidates = yield* probeAll(context, yield* listPeers(context.transport));
+  const candidates = yield* probeAll(context, yield* listPeers(context.transport, signal), signal);
   const rows = candidates
     .filter((candidate) => probeState(candidate.probe) !== "ended")
     .map(({ peer, probe }) => ({
@@ -1195,9 +1196,9 @@ const groupMembers = Effect.fnUntraced(function* (
   const { folder } = selector;
   const path = folder.length > 1 && folder.endsWith("/") ? folder.slice(0, -1) : folder;
   const shown = `the folder ${folderText(folder)}`;
-  const others = (yield* listSessions(context)).filter((row) => !row.own);
-  const exact = others.filter((row) => row.cwd === folder);
-  const rows = exact.length > 0 ? exact : others.filter((row) => row.cwd === path);
+  const listed = yield* listSessions(context, context.signal);
+  const matched = listed.some((row) => row.cwd === folder) ? folder : path;
+  const rows = listed.filter((row) => !row.own && row.cwd === matched);
   const silent = rows.find((row) => probeState(row.probe) !== "answered");
   const members = distinct(
     rows
@@ -1362,7 +1363,13 @@ const runGroup = Effect.fnUntraced(function* (
     if (!(self.agent.main && self.staysOpen)) return yield* fail(GROUP_ASK_NEEDS_LATER_REPLY);
     if (route === undefined) return yield* fail(NO_REPLY_ADDRESS);
   }
-  const members = yield* groupMembers(context, selector);
+  const members = yield* groupMembers(context, selector).pipe(
+    Effect.mapError((error) =>
+      kind === "ask" && context.signal?.aborted === true
+        ? new TalkToolFailed({ message: ASK_ABORTED_BEFORE_SEND, outcome: "aborted" })
+        : error,
+    ),
+  );
   const thread = {
     id: selector.thread ?? newId(),
     members: [

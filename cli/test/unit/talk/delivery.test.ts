@@ -1905,9 +1905,9 @@ describe("delivery to a working session (#571)", () => {
   const LONGEST_SESSION_ID = "s".repeat(MAX_SESSION_ID_LENGTH);
   const SIXTEENTH_OF_QUEUE = MAX_QUEUED_BYTES / 16;
 
-  const sixteenthText = (make: (text: string) => DeliverBody, otherBytes = 0): DeliverBody => {
+  const sixteenthText = (make: (text: string) => DeliverBody): DeliverBody => {
     const base = Buffer.byteLength(formatDelivery(make("")).content, "utf8");
-    return make("t".repeat(SIXTEENTH_OF_QUEUE - base - otherBytes));
+    return make("t".repeat(SIXTEENTH_OF_QUEUE - base));
   };
 
   const longestSessionIdNearLimit = (): DeliverBody =>
@@ -1918,7 +1918,7 @@ describe("delivery to a working session (#571)", () => {
       1,
     );
 
-  const countedBytes = (body: DeliverBody): number =>
+  const retainedAllowance = (body: DeliverBody): number =>
     Buffer.byteLength(formatDelivery(body).content, "utf8") +
     Buffer.byteLength(body.from.sessionId, "utf8");
 
@@ -1927,7 +1927,7 @@ describe("delivery to a working session (#571)", () => {
   const CONTROL = "\u0001";
   const CONTROL_JSON_BYTES = 6;
 
-  it("keeps for each queued message at most twice its counted bytes, also for long names, folders, attachment names, and session ids", async () => {
+  it("keeps for each queued message at most twice its text and sender session id, also for long names, folders, attachment names, and session ids", async () => {
     const fixtures: ReadonlyArray<readonly [string, () => DeliverBody]> = [
       [
         "a sender name",
@@ -1984,7 +1984,7 @@ describe("delivery to a working session (#571)", () => {
         const kept =
           Buffer.byteLength(message?.content ?? "", "utf8") +
           Buffer.byteLength(JSON.stringify(message?.details), "utf8");
-        expect(kept, name).toBeLessThanOrEqual(2 * countedBytes(body) + KEPT_MARGIN_BYTES);
+        expect(kept, name).toBeLessThanOrEqual(2 * retainedAllowance(body) + KEPT_MARGIN_BYTES);
         total += kept;
       }
       expect(total, name).toBeLessThan(2 * MAX_QUEUED_BYTES);
@@ -2025,7 +2025,7 @@ describe("delivery to a working session (#571)", () => {
     ],
   ];
 
-  const askCountedBytes = (body: DeliverBody, key: string): number =>
+  const askRetainedAllowance = (body: DeliverBody, key: string): number =>
     Buffer.byteLength(formatDelivery({ ...body, messageId: key }).content, "utf8") +
     Buffer.byteLength(body.from.sessionId, "utf8") +
     Buffer.byteLength(JSON.stringify(body.ask), "utf8");
@@ -2097,7 +2097,7 @@ describe("delivery to a working session (#571)", () => {
     }
   });
 
-  it("keeps for each queued ask, with its pending ask, at most twice its counted bytes", async () => {
+  it("keeps for each queued ask, with its pending ask, at most twice its text, sender session id, and reply address", async () => {
     for (const [name, make] of askFixtures) {
       const { fake, delivery } = setup();
       await delivery.beforeTransition({ kind: "tree" });
@@ -2127,7 +2127,9 @@ describe("delivery to a working session (#571)", () => {
           Buffer.byteLength(message?.content ?? "", "utf8") +
           Buffer.byteLength(JSON.stringify(message?.details), "utf8") +
           (pendingBytes.get(key) ?? Number.POSITIVE_INFINITY);
-        expect(kept, name).toBeLessThanOrEqual(2 * askCountedBytes(body, key) + KEPT_MARGIN_BYTES);
+        expect(kept, name).toBeLessThanOrEqual(
+          2 * askRetainedAllowance(body, key) + KEPT_MARGIN_BYTES,
+        );
       }
     }
   });

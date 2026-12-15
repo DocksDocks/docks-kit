@@ -35,7 +35,6 @@ import {
   talkMessageId,
 } from "./host";
 import {
-  type AskRoute,
   CANCEL_KIND,
   type CancelBody,
   type CancelResult,
@@ -186,10 +185,8 @@ interface Incoming {
   readonly body: DeliverBody | ReplyBody;
   readonly formatted: Formatted;
   readonly triggerTurn: boolean;
-  /** An ask: its reply key, its route, and what makes it pending when the receiver accepts it. */
-  readonly ask:
-    | { readonly key: string; readonly route: typeof AskRoute.Type; readonly accept: () => boolean }
-    | undefined;
+  /** An ask: its reply key, and what makes it pending when the receiver accepts it. */
+  readonly ask: { readonly key: string; readonly accept: () => boolean } | undefined;
 }
 
 /** The details that the receiver writes for a message (#251 G5). */
@@ -797,7 +794,6 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
           triggerTurn: !body.noWake,
           ask: {
             key,
-            route: ask,
             accept: () => pending.add({ ...body, ask }, target, key),
           },
         }),
