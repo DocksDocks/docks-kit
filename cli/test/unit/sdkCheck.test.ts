@@ -5,6 +5,7 @@ import {
   readFileSync,
   realpathSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -39,6 +40,7 @@ function checkLines(
   checkout: string,
   run: (call: BunCall) => BunResult,
   execPath = join(tempDir("sdk-bun-"), "bun"),
+  results: Array<boolean> = [],
 ): ReadonlyArray<string> {
   const lines: Array<string> = [];
   const log = vi.spyOn(console, "log").mockImplementation((line: unknown) => {
@@ -46,7 +48,7 @@ function checkLines(
   });
   const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
   try {
-    sdkCheck(checkout, { execPath, run });
+    results.push(sdkCheck(checkout, { execPath, run }));
   } finally {
     log.mockRestore();
     error.mockRestore();
@@ -67,6 +69,8 @@ function writeInstall(project: string, addon: boolean): void {
 }
 
 const FAILED: BunResult = { ok: false, stdout: "", output: "" };
+const INSTALLED: BunResult = { ok: true, stdout: "", output: "" };
+const RUN_LOCK = join("cli", "sdk-check", "check-sdk.lock");
 
 const SDK_MANIFEST = {
   name: "@oh-my-pi/pi-coding-agent",
@@ -165,6 +169,91 @@ describe("check:sdk", () => {
       if (name !== "PATH") expect(value.startsWith(root), name).toBe(true);
     }
     expect(existsSync(root)).toBe(false);
+  });
+
+  it("gives each check child the private environment and the isolation flags", () => {
+    const checkout = lockedCheckout();
+    const calls: Array<BunCall> = [];
+    checkLines(checkout, (call) => {
+      calls.push(call);
+      if (call.args[0] !== "install") return FAILED;
+      writeInstall(call.cwd, true);
+      return INSTALLED;
+    });
+    const [install, ...checks] = calls;
+    expect(checks).toHaveLength(4);
+    for (const call of checks) {
+      expect(call.env, call.args.join(" ")).toEqual(install?.env);
+      expect(call.cwd).toBe(checkout);
+      expect(call.args.slice(0, 2), call.args.join(" ")).toEqual(["--no-env-file", "--no-install"]);
+    }
+  });
+
+  it("holds a checkout lock: a second run refuses, and a run removes its own lock", () => {
+    const checkout = lockedCheckout();
+    const lock = join(checkout, RUN_LOCK);
+    writeFileSync(lock, "4242\n");
+    const calls: Array<BunCall> = [];
+    const results: Array<boolean> = [];
+    const refused = checkLines(
+      checkout,
+      (call) => {
+        calls.push(call);
+        return FAILED;
+      },
+      undefined,
+      results,
+    );
+    expect(calls).toHaveLength(0);
+    expect(results).toEqual([false]);
+    expect(refused.at(-1)).toBe(
+      `[check:sdk] FAIL another check:sdk run holds ${RUN_LOCK}; remove it when no run is active`,
+    );
+    expect(readFileSync(lock, "utf8")).toBe("4242\n");
+
+    unlinkSync(lock);
+    const held: Array<boolean> = [];
+    checkLines(checkout, () => {
+      held.push(existsSync(lock));
+      return FAILED;
+    });
+    expect(held).toEqual([true]);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it("reports a cleanup failure and still removes the temporary project", () => {
+    const checkout = lockedCheckout();
+    const linked = join(checkout, "cli", "sdk-check", "node_modules");
+    let root = "";
+    const results: Array<boolean> = [];
+    const lines = checkLines(
+      checkout,
+      (call) => {
+        if (call.args[0] === "install") {
+          root = dirname(call.cwd);
+          writeInstall(call.cwd, true);
+          return INSTALLED;
+        }
+        if (lstatSync(linked).isSymbolicLink()) {
+          unlinkSync(linked);
+          mkdirSync(linked);
+          writeFileSync(join(linked, "kept"), "kept");
+        }
+        return FAILED;
+      },
+      undefined,
+      results,
+    );
+    expect(
+      lines.some((line) =>
+        line.startsWith(
+          `[check:sdk] FAIL could not remove ${join("cli", "sdk-check", "node_modules")}: `,
+        ),
+      ),
+    ).toBe(true);
+    expect(results).toEqual([false]);
+    expect(existsSync(root)).toBe(false);
+    expect(existsSync(join(checkout, RUN_LOCK))).toBe(false);
   });
 
   it.each([

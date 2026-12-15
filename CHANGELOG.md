@@ -46,9 +46,11 @@
   `openai-codex/gpt-6.3-astra:medium` for the four review agents. The user chose this model without a run of the review
   benchmark. At Artificial Analysis Intelligence Index v5.0.2, GPT-6.3 Astra `medium` scores 57 at $1.01 per task,
   against 55 at $0.56 for GPT-6.2 Sol `high`. `docks-kit sync` writes the new values over the values of release 0.40.0.
-- omp: `display.usage.items` replaces `display.showTokenUsage`, which omp 19.6.0 retired. It keeps the same usage rows:
-  the turn time, tokens, and cost, and each request's stamp, input, output, cache, time to first token, and speed.
-  `docks-kit sync` removes a deployed `display.showTokenUsage: true`.
+- omp: `display.usage.items` replaces `display.showTokenUsage`, which omp 19.6.0 retired. It keeps the usage rows of
+  the shipped `display.showTokenUsage: true`: the turn time, tokens, and cost, and each request's stamp, input, output,
+  cache, time to first token, and speed. `docks-kit sync` removes a deployed `display.showTokenUsage: true`. If you set
+  `display.showTokenUsage: false`, sync keeps that key, but omp now shows the rows of the shipped list. To hide every
+  usage line, set `display.usage.enabled: false` in your `config.yml`; the kit does not ship that key, so sync keeps it.
 - The omp floor and verified pin move from 19.5.1 to 19.6.1, a release that lists GPT-6.3 Astra. `docks-kit toolchain
   check` now reports an omp 19.5.1 install as `below-floor`. To upgrade, run `omp update`, or use the manager that owns
   the install (#584).

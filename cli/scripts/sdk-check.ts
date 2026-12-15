@@ -31,6 +31,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -163,6 +164,10 @@ export function allowListEnv(root: string): Readonly<Record<string, string>> {
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+export const RUN_LOCK = join("cli", "sdk-check", "check-sdk.lock");
+
+type Cleanup = readonly [name: string, remove: () => void];
+
 /** Run the check in the checkout `checkout`; true when each result passed. */
 export function sdkCheck(checkout: string, runner: BunRunner = spawnBun): boolean {
   const checkPackage = join(checkout, "cli", "sdk-check");
@@ -173,54 +178,87 @@ export function sdkCheck(checkout: string, runner: BunRunner = spawnBun): boolea
     : "cli/sdk-check/bun.lock is missing, so no install ran";
   if (!report(locked, lockLine)) return false;
 
+  const runLock = join(checkout, RUN_LOCK);
+  try {
+    writeFileSync(runLock, `${process.pid}\n`, { flag: "wx" });
+  } catch (error) {
+    const held = error instanceof Error && "code" in error && error.code === "EEXIST";
+    return report(
+      false,
+      held
+        ? `another check:sdk run holds ${RUN_LOCK}; remove it when no run is active`
+        : `could not create ${RUN_LOCK}: ${message(error)}`,
+    );
+  }
+  const cleanups: Array<Cleanup> = [[RUN_LOCK, () => rmSync(runLock, { force: true })]];
+  let passed: boolean;
+  try {
+    passed = installAndCheck(checkout, checkPackage, runner, cleanups);
+  } catch (error) {
+    passed = report(false, `the temporary install failed: ${message(error)}`);
+  }
+  let cleaned = true;
+  for (const [name, remove] of cleanups.reverse()) {
+    try {
+      remove();
+    } catch (error) {
+      cleaned = report(false, `could not remove ${name}: ${message(error)}`) && cleaned;
+    }
+  }
+  return passed && cleaned;
+}
+
+function installAndCheck(
+  checkout: string,
+  checkPackage: string,
+  runner: BunRunner,
+  cleanups: Array<Cleanup>,
+): boolean {
   let root: string;
   try {
     root = mkdtempSync(join(tmpdir(), "docks-kit-sdk-check-"));
   } catch (error) {
     return report(false, `could not create the temporary project: ${message(error)}`);
   }
+  cleanups.push([
+    `the temporary project ${root}`,
+    () => rmSync(root, { recursive: true, force: true }),
+  ]);
   const linked = join(checkPackage, "node_modules");
-  let ownsLink = false;
-  try {
-    const project = join(root, "project");
-    const env = allowListEnv(root);
-    for (const dir of ["project", "home", "tmp", "natives"]) mkdirSync(join(root, dir));
-    copyFileSync(join(checkPackage, "package.json"), join(project, "package.json"));
-    copyFileSync(lockfile, join(project, "bun.lock"));
-    const install = runner.run({
-      args: ["install", "--frozen-lockfile", "--linker", "hoisted", "--no-env-file"],
-      cwd: project,
-      env,
-    });
-    if (!install.ok) {
-      return report(false, "the locked install of cli/sdk-check failed", install.output);
-    }
-    const addon = nativeAddon(process.platform, process.arch);
-    const leafAddon = join(project, "node_modules", addon.leaf, addon.file);
-    if (!lstatSync(leafAddon, { throwIfNoEntry: false })?.isFile()) {
-      return report(
-        false,
-        `the verified native addon ${addon.leaf}/${addon.file} is not in the install`,
-      );
-    }
-    const besideBun = join(dirname(runner.execPath), addon.file);
-    if (lstatSync(besideBun, { throwIfNoEntry: false }) !== undefined) {
-      return report(false, `${besideBun} could load in place of the verified native addon`);
-    }
-    rmSync(linked, { recursive: true, force: true });
-    if (lstatSync(linked, { throwIfNoEntry: false }) !== undefined) {
-      return report(false, "cli/sdk-check/node_modules is still present");
-    }
-    symlinkSync(join(project, "node_modules"), linked, "junction");
-    ownsLink = true;
-    report(true, INSTALL_LINE);
-    return runChecks(checkout, checkPackage, (args) => runner.run({ args, cwd: checkout, env }));
-  } catch (error) {
-    return report(false, `the temporary install failed: ${message(error)}`);
-  } finally {
-    if (ownsLink) rmSync(linked, { force: true });
-    rmSync(root, { recursive: true, force: true });
+  const lockfile = join(checkPackage, "bun.lock");
+  const project = join(root, "project");
+  const env = allowListEnv(root);
+  for (const dir of ["project", "home", "tmp", "natives"]) mkdirSync(join(root, dir));
+  copyFileSync(join(checkPackage, "package.json"), join(project, "package.json"));
+  copyFileSync(lockfile, join(project, "bun.lock"));
+  const install = runner.run({
+    args: ["install", "--frozen-lockfile", "--linker", "hoisted", "--no-env-file"],
+    cwd: project,
+    env,
+  });
+  if (!install.ok) {
+    return report(false, "the locked install of cli/sdk-check failed", install.output);
   }
+  const addon = nativeAddon(process.platform, process.arch);
+  const leafAddon = join(project, "node_modules", addon.leaf, addon.file);
+  if (!lstatSync(leafAddon, { throwIfNoEntry: false })?.isFile()) {
+    return report(
+      false,
+      `the verified native addon ${addon.leaf}/${addon.file} is not in the install`,
+    );
+  }
+  const besideBun = join(dirname(runner.execPath), addon.file);
+  if (lstatSync(besideBun, { throwIfNoEntry: false }) !== undefined) {
+    return report(false, `${besideBun} could load in place of the verified native addon`);
+  }
+  rmSync(linked, { recursive: true, force: true });
+  if (lstatSync(linked, { throwIfNoEntry: false }) !== undefined) {
+    return report(false, "cli/sdk-check/node_modules is still present");
+  }
+  symlinkSync(join(project, "node_modules"), linked, "junction");
+  cleanups.push([join("cli", "sdk-check", "node_modules"), () => rmSync(linked, { force: true })]);
+  report(true, INSTALL_LINE);
+  return runChecks(checkout, checkPackage, (args) => runner.run({ args, cwd: checkout, env }));
 }
 
 function runChecks(
@@ -242,7 +280,15 @@ function runChecks(
       : `cli/sdk-check/package.json pins differ from the SDK: ${mismatches.join("; ")}`,
   );
 
-  const types = bun(["--no-env-file", "check", "--no-script", "-b", "-p", checkPackage]);
+  const types = bun([
+    "--no-env-file",
+    "--no-install",
+    "check",
+    "--no-script",
+    "-b",
+    "-p",
+    checkPackage,
+  ]);
   const typesOk = report(
     types.ok,
     `type check of the extensions and the witness against ${SDK} ${String(fields(sdkManifest).version)}`,

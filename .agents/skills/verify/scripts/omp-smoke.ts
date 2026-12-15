@@ -128,6 +128,7 @@ import {
   sessionRegistryChecks,
 } from "./smokeScan.ts";
 import { LAUNCHER_NAME, writeLauncherScript } from "./smokeLauncher.ts";
+import { missingOverrides, previewProblems } from "./smokeUpgrade.ts";
 import { agentExpectation, requiredAgents as requiredAgentsOf } from "./smokeMarkdown.ts";
 import {
   strayRowProblem,
@@ -2468,7 +2469,6 @@ async function pluginOnlyMode(): Promise<{ lines: string[]; registry: string | n
   return { lines: checks, registry: run.isolation.registry };
 }
 
-const SYNC_FOOTER = "--- Sync complete ---";
 const SANDBOX = ["bwrap", "--dev-bind", "/", "/", "--unshare-net"];
 
 function homeSnapshot(root: string): string[] {
@@ -2575,16 +2575,10 @@ async function upgradeMode(
     cwd: run.workDir,
     env: syncEnv,
   });
-  const output = preview.stdout.split("\n");
-  const footer = output.indexOf(SYNC_FOOTER);
   const changed = homeSnapshot(run.isolation.home).join("\n") !== before.join("\n");
   check("upgrade-preview", [
     preview.ok && preview.code === 0 ? "" : `${launcher} sync --dry-run ${callFailure(preview)}`,
-    footer < 0 ? `no "${SYNC_FOOTER}" line` : "",
-    ...output
-      .slice(0, Math.max(footer, 0))
-      .filter((line) => line !== "" && !line.startsWith("[dry-run]"))
-      .map((line) => `a preview line without [dry-run]: ${short(line)}`),
+    ...previewProblems(preview.stdout.split("\n")),
     existsSync(join(run.isolation.stateDir, "plugins")) ? "the preview installed a plugin" : "",
     changed ? "the preview changed the home folder" : "",
   ]);
@@ -2622,6 +2616,10 @@ async function upgradeMode(
   }
 
   const models: unknown = parseYaml(readFileSync(join(agentDir, "models.yml"), "utf8"));
+  const sotModels: unknown = parseYaml(
+    readFileSync(join(repo, "SoT", ".omp", "models.yml"), "utf8"),
+  );
+  check("upgrade-models", missingOverrides(sotModels, models));
   const providers = member(models, "providers");
   for (const provider of Object.keys(providers)) {
     const overrides = member(member(providers, provider), "modelOverrides");
