@@ -63,6 +63,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Option, Result } from "effect";
+import { parse as parseYaml } from "yaml";
 import { ompPaths } from "../../../../cli/src/engine-native/ompPaths.ts";
 import { readFrontmatter } from "../../../../cli/src/skills/frontmatter.ts";
 import {
@@ -226,7 +227,7 @@ const REAL_REGISTRY_FILES = [
   "plugins/omp-plugins.lock.json",
   "plugins/package.json",
 ];
-const COMMANDS = ["hooks", "agents", "talk", "talk-ui", "plugin-only"];
+const COMMANDS = ["hooks", "agents", "talk", "talk-ui", "plugin-only", "upgrade"];
 /**
  * The internal command of the registry scan child: `omp-smoke.ts registry-scan <JSON request>`. The smoke starts
  * it for each registry scan (`scanInChild`); a user does not run it.
@@ -263,6 +264,7 @@ const { values: args, positionals } = parseArgs({
     plugin: { type: "string" },
     scratch: { type: "string" },
     registry: { type: "string" },
+    seed: { type: "string" },
     help: { type: "boolean", short: "h" },
   },
   allowPositionals: true,
@@ -273,10 +275,11 @@ const scanChild = command === SCAN_COMMAND && positionals.length === 2;
 if (
   args.help === true ||
   (!scanChild && (positionals.length > 1 || (command !== null && !COMMANDS.includes(command)))) ||
-  (args.scratch === undefined) !== (args.registry === undefined)
+  (args.scratch === undefined) !== (args.registry === undefined) ||
+  (command === "upgrade") !== (args.seed !== undefined)
 ) {
   console.log(
-    "usage: omp-smoke.ts [hooks|agents|talk|talk-ui|plugin-only] [--repo <path>] [--omp <binary>] [--plugin <folder>] [--scratch <folder> --registry <folder>]",
+    "usage: omp-smoke.ts [hooks|agents|talk|talk-ui|plugin-only|upgrade --seed <home>] [--repo <path>] [--omp <binary>] [--plugin <folder>] [--scratch <folder> --registry <folder>]",
   );
   process.exit(args.help === true ? 0 : 2);
 }
@@ -2465,6 +2468,190 @@ async function pluginOnlyMode(): Promise<{ lines: string[]; registry: string | n
   return { lines: checks, registry: run.isolation.registry };
 }
 
+const SYNC_FOOTER = "--- Sync complete ---";
+const SANDBOX = ["bwrap", "--dev-bind", "/", "/", "--unshare-net"];
+
+function homeSnapshot(root: string): string[] {
+  const rows: string[] = [];
+  const walk = (dir: string): void => {
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name);
+      const stat = lstatSync(path);
+      const kind = stat.isSymbolicLink()
+        ? "link"
+        : stat.isDirectory()
+          ? "dir"
+          : stat.isFile()
+            ? "file"
+            : "other";
+      const hash = stat.isFile()
+        ? createHash("sha256").update(readFileSync(path)).digest("hex")
+        : "";
+      rows.push(`${path.slice(root.length)} ${kind} ${stat.size} ${hash}`);
+      if (kind === "dir") walk(path);
+    }
+  };
+  walk(root);
+  return rows;
+}
+
+function member(value: unknown, key: string): JsonObject {
+  const field: unknown = isObject(value) ? value[key] : undefined;
+  return isObject(field) ? field : {};
+}
+
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+async function loadedState(
+  env: Record<string, string>,
+  cwd: string,
+  model: string,
+): Promise<JsonObject> {
+  const { peer, ready } = startRpcOmp(
+    [
+      "--mode",
+      "rpc",
+      "--no-session",
+      "--no-extensions",
+      "--api-key",
+      "dummy-no-request",
+      "--model",
+      model,
+    ],
+    cwd,
+    env,
+    SANDBOX,
+  );
+  try {
+    await ready;
+    const state = await peer.send({ type: "get_state" });
+    if (!isObject(state)) throw new Error(`get_state of ${model} gave no object`);
+    return state;
+  } finally {
+    await peer.close();
+  }
+}
+
+async function upgradeMode(
+  seedHome: string,
+): Promise<{ lines: string[]; registry: string | null }> {
+  const checks: string[] = [];
+  const failures: string[] = [];
+  const check = (name: string, problems: readonly string[] = []): void => {
+    checks.push(checkLine(name, [...problems, ...failures.splice(0)].filter(Boolean).join("; ")));
+  };
+  const realBefore = await realStateSnapshot();
+  const run = await install(failures, { ...DEFAULT_SETUP, pluginFolder: null });
+  check("install");
+  if (scratch === null) throw new Error("the scratch folder is gone");
+  const scratchDir = scratch;
+  const agentDir = join(run.isolation.stateDir, "agent");
+  for (const name of ["config.yml", "models.yml"])
+    cpSync(join(seedHome, ".omp", "agent", name), join(agentDir, name));
+  const kitHomeDir = join(scratchDir, "kit-home");
+  mkdirSync(kitHomeDir, { mode: 0o700 });
+  writeFileSync(
+    join(kitHomeDir, "package.json"),
+    `${JSON.stringify({ name: "docks-kit", version: checkoutVersion() })}\n`,
+  );
+  let syncPath = run.env["PATH"] ?? "";
+  if (ompBinary.includes(sep)) {
+    const ompDir = join(scratchDir, "bin-omp");
+    mkdirSync(ompDir, { mode: 0o700 });
+    symlinkSync(ompBinary, join(ompDir, "omp"));
+    syncPath = `${ompDir}${delimiter}${syncPath}`;
+  }
+  const syncEnv: Record<string, string> = {
+    ...run.env,
+    DOCKS_KIT_HOME: kitHomeDir,
+    PATH: syncPath,
+    BUN_INSTALL_CACHE_DIR: join(scratchDir, "bun-cache"),
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: join(scratchDir, "bun-transpiler"),
+  };
+
+  const before = homeSnapshot(run.isolation.home);
+  const preview = await shortCall(launcher, ["sync", "--dry-run"], {
+    cwd: run.workDir,
+    env: syncEnv,
+  });
+  const output = preview.stdout.split("\n");
+  const footer = output.indexOf(SYNC_FOOTER);
+  const changed = homeSnapshot(run.isolation.home).join("\n") !== before.join("\n");
+  check("upgrade-preview", [
+    preview.ok && preview.code === 0 ? "" : `${launcher} sync --dry-run ${callFailure(preview)}`,
+    footer < 0 ? `no "${SYNC_FOOTER}" line` : "",
+    ...output
+      .slice(0, Math.max(footer, 0))
+      .filter((line) => line !== "" && !line.startsWith("[dry-run]"))
+      .map((line) => `a preview line without [dry-run]: ${short(line)}`),
+    existsSync(join(run.isolation.stateDir, "plugins")) ? "the preview installed a plugin" : "",
+    changed ? "the preview changed the home folder" : "",
+  ]);
+
+  const synced = await shortCall(launcher, ["sync"], { cwd: run.workDir, env: syncEnv });
+  check("upgrade-sync", [
+    synced.ok && synced.code === 0 ? "" : `${launcher} sync ${callFailure(synced)}`,
+  ]);
+  const deployed = readFileSync(join(agentDir, "config.yml"), "utf8");
+  check("upgrade-config", [
+    deployed === readFileSync(join(repo, "SoT", ".omp", "config.yml"), "utf8")
+      ? ""
+      : `${join(agentDir, "config.yml")} differs from SoT/.omp/config.yml`,
+  ]);
+
+  const config: unknown = parseYaml(deployed);
+  const roles = member(config, "modelRoles");
+  const tags = member(config, "modelTags");
+  const ompEnv: Record<string, string> = { ...syncEnv, PI_CODING_AGENT_DIR: agentDir };
+  for (const role of Object.keys(tags)) {
+    const name = text(member(tags, role)["name"]);
+    checks.push(checkLine(`upgrade-tag ${role} ${String(name)}`, name ? "" : "no tag name"));
+  }
+  for (const role of Object.keys(tags)) {
+    try {
+      const state = await loadedState(ompEnv, run.workDir, `@${role}`);
+      const model = member(state, "model");
+      const loaded = `${String(model["provider"])}/${String(model["id"])}:${String(state["thinkingLevel"])}`;
+      const problem =
+        loaded === roles[role] ? "" : `omp loads ${loaded}, the role is ${String(roles[role])}`;
+      checks.push(checkLine(`upgrade-role ${role}${problem ? "" : ` ${loaded}`}`, problem));
+    } catch (error) {
+      checks.push(checkLine(`upgrade-role ${role}`, errorText(error)));
+    }
+  }
+
+  const models: unknown = parseYaml(readFileSync(join(agentDir, "models.yml"), "utf8"));
+  const providers = member(models, "providers");
+  for (const provider of Object.keys(providers)) {
+    const overrides = member(member(providers, provider), "modelOverrides");
+    for (const id of Object.keys(overrides)) {
+      const wanted = member(member(overrides, id), "thinking");
+      if (Object.keys(wanted).length === 0) continue;
+      const selector = `${provider}/${id}`;
+      try {
+        const ladder = member(
+          member(await loadedState(ompEnv, run.workDir, selector), "model"),
+          "thinking",
+        );
+        const efforts = Array.isArray(ladder["efforts"]) ? ladder["efforts"].map(String) : [];
+        const loaded = `${efforts.join(",")} default ${String(ladder["defaultLevel"])}`;
+        const problem =
+          JSON.stringify(ladder["efforts"]) === JSON.stringify(wanted["efforts"]) &&
+          ladder["defaultLevel"] === wanted["defaultLevel"]
+            ? ""
+            : `omp loads ${loaded}`;
+        checks.push(checkLine(`upgrade-ladder ${selector}${problem ? "" : ` ${loaded}`}`, problem));
+      } catch (error) {
+        checks.push(checkLine(`upgrade-ladder ${selector}`, errorText(error)));
+      }
+    }
+  }
+  check("isolated", isolationProblems(run));
+  check("real-state", realStateChanges(realBefore));
+  return { lines: checks, registry: run.isolation.registry };
+}
+
 // ---------- hooks ----------
 
 const NUDGE_TEXT = "Edited files inside context-tree node(s): scripts";
@@ -3230,9 +3417,15 @@ interface RpcStart {
 /**
  * Returns the peer handle before readiness so both modes can scan and close it even if startup stalls.
  */
-function startRpcOmp(argv: readonly string[], cwd: string, env: Record<string, string>): RpcStart {
+function startRpcOmp(
+  argv: readonly string[],
+  cwd: string,
+  env: Record<string, string>,
+  sandbox: readonly string[] = [],
+): RpcStart {
   assertRunning();
-  const child = spawn(ompBinary, argv, {
+  const [program = ompBinary, ...prefix] = sandbox;
+  const child = spawn(program, sandbox.length === 0 ? argv : [...prefix, ompBinary, ...argv], {
     cwd,
     env,
     detached: true,
@@ -5222,7 +5415,9 @@ try {
             ? await talkUiMode()
             : command === "plugin-only"
               ? await pluginOnlyMode()
-              : await smoke();
+              : command === "upgrade"
+                ? await upgradeMode(resolve(args.seed ?? ""))
+                : await smoke();
   for (const line of outcome.lines) console.log(line);
   // The registry folder lies outside the scratch folder, so the check runs after the cleanup. It reads the removal
   // that the cleanup confirmed in the slot of the folder and starts no second lookup after the budget.

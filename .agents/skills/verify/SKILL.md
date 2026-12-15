@@ -16,7 +16,7 @@ Hosts: the commands are POSIX shell for Linux and macOS. On Windows, run `.\dock
 | Need | Check command | Expected result |
 |---|---|---|
 | Bun at the CI pin | `bun --version` | `1.4.5` |
-| omp at the toolchain floor | `omp --version` | `omp/19.5.1` |
+| omp at the toolchain floor | `omp --version` | `omp/19.6.1` |
 | Dependencies installed | `test -d node_modules && echo present` (PowerShell: `if (Test-Path node_modules) { 'present' }`) | `present` |
 | Checkout launcher | `./docks-kit --version` | One version line. V6 runs this launcher by its absolute path, so it needs no `docks-kit` on `PATH` |
 
@@ -30,6 +30,7 @@ Hosts: the commands are POSIX shell for Linux and macOS. On Windows, run `.\dock
 | V4 | Removed sync target and flag | `./docks-kit sync omp --dry-run; echo "exit $?"; ./docks-kit sync --dry-run --prune; echo "exit $?"` | The sync help, then `Unexpected positional argument: "omp"` on stderr and `exit 1`. Then `unknown flag --prune for 'sync'` and `exit 2` |
 | V5 | Trigger rules on a large tool call, in the real omp | `bun .agents/skills/verify/scripts/ttsr-snippet.ts big-reset \| omp ttsr test --rule SoT/.omp/plugin/rules/git-safety.md --source tool --tool eval --file -`, then the same command with `big-quiet` | For `big-reset`, `Triggered (1)` and a `git-safety` line within a few seconds. For `big-quiet`, `No rules triggered. (evaluated 1)` |
 | V6 | Kit plugin in real, isolated omp sessions | `bun .agents/skills/verify/scripts/omp-smoke.ts`, then repeat with `hooks`, `agents`, `talk`, `talk-ui`, and `plugin-only` | Each mode prints no `FAIL` line and exits 0. `--repo <path>` tests another checkout. `--omp <binary>` runs another omp binary. For an omp pin bump, see [Pin bump](#pin-bump) |
+| V7 | Sync of a home of an earlier release, and the models that omp loads | `bun .agents/skills/verify/scripts/omp-smoke.ts upgrade --seed cli/test/fixtures/home-release-0.40.0` (Linux, with `bwrap`) | `ok upgrade-preview` (the preview writes nothing), `ok upgrade-sync`, `ok upgrade-config`, one `ok upgrade-tag` line for each tag, one `ok upgrade-role <role> <selector>` line for each tagged role, and one `ok upgrade-ladder` line for each thinking override of `models.yml`, read offline from omp with RPC `get_state`. No `FAIL` line and exit 0 |
 
 ### Pin bump
 
@@ -40,6 +41,10 @@ curl -fsSL --fail-early --remote-name-all "https://github.com/can1357/oh-my-pi/r
 ```
 
 Do not split the chain. Each step runs only after the steps before it succeed, so the binary runs only after the attestation of the upstream release workflow, made from the commit of the release tag, which `expr` checks to be one full commit ID, verified `SHA256SUMS.txt` and the binary's own checksum matched it. Do not replace `--remote-name-all` with `-O`: `-O` saves only the first file. Do not add `--ignore-missing`: it passes when the list does not name the asset. On macOS without `sha256sum`, use `shasum -a 256 -c asset.sha256`. The binary must print `omp/<version>`.
+
+When a plan or a pull request records the tag commit and the asset digest, compare both with `$commit` and `asset.sha256` before the binary runs, and stop on a difference.
+
+Raise `cli/sdk-check` only with verified files. In a new docks-kit scratch folder `<out>`, run `bun .agents/skills/verify/scripts/sdk-lock-verify.ts --base "$(git merge-base HEAD origin/main)" --version <version> --scope @oh-my-pi/ --repo can1357/oh-my-pi --workflow .github/workflows/ci.yml --source-ref refs/heads/main --commit "$commit" --out <out>` from the checkout. It resolves the new lock with no package script, packs each changed entry, and requires the lock integrity of the tarball and one verified provenance subject `pkg:npm/<name>@<version>` of the upstream `ci.yml` at the tag commit. Copy `<out>/sdk/package.json` and `<out>/sdk/bun.lock` into `cli/sdk-check/` only after it prints `sdk lock: <n> changed entries verified`. `bun run check:sdk` then installs that lock in a new temporary project with an allow-list environment.
 
 Then run `bun .agents/skills/verify/scripts/omp-smoke.ts hooks --omp <scratch folder>/<asset>` from the checkout. It must print no `FAIL` line and exit 0. Then run `bun cli/scripts/omp-qualify.ts --omp <binary> --omp-version <version>`.
 
