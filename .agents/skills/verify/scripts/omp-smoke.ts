@@ -87,7 +87,7 @@ import {
 } from "./processSweep.ts";
 import { FOLDER_CHECK_MS, folderProblem, pathState, sameFolder } from "./smokeFolders.ts";
 import { HANDOVER_NEEDS_TUI, OMP_VERSION_NEEDED } from "../../../../cli/talk/extension.ts";
-import { TRUST_LINE } from "../../../../cli/talk/tool/format.ts";
+import { sentLine, TRUST_LINE } from "../../../../cli/talk/tool/format.ts";
 import { TALK_MESSAGE_TYPE } from "../../../../cli/talk/tool/host.ts";
 import { isMessageId } from "../../../../cli/talk/tool/protocol.ts";
 import { SHORT_SESSION_ID_LENGTH } from "../../../../cli/talk/tool/targets.ts";
@@ -3181,8 +3181,8 @@ const TALK_CHECKS = [
   "talk-send",
   "handover-refused",
   "talk-ask-reply",
-  "talk-queued",
-  "talk-cancel",
+  "talk-working",
+  "talk-not-withdrawn",
   "new-session-list",
   "new-session-send",
   "new-session-old-instance-not-live",
@@ -3509,6 +3509,10 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
   if (installFailures.length > 0) return { lines: lines(), registry };
 
   const peerModel = new PeerModel(SESSION_PROMPT);
+  const endSlowTurn = (): void => {
+    peerModel.release();
+    peerModel.release();
+  };
   const sender = new ScriptedSession(SENDER_MODEL_ID, SCRIPTED_PROMPT);
   run.script.respond = (request) =>
     request["model"] === PEER_MODEL_ID
@@ -3734,41 +3738,68 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
     await waitPeerIdle();
     pass();
 
-    step = "talk-queued";
+    step = "talk-working";
     const slow = rpc.send({ type: "prompt", message: SLOW_PROMPT });
     slow.catch(() => undefined);
     await withTimeout(peerModel.slowStarted, STEP_TIMEOUT_MS, "the slow peer turn");
-    const queuedText = "talk smoke: while busy";
-    const queuedResult = await sender.call(TALK_TOOL, {
+    const workingText = "talk smoke: while the peer works";
+    const workingResult = await sender.call(TALK_TOOL, {
       action: "send",
       instance: firstInstance,
-      message: queuedText,
+      message: workingText,
     });
-    if (!queuedResult.includes("Queued:"))
-      failStep(`the send to the busy peer did not read Queued: ${short(queuedResult)}`);
-    const queued = resultIds(queuedResult);
-    if (queued.instance !== firstInstance)
-      failStep(`the send reached instance ${queued.instance}, expected ${firstInstance}`);
-    pass();
+    if (!workingResult.includes("Submitted:"))
+      failStep(`the send to the working peer did not read Submitted: ${short(workingResult)}`);
+    const working = resultIds(workingResult);
+    if (working.instance !== firstInstance)
+      failStep(`the send reached instance ${working.instance}, expected ${firstInstance}`);
 
-    step = "talk-cancel";
+    step = "talk-not-withdrawn";
     const cancelResult = await sender.call(TALK_TOOL, {
       action: "cancel",
-      instance: queued.instance,
-      messageId: queued.messageId,
+      instance: working.instance,
+      messageId: working.messageId,
     });
     if (
-      !cancelResult.includes("Cancelled:") ||
-      resultIds(cancelResult).messageId !== queued.messageId
+      !cancelResult.includes("Not cancelled:") ||
+      resultIds(cancelResult).messageId !== working.messageId
     )
       failStep(
-        `the cancel of message ${queued.messageId} did not read Cancelled: ${short(cancelResult)}`,
+        `the cancel of message ${working.messageId} did not read Not cancelled: ${short(cancelResult)}`,
       );
+    pass();
+
+    step = "talk-working";
+    peerModel.release();
+    const held = await withTimeout(
+      peerModel.heldRequest,
+      STEP_TIMEOUT_MS,
+      "the held request of the slow peer turn",
+    );
+    if ((await peerState())["isStreaming"] !== true)
+      failStep("the peer does not work while the fake model holds its slow turn");
+    const { entries: during } = await peerAnswer();
+    const workingEntry = during[talkEntryIndex(during, working.messageId)];
+    if (workingEntry === undefined)
+      failStep(`the working peer does not hold the message ${working.messageId}`);
+    const workingDetails = workingEntry["details"];
+    const sentAt = isObject(workingDetails) ? workingDetails["sentAt"] : undefined;
+    const heldMs = isObject(workingDetails) ? workingDetails["heldMs"] : undefined;
+    const workingContent = text(workingEntry["content"]) ?? "";
+    if (
+      typeof sentAt !== "number" ||
+      !workingContent.includes(
+        `\n${sentLine(sentAt, typeof heldMs === "number" ? heldMs : undefined)}\n`,
+      )
+    )
+      failStep(
+        `the entry of message ${working.messageId} holds no Sent line of its sentAt: ${short(workingContent)}`,
+      );
+    if (!JSON.stringify(held["messages"]).includes(workingText))
+      failStep("the held request of the working peer does not hold the text of the message");
     peerModel.release();
     await slow;
     await waitPeerIdle();
-    await sleep(SETTLE_MS);
-    await expectAbsent(hello.answer, firstInstance, queued.messageId, queuedText);
     pass();
 
     /**
@@ -3888,7 +3919,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
   // Finish any pending turns. After a failed step, scan the peer before closing its handle.
   await finalScan(senderAttributed);
   sender.finish();
-  peerModel.release();
+  endSlowTurn();
   if (peer.kind !== "closed") {
     await finalScan(peerAttributed);
     if (peer.kind === "open") peer = { kind: "closed", result: await peer.handle.close() };
@@ -3984,10 +4015,10 @@ const CARD_LINES = [
 /** The last row of a collapsed card that hides one line; omp's default card does not draw it. */
 const CARD_MORE = "… 1 more lines";
 /**
- * The card header (`makeTalkCardRenderer` in `cli/talk/ui/card.ts`): the name and the folder are code spans
- * (`literal`), then the local time.
+ * The card header (`makeTalkCardRenderer` in `cli/talk/ui/card.ts`): the name and the folder are code spans,
+ * then the local date and time.
  */
-const CARD_HEADER = /talk message from `[^`\n]+` · `([^`\n]+)` · \d\d:\d\d/;
+const CARD_HEADER = /talk message from `[^`\n]+` · `([^`\n]+)` · \d{4}-\d\d-\d\d \d\d:\d\d/;
 /** The reply of the fake model to the handover side turn, and the text that the flow types before it. */
 const HANDOVER_DRAFT = "talk-ui smoke draft: run the next check.\nRisks: none.";
 const HANDOVER_EDIT = "edited ";
@@ -4879,15 +4910,17 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
     const handedText = text(handedEntry["content"]) ?? "";
     if (!isObject(handedDetails) || handedDetails["kind"] !== HANDOVER_KIND)
       failStep(`the talk entry of message ${handedId} is not of kind ${HANDOVER_KIND}`);
-    const trustAt = handedText.indexOf(`${HANDOVER_HEAD_END}\n${TRUST_LINE}\n`);
-    const handedBody = handedText.slice(trustAt + HANDOVER_HEAD_END.length + TRUST_LINE.length + 2);
+    const handedRange = isObject(handedDetails) ? handedDetails["body"] : undefined;
+    const handedBody = isObject(handedRange)
+      ? handedText.slice(Number(handedRange["start"]), Number(handedRange["end"]))
+      : undefined;
     if (
       !handedText.startsWith(HANDOVER_HEAD_START) ||
-      trustAt < 0 ||
+      !handedText.includes(`${HANDOVER_HEAD_END}\n${TRUST_LINE}\n`) ||
       handedBody !== EDITED_HANDOVER
     )
       failStep(
-        `the handover message is not the handover head, the trust line, and exactly the edited text ${JSON.stringify(EDITED_HANDOVER)}: ${JSON.stringify(handedText)}`,
+        `the handover message is not the handover head and the trust line with a body range of exactly the edited text ${JSON.stringify(EDITED_HANDOVER)}: ${JSON.stringify(handedText)}`,
       );
     if (handedText.includes(AGENT_NOTICE_START) || handedText.includes(AGENT_PROVENANCE))
       failStep(`the handover message holds the provenance: ${short(handedText)}`);

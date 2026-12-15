@@ -1506,7 +1506,12 @@ describe("talk tool (E10)", () => {
       fake.idle = false;
     });
     const sender = await start(bind, "s-sender");
-    const call = await sender.tool({ action: "send", to: "s-target", message: "later" });
+    const call = await sender.tool({
+      action: "send",
+      to: "s-target",
+      message: "later",
+      noWake: true,
+    });
     expect(call.ok).toBe(true);
     expect(call.text).toContain("Queued");
     const cancel = await sender.tool({
@@ -1769,6 +1774,60 @@ describe("talk tool (E10)", () => {
     expect(call.text).not.toContain(TRUST);
   });
 
+  it("shows the sender, the send time, and the held time of each queued message in status", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 9, 5, 7, 250));
+    const bind = factory();
+    const target = await start(bind, "s-target", (fake) => {
+      fake.idle = false;
+      fake.holdAppends = true;
+    });
+    const sender = await start(bind, "s-sender", (fake) => {
+      fake.name = "planner";
+    });
+    const queued = await sender.tool({
+      action: "send",
+      to: "s-target",
+      message: "later",
+      noWake: true,
+    });
+    expect(queued.text).toContain("Queued:");
+    const handing = sender.tool({ action: "send", to: "s-target", message: "now" });
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
+    expect((await handing).text).toContain("Submitted:");
+    await vi.advanceTimersByTimeAsync(64_000);
+    const status = await target.tool({ action: "status" });
+    expect(status.text).toContain(
+      [
+        "Queued messages: 1",
+        "- from `planner`, sent 2026-12-14T09:05:07.250Z, held for 1 min",
+        "Handed to omp and not yet seen in the session: 1",
+      ].join("\n"),
+    );
+    target.releaseAppends();
+    await settle();
+    expect((await target.tool({ action: "status" })).text).toContain(
+      "Handed to omp and not yet seen in the session: 0",
+    );
+  });
+
+  it("gives the aside delivery of a working session to pi.sendMessage", async () => {
+    const bind = factory();
+    const target = await start(bind, "s-target", (fake) => {
+      fake.idle = false;
+    });
+    const sender = await start(bind, "s-sender");
+    const call = await sender.tool({ action: "send", to: "s-target", message: "now" });
+    expect(call.ok).toBe(true);
+    expect(target.sent.map((sent) => sent.options)).toEqual([
+      { triggerTurn: true, deliverAs: "aside" },
+    ]);
+    expect(target.sent[0]?.message.details.handoffId).toMatch(/^[0-9a-f]{16}$/u);
+    expect(target.talkTexts().join("\n")).toContain("now");
+  });
+
   it("refuses an ambiguous to, lists both full instance ids, and sends nothing", async () => {
     const bind = factory();
     const first = await start(bind, "s-a", (fake) => {
@@ -2005,9 +2064,8 @@ describe("pending asks and reply addresses (E6)", () => {
   it("names the ask id and the instance id when the answer to a queued ask is lost, so cancel works (C4)", async () => {
     const bind = factory();
     const asker = await start(bind, "s-asker");
-    const target = await start(bind, "s-target", (fake) => {
-      fake.idle = false;
-    });
+    const target = await start(bind, "s-target");
+    await target.emit("session_before_switch", { reason: "resume" });
     network.loseAnswers = true;
     const call = await asker.tool({ action: "ask", to: "s-target", message: "lost answer" });
     network.loseAnswers = false;
@@ -2021,8 +2079,7 @@ describe("pending asks and reply addresses (E6)", () => {
       messageId: idFrom(call.text, "Message id"),
     });
     expect(cancel.text).toContain("Cancelled");
-    target.idle = true;
-    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 3);
+    await vi.advanceTimersByTimeAsync(HOLD_MS + QUEUE_RETRY_MS);
     expect(target.sent).toEqual([]);
   });
 
@@ -3388,16 +3445,15 @@ describe("handover action of the talk tool (#260)", () => {
   });
 
   it("reports queued with the ids of the request, and cancel with those ids withdraws the handover", async () => {
-    const { alpha, beta, betaId } = await sessions((fake) => {
-      fake.idle = false;
-    });
+    const { alpha, beta, betaId } = await sessions();
+    await beta.emit("session_before_switch", { reason: "resume" });
     const { call } = startHandover(alpha, { to: "beta" });
     await approve(alpha);
     const result = await call;
     const messageId = sentId(betaId);
     expect(result).toEqual({
       ok: true,
-      text: `Handover: Queued: the session is busy or changes its session, so talk holds the message and sends it when it can. cancel can withdraw it.\n${idLines(messageId, betaId)}`,
+      text: `Handover: Queued: talk holds the message and sends it when it can. The cause is one of these: the target changes its session, the message has noWake: true and the target is busy, omp already holds as many talk messages for the target as talk allows, or an earlier message waits. cancel can withdraw it.\n${idLines(messageId, betaId)}`,
       details: { action: "handover", messageId, instanceId: betaId, outcome: "queued" },
     });
     holdsNoSummary(result);
@@ -3411,8 +3467,7 @@ describe("handover action of the talk tool (#260)", () => {
       text: `Cancelled: the message was still queued, and talk removed it.\n${idLines(messageId, betaId)}`,
       details: { action: "cancel", messageId, instanceId: betaId, outcome: "cancelled" },
     });
-    beta.idle = true;
-    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 3);
+    await vi.advanceTimersByTimeAsync(HOLD_MS + QUEUE_RETRY_MS);
     expect(beta.sent).toEqual([]);
     expect(beta.talkTexts()).toEqual([]);
   });
@@ -3428,7 +3483,7 @@ describe("handover action of the talk tool (#260)", () => {
     const messageId = sentId(betaId);
     expect(result).toEqual(
       failed(
-        `talk: Handover: Busy: the session takes no message now: it runs one task and exits, or the queue that talk holds for it is full. Nothing was delivered.\n${idLines(messageId, betaId)}`,
+        `talk: Handover: Busy: the session takes no message now: it runs one task and exits, the queue that talk holds for it is full, or it still holds a message with this id. Nothing was delivered.\n${idLines(messageId, betaId)}`,
         { messageId, instanceId: betaId, outcome: "busy" },
       ),
     );

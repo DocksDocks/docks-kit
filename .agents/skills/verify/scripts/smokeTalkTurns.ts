@@ -439,6 +439,8 @@ function askIdOf(text: string): string | undefined {
   return trust === TRUST_LINE && hint !== undefined ? ASK_HINT.exec(hint)?.[1] : undefined;
 }
 
+const SLOW_CALL_ID = "peer-slow-pending";
+
 /**
  * The peer acts only on its latest user instruction: start on `prompt`, hold `SLOW_PROMPT`, or
  * reply to a delivered ask. A copied instruction does not count when a newer event follows.
@@ -447,7 +449,9 @@ export class PeerModel {
   readonly #prompt: string;
   readonly #first = Promise.withResolvers<JsonObject>();
   readonly #slowStarted = Promise.withResolvers<void>();
-  readonly #release = Promise.withResolvers<void>();
+  readonly #held = Promise.withResolvers<JsonObject>();
+  readonly #releases = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  #released = 0;
   #started = false;
 
   constructor(prompt: string) {
@@ -464,13 +468,28 @@ export class PeerModel {
     return this.#slowStarted.promise;
   }
 
-  /** Ends the slow turn. */
+  get heldRequest(): Promise<JsonObject> {
+    return this.#held.promise;
+  }
+
   release(): void {
-    this.#release.resolve();
+    this.#releases[this.#released]?.resolve();
+    this.#released += 1;
+  }
+
+  async #hold(index: number): Promise<void> {
+    const hold = this.#releases[index];
+    if (hold !== undefined)
+      await withTimeout(hold.promise, STEP_TIMEOUT_MS, "the slow turn").catch(() => undefined);
   }
 
   async respond(request: JsonObject): Promise<readonly ToolCall[]> {
     if (holdsHandoverPrompt(request)) return [];
+    if (toolResultText({ messages: currentMessages(request) }, SLOW_CALL_ID) !== undefined) {
+      this.#held.resolve(request);
+      await this.#hold(1);
+      return [];
+    }
     const event = latestEvent(request);
     if (event?.role !== "user") return [];
     if (!this.#started && event.text.trim() === this.#prompt) {
@@ -480,10 +499,8 @@ export class PeerModel {
     }
     if (event.text.trim() === SLOW_PROMPT) {
       this.#slowStarted.resolve();
-      await withTimeout(this.#release.promise, STEP_TIMEOUT_MS, "the slow turn").catch(
-        () => undefined,
-      );
-      return [];
+      await this.#hold(0);
+      return [{ id: SLOW_CALL_ID, name: TALK_TOOL, arguments: { action: "pending" } }];
     }
     const askId = askIdOf(event.text);
     return askId === undefined

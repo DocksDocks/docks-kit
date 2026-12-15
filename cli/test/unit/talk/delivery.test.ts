@@ -9,6 +9,7 @@ import type { Attachment } from "../../../talk/tool/attachments";
 import {
   ANSWER_WAIT_MS,
   HOLD_MS,
+  LATE_WATCH_INTERVAL_MS,
   MAX_QUEUED_BYTES,
   MAX_QUEUED_MESSAGES,
   QUEUE_RETRY_MS,
@@ -294,7 +295,7 @@ describe("confirmation and wake (E4)", () => {
     expect(state.value?.outcome).toBe("submitted");
     expect(cancelOf(delivery, body.messageId)).toBe("submitted");
     fake.releaseHeld();
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(LATE_WATCH_INTERVAL_MS);
     expect(cancelOf(delivery, body.messageId)).toBe("delivered");
   });
 
@@ -350,7 +351,7 @@ describe("confirmation and wake (E4)", () => {
     expect(state.value?.outcome).toBe("submitted");
     expect(counter.reads).toBe(0);
     fake.releaseHeld();
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(LATE_WATCH_INTERVAL_MS);
     expect(cancelOf(delivery, body.messageId)).toBe("delivered");
     expect(counter.reads).toBe(1);
   });
@@ -504,7 +505,7 @@ describe("confirmation and wake (E4)", () => {
     expect(cancelOf(delivery, second.messageId)).toBe("submitted");
     // The transcript read fails in the next check, long before the 10 minute limit.
     failReads = true;
-    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(LATE_WATCH_INTERVAL_MS);
     expect(failedReads).toBe(1);
     expect(cancelOf(delivery, first.messageId)).toBe("unknown");
     expect(cancelOf(delivery, second.messageId)).toBe("unknown");
@@ -599,7 +600,7 @@ describe("transition hold (E2)", () => {
     const old = fake.reset(SESSION_B);
     delivery.afterTransition({ kind: "switch", reason: "new", previousSessionFile: old.file });
     fake.releaseHeld();
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(LATE_WATCH_INTERVAL_MS);
     expect(cancelOf(delivery, body.messageId)).toBe("not-live");
     expect(old.entries.map(talkMessageId)).toEqual([body.messageId]);
     expect(fake.state.entries).toEqual([]);
@@ -733,7 +734,7 @@ describe("transition hold (E2)", () => {
   it("sends a held message from a fresh task after the after-event also when the wall clock jumped ahead (C7)", async () => {
     const { fake, delivery } = setup();
     fake.idle = false;
-    const body = sendBody();
+    const body = sendBody({ noWake: true });
     // A busy session queues the message and plans a try in 100 ms.
     expect((await delivery.deliver(REG_A, body)).outcome).toBe("queued");
     fake.idle = true;
@@ -789,11 +790,11 @@ describe("results, queue, and busy rules (E5)", () => {
       const { fake, delivery } = setup();
       fake.mode = mode;
       fake.idle = false;
-      const first = sendBody();
-      const second = sendBody();
+      const first = sendBody({ noWake: true });
+      const second = sendBody({ noWake: true });
       expect((await delivery.deliver(REG_A, first)).outcome).toBe("queued");
       expect((await delivery.deliver(REG_A, second)).outcome).toBe("queued");
-      expect(delivery.queuedCount).toBe(2);
+      expect(delivery.queued).toHaveLength(2);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(fake.sent).toEqual([]);
       fake.idle = true;
@@ -802,7 +803,7 @@ describe("results, queue, and busy rules (E5)", () => {
       expect(fake.sentIds()).toEqual([first.messageId, second.messageId]);
       expect(cancelOf(delivery, first.messageId)).toBe("delivered");
       expect(cancelOf(delivery, second.messageId)).toBe("delivered");
-      expect(delivery.queuedCount).toBe(0);
+      expect(delivery.queued).toEqual([]);
     },
   );
 
@@ -810,7 +811,7 @@ describe("results, queue, and busy rules (E5)", () => {
     const { fake, delivery } = setup();
     fake.mode = "rpc";
     fake.pendingMessages = true;
-    const body = sendBody();
+    const body = sendBody({ noWake: true });
     expect((await delivery.deliver(REG_A, body)).outcome).toBe("queued");
     fake.pendingMessages = false;
     await vi.advanceTimersByTimeAsync(1_000);
@@ -823,14 +824,16 @@ describe("results, queue, and busy rules (E5)", () => {
     fake.idle = false;
     const body = sendBody();
     expect((await delivery.deliver(REG_A, body)).outcome).toBe("busy");
-    expect(delivery.queuedCount).toBe(0);
     expect(cancelOf(delivery, body.messageId)).toBe("not-found");
+    fake.idle = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fake.sent).toEqual([]);
   });
 
   it("puts a message behind queued ones even when the session is idle", async () => {
     const { fake, delivery } = setup();
     fake.idle = false;
-    const first = sendBody();
+    const first = sendBody({ noWake: true });
     expect((await delivery.deliver(REG_A, first)).outcome).toBe("queued");
     fake.idle = true;
     const second = sendBody();
@@ -842,7 +845,7 @@ describe("results, queue, and busy rules (E5)", () => {
   it("cancels a queued message, which then never goes out", async () => {
     const { fake, delivery } = setup();
     fake.idle = false;
-    const body = sendBody();
+    const body = sendBody({ noWake: true });
     const result = await delivery.deliver(REG_A, body);
     expect(result).toEqual({
       outcome: "queued",
@@ -859,7 +862,7 @@ describe("results, queue, and busy rules (E5)", () => {
       messageId: body.messageId,
       instanceId: REG_A.instanceId,
     });
-    expect(delivery.queuedCount).toBe(0);
+    expect(delivery.queued).toEqual([]);
     fake.idle = true;
     await vi.advanceTimersByTimeAsync(1_000);
     expect(fake.sent).toEqual([]);
@@ -870,10 +873,10 @@ describe("results, queue, and busy rules (E5)", () => {
   it("drops the queue with the registration, which then reads not-live", async () => {
     const { fake, delivery } = setup();
     fake.idle = false;
-    const body = sendBody();
+    const body = sendBody({ noWake: true });
     expect((await delivery.deliver(REG_A, body)).outcome).toBe("queued");
     delivery.detach();
-    expect(delivery.queuedCount).toBe(0);
+    expect(delivery.queued).toEqual([]);
     expect(cancelOf(delivery, body.messageId)).toBe("not-live");
     delivery.attach(REG_A2);
     // The new registration does not own the message of the old one.
@@ -902,11 +905,11 @@ describe("results, queue, and busy rules (E5)", () => {
     async (_name, reattach) => {
       const { fake, delivery } = setup();
       fake.idle = false;
-      const old = sendBody();
+      const old = sendBody({ noWake: true });
       expect((await delivery.deliver(REG_A, old)).outcome).toBe("queued");
       await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS / 2);
       reattach(delivery);
-      const next = sendBody();
+      const next = sendBody({ noWake: true });
       expect((await delivery.deliver(REG_A2, next)).outcome).toBe("queued");
       fake.idle = true;
       // The try of the old queue was due 100 ms after its message; the new queue plans its own.
@@ -922,7 +925,7 @@ describe("results, queue, and busy rules (E5)", () => {
   it("moves a planned try earlier when a hold ends, and a later plan does not postpone it", async () => {
     const { fake, delivery } = setup();
     fake.idle = false;
-    const first = sendBody();
+    const first = sendBody({ noWake: true });
     // A busy session queues the message and plans a try in 100 ms.
     expect((await delivery.deliver(REG_A, first)).outcome).toBe("queued");
     await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS / 2);
@@ -938,24 +941,19 @@ describe("results, queue, and busy rules (E5)", () => {
     const second = sendBody();
     expect((await delivery.deliver(REG_A, second)).outcome).toBe("queued");
     await freshTask();
-    expect(fake.sentIds()).toEqual([first.messageId]);
-    // The replaced try, due 100 ms after the first message, does not run: the second waits for the next retry.
-    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS - 2);
-    expect(fake.sentIds()).toEqual([first.messageId]);
-    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS);
     expect(fake.sentIds()).toEqual([first.messageId, second.messageId]);
   });
 
   it("answers busy beyond 64 queued messages, before it keeps a record or a pending ask (C8)", async () => {
-    const { fake, delivery } = setup();
-    fake.idle = false;
+    const { delivery } = setup();
+    await delivery.beforeTransition({ kind: "tree" });
     const first = sendBody();
     expect((await delivery.deliver(REG_A, first)).outcome).toBe("queued");
     for (let count = 1; count < MAX_QUEUED_MESSAGES; count += 1)
       expect((await delivery.deliver(REG_A, sendBody())).outcome).toBe("queued");
     const over = askBody();
     expect((await delivery.deliver(REG_A, over)).outcome).toBe("busy");
-    expect(delivery.queuedCount).toBe(MAX_QUEUED_MESSAGES);
+    expect(delivery.queued).toHaveLength(MAX_QUEUED_MESSAGES);
     expect(cancelOf(delivery, over.messageId)).toBe("not-found");
     expect(delivery.pending.list(REG_A)).toEqual([]);
     // A cancelled message frees its place.
@@ -969,20 +967,23 @@ describe("results, queue, and busy rules (E5)", () => {
     fake.idle = false;
     // The longest text of a body that the 512 KiB wire limit still lets through.
     const overhead = messageBytes(
-      await Effect.runPromise(encodeDeliverBody(sendBody({ text: "" }))),
+      await Effect.runPromise(encodeDeliverBody(sendBody({ noWake: true, text: "" }))),
     );
-    const largest = (): DeliverBody => sendBody({ text: "x".repeat(MAX_MESSAGE_BYTES - overhead) });
+    const largest = (): DeliverBody =>
+      sendBody({ noWake: true, text: "x".repeat(MAX_MESSAGE_BYTES - overhead) });
     expect(messageBytes(await Effect.runPromise(encodeDeliverBody(largest())))).toBe(
       MAX_MESSAGE_BYTES,
     );
     const tooLarge = await Effect.runPromise(
       Effect.flip(
-        encodeDeliverBody(sendBody({ text: "x".repeat(MAX_MESSAGE_BYTES - overhead + 1) })),
+        encodeDeliverBody(
+          sendBody({ noWake: true, text: "x".repeat(MAX_MESSAGE_BYTES - overhead + 1) }),
+        ),
       ),
     );
     expect(tooLarge._tag).toBe("TalkMessageTooLarge");
     const nearLargest = (): DeliverBody =>
-      sendBody({ text: "x".repeat(MAX_MESSAGE_BYTES - overhead - 64) });
+      sendBody({ noWake: true, text: "x".repeat(MAX_MESSAGE_BYTES - overhead - 64) });
     const contentBytes = Buffer.byteLength(formatDelivery(nearLargest()).content, "utf8");
     const fit = Math.floor(MAX_QUEUED_BYTES / contentBytes);
     // The byte limit, not the count limit, refuses the next one.
@@ -995,10 +996,10 @@ describe("results, queue, and busy rules (E5)", () => {
     }
     const refused = largest();
     expect((await delivery.deliver(REG_A, refused)).outcome).toBe("busy");
-    expect(delivery.queuedCount).toBe(fit);
+    expect(delivery.queued).toHaveLength(fit);
     expect(cancelOf(delivery, refused.messageId)).toBe("not-found");
     // A small message still fits in the rest.
-    const small = sendBody();
+    const small = sendBody({ noWake: true });
     expect(Buffer.byteLength(formatDelivery(small).content, "utf8")).toBeLessThanOrEqual(
       MAX_QUEUED_BYTES - fit * contentBytes,
     );
@@ -1009,7 +1010,7 @@ describe("results, queue, and busy rules (E5)", () => {
     // Sent messages free theirs: the queue takes as many again.
     fake.idle = true;
     await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * (fit + 2) * 2);
-    expect(delivery.queuedCount).toBe(0);
+    expect(delivery.queued).toEqual([]);
     fake.idle = false;
     for (let count = 0; count < fit; count += 1)
       expect((await delivery.deliver(REG_A, nearLargest())).outcome).toBe("queued");
@@ -1026,12 +1027,12 @@ describe("results, queue, and busy rules (E5)", () => {
       expect((await delivery.deliver(REG_A, immediate)).outcome).toBe("delivered");
       expect(sizedTexts()).not.toContain(formatDelivery(immediate).content);
       fake.idle = false;
-      const queued = sendBody({ text: "joins the queue" });
+      const queued = sendBody({ noWake: true, text: "joins the queue" });
       expect((await delivery.deliver(REG_A, queued)).outcome).toBe("queued");
       expect(sizedTexts()).toContain(formatDelivery(queued).content);
       for (let count = 1; count < MAX_QUEUED_MESSAGES; count += 1)
-        expect((await delivery.deliver(REG_A, sendBody())).outcome).toBe("queued");
-      const refused = sendBody({ text: "the queue is full" });
+        expect((await delivery.deliver(REG_A, sendBody({ noWake: true }))).outcome).toBe("queued");
+      const refused = sendBody({ noWake: true, text: "the queue is full" });
       expect((await delivery.deliver(REG_A, refused)).outcome).toBe("busy");
       expect(sizedTexts()).not.toContain(formatDelivery(refused).content);
     } finally {
@@ -1063,8 +1064,8 @@ describe("asks and replies at the receiver (E6)", () => {
   });
 
   it("removes the pending ask of a cancelled or dropped message", async () => {
-    const { fake, delivery } = setup();
-    fake.idle = false;
+    const { delivery } = setup();
+    await delivery.beforeTransition({ kind: "tree" });
     const cancelled = askBody();
     const dropped = askBody();
     await delivery.deliver(REG_A, cancelled);
@@ -1187,10 +1188,10 @@ describe("message details (#251 G5)", () => {
 
   it("keeps the details of a queued message until it goes out, and the watch confirms it", async () => {
     const { fake, delivery } = setup();
-    fake.idle = false;
+    await delivery.beforeTransition({ kind: "tree" });
     const body = askBody({ attachments });
     expect((await delivery.deliver(REG_A, body)).outcome).toBe("queued");
-    fake.idle = true;
+    delivery.afterTransition({ kind: "tree" });
     await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS);
     await flushMicrotasks();
     const { details } = landedDetails(fake);
@@ -1229,7 +1230,7 @@ describe("request handlers", () => {
     fake.idle = false;
     const { call, kinds } = handlersFor(delivery);
     expect([...kinds].sort()).toEqual([CANCEL_KIND, DELIVER_KIND, REPLY_KIND].sort());
-    const body = sendBody();
+    const body = sendBody({ noWake: true });
     expect(await call(DELIVER_KIND, await run(encodeDeliverBody(body)))).toEqual({
       outcome: "queued",
       messageId: body.messageId,
@@ -1315,5 +1316,231 @@ describe("request handlers", () => {
         await run(encodeCancelBody({ messageId: nextMessageId(), senderSessionId: SENDER })),
       ),
     ).toMatchObject({ outcome: "not-live" });
+  });
+});
+
+describe("delivery to a working session (#571)", () => {
+  const ASIDE: SendOptions = { triggerTurn: true, deliverAs: "aside" };
+
+  const landSent = (fake: FakeSession, index: number): void => {
+    const sent = fake.sent[index];
+    if (sent === undefined) throw new Error(`no send ${index}`);
+    fake.state.entries.push({
+      type: "custom_message",
+      customType: sent.message.customType,
+      content: sent.message.content,
+      display: sent.message.display,
+      details: sent.message.details,
+    });
+  };
+
+  it("hands a message that asks for a turn to omp as an aside at once and keeps no queue entry", async () => {
+    const working: ReadonlyArray<{
+      readonly mode: SessionMode;
+      readonly idle: boolean;
+      readonly pendingMessages: boolean;
+    }> = [
+      { mode: "tui", idle: false, pendingMessages: false },
+      { mode: "rpc", idle: false, pendingMessages: false },
+      { mode: "tui", idle: true, pendingMessages: true },
+    ];
+    for (const session of working) {
+      const { fake, delivery } = setup();
+      fake.mode = session.mode;
+      fake.idle = session.idle;
+      fake.pendingMessages = session.pendingMessages;
+      const bodies = [sendBody(), askBody()];
+      for (const body of bodies)
+        expect((await delivery.deliver(REG_A, body)).outcome).toBe("delivered");
+      expect(delivery.queued).toEqual([]);
+      expect(fake.sent.map((sent) => sent.options)).toEqual([ASIDE, ASIDE]);
+      expect(fake.sent.map((sent) => sent.message.content)).toEqual(
+        bodies.map((body) => formatDelivery(body).content),
+      );
+      const handoffIds = fake.sent.map((sent) => sent.message.details.handoffId);
+      for (const handoffId of handoffIds) expect(handoffId).toMatch(/^[0-9a-f]{16}$/u);
+      expect(new Set(handoffIds).size).toBe(2);
+      expect(fake.sent.map((sent) => sent.message.details.heldMs)).toEqual([undefined, undefined]);
+    }
+  });
+
+  it("keeps a noWake message for a busy session in the queue until the session is idle", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    const quiet = sendBody({ noWake: true });
+    expect((await delivery.deliver(REG_A, quiet)).outcome).toBe("queued");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fake.sent).toEqual([]);
+    const turn = sendBody();
+    expect((await delivery.deliver(REG_A, turn)).outcome).toBe("delivered");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fake.sentIds()).toEqual([turn.messageId]);
+    expect(delivery.queued).toHaveLength(1);
+    fake.idle = true;
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS);
+    expect(fake.sentIds()).toEqual([turn.messageId, quiet.messageId]);
+    expect(fake.sent[1]?.options).toEqual({ triggerTurn: false });
+    await flushMicrotasks();
+    expect(cancelOf(delivery, quiet.messageId)).toBe("delivered");
+  });
+
+  it("sends the held messages without the retry delay when the gate opens, each with its held time", async () => {
+    const { fake, delivery } = setup();
+    await delivery.beforeTransition({ kind: "switch", reason: "resume" });
+    const bodies = [sendBody(), sendBody({ noWake: true }), askBody()];
+    const waits = [2_000, 3_000, 0];
+    const held = [5_000, 3_000, 0];
+    for (const [index, body] of bodies.entries()) {
+      expect((await delivery.deliver(REG_A, body)).outcome).toBe("queued");
+      await vi.advanceTimersByTimeAsync(waits[index] ?? 0);
+    }
+    delivery.afterTransition({
+      kind: "switch",
+      reason: "resume",
+      previousSessionFile: fake.state.file,
+    });
+    await vi.advanceTimersByTimeAsync(bodies.length);
+    expect(fake.sentIds()).toEqual(bodies.map((body) => body.messageId));
+    expect(fake.sent.map((sent) => sent.options)).toEqual([
+      { triggerTurn: true },
+      { triggerTurn: false },
+      { triggerTurn: true },
+    ]);
+    for (const [index, body] of bodies.entries()) {
+      const sent = fake.sent[index];
+      const heldMs = sent?.message.details.heldMs;
+      expect(heldMs).toBeGreaterThanOrEqual(held[index] ?? 0);
+      expect(heldMs).toBeLessThanOrEqual((held[index] ?? 0) + bodies.length);
+      expect(sent?.message.content).toBe(formatDelivery(body, heldMs).content);
+    }
+  });
+
+  it("keeps the reservation of an aside until an entry with its handoff id appears, also after a fork, after the watch limit, and when an older entry has the same message id", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    fake.refuseTurns = true;
+    const first = sendBody();
+    const second = sendBody();
+    void delivery.deliver(REG_A, first);
+    void delivery.deliver(REG_A, second);
+    await flushMicrotasks();
+    expect(fake.sentIds()).toEqual([first.messageId, second.messageId]);
+    expect(delivery.reservationCount).toBe(2);
+    fake.state.entries.push({
+      type: "custom_message",
+      customType: TALK_MESSAGE_TYPE,
+      content: "",
+      display: true,
+      details: { messageId: first.messageId },
+    });
+    await vi.advanceTimersByTimeAsync(WATCH_LIMIT_MS + 1_000);
+    expect(cancelOf(delivery, first.messageId)).toBe("delivered");
+    expect(cancelOf(delivery, second.messageId)).toBe("unknown");
+    expect(delivery.reservationCount).toBe(2);
+    await delivery.beforeTransition({ kind: "switch", reason: "fork" });
+    const old = fake.reset(SESSION_B);
+    fake.state.entries.push(...old.entries);
+    delivery.afterTransition({ kind: "switch", reason: "fork", previousSessionFile: old.file });
+    delivery.detach();
+    delivery.attach({ instanceId: "00000000000000b1", sessionId: SESSION_B });
+    expect(delivery.reservationCount).toBe(2);
+    landSent(fake, 0);
+    expect(delivery.reservationCount).toBe(1);
+    landSent(fake, 1);
+    expect(delivery.reservationCount).toBe(0);
+  });
+
+  it("queues a message that asks for a turn while no reservation is free, in order, and refuses a message id that it still holds", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    fake.refuseTurns = true;
+    const asides = Array.from({ length: MAX_QUEUED_MESSAGES }, () => sendBody());
+    const answers = asides.map((body) => delivery.deliver(REG_A, body));
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
+    expect((await Promise.all(answers)).map((answer) => answer.outcome)).toEqual(
+      asides.map(() => "submitted"),
+    );
+    const first = sendBody();
+    const quiet = sendBody({ noWake: true });
+    const second = askBody();
+    for (const body of [first, quiet, second])
+      expect((await delivery.deliver(REG_A, body)).outcome).toBe("queued");
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 3);
+    expect(fake.sent).toHaveLength(MAX_QUEUED_MESSAGES);
+    const reserved = asides[0]?.messageId ?? "";
+    for (const messageId of [first.messageId, reserved])
+      expect((await delivery.deliver(REG_A, sendBody({ messageId }))).outcome).toBe("busy");
+    expect(cancelOf(delivery, reserved)).toBe("submitted");
+    expect(delivery.queued).toHaveLength(3);
+    expect(fake.sent).toHaveLength(MAX_QUEUED_MESSAGES);
+    landSent(fake, 0);
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 2);
+    expect(fake.sentIds().slice(MAX_QUEUED_MESSAGES)).toEqual([first.messageId]);
+    expect(fake.sent.at(-1)?.options).toEqual(ASIDE);
+    expect(cancelOf(delivery, first.messageId)).toBe("submitted");
+    landSent(fake, 1);
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 2);
+    expect(fake.sentIds().slice(MAX_QUEUED_MESSAGES)).toEqual([first.messageId, second.messageId]);
+    expect(delivery.queued).toHaveLength(1);
+    expect(cancelOf(delivery, quiet.messageId)).toBe("cancelled");
+  });
+
+  it("waits in the before-handler of a branch or a fork for an aside in flight, and not for a new session", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    fake.holdAppends = true;
+    const body = sendBody();
+    void delivery.deliver(REG_A, body);
+    await flushMicrotasks();
+    expect(fake.sent.map((sent) => sent.options)).toEqual([ASIDE]);
+    for (const event of [
+      { kind: "switch", reason: "new" },
+      { kind: "switch", reason: "resume" },
+      { kind: "tree" },
+    ] as const) {
+      const before = peek(delivery.beforeTransition(event));
+      await flushMicrotasks();
+      expect(before.done).toBe(true);
+    }
+    const waiting = [
+      peek(delivery.beforeTransition({ kind: "branch", reason: "branch" })),
+      peek(delivery.beforeTransition({ kind: "switch", reason: "fork" })),
+    ];
+    await vi.advanceTimersByTimeAsync(SEND_WAIT_MS - 1_000);
+    expect(waiting.map((handler) => handler.done)).toEqual([false, false]);
+    fake.releaseHeld();
+    await vi.advanceTimersByTimeAsync(LATE_WATCH_INTERVAL_MS);
+    expect(waiting.map((handler) => handler.done)).toEqual([true, true]);
+    expect(cancelOf(delivery, body.messageId)).toBe("delivered");
+
+    const dropped = setup();
+    dropped.fake.idle = false;
+    dropped.fake.refuseTurns = true;
+    void dropped.delivery.deliver(REG_A, sendBody());
+    await flushMicrotasks();
+    expect(dropped.delivery.reservationCount).toBe(1);
+    await dropped.delivery.beforeTransition({ kind: "switch", reason: "new" });
+    const old = dropped.fake.reset(SESSION_B);
+    dropped.delivery.afterTransition({
+      kind: "switch",
+      reason: "new",
+      previousSessionFile: old.file,
+    });
+    expect(dropped.delivery.reservationCount).toBe(0);
+  });
+
+  it("lists each queued message with its sender, its send time, and its held time", async () => {
+    const { delivery } = setup();
+    await delivery.beforeTransition({ kind: "tree" });
+    const send = sendBody({ sentAt: Date.UTC(2026, 11, 14, 9, 0, 0) });
+    const reply = replyBody({ sentAt: Date.UTC(2026, 11, 14, 9, 1, 0) });
+    expect((await delivery.deliver(REG_A, send)).outcome).toBe("queued");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect((await delivery.receiveReply(REG_A, reply)).outcome).toBe("queued");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(delivery.queued).toEqual([
+      { sender: "alice", sentAt: send.sentAt, heldMs: 2_500 },
+      { sender: "bob", sentAt: reply.sentAt, heldMs: 500 },
+    ]);
   });
 });

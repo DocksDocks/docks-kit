@@ -5,6 +5,7 @@
  */
 import { Option, Predicate, Schema } from "effect";
 
+import { ID_BYTES, lowercaseHex } from "../shared";
 import type { Target } from "../transport/request";
 import { ATTACHMENT_KINDS } from "./attachments";
 import { MessageId, MessageKind, Sender, SentAt } from "./protocol";
@@ -55,6 +56,7 @@ export const TalkDetails = Schema.Struct({
   ),
   body: BodyRange,
   heldMs: Schema.optionalKey(WholeNumber),
+  handoffId: Schema.optionalKey(lowercaseHex(ID_BYTES)),
 }).check(
   Schema.makeFilter((details) =>
     NAMES_ASK[details.kind] === (details.askId !== undefined)
@@ -95,6 +97,7 @@ export const decodeTalkMessage = (message: unknown): TalkMessageView | undefined
 /** The options of `pi.sendMessage`: `triggerTurn` requests a turn (E4, E5). */
 export interface SendOptions {
   readonly triggerTurn: boolean;
+  readonly deliverAs?: "aside";
 }
 
 export interface TalkHost {
@@ -208,4 +211,11 @@ const isTalkEntry = (
 export const talkMessageId = (entry: unknown): string | undefined =>
   isTalkEntry(entry) && Predicate.isString(entry.details.messageId)
     ? entry.details.messageId
+    : undefined;
+
+export const talkHandoffId = (entry: unknown): string | undefined =>
+  isTalkEntry(entry) &&
+  Predicate.hasProperty(entry.details, "handoffId") &&
+  Predicate.isString(entry.details.handoffId)
+    ? entry.details.handoffId
     : undefined;
