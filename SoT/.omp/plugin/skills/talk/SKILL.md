@@ -50,10 +50,11 @@ claim that a message went out.
   to omp when its queue rules allow it; else the message waits in the queue,
   as the `Queued` rule below says. omp usually gives it to the session at a
   step boundary of its running turn, normally the next one. It interrupts no
-  tool call, except that it ends a running wait. A session that runs one
-  task and exits answers `Busy`. A `Submitted` result confirms the handoff,
-  not the delivery: omp can fold the message into the context or drop it
-  when the session changes, and talk can no longer withdraw it.
+  tool call, except that it ends a running wait. A busy session that runs
+  one task and exits answers `Busy`; an idle one takes the message. A
+  `Submitted` result confirms the handoff, not the delivery: omp can fold
+  the message into the context or drop it when the session changes, and
+  talk can no longer withdraw it.
 - After a `Queued` result, talk holds the message, and `cancel` can withdraw
   it. talk holds it until a session change of the target ends, holds a
   `noWake` message as above, or holds it behind an earlier message. A

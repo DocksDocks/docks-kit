@@ -9,6 +9,7 @@ import { Effect, Schema } from "effect";
 
 import { newId } from "../shared";
 import { type AskStore, type PendingAsks, makePendingAsks } from "./asks";
+import { oneLine } from "./attachments";
 import { type BodyRange, formatDelivery, formatReply, heldTime, withHeldTime } from "./format";
 import {
   type AfterTransition,
@@ -96,7 +97,8 @@ interface MessageRecord {
   readonly messageId: string;
   readonly senderSessionId: string;
   readonly instanceId: string;
-  readonly isAsk: boolean;
+  /** The reply key of an ask, under which it is pending. */
+  readonly askKey: string | undefined;
   state: MessageState;
 }
 
@@ -113,8 +115,9 @@ interface Outgoing extends Formatted {
 
 /** A queued message keeps no body: its held text comes from the text without the held time. */
 interface QueuedMessage extends Outgoing {
-  /** The UTF-8 bytes of the text without the held time. */
+  /** The UTF-8 bytes that the queue counts: the text and the session id of the sender. */
   readonly bytes: number;
+  readonly textBytes: number;
   readonly bodyBytes: number;
   readonly acceptedAt: number;
 }
@@ -176,8 +179,8 @@ interface Incoming {
   readonly body: DeliverBody | ReplyBody;
   readonly formatted: Formatted;
   readonly triggerTurn: boolean;
-  /** Runs when the receiver accepts the message: an ask becomes pending. */
-  readonly onAccept: (() => void) | undefined;
+  /** An ask: its reply key, and what makes it pending when the receiver accepts it. */
+  readonly ask: { readonly key: string; readonly accept: () => void } | undefined;
 }
 
 /** The details that the receiver writes for a message (#251 G5). */
@@ -190,12 +193,16 @@ const talkDetails = (
   v: TALK_DETAILS_VERSION,
   messageId: body.messageId,
   kind,
-  from: body.from,
+  from: {
+    name: oneLine(body.from.name),
+    cwd: oneLine(body.from.cwd),
+    sessionId: body.from.sessionId,
+  },
   sentAt: body.sentAt,
   ...(askId === undefined ? {} : { askId }),
   attachments: body.attachments.map((attachment) => ({
     kind: attachment.type,
-    name: attachment.name,
+    name: oneLine(attachment.name),
   })),
   body: range,
 });
@@ -283,8 +290,8 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
 
   const settle = (record: MessageRecord, state: MessageState): void => {
     record.state = state;
-    if (record.isAsk && (state === "not-live" || state === "cancelled"))
-      pending.remove(record.messageId);
+    if (record.askKey !== undefined && (state === "not-live" || state === "cancelled"))
+      pending.remove(record.askKey);
   };
 
   const keep = (record: MessageRecord): void => {
@@ -551,7 +558,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     if (next === undefined) return;
     const heldMs = Math.floor(clock.elapsed() - next.acceptedAt);
     const asideBytes = working
-      ? Math.max(next.bytes + utf8Bytes(heldTime(heldMs)), next.bodyBytes)
+      ? Math.max(next.textBytes + utf8Bytes(heldTime(heldMs)), next.bodyBytes)
       : undefined;
     if (asideBytes !== undefined && !reservationFree(asideBytes)) return;
     queue.splice(index, 1);
@@ -609,32 +616,35 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     const measureBody = (): number => (bodyBytes ??= utf8Bytes(JSON.stringify(incoming.body)));
     const asideBytes = admission === "aside" ? Math.max(measureText(), measureBody()) : undefined;
     const route = asideBytes !== undefined && !reservationFree(asideBytes) ? "queued" : admission;
+    const { body } = incoming;
     // A full queue refuses before a record or a pending ask exists (E5), and
     // measures no text that its count refuses.
+    let queueBytes = 0;
     if (route === "queued") {
       if (queue.length >= MAX_QUEUED_MESSAGES) return "busy";
-      if (queuedBytes + measureText() > MAX_QUEUED_BYTES) return "busy";
+      queueBytes = measureText() + utf8Bytes(body.from.sessionId);
+      if (queuedBytes + queueBytes > MAX_QUEUED_BYTES) return "busy";
     }
-    const { body } = incoming;
     const record: MessageRecord = {
       messageId: body.messageId,
       senderSessionId: body.from.sessionId,
       instanceId: target.instanceId,
-      isAsk: incoming.onAccept !== undefined,
+      askKey: incoming.ask?.key,
       state: "queued",
     };
     keep(record);
-    incoming.onAccept?.();
+    incoming.ask?.accept();
     if (route === "queued") {
       queue.push({
         record,
         ...formatted,
         triggerTurn: incoming.triggerTurn,
-        bytes: measureText(),
+        bytes: queueBytes,
+        textBytes: measureText(),
         bodyBytes: incoming.triggerTurn ? measureBody() : 0,
         acceptedAt: clock.elapsed(),
       });
-      queuedBytes += measureText();
+      queuedBytes += queueBytes;
       // A closed gate plans the next try when it opens.
       if (gateOpen()) scheduleFlush(QUEUE_RETRY_MS);
       return "queued";
@@ -766,26 +776,39 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       const { ask } = body;
       // E6: an ask is accepted only after its reply route is retained.
       if (ask !== undefined && !(await retain(ask.replyTo))) return result("no-reply-route");
-      const formatted = formatDelivery(body);
-      // A second ask with a pending ask id is a message: the first keeps its route and sender.
-      const newAsk = !pending.list(target).some((held) => held.askId === body.messageId);
+      if (ask === undefined) {
+        const formatted = formatDelivery(body);
+        return result(
+          await accept(target, {
+            body,
+            formatted: {
+              content: formatted.content,
+              details: talkDetails(body.kind ?? "message", body, formatted.body, undefined),
+            },
+            triggerTurn: !body.noWake,
+            ask: undefined,
+          }),
+        );
+      }
+      // An ask with the key of a pending ask gets a new key, which its reply hint shows.
+      const key = pending.list(target).some((held) => held.askId === body.messageId)
+        ? newId()
+        : body.messageId;
+      const formatted = formatDelivery(key === body.messageId ? body : { ...body, messageId: key });
       return result(
         await accept(target, {
           body,
           formatted: {
             content: formatted.content,
-            details:
-              ask === undefined
-                ? talkDetails(body.kind ?? "message", body, formatted.body, undefined)
-                : talkDetails("ask", body, formatted.body, body.messageId),
+            details: talkDetails("ask", body, formatted.body, key),
           },
           triggerTurn: !body.noWake,
-          onAccept:
-            ask === undefined || !newAsk
-              ? undefined
-              : () => {
-                  pending.add({ ...body, ask }, target);
-                },
+          ask: {
+            key,
+            accept: () => {
+              pending.add({ ...body, ask }, target, key);
+            },
+          },
         }),
       );
     },
@@ -806,7 +829,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
             details: talkDetails("reply", body, formatted.body, body.askId),
           },
           triggerTurn: !body.noWake,
-          onAccept: undefined,
+          ask: undefined,
         }),
       );
     },

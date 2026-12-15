@@ -44,7 +44,12 @@ import {
 } from "../../../talk/tool/asks";
 import { ANSWER_WAIT_MS, HOLD_MS, QUEUE_RETRY_MS } from "../../../talk/tool/delivery";
 import type { SendOptions, SessionMode, TalkMessage } from "../../../talk/tool/host";
-import { MAX_MESSAGE_BYTES } from "../../../talk/tool/protocol";
+import {
+  DELIVER_KIND,
+  MAX_MESSAGE_BYTES,
+  REPLY_KIND,
+  encodeDeliverBody,
+} from "../../../talk/tool/protocol";
 import type { ProbeResult } from "../../../talk/tool/targets";
 import type { ListAnswer, ListedPeer, RequestAnswer } from "../../../talk/tool/tool";
 import {
@@ -2063,6 +2068,55 @@ describe("talk tool (E10)", () => {
 });
 
 describe("pending asks and reply addresses (E6)", () => {
+  it("replies to each of two shown asks with one message id by its own key, to its own asker, with the message id of the ask", async () => {
+    const bind = factory();
+    const target = await start(bind, "s-target");
+    await start(bind, "s-first");
+    await start(bind, "s-second");
+    const entry = network.only("s-target");
+    const handler = entry.hooks?.handlers.find(([kind]) => kind === DELIVER_KIND)?.[1];
+    if (handler === undefined) throw new Error("no deliver handler");
+    const registration = { instanceId: entry.instanceId, sessionId: entry.sessionId };
+    const messageId = "00000000000000aa";
+    const askFrom = async (sessionId: string): Promise<void> => {
+      const asker = network.only(sessionId);
+      const json = await Effect.runPromise(
+        encodeDeliverBody({
+          messageId,
+          from: { name: sessionId, cwd: "/work", sessionId },
+          text: `ask of ${sessionId}`,
+          attachments: [],
+          sentAt: Date.now(),
+          noWake: false,
+          ask: {
+            origin: "main",
+            replyTo: { instanceId: asker.instanceId, sessionId: asker.sessionId },
+          },
+        }),
+      );
+      await Effect.runPromise(handler(json, { registration, kind: DELIVER_KIND }));
+      await settle();
+    };
+    await askFrom("s-first");
+    await askFrom("s-second");
+    const keys = target.sent.map((sent) => sent.message.details.askId ?? "");
+    expect(keys[0]).toBe(messageId);
+    expect(keys[1]).not.toBe(messageId);
+    expect(target.talkTexts()[1]).toContain(`replyTo "${keys[1]}"`);
+    for (const [index, sessionId] of ["s-first", "s-second"].entries()) {
+      const reply = await target.tool({
+        action: "reply",
+        replyTo: keys[index],
+        message: `to ${sessionId}`,
+      });
+      expect(reply.ok).toBe(true);
+      const sent = network.bodies.filter((body) => body.kind === REPLY_KIND).at(-1);
+      expect(sent?.target.instanceId).toBe(network.only(sessionId).instanceId);
+      expect(sent?.body).toMatchObject({ askId: messageId, text: `to ${sessionId}` });
+    }
+    expect((await target.tool({ action: "pending" })).text).toContain("No ask waits");
+  });
+
   it("ends a confirmed ask with its registration, so a new session id neither shows nor answers it (C1)", async () => {
     const bind = factory();
     const asker = await start(bind, "s-asker");

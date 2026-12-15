@@ -140,10 +140,13 @@ The receiving session shows each message as a custom message with versioned
   also gives the held time, in the form `less than 1 s`, `<n> s`, `<n> min`,
   or `<h> h <m> min`:
   `Sent <time>. talk held this message for <duration> before it gave it to this session.`
-  `talk` formats a queued message when it sends it, with the time that it
-  held the message. The details carry that time as `heldMs` and, for an
-  aside, the `handoffId` of the handoff. The reply that ends a waiting ask
-  shows the `Sent` line too.
+  `talk` adds the held time to the text of a queued message when it sends
+  it. The details carry that time as `heldMs` and, for an aside, the
+  `handoffId` of the handoff. The reply that ends a waiting ask shows the
+  `Sent` line too.
+- The details hold the sender name, the folder, and each attachment name in
+  the one-line form that the text shows, and the session id of the sender
+  as it came.
 
 Attachments are unverified data that the sender supplies. `talk` never reads
 a file at either end, and a `file` block gives no instruction to open the
@@ -273,7 +276,8 @@ A session is busy while a turn runs or while omp holds messages that wait.
 - The queue of a registration has a count cap and a byte cap
   (`cli/talk/tool/delivery.ts`). So a peer cannot make the receiving process
   hold unbounded text while the session cannot take messages. A full queue
-  answers `busy`. A queued message counts the UTF-8 bytes of its text.
+  answers `busy`. A queued message counts the UTF-8 bytes of its text and of
+  the session id of its sender.
 
 Each aside takes a reservation of one message and its bytes: the larger of
 the UTF-8 bytes of the text that goes to omp, with its held time, and the
@@ -340,6 +344,14 @@ address exists, the ask fails at once and sends nothing. So a reply never
 goes to an unrelated session of the process. A session has at most one
 waiting ask. An ask needs a turn of the target for its reply, so it takes no
 `noWake: true`.
+
+The receiver keeps each accepted ask as pending under a reply key, which the
+reply hint of its text and `details.askId` show. The key is the message id
+of the ask, unless that id is already the key of a pending ask of the
+registration: then the receiver makes a new random key. A reply to a key
+goes to the reply address of that ask and carries the message id of that
+ask, so the asker matches it. The cancel, the end, the reply, and the
+timeout of one ask end only its own pending ask.
 
 The pending asks of a registration end with it. So the waiter probes its
 target every `ASK_PROBE_INTERVAL_MS`, and a probe that proves the end

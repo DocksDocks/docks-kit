@@ -4,16 +4,17 @@
 
 ### Changed
 
-- `talk`: a message that asks for a turn and goes to a busy session that stays open no longer waits until the turn
-  ends. talk hands it to omp when its queue rules allow it, else it waits in the queue (`Queued:`), and omp usually
-  gives it to the session at a step boundary of its running turn, normally the next one. It ends a running `wait` of
-  that session and interrupts no other tool call. A session that runs one task and exits still answers `Busy`, and a
-  `noWake` message to a busy session still waits until the session is idle. Each message has the line `Sent <time>.`
-  with its send time in UTC and, when talk held the message, the held time. The message card shows the date and the
-  time of the send, and the held time. `talk status` lists each queued message with its sender, its send time, and
-  its held time, and counts the handoffs to omp that the session does not show yet. `Queued:` and `Busy:` name their
-  causes, and `Submitted:` says that it confirms the handoff to omp, not the delivery: omp can fold the message into
-  the context or drop it when the session changes (#571).
+- `talk`: a message that asks for a turn no longer waits for the end of the turn only because its target, a session
+  that stays open, is busy; it can still wait in the queue of talk (`Queued:`). talk hands it to omp when its queue
+  rules allow it, and omp usually gives it to the session at a step boundary of its running turn, normally the next
+  one. It ends a running `wait` of that session and interrupts no other tool call. A busy session that runs one task
+  and exits still answers `Busy`, and an idle one takes the message. A `noWake` message to a busy session still waits
+  until the session is idle. Each message has the line `Sent <time>.` with its send time in UTC and, when talk held
+  the message, the held time. The message card shows the date and the time of the send, and the held time.
+  `talk status` lists each queued message with its sender, its send time, and its held time, and counts the handoffs
+  to omp that the session does not show yet. `Queued:` and `Busy:` name their causes, and `Submitted:` says that it
+  confirms the handoff to omp, not the delivery: omp can fold the message into the context or drop it when the
+  session changes (#571).
 
 ## 2026-12-14 - docks-kit 0.40.0: Fixes of the repository audit: atomic sync writes, a stricter plan helper, and skill references that omp can open
 

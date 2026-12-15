@@ -992,7 +992,7 @@ const runReply = Effect.fnUntraced(function* (context: ToolContext, params: Talk
     sentAt: context.clock.now(),
     noWake: params.noWake ?? false,
     replier: ask.receivedBy,
-    askId: ask.askId,
+    askId: ask.messageId,
     origin: ask.route.origin,
   });
   const { outcome } = yield* dispatched(

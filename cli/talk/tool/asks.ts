@@ -389,6 +389,7 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
 /** One unanswered inbound ask, as `pending` and `reply` read it. */
 export interface PendingAsk {
   readonly askId: string;
+  readonly messageId: string;
   readonly from: Sender;
   /** The origin flag and the reply address of the ask. */
   readonly route: AskRoute;
@@ -415,8 +416,12 @@ type PendingSelection =
  * the registration that the caller names, and none for an undefined one.
  */
 export interface PendingAsks {
-  /** Keeps an accepted ask until its reply, the ask timeout, or `clear`. */
-  readonly add: (body: DeliverBody & { readonly ask: AskRoute }, receivedBy: Target) => void;
+  /** Keeps an ask under its shown key until reply, timeout, or `clear`. */
+  readonly add: (
+    body: DeliverBody & { readonly ask: AskRoute },
+    receivedBy: Target,
+    askId?: string,
+  ) => void;
   readonly remove: (askId: string) => void;
   /** Ends every pending ask: their registration ended. */
   readonly clear: () => void;
@@ -430,6 +435,7 @@ export interface PendingAsks {
 
 interface StoredAsk {
   readonly askId: string;
+  readonly messageId: string;
   readonly from: Sender;
   readonly route: AskRoute;
   readonly receivedBy: Target;
@@ -486,11 +492,12 @@ export const makePendingAsks = (clock: TalkClock, timeoutMs = ASK_TIMEOUT_MS): P
   };
 
   return {
-    add: (body, receivedBy) => {
+    add: (body, receivedBy, askId = body.messageId) => {
       const now = clock.elapsed();
-      asks.delete(body.messageId);
-      asks.set(body.messageId, {
-        askId: body.messageId,
+      asks.delete(askId);
+      asks.set(askId, {
+        askId,
+        messageId: body.messageId,
         from: body.from,
         route: body.ask,
         receivedBy,

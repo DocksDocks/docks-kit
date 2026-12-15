@@ -5,7 +5,7 @@ import { Effect, Predicate, type Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeAskStore } from "../../../talk/tool/asks";
-import type { Attachment } from "../../../talk/tool/attachments";
+import { type Attachment, oneLine } from "../../../talk/tool/attachments";
 import {
   ANSWER_WAIT_MS,
   HOLD_MS,
@@ -20,7 +20,7 @@ import {
   makeDelivery,
   talkRequestHandlers,
 } from "../../../talk/tool/delivery";
-import { formatDelivery, formatReply } from "../../../talk/tool/format";
+import { formatDelivery, formatReply, replyHint } from "../../../talk/tool/format";
 import {
   type SendOptions,
   type SessionMode,
@@ -1016,7 +1016,9 @@ describe("results, queue, and busy rules (E5)", () => {
     expect(tooLarge._tag).toBe("TalkMessageTooLarge");
     const nearLargest = (): DeliverBody =>
       sendBody({ noWake: true, text: "x".repeat(MAX_MESSAGE_BYTES - overhead - 64) });
-    const contentBytes = Buffer.byteLength(formatDelivery(nearLargest()).content, "utf8");
+    const sessionIdBytes = Buffer.byteLength(SENDER, "utf8");
+    const contentBytes =
+      Buffer.byteLength(formatDelivery(nearLargest()).content, "utf8") + sessionIdBytes;
     const fit = Math.floor(MAX_QUEUED_BYTES / contentBytes);
     // The byte limit, not the count limit, refuses the next one.
     expect(fit).toBeLessThan(MAX_QUEUED_MESSAGES);
@@ -1032,9 +1034,9 @@ describe("results, queue, and busy rules (E5)", () => {
     expect(cancelOf(delivery, refused.messageId)).toBe("not-found");
     // A small message still fits in the rest.
     const small = sendBody({ noWake: true });
-    expect(Buffer.byteLength(formatDelivery(small).content, "utf8")).toBeLessThanOrEqual(
-      MAX_QUEUED_BYTES - fit * contentBytes,
-    );
+    expect(
+      Buffer.byteLength(formatDelivery(small).content, "utf8") + sessionIdBytes,
+    ).toBeLessThanOrEqual(MAX_QUEUED_BYTES - fit * contentBytes);
     expect((await delivery.deliver(REG_A, small)).outcome).toBe("queued");
     // A cancelled message frees its bytes.
     expect(cancelOf(delivery, queued[0]?.messageId ?? "")).toBe("cancelled");
@@ -1815,7 +1817,9 @@ describe("delivery to a working session (#571)", () => {
       expect((await delivery.deliver(REG_A, body)).outcome).toBe("queued");
     const readsAtAcceptance = reads;
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(delivery.queued.map((row) => row.sender)).toEqual(bodies.map((body) => body.from.name));
+    expect(delivery.queued.map((row) => row.sender)).toEqual(
+      bodies.map((body) => oneLine(body.from.name)),
+    );
     fake.idle = true;
     await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 2);
     expect(fake.sentIds()).toEqual(bodies.map((body) => body.messageId));
@@ -1828,22 +1832,124 @@ describe("delivery to a working session (#571)", () => {
       expect(message?.details.body).toEqual(formatDelivery(body, heldMs).body);
     }
   });
+
+  const nearWireLimit = (
+    make: (fill: string) => DeliverBody,
+    unit: string,
+    unitBytes: number,
+  ): DeliverBody => {
+    const base = Buffer.byteLength(JSON.stringify(make("")), "utf8");
+    return make(unit.repeat(Math.floor((MAX_MESSAGE_BYTES - base) / unitBytes)));
+  };
+
+  const longSessionId = (): DeliverBody =>
+    nearWireLimit(
+      (fill) => sendBody({ noWake: true, from: { ...FROM, sessionId: `s${fill}` } }),
+      "s",
+      1,
+    );
+
+  const countedBytes = (body: DeliverBody): number =>
+    Buffer.byteLength(formatDelivery(body).content, "utf8") +
+    Buffer.byteLength(body.from.sessionId, "utf8");
+
+  it("counts the session id of the sender with the text, so a busy session queues no more than 4 MiB of both", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    const first = longSessionId();
+    expect(messageBytes(await Effect.runPromise(encodeDeliverBody(first)))).toBeLessThanOrEqual(
+      MAX_MESSAGE_BYTES,
+    );
+    const fit = Math.floor(MAX_QUEUED_BYTES / countedBytes(first));
+    expect(fit).toBeLessThan(MAX_QUEUED_MESSAGES);
+    expect((await delivery.deliver(REG_A, first)).outcome).toBe("queued");
+    for (let count = 1; count < fit; count += 1)
+      expect((await delivery.deliver(REG_A, longSessionId())).outcome).toBe("queued");
+    expect((await delivery.deliver(REG_A, longSessionId())).outcome).toBe("busy");
+    expect(delivery.queued).toHaveLength(fit);
+  });
+
+  /** The held time, and the keys, ids, and numbers of the details. */
+  const KEPT_MARGIN_BYTES = 1_024;
+
+  it("keeps for each queued message at most twice its counted bytes, also for long names, folders, attachment names, and session ids", async () => {
+    const CONTROL = "\u0001";
+    const CONTROL_JSON_BYTES = 6;
+    const fixtures: ReadonlyArray<readonly [string, () => DeliverBody]> = [
+      [
+        "a sender name",
+        () =>
+          nearWireLimit(
+            (fill) => sendBody({ noWake: true, from: { ...FROM, name: `a${fill}` } }),
+            CONTROL,
+            CONTROL_JSON_BYTES,
+          ),
+      ],
+      [
+        "a folder",
+        () =>
+          nearWireLimit(
+            (fill) => sendBody({ noWake: true, from: { ...FROM, cwd: fill } }),
+            CONTROL,
+            CONTROL_JSON_BYTES,
+          ),
+      ],
+      [
+        "an attachment name",
+        () =>
+          nearWireLimit(
+            (fill) =>
+              sendBody({
+                noWake: true,
+                attachments: [{ type: "context", name: `n${fill}`, content: "c" }],
+              }),
+            CONTROL,
+            CONTROL_JSON_BYTES,
+          ),
+      ],
+      ["a session id", longSessionId],
+    ];
+    for (const [name, make] of fixtures) {
+      const { fake, delivery } = setup();
+      fake.idle = false;
+      const bodies: Array<DeliverBody> = [];
+      for (let count = 0; count < MAX_QUEUED_MESSAGES; count += 1) {
+        const body = make();
+        expect(messageBytes(await Effect.runPromise(encodeDeliverBody(body)))).toBeLessThanOrEqual(
+          MAX_MESSAGE_BYTES,
+        );
+        if ((await delivery.deliver(REG_A, body)).outcome !== "queued") break;
+        bodies.push(body);
+      }
+      expect(bodies.length, name).toBeGreaterThan(0);
+      fake.idle = true;
+      await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 2);
+      expect(fake.sentIds(), name).toEqual(bodies.map((body) => body.messageId));
+      let total = 0;
+      for (const [index, body] of bodies.entries()) {
+        const message = fake.sent[index]?.message;
+        const kept =
+          Buffer.byteLength(message?.content ?? "", "utf8") +
+          Buffer.byteLength(JSON.stringify(message?.details), "utf8");
+        expect(kept, name).toBeLessThanOrEqual(2 * countedBytes(body) + KEPT_MARGIN_BYTES);
+        total += kept;
+      }
+      expect(total, name).toBeLessThan(2 * MAX_QUEUED_BYTES);
+    }
+  });
 });
 
 describe("asks with one id (#571)", () => {
   const OTHER_ASKER: Target = { instanceId: "00000000000000c2", sessionId: "session-other" };
   const OTHER_SENDER = { name: "mallory", cwd: "/work/mallory", sessionId: "session-mallory" };
 
-  const expectFirstAsk = (delivery: TalkDelivery, first: DeliverBody, ageMs: number): void => {
-    const asks = delivery.pending.list(REG_A);
-    expect(asks.map((ask) => [ask.askId, ask.route.replyTo, ask.from])).toEqual([
-      [first.messageId, ASKER, first.from],
-    ]);
-    expect(asks[0]?.ageMs).toBeGreaterThanOrEqual(ageMs);
-  };
+  const pendingRows = (delivery: TalkDelivery) =>
+    delivery.pending
+      .list(REG_A)
+      .map((ask) => [ask.askId, ask.messageId, ask.route.replyTo, ask.from]);
 
-  it("keeps the route, the sender, and the age of a pending ask when an idle receiver accepts a second ask with its id", async () => {
-    const { delivery } = setup();
+  it("gives a second ask with the id of a pending ask its own reply key in its text and its details, and keeps both pending asks", async () => {
+    const { fake, delivery } = setup();
     const first = askBody();
     expect((await delivery.deliver(REG_A, first)).outcome).toBe("delivered");
     await vi.advanceTimersByTimeAsync(5_000);
@@ -1853,14 +1959,23 @@ describe("asks with one id (#571)", () => {
       ask: { origin: "main", replyTo: OTHER_ASKER },
     });
     expect((await delivery.deliver(REG_A, second)).outcome).toBe("delivered");
-    expectFirstAsk(delivery, first, 5_000);
+    expect(fake.sent[0]?.message.details.askId).toBe(first.messageId);
+    const key = fake.sent[1]?.message.details.askId ?? "";
+    expect(key).toMatch(/^[0-9a-f]{16}$/u);
+    expect(key).not.toBe(first.messageId);
+    expect(fake.sent[1]?.message.details.messageId).toBe(first.messageId);
+    expect(fake.sent[1]?.message.content).toContain(replyHint(key));
+    expect(pendingRows(delivery)).toEqual([
+      [first.messageId, first.messageId, ASKER, first.from],
+      [key, first.messageId, OTHER_ASKER, OTHER_SENDER],
+    ]);
+    expect(delivery.pending.list(REG_A)[0]?.ageMs).toBeGreaterThanOrEqual(5_000);
   });
 
-  it("keeps a pending ask when a second ask with its id joins the queue and its sender cancels it", async () => {
+  it("removes only the pending ask of a queued second ask with the id of a pending ask when its sender cancels it", async () => {
     const { delivery } = setup();
     const first = askBody();
     expect((await delivery.deliver(REG_A, first)).outcome).toBe("delivered");
-    await vi.advanceTimersByTimeAsync(5_000);
     await delivery.beforeTransition({ kind: "tree" });
     const second = askBody({
       messageId: first.messageId,
@@ -1868,13 +1983,14 @@ describe("asks with one id (#571)", () => {
       ask: { origin: "main", replyTo: OTHER_ASKER },
     });
     expect((await delivery.deliver(REG_A, second)).outcome).toBe("queued");
+    expect(pendingRows(delivery)).toHaveLength(2);
     expect(
       delivery.cancel(REG_A, {
         messageId: first.messageId,
         senderSessionId: OTHER_SENDER.sessionId,
       }).outcome,
     ).toBe("cancelled");
-    expectFirstAsk(delivery, first, 5_000);
+    expect(pendingRows(delivery)).toEqual([[first.messageId, first.messageId, ASKER, first.from]]);
   });
 });
 
