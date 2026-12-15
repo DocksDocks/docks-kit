@@ -19,6 +19,7 @@ import { type AgentRef, type AskStore, type LiveRegistration, makeAskStore } fro
 import { type TalkDelivery, makeDelivery, talkRequestHandlers } from "./tool/delivery";
 import {
   type SendOptions,
+  STAYS_OPEN,
   type SessionMode,
   TALK_MESSAGE_TYPE,
   type TalkClock,
@@ -916,6 +917,9 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
       name: currentName(sessionId),
       cwd: context.cwd(),
       registration: delivery.registration,
+      get staysOpen() {
+        return STAYS_OPEN[context.mode()];
+      },
       pending: delivery.pending,
       get queued() {
         return delivery.queued;
@@ -1168,8 +1172,8 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
     label: TALK_TOOL_LABEL,
     description: TALK_TOOL_DESCRIPTION,
     parameters: talkParameters(api.Type),
-    // An ask waits up to 10 minutes. omp mounts a tool without a load mode
-    // under Bash, whose background deadline can end that wait.
+    // A waiting ask lasts up to 10 minutes. omp mounts a tool with no load mode
+    // under Bash, whose background deadline can end it.
     loadMode: "essential",
     execute: async (
       _toolCallId: unknown,

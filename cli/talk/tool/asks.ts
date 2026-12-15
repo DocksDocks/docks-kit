@@ -61,6 +61,7 @@ type WaitResult =
 /** One ask of the `ask` action. */
 interface AskRequest {
   readonly agent: AgentRef;
+  readonly wait: boolean;
   /** The message id of the ask. */
   readonly askId: string;
   /** The registration that the ask goes to; only its reply completes the waiter. */
@@ -85,6 +86,7 @@ export type AskOutcome =
   | { readonly _tag: "WaiterBusy" }
   /** The receiver did not accept the ask: `busy`, `not-live`, or `no-reply-route`. */
   | { readonly _tag: "Refused"; readonly result: DeliverResult }
+  | { readonly _tag: "Asked"; readonly result: DeliverResult }
   | {
       readonly _tag: "Replied";
       readonly result: DeliverResult | undefined;
@@ -147,8 +149,8 @@ export interface AskStore {
    */
   readonly replyAddress: (agent: AgentRef) => AskRoute | undefined;
   /**
-   * Sends an ask and waits for its reply, its timeout, or the abort of its
-   * signal. A reply or an abort ends the wait also before the receiver's
+   * Sends an ask; with `wait`, waits for its reply, its timeout, or the
+   * abort of its signal. A reply or an abort ends the wait also before the
    * acknowledgement; a refusal or a failed request ends it only while no
    * reply came.
    */
@@ -288,11 +290,44 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
     return waiter;
   };
 
+  const askWithoutWait = async (request: AskRequest, route: AskRoute): Promise<AskOutcome> => {
+    const body: { write: "unwritten" | "written" | "refused" } = { write: "unwritten" };
+    const abortedFirst = Promise.withResolvers<{ readonly _tag: "AbortedBeforeSend" }>();
+    const onAbort = (): void => {
+      if (body.write !== "unwritten") return;
+      body.write = "refused";
+      abortedFirst.resolve({ _tag: "AbortedBeforeSend" });
+    };
+    const mayWriteBody = (): boolean => {
+      if (body.write === "unwritten")
+        body.write = request.signal?.aborted === true ? "refused" : "written";
+      return body.write === "written";
+    };
+    request.signal?.addEventListener("abort", onAbort, { once: true });
+    const acknowledged: Promise<Acknowledgement> = request.deliver(route, mayWriteBody).then(
+      (result) => ({ _tag: "Acknowledged", result }),
+      (error: unknown) => ({ _tag: "RequestFailed", error }),
+    );
+    try {
+      const first = await Promise.race([acknowledged, abortedFirst.promise]);
+      if (first._tag === "AbortedBeforeSend" || body.write === "refused")
+        return { _tag: "AbortedBeforeSend" };
+      if (first._tag === "RequestFailed") throw first.error;
+      const { result } = first;
+      return acceptsDelivery(result.outcome)
+        ? { _tag: "Asked", result }
+        : { _tag: "Refused", result };
+    } finally {
+      request.signal?.removeEventListener("abort", onAbort);
+    }
+  };
+
   const ask = async (request: AskRequest): Promise<AskOutcome> => {
     const route = replyAddress(request.agent);
     if (route === undefined) return { _tag: "NoReplyAddress" };
-    if (waitingAgents.has(request.agent.id)) return { _tag: "WaiterBusy" };
+    if (request.wait && waitingAgents.has(request.agent.id)) return { _tag: "WaiterBusy" };
     if (request.signal?.aborted === true) return { _tag: "AbortedBeforeSend" };
+    if (!request.wait) return askWithoutWait(request, route);
     const waiter = begin(request);
     let sent = false;
     const mayWriteBody = (): boolean => {

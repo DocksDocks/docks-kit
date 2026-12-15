@@ -4089,6 +4089,11 @@ const BUILTIN_TOOL = "read";
 /** A prompt with one of these markers makes the fake model of the RPC peer call `talk` once. */
 const PEER_LIST_MARKER = "SMOKE-LIST";
 const PEER_CARD_MARKER = "SMOKE-CARD";
+const PEER_ASK_MARKER = "SMOKE-ASK";
+const UI_ASK_TEXT = "talk-ui smoke: an ask for the TUI session";
+const UI_REPLY_MARKER = "SMOKE-UI-REPLY";
+const UI_REPLY_TEXT = "talk-ui smoke: the reply of the TUI session";
+const ACCEPTED_REPLY = /^(?:Delivered|Queued|Submitted): /;
 
 /** The checks of the talk-ui mode on omp 19.2.0 or later, in output order. */
 const UI_CHECKS = [
@@ -4101,6 +4106,7 @@ const UI_CHECKS = [
   "ui-handover",
   "ui-tool-handover",
   "ui-tool-handover-cancel",
+  "ui-ask-later",
   "extensions-loaded",
   "sessions",
   "isolated",
@@ -4433,37 +4439,36 @@ class PeerCalls {
   }
 }
 
-/** One tool-started handover of the TUI omp that the driver waits for (#260 H7). */
-interface HandoverCall extends MarkedCall {
-  /** The reply of the fake model to the side turn of this handover. */
-  readonly draft: string;
+/** One `talk` call of the TUI omp that the driver waits for (#260 H7). */
+interface TerminalCall extends MarkedCall {
+  /** The reply of the fake model to the side turn of a handover call; undefined for another call. */
+  readonly draft: string | undefined;
 }
 
 /**
- * The fake model of the TUI omp. A handover side turn gets the draft: the draft of the expected tool-started
- * handover once its call went out, else the draft of `/talk handover`. The turn of a prompt with the marker of
- * the expected handover calls `talk` with `action: "handover"`, and the driver gets its tool result. Every
- * other turn answers "ok".
+ * The fake model of the TUI omp. A handover side turn gets the draft of the expected tool-started handover
+ * once its call went out, else the draft of `/talk handover`. The turn of a prompt with the marker of the
+ * expected call calls `talk`, and the driver gets its tool result. Every other turn answers "ok".
  */
 class TerminalModel {
-  #pending: HandoverCall | null = null;
+  #pending: TerminalCall | null = null;
   #count = 0;
 
   /**
-   * Makes the turn of the next prompt with `marker` call `talk` with `toolArgs`, and the side turn of that
-   * handover get `draft`; gives the tool result that the request after the flow carries.
+   * Makes the turn of the next prompt with `marker` call `talk` with `toolArgs`, and the side turn of a
+   * handover get `draft`; gives the tool result that the request after the call carries.
    */
   expect(
     marker: string,
     toolArgs: Readonly<Record<string, string>>,
-    draft: string,
+    draft: string | undefined,
   ): Promise<string> {
     this.#count += 1;
     const id = `tui-${this.#count}`;
     const result = Promise.withResolvers<string>();
     const call = { id, name: TALK_TOOL, arguments: toolArgs };
     this.#pending = { phase: { kind: "prompt", marker, call }, draft, result };
-    return withTimeout(result.promise, STEP_TIMEOUT_MS, `the handover call ${id} of the TUI omp`);
+    return withTimeout(result.promise, STEP_TIMEOUT_MS, `the talk call ${id} of the TUI omp`);
   }
 
   respond(request: JsonObject): Answer {
@@ -4472,7 +4477,7 @@ class TerminalModel {
     // The side turn copies the session with the pending call and a synthetic result of it (#260 F7), so the
     // template decides before the result does.
     if (prompt?.includes(HANDOVER_PROMPT_TEXT) === true)
-      return pending?.phase.kind === "result" ? pending.draft : HANDOVER_DRAFT;
+      return pending?.phase.kind === "result" ? (pending.draft ?? HANDOVER_DRAFT) : HANDOVER_DRAFT;
     if (pending === null) return [];
     if (pending.phase.kind === "prompt") return issueMarkedCall(pending, prompt);
     const result = toolResultText(request, pending.phase.id);
@@ -5017,6 +5022,42 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
       for (const line of draft.split("\n"))
         if (mentionsMessage(later.entries, undefined, line))
           failStep(`the peer session holds the draft line ${JSON.stringify(line)}`);
+    pass();
+
+    step = "ui-ask-later";
+    const beforeAsk = screen.mark();
+    const asked = await peerCall(PEER_ASK_MARKER, {
+      action: "ask",
+      instance: uiInstance,
+      message: UI_ASK_TEXT,
+    });
+    if (!asked.startsWith("Asked:"))
+      failStep(`the ask of the peer did not return with Asked: ${short(asked)}`);
+    const askId = resultIds(asked).messageId;
+    await screen.waitFor(/\bok\b/, beforeAsk, "answer of the TUI turn of the ask");
+    const replied = terminalModel.expect(
+      UI_REPLY_MARKER,
+      { action: "reply", message: UI_REPLY_TEXT },
+      undefined,
+    );
+    replied.catch(() => undefined);
+    const replyPrompt = `${UI_REPLY_MARKER}: answer the ask of the peer.`;
+    const typedReply = screen.mark();
+    screen.write(replyPrompt);
+    await screen.waitFor(replyPrompt, typedReply, "typed reply prompt");
+    screen.write(ENTER_KEY);
+    const replyResult = await replied;
+    if (!ACCEPTED_REPLY.test(replyResult))
+      failStep(`the receiver did not accept the reply of the TUI omp: ${short(replyResult)}`);
+    await peerTalkEntry(`talk entry of kind reply to ask ${askId}`, (entry) => {
+      const details = entry["details"];
+      return (
+        isObject(details) &&
+        details["kind"] === "reply" &&
+        details["askId"] === askId &&
+        text(entry["content"])?.includes(UI_REPLY_TEXT) === true
+      );
+    });
     pass();
   };
 

@@ -46,6 +46,7 @@ import { ANSWER_WAIT_MS, HOLD_MS, QUEUE_RETRY_MS } from "../../../talk/tool/deli
 import type { SendOptions, SessionMode, TalkMessage } from "../../../talk/tool/host";
 import {
   DELIVER_KIND,
+  type DeliverResult,
   MAX_MESSAGE_BYTES,
   REPLY_KIND,
   encodeDeliverBody,
@@ -851,6 +852,14 @@ const namesCancelBeforeResend = (text: string): boolean =>
     "u",
   ).test(text);
 
+const peekCall = (call: Promise<ToolCall>): { value: ToolCall | undefined } => {
+  const state: { value: ToolCall | undefined } = { value: undefined };
+  void call.then((value) => {
+    state.value = value;
+  });
+  return state;
+};
+
 beforeEach(() => {
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
@@ -1097,7 +1106,12 @@ describe("runtime (E12)", () => {
     expect(Reflect.get(globalThis, TALK_SINGLETON_KEY)).toBe(singleton);
     const target = network.only("s-replier");
 
-    const asking = asker.tool({ action: "ask", instance: target.instanceId, message: "ping?" });
+    const asking = asker.tool({
+      action: "ask",
+      instance: target.instanceId,
+      message: "ping?",
+      wait: true,
+    });
     await settle();
     expect(replier.talkTexts().join("\n")).toContain("ping?");
     const reply = await replier.tool({ action: "reply", message: "pong" });
@@ -1608,7 +1622,10 @@ describe("talk tool (E10)", () => {
       const gate = Promise.withResolvers<void>();
       network.handshakeGate = gate.promise;
       const abort = new AbortController();
-      const asking = asker.tool({ action: "ask", to: "s-target", message: "late" }, abort.signal);
+      const asking = asker.tool(
+        { action: "ask", to: "s-target", message: "late", wait: true },
+        abort.signal,
+      );
       await settle();
       if (end === "abort") abort.abort();
       else await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS);
@@ -1623,6 +1640,27 @@ describe("talk tool (E10)", () => {
     },
   );
 
+  it("writes no body and says that nothing was sent when the signal of an ask without wait aborts during its handshake", async () => {
+    const bind = factory();
+    const target = await start(bind, "s-target");
+    const asker = await start(bind, "s-asker");
+    const gate = Promise.withResolvers<void>();
+    network.handshakeGate = gate.promise;
+    const abort = new AbortController();
+    const asking = asker.tool({ action: "ask", to: "s-target", message: "late" }, abort.signal);
+    await settle();
+    abort.abort();
+    gate.resolve();
+    const call = await asking;
+    await settle();
+    expect(network.bodies).toEqual([]);
+    expect((await target.tool({ action: "pending" })).text).toContain("No ask waits");
+    expect(call).toEqual({
+      ok: false,
+      text: "talk: the ask was aborted before it went out. Nothing was sent.",
+    });
+  });
+
   it.each(["abort", "timeout"] as const)(
     "names cancel before a resend when an ask ends by %s after its body write started",
     async (end) => {
@@ -1632,7 +1670,10 @@ describe("talk tool (E10)", () => {
       const gate = Promise.withResolvers<void>();
       network.writeGate = gate.promise;
       const abort = new AbortController();
-      const asking = asker.tool({ action: "ask", to: "s-target", message: "held" }, abort.signal);
+      const asking = asker.tool(
+        { action: "ask", to: "s-target", message: "held", wait: true },
+        abort.signal,
+      );
       await until(() => network.pendingWrites === 1);
       if (end === "abort") abort.abort();
       else await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS);
@@ -1641,10 +1682,11 @@ describe("talk tool (E10)", () => {
       await settle();
       expect(network.bodies).toHaveLength(1);
       expect(namesCancelBeforeResend(call.text)).toBe(true);
+      expect(call.text.includes("The target can have accepted the ask")).toBe(end === "abort");
     },
   );
 
-  it("names cancel before a resend when an accepted ask times out or is aborted, and keeps the refusal text of a refused one", async () => {
+  it("names cancel before a resend when an accepted ask times out, keeps an aborted one valid, and keeps the refusal text of a refused one", async () => {
     const bind = factory();
     await start(bind, "s-queued", (fake) => {
       fake.idle = false;
@@ -1654,18 +1696,22 @@ describe("talk tool (E10)", () => {
       fake.mode = "print";
     });
     const asker = await start(bind, "s-asker");
-    const timedOut = asker.tool({ action: "ask", to: "s-queued", message: "waits" });
+    const timedOut = asker.tool({ action: "ask", to: "s-queued", message: "waits", wait: true });
     await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS);
     const timedOutCall = await timedOut;
     expect(timedOutCall.text).toContain("timed out");
     expect(namesCancelBeforeResend(timedOutCall.text)).toBe(true);
     const abort = new AbortController();
-    const aborted = asker.tool({ action: "ask", to: "s-queued", message: "waits" }, abort.signal);
+    const aborted = asker.tool(
+      { action: "ask", to: "s-queued", message: "waits", wait: true },
+      abort.signal,
+    );
     await settle();
     abort.abort();
     const abortedCall = await aborted;
     expect(abortedCall.text).toContain("aborted");
-    expect(namesCancelBeforeResend(abortedCall.text)).toBe(true);
+    expect(abortedCall.text).toContain("The ask stays valid");
+    expect(namesCancelBeforeResend(abortedCall.text)).toBe(false);
     const refused = await asker.tool({ action: "ask", to: "s-print", message: "now" });
     expect(refused.text).toContain("Nothing was delivered");
     expect(namesCancelBeforeResend(refused.text)).toBe(false);
@@ -1690,7 +1736,12 @@ describe("talk tool (E10)", () => {
       fake.name = "asker";
     });
     const replier = await start(bind, "s-replier");
-    const asking = asker.tool({ action: "ask", to: "s-replier", message: "what is 2+2?" });
+    const asking = asker.tool({
+      action: "ask",
+      to: "s-replier",
+      message: "what is 2+2?",
+      wait: true,
+    });
     await settle();
     const pending = await replier.tool({ action: "pending" });
     expect(pending.text).toContain("from `asker`");
@@ -1717,7 +1768,7 @@ describe("talk tool (E10)", () => {
     const replier = await start(bind, "s-replier", (fake) => {
       fake.name = "replier";
     });
-    const asking = asker.tool({ action: "ask", to: "s-replier", message: "when?" });
+    const asking = asker.tool({ action: "ask", to: "s-replier", message: "when?", wait: true });
     await settle();
     vi.setSystemTime(Date.UTC(2026, 11, 14, 9, 5, 7, 250));
     expect((await replier.tool({ action: "reply", message: "now" })).ok).toBe(true);
@@ -1730,12 +1781,9 @@ describe("talk tool (E10)", () => {
     );
   });
 
-  it("fails reply without a pending ask, and with two pending asks and no replyTo", async () => {
+  it("fails reply with two pending asks and no replyTo", async () => {
     const bind = factory();
     const replier = await start(bind, "s-replier");
-    const none = await replier.tool({ action: "reply", message: "x" });
-    expect(none.ok).toBe(false);
-    expect(none.text).toContain("no ask waits");
     const first = await start(bind, "s-a");
     const second = await start(bind, "s-b");
     void first.tool({ action: "ask", to: "s-replier", message: "one" });
@@ -1745,12 +1793,6 @@ describe("talk tool (E10)", () => {
     expect(ambiguous.ok).toBe(false);
     expect(ambiguous.text).toContain(`set replyTo to one ask id:\n${TRUST}\n- `);
     expect(ambiguous.text.split(TRUST)).toHaveLength(2);
-    const missing = await replier.tool({
-      action: "reply",
-      message: "x",
-      replyTo: "ffffffffffffffff",
-    });
-    expect(missing.text).toContain("no pending ask has the id `ffffffffffffffff`");
   });
 
   it("shows this session's registration, the live peer count, the queued count, and the pending asks in status", async () => {
@@ -2012,27 +2054,13 @@ describe("talk tool (E10)", () => {
     expect((await target.tool({ action: "pending" })).text).toContain("No ask waits");
   });
 
-  it("delivers a main reply that finds no waiter as a message, and drops a sub reply that finds none", async () => {
+  it("drops a sub reply that finds no waiter, so it never enters the main session", async () => {
     const bind = factory();
     const main = await start(bind, "s-main");
     const sub = await start(bind, "s-sub", (fake) => {
       fake.agent = { kind: "sub", id: "sub-1", parentId: "main" };
     });
     const replier = await start(factory(), "s-replier");
-
-    const mainAbort = new AbortController();
-    const mainAsk = main.tool(
-      { action: "ask", to: "s-replier", message: "main ask" },
-      mainAbort.signal,
-    );
-    await settle();
-    mainAbort.abort();
-    expect((await mainAsk).text).toContain("aborted");
-    const mainReply = await replier.tool({ action: "reply", message: "late main reply" });
-    expect(mainReply.ok).toBe(true);
-    await settle();
-    expect(main.talkTexts().join("\n")).toContain("late main reply");
-
     const subAbort = new AbortController();
     const subAsk = sub.tool(
       { action: "ask", to: "s-replier", message: "sub ask" },
@@ -2046,6 +2074,295 @@ describe("talk tool (E10)", () => {
     expect(subReply.text).toContain("Not found");
     await settle();
     expect(main.talkTexts().join("\n")).not.toContain("late sub reply");
+  });
+
+  it("returns from an ask when the target accepted it, with the text Asked and the ask id, in a session that stays open", async () => {
+    const bind = factory();
+    const target = await start(bind, "s-target");
+    for (const mode of ["tui", "rpc"] as const) {
+      const asker = await start(bind, `s-asker-${mode}`, (fake) => {
+        fake.mode = mode;
+      });
+      const call = peekCall(asker.tool({ action: "ask", to: "s-target", message: `from ${mode}` }));
+      await settle();
+      expect(call.value?.ok).toBe(true);
+      const text = call.value?.text ?? "";
+      const askId = idFrom(text, "Message id");
+      const instanceId = network.only("s-target").instanceId;
+      expect(text).toMatch(/^Asked: /u);
+      expect(text).toContain(`Reply to ask ${askId}.`);
+      expect(text).toContain("Delivered: the message is in the session.");
+      expect(idFrom(text, "Instance")).toBe(instanceId);
+      expect(call.value?.details).toEqual({
+        action: "ask",
+        messageId: askId,
+        instanceId,
+        outcome: "delivered",
+      });
+      expect(target.sent.at(-1)?.message.details.messageId).toBe(askId);
+      expect((await target.tool({ action: "pending" })).text).toContain(`from ${mode}`);
+    }
+  });
+
+  it("shows the reply to an ask that did not wait as a talk message with the ask id in the asking session", async () => {
+    const bind = factory();
+    const asker = await start(bind, "s-asker");
+    const replier = await start(bind, "s-replier");
+    const call = peekCall(asker.tool({ action: "ask", to: "s-replier", message: "status?" }));
+    await settle();
+    expect(call.value?.ok).toBe(true);
+    const askId = idFrom(call.value?.text ?? "", "Message id");
+    expect((await replier.tool({ action: "reply", message: "all green" })).ok).toBe(true);
+    await settle();
+    expect(asker.sent).toHaveLength(1);
+    const [sent] = asker.sent;
+    expect(sent?.message.details).toMatchObject({ kind: "reply", askId });
+    expect(sent?.options.triggerTurn).toBe(true);
+    expect(asker.talkTexts().join("\n")).toContain("all green");
+    expect(asker.talkTexts().join("\n")).toContain(`Reply to ask ${askId}.`);
+  });
+
+  it("waits for the reply of an ask with wait true and gives it as the result", async () => {
+    const bind = factory();
+    const asker = await start(bind, "s-asker");
+    const replier = await start(bind, "s-replier", (fake) => {
+      fake.name = "replier";
+    });
+    const asking = asker.tool({ action: "ask", to: "s-replier", message: "now?", wait: true });
+    const call = peekCall(asking);
+    await settle();
+    expect(call.value).toBeUndefined();
+    expect((await replier.tool({ action: "reply", message: "here it is" })).ok).toBe(true);
+    const answered = await asking;
+    expect(answered.ok).toBe(true);
+    expect(answered.text).toContain("**Reply from `replier`:**");
+    expect(answered.text).toContain("here it is");
+    expect(answered.details).toMatchObject({ action: "ask", outcome: "replied" });
+    expect(asker.sent).toEqual([]);
+  });
+
+  it("waits for the reply of an ask without wait true in a subagent session and in a session that runs one task", async () => {
+    const bind = factory();
+    await start(bind, "s-main");
+    const sub = await start(bind, "s-sub", (fake) => {
+      fake.agent = { kind: "sub", id: "sub-1", parentId: "main" };
+    });
+    const print = await start(factory(), "s-print", (fake) => {
+      fake.mode = "print";
+    });
+    const json = await start(factory(), "s-json", (fake) => {
+      fake.mode = "json";
+    });
+    const replier = await start(factory(), "s-replier");
+    for (const asker of [sub, print, json]) {
+      const asking = asker.tool({ action: "ask", to: "s-replier", message: "q" });
+      const call = peekCall(asking);
+      await settle();
+      expect(call.value).toBeUndefined();
+      const text = `to ${asker.state.id}`;
+      expect((await replier.tool({ action: "reply", message: text })).ok).toBe(true);
+      const answered = await asking;
+      expect(answered.ok).toBe(true);
+      expect(answered.text).toContain(text);
+      expect(asker.sent).toEqual([]);
+    }
+  });
+
+  it("keeps the ask after an abort of the wait of an accepted ask: the text names no cancel step, and a later reply comes as a talk message", async () => {
+    const bind = factory();
+    const asker = await start(bind, "s-asker");
+    const replier = await start(bind, "s-replier");
+    const abort = new AbortController();
+    const asking = asker.tool(
+      { action: "ask", to: "s-replier", message: "q", wait: true },
+      abort.signal,
+    );
+    await settle();
+    abort.abort();
+    const call = await asking;
+    expect(call.ok).toBe(false);
+    const askId = idFrom(call.text, "Message id");
+    expect(call.text).toContain("aborted");
+    expect(call.text).toContain("The ask stays valid");
+    expect(call.text).toContain(`Reply to ask ${askId}.`);
+    expect(call.text).not.toMatch(/cancel/iu);
+    expect((await replier.tool({ action: "reply", message: "late answer" })).ok).toBe(true);
+    await settle();
+    expect(asker.sent.map((sent) => sent.message.details)).toMatchObject([
+      { kind: "reply", askId },
+    ]);
+    expect(asker.talkTexts().join("\n")).toContain("late answer");
+  });
+
+  it("says after an abort before the answer of the target that the target can have accepted the ask, and names the cancel step only for a new send", async () => {
+    const bind = factory();
+    await start(bind, "s-target");
+    const asker = await start(bind, "s-asker");
+    const gate = Promise.withResolvers<void>();
+    network.answerGate = gate.promise;
+    const abort = new AbortController();
+    const asking = asker.tool(
+      { action: "ask", to: "s-target", message: "held", wait: true },
+      abort.signal,
+    );
+    await until(() => network.waitingAnswers === 1);
+    abort.abort();
+    const call = await asking;
+    gate.resolve();
+    await settle();
+    expect(call.ok).toBe(false);
+    const askId = idFrom(call.text, "Message id");
+    expect(call.text).toContain("after the ask went out and before the target acknowledged it");
+    expect(call.text).toContain("The target can have accepted the ask");
+    expect(call.text).toContain("The cancel step is needed only before a new send of the ask.");
+    expect(call.text).toContain(`Reply to ask ${askId}.`);
+    expect(call.text).not.toContain("stays valid");
+    expect(namesCancelBeforeResend(call.text)).toBe(true);
+  });
+
+  it("gives the refusal of the target as the result when an abort comes with it", async () => {
+    const bind = factory();
+    await start(bind, "s-print", (fake) => {
+      fake.idle = false;
+      fake.mode = "print";
+    });
+    const asker = await start(bind, "s-asker");
+    const talk: unknown = Reflect.get(globalThis, TALK_SINGLETON_KEY);
+    const { asks } = talk as TalkProcess;
+    const ask = asks.ask;
+    const abort = new AbortController();
+    vi.spyOn(asks, "ask").mockImplementation((request) =>
+      ask({
+        ...request,
+        deliver: (route, mayWriteBody) => {
+          const answer = Promise.withResolvers<DeliverResult>();
+          request.deliver(route, mayWriteBody).then((result) => {
+            answer.resolve(result);
+            abort.abort();
+          }, answer.reject);
+          return answer.promise;
+        },
+      }),
+    );
+    const call = await asker.tool(
+      { action: "ask", to: "s-print", message: "now", wait: true },
+      abort.signal,
+    );
+    expect(abort.signal.aborted).toBe(true);
+    expect(call.ok).toBe(false);
+    expect(call.text).toMatch(/^talk: Busy: /u);
+    expect(call.text).not.toContain("aborted");
+    expect(namesCancelBeforeResend(call.text)).toBe(false);
+  });
+
+  it("keeps the abort text with its cancel step when a refusal and an abort come together in a subagent session and in a session that runs one task", async () => {
+    const bind = factory();
+    await start(bind, "s-main");
+    const sub = await start(bind, "s-sub", (fake) => {
+      fake.agent = { kind: "sub", id: "sub-1", parentId: "main" };
+    });
+    const print = await start(factory(), "s-print-asker", (fake) => {
+      fake.mode = "print";
+    });
+    const json = await start(factory(), "s-json-asker", (fake) => {
+      fake.mode = "json";
+    });
+    await start(factory(), "s-busy", (fake) => {
+      fake.idle = false;
+      fake.mode = "print";
+    });
+    const talk: unknown = Reflect.get(globalThis, TALK_SINGLETON_KEY);
+    const { asks } = talk as TalkProcess;
+    const ask = asks.ask;
+    let abort = new AbortController();
+    vi.spyOn(asks, "ask").mockImplementation((request) =>
+      ask({
+        ...request,
+        deliver: (route, mayWriteBody) => {
+          const answer = Promise.withResolvers<DeliverResult>();
+          request.deliver(route, mayWriteBody).then((result) => {
+            answer.resolve(result);
+            abort.abort();
+          }, answer.reject);
+          return answer.promise;
+        },
+      }),
+    );
+    for (const asker of [sub, print, json]) {
+      abort = new AbortController();
+      const call = await asker.tool({ action: "ask", to: "s-busy", message: "now" }, abort.signal);
+      expect(abort.signal.aborted).toBe(true);
+      expect(call.ok).toBe(false);
+      expect(call.text).toMatch(/^talk: the ask was aborted\.\n/u);
+      expect(call.text).not.toContain("Busy:");
+      expect(namesCancelBeforeResend(call.text)).toBe(true);
+    }
+  });
+
+  it("ends an ask without wait at once when its signal aborts during a stalled handshake, and writes no body later", async () => {
+    const bind = factory();
+    const target = await start(bind, "s-target");
+    const asker = await start(bind, "s-asker");
+    const gate = Promise.withResolvers<void>();
+    network.handshakeGate = gate.promise;
+    const abort = new AbortController();
+    const call = peekCall(
+      asker.tool({ action: "ask", to: "s-target", message: "stalled" }, abort.signal),
+    );
+    await settle();
+    abort.abort();
+    await settle();
+    expect(call.value).toEqual({
+      ok: false,
+      text: "talk: the ask was aborted before it went out. Nothing was sent.",
+    });
+    gate.resolve();
+    await settle();
+    expect(network.bodies).toEqual([]);
+    expect((await target.tool({ action: "pending" })).text).toContain("No ask waits");
+  });
+
+  it("keeps the cancel step in the text after an abort of the wait in a subagent session and in a session that runs one task", async () => {
+    const bind = factory();
+    await start(bind, "s-main");
+    const sub = await start(bind, "s-sub", (fake) => {
+      fake.agent = { kind: "sub", id: "sub-1", parentId: "main" };
+    });
+    const print = await start(factory(), "s-print", (fake) => {
+      fake.mode = "print";
+    });
+    const json = await start(factory(), "s-json", (fake) => {
+      fake.mode = "json";
+    });
+    await start(factory(), "s-target");
+    for (const asker of [sub, print, json]) {
+      const abort = new AbortController();
+      const asking = asker.tool({ action: "ask", to: "s-target", message: "q" }, abort.signal);
+      await settle();
+      abort.abort();
+      const call = await asking;
+      expect(call.ok).toBe(false);
+      expect(call.text).toContain("talk: the ask was aborted.");
+      expect(call.text).not.toContain("stays valid");
+      expect(namesCancelBeforeResend(call.text)).toBe(true);
+    }
+  });
+
+  it("tells a reply that finds no pending ask, with or without replyTo, how to answer an ask that ended", async () => {
+    const replier = await start(factory(), "s-replier");
+    const ended =
+      "An ask ends when it is answered or cancelled, when this session ends its registration, or at the latest 10 minutes after it came. " +
+      "To answer an ask that ended, use the action send when the action list shows its sender.";
+    expect(await replier.tool({ action: "reply", message: "x" })).toEqual({
+      ok: false,
+      text: `talk: no ask waits for a reply from this session. ${ended}`,
+    });
+    expect(
+      await replier.tool({ action: "reply", message: "x", replyTo: "ffffffffffffffff" }),
+    ).toEqual({
+      ok: false,
+      text: `talk: no pending ask has the id ${literal("ffffffffffffffff")}. Run the action pending. ${ended}`,
+    });
   });
 
   it("never lets a session title equal to an instance id capture an instance selector", async () => {
@@ -2162,7 +2479,12 @@ describe("pending asks and reply addresses (E6)", () => {
     const bind = factory();
     const asker = await start(bind, "s-asker");
     const replier = await start(bind, "s-old");
-    const asking = asker.tool({ action: "ask", to: "s-old", message: "old question" });
+    const asking = asker.tool({
+      action: "ask",
+      to: "s-old",
+      message: "old question",
+      wait: true,
+    });
     await settle();
     expect((await replier.tool({ action: "pending" })).text).toContain("old question");
     const previous = replier.state.file;
@@ -2188,7 +2510,12 @@ describe("pending asks and reply addresses (E6)", () => {
     const bind = factory();
     const asker = await start(bind, "s-asker");
     const replier = await start(bind, "s-replier");
-    const asking = asker.tool({ action: "ask", to: "s-replier", message: "still there?" });
+    const asking = asker.tool({
+      action: "ask",
+      to: "s-replier",
+      message: "still there?",
+      wait: true,
+    });
     await settle();
     await replier.emit("session_before_switch", { reason: "resume" });
     await replier.emit("session_switch", {
@@ -2606,7 +2933,12 @@ describe.skipIf(process.platform === "win32")("real transport facade (in-process
         .find((line) => line.includes("s-replie") && !line.includes("(this session)"))
         ?.match(/instance ([0-9a-f]{16})/u)?.[1];
       if (askerId === undefined || replierId === undefined) throw new Error(listing.text);
-      const asking = asker.tool({ action: "ask", instance: replierId, message: "kept route?" });
+      const asking = asker.tool({
+        action: "ask",
+        instance: replierId,
+        message: "kept route?",
+        wait: true,
+      });
       await waitFor(
         () => replier.talkTexts().some((text) => text.includes("kept route?")),
         "the ask in the replier's session",

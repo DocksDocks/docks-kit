@@ -1,8 +1,8 @@
 ---
 name: talk
-description: "Use when this omp session must exchange messages with other live omp sessions on the same computer through the talk tool: list peers, send a message, ask and wait for a reply, answer or list asks, read the talk status, cancel a queued message, or start a handover that the user asked for. Also when a talk message, ask, handover, or attachment from a peer arrives, or when the user asks how to use /talk, alt+t, or /talk handover. Not for subagents of this session (use the task tool)."
+description: "Use when this omp session must exchange messages with other live omp sessions on the same computer through the talk tool: list peers, send a message, ask a question, answer or list asks, read the talk status, cancel a queued message, or start a handover that the user asked for. Also when a talk message, ask, handover, or attachment from a peer arrives, or when the user asks how to use /talk, alt+t, or /talk handover. Not for subagents of this session (use the task tool)."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-15"
 ---
 
 # talk
@@ -38,6 +38,30 @@ claim that a message went out.
 
 ## Tool use
 
+- Use `send` to tell a session something that needs no reply. Use `ask` for
+  a question. In a main session that stays open, the call returns when the
+  target accepted it (`Asked:`), and the reply comes later as a talk message
+  with the line `Reply to ask <id>.` Go on with your work meanwhile, and do
+  not send the ask again. The target can reply for 10 minutes.
+- Set `wait: true` only when you cannot go on without the reply. The call
+  then holds your turn for at most 10 minutes, and a message of the user
+  waits too.
+- When the user interrupts an ask before it went out, nothing was sent.
+- In a main session that stays open, when the user interrupts a waiting ask
+  after it went out:
+  - Before the target acknowledged the ask, the target can have accepted it,
+    and its reply can then arrive as a talk message. Follow the cancel step
+    of the result only before you send the ask again.
+  - After the target acknowledged the ask as accepted, the ask stays valid.
+    Its reply arrives as a talk message while the target holds the ask.
+- In a subagent session and in a session that runs one task and exits, an
+  ask always waits, because no later talk message can reach such a session.
+  After an interrupt there, no reply arrives. When the result gives a cancel
+  step, follow it before you send a new ask.
+- Answer an ask with `reply`. An ask ends when it is answered or cancelled,
+  when the registration of this session ends, or 10 minutes after it came.
+  Then `reply` fails. When the `list` result shows the sender of an ended
+  ask, answer its sender with a send; else the reply cannot reach it.
 - When `to` does not name exactly one live session, the call fails and sends
   nothing. Then use `instance` only when the user's words or the `list` result
   make the intended session clear, for example by its folder. Otherwise ask

@@ -7,10 +7,17 @@
 import { DateTime, Effect, type JsonSchema, Predicate, Result, Schema } from "effect";
 
 import { ID_HEX_LENGTH, causeText, newId, present } from "../shared";
-import type { AgentRef, AskOutcome, AskStore, PendingAsk, PendingAsks } from "./asks";
+import {
+  ASK_TIMEOUT_MS,
+  type AgentRef,
+  type AskOutcome,
+  type AskStore,
+  type PendingAsk,
+  type PendingAsks,
+} from "./asks";
 import { Attachment, formatAttachment, literal, oneLine } from "./attachments";
 import type { QueuedRow } from "./delivery";
-import { TRUST_LINE, formatDuration, sentLine } from "./format";
+import { TRUST_LINE, formatDuration, replyNote, sentLine } from "./format";
 import type { TalkClock } from "./host";
 import {
   type AskRoute,
@@ -61,10 +68,16 @@ import {
 export const TALK_TOOL_NAME = "talk";
 export const TALK_TOOL_LABEL = "Talk";
 
+const MS_PER_MINUTE = 60_000;
+const ASK_MINUTES = `${ASK_TIMEOUT_MS / MS_PER_MINUTE} minutes`;
+
 export const TALK_TOOL_DESCRIPTION = [
   "Talk to other live omp sessions on this computer.",
-  "Actions: list shows the live sessions; send gives a session a message; ask sends a message and waits for the reply;",
-  "reply answers an ask that waits for this session; pending shows those asks; status shows this session;",
+  "Actions: list shows the live sessions; send gives a session a message that needs no reply;",
+  "ask sends a question. In a main session that stays open, the call returns when the target accepted it, and the reply comes later as a talk message.",
+  `With wait: true, the call waits for the reply, at most ${ASK_MINUTES}: use it only when this session cannot go on without the reply.`,
+  "In a subagent session and in a session that runs one task and exits, an ask always waits.",
+  "reply answers an ask of another session; pending shows the asks that this session can answer; status shows this session;",
   "cancel withdraws a queued message.",
   "handover starts a handover of this session's work that the user reviews and confirms; use it only when the user asks for a handover.",
   `send, ask, and handover need exactly one of to (a session name, a session id, or a session id prefix of at least ${MIN_PREFIX_LENGTH} characters)`,
@@ -94,6 +107,11 @@ export const TalkParams = Schema.Struct({
   ),
   noWake: Schema.optionalKey(
     Schema.Boolean.annotate({ description: "send, reply: append without a request for a turn" }),
+  ),
+  wait: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description: `ask: wait in this call for the reply, at most ${ASK_MINUTES}`,
+    }),
   ),
 });
 type TalkParams = typeof TalkParams.Type;
@@ -285,6 +303,7 @@ export interface TalkSelf {
   readonly cwd: string;
   /** The registration of this binding; undefined in a subagent session or between registrations. */
   readonly registration: Target | undefined;
+  readonly staysOpen: boolean;
   readonly pending: PendingAsks;
   readonly queued: ReadonlyArray<QueuedRow>;
   readonly reservationCount: number;
@@ -627,8 +646,11 @@ const idLines = (messageId: string, target: ResolvedTarget): string =>
   `Message id: ${messageId}\nInstance: ${target.target.instanceId}` +
   (target.name === undefined ? "" : ` (${literal(target.name)})`);
 
+const cancelStep = (messageId: string, target: ResolvedTarget): string =>
+  `Run cancel with messageId ${messageId} and instance ${target.target.instanceId}, and send the message again only after a Cancelled result.`;
+
 const cancelBeforeResend = (messageId: string, target: ResolvedTarget): string =>
-  `The session can still hold the message. Run cancel with messageId ${messageId} and instance ${target.target.instanceId}, and send the message again only after a Cancelled result.`;
+  `The session can still hold the message. ${cancelStep(messageId, target)}`;
 
 const NOTHING_SENT = "Nothing was sent.";
 
@@ -864,10 +886,39 @@ const replyText = (reply: ReplyBody): string =>
     ...reply.attachments.map((attachment) => formatAttachment(attachment, reply.sentAt)),
   ].join("\n\n");
 
+const askedText = (askId: string): string =>
+  `Asked: this call does not wait for the reply. The reply comes later as a talk message with this line: ${replyNote(askId)} ` +
+  `Go on with your work, and do not send the ask again. The target can reply for ${ASK_MINUTES}.`;
+
+const abortedSentAsk = (
+  result: DeliverResult | undefined,
+  askId: string,
+  target: ResolvedTarget,
+): Effect.Effect<never, TalkToolFailed> => {
+  const ids = { messageId: askId, instanceId: target.target.instanceId, outcome: "aborted" };
+  const lines = idLines(askId, target);
+  if (result === undefined)
+    return fail(
+      `talk: the wait for the reply was aborted after the ask went out and before the target acknowledged it. The target can have accepted the ask; then its reply can come as a talk message with this line: ${replyNote(askId)}\n${lines}\n` +
+        `The cancel step is needed only before a new send of the ask. ${cancelStep(askId, target)}`,
+      ids,
+    );
+  if (!acceptsDelivery(result.outcome))
+    return fail(`talk: ${OUTCOME_TEXT[result.outcome]}\n${lines}`, {
+      ...ids,
+      outcome: result.outcome,
+    });
+  return fail(
+    `talk: the wait for the reply was aborted after the target acknowledged the ask. The ask stays valid: while the target still holds it, a reply comes as a talk message with this line: ${replyNote(askId)}\n${lines}`,
+    ids,
+  );
+};
+
 const askOutcome = (
   outcome: AskOutcome,
   askId: string,
   target: ResolvedTarget,
+  laterReply: boolean,
 ): Effect.Effect<TalkToolOutcome, TalkToolFailed> => {
   const ids = { messageId: askId, instanceId: target.target.instanceId };
   const lines = idLines(askId, target);
@@ -887,6 +938,12 @@ const askOutcome = (
         ...ids,
         outcome: outcome.result.outcome,
       });
+    case "Asked":
+      return Effect.succeed({
+        ok: true,
+        text: `${askedText(askId)}\n${OUTCOME_TEXT[outcome.result.outcome]}\n${lines}`,
+        details: { action: "ask", ...ids, outcome: outcome.result.outcome },
+      });
     case "Replied":
       return Effect.succeed({
         ok: true,
@@ -904,6 +961,7 @@ const askOutcome = (
         { ...ids, outcome: "not-live" },
       );
     case "Aborted":
+      if (laterReply && outcome.sent) return abortedSentAsk(outcome.result, askId, target);
       return fail(`talk: the ask was aborted.\n${afterWait(outcome.sent)}`, {
         ...ids,
         outcome: "aborted",
@@ -933,12 +991,15 @@ const runAsk = Effect.fnUntraced(function* (
     ask: route,
   });
   const trace = newRequestTrace();
+  const { agent } = context.self;
+  const laterReply = agent.main && context.self.staysOpen;
   // The store reads the reply address again at dispatch, against its binding's current registration.
   const outcome = yield* afterDispatch(
     Effect.tryPromise({
       try: () =>
         context.asks.ask({
-          agent: context.self.agent,
+          agent,
+          wait: params.wait === true || !laterReply,
           askId,
           target: target.target,
           timeoutMs: context.askTimeoutMs,
@@ -952,7 +1013,7 @@ const runAsk = Effect.fnUntraced(function* (
     target,
     trace,
   );
-  return yield* askOutcome(outcome, askId, target);
+  return yield* askOutcome(outcome, askId, target, laterReply);
 });
 
 const askLine = (ask: PendingAsk): string =>
@@ -963,6 +1024,10 @@ const askLine = (ask: PendingAsk): string =>
 const askRows = (asks: ReadonlyArray<PendingAsk>): string =>
   `${TRUST_LINE}\n${asks.map(askLine).join("\n")}`;
 
+const ASK_ENDS =
+  `An ask ends when it is answered or cancelled, when this session ends its registration, or at the latest ${ASK_MINUTES} after it came. ` +
+  "To answer an ask that ended, use the action send when the action list shows its sender.";
+
 const runReply = Effect.fnUntraced(function* (context: ToolContext, params: TalkParams) {
   const text = yield* requireMessage("reply", params.message);
   const replyTo = present(params.replyTo);
@@ -970,10 +1035,10 @@ const runReply = Effect.fnUntraced(function* (context: ToolContext, params: Talk
   switch (selection._tag) {
     case "NotFound":
       return yield* fail(
-        `talk: no pending ask has the id ${literal(replyTo ?? "")}. Run the action pending.`,
+        `talk: no pending ask has the id ${literal(replyTo ?? "")}. Run the action pending. ${ASK_ENDS}`,
       );
     case "None":
-      return yield* fail("talk: no ask waits for a reply from this session.");
+      return yield* fail(`talk: no ask waits for a reply from this session. ${ASK_ENDS}`);
     case "Ambiguous":
       return yield* fail(
         `talk: more than one ask waits; set replyTo to one ask id:\n${askRows(selection.asks)}`,

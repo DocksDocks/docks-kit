@@ -15,6 +15,17 @@
   send time, and its held time, and counts the handoffs to omp that the session does not show yet. `Queued:` and
   `Busy:` name their causes, and `Submitted:` says that it confirms the handoff to omp, not the delivery: omp can
   fold the message into the context or drop it when the session changes (#571).
+- `talk`: an `ask` no longer holds the turn of the asking session. In a main session that stays open, the call returns
+  when the target accepted the ask, with `Asked:` and the ask id, and the reply comes later as a talk message with the
+  line `Reply to ask <id>.` With `wait: true`, the call waits for the reply, at most 10 minutes, as before. In a
+  subagent session and in a session that runs one task and exits, an ask always waits. An interrupt before the ask
+  went out still sends nothing. In a main session that stays open, when the user interrupts a wait after the target
+  acknowledged the ask as accepted, the ask stays valid, and its reply comes as a talk message while the target holds
+  the ask; the result no longer asks for a `cancel` and a new ask. When the interrupt comes after the ask went out and
+  before the acknowledgement, the result says that the target can have accepted the ask, and that the `cancel` step is
+  needed only before a new send. A subagent session and a session that runs one task and exits get no later reply, so
+  their result keeps the `cancel` step before a new ask. A `reply` that finds no pending ask says how an ask ends and
+  when a `send` can answer its sender. The `talk` skill says when to use a send, an ask, and a waiting ask (#504).
 
 ## 2026-12-14 - docks-kit 0.40.0: Fixes of the repository audit: atomic sync writes, a stricter plan helper, and skill references that omp can open
 
