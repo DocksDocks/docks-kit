@@ -319,7 +319,7 @@ export interface TalkSelf {
   /** The agent of the session; its ids are scoped to the module evaluation (E6). */
   readonly agent: AgentRef;
   readonly sessionId: string;
-  readonly cancelKey: (messageId: string) => string;
+  readonly cancelKey: (receiver: string, messageId: string) => string;
   readonly name: string;
   readonly cwd: string;
   /** The registration of this binding; undefined in a subagent session or between registrations. */
@@ -576,7 +576,7 @@ const knowing =
 export const resolveTarget = Effect.fnUntraced(function* (
   context: ToolContext,
   selector: Selector,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined = context.signal,
 ): Effect.fn.Return<ResolvedTarget, TalkToolFailed> {
   switch (selector._tag) {
     case "None":
@@ -769,7 +769,7 @@ export const OUTCOME_TEXT: Record<DeliverResult["outcome"] | "not-found", string
     "Queued: talk holds the message and sends it when it can. The cause is one of these: the target changes its session; the message has noWake: true and the target is busy; the messages that talk handed to omp for the target and that the session does not show yet leave no room for it, until enough room is free or the target is no longer busy; or an earlier message waits. cancel can withdraw it.",
   submitted:
     "Submitted: talk handed the message to omp, and its append is not confirmed. This confirms the handoff, not the delivery: omp usually gives a message to a session that works at a step boundary of its turn, but it can fold the message into the context or drop it when the session changes. talk can no longer withdraw it.",
-  busy: "Busy: the session takes no message now: it runs one task and exits, the queue that talk holds for it is full, it holds as many asks to answer as talk keeps for it, or it still holds a message with this id. Nothing was delivered.",
+  busy: "Busy: the session takes no message now: it runs one task and exits, the queue that talk holds for it is full, or it still holds a message with this id. An ask also reads Busy when the asks that the session can answer reach the count or byte limit that talk keeps for them. Nothing was delivered.",
   "not-live": "Not live: the session ended or moved. Nothing was delivered.",
   "no-reply-route":
     "No reply route: the receiver cannot reach the reply address of this session, so it refused the ask.",
@@ -837,7 +837,7 @@ const sendTo = Effect.fnUntraced(function* (
     attachments: input.attachments,
     sentAt: context.clock.now(),
     noWake: input.noWake,
-    cancelKey: context.self.cancelKey(messageId),
+    cancelKey: context.self.cancelKey(target.target.instanceId, messageId),
     ...(input.kind === "message" ? {} : { kind: input.kind }),
   });
   if (input.record !== undefined) input.record.sent = { messageId, target };
@@ -884,10 +884,11 @@ export const sendToPair = (context: ToolContext, pair: Target, input: SendInput)
       Effect.sync(() => {
         const { record } = input;
         if (record === undefined || record.sent !== undefined) return;
+        const known = error._tag === "TalkToolFailed" ? error : undefined;
         record.refused = {
           instanceId: pair.instanceId,
-          outcome: (error._tag === "TalkToolFailed" ? error.outcome : undefined) ?? "failed",
-          text: error.message,
+          outcome: known?.outcome ?? "failed",
+          text: known?.diagnostic === undefined ? error.message : undefined,
         };
       }),
     ),
@@ -1153,7 +1154,10 @@ const groupMembers = Effect.fnUntraced(function* (
     let listing: Promise<ListAnswer> | undefined;
     const listedOnce: ToolContext = {
       ...context,
-      transport: { ...context.transport, list: () => (listing ??= context.transport.list()) },
+      transport: {
+        ...context.transport,
+        list: (signal) => (listing ??= context.transport.list(signal)),
+      },
     };
     const members = distinct(
       yield* Effect.forEach(selector.entries, (entry) => resolveEntry(listedOnce, entry)),
@@ -1165,6 +1169,7 @@ const groupMembers = Effect.fnUntraced(function* (
     const candidates = yield* probeAll(
       context,
       members.map(({ target, name, cwd }) => ({ ...target, name, cwd: cwd ?? "" })),
+      context.signal,
     );
     const silent = candidates.find(({ probe }) => probeState(probe) !== "answered");
     if (silent !== undefined)
@@ -1360,7 +1365,7 @@ const runGroup = Effect.fnUntraced(function* (
       attachments: params.attachments ?? [],
       sentAt,
       noWake: kind === "ask" ? false : (params.noWake ?? false),
-      cancelKey: self.cancelKey(messageId),
+      cancelKey: self.cancelKey(member.target.instanceId, messageId),
       ...(route === undefined ? {} : { ask: route }),
       thread,
     }).pipe(Effect.map((json) => ({ member, messageId, json })));
@@ -1397,7 +1402,7 @@ const runAsk = Effect.fnUntraced(function* (
     attachments: params.attachments ?? [],
     sentAt: context.clock.now(),
     noWake: false,
-    cancelKey: context.self.cancelKey(askId),
+    cancelKey: context.self.cancelKey(target.target.instanceId, askId),
     ask: route,
   });
   const trace = newRequestTrace();
@@ -1466,7 +1471,7 @@ const runReply = Effect.fnUntraced(function* (context: ToolContext, params: Talk
     attachments: params.attachments ?? [],
     sentAt: context.clock.now(),
     noWake: params.noWake ?? false,
-    cancelKey: context.self.cancelKey(messageId),
+    cancelKey: context.self.cancelKey(ask.route.replyTo.instanceId, messageId),
     replier: ask.receivedBy,
     askId: ask.messageId,
     origin: ask.route.origin,
@@ -1510,7 +1515,7 @@ const runCancel = Effect.fnUntraced(function* (
   const json = yield* encodeCancelBody({
     messageId,
     senderSessionId: context.self.sessionId,
-    cancelKey: context.self.cancelKey(messageId),
+    cancelKey: context.self.cancelKey(target.target.instanceId, messageId),
   });
   const { outcome } = yield* dispatched(
     "the cancel",
@@ -1606,9 +1611,9 @@ const runStatus = Effect.fnUntraced(function* (context: ToolContext) {
 export interface DispatchRecord {
   /** The message id and the target, fixed before the request goes out. */
   sent: { readonly messageId: string; readonly target: ResolvedTarget } | undefined;
-  /** A failure of the send before `sent` was fixed, with the pair that it knows. */
+  /** A failure of the send before `sent` was fixed; no text when it holds a host error (H4). */
   refused:
-    | { readonly instanceId: string; readonly outcome: string; readonly text: string }
+    | { readonly instanceId: string; readonly outcome: string; readonly text: string | undefined }
     | undefined;
   readonly trace: RequestTrace;
 }
@@ -1740,12 +1745,13 @@ const dispatchResult = (
       return fail(`${HANDOVER_WRITE_FAILED}${lines}`, { ...ids, outcome: "failed" });
     case "none":
       if (!settled) return fail(HANDOVER_CANCELLED, { outcome: "cancelled" });
-      return refused === undefined
-        ? fail(HANDOVER_NOT_SENT, { outcome: "failed" })
-        : fail(`talk: Handover: ${refused.text.replace(/^talk: /u, "")}`, {
-            instanceId: refused.instanceId,
-            outcome: refused.outcome,
-          });
+      if (refused === undefined) return fail(HANDOVER_NOT_SENT, { outcome: "failed" });
+      return fail(
+        refused.text === undefined
+          ? HANDOVER_NOT_SENT
+          : `talk: Handover: ${refused.text.replace(/^talk: /u, "")}`,
+        { instanceId: refused.instanceId, outcome: refused.outcome },
+      );
   }
 };
 

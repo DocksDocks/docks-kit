@@ -50,6 +50,7 @@ import {
 } from "../../../talk/tool/delivery";
 import type { SendOptions, SessionMode, TalkMessage } from "../../../talk/tool/host";
 import {
+  CANCEL_KIND,
   DELIVER_KIND,
   type DeliverResult,
   MAX_MESSAGE_BYTES,
@@ -2577,7 +2578,9 @@ describe("pending asks and reply addresses (E6)", () => {
     const over = await asker.tool({ action: "ask", to: "s-target", message: "over" });
     expect(over.ok).toBe(false);
     expect(over.text).toContain("Busy:");
-    expect(over.text).toContain("it holds as many asks to answer as talk keeps for it");
+    expect(over.text).toContain(
+      "An ask also reads Busy when the asks that the session can answer reach the count or byte limit that talk keeps for them.",
+    );
     expect((await asker.tool({ action: "send", to: "s-target", message: "still" })).ok).toBe(true);
     await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS);
     expect((await asker.tool({ action: "ask", to: "s-target", message: "again" })).ok).toBe(true);
@@ -2703,6 +2706,68 @@ describe("targets and results (E5, E8)", () => {
       ])
         expect(await sender.tool({ ...params, instance })).toEqual({ ok: false, text });
     expect(network.requests).toHaveLength(requests);
+  });
+
+  it("binds the cancel key to the receiver, so a session that gets a cancel cannot replay it at the receiver of the message", async () => {
+    const bind = factory();
+    const target = await start(bind, "s-target", (fake) => {
+      fake.idle = false;
+    });
+    await start(bind, "s-other");
+    const sender = await start(bind, "s-sender");
+    const call = await sender.tool({ action: "send", to: "s-target", message: "x", noWake: true });
+    expect(call.text).toContain("Queued");
+    const messageId = idFrom(call.text, "Message id");
+    const other = network.only("s-other");
+    const foreign = await sender.tool({ action: "cancel", instance: other.instanceId, messageId });
+    expect(foreign.text).toContain("Not cancelled: the receiver has no message");
+    const given = network.bodies.find(
+      (sent) => sent.kind === CANCEL_KIND && sent.target.instanceId === other.instanceId,
+    );
+    if (given === undefined) throw new Error("no cancel body went to s-other");
+    const receiver = network.only("s-target");
+    const handler = receiver.hooks?.handlers.find(([kind]) => kind === CANCEL_KIND)?.[1];
+    if (handler === undefined) throw new Error("no cancel handler");
+    const registration = { instanceId: receiver.instanceId, sessionId: receiver.sessionId };
+    const replayed = await Effect.runPromise(
+      handler(given.body, { registration, kind: CANCEL_KIND }),
+    );
+    expect(Reflect.get(Object(replayed), "outcome")).toBe("not-found");
+    target.idle = true;
+    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 3);
+    expect(target.sent).toHaveLength(1);
+  });
+
+  it("passes the call's signal to the instance probe of send, ask, cancel, and a group, and sends nothing after an abort", async () => {
+    const bind = factory();
+    await start(bind, "s-target");
+    await start(bind, "s-other");
+    const sender = await start(bind, "s-sender");
+    await sender.tool({ action: "list" });
+    const [targetId, otherId] = ["s-target", "s-other"].map((id) => network.only(id).instanceId);
+    for (const params of [
+      { action: "send", instance: targetId, message: "hi" },
+      { action: "ask", instance: targetId, message: "hi" },
+      { action: "cancel", instance: targetId, messageId: "0123456789abcdef" },
+      { action: "send", group: [targetId, otherId], message: "hi" },
+    ]) {
+      const gate = Promise.withResolvers<void>();
+      network.probeGate = gate.promise;
+      network.probeError = new Error("This operation was aborted");
+      const controller = new AbortController();
+      const before = network.signals.length;
+      const requests = network.requests.length;
+      const call = sender.tool(params, controller.signal);
+      await settle();
+      controller.abort();
+      gate.resolve();
+      expect((await call).ok).toBe(false);
+      const signals = network.signals.slice(before);
+      expect(signals.length).toBeGreaterThan(0);
+      expect(signals.every((signal) => signal === controller.signal)).toBe(true);
+      expect(network.requests).toHaveLength(requests);
+      network.probeError = undefined;
+    }
   });
 
   it("reports a failed listing instead of not-found when the instance is not kept (C12)", async () => {
@@ -4596,7 +4661,7 @@ describe("handover action of the talk tool (#260)", () => {
     const messageId = sentId(betaId);
     expect(result).toEqual(
       failed(
-        `talk: Handover: Busy: the session takes no message now: it runs one task and exits, the queue that talk holds for it is full, it holds as many asks to answer as talk keeps for it, or it still holds a message with this id. Nothing was delivered.\n${idLines(messageId, betaId)}`,
+        `talk: Handover: Busy: the session takes no message now: it runs one task and exits, the queue that talk holds for it is full, or it still holds a message with this id. An ask also reads Busy when the asks that the session can answer reach the count or byte limit that talk keeps for them. Nothing was delivered.\n${idLines(messageId, betaId)}`,
         { messageId, instanceId: betaId, outcome: "busy" },
       ),
     );
@@ -4788,6 +4853,24 @@ describe("handover action of the talk tool (#260)", () => {
         outcome: "not-live",
       }),
     );
+    expect(network.bodies).toEqual([]);
+  });
+
+  it("reports a fixed refusal with the instance id, and keeps the host error in the notice, when the registry fails after the approval", async () => {
+    const { alpha, betaId } = await sessions();
+    const { call } = startHandover(alpha, { to: "beta" });
+    await until(() => openKind(alpha) === "editor");
+    pressKey(alpha.top.node, "ctrl+s");
+    await until(() => openKind(alpha) === "col");
+    network.probeError = new Error("EACCES: /home/user/.talk/secret-entry");
+    typeCode(alpha.top.node, confirmCode(alpha.top.node).code);
+    expect(await call).toEqual(
+      failed(
+        "talk: the handover send failed before the text went out (failed). Nothing was sent. The talk notice in the session names the reason.",
+        { instanceId: betaId, outcome: "failed" },
+      ),
+    );
+    expect(alpha.notices.some((notice) => notice.includes("secret-entry"))).toBe(true);
     expect(network.bodies).toEqual([]);
   });
 

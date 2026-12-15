@@ -30,12 +30,18 @@ const CancelKey = lowercaseHex(KEY_BYTES);
 
 const CANCEL_KEY_LABEL = "docks-kit-talk/cancel";
 
-export const cancelKeyFor = (secret: Uint8Array, sessionId: string, messageId: string): string => {
+export const cancelKeyFor = (
+  secret: Uint8Array,
+  sessionId: string,
+  receiver: string,
+  messageId: string,
+): string => {
   const mac = createHmac("sha256", secret);
   const length = Buffer.alloc(4);
   for (const field of [
     Buffer.from(CANCEL_KEY_LABEL, "utf8"),
     Buffer.from(sessionId, "utf16le"),
+    Buffer.from(receiver, "utf8"),
     Buffer.from(messageId, "utf8"),
   ]) {
     length.writeUInt32BE(field.byteLength);

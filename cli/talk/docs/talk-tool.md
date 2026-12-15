@@ -168,10 +168,12 @@ other result that is not `ok` fails it with
 The request goes to the exact pair, so a kept target that ended never reaches
 a replacement.
 
-When no match of `to` answered its probe, the refusal tells the model to
-check the listed sessions and to run `list` again, because an `instance` of
-one of them fails at the same probe. When one match or more answered, it
-tells the model to use `instance` with one full instance id.
+When no match of `to` answered its probe and at least one match did not
+prove its end, the refusal tells the model to check the listed sessions and
+to run `list` again, because an `instance` of one of them fails at the same
+probe. When one match or more answered, it tells the model to use `instance`
+with one full instance id. When every match proved its end, the call fails
+with `not-live` and gives neither advice.
 
 `send` and `ask` take exactly one of `to`, `instance`, `group`, and
 `folder`, and take `thread` only with `group` or `folder`. `handover` and
@@ -306,18 +308,21 @@ care:
   also says that `talk` can no longer withdraw it.
 
 The text `Busy:` names the causes of a `busy` refusal: the session runs one
-task and exits, the queue that `talk` holds for it is full, it holds as many
-asks to answer as `talk` keeps for it, or it still holds a message with this
-id.
+task and exits, the queue that `talk` holds for it is full, or it still holds
+a message with this id. Only an ask can also read `busy` because the asks
+that the session can answer reach their count or byte limit.
 
 `cancel` matches the message id, the instance id, and the cancel key of the
 message. The sender derives the key from a random secret of its omp process,
-its session id, and the message id (HMAC-SHA-256), and sends it in the body
-and in the `cancel`. The receiver compares the two keys in constant time. The
-handshake proves only the secret of the target, so no connection proves the
-sender. So only the session that sent a message can cancel it or read its
-outcome. A `cancel` also carries `senderSessionId`, which a receiver without
-cancel keys matches.
+its session id, the instance id of the receiver, and the message id
+(HMAC-SHA-256), and sends it in the body and in the `cancel`. So a key that
+a `cancel` gives to another registration, such as a session that took the
+name of the receiver, does not withdraw the message at the receiver. The
+receiver compares the two keys in constant time. The handshake proves only
+the secret of the target, so no connection proves the sender. So only the
+session that sent a message can cancel it or read its outcome. A `cancel`
+also carries `senderSessionId`, which a receiver without cancel keys
+matches.
 
 A group call returns one result for all copies. Its first line is
 `Group thread <id>: <a> of <n> sessions acknowledged the message as accepted.`

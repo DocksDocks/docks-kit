@@ -1904,9 +1904,9 @@ describe("delivery to a working session (#571)", () => {
   const LONGEST_SESSION_ID = "s".repeat(256);
   const SIXTEENTH_OF_QUEUE = MAX_QUEUED_BYTES / 16;
 
-  const sixteenthText = (make: (text: string) => DeliverBody): DeliverBody => {
+  const sixteenthText = (make: (text: string) => DeliverBody, otherBytes = 0): DeliverBody => {
     const base = Buffer.byteLength(formatDelivery(make("")).content, "utf8");
-    return make("t".repeat(SIXTEENTH_OF_QUEUE - base));
+    return make("t".repeat(SIXTEENTH_OF_QUEUE - base - otherBytes));
   };
 
   const longestSessionIdNearLimit = (): DeliverBody =>
@@ -2046,8 +2046,12 @@ describe("delivery to a working session (#571)", () => {
   it("counts the reply address of a queued ask with its text and the session id of its sender, so the queue holds no more than 4 MiB of them", async () => {
     const { delivery } = setup();
     await delivery.beforeTransition({ kind: "tree" });
-    const make = () => sixteenthText((text) => longestAddresses(askBody({ text })));
-    expect(Buffer.byteLength(formatDelivery(make()).content, "utf8")).toBe(SIXTEENTH_OF_QUEUE);
+    const make = () =>
+      sixteenthText((text) => longestAddresses(askBody({ text })), LONGEST_SESSION_ID.length);
+    const first = make();
+    expect(
+      Buffer.byteLength(formatDelivery(first).content, "utf8") + first.from.sessionId.length,
+    ).toBe(SIXTEENTH_OF_QUEUE);
     for (let count = 1; count < 16; count += 1)
       expect((await delivery.deliver(REG_A, make())).outcome).toBe("queued");
     expect((await delivery.deliver(REG_A, make())).outcome).toBe("busy");

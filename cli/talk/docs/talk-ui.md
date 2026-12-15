@@ -100,9 +100,10 @@ Each list row and each resolved target maps to one registration pair. The
 send goes to that pair through the `instance` path of the tool, never by
 name again. Before it sends, the flow lists the registry once more and probes
 the pair. So a peer that ended while a view was open gets nothing, and a
-session that took over its name gets nothing. A handover whose send fails
-before its body goes out gives that failure as its tool result, with the
-outcome and the instance id.
+session that took over its name gets nothing. A handover whose confirmed send
+is refused before its body goes out gives that refusal as its tool result,
+with the outcome and the instance id. A refusal that holds a host error gives
+a fixed text there, and the error goes only to the notice.
 
 Every peer string passes the cleaners of `cli/talk/tool/attachments.ts`
 before it reaches a node.

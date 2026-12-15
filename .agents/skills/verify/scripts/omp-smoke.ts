@@ -4066,8 +4066,13 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
         instance: before.instance,
         message: staleText,
       });
-      if (!stale.includes(`the instance ${before.instance} ${NOT_LIVE_SEND}`))
-        failStep(`the send to the old instance did not fail not-live: ${short(stale)}`);
+      if (
+        !stale.includes(`the instance ${before.instance} ${NOT_LIVE_SEND}`) ||
+        MESSAGE_ID_LINE.test(stale)
+      )
+        failStep(
+          `the send to the old instance did not fail not-live without a message id: ${short(stale)}`,
+        );
       await sleep(SETTLE_MS);
       await expectAbsent(delivered.answer, instance, undefined, staleText);
       const current = await peerSessionId();
@@ -4102,8 +4107,13 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
       instance: afterFork.instance,
       message: "talk smoke: to the closed peer",
     });
-    if (!closed.includes(`the instance ${afterFork.instance} ${NOT_LIVE_SEND}`))
-      failStep(`the send to the closed peer did not fail not-live: ${short(closed)}`);
+    if (
+      !closed.includes(`the instance ${afterFork.instance} ${NOT_LIVE_SEND}`) ||
+      MESSAGE_ID_LINE.test(closed)
+    )
+      failStep(
+        `the send to the closed peer did not fail not-live without a message id: ${short(closed)}`,
+      );
     pass();
   } catch (error) {
     results.set(step, error instanceof Error ? error.message : String(error));

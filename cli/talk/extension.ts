@@ -318,7 +318,7 @@ export interface TalkProcess {
   readonly transport: TransportFacade;
   readonly asks: AskStore;
   readonly registrations: RegistrationDispatch;
-  readonly cancelKey: (sessionId: string, messageId: string) => string;
+  readonly cancelKey: (sessionId: string, receiver: string, messageId: string) => string;
 }
 
 interface ProcessOptions {
@@ -390,7 +390,8 @@ const createProcess = ({ makeTransport, clock, report }: ProcessOptions): TalkPr
     buildId: TALK_BUILD_ID,
     transport,
     asks,
-    cancelKey: (sessionId, messageId) => cancelKeyFor(cancelSecret, sessionId, messageId),
+    cancelKey: (sessionId, receiver, messageId) =>
+      cancelKeyFor(cancelSecret, sessionId, receiver, messageId),
     registrations: {
       claim: (owner) => {
         owners.set(owner.registration.instanceId, owner);
@@ -920,7 +921,7 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
     return {
       agent: agentRef(env.scope, bindingKey, context.agent()),
       sessionId,
-      cancelKey: (messageId) => talk.cancelKey(sessionId, messageId),
+      cancelKey: (receiver, messageId) => talk.cancelKey(sessionId, receiver, messageId),
       name: currentName(sessionId),
       cwd: context.cwd(),
       registration: delivery.registration,

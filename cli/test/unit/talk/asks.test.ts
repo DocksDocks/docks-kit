@@ -885,6 +885,22 @@ describe("pending inbound asks", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("admits an ask at the limit when the asks that hold the room are due, also before the expiry timer runs", () => {
+    let time = 0;
+    const manual: TalkClock = {
+      now: () => time,
+      elapsed: () => time,
+      schedule: () => () => undefined,
+    };
+    const pending = makePendingAsks(manual, { asks: 1, bytes: Number.POSITIVE_INFINITY }, 1_000);
+    expect(pending.add(ask("0000000000000001"), PEER)).toBe(true);
+    expect(pending.add(ask("0000000000000002"), PEER)).toBe(false);
+    time = 1_000;
+    expect(pending.list(PEER)).toEqual([]);
+    expect(pending.add(ask("0000000000000002"), PEER)).toBe(true);
+    expect(pending.list(PEER).map((entry) => entry.askId)).toEqual(["0000000000000002"]);
+  });
+
   it("examines only the due asks and the first live ask at an expiry (S4)", () => {
     let time = 0;
     let expiry: (() => void) | undefined;

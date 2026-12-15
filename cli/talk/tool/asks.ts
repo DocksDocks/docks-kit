@@ -524,17 +524,20 @@ export const makePendingAsks = (
     cancelExpiry = undefined;
   };
 
-  /** Removes the due asks at the front and plans the next expiry, or none for an empty store. */
+  /** Removes the due asks at the front; gives the first live ask, or none for an empty store. */
+  const dropDue = (now: number): StoredAsk | undefined => {
+    for (const [askId, stored] of asks) {
+      if (now < stored.deadline) return stored;
+      drop(askId);
+    }
+    return undefined;
+  };
+
   const expire = (): void => {
     cancelExpiry = undefined;
     const now = clock.elapsed();
-    for (const [askId, stored] of asks) {
-      if (now < stored.deadline) {
-        cancelExpiry = clock.schedule(stored.deadline - now, expire);
-        return;
-      }
-      drop(askId);
-    }
+    const next = dropDue(now);
+    if (next !== undefined) cancelExpiry = clock.schedule(next.deadline - now, expire);
   };
 
   const list = (receivedBy: Target | undefined): ReadonlyArray<PendingAsk> => {
@@ -572,6 +575,7 @@ export const makePendingAsks = (
         ),
       };
       const bytes = keptBytes(stored);
+      dropDue(now);
       const replaced = bytesOf.get(askId);
       const count = asks.size - (replaced === undefined ? 0 : 1);
       if (count >= limits.asks || heldBytes - (replaced ?? 0) + bytes > limits.bytes) return false;
