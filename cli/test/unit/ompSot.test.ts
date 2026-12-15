@@ -31,16 +31,17 @@ function hasPath(root: unknown, segments: ReadonlyArray<string>): boolean {
 describe("SoT omp tree", () => {
   // This override is the kit's worked example of a provider ladder redefinition.
   // Every level stays reachable from the in-session thinking control.
-  it("declares the full Astra thinking ladder through models.yml", () => {
+  it("declares the GPT-6.3 Astra thinking ladder with persistent through models.yml", () => {
     const models = parse(readSot("models.yml")) as unknown;
-    expect(models).toHaveProperty(
-      ["providers", "openai-codex", "modelOverrides", "gpt-6.2-astra", "thinking"],
-      {
-        mode: "effort",
-        efforts: ["low", "medium", "high", "xhigh", "max"],
-        defaultLevel: "xhigh",
+    expect(models).toHaveProperty(["providers", "openai-codex", "modelOverrides"], {
+      "gpt-6.3-astra": {
+        thinking: {
+          mode: "effort",
+          efforts: ["low", "medium", "high", "xhigh", "max", "persistent"],
+          defaultLevel: "xhigh",
+        },
       },
-    );
+    });
   });
 
   // Every Anthropic role and every Anthropic retry entry moved from Opus 5 to
@@ -76,9 +77,9 @@ describe("SoT omp tree", () => {
   it("keeps visible Astra and Fable roles at the end of the model switcher", () => {
     const config = ompConfig();
     expect(config["cycleOrder"]).toEqual(["smol", "default", "slow", "fable", "astra"]);
-    expect(config["modelRoles"]).toHaveProperty("astra", "openai-codex/gpt-6.2-astra:xhigh");
+    expect(config["modelRoles"]).toHaveProperty("astra", "openai-codex/gpt-6.3-astra:xhigh");
     expect(config["modelRoles"]).toHaveProperty("fable", "anthropic/claude-fable-5-2:medium");
-    expect(config["modelTags"]).toHaveProperty(["astra", "name"], "GPT-6.2 Astra");
+    expect(config["modelTags"]).toHaveProperty(["astra", "name"], "GPT-6.3 Astra");
     expect(config["modelTags"]).toHaveProperty(["fable", "name"], "Fable 5.2");
   });
 
@@ -88,13 +89,13 @@ describe("SoT omp tree", () => {
     expect(chains["default"]).toEqual([]);
     expect(chains["vision"]).toEqual(["openai-codex/gpt-6.2-sol:medium"]);
     expect(chains["astra"]).toEqual(["anthropic/claude-fable-5-2:medium"]);
-    expect(chains["fable"]).toEqual(["openai-codex/gpt-6.2-astra:xhigh"]);
+    expect(chains["fable"]).toEqual(["openai-codex/gpt-6.3-astra:xhigh"]);
     expect(chains["task"]).toEqual(["openai-codex/gpt-6.2-sol:high"]);
   });
 
-  // GPT-6.1 Sol and GPT-6 Astra moved to GPT-6.2 at the same levels. A leftover
+  // Each Astra selector moved to GPT-6.3 Astra at the same level. A leftover
   // selector would keep one role or retry on the previous generation.
-  it("never selects the previous GPT-6.1 Sol or GPT-6 Astra ids", () => {
+  it("never selects a previous GPT-6.1 Sol, GPT-6 Astra, GPT-6.2 Astra, or GPT-6.1 Terra id", () => {
     const config = ompConfig();
     const roles = config["modelRoles"] as Record<string, string>;
     const chains = (config["retry"] as Record<string, unknown>)["fallbackChains"] as Record<
@@ -103,12 +104,12 @@ describe("SoT omp tree", () => {
     >;
     expect(
       [...Object.values(roles), ...Object.values(chains).flat()].filter((selector) =>
-        /\/gpt-6\.1-sol(?::|$)|\/gpt-6-astra(?::|$)/.test(selector),
+        /\/(?:gpt-6\.1-sol|gpt-6-astra|gpt-6\.2-astra|gpt-6\.1-terra)(?::|$)/.test(selector),
       ),
     ).toEqual([]);
   });
 
-  it("keeps Astra off subagents and routes code-reviewer and plan-reviewer through hidden Sol roles and the bundled reviewers through a hidden Terra role", () => {
+  it("runs the three reviewer roles on GPT-6.3 Astra medium through hidden roles and keeps Astra off every other subagent", () => {
     const config = ompConfig();
     const roles = config["modelRoles"] as Record<string, string>;
     expect(roles).toMatchObject({
@@ -116,13 +117,16 @@ describe("SoT omp tree", () => {
       smol: "openai-codex/gpt-6-luna:medium",
       commit: "openai-codex/gpt-6-luna:medium",
       tiny: "openai-codex/gpt-6-luna:low",
-      reviewer: "openai-codex/gpt-6.1-terra:high",
-      code_reviewer: "openai-codex/gpt-6.2-sol:high",
-      plan_reviewer: "openai-codex/gpt-6.2-sol:high",
+      reviewer: "openai-codex/gpt-6.3-astra:medium",
+      code_reviewer: "openai-codex/gpt-6.3-astra:medium",
+      plan_reviewer: "openai-codex/gpt-6.3-astra:medium",
     });
-    for (const [role, selector] of Object.entries(roles)) {
-      if (role !== "astra") expect(selector).not.toContain("gpt-6.2-astra");
-    }
+    const astraRoles = ["astra", "reviewer", "code_reviewer", "plan_reviewer"];
+    expect(
+      Object.entries(roles).filter(
+        ([role, selector]) => !astraRoles.includes(role) && selector.includes("-astra"),
+      ),
+    ).toEqual([]);
     expect(config["modelTags"]).toHaveProperty(["reviewer", "hidden"], true);
     expect(config["modelTags"]).toHaveProperty(["code_reviewer", "hidden"], true);
     expect(config["modelTags"]).toHaveProperty(["plan_reviewer", "hidden"], true);
@@ -144,6 +148,24 @@ describe("SoT omp tree", () => {
       "security-reviewer": "inherit",
       "code-reviewer": "inherit",
       "plan-reviewer": "inherit",
+    });
+  });
+
+  it("shows the request usage rows through display.usage.items, not the retired display.showTokenUsage", () => {
+    expect(ompConfig()["display"]).toEqual({
+      usage: {
+        items: [
+          "turn.time",
+          "turn.tokens",
+          "turn.cost",
+          "request.stamp",
+          "request.input",
+          "request.output",
+          "request.cache",
+          "request.ttft",
+          "request.rate",
+        ],
+      },
     });
   });
 

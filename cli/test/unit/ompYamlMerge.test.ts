@@ -1,8 +1,22 @@
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { Result } from "effect";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 import { mergeOmpConfig, mergeOmpModels } from "../../src/engine-native/ompYaml";
+
+const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
+const RELEASE_HOME = join(
+  REPO_DIR,
+  "cli",
+  "test",
+  "fixtures",
+  "home-release-0.40.0",
+  ".omp",
+  "agent",
+);
+const read = (dir: string, name: string): string => readFileSync(join(dir, name), "utf8");
 
 /** The merged config.yml text; a refused merge fails the case. */
 const mergeConfig = (sot: string, deployed: string): string =>
@@ -140,6 +154,35 @@ describe("omp YAML merge", () => {
       providers: { "openai-codex": { modelOverrides: {} }, mine: { apiKey: "secret" } },
       retry: { fallbackChains: { "openai/*": ["b"] } },
     });
+  });
+
+  it("gives the omp files of release 0.40.0 the shipped model roles and the GPT-6.3 Astra ladder", () => {
+    const sotDir = join(REPO_DIR, "SoT", ".omp");
+    const sotConfig = read(sotDir, "config.yml");
+    const config = mergeConfig(sotConfig, read(RELEASE_HOME, "config.yml"));
+    const sot = parse(sotConfig) as Record<string, object>;
+    expect(parse(config)).toEqual({ ...sot, display: { ...sot["display"], showTokenUsage: true } });
+    expect(parse(config)).toMatchObject({
+      modelRoles: {
+        astra: "openai-codex/gpt-6.3-astra:xhigh",
+        reviewer: "openai-codex/gpt-6.3-astra:medium",
+        code_reviewer: "openai-codex/gpt-6.3-astra:medium",
+        plan_reviewer: "openai-codex/gpt-6.3-astra:medium",
+      },
+      modelTags: { astra: { name: "GPT-6.3 Astra" } },
+      retry: { fallbackChains: { fable: ["openai-codex/gpt-6.3-astra:xhigh"] } },
+    });
+    const models = Result.getOrThrow(
+      mergeOmpModels(read(sotDir, "models.yml"), read(RELEASE_HOME, "models.yml")),
+    );
+    expect(parse(models)).toHaveProperty(
+      ["providers", "openai-codex", "modelOverrides", "gpt-6.3-astra", "thinking"],
+      {
+        mode: "effort",
+        efforts: ["low", "medium", "high", "xhigh", "max", "persistent"],
+        defaultLevel: "xhigh",
+      },
+    );
   });
 
   it("names models.yml in its diagnostics", () => {
