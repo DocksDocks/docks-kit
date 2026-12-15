@@ -1086,8 +1086,11 @@ describe("asks and replies at the receiver (E6)", () => {
     expect((await delivery.deliver(REG_A, body)).outcome).toBe("delivered");
     expect(retained).toEqual([{ pair: ASKER, sentBefore: 0 }]);
     expect(fake.sent).toHaveLength(1);
-    expect(fake.sent[0]?.message.content).toBe(formatDelivery(body).content);
-    expect(delivery.pending.list(REG_A).map((entry) => entry.askId)).toEqual([body.messageId]);
+    const key = fake.sent[0]?.message.details.askId ?? "";
+    expect(fake.sent[0]?.message.content).toBe(formatDelivery({ ...body, messageId: key }).content);
+    expect(delivery.pending.list(REG_A).map((entry) => [entry.askId, entry.messageId])).toEqual([
+      [key, body.messageId],
+    ]);
   });
 
   it("answers no-reply-route and sends nothing when the route cannot be retained", async () => {
@@ -1106,7 +1109,9 @@ describe("asks and replies at the receiver (E6)", () => {
     await delivery.deliver(REG_A, dropped);
     expect(delivery.pending.list(REG_A)).toHaveLength(2);
     cancelOf(delivery, cancelled.messageId);
-    expect(delivery.pending.list(REG_A).map((entry) => entry.askId)).toEqual([dropped.messageId]);
+    expect(delivery.pending.list(REG_A).map((entry) => entry.messageId)).toEqual([
+      dropped.messageId,
+    ]);
     delivery.detach();
     expect(delivery.pending.list(REG_A)).toEqual([]);
     // The asks ended with their registration: a new one of the same session sees none (C1).
@@ -1193,7 +1198,9 @@ describe("message details (#251 G5)", () => {
     expect((await delivery.deliver(REG_A, body)).outcome).toBe("delivered");
     const { content, details } = landedDetails(fake);
     expect(details.kind).toBe("ask");
-    expect(details.askId).toBe(body.messageId);
+    expect(details.askId).toMatch(/^[0-9a-f]{16}$/u);
+    expect(details.askId).not.toBe(body.messageId);
+    expect(delivery.pending.list(REG_A).map((entry) => entry.askId)).toEqual([details.askId]);
     expect(content.slice(details.body.start, details.body.end)).toBe(body.text);
   });
 
@@ -1388,8 +1395,16 @@ describe("delivery to a working session (#571)", () => {
         expect((await delivery.deliver(REG_A, body)).outcome).toBe("delivered");
       expect(delivery.queued).toEqual([]);
       expect(fake.sent.map((sent) => sent.options)).toEqual([ASIDE, ASIDE]);
+      expect(fake.sent[1]?.message.details.askId).not.toBe(bodies[1]?.messageId);
       expect(fake.sent.map((sent) => sent.message.content)).toEqual(
-        bodies.map((body) => formatDelivery(body).content),
+        bodies.map(
+          (body, index) =>
+            formatDelivery(
+              body.ask === undefined
+                ? body
+                : { ...body, messageId: fake.sent[index]?.message.details.askId ?? "" },
+            ).content,
+        ),
       );
       const handoffIds = fake.sent.map((sent) => sent.message.details.handoffId);
       for (const handoffId of handoffIds) expect(handoffId).toMatch(/^[0-9a-f]{16}$/u);
@@ -1445,7 +1460,12 @@ describe("delivery to a working session (#571)", () => {
       const heldMs = sent?.message.details.heldMs;
       expect(heldMs).toBeGreaterThanOrEqual(held[index] ?? 0);
       expect(heldMs).toBeLessThanOrEqual((held[index] ?? 0) + bodies.length);
-      expect(sent?.message.content).toBe(formatDelivery(body, heldMs).content);
+      const askId = sent?.message.details.askId ?? "";
+      if (body.ask !== undefined) expect(askId).not.toBe(body.messageId);
+      expect(sent?.message.content).toBe(
+        formatDelivery(body.ask === undefined ? body : { ...body, messageId: askId }, heldMs)
+          .content,
+      );
     }
   });
 
@@ -1871,10 +1891,10 @@ describe("delivery to a working session (#571)", () => {
 
   /** The held time, and the keys, ids, and numbers of the details. */
   const KEPT_MARGIN_BYTES = 1_024;
+  const CONTROL = "\u0001";
+  const CONTROL_JSON_BYTES = 6;
 
   it("keeps for each queued message at most twice its counted bytes, also for long names, folders, attachment names, and session ids", async () => {
-    const CONTROL = "\u0001";
-    const CONTROL_JSON_BYTES = 6;
     const fixtures: ReadonlyArray<readonly [string, () => DeliverBody]> = [
       [
         "a sender name",
@@ -1937,6 +1957,105 @@ describe("delivery to a working session (#571)", () => {
       expect(total, name).toBeLessThan(2 * MAX_QUEUED_BYTES);
     }
   });
+
+  const askFixtures: ReadonlyArray<readonly [string, () => DeliverBody]> = [
+    [
+      "a sender name",
+      () =>
+        nearWireLimit(
+          (fill) => askBody({ from: { ...FROM, name: `a${fill}` } }),
+          CONTROL,
+          CONTROL_JSON_BYTES,
+        ),
+    ],
+    [
+      "a folder",
+      () =>
+        nearWireLimit(
+          (fill) => askBody({ from: { ...FROM, cwd: fill } }),
+          CONTROL,
+          CONTROL_JSON_BYTES,
+        ),
+    ],
+    [
+      "a sender session id",
+      () => nearWireLimit((fill) => askBody({ from: { ...FROM, sessionId: `s${fill}` } }), "s", 1),
+    ],
+    [
+      "a session id in the reply address",
+      () =>
+        nearWireLimit(
+          (fill) =>
+            askBody({
+              ask: {
+                origin: "main",
+                replyTo: { instanceId: ASKER.instanceId, sessionId: `r${fill}` },
+              },
+            }),
+          "r",
+          1,
+        ),
+    ],
+  ];
+
+  const askCountedBytes = (body: DeliverBody, key: string): number =>
+    Buffer.byteLength(formatDelivery({ ...body, messageId: key }).content, "utf8") +
+    Buffer.byteLength(body.from.sessionId, "utf8") +
+    Buffer.byteLength(JSON.stringify(body.ask), "utf8");
+
+  it("counts the reply address of a queued ask with its text and the session id of its sender, so the queue holds no more than 4 MiB of them", async () => {
+    for (const [name, make] of askFixtures.slice(2)) {
+      const { delivery } = setup();
+      await delivery.beforeTransition({ kind: "tree" });
+      const first = make();
+      expect(
+        messageBytes(await Effect.runPromise(encodeDeliverBody(first))),
+        name,
+      ).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+      const fit = Math.floor(MAX_QUEUED_BYTES / askCountedBytes(first, first.messageId));
+      expect(fit, name).toBeLessThan(MAX_QUEUED_MESSAGES);
+      expect((await delivery.deliver(REG_A, first)).outcome, name).toBe("queued");
+      for (let count = 1; count < fit; count += 1)
+        expect((await delivery.deliver(REG_A, make())).outcome, name).toBe("queued");
+      expect((await delivery.deliver(REG_A, make())).outcome, name).toBe("busy");
+      expect(delivery.queued, name).toHaveLength(fit);
+    }
+  });
+
+  it("keeps for each queued ask, with its pending ask, at most twice its counted bytes", async () => {
+    for (const [name, make] of askFixtures) {
+      const { fake, delivery } = setup();
+      await delivery.beforeTransition({ kind: "tree" });
+      const bodies: Array<DeliverBody> = [];
+      for (let count = 0; count < MAX_QUEUED_MESSAGES; count += 1) {
+        const body = make();
+        expect(
+          messageBytes(await Effect.runPromise(encodeDeliverBody(body))),
+          name,
+        ).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+        if ((await delivery.deliver(REG_A, body)).outcome !== "queued") break;
+        bodies.push(body);
+      }
+      expect(bodies.length, name).toBeGreaterThan(0);
+      const pendingBytes = new Map(
+        delivery.pending
+          .list(REG_A)
+          .map((ask) => [ask.askId, Buffer.byteLength(JSON.stringify(ask), "utf8")] as const),
+      );
+      delivery.afterTransition({ kind: "tree" });
+      await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 2);
+      expect(fake.sentIds(), name).toEqual(bodies.map((body) => body.messageId));
+      for (const [index, body] of bodies.entries()) {
+        const message = fake.sent[index]?.message;
+        const key = message?.details.askId ?? "";
+        const kept =
+          Buffer.byteLength(message?.content ?? "", "utf8") +
+          Buffer.byteLength(JSON.stringify(message?.details), "utf8") +
+          (pendingBytes.get(key) ?? Number.POSITIVE_INFINITY);
+        expect(kept, name).toBeLessThanOrEqual(2 * askCountedBytes(body, key) + KEPT_MARGIN_BYTES);
+      }
+    }
+  });
 });
 
 describe("asks with one id (#571)", () => {
@@ -1948,7 +2067,7 @@ describe("asks with one id (#571)", () => {
       .list(REG_A)
       .map((ask) => [ask.askId, ask.messageId, ask.route.replyTo, ask.from]);
 
-  it("gives a second ask with the id of a pending ask its own reply key in its text and its details, and keeps both pending asks", async () => {
+  it("gives each accepted ask a reply key of the receiver in its text and its details, also two asks with one message id, and keeps both pending asks", async () => {
     const { fake, delivery } = setup();
     const first = askBody();
     expect((await delivery.deliver(REG_A, first)).outcome).toBe("delivered");
@@ -1959,21 +2078,24 @@ describe("asks with one id (#571)", () => {
       ask: { origin: "main", replyTo: OTHER_ASKER },
     });
     expect((await delivery.deliver(REG_A, second)).outcome).toBe("delivered");
-    expect(fake.sent[0]?.message.details.askId).toBe(first.messageId);
-    const key = fake.sent[1]?.message.details.askId ?? "";
-    expect(key).toMatch(/^[0-9a-f]{16}$/u);
-    expect(key).not.toBe(first.messageId);
+    const [firstKey, key] = fake.sent.map((sent) => sent.message.details.askId ?? "");
+    for (const shown of [firstKey, key]) {
+      expect(shown).toMatch(/^[0-9a-f]{16}$/u);
+      expect(shown).not.toBe(first.messageId);
+    }
+    expect(key).not.toBe(firstKey);
     expect(fake.sent[1]?.message.details.messageId).toBe(first.messageId);
-    expect(fake.sent[1]?.message.content).toContain(replyHint(key));
+    expect(fake.sent[0]?.message.content).toContain(replyHint(firstKey ?? ""));
+    expect(fake.sent[1]?.message.content).toContain(replyHint(key ?? ""));
     expect(pendingRows(delivery)).toEqual([
-      [first.messageId, first.messageId, ASKER, first.from],
+      [firstKey, first.messageId, ASKER, first.from],
       [key, first.messageId, OTHER_ASKER, OTHER_SENDER],
     ]);
     expect(delivery.pending.list(REG_A)[0]?.ageMs).toBeGreaterThanOrEqual(5_000);
   });
 
   it("removes only the pending ask of a queued second ask with the id of a pending ask when its sender cancels it", async () => {
-    const { delivery } = setup();
+    const { fake, delivery } = setup();
     const first = askBody();
     expect((await delivery.deliver(REG_A, first)).outcome).toBe("delivered");
     await delivery.beforeTransition({ kind: "tree" });
@@ -1990,33 +2112,8 @@ describe("asks with one id (#571)", () => {
         senderSessionId: OTHER_SENDER.sessionId,
       }).outcome,
     ).toBe("cancelled");
-    expect(pendingRows(delivery)).toEqual([[first.messageId, first.messageId, ASKER, first.from]]);
-  });
-});
-
-describe("sends with one id (#571)", () => {
-  it("confirms each of two sends with one id by its own entry, oldest first, and a branch waits for the unconfirmed one", async () => {
-    const { fake, delivery } = setup();
-    fake.holdAppends = true;
-    const first = sendBody();
-    const second = sendBody({ messageId: first.messageId, text: "another text" });
-    const firstState = peek(delivery.deliver(REG_A, first));
-    const secondState = peek(delivery.deliver(REG_A, second));
-    await flushMicrotasks();
-    expect(fake.held).toHaveLength(2);
-    fake.held.shift()?.();
-    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS);
-    expect(firstState.value?.outcome).toBe("delivered");
-    expect(secondState.done).toBe(false);
-    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
-    expect(secondState.value?.outcome).toBe("submitted");
-    expect(cancelOf(delivery, second.messageId)).toBe("submitted");
-    const branch = peek(delivery.beforeTransition({ kind: "branch", reason: "branch" }));
-    await vi.advanceTimersByTimeAsync(SEND_WAIT_MS / 2);
-    expect(branch.done).toBe(false);
-    fake.releaseHeld();
-    await vi.advanceTimersByTimeAsync(LATE_WATCH_INTERVAL_MS);
-    expect(branch.done).toBe(true);
-    expect(cancelOf(delivery, second.messageId)).toBe("delivered");
+    expect(pendingRows(delivery)).toEqual([
+      [fake.sent[0]?.message.details.askId, first.messageId, ASKER, first.from],
+    ]);
   });
 });

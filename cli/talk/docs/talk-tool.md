@@ -194,15 +194,17 @@ session that is not busy.
 
 After the send, the binding watches the entries of the session for the
 message id of a send, or for the handoff id of an aside, so an older entry
-with the same message id confirms no aside. It reads omp's live list
-`getEntriesView()` where omp has it, and each read inspects only the new
-entries. So a long watch does not copy or scan the whole transcript at each
-check. The `getEntries()` fallback gives a new array on each read, so there
-each read scans the whole transcript. The watch reads the session each
-`WATCH_INTERVAL_MS` (10 ms) while a watch is younger than `ANSWER_WAIT_MS`
-(1 s), and each `LATE_WATCH_INTERVAL_MS` (250 ms) after that. A new send
-returns to the short interval. A watch that sees neither the entry nor a
-session id change ends `unknown` after `WATCH_LIMIT_MS`.
+with the same message id confirms no aside. A send that is no aside has one
+watch for each message id: a newer send with that id takes its place. It
+reads omp's live list `getEntriesView()` where omp has it, and each read
+inspects only the new entries. So a long watch does not copy or scan the
+whole transcript at each check. The `getEntries()` fallback gives a new
+array on each read, so there each read scans the whole transcript. The
+watch reads the session each `WATCH_INTERVAL_MS` (10 ms) while a watch is
+younger than `ANSWER_WAIT_MS` (1 s), and each `LATE_WATCH_INTERVAL_MS`
+(250 ms) after that. A new send returns to the short interval. A watch that
+sees neither the entry nor a session id change ends `unknown` after
+`WATCH_LIMIT_MS`.
 
 The request answers `delivered` or `not-live` when the watch ends so within
 `ANSWER_WAIT_MS`, else `submitted`. No deadline proves an outcome: omp can
@@ -277,7 +279,9 @@ A session is busy while a turn runs or while omp holds messages that wait.
   (`cli/talk/tool/delivery.ts`). So a peer cannot make the receiving process
   hold unbounded text while the session cannot take messages. A full queue
   answers `busy`. A queued message counts the UTF-8 bytes of its text and of
-  the session id of its sender.
+  the session id of its sender, and a queued ask also those of its reply
+  address as JSON. The pending ask of a queued ask keeps the sender name and
+  the folder in the one-line form that the text shows.
 
 Each aside takes a reservation of one message and its bytes: the larger of
 the UTF-8 bytes of the text that goes to omp, with its held time, and the
@@ -345,13 +349,13 @@ goes to an unrelated session of the process. A session has at most one
 waiting ask. An ask needs a turn of the target for its reply, so it takes no
 `noWake: true`.
 
-The receiver keeps each accepted ask as pending under a reply key, which the
-reply hint of its text and `details.askId` show. The key is the message id
-of the ask, unless that id is already the key of a pending ask of the
-registration: then the receiver makes a new random key. A reply to a key
-goes to the reply address of that ask and carries the message id of that
-ask, so the asker matches it. The cancel, the end, the reply, and the
-timeout of one ask end only its own pending ask.
+The receiver gives each accepted ask a new random reply key and keeps the
+ask as pending under it. The reply hint of its text and `details.askId`
+show the key. No key goes to a second ask, so a reply by the key of an ask
+that was answered, cancelled, expired, or ended finds no pending ask. A
+reply to a key goes to the reply address of that ask and carries the
+message id of that ask, so the asker matches it. The cancel, the end, the
+reply, and the timeout of one ask end only its own pending ask.
 
 The pending asks of a registration end with it. So the waiter probes its
 target every `ASK_PROBE_INTERVAL_MS`, and a probe that proves the end
@@ -485,3 +489,6 @@ Other limits:
   and bytes, so such reservations can leave no room for a later message that
   asks for a turn, also after another reservation ended. That message waits
   in the queue until enough room is free or the session is not busy.
+- A pending ask keeps its reply address and the session id of its sender
+  until its reply, its timeout, or the end of its registration, outside the
+  byte limit of the queue.

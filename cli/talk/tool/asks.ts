@@ -396,7 +396,7 @@ export interface PendingAsk {
   /** The registration that received the ask: the `replier` of the reply. */
   readonly receivedBy: Target;
   readonly ageMs: number;
-  /** The first `PREVIEW_LENGTH` characters of the text, on one line. */
+  /** The first `PREVIEW_LENGTH` characters of the one-line text, in its own copy. */
   readonly preview: string;
 }
 
@@ -439,9 +439,9 @@ interface StoredAsk {
   readonly from: Sender;
   readonly route: AskRoute;
   readonly receivedBy: Target;
-  /** The monotonic time of receipt (`clock.elapsed`). */
+  /** Monotonic time of receipt (`clock.elapsed`). */
   readonly receivedAt: number;
-  /** The monotonic expiry time: the ask timeout after `receivedAt`. */
+  /** Monotonic expiry: the ask timeout after `receivedAt`. */
   readonly deadline: number;
   readonly preview: string;
 }
@@ -498,12 +498,18 @@ export const makePendingAsks = (clock: TalkClock, timeoutMs = ASK_TIMEOUT_MS): P
       asks.set(askId, {
         askId,
         messageId: body.messageId,
-        from: body.from,
+        from: {
+          name: oneLine(body.from.name),
+          cwd: oneLine(body.from.cwd),
+          sessionId: body.from.sessionId,
+        },
         route: body.ask,
         receivedBy,
         receivedAt: now,
         deadline: now + timeoutMs,
-        preview: oneLine(body.text).slice(0, PREVIEW_LENGTH),
+        preview: Buffer.from(oneLine(body.text).slice(0, PREVIEW_LENGTH), "utf16le").toString(
+          "utf16le",
+        ),
       });
       cancelExpiry ??= clock.schedule(timeoutMs, expire);
     },

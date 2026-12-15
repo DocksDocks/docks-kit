@@ -45,7 +45,8 @@ claim that a message went out.
 - Without `noWake`, a message asks the target session for a turn. Use
   `noWake: true` for a send or a reply that needs no action now and can
   wait: talk holds a `noWake` message to a busy session, until that session
-  is idle.
+  is idle, when the session stays open. A busy session that runs one task
+  and exits answers `Busy` also for a `noWake` message.
 - talk hands a message without `noWake` for a busy session that stays open
   to omp when its queue rules allow it; else the message waits in the queue,
   as the `Queued` rule below says. omp usually gives it to the session at a
