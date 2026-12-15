@@ -990,15 +990,10 @@ describe("SDK check cache", () => {
   });
 
   /**
-   * Each job that runs `check:sdk`, directly or through `test:ci`, installs the check package from
-   * a cache keyed by its own lockfile, so a change to that lockfile alone gets a fresh cache entry.
-   * The parity Linux job runs `check:sdk` with that cache. The release job only installs the check
-   * package with it, and its `test:ci` then runs the SDK check.
+   * The release job installs the check package from a cache keyed by its own lockfile, and its
+   * `test:ci` then runs the SDK check.
    */
-  it.each([
-    ["parity.yml", "portable", /^bun run check:sdk$/m],
-    ["release-cli.yml", "build", /^bun install --frozen-lockfile --cwd cli\/sdk-check$/m],
-  ])(
+  it.each([["release-cli.yml", "build", /^bun install --frozen-lockfile --cwd cli\/sdk-check$/m]])(
     "restores a cache keyed by cli/sdk-check/bun.lock before the SDK install in %s %s",
     (file, job, consumer) => {
       const {
@@ -1079,22 +1074,19 @@ describe("SDK check cache", () => {
     },
   );
 
-  it("runs check:sdk once in the Full CI Linux job, in its own step after the cache", () => {
-    const { runs, cacheDirs, conditions, sdkCache: restore } = stepFields("parity.yml", "portable");
+  it("runs check:sdk once in the Full CI Linux job, in its own step, with no SDK cache", () => {
+    const { runs, paths, cacheDirs, conditions, sdkCache } = stepFields("parity.yml", "portable");
     expect(String(ci.getIn(["jobs", "portable", "runs-on"]))).toMatch(/^ubuntu-/);
-    expect(restore, "no cache step keyed by cli/sdk-check/bun.lock").toBeGreaterThanOrEqual(0);
+    expect(sdkCache, "check:sdk installs from its own new cache").toBe(-1);
+    expect(paths.filter((path) => path.includes("sdk-check"))).toEqual([]);
     const checks = runs.flatMap((run, index) => (/\bcheck:sdk\b/.test(run) ? [index] : []));
     expect(checks, "check:sdk must run in one step of the Linux job").toHaveLength(1);
     const step = checks[0] ?? -1;
     expect(runs[step]?.trim(), "check:sdk must not share the parallel list").toBe(
       "bun run check:sdk",
     );
-    expect(cacheDirs[step]).toBe("${{ runner.temp }}/bun-sdk-check-cache");
-    expect([conditions[restore], conditions[step]], "the SDK steps must not be skipped").toEqual([
-      "",
-      "",
-    ]);
-    expect(step, "the SDK check must run after the cache step").toBeGreaterThan(restore);
+    expect(cacheDirs[step]).toBe("");
+    expect(conditions[step], "the SDK step must not be skipped").toBe("");
   });
 
   it("runs the SDK check of the release job once, inside test:ci", () => {

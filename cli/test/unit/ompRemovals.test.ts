@@ -33,7 +33,7 @@ vi.mock("../../src/engine-native/bun", async () => {
 });
 
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Result } from "effect";
 import { EngineContext } from "../../src/engine-native/engineCtx";
 import {
   OMP_RETIRED_VALUES,
@@ -42,6 +42,7 @@ import {
   type OmpRetiredValue,
 } from "../../src/engine-native/ompRemovals";
 import { ompSync, ompWriteFolders } from "../../src/engine-native/ompSync";
+import { mergeOmpConfig } from "../../src/engine-native/ompYaml";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
 import { HostProcess, p } from "../../src/engine-native/exec";
 import type { Ctx } from "../../src/engine-native";
@@ -183,6 +184,34 @@ describe("retired omp config keys", () => {
 
     expect(await prune(testCtx(root), file, false)).toBe(0);
     expect(parse(readFileSync(file, "utf8"))).toEqual({ task: { maxRecursionDepth: 2 } });
+  });
+
+  it("prunes a deployed display.showTokenUsage of true and keeps a false that the user chose", async () => {
+    const sot = readFileSync(join(KIT_HOME, "SoT", ".omp", "config.yml"), "utf8");
+    const release = readFileSync(
+      join(
+        KIT_HOME,
+        "cli",
+        "test",
+        "fixtures",
+        "home-release-0.40.0",
+        ".omp",
+        "agent",
+        "config.yml",
+      ),
+      "utf8",
+    );
+    const upgraded = deployConfig(Result.getOrThrow(mergeOmpConfig(sot, release)));
+
+    expect(await prune(testCtx(upgraded.root), upgraded.file, false)).toBe(1);
+    expect(parse(readFileSync(upgraded.file, "utf8"))).toEqual(parse(sot));
+
+    const chosen = deployConfig("display:\n  showTokenUsage: false\n");
+
+    expect(await prune(testCtx(chosen.root), chosen.file, false)).toBe(0);
+    expect(parse(readFileSync(chosen.file, "utf8"))).toEqual({
+      display: { showTokenUsage: false },
+    });
   });
 
   it("removes a mapping emptied by pruning and keeps one that still holds a key", async () => {

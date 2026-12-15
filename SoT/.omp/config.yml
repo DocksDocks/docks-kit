@@ -34,17 +34,17 @@ modelRoles:
   default: anthropic/claude-opus-5-5:high
   slow: anthropic/claude-opus-5-5:xhigh
   fable: anthropic/claude-fable-5-2:medium
-  astra: openai-codex/gpt-6.2-astra:xhigh
-  reviewer: openai-codex/gpt-6.1-terra:high
-  code_reviewer: openai-codex/gpt-6.2-sol:high
-  plan_reviewer: openai-codex/gpt-6.2-sol:high
+  astra: openai-codex/gpt-6.3-astra:xhigh
+  reviewer: openai-codex/gpt-6.3-astra:medium
+  code_reviewer: openai-codex/gpt-6.3-astra:medium
+  plan_reviewer: openai-codex/gpt-6.3-astra:medium
   web: web/firecrawl
 
 modelTags:
   fable:
     name: Fable 5.2
   astra:
-    name: GPT-6.2 Astra
+    name: GPT-6.3 Astra
   reviewer:
     name: Reviewer
     hidden: true
@@ -56,7 +56,17 @@ modelTags:
     hidden: true
 
 display:
-  showTokenUsage: true
+  usage:
+    items:
+      - turn.time
+      - turn.tokens
+      - turn.cost
+      - request.stamp
+      - request.input
+      - request.output
+      - request.cache
+      - request.ttft
+      - request.rate
 
 retry:
   fallbackChains:
@@ -72,7 +82,7 @@ retry:
     commit:
       - anthropic/claude-opus-5-5:medium
     fable:
-      - openai-codex/gpt-6.2-astra:xhigh
+      - openai-codex/gpt-6.3-astra:xhigh
     astra:
       - anthropic/claude-fable-5-2:medium
     reviewer:

@@ -1814,3 +1814,17 @@ Plan #229 added the arms `R1` and `V1` and the planted cases of `cases/bundled/`
 
 - One run per case, planted defects only (see Bundled agents, Limits). The read-scope check made 8 of 60 runs invalid. Six of them are Sol runs, so the valid coverage of Sol is lower than that of Terra.
 - Four invalid runs grepped files in the omp session folder of the run, in its `url-search` folder; the read scope counts them as reads outside the inputs. Four Sol runs read `skill://` URIs.
+
+## Decision 2026-12-15: reviewer roles by user decision (plan #584)
+
+The user moved the three reviewer roles to GPT-6.3 Astra `medium` (parent plan #583). No run of this benchmark measured GPT-6.3 Astra for an agent. The user chose the model, and the measured runs above do not support or refuse it.
+
+| Agent | Role and model | Source |
+|---|---|---|
+| `code-reviewer` | `code_reviewer`: `openai-codex/gpt-6.3-astra:medium`, tier `inherit` | User decision; DocksDocks/docks-kit#584 |
+| `plan-reviewer` | `plan_reviewer`: `openai-codex/gpt-6.3-astra:medium`, tier `inherit` | User decision; DocksDocks/docks-kit#584 |
+| `reviewer` | `reviewer`: `openai-codex/gpt-6.3-astra:medium`, tier `inherit` | User decision; DocksDocks/docks-kit#584 |
+| `security-reviewer` | `reviewer`: `openai-codex/gpt-6.3-astra:medium`, tier `inherit` | User decision; DocksDocks/docks-kit#584 |
+
+- AA Intelligence Index v5.0.2, read on 2026-12-15: GPT-6.3 Astra `medium` 57 at $1.01 per task; GPT-6.2 Sol `high` 55 at $0.56. These figures do not measure review quality.
+- A later comparison of GPT-6.3 Astra against the earlier models needs its own run of this benchmark.

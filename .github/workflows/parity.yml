@@ -75,18 +75,7 @@ jobs:
           bun audit
           bun audit --cwd cli/sdk-check
           bun run --parallel lint format:check typecheck check:generated check:unused check:comments check:payload check:skill-dates
-      # The SDK check package has its own lockfile, so it has its own cache,
-      # keyed by that lockfile; the root cache key does not change with it.
-      - name: Restore the SDK check cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/bun-sdk-check-cache
-          key: ${{ runner.os }}-bun-${{ steps.bun.outputs.bun-version }}-sdk-check-${{ hashFiles('cli/sdk-check/bun.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-${{ steps.bun.outputs.bun-version }}-sdk-check-
       - name: SDK check
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-sdk-check-cache
         run: bun run check:sdk
       - name: Unit tests
         run: bun run test:unit

@@ -44,9 +44,11 @@ exits 0.
 
 ## Qualify an omp release before a pin change
 
-For a pin bump, follow the pin procedure of topic `omp-models`: check the
-checksum, run `bun run check:sdk` at the incoming release, and then run this
-command. The command tests one omp release binary against the kit. It needs
+For a pin bump, follow the Pin bump section of
+`.agents/skills/verify/SKILL.md` (topic `omp-models` sums it up): check the
+release binary, verify the SDK lock with `sdk-lock-verify.ts`, copy only the
+verified files into `cli/sdk-check/`, run `bun run check:sdk`, and then run
+this command. The command tests one omp release binary against the kit. It needs
 no login, no model call, and no live omp home. Run it from a checkout on
 Linux or macOS.
 

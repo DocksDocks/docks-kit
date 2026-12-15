@@ -57,6 +57,7 @@ export const OMP_RETIRED_VALUES: ReadonlyArray<OmpRetiredValue> = [
     retiredIn: "0.40.0",
     whileRole: SWITCH_FABLE_ROLE,
   },
+  { path: "display.showTokenUsage", value: true, retiredIn: "0.41.0" },
 ];
 
 function indexOfKey(mapping: YAMLMap, key: string): number {

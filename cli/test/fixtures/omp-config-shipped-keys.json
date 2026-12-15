@@ -9,6 +9,7 @@
   "dev.autoqa",
   "dev.autoqaConsent",
   "display.showTokenUsage",
+  "display.usage.items",
   "modelRoles.astra",
   "modelRoles.code_reviewer",
   "modelRoles.commit",

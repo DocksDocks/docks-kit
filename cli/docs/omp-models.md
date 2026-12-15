@@ -28,10 +28,9 @@ composition between versions.
 | `gpt-6.2-sol` | xhigh | v5.0.1 | 2026-11-18 | 56 | $0.65 | 81 | 26.63 |
 | `gpt-6.2-sol` | high | v5.0.1 | 2026-11-18 | 55 | $0.56 | 78 | 9.63 |
 | `gpt-6.2-sol` | medium | v5.0.1 | 2026-11-18 | not captured | n/a | n/a | n/a |
-| `gpt-6.2-astra` | xhigh | v5.0.1 | 2026-11-18 | 62 | $2.52 | 54 | 52.89 |
-| `gpt-6.2-astra` | high | v5.0.1 | 2026-11-18 | 60 | $2.07 | 56 | 22.07 |
-| `gpt-6.1-terra` | xhigh | v5.0.1 | 2026-11-05, speed 2026-11-18 | 45 | $0.40 | 65 | 30.33 |
-| `gpt-6.1-terra` | high | v5.0.1 | 2026-11-05, speed 2026-11-18 | 42 | $0.26 | 65 | 10.50 |
+| `gpt-6.3-astra` | xhigh | v5.0.2 | 2026-12-15 | 62 | $2.74 | 61 | 38.96 |
+| `gpt-6.3-astra` | high | v5.0.2 | 2026-12-15 | 61 | $1.95 | 59 | 13.26 |
+| `gpt-6.3-astra` | medium | v5.0.2 | 2026-12-15 | 57 | $1.01 | 60 | 3.18 |
 | `gpt-6-luna` | xhigh | v4.3.2 | 2026-09-29 | 34 | $0.04 | 133 | 16.87 |
 | `gpt-6-luna` | high | v4.3.2 | 2026-09-29 | 32 | $0.03 | 132 | 10.97 |
 | `gpt-6-luna` | medium | v4.3.2 | 2026-09-29 | 29 | $0.02 | n/a | n/a |
@@ -52,13 +51,15 @@ search provider, so the `web` role has no row.
 ### Coding Agent Index v2.1
 
 Source: `https://artificialanalysis.ai/agents/coding-agents`, read on
-2026-11-18. The values are the `indexScore` fields of the page data, on a 0
-to 1 scale, with the mean cost and agent wall time per task.
+2026-11-18 for GPT-6.2 Sol and on 2026-12-15 for GPT-6.3 Astra. The values
+are the `indexScore` fields of the page data, on a 0 to 1 scale, with the mean
+cost and agent wall time per task.
 
 | Harness and model | indexScore | Cost/task | Agent wall time s |
 |---|---:|---:|---:|
-| Codex - GPT-6.2 Astra (xhigh) | 0.5312 | $3.198 | 992.4 |
-| Codex - GPT-6.2 Astra (high) | 0.5228 | $2.372 | 947.4 |
+| Codex - GPT-6.3 Astra (xhigh) | 0.5362 | $3.348 | 862.2 |
+| Codex - GPT-6.3 Astra (high) | 0.5358 | $2.148 | 631.0 |
+| Codex - GPT-6.3 Astra (medium) | 0.4996 | $1.054 | 483.7 |
 | Codex - GPT-6.2 Sol (xhigh) | 0.4979 | $0.898 | 755.8 |
 | Codex - GPT-6.2 Sol (high) | 0.4746 | $0.764 | 635.4 |
 
@@ -69,8 +70,9 @@ The index measures harnesses, not omp roles.
 - `retry.fallbackChains.default` is `[]`. After a provider error, the main
   session retries its own model and then reports the error. It does not move
   to a model of another vendor.
-- The review benchmark chooses the model of each kit reviewer, not the AA
-  figures (`.agents/skills/review-benchmark/results.md`).
+- The user chose GPT-6.3 Astra `medium` for the three reviewer roles,
+  without a run of the review benchmark
+  (`.agents/skills/review-benchmark/results.md`).
 - The reviewer fallback is Sonnet 5.5 `xhigh`, not Opus 5.5, so a failed
   review round does not draw on the Opus capacity of the main session and its
   `task` agents. Sonnet `xhigh` is the Sonnet level closest to Opus `high`.
@@ -80,24 +82,24 @@ The index measures harnesses, not omp roles.
 - `retry.fallbackChains.web` is an explicit list. An explicit chain replaces
   the built-in web order of omp as a whole, so a shorter list drops
   providers.
-- Only the model switcher and the `fable` retry chain select Astra. No
-  subagent selects it.
+- The model switcher, the `fable` retry chain, and the three reviewer roles
+  select Astra. No other subagent selects it.
 - The bundled `scout` and `sonic` agents run `@smol`. To move them, change
   `modelRoles.smol` or add a `task.agentModelOverrides` entry for the agent
   name.
-- `SoT/.omp/models.yml` redefines the thinking ladder of `gpt-6.2-astra`.
-  Verify a change to it in the model switcher and the in-session thinking
-  control.
+- `SoT/.omp/models.yml` sets the default level `xhigh` of `gpt-6.3-astra`
+  and keeps its catalog ladder, with the opt-in `persistent` level. The verify
+  skill checks the ladder that omp loads in flow V7.
 
 ## Pin procedure
 
-The pin procedure runs the release binary, so first check its checksum with
-the chained command of the Pin bump section of `.agents/skills/verify/SKILL.md`.
-That command runs the binary only after the checksum of that exact asset
-matched.
-
-Then raise `cli/sdk-check` to the incoming release and run `bun run check:sdk`.
-Its catalog step finds the model and the effort of each non-web selector of
+The pin procedure is the Pin bump section of `.agents/skills/verify/SKILL.md`.
+Follow it in its order. Its chained command runs the release binary only after
+the attestation, the tag commit, and the checksum of that exact asset matched.
+Then `sdk-lock-verify.ts` verifies each changed `cli/sdk-check` lock entry
+against the upstream provenance. Copy only its verified `package.json` and
+`bun.lock` into `cli/sdk-check/`, and then run `bun run check:sdk`. Its
+catalog step finds the model and the effort of each non-web selector of
 `modelRoles` and `retry.fallbackChains` in the bundled catalog of that release.
 
 Then
@@ -111,8 +113,10 @@ Then
 through `/fast`.
 
 The four review agents inherit the live tier of the main session. In a new
-session after a toggle, they run on the tier in `tier.openai`. A running
-session keeps the tier that it started with.
+session after a toggle, they request the tier of `tier.openai`. GPT-6.3 Astra
+serves Fast but not Ultrafast, so under `ultrafast` omp 19.6.1 sends their
+GPT-6.3 Astra requests at `priority`. A running session keeps the tier that it
+started with.
 
 The flags never change the Anthropic tier. In a session whose current model
 is Anthropic, `/fast on` sets the Anthropic tier to `priority` for that
@@ -124,7 +128,7 @@ Opus session.
 ## Maintenance
 
 - Refresh each row from the rendered metric table of a release comparison
-  page, for example `/models/comparisons/gpt-6-2-sol-vs-gpt-6-1-terra`. Each
+  page, for example `/models/comparisons/gpt-6-3-astra-vs-gpt-6-2-sol`. Each
   page shows every level of both models.
 - A comparison with a model that AA marks deprecated returns HTTP 404. Read
   such a model from the data of its model page, for example

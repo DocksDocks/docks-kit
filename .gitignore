@@ -3,6 +3,8 @@
 *.swo
 *~
 node_modules/
+cli/sdk-check/check-sdk.lock
+/cli/sdk-check/node_modules
 cli/dist/
 cli/dist-test/
 # A bundle build with --outfile and a source map writes next to its entry.

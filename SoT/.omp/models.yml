@@ -1,7 +1,7 @@
 providers:
   openai-codex:
     modelOverrides:
-      gpt-6.2-astra:
+      gpt-6.3-astra:
         thinking:
           mode: effort
           efforts:
@@ -10,4 +10,5 @@ providers:
             - high
             - xhigh
             - max
+            - persistent
           defaultLevel: xhigh
