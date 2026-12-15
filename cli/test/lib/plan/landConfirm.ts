@@ -113,3 +113,18 @@ export function olderGit(folder: string): NodeJS.ProcessEnv {
   );
   return { PATH: `${folder}${delimiter}${GH_STUB_DIR}${delimiter}${process.env["PATH"] ?? ""}` };
 }
+
+export function loggingGit(folder: string): {
+  readonly env: NodeJS.ProcessEnv;
+  readonly log: string;
+} {
+  mkdirSync(folder, { recursive: true });
+  const log = join(folder, "git.log");
+  writeFileSync(join(folder, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 1\n`, {
+    mode: 0o755,
+  });
+  return {
+    env: { PATH: `${folder}${delimiter}${GH_STUB_DIR}${delimiter}${process.env["PATH"] ?? ""}` },
+    log,
+  };
+}

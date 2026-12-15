@@ -105,6 +105,8 @@ export const LAND_CONFIRM_FLAGS: FlagRules = {
   "--base": { format: OBJECT_ID, required: true },
   "--head": { format: OBJECT_ID, required: true },
 };
+const LAND_CONFIRM_USAGE =
+  "usage: docks-kit plan land-confirm --pr <pr> --merge <merge-commit> --base <reviewed-base> --head <reviewed-head>";
 
 export const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
 
@@ -1323,7 +1325,7 @@ export const landConfirm = Effect.fn("plan.landConfirm")(function* (args: Readon
   yield* (yield* PlanProcess).setDeadline(LANDING_READ_DEADLINE_MS);
   const flags = landingFlags(args, LAND_CONFIRM_FLAGS);
   if (typeof flags === "string")
-    return yield* refuse(`land-confirm: refused: ${escapeControls(flags)}; ${DEVIATION}`);
+    return yield* refuse(`land-confirm: refused: ${escapeControls(flags)}; ${LAND_CONFIRM_USAGE}`);
   const { values } = flags;
   const landing: Landing = {
     pr: values.get("--pr") ?? "",

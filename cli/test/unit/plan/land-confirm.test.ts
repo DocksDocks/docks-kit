@@ -25,6 +25,7 @@ import {
   type LandConfirmReplies,
   landConfirmReads,
   landedReplies,
+  loggingGit,
   olderGit,
   recordedReads,
 } from "../../lib/plan/landConfirm";
@@ -43,6 +44,9 @@ const MERGE = "d4".repeat(20);
 const OTHER = "e5".repeat(20);
 const DEVIATION = "report a landing deviation and run no later step";
 const NO_RECORD = `land-confirm: no land-check record for pull request #${PR} with head ${HEAD} and base ${BASE}; ${DEVIATION}\n`;
+const USAGE =
+  "usage: docks-kit plan land-confirm --pr <pr> --merge <merge-commit> --base <reviewed-base> --head <reviewed-head>";
+const LANDING_ARGS = ["--pr", String(PR), "--merge", MERGE, "--base", BASE, "--head", HEAD];
 
 const LANDING: ConfirmedLanding = {
   host: HOST,
@@ -119,18 +123,7 @@ function landConfirm(
     state.recorded = recordedReads(LANDING, responses);
   });
   // As land-check: Git finds the scratch repository, never a repository that the caller's environment names.
-  return context.runWithEnv(
-    { cwd, env },
-    "land-confirm",
-    "--pr",
-    String(PR),
-    "--merge",
-    MERGE,
-    "--base",
-    BASE,
-    "--head",
-    HEAD,
-  );
+  return context.runWithEnv({ cwd, env }, "land-confirm", ...LANDING_ARGS);
 }
 
 function expectNoMerge(context: PlanCliContext): void {
@@ -423,6 +416,53 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
       expect(result.stderr).toBe(NO_RECORD);
       expect(context.loadState().calls).toStrictEqual([]);
       expectMark(context, result);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "a plan number before the flags",
+      args: [String(PR), ...LANDING_ARGS],
+      reason: `${PR} is no flag of this command`,
+    },
+    {
+      label: "a missing flag",
+      args: ["--pr", String(PR), "--merge", MERGE, "--base", BASE],
+      reason: "--head is missing",
+    },
+    {
+      label: "a flag without a value",
+      args: ["--pr", String(PR), "--merge", "--base", BASE, "--head", HEAD],
+      reason: "--merge has no value",
+    },
+    {
+      label: "a malformed merge commit",
+      args: ["--pr", String(PR), "--merge", MERGE.toUpperCase(), "--base", BASE, "--head", HEAD],
+      reason: "--merge is malformed",
+    },
+    {
+      label: "a flag given twice",
+      args: ["--pr", String(PR), ...LANDING_ARGS],
+      reason: "--pr is given twice",
+    },
+  ])(
+    "refuses $label with the usage line and reads nothing",
+    ({ args, reason }) => {
+      const context = planCliContext();
+      writeRecord(context, recordText());
+      const git = loggingGit(join(context.scratch, ".git", "logging-git"));
+      const result = context.runWithEnv({ env: git.env }, "land-confirm", ...args);
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(`land-confirm: refused: ${reason}; ${USAGE}\n`);
+      expect(existsSync(git.log), "no git call").toBe(false);
+      expect(context.loadState().calls).toStrictEqual([]);
+      expect(landingFile(context, "deviation"), "no deviation mark").toBeUndefined();
+      expect(landingFile(context, "confirmed"), "no confirmation").toBeUndefined();
+      expect(readFileSync(join(landingFolder(context), `land-${PR}.record`), "utf8")).toBe(
+        recordText(),
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
