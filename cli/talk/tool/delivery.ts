@@ -5,10 +5,14 @@
  * pending inbound asks (E6). It works on the host interface of `host.ts`,
  * which `extension.ts` fills from omp's `pi` and `ctx`.
  */
+import { createHash } from "node:crypto";
+
 import { Effect, Schema } from "effect";
 
+import { newId } from "../shared";
 import { type AskStore, type PendingAsks, makePendingAsks } from "./asks";
-import { type BodyRange, formatDelivery, formatReply } from "./format";
+import { oneLine } from "./attachments";
+import { type BodyRange, formatDelivery, formatReply, heldTime, withHeldTime } from "./format";
 import {
   type AfterTransition,
   type BeforeTransition,
@@ -20,9 +24,11 @@ import {
   type TalkClock,
   type TalkHost,
   type TransitionKind,
+  talkHandoffId,
   talkMessageId,
 } from "./host";
 import {
+  type AskRoute,
   CANCEL_KIND,
   type CancelBody,
   type CancelResult,
@@ -49,11 +55,9 @@ export const SEND_WAIT_MS = 20_000;
 export const HOLD_MS = 30_000;
 /** A request answers the outcome of a watch that ends within this time, else `submitted` (E4). */
 export const ANSWER_WAIT_MS = 1_000;
-/**
- * The watch reads the entries that omp appended since its last read, at this
- * interval after its microtask checks (E4).
- */
+/** The watch interval while a watch is younger than `ANSWER_WAIT_MS` (E4). */
 export const WATCH_INTERVAL_MS = 10;
+export const LATE_WATCH_INTERVAL_MS = 250;
 /** A watch that sees neither the entry nor a session id change ends `unknown` after this time (E4). */
 export const WATCH_LIMIT_MS = 10 * 60 * 1_000;
 /**
@@ -62,16 +66,16 @@ export const WATCH_LIMIT_MS = 10 * 60 * 1_000;
  * each check queues the next turn, so an endless loop would starve the task.
  */
 const MICROTASK_CHECKS = 8;
-/** A queue that cannot go out yet tries again after this time (E5). */
+/** A try of the queue that sent nothing plans the next one after this time (E5). */
 export const QUEUE_RETRY_MS = 100;
-/** The most messages that the queue of one registration holds (E5); one more answers `busy`. */
+/** The most messages of the queue of one registration, and of the reservations (E5). */
 export const MAX_QUEUED_MESSAGES = 64;
-/** The most UTF-8 bytes of message text that the queue of one registration holds (E5). */
+/** The most UTF-8 bytes of text of that queue, and of the reservations (E5). */
 export const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 /** The finished outcomes that a receiver keeps for `cancel` answers; older ones read `not-found`. */
 const KEPT_OUTCOMES = 1_024;
 
-/** `tui` and `rpc` sessions stay open, so a busy one queues; `print` and `json` answer `busy` (E5). */
+/** `tui` and `rpc` stay open; a busy `print` or `json` session answers `busy` (E5). */
 const LONG_LIVED: Record<SessionMode, boolean> = {
   tui: true,
   rpc: true,
@@ -94,29 +98,50 @@ const FINAL: Record<MessageState, boolean> = {
 /** A message that this receiver accepted: its outcome for `cancel`. */
 interface MessageRecord {
   readonly messageId: string;
-  readonly senderSessionId: string;
+  /** A SHA-256 of the sender's session id: a record keeps no peer string. */
+  readonly senderSessionHash: string;
   readonly instanceId: string;
-  readonly isAsk: boolean;
+  /** The reply key of an ask, under which it is pending. */
+  readonly askKey: string | undefined;
   state: MessageState;
 }
 
-/** A message on its way out: a record does not keep the text, so kept outcomes stay small. */
-interface Outgoing {
-  readonly record: MessageRecord;
+interface Formatted {
   readonly content: string;
   readonly details: TalkDetails;
+}
+
+/** A message on its way out: a record does not keep the text, so kept outcomes stay small. */
+interface Outgoing extends Formatted {
+  readonly record: MessageRecord;
   readonly triggerTurn: boolean;
 }
 
+/** A queued message keeps no body: its held text comes from the text without the held time. */
 interface QueuedMessage extends Outgoing {
-  /** The UTF-8 size of `content`, counted against `MAX_QUEUED_BYTES`. */
+  /** The UTF-8 bytes that the queue counts: the text and the session id of the sender. */
+  readonly bytes: number;
+  readonly textBytes: number;
+  readonly bodyBytes: number;
+  readonly acceptedAt: number;
+}
+
+export interface QueuedRow {
+  readonly sender: string;
+  readonly sentAt: number;
+  readonly heldMs: number;
+}
+
+interface Reservation {
+  readonly messageId: string;
   readonly bytes: number;
 }
 
 interface Watch {
   readonly record: MessageRecord;
   readonly sessionId: string;
-  readonly deadline: number;
+  readonly startedAt: number;
+  readonly handoffId: string | undefined;
   readonly ended: Promise<WatchEnd>;
   readonly end: (outcome: WatchEnd) => void;
 }
@@ -128,14 +153,27 @@ interface Hold {
   readonly sessionFile: string | undefined;
 }
 
-/**
- * The entry list that the confirmation read last, and the length that it had
- * then: the next read of the same list starts there.
- */
+/** The list of the last read and its length then, where the next read of it starts. */
 interface EntryCursor {
   readonly entries: ReadonlyArray<unknown>;
   offset: number;
 }
+
+interface WeakCursor {
+  readonly entries: WeakRef<ReadonlyArray<unknown>>;
+  offset: number;
+}
+
+/** Another list, or a shorter one, is read from its start. */
+const cursorFor = (last: EntryCursor | undefined, entries: ReadonlyArray<unknown>): EntryCursor =>
+  last !== undefined && last.entries === entries && entries.length >= last.offset
+    ? last
+    : { entries, offset: 0 };
+
+const utf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
+
+const sessionHash = (sessionId: string): string =>
+  createHash("sha256").update(Buffer.from(sessionId, "utf16le")).digest("hex");
 
 /** A planned try of the queue: when it runs, and how to cancel it. */
 interface PlannedFlush {
@@ -145,11 +183,13 @@ interface PlannedFlush {
 
 /** One message on its way into the session. */
 interface Incoming {
-  readonly content: string;
-  readonly details: TalkDetails;
+  readonly body: DeliverBody | ReplyBody;
+  readonly formatted: Formatted;
   readonly triggerTurn: boolean;
-  /** Runs when the receiver accepts the message: an ask becomes pending. */
-  readonly onAccept: (() => void) | undefined;
+  /** An ask: its reply key, its route, and what makes it pending when the receiver accepts it. */
+  readonly ask:
+    | { readonly key: string; readonly route: typeof AskRoute.Type; readonly accept: () => void }
+    | undefined;
 }
 
 /** The details that the receiver writes for a message (#251 G5). */
@@ -162,12 +202,16 @@ const talkDetails = (
   v: TALK_DETAILS_VERSION,
   messageId: body.messageId,
   kind,
-  from: body.from,
+  from: {
+    name: oneLine(body.from.name),
+    cwd: oneLine(body.from.cwd),
+    sessionId: body.from.sessionId,
+  },
   sentAt: body.sentAt,
   ...(askId === undefined ? {} : { askId }),
   attachments: body.attachments.map((attachment) => ({
     kind: attachment.type,
-    name: attachment.name,
+    name: oneLine(attachment.name),
   })),
   body: range,
 });
@@ -197,7 +241,8 @@ export interface TalkDelivery {
   readonly detach: () => void;
   /** Open while no before-handler runs and no hold remains (E2). */
   readonly gateOpen: boolean;
-  readonly queuedCount: number;
+  readonly queued: ReadonlyArray<QueuedRow>;
+  readonly reservationCount: number;
   readonly pending: PendingAsks;
   /**
    * The handler of `session_before_switch`, `session_before_branch`, and
@@ -217,24 +262,24 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   const pending = makePendingAsks(clock);
   const records = new Map<string, MessageRecord>();
   const watches = new Map<string, Watch>();
-  /** The before-handlers that wait until no send is in flight. */
-  const drainWaiters = new Set<() => void>();
+  const asideWatches = new Map<string, Watch>();
+  const drainWaiters = new Set<{ readonly settled: () => boolean; readonly done: () => void }>();
   const holds = new Map<Hold, CancelTimer>();
   let queue: Array<QueuedMessage> = [];
   let queuedBytes = 0;
+  const reservations = new Map<string, Reservation>();
+  let reservedBytes = 0;
   /**
-   * The confirmation reads only the entries appended since its last read.
-   * Another list, or a shorter one, is a reset and is read again from the
-   * start. On a live list, a new watch batch starts the cursor at the end of
-   * the list before its first send, because no watch waits for an older
-   * entry. The cursor exists only while a watch runs, so it keeps no list
-   * that omp replaced after the last watch.
+   * The watch cursor exists only while a watch runs, and the reservation
+   * cursor holds its list weakly, so neither keeps a list that omp replaced.
    */
   let cursor: EntryCursor | undefined;
+  let reservationCursor: WeakCursor | undefined;
   let handlersRunning = 0;
   let registration: Target | undefined;
   let plannedFlush: PlannedFlush | undefined;
   let cancelTick: CancelTimer | undefined;
+  let tickInterval = WATCH_INTERVAL_MS;
 
   const gateOpen = (): boolean => handlersRunning === 0 && holds.size === 0;
 
@@ -254,8 +299,8 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
 
   const settle = (record: MessageRecord, state: MessageState): void => {
     record.state = state;
-    if (record.isAsk && (state === "not-live" || state === "cancelled"))
-      pending.remove(record.messageId);
+    if (record.askKey !== undefined && (state === "not-live" || state === "cancelled"))
+      pending.remove(record.askKey);
   };
 
   const keep = (record: MessageRecord): void => {
@@ -263,18 +308,35 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     evictOldest(records, KEPT_OUTCOMES, (kept) => FINAL[kept.state]);
   };
 
+  /** A failed read ends no reservation, and neither does an outcome of a watch (E3). */
+  const endReservation = (handoffId: string | undefined): void => {
+    const reservation = handoffId === undefined ? undefined : reservations.get(handoffId);
+    if (handoffId === undefined || reservation === undefined) return;
+    reservations.delete(handoffId);
+    reservedBytes -= reservation.bytes;
+    if (reservations.size === 0) reservationCursor = undefined;
+  };
+
   // ── Confirmation watch (E4) ──
 
+  /** An aside is confirmed by its handoff id, any other send by its message id. */
+  const watchesOf = (watch: Watch): Map<string, Watch> =>
+    watch.handoffId === undefined ? watches : asideWatches;
+  const isLive = (watch: Watch): boolean =>
+    watchesOf(watch).get(watch.handoffId ?? watch.record.messageId) === watch;
+  const allWatches = (): Array<Watch> => [...watches.values(), ...asideWatches.values()];
+  const noWatches = (): boolean => watches.size === 0 && asideWatches.size === 0;
+
   const endWatch = (watch: Watch, outcome: WatchEnd): void => {
-    if (watches.get(watch.record.messageId) !== watch) return;
-    watches.delete(watch.record.messageId);
+    if (!isLive(watch)) return;
+    watchesOf(watch).delete(watch.handoffId ?? watch.record.messageId);
     settle(watch.record, outcome);
     watch.end(outcome);
-    if (watches.size > 0) return;
+    for (const waiter of Array.from(drainWaiters)) if (waiter.settled()) waiter.done();
+    if (!noWatches()) return;
     cancelTick?.();
     cancelTick = undefined;
     cursor = undefined;
-    for (const drained of Array.from(drainWaiters)) drained();
   };
 
   /**
@@ -285,94 +347,151 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     try {
       const sessionId = host.sessionId();
       const entries = host.entries();
-      const read: EntryCursor =
-        cursor !== undefined && cursor.entries === entries && entries.length >= cursor.offset
-          ? cursor
-          : { entries, offset: 0 };
+      const read = cursorFor(cursor, entries);
       cursor = read;
       const found = new Set<Watch>();
       for (let index = read.offset; index < entries.length; index += 1) {
-        const messageId = talkMessageId(entries[index]);
-        const watch = messageId === undefined ? undefined : watches.get(messageId);
+        const entry = entries[index];
+        const handoffId = talkHandoffId(entry);
+        endReservation(handoffId);
+        const messageId = handoffId === undefined ? talkMessageId(entry) : undefined;
+        const watch =
+          handoffId === undefined
+            ? messageId === undefined
+              ? undefined
+              : watches.get(messageId)
+            : asideWatches.get(handoffId);
         if (watch !== undefined) found.add(watch);
       }
       read.offset = entries.length;
       const now = clock.elapsed();
-      for (const watch of Array.from(watches.values())) {
+      for (const watch of allWatches()) {
         if (sessionId !== watch.sessionId) endWatch(watch, "not-live");
         else if (found.has(watch)) endWatch(watch, "delivered");
-        else if (now >= watch.deadline) endWatch(watch, "unknown");
+        else if (now - watch.startedAt >= WATCH_LIMIT_MS) endWatch(watch, "unknown");
       }
     } catch {
       cursor = undefined;
-      for (const watch of Array.from(watches.values())) endWatch(watch, "unknown");
+      for (const watch of allWatches()) endWatch(watch, "unknown");
     }
+  };
+
+  const planTick = (interval: number): void => {
+    tickInterval = interval;
+    cancelTick = clock.schedule(interval, tick);
   };
 
   const tick = (): void => {
     cancelTick = undefined;
     check();
-    if (watches.size > 0) cancelTick = clock.schedule(WATCH_INTERVAL_MS, tick);
+    if (noWatches()) return;
+    const now = clock.elapsed();
+    const young = allWatches().some((watch) => now - watch.startedAt < ANSWER_WAIT_MS);
+    planTick(young ? WATCH_INTERVAL_MS : LATE_WATCH_INTERVAL_MS);
   };
 
   const checkMicrotasks = async (watch: Watch): Promise<void> => {
     for (let turn = 0; turn < MICROTASK_CHECKS; turn += 1) {
       await Promise.resolve();
-      if (watches.get(watch.record.messageId) !== watch) return;
+      if (!isLive(watch)) return;
       check();
     }
   };
 
   /**
-   * Starts the cursor of a new watch batch at the end of a live entry list,
-   * so the first check of an isolated send does not read the whole
-   * transcript. A copy of `getEntries()` is a new array at each read, so the
-   * first check would reset a cursor on it: the batch reads none. A failed
-   * read leaves no cursor: the first check reads from the start.
+   * No older entry holds a new message, so the first read after a send skips
+   * the transcript. A copy of `getEntries()` is a new array at each read, so
+   * it gives no cursor.
    */
-  const startBatch = (): void => {
-    if (watches.size > 0) return;
+  const endOfList = (): EntryCursor | undefined => {
     try {
-      if (!host.liveEntries()) return;
+      if (!host.liveEntries()) return undefined;
       const entries = host.entries();
-      cursor = { entries, offset: entries.length };
+      return { entries, offset: entries.length };
     } catch {
-      cursor = undefined;
+      return undefined;
+    }
+  };
+
+  const reservationFree = (bytes: number): boolean =>
+    reservations.size < MAX_QUEUED_MESSAGES && reservedBytes + bytes <= MAX_QUEUED_BYTES;
+
+  const clearReservations = (): void => {
+    reservations.clear();
+    reservedBytes = 0;
+    reservationCursor = undefined;
+  };
+
+  const weakEndOfList = (): WeakCursor | undefined => {
+    const end = endOfList();
+    return end === undefined
+      ? undefined
+      : { entries: new WeakRef(end.entries), offset: end.offset };
+  };
+
+  const readReservations = (): void => {
+    if (reservations.size === 0) return;
+    try {
+      const entries = host.entries();
+      const last = reservationCursor;
+      const same =
+        last !== undefined && last.entries.deref() === entries && entries.length >= last.offset;
+      for (let index = same ? last.offset : 0; index < entries.length; index += 1)
+        endReservation(talkHandoffId(entries[index]));
+      if (reservations.size === 0) return;
+      if (same) last.offset = entries.length;
+      else reservationCursor = { entries: new WeakRef(entries), offset: entries.length };
+    } catch {
+      reservationCursor = undefined;
     }
   };
 
   /** Hands a message to omp and starts its watch. Call only in the tick of a passed guard. */
-  const send = (message: Outgoing, target: Target): Watch => {
+  const send = (message: Outgoing, target: Target, asideBytes?: number): Watch => {
     const { record } = message;
-    startBatch();
+    if (noWatches()) cursor = endOfList();
+    const handoff = asideBytes === undefined ? undefined : { id: newId(), bytes: asideBytes };
+    if (handoff !== undefined && reservations.size === 0) reservationCursor = weakEndOfList();
     try {
       host.sendMessage(
         {
           customType: TALK_MESSAGE_TYPE,
           content: message.content,
           display: true,
-          details: message.details,
+          details:
+            handoff === undefined ? message.details : { ...message.details, handoffId: handoff.id },
         },
-        { triggerTurn: message.triggerTurn },
+        handoff === undefined
+          ? { triggerTurn: message.triggerTurn }
+          : { triggerTurn: true, deliverAs: "aside" },
       );
     } catch (error) {
       settle(record, "unknown");
       // A batch that never started keeps no list.
-      if (watches.size === 0) cursor = undefined;
+      if (noWatches()) cursor = undefined;
+      if (reservations.size === 0) reservationCursor = undefined;
       throw error;
+    }
+    if (handoff !== undefined) {
+      reservations.set(handoff.id, { messageId: record.messageId, bytes: handoff.bytes });
+      reservedBytes += handoff.bytes;
     }
     settle(record, "submitted");
     const { promise, resolve } = Promise.withResolvers<WatchEnd>();
     const watch: Watch = {
       record,
       sessionId: target.sessionId,
-      deadline: clock.elapsed() + WATCH_LIMIT_MS,
+      startedAt: clock.elapsed(),
+      handoffId: handoff?.id,
       ended: promise,
       end: resolve,
     };
-    watches.set(record.messageId, watch);
+    watchesOf(watch).set(handoff?.id ?? record.messageId, watch);
     void checkMicrotasks(watch);
-    cancelTick ??= clock.schedule(WATCH_INTERVAL_MS, tick);
+    if (cancelTick === undefined || tickInterval !== WATCH_INTERVAL_MS) {
+      cancelTick?.();
+      planTick(WATCH_INTERVAL_MS);
+    }
     return watch;
   };
 
@@ -387,7 +506,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     return outcome === "unknown" ? "submitted" : outcome;
   };
 
-  /** True while the target does not take a message now: a turn runs or a message waits (E5). */
+  /** True while the target works: a turn runs or a message waits (E5). */
   const busy = (): boolean => !host.isIdle() || host.hasPendingMessages();
 
   // ── Queue (E5) ──
@@ -403,11 +522,10 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     plannedFlush = { at, cancel: clock.schedule(delayMs, flush) };
   };
 
-  /** Sends the first queued message when the guard passes; the gate opening plans the next try. */
+  /** Sends one queued message when the guard passes; the gate opening plans the next try. */
   const flush = (): void => {
     plannedFlush = undefined;
-    const next = queue[0];
-    if (next === undefined || registration === undefined || !gateOpen()) return;
+    if (queue.length === 0 || registration === undefined || !gateOpen()) return;
     // Planned first, so a host call that throws below does not stop the queue.
     scheduleFlush(QUEUE_RETRY_MS);
     if (!active()) return;
@@ -415,64 +533,115 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       host.unseenSessionChange(registration);
       return;
     }
-    if (busy()) return;
-    queue.shift();
+    readReservations();
+    const working = busy();
+    if (working && !LONG_LIVED[host.mode()]) return;
+    const index = working ? queue.findIndex((message) => message.triggerTurn) : 0;
+    const next = queue[index];
+    if (next === undefined) return;
+    const heldMs = Math.floor(clock.elapsed() - next.acceptedAt);
+    const asideBytes = working
+      ? Math.max(next.textBytes + utf8Bytes(heldTime(heldMs)), next.bodyBytes)
+      : undefined;
+    if (asideBytes !== undefined && !reservationFree(asideBytes)) return;
+    queue.splice(index, 1);
     queuedBytes -= next.bytes;
-    send(next, registration);
+    const held = withHeldTime({ content: next.content, body: next.details.body }, heldMs);
+    send(
+      {
+        record: next.record,
+        triggerTurn: next.triggerTurn,
+        content: held.content,
+        details: { ...next.details, body: held.body, heldMs },
+      },
+      registration,
+      asideBytes,
+    );
+    scheduleFlush(0);
   };
 
   // ── Guard (E3) and acceptance ──
 
-  type Admission = "not-live" | "busy" | "queued" | "send";
+  type Admission = "not-live" | "busy" | "queued" | "send" | "aside";
 
   /** The synchronous guard of E3 and the rules of E5, in the tick of the send. */
-  const admit = (target: Target): Admission => {
+  const admit = (target: Target, incoming: Incoming): Admission => {
     if (!isCurrent(target) || !active()) return "not-live";
+    readReservations();
+    const { messageId } = incoming.body;
+    if (
+      queue.some((message) => message.record.messageId === messageId) ||
+      Array.from(reservations.values()).some((reservation) => reservation.messageId === messageId)
+    )
+      return "busy";
     if (!gateOpen()) return "queued";
     if (host.sessionId() !== target.sessionId) {
       // No transition is pending, so the extension did not see this change (E7).
       host.unseenSessionChange(target);
       return "not-live";
     }
-    if (busy()) return LONG_LIVED[host.mode()] ? "queued" : "busy";
+    if (busy()) {
+      if (!LONG_LIVED[host.mode()]) return "busy";
+      return incoming.triggerTurn && !queue.some((message) => message.triggerTurn)
+        ? "aside"
+        : "queued";
+    }
     return queue.length > 0 ? "queued" : "send";
   };
 
   const accept = async (target: Target, incoming: Incoming): Promise<AcceptOutcome> => {
-    const admission = admit(target);
+    const admission = admit(target, incoming);
     if (admission === "not-live" || admission === "busy") return admission;
-    // A full queue refuses before a record or a pending ask exists (E5). The
-    // text is measured only on the queue path, after the count check and
-    // before the byte cap, so a message that the count refuses is not measured.
-    let bytes = 0;
-    if (admission === "queued") {
+    const { formatted } = incoming;
+    let textBytes: number | undefined;
+    let bodyBytes: number | undefined;
+    const measureText = (): number => (textBytes ??= utf8Bytes(formatted.content));
+    const measureBody = (): number => (bodyBytes ??= utf8Bytes(JSON.stringify(incoming.body)));
+    const asideBytes = admission === "aside" ? Math.max(measureText(), measureBody()) : undefined;
+    const route = asideBytes !== undefined && !reservationFree(asideBytes) ? "queued" : admission;
+    const { body } = incoming;
+    // A full queue refuses before a record or a pending ask exists (E5), and
+    // measures no text that its count refuses.
+    let queueBytes = 0;
+    if (route === "queued") {
       if (queue.length >= MAX_QUEUED_MESSAGES) return "busy";
-      bytes = Buffer.byteLength(incoming.content, "utf8");
-      if (queuedBytes + bytes > MAX_QUEUED_BYTES) return "busy";
+      queueBytes =
+        measureText() +
+        utf8Bytes(body.from.sessionId) +
+        (incoming.ask === undefined ? 0 : utf8Bytes(JSON.stringify(incoming.ask.route)));
+      if (queuedBytes + queueBytes > MAX_QUEUED_BYTES) return "busy";
     }
     const record: MessageRecord = {
-      messageId: incoming.details.messageId,
-      senderSessionId: incoming.details.from.sessionId,
+      messageId: body.messageId,
+      senderSessionHash: sessionHash(body.from.sessionId),
       instanceId: target.instanceId,
-      isAsk: incoming.onAccept !== undefined,
+      askKey: incoming.ask?.key,
       state: "queued",
     };
     keep(record);
-    incoming.onAccept?.();
-    const message: Outgoing = {
-      record,
-      content: incoming.content,
-      details: incoming.details,
-      triggerTurn: incoming.triggerTurn,
-    };
-    if (admission === "queued") {
-      queue.push({ ...message, bytes });
-      queuedBytes += bytes;
+    incoming.ask?.accept();
+    if (route === "queued") {
+      queue.push({
+        record,
+        ...formatted,
+        triggerTurn: incoming.triggerTurn,
+        bytes: queueBytes,
+        textBytes: measureText(),
+        bodyBytes: incoming.triggerTurn ? measureBody() : 0,
+        acceptedAt: clock.elapsed(),
+      });
+      queuedBytes += queueBytes;
       // A closed gate plans the next try when it opens.
       if (gateOpen()) scheduleFlush(QUEUE_RETRY_MS);
       return "queued";
     }
-    return answer(send(message, target));
+    return answer(
+      send(
+        { record, triggerTurn: incoming.triggerTurn, ...formatted },
+        target,
+        route === "aside" ? asideBytes : undefined,
+      ),
+    );
   };
 
   // ── Transition hold (E2) ──
@@ -501,17 +670,23 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
   };
 
   /** Resolves when no send is in flight, or after `SEND_WAIT_MS`. */
-  const sendsSettled = (): Promise<void> => {
-    if (watches.size === 0) return Promise.resolve();
+  const sendsSettled = ({ kind, reason }: BeforeTransition): Promise<void> => {
+    const every =
+      kind === "branch" || (kind === "switch" && reason !== "new" && reason !== "resume");
+    const settled = (): boolean => (every ? noWatches() : watches.size === 0);
+    if (settled()) return Promise.resolve();
     const { promise, resolve } = Promise.withResolvers<void>();
     let cancel: CancelTimer = () => {};
-    const done = (): void => {
-      drainWaiters.delete(done);
-      cancel();
-      resolve();
+    const waiter = {
+      settled,
+      done: (): void => {
+        drainWaiters.delete(waiter);
+        cancel();
+        resolve();
+      },
     };
-    drainWaiters.add(done);
-    cancel = clock.schedule(SEND_WAIT_MS, done);
+    drainWaiters.add(waiter);
+    cancel = clock.schedule(SEND_WAIT_MS, waiter.done);
     return promise;
   };
 
@@ -546,14 +721,24 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     get gateOpen() {
       return gateOpen();
     },
-    get queuedCount() {
-      return queue.length;
+    get queued() {
+      const now = clock.elapsed();
+      return queue.map((message): QueuedRow => ({
+        sender: message.details.from.name,
+        sentAt: message.details.sentAt,
+        heldMs: Math.floor(now - message.acceptedAt),
+      }));
+    },
+    get reservationCount() {
+      readReservations();
+      return reservations.size;
     },
     pending,
     beforeTransition: async (event) => {
+      readReservations();
       handlersRunning += 1;
       try {
-        await sendsSettled();
+        await sendsSettled(event);
       } finally {
         handlersRunning -= 1;
         addHold(event);
@@ -563,7 +748,9 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       const matching = [...holds.keys()].filter((hold) => matches(hold, event));
       // Events do not name their transition: remove a hold only when exactly one matches.
       const [only] = matching;
-      if (only !== undefined && matching.length === 1) removeHold(only);
+      if (only === undefined || matching.length !== 1) return;
+      removeHold(only);
+      if (event.kind === "switch" && event.reason === "new") clearReservations();
     },
     deliver: async (target, body) => {
       const result = (outcome: DeliverResult["outcome"]): DeliverResult => ({
@@ -575,21 +762,38 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       const { ask } = body;
       // E6: an ask is accepted only after its reply route is retained.
       if (ask !== undefined && !(await retain(ask.replyTo))) return result("no-reply-route");
-      const formatted = formatDelivery(body);
+      if (ask === undefined) {
+        const formatted = formatDelivery(body);
+        return result(
+          await accept(target, {
+            body,
+            formatted: {
+              content: formatted.content,
+              details: talkDetails(body.kind ?? "message", body, formatted.body, undefined),
+            },
+            triggerTurn: !body.noWake,
+            ask: undefined,
+          }),
+        );
+      }
+      // The reply key is the receiver's own, so no peer can choose or reuse one.
+      const key = newId();
+      const formatted = formatDelivery({ ...body, messageId: key });
       return result(
         await accept(target, {
-          content: formatted.content,
-          details:
-            ask === undefined
-              ? talkDetails(body.kind ?? "message", body, formatted.body, undefined)
-              : talkDetails("ask", body, formatted.body, body.messageId),
+          body,
+          formatted: {
+            content: formatted.content,
+            details: talkDetails("ask", body, formatted.body, key),
+          },
           triggerTurn: !body.noWake,
-          onAccept:
-            ask === undefined
-              ? undefined
-              : () => {
-                  pending.add({ ...body, ask }, target);
-                },
+          ask: {
+            key,
+            route: ask,
+            accept: () => {
+              pending.add({ ...body, ask }, target, key);
+            },
+          },
         }),
       );
     },
@@ -604,10 +808,13 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       const formatted = formatReply(body);
       return result(
         await accept(target, {
-          content: formatted.content,
-          details: talkDetails("reply", body, formatted.body, body.askId),
+          body,
+          formatted: {
+            content: formatted.content,
+            details: talkDetails("reply", body, formatted.body, body.askId),
+          },
           triggerTurn: !body.noWake,
-          onAccept: undefined,
+          ask: undefined,
         }),
       );
     },
@@ -622,7 +829,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       if (
         record === undefined ||
         record.instanceId !== target.instanceId ||
-        record.senderSessionId !== body.senderSessionId
+        record.senderSessionHash !== sessionHash(body.senderSessionId)
       )
         return result("not-found");
       if (record.state !== "queued") return result(record.state);

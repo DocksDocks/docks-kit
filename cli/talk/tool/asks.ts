@@ -389,13 +389,14 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
 /** One unanswered inbound ask, as `pending` and `reply` read it. */
 export interface PendingAsk {
   readonly askId: string;
+  readonly messageId: string;
   readonly from: Sender;
   /** The origin flag and the reply address of the ask. */
   readonly route: AskRoute;
   /** The registration that received the ask: the `replier` of the reply. */
   readonly receivedBy: Target;
   readonly ageMs: number;
-  /** The first `PREVIEW_LENGTH` characters of the text, on one line. */
+  /** The first `PREVIEW_LENGTH` characters of the one-line text, in its own copy. */
   readonly preview: string;
 }
 
@@ -415,8 +416,12 @@ type PendingSelection =
  * the registration that the caller names, and none for an undefined one.
  */
 export interface PendingAsks {
-  /** Keeps an accepted ask until its reply, the ask timeout, or `clear`. */
-  readonly add: (body: DeliverBody & { readonly ask: AskRoute }, receivedBy: Target) => void;
+  /** Keeps an ask under its shown key until reply, timeout, or `clear`. */
+  readonly add: (
+    body: DeliverBody & { readonly ask: AskRoute },
+    receivedBy: Target,
+    askId?: string,
+  ) => void;
   readonly remove: (askId: string) => void;
   /** Ends every pending ask: their registration ended. */
   readonly clear: () => void;
@@ -430,12 +435,13 @@ export interface PendingAsks {
 
 interface StoredAsk {
   readonly askId: string;
+  readonly messageId: string;
   readonly from: Sender;
   readonly route: AskRoute;
   readonly receivedBy: Target;
-  /** The monotonic time of receipt (`clock.elapsed`). */
+  /** Monotonic time of receipt (`clock.elapsed`). */
   readonly receivedAt: number;
-  /** The monotonic expiry time: the ask timeout after `receivedAt`. */
+  /** Monotonic expiry: the ask timeout after `receivedAt`. */
   readonly deadline: number;
   readonly preview: string;
 }
@@ -486,17 +492,24 @@ export const makePendingAsks = (clock: TalkClock, timeoutMs = ASK_TIMEOUT_MS): P
   };
 
   return {
-    add: (body, receivedBy) => {
+    add: (body, receivedBy, askId = body.messageId) => {
       const now = clock.elapsed();
-      asks.delete(body.messageId);
-      asks.set(body.messageId, {
-        askId: body.messageId,
-        from: body.from,
+      asks.delete(askId);
+      asks.set(askId, {
+        askId,
+        messageId: body.messageId,
+        from: {
+          name: oneLine(body.from.name),
+          cwd: oneLine(body.from.cwd),
+          sessionId: body.from.sessionId,
+        },
         route: body.ask,
         receivedBy,
         receivedAt: now,
         deadline: now + timeoutMs,
-        preview: oneLine(body.text).slice(0, PREVIEW_LENGTH),
+        preview: Buffer.from(oneLine(body.text).slice(0, PREVIEW_LENGTH), "utf16le").toString(
+          "utf16le",
+        ),
       });
       cancelExpiry ??= clock.schedule(timeoutMs, expire);
     },

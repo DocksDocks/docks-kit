@@ -5,6 +5,7 @@
  */
 import { Option, Predicate, Schema } from "effect";
 
+import { ID_BYTES, lowercaseHex } from "../shared";
 import type { Target } from "../transport/request";
 import { ATTACHMENT_KINDS } from "./attachments";
 import { MessageId, MessageKind, Sender, SentAt } from "./protocol";
@@ -29,10 +30,10 @@ const NAMES_ASK: Record<MessageKind, boolean> = {
   handover: false,
 };
 
-const Offset = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const WholeNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /** The UTF-16 start and end of the sender's text in `content`. */
-const BodyRange = Schema.Struct({ start: Offset, end: Offset }).check(
+const BodyRange = Schema.Struct({ start: WholeNumber, end: WholeNumber }).check(
   Schema.makeFilter((range) =>
     range.start <= range.end ? undefined : "the body range ends before it starts",
   ),
@@ -54,6 +55,8 @@ export const TalkDetails = Schema.Struct({
     Schema.Struct({ kind: Schema.Literals(ATTACHMENT_KINDS), name: Schema.NonEmptyString }),
   ),
   body: BodyRange,
+  heldMs: Schema.optionalKey(WholeNumber),
+  handoffId: Schema.optionalKey(lowercaseHex(ID_BYTES)),
 }).check(
   Schema.makeFilter((details) =>
     NAMES_ASK[details.kind] === (details.askId !== undefined)
@@ -94,6 +97,7 @@ export const decodeTalkMessage = (message: unknown): TalkMessageView | undefined
 /** The options of `pi.sendMessage`: `triggerTurn` requests a turn (E4, E5). */
 export interface SendOptions {
   readonly triggerTurn: boolean;
+  readonly deliverAs?: "aside";
 }
 
 export interface TalkHost {
@@ -207,4 +211,11 @@ const isTalkEntry = (
 export const talkMessageId = (entry: unknown): string | undefined =>
   isTalkEntry(entry) && Predicate.isString(entry.details.messageId)
     ? entry.details.messageId
+    : undefined;
+
+export const talkHandoffId = (entry: unknown): string | undefined =>
+  isTalkEntry(entry) &&
+  Predicate.hasProperty(entry.details, "handoffId") &&
+  Predicate.isString(entry.details.handoffId)
+    ? entry.details.handoffId
     : undefined;

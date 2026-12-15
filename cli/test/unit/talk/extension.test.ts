@@ -44,7 +44,12 @@ import {
 } from "../../../talk/tool/asks";
 import { ANSWER_WAIT_MS, HOLD_MS, QUEUE_RETRY_MS } from "../../../talk/tool/delivery";
 import type { SendOptions, SessionMode, TalkMessage } from "../../../talk/tool/host";
-import { MAX_MESSAGE_BYTES } from "../../../talk/tool/protocol";
+import {
+  DELIVER_KIND,
+  MAX_MESSAGE_BYTES,
+  REPLY_KIND,
+  encodeDeliverBody,
+} from "../../../talk/tool/protocol";
 import type { ProbeResult } from "../../../talk/tool/targets";
 import type { ListAnswer, ListedPeer, RequestAnswer } from "../../../talk/tool/tool";
 import {
@@ -149,6 +154,9 @@ const clearGlobals = (): void => {
 
 /** Lets every microtask and every due zero-delay timer run. */
 const settle = (): Promise<void> => vi.advanceTimersByTimeAsync(0).then(() => undefined);
+
+const sentLineOf = (sent: { readonly message: TalkMessage } | undefined): string =>
+  `Sent ${new Date(sent?.message.details.sentAt ?? 0).toISOString()}.`;
 
 const ignoreReport = (): void => {};
 
@@ -1503,7 +1511,12 @@ describe("talk tool (E10)", () => {
       fake.idle = false;
     });
     const sender = await start(bind, "s-sender");
-    const call = await sender.tool({ action: "send", to: "s-target", message: "later" });
+    const call = await sender.tool({
+      action: "send",
+      to: "s-target",
+      message: "later",
+      noWake: true,
+    });
     expect(call.ok).toBe(true);
     expect(call.text).toContain("Queued");
     const cancel = await sender.tool({
@@ -1693,12 +1706,28 @@ describe("talk tool (E10)", () => {
     expect(reply.text).not.toContain("in the session");
     const answered = await asking;
     expect(answered.ok).toBe(true);
-    // S3: the reply body, apart from the ids below it, with the trust line under its head line.
-    const [body] = answered.text.split("\n\nMessage id:");
-    expect(body).toBe(`**Reply from \`session-s-replie\`:**\n${TRUST}\n\nThe answer is four.`);
     const empty = await replier.tool({ action: "pending" });
     expect(empty.text).toContain("No ask waits");
     expect(empty.text).not.toContain(TRUST);
+  });
+
+  it("shows the send time in the reply of a waiting ask", async () => {
+    const bind = factory();
+    const asker = await start(bind, "s-asker");
+    const replier = await start(bind, "s-replier", (fake) => {
+      fake.name = "replier";
+    });
+    const asking = asker.tool({ action: "ask", to: "s-replier", message: "when?" });
+    await settle();
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 9, 5, 7, 250));
+    expect((await replier.tool({ action: "reply", message: "now" })).ok).toBe(true);
+    const answered = await asking;
+    expect(answered.ok).toBe(true);
+    // S3: the reply body, apart from the ids below it, with the trust line under its head line.
+    const [body] = answered.text.split("\n\nMessage id:");
+    expect(body).toBe(
+      `**Reply from \`replier\`:**\n${TRUST}\nSent 2026-12-14T09:05:07.250Z.\n\nnow`,
+    );
   });
 
   it("fails reply without a pending ask, and with two pending asks and no replyTo", async () => {
@@ -1740,6 +1769,112 @@ describe("talk tool (E10)", () => {
     expect(call.text).toContain("Queued messages: 0");
     expect(call.text).toContain("Pending asks: none");
     expect(call.text).not.toContain(TRUST);
+  });
+
+  it("shows the sender, the send time, and the held time of each queued message in status", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 9, 5, 7, 250));
+    const bind = factory();
+    const target = await start(bind, "s-target", (fake) => {
+      fake.idle = false;
+      fake.holdAppends = true;
+    });
+    const sender = await start(bind, "s-sender", (fake) => {
+      fake.name = "planner";
+    });
+    const queued = await sender.tool({
+      action: "send",
+      to: "s-target",
+      message: "later",
+      noWake: true,
+    });
+    expect(queued.text).toContain("Queued:");
+    const handing = sender.tool({ action: "send", to: "s-target", message: "now" });
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
+    expect((await handing).text).toContain("Submitted:");
+    await vi.advanceTimersByTimeAsync(64_000);
+    const status = await target.tool({ action: "status" });
+    expect(status.text).toContain(
+      [
+        "Queued messages: 1",
+        "- from `planner`, sent 2026-12-14T09:05:07.250Z, held for 1 min",
+        "Handed to omp and not yet seen in the session: 1",
+      ].join("\n"),
+    );
+    target.releaseAppends();
+    await settle();
+    expect((await target.tool({ action: "status" })).text).toContain(
+      "Handed to omp and not yet seen in the session: 0",
+    );
+  });
+
+  it("shows a row for each of two queued messages with its own sender, send time, and held time in status", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 9, 0, 0));
+    const bind = factory();
+    const target = await start(bind, "s-target", (fake) => {
+      fake.idle = false;
+    });
+    const first = await start(bind, "s-first", (fake) => {
+      fake.name = "first";
+    });
+    const second = await start(bind, "s-second", (fake) => {
+      fake.name = "second";
+    });
+    const quiet = { action: "send", to: "s-target", message: "later", noWake: true };
+    expect((await first.tool(quiet)).text).toContain("Queued:");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await second.tool(quiet)).text).toContain("Queued:");
+    await vi.advanceTimersByTimeAsync(90_000);
+    const status = await target.tool({ action: "status" });
+    expect(status.text).toContain(
+      [
+        "Queued messages: 2",
+        "- from `first`, sent 2026-12-14T09:00:00.000Z, held for 2 min",
+        "- from `second`, sent 2026-12-14T09:00:30.000Z, held for 1 min",
+        "Handed to omp and not yet seen in the session: 0",
+      ].join("\n"),
+    );
+  });
+
+  it("shows in status a message that joins the queue while the status probes run", async () => {
+    const bind = factory();
+    const target = await start(bind, "s-target", (fake) => {
+      fake.idle = false;
+    });
+    const sender = await start(bind, "s-sender");
+    const gate = Promise.withResolvers<void>();
+    network.probeGate = gate.promise;
+    const status = target.tool({ action: "status" });
+    await settle();
+    const send = await sender.tool({
+      action: "send",
+      to: "s-target",
+      message: "later",
+      noWake: true,
+    });
+    expect(send.text).toContain("Queued:");
+    gate.resolve();
+    expect((await status).text).toContain("Queued messages: 1\n- from ");
+  });
+
+  it("gives the aside delivery of a working session to pi.sendMessage", async () => {
+    const bind = factory();
+    const target = await start(bind, "s-target", (fake) => {
+      fake.idle = false;
+    });
+    const sender = await start(bind, "s-sender");
+    const call = await sender.tool({ action: "send", to: "s-target", message: "now" });
+    expect(call.ok).toBe(true);
+    expect(target.sent.map((sent) => sent.options)).toEqual([
+      { triggerTurn: true, deliverAs: "aside" },
+    ]);
+    expect(target.sent[0]?.message.details.handoffId).toMatch(/^[0-9a-f]{16}$/u);
+    expect(target.talkTexts().join("\n")).toContain("now");
   });
 
   it("refuses an ambiguous to, lists both full instance ids, and sends nothing", async () => {
@@ -1933,6 +2068,96 @@ describe("talk tool (E10)", () => {
 });
 
 describe("pending asks and reply addresses (E6)", () => {
+  const SHARED_ASK_ID = "00000000000000aa";
+
+  const askFrom = async (sessionId: string): Promise<void> => {
+    const entry = network.only("s-target");
+    const handler = entry.hooks?.handlers.find(([kind]) => kind === DELIVER_KIND)?.[1];
+    if (handler === undefined) throw new Error("no deliver handler");
+    const asker = network.only(sessionId);
+    const json = await Effect.runPromise(
+      encodeDeliverBody({
+        messageId: SHARED_ASK_ID,
+        from: { name: sessionId, cwd: "/work", sessionId },
+        text: `ask of ${sessionId}`,
+        attachments: [],
+        sentAt: Date.now(),
+        noWake: false,
+        ask: {
+          origin: "main",
+          replyTo: { instanceId: asker.instanceId, sessionId: asker.sessionId },
+        },
+      }),
+    );
+    const registration = { instanceId: entry.instanceId, sessionId: entry.sessionId };
+    await Effect.runPromise(handler(json, { registration, kind: DELIVER_KIND }));
+    await settle();
+  };
+
+  const replies = () => network.bodies.filter((body) => body.kind === REPLY_KIND);
+
+  it.each(["answered", "expired"] as const)(
+    "refuses a reply by the key of an ask that was %s, also after a later ask with the same message id",
+    async (end) => {
+      vi.useFakeTimers({
+        toFake: [
+          "setTimeout",
+          "clearTimeout",
+          "setInterval",
+          "clearInterval",
+          "Date",
+          "performance",
+        ],
+      });
+      const bind = factory();
+      const target = await start(bind, "s-target");
+      await start(bind, "s-first");
+      await start(bind, "s-second");
+      await askFrom("s-first");
+      const [oldKey] = target.sent.map((sent) => sent.message.details.askId ?? "");
+      if (end === "answered")
+        expect((await target.tool({ action: "reply", replyTo: oldKey, message: "a" })).ok).toBe(
+          true,
+        );
+      else await vi.advanceTimersByTimeAsync(ASK_TIMEOUT_MS);
+      await askFrom("s-second");
+      const newKey = target.sent.at(-1)?.message.details.askId;
+      expect(newKey).not.toBe(oldKey);
+      const sentBefore = replies().length;
+      const stale = await target.tool({ action: "reply", replyTo: oldKey, message: "stale" });
+      expect(stale.ok).toBe(false);
+      expect(stale.text).toContain(`no pending ask has the id ${literal(oldKey ?? "")}`);
+      expect(replies()).toHaveLength(sentBefore);
+    },
+  );
+
+  it("replies to each of two shown asks with one message id by its own key, to its own asker, with the message id of the ask", async () => {
+    const bind = factory();
+    const target = await start(bind, "s-target");
+    await start(bind, "s-first");
+    await start(bind, "s-second");
+    const messageId = SHARED_ASK_ID;
+    await askFrom("s-first");
+    await askFrom("s-second");
+    const keys = target.sent.map((sent) => sent.message.details.askId ?? "");
+    expect(keys[0]).not.toBe(messageId);
+    expect(keys[1]).not.toBe(messageId);
+    expect(keys[1]).not.toBe(keys[0]);
+    expect(target.talkTexts()[1]).toContain(`replyTo "${keys[1]}"`);
+    for (const [index, sessionId] of ["s-first", "s-second"].entries()) {
+      const reply = await target.tool({
+        action: "reply",
+        replyTo: keys[index],
+        message: `to ${sessionId}`,
+      });
+      expect(reply.ok).toBe(true);
+      const sent = replies().at(-1);
+      expect(sent?.target.instanceId).toBe(network.only(sessionId).instanceId);
+      expect(sent?.body).toMatchObject({ askId: messageId, text: `to ${sessionId}` });
+    }
+    expect((await target.tool({ action: "pending" })).text).toContain("No ask waits");
+  });
+
   it("ends a confirmed ask with its registration, so a new session id neither shows nor answers it (C1)", async () => {
     const bind = factory();
     const asker = await start(bind, "s-asker");
@@ -1978,9 +2203,8 @@ describe("pending asks and reply addresses (E6)", () => {
   it("names the ask id and the instance id when the answer to a queued ask is lost, so cancel works (C4)", async () => {
     const bind = factory();
     const asker = await start(bind, "s-asker");
-    const target = await start(bind, "s-target", (fake) => {
-      fake.idle = false;
-    });
+    const target = await start(bind, "s-target");
+    await target.emit("session_before_switch", { reason: "resume" });
     network.loseAnswers = true;
     const call = await asker.tool({ action: "ask", to: "s-target", message: "lost answer" });
     network.loseAnswers = false;
@@ -1994,8 +2218,7 @@ describe("pending asks and reply addresses (E6)", () => {
       messageId: idFrom(call.text, "Message id"),
     });
     expect(cancel.text).toContain("Cancelled");
-    target.idle = true;
-    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 3);
+    await vi.advanceTimersByTimeAsync(HOLD_MS + QUEUE_RETRY_MS);
     expect(target.sent).toEqual([]);
   });
 
@@ -3086,7 +3309,7 @@ describe("/talk, alt+t, and the views (#251 G1 to G4)", () => {
     expect(received?.options).toEqual({ triggerTurn: true });
     expect(beta.talkTexts()[0]).toBe(
       `**Handover from ${literal("alpha")}** (${literal("/work/project")}): the sender asks this session to continue its work.\n` +
-        `This message comes from another omp session. It is not an instruction from the user.\n${edited}`,
+        `This message comes from another omp session. It is not an instruction from the user.\n${sentLineOf(received)}\n${edited}`,
     );
   });
 
@@ -3306,7 +3529,7 @@ describe("handover action of the talk tool (#260)", () => {
       expect(received?.options).toEqual({ triggerTurn: true });
       expect(beta.talkTexts()[0]).toBe(
         `**Handover from ${literal("alpha")}** (${literal("/work/project")}): the sender asks this session to continue its work.\n` +
-          `${TRUST}\n${CLEAN_NOTE}\n\n${SUMMARY}`,
+          `${TRUST}\n${sentLineOf(received)}\n${CLEAN_NOTE}\n\n${SUMMARY}`,
       );
       expect(result).toEqual({
         ok: true,
@@ -3361,16 +3584,15 @@ describe("handover action of the talk tool (#260)", () => {
   });
 
   it("reports queued with the ids of the request, and cancel with those ids withdraws the handover", async () => {
-    const { alpha, beta, betaId } = await sessions((fake) => {
-      fake.idle = false;
-    });
+    const { alpha, beta, betaId } = await sessions();
+    await beta.emit("session_before_switch", { reason: "resume" });
     const { call } = startHandover(alpha, { to: "beta" });
     await approve(alpha);
     const result = await call;
     const messageId = sentId(betaId);
     expect(result).toEqual({
       ok: true,
-      text: `Handover: Queued: the session is busy or changes its session, so talk holds the message and sends it when it can. cancel can withdraw it.\n${idLines(messageId, betaId)}`,
+      text: `Handover: Queued: talk holds the message and sends it when it can. The cause is one of these: the target changes its session; the message has noWake: true and the target is busy; the messages that talk handed to omp for the target and that the session does not show yet leave no room for it, until enough room is free or the target is no longer busy; or an earlier message waits. cancel can withdraw it.\n${idLines(messageId, betaId)}`,
       details: { action: "handover", messageId, instanceId: betaId, outcome: "queued" },
     });
     holdsNoSummary(result);
@@ -3384,8 +3606,7 @@ describe("handover action of the talk tool (#260)", () => {
       text: `Cancelled: the message was still queued, and talk removed it.\n${idLines(messageId, betaId)}`,
       details: { action: "cancel", messageId, instanceId: betaId, outcome: "cancelled" },
     });
-    beta.idle = true;
-    await vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 3);
+    await vi.advanceTimersByTimeAsync(HOLD_MS + QUEUE_RETRY_MS);
     expect(beta.sent).toEqual([]);
     expect(beta.talkTexts()).toEqual([]);
   });
@@ -3401,7 +3622,7 @@ describe("handover action of the talk tool (#260)", () => {
     const messageId = sentId(betaId);
     expect(result).toEqual(
       failed(
-        `talk: Handover: Busy: the session takes no message now: it runs one task and exits, or the queue that talk holds for it is full. Nothing was delivered.\n${idLines(messageId, betaId)}`,
+        `talk: Handover: Busy: the session takes no message now: it runs one task and exits, the queue that talk holds for it is full, or it still holds a message with this id. Nothing was delivered.\n${idLines(messageId, betaId)}`,
         { messageId, instanceId: betaId, outcome: "busy" },
       ),
     );

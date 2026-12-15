@@ -4,12 +4,13 @@
  * `cli/talk/extension.ts` runs; this module runs no effect. The transport
  * reaches it as plain functions that return promises (E12).
  */
-import { Effect, type JsonSchema, Predicate, Result, Schema } from "effect";
+import { DateTime, Effect, type JsonSchema, Predicate, Result, Schema } from "effect";
 
 import { ID_HEX_LENGTH, causeText, newId, present } from "../shared";
 import type { AgentRef, AskOutcome, AskStore, PendingAsk, PendingAsks } from "./asks";
 import { Attachment, formatAttachment, literal, oneLine } from "./attachments";
-import { TRUST_LINE } from "./format";
+import type { QueuedRow } from "./delivery";
+import { TRUST_LINE, formatDuration, sentLine } from "./format";
 import type { TalkClock } from "./host";
 import {
   type AskRoute,
@@ -285,7 +286,8 @@ export interface TalkSelf {
   /** The registration of this binding; undefined in a subagent session or between registrations. */
   readonly registration: Target | undefined;
   readonly pending: PendingAsks;
-  readonly queuedCount: number;
+  readonly queued: ReadonlyArray<QueuedRow>;
+  readonly reservationCount: number;
 }
 
 export interface ToolContext {
@@ -676,10 +678,10 @@ const afterDispatch = <A>(
 export const OUTCOME_TEXT: Record<DeliverResult["outcome"] | "not-found", string> = {
   delivered: "Delivered: the message is in the session.",
   queued:
-    "Queued: the session is busy or changes its session, so talk holds the message and sends it when it can. cancel can withdraw it.",
+    "Queued: talk holds the message and sends it when it can. The cause is one of these: the target changes its session; the message has noWake: true and the target is busy; the messages that talk handed to omp for the target and that the session does not show yet leave no room for it, until enough room is free or the target is no longer busy; or an earlier message waits. cancel can withdraw it.",
   submitted:
-    "Submitted: talk handed the message to omp, and its append is not confirmed. This does not prove that omp still holds it, and talk can no longer withdraw it.",
-  busy: "Busy: the session takes no message now: it runs one task and exits, or the queue that talk holds for it is full. Nothing was delivered.",
+    "Submitted: talk handed the message to omp, and its append is not confirmed. This confirms the handoff, not the delivery: omp usually gives a message to a session that works at a step boundary of its turn, but it can fold the message into the context or drop it when the session changes. talk can no longer withdraw it.",
+  busy: "Busy: the session takes no message now: it runs one task and exits, the queue that talk holds for it is full, or it still holds a message with this id. Nothing was delivered.",
   "not-live": "Not live: the session ended or moved. Nothing was delivered.",
   "no-reply-route":
     "No reply route: the receiver cannot reach the reply address of this session, so it refused the ask.",
@@ -855,10 +857,10 @@ const targetEnded = async (context: ToolContext, target: Target): Promise<boolea
 const ASK_TAKES_NO_NO_WAKE =
   "talk: an ask needs a turn of the target session for its reply, so it takes no noWake: true. Nothing was sent.";
 
-/** The reply as the result of a waiting ask: the head line, the trust line, the text, and the attachments. */
+/** The reply as the result of a waiting ask: the lead lines, the text, and the attachments. */
 const replyText = (reply: ReplyBody): string =>
   [
-    `**Reply from ${literal(reply.from.name)}:**\n${TRUST_LINE}\n\n${reply.text}`,
+    `**Reply from ${literal(reply.from.name)}:**\n${TRUST_LINE}\n${sentLine(reply.sentAt)}\n\n${reply.text}`,
     ...reply.attachments.map((attachment) => formatAttachment(attachment, reply.sentAt)),
   ].join("\n\n");
 
@@ -990,7 +992,7 @@ const runReply = Effect.fnUntraced(function* (context: ToolContext, params: Talk
     sentAt: context.clock.now(),
     noWake: params.noWake ?? false,
     replier: ask.receivedBy,
-    askId: ask.askId,
+    askId: ask.messageId,
     origin: ask.route.origin,
   });
   const { outcome } = yield* dispatched(
@@ -1098,9 +1100,18 @@ const runStatus = Effect.fnUntraced(function* (context: ToolContext) {
   const asks = self.pending.list(askReceiver(self));
   const pending =
     asks.length === 0 ? "Pending asks: none" : `Pending asks (${asks.length}):\n${askRows(asks)}`;
+  const rows = self.queued;
+  const queued = [
+    `Queued messages: ${rows.length}`,
+    ...rows.map(
+      (row) =>
+        `- from ${literal(row.sender)}, sent ${DateTime.formatIso(DateTime.makeUnsafe(row.sentAt))}, held for ${formatDuration(row.heldMs)}`,
+    ),
+    `Handed to omp and not yet seen in the session: ${self.reservationCount}`,
+  ];
   return {
     ok: true,
-    text: [head, registration, peers, `Queued messages: ${self.queuedCount}`, pending].join("\n"),
+    text: [head, registration, peers, ...queued, pending].join("\n"),
     details: { action: "status" },
   } satisfies TalkToolOutcome;
 });

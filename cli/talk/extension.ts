@@ -917,7 +917,12 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
       cwd: context.cwd(),
       registration: delivery.registration,
       pending: delivery.pending,
-      queuedCount: delivery.queuedCount,
+      get queued() {
+        return delivery.queued;
+      },
+      get reservationCount() {
+        return delivery.reservationCount;
+      },
     };
   };
 

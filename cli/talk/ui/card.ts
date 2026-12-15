@@ -2,8 +2,8 @@
  * The message card of a talk message (plan #251 G5). The factory registers
  * the renderer for the `talk` custom type. omp calls it for each draw and
  * again when the card is expanded or collapsed. The card shows the header
- * `talk <kind> from <name> · <folder> · <HH:MM>`, then the reply hint of an
- * ask or the ask that a reply answers, the attachment names, and the body.
+ * `talk <kind> from <name> · <folder> · <YYYY-MM-DD HH:MM>`, then the reply
+ * hint of an ask or the reply note, the attachment names, and the body.
  *
  * The renderer returns undefined for a message whose details do not decode,
  * such as a message of #250, so omp draws its default card with the text.
@@ -16,7 +16,7 @@ import { DateTime, Predicate } from "effect";
 import type { JSXNode } from "@oh-my-pi/pi-tui";
 
 import { ANY_LINE_BREAK, literal, oneLine } from "../tool/attachments";
-import { replyHint, replyNote } from "../tool/format";
+import { formatDuration, replyHint, replyNote } from "../tool/format";
 import { type TalkDetails, decodeTalkMessage } from "../tool/host";
 import type { HostUi } from "./host";
 
@@ -76,10 +76,14 @@ export const makeTalkCardRenderer = (ui: HostUi): TalkCardRenderer => {
     const { content, details } = decoded;
     const expanded = Predicate.hasProperty(options, "expanded") && options.expanded === true;
     const sent = DateTime.toParts(DateTime.makeZonedUnsafe(details.sentAt, { timeZone: zone }));
+    const [month, day, hour, minute] = [sent.month, sent.day, sent.hour, sent.minute].map((part) =>
+      String(part).padStart(2, "0"),
+    );
     const head = [
       `talk ${details.kind} from ${literal(details.from.name)}`,
       literal(details.from.cwd),
-      `${String(sent.hour).padStart(2, "0")}:${String(sent.minute).padStart(2, "0")}`,
+      `${sent.year}-${month}-${day} ${hour}:${minute}`,
+      ...(details.heldMs === undefined ? [] : [`held ${formatDuration(details.heldMs)}`]),
     ].join(" · ");
     const { shown, hidden } = bodyLines(
       content.slice(details.body.start, details.body.end),

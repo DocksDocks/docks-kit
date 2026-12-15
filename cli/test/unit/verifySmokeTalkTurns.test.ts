@@ -115,6 +115,7 @@ async function withPeer(body: (peer: PeerModel) => Promise<void>): Promise<void>
     await body(peer);
   } finally {
     peer.release();
+    peer.release();
   }
 }
 
@@ -565,7 +566,32 @@ describe("PeerModel", () => {
       expect(await settles(peer.slowStarted)).toBe(true);
       expect(await settles(slow)).toBe(false);
       peer.release();
-      expect(await answered(slow)).toEqual([]);
+      expect((await answered(slow)).map((call) => call.arguments)).toEqual([{ action: "pending" }]);
+    });
+  });
+
+  it("calls a tool after the first release of the slow turn and holds the request that follows its result", async () => {
+    await withPeer(async (peer) => {
+      const history = [SYSTEM, user(PEER_PROMPT), ANSWER, reminded(SLOW_PROMPT)];
+      const slow = peer.respond(request(history));
+      expect(await settles(slow)).toBe(false);
+      peer.release();
+      const calls = await answered(slow);
+      expect(calls.map((call) => [call.name, call.arguments])).toEqual([
+        [TALK_TOOL, { action: "pending" }],
+      ]);
+      const id = calls[0]?.id ?? "";
+      const resumed = request([
+        ...history,
+        assistantCall(id),
+        toolResult(id, "No ask waits for a reply from this session."),
+        user("talk smoke: while busy"),
+      ]);
+      const held = peer.respond(resumed);
+      expect(await settles(held)).toBe(false);
+      expect(await peer.heldRequest).toBe(resumed);
+      peer.release();
+      expect(await answered(held)).toEqual([]);
     });
   });
 
