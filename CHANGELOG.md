@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Changed
+
+- `talk`: a message that asks for a turn now reaches a session that works at a step boundary of its running turn,
+  normally the next one, and no longer waits until the turn ends. It ends a running `wait` of that session and
+  interrupts no other tool call. A `noWake` message to a busy session still waits until the session is idle. Each
+  message has the line `Sent <time>.` with its send time in UTC and, when talk held the message, the held time. The
+  message card shows the date and the time of the send, and the held time. `talk status` lists each queued message
+  with its sender, its send time, and its held time, and counts the messages that omp holds and that are not yet in
+  the session. `Queued:` and `Busy:` name their causes, and `Submitted:` says that it confirms the handoff to omp,
+  not the delivery (#571).
+
 ## 2026-12-14 - docks-kit 0.40.0: Fixes of the repository audit: atomic sync writes, a stricter plan helper, and skill references that omp can open
 
 ### Changed

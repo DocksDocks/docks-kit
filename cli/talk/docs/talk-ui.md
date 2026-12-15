@@ -188,8 +188,11 @@ once.
 
 The card reads the versioned `details` of the message (the Schema in
 `cli/talk/tool/host.ts`). The `content` text stays as the tool writes it, so
-the model reads the same text. The card leaves out the head line and the
-trust line, and shows no attachment content. It passes each shown line
+the model reads the same text. The card head reads
+`talk <kind> from <name> · <folder> · <YYYY-MM-DD HH:MM>`, with the local
+date and time of the send, and ends with ` · held <duration>` for a message
+that talk held. The card leaves out the head line, the trust line, and the
+`Sent` line, and shows no attachment content. It passes each shown line
 through `oneLine`, so a peer cannot send a control character to the
 terminal. A collapsed card cleans only the lines that it shows. When the
 details do not decode, omp draws its default card with the text.
@@ -227,9 +230,11 @@ the cut.
 
 After the confirm code, the flow sends the reviewed text to the exact pair
 as a `deliver` request with `kind: "handover"` and a wake. The wake is a
-request, not a promise: a busy interactive receiver queues the message and
-starts no turn before its queue sends it. `kind` is a field of the deliver
-body and of `details`, not a tool field. An ask is never a handover.
+request, not a promise: a busy interactive receiver gives the message to its
+running turn at a step boundary, or queues it under the rules of
+`cli/talk/docs/talk-tool.md`, "Queue and busy rules". `kind` is a field of
+the deliver body and of `details`, not a tool field. An ask is never a
+handover.
 
 While the send runs, a waiting view holds the focus. `escape` ends the flow:
 a send whose body did not go out sends nothing, and a body that went out can

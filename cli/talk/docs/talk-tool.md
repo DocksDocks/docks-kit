@@ -92,7 +92,9 @@ state of the body (`RequestTrace`) decides it:
   the hook that the `/talk` views use too. When the write was allowed before
   the end, the text gives the cancel step; else it says that nothing was sent.
 - A `busy` or `not-live` refusal says that nothing was delivered: the receiver
-  keeps no record of it, so `cancel` would answer `not-found`.
+  keeps no record of it. So `cancel` answers `not-found`, or, after a `busy`
+  for a message id that the receiver still holds, the state of the held
+  message.
 
 A failed call throws, so omp shows a tool error. omp keeps only the text of a
 thrown error. A failed `handover` returns a result with `isError: true`
@@ -130,6 +132,16 @@ The receiving session shows each message as a custom message with versioned
   code span on one line. So a peer cannot start a line or a row, or add
   Markdown structure. An error shows the `to` or `replyTo` value of the call
   as a literal too, because a model can copy a peer name into `to`.
+- After the trust line and the optional note (the reply hint of an ask or
+  the note of a reply) comes the line `Sent <ISO 8601 UTC time>.`. The time
+  is the clock value of the sender. For a message that `talk` held, the line
+  also gives the held time, in the form `less than 1 s`, `<n> s`, `<n> min`,
+  or `<h> h <m> min`:
+  `Sent <time>. talk held this message for <duration> before it gave it to this session.`
+  `talk` formats a queued message when it sends it, with the time that it
+  held the message. The details carry that time as `heldMs` and, for an
+  aside, the `handoffId` of the handoff. The reply that ends a waiting ask
+  shows the `Sent` line too.
 
 Attachments are unverified data that the sender supplies. `talk` never reads
 a file at either end, and a `file` block gives no instruction to open the
@@ -163,20 +175,35 @@ does one of these:
 - An ACP session, whose extensions see `rpc` mode, holds the turn until its
   next client prompt.
 
+To a busy session that stays open (`tui` or `rpc`), the message goes out as
+an omp aside (`deliverAs: "aside"`), when the
+[queue and busy rules](#queue-and-busy-rules) allow the handoff. omp gives
+the aside to the model at a step boundary of the running turn, normally the
+next one. It interrupts no tool call in flight, except that it ends a
+running `wait`. `talk` cannot withdraw it after the handoff.
+
+With `noWake`, the message goes out with `triggerTurn: false`, and only to a
+session that is not busy.
+
 ### Confirmation
 
 After the send, the binding watches the entries of the session for the
 message id. It reads omp's live list `getEntriesView()` where omp has it,
 and each read inspects only the new entries. So a long watch does not copy or
 scan the whole transcript at each check. The `getEntries()` fallback gives a
-new array on each read, so there each read scans the whole transcript.
+new array on each read, so there each read scans the whole transcript. The
+watch reads the session each `WATCH_INTERVAL_MS` (10 ms) while a watch is
+younger than `ANSWER_WAIT_MS` (1 s), and each `LATE_WATCH_INTERVAL_MS`
+(250 ms) after that. A new send returns to the short interval. A watch that
+sees neither the entry nor a session id change ends `unknown` after
+`WATCH_LIMIT_MS`.
 
 The request answers `delivered` or `not-live` when the watch ends so within
 `ANSWER_WAIT_MS`, else `submitted`. No deadline proves an outcome: omp can
-wait for deferred extension loading, refuse or hold a send, or put the send
-into its steer queue, which a later `/clear` drops without an event. The
-receiver keeps a bounded number of outcomes for `cancel`. A dropped outcome
-reads `not-found`.
+wait for deferred extension loading, refuse or hold a send, hold an aside
+until a step boundary, or put the send into its steer queue, which a later
+`/clear` drops without an event. The receiver keeps a bounded number of
+outcomes for `cancel`. A dropped outcome reads `not-found`.
 
 ## Results
 
@@ -184,9 +211,19 @@ The outcome unions are in `cli/talk/tool/protocol.ts`. Two outcomes need
 care:
 
 - `queued`: `talk` holds the message outside the transcript, and `cancel`
-  can withdraw it.
-- `submitted`: `talk` handed the message to omp. This is no proof that omp
-  still holds it, and `talk` can no longer withdraw it.
+  can withdraw it. The text `Queued:` names the causes: the target changes
+  its session, the message has `noWake: true` and the target is busy, omp
+  already holds as many talk messages for the target as `talk` allows, or an
+  earlier message waits.
+- `submitted`: `talk` handed the message to omp. The text `Submitted:` says
+  that this confirms the handoff, not the delivery, and is no proof that omp
+  still holds the message. It also says that omp gives a message to a
+  session that works at a step boundary of its turn, normally the next one,
+  and that `talk` can no longer withdraw it.
+
+The text `Busy:` names the causes of a `busy` refusal: the session runs one
+task and exits, the queue that `talk` holds for it is full, or it still
+holds a message with this id.
 
 `cancel` matches the message id, the instance id, and the session id of the
 sender. So a session can only cancel or read the messages that it sent.
@@ -214,28 +251,67 @@ the summary or the note either.
 
 ## Queue and busy rules
 
-- A busy session that stays open (`ctx.mode` is `tui` or `rpc`) queues the
-  message. An RPC session, such as a Tern session, has no UI but stays open,
-  so it queues too.
+A session is busy while a turn runs or while omp holds messages that wait.
+
+- A message id that `talk` still holds, in its queue or as a reservation,
+  answers `busy` in every mode, also behind a closed gate. The held message
+  stays as it is.
+- A closed gate queues the message in every mode.
+- A busy session that stays open (`ctx.mode` is `tui` or `rpc`) gets a
+  message that asks for a turn as an aside, when no queued message that asks
+  for a turn is before it and a reservation is free. An RPC session, such as
+  a Tern session, has no UI but stays open, so the same rule applies. A
+  `noWake` message, a message behind a queued message that asks for a turn,
+  and a message without a free reservation join the queue.
 - A busy session that runs one task and exits (`print` or `json`) answers
   `busy`, unless the message is a reply that matches a waiter.
-- A closed gate queues the message in every mode.
+- A session that is not busy queues the message while its queue holds one.
 - The queue of a registration has a count cap and a byte cap
   (`cli/talk/tool/delivery.ts`). So a peer cannot make the receiving process
   hold unbounded text while the session cannot take messages. A full queue
   answers `busy`.
 
+Each aside takes a reservation of one message and its bytes, under a
+handoff id that the receiver makes and writes into the details. The
+reservations have the limits of the queue: at most `MAX_QUEUED_MESSAGES`
+(64) messages and `MAX_QUEUED_BYTES` (4 MiB). A reservation ends only when
+an entry with its handoff id appears in the session of the binding, under
+any session id, or at a new session (`/new`) whose after-event ends its
+hold. No watch outcome, no time limit, no value of a sender, and no other
+session change ends it. It outlasts its registration, and it can outlast its
+message (see [Known limits](#known-limits)).
+
+Each try of the queue sends one message. To a session that is not busy, it
+sends the first message. To a busy session that stays open, it sends the
+first message that asks for a turn, as an aside, when a reservation is free;
+a queued `noWake` message does not hold that message back. After a try that
+sent a message, the next try runs with no delay while the queue holds more.
+After a try that sent nothing, the next try runs after `QUEUE_RETRY_MS`. So
+the messages that a transition held go out in one burst when the gate opens,
+as far as reservations are free.
+
 When the registration ends, the binding drops its queue, and each dropped
 message reads `not-live`.
+
+`talk status` shows `Queued messages: <count>`, one row for each queued
+message (`- from <name>, sent <time>, held for <duration>`), and
+`Handed to omp and not yet seen in the session: <count>`, the count of the
+reservations.
 
 ## Transition hold
 
 omp emits no event when a session transition settles. So the binding holds
 messages from each before-event to its after-event.
 
-- Each before-handler closes the gate and waits until no send is in flight,
-  within `SEND_WAIT_MS`. It never cancels, so `talk` never vetoes a session
-  change.
+- Each before-handler closes the gate and waits for the sends in flight,
+  within `SEND_WAIT_MS`. A send is in flight while its watch runs. A
+  before-handler of a branch or a fork (a switch whose reason is neither
+  `new` nor `resume`) waits for every send in flight: omp carries a waiting
+  aside into the new session id there. Each other before-handler waits only
+  for sends that are no aside. The watch of an aside goes on across the
+  transition and ends `delivered`, `not-live` on another session id, or
+  `unknown`. A before-handler never cancels, so `talk` never vetoes a
+  session change.
 - An after-event removes a hold only when exactly one hold matches it, by
   kind and, where both carry them, by `reason` and session file. An
   after-event that matches two holds or none removes none.
@@ -347,7 +423,8 @@ wrongly. The cases:
 - A transition that outlasts `HOLD_MS`.
 - Another extension's after-hook that waits for a task boundary.
 - A send that is still unconfirmed when a before-handler stops waiting after
-  `SEND_WAIT_MS`.
+  `SEND_WAIT_MS`. An aside that still waits after the 20 s wait of a branch
+  or a fork follows into the new session, and its outcome reads `not-live`.
 - A send that omp defers past its task while it loads deferred extensions.
 - A turn-requesting send that a transition overtakes after omp's usage
   preflight: omp checks the session generation only for a send that waits
@@ -365,9 +442,10 @@ Other limits:
   session registers again under a new instance id.
 - A withdrawal blocks new requests and drops the queue that `talk` holds, but
   it cannot take back a payload that omp already has, for example one in its
-  steer queue or one whose usage preflight still runs. That payload can still
-  land in the same transcript, and start a turn there, while `talk` is
-  suspended or after the same session id registers again.
+  steer queue or its aside queue, or one whose usage preflight still runs.
+  That payload can still land in the same transcript, and start a turn
+  there, while `talk` is suspended or after the same session id registers
+  again.
 - A persistence move during an append reports `not-live`, while the sibling
   session keeps the message.
 - A `/clear` drops queued steers without an event, so a `submitted` message
@@ -375,3 +453,14 @@ Other limits:
 - A message to an idle ACP peer waits for that peer's next client prompt. It
   reads `delivered` only when a prompt appends it within `ANSWER_WAIT_MS`,
   else `submitted`. An ask to it can time out before the prompt comes.
+- After the handoff, the delivery of an aside is omp's work, with no bound
+  and no signal for `talk`. omp skips the aside poll of a boundary whose step
+  took live steering. It folds the aside into the context in plan mode or
+  after a user interrupt. It keeps the aside until the next client prompt in
+  a session that defers turns. It drops the aside at a new session, at a
+  switch that commits, and at a rewind. `Submitted:` confirms the handoff,
+  not the delivery.
+- A reservation whose message omp dropped stays until a new session that
+  ends its hold, or until the omp process ends. When such reservations fill
+  the limits, later messages that ask for a turn wait in the queue until the
+  session is not busy.
