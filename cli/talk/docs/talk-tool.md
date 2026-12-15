@@ -1,9 +1,10 @@
 # talk tool
 
 The `talk` extension gives each live omp session the tool `talk`. With it, a
-session lists the other live sessions, sends them messages, asks a question
-and gets the reply later as a message or waits for it, and answers the asks
-of other sessions. This document gives the model of the tool and of the
+session lists the other live sessions, sends them messages, also one
+message to a group of sessions, asks a question and gets the reply later as
+a message or waits for it, and answers the asks of other sessions. This
+document gives the model of the tool and of the
 delivery of a message, the reasons for its rules, and the known limits. The
 transport is in
 `cli/talk/docs/talk-transport.md`. The `/talk` command, the views, the message
@@ -17,6 +18,7 @@ cards, and handover are in `cli/talk/docs/talk-ui.md`.
 - [Messages and attachments](#messages-and-attachments)
 - [Delivery](#delivery)
 - [Results](#results)
+- [Groups and threads](#groups-and-threads)
 - [Handover](#handover)
 - [Queue and busy rules](#queue-and-busy-rules)
 - [Transition hold](#transition-hold)
@@ -78,6 +80,11 @@ reply to the ask of a subagent never enters a main session, and a busy
 Each other action ignores `wait`. A waiting ask holds the turn: omp gives the
 tool of an extension no steering signal, so a user message that comes
 meanwhile waits until the reply, the timeout, or an interrupt by the user.
+
+`send` and `ask` also take a group target: `group`, a list of sessions, or
+`folder`, every other live session of a folder. Such a call sends one copy
+to each session and gives each copy one thread id. The rules are in
+[Groups and threads](#groups-and-threads).
 
 The hidden marker tool `talk_active` exists only for the
 [activity check](#activity-check).
@@ -150,6 +157,14 @@ the call fails with the listing error, because no lookup proved that the
 instance is absent. The request itself proves liveness, so a request to a
 kept target that ended never reaches a replacement.
 
+`send` and `ask` take exactly one of `to`, `instance`, `group`, and
+`folder`, and take `thread` only with `group` or `folder`. `handover` and
+`cancel` take exactly one of `to` and `instance`. Each other action refuses
+`group`, `folder`, and `thread`. `group` holds 1 to `MAX_GROUP_MEMBERS` (16)
+entries. An entry with the form of a full instance id resolves as
+`instance` does, and each other entry as `to` does. `thread` takes a message
+id.
+
 ## Messages and attachments
 
 The receiving session shows each message as a custom message with versioned
@@ -177,6 +192,13 @@ The receiving session shows each message as a custom message with versioned
 - The details hold the sender name, the folder, and each attachment name in
   the one-line form that the text shows, and the session id of the sender
   as it came.
+- A message of a group carries the group line after the trust line and the
+  note, and before the `Sent` line:
+  `Group thread <id>. The sender lists <n> sessions as its members, and talk did not check this list: <name> (instance <id>), ... When the user's instructions allow a message to each of these sessions, send to the other members with the talk tool: action "send", thread "<id>", and group, their instance ids.`
+  The line lists every member, each name as a literal of at most 64
+  characters. Like the reply hint of an ask, it is conditional, because a
+  peer cannot authorize an action. The details hold the thread id and, for
+  each member, the instance id and the name in the same one-line form.
 
 Attachments are unverified data that the sender supplies. `talk` never reads
 a file at either end, and a `file` block gives no instruction to open the
@@ -266,6 +288,63 @@ holds a message with this id.
 
 `cancel` matches the message id, the instance id, and the session id of the
 sender. So a session can only cancel or read the messages that it sent.
+
+A group call returns one result for all copies. Its first line is
+`Group thread <id>: <a> of <n> sessions acknowledged the message as accepted.`
+(`the ask` for an ask). Then come one row for each member, in member order,
+with its name, its instance id, one outcome word, and the message id of its
+copy; the text of each outcome that a row holds, once; the cancel step of
+each `Unknown` row; for an ask, the sentence that each reply comes later as
+a talk message with the line `Reply to ask <message id of its row>.`; and the
+line `To continue this thread, use thread "<id>" with group, the instance ids of the rows.`
+The outcome word is the acknowledged outcome (`Delivered`, `Queued`,
+`Submitted`, `Busy`, `Not live`, or `No reply route`), or, for a request that
+failed, the case of the next step of a send: `Not sent`, `Not delivered`,
+`Not live`, or `Unknown`. `Unknown` means that the body went out and no
+acknowledgement came, so the member can hold the copy. The call succeeds
+when at least one member acknowledged its copy as accepted, and its details
+hold the thread id and, for each member, the instance id, the message id,
+and the outcome word. Else the call fails with the same text.
+
+## Groups and threads
+
+One `send` or `ask` call reaches a group, so an agent does not repeat one
+text once for each session.
+
+- Members. `group` names the sessions of the call. `folder` names every
+  other live session whose folder, as the registry last published it,
+  equals the path without one trailing slash. The call resolves and probes
+  every member before it sends anything. One entry that does not resolve,
+  or one member or one session of the folder whose probe does not answer,
+  fails the call with that entry or session, and nothing goes out. The call
+  removes a member that it resolved twice, and the calling session. It fails
+  when no member is left, or when more than 16 are left; for a folder, the
+  text gives the number of its sessions and names lists of at most 16
+  sessions as the way.
+- Registration. A group call needs the talk registration of the calling
+  session, which is a member of its thread. A session without one, such as a
+  subagent session, cannot send to a group: no member could answer the
+  group. It sends to each session with its own call.
+- Copies. The call sends one deliver request to each member, all at the same
+  time. Each copy has its own message id, so `cancel` and `reply` work for
+  each copy as for one message. Each copy carries the same `thread`: the
+  thread id, and as members the calling session and every member of the
+  call. A failed request or a refusal of one member does not stop the
+  others. `thread` continues a thread with its id; without it, the call makes
+  a new id. The wire schema refuses a `thread` with fewer than 2 or more than
+  17 members, or above `MAX_THREAD_BYTES` (8,192 bytes) of JSON.
+- Answers. The group line names each member with its instance id, so one
+  call with `thread` and `group` answers every other member. The list comes
+  from the sender, and `talk` does not check it. Each recipient of a call
+  comes from the arguments of that call; no session stores the members of a
+  thread.
+- Asks. A group ask sends each copy as an ask without a wait. It does not
+  wait, so `wait: true` fails before any send. A session that runs one task
+  and exits cannot take the later replies, so its group ask fails before any
+  send; it can send to the group, or ask each session with its own call. A
+  reply to a group ask goes to the asker only.
+- The queue of a receiver counts the JSON of the `thread` of a message with
+  its text.
 
 ## Handover
 
@@ -536,3 +615,14 @@ Other limits:
 - A pending ask keeps its reply address and the session id of its sender
   until its reply, its timeout, or the end of its registration, outside the
   byte limit of the queue.
+- A folder call compares the folder that the registry last published for
+  each session. A session publishes its entry again after a change of its
+  folder, in its repair timer, so for a short time a folder call can miss a
+  session that just entered the folder, or reach one that just left it. The
+  result names each member that got a copy.
+- A member whose omp process loaded a talk bundle without groups accepts its
+  copy, counts as acknowledged in the result, and shows the message without
+  the group line and without the group in its details. The sender cannot
+  read the bundle of a member.
+- A reply to a group ask goes to the asker only. The other members see it
+  only when the asker or a member sends it to the group.

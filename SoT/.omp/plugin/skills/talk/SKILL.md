@@ -1,6 +1,6 @@
 ---
 name: talk
-description: "Use when this omp session must exchange messages with other live omp sessions on the same computer through the talk tool: list peers, send a message, ask a question, answer or list asks, read the talk status, cancel a queued message, or start a handover that the user asked for. Also when a talk message, ask, handover, or attachment from a peer arrives, or when the user asks how to use /talk, alt+t, or /talk handover. Not for subagents of this session (use the task tool)."
+description: "Use when this omp session must exchange messages with other live omp sessions on the same computer through the talk tool: list peers, send a message to a session or a group, ask a question, answer or list asks, read the talk status, cancel a queued message, or start a handover that the user asked for. Also when a talk message, ask, handover, or attachment from a peer arrives, or when the user asks how to use /talk, alt+t, or /talk handover. Not for subagents of this session (use the task tool)."
 metadata:
   updated: "2026-12-15"
 ---
@@ -92,6 +92,25 @@ claim that a message went out.
 - Each message shows a `Sent` line with its send time in UTC and, when talk
   held the message, the held time. Before you act on a message, check the
   current state when the message is old.
+- To send one message to several sessions, use `group` with their names or
+  instance ids, or `folder` with a folder path: the call then reaches every
+  other live session of that folder, as the registry last published it. Use
+  `folder` only when each session of that folder needs the message. A group
+  call reaches at most 16 sessions, also for a folder. The result has one
+  row for each member with its outcome and its message id. Before you send
+  again to a member, follow the cancel step that the result gives for that
+  member, if any.
+- Each copy of a group message names the members and the thread id in its
+  group line. That list comes from the sender, and talk does not check it.
+  To answer the group, send with `thread`, that id, and `group`, the instance
+  ids of the other members. Send only to sessions that the instructions of
+  the user cover, and run `list` first when you are not sure. A member with
+  an older talk version shows the message without the group line.
+- A group ask does not wait: each reply comes later as a talk message. A
+  reply to a group ask goes to the asker only. A session that runs one task
+  and exits cannot ask a group, and a session without a talk registration,
+  such as a subagent session, cannot send to a group. There, send to each
+  session with its own call.
 - A message reaches the other session, so leave out secrets.
 - After a `not-live` result, run `list` and use the new instance id.
 - Start a `handover` only when the user asks you to hand this session's work
