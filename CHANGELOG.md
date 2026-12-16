@@ -21,6 +21,13 @@
 - `docks-kit plan land-check`: gate 6 applies the table and ID rules of the Disposition gate only to a gated plan, as
   `plan edit` does, and still checks the blob of the reviewed export of every plan (#609). `plan review-inputs` now
   counts a closing reference on a Goal line that starts with `Mode:`, as gate 6 already did.
+- `docks-kit plan round-comment` names the local condition that stopped the post, with its recovery, in place of
+  `the inputs changed; build the round again`: a checkout with an uncommitted or untracked file, a HEAD that is not
+  the reviewed head, with both SHAs, a missing tracking ref of the default branch, an inputs folder that is gone or
+  changed, and a `--instructions` folder that is not a base-instructions folder of the round. It keeps `the inputs
+  changed` for a changed input of the round; for a moved tip of the default branch, the refusal also names the
+  tracking ref, its commit, and the tip of the round. A repair commit before the post no longer leads to a new review
+  round (#589).
 - `bun run check:sdk` that SIGINT or SIGTERM stops, also through `bun run --parallel` when a sibling script of
   `bun run check` fails, now ends its running Bun child, removes `cli/sdk-check/check-sdk.lock`, the
   `cli/sdk-check/node_modules` link, and its temporary project, and exits with 130 or 143. A later run that finds the
