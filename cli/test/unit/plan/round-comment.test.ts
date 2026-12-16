@@ -68,15 +68,15 @@ const BLOCKING_CHILD_DEADLINE_MS = SPAWN_TIMEOUT_MS / 2;
 const REFUSED = "round-comment: refused: ";
 const CHANGED = `${REFUSED}the inputs changed; build the round again`;
 const CLEAN = `${REFUSED}the checkout holds an uncommitted or untracked file; commit or remove it, then post again`;
-const MISSING_TIP = `${REFUSED}refs/remotes/origin/main names no commit; fetch the default branch, then post again`;
+const MISSING_TIP = `${REFUSED}refs/remotes/origin/main names no commit; fetch the default branch, then post again; when the default branch is no longer main, the inputs changed; build the round again`;
 const movedHead = (current: string | undefined, reviewed: string): string =>
   `${REFUSED}HEAD ${current === undefined ? "names no commit," : `${current} is`} not the reviewed head ${reviewed}; check out the reviewed head and post again`;
 const movedTip = (now: string, tip: string): string =>
   `${REFUSED}the inputs changed: refs/remotes/origin/main is ${now}, not the tip ${tip} of the round; fetch the default branch, update the branch, and build the round again`;
 const changedInputs = (folder: string, phase: string, number: number): string =>
-  `${REFUSED}--inputs ${folder} is not an unchanged inputs folder of ${phase} round 1 of plan #${number}; run review-inputs again with the arguments of the round, and when it prints the folder that the reviewers read, post again with that folder and the same --repo; otherwise run the round again`;
-const unusableInstructions = (folder: string): string =>
-  `${REFUSED}--instructions ${folder} is not a base-instructions folder of round 1 in the review folder; build the base-instructions folder of round 1 again with the block of plan-manager phase 6, then post again`;
+  `${REFUSED}--inputs ${folder} is not an unchanged inputs folder of ${phase} round 1 of plan #${number}; run review-inputs again with the arguments of the round, and when it prints the folder that the reviewers read, post again with that folder and the same --repo; when it prints another folder, the inputs changed; build the round again`;
+const unusableInstructions = (cause: string): string =>
+  `${REFUSED}${cause}; build the base-instructions folder of round 1 again with the block of plan-manager phase 6, then post again`;
 const PANEL = `${REFUSED}a code round takes one block with the full or delta heading, or three lens blocks in the order correctness, spec-and-tests, text-and-safety`;
 
 const planBlock = (round: number, verdict = "pass", extra = ""): string =>
@@ -490,6 +490,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
         CHANGED,
       );
       expect(comments(context, number)).toHaveLength(2);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses as changed inputs when only the rebuilt plan diff differs",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      passedPlan(context, number);
+      const { folder, rebuilt } = codeRound(context, number);
+      context.git("config", "diff.noprefix", "true");
+      refuse(
+        roundComment(context, number, "code", 1, folder, [CODE_BLOCK], { instructions: rebuilt }),
+        CHANGED,
+      );
       expect(postCalls(context)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
@@ -965,6 +982,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  const notFolder = (folder: string): string =>
+    `--instructions ${folder} is not a base-instructions folder of round 1 in the review folder`;
+
   it.each([
     {
       label: "a gone folder",
@@ -972,22 +992,30 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
         rmSync(rebuilt, { recursive: true });
         return rebuilt;
       },
+      cause: notFolder,
     },
     {
       label: "a folder of another round",
       unusable: (context: PlanCliContext, number: number): string =>
         baseInstructions(context, number, 2, undefined, "R0und2"),
+      cause: notFolder,
+    },
+    {
+      label: "a folder without MANIFEST",
+      unusable: (context: PlanCliContext, number: number): string =>
+        baseInstructions(context, number, 1, { "AGENTS.md": "# Rules\n" }, "NoMan1"),
+      cause: (folder: string): string => `--instructions ${folder} holds no MANIFEST`,
     },
   ])(
     "names an unusable rebuilt instructions folder with its recovery, posts nothing, and posts after the folder is built again: $label",
-    ({ unusable }) => {
+    ({ unusable, cause }) => {
       const context = planCliContext();
       const number = context.stubPlan();
       const round = codeRound(context, number);
       const folder = unusable(context, number, round.rebuilt);
       refuse(
         runCodeRound(context, number, { ...round, rebuilt: folder }),
-        unusableInstructions(folder),
+        unusableInstructions(cause(folder)),
       );
       expect(postCalls(context)).toEqual([]);
       const rebuilt = baseInstructions(context, number, 1, undefined, "Bu1lt2");
@@ -1985,6 +2013,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       refuse(runCodeRound(context, number, round, { env }), refusal);
       expect(landed()).toBe(true);
       expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "names a tracking ref pruned after the authorizing read, posts nothing, and posts after the ref is restored",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const round = codeRound(context, number);
+      const argv = ["git", "update-ref", "-d", "refs/remotes/origin/main"];
+      const env = duringRecheck(context, `state.commandOnReadOnce = ${JSON.stringify(argv)};`);
+      refuse(runCodeRound(context, number, round, { env }), MISSING_TIP);
+      expect(context.git("for-each-ref", "refs/remotes/origin/main")).toBe("");
+      expect(postCalls(context)).toEqual([]);
+      context.git("update-ref", "refs/remotes/origin/main", round.base);
+      expectPosted(runCodeRound(context, number, round), context, number, "code-review", 1, "pass");
     },
     SPAWN_TIMEOUT_MS,
   );

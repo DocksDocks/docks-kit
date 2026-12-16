@@ -64,12 +64,12 @@ const trackingTip = Effect.fn("plan.roundGit.trackingTip")(function* (
 export type LocalMismatch =
   | { readonly kind: "dirty" }
   | { readonly kind: "head"; readonly head: string | undefined }
-  | { readonly kind: "missing-tip"; readonly ref: string }
+  | { readonly kind: "missing-tip"; readonly branch: string }
   | { readonly kind: "tip"; readonly condition: string };
 
 const DIRTY: LocalMismatch = { kind: "dirty" };
 const headMismatch = (head: string | undefined): LocalMismatch => ({ kind: "head", head });
-const missingTip = (ref: string): LocalMismatch => ({ kind: "missing-tip", ref });
+const missingTip = (branch: string): LocalMismatch => ({ kind: "missing-tip", branch });
 const tipMismatch = (condition: string): LocalMismatch => ({ kind: "tip", condition });
 const movedTip = (ref: string, now: string, tip: string): string =>
   `${ref} is ${now}, not the tip ${tip} of the round`;
@@ -93,7 +93,7 @@ export const checkRoundCommits = Effect.fn("plan.roundGit.checkRoundCommits")(fu
   const remote = `origin/${defaultBranch}`;
   const ref = `refs/remotes/${remote}`;
   const tip = yield* trackingTip(prefix, defaultBranch);
-  if (tip === undefined) return failed(`${ref} names no commit`, missingTip(ref));
+  if (tip === undefined) return failed(`${ref} names no commit`, missingTip(defaultBranch));
   if (commits.tip !== undefined && tip !== commits.tip) {
     const moved = movedTip(ref, tip, commits.tip);
     return failed(moved, tipMismatch(moved));
@@ -149,7 +149,7 @@ export const publicationStateMismatch = Effect.fn("plan.roundGit.publicationStat
     if (head !== round.head) return headMismatch(head);
     const ref = `refs/remotes/origin/${round.defaultBranch}`;
     const tip = yield* trackingTip(prefix, round.defaultBranch);
-    if (tip === undefined) return missingTip(ref);
+    if (tip === undefined) return missingTip(round.defaultBranch);
     return tip === round.tip ? undefined : tipMismatch(movedTip(ref, tip, round.tip));
   },
 );

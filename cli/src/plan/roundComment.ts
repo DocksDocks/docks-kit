@@ -92,7 +92,7 @@ const localRefusal = (mismatch: LocalMismatch, reviewedHead: string): string => 
     case "head":
       return `HEAD ${mismatch.head === undefined ? "names no commit," : `${mismatch.head} is`} not the reviewed head ${reviewedHead}; check out the reviewed head and post again`;
     case "missing-tip":
-      return `${mismatch.ref} names no commit; fetch the default branch, then post again`;
+      return `refs/remotes/origin/${mismatch.branch} names no commit; fetch the default branch, then post again; when the default branch is no longer ${mismatch.branch}, the inputs changed; build the round again`;
     case "tip":
       return `the inputs changed: ${mismatch.condition}; fetch the default branch, update the branch, and build the round again`;
   }
@@ -239,7 +239,7 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
     const inputs = yield* readInputs(PREFIX, options, options.inputs, phase);
     if (inputs === undefined)
       return yield* refused(
-        `--inputs ${pathText(options.inputs)} is not an unchanged inputs folder of ${phase} round ${round} of plan #${number}; run review-inputs again with the arguments of the round, and when it prints the folder that the reviewers read, post again with that folder and the same --repo; otherwise run the round again`,
+        `--inputs ${pathText(options.inputs)} is not an unchanged inputs folder of ${phase} round ${round} of plan #${number}; run review-inputs again with the arguments of the round, and when it prints the folder that the reviewers read, post again with that folder and the same --repo; when it prints another folder, the inputs changed; build the round again`,
       );
     if (suffixes[0] === ", delta" && !inputs.names.has("delta.diff"))
       return yield* refused("a delta block needs a delta patch in the inputs");
