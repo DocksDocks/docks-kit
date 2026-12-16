@@ -34,7 +34,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as realTimeout } from "node:timers/promises";
 import { BunServices } from "@effect/platform-bun";
 import { Cause, Clock, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
@@ -638,8 +638,7 @@ describe("omp children of a sync", () => {
 
 /**
  * The longest wait for a sync to reach a checkpoint; below the test timeout.
- * The wait is real time: the sync runs on the real file system and the
- * default clock, so a test clock cannot end it.
+ * The wait is real time, so it ends whatever clock the sync runs on.
  */
 const CHECKPOINT_BOUND_MS = 5_000;
 
@@ -870,50 +869,70 @@ describe("lock wait deadline", () => {
     };
   };
 
-  it("ends the wait of a sync at its bound when the wall clock steps back during the wait", async () => {
-    await withHome(async (home) => {
-      const records: Array<string> = [];
-      let wallShiftMs = 0;
-      let sleeps = 0;
-      const untilSleeps = (count: number) =>
-        Effect.gen(function* () {
-          for (let turn = 0; turn < 1000; turn += 1) {
-            if (sleeps >= count) return;
-            yield* Effect.promise(() => nextTurn());
-          }
-          throw new Error(`the lock wait did not reach sleep ${count}`);
-        });
-      const exit = await Effect.runPromise(
-        Effect.gen(function* () {
-          const held = tryAcquireKitLock(syncLock(home), { privateDirectory: true });
-          if (held === undefined) throw new Error(`expected a free lock at ${syncLock(home)}`);
-          const clock = shiftedClock(
-            yield* TestClock.testClockWith(Effect.succeed),
-            () => wallShiftMs,
-            () => 0,
-            () => void (sleeps += 1),
-          );
-          const fiber = yield* Effect.forkChild(
-            Effect.provideService(runEngineNative(SYNC), Clock.Clock, clock),
-            { startImmediately: true },
-          );
-          yield* untilSleeps(1);
-          yield* TestClock.adjust(50);
-          yield* untilSleeps(2);
-          wallShiftMs = 1000;
-          yield* TestClock.adjust(50);
-          releaseKitLock(held);
-          yield* TestClock.adjust(50);
-          return yield* Fiber.await(fiber);
-        }).pipe(
-          Effect.provide(Layer.merge(TestClock.layer(), engineLayer(recordingServices(records)))),
-        ),
-      );
+  it.each([
+    { slowRead: "", readDelayMs: 0 },
+    { slowRead: ", after a 1 s kit manifest read", readDelayMs: 1000 },
+  ])(
+    "ends the wait of a sync at its bound when the wall clock steps back during the wait$slowRead",
+    async ({ readDelayMs }) => {
+      await withHome(async (home) => {
+        const records: Array<string> = [];
+        let wallShiftMs = 0;
+        const sleepReached = [
+          Promise.withResolvers<void>(),
+          Promise.withResolvers<void>(),
+        ] as const;
+        let sleeps = 0;
+        const exit = await Effect.runPromise(
+          Effect.gen(function* () {
+            const held = tryAcquireKitLock(syncLock(home), { privateDirectory: true });
+            if (held === undefined) throw new Error(`expected a free lock at ${syncLock(home)}`);
+            const clock = shiftedClock(
+              yield* TestClock.testClockWith(Effect.succeed),
+              () => wallShiftMs,
+              () => 0,
+              () => {
+                sleeps += 1;
+                sleepReached[sleeps - 1]?.resolve();
+              },
+            );
+            const sync = Effect.gen(function* () {
+              const fs = yield* FileSystem.FileSystem;
+              const slowManifestRead = FileSystem.FileSystem.of({
+                ...fs,
+                readFile: (path) =>
+                  readDelayMs > 0 && basename(path) === "package.json"
+                    ? Effect.andThen(
+                        Effect.promise(() => realTimeout(readDelayMs)),
+                        fs.readFile(path),
+                      )
+                    : fs.readFile(path),
+              });
+              return yield* runEngineNative(SYNC).pipe(
+                Effect.provideService(FileSystem.FileSystem, slowManifestRead),
+              );
+            });
+            const fiber = yield* Effect.forkChild(Effect.provideService(sync, Clock.Clock, clock), {
+              startImmediately: true,
+            });
+            yield* Effect.promise(() => reachCheckpoint(sleepReached[0].promise, fiber, "sleep 1"));
+            yield* TestClock.adjust(50);
+            yield* Effect.promise(() => reachCheckpoint(sleepReached[1].promise, fiber, "sleep 2"));
+            wallShiftMs = 1000;
+            yield* TestClock.adjust(50);
+            releaseKitLock(held);
+            yield* TestClock.adjust(50);
+            return yield* Fiber.await(fiber);
+          }).pipe(
+            Effect.provide(Layer.merge(TestClock.layer(), engineLayer(recordingServices(records)))),
+          ),
+        );
 
-      expect(exit).toMatchObject({ _tag: "Success", value: 1 });
-      expect(records).toContain(heldLine(home));
-    });
-  });
+        expect(exit).toMatchObject({ _tag: "Success", value: 1 });
+        expect(records).toContain(heldLine(home));
+      });
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "starts the wait of a sync after the lock folder is ready",
