@@ -112,8 +112,7 @@ const KEPT_STRING_KEYS = new Set([
   'selectorBase',
   'truncatedBy',
 ]);
-// Arrays whose strings stay whole: tool names, the read targets of a list read, and the notes of a read result. An
-// object item, such as a tool definition of a `committed-head` record (omp 19.7), gets the recursive redaction.
+// Arrays of strings that stay whole: tool names, the read targets of a list read, and the notes of a read result.
 const KEPT_STRING_LISTS = new Set(['tools', 'mountedTools', 'spawns', 'displayReadTargets', 'notes']);
 // The service tier of a message, or the requested tiers per tier family of a `service_tier_change`: it stays whole.
 const TIER_KEY = 'serviceTier';
@@ -170,7 +169,7 @@ const moveText = (text, roots) =>
 const moveString = (text, roots, pathSource) =>
   pathSource && isCompletePath(text) ? moveCompletePath(text, roots) : moveText(text, roots);
 
-// The list `value` with each string, also in a nested list, mapped by `string`, and each other item mapped by `other`.
+// List `value`: each string, also nested, mapped by `string`; `other` maps the rest.
 const mapList = (value, string, other) =>
   value.map((item) =>
     typeof item === 'string' ? string(item) : Array.isArray(item) ? mapList(item, string, other) : other(item),
