@@ -28,6 +28,10 @@
   empty folder names `instance`.
   The tool description and the `talk` skill limit the `Asked:` result and the rule that an ask always waits to an
   ask with `to` or `instance`.
+- `docks-kit plan land-confirm` refuses an argument problem, such as a plan number in front of its flags, with its
+  usage line, not with the action of a landing deviation. Such a refusal reads nothing and writes no deviation mark,
+  and the `ultra-yolo` skill does not count it as one of the two runs of a landing. A failed check of the landing
+  still names the landing deviation (#582).
 
 ## 2026-12-15 - docks-kit 0.41.0: GPT-6.3 Astra roles on omp 19.6.1, and talk messages to a working session, asks that do not hold the turn, and group messages
 

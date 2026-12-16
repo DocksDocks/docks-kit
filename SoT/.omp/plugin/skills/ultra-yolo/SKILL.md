@@ -3,7 +3,7 @@ name: ultra-yolo
 description: "Use when the user explicitly invokes ultra-yolo with a request and wants the yolo plan lifecycle with reviews until each phase passes and a merge without the merge question when the grant, the reviewed head, the required checks, and every Checklist item hold. Not for runs that keep the merge question (use yolo), user checkpoints (use plan-manager), workspace setup (use plan-workspace), or production deploys, publishing, and releases."
 disable-model-invocation: true
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-15"
 ---
 
 # Ultra-yolo
@@ -178,12 +178,15 @@ Follow yolo Landing steps 1 to 7. Then replace steps 8 to 11:
    `sha=<reviewed-head>` and `--include`. Read the status line, and act as its
    status table says.
 3. After a 200, run `docks-kit plan land-confirm --pr <pr> --merge <merge-commit> --base <reviewed-base> --head <reviewed-head>`
-   before any later step, with the `sha` of the merge response. Continue only
-   on exit 0 after `land-confirm: the landing holds (unattended path)`. On any
+   before any later step, with the `sha` of the merge response. It takes no
+   plan number. Continue only on exit 0 after
+   `land-confirm: the landing holds (unattended path)`. On any
    other result, follow the `land-confirm` rules of Merge without the
    question: run it at most twice for one landing, and report a
    write failure or a landing deviation in the run summary and the final
-   report.
+   report. Under those rules, a usage refusal, which ends with the usage line
+   of `land-confirm`, is no run of the landing, and the second usage refusal
+   of a landing stops the run.
 4. When `land-check` exits 1, act on the action that its last line names, as
    Gates that differ (`references/runs.md`) says. For the fallback, ask the
    yolo merge question after the ordinary landing gates pass again. Its

@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 import type { StubState } from "../../fixtures/gh-stub/state.ts";
-import { GH_STUB_DIR } from "./harness";
+import { GH_STUB_DIR, shellQuote } from "./harness";
 
 // The four GitHub reads of `docks-kit plan land-confirm` (runs.md, Merge without the question, the checks after a
 // merge) and the replies of a landing that holds, for the cases that run land-confirm against the fake gh.
@@ -112,4 +112,23 @@ export function olderGit(folder: string): NodeJS.ProcessEnv {
     { mode: 0o755 },
   );
   return { PATH: `${folder}${delimiter}${GH_STUB_DIR}${delimiter}${process.env["PATH"] ?? ""}` };
+}
+
+export function loggingGit(folder: string): {
+  readonly env: NodeJS.ProcessEnv;
+  readonly log: string;
+} {
+  mkdirSync(folder, { recursive: true });
+  const log = join(folder, "git.log");
+  writeFileSync(
+    join(folder, "git"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> ${shellQuote(log)}\nexit 1\n`,
+    {
+      mode: 0o755,
+    },
+  );
+  return {
+    env: { PATH: `${folder}${delimiter}${GH_STUB_DIR}${delimiter}${process.env["PATH"] ?? ""}` },
+    log,
+  };
 }
