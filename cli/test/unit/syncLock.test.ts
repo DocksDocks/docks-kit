@@ -638,8 +638,7 @@ describe("omp children of a sync", () => {
 
 /**
  * The longest wait for a sync to reach a checkpoint; below the test timeout.
- * The wait is real time: the sync runs on the real file system and the
- * default clock, so a test clock cannot end it.
+ * The wait is real time, so it ends whatever clock the sync runs on.
  */
 const CHECKPOINT_BOUND_MS = 5_000;
 
