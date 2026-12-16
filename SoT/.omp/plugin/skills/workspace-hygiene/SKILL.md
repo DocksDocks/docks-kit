@@ -2,7 +2,7 @@
 name: workspace-hygiene
 description: Use when a task creates or ends with worktrees, temporary files or directories, servers, watchers, test runners, containers, clusters, tunnels, scheduled jobs, global installs, or remote test resources, or when disk or memory fills up. Says where to create each resource and how to remove it. Not for git history cleanup or dead-code removal.
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-16"
 ---
 
 # Workspace hygiene
@@ -25,7 +25,7 @@ For each resource, write its path, id, port, or remote name.
 | Temporary file or directory | prefer a directory from `scratch_new` or `docks-kit scratch new <label>`, which the kit sweep deletes when idle (`docks-kit tidy --report` lists them); put each temporary file inside it | `scratch_remove`, or `docks-kit scratch remove <path>`; `gio trash` does not work on a `tmpfs` `/tmp` | a later step reads it |
 | Test artifacts (coverage, test results, traces, screenshots, videos) | inside the worktree, git-ignored | removed with the worktree; in the user's checkout, `gio trash -- <path>` | the user asked for them |
 | Server, watcher, test runner, browser | named bash service or async job; single-run tests | `write proc://<id>/kill`; outside omp, `kill <pid>` | the user asked for it |
-| Container or compose stack | `docker run --rm`; `docker compose up` in the worktree; no restart policy | `docker compose down`; `docker stop <id>`; on a remote Docker host, only for a development target; ask first for production | its worktree is kept |
+| Container or compose stack | `docker run --rm`; `docker compose up` in the worktree; no restart policy | `docker compose down`; `docker stop <id>`; on a remote Docker host, only for a development target; ask first for production; never `docker rm -f`, `docker rm --force`, or `docker container rm -f` a container that runs with `--rm`: the forced removal bypasses the auto-remove and, without `--volumes`, leaves the anonymous volumes of the container behind | its worktree is kept |
 | Docker volume, network, or buildx builder that the task created | only for the task | `docker volume rm`, `docker network rm`, `docker buildx rm` | never |
 | Cluster or virtual machine | only on request | the tool's stop or delete command; for a remote cluster, only for a development target; ask first for production | the user asked for it |
 | Tunnel or port forward | named bash service | stop the local service; delete a remote tunnel only for a development target; ask first for production | the user asked for it |
