@@ -67,7 +67,7 @@ const BLOCKING_CHILD_DEADLINE_MS = SPAWN_TIMEOUT_MS / 2;
 
 const REFUSED = "round-comment: refused: ";
 const CHANGED = `${REFUSED}the inputs changed; build the round again`;
-const CLEAN = `${REFUSED}the checkout holds an uncommitted or untracked file; commit or remove it, then post again`;
+const CLEAN = `${REFUSED}the checkout holds an uncommitted or untracked file; commit or restore each tracked change, and commit or remove each untracked file, then post again`;
 const MISSING_TIP = `${REFUSED}refs/remotes/origin/main names no commit; fetch the default branch, then post again; when the default branch is no longer main, the inputs changed; build the round again`;
 const movedHead = (current: string | undefined, reviewed: string): string =>
   `${REFUSED}HEAD ${current === undefined ? "names no commit," : `${current} is`} not the reviewed head ${reviewed}; check out the reviewed head and post again`;
@@ -2012,6 +2012,22 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       const env = duringRecheck(context, `state.commandOnReadOnce = ${JSON.stringify(argv)};`);
       refuse(runCodeRound(context, number, round, { env }), refusal);
       expect(landed()).toBe(true);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses as changed inputs when the merge base moved under the same HEAD and tip",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const round = codeRound(context, number);
+      writeFileSync(join(context.scratch, ".git", "shallow"), `${round.head}\n`);
+      refuse(
+        runCodeRound(context, number, round),
+        `${REFUSED}the inputs changed: the merge base of HEAD and origin/main is none, not ${round.base}; fetch the default branch, update the branch, and build the round again`,
+      );
       expect(postCalls(context)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,

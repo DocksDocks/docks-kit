@@ -88,7 +88,7 @@ const refused = (reason: string) => refusal(reason, PREFIX);
 const localRefusal = (mismatch: LocalMismatch, reviewedHead: string): string => {
   switch (mismatch.kind) {
     case "dirty":
-      return "the checkout holds an uncommitted or untracked file; commit or remove it, then post again";
+      return "the checkout holds an uncommitted or untracked file; commit or restore each tracked change, and commit or remove each untracked file, then post again";
     case "head":
       return `HEAD ${mismatch.head === undefined ? "names no commit," : `${mismatch.head} is`} not the reviewed head ${reviewedHead}; check out the reviewed head and post again`;
     case "missing-tip":
