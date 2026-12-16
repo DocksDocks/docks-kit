@@ -76,6 +76,14 @@ function writeInstall(project: string, addon: boolean): void {
   writeFileSync(join(modules, ADDON.leaf, ADDON.file), "addon");
 }
 
+function killLeftChild(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+  }
+}
+
 const FAILED: BunResult = { ok: false, stdout: "", output: "" };
 const INSTALLED: BunResult = { ok: true, stdout: "", output: "" };
 const RUN_LOCK = join("cli", "sdk-check", "check-sdk.lock");
@@ -212,6 +220,11 @@ describe("check:sdk", () => {
       lock: `${ended}\n`,
       line: `${RUN_LOCK} names PID ${ended}, and no process with PID ${ended} exists. ${removal}`,
     },
+    {
+      label: "a PID past the safe integer range",
+      lock: "9007199254740993\n",
+      line: `${RUN_LOCK} names PID 9007199254740993, and no process with PID 9007199254740993 exists. ${removal}`,
+    },
     { label: "no PID", lock: "", line: `${RUN_LOCK} names no PID. ${removal}` },
   ])("refuses a lock that holds $label and keeps it", async ({ lock: text, line }) => {
     const checkout = lockedCheckout();
@@ -271,7 +284,7 @@ describe("check:sdk", () => {
 
   it("ends the running Bun child when the stop signal aborts and refuses each later call", async () => {
     const stop = new AbortController();
-    const runner = bunRunner(5_000, stop.signal);
+    const runner = bunRunner(60_000, stop.signal);
     const pidFile = join(tempDir("sdk-child-"), "pid");
     const call = {
       args: [
@@ -283,26 +296,43 @@ describe("check:sdk", () => {
     };
     const reason = new Error("stopped");
     const running = runner.run(call);
-    const pid = await vi.waitFor(
-      () => {
-        const text = readFileSync(pidFile, "utf8");
-        expect(text).toMatch(/^\d+$/u);
-        return Number(text);
-      },
-      { timeout: 4_000, interval: 20 },
-    );
-    stop.abort(reason);
-    await expect(running).rejects.toBe(reason);
-    let probe: unknown;
+    let pid: number | undefined;
+    let childEnded = false;
     try {
-      process.kill(pid, 0);
-    } catch (error) {
-      probe = error instanceof Error && "code" in error ? error.code : error;
+      pid = await vi.waitFor(
+        () => {
+          const text = readFileSync(pidFile, "utf8");
+          expect(text).toMatch(/^\d+$/u);
+          return Number(text);
+        },
+        { timeout: 4_000, interval: 20 },
+      );
+      stop.abort(reason);
+      const late = Promise.withResolvers<never>();
+      const timer = setTimeout(
+        () => late.reject(new Error("the call did not reject within 3 s")),
+        3_000,
+      );
+      try {
+        await expect(Promise.race([running, late.promise])).rejects.toBe(reason);
+      } finally {
+        clearTimeout(timer);
+      }
+      let probe: unknown;
+      try {
+        process.kill(pid, 0);
+      } catch (error) {
+        probe = error instanceof Error && "code" in error ? error.code : error;
+      }
+      expect(probe).toBe("ESRCH");
+      childEnded = true;
+      vi.mocked(childProcess.spawn).mockClear();
+      await expect(runner.run(call)).rejects.toBe(reason);
+      expect(childProcess.spawn).not.toHaveBeenCalled();
+    } finally {
+      stop.abort(reason);
+      if (pid !== undefined && !childEnded) killLeftChild(pid);
     }
-    expect(probe).toBe("ESRCH");
-    vi.mocked(childProcess.spawn).mockClear();
-    await expect(runner.run(call)).rejects.toBe(reason);
-    expect(childProcess.spawn).not.toHaveBeenCalled();
   });
 
   it("stops a Bun child that runs past its deadline", async () => {

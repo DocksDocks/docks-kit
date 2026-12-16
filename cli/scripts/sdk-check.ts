@@ -227,8 +227,8 @@ function lockRefusal(runLock: string): string {
     return `could not read ${RUN_LOCK}: ${message(error)}`;
   }
   if (!/^[1-9]\d*\n$/u.test(text)) return `${RUN_LOCK} names no PID. ${remove}`;
-  const pid = Number(text);
-  return pidExists(pid)
+  const pid = text.slice(0, -1);
+  return Number.isSafeInteger(Number(pid)) && pidExists(Number(pid))
     ? `${RUN_LOCK} names PID ${pid}, and a process with PID ${pid} exists; it can be another program, or a process that ended and was not yet reaped. ${remove}`
     : `${RUN_LOCK} names PID ${pid}, and no process with PID ${pid} exists. ${remove}`;
 }
@@ -403,15 +403,16 @@ async function runChecks(
 async function main(): Promise<void> {
   const stop = new AbortController();
   for (const name of ["SIGINT", "SIGTERM"] as const) {
-    process.on(name, () => stop.abort(new Stopped(name)));
+    process.on(name, () => {
+      process.exitCode = 128 + constants.signals[name];
+      stop.abort(new Stopped(name));
+    });
   }
   const passed = await sdkCheck(
     resolve(import.meta.dirname, "../.."),
     bunRunner(CHILD_TIMEOUT_MS, stop.signal),
   );
-  const stopped: unknown = stop.signal.reason;
-  if (stopped instanceof Stopped) process.exit(128 + constants.signals[stopped.signal]);
-  if (!passed) process.exit(1);
+  if (!passed && process.exitCode === undefined) process.exitCode = 1;
 }
 
 if (import.meta.main) await main();
