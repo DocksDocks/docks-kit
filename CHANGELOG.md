@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- The omp floor and verified pin move from 19.6.1 to 19.7.0. `docks-kit toolchain check` now reports an omp 19.6.1
+  install as `below-floor`. To upgrade, run `omp update`, or use the manager that owns the install (#598).
+
 ### Fixed
 
 - `talk`: four weaknesses between the sessions of one user are fixed (#586). `cancel` no longer trusts a sender
