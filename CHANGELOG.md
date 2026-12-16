@@ -12,6 +12,11 @@
 
 ### Fixed
 
+- `bun run check:sdk` that SIGINT or SIGTERM stops, also through `bun run --parallel` when a sibling script of
+  `bun run check` fails, now ends its running Bun child, removes `cli/sdk-check/check-sdk.lock`, the
+  `cli/sdk-check/node_modules` link, and its temporary project, and exits with 130 or 143. A later run that finds the
+  lock refuses, leaves the lock in place, and says which PID the lock names and whether a process with that PID exists
+  (#603).
 - `talk`: four weaknesses between the sessions of one user are fixed (#586). `cancel` no longer trusts a sender
   session id from the request: each message and each `cancel` carry a cancel key that only the omp process of the
   sender can derive, for one receiver, so only the session that sent a message can withdraw it or read its outcome,

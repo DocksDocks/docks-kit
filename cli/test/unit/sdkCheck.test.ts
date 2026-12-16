@@ -1,3 +1,4 @@
+import * as childProcess from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -13,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type BunCall,
   type BunResult,
+  Stopped,
   allowListEnv,
   bunRunner,
   companionPinMismatches,
@@ -22,6 +24,11 @@ import {
   sdkDeclarations,
 } from "../../scripts/sdk-check";
 import { tempDir } from "../lib/extensions/harness";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const original = await importOriginal<typeof childProcess>();
+  return { ...original, spawn: vi.fn(original.spawn) };
+});
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -37,19 +44,19 @@ function lockedCheckout(): string {
   return checkout;
 }
 
-function checkLines(
+async function checkLines(
   checkout: string,
-  run: (call: BunCall) => BunResult,
+  run: (call: BunCall) => BunResult | Promise<BunResult>,
   execPath = join(tempDir("sdk-bun-"), "bun"),
   results: Array<boolean> = [],
-): ReadonlyArray<string> {
+): Promise<ReadonlyArray<string>> {
   const lines: Array<string> = [];
   const log = vi.spyOn(console, "log").mockImplementation((line: unknown) => {
     lines.push(String(line));
   });
   const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
   try {
-    results.push(sdkCheck(checkout, { execPath, run }));
+    results.push(await sdkCheck(checkout, { execPath, run: async (call) => run(call) }));
   } finally {
     log.mockRestore();
     error.mockRestore();
@@ -101,7 +108,7 @@ describe("SDK declarations", () => {
 });
 
 describe("check:sdk", () => {
-  it("refuses to install the check package without its lockfile", () => {
+  it("refuses to install the check package without its lockfile", async () => {
     const checkout = tempDir("sdk-check-");
     mkdirSync(join(checkout, "cli", "sdk-check"), { recursive: true });
     writeFileSync(
@@ -113,7 +120,7 @@ describe("check:sdk", () => {
       lines.push(String(line));
     });
     try {
-      expect(sdkCheck(checkout)).toBe(false);
+      expect(await sdkCheck(checkout)).toBe(false);
     } finally {
       log.mockRestore();
     }
@@ -123,13 +130,13 @@ describe("check:sdk", () => {
     expect(existsSync(join(checkout, "cli", "sdk-check", "node_modules"))).toBe(false);
   });
 
-  it("gives each Bun child only PATH and private folders", () => {
+  it("gives each Bun child only PATH and private folders", async () => {
     vi.stubEnv("BUN_CONFIG_NO_VERIFY", "1");
     vi.stubEnv("npm_config_registry", "https://registry.example");
     const checkout = lockedCheckout();
     const calls: Array<BunCall> = [];
     let realRoot = "";
-    const lines = checkLines(checkout, (call) => {
+    const lines = await checkLines(checkout, (call) => {
       calls.push(call);
       realRoot = realpathSync.native(dirname(call.cwd));
       return { ok: false, stdout: "", output: "error: IntegrityCheckFailed" };
@@ -174,10 +181,10 @@ describe("check:sdk", () => {
     expect(existsSync(root)).toBe(false);
   });
 
-  it("gives each check child the private environment and the isolation flags", () => {
+  it("gives each check child the private environment and the isolation flags", async () => {
     const checkout = lockedCheckout();
     const calls: Array<BunCall> = [];
-    checkLines(checkout, (call) => {
+    await checkLines(checkout, (call) => {
       calls.push(call);
       if (call.args[0] !== "install") return FAILED;
       writeInstall(call.cwd, true);
@@ -192,13 +199,27 @@ describe("check:sdk", () => {
     }
   });
 
-  it("holds a checkout lock: a second run refuses, and a run removes its own lock", () => {
+  const ended = childProcess.spawnSync(process.execPath, ["-e", ""]).pid;
+  const removal = `When no check:sdk run is active, remove ${RUN_LOCK}`;
+  it.each([
+    {
+      label: "a PID that exists",
+      lock: `${process.ppid}\n`,
+      line: `${RUN_LOCK} names PID ${process.ppid}, and a process with PID ${process.ppid} exists; it can be another program, or a process that ended and was not yet reaped. ${removal}`,
+    },
+    {
+      label: "a PID that does not exist",
+      lock: `${ended}\n`,
+      line: `${RUN_LOCK} names PID ${ended}, and no process with PID ${ended} exists. ${removal}`,
+    },
+    { label: "no PID", lock: "", line: `${RUN_LOCK} names no PID. ${removal}` },
+  ])("refuses a lock that holds $label and keeps it", async ({ lock: text, line }) => {
     const checkout = lockedCheckout();
     const lock = join(checkout, RUN_LOCK);
-    writeFileSync(lock, "4242\n");
+    writeFileSync(lock, text);
     const calls: Array<BunCall> = [];
     const results: Array<boolean> = [];
-    const refused = checkLines(
+    const lines = await checkLines(
       checkout,
       (call) => {
         calls.push(call);
@@ -209,24 +230,84 @@ describe("check:sdk", () => {
     );
     expect(calls).toHaveLength(0);
     expect(results).toEqual([false]);
-    expect(refused.at(-1)).toBe(
-      `[check:sdk] FAIL another check:sdk run holds ${RUN_LOCK}; remove it when no run is active`,
-    );
-    expect(readFileSync(lock, "utf8")).toBe("4242\n");
+    expect(lines.at(-1)).toBe(`[check:sdk] FAIL ${line}`);
+    expect(readFileSync(lock, "utf8")).toBe(text);
+  });
 
-    unlinkSync(lock);
-    const held: Array<boolean> = [];
-    checkLines(checkout, () => {
-      held.push(existsSync(lock));
+  it("holds the checkout lock with its own PID and removes it at the end", async () => {
+    const checkout = lockedCheckout();
+    const lock = join(checkout, RUN_LOCK);
+    const held: Array<string> = [];
+    await checkLines(checkout, () => {
+      held.push(readFileSync(lock, "utf8"));
       return FAILED;
     });
-    expect(held).toEqual([true]);
+    expect(held).toEqual([`${process.pid}\n`]);
     expect(existsSync(lock)).toBe(false);
   });
 
-  it("stops a Bun child that runs past its deadline", () => {
+  it("removes the lock, the link, and the temporary project when a signal stops a check child", async () => {
+    const checkout = lockedCheckout();
+    const linked = join(checkout, "cli", "sdk-check", "node_modules");
+    let root = "";
+    const results: Array<boolean> = [];
+    const lines = await checkLines(
+      checkout,
+      (call) => {
+        if (call.args[0] !== "install") throw new Stopped("SIGINT");
+        root = dirname(call.cwd);
+        writeInstall(call.cwd, true);
+        return INSTALLED;
+      },
+      undefined,
+      results,
+    );
+    expect(lines.at(-1)).toBe("[check:sdk] FAIL check:sdk stopped by SIGINT");
+    expect(results).toEqual([false]);
+    expect(existsSync(join(checkout, RUN_LOCK))).toBe(false);
+    expect(lstatSync(linked, { throwIfNoEntry: false })).toBe(undefined);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it("ends the running Bun child when the stop signal aborts and refuses each later call", async () => {
+    const stop = new AbortController();
+    const runner = bunRunner(5_000, stop.signal);
+    const pidFile = join(tempDir("sdk-child-"), "pid");
+    const call = {
+      args: [
+        "-e",
+        `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`,
+      ],
+      cwd: dirname(pidFile),
+      env: { PATH: process.env["PATH"] ?? "" },
+    };
+    const reason = new Error("stopped");
+    const running = runner.run(call);
+    const pid = await vi.waitFor(
+      () => {
+        const text = readFileSync(pidFile, "utf8");
+        expect(text).toMatch(/^\d+$/u);
+        return Number(text);
+      },
+      { timeout: 4_000, interval: 20 },
+    );
+    stop.abort(reason);
+    await expect(running).rejects.toBe(reason);
+    let probe: unknown;
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      probe = error instanceof Error && "code" in error ? error.code : error;
+    }
+    expect(probe).toBe("ESRCH");
+    vi.mocked(childProcess.spawn).mockClear();
+    await expect(runner.run(call)).rejects.toBe(reason);
+    expect(childProcess.spawn).not.toHaveBeenCalled();
+  });
+
+  it("stops a Bun child that runs past its deadline", async () => {
     const started = Date.now();
-    const result = bunRunner(200).run({
+    const result = await bunRunner(200).run({
       args: ["-e", "for (;;) {}"],
       cwd: tempDir("sdk-child-"),
       env: { PATH: process.env["PATH"] ?? "" },
@@ -236,14 +317,14 @@ describe("check:sdk", () => {
     expect(result.output).toContain("did not end within 0.2 s");
   });
 
-  it("reports a cleanup failure and still removes the temporary project", () => {
+  it("reports a cleanup failure and still removes the temporary project", async () => {
     const checkout = lockedCheckout();
     const tools = '{"scratch_new":{}}';
     writeFileSync(join(checkout, "cli", "sdk-check", "hygiene-tools.json"), tools);
     const linked = join(checkout, "cli", "sdk-check", "node_modules");
     let root = "";
     const results: Array<boolean> = [];
-    const lines = checkLines(
+    const lines = await checkLines(
       checkout,
       (call) => {
         if (call.args[0] === "install") {
@@ -281,12 +362,12 @@ describe("check:sdk", () => {
   it.each([
     { label: "a missing addon", addon: false, besideBun: false },
     { label: "an addon beside Bun", addon: true, besideBun: true },
-  ])("refuses without the verified native addon: $label", ({ addon, besideBun }) => {
+  ])("refuses without the verified native addon: $label", async ({ addon, besideBun }) => {
     const checkout = lockedCheckout();
     const execPath = join(tempDir("sdk-bun-"), "bun");
     if (besideBun) writeFileSync(join(dirname(execPath), ADDON.file), "other addon");
     const calls: Array<BunCall> = [];
-    const lines = checkLines(
+    const lines = await checkLines(
       checkout,
       (call) => {
         calls.push(call);
@@ -308,7 +389,7 @@ describe("check:sdk", () => {
 
   it.each(["a folder", "a dangling link", "a link to another folder"])(
     "replaces a stale node_modules: %s",
-    (stale) => {
+    async (stale) => {
       const checkout = lockedCheckout();
       const linked = join(checkout, "cli", "sdk-check", "node_modules");
       const other = join(tempDir("sdk-other-"), "modules");
@@ -326,7 +407,7 @@ describe("check:sdk", () => {
       }
       let project = "";
       const seen: Array<string> = [];
-      const lines = checkLines(checkout, (call) => {
+      const lines = await checkLines(checkout, (call) => {
         if (call.args[0] === "install") {
           writeInstall(call.cwd, true);
           project = realpathSync.native(join(call.cwd, "node_modules"));

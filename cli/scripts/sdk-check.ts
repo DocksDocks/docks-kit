@@ -21,7 +21,7 @@
  *
  * The script prints one line for each result and exits 1 when a result fails.
  */
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -33,7 +33,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 export const SDK = "@oh-my-pi/pi-coding-agent";
@@ -116,29 +116,56 @@ export interface BunResult {
 
 export interface BunRunner {
   readonly execPath: string;
-  readonly run: (call: BunCall) => BunResult;
+  readonly run: (call: BunCall) => Promise<BunResult>;
 }
 
 export const CHILD_TIMEOUT_MS = 300_000;
 
-export function bunRunner(timeoutMs: number): BunRunner {
+export class Stopped extends Error {
+  constructor(readonly signal: "SIGINT" | "SIGTERM") {
+    super(`check:sdk stopped by ${signal}`);
+  }
+}
+
+export function bunRunner(timeoutMs: number, stop?: AbortSignal): BunRunner {
   return {
     execPath: process.execPath,
     run: ({ args, cwd, env }) => {
-      const { error, status, stdout, stderr } = spawnSync(process.execPath, [...args], {
-        cwd,
-        env,
-        encoding: "utf8",
-        timeout: timeoutMs,
-        killSignal: "SIGKILL",
+      if (stop?.aborted) return Promise.reject(stop.reason);
+      const { promise, resolve: done, reject } = Promise.withResolvers<BunResult>();
+      const child = spawn(process.execPath, [...args], { cwd, env, stdio: "pipe" });
+      child.stdin.end();
+      let stdout = "";
+      let stderr = "";
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+      child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+      let timedOut = false;
+      const kill = (): boolean => child.kill("SIGKILL");
+      const timer = setTimeout(() => {
+        timedOut = true;
+        kill();
+      }, timeoutMs);
+      stop?.addEventListener("abort", kill, { once: true });
+      child.on("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
       });
-      const output = `${stdout}\n${stderr}`.trim();
-      if (error !== undefined && "code" in error && error.code === "ETIMEDOUT") {
-        const limit = `bun ${args.join(" ")} did not end within ${timeoutMs / 1000} s`;
-        return { ok: false, stdout, output: `${limit}\n${output}`.trim() };
-      }
-      if (error !== undefined) throw error;
-      return { ok: status === 0, stdout, output };
+      child.on("close", (status) => {
+        clearTimeout(timer);
+        stop?.removeEventListener("abort", kill);
+        if (stop?.aborted) {
+          reject(stop.reason);
+          return;
+        }
+        const output = `${stdout}\n${stderr}`.trim();
+        if (timedOut) {
+          const limit = `bun ${args.join(" ")} did not end within ${timeoutMs / 1000} s`;
+          done({ ok: false, stdout, output: `${limit}\n${output}`.trim() });
+          return;
+        }
+        done({ ok: status === 0, stdout, output });
+      });
+      return promise;
     },
   };
 }
@@ -177,12 +204,39 @@ export function allowListEnv(root: string): Readonly<Record<string, string>> {
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+const errorCode = (error: unknown): unknown =>
+  error instanceof Error && "code" in error ? error.code : undefined;
+
 export const RUN_LOCK = join("cli", "sdk-check", "check-sdk.lock");
+
+function pidExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return errorCode(error) === "EPERM";
+  }
+}
+
+function lockRefusal(runLock: string): string {
+  const remove = `When no check:sdk run is active, remove ${RUN_LOCK}`;
+  let text: string;
+  try {
+    text = readFileSync(runLock, "utf8");
+  } catch (error) {
+    return `could not read ${RUN_LOCK}: ${message(error)}`;
+  }
+  if (!/^[1-9]\d*\n$/u.test(text)) return `${RUN_LOCK} names no PID. ${remove}`;
+  const pid = Number(text);
+  return pidExists(pid)
+    ? `${RUN_LOCK} names PID ${pid}, and a process with PID ${pid} exists; it can be another program, or a process that ended and was not yet reaped. ${remove}`
+    : `${RUN_LOCK} names PID ${pid}, and no process with PID ${pid} exists. ${remove}`;
+}
 
 type Cleanup = readonly [name: string, remove: () => void];
 
 /** Run the check in the checkout `checkout`; true when each result passed. */
-export function sdkCheck(checkout: string, runner: BunRunner = spawnBun): boolean {
+export async function sdkCheck(checkout: string, runner: BunRunner = spawnBun): Promise<boolean> {
   const checkPackage = join(checkout, "cli", "sdk-check");
   const lockfile = join(checkPackage, "bun.lock");
   const locked = existsSync(lockfile);
@@ -195,20 +249,22 @@ export function sdkCheck(checkout: string, runner: BunRunner = spawnBun): boolea
   try {
     writeFileSync(runLock, `${process.pid}\n`, { flag: "wx" });
   } catch (error) {
-    const held = error instanceof Error && "code" in error && error.code === "EEXIST";
     return report(
       false,
-      held
-        ? `another check:sdk run holds ${RUN_LOCK}; remove it when no run is active`
+      errorCode(error) === "EEXIST"
+        ? lockRefusal(runLock)
         : `could not create ${RUN_LOCK}: ${message(error)}`,
     );
   }
   const cleanups: Array<Cleanup> = [[RUN_LOCK, () => rmSync(runLock, { force: true })]];
   let passed: boolean;
   try {
-    passed = installAndCheck(checkout, checkPackage, runner, cleanups);
+    passed = await installAndCheck(checkout, checkPackage, runner, cleanups);
   } catch (error) {
-    passed = report(false, `the temporary install failed: ${message(error)}`);
+    passed = report(
+      false,
+      error instanceof Stopped ? error.message : `the temporary install failed: ${message(error)}`,
+    );
   }
   let cleaned = true;
   for (const [name, remove] of cleanups.reverse()) {
@@ -221,12 +277,12 @@ export function sdkCheck(checkout: string, runner: BunRunner = spawnBun): boolea
   return passed && cleaned;
 }
 
-function installAndCheck(
+async function installAndCheck(
   checkout: string,
   checkPackage: string,
   runner: BunRunner,
   cleanups: Array<Cleanup>,
-): boolean {
+): Promise<boolean> {
   let root: string;
   try {
     root = mkdtempSync(join(tmpdir(), "docks-kit-sdk-check-"));
@@ -244,7 +300,7 @@ function installAndCheck(
   for (const dir of ["project", "home", "tmp", "natives"]) mkdirSync(join(root, dir));
   copyFileSync(join(checkPackage, "package.json"), join(project, "package.json"));
   copyFileSync(lockfile, join(project, "bun.lock"));
-  const install = runner.run({
+  const install = await runner.run({
     args: ["install", "--frozen-lockfile", "--linker", "hoisted", "--no-env-file"],
     cwd: project,
     env,
@@ -274,11 +330,11 @@ function installAndCheck(
   return runChecks(checkout, checkPackage, (args) => runner.run({ args, cwd: checkout, env }));
 }
 
-function runChecks(
+async function runChecks(
   checkout: string,
   checkPackage: string,
-  bun: (args: ReadonlyArray<string>) => BunResult,
-): boolean {
+  bun: (args: ReadonlyArray<string>) => Promise<BunResult>,
+): Promise<boolean> {
   const checkManifest: unknown = JSON.parse(
     readFileSync(join(checkPackage, "package.json"), "utf8"),
   );
@@ -293,7 +349,7 @@ function runChecks(
       : `cli/sdk-check/package.json pins differ from the SDK: ${mismatches.join("; ")}`,
   );
 
-  const types = bun([
+  const types = await bun([
     "--no-env-file",
     "--no-install",
     "check",
@@ -308,7 +364,11 @@ function runChecks(
     types.output,
   );
 
-  const schemas = bun(["--no-env-file", "--no-install", join(checkPackage, "tool-schemas.ts")]);
+  const schemas = await bun([
+    "--no-env-file",
+    "--no-install",
+    join(checkPackage, "tool-schemas.ts"),
+  ]);
   let schemasOk = false;
   let schemaLine = `the hygiene tool definitions differ from ${SNAPSHOT}`;
   let schemaOutput = schemas.ok ? `tool-schemas.ts printed:\n${schemas.stdout}` : schemas.output;
@@ -325,15 +385,33 @@ function runChecks(
   }
   report(schemasOk, schemaLine, schemaOutput);
 
-  const countCheck = (name: "approval" | "catalog"): boolean => {
-    const run = bun(["--no-env-file", "--no-install", join(checkPackage, `${name}-check.ts`)]);
+  const countCheck = async (name: "approval" | "catalog"): Promise<boolean> => {
+    const run = await bun([
+      "--no-env-file",
+      "--no-install",
+      join(checkPackage, `${name}-check.ts`),
+    ]);
     const summary = countResult(name, run.ok, run.stdout);
     return report(summary.ok, summary.line, run.output);
   };
-  const approvalOk = countCheck("approval");
-  const catalogOk = countCheck("catalog");
+  const approvalOk = await countCheck("approval");
+  const catalogOk = await countCheck("catalog");
 
   return pinsOk && typesOk && schemasOk && approvalOk && catalogOk;
 }
 
-if (import.meta.main && !sdkCheck(resolve(import.meta.dirname, "../.."))) process.exit(1);
+async function main(): Promise<void> {
+  const stop = new AbortController();
+  for (const name of ["SIGINT", "SIGTERM"] as const) {
+    process.on(name, () => stop.abort(new Stopped(name)));
+  }
+  const passed = await sdkCheck(
+    resolve(import.meta.dirname, "../.."),
+    bunRunner(CHILD_TIMEOUT_MS, stop.signal),
+  );
+  const stopped: unknown = stop.signal.reason;
+  if (stopped instanceof Stopped) process.exit(128 + constants.signals[stopped.signal]);
+  if (!passed) process.exit(1);
+}
+
+if (import.meta.main) await main();
