@@ -57,6 +57,10 @@ describe("upgrade smoke", () => {
       change: (home: string) => chmodSync(join(home, "kept"), 0o444),
     },
     {
+      label: "a changed mode of the home folder",
+      change: (home: string) => chmodSync(home, 0o755),
+    },
+    {
       label: "a changed link target",
       change: (home: string) => {
         unlinkSync(join(home, "link"));
