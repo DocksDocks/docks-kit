@@ -46,16 +46,7 @@ import { landingDirectory } from "./repository";
 import { isPendingFilingLine, pendingReceipts, type ReceiptCandidate } from "./reviews";
 import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
 import { readTimelineTrust } from "./timelineTrust";
-import {
-  at,
-  attempt,
-  field,
-  list,
-  type IssueComment,
-  type PlanFailure,
-  sameName,
-  text,
-} from "./types";
+import { at, attempt, field, list, type PlanFailure, sameName, text } from "./types";
 
 const BLOCK = "block the plan";
 const BACK = "back to landing";
@@ -921,10 +912,9 @@ const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
 const bodyLines = (body: string): Array<string> => body.split(/\r?\n/);
 
 export function boundReceipt(
-  trusted: ReadonlyArray<IssueComment>,
+  receipts: ReadonlyArray<ReceiptCandidate>,
   id: string,
 ): ReceiptCandidate | undefined {
-  const receipts = pendingReceipts(trusted, id);
   for (const receipt of receipts)
     checkReceipt(
       receipt,
@@ -948,7 +938,7 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   for (const comment of trusted) {
     const id = comment.fullDatabaseId;
     if (!comment.body.split(/\r\n|\r|\n/).some(isPendingFilingLine)) continue;
-    const receipt = yield* attempt(() => boundReceipt(trusted, id));
+    const receipt = yield* attempt(() => boundReceipt(pendingReceipts(trusted, id), id));
     if (receipt === undefined) return yield* stop(`the pending response ${id} has no receipt`);
   }
 });

@@ -105,11 +105,13 @@ import {
   cycleComments,
   decidingRecord,
   decisionLines,
+  filingReceipts,
   followUpUrl,
   holdsFilingLock,
   isIssueUrl,
   landingRecord,
   parentRecord,
+  pendingReceipts,
   pendingResponseMismatch,
   PLAN_PASS_FIELD,
   recorded,
@@ -166,6 +168,7 @@ import {
   GhError,
   GitError,
   GraphqlError,
+  sameName,
   UnknownCreateError,
   type Closer,
   type IssueSummary,
@@ -1097,6 +1100,15 @@ const CONFIRMED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 
 const secondsIso = (time: number): string => new Date(time).toISOString().replace(/\.\d{3}Z$/, "Z");
 
+const isCalendarTime = (text: string): boolean => {
+  const time = Date.parse(text);
+  return (
+    CONFIRMED_AT.test(text) &&
+    Number.isFinite(time) &&
+    new Date(time).toISOString() === text.replace(/:(\d{2})Z$/, ":$1.000Z")
+  );
+};
+
 const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
   const number = yield* attempt(() => parseIssueNumber(value));
@@ -1123,7 +1135,7 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     return yield* refuse(
       "follow-up requires --repo, --pending, --phase, --round, --title, --body-file, --reviewed-blob, and --locked",
     );
-  if (confirmedAt !== undefined && confirmedAt !== "now" && !CONFIRMED_AT.test(confirmedAt))
+  if (confirmedAt !== undefined && confirmedAt !== "now" && !isCalendarTime(confirmedAt))
     return yield* refuse(
       `invalid --confirmed-at: ${confirmedAt} (use now or a time such as 2026-12-16T12:00:00Z)`,
     );
@@ -1200,38 +1212,60 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
         `plan #${number} body is blob ${current}, not the reviewed export ${reviewedBlob}; no issue created`,
       );
   }
-  const receipt = yield* asFilingRefusal(() => boundReceipt(trust.trusted, pending));
+  const windowReceipts = filingReceipts(deciding, response, undefined);
+  const laterReceipts = pendingReceipts(trust.trusted, pending).filter(
+    (later) =>
+      !windowReceipts.some(
+        (candidate) => candidate.comment.fullDatabaseId === later.comment.fullDatabaseId,
+      ),
+  );
+  const receipt = yield* asFilingRefusal(() =>
+    boundReceipt([...windowReceipts, ...laterReceipts], pending),
+  );
   if (receipt !== undefined)
     return yield* printLine(
       `resolved: ${followUpUrl(receipt.lines[0]) ?? ""} by receipt ${receipt.comment.fullDatabaseId}`,
     );
 
-  const marker = `Pending response: https://${pinned.host}/${pinned.owner}/${pinned.name}/issues/${number}#issuecomment-${pending}`;
+  const marker = `Pending response: ${trust.url}#issuecomment-${pending}`;
+  const issuesUrl = trust.url.slice(0, trust.url.lastIndexOf("/") + 1);
   const filingTitle = `Follow-up review findings (#${number}, ${phase} pass round ${round})`;
   const pendingAt = Date.parse(response.createdAt);
   const since = response.createdAt;
   const matching = Effect.fn("plan.follow-up.matching")(function* (
-    onFailure: Effect.Effect<void, never, PlanProcess>,
+    release: Effect.Effect<string | undefined, never, PlanProcess>,
   ) {
     const issues = yield* ownerIssuesSince(pinned, login, secondsIso(pendingAt - 1000)).pipe(
-      Effect.tapError(() => onFailure),
+      Effect.catch((error) =>
+        Effect.flatMap(release, (kept) =>
+          Effect.fail(kept === undefined ? error : refuse(`${kept}; ${error.message}`)),
+        ),
+      ),
     );
     const found = issues.filter(
       (issue) =>
         issue.createdAt >= Math.floor(pendingAt / 1000) * 1000 &&
-        (issue.body.split(/\r?\n/).includes(marker) || (!locked && issue.title === filingTitle)),
+        (issue.body.split(/\r?\n/).some((line) => sameName(line, marker)) ||
+          (!locked && issue.title === filingTitle)),
     );
     if (found.length > 1)
       return yield* refuse(
         `issues ${found.map((issue) => `#${issue.number}`).join(", ")} that ${login} created since ${since} match comment ${pending}; no issue created`,
       );
-    return found[0];
+    const [match] = found;
+    if (match === undefined) return undefined;
+    const canonical = `${issuesUrl}${match.number}`;
+    if (!isIssueUrl(match.url) || !sameName(match.url, canonical))
+      return yield* refuse(
+        `issue #${match.number} matches comment ${pending}, but GitHub lists it as ${match.url}, not ${canonical}; no issue created`,
+      );
+    return match;
   });
 
   const body = locked ? yield* (yield* PlanFiles).readFile(bodyFile) : "";
   const lock = locked ? yield* lockFiling(pinned, pending) : undefined;
   const found = yield* matching(
-    lock?.acquiredNow === true ? Effect.ignore(unlockFiling(pinned, pending, lock)) : Effect.void,
+    lock?.acquiredNow === true ? unlockFiling(pinned, pending, lock) : Effect.undefined,
   );
   if (found !== undefined) return yield* printLine(`reused: ${found.url}`);
   if (lock?.acquiredNow === true) {
@@ -1257,10 +1291,10 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     return yield* refuse(
       `comment ${pending}: run follow-up again with --confirmed-at ${confirmedAt} after ${secondsIso(until)}, ${Math.ceil((until - now) / 1000)} s from now; no issue created`,
     );
-  const late = yield* matching(Effect.void);
+  const late = yield* matching(Effect.undefined);
   if (late !== undefined) return yield* printLine(`reused: ${late.url}`);
   return yield* refuse(
-    `no issue matches comment ${pending} at ${secondsIso(now)}; file the issue by hand with the line ${marker} now, then run follow-up again; no issue created`,
+    `no issue matches comment ${pending} at ${secondsIso(now)}; file the issue by hand as ${login} with the line ${marker} now, then run follow-up again; no issue created`,
   );
 });
 

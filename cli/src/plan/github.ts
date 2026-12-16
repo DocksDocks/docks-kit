@@ -734,7 +734,7 @@ export const unlockFiling = Effect.fn("plan.unlockFiling")(function* (
   comment: string,
   lock: FilingLock,
 ) {
-  yield* ghResult(
+  const failure = yield* ghResult(
     [
       "api",
       "--hostname",
@@ -744,7 +744,13 @@ export const unlockFiling = Effect.fn("plan.unlockFiling")(function* (
       `repos/${target.owner}/${target.name}/issues/comments/${comment}/reactions/${lock.id}`,
     ],
     { env: target.env },
+  ).pipe(
+    Effect.map((result) => (result.status === 0 ? undefined : ghFailure(result))),
+    Effect.catch((error) => Effect.succeed(error.message)),
   );
+  return failure === undefined
+    ? undefined
+    : `the lock reaction ${lock.id} on comment ${comment} may remain: its release failed (${failure})`;
 });
 
 const OwnerIssueFields = Schema.Struct({

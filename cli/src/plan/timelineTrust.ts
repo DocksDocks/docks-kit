@@ -24,6 +24,7 @@ export type TimelineTrust =
   | {
       readonly kind: "trusted";
       readonly owner: string;
+      readonly url: string;
       readonly trusted: ReadonlyArray<IssueComment>;
     }
   | { readonly kind: "untrusted"; readonly failure: TimelineFailure; readonly message: string };
@@ -117,6 +118,7 @@ export function timelineTrust(
   const pages = jsonDocuments(output);
   if (pages === undefined) return untrusted("invalid-json", `${read} returned invalid JSON`);
   let owner: string | undefined;
+  let url = issue.url;
   const nodes: Array<unknown> = [];
   for (const page of pages) {
     if (list(field(page, "errors")).length > 0)
@@ -127,6 +129,7 @@ export function timelineTrust(
         "other-issue",
         `plan #${issue.number} reads as ${String(at(node, "url"))}, not ${issue.url}`,
       );
+    url = String(at(node, "url"));
     const actors = list(at(node, "assignedActors", "nodes"));
     const login = text(at(actors[0], "login"));
     if (at(node, "assignedActors", "totalCount") !== 1 || actors.length !== 1 || !login)
@@ -179,6 +182,7 @@ export function timelineTrust(
   return {
     kind: "trusted",
     owner,
+    url,
     trusted: comments.filter((comment) => comment.author?.login === owner),
   };
 }

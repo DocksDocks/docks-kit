@@ -270,6 +270,10 @@ export type StubState = {
   nextReaction?: number;
   /** The next reaction POST fails with this message and adds nothing. */
   reactionErrorOnce?: string;
+  /** The next reaction DELETE fails with this message and removes nothing. */
+  reactionDeleteErrorOnce?: string;
+  /** The next `gh api --include zen` first adds this issue of the viewer, as an issue that a slow create made visible. */
+  issueBeforeTimeReadOnce?: { title: string; body: string };
   /** The next REST issue list fails with this message. */
   issueListErrorOnce?: string;
   /** What `gh auth token` prints; a fixed test token when unset. */

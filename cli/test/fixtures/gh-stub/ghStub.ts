@@ -1356,7 +1356,7 @@ if (group === "api" && eventsEndpoint) {
 
 // The REST reactions of an issue comment: a POST adds the reaction of the viewer once and answers 201, or 200 with the
 // stored reaction when the viewer added that content already; a DELETE removes one reaction. `reactionErrorOnce`
-// fails one POST before it adds anything.
+// fails one POST before it adds anything, and `reactionDeleteErrorOnce` fails one DELETE before it removes anything.
 const reactionsEndpoint =
   /^repos\/([^/]+)\/([^/]+)\/issues\/comments\/([1-9]\d*)\/reactions(?:\/([1-9]\d*))?$/.exec(
     invocation().key,
@@ -1372,6 +1372,11 @@ if (group === "api" && reactionsEndpoint) {
   if (!comment) die("gh: Not Found (HTTP 404)");
   const method = (value("--method") ?? value("-X") ?? "GET").toUpperCase();
   if (method === "DELETE" && reactionsEndpoint[4] !== undefined) {
+    if (state.reactionDeleteErrorOnce) {
+      const message = state.reactionDeleteErrorOnce;
+      delete state.reactionDeleteErrorOnce;
+      die(message);
+    }
     comment.reactions = (comment.reactions ?? []).filter(
       (reaction) => reaction.id !== Number(reactionsEndpoint[4]),
     );
@@ -1454,9 +1459,26 @@ if (group === "api" && issueListEndpoint) {
   process.exit(0);
 }
 
-// `gh api --include zen`: GitHub's time now in the `Date` header.
+// `gh api --include zen`: GitHub's time now in the `Date` header. `issueBeforeTimeReadOnce` first adds an issue of the
+// viewer, created now.
 if (group === "api" && invocation().key === "zen") {
   if (!args.includes("--include")) die("the zen read requires --include");
+  if (state.issueBeforeTimeReadOnce) {
+    const at = new Date(stubNow()).toISOString();
+    const number = state.nextIssue++;
+    state.issues.push({
+      number,
+      ...state.issueBeforeTimeReadOnce,
+      state: "OPEN",
+      stateReason: null,
+      labels: [],
+      url: `https://github.com/${state.repo.nameWithOwner}/issues/${number}`,
+      createdAt: at,
+      updatedAt: at,
+      author: state.viewerLogin ?? undefined,
+    });
+    delete state.issueBeforeTimeReadOnce;
+  }
   emitIncluded(
     "200 OK",
     { Date: new Date(stubNow()).toUTCString(), "Content-Type": "text/plain;charset=utf-8" },

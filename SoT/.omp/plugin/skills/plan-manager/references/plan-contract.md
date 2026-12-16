@@ -777,38 +777,38 @@ with no post, edit, or issue, and report the plan, when:
   `lastEditedAt`;
 - historical condition: a passing round (as `show <n>` derives it from all its
   blocks) of the plan phase from round 3, or of the code phase, with a finding
-  line has no trusted `#### Manager response to round <k>` in its comment or
-  after the next round's blocks; check every such round;
+  line has no trusted `#### Manager response to round <k>` in its own comment
+  or after the next round's blocks; check every such round;
 - a trusted `Landing: Code pass item 4` response has no bound receipt and no
   `Follow-up issue: <url>` line;
 - a trusted comment with a `Follow-up issue: pending` line has no bound
   receipt.
 
-Filing recovery: run every condition above first. One well-formed pending
-response without a receipt fails its `Landing: Code pass item 4` condition and
-its pending condition, which count as one recoverable condition; any other
-failure stops as before. When only those fail and the acting login is the sole
-assignee, recover each such response, oldest first, with no grant: write
-`<file>` from its ratings and run `follow-up` with its `--phase`, `--round`,
-and `--locked`, and either the code title with `--reviewed-blob -` or
+Filing recovery: run every condition above first. For one well-formed pending
+response without a receipt, its pending condition and, when it applies, its
+`Landing: Code pass item 4` condition count as one recoverable condition; any
+other failure stops as before. When only those fail and the acting login is the
+sole assignee, recover each such response, oldest first, with no grant: write
+`<file>` from its ratings and run `follow-up` with its `--phase`, `--round`, and
+`--locked`, and either the code title with `--reviewed-blob -` or
 `Follow-up review findings (#<n>, plan pass round <k>)` with the blob of that
-plan round's `Reviewed export:` line; complete as item 3 says and run the
-filing check again. `follow-up` creates at most one issue for one pending
-response: it creates an issue only after a 201, the first `rocket` reaction of
-the acting login on a response with the `Filing lock: rocket` line, which old
-helpers refuse like `--locked`; only that 201 proves that no create request was
-sent. Otherwise it reuses the one issue with the marker line
+plan round's `Reviewed export:` line; complete as item 3 says and run the filing
+check again. `follow-up` creates at most one issue for one pending response: it
+creates an issue only after a 201, the first `rocket` reaction of the acting
+login on a response with the `Filing lock: rocket` line, which old helpers
+refuse like `--locked`; only that 201 proves that no create request was sent.
+Otherwise it reuses the one issue with the marker line
 `Pending response: https://<host>/<owner>/<repo>/issues/<n>#issuecomment-<c>`
-(without the lock line, also the filing title), or refuses. On its
-confirmation text, confirm in session that the earlier session stopped and
-that no other session works on the plan, by asking the user, or stop and
-report the missing evidence; then run it with `--confirmed-at now`, then with
-`--confirmed-at <t>` after the time that it names. Its permit line comes at
-least 10 minutes after both that confirmation and the attempt, right after an
-issue list with no match; only then the user files the issue by hand with the
-marker line, and the session runs `follow-up` again. A permit line holds only
-for that run. GitHub documents no deadline for listing an issue, so a small
-duplicate risk stays.
+(without the lock line, also the filing title), or refuses. On its confirmation
+text, confirm in session that the earlier session stopped and that no other
+session works on the plan, by asking the user, or stop and report the missing
+evidence; then run it with `--confirmed-at now`, then with `--confirmed-at <t>`
+after the time that it names. Its permit line comes at least 10 minutes after
+both that confirmation and the attempt, right after an issue list with no match;
+only then the user files the issue by hand as the acting login with the marker
+line, and the session runs `follow-up` again; stop when the user cannot file as
+that login. A permit line holds only for that run. GitHub documents no deadline
+for listing an issue, so a small duplicate risk stays.
 
 On a resolved filing, report its URL and create nothing. Report a stop only in
 the in-session final report.

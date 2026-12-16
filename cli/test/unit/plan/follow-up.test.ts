@@ -27,6 +27,7 @@ const REQUIRED =
 const LOCK = "Filing lock: rocket";
 const STUB_EPOCH = Date.parse("2026-08-20T20:00:00Z");
 const TEN_MINUTES_S = 600;
+const ISSUE_77 = "https://github.com/DocksDocks/fixture/issues/77";
 
 // The pass response of a plan pass that files (Plan pass item 3) and of a code pass that files (Code pass item 4): the
 // pending header (D20), then free text.
@@ -173,12 +174,27 @@ function addIssue(
   return url;
 }
 
-function holdLock(context: PlanCliContext, number: number, pending: string): void {
+function holdLock(
+  context: PlanCliContext,
+  number: number,
+  pending: string,
+  secondsAfterPending = 0,
+): void {
   context.updateIssue(number, (entry) => {
     const target = entry.comments?.find((candidate) => String(candidate.id) === pending);
     if (target === undefined) throw new Error(`plan #${number} has no comment ${pending}`);
-    const at = target.createdAt ?? new Date(STUB_EPOCH).toISOString();
+    const at = new Date(
+      Date.parse(target.createdAt ?? "") + secondsAfterPending * 1000,
+    ).toISOString();
     target.reactions = [{ id: 900, login: "plan-agent", content: "rocket", created_at: at }];
+  });
+}
+
+const secondsIso = (time: number): string => new Date(time).toISOString().replace(".000Z", "Z");
+
+function setClock(context: PlanCliContext, time: number): void {
+  context.updateState((state) => {
+    state.clock = (time - STUB_EPOCH) / 1000;
   });
 }
 
@@ -213,7 +229,7 @@ function expectPermit(result: PlanResult, number: number, pending: string): void
   );
   expect(
     result.stderr.endsWith(
-      `; file the issue by hand with the line ${markerLine(number, pending)} now, then run follow-up again; no issue created\n`,
+      `; file the issue by hand as plan-agent with the line ${markerLine(number, pending)} now, then run follow-up again; no issue created\n`,
     ),
     result.stderr,
   ).toBe(true);
@@ -990,24 +1006,190 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   it(
     "permits a manual filing for an earlier lock only after the confirmation, 10 minutes, and a list with no match",
     () => {
+      const cases = [
+        { label: "a lock after the confirmation", lockS: 300, confirmAfterS: 0, late: false },
+        { label: "a confirmation after the lock", lockS: 30, confirmAfterS: 120, late: false },
+        {
+          label: "an issue that appears before the time read",
+          lockS: 30,
+          confirmAfterS: 120,
+          late: true,
+        },
+      ] as const;
+      for (const row of cases) {
+        const context = planCliContext();
+        const plan = context.createPlan(`held lock plan: ${row.label}`);
+        const pending = filed(context, plan, { phase: "code" });
+        const since = pendingComment(context, plan, pending).createdAt ?? "";
+        const pendingAt = Date.parse(since);
+        holdLock(context, plan, pending, row.lockS);
+        const filing = { pending, phase: "code", blob: "-" };
+        refuse(followUp(context, plan, filing), confirmationText(pending, since));
+        advance(context, row.confirmAfterS);
+        const confirmed = confirm(context, plan, filing);
+        const until =
+          Math.max(Date.parse(confirmed), pendingAt + row.lockS * 1000) + TEN_MINUTES_S * 1000;
+        setClock(context, until - 1000);
+        refuse(
+          followUp(context, plan, { ...filing, confirmedAt: confirmed }),
+          `comment ${pending}: run follow-up again with --confirmed-at ${confirmed} after ${secondsIso(until)}, 1 s from now; no issue created`,
+        );
+        setClock(context, until);
+        if (row.late)
+          context.updateState((state) => {
+            state.issueBeforeTimeReadOnce = {
+              title: "Filed late",
+              body: `${FINDINGS}\n${markerLine(plan, pending)}\n`,
+            };
+          });
+        const result = followUp(context, plan, { ...filing, confirmedAt: confirmed });
+        if (row.late) {
+          expectSuccess(result, row.label);
+          expect(result.stdout).toBe(`reused: ${context.loadState().issues.at(-1)?.url}\n`);
+        } else expectPermit(result, plan, pending);
+        expect(reactions(context, plan, pending).map((entry) => entry.id)).toEqual([900]);
+        expect(issueCount(context), row.label).toBe(row.late ? 2 : 1);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    { label: "a fresh lock", held: false },
+    { label: "an earlier lock", held: true },
+  ])(
+    "refuses a --confirmed-at that names no calendar time: $label",
+    ({ held }) => {
       const context = planCliContext();
-      const plan = context.createPlan("held lock plan");
+      const plan = context.createPlan("calendar plan");
       const pending = filed(context, plan, { phase: "code" });
-      holdLock(context, plan, pending);
-      const filing = { pending, phase: "code", blob: "-" };
+      if (held) holdLock(context, plan, pending);
+      const before = reactions(context, plan, pending);
+      for (const confirmedAt of [
+        "2026-99-99T99:99:99Z",
+        "2026-02-30T12:00:00Z",
+        "2026-12-16T24:00:00Z",
+      ]) {
+        refuse(
+          followUp(context, plan, { pending, phase: "code", blob: "-", confirmedAt }),
+          `invalid --confirmed-at: ${confirmedAt} (use now or a time such as 2026-12-16T12:00:00Z)`,
+        );
+        expect(reactions(context, plan, pending)).toEqual(before);
+        expect(issueCount(context), confirmedAt).toBe(1);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "a receipt without its For line",
+      receipts: () => [`Follow-up issue: ${ISSUE_77}\n`],
+      error: (pending: string, ids: ReadonlyArray<string>) =>
+        `the receipt ${ids[0]} of the pending response ${pending} is not exactly its Follow-up issue line and the line For: ${pending}; no issue created`,
+    },
+    {
+      label: "a receipt for another pending comment",
+      receipts: () => [`Follow-up issue: ${ISSUE_77}\nFor: 1\n`],
+      error: (pending: string, ids: ReadonlyArray<string>) =>
+        `the receipt ${ids[0]} of the pending response ${pending} is not exactly its Follow-up issue line and the line For: ${pending}; no issue created`,
+    },
+    {
+      label: "receipts for two issues",
+      receipts: (pending: string) => [
+        `Follow-up issue: ${ISSUE_77}\nFor: ${pending}\n`,
+        `Follow-up issue: ${ISSUE_77.replace("77", "78")}\nFor: ${pending}\n`,
+      ],
+      error: (pending: string) =>
+        `the pending response ${pending} has receipts for 2 follow-up issues; no issue created`,
+    },
+  ])(
+    "refuses a malformed or conflicting receipt and creates nothing: $label",
+    ({ receipts, error }) => {
+      const context = planCliContext();
+      const plan = context.createPlan("receipt check plan");
+      const pending = filed(context, plan, { phase: "code" });
+      const ids = receipts(pending).map((text) => comment(context, plan, text));
+      refuse(followUp(context, plan, { pending, phase: "code", blob: "-" }), error(pending, ids));
+      expect(reactions(context, plan, pending)).toEqual([]);
+      expect(issueCount(context)).toBe(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses when the lock reaction fails and files on the next run",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("reaction failure plan");
+      const filing = { pending: filed(context, plan, { phase: "code" }), phase: "code", blob: "-" };
+      context.updateState((state) => {
+        state.reactionErrorOnce = "HTTP 502: Bad Gateway";
+      });
       refuse(
         followUp(context, plan, filing),
-        confirmationText(pending, pendingComment(context, plan, pending).createdAt ?? ""),
+        `could not lock comment ${filing.pending}: HTTP 502: Bad Gateway; no issue created`,
       );
-      const confirmed = confirm(context, plan, filing);
-      advance(context, TEN_MINUTES_S - 2);
-      expect(followUp(context, plan, { ...filing, confirmedAt: confirmed }).stderr).toContain(
-        " s from now; no issue created",
-      );
-      advance(context, 2);
-      expectPermit(followUp(context, plan, { ...filing, confirmedAt: confirmed }), plan, pending);
-      expect(reactions(context, plan, pending).map((entry) => entry.id)).toEqual([900]);
+      expect(reactions(context, plan, filing.pending)).toEqual([]);
       expect(issueCount(context)).toBe(1);
+      expectSuccess(followUp(context, plan, filing), "the corrected attempt");
+      expect(reactions(context, plan, filing.pending)).toHaveLength(1);
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    { label: "a lower-case rerun", first: TARGET, rerun: TARGET.toLowerCase() },
+    { label: "a lower-case create", first: TARGET.toLowerCase(), rerun: TARGET },
+  ])(
+    "reuses the issue of a lost create when the rerun spells the repository in another case: $label",
+    ({ first, rerun }) => {
+      const context = planCliContext();
+      const plan = context.createPlan("repository case plan");
+      const pending = filed(context, plan, { phase: "code" });
+      context.updateState((state) => {
+        state.issueCreateLostOnce = "HTTP 504: Gateway Timeout";
+      });
+      expect(
+        followUp(context, plan, { pending, phase: "code", blob: "-", repo: first }).status,
+      ).toBe(3);
+      const issue = context.loadState().issues.at(-1);
+      expect(issue?.body).toBe(`${FINDINGS}\n${markerLine(plan, pending)}\n`);
+      const result = followUp(context, plan, { pending, phase: "code", blob: "-", repo: rerun });
+      expectSuccess(result, "the rerun in another case");
+      expect(result.stdout).toBe(`reused: ${issue?.url}\n`);
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    { label: "a query", url: (issue: string) => `${issue}?x=1` },
+    { label: "another number", url: (issue: string) => issue.replace(/\d+$/, "9") },
+    {
+      label: "another repository",
+      url: (issue: string) => issue.replace("DocksDocks/fixture", "DocksDocks/other"),
+    },
+  ])(
+    "refuses a marked issue whose URL is not its canonical URL: $label",
+    ({ url }) => {
+      const context = planCliContext();
+      const plan = context.createPlan("issue url plan");
+      const pending = filed(context, plan, { phase: "code" });
+      const canonical = addIssue(context, {
+        title: "Marked",
+        body: `${markerLine(plan, pending)}\n`,
+      });
+      const number = Number(canonical.split("/").at(-1));
+      context.updateIssue(number, (entry) => {
+        entry.url = url(canonical);
+      });
+      refuse(
+        followUp(context, plan, { pending, phase: "code", blob: "-" }),
+        `issue #${number} matches comment ${pending}, but GitHub lists it as ${url(canonical)}, not ${canonical}; no issue created`,
+      );
+      expect(issueCount(context)).toBe(2);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1085,20 +1267,46 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   it(
     "removes its own lock when the issue list fails after it",
     () => {
-      const context = planCliContext();
-      const plan = context.createPlan("list failure plan");
-      const filing = { pending: filed(context, plan, { phase: "code" }), phase: "code", blob: "-" };
-      context.updateState((state) => {
-        state.issueListErrorOnce = "HTTP 502: Bad Gateway";
-      });
-      refuse(
-        followUp(context, plan, filing),
-        "cannot list the issues of plan-agent: HTTP 502: Bad Gateway; no issue created",
-      );
-      expect(reactions(context, plan, filing.pending)).toEqual([]);
-      expect(issueCount(context)).toBe(1);
-      expectSuccess(followUp(context, plan, filing), "the next run");
-      expect(issueCount(context)).toBe(2);
+      const listFailure =
+        "cannot list the issues of plan-agent: HTTP 502: Bad Gateway; no issue created";
+      const cases = [
+        { label: "a fresh lock", held: false, releaseError: undefined },
+        { label: "an earlier lock", held: true, releaseError: undefined },
+        { label: "a failed release", held: false, releaseError: "HTTP 500: Internal Server Error" },
+      ] as const;
+      for (const row of cases) {
+        const context = planCliContext();
+        const plan = context.createPlan(`list failure plan: ${row.label}`);
+        const pending = filed(context, plan, { phase: "code" });
+        const filing = { pending, phase: "code", blob: "-" };
+        if (row.held) holdLock(context, plan, pending);
+        context.updateState((state) => {
+          state.issueListErrorOnce = "HTTP 502: Bad Gateway";
+          if (row.releaseError !== undefined) state.reactionDeleteErrorOnce = row.releaseError;
+        });
+        const result = followUp(context, plan, filing);
+        const kept = reactions(context, plan, pending);
+        refuse(
+          result,
+          row.releaseError === undefined
+            ? listFailure
+            : `the lock reaction ${kept[0]?.id} on comment ${pending} may remain: its release failed (${row.releaseError}); ${listFailure}`,
+        );
+        expect(kept, row.label).toHaveLength(row.held || row.releaseError !== undefined ? 1 : 0);
+        if (row.held) expect(kept[0]?.id).toBe(900);
+        expect(issueCount(context)).toBe(1);
+        const next = followUp(context, plan, filing);
+        if (kept.length === 0) {
+          expectSuccess(next, "the next run");
+          expect(issueCount(context)).toBe(2);
+        } else {
+          refuse(
+            next,
+            confirmationText(pending, pendingComment(context, plan, pending).createdAt ?? ""),
+          );
+          expect(issueCount(context)).toBe(1);
+        }
+      }
     },
     SPAWN_TIMEOUT_MS,
   );
