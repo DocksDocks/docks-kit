@@ -713,7 +713,7 @@ Never search issues, read another issue's body, or edit, close, or retitle an
 issue; only `follow-up` reads issues (Filing recovery).
 
 The session that posted the passing review block files right after Code pass
-decides; a later session that owns the plan uses Filing recovery.
+decides; a later owner uses Filing recovery.
 
 1. Run the comment check. Post the pass response: exactly
    `#### Manager response to round <k>`, a blank line,
@@ -721,24 +721,22 @@ decides; a later session that owns the plan uses Filing recovery.
    `Follow-up issue: pending`, the line `Filing lock: rocket`, a blank line,
    then the rating of each open finding, with no other pass or pending line.
    `<c>` is the number after `#issuecomment-` in its URL.
-2. Write the issue body to `<file>`: the plan as `<owner>/<repo>#<n>`, and
-   each open finding with its round, locator, and rating. In the plan
-   repository, run
+2. Write the issue body to `<file>`: the plan as `<owner>/<repo>#<n>`, and each
+   open finding with its round, locator, and rating. In the plan repository, run
    `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title 'Follow-up review findings (#<n>, code pass round <k>)' --body-file <file> --reviewed-blob - --locked`,
-   with the repository that Plan target verified, on the host of its issue
-   URL, and `<k>` the round of the pass. Exit 0 prints a URL that this run
-   created, `reused: <url>`, or `resolved: <url> by receipt <id>`. Exit 3: run
-   it again once. On a confirmation, waiting, or permit text, follow Filing
-   recovery; on any other exit 1, fix the named cause and run it again. Keep
-   `--pending <c>` on each run.
+   with the repository and host that Plan target verified, and `<k>` the round
+   of the pass. Exit 0 prints a URL that this run created, `reused: <url>`, or
+   `resolved: <url> by receipt <id>`. Exit 3: run it again once. On a
+   confirmation, waiting, or permit text, follow Filing recovery; on any other
+   exit 1, fix the named cause and run it again. Rerun with the same `<c>`.
 3. Only the run that created the issue posts the receipt, then, for a gated
    plan, the record; so does, on `reused:`, the same session's one rerun after
    exit 3 for that `<c>`. After any other `reused:` or `resolved:`, and for any
-   missing record after a pending filing, post only what is missing, and only
-   when the user confirms in session that every earlier session stopped and that
-   no other session works on it; else stop. Post the receipt in the next tool
-   call after the comment check: `Follow-up issue: <url>`, then `For: <c>`; for
-   a gated plan, then the record comment (Disposition gate).
+   missing record after a pending filing, post what is missing only when the
+   user confirms in session that every earlier session stopped and that no other
+   session works on it; else stop. Post the receipt in the next tool call after
+   the comment check: `Follow-up issue: <url>`, then `For: <c>`; for a gated
+   plan, then the record comment (Disposition gate).
 
 A filing is resolved when its trusted pending response `<c>` has a later
 trusted receipt with the second line `For: <c>` (decimal strings), or a pass
@@ -777,10 +775,10 @@ with no post, edit, or issue, and report the plan, when:
   of any author that holds a review round heading;
 - the timeline holds a `CommentDeletedEvent`, or a comment has a non-null
   `lastEditedAt`;
-- historical condition: a passing round (as `show <n>` derives it from all its
-  blocks) of the plan phase from round 3, or of the code phase, with a finding
-  line has no trusted `#### Manager response to round <k>` in its own comment
-  or after the next round's blocks; check every such round;
+- historical condition: a passing round (as `show <n>` derives it) of the plan
+  phase from round 3, or of the code phase, with a finding line has no trusted
+  `#### Manager response to round <k>` in its own comment or after the next
+  round's blocks; check every such round;
 - a trusted `Landing: Code pass item 4` response has no bound receipt and no
   `Follow-up issue: <url>` line;
 - a trusted comment with a `Follow-up issue: pending` line has no bound
@@ -797,18 +795,19 @@ with the blob of that plan round's `Reviewed export:` line; complete as item 3
 says and run the filing check again. `follow-up` creates at most one issue for
 one pending response: it creates an issue only after a 201, the first `rocket`
 reaction of the acting login on a response with the `Filing lock: rocket` line,
-which old helpers refuse like `--locked`. Otherwise it reuses the one issue with
-the marker line
+which old helpers refuse like `--locked`. That 201 is the only evidence that no
+create request was sent; a missing receipt, an empty list, or an answer is none.
+Otherwise it reuses the one issue with the marker line
 `Pending response: https://<host>/<owner>/<repo>/issues/<n>#issuecomment-<c>`
 (without the lock line, also the filing title), or refuses. On its confirmation
 text, confirm in session that the earlier session stopped and that no other
-session works on the plan, by asking the user; else stop and report; then run it
-with `--confirmed-at now`, then with `--confirmed-at <t>` after the time that it
-names. Its permit line comes at least 10 minutes after both that confirmation
-and the attempt, right after an issue list with no match; only then the user, as
-the acting login, files the issue by hand with the marker line, and the session
-runs `follow-up` again; else stop. A permit line holds only for that run. GitHub
-documents no deadline for listing an issue, so a small duplicate risk stays.
+session works on the plan, else stop; then run it with `--confirmed-at now`,
+then with `--confirmed-at <t>` after the time it names. Its permit line comes at
+least 10 minutes after both that confirmation and the attempt, right after an
+issue list with no match; only then the user, as the acting login, files the
+issue by hand with the marker line, and the session runs `follow-up` again; else
+stop. A permit line holds only for that run. GitHub documents no deadline for
+listing an issue: a small duplicate risk stays.
 
 On a resolved filing, report its URL. Report a stop only in
 the in-session final report.
