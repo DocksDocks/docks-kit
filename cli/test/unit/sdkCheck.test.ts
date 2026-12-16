@@ -22,6 +22,7 @@ import {
   nativeAddon,
   sdkCheck,
   sdkDeclarations,
+  stopOnSignal,
 } from "../../scripts/sdk-check";
 import { tempDir } from "../lib/extensions/harness";
 
@@ -295,6 +296,17 @@ describe("check:sdk", () => {
     expect(existsSync(join(checkout, RUN_LOCK))).toBe(false);
     expect(lstatSync(linked, { throwIfNoEntry: false })).toBe(undefined);
     expect(existsSync(root)).toBe(false);
+  });
+
+  it("keeps the exit code and the stop reason of the first signal", () => {
+    const stop = new AbortController();
+    const codes: Array<number> = [];
+    for (const name of ["SIGINT", "SIGTERM"] as const) {
+      stopOnSignal(stop, name, (code) => codes.push(code));
+    }
+    expect(codes).toEqual([130]);
+    expect(stop.signal.reason).toBeInstanceOf(Stopped);
+    expect(stop.signal.reason).toHaveProperty("signal", "SIGINT");
   });
 
   it("ends the running Bun child when the stop signal aborts and refuses each later call", async () => {
