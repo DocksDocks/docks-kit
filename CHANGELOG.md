@@ -6,6 +6,9 @@
 
 - The omp floor and verified pin move from 19.6.1 to 19.7.0. `docks-kit toolchain check` now reports an omp 19.6.1
   install as `below-floor`. To upgrade, run `omp update`, or use the manager that owns the install (#598).
+- `workspace-hygiene`: the Container row says not to force-remove a container that runs with `--rm`. A forced
+  removal skips the auto-remove, and without `--volumes` it keeps the anonymous volumes of the container. Use
+  `docker stop` instead (#599).
 
 ### Fixed
 
