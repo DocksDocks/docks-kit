@@ -509,6 +509,11 @@ function timeOf(value: unknown): number | undefined {
 const idOf = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 
+const displayed = (value: unknown, expected: unknown): string =>
+  typeof value === typeof expected && (typeof value === "string" || typeof value === "number")
+    ? String(value)
+    : (JSON.stringify(value) ?? String(value));
+
 type Echo = readonly [path: string, expected: string | number];
 
 function echoing<A>(
@@ -520,7 +525,9 @@ function echoing<A>(
     const value = at(response, ...fieldPath.split("."));
     if (typeof expected === "number" ? idOf(value) !== expected : value !== expected)
       return Effect.fail(
-        stop(`the response of ${label} names ${fieldPath} ${String(value)}, not ${expected}`),
+        stop(
+          `the response of ${label} names ${fieldPath} ${displayed(value, expected)}, not ${expected}`,
+        ),
       );
   }
   return Effect.succeed(response);
@@ -543,13 +550,13 @@ function pullRequestMismatch(
     return `lists ${entries.length} pull requests, not only pull request ${pr}`;
   const [entry] = entries;
   const number = at(entry, "number");
-  if (idOf(number) !== pr) return `lists pull request ${String(number)}, not ${pr}`;
+  if (idOf(number) !== pr) return `lists pull request ${displayed(number, pr)}, not ${pr}`;
   const sha = at(entry, "head", "sha");
-  if (sha !== head) return `lists pull request ${pr} at head ${String(sha)}, not ${head}`;
+  if (sha !== head) return `lists pull request ${pr} at head ${displayed(sha, head)}, not ${head}`;
   const base = at(entry, "base", "repo", "id");
   return idOf(base) === repository
     ? undefined
-    : `lists pull request ${pr} of base repository ${String(base)}, not ${repository}`;
+    : `lists pull request ${pr} of base repository ${displayed(base, repository)}, not ${repository}`;
 }
 
 const gotNoRunner = (job: unknown): boolean =>
@@ -586,9 +593,8 @@ function completionFact(
   status: unknown,
 ): readonly [fact: string, action: Action | undefined] | undefined {
   if (status === "completed") return undefined;
-  const shown = typeof status === "string" ? status : JSON.stringify(status);
   return [
-    `reads ${shown}, not completed`,
+    `reads ${displayed(status, "completed")}, not completed`,
     typeof status === "string" && PENDING_RUN.includes(status) ? BACK : undefined,
   ];
 }
@@ -627,23 +633,29 @@ const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
     if (verified === undefined) {
       const run = yield* keyedRead(target, `actions/runs/${runId}`, [["id", Number(runId)]]);
       if (at(run, "event") !== "pull_request")
-        return yield* notEarlier(`has event ${String(at(run, "event"))}, not pull_request`);
+        return yield* notEarlier(
+          `has event ${displayed(at(run, "event"), "pull_request")}, not pull_request`,
+        );
       if (at(run, "path") !== options.workflow)
-        return yield* notEarlier(`has path ${String(at(run, "path"))}, not ${options.workflow}`);
+        return yield* notEarlier(
+          `has path ${displayed(at(run, "path"), options.workflow)}, not ${options.workflow}`,
+        );
       if (idOf(at(run, "workflow_id")) === undefined)
         return yield* notEarlier("has no valid workflow_id");
       if (at(run, "workflow_id") !== workflowId)
         return yield* notEarlier(
-          `has workflow_id ${String(at(run, "workflow_id"))}, not ${workflowId}`,
+          `has workflow_id ${displayed(at(run, "workflow_id"), workflowId)}, not ${workflowId}`,
         );
       if (idOf(at(run, "repository", "id")) !== repository)
         return yield* notEarlier(
-          `has repository ${String(at(run, "repository", "id"))}, not ${repository}`,
+          `has repository ${displayed(at(run, "repository", "id"), repository)}, not ${repository}`,
         );
       const origin = pullRequestMismatch(run, pr, options.head, repository);
       if (origin !== undefined) return yield* notEarlier(origin);
       if (at(run, "head_sha") !== options.head)
-        return yield* notEarlier(`has head ${String(at(run, "head_sha"))}, not ${options.head}`);
+        return yield* notEarlier(
+          `has head ${displayed(at(run, "head_sha"), options.head)}, not ${options.head}`,
+        );
       const suite = idOf(at(run, "check_suite_id"));
       if (suite === undefined) return yield* notEarlier("has no valid check_suite_id");
       const created = timeOf(at(run, "created_at"));
@@ -671,7 +683,7 @@ const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
 
     if (at(checkRun, "check_suite", "id") !== verified.suite)
       return yield* notEarlier(
-        `has check suite ${verified.suite}, not ${String(at(checkRun, "check_suite", "id"))}`,
+        `has check suite ${verified.suite}, not ${displayed(at(checkRun, "check_suite", "id"), verified.suite)}`,
       );
     const job = yield* keyedRead(target, `actions/jobs/${checkId}`, [["id", id]]);
     const jobAttempt = idOf(at(job, "run_attempt"));
@@ -725,12 +737,12 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   );
   if (at(pull, "headRefOid") !== options.head)
     return yield* stop(
-      `pull request ${options.pr} has head ${String(at(pull, "headRefOid"))}, not ${options.head}`,
+      `pull request ${options.pr} has head ${displayed(at(pull, "headRefOid"), options.head)}, not ${options.head}`,
       BACK,
     );
   if (at(pull, "baseRefOid") !== options.base)
     return yield* stop(
-      `pull request ${options.pr} has base ${String(at(pull, "baseRefOid"))}, not ${options.base}`,
+      `pull request ${options.pr} has base ${displayed(at(pull, "baseRefOid"), options.base)}, not ${options.base}`,
       BACK,
     );
   if (at(pull, "isDraft") !== false)
@@ -788,12 +800,12 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   ]);
   if (at(run, "head_sha") !== options.head)
     return yield* stop(
-      `run ${options.run} has head ${String(at(run, "head_sha"))}, not ${options.head}`,
+      `run ${options.run} has head ${displayed(at(run, "head_sha"), options.head)}, not ${options.head}`,
       BACK,
     );
   if (at(run, "run_attempt") !== verifiedAttempt)
     return yield* stop(
-      `run ${options.run} has attempt ${String(at(run, "run_attempt"))}, not ${options.attempt}`,
+      `run ${options.run} has attempt ${displayed(at(run, "run_attempt"), verifiedAttempt)}, not ${options.attempt}`,
     );
   const incomplete = completionFact(at(run, "status"));
   if (incomplete !== undefined) {
@@ -802,7 +814,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   }
   if (at(run, "event") !== "pull_request")
     return yield* stop(
-      `run ${options.run} has event ${String(at(run, "event"))}, not pull_request`,
+      `run ${options.run} has event ${displayed(at(run, "event"), "pull_request")}, not pull_request`,
     );
   const repository = idOf(at(run, "repository", "id"));
   if (repository === undefined) return yield* stop(`run ${options.run} has no valid repository.id`);
@@ -810,7 +822,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   if (origin !== undefined) return yield* stop(`run ${options.run} ${origin}`);
   if (at(run, "path") !== options.workflow)
     return yield* stop(
-      `run ${options.run} has path ${String(at(run, "path"))}, not ${options.workflow}`,
+      `run ${options.run} has path ${displayed(at(run, "path"), options.workflow)}, not ${options.workflow}`,
     );
   const workflowFile = path.posix.basename(options.workflow);
   const workflow = yield* keyedRead(target, `actions/workflows/${workflowFile}`, [
@@ -822,7 +834,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   if (workflowId === undefined) return yield* stop(`workflow ${workflowFile} has no valid id`);
   if (at(run, "workflow_id") !== workflowId)
     return yield* stop(
-      `run ${options.run} has workflow_id ${String(at(run, "workflow_id"))}, not ${workflowId}`,
+      `run ${options.run} has workflow_id ${displayed(at(run, "workflow_id"), workflowId)}, not ${workflowId}`,
     );
 
   const jobs = yield* attemptJobs(target, options.run, verifiedAttempt);
@@ -871,7 +883,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     );
 
   const earlierRuns: Array<{ readonly attempt: number; readonly run: unknown }> = [];
-  const earlierCheckJobs = new Set<string>();
+  const earlierCheckJobs = new Map<string, number>();
   for (let earlier = 1; earlier < verifiedAttempt; earlier += 1) {
     earlierRuns.push({
       attempt: earlier,
@@ -898,10 +910,11 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     }
     for (const job of earlierJobs)
       if (at(job, "name") === required.context && idOf(at(job, "id")) !== undefined)
-        earlierCheckJobs.add(String(at(job, "id")));
+        earlierCheckJobs.set(String(at(job, "id")), earlier);
   }
 
   const earlierRunChecks: Array<EarlierRunCheck> = [];
+  const checkedAttempts = new Set<number>();
   for (const other of runs) {
     if (other === checkRun) continue;
     const id = idOf(at(other, "id"));
@@ -913,14 +926,20 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
       earlierRunChecks.push({ checkRun: other, id, ...link });
       continue;
     }
+    const jobAttempt = earlierCheckJobs.get(otherId);
     if (
-      !earlierCheckJobs.has(otherId) ||
+      jobAttempt === undefined ||
       link?.job !== otherId ||
       at(other, "check_suite", "id") !== suite
     )
       return yield* stop(
         `check run ${otherId} is no ${required.context} job of an earlier attempt of run ${options.run}`,
       );
+    if (checkedAttempts.has(jobAttempt))
+      return yield* stop(
+        `check run ${otherId} is a second ${required.context} job of attempt ${jobAttempt} of run ${options.run}`,
+      );
+    checkedAttempts.add(jobAttempt);
   }
 
   const recordJobId = String(at(recordJob, "id"));
@@ -1277,12 +1296,12 @@ const targetGate = Effect.fn("plan.landing.targetGate")(function* (
   );
   if (at(pull, "headRefOid") !== options.head)
     return yield* stop(
-      `pull request ${options.pr} has head ${String(at(pull, "headRefOid"))}, not ${options.head}`,
+      `pull request ${options.pr} has head ${displayed(at(pull, "headRefOid"), options.head)}, not ${options.head}`,
       BACK,
     );
   if (at(pull, "baseRefOid") !== options.base)
     return yield* stop(
-      `pull request ${options.pr} has base ${String(at(pull, "baseRefOid"))}, not ${options.base}`,
+      `pull request ${options.pr} has base ${displayed(at(pull, "baseRefOid"), options.base)}, not ${options.base}`,
       BACK,
     );
   if (at(pull, "baseRefName") !== defaultBranch)

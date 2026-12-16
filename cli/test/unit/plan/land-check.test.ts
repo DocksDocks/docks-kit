@@ -2028,6 +2028,50 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       },
     },
     {
+      label: "a run response with a string id",
+      arrange: (land: Landing) => {
+        land.evidence.run = json({ ...workflowRun(), id: String(RUN) });
+        return `the response of actions/runs/${RUN} names id "${RUN}", not ${RUN}`;
+      },
+    },
+    {
+      label: "a run response with an id object without toString",
+      arrange: (land: Landing) => {
+        land.evidence.run = json({ ...workflowRun(), id: { toString: null } });
+        return `the response of actions/runs/${RUN} names id {"toString":null}, not ${RUN}`;
+      },
+    },
+    {
+      label: "an attempt response with another id",
+      arrange: (land: Landing) => {
+        reRun(land, (first) => (first.run = { ...first.run, id: 103 }));
+        return `the response of actions/runs/${RUN}/attempts/1 names id 103, not ${RUN}`;
+      },
+      flags: RERUN_FLAGS,
+    },
+    {
+      label: "an earlier attempt response with another run_attempt",
+      arrange: (land: Landing) => {
+        earlierRun(land, (earlier) => (earlier.attempt.run_attempt = 2));
+        return `the response of actions/runs/${EARLIER_RUN}/attempts/1 names run_attempt 2, not 1`;
+      },
+    },
+    {
+      label: "a second Full CI job of one earlier attempt",
+      arrange: (land: Landing) => {
+        reRun(land, (first) => first.jobs.push(job(203, CHECK, CHECK_STEPS, "failure")));
+        land.evidence.checkRuns = json(
+          checkRuns(
+            checkRun({ id: RERUN_CHECK_JOB }),
+            checkRun({ conclusion: "failure" }),
+            checkRun({ id: 203, conclusion: "failure" }),
+          ),
+        );
+        return `check run 203 is a second ${CHECK} job of attempt 1 of run ${RUN}`;
+      },
+      flags: RERUN_FLAGS,
+    },
+    {
       label: "a workflow response without a valid id",
       arrange: (land: Landing) => {
         land.evidence.workflow = json({ name: "CI", path: WORKFLOW, state: "active" });

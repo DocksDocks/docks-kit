@@ -18,7 +18,8 @@
   run must also have been created and started before that ready event. Such a run that is still running goes back to
   landing; any other check run still refuses. The verified run and each earlier run must list only this pull request,
   and each response that gate 2 reads must name the ID, SHA, path, login, branch, or pull request that it was read for;
-  the branch rules and the job log hold no such field (#596).
+  each returned check suite must name the requested SHA, and an empty suite list keeps the count rule; the branch rules
+  and the job log hold no such field (#596).
 - `docks-kit plan land-check`: gate 6 applies the table and ID rules of the Disposition gate only to a gated plan, as
   `plan edit` does, and still checks the blob of the reviewed export of every plan (#609). `plan review-inputs` now
   counts a closing reference on a Goal line that starts with `Mode:`, as gate 6 already did.
