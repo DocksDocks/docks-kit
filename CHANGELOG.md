@@ -40,6 +40,9 @@
   usage line, not with the action of a landing deviation. Such a refusal reads nothing and writes no deviation mark,
   and the `ultra-yolo` skill does not count it as one of the two runs of a landing. A failed check of the landing
   still names the landing deviation (#582).
+- The unit test of the sync-lock deadline under a wall clock step waits for each sleep of the lock wait in real
+  time, with the 5 s bound of the other sync checkpoints, not for 1000 event loop turns. On a loaded runner, it no
+  longer fails with `the lock wait did not reach sleep 1` (#602).
 
 ## 2026-12-15 - docks-kit 0.41.0: GPT-6.3 Astra roles on omp 19.6.1, and talk messages to a working session, asks that do not hold the turn, and group messages
 
