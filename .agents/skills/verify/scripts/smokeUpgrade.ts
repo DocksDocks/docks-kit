@@ -5,26 +5,23 @@ import { isDeepStrictEqual } from "node:util";
 
 export function homeSnapshot(root: string): Array<string> {
   const rows: Array<string> = [];
-  const walk = (dir: string): void => {
-    for (const name of readdirSync(dir).sort()) {
-      const path = join(dir, name);
-      const stat = lstatSync(path, { bigint: true });
-      const kind = stat.isSymbolicLink()
-        ? "link"
-        : stat.isDirectory()
-          ? "dir"
-          : stat.isFile()
-            ? "file"
-            : "other";
-      const content = stat.isFile()
-        ? createHash("sha256").update(readFileSync(path)).digest("hex")
-        : stat.isSymbolicLink()
-          ? JSON.stringify(readlinkSync(path))
-          : "";
-      const identity = [stat.mode, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs];
-      rows.push(`${path.slice(root.length)} ${kind} ${identity.join(" ")} ${content}`);
-      if (kind === "dir") walk(path);
-    }
+  const walk = (path: string): void => {
+    const stat = lstatSync(path, { bigint: true });
+    const kind = stat.isSymbolicLink()
+      ? "link"
+      : stat.isDirectory()
+        ? "dir"
+        : stat.isFile()
+          ? "file"
+          : "other";
+    const content = stat.isFile()
+      ? createHash("sha256").update(readFileSync(path)).digest("hex")
+      : stat.isSymbolicLink()
+        ? JSON.stringify(readlinkSync(path))
+        : "";
+    const identity = [stat.mode, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs];
+    rows.push(`${path.slice(root.length) || "."} ${kind} ${identity.join(" ")} ${content}`);
+    if (kind === "dir") for (const name of readdirSync(path).sort()) walk(join(path, name));
   };
   walk(root);
   return rows;

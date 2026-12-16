@@ -128,6 +128,16 @@ export class Stopped extends Error {
   }
 }
 
+export function stopOnSignal(
+  stop: AbortController,
+  name: Stopped["signal"],
+  setExitCode: (code: number) => void,
+): void {
+  if (stop.signal.aborted) return;
+  setExitCode(128 + constants.signals[name]);
+  stop.abort(new Stopped(name));
+}
+
 export function bunRunner(timeoutMs: number, stop?: AbortSignal): BunRunner {
   return {
     execPath: process.execPath,
@@ -404,11 +414,11 @@ async function runChecks(
 async function main(): Promise<void> {
   const stop = new AbortController();
   for (const name of ["SIGINT", "SIGTERM"] as const) {
-    process.on(name, () => {
-      if (stop.signal.aborted) return;
-      process.exitCode = 128 + constants.signals[name];
-      stop.abort(new Stopped(name));
-    });
+    process.on(name, () =>
+      stopOnSignal(stop, name, (code) => {
+        process.exitCode = code;
+      }),
+    );
   }
   const passed = await sdkCheck(
     resolve(import.meta.dirname, "../.."),
