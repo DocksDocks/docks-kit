@@ -61,32 +61,56 @@ const trackingTip = Effect.fn("plan.roundGit.trackingTip")(function* (
   return tip.status === 0 ? tip.stdout.trim() : undefined;
 });
 
+export type LocalMismatch =
+  | { readonly kind: "dirty" }
+  | { readonly kind: "head"; readonly head: string | undefined }
+  | { readonly kind: "missing-tip"; readonly ref: string }
+  | { readonly kind: "tip"; readonly condition: string };
+
+const DIRTY: LocalMismatch = { kind: "dirty" };
+const headMismatch = (head: string | undefined): LocalMismatch => ({ kind: "head", head });
+const missingTip = (ref: string): LocalMismatch => ({ kind: "missing-tip", ref });
+const tipMismatch = (condition: string): LocalMismatch => ({ kind: "tip", condition });
+const movedTip = (ref: string, now: string, tip: string): string =>
+  `${ref} is ${now}, not the tip ${tip} of the round`;
+
+const failed = (reason: string, mismatch: LocalMismatch) => ({
+  ok: false as const,
+  reason,
+  mismatch,
+});
+
 export const checkRoundCommits = Effect.fn("plan.roundGit.checkRoundCommits")(function* (
   prefix: string,
-  commits: { readonly head: string; readonly base: string },
+  commits: { readonly head: string; readonly base: string; readonly tip?: string },
   defaultBranch: string,
 ) {
   const git = roundGit(prefix);
   const current = yield* headCommit(prefix);
-  if (current === undefined) return { ok: false as const, reason: "HEAD names no commit" };
+  if (current === undefined) return failed("HEAD names no commit", headMismatch(undefined));
   if (current !== commits.head)
-    return { ok: false as const, reason: `HEAD is ${current}, not ${commits.head}` };
+    return failed(`HEAD is ${current}, not ${commits.head}`, headMismatch(current));
   const remote = `origin/${defaultBranch}`;
+  const ref = `refs/remotes/${remote}`;
   const tip = yield* trackingTip(prefix, defaultBranch);
-  if (tip === undefined)
-    return { ok: false as const, reason: `refs/remotes/${remote} names no commit` };
+  if (tip === undefined) return failed(`${ref} names no commit`, missingTip(ref));
+  if (commits.tip !== undefined && tip !== commits.tip) {
+    const moved = movedTip(ref, tip, commits.tip);
+    return failed(moved, tipMismatch(moved));
+  }
   const merge = yield* git(["merge-base", current, tip], { accepted: [0, 1] });
   const base = merge.status === 0 ? merge.stdout.trim() : "none";
-  if (base !== commits.base)
-    return {
-      ok: false as const,
-      reason: `the merge base of HEAD and ${remote} is ${base}, not ${commits.base}`,
-    };
+  if (base !== commits.base) {
+    const reason = `the merge base of HEAD and ${remote} is ${base}, not ${commits.base}`;
+    return failed(reason, tipMismatch(reason));
+  }
   const ancestor = yield* git(["merge-base", "--is-ancestor", tip, current], {
     accepted: [0, 1],
   });
-  if (ancestor.status !== 0)
-    return { ok: false as const, reason: `${remote} ${tip} is not an ancestor of HEAD` };
+  if (ancestor.status !== 0) {
+    const reason = `${remote} ${tip} is not an ancestor of HEAD`;
+    return failed(reason, tipMismatch(reason));
+  }
   return { ok: true as const, tip };
 });
 
@@ -109,20 +133,24 @@ export interface CodeRound {
   readonly defaultBranch: string;
 }
 
-export const localStateMatches = Effect.fn("plan.roundGit.localStateMatches")(function* (
+export const localStateMismatch = Effect.fn("plan.roundGit.localStateMismatch")(function* (
   prefix: string,
   round: CodeRound,
 ) {
-  if (!(yield* checkoutClean(prefix))) return false;
+  if (!(yield* checkoutClean(prefix))) return DIRTY;
   const commits = yield* checkRoundCommits(prefix, round, round.defaultBranch);
-  return commits.ok && commits.tip === round.tip;
+  return commits.ok ? undefined : commits.mismatch;
 });
 
-export const publicationStateMatches = Effect.fn("plan.roundGit.publicationStateMatches")(
+export const publicationStateMismatch = Effect.fn("plan.roundGit.publicationStateMismatch")(
   function* (prefix: string, round: CodeRound) {
-    if (!(yield* checkoutClean(prefix))) return false;
-    if ((yield* headCommit(prefix)) !== round.head) return false;
-    return (yield* trackingTip(prefix, round.defaultBranch)) === round.tip;
+    if (!(yield* checkoutClean(prefix))) return DIRTY;
+    const head = yield* headCommit(prefix);
+    if (head !== round.head) return headMismatch(head);
+    const ref = `refs/remotes/origin/${round.defaultBranch}`;
+    const tip = yield* trackingTip(prefix, round.defaultBranch);
+    if (tip === undefined) return missingTip(ref);
+    return tip === round.tip ? undefined : tipMismatch(movedTip(ref, tip, round.tip));
   },
 );
 

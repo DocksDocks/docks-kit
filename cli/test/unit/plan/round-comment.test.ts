@@ -67,6 +67,16 @@ const BLOCKING_CHILD_DEADLINE_MS = SPAWN_TIMEOUT_MS / 2;
 
 const REFUSED = "round-comment: refused: ";
 const CHANGED = `${REFUSED}the inputs changed; build the round again`;
+const CLEAN = `${REFUSED}the checkout holds an uncommitted or untracked file; commit or remove it, then post again`;
+const MISSING_TIP = `${REFUSED}refs/remotes/origin/main names no commit; fetch the default branch, then post again`;
+const movedHead = (current: string | undefined, reviewed: string): string =>
+  `${REFUSED}HEAD ${current === undefined ? "names no commit," : `${current} is`} not the reviewed head ${reviewed}; check out the reviewed head and post again`;
+const movedTip = (now: string, tip: string): string =>
+  `${REFUSED}the inputs changed: refs/remotes/origin/main is ${now}, not the tip ${tip} of the round; fetch the default branch, update the branch, and build the round again`;
+const changedInputs = (folder: string, phase: string, number: number): string =>
+  `${REFUSED}--inputs ${folder} is not an unchanged inputs folder of ${phase} round 1 of plan #${number}; run review-inputs again with the arguments of the round, and when it prints the folder that the reviewers read, post again with that folder and the same --repo; otherwise run the round again`;
+const unusableInstructions = (folder: string): string =>
+  `${REFUSED}--instructions ${folder} is not a base-instructions folder of round 1 in the review folder; build the base-instructions folder of round 1 again with the block of plan-manager phase 6, then post again`;
 const PANEL = `${REFUSED}a code round takes one block with the full or delta heading, or three lens blocks in the order correctness, spec-and-tests, text-and-safety`;
 
 const planBlock = (round: number, verdict = "pass", extra = ""): string =>
@@ -136,6 +146,11 @@ interface RoundOptions {
   readonly env?: NodeJS.ProcessEnv;
   /** The deadline of the command child, for a case whose regression would block on a named pipe. */
   readonly deadlineMs?: number;
+}
+
+interface DamagedInputs {
+  readonly folder: string;
+  readonly result: PlanResult;
 }
 
 // Write a round file outside the checkout, so that it changes no stop check.
@@ -847,107 +862,143 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
   it.each([
     {
       label: "the export file",
-      run: (context: PlanCliContext, number: number): PlanResult => {
+      phase: "plan-review",
+      run: (context: PlanCliContext, number: number): DamagedInputs => {
         const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
         writeFileSync(join(folder, "export.md"), `${body()}\nOne more line.\n`);
-        return roundComment(context, number, "plan", 1, folder, [planBlock(1)]);
-      },
-    },
-    {
-      label: "a rebuilt instruction file",
-      run: (context: PlanCliContext, number: number): PlanResult => {
-        const round = codeRound(context, number);
-        const rebuilt = baseInstructions(
-          context,
-          number,
-          1,
-          { MANIFEST: "AGENTS.md\n", "AGENTS.md": "# Other\n" },
-          "Ch4ng3",
-        );
-        return runCodeRound(context, number, { ...round, rebuilt });
-      },
-    },
-    {
-      label: "an extra rebuilt instruction file",
-      run: (context: PlanCliContext, number: number): PlanResult => {
-        const round = codeRound(context, number);
-        const rebuilt = baseInstructions(
-          context,
-          number,
-          1,
-          { MANIFEST: "AGENTS.md\n", "AGENTS.md": "# Rules\n", "REVIEW.md": "# Review\n" },
-          "Ext4aF",
-        );
-        return runCodeRound(context, number, { ...round, rebuilt });
+        return { folder, result: roundComment(context, number, "plan", 1, folder, [planBlock(1)]) };
       },
     },
     {
       label: "a removed focus patch",
-      run: (context: PlanCliContext, number: number): PlanResult => {
+      phase: "code-review",
+      run: (context: PlanCliContext, number: number): DamagedInputs => {
         const round = codeRound(context, number);
         unlinkSync(join(round.folder, "text-and-safety.diff"));
-        return runCodeRound(context, number, round);
+        return { folder: round.folder, result: runCodeRound(context, number, round) };
       },
     },
     {
       // A saved file that became a folder is a changed input, not a file read failure.
       label: "a saved patch that is now a folder",
-      run: (context: PlanCliContext, number: number): PlanResult => {
+      phase: "code-review",
+      run: (context: PlanCliContext, number: number): DamagedInputs => {
         const round = codeRound(context, number);
         unlinkSync(join(round.folder, "full.diff"));
         mkdirSync(join(round.folder, "full.diff"));
-        return runCodeRound(context, number, round);
+        return { folder: round.folder, result: runCodeRound(context, number, round) };
       },
     },
     {
       // The link reaches the recorded bytes, but an artifact is a regular file.
       label: "a link to the same patch bytes",
-      run: (context: PlanCliContext, number: number): PlanResult => {
+      phase: "code-review",
+      run: (context: PlanCliContext, number: number): DamagedInputs => {
         const round = codeRound(context, number);
         const saved = join(round.folder, "full.diff");
         const moved = join(context.scratch, ".git", "full.diff");
         renameSync(saved, moved);
         symlinkSync(moved, saved);
-        return runCodeRound(context, number, round);
+        return { folder: round.folder, result: runCodeRound(context, number, round) };
       },
     },
     {
       // A read of a pipe without a writer would wait for one.
       label: "a named pipe in place of a patch",
-      run: (context: PlanCliContext, number: number): PlanResult => {
+      phase: "code-review",
+      run: (context: PlanCliContext, number: number): DamagedInputs => {
         const round = codeRound(context, number);
         const saved = join(round.folder, "full.diff");
         unlinkSync(saved);
         expect(spawnSync("mkfifo", [saved]).status).toBe(0);
-        return runCodeRound(context, number, round, { deadlineMs: BLOCKING_CHILD_DEADLINE_MS });
+        const result = runCodeRound(context, number, round, {
+          deadlineMs: BLOCKING_CHILD_DEADLINE_MS,
+        });
+        return { folder: round.folder, result };
       },
     },
     {
       label: "an inputs folder reached by a link",
-      run: (context: PlanCliContext, number: number): PlanResult => {
+      phase: "code-review",
+      run: (context: PlanCliContext, number: number): DamagedInputs => {
         const round = codeRound(context, number);
         const elsewhere = join(context.scratch, ".git", "elsewhere");
         mkdirSync(elsewhere);
         const folder = join(elsewhere, basename(round.folder));
         symlinkSync(round.folder, folder);
-        return runCodeRound(context, number, { ...round, folder });
-      },
-    },
-    {
-      label: "a gone rebuilt instructions folder",
-      run: (context: PlanCliContext, number: number): PlanResult => {
-        const round = codeRound(context, number);
-        rmSync(round.rebuilt, { recursive: true });
-        return runCodeRound(context, number, round);
+        return { folder, result: runCodeRound(context, number, { ...round, folder }) };
       },
     },
   ])(
-    "refuses when an input file or the rebuilt folder changed: $label",
-    ({ run }) => {
+    "names an inputs folder that is gone or changed and posts nothing: $label",
+    ({ phase, run }) => {
       const context = planCliContext();
       const number = context.stubPlan();
-      refuse(run(context, number), CHANGED);
+      const { folder, result } = run(context, number);
+      refuse(result, changedInputs(folder, phase, number));
       expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each<{ label: string; files: Readonly<Record<string, string>>; suffix: string }>([
+    {
+      label: "a rebuilt instruction file",
+      files: { MANIFEST: "AGENTS.md\n", "AGENTS.md": "# Other\n" },
+      suffix: "Ch4ng3",
+    },
+    {
+      label: "an extra rebuilt instruction file",
+      files: { MANIFEST: "AGENTS.md\n", "AGENTS.md": "# Rules\n", "REVIEW.md": "# Review\n" },
+      suffix: "Ext4aF",
+    },
+  ])(
+    "refuses as changed inputs when the rebuilt instruction files differ: $label",
+    ({ files, suffix }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const round = codeRound(context, number);
+      const rebuilt = baseInstructions(context, number, 1, files, suffix);
+      refuse(runCodeRound(context, number, { ...round, rebuilt }), CHANGED);
+      expect(postCalls(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      label: "a gone folder",
+      unusable: (_context: PlanCliContext, _number: number, rebuilt: string): string => {
+        rmSync(rebuilt, { recursive: true });
+        return rebuilt;
+      },
+    },
+    {
+      label: "a folder of another round",
+      unusable: (context: PlanCliContext, number: number): string =>
+        baseInstructions(context, number, 2, undefined, "R0und2"),
+    },
+  ])(
+    "names an unusable rebuilt instructions folder with its recovery, posts nothing, and posts after the folder is built again: $label",
+    ({ unusable }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const round = codeRound(context, number);
+      const folder = unusable(context, number, round.rebuilt);
+      refuse(
+        runCodeRound(context, number, { ...round, rebuilt: folder }),
+        unusableInstructions(folder),
+      );
+      expect(postCalls(context)).toEqual([]);
+      const rebuilt = baseInstructions(context, number, 1, undefined, "Bu1lt2");
+      expectPosted(
+        runCodeRound(context, number, { ...round, rebuilt }),
+        context,
+        number,
+        "code-review",
+        1,
+        "pass",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -962,7 +1013,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       const bytes = readFileSync(saved);
       unlinkSync(saved);
       mkdirSync(saved);
-      refuse(runCodeRound(context, number, round), CHANGED);
+      refuse(
+        runCodeRound(context, number, round),
+        changedInputs(round.folder, "code-review", number),
+      );
       // The rebuild that the refusal asks for: the same review-inputs call on the same commits.
       expect(inputsFolder(round.build())).toBe(round.folder);
       expect(lstatSync(saved).isFile()).toBe(true);
@@ -983,59 +1037,90 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       "a later commit",
     );
 
+  const detachAtHead = (context: PlanCliContext, round: { readonly head: string }): void => {
+    context.git("checkout", "--quiet", "--detach", round.head);
+  };
+
   it.each([
     {
       label: "HEAD moved",
-      move: (context: PlanCliContext): void => {
+      change: (context: PlanCliContext, round: { readonly head: string }): string => {
         commitFiles(context, { "src/a.ts": "c\n" }, "after the dispatch");
+        return movedHead(context.git("rev-parse", "HEAD"), round.head);
       },
+      recover: detachAtHead,
     },
     {
       // An unborn branch with an empty index keeps the checkout clean; only HEAD names no commit.
       label: "HEAD names no commit",
-      move: (context: PlanCliContext): void => {
+      change: (context: PlanCliContext, round: { readonly head: string }): string => {
         context.git("symbolic-ref", "HEAD", "refs/heads/unborn");
         context.git("rm", "-r", "-f", "--quiet", ".");
+        return movedHead(undefined, round.head);
+      },
+      recover: detachAtHead,
+    },
+    {
+      label: "an untracked file",
+      change: (context: PlanCliContext): string => {
+        writeFileSync(join(context.scratch, "untracked.txt"), "x\n");
+        return CLEAN;
+      },
+      recover: (context: PlanCliContext): void => {
+        unlinkSync(join(context.scratch, "untracked.txt"));
       },
     },
     {
+      label: "a changed tracked file",
+      change: (context: PlanCliContext): string => {
+        writeFileSync(join(context.scratch, "src", "a.ts"), "c\n");
+        return CLEAN;
+      },
+      recover: (context: PlanCliContext): void => {
+        context.git("checkout", "--quiet", "--", "src/a.ts");
+      },
+    },
+  ])(
+    "names the failed local condition with its recovery, posts nothing, and posts after that recovery: $label",
+    ({ change, recover }) => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const round = codeRound(context, number);
+      const refusal = change(context, round);
+      refuse(runCodeRound(context, number, round), refusal);
+      expect(postCalls(context)).toEqual([]);
+      recover(context, round);
+      expectPosted(runCodeRound(context, number, round), context, number, "code-review", 1, "pass");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
       label: "the tip moved",
-      move: (context: PlanCliContext, round: { readonly base: string }): void => {
-        context.git(
-          "update-ref",
-          "refs/remotes/origin/main",
-          sameTree(context, round.base, round.base),
-        );
+      move: (context: PlanCliContext, round: { readonly base: string }): string => {
+        const tip = sameTree(context, round.base, round.base);
+        context.git("update-ref", "refs/remotes/origin/main", tip);
+        return tip;
       },
     },
     {
       // A tip that moved along HEAD changes the merge base.
       label: "the tip moved along HEAD",
-      move: (context: PlanCliContext, round: { readonly head: string }): void => {
+      move: (context: PlanCliContext, round: { readonly head: string }): string => {
         context.git("update-ref", "refs/remotes/origin/main", round.head);
+        return round.head;
       },
     },
   ])(
-    "refuses when HEAD, the merge base, or the tip moved: $label",
+    "refuses as changed inputs when the tip or the merge base moved: $label",
     ({ move }) => {
       const context = planCliContext();
       const number = context.stubPlan();
       const round = codeRound(context, number);
-      move(context, round);
-      refuse(runCodeRound(context, number, round), CHANGED);
-      expect(postCalls(context)).toEqual([]);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "refuses when the checkout holds an untracked file",
-    () => {
-      const context = planCliContext();
-      const number = context.stubPlan();
-      const round = codeRound(context, number);
-      writeFileSync(join(context.scratch, "untracked.txt"), "x\n");
-      refuse(runCodeRound(context, number, round), CHANGED);
+      const tip = context.git("rev-parse", "refs/remotes/origin/main");
+      const now = move(context, round);
+      refuse(runCodeRound(context, number, round), movedTip(now, tip));
       expect(postCalls(context)).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
@@ -1135,7 +1220,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
         });
         return { repo: "github.com/DocksDocks/old-fixture" };
       },
-      message: (): string => CHANGED,
+      message: (number: number, folder: string): string =>
+        changedInputs(folder, "plan-review", number),
     },
   ])(
     "refuses an issue outside the --repo target: $label",
@@ -1145,7 +1231,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
       refuse(
         roundComment(context, number, "plan", 1, folder, [planBlock(1)], arrange(context, number)),
-        message(number),
+        message(number, folder),
       );
       expect(postCalls(context)).toEqual([]);
     },
@@ -1772,6 +1858,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
         return {
           argv: ["git", "update-ref", "refs/remotes/origin/main", tip],
           landed: (): boolean => context.git("rev-parse", "refs/remotes/origin/main") === tip,
+          refusal: movedTip(tip, round.base),
         };
       },
     },
@@ -1779,7 +1866,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       label: "an untracked file",
       change: (context: PlanCliContext) => {
         const file = join(context.scratch, "untracked.txt");
-        return { argv: ["touch", file], landed: (): boolean => existsSync(file) };
+        return { argv: ["touch", file], landed: (): boolean => existsSync(file), refusal: CLEAN };
       },
     },
   ])(
@@ -1789,11 +1876,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       const number = context.stubPlan();
       const round = codeRound(context, number);
       // The change lands while the command reads GitHub.
-      const { argv, landed } = change(context, round);
+      const { argv, landed, refusal } = change(context, round);
       context.updateState((state) => {
         state.commandOnReadOnce = argv;
       });
-      refuse(runCodeRound(context, number, round), CHANGED);
+      refuse(runCodeRound(context, number, round), refusal);
       expect(landed()).toBe(true);
       expect(postCalls(context)).toEqual([]);
     },
@@ -1801,7 +1888,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
   );
 
   it(
-    "refuses as changed inputs when a fetch prunes the recorded tracking ref",
+    "names a pruned tracking ref, posts nothing, and posts after the ref is restored",
     () => {
       const context = planCliContext();
       const number = context.stubPlan();
@@ -1819,7 +1906,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       context.updateState((state) => {
         state.commandOnReadOnce = ["git", "update-ref", "-d", "refs/remotes/origin/main"];
       });
-      refuse(run(), CHANGED);
+      refuse(run(), MISSING_TIP);
       expect(postCalls(context)).toEqual([]);
       context.git("update-ref", "refs/remotes/origin/main", base);
       expectPosted(run(), context, number, "code-review", 1, "pass");
@@ -1860,7 +1947,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       label: "an untracked file",
       change: (context: PlanCliContext) => {
         const file = join(context.scratch, "untracked.txt");
-        return { argv: ["touch", file], landed: (): boolean => existsSync(file) };
+        return { argv: ["touch", file], landed: (): boolean => existsSync(file), refusal: CLEAN };
       },
     },
     {
@@ -1871,6 +1958,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
         return {
           argv: ["git", "update-ref", "HEAD", commit],
           landed: (): boolean => context.git("rev-parse", "HEAD") === commit,
+          refusal: movedHead(commit, round.head),
         };
       },
     },
@@ -1881,6 +1969,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
         return {
           argv: ["git", "update-ref", "refs/remotes/origin/main", tip],
           landed: (): boolean => context.git("rev-parse", "refs/remotes/origin/main") === tip,
+          refusal: movedTip(tip, round.base),
         };
       },
     },
@@ -1891,9 +1980,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       const number = context.stubPlan();
       const round = codeRound(context, number);
       // The change lands during the final read, after the local check of the pages.
-      const { argv, landed } = change(context, round);
+      const { argv, landed, refusal } = change(context, round);
       const env = duringRecheck(context, `state.commandOnReadOnce = ${JSON.stringify(argv)};`);
-      refuse(runCodeRound(context, number, round, { env }), CHANGED);
+      refuse(runCodeRound(context, number, round, { env }), refusal);
       expect(landed()).toBe(true);
       expect(postCalls(context)).toEqual([]);
     },

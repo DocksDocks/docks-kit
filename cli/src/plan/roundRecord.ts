@@ -78,9 +78,9 @@ export const instructionFiles = Effect.fn("plan.roundRecord.instructionFiles")(f
   );
   const notFolder = `--instructions ${shown} is not a base-instructions folder of round ${round} in the review folder`;
   const top = Buffer.from(absolute, "latin1");
-  if (path.dirname(absolute) !== path.resolve(reviews) || !pattern.test(path.basename(absolute)))
-    return yield* refusal(notFolder, prefix);
   return yield* attempt((): Recovered<ReadonlyArray<InstructionFile>> => {
+    if (path.dirname(absolute) !== path.resolve(reviews) || !pattern.test(path.basename(absolute)))
+      return { ok: false, cause: notFolder };
     const stats = fs.lstatSync(top, { throwIfNoEntry: false });
     if (stats === undefined || !stats.isDirectory()) return { ok: false, cause: notFolder };
     const found: Array<InstructionFile> = [];
