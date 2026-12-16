@@ -29,7 +29,6 @@ import {
   keepsFindingLists,
   LEGACY_MARKER,
   MARKER,
-  parsePlan,
   parseRawPlan,
   REPOSITORY_NAME,
   reviewedWorkChanges,
@@ -988,15 +987,9 @@ export const gatedBodyReason = Effect.fn("plan.gatedBodyReason")(function* (
 ) {
   const strict = yield* Effect.result(attempt(() => strictPlan(body, label)));
   if (strict._tag === "Success") return undefined;
-  const raw = yield* Effect.result(attempt(() => bodyClosures(body, label, number, nameWithOwner)));
-  const closures =
-    raw._tag === "Success"
-      ? raw
-      : yield* Effect.result(
-          attempt(() =>
-            goalClosures(parsePlan(body).sections.get("Goal") ?? "", number, nameWithOwner),
-          ),
-        );
+  const closures = yield* Effect.result(
+    attempt(() => bodyClosures(body, label, number, nameWithOwner)),
+  );
   return closures._tag === "Success" && closures.success.length > 0
     ? `the disposition gate refuses this body: ${gateReason(strict.failure.message)}`
     : undefined;

@@ -1776,6 +1776,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       change: (earlier: EarlierRun) => (earlier.run.status = ["completed"]),
       fact: 'reads ["completed"], not completed',
     },
+    {
+      label: "has its workflow id in a string",
+      change: (earlier: EarlierRun) => (earlier.run.workflow_id = String(WORKFLOW_ID)),
+      fact: "has no valid workflow_id",
+    },
+    {
+      label: "has no valid attempt number",
+      change: (earlier: EarlierRun) => (earlier.run.run_attempt = 0),
+      fact: "has no valid run_attempt",
+    },
   ])
     it(
       `asks for an earlier run that ${label}`,
@@ -1924,6 +1934,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       change: (run: Record<string, unknown>) => (run.status = ["completed"]),
       fact: 'reads ["completed"], not completed',
     },
+    {
+      label: "lacks a repository id",
+      change: (run: Record<string, unknown>) => delete run.repository,
+      fact: "has no valid repository.id",
+    },
   ])
     it(
       `asks for a verified run that ${label}`,
@@ -2010,6 +2025,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
           },
         });
         return `the response of the ready-event read names repository.pullRequest.number 8, not ${PR}`;
+      },
+    },
+    {
+      label: "a workflow response without a valid id",
+      arrange: (land: Landing) => {
+        land.evidence.workflow = json({ name: "CI", path: WORKFLOW, state: "active" });
+        return "workflow parity.yml has no valid id";
       },
     },
     {

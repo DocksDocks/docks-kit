@@ -532,7 +532,12 @@ const echoingEach = (entries: ReadonlyArray<unknown>, label: string, echoes: Rea
 const keyedRead = (target: Target, route: string, echoes: ReadonlyArray<Echo>) =>
   Effect.flatMap(restRead(target, route), (response) => echoing(response, route, echoes));
 
-function pullRequestMismatch(run: unknown, pr: number, head: string): string | undefined {
+function pullRequestMismatch(
+  run: unknown,
+  pr: number,
+  head: string,
+  repository: number,
+): string | undefined {
   const entries = list(at(run, "pull_requests"));
   if (entries.length !== 1)
     return `lists ${entries.length} pull requests, not only pull request ${pr}`;
@@ -541,8 +546,6 @@ function pullRequestMismatch(run: unknown, pr: number, head: string): string | u
   if (idOf(number) !== pr) return `lists pull request ${String(number)}, not ${pr}`;
   const sha = at(entry, "head", "sha");
   if (sha !== head) return `lists pull request ${pr} at head ${String(sha)}, not ${head}`;
-  const repository = idOf(at(run, "repository", "id"));
-  if (repository === undefined) return "has no valid repository.id";
   const base = at(entry, "base", "repo", "id");
   return idOf(base) === repository
     ? undefined
@@ -637,7 +640,7 @@ const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
         return yield* notEarlier(
           `has repository ${String(at(run, "repository", "id"))}, not ${repository}`,
         );
-      const origin = pullRequestMismatch(run, pr, options.head);
+      const origin = pullRequestMismatch(run, pr, options.head, repository);
       if (origin !== undefined) return yield* notEarlier(origin);
       if (at(run, "head_sha") !== options.head)
         return yield* notEarlier(`has head ${String(at(run, "head_sha"))}, not ${options.head}`);
@@ -803,7 +806,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     );
   const repository = idOf(at(run, "repository", "id"));
   if (repository === undefined) return yield* stop(`run ${options.run} has no valid repository.id`);
-  const origin = pullRequestMismatch(run, pr, options.head);
+  const origin = pullRequestMismatch(run, pr, options.head, repository);
   if (origin !== undefined) return yield* stop(`run ${options.run} ${origin}`);
   if (at(run, "path") !== options.workflow)
     return yield* stop(
