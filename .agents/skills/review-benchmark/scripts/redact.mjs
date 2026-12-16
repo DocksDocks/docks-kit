@@ -42,7 +42,7 @@
 // synchronous block: the end of the control input (`--stdin-control`) comes before the open (exit 2, no file) or after
 // the close (exit 0, the whole file). A signal to the script itself, such as Ctrl+C on a standalone run, can end it
 // during the write and leave a part of the file. A failed write removes the file and gives exit 2. The bound keeps
-// the block short; the fixtures are 2.6 to 14.8 KB.
+// the block short.
 //
 // The script stops when the fixture would hold no `runtime.version`: the fixture test compares it with the omp pins of
 // SoT/toolchain.json. It also stops when a key or a string of the fixture, after repeated `/` count as one, still
