@@ -579,8 +579,20 @@ const fromRequiredApp = (entry: unknown, required: RequiredCheck): boolean =>
   at(entry, "app", "id") === required.app &&
   at(entry, "app", "slug") === "github-actions";
 
+function completionFact(
+  status: unknown,
+): readonly [fact: string, action: Action | undefined] | undefined {
+  if (status === "completed") return undefined;
+  const shown = typeof status === "string" ? status : JSON.stringify(status);
+  return [
+    `reads ${shown}, not completed`,
+    typeof status === "string" && PENDING_RUN.includes(status) ? BACK : undefined,
+  ];
+}
+
 interface EarlierRunCheck {
   readonly checkRun: unknown;
+  readonly id: number;
   readonly run: string;
   readonly job: string;
 }
@@ -592,14 +604,15 @@ const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
     readonly target: Target;
     readonly required: RequiredCheck;
     readonly workflowId: number;
+    readonly repository: number;
     readonly readyTime: number;
   },
 ) {
-  const { options, target, required, workflowId, readyTime } = gate;
+  const { options, target, required, workflowId, repository, readyTime } = gate;
   const pr = Number(options.pr);
-  const suites = new Map<string, number>();
-  for (const { checkRun, run: runId, job: jobId } of checks) {
-    const checkId = String(at(checkRun, "id"));
+  const runs = new Map<string, { readonly suite: number; readonly latest: number }>();
+  for (const { checkRun, id, run: runId, job: jobId } of checks) {
+    const checkId = String(id);
     const notEarlier = (fact: string, action?: Action) =>
       stop(
         `check run ${checkId} is no ${required.context} job of an earlier run of pull request ${options.pr}: run ${runId} ${fact}`,
@@ -607,8 +620,8 @@ const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
       );
     if (jobId !== checkId) return yield* notEarlier(`is linked with job ${jobId}`);
 
-    let suite = suites.get(runId);
-    if (suite === undefined) {
+    let verified = runs.get(runId);
+    if (verified === undefined) {
       const run = yield* keyedRead(target, `actions/runs/${runId}`, [["id", Number(runId)]]);
       if (at(run, "event") !== "pull_request")
         return yield* notEarlier(`has event ${String(at(run, "event"))}, not pull_request`);
@@ -620,21 +633,21 @@ const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
         return yield* notEarlier(
           `has workflow_id ${String(at(run, "workflow_id"))}, not ${workflowId}`,
         );
+      if (idOf(at(run, "repository", "id")) !== repository)
+        return yield* notEarlier(
+          `has repository ${String(at(run, "repository", "id"))}, not ${repository}`,
+        );
       const origin = pullRequestMismatch(run, pr, options.head);
       if (origin !== undefined) return yield* notEarlier(origin);
       if (at(run, "head_sha") !== options.head)
         return yield* notEarlier(`has head ${String(at(run, "head_sha"))}, not ${options.head}`);
-      suite = idOf(at(run, "check_suite_id"));
+      const suite = idOf(at(run, "check_suite_id"));
       if (suite === undefined) return yield* notEarlier("has no valid check_suite_id");
       const created = timeOf(at(run, "created_at"));
       if (created === undefined || created >= readyTime)
         return yield* notEarlier("was not created before the latest ready event");
-      const status = String(at(run, "status"));
-      if (status !== "completed")
-        return yield* notEarlier(
-          `reads ${status}, not completed`,
-          PENDING_RUN.includes(status) ? BACK : undefined,
-        );
+      const incomplete = completionFact(at(run, "status"));
+      if (incomplete !== undefined) return yield* notEarlier(...incomplete);
       const latest = idOf(at(run, "run_attempt"));
       if (latest === undefined) return yield* notEarlier("has no valid run_attempt");
       const latestAttempt = yield* keyedRead(target, `actions/runs/${runId}/attempts/${latest}`, [
@@ -649,16 +662,20 @@ const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
         return yield* notEarlier(
           `did not create and start attempt ${latest} before the latest ready event`,
         );
-      suites.set(runId, suite);
+      verified = { suite, latest };
+      runs.set(runId, verified);
     }
 
-    if (at(checkRun, "check_suite", "id") !== suite)
+    if (at(checkRun, "check_suite", "id") !== verified.suite)
       return yield* notEarlier(
-        `has check suite ${suite}, not ${String(at(checkRun, "check_suite", "id"))}`,
+        `has check suite ${verified.suite}, not ${String(at(checkRun, "check_suite", "id"))}`,
       );
-    const job = yield* keyedRead(target, `actions/jobs/${checkId}`, [["id", Number(checkId)]]);
+    const job = yield* keyedRead(target, `actions/jobs/${checkId}`, [["id", id]]);
+    const jobAttempt = idOf(at(job, "run_attempt"));
     if (
       idOf(at(job, "run_id")) !== Number(runId) ||
+      jobAttempt === undefined ||
+      jobAttempt > verified.latest ||
       at(job, "name") !== required.context ||
       at(job, "head_sha") !== options.head
     )
@@ -775,16 +792,17 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(
       `run ${options.run} has attempt ${String(at(run, "run_attempt"))}, not ${options.attempt}`,
     );
-  const runStatus = String(at(run, "status"));
-  if (runStatus !== "completed")
-    return yield* stop(
-      `run ${options.run} reads ${runStatus}, not completed`,
-      PENDING_RUN.includes(runStatus) ? BACK : undefined,
-    );
+  const incomplete = completionFact(at(run, "status"));
+  if (incomplete !== undefined) {
+    const [fact, action] = incomplete;
+    return yield* stop(`run ${options.run} ${fact}`, action);
+  }
   if (at(run, "event") !== "pull_request")
     return yield* stop(
       `run ${options.run} has event ${String(at(run, "event"))}, not pull_request`,
     );
+  const repository = idOf(at(run, "repository", "id"));
+  if (repository === undefined) return yield* stop(`run ${options.run} has no valid repository.id`);
   const origin = pullRequestMismatch(run, pr, options.head);
   if (origin !== undefined) return yield* stop(`run ${options.run} ${origin}`);
   if (at(run, "path") !== options.workflow)
@@ -883,10 +901,13 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   const earlierRunChecks: Array<EarlierRunCheck> = [];
   for (const other of runs) {
     if (other === checkRun) continue;
-    const otherId = String(at(other, "id"));
+    const id = idOf(at(other, "id"));
+    if (id === undefined)
+      return yield* stop(`check run ${JSON.stringify(at(other, "id"))} has no valid id`);
+    const otherId = String(id);
     const link = linkedJob(at(other, "details_url"), target);
     if (link !== undefined && link.run !== options.run) {
-      earlierRunChecks.push({ checkRun: other, ...link });
+      earlierRunChecks.push({ checkRun: other, id, ...link });
       continue;
     }
     if (
@@ -968,7 +989,14 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(`the time of the ready event or of run ${options.run} does not parse`);
   if (readyTime > runTime)
     return yield* stop(`run ${options.run} was created before the latest ready event`);
-  yield* earlierRunsGate(earlierRunChecks, { options, target, required, workflowId, readyTime });
+  yield* earlierRunsGate(earlierRunChecks, {
+    options,
+    target,
+    required,
+    workflowId,
+    repository,
+    readyTime,
+  });
   const actor = String(at(ready, "actor", "login"));
   if (at(run, "actor", "login") !== actor || at(run, "triggering_actor", "login") !== actor)
     return yield* stop(`the ready actor ${actor} did not start run ${options.run}`);

@@ -775,6 +775,7 @@ const GATE_COMMAND = `(: "\${R:?reviewed head}" "\${S:?export blob}" "\${K:?code
 interface PlanCells {
   readonly doneWhen?: string;
   readonly expected?: string;
+  readonly edit?: (body: string) => string;
 }
 
 // Plan #1 as a raw issue body, with the ultra-yolo line, one step, the Acceptance row `pass_a`, and `verification` as its
@@ -783,62 +784,64 @@ interface PlanCells {
 function planBody(
   goal: string,
   verification: string,
-  { doneWhen = "`pass_a` passes", expected = "Exit 0" }: PlanCells = {},
+  { doneWhen = "`pass_a` passes", expected = "Exit 0", edit = (body) => body }: PlanCells = {},
 ): string {
   const gated = goal === GOAL;
-  return [
-    "<!-- plan-contract: v5 -->",
-    "",
-    "## Goal",
-    "",
-    goal,
-    "",
-    ULTRA_LINE,
-    "",
-    "Mode: plan-and-implement",
-    "",
-    "## Research",
-    "",
-    "The parser loses mixed-case records.",
-    "",
-    ...(gated
-      ? [
-          "### Finding inventory",
-          "",
-          "- `#2-1` The parser keeps the case of a record.",
-          "",
-          "### Dispositions",
-          "",
-          "- `#2-1` fixed: pass_a",
-          "",
-        ]
-      : []),
-    "## Steps",
-    "",
-    "| # | Id | Task | Files | Depends | Effect | Status | Done when |",
-    "|---:|---|---|---|---|---|---|---|",
-    `| 1 | fix_parser | Fix the parser | src/parser.mjs | - | local | done | ${doneWhen} |`,
-    "",
-    "## Acceptance",
-    "",
-    "| ID | Command | Expected |",
-    "|---|---|---|",
-    `| pass_a | \`true\` | ${expected} |`,
-    ...(gated ? [`| gate | \`${GATE_COMMAND}\` | Exit 0 |`] : []),
-    "",
-    "## Do not touch",
-    "",
-    "Release tooling.",
-    "",
-    "## Open questions",
-    "",
-    "None.",
-    "",
-    "## Verification Results",
-    "",
-    verification,
-    "",
-  ].join("\n");
+  return edit(
+    [
+      "<!-- plan-contract: v5 -->",
+      "",
+      "## Goal",
+      "",
+      goal,
+      "",
+      ULTRA_LINE,
+      "",
+      "Mode: plan-and-implement",
+      "",
+      "## Research",
+      "",
+      "The parser loses mixed-case records.",
+      "",
+      ...(gated
+        ? [
+            "### Finding inventory",
+            "",
+            "- `#2-1` The parser keeps the case of a record.",
+            "",
+            "### Dispositions",
+            "",
+            "- `#2-1` fixed: pass_a",
+            "",
+          ]
+        : []),
+      "## Steps",
+      "",
+      "| # | Id | Task | Files | Depends | Effect | Status | Done when |",
+      "|---:|---|---|---|---|---|---|---|",
+      `| 1 | fix_parser | Fix the parser | src/parser.mjs | - | local | done | ${doneWhen} |`,
+      "",
+      "## Acceptance",
+      "",
+      "| ID | Command | Expected |",
+      "|---|---|---|",
+      `| pass_a | \`true\` | ${expected} |`,
+      ...(gated ? [`| gate | \`${GATE_COMMAND}\` | Exit 0 |`] : []),
+      "",
+      "## Do not touch",
+      "",
+      "Release tooling.",
+      "",
+      "## Open questions",
+      "",
+      "None.",
+      "",
+      "## Verification Results",
+      "",
+      verification,
+      "",
+    ].join("\n"),
+  );
 }
 
 // The Git blob ID of `text`, as `git hash-object --no-filters` gives it in a SHA-1 repository.
@@ -1605,13 +1608,20 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
   );
 
   it.each([
-    { label: "a failed earlier run", attempts: 1 },
-    { label: "two failed attempts of an earlier run", attempts: 2 },
+    {
+      label: "a failed earlier run",
+      attempts: 1,
+      change: (earlier: EarlierRun) => {
+        earlier.run.actor = { login: "someone-else" };
+        earlier.run.triggering_actor = { login: "another-one" };
+      },
+    },
+    { label: "two failed attempts of an earlier run", attempts: 2, change: () => undefined },
   ])(
     "passes a run of the latest ready event beside $label",
-    ({ attempts }) => {
+    ({ attempts, change }) => {
       const land = landing();
-      earlierRun(land, undefined, attempts);
+      earlierRun(land, change, attempts);
       const result = landCheck(land);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toBe(
@@ -1711,6 +1721,61 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       change: (earlier: EarlierRun) => (earlier.checks[0].job.run_id = 98),
       fact: `has no ${CHECK} job ${EARLIER_JOB}`,
     },
+    {
+      label: "created its latest attempt after the latest ready event",
+      change: (earlier: EarlierRun) => (earlier.attempt.created_at = LATE_AT),
+      fact: "did not create and start attempt 1 before the latest ready event",
+    },
+    {
+      label: "has no readable creation time of its latest attempt",
+      change: (earlier: EarlierRun) => delete earlier.attempt.created_at,
+      fact: "has no readable times for attempt 1",
+    },
+    {
+      label: "was created at the latest ready event",
+      change: (earlier: EarlierRun) => (earlier.run.created_at = READY_AT),
+      fact: "was not created before the latest ready event",
+    },
+    {
+      label: "started its latest attempt at the latest ready event",
+      change: (earlier: EarlierRun) => (earlier.attempt.run_started_at = READY_AT),
+      fact: "did not create and start attempt 1 before the latest ready event",
+    },
+    {
+      label: "returns a job with another name",
+      change: (earlier: EarlierRun) => (earlier.checks[0].job.name = "lint"),
+      fact: `has no ${CHECK} job ${EARLIER_JOB}`,
+    },
+    {
+      label: "returns a job at another head",
+      change: (earlier: EarlierRun) => (earlier.checks[0].job.head_sha = OTHER),
+      fact: `has no ${CHECK} job ${EARLIER_JOB}`,
+    },
+    {
+      label: "returns a job of a later attempt",
+      change: (earlier: EarlierRun) => (earlier.checks[0].job.run_attempt = 2),
+      fact: `has no ${CHECK} job ${EARLIER_JOB}`,
+    },
+    {
+      label: "returns a job without an attempt",
+      change: (earlier: EarlierRun) => delete earlier.checks[0].job.run_attempt,
+      fact: `has no ${CHECK} job ${EARLIER_JOB}`,
+    },
+    {
+      label: "has another repository",
+      change: (earlier: EarlierRun) => {
+        earlier.run.repository = { id: 5 };
+        earlier.run.pull_requests = [
+          { ...pullRequestEntry(), base: { ref: DEFAULT, sha: BASE, repo: { id: 5 } } },
+        ];
+      },
+      fact: `has repository 5, not ${REPOSITORY_ID}`,
+    },
+    {
+      label: "reads a status in a list",
+      change: (earlier: EarlierRun) => (earlier.run.status = ["completed"]),
+      fact: 'reads ["completed"], not completed',
+    },
   ])
     it(
       `asks for an earlier run that ${label}`,
@@ -1718,6 +1783,76 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
         const land = landing();
         earlierRun(land, change);
         expectStop(land, landCheck(land), 2, `${EARLIER_REFUSAL} ${fact}`, ASK);
+      },
+      SPAWN_TIMEOUT_MS,
+    );
+
+  for (const { label, change, attempts, reason } of [
+    {
+      label: "check run comes from another app",
+      change: (earlier: EarlierRun) =>
+        (earlier.checks[0].checkRun.app = { id: 1, slug: "github-actions" }),
+      attempts: 1,
+      reason: `check run ${EARLIER_JOB} comes from another app than the required one`,
+    },
+    {
+      label: "check run comes from another app slug",
+      change: (earlier: EarlierRun) =>
+        (earlier.checks[0].checkRun.app = { id: APP, slug: "other-app" }),
+      attempts: 1,
+      reason: `check run ${EARLIER_JOB} comes from another app than the required one`,
+    },
+    {
+      label: "second check run returns a job of another run",
+      change: (earlier: EarlierRun) => (earlier.checks[1].job.run_id = 98),
+      attempts: 2,
+      reason: `check run ${EARLIER_JOB + 1} is no ${CHECK} job of an earlier run of pull request ${PR}: run ${EARLIER_RUN} has no ${CHECK} job ${EARLIER_JOB + 1}`,
+    },
+    {
+      label: "check run has its id in a string",
+      change: (earlier: EarlierRun) => (earlier.checks[0].checkRun.id = String(EARLIER_JOB)),
+      attempts: 1,
+      reason: `check run "${EARLIER_JOB}" has no valid id`,
+    },
+    {
+      label: "check run has its id in a list",
+      change: (earlier: EarlierRun) => (earlier.checks[0].checkRun.id = [EARLIER_JOB]),
+      attempts: 1,
+      reason: `check run [${EARLIER_JOB}] has no valid id`,
+    },
+  ])
+    it(
+      `asks for an earlier run whose ${label}`,
+      () => {
+        const land = landing();
+        earlierRun(land, change, attempts);
+        expectStop(land, landCheck(land), 2, reason, ASK);
+      },
+      SPAWN_TIMEOUT_MS,
+    );
+
+  for (const { label, id, shown } of [
+    { label: "in a string", id: String(CHECK_JOB), shown: `"${CHECK_JOB}"` },
+    { label: "in a list", id: [CHECK_JOB], shown: `[${CHECK_JOB}]` },
+  ])
+    it(
+      `asks for an earlier-attempt check run with its id ${label}`,
+      () => {
+        const land = landing();
+        reRun(land);
+        land.evidence.checkRuns = json(
+          checkRuns(checkRun({ id: RERUN_CHECK_JOB }), {
+            ...(checkRun({ conclusion: "failure" }) as object),
+            id,
+          }),
+        );
+        expectStop(
+          land,
+          landCheck(land, RERUN_FLAGS),
+          2,
+          `check run ${shown} has no valid id`,
+          ASK,
+        );
       },
       SPAWN_TIMEOUT_MS,
     );
@@ -1783,6 +1918,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
         land.evidence.workflow = json({ name: "CI", path: WORKFLOW, state: "active" });
       },
       fact: "has no valid workflow_id",
+    },
+    {
+      label: "reads a status in a list",
+      change: (run: Record<string, unknown>) => (run.status = ["completed"]),
+      fact: 'reads ["completed"], not completed',
     },
   ])
     it(
@@ -1870,6 +2010,102 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
           },
         });
         return `the response of the ready-event read names repository.pullRequest.number 8, not ${PR}`;
+      },
+    },
+    {
+      label: "a check run of another name",
+      arrange: (land: Landing) => {
+        land.evidence.checkRuns = json(checkRuns({ ...(checkRun() as object), name: "full ci" }));
+        return `the response of commits/${HEAD}/check-runs?check_name=Full%20CI&filter=all names name full ci, not ${CHECK}`;
+      },
+    },
+    {
+      label: "a check run at another head",
+      arrange: (land: Landing) => {
+        land.evidence.checkRuns = json(checkRuns({ ...(checkRun() as object), head_sha: OTHER }));
+        return `the response of commits/${HEAD}/check-runs?check_name=Full%20CI&filter=all names head_sha ${OTHER}, not ${HEAD}`;
+      },
+    },
+    {
+      label: "a job list entry of another attempt",
+      arrange: (land: Landing) => {
+        land.evidence.jobs = json(
+          jobPage([
+            job(REQUEST_JOB, "request", REQUEST_STEPS, "success", 2),
+            job(CHECK_JOB, CHECK, CHECK_STEPS),
+          ]),
+        );
+        return `the response of actions/runs/${RUN}/attempts/1/jobs names run_attempt 2, not 1`;
+      },
+    },
+    {
+      label: "a permission response of another login",
+      arrange: (land: Landing) => {
+        land.evidence.permission = json({
+          ...(permission() as object),
+          user: { login: "someone-else", permissions: { push: true } },
+        });
+        return `the response of collaborators/${ACTOR}/permission names user.login someone-else, not ${ACTOR}`;
+      },
+    },
+    {
+      label: "an earlier attempt response with another id",
+      arrange: (land: Landing) => {
+        earlierRun(land, (earlier) => (earlier.attempt.id = 98));
+        return `the response of actions/runs/${EARLIER_RUN}/attempts/1 names id 98, not ${EARLIER_RUN}`;
+      },
+    },
+    {
+      label: "a workflow response with another path",
+      arrange: (land: Landing) => {
+        land.evidence.workflow = json({
+          id: WORKFLOW_ID,
+          name: "CI",
+          path: ".github/workflows/other.yml",
+          state: "active",
+        });
+        return `the response of actions/workflows/parity.yml names path .github/workflows/other.yml, not ${WORKFLOW}`;
+      },
+    },
+    {
+      label: "a contents response with another path",
+      arrange: (land: Landing) => {
+        land.evidence.workflowFile = json({
+          ...(contents(workflowFile()) as object),
+          path: ".github/workflows/other.yml",
+        });
+        return `the response of contents/${WORKFLOW}?ref=${TEST_MERGE} names path .github/workflows/other.yml, not ${WORKFLOW}`;
+      },
+    },
+    {
+      label: "a test merge commit of another sha",
+      arrange: (land: Landing) => {
+        land.evidence.testMerge = json(commit(OTHER, [BASE, HEAD]));
+        return `the response of commits/${TEST_MERGE} names sha ${OTHER}, not ${TEST_MERGE}`;
+      },
+    },
+    {
+      label: "a test merge status of another commit",
+      arrange: (land: Landing) => {
+        land.evidence.testMergeStatus = json(commitStatus(OTHER));
+        return `the response of commits/${TEST_MERGE}/status names sha ${OTHER}, not ${TEST_MERGE}`;
+      },
+    },
+    {
+      label: "a head status page of another commit",
+      arrange: (land: Landing) => {
+        land.evidence.headStatus = json([commitStatus(OTHER)]);
+        return `the response of commits/${HEAD}/status?per_page=100 names sha ${OTHER}, not ${HEAD}`;
+      },
+    },
+    {
+      label: "a test merge suite of another head",
+      arrange: (land: Landing) => {
+        land.evidence.testMergeSuites = json({
+          total_count: 0,
+          check_suites: [{ id: 1, head_sha: OTHER }],
+        });
+        return `the response of commits/${TEST_MERGE}/check-suites?per_page=1 names head_sha ${OTHER}, not ${TEST_MERGE}`;
       },
     },
   ])
@@ -2373,13 +2609,65 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  stopCase(
-    "stops at gate 6 on a wrong --export-blob of an ungated plan",
-    6,
-    NEITHER,
-    (land) => `${land.exportFile} has blob ${land.blob}, not ${OTHER_BLOB}`,
-    () => ({ "--export-blob": OTHER_BLOB, "--round": null, "--results": null }),
+  it(
+    "blocks the plan at gate 1 on a Goal section that appears twice",
+    () => {
+      const land = landing(UNGATED_GOAL, "\n\n", {
+        edit: (body) => body.replace("\n## Research\n", "\n## Goal\n\nCloses #2\n\n## Research\n"),
+      });
+      expectStop(
+        land,
+        landCheck(land, { "--round": null, "--results": null }),
+        1,
+        "duplicate section heading: Goal",
+        BLOCK,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "stops at gate 6 on a wrong --export-blob of an ungated plan",
+    () => {
+      const land = landing(UNGATED_GOAL);
+      expectStop(
+        land,
+        landCheck(land, { "--export-blob": OTHER_BLOB, "--round": null, "--results": null }),
+        6,
+        `${land.exportFile} has blob ${land.blob}, not ${OTHER_BLOB}`,
+        NEITHER,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  for (const { label, edit, reason } of [
+    {
+      label: "Goal heading has a leading space",
+      edit: (body: string) => body.replace("\n## Goal\n", "\n ## Goal\n"),
+      reason: "the reviewed export holds no Goal section at column 0",
+    },
+    {
+      label: "Goal holds an unsupported fence",
+      edit: (body: string) =>
+        body.replace(`${UNGATED_GOAL}\n`, `${UNGATED_GOAL} Use \`\`\` here.\n`),
+      reason: "the reviewed export holds an unsupported fence in Goal: line 1",
+    },
+  ])
+    it(
+      `stops at gate 6 on an ungated-looking plan whose ${label}`,
+      () => {
+        const land = landing(UNGATED_GOAL, "\n\n", { edit });
+        expectStop(
+          land,
+          landCheck(land, { "--round": null, "--results": null }),
+          6,
+          reason,
+          NEITHER,
+        );
+      },
+      SPAWN_TIMEOUT_MS,
+    );
 
   it.each([
     {

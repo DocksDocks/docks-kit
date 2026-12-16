@@ -275,8 +275,10 @@ sends no merge. The gates:
      no required workflow and no classic branch protection check.
    - The test merge commit has no check suite and no commit status. The head
      has fewer than 1000 check suites and no commit status of the check.
-   - Each response that `land-check` reads by an ID, a SHA, or a name names
-     that key.
+   - Each run, attempt, job, check run, check suite, status, commit, workflow,
+     contents, permission, branch, pull request, and ready-event response names
+     the ID, SHA, path, login, branch, or pull request that `land-check` read
+     it for. The branch rules and the job log hold no such field.
    - `--run` is a `pull_request` run of this pull request alone: its one
      `pull_requests` entry names the pull request, the reviewed head, and the
      repository as its base. Its latest attempt is `<k>` (`--attempt`). Each

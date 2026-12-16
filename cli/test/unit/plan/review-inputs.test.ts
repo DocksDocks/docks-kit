@@ -1119,6 +1119,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
   );
 
   it(
+    "refuses a plan round of a gated body whose Goal heading has a leading space",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan(
+        body()
+          .replace("\n## Goal\n", "\n ## Goal\n")
+          .replace("Fix the parser.", "Fix the parser.\n\nCloses #42"),
+      );
+      refuse(
+        planInputsFor(context, number, REVIEW_TARGET),
+        `${REFUSED}the disposition gate refuses this body: plan #${number} holds a heading that is not at column 0 on line 3`,
+      );
+      expect(inputsFolders(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "refuses a plan round of a gated body whose closing reference sits on its Mode line",
     () => {
       const context = planCliContext();

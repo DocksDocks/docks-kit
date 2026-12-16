@@ -29,6 +29,7 @@ import {
   keepsFindingLists,
   LEGACY_MARKER,
   MARKER,
+  parsePlan,
   parseRawPlan,
   REPOSITORY_NAME,
   reviewedWorkChanges,
@@ -319,7 +320,9 @@ export function bodyClosures(
   number: number,
   nameWithOwner: string,
 ): Array<string> {
-  return goalClosures(rawSections(text, label).sections.get("Goal") ?? "", number, nameWithOwner);
+  const goal = rawSections(text, label).sections.get("Goal");
+  if (goal === undefined) return refused(`${label} holds no Goal section at column 0`);
+  return goalClosures(goal, number, nameWithOwner);
 }
 
 export function goalClosures(goal: string, number: number, nameWithOwner: string): Array<string> {
@@ -985,9 +988,15 @@ export const gatedBodyReason = Effect.fn("plan.gatedBodyReason")(function* (
 ) {
   const strict = yield* Effect.result(attempt(() => strictPlan(body, label)));
   if (strict._tag === "Success") return undefined;
-  const closures = yield* Effect.result(
-    attempt(() => bodyClosures(body, label, number, nameWithOwner)),
-  );
+  const raw = yield* Effect.result(attempt(() => bodyClosures(body, label, number, nameWithOwner)));
+  const closures =
+    raw._tag === "Success"
+      ? raw
+      : yield* Effect.result(
+          attempt(() =>
+            goalClosures(parsePlan(body).sections.get("Goal") ?? "", number, nameWithOwner),
+          ),
+        );
   return closures._tag === "Success" && closures.success.length > 0
     ? `the disposition gate refuses this body: ${gateReason(strict.failure.message)}`
     : undefined;
