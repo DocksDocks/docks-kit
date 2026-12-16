@@ -112,7 +112,8 @@ const KEPT_STRING_KEYS = new Set([
   'selectorBase',
   'truncatedBy',
 ]);
-// Arrays of strings that stay whole: tool names, the read targets of a list read, and the notes of a read result.
+// Arrays whose strings stay whole: tool names, the read targets of a list read, and the notes of a read result. An
+// object item, such as a tool definition of a `committed-head` record (omp 19.7), gets the recursive redaction.
 const KEPT_STRING_LISTS = new Set(['tools', 'mountedTools', 'spawns', 'displayReadTargets', 'notes']);
 // The service tier of a message, or the requested tiers per tier family of a `service_tier_change`: it stays whole.
 const TIER_KEY = 'serviceTier';
@@ -169,9 +170,11 @@ const moveText = (text, roots) =>
 const moveString = (text, roots, pathSource) =>
   pathSource && isCompletePath(text) ? moveCompletePath(text, roots) : moveText(text, roots);
 
-// The list `value` with each string, also in a nested list, mapped by `string`; other items stay.
-const mapList = (value, string) =>
-  value.map((item) => (typeof item === 'string' ? string(item) : Array.isArray(item) ? mapList(item, string) : item));
+// The list `value` with each string, also in a nested list, mapped by `string`, and each other item mapped by `other`.
+const mapList = (value, string, other) =>
+  value.map((item) =>
+    typeof item === 'string' ? string(item) : Array.isArray(item) ? mapList(item, string, other) : other(item),
+  );
 
 // The complete path `found` in backticks and moved, when it names a root of `roots`; else undefined. score.mjs ends a
 // quoted path at a carriage return, so such a path stops the redaction.
@@ -230,9 +233,10 @@ const urlsOf = (text) => (text.match(/https?:\/\/[^\s<>()[\]{}"'`]+/g) ?? []).jo
 function redactValue(value, key, roots, context, listItem = false) {
   if (key === TIER_KEY) return structuredClone(value);
   if (Array.isArray(value)) {
-    if (KEPT_STRING_LISTS.has(key)) return mapList(value, (item) => moveString(item, roots, true));
-    if (PATH_TEXT_KEYS.has(key)) return mapList(value, (item) => pathTextItem(item, roots));
-    return value.map((item) => redactValue(item, key, roots, context, true));
+    const redactItem = (item) => redactValue(item, key, roots, context, true);
+    if (KEPT_STRING_LISTS.has(key)) return mapList(value, (item) => moveString(item, roots, true), redactItem);
+    if (PATH_TEXT_KEYS.has(key)) return mapList(value, (item) => pathTextItem(item, roots), redactItem);
+    return value.map(redactItem);
   }
   if (value !== null && typeof value === 'object') return redactObject(value, roots, context);
   if (typeof value !== 'string') return value;

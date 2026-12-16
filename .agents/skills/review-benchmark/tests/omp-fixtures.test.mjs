@@ -369,7 +369,7 @@ test('the probe reviewer fixture gives the pinned model and effort, the tokens o
   const text = fixtureText(file);
   const entries = transcriptEntries(text, file);
   const timing = parseTranscript(entries, file, REVIEW);
-  assert.deepEqual(timing, { seconds: 0, tokens: 220 });
+  assert.deepEqual(timing, { seconds: 0.1, tokens: 220 });
   assert.equal(timing.tokens, totalTokens(text, REVIEW));
   // The fake provider is in no tier family, so the agent has no tier override and no message a served tier.
   const pinned = { model: REVIEW, effort: 'low', servedTier: null };
@@ -567,7 +567,7 @@ test('the nested dispatch fixture is picked by its child name and keeps its side
   const text = fs.readFileSync(nested, 'utf8');
   const file = path.basename(nested);
   const entries = transcriptEntries(text, file);
-  assert.deepEqual(parseTranscript(entries, file, SCOUT), { seconds: 0, tokens: 440 });
+  assert.deepEqual(parseTranscript(entries, file, SCOUT), { seconds: 0.1, tokens: 440 });
   assert.equal(parseTranscript(entries, file, SCOUT).tokens, totalTokens(text, SCOUT));
   const facts = transcriptFacts(entries);
   assert.equal(facts.requestedTier, null);
@@ -639,7 +639,7 @@ test('transcripts reads the probe fixtures into the probe workspace with the con
   assert.deepEqual(transcriptsCommand(ws, sessions).sort(), ['ProbeC1LowR1Full', 'ProbeC1LowR1Manager1']);
   const meta = readJson(path.join(runDir, 'meta.json'));
   const reviewer = meta.reviewers.full;
-  assert.deepEqual([reviewer.seconds, reviewer.tokens, reviewer.ompVersion], [0, 220, '19.7.0']);
+  assert.deepEqual([reviewer.seconds, reviewer.tokens, reviewer.ompVersion], [0.1, 220, '19.7.0']);
   // The transcript shows the configuration of the probe at every message.
   assert.equal(reviewer.requestedTier, config.tier);
   for (const message of reviewer.messages) {

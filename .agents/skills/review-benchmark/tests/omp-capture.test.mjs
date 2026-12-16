@@ -608,6 +608,35 @@ test('redact.mjs reads quoted paths whole and list items as paths, and stops on 
   assert.equal(fs.existsSync(itemOutput), false);
 });
 
+test('redact.mjs keeps the string items of a kept list and redacts its object items, such as the wire tools of omp 19.7', () => {
+  const dir = trustedScratch();
+  const input = path.join(dir, 'tools.jsonl');
+  const output = path.join(dir, 'tools.out.jsonl');
+  const options = ['--checkout', '/work/project', '--scratch', '/work/scratch', '--home', '/work/home'];
+  const tool = {
+    name: 'read',
+    description: 'Private text of the tool',
+    parameters: { type: 'object', properties: { path: { type: 'string', description: 'A private path hint' } }, required: ['path'] },
+    strict: true,
+  };
+  fs.writeFileSync(
+    input,
+    jsonl([
+      { type: 'session', runtime: { version: '19.7.0' } },
+      { type: 'custom', customType: 'committed-head', data: { wire: { tools: ['read', tool, [tool]] } } },
+    ]),
+  );
+  const result = spawnSync(BUN_RUNTIME, [REDACT, input, output, ...options], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const redacted = {
+    name: 'read',
+    description: 'redacted',
+    parameters: { type: 'object', properties: { path: { type: 'string', description: 'redacted' } }, required: ['redacted'] },
+    strict: true,
+  };
+  assert.deepEqual(readJsonl(output)[1].data.wire.tools, ['read', redacted, [redacted]]);
+});
+
 /** True when the process `pid` runs `binary` and two of its descriptors name one pipe. */
 function readsPipe(pid, binary) {
   try {
