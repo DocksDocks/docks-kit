@@ -25,7 +25,7 @@ import {
   strictPlan,
   type GateArguments,
 } from "./dispositions";
-import { escapeControls, gateReason, requireGit } from "./gateGit";
+import { escapeControls, gateReason, refused, requireGit } from "./gateGit";
 import { currentRepository, ghResult, graphql, parseJson, readSnapshot } from "./github";
 import { changedWhileShown, readPlanGrant, SHOWN_READ, shownChangesOf } from "./grant";
 import { printErrorLine, printLine, refuse } from "./output";
@@ -43,15 +43,19 @@ import {
   writeLandingFile,
 } from "./landingRecord";
 import { landingDirectory } from "./repository";
-import {
-  isPendingFilingLine,
-  receiptBoundId,
-  receiptCandidate,
-  type ReceiptCandidate,
-} from "./reviews";
+import { isPendingFilingLine, pendingReceipts, type ReceiptCandidate } from "./reviews";
 import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
 import { readTimelineTrust } from "./timelineTrust";
-import { at, attempt, field, list, type PlanFailure, sameName, text } from "./types";
+import {
+  at,
+  attempt,
+  field,
+  list,
+  type IssueComment,
+  type PlanFailure,
+  sameName,
+  text,
+} from "./types";
 
 const BLOCK = "block the plan";
 const BACK = "back to landing";
@@ -916,6 +920,23 @@ const checklistGate = Effect.fn("plan.landing.checklistGate")(function* (
 
 const bodyLines = (body: string): Array<string> => body.split(/\r?\n/);
 
+export function boundReceipt(
+  trusted: ReadonlyArray<IssueComment>,
+  id: string,
+): ReceiptCandidate | undefined {
+  const receipts = pendingReceipts(trusted, id);
+  for (const receipt of receipts)
+    checkReceipt(
+      receipt,
+      id,
+      `the receipt ${receipt.comment.fullDatabaseId} of the pending response ${id}`,
+    );
+  const urls = new Set(receipts.map((receipt) => receipt.lines[0]));
+  if (urls.size > 1)
+    refused(`the pending response ${id} has receipts for ${urls.size} follow-up issues`);
+  return receipts[0];
+}
+
 const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   target: Target,
   number: number,
@@ -924,41 +945,11 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   if (trust.kind === "untrusted") return yield* stop(trust.message);
   const { trusted } = trust;
 
-  const bound = new Map<
-    string,
-    Array<{ readonly position: number; readonly receipt: ReceiptCandidate }>
-  >();
-  for (const [position, comment] of trusted.entries()) {
-    const receipt = receiptCandidate(comment);
-    if (receipt === undefined) continue;
-    for (const line of receipt.lines) {
-      const id = receiptBoundId(line);
-      if (id === undefined) continue;
-      const entries = bound.get(id) ?? [];
-      entries.push({ position, receipt });
-      bound.set(id, entries);
-    }
-  }
-  for (const [index, comment] of trusted.entries()) {
+  for (const comment of trusted) {
     const id = comment.fullDatabaseId;
     if (!comment.body.split(/\r\n|\r|\n/).some(isPendingFilingLine)) continue;
-    const receipts = (bound.get(id) ?? [])
-      .filter((entry) => entry.position > index)
-      .map((entry) => entry.receipt);
-    if (receipts.length === 0) return yield* stop(`the pending response ${id} has no receipt`);
-    yield* attempt(() => {
-      for (const receipt of receipts)
-        checkReceipt(
-          receipt,
-          id,
-          `the receipt ${receipt.comment.fullDatabaseId} of the pending response ${id}`,
-        );
-    });
-    const urls = new Set(receipts.map((receipt) => receipt.lines[0]));
-    if (urls.size > 1)
-      return yield* stop(
-        `the pending response ${id} has receipts for ${urls.size} follow-up issues`,
-      );
+    const receipt = yield* attempt(() => boundReceipt(trusted, id));
+    if (receipt === undefined) return yield* stop(`the pending response ${id} has no receipt`);
   }
 });
 

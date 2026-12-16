@@ -13,20 +13,32 @@ import {
   planCliContext,
   refuse,
 } from "../../lib/plan/harness";
+import type { StubReaction, StubState } from "../../fixtures/gh-stub/state";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 const FINDINGS = "DocksDocks/fixture#1\n\n- round 3 `src/parser.mjs:4` LOW\n";
 const TARGET = "github.com/DocksDocks/fixture";
 const HEAD = "0123456789abcdef0123456789abcdef01234567";
 const HEAD_256 = `${HEAD}89abcdef01234567abcdef01`;
-const UNKNOWN = "the create result is unknown; do not retry";
+const UNKNOWN =
+  "the create result is unknown; run this follow-up once more: it only reuses an issue that holds the marker";
+const REQUIRED =
+  "follow-up requires --repo, --pending, --phase, --round, --title, --body-file, --reviewed-blob, and --locked";
+const LOCK = "Filing lock: rocket";
+const STUB_EPOCH = Date.parse("2026-08-20T20:00:00Z");
+const TEN_MINUTES_S = 600;
 
 // The pass response of a plan pass that files (Plan pass item 3) and of a code pass that files (Code pass item 4): the
 // pending header (D20), then free text.
-const planPending = (round = 3): string =>
-  `#### Manager response to round ${round}\n\nPlan pass: item 3, round ${round}\n\nFollow-up issue: pending\n\n- [LOW] research_gap - Research - LOW\n`;
-const codePending = (round = 5, head = HEAD): string =>
-  `#### Manager response to round ${round}\n\nLanding: Code pass item 4, reviewed head ${head}\n\nFollow-up issue: pending\n\n- [LOW] Bug - src/parser.mjs:4 - LOW\n`;
+const planPending = (round = 3, lock = true): string =>
+  `#### Manager response to round ${round}\n\nPlan pass: item 3, round ${round}\n\nFollow-up issue: pending\n${lock ? `${LOCK}\n` : ""}\n- [LOW] research_gap - Research - LOW\n`;
+const codePending = (round = 5, head = HEAD, lock = true): string =>
+  `#### Manager response to round ${round}\n\nLanding: Code pass item 4, reviewed head ${head}\n\nFollow-up issue: pending\n${lock ? `${LOCK}\n` : ""}\n- [LOW] Bug - src/parser.mjs:4 - LOW\n`;
+
+const codeRound = (round = 5, verdict = "pass"): string =>
+  `### Code review round ${round}\n\nCode-review: ${verdict}\n\nNone.\n`;
+const planRound = (blob: string, round = 3): string =>
+  `### Plan review round ${round}\n\nPlan-review: pass\n\nNone.\n\nReviewed export: plan-review round ${round} blob ${blob}\n`;
 
 // The blob ID of the plan export, as the round's `Reviewed export:` line records it.
 function exportedBlob(context: PlanCliContext, number: number): string {
@@ -54,6 +66,20 @@ function fill(context: PlanCliContext, number: number, count: number): void {
   for (let index = 0; index < count; index += 1) comment(context, number, `note ${index}`);
 }
 
+function filed(
+  context: PlanCliContext,
+  number: number,
+  pass: { readonly phase: "plan" | "code"; readonly blob?: string; readonly lock?: boolean },
+): string {
+  const { phase, blob = "", lock = true } = pass;
+  comment(context, number, phase === "plan" ? planRound(blob) : codeRound());
+  return comment(
+    context,
+    number,
+    phase === "plan" ? planPending(3, lock) : codePending(5, HEAD, lock),
+  );
+}
+
 interface Filing {
   readonly pending: string;
   readonly phase?: string;
@@ -61,6 +87,8 @@ interface Filing {
   readonly blob: string;
   readonly repo?: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly omitBlob?: boolean;
+  readonly confirmedAt?: string;
 }
 
 function followUp(context: PlanCliContext, number: number, filing: Filing): PlanResult {
@@ -86,12 +114,110 @@ function followUp(context: PlanCliContext, number: number, filing: Filing): Plan
     `Follow-up review findings (#${number}, ${phase} pass round ${round})`,
     "--body-file",
     file,
-    "--reviewed-blob",
-    blob,
+    ...(filing.omitBlob === true ? [] : ["--reviewed-blob", blob]),
+    "--locked",
+    ...(filing.confirmedAt === undefined ? [] : ["--confirmed-at", filing.confirmedAt]),
   );
 }
 
 const issueCount = (context: PlanCliContext): number => context.loadState().issues.length;
+
+const markerLine = (number: number, pending: string): string =>
+  `Pending response: https://github.com/DocksDocks/fixture/issues/${number}#issuecomment-${pending}`;
+
+function pendingComment(context: PlanCliContext, number: number, pending: string) {
+  const found = context.issue(number).comments?.find((entry) => String(entry.id) === pending);
+  if (found === undefined) throw new Error(`plan #${number} has no comment ${pending}`);
+  return found;
+}
+
+const reactions = (
+  context: PlanCliContext,
+  number: number,
+  pending: string,
+): ReadonlyArray<StubReaction> => pendingComment(context, number, pending).reactions ?? [];
+
+function stubSeconds(state: StubState): number {
+  const comments = state.issues.flatMap((issue) => issue.comments ?? []);
+  const latest = comments.map((entry) => (Date.parse(entry.createdAt ?? "") - STUB_EPOCH) / 1000);
+  return Math.max(state.clock ?? 0, ...latest);
+}
+
+function advance(context: PlanCliContext, seconds: number): void {
+  context.updateState((state) => {
+    state.clock = stubSeconds(state) + seconds;
+  });
+}
+
+function addIssue(
+  context: PlanCliContext,
+  issue: { readonly title: string; readonly body: string },
+): string {
+  let url = "";
+  context.updateState((state) => {
+    const number = state.nextIssue++;
+    const at = new Date(STUB_EPOCH + (stubSeconds(state) + 1) * 1000).toISOString();
+    url = `https://github.com/${state.repo.nameWithOwner}/issues/${number}`;
+    state.issues.push({
+      number,
+      ...issue,
+      state: "OPEN",
+      stateReason: null,
+      labels: [],
+      url,
+      createdAt: at,
+      updatedAt: at,
+      author: "plan-agent",
+    });
+  });
+  return url;
+}
+
+function holdLock(context: PlanCliContext, number: number, pending: string): void {
+  context.updateIssue(number, (entry) => {
+    const target = entry.comments?.find((candidate) => String(candidate.id) === pending);
+    if (target === undefined) throw new Error(`plan #${number} has no comment ${pending}`);
+    const at = target.createdAt ?? new Date(STUB_EPOCH).toISOString();
+    target.reactions = [{ id: 900, login: "plan-agent", content: "rocket", created_at: at }];
+  });
+}
+
+const confirmationText = (pending: string, since: string): string =>
+  `comment ${pending}: no issue that plan-agent created since ${since} holds its marker; ask the user to confirm that the earlier session stopped and that no other session works on the plan, then run follow-up with --confirmed-at now; no issue created`;
+
+function confirm(context: PlanCliContext, number: number, filing: Filing): string {
+  const recorded = followUp(context, number, { ...filing, confirmedAt: "now" });
+  expect(recorded.status).toBe(1);
+  const time =
+    /^confirmation time (\S+); run follow-up again with --confirmed-at \1 after \S+; no issue created\n$/.exec(
+      recorded.stderr,
+    );
+  expect(time, recorded.stderr).not.toBeNull();
+  const confirmed = time?.[1] ?? "";
+  const early = followUp(context, number, { ...filing, confirmedAt: confirmed });
+  expect(early.status).toBe(1);
+  expect(
+    early.stderr.startsWith(
+      `comment ${filing.pending}: run follow-up again with --confirmed-at ${confirmed} after `,
+    ),
+    early.stderr,
+  ).toBe(true);
+  expect(early.stderr.endsWith(" s from now; no issue created\n"), early.stderr).toBe(true);
+  return confirmed;
+}
+
+function expectPermit(result: PlanResult, number: number, pending: string): void {
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr.startsWith(`no issue matches comment ${pending} at `), result.stderr).toBe(
+    true,
+  );
+  expect(
+    result.stderr.endsWith(
+      `; file the issue by hand with the line ${markerLine(number, pending)} now, then run follow-up again; no issue created\n`,
+    ),
+    result.stderr,
+  ).toBe(true);
+}
 
 function warningGitPath(context: PlanCliContext): {
   readonly path: string;
@@ -118,16 +244,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       const context = planCliContext();
       const plan = context.createPlan("reviewed plan");
       const blob = exportedBlob(context, plan);
-      const planResult = followUp(context, plan, {
-        pending: comment(context, plan, planPending()),
-        blob,
-      });
+      const pending = filed(context, plan, { phase: "plan", blob });
+      const planResult = followUp(context, plan, { pending, blob });
       expectSuccess(planResult, "follow-up of a plan pass");
       const planIssue = context.loadState().issues.at(-1);
       expect(planResult.stdout).toBe(`${planIssue?.url}\n`);
       expect(planIssue).toMatchObject({
         title: `Follow-up review findings (#${plan}, plan pass round 3)`,
-        body: FINDINGS,
+        body: `${FINDINGS}\n${markerLine(plan, pending)}\n`,
       });
       expect(issueCount(context)).toBe(2);
     },
@@ -142,7 +266,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       const blob = exportedBlob(context, plan);
       const warningGit = warningGitPath(context);
       const result = followUp(context, plan, {
-        pending: comment(context, plan, planPending()),
+        pending: filed(context, plan, { phase: "plan", blob }),
         blob,
         env: { PATH: warningGit.path },
       });
@@ -166,6 +290,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     (_title, round, head) => {
       const context = planCliContext();
       const plan = context.createPlan("reviewed code");
+      comment(context, plan, codeRound(round));
       const codeResult = followUp(context, plan, {
         pending: comment(context, plan, codePending(round, head)),
         phase: "code",
@@ -226,7 +351,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
           `#### Manager response to round 5\n\n${itemOne}\n\nFollow-up issue: pending\n`,
           "does not start with the pending header of code round 5 (line 3)",
         ],
-        [`${codePending()}\n${itemOne}\n`, "holds another pass or pending line (line 9)"],
+        [`${codePending()}\n${itemOne}\n`, "holds another pass or pending line (line 10)"],
       ];
       for (const [text, error] of cases) {
         const id = comment(context, plan, text);
@@ -245,7 +370,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     () => {
       const context = planCliContext();
       const plan = context.createPlan("pinned plan");
-      const pending = comment(context, plan, codePending());
+      const pending = filed(context, plan, { phase: "code" });
       context.updateState((state) => {
         state.authToken = "gho_resolved_once";
         state.recordTokens = true;
@@ -257,15 +382,28 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         "auth token",
         "api graphql",
         "api graphql",
+        "api graphql",
+        "api --hostname",
+        "api --hostname",
         "issue create",
       ]);
       expect(calls[0]).toEqual(["auth", "token", "--hostname", "github.com"]);
-      expect(calls[1].slice(2, 4)).toEqual(["--hostname", "github.com"]);
-      expect(calls[2].slice(2, 4)).toEqual(["--hostname", "github.com"]);
-      expect(calls[3].slice(-2)).toEqual(["--repo", TARGET]);
+      for (const call of calls.slice(1, 4))
+        expect(call[call.indexOf("--hostname") + 1]).toBe("github.com");
+      for (const call of calls.slice(4, 6))
+        expect(call.slice(1, 3)).toEqual(["--hostname", "github.com"]);
+      expect(calls[6].slice(-2)).toEqual(["--repo", TARGET]);
       expect(tokens?.slice(1)).toEqual([
-        ["api graphql", "gho_resolved_once", "gho_resolved_once"],
-        ["api graphql", "gho_resolved_once", "gho_resolved_once"],
+        ...Array.from({ length: 3 }, () => [
+          "api graphql",
+          "gho_resolved_once",
+          "gho_resolved_once",
+        ]),
+        ...Array.from({ length: 2 }, () => [
+          "api --hostname",
+          "gho_resolved_once",
+          "gho_resolved_once",
+        ]),
         ["issue create", "gho_resolved_once", "gho_resolved_once"],
       ]);
       expect(calls.flat().some((argument) => argument.includes("gho_resolved_once"))).toBe(false);
@@ -424,11 +562,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         );
       }
       for (const [extra, line] of [
-        [landing, 9],
-        [`   ${pass}`, 9],
-        [`A note.\n\n  ${pendingLine}`, 11],
-        [`A note.\r${pendingLine}`, 10],
-        [`A note.\r\nLanding: Code pass item 4, reviewed head ${HEAD_256}`, 10],
+        [landing, 10],
+        [`   ${pass}`, 10],
+        [`A note.\n\n  ${pendingLine}`, 12],
+        [`A note.\r${pendingLine}`, 11],
+        [`A note.\r\nLanding: Code pass item 4, reviewed head ${HEAD_256}`, 11],
       ] as const) {
         const id = comment(context, plan, `${planPending()}\n${extra}\n`);
         refuse(
@@ -437,6 +575,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         );
       }
       expect(issueCount(context)).toBe(1);
+      comment(context, plan, planRound(blob));
       const free = `${planPending()}\n> A quoted note.\n\n\`\`\`text\nsome code\nLanding: Code pass item 4, reviewed head <sha>\n\`\`\`\n\n<pre>\nraw text\n</pre>\n`;
       expectSuccess(
         followUp(context, plan, { pending: comment(context, plan, free), blob }),
@@ -452,7 +591,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     () => {
       const context = planCliContext();
       const plan = context.createPlan("final read plan");
-      const pending = comment(context, plan, codePending());
+      const pending = filed(context, plan, { phase: "code" });
       const filing = { pending, phase: "code", blob: "-" };
       const nextRead = (): number => (context.issue(plan).graphqlReads ?? 0) + 1;
       const stored = context.issue(plan).comments ?? [];
@@ -503,8 +642,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     () => {
       const context = planCliContext();
       const plan = context.createPlan("edited plan");
-      const pending = comment(context, plan, planPending());
       const blob = exportedBlob(context, plan);
+      const pending = filed(context, plan, { phase: "plan", blob });
       context.updateIssue(plan, (entry) => {
         entry.body = `${entry.body}\nOne more line.\n`;
       });
@@ -533,7 +672,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       const plan = context.createPlan("long plan");
       const blob = exportedBlob(context, plan);
       fill(context, plan, 120);
-      const pending = comment(context, plan, planPending());
+      const pending = filed(context, plan, { phase: "plan", blob });
       const nextRead = (): number => (context.issue(plan).graphqlReads ?? 0) + 1;
       context.schedule(plan, { afterReads: nextRead(), body: `${body()}\nLater line.\n` });
       refuse(
@@ -609,7 +748,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     () => {
       const context = planCliContext();
       const plan = context.createPlan("unreadable plan");
-      const filing = { pending: comment(context, plan, codePending()), phase: "code", blob: "-" };
+      const filing = { pending: filed(context, plan, { phase: "code" }), phase: "code", blob: "-" };
       context.updateIssue(plan, (entry) => {
         entry.readError = "HTTP 502: Bad Gateway";
       });
@@ -632,7 +771,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       context.updateState((state) => {
         state.issueCreateLostOnce = "HTTP 504: Gateway Timeout";
       });
-      const lost = followUp(context, plan, filing);
+      const lost = followUp(context, plan, {
+        ...filing,
+        pending: filed(context, plan, { phase: "code" }),
+      });
       expect(lost.status).toBe(3);
       expect(lost.stderr).toBe(`gh issue create failed: HTTP 504: Gateway Timeout: ${UNKNOWN}\n`);
       expect(issueCount(context)).toBe(2);
@@ -656,7 +798,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     ({ printed }) => {
       const context = planCliContext();
       const plan = context.createPlan(`printed ${printed}`);
-      const filing = { pending: comment(context, plan, codePending()), phase: "code", blob: "-" };
+      const filing = { pending: filed(context, plan, { phase: "code" }), phase: "code", blob: "-" };
       const before = issueCount(context);
       context.updateState((state) => {
         state.issueCreatePrintsOnce = printed;
@@ -666,6 +808,297 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       expect(result.stdout).toBe("");
       expect(result.stderr).toBe(`gh issue create printed no issue URL: ${UNKNOWN}\n`);
       expect(issueCount(context)).toBe(before + 1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "files one issue after an argument refusal and locks the pending comment",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("argument plan");
+      const pending = filed(context, plan, { phase: "code" });
+      const filing = { pending, phase: "code", blob: "-" };
+      refuse(followUp(context, plan, { ...filing, omitBlob: true }), REQUIRED);
+      expect(issueCount(context)).toBe(1);
+      expect(reactions(context, plan, pending)).toEqual([]);
+      const result = followUp(context, plan, filing);
+      expectSuccess(result, "the corrected follow-up");
+      const created = context.loadState().issues.at(-1);
+      expect(result.stdout).toBe(`${created?.url}\n`);
+      expect(created?.body).toBe(`${FINDINGS}\n${markerLine(plan, pending)}\n`);
+      expect(
+        reactions(context, plan, pending).map((entry) => [entry.login, entry.content]),
+      ).toEqual([["plan-agent", "rocket"]]);
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reuses the issue of an attempt with an unknown result and creates none",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("lost create plan");
+      const filing = { pending: filed(context, plan, { phase: "code" }), phase: "code", blob: "-" };
+      context.updateState((state) => {
+        state.issueCreateLostOnce = "HTTP 504: Gateway Timeout";
+      });
+      const lost = followUp(context, plan, filing);
+      expect(lost.status).toBe(3);
+      expect(lost.stderr).toBe(`gh issue create failed: HTTP 504: Gateway Timeout: ${UNKNOWN}\n`);
+      const issue = context.loadState().issues.at(-1);
+      expect(issueCount(context)).toBe(2);
+      const rerun = followUp(context, plan, filing);
+      expectSuccess(rerun, "the rerun after exit 3");
+      expect(rerun.stdout).toBe(`reused: ${issue?.url}\n`);
+      expect(issueCount(context)).toBe(2);
+
+      const failed = { ...filing, pending: filed(context, plan, { phase: "code" }) };
+      context.updateState((state) => {
+        state.issueCreateErrorOnce = "HTTP 503: Service Unavailable";
+      });
+      expect(followUp(context, plan, failed).status).toBe(3);
+      refuse(
+        followUp(context, plan, failed),
+        confirmationText(
+          failed.pending,
+          pendingComment(context, plan, failed.pending).createdAt ?? "",
+        ),
+      );
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "creates nothing when a receipt binds the pending comment",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("receipt plan");
+      const pending = filed(context, plan, { phase: "code" });
+      const url = "https://github.com/DocksDocks/fixture/issues/77";
+      const receipt = comment(context, plan, `Follow-up issue: ${url}\nFor: ${pending}\n`);
+      const result = followUp(context, plan, { pending, phase: "code", blob: "-" });
+      expectSuccess(result, "follow-up with a receipt");
+      expect(result.stdout).toBe(`resolved: ${url} by receipt ${receipt}\n`);
+      expect(reactions(context, plan, pending)).toEqual([]);
+      expect(issueCount(context)).toBe(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses two issues that hold the marker of the pending comment and creates none",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("two marked plan");
+      const pending = filed(context, plan, { phase: "code" });
+      const first = addIssue(context, { title: "One", body: `${markerLine(plan, pending)}\n` });
+      const second = addIssue(context, { title: "Two", body: `x\n${markerLine(plan, pending)}\n` });
+      const since = pendingComment(context, plan, pending).createdAt ?? "";
+      const numbers = [first, second].map((url) => `#${url.split("/").at(-1)}`).join(", ");
+      refuse(
+        followUp(context, plan, { pending, phase: "code", blob: "-" }),
+        `issues ${numbers} that plan-agent created since ${since} match comment ${pending}; no issue created`,
+      );
+      expect(issueCount(context)).toBe(3);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "recovers an older pending comment in a new session, and a second recovery creates no duplicate",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("older plan");
+      const pending = filed(context, plan, { phase: "code", lock: false });
+      const filing = { pending, phase: "code", blob: "-" };
+      const before = pendingComment(context, plan, pending);
+      addIssue(context, { title: "Another plan", body: "Unrelated.\n" });
+      refuse(followUp(context, plan, filing), confirmationText(pending, before.createdAt ?? ""));
+      expect(reactions(context, plan, pending)).toEqual([]);
+      const confirmed = confirm(context, plan, filing);
+      advance(context, TEN_MINUTES_S);
+      expectPermit(followUp(context, plan, { ...filing, confirmedAt: confirmed }), plan, pending);
+      expect(issueCount(context)).toBe(2);
+      const url = addIssue(context, {
+        title: "Filed by hand",
+        body: `${FINDINGS}\n${markerLine(plan, pending)}\n`,
+      });
+      for (const run of ["second", "third"]) {
+        const reused = followUp(context, plan, filing);
+        expectSuccess(reused, `the ${run} recovery`);
+        expect(reused.stdout).toBe(`reused: ${url}\n`);
+      }
+      expect(issueCount(context)).toBe(3);
+      const receipt = comment(context, plan, `Follow-up issue: ${url}\nFor: ${pending}\n`);
+      const resolved = followUp(context, plan, filing);
+      expectSuccess(resolved, "the recovery after the receipt");
+      expect(resolved.stdout).toBe(`resolved: ${url} by receipt ${receipt}\n`);
+      const after = pendingComment(context, plan, pending);
+      expect([after.body, after.lastEditedAt ?? null, after.reactions ?? []]).toEqual([
+        before.body,
+        null,
+        [],
+      ]);
+      expect(issueCount(context)).toBe(3);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reuses the issue that an older helper filed for an older pending comment",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("older helper plan");
+      const pending = filed(context, plan, { phase: "code", lock: false });
+      const url = addIssue(context, {
+        title: `Follow-up review findings (#${plan}, code pass round 5)`,
+        body: FINDINGS,
+      });
+      const result = followUp(context, plan, { pending, phase: "code", blob: "-" });
+      expectSuccess(result, "follow-up of an older pending comment");
+      expect(result.stdout).toBe(`reused: ${url}\n`);
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reuses the issue of an older plan-pass pending comment with its reviewed export blob",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("older plan pass");
+      const blob = exportedBlob(context, plan);
+      const pending = filed(context, plan, { phase: "plan", blob, lock: false });
+      context.updateIssue(plan, (entry) => {
+        entry.body = `${entry.body}\nA later edit.\n`;
+      });
+      const url = addIssue(context, {
+        title: `Follow-up review findings (#${plan}, plan pass round 3)`,
+        body: FINDINGS,
+      });
+      const result = followUp(context, plan, { pending, blob });
+      expectSuccess(result, "follow-up of an older plan pass");
+      expect(result.stdout).toBe(`reused: ${url}\n`);
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "permits a manual filing for an earlier lock only after the confirmation, 10 minutes, and a list with no match",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("held lock plan");
+      const pending = filed(context, plan, { phase: "code" });
+      holdLock(context, plan, pending);
+      const filing = { pending, phase: "code", blob: "-" };
+      refuse(
+        followUp(context, plan, filing),
+        confirmationText(pending, pendingComment(context, plan, pending).createdAt ?? ""),
+      );
+      const confirmed = confirm(context, plan, filing);
+      advance(context, TEN_MINUTES_S - 2);
+      expect(followUp(context, plan, { ...filing, confirmedAt: confirmed }).stderr).toContain(
+        " s from now; no issue created",
+      );
+      advance(context, 2);
+      expectPermit(followUp(context, plan, { ...filing, confirmedAt: confirmed }), plan, pending);
+      expect(reactions(context, plan, pending).map((entry) => entry.id)).toEqual([900]);
+      expect(issueCount(context)).toBe(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "lets one of two competing recoveries create and gives the other only the reuse line",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("competing plan");
+      const filing = { pending: filed(context, plan, { phase: "code" }), phase: "code", blob: "-" };
+      const first = followUp(context, plan, filing);
+      expectSuccess(first, "the recovery that gets the lock");
+      const issue = context.loadState().issues.at(-1);
+      expect(first.stdout).toBe(`${issue?.url}\n`);
+      const second = followUp(context, plan, filing);
+      expectSuccess(second, "the competing recovery");
+      expect(second.stdout).toBe(`reused: ${issue?.url}\n`);
+
+      const held = { ...filing, pending: filed(context, plan, { phase: "code" }) };
+      holdLock(context, plan, held.pending);
+      const waiting = followUp(context, plan, held);
+      expect(waiting.status).toBe(1);
+      expect(waiting.stdout).toBe("");
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reuses a marked issue created in the second of the pending comment",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("same second plan");
+      const pending = filed(context, plan, { phase: "code" });
+      const at = pendingComment(context, plan, pending).createdAt ?? "";
+      const url = addIssue(context, {
+        title: "Same second",
+        body: `${markerLine(plan, pending)}\n`,
+      });
+      context.updateIssue(Number(url.split("/").at(-1)), (entry) => {
+        entry.createdAt = at;
+        entry.updatedAt = at;
+      });
+      const result = followUp(context, plan, { pending, phase: "code", blob: "-" });
+      expectSuccess(result, "follow-up with a same-second issue");
+      expect(result.stdout).toBe(`reused: ${url}\n`);
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a pending comment whose round is not the latest passing review",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("stale round plan");
+      const pending = filed(context, plan, { phase: "code" });
+      comment(context, plan, codeRound(6));
+      refuse(
+        followUp(context, plan, { pending, phase: "code", blob: "-" }),
+        "the latest code review is round 6, not round 5; no issue created",
+      );
+      const other = context.createPlan("failed round plan");
+      comment(context, other, codeRound(5, "fixes-required"));
+      const failed = comment(context, other, codePending());
+      refuse(
+        followUp(context, other, { pending: failed, phase: "code", blob: "-" }),
+        "the code review of round 5 reads fixes-required, not pass; no issue created",
+      );
+      expect(issueCount(context)).toBe(2);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "removes its own lock when the issue list fails after it",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("list failure plan");
+      const filing = { pending: filed(context, plan, { phase: "code" }), phase: "code", blob: "-" };
+      context.updateState((state) => {
+        state.issueListErrorOnce = "HTTP 502: Bad Gateway";
+      });
+      refuse(
+        followUp(context, plan, filing),
+        "cannot list the issues of plan-agent: HTTP 502: Bad Gateway; no issue created",
+      );
+      expect(reactions(context, plan, filing.pending)).toEqual([]);
+      expect(issueCount(context)).toBe(1);
+      expectSuccess(followUp(context, plan, filing), "the next run");
+      expect(issueCount(context)).toBe(2);
     },
     SPAWN_TIMEOUT_MS,
   );

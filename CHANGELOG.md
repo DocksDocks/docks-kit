@@ -12,6 +12,16 @@
 
 ### Fixed
 
+- `docks-kit plan follow-up` now runs again after exit 1 or 3, also in a new session and for a pending response of
+  0.41.0 or earlier, and files at most one issue for one pending response, also when two sessions recover at once. A
+  new pending response holds the line `Filing lock: rocket`, and each run passes `--locked`; older helpers refuse
+  both. The helper rechecks the assignee, the passing review, the pending comment, and any receipt, and creates an
+  issue only when it adds the first `rocket` reaction to such a response. Every other run only reuses the issue with
+  the `Pending response:` line, or, for an older pending response, the issue with its filing title (`reused: <url>`);
+  without one, it permits a manual filing only after a user confirmation, then 10 minutes, then a new list with no
+  match. A receipt gives `resolved: <url> by receipt <id>`. The ultra-yolo runs reference says how to retire the
+  `Verified grant:` line of an ended run as a `Retired grant:` line and start again with a new grant and its plan
+  review (#604).
 - `bun run check:sdk` that SIGINT or SIGTERM stops, also through `bun run --parallel` when a sibling script of
   `bun run check` fails, now ends its running Bun child, removes `cli/sdk-check/check-sdk.lock`, the
   `cli/sdk-check/node_modules` link, and its temporary project, and exits with 130 or 143. A later run that finds the

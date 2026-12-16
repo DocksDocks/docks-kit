@@ -10,6 +10,7 @@ without it names a section of this file.
 - [Delegation line and grant event](#delegation-line-and-grant-event)
 - [Startup](#startup)
 - [Verified-grant check](#verified-grant-check)
+- [Grant record of an ended run](#grant-record-of-an-ended-run)
 - [Inherited grants](#inherited-grants)
 - [Adoption across kinds](#adoption-across-kinds)
 - [Continuation](#continuation)
@@ -97,7 +98,7 @@ request names directly, parents first, run this sequence once:
    SHA-256 of the copied file, stop for the plan before any write. When the
    copy holds a `Verified grant:` line, verified or pending, write nothing on
    the plan, and stop for it with
-   `plan #<n> holds a grant record of another invocation; end that run, remove the record, and start again`.
+   `plan #<n> holds a grant record of another invocation; retire it (Grant record of an ended run) and start again`.
 3. Run the filing check of the contract's Follow-up issues. When it stops, stop
    before any write.
 4. In that copy, write the ultra-yolo line and the Mode line into Goal as yolo
@@ -180,6 +181,20 @@ Startup steps 1 to 9 use the contract's Grant check instead (for a child, of the
 parent comment, step 6), and write nothing between the post and step 9.
 Everywhere else in an ultra-yolo run, this check replaces the contract's Grant
 check.
+
+### Grant record of an ended run
+
+A `Verified grant:` line, verified or pending, grants nothing in another
+session: its binding lived only in its run's session. Retire it only on a user
+message that the run that wrote it ended. Run the filing check before the
+retirement edit; its Filing recovery path needs no grant, and that user message
+is the confirmation of the contract's Follow-up issues item 3 only when it also
+says that no other session works on the plan. When it passes, in a new export
+replace that line with `Retired grant: <the rest of the line>`, and publish it
+with one `edit --file`. Then restart from the run start read: the new grant
+event gets a new binding, and implementation waits for the plan pass of the
+new grant. Without a new grant: post `Delegation revoked` when the user revokes
+the grant, remove the ultra-yolo line, and run `plan-manager`.
 
 ### Inherited grants
 

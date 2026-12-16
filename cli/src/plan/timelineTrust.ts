@@ -72,22 +72,26 @@ export const readTimelineTrust = Effect.fn("plan.readTimelineTrust")(function* (
   repository: { readonly host: string; readonly owner: string; readonly name: string },
   number: number,
   read: string,
+  env?: NodeJS.ProcessEnv,
 ) {
-  const result = yield* ghResult([
-    "api",
-    "graphql",
-    "--paginate",
-    "--hostname",
-    repository.host,
-    "-f",
-    `owner=${repository.owner}`,
-    "-f",
-    `repo=${repository.name}`,
-    "-F",
-    `n=${number}`,
-    "-f",
-    `query=${TIMELINE_TRUST_QUERY}`,
-  ]);
+  const result = yield* ghResult(
+    [
+      "api",
+      "graphql",
+      "--paginate",
+      "--hostname",
+      repository.host,
+      "-f",
+      `owner=${repository.owner}`,
+      "-f",
+      `repo=${repository.name}`,
+      "-F",
+      `n=${number}`,
+      "-f",
+      `query=${TIMELINE_TRUST_QUERY}`,
+    ],
+    env === undefined ? {} : { env },
+  );
   if (result.status !== 0) {
     const trust: TimelineTrust = {
       kind: "untrusted",
