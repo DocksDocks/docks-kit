@@ -12,6 +12,17 @@
 
 ### Fixed
 
+- `docks-kit plan land-check`: gate 2 now lands a passing Full CI run of the latest ready event when the head also
+  holds Full CI check runs of earlier `pull_request` runs of the same workflow, pull request, and head that started
+  before that ready event and completed, as after a new Full CI request on the same head. The latest attempt of such a
+  run must also have been created and started before that ready event. Such a run that is still running goes back to
+  landing; any other check run still refuses. The verified run and each earlier run must list only this pull request,
+  and each response that gate 2 reads must name the ID, SHA, path, login, branch, or pull request that it was read for;
+  each returned check suite must name the requested SHA, and an empty suite list keeps the count rule; the branch rules
+  and the job log hold no such field (#596).
+- `docks-kit plan land-check`: gate 6 applies the table and ID rules of the Disposition gate only to a gated plan, as
+  `plan edit` does, and still checks the blob of the reviewed export of every plan (#609). `plan review-inputs` now
+  counts a closing reference on a Goal line that starts with `Mode:`, as gate 6 already did.
 - `docks-kit plan round-comment` names the local condition that stopped the post, with its recovery, in place of
   `the inputs changed; build the round again`: a checkout with an uncommitted or untracked file, a HEAD that is not
   the reviewed head, with both SHAs, a missing tracking ref of the default branch, an inputs folder that is gone or
