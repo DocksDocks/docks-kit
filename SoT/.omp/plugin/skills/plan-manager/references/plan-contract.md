@@ -237,7 +237,7 @@ Run this review loop for plan review and for code review:
    `Reviewed export: plan-review round <k> blob <oid>` after the blocks and a
    blank line. From round 2, pass the manager response to round k-1 with
    `--response <file>`, unless your trusted response to round k-1 is already
-   its own comment after that round.
+   its own comment after that round. Never store a review in the body.
 3. Run `show <n>`. A plan pass ends the loop only when it completes (Plan pass),
    and a code pass only when it lands (Code pass), the record comment of a
    gated plan included. Otherwise continue with item 4.
@@ -612,7 +612,8 @@ On an adoption or a recovery, run the filing check of Follow-up issues; when it
 stops, stop. When it passes:
 
 - When only the record comment of a gated plan is missing, post it with
-  `record`, with no new response.
+  `record`, with no new response; after a pending filing, only as Follow-up
+  issues item 3 says.
 - When a current `plan=pass` has verified and current evidence but no pass
   response, resume round `<k>`: apply Plan pass to it.
 - A `repair` or `blocked` verdict keeps its route (review loop item 4).
@@ -688,7 +689,8 @@ review comments), then the filing check of Follow-up issues; when it stops,
 stop. When it passes:
 
 - When only the record comment of a gated plan is missing, post it with
-  `record` before the gate, with no new response and no filing.
+  `record` before the gate, with no new response and no filing; after a
+  pending filing, only as Follow-up issues item 3 says.
 - A raw `code=pass` without both lines continues the loop: apply Code pass to
   that round only when the landing currency check passes and that round
   reviewed the current head on the current base tip.
@@ -707,12 +709,11 @@ fresh round keeps the next round number.
 
 Only a pass under Code pass item 4 files a follow-up issue, listing its open
 findings; any other pass files nothing and holds no `Follow-up issue:` line.
-Decide only from trusted comments (Comment check), the review blocks, and the
-plan timeline. Never search issues, read another issue's body, or edit, close,
-or retitle an issue; only `follow-up` reads issues (Filing recovery).
+Never search issues, read another issue's body, or edit, close, or retitle an
+issue; only `follow-up` reads issues (Filing recovery).
 
 The session that posted the passing review block files right after Code pass
-decides; a later session that owns the plan finishes through Filing recovery.
+decides; a later session that owns the plan uses Filing recovery.
 
 1. Run the comment check. Post the pass response: exactly
    `#### Manager response to round <k>`, a blank line,
@@ -726,17 +727,18 @@ decides; a later session that owns the plan finishes through Filing recovery.
    `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title 'Follow-up review findings (#<n>, code pass round <k>)' --body-file <file> --reviewed-blob - --locked`,
    with the repository that Plan target verified, on the host of its issue
    URL, and `<k>` the round of the pass. Exit 0 prints a URL that this run
-   created, `reused: <url>`, or `resolved: <url> by receipt <id>`. Exit 1: fix
-   the named cause and run it again. Exit 3: run it again once. Follow any
-   other refusal as Filing recovery says.
+   created, `reused: <url>`, or `resolved: <url> by receipt <id>`. Exit 3: run
+   it again once. On a confirmation, waiting, or permit text, follow Filing
+   recovery; on any other exit 1, fix the named cause and run it again. Keep
+   `--pending <c>` on each run.
 3. Only the run that created the issue posts the receipt, then, for a gated
-   plan, the record. After `reused:`, post them only in the session whose run
-   got the lock, or when the user confirms in session that every earlier
-   session stopped and that no other session works on it; else stop. After
-   `resolved:`, post only a missing gated record, by the same rule. Post the
-   receipt in the next tool call after the comment check:
-   `Follow-up issue: <url>`, then `For: <c>`; for a gated plan, then the
-   record comment (Disposition gate).
+   plan, the record; so does, on `reused:`, the same session's one rerun after
+   exit 3 for that `<c>`. After any other `reused:` or `resolved:`, and for any
+   missing record after a pending filing, post only what is missing, and only
+   when the user confirms in session that every earlier session stopped and that
+   no other session works on it; else stop. Post the receipt in the next tool
+   call after the comment check: `Follow-up issue: <url>`, then `For: <c>`; for
+   a gated plan, then the record comment (Disposition gate).
 
 A filing is resolved when its trusted pending response `<c>` has a later
 trusted receipt with the second line `For: <c>` (decimal strings), or a pass
@@ -787,30 +789,28 @@ with no post, edit, or issue, and report the plan, when:
 Filing recovery: run every condition above first. For one well-formed pending
 response without a receipt, its pending condition and, when it applies, its
 `Landing: Code pass item 4` condition count as one recoverable condition; any
-other failure stops as before. When only those fail and the acting login is the
-sole assignee, recover each such response, oldest first, with no grant: write
-`<file>` from its ratings and run `follow-up` with its `--phase`, `--round`, and
-`--locked`, and either the code title with `--reviewed-blob -` or
-`Follow-up review findings (#<n>, plan pass round <k>)` with the blob of that
-plan round's `Reviewed export:` line; complete as item 3 says and run the filing
-check again. `follow-up` creates at most one issue for one pending response: it
-creates an issue only after a 201, the first `rocket` reaction of the acting
-login on a response with the `Filing lock: rocket` line, which old helpers
-refuse like `--locked`; only that 201 proves that no create request was sent.
-Otherwise it reuses the one issue with the marker line
+other failure stops. When only those fail, recover each such response, oldest
+first, with no grant: write `<file>` from its ratings and run `follow-up` with
+its `--phase`, `--round`, and `--locked`, and either the code title with
+`--reviewed-blob -` or `Follow-up review findings (#<n>, plan pass round <k>)`
+with the blob of that plan round's `Reviewed export:` line; complete as item 3
+says and run the filing check again. `follow-up` creates at most one issue for
+one pending response: it creates an issue only after a 201, the first `rocket`
+reaction of the acting login on a response with the `Filing lock: rocket` line,
+which old helpers refuse like `--locked`. Otherwise it reuses the one issue with
+the marker line
 `Pending response: https://<host>/<owner>/<repo>/issues/<n>#issuecomment-<c>`
 (without the lock line, also the filing title), or refuses. On its confirmation
 text, confirm in session that the earlier session stopped and that no other
-session works on the plan, by asking the user, or stop and report the missing
-evidence; then run it with `--confirmed-at now`, then with `--confirmed-at <t>`
-after the time that it names. Its permit line comes at least 10 minutes after
-both that confirmation and the attempt, right after an issue list with no match;
-only then the user files the issue by hand as the acting login with the marker
-line, and the session runs `follow-up` again; stop when the user cannot file as
-that login. A permit line holds only for that run. GitHub documents no deadline
-for listing an issue, so a small duplicate risk stays.
+session works on the plan, by asking the user; else stop and report; then run it
+with `--confirmed-at now`, then with `--confirmed-at <t>` after the time that it
+names. Its permit line comes at least 10 minutes after both that confirmation
+and the attempt, right after an issue list with no match; only then the user, as
+the acting login, files the issue by hand with the marker line, and the session
+runs `follow-up` again; else stop. A permit line holds only for that run. GitHub
+documents no deadline for listing an issue, so a small duplicate risk stays.
 
-On a resolved filing, report its URL and create nothing. Report a stop only in
+On a resolved filing, report its URL. Report a stop only in
 the in-session final report.
 
 ## Helper commands and output

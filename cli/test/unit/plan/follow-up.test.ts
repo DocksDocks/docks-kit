@@ -89,6 +89,7 @@ interface Filing {
   readonly repo?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly omitBlob?: boolean;
+  readonly omitLocked?: boolean;
   readonly confirmedAt?: string;
 }
 
@@ -116,7 +117,7 @@ function followUp(context: PlanCliContext, number: number, filing: Filing): Plan
     "--body-file",
     file,
     ...(filing.omitBlob === true ? [] : ["--reviewed-blob", blob]),
-    "--locked",
+    ...(filing.omitLocked === true ? [] : ["--locked"]),
     ...(filing.confirmedAt === undefined ? [] : ["--confirmed-at", filing.confirmedAt]),
   );
 }
@@ -201,11 +202,15 @@ function setClock(context: PlanCliContext, time: number): void {
 const confirmationText = (pending: string, since: string): string =>
   `comment ${pending}: no issue that plan-agent created since ${since} holds its marker; ask the user to confirm that the earlier session stopped and that no other session works on the plan, then run follow-up with --confirmed-at now; no issue created`;
 
-function confirm(context: PlanCliContext, number: number, filing: Filing): string {
+function confirm(
+  context: PlanCliContext,
+  number: number,
+  filing: Filing,
+): { readonly confirmed: string; readonly deadline: string } {
   const recorded = followUp(context, number, { ...filing, confirmedAt: "now" });
   expect(recorded.status).toBe(1);
   const time =
-    /^confirmation time (\S+); run follow-up again with --confirmed-at \1 after \S+; no issue created\n$/.exec(
+    /^confirmation time (\S+); run follow-up again with --confirmed-at \1 after (\S+); no issue created\n$/.exec(
       recorded.stderr,
     );
   expect(time, recorded.stderr).not.toBeNull();
@@ -219,8 +224,11 @@ function confirm(context: PlanCliContext, number: number, filing: Filing): strin
     early.stderr,
   ).toBe(true);
   expect(early.stderr.endsWith(" s from now; no issue created\n"), early.stderr).toBe(true);
-  return confirmed;
+  return { confirmed, deadline: time?.[2] ?? "" };
 }
+
+const stubClock = (context: PlanCliContext): number =>
+  STUB_EPOCH + (context.loadState().clock ?? 0) * 1000;
 
 function expectPermit(result: PlanResult, number: number, pending: string): void {
   expect(result.status, result.stderr).toBe(1);
@@ -668,6 +676,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         followUp(context, plan, { pending, blob }),
         `plan #${plan} body is blob ${current}, not the reviewed export ${blob}; no issue created`,
       );
+      expect(reactions(context, plan, pending)).toEqual([]);
       const codeResponse = comment(context, plan, codePending());
       context.updateIssue(plan, (entry) => {
         entry.body = body().replace(/^<!-- plan-contract: v5 -->\n/, "");
@@ -835,9 +844,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       const plan = context.createPlan("argument plan");
       const pending = filed(context, plan, { phase: "code" });
       const filing = { pending, phase: "code", blob: "-" };
-      refuse(followUp(context, plan, { ...filing, omitBlob: true }), REQUIRED);
-      expect(issueCount(context)).toBe(1);
-      expect(reactions(context, plan, pending)).toEqual([]);
+      for (const omitted of [{ omitBlob: true }, { omitLocked: true }]) {
+        refuse(followUp(context, plan, { ...filing, ...omitted }), REQUIRED);
+        expect(issueCount(context)).toBe(1);
+        expect(reactions(context, plan, pending)).toEqual([]);
+      }
       const result = followUp(context, plan, filing);
       expectSuccess(result, "the corrected follow-up");
       const created = context.loadState().issues.at(-1);
@@ -934,7 +945,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       addIssue(context, { title: "Another plan", body: "Unrelated.\n" });
       refuse(followUp(context, plan, filing), confirmationText(pending, before.createdAt ?? ""));
       expect(reactions(context, plan, pending)).toEqual([]);
-      const confirmed = confirm(context, plan, filing);
+      const { confirmed } = confirm(context, plan, filing);
       advance(context, TEN_MINUTES_S);
       expectPermit(followUp(context, plan, { ...filing, confirmedAt: confirmed }), plan, pending);
       expect(issueCount(context)).toBe(2);
@@ -995,6 +1006,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         title: `Follow-up review findings (#${plan}, plan pass round 3)`,
         body: FINDINGS,
       });
+      const other = "f".repeat(40);
+      refuse(
+        followUp(context, plan, { pending, blob: other }),
+        `plan review round 3 reviewed round 3 blob ${blob}, not round 3 blob ${other}; no issue created`,
+      );
+      expect(reactions(context, plan, pending)).toEqual([]);
+      expect(issueCount(context)).toBe(2);
       const result = followUp(context, plan, { pending, blob });
       expectSuccess(result, "follow-up of an older plan pass");
       expect(result.stdout).toBe(`reused: ${url}\n`);
@@ -1026,9 +1044,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         const filing = { pending, phase: "code", blob: "-" };
         refuse(followUp(context, plan, filing), confirmationText(pending, since));
         advance(context, row.confirmAfterS);
-        const confirmed = confirm(context, plan, filing);
-        const until =
-          Math.max(Date.parse(confirmed), pendingAt + row.lockS * 1000) + TEN_MINUTES_S * 1000;
+        const confirmedAt = stubClock(context);
+        const { confirmed, deadline } = confirm(context, plan, filing);
+        const until = Math.max(confirmedAt, pendingAt + row.lockS * 1000) + TEN_MINUTES_S * 1000;
+        expect([confirmed, deadline], row.label).toEqual([
+          secondsIso(confirmedAt),
+          secondsIso(until),
+        ]);
         setClock(context, until - 1000);
         refuse(
           followUp(context, plan, { ...filing, confirmedAt: confirmed }),
@@ -1050,6 +1072,59 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         expect(reactions(context, plan, pending).map((entry) => entry.id)).toEqual([900]);
         expect(issueCount(context), row.label).toBe(row.late ? 2 : 1);
       }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    { label: "a resolved filing", held: false },
+    { label: "an earlier lock", held: true },
+  ])(
+    "resolves or waits on an earlier plan filing after a body edit: $label",
+    ({ held }) => {
+      const context = planCliContext();
+      const plan = context.createPlan("edited filing plan");
+      const blob = exportedBlob(context, plan);
+      const pending = filed(context, plan, { phase: "plan", blob });
+      const receipt = held
+        ? undefined
+        : comment(context, plan, `Follow-up issue: ${ISSUE_77}\nFor: ${pending}\n`);
+      if (held) holdLock(context, plan, pending);
+      context.updateIssue(plan, (entry) => {
+        entry.body = `${entry.body}\nOne more line.\n`;
+      });
+      const result = followUp(context, plan, { pending, blob });
+      if (receipt === undefined)
+        refuse(
+          result,
+          confirmationText(pending, pendingComment(context, plan, pending).createdAt ?? ""),
+        );
+      else {
+        expectSuccess(result, "follow-up of a resolved filing after a body edit");
+        expect(result.stdout).toBe(`resolved: ${ISSUE_77} by receipt ${receipt}\n`);
+      }
+      expect(reactions(context, plan, pending).map((entry) => entry.id)).toEqual(held ? [900] : []);
+      expect(issueCount(context)).toBe(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a pending comment with no valid creation time before its lock",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("timeless plan");
+      const pending = filed(context, plan, { phase: "code" });
+      context.updateIssue(plan, (entry) => {
+        const target = entry.comments?.find((candidate) => String(candidate.id) === pending);
+        if (target !== undefined) target.createdAt = "2026-08-20T20:00:99Z";
+      });
+      refuse(
+        followUp(context, plan, { pending, phase: "code", blob: "-" }),
+        `comment ${pending} has no valid creation time (2026-08-20T20:00:99Z); no issue created`,
+      );
+      expect(reactions(context, plan, pending)).toEqual([]);
+      expect(issueCount(context)).toBe(1);
     },
     SPAWN_TIMEOUT_MS,
   );

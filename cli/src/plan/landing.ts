@@ -43,7 +43,7 @@ import {
   writeLandingFile,
 } from "./landingRecord";
 import { landingDirectory } from "./repository";
-import { isPendingFilingLine, pendingReceipts, type ReceiptCandidate } from "./reviews";
+import { isPendingFilingLine, receiptsByPending, type ReceiptCandidate } from "./reviews";
 import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
 import { readTimelineTrust } from "./timelineTrust";
 import { at, attempt, field, list, type PlanFailure, sameName, text } from "./types";
@@ -935,10 +935,11 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
   if (trust.kind === "untrusted") return yield* stop(trust.message);
   const { trusted } = trust;
 
+  const receipts = receiptsByPending(trusted);
   for (const comment of trusted) {
     const id = comment.fullDatabaseId;
     if (!comment.body.split(/\r\n|\r|\n/).some(isPendingFilingLine)) continue;
-    const receipt = yield* attempt(() => boundReceipt(pendingReceipts(trusted, id), id));
+    const receipt = yield* attempt(() => boundReceipt(receipts(id), id));
     if (receipt === undefined) return yield* stop(`the pending response ${id} has no receipt`);
   }
 });

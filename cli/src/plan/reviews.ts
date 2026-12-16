@@ -558,14 +558,30 @@ const receiptBoundId = (line: string): string | undefined => /^For: (.+)$/.exec(
 const receiptCandidates = (comments: ReadonlyArray<IssueComment>): Array<ReceiptCandidate> =>
   comments.flatMap((comment) => receiptCandidate(comment) ?? []);
 
-export function pendingReceipts(
+export function receiptsByPending(
   trusted: ReadonlyArray<IssueComment>,
-  pending: string,
-): Array<ReceiptCandidate> {
-  const at = trusted.findIndex((comment) => comment.fullDatabaseId === pending);
-  return receiptCandidates(trusted.slice(at + 1)).filter((receipt) =>
-    receipt.lines.some((line) => receiptBoundId(line) === pending),
-  );
+): (pending: string) => Array<ReceiptCandidate> {
+  const positions = new Map<string, number>();
+  const bound = new Map<
+    string,
+    Array<{ readonly at: number; readonly receipt: ReceiptCandidate }>
+  >();
+  trusted.forEach((comment, at) => {
+    if (!positions.has(comment.fullDatabaseId)) positions.set(comment.fullDatabaseId, at);
+    const receipt = receiptCandidate(comment);
+    if (receipt === undefined) return;
+    for (const id of new Set(receipt.lines.flatMap((line) => receiptBoundId(line) ?? []))) {
+      const entries = bound.get(id) ?? [];
+      entries.push({ at, receipt });
+      bound.set(id, entries);
+    }
+  });
+  return (pending) => {
+    const from = positions.get(pending) ?? -1;
+    return (bound.get(pending) ?? [])
+      .filter((entry) => entry.at > from)
+      .map((entry) => entry.receipt);
+  };
 }
 
 export function filingReceipts(

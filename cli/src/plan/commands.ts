@@ -111,8 +111,8 @@ import {
   isIssueUrl,
   landingRecord,
   parentRecord,
-  pendingReceipts,
   pendingResponseMismatch,
+  receiptsByPending,
   PLAN_PASS_FIELD,
   recorded,
   reviewVerdicts,
@@ -1202,18 +1202,12 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
       `comment ${pending} does not follow the ${phase} review of round ${round}; no issue created`,
     );
   const locked = holdsFilingLock(comment.body);
-  if (phase === "plan") {
+  if (phase === "plan")
     yield* asFilingRefusal(() =>
       planRoundReceipt(deciding.review.body, Number(round), reviewedBlob),
     );
-    const current = locked ? yield* bodyBlobId(read.body) : reviewedBlob;
-    if (current !== reviewedBlob)
-      return yield* refuse(
-        `plan #${number} body is blob ${current}, not the reviewed export ${reviewedBlob}; no issue created`,
-      );
-  }
   const windowReceipts = filingReceipts(deciding, response, undefined);
-  const laterReceipts = pendingReceipts(trust.trusted, pending).filter(
+  const laterReceipts = receiptsByPending(trust.trusted)(pending).filter(
     (later) =>
       !windowReceipts.some(
         (candidate) => candidate.comment.fullDatabaseId === later.comment.fullDatabaseId,
@@ -1231,11 +1225,16 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   const issuesUrl = trust.url.slice(0, trust.url.lastIndexOf("/") + 1);
   const filingTitle = `Follow-up review findings (#${number}, ${phase} pass round ${round})`;
   const pendingAt = Date.parse(response.createdAt);
+  if (!isCalendarTime(response.createdAt))
+    return yield* refuse(
+      `comment ${pending} has no valid creation time (${response.createdAt}); no issue created`,
+    );
   const since = response.createdAt;
+  const listedSince = secondsIso(pendingAt - 1000);
   const matching = Effect.fn("plan.follow-up.matching")(function* (
     release: Effect.Effect<string | undefined, never, PlanProcess>,
   ) {
-    const issues = yield* ownerIssuesSince(pinned, login, secondsIso(pendingAt - 1000)).pipe(
+    const issues = yield* ownerIssuesSince(pinned, login, listedSince).pipe(
       Effect.catch((error) =>
         Effect.flatMap(release, (kept) =>
           Effect.fail(kept === undefined ? error : refuse(`${kept}; ${error.message}`)),
@@ -1263,12 +1262,19 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   });
 
   const body = locked ? yield* (yield* PlanFiles).readFile(bodyFile) : "";
+  const current = phase === "plan" && locked ? yield* bodyBlobId(read.body) : reviewedBlob;
   const lock = locked ? yield* lockFiling(pinned, pending) : undefined;
   const found = yield* matching(
     lock?.acquiredNow === true ? unlockFiling(pinned, pending, lock) : Effect.undefined,
   );
   if (found !== undefined) return yield* printLine(`reused: ${found.url}`);
   if (lock?.acquiredNow === true) {
+    if (current !== reviewedBlob) {
+      const kept = yield* unlockFiling(pinned, pending, lock);
+      return yield* refuse(
+        `plan #${number} body is blob ${current}, not the reviewed export ${reviewedBlob}${kept === undefined ? "" : `; ${kept}`}; no issue created`,
+      );
+    }
     const content = `${body}${body.endsWith("\n") ? "" : "\n"}\n${marker}\n`;
     const argv = ["issue", "create", "--title", title, "--body-file", "-", "--repo", repo];
     return yield* printLine(yield* createFollowUp(argv, pinned.env, content));
