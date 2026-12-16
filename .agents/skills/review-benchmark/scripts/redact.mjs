@@ -169,9 +169,11 @@ const moveText = (text, roots) =>
 const moveString = (text, roots, pathSource) =>
   pathSource && isCompletePath(text) ? moveCompletePath(text, roots) : moveText(text, roots);
 
-// The list `value` with each string, also in a nested list, mapped by `string`; other items stay.
-const mapList = (value, string) =>
-  value.map((item) => (typeof item === 'string' ? string(item) : Array.isArray(item) ? mapList(item, string) : item));
+// List `value`: each string, also nested, mapped by `string`; `other` maps the rest.
+const mapList = (value, string, other) =>
+  value.map((item) =>
+    typeof item === 'string' ? string(item) : Array.isArray(item) ? mapList(item, string, other) : other(item),
+  );
 
 // The complete path `found` in backticks and moved, when it names a root of `roots`; else undefined. score.mjs ends a
 // quoted path at a carriage return, so such a path stops the redaction.
@@ -230,9 +232,10 @@ const urlsOf = (text) => (text.match(/https?:\/\/[^\s<>()[\]{}"'`]+/g) ?? []).jo
 function redactValue(value, key, roots, context, listItem = false) {
   if (key === TIER_KEY) return structuredClone(value);
   if (Array.isArray(value)) {
-    if (KEPT_STRING_LISTS.has(key)) return mapList(value, (item) => moveString(item, roots, true));
-    if (PATH_TEXT_KEYS.has(key)) return mapList(value, (item) => pathTextItem(item, roots));
-    return value.map((item) => redactValue(item, key, roots, context, true));
+    const redactItem = (item) => redactValue(item, key, roots, context, true);
+    if (KEPT_STRING_LISTS.has(key)) return mapList(value, (item) => moveString(item, roots, true), redactItem);
+    if (PATH_TEXT_KEYS.has(key)) return mapList(value, (item) => pathTextItem(item, roots), redactItem);
+    return value.map(redactItem);
   }
   if (value !== null && typeof value === 'object') return redactObject(value, roots, context);
   if (typeof value !== 'string') return value;
