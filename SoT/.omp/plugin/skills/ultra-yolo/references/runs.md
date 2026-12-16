@@ -290,21 +290,37 @@ sends no merge. The gates:
      no required workflow and no classic branch protection check.
    - The test merge commit has no check suite and no commit status. The head
      has fewer than 1000 check suites and no commit status of the check.
-   - `--run` is a `pull_request` run of this pull request, with latest attempt
-     `<k>` (`--attempt`). The check runs of the required check on the head are
-     jobs of that run, at most one per attempt. The one of attempt `<k>` is a
-     successful GitHub Actions job, and every job of attempt `<k>` is `success`.
-   - Each earlier attempt has a complete job list. Each of its jobs that is not
-     `success` has the `no-runner` record of the ci-speed reference
+   - Each run, attempt, job, check run, status, commit, workflow, contents,
+     permission, branch, pull request, and ready-event response names the ID,
+     SHA, path, login, branch, or pull request that `land-check` read it for.
+     Each check suite that a suite read returns names the requested SHA; an
+     empty suite list names none, and its count alone decides. The branch rules
+     and the job log hold no such field.
+   - `--run` is a `pull_request` run of this pull request alone: its one
+     `pull_requests` entry names the pull request, the reviewed head, and the
+     repository as its base. Its latest attempt is `<k>` (`--attempt`). Each
+     check run of the required check on the head is a job of that run, at most
+     one per attempt, or a job of an earlier run of this pull request. The one
+     of attempt `<k>` is a successful GitHub Actions job, and every job of
+     attempt `<k>` is `success`.
+   - An earlier run is a completed `pull_request` run of the same workflow path
+     and ID, of this pull request alone, on the reviewed head, that holds the
+     check run in its check suite. The run was created before the latest ready
+     event, and it created and started its latest attempt before the latest
+     ready event. Its result does not count: required status checks evaluate
+     only the latest check suite of each workflow. An earlier run that has not
+     completed goes back to landing.
+   - Each earlier attempt of `--run` has a complete job list. Each of its jobs
+     that is not `success` has the `no-runner` record of the ci-speed reference
      `github-actions.md` (`runner_id` 0, `runner_name` "", `runner_group_id`
      0, `runner_group_name` "", `steps` `[]`; missing or null counts as none),
      or is the required-check job of an attempt where such a job failed. The
      `Record the candidate` job never failed.
    - The actor of the latest ready event created the run no earlier than that
      event, has push access, and is the actor and triggering actor of every
-     attempt. Pass an `--attempt` above 1 only when the landing rules of the
-     repository allow a re-run of failed jobs (the contract's Checks and merge);
-     otherwise ask the merge question.
+     attempt of `--run`. Pass an `--attempt` above 1 only when the landing
+     rules of the repository allow a re-run of failed jobs (the contract's
+     Checks and merge); otherwise ask the merge question.
    - `--workflow` is the full workflow of the repository instructions, by path
      and ID. At the test merge commit, it runs only on `pull_request` type
      `ready_for_review`, and its one `Record the candidate` step of the
@@ -394,7 +410,8 @@ the action that `land-check` prints:
 | `merge on neither path` | Gate 6 | Act as the contract's Follow-up issues and Disposition gate say |
 | `stop: ended grant` | Gate 8 | Stop as the contract's Ended grant says |
 | `block the plan` | Gate 1 Branch check | Block as the contract's Linked branch says |
-| `back to landing` | Gates 1, 2, and 7: head, base, or default not the reviewed one, a draft, a check of attempt `<k>` not done, other test merge parents, or `BEHIND` or `DIRTY` | Update, review again, and request checks |
+| `back to landing` | Gate 2: an earlier run that has not completed (`... of an earlier run of pull request <pr>: run <run> reads <status>, not completed`) | Wait until that run completes. Then run the landing checks again while the reviewed head and base still match. Request no new checks |
+| `back to landing` | Any other cause in gates 1, 2, and 7: head, base, or default not the reviewed one, a draft, a check of attempt `<k>` not done, other test merge parents, or `BEHIND` or `DIRTY` | Update, review again, and request checks |
 | `ask the merge question` | Any other result, also a default branch name outside `[A-Za-z0-9._/-]`, more than one linked branch, a refusal, a record write failure, and a 405 of the merge write | Ask it after the ordinary landing gates pass again |
 
 The fallback merge question is an ordinary question. After a fresh `Merge now`

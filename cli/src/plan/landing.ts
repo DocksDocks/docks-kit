@@ -16,9 +16,9 @@ import {
 } from "./args";
 import { argumentBytes } from "./bytes";
 import {
+  bodyClosures,
   checkPlanReceipt,
   checkReceipt,
-  goalClosures,
   readBoundedFile,
   replayDispositions,
   reviewedExport,
@@ -117,7 +117,7 @@ const LOG_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z /;
 const ISSUE_LINKS_QUERY =
   "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){linkedBranches(first:100){totalCount nodes{ref{name repository{nameWithOwner}}}} closedByPullRequestsReferences(first:100,includeClosedPrs:true){totalCount nodes{number state repository{nameWithOwner}}}}}}";
 const READY_QUERY =
-  "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){timelineItems(itemTypes:[READY_FOR_REVIEW_EVENT],last:1){nodes{... on ReadyForReviewEvent{createdAt actor{login}}}}}}}";
+  "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number timelineItems(itemTypes:[READY_FOR_REVIEW_EVENT],last:1){nodes{... on ReadyForReviewEvent{createdAt actor{login}}}}}}}";
 const LINKED_ISSUES_QUERY =
   "query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){isMergeQueueEnabled closingIssuesReferences(first:100){totalCount nodes{number repository{nameWithOwner}}}}}}";
 
@@ -485,19 +485,73 @@ const sameJson = (left: unknown, right: unknown): boolean =>
 
 const JOB_URL = /^https:\/\/([^/]+)\/([^/]+)\/([^/]+)\/actions\/runs\/([0-9]+)\/job\/([0-9]+)$/;
 
-function linksJob(value: unknown, target: Target, run: string, job: string): boolean {
+function linkedJob(
+  value: unknown,
+  target: Target,
+): { readonly run: string; readonly job: string } | undefined {
   const match = typeof value === "string" ? JOB_URL.exec(value) : null;
-  return (
-    match !== null &&
-    sameName(`${match[1]}/${match[2]}/${match[3]}`, `${target.host}/${target.nameWithOwner}`) &&
-    match[4] === run &&
-    match[5] === job
-  );
+  return match !== null &&
+    sameName(`${match[1]}/${match[2]}/${match[3]}`, `${target.host}/${target.nameWithOwner}`)
+    ? { run: match[4], job: match[5] }
+    : undefined;
 }
 
 function timeOf(value: unknown): number | undefined {
   const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
   return Number.isFinite(time) ? time : undefined;
+}
+
+const idOf = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+
+const displayed = (value: unknown, expected: unknown): string =>
+  typeof value === typeof expected && (typeof value === "string" || typeof value === "number")
+    ? String(value)
+    : (JSON.stringify(value) ?? String(value));
+
+type Echo = readonly [path: string, expected: string | number];
+
+function echoing<A>(
+  response: A,
+  label: string,
+  echoes: ReadonlyArray<Echo>,
+): Effect.Effect<A, GateStop> {
+  for (const [fieldPath, expected] of echoes) {
+    const value = at(response, ...fieldPath.split("."));
+    if (typeof expected === "number" ? idOf(value) !== expected : value !== expected)
+      return Effect.fail(
+        stop(
+          `the response of ${label} names ${fieldPath} ${displayed(value, expected)}, not ${expected}`,
+        ),
+      );
+  }
+  return Effect.succeed(response);
+}
+
+const echoingEach = (entries: ReadonlyArray<unknown>, label: string, echoes: ReadonlyArray<Echo>) =>
+  Effect.forEach(entries, (entry) => echoing(entry, label, echoes), { discard: true });
+
+const keyedRead = (target: Target, route: string, echoes: ReadonlyArray<Echo>) =>
+  Effect.flatMap(restRead(target, route), (response) => echoing(response, route, echoes));
+
+function pullRequestMismatch(
+  run: unknown,
+  pr: number,
+  head: string,
+  repository: number,
+): string | undefined {
+  const entries = list(at(run, "pull_requests"));
+  if (entries.length !== 1)
+    return `lists ${entries.length} pull requests, not only pull request ${pr}`;
+  const [entry] = entries;
+  const number = at(entry, "number");
+  if (idOf(number) !== pr) return `lists pull request ${displayed(number, pr)}, not ${pr}`;
+  const sha = at(entry, "head", "sha");
+  if (sha !== head) return `lists pull request ${pr} at head ${displayed(sha, head)}, not ${head}`;
+  const base = at(entry, "base", "repo", "id");
+  return idOf(base) === repository
+    ? undefined
+    : `lists pull request ${pr} of base repository ${displayed(base, repository)}, not ${repository}`;
 }
 
 const gotNoRunner = (job: unknown): boolean =>
@@ -513,13 +567,132 @@ const attemptJobs = Effect.fn("plan.landing.attemptJobs")(function* (
   run: string,
   attemptNumber: number,
 ) {
-  const pages = list(
-    yield* restPages(target, `actions/runs/${run}/attempts/${attemptNumber}/jobs`),
-  );
+  const route = `actions/runs/${run}/attempts/${attemptNumber}/jobs`;
+  const pages = list(yield* restPages(target, route));
   const jobs = pages.flatMap((page) => list(at(page, "jobs")));
+  yield* echoingEach(jobs, route, [
+    ["run_id", Number(run)],
+    ["run_attempt", attemptNumber],
+  ]);
   if (at(pages[0], "total_count") !== jobs.length)
     return yield* stop(`the jobs of attempt ${attemptNumber} of run ${run} are incomplete`);
   return jobs;
+});
+
+const fromRequiredApp = (entry: unknown, required: RequiredCheck): boolean =>
+  idOf(at(entry, "app", "id")) !== undefined &&
+  at(entry, "app", "id") === required.app &&
+  at(entry, "app", "slug") === "github-actions";
+
+function completionFact(
+  status: unknown,
+): readonly [fact: string, action: Action | undefined] | undefined {
+  if (status === "completed") return undefined;
+  return [
+    `reads ${displayed(status, "completed")}, not completed`,
+    typeof status === "string" && PENDING_RUN.includes(status) ? BACK : undefined,
+  ];
+}
+
+interface EarlierRunCheck {
+  readonly checkRun: unknown;
+  readonly id: number;
+  readonly run: string;
+  readonly job: string;
+}
+
+const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
+  checks: ReadonlyArray<EarlierRunCheck>,
+  gate: {
+    readonly options: LandCheckArguments;
+    readonly target: Target;
+    readonly required: RequiredCheck;
+    readonly workflowId: number;
+    readonly repository: number;
+    readonly readyTime: number;
+  },
+) {
+  const { options, target, required, workflowId, repository, readyTime } = gate;
+  const pr = Number(options.pr);
+  const runs = new Map<string, { readonly suite: number; readonly latest: number }>();
+  for (const { checkRun, id, run: runId, job: jobId } of checks) {
+    const checkId = String(id);
+    const notEarlier = (fact: string, action?: Action) =>
+      stop(
+        `check run ${checkId} is no ${required.context} job of an earlier run of pull request ${options.pr}: run ${runId} ${fact}`,
+        action,
+      );
+    if (jobId !== checkId) return yield* notEarlier(`is linked with job ${jobId}`);
+
+    let verified = runs.get(runId);
+    if (verified === undefined) {
+      const run = yield* keyedRead(target, `actions/runs/${runId}`, [["id", Number(runId)]]);
+      if (at(run, "event") !== "pull_request")
+        return yield* notEarlier(
+          `has event ${displayed(at(run, "event"), "pull_request")}, not pull_request`,
+        );
+      if (at(run, "path") !== options.workflow)
+        return yield* notEarlier(
+          `has path ${displayed(at(run, "path"), options.workflow)}, not ${options.workflow}`,
+        );
+      if (idOf(at(run, "workflow_id")) === undefined)
+        return yield* notEarlier("has no valid workflow_id");
+      if (at(run, "workflow_id") !== workflowId)
+        return yield* notEarlier(
+          `has workflow_id ${displayed(at(run, "workflow_id"), workflowId)}, not ${workflowId}`,
+        );
+      if (idOf(at(run, "repository", "id")) !== repository)
+        return yield* notEarlier(
+          `has repository ${displayed(at(run, "repository", "id"), repository)}, not ${repository}`,
+        );
+      const origin = pullRequestMismatch(run, pr, options.head, repository);
+      if (origin !== undefined) return yield* notEarlier(origin);
+      if (at(run, "head_sha") !== options.head)
+        return yield* notEarlier(
+          `has head ${displayed(at(run, "head_sha"), options.head)}, not ${options.head}`,
+        );
+      const suite = idOf(at(run, "check_suite_id"));
+      if (suite === undefined) return yield* notEarlier("has no valid check_suite_id");
+      const created = timeOf(at(run, "created_at"));
+      if (created === undefined || created >= readyTime)
+        return yield* notEarlier("was not created before the latest ready event");
+      const incomplete = completionFact(at(run, "status"));
+      if (incomplete !== undefined) return yield* notEarlier(...incomplete);
+      const latest = idOf(at(run, "run_attempt"));
+      if (latest === undefined) return yield* notEarlier("has no valid run_attempt");
+      const latestAttempt = yield* keyedRead(target, `actions/runs/${runId}/attempts/${latest}`, [
+        ["id", Number(runId)],
+        ["run_attempt", latest],
+      ]);
+      const attemptCreated = timeOf(at(latestAttempt, "created_at"));
+      const attemptStarted = timeOf(at(latestAttempt, "run_started_at"));
+      if (attemptCreated === undefined || attemptStarted === undefined)
+        return yield* notEarlier(`has no readable times for attempt ${latest}`);
+      if (attemptCreated >= readyTime || attemptStarted >= readyTime)
+        return yield* notEarlier(
+          `did not create and start attempt ${latest} before the latest ready event`,
+        );
+      verified = { suite, latest };
+      runs.set(runId, verified);
+    }
+
+    if (at(checkRun, "check_suite", "id") !== verified.suite)
+      return yield* notEarlier(
+        `has check suite ${verified.suite}, not ${displayed(at(checkRun, "check_suite", "id"), verified.suite)}`,
+      );
+    const job = yield* keyedRead(target, `actions/jobs/${checkId}`, [["id", id]]);
+    const jobAttempt = idOf(at(job, "run_attempt"));
+    if (
+      idOf(at(job, "run_id")) !== Number(runId) ||
+      jobAttempt === undefined ||
+      jobAttempt > verified.latest ||
+      at(job, "name") !== required.context ||
+      at(job, "head_sha") !== options.head
+    )
+      return yield* notEarlier(`has no ${required.context} job ${checkId}`);
+    if (!fromRequiredApp(checkRun, required))
+      return yield* stop(`check run ${checkId} comes from another app than the required one`);
+  }
 });
 
 const checksGate = Effect.fn("plan.landing.checksGate")(function* (
@@ -530,7 +703,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
 ) {
   const required = yield* requiredCheck(target, defaultBranch);
   const classic = at(
-    yield* restRead(target, `branches/${defaultBranch}`),
+    yield* keyedRead(target, `branches/${defaultBranch}`, [["name", defaultBranch]]),
     "protection",
     "required_status_checks",
   );
@@ -541,24 +714,30 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   )
     return yield* stop(`classic protection of ${defaultBranch} requires checks`);
 
-  const pull = yield* jsonRead(
-    [
-      "pr",
-      "view",
-      url,
-      "--json",
-      "headRefOid,baseRefOid,isDraft,potentialMergeCommit,mergeStateStatus",
-    ],
-    `pull request ${options.pr}`,
+  const pr = Number(options.pr);
+  const pullLabel = `pull request ${options.pr}`;
+  const pull = yield* echoing(
+    yield* jsonRead(
+      [
+        "pr",
+        "view",
+        url,
+        "--json",
+        "number,headRefOid,baseRefOid,isDraft,potentialMergeCommit,mergeStateStatus",
+      ],
+      pullLabel,
+    ),
+    pullLabel,
+    [["number", pr]],
   );
   if (at(pull, "headRefOid") !== options.head)
     return yield* stop(
-      `pull request ${options.pr} has head ${String(at(pull, "headRefOid"))}, not ${options.head}`,
+      `pull request ${options.pr} has head ${displayed(at(pull, "headRefOid"), options.head)}, not ${options.head}`,
       BACK,
     );
   if (at(pull, "baseRefOid") !== options.base)
     return yield* stop(
-      `pull request ${options.pr} has base ${String(at(pull, "baseRefOid"))}, not ${options.base}`,
+      `pull request ${options.pr} has base ${displayed(at(pull, "baseRefOid"), options.base)}, not ${options.base}`,
       BACK,
     );
   if (at(pull, "isDraft") !== false)
@@ -570,22 +749,27 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
       ? stop(`mergeStateStatus is ${state}`, BACK)
       : stop(`pull request ${options.pr} has no test merge commit`);
   }
-  const mergeSuites = at(
-    yield* restRead(target, `commits/${merge}/check-suites?per_page=1`),
+  const suiteCount = Effect.fn("plan.landing.suiteCount")(function* (sha: string) {
+    const route = `commits/${sha}/check-suites?per_page=1`;
+    const suites = yield* restRead(target, route);
+    yield* echoingEach(list(at(suites, "check_suites")), route, [["head_sha", sha]]);
+    return at(suites, "total_count");
+  });
+  const mergeSuites = yield* suiteCount(merge);
+  const mergeStatuses = at(
+    yield* keyedRead(target, `commits/${merge}/status`, [["sha", merge]]),
     "total_count",
   );
-  const mergeStatuses = at(yield* restRead(target, `commits/${merge}/status`), "total_count");
   if (mergeSuites !== 0 || mergeStatuses !== 0)
     return yield* stop(`test merge ${merge} has its own check suites or statuses`);
 
-  const headSuites = at(
-    yield* restRead(target, `commits/${options.head}/check-suites?per_page=1`),
-    "total_count",
-  );
+  const headSuites = yield* suiteCount(options.head);
   if (typeof headSuites !== "number" || headSuites >= 1000)
     return yield* stop(`the head has ${String(headSuites)} check suites`);
 
-  const statusPages = list(yield* restPages(target, `commits/${options.head}/status?per_page=100`));
+  const statusRoute = `commits/${options.head}/status?per_page=100`;
+  const statusPages = list(yield* restPages(target, statusRoute));
+  yield* echoingEach(statusPages, statusRoute, [["sha", options.head]]);
   const statuses = statusPages.flatMap((page) => list(at(page, "statuses")));
   if (statusPages.length === 0 || at(statusPages[0], "total_count") !== statuses.length)
     return yield* stop("the commit statuses of the head are incomplete");
@@ -594,58 +778,65 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   if (status !== undefined)
     return yield* stop(`the head has a commit status ${String(at(status, "context"))}`);
 
-  const pages = list(
-    yield* restPages(
-      target,
-      `commits/${options.head}/check-runs?check_name=${encodeURIComponent(required.context)}&filter=all`,
-    ),
-  );
+  const checkRunsRoute = `commits/${options.head}/check-runs?check_name=${encodeURIComponent(required.context)}&filter=all`;
+  const pages = list(yield* restPages(target, checkRunsRoute));
   const runs = pages.flatMap((page) => list(at(page, "check_runs")));
+  yield* echoingEach(runs, checkRunsRoute, [
+    ["head_sha", options.head],
+    ["name", required.context],
+  ]);
   if (at(pages[0], "total_count") !== runs.length)
     return yield* stop(`the ${required.context} check runs of the head are incomplete`);
   if (runs.length === 0) return yield* stop(`the head has no ${required.context} check run`, BACK);
 
   const verifiedAttempt = Number(options.attempt);
-  const run = yield* restRead(target, `actions/runs/${options.run}`);
+  const run = yield* keyedRead(target, `actions/runs/${options.run}`, [
+    ["id", Number(options.run)],
+  ]);
   if (at(run, "head_sha") !== options.head)
     return yield* stop(
-      `run ${options.run} has head ${String(at(run, "head_sha"))}, not ${options.head}`,
+      `run ${options.run} has head ${displayed(at(run, "head_sha"), options.head)}, not ${options.head}`,
       BACK,
     );
   if (at(run, "run_attempt") !== verifiedAttempt)
     return yield* stop(
-      `run ${options.run} has attempt ${String(at(run, "run_attempt"))}, not ${options.attempt}`,
+      `run ${options.run} has attempt ${displayed(at(run, "run_attempt"), verifiedAttempt)}, not ${options.attempt}`,
     );
-  const runStatus = String(at(run, "status"));
-  if (runStatus !== "completed")
-    return yield* stop(
-      `run ${options.run} reads ${runStatus}, not completed`,
-      PENDING_RUN.includes(runStatus) ? BACK : undefined,
-    );
+  const incomplete = completionFact(at(run, "status"));
+  if (incomplete !== undefined) {
+    const [fact, action] = incomplete;
+    return yield* stop(`run ${options.run} ${fact}`, action);
+  }
   if (at(run, "event") !== "pull_request")
     return yield* stop(
-      `run ${options.run} has event ${String(at(run, "event"))}, not pull_request`,
+      `run ${options.run} has event ${displayed(at(run, "event"), "pull_request")}, not pull_request`,
     );
-  if (!list(at(run, "pull_requests")).some((entry) => String(at(entry, "number")) === options.pr))
-    return yield* stop(`run ${options.run} does not list pull request ${options.pr}`);
+  const repository = idOf(at(run, "repository", "id"));
+  if (repository === undefined) return yield* stop(`run ${options.run} has no valid repository.id`);
+  const origin = pullRequestMismatch(run, pr, options.head, repository);
+  if (origin !== undefined) return yield* stop(`run ${options.run} ${origin}`);
   if (at(run, "path") !== options.workflow)
     return yield* stop(
-      `run ${options.run} has path ${String(at(run, "path"))}, not ${options.workflow}`,
+      `run ${options.run} has path ${displayed(at(run, "path"), options.workflow)}, not ${options.workflow}`,
     );
-  const workflow = yield* restRead(
-    target,
-    `actions/workflows/${path.posix.basename(options.workflow)}`,
-  );
-  if (at(workflow, "path") !== options.workflow)
-    return yield* stop(`workflow ${path.posix.basename(options.workflow)} has another path`);
-  if (at(run, "workflow_id") !== at(workflow, "id"))
+  const workflowFile = path.posix.basename(options.workflow);
+  const workflow = yield* keyedRead(target, `actions/workflows/${workflowFile}`, [
+    ["path", options.workflow],
+  ]);
+  if (idOf(at(run, "workflow_id")) === undefined)
+    return yield* stop(`run ${options.run} has no valid workflow_id`);
+  const workflowId = idOf(at(workflow, "id"));
+  if (workflowId === undefined) return yield* stop(`workflow ${workflowFile} has no valid id`);
+  if (at(run, "workflow_id") !== workflowId)
     return yield* stop(
-      `run ${options.run} has workflow_id ${String(at(run, "workflow_id"))}, not ${String(at(workflow, "id"))}`,
+      `run ${options.run} has workflow_id ${displayed(at(run, "workflow_id"), workflowId)}, not ${workflowId}`,
     );
 
   const jobs = yield* attemptJobs(target, options.run, verifiedAttempt);
   const isCheckJob = (checkRun: unknown) => (job: unknown) =>
-    String(at(job, "id")) === String(at(checkRun, "id")) && at(job, "name") === required.context;
+    idOf(at(job, "id")) !== undefined &&
+    at(job, "id") === at(checkRun, "id") &&
+    at(job, "name") === required.context;
   const checkRun = runs.find((entry) => jobs.some(isCheckJob(entry)));
   if (checkRun === undefined)
     return yield* stop(
@@ -656,16 +847,16 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   const outcome = `${String(at(checkRun, "status"))} ${String(at(checkRun, "conclusion"))}`;
   if (outcome !== "completed success")
     return yield* stop(`check run ${checkId} reads ${outcome}, not completed success`, BACK);
-  if (
-    at(checkRun, "app", "id") !== required.app ||
-    at(checkRun, "app", "slug") !== "github-actions"
-  )
+  if (!fromRequiredApp(checkRun, required))
     return yield* stop(`check run ${checkId} comes from another app than the required one`);
-  if (!linksJob(at(checkRun, "details_url"), target, options.run, checkId))
+  const checkLink = linkedJob(at(checkRun, "details_url"), target);
+  if (checkLink?.run !== options.run || checkLink.job !== checkId)
     return yield* stop(
       `check run ${checkId} links another job than https://${target.host}/${target.nameWithOwner}/actions/runs/${options.run}/job/${checkId}`,
     );
-  if (at(run, "check_suite_id") !== at(checkRun, "check_suite", "id"))
+  const suite = idOf(at(run, "check_suite_id"));
+  if (suite === undefined) return yield* stop(`run ${options.run} has no valid check_suite_id`);
+  if (at(checkRun, "check_suite", "id") !== suite)
     return yield* stop(`run ${options.run} is not the check suite of check run ${checkId}`);
   const failedJob = jobs.find((job) => at(job, "conclusion") !== "success");
   if (failedJob !== undefined)
@@ -687,11 +878,14 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     );
 
   const earlierRuns: Array<{ readonly attempt: number; readonly run: unknown }> = [];
-  const earlierCheckJobs = new Set<string>();
+  const earlierCheckJobs = new Map<string, number>();
   for (let earlier = 1; earlier < verifiedAttempt; earlier += 1) {
     earlierRuns.push({
       attempt: earlier,
-      run: yield* restRead(target, `actions/runs/${options.run}/attempts/${earlier}`),
+      run: yield* keyedRead(target, `actions/runs/${options.run}/attempts/${earlier}`, [
+        ["id", Number(options.run)],
+        ["run_attempt", earlier],
+      ]),
     });
     const earlierJobs = yield* attemptJobs(target, options.run, earlier);
     const failed = earlierJobs.filter((job) => at(job, "conclusion") !== "success");
@@ -710,20 +904,37 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
         );
     }
     for (const job of earlierJobs)
-      if (at(job, "name") === required.context) earlierCheckJobs.add(String(at(job, "id")));
+      if (at(job, "name") === required.context && idOf(at(job, "id")) !== undefined)
+        earlierCheckJobs.set(String(at(job, "id")), earlier);
   }
 
+  const earlierRunChecks: Array<EarlierRunCheck> = [];
+  const checkedAttempts = new Set<number>();
   for (const other of runs) {
     if (other === checkRun) continue;
-    const otherId = String(at(other, "id"));
+    const id = idOf(at(other, "id"));
+    if (id === undefined)
+      return yield* stop(`check run ${JSON.stringify(at(other, "id"))} has no valid id`);
+    const otherId = String(id);
+    const link = linkedJob(at(other, "details_url"), target);
+    if (link !== undefined && link.run !== options.run) {
+      earlierRunChecks.push({ checkRun: other, id, ...link });
+      continue;
+    }
+    const jobAttempt = earlierCheckJobs.get(otherId);
     if (
-      !earlierCheckJobs.has(otherId) ||
-      !linksJob(at(other, "details_url"), target, options.run, otherId) ||
-      at(other, "check_suite", "id") !== at(run, "check_suite_id")
+      jobAttempt === undefined ||
+      link?.job !== otherId ||
+      at(other, "check_suite", "id") !== suite
     )
       return yield* stop(
         `check run ${otherId} is no ${required.context} job of an earlier attempt of run ${options.run}`,
       );
+    if (checkedAttempts.has(jobAttempt))
+      return yield* stop(
+        `check run ${otherId} is a second ${required.context} job of attempt ${jobAttempt} of run ${options.run}`,
+      );
+    checkedAttempts.add(jobAttempt);
   }
 
   const recordJobId = String(at(recordJob, "id"));
@@ -752,16 +963,17 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(`job ${recordJobId} logs head ${loggedHead}, not ${options.head}`, BACK);
   if (loggedBase !== options.base)
     return yield* stop(`job ${recordJobId} logs base ${loggedBase}, not ${options.base}`, BACK);
-  const parents = list(at(yield* restRead(target, `commits/${testMerge}`), "parents")).map(
-    (parent) => String(at(parent, "sha")),
-  );
+  const testMergeCommit = yield* keyedRead(target, `commits/${testMerge}`, [["sha", testMerge]]);
+  const parents = list(at(testMergeCommit, "parents")).map((parent) => String(at(parent, "sha")));
   if (parents.join(" ") !== `${options.base} ${options.head}`)
     return yield* stop(
       `test merge ${testMerge} has parents ${parents.join(" ")}, not ${options.base} ${options.head}`,
       BACK,
     );
 
-  const file = yield* restRead(target, `contents/${options.workflow}?ref=${testMerge}`);
+  const file = yield* keyedRead(target, `contents/${options.workflow}?ref=${testMerge}`, [
+    ["path", options.workflow],
+  ]);
   const where = `${options.workflow} at ${testMerge}`;
   const content = text(at(file, "content"));
   if (at(file, "type") !== "file" || at(file, "encoding") !== "base64" || content === undefined)
@@ -781,15 +993,12 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   )
     return yield* stop(`${where} has another ${RECORD_STEP} step`);
 
-  const ready = list(
-    at(
-      yield* graphql(READY_QUERY, { number: Number(options.pr) }),
-      "repository",
-      "pullRequest",
-      "timelineItems",
-      "nodes",
-    ),
-  ).at(-1);
+  const readyRead = yield* echoing(
+    yield* graphql(READY_QUERY, { number: pr }),
+    "the ready-event read",
+    [["repository.pullRequest.number", pr]],
+  );
+  const ready = list(at(readyRead, "repository", "pullRequest", "timelineItems", "nodes")).at(-1);
   if (ready === undefined) return yield* stop(`pull request ${options.pr} has no ready event`);
   const readyTime = timeOf(at(ready, "createdAt"));
   const runTime = timeOf(at(run, "created_at"));
@@ -797,6 +1006,14 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(`the time of the ready event or of run ${options.run} does not parse`);
   if (readyTime > runTime)
     return yield* stop(`run ${options.run} was created before the latest ready event`);
+  yield* earlierRunsGate(earlierRunChecks, {
+    options,
+    target,
+    required,
+    workflowId,
+    repository,
+    readyTime,
+  });
   const actor = String(at(ready, "actor", "login"));
   if (at(run, "actor", "login") !== actor || at(run, "triggering_actor", "login") !== actor)
     return yield* stop(`the ready actor ${actor} did not start run ${options.run}`);
@@ -808,7 +1025,9 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
       return yield* stop(
         `the ready actor ${actor} did not start attempt ${earlier.attempt} of run ${options.run}`,
       );
-  const access = yield* restRead(target, `collaborators/${actor}/permission`);
+  const access = yield* keyedRead(target, `collaborators/${actor}/permission`, [
+    ["user.login", actor],
+  ]);
   if (at(access, "user", "permissions", "push") !== true)
     return yield* stop(`the ready actor ${actor} has no push access`);
 
@@ -955,15 +1174,17 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
   const exported = yield* attempt(() =>
     reviewedExport(options.exportFile, bytes.exportFile, options.blob),
   );
+  const exportLabel = "the reviewed export";
   const { issue } = yield* readSnapshot(options.number, { comments: true, parent: true });
   if (!contractVersion(issue.body))
     return yield* stop(`unreadable plan contract: #${issue.number}`);
   yield* attempt(() => checkPlanReceipt(issue, options.blob));
   const { nameWithOwner } = yield* currentRepository();
   const closures = yield* attempt(() =>
-    goalClosures(exported.sections.get("Goal") ?? "", options.number, nameWithOwner),
+    bodyClosures(exported, exportLabel, options.number, nameWithOwner),
   );
   const gated = closures.length > 0;
+  if (gated) yield* attempt(() => strictPlan(exported, exportLabel));
   if (gated && (options.round === undefined || options.results === undefined))
     return yield* stop(
       `the reviewed export closes ${closures.join(", ")}, so the plan needs --round and --results`,
@@ -972,14 +1193,15 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
     return yield* stop(
       "the reviewed export closes no other issue, so the plan takes no --round or --results",
     );
-  const live = yield* attempt(() => {
-    const plan = strictPlan(issue.body, `plan #${issue.number}`);
-    return goalClosures(plan.sections.get("Goal") ?? "", options.number, nameWithOwner);
-  });
+  const liveLabel = `plan #${issue.number}`;
+  const live = yield* attempt(() =>
+    bodyClosures(issue.body, liveLabel, options.number, nameWithOwner),
+  );
   if ([...live].sort().join(" ") !== [...closures].sort().join(" "))
     return yield* stop(
       `the live Goal closes ${live.join(", ") || "no other issue"}, not ${closures.join(", ") || "no other issue"}`,
     );
+  if (gated) yield* attempt(() => strictPlan(issue.body, liveLabel));
   const digest = createHash("sha256").update(issue.body, "utf8").digest("hex");
   let counted = "";
   if (gated) {
@@ -1056,12 +1278,12 @@ const targetGate = Effect.fn("plan.landing.targetGate")(function* (
   );
   if (at(pull, "headRefOid") !== options.head)
     return yield* stop(
-      `pull request ${options.pr} has head ${String(at(pull, "headRefOid"))}, not ${options.head}`,
+      `pull request ${options.pr} has head ${displayed(at(pull, "headRefOid"), options.head)}, not ${options.head}`,
       BACK,
     );
   if (at(pull, "baseRefOid") !== options.base)
     return yield* stop(
-      `pull request ${options.pr} has base ${String(at(pull, "baseRefOid"))}, not ${options.base}`,
+      `pull request ${options.pr} has base ${displayed(at(pull, "baseRefOid"), options.base)}, not ${options.base}`,
       BACK,
     );
   if (at(pull, "baseRefName") !== defaultBranch)
