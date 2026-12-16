@@ -1407,14 +1407,16 @@ if (group === "api" && reactionsEndpoint) {
     created_at: new Date(stubNow()).toISOString(),
   };
   if (!stored) comment.reactions.push(reaction);
+  const answered = state.reactionBodyOnce ?? {};
+  delete state.reactionBodyOnce;
   emitIncluded(
     stored ? "200 OK" : "201 Created",
     { "Content-Type": "application/json; charset=utf-8" },
     JSON.stringify({
       id: reaction.id,
-      content: reaction.content,
+      content: answered.content ?? reaction.content,
       created_at: reaction.created_at,
-      user: { login: reaction.login },
+      user: { login: answered.login ?? reaction.login },
     }),
   );
   save();

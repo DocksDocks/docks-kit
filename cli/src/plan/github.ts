@@ -684,7 +684,14 @@ const ghFailure = (result: ProcessResult): string =>
   result.stderr.trim() || `exit ${result.status}`;
 
 const decodeReaction = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ id: Schema.Int, created_at: ParsableTime })),
+  Schema.fromJsonString(
+    Schema.Struct({
+      id: Schema.Int,
+      content: Schema.String,
+      user: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+      created_at: ParsableTime,
+    }),
+  ),
 );
 
 interface FilingLock {
@@ -696,6 +703,7 @@ interface FilingLock {
 export const lockFiling = Effect.fn("plan.lockFiling")(function* (
   target: PinnedRepository,
   comment: string,
+  login: string,
 ) {
   const refuse = (reason: string) =>
     new PlanRefusal({ message: `could not lock comment ${comment}: ${reason}; no issue created` });
@@ -721,6 +729,10 @@ export const lockFiling = Effect.fn("plan.lockFiling")(function* (
   const reaction = yield* decodeReaction(response.body).pipe(
     Effect.mapError(() => refuse("GitHub returned a malformed reaction")),
   );
+  if (reaction.content !== FILING_LOCK_CONTENT || reaction.user?.login !== login)
+    return yield* refuse(
+      `GitHub returned a reaction that is not the ${FILING_LOCK_CONTENT} of ${login}`,
+    );
   const lock: FilingLock = {
     acquiredNow: response.status === 201,
     id: reaction.id,

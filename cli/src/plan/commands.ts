@@ -200,6 +200,7 @@ const FOLLOW_UP_FLAGS: FlagRules = {
   "--body-file": {},
   "--reviewed-blob": {},
   "--locked": { takesNoValue: true },
+  "--reuse-only": { takesNoValue: true },
   "--confirmed-at": {},
 };
 
@@ -1080,7 +1081,7 @@ const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
 ) {
   const unknown = (detail: string) =>
     new UnknownCreateError({
-      message: `gh issue create ${detail}: the create result is unknown; run this follow-up once more: it only reuses an issue that holds the marker`,
+      message: `gh issue create ${detail}: the create result is unknown; run this follow-up once more with --reuse-only: it only reuses an issue that holds the marker`,
     });
   const processes = yield* PlanProcess;
   const result = yield* processes
@@ -1122,6 +1123,7 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   const bodyFile = options.get("--body-file");
   const reviewedBlob = options.get("--reviewed-blob");
   const confirmedAt = options.get("--confirmed-at");
+  const reuseOnly = parsed.switches.has("--reuse-only") || confirmedAt !== undefined;
   if (
     !repo ||
     !pending ||
@@ -1263,14 +1265,15 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
 
   const body = locked ? yield* (yield* PlanFiles).readFile(bodyFile) : "";
   const current = phase === "plan" && locked ? yield* bodyBlobId(read.body) : reviewedBlob;
-  const lock = locked ? yield* lockFiling(pinned, pending) : undefined;
+  const lock = locked ? yield* lockFiling(pinned, pending, login) : undefined;
+  const creating = lock?.acquiredNow === true && !reuseOnly ? lock : undefined;
   const found = yield* matching(
-    lock?.acquiredNow === true ? unlockFiling(pinned, pending, lock) : Effect.undefined,
+    creating === undefined ? Effect.undefined : unlockFiling(pinned, pending, creating),
   );
   if (found !== undefined) return yield* printLine(`reused: ${found.url}`);
-  if (lock?.acquiredNow === true) {
+  if (creating !== undefined) {
     if (current !== reviewedBlob) {
-      const kept = yield* unlockFiling(pinned, pending, lock);
+      const kept = yield* unlockFiling(pinned, pending, creating);
       return yield* refuse(
         `plan #${number} body is blob ${current}, not the reviewed export ${reviewedBlob}${kept === undefined ? "" : `; ${kept}`}; no issue created`,
       );

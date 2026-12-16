@@ -21,7 +21,7 @@ const TARGET = "github.com/DocksDocks/fixture";
 const HEAD = "0123456789abcdef0123456789abcdef01234567";
 const HEAD_256 = `${HEAD}89abcdef01234567abcdef01`;
 const UNKNOWN =
-  "the create result is unknown; run this follow-up once more: it only reuses an issue that holds the marker";
+  "the create result is unknown; run this follow-up once more with --reuse-only: it only reuses an issue that holds the marker";
 const REQUIRED =
   "follow-up requires --repo, --pending, --phase, --round, --title, --body-file, --reviewed-blob, and --locked";
 const LOCK = "Filing lock: rocket";
@@ -90,6 +90,7 @@ interface Filing {
   readonly env?: NodeJS.ProcessEnv;
   readonly omitBlob?: boolean;
   readonly omitLocked?: boolean;
+  readonly reuseOnly?: boolean;
   readonly confirmedAt?: string;
 }
 
@@ -118,6 +119,7 @@ function followUp(context: PlanCliContext, number: number, filing: Filing): Plan
     file,
     ...(filing.omitBlob === true ? [] : ["--reviewed-blob", blob]),
     ...(filing.omitLocked === true ? [] : ["--locked"]),
+    ...(filing.reuseOnly === true ? ["--reuse-only"] : []),
     ...(filing.confirmedAt === undefined ? [] : ["--confirmed-at", filing.confirmedAt]),
   );
 }
@@ -876,7 +878,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       expect(lost.stderr).toBe(`gh issue create failed: HTTP 504: Gateway Timeout: ${UNKNOWN}\n`);
       const issue = context.loadState().issues.at(-1);
       expect(issueCount(context)).toBe(2);
-      const rerun = followUp(context, plan, filing);
+      const rerun = followUp(context, plan, { ...filing, reuseOnly: true });
       expectSuccess(rerun, "the rerun after exit 3");
       expect(rerun.stdout).toBe(`reused: ${issue?.url}\n`);
       expect(issueCount(context)).toBe(2);
@@ -887,7 +889,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       });
       expect(followUp(context, plan, failed).status).toBe(3);
       refuse(
-        followUp(context, plan, failed),
+        followUp(context, plan, { ...failed, reuseOnly: true }),
         confirmationText(
           failed.pending,
           pendingComment(context, plan, failed.pending).createdAt ?? "",
@@ -1214,6 +1216,93 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  it(
+    "creates nothing after a removed lock in a reuse-only or confirmation run",
+    () => {
+      const listFailure =
+        "cannot list the issues of plan-agent: HTTP 502: Bad Gateway; no issue created";
+      const cases = [
+        { label: "--reuse-only", reuseOnly: true, listError: false, confirmed: "none" },
+        { label: "a failed list", reuseOnly: true, listError: true, confirmed: "none" },
+        { label: "--confirmed-at now", reuseOnly: false, listError: false, confirmed: "now" },
+        {
+          label: "--confirmed-at before the new lock",
+          reuseOnly: false,
+          listError: false,
+          confirmed: "pending",
+        },
+      ] as const;
+      for (const row of cases) {
+        const context = planCliContext();
+        const plan = context.createPlan(`removed lock plan: ${row.label}`);
+        const pending = filed(context, plan, { phase: "code" });
+        const filing = { pending, phase: "code", blob: "-" };
+        const since = pendingComment(context, plan, pending).createdAt ?? "";
+        context.updateState((state) => {
+          state.issueCreateErrorOnce = "HTTP 503: Service Unavailable";
+        });
+        expect(followUp(context, plan, filing).status, row.label).toBe(3);
+        context.updateIssue(plan, (entry) => {
+          const target = entry.comments?.find((candidate) => String(candidate.id) === pending);
+          if (target !== undefined) target.reactions = [];
+        });
+        advance(context, TEN_MINUTES_S + 300);
+        const lockAt = stubClock(context);
+        if (row.listError)
+          context.updateState((state) => {
+            state.issueListErrorOnce = "HTTP 502: Bad Gateway";
+          });
+        const confirmedAt = {
+          none: undefined,
+          now: "now",
+          pending: secondsIso(Date.parse(since)),
+        }[row.confirmed];
+        const result = followUp(context, plan, {
+          ...filing,
+          reuseOnly: row.reuseOnly,
+          ...(confirmedAt === undefined ? {} : { confirmedAt }),
+        });
+        const deadline = secondsIso(lockAt + TEN_MINUTES_S * 1000);
+        const expected = {
+          none: row.listError ? listFailure : confirmationText(pending, since),
+          now: `confirmation time ${secondsIso(lockAt)}; run follow-up again with --confirmed-at ${secondsIso(lockAt)} after ${deadline}; no issue created`,
+          pending: `comment ${pending}: run follow-up again with --confirmed-at ${confirmedAt} after ${deadline}, ${TEN_MINUTES_S} s from now; no issue created`,
+        }[row.confirmed];
+        refuse(result, expected);
+        const kept = reactions(context, plan, pending);
+        expect(
+          kept.map((entry) => [entry.login, entry.content, entry.created_at]),
+          row.label,
+        ).toEqual([["plan-agent", "rocket", new Date(lockAt).toISOString()]]);
+        expect(issueCount(context), row.label).toBe(1);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses a lock reaction of another content or actor",
+    () => {
+      for (const answered of [{ content: "heart" }, { login: "other-agent" }]) {
+        const context = planCliContext();
+        const plan = context.createPlan(`reaction answer plan: ${JSON.stringify(answered)}`);
+        const pending = filed(context, plan, { phase: "code" });
+        context.updateState((state) => {
+          state.reactionBodyOnce = answered;
+        });
+        refuse(
+          followUp(context, plan, { pending, phase: "code", blob: "-" }),
+          `could not lock comment ${pending}: GitHub returned a reaction that is not the rocket of plan-agent; no issue created`,
+        );
+        expect(
+          reactions(context, plan, pending).map((entry) => [entry.login, entry.content]),
+        ).toEqual([["plan-agent", "rocket"]]);
+        expect(issueCount(context)).toBe(1);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it.each([
     { label: "a lower-case rerun", first: TARGET, rerun: TARGET.toLowerCase() },
     { label: "a lower-case create", first: TARGET.toLowerCase(), rerun: TARGET },
@@ -1231,7 +1320,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       ).toBe(3);
       const issue = context.loadState().issues.at(-1);
       expect(issue?.body).toBe(`${FINDINGS}\n${markerLine(plan, pending)}\n`);
-      const result = followUp(context, plan, { pending, phase: "code", blob: "-", repo: rerun });
+      const result = followUp(context, plan, {
+        pending,
+        phase: "code",
+        blob: "-",
+        repo: rerun,
+        reuseOnly: true,
+      });
       expectSuccess(result, "the rerun in another case");
       expect(result.stdout).toBe(`reused: ${issue?.url}\n`);
       expect(issueCount(context)).toBe(2);

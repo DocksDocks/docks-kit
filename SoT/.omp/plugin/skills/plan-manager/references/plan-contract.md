@@ -710,7 +710,7 @@ fresh round keeps the next round number.
 Only a pass under Code pass item 4 files a follow-up issue, listing its open
 findings; any other pass files nothing and holds no `Follow-up issue:` line.
 Never search issues, read another issue's body, or edit, close, or retitle an
-issue; only `follow-up` reads issues (Filing recovery).
+issue; only `follow-up` reads issues.
 
 The session that posted the passing review block files right after Code pass
 decides; a later owner uses Filing recovery.
@@ -724,11 +724,11 @@ decides; a later owner uses Filing recovery.
 2. Write the issue body to `<file>`: the plan as `<owner>/<repo>#<n>`, and each
    open finding with its round, locator, and rating. In the plan repository, run
    `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title 'Follow-up review findings (#<n>, code pass round <k>)' --body-file <file> --reviewed-blob - --locked`,
-   with the repository and host that Plan target verified, and `<k>` the round
-   of the pass. Exit 0 prints a URL that this run created, `reused: <url>`, or
-   `resolved: <url> by receipt <id>`. Exit 3: run it again once. On a
-   confirmation, waiting, or permit text, follow Filing recovery; on any other
-   exit 1, fix the named cause and run it again. Rerun with the same `<c>`.
+   with the repository and host that Plan target verified. Exit 0 prints a URL
+   that this run created, `reused: <url>`, or `resolved: <url> by receipt <id>`.
+   Exit 3: run it again once with `--reuse-only`. On a confirmation, waiting, or
+   permit text, follow Filing recovery; on any other exit 1, fix the named cause
+   and run it again. Rerun with the same `<c>`.
 3. Only the run that created the issue posts the receipt, then, for a gated
    plan, the record; so does, on `reused:`, the same session's one rerun after
    exit 3 for that `<c>`. After any other `reused:` or `resolved:`, and for any
@@ -738,37 +738,34 @@ decides; a later owner uses Filing recovery.
    the comment check: `Follow-up issue: <url>`, then `For: <c>`; for a gated
    plan, then the record comment (Disposition gate).
 
-A filing is resolved when its trusted pending response `<c>` has a later
-trusted receipt with the second line `For: <c>` (decimal strings), or a pass
-response holds `Follow-up issue: <url>`. An issue
-URL is `https://<host>/<owner>/<repo>/issues/<n>` in canonical form (no user,
-password, port, query, fragment, dot segment, or case change). A
-`Follow-up issue:` line in a receipt, pass response, or record refuses unless
-one space and an issue URL follow, with no U+2028 or U+2029. Between a pass
-response and its record, a comment starting with `Follow-up issue:` is a
-receipt candidate: after a pass that files nothing it refuses; else it is
-exactly that line and `For: <c>`, with LF or CRLF breaks and at most one final
-line ending.
+A filing is resolved when its trusted pending response `<c>` has a later trusted
+receipt with the second line `For: <c>` (decimal strings), or a pass response
+holds `Follow-up issue: <url>`. An issue URL is
+`https://<host>/<owner>/<repo>/issues/<n>` in canonical form (no user, password,
+port, query, fragment, dot segment, or case change). A `Follow-up issue:` line
+in a receipt, pass response, or record refuses unless one space and an issue URL
+follow, with no U+2028 or U+2029. Between a pass response and its record, a
+comment starting with `Follow-up issue:` is a receipt candidate: after a pass
+that files nothing it refuses; else it is exactly the receipt of item 3, with LF
+or CRLF breaks and at most one final line ending.
 
 After an item 4 response with a resolved filing, a later item 4 pass files no
 issue and no receipt: its pass response holds, after the pass line and a blank
 line, that filing's `Follow-up issue: <url>` and no pending line. List each
 open finding that the issue lacks under Open findings in the run summary.
 
-Filing check: each reader that names it, also Startup
-(`skill://ultra-yolo/references/runs.md`), runs it before its first write.
-Decide only from one paginated read on the host that Plan target verified:
+Filing check: each reader that names it runs it before its first write. Decide
+only from one paginated read on the host that Plan target verified:
 
 ```sh
 gh api graphql --paginate --hostname <host> -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){issue(number:$n){url assignedActors(first:100){totalCount nodes{... on Actor{login}}}timelineItems(itemTypes:[ISSUE_COMMENT,COMMENT_DELETED_EVENT,ASSIGNED_EVENT,UNASSIGNED_EVENT],first:100,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{__typename ... on IssueComment{fullDatabaseId author{login}createdAt lastEditedAt body}... on CommentDeletedEvent{createdAt}... on AssignedEvent{createdAt}... on UnassignedEvent{createdAt}}}}}}'
 ```
 
-The comment ID is `fullDatabaseId`, not `databaseId`. Take verdicts,
-responses, receipts, and their order only from comment bodies and times. Stop
-with no post, edit, or issue, and report the plan, when:
+Take verdicts, responses, receipts, and their order only from comment bodies and
+times. Stop with no write, and report the plan, when:
 
-- the read fails or misses its last page, or a page's issue `url` differs
-  from `https://<host>/<owner>/<repo>/issues/<n>`;
+- the read fails or misses its last page, or a page's issue `url` is not the
+  plan's issue URL;
 - a page's `assignedActors` has a `totalCount` other than 1 or no login, or
   pages name different actors;
 - an `AssignedEvent` or `UnassignedEvent` is not earlier than the first comment
@@ -778,7 +775,7 @@ with no post, edit, or issue, and report the plan, when:
 - historical condition: a passing round (as `show <n>` derives it) of the plan
   phase from round 3, or of the code phase, with a finding line has no trusted
   `#### Manager response to round <k>` in its own comment or after the next
-  round's blocks; check every such round;
+  round's blocks;
 - a trusted `Landing: Code pass item 4` response has no bound receipt and no
   `Follow-up issue: <url>` line;
 - a trusted comment with a `Follow-up issue: pending` line has no bound
@@ -793,11 +790,14 @@ its `--phase`, `--round`, and `--locked`, and either the code title with
 `--reviewed-blob -` or `Follow-up review findings (#<n>, plan pass round <k>)`
 with the blob of that plan round's `Reviewed export:` line; complete as item 3
 says and run the filing check again. `follow-up` creates at most one issue for
-one pending response: it creates an issue only after a 201, the first `rocket`
+one pending response: it creates an issue only after a 201, a new `rocket`
 reaction of the acting login on a response with the `Filing lock: rocket` line,
 which old helpers refuse like `--locked`. That 201 is the only evidence that no
 create request was sent; a missing receipt, an empty list, or an answer is none.
-Otherwise it reuses the one issue with the marker line
+A 201 shows only that no such reaction exists now: the guarantee holds only
+while the original lock stays, so never remove it. `--reuse-only` and
+`--confirmed-at` never create and keep a new reaction. Otherwise it reuses the
+one issue with the marker line
 `Pending response: https://<host>/<owner>/<repo>/issues/<n>#issuecomment-<c>`
 (without the lock line, also the filing title), or refuses. On its confirmation
 text, confirm in session that the earlier session stopped and that no other
@@ -837,7 +837,7 @@ The header strip is `#<n> · <status> · <title> · <url>`.
 | `archive <n>` | For a parent: `plan #<n> finished (<f> of <k> children finished)` (Archive) |
 | `retire <n> --reason <t>` | `plan #<n> retired`; closes the plan as not planned |
 | `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>` |
-| `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title <t> --body-file <f> --reviewed-blob - --locked [--confirmed-at <t>]` | The created issue URL, `reused: <url>`, or `resolved: <url> by receipt <id>` (Follow-up issues) |
+| `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title <t> --body-file <f> --reviewed-blob - --locked [--reuse-only] [--confirmed-at <t>]` | The created issue URL, `reused: <url>`, or `resolved: <url> by receipt <id>` (Follow-up issues) |
 | `follow-ups` | Read only. Per follow-up issue: `<url>\t<state>\tfrom #<n> <phase> round <k>\t` and `in #<m> names` or `in #<m> closes` per trusted open plan, or `no link found in the scanned scope`. Then `gap: <why>` per gap, or `gaps: none` |
 | `dispositions <n> --export <file> --head <sha> --export-blob <oid> --round <K> --list` or `... --results <file>` | The rows to run, or the result per row and ID; exit 0 only when no ID is open (Disposition gate) |
 | `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate, then `land-check: all gates hold; ...` (Merge without the question in `skill://ultra-yolo/references/runs.md`) |
