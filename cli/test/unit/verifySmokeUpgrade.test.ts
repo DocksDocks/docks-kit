@@ -57,10 +57,6 @@ describe("upgrade smoke", () => {
       change: (home: string) => chmodSync(join(home, "kept"), 0o444),
     },
     {
-      label: "a changed mode of the home folder",
-      change: (home: string) => chmodSync(home, 0o755),
-    },
-    {
       label: "a changed link target",
       change: (home: string) => {
         unlinkSync(join(home, "link"));
@@ -78,6 +74,17 @@ describe("upgrade smoke", () => {
     chmodSync(join(home, "kept"), 0o644);
     expect(after).not.toEqual(before);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "sees a changed mode of the home folder in the home snapshot",
+    () => {
+      const home = tempDir("upgrade-home-");
+      chmodSync(home, 0o700);
+      const before = homeSnapshot(home);
+      chmodSync(home, 0o755);
+      expect(homeSnapshot(home)).not.toEqual(before);
+    },
+  );
 
   it("requires each seeded thinking override that the SoT does not define to stay after sync", () => {
     const seed = models({ "gpt-6.2-astra": OLD, "gpt-6.3-astra": OLD });
