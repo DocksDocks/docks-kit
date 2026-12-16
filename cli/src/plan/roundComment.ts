@@ -32,10 +32,12 @@ import {
   asRoundRefusal,
   codePatches,
   LENS_ORDER,
-  localStateMatches,
-  publicationStateMatches,
+  localStateMismatch,
+  pathText,
+  publicationStateMismatch,
   roundGit,
   type CodeRound,
+  type LocalMismatch,
 } from "./roundGit";
 import { OBJECT_ID } from "./objectId";
 import {
@@ -82,6 +84,19 @@ export const COMMENT_FLAGS: FlagRules = {
 };
 
 const refused = (reason: string) => refusal(reason, PREFIX);
+
+const localRefusal = (mismatch: LocalMismatch, reviewedHead: string): string => {
+  switch (mismatch.kind) {
+    case "dirty":
+      return "the checkout holds an uncommitted or untracked file; commit or restore each tracked change, and commit or remove each untracked file, then post again";
+    case "head":
+      return `HEAD ${mismatch.head === undefined ? "names no commit," : `${mismatch.head} is`} not the reviewed head ${reviewedHead}; check out the reviewed head and post again`;
+    case "missing-tip":
+      return `refs/remotes/origin/${mismatch.branch} names no commit; fetch the default branch, then post again; when the default branch is no longer ${mismatch.branch}, the inputs changed; build the round again`;
+    case "tip":
+      return `the inputs changed: ${mismatch.condition}; fetch the default branch, update the branch, and build the round again`;
+  }
+};
 
 interface CommentArguments {
   readonly number: number;
@@ -154,24 +169,25 @@ const checkCodeInputs = Effect.fn("plan.roundComment.checkCodeInputs")(function*
     (prev !== undefined && !OBJECT_ID.test(prev)) ||
     !BRANCH_NAME.test(defaultBranch)
   )
-    return undefined;
+    return yield* refused(CHANGED);
   const planPass = recordedPlanPass(record.fields.get("plan-pass") ?? "");
-  if (planPass === "invalid") return undefined;
+  if (planPass === "invalid") return yield* refused(CHANGED);
   const round: ReviewedCodeRound = { head, base, tip, prev, defaultBranch, planPass };
-  if (!(yield* localStateMatches(PREFIX, round))) return undefined;
+  const mismatch = yield* localStateMismatch(PREFIX, round);
+  if (mismatch !== undefined) return yield* refused(localRefusal(mismatch, head));
 
   const rebuilt: Array<string> = [];
   yield* codePatches(PREFIX, { head, base, prev }, (file) => {
     rebuilt.push(fileLine(file));
   });
   const recorded = new Set(record.files);
-  if (!rebuilt.every((line) => recorded.has(line))) return undefined;
+  if (!rebuilt.every((line) => recorded.has(line))) return yield* refused(CHANGED);
   const planDiff = yield* codePlanDiff(PREFIX, planPass, copy);
   const planDiffKept =
     planDiff.kind === "patch"
       ? recorded.has(fileLine(planDiff.file))
       : !record.files.some((line) => PLAN_DIFF_LINE.test(line));
-  if (!planDiffKept) return undefined;
+  if (!planDiffKept) return yield* refused(CHANGED);
   const given = options.instructions ?? { bytes: "", shown: "" };
   const instructions = yield* instructionFiles(
     PREFIX,
@@ -180,9 +196,12 @@ const checkCodeInputs = Effect.fn("plan.roundComment.checkCodeInputs")(function*
     options.number,
     options.round,
   );
-  if (!instructions.ok) return undefined;
+  if (!instructions.ok)
+    return yield* refused(
+      `${instructions.cause}; build the base-instructions folder of round ${options.round} again with the block of plan-manager phase 6, then post again`,
+    );
   if (instructionLines(instructions.value).join("\n") !== record.instructions.join("\n"))
-    return undefined;
+    return yield* refused(CHANGED);
   return round;
 });
 
@@ -218,7 +237,10 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
     if (kind === "code" && options.instructions === undefined)
       return yield* refused("--kind code requires --instructions");
     const inputs = yield* readInputs(PREFIX, options, options.inputs, phase);
-    if (inputs === undefined) return yield* refused(CHANGED);
+    if (inputs === undefined)
+      return yield* refused(
+        `--inputs ${pathText(options.inputs)} is not an unchanged inputs folder of ${phase} round ${round} of plan #${number}; run review-inputs again with the arguments of the round, and when it prints the folder that the reviewers read, post again with that folder and the same --repo; when it prints another folder, the inputs changed; build the round again`,
+      );
     if (suffixes[0] === ", delta" && !inputs.names.has("delta.diff"))
       return yield* refused("a delta block needs a delta patch in the inputs");
     const exported = inputs.exported;
@@ -236,7 +258,6 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       evidence = { kind, blob };
     } else {
       reviewed = yield* checkCodeInputs(options, inputs.record, exported);
-      if (reviewed === undefined) return yield* refused(CHANGED);
       evidence = { kind, head: reviewed.head, tip: reviewed.tip, planCopy: blob };
     }
 
@@ -253,8 +274,12 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
     const recheck =
       reviewed === undefined
         ? undefined
-        : localStateMatches(PREFIX, reviewed).pipe(
-            Effect.flatMap((matches) => (matches ? Effect.void : Effect.fail(refused(CHANGED)))),
+        : localStateMismatch(PREFIX, reviewed).pipe(
+            Effect.flatMap((mismatch) =>
+              mismatch === undefined
+                ? Effect.void
+                : Effect.fail(refused(localRefusal(mismatch, reviewed.head))),
+            ),
           );
     const pinned = yield* pinRepository(options.target, refused);
     const { read, ended } = yield* readAuthorizingRoundIssue(
@@ -322,7 +347,7 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
 
     if (reviewed !== undefined) {
       yield* processes.setWindow(window);
-      const matches = yield* publicationStateMatches(PREFIX, reviewed).pipe(
+      const mismatch = yield* publicationStateMismatch(PREFIX, reviewed).pipe(
         Effect.catch((error) =>
           Effect.flatMap(processes.windowClosed(window), (closedNow) =>
             Effect.fail(closedNow ? closed : error),
@@ -330,7 +355,8 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
         ),
       );
       if (yield* processes.windowClosed(window)) return yield* closed;
-      if (!matches) return yield* refusedInWindow(CHANGED);
+      if (mismatch !== undefined)
+        return yield* refusedInWindow(localRefusal(mismatch, reviewed.head));
       yield* processes.setWindow(undefined);
     }
 
