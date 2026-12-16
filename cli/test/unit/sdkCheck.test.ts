@@ -76,14 +76,6 @@ function writeInstall(project: string, addon: boolean): void {
   writeFileSync(join(modules, ADDON.leaf, ADDON.file), "addon");
 }
 
-function killLeftChild(pid: number): void {
-  try {
-    process.kill(pid, "SIGKILL");
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
-  }
-}
-
 const FAILED: BunResult = { ok: false, stdout: "", output: "" };
 const INSTALLED: BunResult = { ok: true, stdout: "", output: "" };
 const RUN_LOCK = join("cli", "sdk-check", "check-sdk.lock");
@@ -247,6 +239,29 @@ describe("check:sdk", () => {
     expect(readFileSync(lock, "utf8")).toBe(text);
   });
 
+  it("refuses a lock path that it cannot read and keeps it", async () => {
+    const checkout = lockedCheckout();
+    const lock = join(checkout, RUN_LOCK);
+    mkdirSync(lock);
+    const calls: Array<BunCall> = [];
+    const results: Array<boolean> = [];
+    const lines = await checkLines(
+      checkout,
+      (call) => {
+        calls.push(call);
+        return FAILED;
+      },
+      undefined,
+      results,
+    );
+    expect(calls).toHaveLength(0);
+    expect(results).toEqual([false]);
+    const last = lines.at(-1) ?? "";
+    expect(last.startsWith(`[check:sdk] FAIL could not read ${RUN_LOCK}: `), last).toBe(true);
+    expect(last).toContain("EISDIR");
+    expect(lstatSync(lock).isDirectory()).toBe(true);
+  });
+
   it("holds the checkout lock with its own PID and removes it at the end", async () => {
     const checkout = lockedCheckout();
     const lock = join(checkout, RUN_LOCK);
@@ -295,11 +310,11 @@ describe("check:sdk", () => {
       env: { PATH: process.env["PATH"] ?? "" },
     };
     const reason = new Error("stopped");
+    vi.mocked(childProcess.spawn).mockClear();
     const running = runner.run(call);
-    let pid: number | undefined;
-    let childEnded = false;
+    const child = vi.mocked(childProcess.spawn).mock.results[0]?.value;
     try {
-      pid = await vi.waitFor(
+      const pid = await vi.waitFor(
         () => {
           const text = readFileSync(pidFile, "utf8");
           expect(text).toMatch(/^\d+$/u);
@@ -325,13 +340,12 @@ describe("check:sdk", () => {
         probe = error instanceof Error && "code" in error ? error.code : error;
       }
       expect(probe).toBe("ESRCH");
-      childEnded = true;
       vi.mocked(childProcess.spawn).mockClear();
-      await expect(runner.run(call)).rejects.toBe(reason);
+      await expect(runner.run({ ...call, args: ["-e", ""] })).rejects.toBe(reason);
       expect(childProcess.spawn).not.toHaveBeenCalled();
     } finally {
       stop.abort(reason);
-      if (pid !== undefined && !childEnded) killLeftChild(pid);
+      if (child?.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }
   });
 

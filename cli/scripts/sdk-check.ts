@@ -14,12 +14,13 @@
  *    adapters read, and the approval check of step 6.
  * 5. `cli/sdk-check/tool-schemas.ts` prints the label, the description, and the wire schema of each
  *    hygiene tool, and the output must equal `cli/sdk-check/hygiene-tools.json`.
- * 6. `cli/sdk-check/approval-check.ts` evaluates each bash approval case of
- *    `cli/sdk-check/approval-cases.ts` with the SDK and finds no difference from its expectation.
+ * 6. `cli/sdk-check/approval-check.ts` evaluates each bash approval case of `approval-cases.ts`
+ *    with the SDK and finds no difference from its expectation.
  * 7. `cli/sdk-check/catalog-check.ts` finds each model of the shipped `modelRoles` and
- *    `retry.fallbackChains`, and its effort, in the bundled catalog of the SDK release.
+ *    `retry.fallbackChains`, and its effort, in the bundled catalog of the SDK.
  *
- * The script prints one line for each result and exits 1 when a result fails.
+ * The script prints one line per result and exits 1 when a result fails, 130 or 143 on SIGINT
+ * or SIGTERM.
  */
 import { spawn } from "node:child_process";
 import {
@@ -37,7 +38,7 @@ import { constants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 export const SDK = "@oh-my-pi/pi-coding-agent";
-/** The packages of the SDK release that `tool-schemas.ts` imports directly. */
+/** The SDK packages that `tool-schemas.ts` imports directly. */
 export const SDK_COMPANIONS = ["@oh-my-pi/omptype", "@oh-my-pi/pi-ai"] as const;
 const SNAPSHOT = "cli/sdk-check/hygiene-tools.json";
 const SDK_SCOPE = "@oh-my-pi";
@@ -404,6 +405,7 @@ async function main(): Promise<void> {
   const stop = new AbortController();
   for (const name of ["SIGINT", "SIGTERM"] as const) {
     process.on(name, () => {
+      if (stop.signal.aborted) return;
       process.exitCode = 128 + constants.signals[name];
       stop.abort(new Stopped(name));
     });
