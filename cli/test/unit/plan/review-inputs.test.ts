@@ -1118,6 +1118,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  it(
+    "refuses a plan round of a gated body whose closing reference sits on its Mode line",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan(
+        body()
+          .replace("Fix the parser.", "Fix the parser.\n\nMode: this plan also closes #42")
+          .replace("| Records round-trip |", "| Records round-trip `1 1 0 0 1` |"),
+      );
+      refuse(
+        planInputsFor(context, number, REVIEW_TARGET),
+        `${REFUSED}the disposition gate refuses this body: plan #${number} holds Steps row 1, whose Done when holds a code span that is no row ID: \`1 1 0 0 1\``,
+      );
+      expect(inputsFolders(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   // The gate meets only a gated body. An ungated body that the strict reader refuses, and a published body whose
   // sections cannot be read, keep their plan round, as before the gate check (#460).
   it.each([

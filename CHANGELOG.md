@@ -12,6 +12,14 @@
 
 ### Fixed
 
+- `docks-kit plan land-check`: gate 2 now lands a passing Full CI run of the latest ready event when the head also
+  holds Full CI check runs of earlier `pull_request` runs of the same workflow, pull request, and head that started
+  before that ready event and completed, as after a new Full CI request on the same head. Such a run that is still
+  running goes back to landing; any other check run still refuses. The verified run and each earlier run must list
+  only this pull request, and each response that gate 2 reads by an ID, a SHA, or a name must name that key (#596).
+- `docks-kit plan land-check`: gate 6 applies the table and ID rules of the Disposition gate only to a gated plan, as
+  `plan edit` does, and still checks the blob of the reviewed export of every plan (#609). Gate 6 and
+  `plan review-inputs` now count a closing reference on a Goal line that starts with `Mode:`.
 - `bun run check:sdk` that SIGINT or SIGTERM stops, also through `bun run --parallel` when a sibling script of
   `bun run check` fails, now ends its running Bun child, removes `cli/sdk-check/check-sdk.lock`, the
   `cli/sdk-check/node_modules` link, and its temporary project, and exits with 130 or 143. A later run that finds the

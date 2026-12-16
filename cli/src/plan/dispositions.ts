@@ -29,7 +29,6 @@ import {
   keepsFindingLists,
   LEGACY_MARKER,
   MARKER,
-  parsePlan,
   parseRawPlan,
   REPOSITORY_NAME,
   reviewedWorkChanges,
@@ -275,15 +274,18 @@ function checkTable(
     refused(`${label} holds ${lines.length - 2} ${name} rows, and the table reader read ${rows}`);
 }
 
-function rawPlan(text: string, label: string): ParsedPlan {
-  let plan: ParsedPlan;
+function rawSections(text: string, label: string): ParsedPlan {
   try {
-    plan = parseRawPlan(text);
+    return parseRawPlan(text);
   } catch (error) {
     return refused(
       `${label} cannot be read: ${error instanceof PlanRefusal ? error.message : String(error)}`,
     );
   }
+}
+
+function rawPlan(text: string, label: string): ParsedPlan {
+  const plan = rawSections(text, label);
   const steps = plan.steps.length + plan.malformedSteps.length;
   checkTable(plan.sections.get("Steps") ?? "", "Steps", STEPS_HEADER, 8, steps, label);
   checkTable(
@@ -309,6 +311,15 @@ function rawPlan(text: string, label: string): ParsedPlan {
         );
   });
   return plan;
+}
+
+export function bodyClosures(
+  text: string,
+  label: string,
+  number: number,
+  nameWithOwner: string,
+): Array<string> {
+  return goalClosures(rawSections(text, label).sections.get("Goal") ?? "", number, nameWithOwner);
 }
 
 export function goalClosures(goal: string, number: number, nameWithOwner: string): Array<string> {
@@ -950,7 +961,7 @@ const isKitCheckout = Effect.fn("plan.dispositions.isKitCheckout")(function* () 
   });
 });
 
-export function reviewedExport(file: string, bytes: string, blob: string): ParsedPlan {
+export function reviewedExport(file: string, bytes: string, blob: string): string {
   const exportBytes = readBoundedFile(file, bytes, EXPORT_LIMIT);
 
   const exportBlob = createHash(blob.length === 40 ? "sha1" : "sha256")
@@ -958,7 +969,7 @@ export function reviewedExport(file: string, bytes: string, blob: string): Parse
     .update(exportBytes)
     .digest("hex");
   if (exportBlob !== blob) refused(`${file} has blob ${exportBlob}, not ${blob}`);
-  return strictPlan(exportBytes.toString("utf8"), "the reviewed export");
+  return exportBytes.toString("utf8");
 }
 
 export function strictPlan(text: string, label: string): ParsedPlan {
@@ -975,7 +986,7 @@ export const gatedBodyReason = Effect.fn("plan.gatedBodyReason")(function* (
   const strict = yield* Effect.result(attempt(() => strictPlan(body, label)));
   if (strict._tag === "Success") return undefined;
   const closures = yield* Effect.result(
-    attempt(() => goalClosures(parsePlan(body).sections.get("Goal") ?? "", number, nameWithOwner)),
+    attempt(() => bodyClosures(body, label, number, nameWithOwner)),
   );
   return closures._tag === "Success" && closures.success.length > 0
     ? `the disposition gate refuses this body: ${gateReason(strict.failure.message)}`
@@ -999,7 +1010,7 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
   yield* requireGit(45, "the disposition gate");
 
   const exported = yield* attempt(() =>
-    reviewedExport(gate.exportFile, paths.exportFile, gate.blob),
+    strictPlan(reviewedExport(gate.exportFile, paths.exportFile, gate.blob), "the reviewed export"),
   );
 
   const number = yield* attempt(() => parseIssueNumber(gate.issue)).pipe(

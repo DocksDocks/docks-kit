@@ -275,10 +275,22 @@ sends no merge. The gates:
      no required workflow and no classic branch protection check.
    - The test merge commit has no check suite and no commit status. The head
      has fewer than 1000 check suites and no commit status of the check.
-   - `--run` is a `pull_request` run of this pull request, with latest attempt
-     `<k>` (`--attempt`). The check runs of the required check on the head are
-     jobs of that run, at most one per attempt. The one of attempt `<k>` is a
-     successful GitHub Actions job, and every job of attempt `<k>` is `success`.
+   - Each response that `land-check` reads by an ID, a SHA, or a name names
+     that key.
+   - `--run` is a `pull_request` run of this pull request alone: its one
+     `pull_requests` entry names the pull request, the reviewed head, and the
+     repository as its base. Its latest attempt is `<k>` (`--attempt`). Each
+     check run of the required check on the head is a job of that run, at most
+     one per attempt, or a job of an earlier run of this pull request. The one
+     of attempt `<k>` is a successful GitHub Actions job, and every job of
+     attempt `<k>` is `success`.
+   - An earlier run is a completed `pull_request` run of the same workflow path
+     and ID, of this pull request alone, on the reviewed head, that holds the
+     check run in its check suite. The run was created before the latest ready
+     event, and it created and started its latest attempt before the latest
+     ready event. Its result does not count: required status checks evaluate
+     only the latest check suite of each workflow. An earlier run that has not
+     completed goes back to landing.
    - Each earlier attempt has a complete job list. Each of its jobs that is not
      `success` has the `no-runner` record of the ci-speed reference
      `github-actions.md` (`runner_id` 0, `runner_name` "", `runner_group_id`
