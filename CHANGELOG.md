@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-17 - docks-kit 0.42.1: follow-up and land-check fixes from the reviews of 0.42.0
+
 ### Fixed
 
 - `docks-kit plan follow-up` now refuses a zero-page issue list (`[]`, which gh prints for a successful answer with no
