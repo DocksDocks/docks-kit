@@ -1294,7 +1294,7 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   const late = yield* matching(Effect.undefined);
   if (late !== undefined) return yield* printLine(`reused: ${late.url}`);
   return yield* refuse(
-    `no issue matches comment ${pending} at ${secondsIso(now)}; file the issue by hand as ${login} with the line ${marker} now, then run follow-up again; no issue created`,
+    `no issue matches comment ${pending} at ${secondsIso(now)}; file the issue by hand as ${login} with the line ${marker} now, then run follow-up again with --reuse-only; no issue created`,
   );
 });
 

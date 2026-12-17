@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Fixed
+
+- `docks-kit plan follow-up` now refuses a zero-page issue list (`[]`, which gh prints for a successful answer with no
+  body) through the issue-list failure path, so the final lookup permits no manual filing without a fresh list. A page
+  with no issues stays valid. Its permit text now says to run `follow-up` again with `--reuse-only` after the manual
+  filing. The plan contract's Follow-up issues item 2 says which exit 1 refusals to fix and rerun (an argument or option
+  refusal, a failed read) and that any other exit 1, such as a pending response of an older round or two matching
+  issues, stops with no rerun. Filing recovery posts the record of a code pass only after the landing currency check
+  passes, and says that a 201 is evidence that no create request was sent only while the original lock stays. The
+  ultra-yolo Merge without the question runs the landing currency check before the filing check and again after it
+  (#622).
+
 ## 2026-12-16 - docks-kit 0.42.0: omp 19.7.0, follow-up filing recovery, land-check and round-comment fixes, and talk cancel keys
 
 ### Changed

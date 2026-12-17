@@ -1410,7 +1410,7 @@ if (group === "api" && reactionsEndpoint) {
   const answered = state.reactionBodyOnce ?? {};
   delete state.reactionBodyOnce;
   emitIncluded(
-    stored ? "200 OK" : "201 Created",
+    answered.status ?? (stored ? "200 OK" : "201 Created"),
     { "Content-Type": "application/json; charset=utf-8" },
     JSON.stringify({
       id: reaction.id,
@@ -1455,8 +1455,11 @@ if (group === "api" && issueListEndpoint) {
       created_at: issue.createdAt,
       updated_at: issue.updatedAt,
       user: { login: issue.author ?? state.viewerLogin },
+      ...(issue.pullRequest === true ? { pull_request: { html_url: issue.url } } : {}),
     }));
-  emit(JSON.stringify(slurpPages(listed)));
+  const printed = state.issueListPrintsOnce;
+  delete state.issueListPrintsOnce;
+  emit(printed ?? JSON.stringify(slurpPages(listed)));
   save();
   process.exit(0);
 }
@@ -1481,9 +1484,14 @@ if (group === "api" && invocation().key === "zen") {
     });
     delete state.issueBeforeTimeReadOnce;
   }
+  const omitsDate = state.timeReadOmitsDateOnce === true;
+  delete state.timeReadOmitsDateOnce;
   emitIncluded(
     "200 OK",
-    { Date: new Date(stubNow()).toUTCString(), "Content-Type": "text/plain;charset=utf-8" },
+    {
+      ...(omitsDate ? {} : { Date: new Date(stubNow()).toUTCString() }),
+      "Content-Type": "text/plain;charset=utf-8",
+    },
     "Keep it logically awesome.",
   );
   save();
