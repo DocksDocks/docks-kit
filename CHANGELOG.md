@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-17 - docks-kit 0.42.2: omp 19.7.1
+
 ### Changed
 
 - The omp floor and verified pin move from 19.7.0 to 19.7.1. `docks-kit toolchain check` now reports an omp 19.7.0
