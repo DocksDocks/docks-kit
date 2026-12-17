@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-16 - docks-kit 0.42.0: omp 19.7.0, follow-up filing recovery, land-check and round-comment fixes, and talk cancel keys
+
 ### Changed
 
 - The omp floor and verified pin move from 19.6.1 to 19.7.0. `docks-kit toolchain check` now reports an omp 19.6.1
