@@ -1254,7 +1254,7 @@ function respondTrustRead(variables: VariableRecord): never {
       author: commentLogin(comment) ? { login: commentLogin(comment) as string } : null,
       createdAt: comment.createdAt ?? issue.createdAt,
       lastEditedAt: comment.lastEditedAt ?? null,
-      body: comment.body,
+      body: comment.id === state.trustReadOmitsBodyOf ? undefined : comment.body,
     }),
   );
   const events = (issue.trustEvents ?? []).map((event): GqlObject => ({ ...event }));
@@ -1415,8 +1415,8 @@ if (group === "api" && reactionsEndpoint) {
     JSON.stringify({
       id: reaction.id,
       content: answered.content ?? reaction.content,
-      created_at: reaction.created_at,
-      user: { login: answered.login ?? reaction.login },
+      created_at: answered.createdAt ?? reaction.created_at,
+      user: answered.login === null ? null : { login: answered.login ?? reaction.login },
     }),
   );
   save();

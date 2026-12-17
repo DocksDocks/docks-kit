@@ -24,6 +24,7 @@ import {
   ghResult,
   githubTime,
   graphqlData,
+  isCalendarTime,
   issueSummaries,
   linkSubIssue,
   lockFiling,
@@ -1097,18 +1098,8 @@ const createFollowUp = Effect.fn("plan.createFollowUp")(function* (
 });
 
 const FILING_WINDOW_MS = 10 * 60 * 1000;
-const CONFIRMED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 
 const secondsIso = (time: number): string => new Date(time).toISOString().replace(/\.\d{3}Z$/, "Z");
-
-const isCalendarTime = (text: string): boolean => {
-  const time = Date.parse(text);
-  return (
-    CONFIRMED_AT.test(text) &&
-    Number.isFinite(time) &&
-    new Date(time).toISOString() === text.replace(/:(\d{2})Z$/, ":$1.000Z")
-  );
-};
 
 const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
@@ -1182,7 +1173,10 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
     attempt(thunk).pipe(
       Effect.mapError((error) => refuse(`${gateReason(error.message)}; no issue created`)),
     );
-  const trust = yield* readTimelineTrust(pinned, number, "the filing read", pinned.env);
+  const trust = yield* readTimelineTrust(pinned, number, "the filing read", {
+    env: pinned.env,
+    strict: true,
+  });
   if (trust.kind === "untrusted") return yield* refuse(`${trust.message}; no issue created`);
   const deciding = decidingRecord(
     { assignees: [{ login: trust.owner }], comments: trust.trusted },
@@ -1227,10 +1221,6 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   const issuesUrl = trust.url.slice(0, trust.url.lastIndexOf("/") + 1);
   const filingTitle = `Follow-up review findings (#${number}, ${phase} pass round ${round})`;
   const pendingAt = Date.parse(response.createdAt);
-  if (!isCalendarTime(response.createdAt))
-    return yield* refuse(
-      `comment ${pending} has no valid creation time (${response.createdAt}); no issue created`,
-    );
   const since = response.createdAt;
   const listedSince = secondsIso(pendingAt - 1000);
   const matching = Effect.fn("plan.follow-up.matching")(function* (
@@ -1264,7 +1254,8 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   });
 
   const body = locked ? yield* (yield* PlanFiles).readFile(bodyFile) : "";
-  const current = phase === "plan" && locked ? yield* bodyBlobId(read.body) : reviewedBlob;
+  const current =
+    phase === "plan" && locked && !reuseOnly ? yield* bodyBlobId(read.body) : reviewedBlob;
   const lock = locked ? yield* lockFiling(pinned, pending, login) : undefined;
   const creating = lock?.acquiredNow === true && !reuseOnly ? lock : undefined;
   const found = yield* matching(

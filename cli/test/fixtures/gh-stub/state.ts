@@ -272,8 +272,10 @@ export type StubState = {
   reactionErrorOnce?: string;
   /** The next reaction DELETE fails with this message and removes nothing. */
   reactionDeleteErrorOnce?: string;
-  /** The next reaction POST stores as usual and answers with this content or login in its JSON. */
-  reactionBodyOnce?: { content?: string; login?: string };
+  /** The next reaction POST stores as usual and answers with this content, login (`null` for no user), or time. */
+  reactionBodyOnce?: { content?: string; login?: string | null; createdAt?: string };
+  /** The trust read leaves out the body of the comment with this ID. */
+  trustReadOmitsBodyOf?: number;
   /** The next `gh api --include zen` first adds this issue of the viewer, as an issue that a slow create made visible. */
   issueBeforeTimeReadOnce?: { title: string; body: string };
   /** The next REST issue list fails with this message. */

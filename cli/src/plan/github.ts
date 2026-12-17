@@ -67,6 +67,16 @@ export type GhFailure = GhError | GraphqlError | SpawnError;
 export const ParsableTime = Schema.String.check(
   Schema.makeFilter((text: string) => Number.isFinite(Date.parse(text))),
 );
+const CALENDAR_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+export const isCalendarTime = (text: string): boolean => {
+  const time = Date.parse(text);
+  return (
+    CALENDAR_TIME.test(text) &&
+    Number.isFinite(time) &&
+    new Date(time).toISOString() === text.replace(/:(\d{2})Z$/, ":$1.000Z")
+  );
+};
+const CalendarTime = Schema.String.check(Schema.makeFilter(isCalendarTime));
 const NonBlankString = Schema.String.check(Schema.makeFilter((text: string) => !!text.trim()));
 const PageInfo = Schema.Struct({
   hasNextPage: Schema.Boolean,
@@ -689,7 +699,7 @@ const decodeReaction = Schema.decodeUnknownEffect(
       id: Schema.Int,
       content: Schema.String,
       user: Schema.NullOr(Schema.Struct({ login: Schema.String })),
-      created_at: ParsableTime,
+      created_at: CalendarTime,
     }),
   ),
 );

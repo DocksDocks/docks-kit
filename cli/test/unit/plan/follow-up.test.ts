@@ -263,6 +263,23 @@ function warningGitPath(context: PlanCliContext): {
   return { path: `${folder}${delimiter}${context.env["PATH"] ?? ""}`, marker };
 }
 
+function failingHashObjectPath(context: PlanCliContext): string {
+  const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  expect(realGit).not.toBe("");
+  const folder = join(context.scratch, ".git", "failing-git");
+  mkdirSync(folder, { recursive: true });
+  const script = join(folder, "git");
+  writeFileSync(
+    script,
+    `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = hash-object ]; then\n    echo "fatal: hash-object failed" >&2\n    exit 1\n  fi\ndone\nexec '${realGit}' "$@"\n`,
+  );
+  chmodSync(script, 0o755);
+  return `${folder}${delimiter}${context.env["PATH"] ?? ""}`;
+}
+
+const rocketsOf = (context: PlanCliContext, number: number, pending: string) =>
+  reactions(context, number, pending).map((entry) => [entry.login, entry.content]);
+
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   it(
     "files a plan pass",
@@ -876,6 +893,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       const lost = followUp(context, plan, filing);
       expect(lost.status).toBe(3);
       expect(lost.stderr).toBe(`gh issue create failed: HTTP 504: Gateway Timeout: ${UNKNOWN}\n`);
+      expect(rocketsOf(context, plan, filing.pending)).toEqual([["plan-agent", "rocket"]]);
       const issue = context.loadState().issues.at(-1);
       expect(issueCount(context)).toBe(2);
       const rerun = followUp(context, plan, { ...filing, reuseOnly: true });
@@ -888,6 +906,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         state.issueCreateErrorOnce = "HTTP 503: Service Unavailable";
       });
       expect(followUp(context, plan, failed).status).toBe(3);
+      expect(rocketsOf(context, plan, failed.pending)).toEqual([["plan-agent", "rocket"]]);
       refuse(
         followUp(context, plan, { ...failed, reuseOnly: true }),
         confirmationText(
@@ -1112,21 +1131,78 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   );
 
   it(
-    "refuses a pending comment with no valid creation time before its lock",
+    "refuses an incomplete timeline entry before its lock",
+    () => {
+      const cases = [
+        { label: "a pending comment time", entry: "pending" },
+        { label: "a first review time", entry: "review" },
+        { label: "an assignment time", entry: "assigned" },
+        { label: "an unassignment date", entry: "unassigned" },
+        { label: "a receipt body", entry: "receipt" },
+      ] as const;
+      for (const row of cases) {
+        const context = planCliContext();
+        const plan = context.createPlan(`incomplete timeline plan: ${row.label}`);
+        const pending = filed(context, plan, { phase: "code" });
+        const review = String(context.issue(plan).comments?.at(-2)?.id);
+        const receipt =
+          row.entry === "receipt"
+            ? comment(context, plan, `Follow-up issue: ${ISSUE_77}\nFor: ${pending}\n`)
+            : "";
+        context.updateIssue(plan, (entry) => {
+          const timed = entry.comments?.find(
+            (candidate) => String(candidate.id) === (row.entry === "review" ? review : pending),
+          );
+          if (timed !== undefined && (row.entry === "pending" || row.entry === "review"))
+            timed.createdAt = "2026-08-20T20:00:99Z";
+          if (row.entry === "assigned")
+            entry.trustEvents = [{ __typename: "AssignedEvent", createdAt: "" }];
+          if (row.entry === "unassigned")
+            entry.trustEvents = [{ __typename: "UnassignedEvent", createdAt: "2026-12-16" }];
+        });
+        if (row.entry === "receipt")
+          context.updateState((state) => {
+            state.trustReadOmitsBodyOf = Number(receipt);
+          });
+        const held = {
+          pending: `comment ${pending} with no string body or calendar-time createdAt`,
+          review: `comment ${review} with no string body or calendar-time createdAt`,
+          assigned: "an AssignedEvent with no calendar-time createdAt",
+          unassigned: "an UnassignedEvent with no calendar-time createdAt",
+          receipt: `comment ${receipt} with no string body or calendar-time createdAt`,
+        }[row.entry];
+        refuse(
+          followUp(context, plan, { pending, phase: "code", blob: "-" }),
+          `the filing read holds ${held}; no issue created`,
+        );
+        expect(reactions(context, plan, pending), row.label).toEqual([]);
+        expect(issueCount(context), row.label).toBe(1);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reuses a plan-pass issue in a reuse-only run when git hash-object fails",
     () => {
       const context = planCliContext();
-      const plan = context.createPlan("timeless plan");
-      const pending = filed(context, plan, { phase: "code" });
-      context.updateIssue(plan, (entry) => {
-        const target = entry.comments?.find((candidate) => String(candidate.id) === pending);
-        if (target !== undefined) target.createdAt = "2026-08-20T20:00:99Z";
+      const plan = context.createPlan("hashless plan");
+      const blob = exportedBlob(context, plan);
+      const pending = filed(context, plan, { phase: "plan", blob });
+      context.updateState((state) => {
+        state.issueCreateLostOnce = "HTTP 504: Gateway Timeout";
       });
-      refuse(
-        followUp(context, plan, { pending, phase: "code", blob: "-" }),
-        `comment ${pending} has no valid creation time (2026-08-20T20:00:99Z); no issue created`,
-      );
-      expect(reactions(context, plan, pending)).toEqual([]);
-      expect(issueCount(context)).toBe(1);
+      expect(followUp(context, plan, { pending, blob }).status).toBe(3);
+      const issue = context.loadState().issues.at(-1);
+      const result = followUp(context, plan, {
+        pending,
+        blob,
+        reuseOnly: true,
+        env: { PATH: failingHashObjectPath(context) },
+      });
+      expectSuccess(result, "the reuse-only rerun with a failing git hash-object");
+      expect(result.stdout).toBe(`reused: ${issue?.url}\n`);
+      expect(issueCount(context)).toBe(2);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1242,6 +1318,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
           state.issueCreateErrorOnce = "HTTP 503: Service Unavailable";
         });
         expect(followUp(context, plan, filing).status, row.label).toBe(3);
+        expect(rocketsOf(context, plan, pending), row.label).toEqual([["plan-agent", "rocket"]]);
         context.updateIssue(plan, (entry) => {
           const target = entry.comments?.find((candidate) => String(candidate.id) === pending);
           if (target !== undefined) target.reactions = [];
@@ -1283,7 +1360,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   it(
     "refuses a lock reaction of another content or actor",
     () => {
-      for (const answered of [{ content: "heart" }, { login: "other-agent" }]) {
+      const actor = "GitHub returned a reaction that is not the rocket of plan-agent";
+      const cases = [
+        { answered: { content: "heart" }, reason: actor },
+        { answered: { login: "other-agent" }, reason: actor },
+        { answered: { login: null }, reason: actor },
+        { answered: { createdAt: "2026-12-16" }, reason: "GitHub returned a malformed reaction" },
+      ];
+      for (const { answered, reason } of cases) {
         const context = planCliContext();
         const plan = context.createPlan(`reaction answer plan: ${JSON.stringify(answered)}`);
         const pending = filed(context, plan, { phase: "code" });
@@ -1292,7 +1376,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         });
         refuse(
           followUp(context, plan, { pending, phase: "code", blob: "-" }),
-          `could not lock comment ${pending}: GitHub returned a reaction that is not the rocket of plan-agent; no issue created`,
+          `could not lock comment ${pending}: ${reason}; no issue created`,
         );
         expect(
           reactions(context, plan, pending).map((entry) => [entry.login, entry.content]),
@@ -1318,6 +1402,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       expect(
         followUp(context, plan, { pending, phase: "code", blob: "-", repo: first }).status,
       ).toBe(3);
+      expect(rocketsOf(context, plan, pending)).toEqual([["plan-agent", "rocket"]]);
       const issue = context.loadState().issues.at(-1);
       expect(issue?.body).toBe(`${FINDINGS}\n${markerLine(plan, pending)}\n`);
       const result = followUp(context, plan, {

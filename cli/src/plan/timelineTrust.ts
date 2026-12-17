@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 
-import { ghResult } from "./github";
+import { ghResult, isCalendarTime } from "./github";
 import { holdsRoundHeading } from "./reviews";
 import { at, field, type IssueComment, list, sameName, text } from "./types";
 
@@ -18,7 +18,8 @@ type TimelineFailure =
   | "incomplete"
   | "deleted-comment"
   | "edited-comment"
-  | "owner-changed";
+  | "owner-changed"
+  | "invalid-entry";
 
 export type TimelineTrust =
   | {
@@ -73,7 +74,7 @@ export const readTimelineTrust = Effect.fn("plan.readTimelineTrust")(function* (
   repository: { readonly host: string; readonly owner: string; readonly name: string },
   number: number,
   read: string,
-  env?: NodeJS.ProcessEnv,
+  options: { readonly env?: NodeJS.ProcessEnv; readonly strict?: boolean } = {},
 ) {
   const result = yield* ghResult(
     [
@@ -91,7 +92,7 @@ export const readTimelineTrust = Effect.fn("plan.readTimelineTrust")(function* (
       "-f",
       `query=${TIMELINE_TRUST_QUERY}`,
     ],
-    env === undefined ? {} : { env },
+    options.env === undefined ? {} : { env: options.env },
   );
   if (result.status !== 0) {
     const trust: TimelineTrust = {
@@ -102,13 +103,30 @@ export const readTimelineTrust = Effect.fn("plan.readTimelineTrust")(function* (
     return trust;
   }
   const url = `https://${repository.host}/${repository.owner}/${repository.name}/issues/${number}`;
-  return timelineTrust(result.stdout, { number, url }, read);
+  return timelineTrust(result.stdout, { number, url }, read, options);
 });
+
+const isCalendarValue = (value: unknown): boolean =>
+  typeof value === "string" && isCalendarTime(value);
+
+function invalidEntry(node: unknown): string | undefined {
+  const kind = at(node, "__typename");
+  if (kind === "IssueComment")
+    return typeof at(node, "body") === "string" && isCalendarValue(at(node, "createdAt"))
+      ? undefined
+      : `comment ${String(at(node, "fullDatabaseId"))} with no string body or calendar-time createdAt`;
+  if (kind === "AssignedEvent" || kind === "UnassignedEvent")
+    return isCalendarValue(at(node, "createdAt"))
+      ? undefined
+      : `an ${kind} with no calendar-time createdAt`;
+  return undefined;
+}
 
 export function timelineTrust(
   output: string,
   issue: { readonly number: number; readonly url: string },
   read: string,
+  options: { readonly strict?: boolean } = {},
 ): TimelineTrust {
   const untrusted = (failure: TimelineFailure, message: string): TimelineTrust => ({
     kind: "untrusted",
@@ -150,6 +168,8 @@ export function timelineTrust(
     return untrusted("incomplete", `${read} did not reach its last page`);
   if (nodes.some((node) => at(node, "__typename") === "CommentDeletedEvent"))
     return untrusted("deleted-comment", "the timeline holds a deleted comment");
+  const invalid = options.strict === true ? nodes.map(invalidEntry).find(Boolean) : undefined;
+  if (invalid !== undefined) return untrusted("invalid-entry", `${read} holds ${invalid}`);
   const comments: Array<TimelineComment> = nodes
     .filter((node) => at(node, "__typename") === "IssueComment")
     .map((node) => ({
