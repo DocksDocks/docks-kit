@@ -615,7 +615,8 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     attempt(() =>
       plans.some(
         (plan) =>
-          goalClosures(plan.sections.get("Goal") ?? "", issue.number, nameWithOwner).length > 0,
+          goalClosures(plan.sections.get("Goal") ?? "", label, issue.number, nameWithOwner).length >
+          0,
       ),
     ),
   );

@@ -13,6 +13,14 @@
   check passes, and says that a 201 is evidence that no create request was sent only while the original lock stays.
   The ultra-yolo Merge without the question runs the landing currency check before the filing check and again after
   it (#622).
+- `docks-kit plan land-check`: gate 2 refuses a Full CI job ID that two attempts of the verified run list, also when
+  the verified attempt lists it, and counts a second Full CI check run of the verified attempt as a second job of that
+  attempt. A rejected response value prints with its JSON form when it is not a string or a number of the expected
+  type, as in `reads ["success"], not success`, and such a value no longer stops land-check without an action line.
+  A list that holds the expected value no longer passes as that value in the check run outcome, the ready actor, the
+  closing pull request, or the ruleset enforcement and bypass.
+  When only the live plan body holds a Goal fence that the reader refuses, gate 6 names the live plan body, not the
+  reviewed export (#621).
 
 ## 2026-12-16 - docks-kit 0.42.0: omp 19.7.0, follow-up filing recovery, land-check and round-comment fixes, and talk cancel keys
 

@@ -521,6 +521,41 @@ function reRun(land: Landing, change: (first: FirstAttempt) => void = () => unde
   land.evidence.earlier = [{ run: json(first.run), jobs: json(jobPage(first.jobs, first.total)) }];
 }
 
+// Attempts 1 and 2 both failed without a runner, and each left a failed Full CI check run on the head.
+const THIRD_CHECK_JOB = 221;
+function reRunThree(land: Landing, secondCheckJob = RERUN_CHECK_JOB): void {
+  reRun(land);
+  land.evidence.earlier.push({
+    run: json(workflowRun({ attempt: 2 })),
+    jobs: json(
+      jobPage([
+        job(RERUN_REQUEST_JOB, "request", REQUEST_STEPS, "success", 2),
+        job(212, PORTABLE, [], "cancelled", 2, NO_RUNNER),
+        job(secondCheckJob, CHECK, CHECK_STEPS, "failure", 2),
+      ]),
+    ),
+  });
+  land.evidence.run = json(workflowRun({ attempt: 3 }));
+  land.evidence.attempt = 3;
+  land.evidence.jobs = json(
+    jobPage([
+      job(220, "request", REQUEST_STEPS, "success", 3),
+      job(222, PORTABLE, CHECK_STEPS, "success", 3),
+      job(THIRD_CHECK_JOB, CHECK, CHECK_STEPS, "success", 3),
+    ]),
+  );
+  land.evidence.logJob = 220;
+  const earlierChecks = [...new Set([secondCheckJob, CHECK_JOB])].filter(
+    (id) => id !== THIRD_CHECK_JOB,
+  );
+  land.evidence.checkRuns = json(
+    checkRuns(
+      checkRun({ id: THIRD_CHECK_JOB }),
+      ...earlierChecks.map((id) => checkRun({ id, conclusion: "failure" })),
+    ),
+  );
+}
+
 const EARLIER_RUN = 99;
 const EARLIER_JOB = 191;
 const EARLIER_SUITE = 8999;
@@ -1322,6 +1357,19 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       },
     ],
     [
+      7,
+      "a base branch list",
+      BACK,
+      (land) => {
+        land.evidence.prTarget = json({
+          headRefOid: HEAD,
+          baseRefName: [DEFAULT],
+          baseRefOid: BASE,
+        });
+        return `pull request ${PR} has base branch ["${DEFAULT}"], not ${DEFAULT}`;
+      },
+    ],
+    [
       8,
       "a revocation after the grant",
       ENDED,
@@ -1564,45 +1612,36 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // Attempts 1 and 2 both failed without a runner, and each left a failed Full CI check run on the head.
   it(
     "passes a re-run attempt 3",
     () => {
       const land = landing();
-      reRun(land);
-      land.evidence.earlier.push({
-        run: json(workflowRun({ attempt: 2 })),
-        jobs: json(
-          jobPage([
-            job(RERUN_REQUEST_JOB, "request", REQUEST_STEPS, "success", 2),
-            job(212, PORTABLE, [], "cancelled", 2, NO_RUNNER),
-            job(RERUN_CHECK_JOB, CHECK, CHECK_STEPS, "failure", 2),
-          ]),
-        ),
-      });
-      land.evidence.run = json(workflowRun({ attempt: 3 }));
-      land.evidence.attempt = 3;
-      land.evidence.jobs = json(
-        jobPage([
-          job(220, "request", REQUEST_STEPS, "success", 3),
-          job(222, PORTABLE, CHECK_STEPS, "success", 3),
-          job(221, CHECK, CHECK_STEPS, "success", 3),
-        ]),
-      );
-      land.evidence.logJob = 220;
-      land.evidence.checkRuns = json(
-        checkRuns(
-          checkRun({ id: 221 }),
-          checkRun({ id: RERUN_CHECK_JOB, conclusion: "failure" }),
-          checkRun({ conclusion: "failure" }),
-        ),
-      );
+      reRunThree(land);
       const result = landCheck(land, { "--attempt": "3" });
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toBe(
         [...gateLines(land, 3).map(([, line]) => line), ALL_GATES_HOLD, ""].join("\n"),
       );
       expect(land.context.loadState().recorded, "every recorded read ran once").toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    { label: "attempt 1", repeated: CHECK_JOB, attempt: 1 },
+    { label: "the verified attempt", repeated: THIRD_CHECK_JOB, attempt: 3 },
+  ])(
+    "asks for an attempt 2 that repeats the Full CI job ID of $label",
+    ({ repeated, attempt }) => {
+      const land = landing();
+      reRunThree(land, repeated);
+      expectStop(
+        land,
+        landCheck(land, { "--attempt": "3" }),
+        2,
+        `attempt 2 of run ${RUN} repeats ${CHECK} job ${repeated} of attempt ${attempt}`,
+        ASK,
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -2070,6 +2109,26 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
         return `check run 203 is a second ${CHECK} job of attempt 1 of run ${RUN}`;
       },
       flags: RERUN_FLAGS,
+    },
+    {
+      label: "a second Full CI job of the verified attempt",
+      arrange: (land: Landing) => {
+        land.evidence.jobs = json(jobs(job(203, CHECK, CHECK_STEPS)));
+        land.evidence.checkRuns = json(checkRuns(checkRun(), checkRun({ id: 203 })));
+        return `check run 203 is a second ${CHECK} job of attempt 1 of run ${RUN}`;
+      },
+    },
+    {
+      label: "a job with a list conclusion",
+      arrange: (land: Landing) => {
+        land.evidence.jobs = json(
+          jobPage([
+            job(REQUEST_JOB, "request", REQUEST_STEPS),
+            { ...job(CHECK_JOB, CHECK, CHECK_STEPS), conclusion: ["success"] },
+          ]),
+        );
+        return `job ${CHECK_JOB} ${CHECK} reads ["success"], not success`;
+      },
     },
     {
       label: "a workflow response without a valid id",
@@ -2758,6 +2817,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
           "| pass_a | `true` | 1 failed \\| 20 passed |",
         ),
       reason: `plan #${PLAN} holds an escaped pipe in Acceptance row 1`,
+    },
+    {
+      label: "live Goal alone holds an unsupported fence",
+      cells: {},
+      live: (body: string) => body.replace(`${GOAL}\n`, `${GOAL} Use \`\`\` here.\n`),
+      reason: `plan #${PLAN} holds an unsupported fence in Goal: line 1`,
     },
   ])(
     "stops at gate 6 on a gated plan whose $label",
