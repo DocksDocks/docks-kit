@@ -95,6 +95,8 @@ export type StubIssue = {
   nodeId?: string;
   /** The login that created the issue, which the REST issue list filters by `creator`; the viewer when unset. */
   author?: string;
+  /** A pull request, which the REST issue list shows with a `pull_request` field. */
+  pullRequest?: boolean;
   /** The deleted-comment and assignment events of the trust read, besides the comments. */
   trustEvents?: Array<StubTrustEvent>;
 };
@@ -272,14 +274,18 @@ export type StubState = {
   reactionErrorOnce?: string;
   /** The next reaction DELETE fails with this message and removes nothing. */
   reactionDeleteErrorOnce?: string;
-  /** The next reaction POST stores as usual and answers with this content, login (`null` for no user), or time. */
-  reactionBodyOnce?: { content?: string; login?: string | null; createdAt?: string };
+  /** The next reaction POST stores as usual and answers with this status line, content, login (`null` for no user), or time. */
+  reactionBodyOnce?: { status?: string; content?: string; login?: string | null; createdAt?: string };
   /** The trust read leaves out the body of the comment with this ID. */
   trustReadOmitsBodyOf?: number;
   /** The next `gh api --include zen` first adds this issue of the viewer, as an issue that a slow create made visible. */
   issueBeforeTimeReadOnce?: { title: string; body: string };
   /** The next REST issue list fails with this message. */
   issueListErrorOnce?: string;
+  /** The next REST issue list exits 0 and prints this text in place of its pages. */
+  issueListPrintsOnce?: string;
+  /** The next `gh api --include zen` answers with no `Date` header. */
+  timeReadOmitsDateOnce?: boolean;
   /** What `gh auth token` prints; a fixed test token when unset. */
   authToken?: string;
   /** `gh auth token` fails with this message. */

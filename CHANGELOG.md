@@ -4,6 +4,15 @@
 
 ### Fixed
 
+- `docks-kit plan follow-up` now refuses a zero-page issue list (`[]`, which gh prints for a successful answer with no
+  body) through the issue-list failure path, so the final lookup permits no manual filing without a fresh list. A page
+  with no issues stays valid. Its permit text now says to run `follow-up` again with `--reuse-only` after the manual
+  filing. The plan contract's Follow-up issues item 2 says which exit 1 refusals to fix and rerun (an argument or option
+  refusal, a failed GitHub request) and that any other exit 1, such as a pending response of an older round or two
+  matching issues, stops with no rerun. Filing recovery posts the record of a code pass only after the landing currency
+  check passes, and says that a 201 is evidence that no create request was sent only while the original lock stays.
+  The ultra-yolo Merge without the question runs the landing currency check before the filing check and again after
+  it (#622).
 - `docks-kit plan land-check`: gate 2 refuses a Full CI job ID that two attempts of the verified run list, also when
   the verified attempt lists it, and counts a second Full CI check run of the verified attempt as a second job of that
   attempt. A rejected response value prints with its JSON form when it is not a string or a number of the expected

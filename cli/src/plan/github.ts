@@ -821,6 +821,7 @@ export const ownerIssuesSince = Effect.fn("plan.ownerIssuesSince")(function* (
   const pages = yield* decodeOwnerIssues(result.stdout).pipe(
     Effect.mapError(() => refuse("GitHub returned a malformed issue list")),
   );
+  if (pages.length === 0) return yield* refuse("gh printed no page of the issue list");
   return pages
     .flat()
     .filter((issue) => issue.pull_request === undefined && issue.user?.login === login)

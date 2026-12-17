@@ -724,11 +724,12 @@ decides; a later owner uses Filing recovery.
 2. Write the issue body to `<file>`: the plan as `<owner>/<repo>#<n>`, and each
    open finding with its round, locator, and rating. In the plan repository, run
    `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title 'Follow-up review findings (#<n>, code pass round <k>)' --body-file <file> --reviewed-blob - --locked`,
-   with the repository and host that Plan target verified. Exit 0 prints a URL
-   that this run created, `reused: <url>`, or `resolved: <url> by receipt <id>`.
-   Exit 3: run it again once with `--reuse-only`. On a confirmation, waiting, or
-   permit text, follow Filing recovery; on any other exit 1, fix the named cause
-   and run it again. Rerun with the same `<c>`.
+   with the repository and host that Plan target verified. Exit 3: run it again
+   once with `--reuse-only`. On a confirmation, waiting, or permit text, follow
+   Filing recovery. On an argument or option refusal or a failed GitHub request,
+   fix the cause and run it again. Rerun with the same `<c>`. Any other exit 1
+   names historical or conflicting evidence, such as a pending response of an
+   older round or two matching issues: stop and report, with no rerun.
 3. Only the run that created the issue posts the receipt, then, for a gated
    plan, the record; so does, on `reused:`, the same session's one rerun after
    exit 3 for that `<c>`. After any other `reused:` or `resolved:`, and for any
@@ -788,26 +789,26 @@ other failure stops. When only those fail, recover each such response, oldest
 first, with no grant: write `<file>` from its ratings and run `follow-up` with
 its `--phase`, `--round`, and `--locked`, and either the code title with
 `--reviewed-blob -` or `Follow-up review findings (#<n>, plan pass round <k>)`
-with the blob of that plan round's `Reviewed export:` line; complete as item 3
-says and run the filing check again. `follow-up` creates at most one issue for
-one pending response: it creates an issue only after a 201, a new `rocket`
-reaction of the acting login on a response with the `Filing lock: rocket` line,
-which old helpers refuse like `--locked`. That 201 is the only evidence that no
-create request was sent; a missing receipt, an empty list, or an answer is none.
-A 201 shows only that no such reaction exists now: the guarantee holds only
-while the original lock stays, so never remove it. `--reuse-only` and
-`--confirmed-at` never create and keep a new reaction. Otherwise it reuses the
-one issue with the marker line
+with the blob of that plan round's `Reviewed export:` line; act on its exits as
+item 2 says; complete as item 3 says, but post the record of a code pass only
+after the landing currency check passes; run the filing check again.
+`follow-up` creates an issue only after a 201, a new `rocket` reaction of the
+acting login on a response with the `Filing lock: rocket` line, which old
+helpers refuse like `--locked`. A 201 shows only that no such reaction exists
+now, so it is the only evidence that no create request was sent only while the
+original lock stays: never remove it. A missing receipt, an empty list, or an
+answer is none.
+`--reuse-only` and `--confirmed-at` never create and keep a new reaction.
+Otherwise it reuses the one issue with the marker line
 `Pending response: https://<host>/<owner>/<repo>/issues/<n>#issuecomment-<c>`
 (without the lock line, also the filing title), or refuses. On its confirmation
-text, confirm in session that the earlier session stopped and that no other
-session works on the plan, else stop; then run it with `--confirmed-at now`,
-then with `--confirmed-at <t>` after the time it names. Its permit line comes at
-least 10 minutes after both that confirmation and the attempt, right after an
-issue list with no match; only then the user, as the acting login, files the
-issue by hand with the marker line, and the session runs `follow-up` again; else
-stop. A permit line holds only for that run. GitHub documents no deadline for
-listing an issue: a small duplicate risk stays.
+text, get the confirmation of item 3, else stop; then run it with
+`--confirmed-at now`, then with `--confirmed-at <t>` after the time it names.
+Its permit line comes at least 10 minutes after both that confirmation and the
+attempt, right after an issue list with no match; only then the user, as the
+acting login, files the issue by hand with the marker line, and the session runs
+`follow-up` again with `--reuse-only`; else stop. A permit line holds only for
+that run.
 
 On a resolved filing, report its URL. Report a stop only in
 the in-session final report.

@@ -239,7 +239,7 @@ function expectPermit(result: PlanResult, number: number, pending: string): void
   );
   expect(
     result.stderr.endsWith(
-      `; file the issue by hand as plan-agent with the line ${markerLine(number, pending)} now, then run follow-up again; no issue created\n`,
+      `; file the issue by hand as plan-agent with the line ${markerLine(number, pending)} now, then run follow-up again with --reuse-only; no issue created\n`,
     ),
     result.stderr,
   ).toBe(true);
@@ -895,6 +895,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       expect(lost.stderr).toBe(`gh issue create failed: HTTP 504: Gateway Timeout: ${UNKNOWN}\n`);
       expect(rocketsOf(context, plan, filing.pending)).toEqual([["plan-agent", "rocket"]]);
       const issue = context.loadState().issues.at(-1);
+      const pendingAt = Date.parse(pendingComment(context, plan, filing.pending).createdAt ?? "");
+      expect(issue).toMatchObject({
+        author: "plan-agent",
+        createdAt: new Date(Math.max(stubClock(context), pendingAt + 1000)).toISOString(),
+      });
       expect(issueCount(context)).toBe(2);
       const rerun = followUp(context, plan, { ...filing, reuseOnly: true });
       expectSuccess(rerun, "the rerun after exit 3");
@@ -927,6 +932,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
       const pending = filed(context, plan, { phase: "code" });
       const url = "https://github.com/DocksDocks/fixture/issues/77";
       const receipt = comment(context, plan, `Follow-up issue: ${url}\nFor: ${pending}\n`);
+      comment(context, plan, `Follow-up issue: ${url}\nFor: ${pending}\n`);
       const result = followUp(context, plan, { pending, phase: "code", blob: "-" });
       expectSuccess(result, "follow-up with a receipt");
       expect(result.stdout).toBe(`resolved: ${url} by receipt ${receipt}\n`);
@@ -991,6 +997,31 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         [],
       ]);
       expect(issueCount(context)).toBe(3);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reuses only the marked issue created after the pending comment, not an older issue or a pull request",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("eligible issue plan");
+      const pending = filed(context, plan, { phase: "code" });
+      const marked = { title: "Marked", body: `${markerLine(plan, pending)}\n` };
+      const older = Number(addIssue(context, marked).split("/").at(-1));
+      const pullRequest = Number(addIssue(context, marked).split("/").at(-1));
+      const eligible = addIssue(context, marked);
+      const pendingAt = Date.parse(pendingComment(context, plan, pending).createdAt ?? "");
+      context.updateIssue(older, (entry) => {
+        entry.createdAt = new Date(pendingAt - 60_000).toISOString();
+      });
+      context.updateIssue(pullRequest, (entry) => {
+        entry.pullRequest = true;
+      });
+      const result = followUp(context, plan, { pending, phase: "code", blob: "-" });
+      expectSuccess(result, "follow-up with an older issue and a pull request");
+      expect(result.stdout).toBe(`reused: ${eligible}\n`);
+      expect(issueCount(context)).toBe(4);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1207,6 +1238,26 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  it(
+    "refuses a confirmation when the time read of GitHub has no Date header",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("dateless plan");
+      const pending = filed(context, plan, { phase: "code" });
+      holdLock(context, plan, pending);
+      context.updateState((state) => {
+        state.timeReadOmitsDateOnce = true;
+      });
+      refuse(
+        followUp(context, plan, { pending, phase: "code", blob: "-", confirmedAt: "now" }),
+        "cannot read the time of GitHub: the response has no Date header; no issue created",
+      );
+      expect(reactions(context, plan, pending).map((entry) => entry.id)).toEqual([900]);
+      expect(issueCount(context)).toBe(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it.each([
     { label: "a fresh lock", held: false },
     { label: "an earlier lock", held: true },
@@ -1358,10 +1409,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   );
 
   it(
-    "refuses a lock reaction of another content or actor",
+    "refuses a lock reaction of another status, content, or actor",
     () => {
       const actor = "GitHub returned a reaction that is not the rocket of plan-agent";
       const cases = [
+        { answered: { status: "202 Accepted" }, reason: "GitHub answered HTTP 202" },
         { answered: { content: "heart" }, reason: actor },
         { answered: { login: "other-agent" }, reason: actor },
         { answered: { login: null }, reason: actor },
@@ -1497,7 +1549,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   );
 
   it(
-    "refuses a pending comment whose round is not the latest passing review",
+    "refuses a pending comment whose round is not the latest passing review or that no review precedes",
     () => {
       const context = planCliContext();
       const plan = context.createPlan("stale round plan");
@@ -1514,7 +1566,20 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         followUp(context, other, { pending: failed, phase: "code", blob: "-" }),
         "the code review of round 5 reads fixes-required, not pass; no issue created",
       );
-      expect(issueCount(context)).toBe(2);
+      const early = context.createPlan("early pending plan");
+      const before = comment(context, early, codePending());
+      const filing = { pending: before, phase: "code", blob: "-" };
+      refuse(
+        followUp(context, early, filing),
+        `plan #${early} has no code review; no issue created`,
+      );
+      comment(context, early, codeRound());
+      refuse(
+        followUp(context, early, filing),
+        `comment ${before} does not follow the code review of round 5; no issue created`,
+      );
+      expect(reactions(context, early, before)).toEqual([]);
+      expect(issueCount(context)).toBe(3);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1522,12 +1587,31 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
   it(
     "removes its own lock when the issue list fails after it",
     () => {
-      const listFailure =
-        "cannot list the issues of plan-agent: HTTP 502: Bad Gateway; no issue created";
+      const badGateway = "HTTP 502: Bad Gateway";
+      const failed = { list: { issueListErrorOnce: badGateway }, reason: badGateway };
       const cases = [
-        { label: "a fresh lock", held: false, releaseError: undefined },
-        { label: "an earlier lock", held: true, releaseError: undefined },
-        { label: "a failed release", held: false, releaseError: "HTTP 500: Internal Server Error" },
+        { label: "a fresh lock", held: false, releaseError: undefined, ...failed },
+        { label: "an earlier lock", held: true, releaseError: undefined, ...failed },
+        {
+          label: "a failed release",
+          held: false,
+          releaseError: "HTTP 500: Internal Server Error",
+          ...failed,
+        },
+        {
+          label: "a malformed list",
+          held: false,
+          releaseError: undefined,
+          list: { issueListPrintsOnce: '[[{"number":"1"}]]' },
+          reason: "GitHub returned a malformed issue list",
+        },
+        {
+          label: "a list with no page",
+          held: false,
+          releaseError: undefined,
+          list: { issueListPrintsOnce: "[]" },
+          reason: "gh printed no page of the issue list",
+        },
       ] as const;
       for (const row of cases) {
         const context = planCliContext();
@@ -1536,9 +1620,10 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-up", () => {
         const filing = { pending, phase: "code", blob: "-" };
         if (row.held) holdLock(context, plan, pending);
         context.updateState((state) => {
-          state.issueListErrorOnce = "HTTP 502: Bad Gateway";
+          Object.assign(state, row.list);
           if (row.releaseError !== undefined) state.reactionDeleteErrorOnce = row.releaseError;
         });
+        const listFailure = `cannot list the issues of plan-agent: ${row.reason}; no issue created`;
         const result = followUp(context, plan, filing);
         const kept = reactions(context, plan, pending);
         refuse(

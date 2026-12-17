@@ -267,9 +267,10 @@ Teardown exit without a merge, and report.
 
 ### Merge without the question
 
-Before `land-check`, run the full filing check of the contract's Follow-up
-issues, its historical condition included, then the landing currency check of
-the contract's Phases and review comments. When that check fails, merge nothing,
+Before `land-check`, run the landing currency check of the contract's Phases
+and review comments, then the full filing check of the contract's Follow-up
+issues, its historical condition included, then the landing currency check
+again. When a currency check fails, merge nothing, post no completion record,
 and run a fresh `full` or `panel` round. Right before the merge, run
 `land-check` (the contract's Helper commands and output) with the reviewed head,
 the reviewed base (of the passing code-review round), the binding of the run,
