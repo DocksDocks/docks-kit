@@ -2,7 +2,7 @@
 name: plan-manager
 description: "Use when a goal may need the six-phase plan flow: decide, draft, research, plan review, implement, code review; an issue-backed canonical plan; the change path, one reviewed pull request without a plan issue; or lifecycle handling. Not for workspace setup (use plan-workspace), plan criticism (use plan-reviewer), or code-review agent work."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-16"
 ---
 
 # Plan Manager
@@ -187,7 +187,8 @@ stops, the run stops. For a gated plan (the contract's Disposition gate), plan
 review is done, also on a resume, only once the record comment of that round
 follows its pass response. When plan review is otherwise done, post
 the missing record comment of that round with `docks-kit plan record`, with no
-new response and no new filing.
+new response and no new filing; after a pending filing, only as the contract's
+Follow-up issues item 3 allows.
 
 ### 5. Implement
 
@@ -420,7 +421,8 @@ only once the record comment of the landing round follows its pass response and,
 for Code pass item 4 filed through a pending response, the receipt of its
 follow-up issue; a pass response that holds its follow-up URL needs only the
 record. Before the gate, post a missing record comment of that round with
-`docks-kit plan record`, with no new response and no new filing.
+`docks-kit plan record`, with no new response and no new filing; after a
+pending filing, only as the contract's Follow-up issues item 3 allows.
 
 ## Landing and reporting
 

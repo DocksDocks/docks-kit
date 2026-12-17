@@ -1214,6 +1214,81 @@ function touch(issue: StubIssue): void {
   issue.updatedAt = new Date(Date.parse("2026-08-20T20:00:00Z") + state.clock * 1000).toISOString();
 }
 
+// GitHub's time now: the stub clock, but never before the latest comment, whose time the harness takes from its ID,
+// so that what GitHub creates now comes after every comment.
+function stubNow(): number {
+  return Math.max(clockTime(), latestCommentTime());
+}
+
+function clockTime(): number {
+  return Date.parse("2026-08-20T20:00:00Z") + (state.clock ?? 0) * 1000;
+}
+
+function latestCommentTime(): number {
+  const times = state.issues
+    .flatMap((issue) => issue.comments ?? [])
+    .map((comment) => Date.parse(comment.createdAt ?? ""))
+    .filter((time) => !Number.isNaN(time));
+  return Math.max(Number.NEGATIVE_INFINITY, ...times);
+}
+
+// `gh api --include` prints the status line and the headers, a blank line, and then the body.
+function emitIncluded(status: string, headers: Readonly<Record<string, string>>, body: string): void {
+  const lines = Object.entries(headers).map(([name, text]) => `${name}: ${text}`);
+  emit([`HTTP/2.0 ${status}`, ...lines, "", body].join("\n"));
+}
+
+// The trust read of the filing check (`TIMELINE_TRUST_QUERY`): the comments, the deleted-comment and assignment events
+// in time order, 100 to a page, each page as its own JSON document, as `gh api graphql --paginate` prints them.
+function respondTrustRead(variables: VariableRecord): never {
+  const requested = `${String(variables["owner"])}/${String(variables["repo"])}`;
+  if (requested.toLowerCase() !== state.repo.nameWithOwner.toLowerCase())
+    die(`repository not found: ${requested}`);
+  const issue = issueByNumber(Number(variables["n"]));
+  if (issue.readError) die(issue.readError);
+  readIssue(issue);
+  const comments = (issue.comments ?? []).map(
+    (comment): GqlObject => ({
+      __typename: "IssueComment",
+      fullDatabaseId: String(comment.id),
+      author: commentLogin(comment) ? { login: commentLogin(comment) as string } : null,
+      createdAt: comment.createdAt ?? issue.createdAt,
+      lastEditedAt: comment.lastEditedAt ?? null,
+      body: comment.id === state.trustReadOmitsBodyOf ? undefined : comment.body,
+    }),
+  );
+  const events = (issue.trustEvents ?? []).map((event): GqlObject => ({ ...event }));
+  const nodes = [...comments, ...events].sort(
+    (a, b) => Date.parse(String(a["createdAt"])) - Date.parse(String(b["createdAt"])),
+  );
+  const actors = [...(issue.assignees ?? []), ...(issue.botAssignees ?? [])].map(
+    (login): GqlObject => ({ login }),
+  );
+  const pages: Array<string> = [];
+  for (let start = 0; start === 0 || start < nodes.length; start += 100) {
+    const end = Math.min(start + 100, nodes.length);
+    pages.push(
+      JSON.stringify({
+        data: {
+          repository: {
+            issue: {
+              url: issue.url,
+              assignedActors: { totalCount: issue.assignedActorCount ?? actors.length, nodes: actors },
+              timelineItems: {
+                pageInfo: { hasNextPage: end < nodes.length, endCursor: `trust:${end}` },
+                nodes: nodes.slice(start, end),
+              },
+            },
+          },
+        },
+      }),
+    );
+  }
+  emit(pages.join("\n"));
+  save();
+  process.exit(0);
+}
+
 /** Each page of `items`, 100 items to a page, as `--paginate --slurp` prints them. */
 function slurpPages<T>(items: ReadonlyArray<T>): Array<Array<T>> {
   const pages: Array<Array<T>> = [];
@@ -1275,6 +1350,142 @@ if (group === "api" && eventsEndpoint) {
   if (repo !== state.repo.nameWithOwner) die(`repository not found: ${repo}`);
   const issue = issueByNumber(Number(eventsEndpoint[3]));
   emit(JSON.stringify(slurpPages(issue.events ?? [])));
+  save();
+  process.exit(0);
+}
+
+// The REST reactions of an issue comment: a POST adds the reaction of the viewer once and answers 201, or 200 with the
+// stored reaction when the viewer added that content already; a DELETE removes one reaction. `reactionErrorOnce`
+// fails one POST before it adds anything, and `reactionDeleteErrorOnce` fails one DELETE before it removes anything.
+const reactionsEndpoint =
+  /^repos\/([^/]+)\/([^/]+)\/issues\/comments\/([1-9]\d*)\/reactions(?:\/([1-9]\d*))?$/.exec(
+    invocation().key,
+  );
+if (group === "api" && reactionsEndpoint) {
+  const repo = `${reactionsEndpoint[1]}/${reactionsEndpoint[2]}`;
+  if (repo.toLowerCase() !== state.repo.nameWithOwner.toLowerCase())
+    die(`repository not found: ${repo}`);
+  const id = Number(reactionsEndpoint[3]);
+  const comment = state.issues
+    .flatMap((issue) => issue.comments ?? [])
+    .find((entry) => entry.id === id);
+  if (!comment) die("gh: Not Found (HTTP 404)");
+  const method = (value("--method") ?? value("-X") ?? "GET").toUpperCase();
+  if (method === "DELETE" && reactionsEndpoint[4] !== undefined) {
+    if (state.reactionDeleteErrorOnce) {
+      const message = state.reactionDeleteErrorOnce;
+      delete state.reactionDeleteErrorOnce;
+      die(message);
+    }
+    comment.reactions = (comment.reactions ?? []).filter(
+      (reaction) => reaction.id !== Number(reactionsEndpoint[4]),
+    );
+    save();
+    process.exit(0);
+  }
+  if (method !== "POST" || reactionsEndpoint[4] !== undefined)
+    die(`unsupported reaction api method: ${method}`);
+  if (!args.includes("--include")) die("the reaction POST requires --include");
+  if (state.reactionErrorOnce) {
+    const message = state.reactionErrorOnce;
+    delete state.reactionErrorOnce;
+    die(message);
+  }
+  const content = values("-f")
+    .find((entry) => entry.startsWith("content="))
+    ?.slice("content=".length);
+  if (!content) die("the reaction POST requires -f content=<content>");
+  const login = state.viewerLogin ?? "";
+  comment.reactions ??= [];
+  const stored = comment.reactions.find(
+    (reaction) => reaction.login === login && reaction.content === content,
+  );
+  const reaction = stored ?? {
+    id: (state.nextReaction = (state.nextReaction ?? 0) + 1),
+    login,
+    content,
+    created_at: new Date(stubNow()).toISOString(),
+  };
+  if (!stored) comment.reactions.push(reaction);
+  const answered = state.reactionBodyOnce ?? {};
+  delete state.reactionBodyOnce;
+  emitIncluded(
+    stored ? "200 OK" : "201 Created",
+    { "Content-Type": "application/json; charset=utf-8" },
+    JSON.stringify({
+      id: reaction.id,
+      content: answered.content ?? reaction.content,
+      created_at: answered.createdAt ?? reaction.created_at,
+      user: answered.login === null ? null : { login: answered.login ?? reaction.login },
+    }),
+  );
+  save();
+  process.exit(0);
+}
+
+// The REST issue list with `creator` and `since`: the issues of that creator last updated strictly after `since`, as
+// GitHub documents it, 100 to a page with `--paginate --slurp`. `issueListErrorOnce` fails one list.
+const issueListEndpoint = /^repos\/([^/]+)\/([^/]+)\/issues\?(.*)$/.exec(invocation().key);
+if (group === "api" && issueListEndpoint) {
+  const repo = `${issueListEndpoint[1]}/${issueListEndpoint[2]}`;
+  if (repo.toLowerCase() !== state.repo.nameWithOwner.toLowerCase())
+    die(`repository not found: ${repo}`);
+  if (!args.includes("--paginate") || !args.includes("--slurp"))
+    die("the issue list api requires --paginate and --slurp");
+  if (state.issueListErrorOnce) {
+    const message = state.issueListErrorOnce;
+    delete state.issueListErrorOnce;
+    die(message);
+  }
+  const query = new URLSearchParams(issueListEndpoint[3]);
+  if (query.get("state") !== "all" || query.get("per_page") !== "100")
+    die(`unsupported issue list query: ${issueListEndpoint[3] ?? ""}`);
+  const creator = query.get("creator");
+  const since = Date.parse(query.get("since") ?? "");
+  if (!creator || Number.isNaN(since))
+    die(`the issue list needs creator and since: ${issueListEndpoint[3] ?? ""}`);
+  const listed = state.issues
+    .filter((issue) => (issue.author ?? state.viewerLogin) === creator)
+    .filter((issue) => Date.parse(issue.updatedAt) > since)
+    .map((issue) => ({
+      number: issue.number,
+      title: issue.title,
+      body: issue.body,
+      html_url: issue.url,
+      created_at: issue.createdAt,
+      updated_at: issue.updatedAt,
+      user: { login: issue.author ?? state.viewerLogin },
+    }));
+  emit(JSON.stringify(slurpPages(listed)));
+  save();
+  process.exit(0);
+}
+
+// `gh api --include zen`: GitHub's time now in the `Date` header. `issueBeforeTimeReadOnce` first adds an issue of the
+// viewer, created now.
+if (group === "api" && invocation().key === "zen") {
+  if (!args.includes("--include")) die("the zen read requires --include");
+  if (state.issueBeforeTimeReadOnce) {
+    const at = new Date(stubNow()).toISOString();
+    const number = state.nextIssue++;
+    state.issues.push({
+      number,
+      ...state.issueBeforeTimeReadOnce,
+      state: "OPEN",
+      stateReason: null,
+      labels: [],
+      url: `https://github.com/${state.repo.nameWithOwner}/issues/${number}`,
+      createdAt: at,
+      updatedAt: at,
+      author: state.viewerLogin ?? undefined,
+    });
+    delete state.issueBeforeTimeReadOnce;
+  }
+  emitIncluded(
+    "200 OK",
+    { Date: new Date(stubNow()).toUTCString(), "Content-Type": "text/plain;charset=utf-8" },
+    "Keep it logically awesome.",
+  );
   save();
   process.exit(0);
 }
@@ -1342,6 +1553,10 @@ if (group === "api" && command === "graphql") {
   if (typeof query !== "string" || !query) die("graphql requires -f query=<query>");
   // A mutation addresses nodes by id, so it names no repository.
   if (/^\s*mutation\b/.test(query)) respondMutation(query, variables);
+  if (query.includes("timelineItems(itemTypes: [ISSUE_COMMENT,")) {
+    if (!args.includes("--paginate")) die("the trust read requires --paginate");
+    respondTrustRead(variables);
+  }
   const requested = `${String(variables["owner"])}/${String(variables["name"])}`;
   // GitHub resolves names without case, and an earlier name of a renamed repository to the repository under its
   // current name.
@@ -1574,11 +1789,14 @@ if (group === "issue" && command === "create") {
   const parentFlag = value("--parent");
   const parent = parentFlag === undefined ? undefined : issueByNumber(Number(parentFlag));
   const number = state.nextIssue++;
-  const now = new Date(Date.parse("2026-08-20T20:00:00Z") + (state.clock ?? 0) * 1000).toISOString();
+  // A created issue comes after every comment, as on GitHub; the harness dates comments from their IDs.
+  const now = new Date(Math.max(clockTime(), latestCommentTime() + 1000)).toISOString();
   const issue: StubIssue = {
     number,
     title,
-    body: fs.readFileSync(bodyFile, "utf8"),
+    // `--body-file -` reads the body from stdin, as gh does.
+    body: fs.readFileSync(bodyFile === "-" ? 0 : bodyFile, "utf8"),
+    author: state.viewerLogin ?? undefined,
     state: "OPEN",
     stateReason: null,
     labels: values("--label"),

@@ -17,6 +17,17 @@ export type StubComment = {
   url?: string;
   /** When the comment was last edited; null or unset for an unedited comment. */
   lastEditedAt?: string | null;
+  /** The reactions on the comment, one per login and content, as the REST reaction endpoints store them. */
+  reactions?: Array<StubReaction>;
+};
+
+/** A reaction on a comment: its REST id, its author, its content (`rocket`), and when it was added. */
+export type StubReaction = { id: number; login: string; content: string; created_at: string };
+
+/** A timeline item of the filing check's trust read that is not a comment. */
+export type StubTrustEvent = {
+  __typename: "CommentDeletedEvent" | "AssignedEvent" | "UnassignedEvent";
+  createdAt: string;
 };
 
 /** A REST issue event, such as `{ event: "labeled", label: { name } }`. */
@@ -82,6 +93,10 @@ export type StubIssue = {
   assigneeWrites?: number;
   /** The issue node ID, which `I_<number>` is when unset; a change of it stands for another issue under the number. */
   nodeId?: string;
+  /** The login that created the issue, which the REST issue list filters by `creator`; the viewer when unset. */
+  author?: string;
+  /** The deleted-comment and assignment events of the trust read, besides the comments. */
+  trustEvents?: Array<StubTrustEvent>;
 };
 
 /**
@@ -251,6 +266,20 @@ export type StubState = {
   issueCreateLostOnce?: string;
   /** The next `gh issue create` creates the issue and prints this text in place of its URL. */
   issueCreatePrintsOnce?: string;
+  /** The REST id of the next reaction; 1 when unset. */
+  nextReaction?: number;
+  /** The next reaction POST fails with this message and adds nothing. */
+  reactionErrorOnce?: string;
+  /** The next reaction DELETE fails with this message and removes nothing. */
+  reactionDeleteErrorOnce?: string;
+  /** The next reaction POST stores as usual and answers with this content, login (`null` for no user), or time. */
+  reactionBodyOnce?: { content?: string; login?: string | null; createdAt?: string };
+  /** The trust read leaves out the body of the comment with this ID. */
+  trustReadOmitsBodyOf?: number;
+  /** The next `gh api --include zen` first adds this issue of the viewer, as an issue that a slow create made visible. */
+  issueBeforeTimeReadOnce?: { title: string; body: string };
+  /** The next REST issue list fails with this message. */
+  issueListErrorOnce?: string;
   /** What `gh auth token` prints; a fixed test token when unset. */
   authToken?: string;
   /** `gh auth token` fails with this message. */

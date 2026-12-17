@@ -233,8 +233,7 @@ Run this review loop for plan review and for code review:
    and that the issue body still equals the dispatched export, and posts
    nothing when a check fails. On `the inputs changed`, run the round again
    under the same number. Send a refused block back to its reviewer or correct
-   it, and correct a refused response. A failed comment check stops the run
-   as that check says. For plan review, it adds
+   it, and correct a refused response. For plan review, it adds
    `Reviewed export: plan-review round <k> blob <oid>` after the blocks and a
    blank line. From round 2, pass the manager response to round k-1 with
    `--response <file>`, unless your trusted response to round k-1 is already
@@ -365,8 +364,8 @@ code-review round if sooner:
   before the landing pull request, a changed Research fact that a later step
   relies on.
 
-Each other edit, and each Status change, needs no round; each code-review round
-until the next plan pass checks it in its plan diff.
+Each other edit, and each Status change, needs no round; code rounds check it in
+the plan diff (Code-review rounds).
 
 Landing currency check: before the landing pull request, and before every
 adoption or recovery path that completes code review, compare the live body
@@ -377,20 +376,16 @@ outside Verification Results, Open questions, and the Status cells of Steps.
 Run the check before any completion record is restored or posted and before an
 existing `Landing:` line counts. On a merge path, run it after that path's other
 checks; only the gates that read the pull request and CI, and then the final
-grant read, follow it. A confirmed code finding on an edit that needed a
-plan-review round sends that edit to a plan-review round before landing,
-whatever its rating; until that round passes, the pass lands nothing and files
-nothing.
+grant read, follow it.
 
-Record user-only decisions in Open questions. Do not invent approval.
+Do not invent approval.
 
 `round-comment` checks the review grammar of each block and response before it
 posts, and `show <n>` derives each verdict. A review block starts with a line
 that names `plan review` or `code review` and holds one verdict line,
 `plan-review: <word>` or `code-review: <word>`. A panel round holds one block
 per lens. An archive record (Archive) is no review record. The helper reads only
-above the response heading, so a finding that a response quotes changes no
-verdict.
+above the response heading.
 
 | Verdict input | Plan result | Code result |
 |---|---|---|
@@ -523,11 +518,10 @@ A focus diff holds the changed paths in the scope of its lens:
 A path that matches more than one row goes into each of their focus diffs. A
 lens with no changed path in its scope gets the full diff as its focus diff.
 
-Round 1 is a `panel` round, whatever the size of the full diff, or a `full`
-round in a runtime that cannot run three reviewers at the same time. The size
-of a diff is its added plus removed lines, such as the sums of
-`git diff --numstat`. Start every panel dispatch with the same shared text,
-and put the lens line last.
+Round 1 is a `panel` round at any diff size, or a `full` round in a runtime
+that cannot run three reviewers at once. The size of a diff is its added plus
+removed lines (`git diff --numstat`). Start every panel dispatch with the same
+shared text, and put the lens line last.
 
 Before the repairs of a panel round, treat findings of different lens blocks
 with overlapping file and line ranges as candidate duplicates. Merge two
@@ -580,9 +574,7 @@ fresh round on the current export.
    finding: record its grade and evidence in the manager response to that
    round.
 3. No pass completes under this item.
-4. Every other pass does not complete. Repair each reproduced finding as
-   Repairs says, reject the others with evidence, and start the next round
-   (review loop item 4).
+4. Every other pass does not complete; follow review loop item 4.
 
 Apply the graded notes of a pass that completes without a plan-review round.
 Put a note that changes no reviewed work into the code or into Verification
@@ -590,9 +582,9 @@ Results. A note whose fix edits Goal, Research, Steps, Acceptance, or Do not
 touch follows the rules for edits after a pass (Phases and review comments).
 
 The pass response of a pass that completes holds the line
-`Plan pass: item <i>, round <k>`, with the completing item and the round of
-the pass. The review evidence of round `<k>` is verified and current when the
-trusted round comment of round `<k>` holds
+`Plan pass: item <i>, round <k>` of the completing item and round. The review
+evidence of round `<k>` is verified and current when the trusted round comment
+of round `<k>` holds
 `Reviewed export: plan-review round <k> blob <oid>`,
 `git --no-replace-objects cat-file -t <oid>` prints `blob`, and a fresh export
 is the same bytes or differs only by edits that need no round (Phases and
@@ -616,11 +608,12 @@ evidence is verified and current, the trusted pass response to round `<k>`
 holds its `Plan pass:` line, and, for a gated plan (Disposition gate), its
 record comment follows that response.
 
-On an adoption or a recovery, run the filing check of Follow-up issues before
-any write; when it stops, stop. When it passes:
+On an adoption or a recovery, run the filing check of Follow-up issues; when it
+stops, stop. When it passes:
 
 - When only the record comment of a gated plan is missing, post it with
-  `record`, with no new response.
+  `record`, with no new response; after a pending filing, only as Follow-up
+  issues item 3 says.
 - When a current `plan=pass` has verified and current evidence but no pass
   response, resume round `<k>`: apply Plan pass to it.
 - A `repair` or `blocked` verdict keeps its route (review loop item 4).
@@ -664,21 +657,20 @@ findings are as in Plan pass.
    until item 2 shows that it no longer reproduces. The loop used its
    repair round when the manager response of an earlier pass of the loop has
    a `Repaired` line; a `Rejected` line does not count. A later pass with open
-   findings goes to item 4 or item 6. A pass lands
-   only as `show <n>` derives it: a posted `[HIGH]` or `[CRITICAL]` tag reads
-   as `fixes-required`, also when the manager rejects that finding with
-   evidence; then run a fresh round, a `delta` round with the rejection comment
+   findings goes to item 4 or item 6. A pass lands only as `show <n>` derives
+   it: a posted `[HIGH]` or `[CRITICAL]` tag reads as `fixes-required`, also
+   when the manager rejects it with evidence; then run a fresh round, a `delta` round with the rejection comment
    file only when Code-review rounds allows one.
 6. Every other pass does not land: it holds an open `Security` finding or a
-   confirmed `HIGH` or `CRITICAL` finding. Fix each reproduced finding as
-   Repairs says and reject the others with evidence. For a confirmed finding
+   confirmed `HIGH` or `CRITICAL` finding. Repair and reject as review loop
+   item 4 says. For a confirmed finding
    that an edit needed a plan-review round, run that round before the pass
    lands or files; after it passes, run a fresh code-review round against the
    new plan pass, and do not apply Code pass to this pass again. The next
    round follows review loop item 5.
 
 The pass response of a pass that lands holds the line
-`Landing: Code pass item <i>, reviewed head <sha>`, with the landing item and
+`Landing: Code pass item <i>, reviewed head <sha>` of the landing item and
 the reviewed head of that round. Only items 1 and 4 land.
 
 Code review is done, also on an adoption or a recovery, only when `show <n>`
@@ -693,11 +685,12 @@ reports `code=pass` and that round has:
   and, for item 4 filed through a pending response, after the receipt.
 
 On an adoption or a recovery, first run the landing currency check (Phases and
-review comments), then the filing check of Follow-up issues before any write;
-when it stops, stop. When it passes:
+review comments), then the filing check of Follow-up issues; when it stops,
+stop. When it passes:
 
 - When only the record comment of a gated plan is missing, post it with
-  `record` before the gate, with no new response and no filing.
+  `record` before the gate, with no new response and no filing; after a
+  pending filing, only as Follow-up issues item 3 says.
 - A raw `code=pass` without both lines continues the loop: apply Code pass to
   that round only when the landing currency check passes and that round
   reviewed the current head on the current base tip.
@@ -710,94 +703,113 @@ head (Code-review rounds) when the round comment has no `Reviewed head:`
 record, when the head or the base tip changed after that round, also when an
 update from the default branch left the head unchanged, or when the run cannot
 establish which head the round reviewed. Without a previous reviewed head, the
-fresh round gets no delta diff, runs as a `full` or `panel` round, and keeps
-the next round number.
+fresh round keeps the next round number.
 
 ### Follow-up issues
 
-Only a pass under Code pass item 4 files a follow-up issue, which lists its
-open findings. Every other pass files nothing and holds no `Follow-up issue:`
-line. Decide only from trusted comments (Comment check), the review blocks,
-and the timeline of the plan issue. Never search issues, read the body of
-another issue, or edit, close, or retitle an issue.
+Only a pass under Code pass item 4 files a follow-up issue, listing its open
+findings; any other pass files nothing and holds no `Follow-up issue:` line.
+Never search issues, read another issue's body, or edit, close, or retitle an
+issue; only `follow-up` reads issues.
 
-Only the session that posted the passing review block files, directly after
-Code pass decides that the pass files:
+The session that posted the passing review block files right after Code pass
+decides; a later owner uses Filing recovery.
 
-1. Run the comment check. Post the pass response. Start it with these lines
-   exactly: `#### Manager response to round <k>`, a blank line,
+1. Run the comment check. Post the pass response: exactly
+   `#### Manager response to round <k>`, a blank line,
    `Landing: Code pass item 4, reviewed head <sha>`, a blank line,
-   `Follow-up issue: pending`, a blank line. Then put the rating of each open
-   finding, with no other pass line or pending line. `<c>` is the number after
-   `#issuecomment-` in the URL that `gh issue comment` prints.
-2. Right before the issue, write its body to `<file>`: the plan issue as
-   `<owner>/<repo>#<n>`, and each open finding with its round, its locator,
-   and its rating. In the plan repository, run
-   `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title 'Follow-up review findings (#<n>, code pass round <k>)' --body-file <file> --reviewed-blob -`,
-   with the repository that Plan target verified, on the host of its issue
-   URL, and `<k>` the round of the pass. Exit 0
-   prints the issue URL. Exit 1: it created nothing. Exit 3: an issue may
-   exist. After any exit other than 0, never run it again: stop, report the
-   plan and the exit, and leave the pending response for the filing check.
-3. In the next tool call, run the comment check and post the receipt: first
-   line `Follow-up issue: <url>`, with the URL that `follow-up` printed;
-   second line `For: <c>`. For a gated plan, then post the record comment of
-   the pass (Disposition gate).
+   `Follow-up issue: pending`, the line `Filing lock: rocket`, a blank line,
+   then the rating of each open finding, with no other pass or pending line.
+   `<c>` is the number after `#issuecomment-` in its URL.
+2. Write the issue body to `<file>`: the plan as `<owner>/<repo>#<n>`, and each
+   open finding with its round, locator, and rating. In the plan repository, run
+   `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title 'Follow-up review findings (#<n>, code pass round <k>)' --body-file <file> --reviewed-blob - --locked`,
+   with the repository and host that Plan target verified. Exit 0 prints a URL
+   that this run created, `reused: <url>`, or `resolved: <url> by receipt <id>`.
+   Exit 3: run it again once with `--reuse-only`. On a confirmation, waiting, or
+   permit text, follow Filing recovery; on any other exit 1, fix the named cause
+   and run it again. Rerun with the same `<c>`.
+3. Only the run that created the issue posts the receipt, then, for a gated
+   plan, the record; so does, on `reused:`, the same session's one rerun after
+   exit 3 for that `<c>`. After any other `reused:` or `resolved:`, and for any
+   missing record after a pending filing, post what is missing only when the
+   user confirms in session that every earlier session stopped and that no other
+   session works on it; else stop. Post the receipt in the next tool call after
+   the comment check: `Follow-up issue: <url>`, then `For: <c>`; for a gated
+   plan, then the record comment (Disposition gate).
 
-A filing is resolved when its trusted pending response, whose
-`fullDatabaseId` is `<c>`, has a later trusted receipt whose second line is
-`For: <c>`, compared as decimal strings, or when a pass response itself holds
-`Follow-up issue: <url>`. An issue URL is
-`https://<host>/<owner>/<repo>/issues/<n>` in canonical form (no user,
-password, port, query, fragment, dot segment, or case change). A
-`Follow-up issue:` line in a receipt, pass response, or record refuses unless
-one space and an issue URL follow, with no U+2028 or U+2029. After a pass
-response and before its record, a comment that starts with `Follow-up issue:`
-is a receipt candidate: after a pass that files nothing it refuses; otherwise
-it must be exactly that line and `For: <c>`, with LF or CRLF breaks and at
-most one final line ending.
+A filing is resolved when its trusted pending response `<c>` has a later trusted
+receipt with the second line `For: <c>` (decimal strings), or a pass response
+holds `Follow-up issue: <url>`. An issue URL is
+`https://<host>/<owner>/<repo>/issues/<n>` in canonical form (no user, password,
+port, query, fragment, dot segment, or case change). A `Follow-up issue:` line
+in a receipt, pass response, or record refuses unless one space and an issue URL
+follow, with no U+2028 or U+2029. Between a pass response and its record, a
+comment starting with `Follow-up issue:` is a receipt candidate: after a pass
+that files nothing it refuses; else it is exactly the receipt of item 3, with LF
+or CRLF breaks and at most one final line ending.
 
-When an earlier `Landing: Code pass item 4` response has a resolved filing, a
-later item 4 pass files no issue and needs no receipt. Its pass response holds,
-after the pass line and a blank line, the line `Follow-up issue: <url>` of that
-filing, and no pending line. List each open finding that the issue does not
-hold under Open findings in the run summary.
+After an item 4 response with a resolved filing, a later item 4 pass files no
+issue and no receipt: its pass response holds, after the pass line and a blank
+line, that filing's `Follow-up issue: <url>` and no pending line. List each
+open finding that the issue lacks under Open findings in the run summary.
 
-Filing check: every later reader runs it before its first write: a resume, an
-adoption, recovery after compaction, Startup
-(`skill://ultra-yolo/references/runs.md`), the landing replay of dispositions
-(Disposition gate), and each child path on its parent
-(Record and mode). Decide only from one paginated read on the host that Plan
-target verified:
+Filing check: each reader that names it runs it before its first write. Decide
+only from one paginated read on the host that Plan target verified:
 
 ```sh
-gh api graphql --paginate --hostname <host> -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner: String!, $repo: String!, $n: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { issue(number: $n) { url assignedActors(first: 100) { totalCount nodes { ... on Actor { login } } } timelineItems(itemTypes: [ISSUE_COMMENT, COMMENT_DELETED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on IssueComment { fullDatabaseId author { login } createdAt lastEditedAt body } ... on CommentDeletedEvent { createdAt } ... on AssignedEvent { createdAt } ... on UnassignedEvent { createdAt } } } } } }'
+gh api graphql --paginate --hostname <host> -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){issue(number:$n){url assignedActors(first:100){totalCount nodes{... on Actor{login}}}timelineItems(itemTypes:[ISSUE_COMMENT,COMMENT_DELETED_EVENT,ASSIGNED_EVENT,UNASSIGNED_EVENT],first:100,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{__typename ... on IssueComment{fullDatabaseId author{login}createdAt lastEditedAt body}... on CommentDeletedEvent{createdAt}... on AssignedEvent{createdAt}... on UnassignedEvent{createdAt}}}}}}'
 ```
 
-The comment ID is `fullDatabaseId`, not `databaseId`. Take verdicts, responses,
-receipts, and their order only from comment bodies and times. Stop the reader
-with no post, no edit, and no issue, and report the plan, when:
+Take verdicts, responses, receipts, and their order only from comment bodies and
+times. Stop with no write, and report the plan, when:
 
-- the read fails or does not reach its last page, or a page's issue `url` is
-  not `https://<host>/<owner>/<repo>/issues/<n>`;
+- the read fails or misses its last page, or a page's issue `url` is not the
+  plan's issue URL;
 - a page's `assignedActors` has a `totalCount` other than 1 or no login, or
   pages name different actors;
-- an `AssignedEvent` or `UnassignedEvent` is later than, or has the same
-  `createdAt` as, the first comment of any author that holds a review round
-  heading;
-- the timeline holds a `CommentDeletedEvent`, or any comment has a
-  `lastEditedAt` other than `null`;
-- historical condition: a round of the plan phase from round 3, or of the code
-  phase in any round, whose round comment reads as a pass (the verdict that
-  `show <n>` derives from all its blocks) and holds a finding line has no
-  trusted `#### Manager response to round <k>`, in its own comment or after the
-  blocks of the next round; the check covers every such round;
-- a trusted response with `Landing: Code pass item 4` has no bound receipt and
-  no `Follow-up issue: <url>` line;
+- an `AssignedEvent` or `UnassignedEvent` is not earlier than the first comment
+  of any author that holds a review round heading;
+- the timeline holds a `CommentDeletedEvent`, or a comment has a non-null
+  `lastEditedAt`;
+- historical condition: a passing round (as `show <n>` derives it) of the plan
+  phase from round 3, or of the code phase, with a finding line has no trusted
+  `#### Manager response to round <k>` in its own comment or after the next
+  round's blocks;
+- a trusted `Landing: Code pass item 4` response has no bound receipt and no
+  `Follow-up issue: <url>` line;
 - a trusted comment with a `Follow-up issue: pending` line has no bound
   receipt.
 
-On a resolved filing, report its URL and create nothing. Report a stop only in
+Filing recovery: run every condition above first. For one well-formed pending
+response without a receipt, its pending condition and, when it applies, its
+`Landing: Code pass item 4` condition count as one recoverable condition; any
+other failure stops. When only those fail, recover each such response, oldest
+first, with no grant: write `<file>` from its ratings and run `follow-up` with
+its `--phase`, `--round`, and `--locked`, and either the code title with
+`--reviewed-blob -` or `Follow-up review findings (#<n>, plan pass round <k>)`
+with the blob of that plan round's `Reviewed export:` line; complete as item 3
+says and run the filing check again. `follow-up` creates at most one issue for
+one pending response: it creates an issue only after a 201, a new `rocket`
+reaction of the acting login on a response with the `Filing lock: rocket` line,
+which old helpers refuse like `--locked`. That 201 is the only evidence that no
+create request was sent; a missing receipt, an empty list, or an answer is none.
+A 201 shows only that no such reaction exists now: the guarantee holds only
+while the original lock stays, so never remove it. `--reuse-only` and
+`--confirmed-at` never create and keep a new reaction. Otherwise it reuses the
+one issue with the marker line
+`Pending response: https://<host>/<owner>/<repo>/issues/<n>#issuecomment-<c>`
+(without the lock line, also the filing title), or refuses. On its confirmation
+text, confirm in session that the earlier session stopped and that no other
+session works on the plan, else stop; then run it with `--confirmed-at now`,
+then with `--confirmed-at <t>` after the time it names. Its permit line comes at
+least 10 minutes after both that confirmation and the attempt, right after an
+issue list with no match; only then the user, as the acting login, files the
+issue by hand with the marker line, and the session runs `follow-up` again; else
+stop. A permit line holds only for that run. GitHub documents no deadline for
+listing an issue: a small duplicate risk stays.
+
+On a resolved filing, report its URL. Report a stop only in
 the in-session final report.
 
 ## Helper commands and output
@@ -825,7 +837,7 @@ The header strip is `#<n> · <status> · <title> · <url>`.
 | `archive <n>` | For a parent: `plan #<n> finished (<f> of <k> children finished)` (Archive) |
 | `retire <n> --reason <t>` | `plan #<n> retired`; closes the plan as not planned |
 | `reopen <n> --pr <pr>` | Contract v3 and v4 only: `plan #<n> reopened: <status>` |
-| `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title <t> --body-file <f> --reviewed-blob -` | The URL of the new issue (Follow-up issues) |
+| `follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title <t> --body-file <f> --reviewed-blob - --locked [--reuse-only] [--confirmed-at <t>]` | The created issue URL, `reused: <url>`, or `resolved: <url> by receipt <id>` (Follow-up issues) |
 | `follow-ups` | Read only. Per follow-up issue: `<url>\t<state>\tfrom #<n> <phase> round <k>\t` and `in #<m> names` or `in #<m> closes` per trusted open plan, or `no link found in the scanned scope`. Then `gap: <why>` per gap, or `gaps: none` |
 | `dispositions <n> --export <file> --head <sha> --export-blob <oid> --round <K> --list` or `... --results <file>` | The rows to run, or the result per row and ID; exit 0 only when no ID is open (Disposition gate) |
 | `land-check <n> --pr <pr> --run <id> --attempt <k> --head <sha> --base <sha> --workflow <path> --checklist <file> --grant <id>:<sha256> --export <file> --export-blob <oid> [--parent-grant <id>:<sha256>] [--round <k> --results <file>]` | `gate <i> <name>: ok ...` per gate, then `land-check: all gates hold; ...` (Merge without the question in `skill://ultra-yolo/references/runs.md`) |

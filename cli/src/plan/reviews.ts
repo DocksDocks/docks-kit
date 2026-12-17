@@ -553,10 +553,36 @@ export const receiptCandidate = (comment: IssueComment): ReceiptCandidate | unde
 
 export const receiptBinding = (id: string): string => `For: ${id}`;
 
-export const receiptBoundId = (line: string): string | undefined => /^For: (.+)$/.exec(line)?.[1];
+const receiptBoundId = (line: string): string | undefined => /^For: (.+)$/.exec(line)?.[1];
 
 const receiptCandidates = (comments: ReadonlyArray<IssueComment>): Array<ReceiptCandidate> =>
   comments.flatMap((comment) => receiptCandidate(comment) ?? []);
+
+export function receiptsByPending(
+  trusted: ReadonlyArray<IssueComment>,
+): (pending: string) => Array<ReceiptCandidate> {
+  const positions = new Map<string, number>();
+  const bound = new Map<
+    string,
+    Array<{ readonly at: number; readonly receipt: ReceiptCandidate }>
+  >();
+  trusted.forEach((comment, at) => {
+    if (!positions.has(comment.fullDatabaseId)) positions.set(comment.fullDatabaseId, at);
+    const receipt = receiptCandidate(comment);
+    if (receipt === undefined) return;
+    for (const id of new Set(receipt.lines.flatMap((line) => receiptBoundId(line) ?? []))) {
+      const entries = bound.get(id) ?? [];
+      entries.push({ at, receipt });
+      bound.set(id, entries);
+    }
+  });
+  return (pending) => {
+    const from = positions.get(pending) ?? -1;
+    return (bound.get(pending) ?? [])
+      .filter((entry) => entry.at > from)
+      .map((entry) => entry.receipt);
+  };
+}
 
 export function filingReceipts(
   deciding: DecidingRecord,
@@ -569,6 +595,11 @@ export function filingReceipts(
 }
 
 const PENDING_LINE = "Follow-up issue: pending";
+
+const FILING_LOCK_LINE = "Filing lock: rocket";
+
+export const holdsFilingLock = (body: string): boolean =>
+  body.split(/\r\n|\r|\n/)[5] === FILING_LOCK_LINE;
 
 export const isPendingFilingLine = (line: string): boolean => line.trim() === PENDING_LINE;
 
@@ -596,7 +627,7 @@ export function pendingResponseMismatch(
     passLine,
     (line) => line === "",
     (line) => line === PENDING_LINE,
-    (line) => line === undefined || line === "",
+    (line) => line === undefined || line === "" || line === FILING_LOCK_LINE,
   ];
   const header = checks.findIndex((check, at) => !check(lines[at]));
   if (header >= 0) return { kind: "header", line: header + 1 };

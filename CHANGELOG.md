@@ -12,6 +12,17 @@
 
 ### Fixed
 
+- `docks-kit plan follow-up` now runs again after exit 1 or 3, also in a new session and for a pending response of
+  0.41.0 or earlier, and files at most one issue for one pending response, also when two sessions recover at once, as
+  long as the original lock stays. A new pending response holds the line `Filing lock: rocket`, and each run passes
+  `--locked`; older helpers refuse both. The helper rechecks the assignee, the passing review, the pending comment, and
+  any receipt, and creates an issue only when it adds a new `rocket` reaction of the acting login to such a response.
+  The rerun after exit 3 passes `--reuse-only`, and `--confirmed-at` implies it: such a run never creates. A run that
+  does not create only reuses the issue with the `Pending response:` line, or, for an older pending response, the issue
+  with its filing title (`reused: <url>`); without one, it permits a manual filing only after a user confirmation, then
+  10 minutes, then a new list with no match. A receipt gives `resolved: <url> by receipt <id>`. The ultra-yolo runs
+  reference says how to retire the `Verified grant:` line of an ended run as a `Retired grant:` line and start again
+  with a new grant and its plan review (#604).
 - `docks-kit plan land-check`: gate 2 now lands a passing Full CI run of the latest ready event when the head also
   holds Full CI check runs of earlier `pull_request` runs of the same workflow, pull request, and head that started
   before that ready event and completed, as after a new Full CI request on the same head. The latest attempt of such a

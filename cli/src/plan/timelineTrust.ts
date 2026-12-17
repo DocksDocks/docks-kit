@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 
-import { ghResult } from "./github";
+import { ghResult, isCalendarTime } from "./github";
 import { holdsRoundHeading } from "./reviews";
 import { at, field, type IssueComment, list, sameName, text } from "./types";
 
@@ -18,12 +18,14 @@ type TimelineFailure =
   | "incomplete"
   | "deleted-comment"
   | "edited-comment"
-  | "owner-changed";
+  | "owner-changed"
+  | "invalid-entry";
 
 export type TimelineTrust =
   | {
       readonly kind: "trusted";
       readonly owner: string;
+      readonly url: string;
       readonly trusted: ReadonlyArray<IssueComment>;
     }
   | { readonly kind: "untrusted"; readonly failure: TimelineFailure; readonly message: string };
@@ -72,22 +74,26 @@ export const readTimelineTrust = Effect.fn("plan.readTimelineTrust")(function* (
   repository: { readonly host: string; readonly owner: string; readonly name: string },
   number: number,
   read: string,
+  options: { readonly env?: NodeJS.ProcessEnv; readonly strict?: boolean } = {},
 ) {
-  const result = yield* ghResult([
-    "api",
-    "graphql",
-    "--paginate",
-    "--hostname",
-    repository.host,
-    "-f",
-    `owner=${repository.owner}`,
-    "-f",
-    `repo=${repository.name}`,
-    "-F",
-    `n=${number}`,
-    "-f",
-    `query=${TIMELINE_TRUST_QUERY}`,
-  ]);
+  const result = yield* ghResult(
+    [
+      "api",
+      "graphql",
+      "--paginate",
+      "--hostname",
+      repository.host,
+      "-f",
+      `owner=${repository.owner}`,
+      "-f",
+      `repo=${repository.name}`,
+      "-F",
+      `n=${number}`,
+      "-f",
+      `query=${TIMELINE_TRUST_QUERY}`,
+    ],
+    options.env === undefined ? {} : { env: options.env },
+  );
   if (result.status !== 0) {
     const trust: TimelineTrust = {
       kind: "untrusted",
@@ -97,13 +103,30 @@ export const readTimelineTrust = Effect.fn("plan.readTimelineTrust")(function* (
     return trust;
   }
   const url = `https://${repository.host}/${repository.owner}/${repository.name}/issues/${number}`;
-  return timelineTrust(result.stdout, { number, url }, read);
+  return timelineTrust(result.stdout, { number, url }, read, options);
 });
+
+const isCalendarValue = (value: unknown): boolean =>
+  typeof value === "string" && isCalendarTime(value);
+
+function invalidEntry(node: unknown): string | undefined {
+  const kind = at(node, "__typename");
+  if (kind === "IssueComment")
+    return typeof at(node, "body") === "string" && isCalendarValue(at(node, "createdAt"))
+      ? undefined
+      : `comment ${String(at(node, "fullDatabaseId"))} with no string body or calendar-time createdAt`;
+  if (kind === "AssignedEvent" || kind === "UnassignedEvent")
+    return isCalendarValue(at(node, "createdAt"))
+      ? undefined
+      : `an ${kind} with no calendar-time createdAt`;
+  return undefined;
+}
 
 export function timelineTrust(
   output: string,
   issue: { readonly number: number; readonly url: string },
   read: string,
+  options: { readonly strict?: boolean } = {},
 ): TimelineTrust {
   const untrusted = (failure: TimelineFailure, message: string): TimelineTrust => ({
     kind: "untrusted",
@@ -113,6 +136,7 @@ export function timelineTrust(
   const pages = jsonDocuments(output);
   if (pages === undefined) return untrusted("invalid-json", `${read} returned invalid JSON`);
   let owner: string | undefined;
+  let url = issue.url;
   const nodes: Array<unknown> = [];
   for (const page of pages) {
     if (list(field(page, "errors")).length > 0)
@@ -123,6 +147,7 @@ export function timelineTrust(
         "other-issue",
         `plan #${issue.number} reads as ${String(at(node, "url"))}, not ${issue.url}`,
       );
+    url = String(at(node, "url"));
     const actors = list(at(node, "assignedActors", "nodes"));
     const login = text(at(actors[0], "login"));
     if (at(node, "assignedActors", "totalCount") !== 1 || actors.length !== 1 || !login)
@@ -143,6 +168,8 @@ export function timelineTrust(
     return untrusted("incomplete", `${read} did not reach its last page`);
   if (nodes.some((node) => at(node, "__typename") === "CommentDeletedEvent"))
     return untrusted("deleted-comment", "the timeline holds a deleted comment");
+  const invalid = options.strict === true ? nodes.map(invalidEntry).find(Boolean) : undefined;
+  if (invalid !== undefined) return untrusted("invalid-entry", `${read} holds ${invalid}`);
   const comments: Array<TimelineComment> = nodes
     .filter((node) => at(node, "__typename") === "IssueComment")
     .map((node) => ({
@@ -175,6 +202,7 @@ export function timelineTrust(
   return {
     kind: "trusted",
     owner,
+    url,
     trusted: comments.filter((comment) => comment.author?.login === owner),
   };
 }
