@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- The omp floor and verified pin move from 19.7.0 to 19.7.1. `docks-kit toolchain check` now reports an omp 19.7.0
+  install as `below-floor`. To upgrade, run `omp update`, or use the manager that owns the install (#628).
+
 ## 2026-12-17 - docks-kit 0.42.1: follow-up and land-check fixes from the reviews of 0.42.0
 
 ### Fixed
