@@ -149,18 +149,17 @@ const holdsFence = (line: string): boolean =>
 
 const FENCE_RUN = /`{3,}|~{3,}/;
 
-function goalText(goal: string): string {
+function goalText(goal: string, label: string): string {
   const scan = fenceScan("strict");
   const masked = goal.split("\n").map((line, index) => {
     const inside = scan.open() !== undefined;
     if (scan.step(line, index)) return "";
     if (FENCE_RUN.test(line))
-      return refused(`the reviewed export holds an unsupported fence in Goal: line ${index + 1}`);
+      return refused(`${label} holds an unsupported fence in Goal: line ${index + 1}`);
     return inside ? "" : line;
   });
   const open = scan.open();
-  if (open !== undefined)
-    refused(`the reviewed export holds an unsupported fence in Goal: line ${open.line}`);
+  if (open !== undefined) refused(`${label} holds an unsupported fence in Goal: line ${open.line}`);
   return masked.join("\n");
 }
 
@@ -321,12 +320,17 @@ export function bodyClosures(
 ): Array<string> {
   const goal = rawSections(text, label).sections.get("Goal");
   if (goal === undefined) return refused(`${label} holds no Goal section at column 0`);
-  return goalClosures(goal, number, nameWithOwner);
+  return goalClosures(goal, label, number, nameWithOwner);
 }
 
-export function goalClosures(goal: string, number: number, nameWithOwner: string): Array<string> {
+export function goalClosures(
+  goal: string,
+  label: string,
+  number: number,
+  nameWithOwner: string,
+): Array<string> {
   const self = issueIdentity(undefined, String(number), nameWithOwner);
-  return [...closingReferences(goalText(goal), nameWithOwner)].filter(
+  return [...closingReferences(goalText(goal, label), nameWithOwner)].filter(
     (identity) => identity !== self,
   );
 }
@@ -337,7 +341,12 @@ function gateClosures(
   number: number,
   nameWithOwner: string,
 ): { readonly closures: Array<string>; readonly launcher: string } {
-  const closures = goalClosures(exported.sections.get("Goal") ?? "", number, nameWithOwner);
+  const closures = goalClosures(
+    exported.sections.get("Goal") ?? "",
+    "the reviewed export",
+    number,
+    nameWithOwner,
+  );
   if (closures.length === 0)
     refused(`plan #${number} closes no other issue in its Goal, so it has no disposition gate`);
   for (const row of rows)

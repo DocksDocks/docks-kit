@@ -364,7 +364,9 @@ const branchGate = Effect.fn("plan.landing.branchGate")(function* (
     return total === nodes.length
       ? Effect.succeed(nodes)
       : Effect.fail(
-          stop(`#${options.number} reads totalCount ${String(total)} for ${nodes.length} ${kind}`),
+          stop(
+            `#${options.number} reads totalCount ${displayed(total, nodes.length)} for ${nodes.length} ${kind}`,
+          ),
         );
   };
   const branches = (yield* connection("linkedBranches", "linked branches"))
@@ -378,7 +380,7 @@ const branchGate = Effect.fn("plan.landing.branchGate")(function* (
         at(node, "state") === "OPEN" &&
         sameName(at(node, "repository", "nameWithOwner"), target.nameWithOwner),
     )
-    .map((node) => String(at(node, "number")));
+    .map((node) => displayed(at(node, "number"), Number(options.pr)));
   if (closers.length !== 1 || closers[0] !== options.pr)
     return yield* stop(
       `#${options.number} has open closing pull requests ${closers.join(", ") || "none"}, not ${options.pr}`,
@@ -401,7 +403,7 @@ const branchGate = Effect.fn("plan.landing.branchGate")(function* (
   const state = text(at(pull, "state"));
   if (state !== "OPEN") return yield* stop(`pull request ${options.pr} is ${state}, not OPEN`);
   yield* clear;
-  const from = `${String(at(pull, "headRepositoryOwner", "login"))}/${String(at(pull, "headRepository", "name"))}`;
+  const from = `${displayed(at(pull, "headRepositoryOwner", "login"), target.owner)}/${displayed(at(pull, "headRepository", "name"), target.name)}`;
   if (!sameName(from, target.nameWithOwner))
     return yield* stop(
       `pull request ${options.pr} comes from ${from}, not ${target.nameWithOwner}`,
@@ -744,7 +746,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(`pull request ${options.pr} is a draft`, BACK);
   const merge = text(at(pull, "potentialMergeCommit", "oid"));
   if (merge === undefined) {
-    const state = String(at(pull, "mergeStateStatus"));
+    const state = displayed(at(pull, "mergeStateStatus"), "CLEAN");
     return yield* state === "BEHIND" || state === "DIRTY"
       ? stop(`mergeStateStatus is ${state}`, BACK)
       : stop(`pull request ${options.pr} has no test merge commit`);
@@ -765,7 +767,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
 
   const headSuites = yield* suiteCount(options.head);
   if (typeof headSuites !== "number" || headSuites >= 1000)
-    return yield* stop(`the head has ${String(headSuites)} check suites`);
+    return yield* stop(`the head has ${displayed(headSuites, 0)} check suites`);
 
   const statusRoute = `commits/${options.head}/status?per_page=100`;
   const statusPages = list(yield* restPages(target, statusRoute));
@@ -776,7 +778,9 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
 
   const status = statuses.find((entry) => sameName(at(entry, "context"), required.context));
   if (status !== undefined)
-    return yield* stop(`the head has a commit status ${String(at(status, "context"))}`);
+    return yield* stop(
+      `the head has a commit status ${displayed(at(status, "context"), required.context)}`,
+    );
 
   const checkRunsRoute = `commits/${options.head}/check-runs?check_name=${encodeURIComponent(required.context)}&filter=all`;
   const pages = list(yield* restPages(target, checkRunsRoute));
@@ -844,7 +848,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
       BACK,
     );
   const checkId = String(at(checkRun, "id"));
-  const outcome = `${String(at(checkRun, "status"))} ${String(at(checkRun, "conclusion"))}`;
+  const outcome = `${displayed(at(checkRun, "status"), "completed")} ${displayed(at(checkRun, "conclusion"), "success")}`;
   if (outcome !== "completed success")
     return yield* stop(`check run ${checkId} reads ${outcome}, not completed success`, BACK);
   if (!fromRequiredApp(checkRun, required))
@@ -861,7 +865,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   const failedJob = jobs.find((job) => at(job, "conclusion") !== "success");
   if (failedJob !== undefined)
     return yield* stop(
-      `job ${String(at(failedJob, "id"))} ${String(at(failedJob, "name"))} reads ${String(at(failedJob, "conclusion"))}, not success`,
+      `job ${displayed(at(failedJob, "id"), 0)} ${displayed(at(failedJob, "name"), "")} reads ${displayed(at(failedJob, "conclusion"), "success")}, not success`,
     );
   const recording = jobs.filter((job) =>
     list(at(job, "steps")).some((entry) => at(entry, "name") === RECORD_STEP),
@@ -874,11 +878,17 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(`run ${options.run} has no single ${RECORD_STEP} step`);
   if (at(recordStepsOf[0], "conclusion") !== "success")
     return yield* stop(
-      `the ${RECORD_STEP} step reads ${String(at(recordStepsOf[0], "conclusion"))}`,
+      `the ${RECORD_STEP} step reads ${displayed(at(recordStepsOf[0], "conclusion"), "success")}`,
     );
 
   const earlierRuns: Array<{ readonly attempt: number; readonly run: unknown }> = [];
-  const earlierCheckJobs = new Map<string, number>();
+  const checkJobIds = (attemptList: ReadonlyArray<unknown>): Array<string> =>
+    attemptList.flatMap((job) =>
+      at(job, "name") === required.context && idOf(at(job, "id")) !== undefined
+        ? [String(at(job, "id"))]
+        : [],
+    );
+  const checkJobAttempts = new Map(checkJobIds(jobs).map((id) => [id, verifiedAttempt] as const));
   for (let earlier = 1; earlier < verifiedAttempt; earlier += 1) {
     earlierRuns.push({
       attempt: earlier,
@@ -893,23 +903,25 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
       (job) => at(job, "name") !== required.context && gotNoRunner(job),
     );
     for (const job of failed) {
-      const named = `job ${String(at(job, "id"))} ${String(at(job, "name"))} of attempt ${earlier}`;
+      const named = `job ${displayed(at(job, "id"), 0)} ${displayed(at(job, "name"), "")} of attempt ${earlier}`;
+      const conclusion = displayed(at(job, "conclusion"), "success");
       if (at(job, "name") === at(recordJob, "name"))
-        return yield* stop(
-          `${named} records the candidate and reads ${String(at(job, "conclusion"))}`,
-        );
+        return yield* stop(`${named} records the candidate and reads ${conclusion}`);
       if (!gotNoRunner(job) && !(at(job, "name") === required.context && producerWithoutRunner))
-        return yield* stop(
-          `${named} reads ${String(at(job, "conclusion"))} without the no-runner record`,
-        );
+        return yield* stop(`${named} reads ${conclusion} without the no-runner record`);
     }
-    for (const job of earlierJobs)
-      if (at(job, "name") === required.context && idOf(at(job, "id")) !== undefined)
-        earlierCheckJobs.set(String(at(job, "id")), earlier);
+    for (const id of checkJobIds(earlierJobs)) {
+      const repeated = checkJobAttempts.get(id);
+      if (repeated !== undefined)
+        return yield* stop(
+          `attempt ${earlier} of run ${options.run} repeats ${required.context} job ${id} of attempt ${repeated}`,
+        );
+      checkJobAttempts.set(id, earlier);
+    }
   }
 
   const earlierRunChecks: Array<EarlierRunCheck> = [];
-  const checkedAttempts = new Set<number>();
+  const checkedAttempts = new Set([verifiedAttempt]);
   for (const other of runs) {
     if (other === checkRun) continue;
     const id = idOf(at(other, "id"));
@@ -921,7 +933,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
       earlierRunChecks.push({ checkRun: other, id, ...link });
       continue;
     }
-    const jobAttempt = earlierCheckJobs.get(otherId);
+    const jobAttempt = checkJobAttempts.get(otherId);
     if (
       jobAttempt === undefined ||
       link?.job !== otherId ||
@@ -937,7 +949,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     checkedAttempts.add(jobAttempt);
   }
 
-  const recordJobId = String(at(recordJob, "id"));
+  const recordJobId = displayed(at(recordJob, "id"), 0);
   const log = yield* ghRead(
     [
       "api",
@@ -964,7 +976,9 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   if (loggedBase !== options.base)
     return yield* stop(`job ${recordJobId} logs base ${loggedBase}, not ${options.base}`, BACK);
   const testMergeCommit = yield* keyedRead(target, `commits/${testMerge}`, [["sha", testMerge]]);
-  const parents = list(at(testMergeCommit, "parents")).map((parent) => String(at(parent, "sha")));
+  const parents = list(at(testMergeCommit, "parents")).map((parent) =>
+    displayed(at(parent, "sha"), testMerge),
+  );
   if (parents.join(" ") !== `${options.base} ${options.head}`)
     return yield* stop(
       `test merge ${testMerge} has parents ${parents.join(" ")}, not ${options.base} ${options.head}`,
@@ -1014,7 +1028,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     repository,
     readyTime,
   });
-  const actor = String(at(ready, "actor", "login"));
+  const actor = displayed(at(ready, "actor", "login"), "");
   if (at(run, "actor", "login") !== actor || at(run, "triggering_actor", "login") !== actor)
     return yield* stop(`the ready actor ${actor} did not start run ${options.run}`);
   for (const earlier of earlierRuns)
@@ -1031,7 +1045,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   if (at(access, "user", "permissions", "push") !== true)
     return yield* stop(`the ready actor ${actor} has no push access`);
 
-  const mergeState = String(at(pull, "mergeStateStatus"));
+  const mergeState = displayed(at(pull, "mergeStateStatus"), "CLEAN");
   if (mergeState === "BEHIND" || mergeState === "DIRTY")
     return yield* stop(`mergeStateStatus is ${mergeState}`, BACK);
   if (mergeState !== "CLEAN") return yield* stop(`mergeStateStatus is ${mergeState}`);
@@ -1164,7 +1178,7 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
 });
 
 const identity = (node: unknown): string =>
-  `${String(at(node, "repository", "nameWithOwner")).toLowerCase()}#${String(at(node, "number"))}`;
+  `${displayed(at(node, "repository", "nameWithOwner"), "").toLowerCase()}#${displayed(at(node, "number"), 0)}`;
 
 const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
   options: LandCheckArguments,
@@ -1244,7 +1258,7 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
   const total = at(pull, "closingIssuesReferences", "totalCount");
   if (typeof total !== "number" || total >= 100 || total !== nodes.length)
     return yield* stop(
-      `pull request ${options.pr} reads totalCount ${String(total)} for ${nodes.length} linked issues`,
+      `pull request ${options.pr} reads totalCount ${displayed(total, nodes.length)} for ${nodes.length} linked issues`,
       linkAction,
     );
   const expected = [`${target.nameWithOwner.toLowerCase()}#${options.number}`, ...closures];
@@ -1288,12 +1302,15 @@ const targetGate = Effect.fn("plan.landing.targetGate")(function* (
     );
   if (at(pull, "baseRefName") !== defaultBranch)
     return yield* stop(
-      `pull request ${options.pr} has base branch ${String(at(pull, "baseRefName"))}, not ${defaultBranch}`,
+      `pull request ${options.pr} has base branch ${displayed(at(pull, "baseRefName"), defaultBranch)}, not ${defaultBranch}`,
       BACK,
     );
   const current = at(repository, "defaultBranchRef", "name");
   if (current !== defaultBranch)
-    return yield* stop(`the repository default is ${String(current)}, not ${defaultBranch}`, BACK);
+    return yield* stop(
+      `the repository default is ${displayed(current, defaultBranch)}, not ${defaultBranch}`,
+      BACK,
+    );
 });
 
 const grantGate = Effect.fn("plan.landing.grantGate")(function* (
@@ -1435,8 +1452,8 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
     ASK,
     Effect.gen(function* () {
       const ruleset = yield* restRead(target, `rulesets/${String(required.ruleset)}`);
-      const enforcement = String(at(ruleset, "enforcement"));
-      const bypass = String(at(ruleset, "current_user_can_bypass"));
+      const enforcement = displayed(at(ruleset, "enforcement"), "active");
+      const bypass = displayed(at(ruleset, "current_user_can_bypass"), "never");
       if (enforcement !== "active" || bypass !== "never")
         return yield* stop(
           `ruleset ${String(required.ruleset)} reads enforcement ${enforcement}, bypass ${bypass}`,

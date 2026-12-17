@@ -99,8 +99,14 @@ const buildRecord = Effect.fn("plan.record.buildRecord")(function* (
   const bytes = yield* storedBlob(PREFIX, pass.blob);
   if (bytes === undefined) return yield* refused(missingExport(pass));
   const nameWithOwner = `${target.owner}/${target.name}`;
-  const plan = yield* attempt(() => strictPlan(bytes.toString("utf8"), "the reviewed export"));
-  const closures = goalClosures(plan.sections.get("Goal") ?? "", number, nameWithOwner);
+  const exportLabel = "the reviewed export";
+  const plan = yield* attempt(() => strictPlan(bytes.toString("utf8"), exportLabel));
+  const closures = goalClosures(
+    plan.sections.get("Goal") ?? "",
+    exportLabel,
+    number,
+    nameWithOwner,
+  );
   if (closures.length === 0)
     return yield* refused(
       `plan #${number} closes no other issue in its reviewed Goal, so it takes no record comment`,
