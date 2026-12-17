@@ -726,10 +726,10 @@ decides; a later owner uses Filing recovery.
    `docks-kit plan follow-up <n> --repo <host>/<owner>/<repo> --pending <c> --phase code --round <k> --title 'Follow-up review findings (#<n>, code pass round <k>)' --body-file <file> --reviewed-blob - --locked`,
    with the repository and host that Plan target verified. Exit 3: run it again
    once with `--reuse-only`. On a confirmation, waiting, or permit text, follow
-   Filing recovery. On an argument or option refusal or a failed read, fix the
-   cause and run it again. Rerun with the same `<c>`. Any other exit 1 names
-   historical or conflicting evidence, such as a pending response of an older
-   round or two matching issues: stop and report, with no rerun.
+   Filing recovery. On an argument or option refusal or a failed GitHub request,
+   fix the cause and run it again. Rerun with the same `<c>`. Any other exit 1
+   names historical or conflicting evidence, such as a pending response of an
+   older round or two matching issues: stop and report, with no rerun.
 3. Only the run that created the issue posts the receipt, then, for a gated
    plan, the record; so does, on `reused:`, the same session's one rerun after
    exit 3 for that `<c>`. After any other `reused:` or `resolved:`, and for any
