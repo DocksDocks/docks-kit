@@ -723,6 +723,16 @@ describe.skipIf(WINDOWS)(
               CLEANUP_BUDGET_MS: "13_000",
             })
           : [...driver, ""].join("\n");
+      if (driver === undefined)
+        smoke = replaceOnce(
+          smoke,
+          "for (;;) {\n    if (Date.now() >= stopAt) return undefined;",
+          () => `for (let completedPolls = 0; ; completedPolls++) {
+    if (Date.now() >= stopAt) {
+      if (completedPolls === 0) throw new Error("no completed registry poll");
+      return undefined;
+    }`,
+        );
       if (times.stallBarrier)
         smoke = replaceOnce(
           smoke,
