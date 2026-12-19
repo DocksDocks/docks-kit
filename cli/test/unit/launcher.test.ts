@@ -157,8 +157,10 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
 
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain(`Bun 1.3.14 is below the required floor ${BUN_FLOOR}`);
-    expect(result.stderr).toContain(`checkout's lockfile requires Bun ${BUN_FLOOR} or newer`);
+    expect(result.stderr).toContain(
+      `Bun 1.3.14 is below the required floor ${BUN_FLOOR} for this checkout`,
+    );
+    expect(result.stderr).not.toContain("lockfile");
     expect(result.stderr).toContain("If bun is not on PATH, add its directory first.");
     expect(result.stderr).toContain("Run: bun upgrade");
     expect(result.stderr).not.toContain("Installing CLI dependencies");

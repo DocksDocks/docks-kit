@@ -89,7 +89,7 @@ BUN_VERSION="${BUN_VERSION%$'\r'}"
 bun_version_status=0
 bun_version_at_least "$BUN_VERSION" "$BUN_FLOOR" || bun_version_status=$?
 if [[ "$bun_version_status" -eq 1 ]]; then
-  echo "[docks-kit] Bun $BUN_VERSION is below the required floor $BUN_FLOOR; this checkout's lockfile requires Bun $BUN_FLOOR or newer. If bun is not on PATH, add its directory first. Run: bun upgrade" >&2
+  echo "[docks-kit] Bun $BUN_VERSION is below the required floor $BUN_FLOOR for this checkout. If bun is not on PATH, add its directory first. Run: bun upgrade" >&2
   exit 1
 fi
 
