@@ -2,7 +2,7 @@
 name: ci-speed
 description: "Use when CI or test runs are slow or costly, or a pull request needs its manual full CI gate before merge: queue time, routine runs, slow checkout or installs, cache misses, slow lint, type-check, or test jobs, sharding, affected-only feedback, pre-push hooks, or Checklane, Blacksmith, or other runners with a GitHub-hosted fallback. Measures queue, setup, and work. Not for writing tests (use tests), lint rules (use code-guardrails), or CVEs (use dep-vuln-workflow)."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-19"
 ---
 
 # CI Speed
@@ -246,7 +246,7 @@ runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
 | The merge box still waits after a passed gate | A new push or a base update made the head stale, a newer run of the workflow replaced the result, or the required context comes from another app | Request again. Require the context with `integration_id` 15368. |
 | Gate runs miss caches that other pull requests saved | A pull request cache is scoped to `refs/pull/<N>/merge` ([docs](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)) | Seed the default-branch cache with a manual dispatch on the default branch |
 | `bun check` or `bun fmt` runs something unexpected | A `package.json` script with the same name runs instead ([check](https://bun.com/docs/runtime/check), [fmt](https://bun.com/docs/format)) | Use `bun check --no-script` and `bun fmt --no-script --check` |
-| `bun lint` prints `Script not found "lint"` | Bun has no native linter; `bun lint` only runs a `lint` script | Run the linter binary, for example `bun x --no-install oxlint` |
+| `bun lint` runs the package script | A `lint` script takes precedence over the [Bun 1.5 linter](https://bun.com/docs/lint) | To run the built-in linter, use `bun lint --no-script` |
 | An `ubuntu-slim` job fails at 15 minutes despite a higher `timeout-minutes` | `ubuntu-slim` terminates jobs at 15 minutes ([docs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#single-cpu-runners), [report](https://github.com/orgs/community/discussions/185983)) | Set `timeout-minutes: 15` or less, or move the job to `ubuntu-latest` |
 | `oxlint --type-aware` reports thousands of findings in dependencies | No `.gitignore` covers `node_modules`, so oxlint lints it | Add `node_modules` and build output to `.gitignore`, or set `ignorePatterns` ([config](https://oxc.rs/docs/guide/usage/linter/config)) |
 | A copied snippet pins an old action major | Doc examples lag behind action releases, and the release marked Latest can be an older major | Read the highest tag with the `git ls-remote` command in [BAD / GOOD](#bad--good) |

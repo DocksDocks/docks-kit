@@ -633,6 +633,37 @@ describe.skipIf(WINDOWS)(
       ].join("\n");
     }
 
+    function replaceOnce(
+      source: string,
+      pattern: string | RegExp,
+      replacement: (match: string) => string,
+    ): string {
+      let matches = 0;
+      const copy = source.replaceAll(pattern, (match) => {
+        matches += 1;
+        return replacement(match);
+      });
+      if (matches !== 1)
+        throw new Error(`expected one fixture match for ${String(pattern)}, found ${matches}`);
+      return copy;
+    }
+
+    function fixtureDeadlines(
+      source: string,
+      times: Readonly<Record<string, string | undefined>>,
+    ): string {
+      let copy = source;
+      for (const [name, value] of Object.entries(times)) {
+        if (value === undefined) continue;
+        copy = replaceOnce(
+          copy,
+          new RegExp(`^const ${name} = [\\d_]+;$`, "gm"),
+          () => `const ${name} = ${value};`,
+        );
+      }
+      return copy;
+    }
+
     /**
      * A copy of the checkout whose qualifier has the smoke deadline and grace time of `times` and, when `times.modes`
      * is given, only those smoke modes, and the V6 driver `driver`, or the real driver when `driver` is undefined.
@@ -649,6 +680,7 @@ describe.skipIf(WINDOWS)(
         grace?: string;
         modes?: readonly string[];
         registryPause?: string;
+        stallBarrier?: boolean;
         rootsProbe?: string;
         stallLookup?: {
           readonly program: string;
@@ -660,47 +692,60 @@ describe.skipIf(WINDOWS)(
       driver?: readonly string[],
     ): string {
       expectShortTemporaryRoot();
-      let qualifier = readFileSync(SCRIPT, "utf8");
-      for (const [constant, value] of [
-        ["SMOKE_TIMEOUT_MS", times.deadline],
-        ["SMOKE_GRACE_MS", times.grace],
-      ] as const) {
-        if (value === undefined) continue;
-        const pattern = new RegExp(`const ${constant} = [\\d_]+;`);
-        expect(qualifier).toMatch(pattern);
-        qualifier = qualifier.replace(pattern, `const ${constant} = ${value};`);
-      }
+      let qualifier = fixtureDeadlines(readFileSync(SCRIPT, "utf8"), {
+        SMOKE_TIMEOUT_MS: times.deadline,
+        SMOKE_GRACE_MS: times.grace,
+        SWEEP_CUTOFF_MS: "2_000",
+      });
       if (times.modes !== undefined) {
-        const pattern = /const SMOKE_MODES = \[[^\]]*\] as const;/;
-        expect(qualifier).toMatch(pattern);
-        qualifier = qualifier.replace(
-          pattern,
-          `const SMOKE_MODES = ${JSON.stringify(times.modes)} as const;`,
+        qualifier = replaceOnce(
+          qualifier,
+          /^const SMOKE_MODES = \[[^\]]*\] as const;$/gm,
+          () => `const SMOKE_MODES = ${JSON.stringify(times.modes)} as const;`,
         );
       }
       if (times.registryPause !== undefined) {
         const pause = registryPause(times.registryPause);
-        const pattern =
-          /async function provisionRegistry\(\): Promise<\{ folder\?: string; failure\?: string \}> \{\n/;
-        expect(qualifier).toMatch(pattern);
-        qualifier = qualifier.replace(pattern, (header) => `${header}${pause}`);
+        qualifier = replaceOnce(
+          qualifier,
+          /async function provisionRegistry\(\): Promise<\{ folder\?: string; failure\?: string \}> \{\n/g,
+          (header) => `${header}${pause}`,
+        );
       }
-      const replaced: Record<string, string> = { "cli/scripts/omp-qualify.ts": qualifier };
+      const smokeFile = ".agents/skills/verify/scripts/omp-smoke.ts";
+      let smoke =
+        driver === undefined
+          ? fixtureDeadlines(readFileSync(join(REPO_DIR, smokeFile), "utf8"), {
+              REGISTRY_TIMEOUT_MS: "3_000",
+              GROUP_PHASE_MS: "3_000",
+              DAEMON_PHASE_MS: "6_000",
+              SWEEP_CUTOFF_MS: "8_000",
+              CLEANUP_BUDGET_MS: "13_000",
+            })
+          : [...driver, ""].join("\n");
+      if (times.stallBarrier)
+        smoke = replaceOnce(
+          smoke,
+          "const pendingScans = new Set<Promise<unknown>>();",
+          () => "const pendingScans = new Set<Promise<unknown>>([new Promise(() => {})]);",
+        );
+      const replaced: Record<string, string> = {
+        "cli/scripts/omp-qualify.ts": qualifier,
+        [smokeFile]: smoke,
+      };
       if (times.rootsProbe !== undefined) {
         const file = "cli/src/engine-native/scratch.ts";
         const source = readFileSync(join(REPO_DIR, file), "utf8");
         const pattern =
-          /export const allowedRemovalRoots = Effect\.fnUntraced\(function\* \(input: \{[^}]*\}\) \{\n/;
-        expect(source).toMatch(pattern);
+          /export const allowedRemovalRoots = Effect\.fnUntraced\(function\* \(input: \{[^}]*\}\) \{\n/g;
         const probe = `  require("node:fs").appendFileSync(${JSON.stringify(times.rootsProbe)}, \`\${process.argv[1]}\\n\`);\n`;
-        replaced[file] = source.replace(pattern, (header) => `${header}${probe}`);
+        replaced[file] = replaceOnce(source, pattern, (header) => `${header}${probe}`);
       }
       if (times.stallLookup !== undefined) {
         const { program, marker, fragment, settled = 0 } = times.stallLookup;
         const file = ".agents/skills/verify/scripts/smokeFolders.ts";
         const source = readFileSync(join(REPO_DIR, file), "utf8");
-        const pattern = /export function pathState\([\s\S]*?\): Promise<PathState> \{\n/;
-        expect(source).toMatch(pattern);
+        const pattern = /export function pathState\([\s\S]*?\): Promise<PathState> \{\n/g;
         const lookups = JSON.stringify(`${marker}.lookups`);
         const stall = [
           `  if (process.argv[1]?.endsWith(${JSON.stringify(program)}) && require("node:fs").existsSync(${JSON.stringify(marker)}) && path.includes(${JSON.stringify(fragment)})) {`,
@@ -710,14 +755,9 @@ describe.skipIf(WINDOWS)(
           "  }",
           "",
         ].join("\n");
-        replaced[file] = source.replace(pattern, (header) => `${header}${stall}`);
+        replaced[file] = replaceOnce(source, pattern, (header) => `${header}${stall}`);
       }
-      return checkoutCopy({
-        ...replaced,
-        ...(driver === undefined
-          ? {}
-          : { ".agents/skills/verify/scripts/omp-smoke.ts": [...driver, ""].join("\n") }),
-      });
+      return checkoutCopy(replaced);
     }
 
     /** The smoke mode entries of the report. */
@@ -734,6 +774,29 @@ describe.skipIf(WINDOWS)(
         mode["exit"] ?? null,
         mode["release"] ?? null,
       ]);
+    }
+
+    function expectDriverSignals(run: Run, sent: "SIGTERM" | "SIGTERM and SIGKILL"): void {
+      const drivers = smokeModes(run).slice(0, 4);
+      expect(drivers.map((mode) => mode["mode"])).toEqual([
+        "load",
+        "hooks",
+        "agents",
+        "plugin-only",
+      ]);
+      for (const mode of drivers) {
+        expect(mode).toMatchObject({ status: "invalid", sent });
+        expect(mode["stopReason"]).toBeUndefined();
+      }
+    }
+
+    function expectEmptyAttribution(load: JsonObject | undefined): void {
+      expect(load).toMatchObject({ mode: "load", sent: "no signal" });
+      expect(load?.["failures"]).toContainEqual(
+        expect.stringMatching(
+          /^FAIL registry: session: no valid entry of process \d+ with the folder /,
+        ),
+      );
     }
 
     /** The `present after driver exit` lines of the first four smoke modes in the report. */
@@ -939,6 +1002,7 @@ describe.skipIf(WINDOWS)(
     it("at the smoke deadline, gives the V6 driver its grace time after SIGTERM and leaves no process", () => {
       const pids = join(root, "smoke-pids.txt");
       const terms = join(root, "smoke-terms.txt");
+      const cleaned = join(root, "smoke-cleaned.txt");
       const release = releaseAfterTest(pids);
       // The stub driver is a real process that must get real signals, so its cleanup takes real time.
       const copy = smokeCopy({ deadline: "2_000" }, [
@@ -948,7 +1012,10 @@ describe.skipIf(WINDOWS)(
         `appendFileSync(${JSON.stringify(pids)}, \`\${process.pid}\\n\`);`,
         'process.on("SIGTERM", () => {',
         `  appendFileSync(${JSON.stringify(terms)}, "term\\n");`,
-        "  setTimeout(() => process.exit(143), 1_000);",
+        "  setTimeout(() => {",
+        `    appendFileSync(${JSON.stringify(cleaned)}, \`\${process.pid}\\n\`);`,
+        "    process.exit(143);",
+        "  }, 1_000);",
         "});",
         `setInterval(() => { if (existsSync(${JSON.stringify(release)})) process.exit(0); }, 100);`,
         "setTimeout(() => process.exit(0), 60_000);",
@@ -965,8 +1032,10 @@ describe.skipIf(WINDOWS)(
         ["talk", null, null],
         ["talk-ui", null, null],
       ]);
+      expectDriverSignals(run, "SIGTERM");
       expect(fileLines(pids)).toHaveLength(4);
       expect(fileLines(terms)).toHaveLength(4);
+      expect(fileLines(cleaned)).toEqual(fileLines(pids));
       expect(
         fileLines(pids)
           .map(Number)
@@ -996,6 +1065,7 @@ describe.skipIf(WINDOWS)(
           ["talk", "unavailable", null],
           ["talk-ui", "unavailable", null],
         ]);
+        expectDriverSignals(run, "SIGTERM and SIGKILL");
         expect(records.folders()).toHaveLength(8);
         expect([...presentLines(run)].sort()).toEqual(
           records
@@ -1155,6 +1225,7 @@ describe.skipIf(WINDOWS)(
         });
         expectSummary(run, "INVALID smoke", 1);
         const [load] = smokeModes(run);
+        expectEmptyAttribution(load);
         expect([name, load?.["exit"], fileLines(`${records}.stops`)]).toEqual([name, 3, stops]);
         const used = [...new Set(folders())];
         expect(used).toHaveLength(2);
@@ -1227,28 +1298,13 @@ describe.skipIf(WINDOWS)(
             ].join("\n"),
           )
         : recording;
-      const pattern = "const pendingScans = new Set<Promise<unknown>>();";
-      const source = readFileSync(
-        join(REPO_DIR, ".agents", "skills", "verify", "scripts", "omp-smoke.ts"),
-        "utf8",
-      );
-      expect(source).toContain(pattern);
-      const copy = smokeCopy(
-        { modes: ["load"] },
-        setup.stallBarrier
-          ? source
-              .replace(
-                pattern,
-                "const pendingScans = new Set<Promise<unknown>>([new Promise(() => {})]);",
-              )
-              .split("\n")
-          : undefined,
-      );
+      const copy = smokeCopy({ modes: ["load"], stallBarrier: setup.stallBarrier ?? false });
       const run = qualify(omp, ["--checks", "smoke"], "9.9.9", {
         script: join(copy, "cli", "scripts", "omp-qualify.ts"),
       });
       expectSummary(run, "INVALID smoke", 1);
       const [load] = smokeModes(run);
+      expectEmptyAttribution(load);
       expect(load?.["exit"]).toBe(3);
       const used = [
         ...new Set(recordedFolders(records).flatMap((record) => [record.scratch, record.registry])),
@@ -1559,6 +1615,7 @@ describe.skipIf(WINDOWS)(
       });
       expectSummary(run, "MISMATCH smoke", 1);
       const [load] = smokeModes(run);
+      expectEmptyAttribution(load);
       expect([load?.["status"], load?.["exit"], load?.["present"] ?? null]).toEqual([
         "mismatch",
         1,
@@ -1756,6 +1813,7 @@ describe.skipIf(WINDOWS)(
         ["invalid", "timeout"],
         ["invalid", "timeout"],
       ]);
+      expectDriverSignals(run, "SIGTERM and SIGKILL");
       expect(folders()).toHaveLength(8);
       expect([...presentLines(run)].sort()).toEqual(
         folders()
@@ -2198,11 +2256,11 @@ describe.skipIf(WINDOWS)(
       removeAfterTest(() => fileLines(folders));
       // The runner waits for the process group of the call until its deadline, so a short one keeps the case fast.
       const qualifier = readFileSync(SCRIPT, "utf8");
-      expect(qualifier).toContain("const LAUNCHER_TIMEOUT_MS = 30_000;");
       const copy = checkoutCopy({
-        "cli/scripts/omp-qualify.ts": qualifier.replace(
+        "cli/scripts/omp-qualify.ts": replaceOnce(
+          qualifier,
           "const LAUNCHER_TIMEOUT_MS = 30_000;",
-          "const LAUNCHER_TIMEOUT_MS = 8_000;",
+          () => "const LAUNCHER_TIMEOUT_MS = 8_000;",
         ),
       });
       // The `scratch new` of the config home leaves a process in its group that outlives it, and prints a folder.
@@ -2317,6 +2375,7 @@ describe.skipIf(WINDOWS)(
       });
       expectSummary(run, "INVALID smoke", 1);
       const [load] = smokeModes(run);
+      expectEmptyAttribution(load);
       expect(load?.["exit"]).toBe(3);
       const recorded = recordedFolders(records)[0];
       expect(recorded).toBeDefined();
@@ -2357,7 +2416,10 @@ describe.skipIf(WINDOWS)(
       const run = qualify(recordingOmp(records), ["--checks", "smoke"], "9.9.9", {
         script: join(copy, "cli", "scripts", "omp-qualify.ts"),
       });
+      expectSummary(run, "MISMATCH smoke", 1);
       const [load] = smokeModes(run);
+      expectEmptyAttribution(load);
+      expect(load).toMatchObject({ status: "mismatch", exit: 1 });
       const recorded = recordedFolders(records)[0];
       expect(recorded).toBeDefined();
       if (recorded === undefined) return;

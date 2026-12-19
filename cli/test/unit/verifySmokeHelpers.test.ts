@@ -155,6 +155,22 @@ describe("registry roots of the omp qualification gate", () => {
     expect(sameFolder("/a", "/a", stat)).toBe(true);
   });
 
+  it("pathState reports a late lookup without a negative timer", async () => {
+    const dir = fixture();
+    const cutoff = 1_000;
+    try {
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      vi.spyOn(Date, "now")
+        .mockReturnValueOnce(cutoff - 1)
+        .mockReturnValue(cutoff + 2);
+      const state = await pathState(dir, cutoff);
+      expect(state).toEqual({ kind: "unconfirmed", code: LATE_LOOKUP, late: true });
+      expect(timers.mock.calls.find(([, delay = 0]) => delay < 0)).toBeUndefined();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("pathState keeps a folder whose lookup does not settle by its cutoff", async () => {
     const base = fixture();
     const kept = join(base, "kept");

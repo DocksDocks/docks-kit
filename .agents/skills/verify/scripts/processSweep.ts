@@ -557,7 +557,10 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
   });
   // After a stall of the event loop the timer and the close can be due together; the check phase runs after the
   // pending output and close events, so a call that ended in time is not judged late.
-  const timer = setTimeout(() => setImmediate(() => ended.resolve("late")), workEnd - Date.now());
+  const timer = setTimeout(
+    () => setImmediate(() => ended.resolve("late")),
+    Math.max(0, workEnd - Date.now()),
+  );
   const settled = await ended.promise;
   clearTimeout(timer);
   // A close that the event loop delivers only after the end of the work is no proof in time.

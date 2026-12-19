@@ -53,7 +53,7 @@ Oxlint implements many rules from ESLint core, typescript-eslint, React, Jest, V
 - Warning: oxlint lints `node_modules` when no ignore rule covers it. Add dependencies and build output to `.gitignore` or `ignorePatterns`.
 - ESLint in CI: use `eslint --cache --cache-strategy content --cache-location <path>`. Restore `<path>` with `actions/cache/restore`. A fresh checkout changes file times, so the default `metadata` strategy misses. Warning: the ESLint cache does not track dependencies between files. Do not let `--cache` gate merges on type-aware or import rules. An ESLint run without `--cache` deletes the cache file.
 - `eslint --concurrency <n>|auto` lints files in worker threads. Keep `<n>` at or below the runner core count.
-- Bun has no native linter. `bun lint` runs the `lint` package script; outside a package, `bun lint --no-script` prints `error: Script not found "lint"` and exits 1. Run the linter by its own binary.
+- On Bun 1.5 or later, run `bun lint --no-script` to use the [built-in linter](https://bun.com/docs/lint) instead of a package script. Use `--doctor` to inspect the selected configuration and files. Check rule coverage before replacing a linter.
 
 ## Type check
 
@@ -72,7 +72,7 @@ TypeScript 7.0 has no programmatic application programming interface (API). Tool
 
 `bun check` (since Bun 1.4.3) is the faster Bun option. It applies TypeScript 7 rules and needs no `typescript` package. Know its limits:
 
-- It writes no `.tsbuildinfo`, so every run is a full check. It emits no `.d.ts` or JavaScript, so keep `tsc` for declarations.
+- On Bun 1.5, `bun check --no-script --incremental` saves [check results](https://bun.com/docs/runtime/check#incremental-checks) in a separate `.bun-check.tsbuildinfo` file. Keep it out of packages. Use `--force` for a full check. Keep `tsc` for declarations.
 - It ignores `compilerOptions.plugins`, so it gives no language-service plugin diagnostics, such as Effect diagnostics.
 - If `package.json` has a `check` script, `bun check` runs that script. `bun run <name>` always runs the script. Pass `--no-script`, or name the script `typecheck`. Do not define `"check": "bun check"`: a Bun version without the checker runs it in an endless loop.
 - Inside GitHub Actions, it prints `::error` annotations. Add `--threads <n>` on shared runners.

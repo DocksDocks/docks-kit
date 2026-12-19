@@ -91,7 +91,7 @@ jobs:
 
 ## bun test
 
-- `bun test` does not replace Vitest. It does not run Vitest `projects`, `globalSetup`, or `vi.hoisted`. Before a swap, prove the same file list and counts with the checklist below.
+- Bun 1.5 supports `vi.hoisted` ([release notes](https://bun.com/blog/bun-v1.5)). Keep Vitest for its `projects` and `globalSetup`. Before a swap, prove the same file list and counts with the checklist below.
 - By default, `bun test` runs all files in one process with one shared global. It is fast but not isolated.
 - `--parallel[=<n>]` runs files in worker processes and implies `--isolate`. On a single-core runner, it gives no gain. Warning: `--parallel --no-isolate` is the fastest mode. It has the same leak risk as Vitest `isolate: false`.
 - `--isolate=modules` keeps just-in-time (JIT) compiled code but gives each file fresh modules.

@@ -30,6 +30,9 @@ const jobs = ci.get("jobs", true);
 const probe = load("probe.yml");
 const gate = ["jobs", "gate"];
 const SETUP_ACTION = "./.github/actions/setup-bun-cache";
+const CI_SETUP_ACTION = "./.github/actions/setup-bun-ci";
+const LINUX_UNIT = "portable-linux-unit";
+const RUNS_BUN = /\bbun\b(?![-./])/;
 const workflowFiles = readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name));
 
 const stepField = (step: unknown, path: ReadonlyArray<string>): string =>
@@ -374,6 +377,271 @@ describe("on-demand CI", () => {
   );
 });
 
+function workflowJobs(file: string, workflow: Document = load(file)) {
+  const fileJobs = workflow.get("jobs", true);
+  if (!isMap(fileJobs)) throw new Error(`Missing jobs in ${file}`);
+  return fileJobs.items.map(({ key, value }) => {
+    const jobSteps = isMap(value) ? value.get("steps", true) : undefined;
+    return {
+      file,
+      job: String(key),
+      env: stepField(value, ["env", "BUN_INSTALL_CACHE_DIR"]),
+      steps: isSeq(jobSteps) ? jobSteps.items : [],
+    };
+  });
+}
+
+function expectRequiredStep(step: unknown): void {
+  expect(stepField(step, ["if"])).toBe("");
+  expect(["", "false"]).toContain(stepField(step, ["continue-on-error"]));
+}
+
+function expectCheckout(steps: ReadonlyArray<unknown>, fullHistory: boolean): void {
+  const checkouts = steps.filter((step) =>
+    stepField(step, ["uses"]).startsWith("actions/checkout@"),
+  );
+  expect(checkouts).toHaveLength(1);
+  const [source] = checkouts;
+  expectRequiredStep(source);
+  expect(stepField(source, ["uses"])).toMatch(/^actions\/checkout@[a-f0-9]{40}$/);
+  expect(stepField(source, ["with", "persist-credentials"])).toBe("false");
+  expect(stepField(source, ["with", "ref"])).toBe("");
+  expect(stepField(source, ["with", "sparse-checkout"])).toBe("");
+  if (fullHistory) expect(stepField(source, ["with", "fetch-depth"])).toBe("0");
+  expect(steps.indexOf(source)).toBeLessThan(
+    steps.findIndex((step) => stepField(step, ["uses"]) === CI_SETUP_ACTION),
+  );
+}
+
+it("Full CI requires every Linux shard through its matrix job", () => {
+  const job = ["jobs", LINUX_UNIT];
+  expect(ci.getIn([...job, "runs-on"])).toBe("ubuntu-24.04");
+  expect(ci.getIn([...job, "needs"])).toBe("request");
+  expect(ci.getIn([...job, "continue-on-error"]) ?? false).toBe(false);
+  expect(ci.getIn([...job, "strategy", "fail-fast"])).toBe(false);
+  const matrix = ci.getIn([...job, "strategy", "matrix"], true);
+  if (!isMap(matrix)) throw new Error("Missing Linux unit matrix");
+  expect(matrix.items).toHaveLength(1);
+  const shards = matrix.get("shard", true);
+  expect(isSeq(shards) && shards.items.map(Number).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
+
+  const producers = workflowJobs("parity.yml", ci);
+  const units = producers.flatMap(({ job: id, steps }) =>
+    id === "portable-windows-unit"
+      ? []
+      : steps
+          .filter((step) => /\btest:unit\b/.test(stepField(step, ["run"])))
+          .map((step) => ({ id, step })),
+  );
+  expect(units.map(({ id }) => id)).toEqual([LINUX_UNIT]);
+  const unit = units[0]?.step;
+  expectRequiredStep(unit);
+  expect(stepField(unit, ["run"]).trim()).toMatch(
+    /^bun\s+run\s+test:unit\s+--shard(?:=|\s+)\$\{\{\s*matrix\.shard\s*\}\}\/(?:5|\$\{\{\s*strategy\.job-total\s*\}\})$/,
+  );
+  expectCheckout(producers.find(({ job: id }) => id === LINUX_UNIT)?.steps ?? [], true);
+  const diagnostic = workflowJobs("probe.yml", probe).find(({ job: id }) => id === "probe");
+  expectCheckout(diagnostic?.steps ?? [], true);
+
+  const needs = ci.getIn([...gate, "needs"], true);
+  expect(isSeq(needs) && needs.items.map(String)).toContain(LINUX_UNIT);
+  expectRequiredStep(ci.getIn([...gate, "steps", 0], true));
+  const command = ci.getIn([...gate, "steps", 0, "run"]);
+  const passed = Object.fromEntries(
+    producerIds().map((id) => [id, { result: "success" }] as const),
+  );
+  const decide = (result?: string) =>
+    runDecision(command, {
+      RESULTS: JSON.stringify({
+        ...passed,
+        [LINUX_UNIT]: result === undefined ? undefined : { result },
+      }),
+      GITHUB_RUN_ATTEMPT: "1",
+    });
+  expect(decide("success")).toBe(0);
+  expect(decide(), "missing matrix result").toBe(1);
+  for (const result of ["skipped", "cancelled", "failure"]) expect(decide(result), result).toBe(1);
+});
+
+function exerciseCiGuards(guard: unknown, pin: unknown, verify: unknown): void {
+  const dir = tempDir("ci-warm-");
+  for (const ref of [
+    "refs/heads/main",
+    "refs/heads/Main",
+    "refs/heads/main-fix",
+    "refs/tags/main",
+  ]) {
+    const run = runBashStep(stepField(guard, ["run"]), dir, { GITHUB_REF: ref });
+    if (ref === "refs/heads/main") expect(run.status, run.stderr).toBe(0);
+    else expect(run.status, ref).toBeGreaterThan(0);
+  }
+
+  const version = "9.8.7";
+  const manifest = join(dir, "SoT", "toolchain.json");
+  mkdirSync(join(dir, "SoT"));
+  const outputs = join(dir, "github-output");
+  const envFile = join(dir, "github-env");
+  const cacheDir = stepField(pin, ["env", "CACHE_DIR"]).replace("${{ runner.temp }}", dir);
+  const readPin = (os: string, verified = version) => {
+    writeFileSync(manifest, JSON.stringify({ tools: { bun: { floor: "1.0.0", verified } } }));
+    writeFileSync(outputs, "");
+    writeFileSync(envFile, "");
+    return runBashStep(stepField(pin, ["run"]), dir, {
+      RUNNER_OS: os,
+      CACHE_DIR: cacheDir,
+      GITHUB_OUTPUT: outputs,
+      GITHUB_ENV: envFile,
+    });
+  };
+  expect(readPin("Linux").status, "missing root lock").toBeGreaterThan(0);
+  writeFileSync(join(dir, "bun.lock"), "{}\n");
+  for (const os of ["Linux", "Windows"]) {
+    const run = readPin(os);
+    expect(run.status, run.stdout + run.stderr).toBe(0);
+    const fields = readFileSync(outputs, "utf8").trim().split("\n");
+    expect(fields).toContain(`bun-version=${version}`);
+    expect(fields).toContain(`runtime-path=~/.bun/bin/bun${os === "Windows" ? ".exe" : ""}`);
+    expect(fields).toContain(`cache-dir=${cacheDir}`);
+    expect(readFileSync(envFile, "utf8").trim()).toBe(`BUN_INSTALL_CACHE_DIR=${cacheDir}`);
+  }
+  expect(readPin("Linux", "latest").status, "unverified Bun release").toBeGreaterThan(0);
+  for (const actual of [version, "9.8.6", ""]) {
+    const run = runBashStep(stepField(verify, ["run"]), dir, {
+      EXPECTED_VERSION: version,
+      ACTUAL_VERSION: actual,
+    });
+    if (actual === version) expect(run.status, run.stderr).toBe(0);
+    else expect(run.status, `installed Bun '${actual}'`).toBeGreaterThan(0);
+  }
+}
+
+it("Only the manual main workflow saves the two CI layers", () => {
+  const warmer = "warm-ci.yml";
+  const actionFile = join(checkout, CI_SETUP_ACTION, "action.yml");
+  expect(existsSync(join(workflows, warmer)), warmer).toBe(true);
+  expect(existsSync(actionFile), actionFile).toBe(true);
+  const warm = load(warmer);
+  const events = warm.get("on", true);
+  expect(isMap(events) && events.items.map(({ key }) => String(key))).toEqual([
+    "workflow_dispatch",
+  ]);
+  const writers = workflowJobs(warmer, warm);
+  expect(writers).toHaveLength(1);
+  const [writer] = writers;
+  if (!writer) throw new Error("Missing cache writer");
+  const job = ["jobs", writer.job];
+  expect(warm.getIn([...job, "name"]) ?? writer.job).not.toBe("Full CI");
+  const permissions = warm.getIn([...job, "permissions"], true) ?? warm.get("permissions", true);
+  expect(isMap(permissions) && permissions.toJSON()).toEqual({ contents: "read" });
+  expect(warm.getIn(["concurrency", "group"])).toMatch(/^[\w-]+$/);
+  expect(warm.getIn(["concurrency", "cancel-in-progress"]) ?? false).toBe(false);
+  expect(warm.getIn([...job, "runs-on"])).toBe("${{ matrix.os }}");
+  const matrix = warm.getIn([...job, "strategy", "matrix"], true);
+  if (!isMap(matrix)) throw new Error("Missing cache writer matrix");
+  expect(matrix.items).toHaveLength(1);
+  const runners = matrix.get("os", true);
+  expect(isSeq(runners) && runners.items.map(String).sort()).toEqual([
+    "ubuntu-24.04",
+    "windows-2025",
+  ]);
+  const [guard] = writer.steps;
+  expectRequiredStep(guard);
+  expect(stepField(guard, ["shell"])).toBe("bash");
+  expectCheckout(writer.steps, false);
+
+  const action = parseDocument(readFileSync(actionFile, "utf8"));
+  expect(action.getIn(["runs", "using"])).toBe("composite");
+  const steps = action.getIn(["runs", "steps"], true);
+  if (!isSeq(steps)) throw new Error("Missing CI setup steps");
+  const actions = (items: ReadonlyArray<unknown>) =>
+    items.filter((step) => stepField(step, ["uses"]) !== "");
+  const setupActions = actions(steps.items);
+  const [runtime, setup, packages] = setupActions;
+  expect(setupActions.map((step) => stepField(step, ["uses"]))).toEqual([
+    expect.stringMatching(/^actions\/cache\/restore@[a-f0-9]{40}$/),
+    expect.stringMatching(/^oven-sh\/setup-bun@[a-f0-9]{40}$/),
+    expect.stringMatching(/^actions\/cache\/restore@[a-f0-9]{40}$/),
+  ]);
+  for (const step of steps.items) expectRequiredStep(step);
+  const [pin] = steps.items;
+  expect(stepField(pin, ["id"])).toBe("pin");
+  expect(stepField(pin, ["shell"])).toBe("bash");
+  expect(stepField(pin, ["env", "CACHE_DIR"])).toBe("${{ runner.temp }}/bun-install-cache");
+  const version = "${{ steps.pin.outputs.bun-version }}";
+  expect(stepField(setup, ["with", "bun-version"])).toBe(version);
+  expect(stepField(setup, ["with", "no-cache"])).toBe("true");
+  const verify = steps.items.find(
+    (step) => stepField(step, ["env", "EXPECTED_VERSION"]) === version,
+  );
+  expect(steps.items.indexOf(verify)).toBeGreaterThan(steps.items.indexOf(setup));
+  expect(stepField(verify, ["shell"])).toBe("bash");
+  expect(stepField(verify, ["env", "ACTUAL_VERSION"])).toBe(
+    "${{ steps.setup.outputs.bun-version }}",
+  );
+  expect(stepField(setup, ["id"])).toBe("setup");
+  if (process.platform !== "win32") exerciseCiGuards(guard, pin, verify);
+
+  const install = steps.items.at(-1);
+  expect(stepField(install, ["run"]).trim()).toBe("bun install --frozen-lockfile");
+  expect(stepField(install, ["working-directory"])).toBe("");
+  expect(stepField(install, ["env", "BUN_INSTALL_CACHE_DIR"])).toBe("");
+  const identity = `\${{ runner.os }}-\${{ runner.arch }}-${version}`;
+  const packagePrefix = `bun-packages-${identity}-`;
+  expect(stepField(runtime, ["with", "key"])).toBe(`bun-runtime-${identity}`);
+  expect(stepField(runtime, ["with", "restore-keys"])).toBe("");
+  expect(stepField(packages, ["with", "key"])).toBe(
+    `${packagePrefix}\${{ hashFiles('bun.lock') }}`,
+  );
+  expect(["", packagePrefix]).toContain(stepField(packages, ["with", "restore-keys"]).trim());
+
+  const [, reader, ...saves] = actions(writer.steps);
+  expectRequiredStep(reader);
+  expect(stepField(reader, ["uses"])).toBe(CI_SETUP_ACTION);
+  expect(stepField(reader, ["id"])).toBe("bun");
+  expect(saves).toHaveLength(2);
+  for (const [layer, restore, field] of [
+    ["runtime", runtime, "runtime-path"],
+    ["packages", packages, "cache-dir"],
+  ] as const) {
+    expect(stepField(restore, ["id"])).toBe(layer);
+    expect(["", "false"]).toContain(stepField(restore, ["with", "lookup-only"]));
+    expect(["", "false"]).toContain(stepField(restore, ["with", "fail-on-cache-miss"]));
+    const path = `\${{ steps.pin.outputs.${field} }}`;
+    expect(stepField(restore, ["with", "path"])).toBe(path);
+    const output = (name: string) => action.getIn(["outputs", `${layer}-${name}`, "value"]);
+    expect(output("path")).toBe(path);
+    expect(output("key")).toBe(`\${{ steps.${layer}.outputs.cache-primary-key }}`);
+    expect(output("hit")).toBe(`\${{ steps.${layer}.outputs.cache-hit }}`);
+    const save = saves.find(
+      (step) => stepField(step, ["with", "key"]) === `\${{ steps.bun.outputs.${layer}-key }}`,
+    );
+    expect(stepField(save, ["uses"])).toMatch(/^actions\/cache\/save@[a-f0-9]{40}$/);
+    expect(stepField(save, ["with", "path"])).toBe(`\${{ steps.bun.outputs.${layer}-path }}`);
+    const condition = stepField(save, ["if"])
+      .replace(/^\$\{\{|\}\}$/g, "")
+      .trim();
+    expect(condition.replace(/^success\(\)\s*&&\s*/, "")).toBe(
+      `steps.bun.outputs.${layer}-hit != 'true'`,
+    );
+  }
+
+  for (const { file, job: id, steps: jobSteps } of [
+    ...workflowJobs("parity.yml", ci),
+    ...workflowJobs("probe.yml", probe),
+  ]) {
+    const refs = actions(jobSteps).map((step) => stepField(step, ["uses"]));
+    expect(refs, `${file} ${id}`).not.toContain(SETUP_ACTION);
+    expect(
+      refs.filter((ref) => /^(?:actions\/cache(?:\/save)?|oven-sh\/setup-bun)@/.test(ref)),
+    ).toEqual([]);
+    if (jobSteps.some((step) => RUNS_BUN.test(stepField(step, ["run"])))) {
+      const readers = jobSteps.filter((step) => stepField(step, ["uses"]) === CI_SETUP_ACTION);
+      expect(readers, `${file} ${id}`).toHaveLength(1);
+      expectRequiredStep(readers[0]);
+    }
+  }
+});
+
 describe("Bun setup action", () => {
   const action = parseDocument(readFileSync(join(checkout, SETUP_ACTION, "action.yml"), "utf8"));
   const stepList = action.getIn(["runs", "steps"], true);
@@ -470,22 +738,9 @@ describe("Bun setup action", () => {
     expect(stepField(steps[install], ["env"])).toBe("");
   });
 
-  const workflowJobs = workflowFiles.flatMap((file) => {
-    const fileJobs = load(file).get("jobs", true);
-    if (!isMap(fileJobs)) throw new Error(`Missing jobs in ${file}`);
-    return fileJobs.items.map(({ key, value }) => {
-      const jobSteps = isMap(value) ? value.get("steps", true) : undefined;
-      return {
-        file,
-        job: String(key),
-        env: isMap(value) ? String(value.getIn(["env", "BUN_INSTALL_CACHE_DIR"]) ?? "") : "",
-        steps: isSeq(jobSteps) ? jobSteps.items : [],
-      };
-    });
-  });
-
   it("leaves the root install and its cache folder to the action in every workflow job", () => {
-    const faults = workflowJobs.flatMap(({ file, job, env, steps: jobSteps }) => [
+    const allJobs = workflowFiles.flatMap((file) => workflowJobs(file));
+    const faults = allJobs.flatMap(({ file, job, env, steps: jobSteps }) => [
       ...(env === CACHE_DIR ? [`${file} ${job} sets the root cache folder in its env`] : []),
       ...jobSteps.flatMap((step, index) => [
         ...(/^\s*bun install --frozen-lockfile\s*$/m.test(stepField(step, ["run"]))
@@ -499,10 +754,9 @@ describe("Bun setup action", () => {
     expect(faults, "the Bun setup action owns the root install and its cache folder").toEqual([]);
   });
 
-  const RUNS_BUN = /\bbun\b(?![-./])/;
-
   it("sets up Bun once, after a full checkout and before the first step that runs bun, in each job that runs bun", () => {
-    const bunJobs = workflowJobs.filter(({ steps: jobSteps }) =>
+    const allJobs = workflowFiles.flatMap((file) => workflowJobs(file));
+    const bunJobs = allJobs.filter(({ steps: jobSteps }) =>
       jobSteps.some((step) => RUNS_BUN.test(stepField(step, ["run"]))),
     );
     expect(bunJobs.length).toBeGreaterThan(0);
@@ -510,7 +764,11 @@ describe("Bun setup action", () => {
       const name = `${file} ${job}`;
       const uses = jobSteps.map((step) => stepField(step, ["uses"]));
       const firstBun = jobSteps.findIndex((step) => RUNS_BUN.test(stepField(step, ["run"])));
-      const setupSteps = uses.flatMap((ref, index) => (ref === SETUP_ACTION ? [index] : []));
+      const setupSteps = uses.flatMap((ref, index) =>
+        ref === SETUP_ACTION || (file !== "release-cli.yml" && ref === CI_SETUP_ACTION)
+          ? [index]
+          : [],
+      );
       const setupStep = setupSteps[0] ?? -1;
       const checkoutStep = uses.findIndex((ref) => ref.startsWith("actions/checkout@"));
       if (setupSteps.length !== 1) {

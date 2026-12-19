@@ -40,6 +40,8 @@ jobs:
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Lint workflows (actionlint)
         env:
@@ -59,17 +61,14 @@ jobs:
   portable:
     needs: request
     runs-on: ubuntu-24.04 # pinned label, never *-latest
-    # Measured max of 15 successful Full CI runs up to 48482092027: 858 s.
-    # 25 min = 1500 s, more than 1.7 x the max.
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The review-benchmark tests resolve case commits against origin/main.
+          # Static checks compare the checkout with the merge base of origin/main.
           fetch-depth: 0
           persist-credentials: false
-      - id: bun
-        uses: ./.github/actions/setup-bun-cache
+      - uses: ./.github/actions/setup-bun-ci
       - name: Audit and static checks
         run: |
           bun audit
@@ -77,10 +76,33 @@ jobs:
           bun run --parallel lint format:check typecheck check:generated check:unused check:comments check:payload check:skill-dates
       - name: SDK check
         run: bun run check:sdk
-      - name: Unit tests
-        run: bun run test:unit
       - name: Clean-room package install
         run: bun run smoke:package
+
+  # Vitest shards by file, so one runner still gets the entire qualification suite.
+  portable-linux-unit:
+    needs: request
+    name: portable (ubuntu-24.04) unit ${{ matrix.shard }}/5
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    runs-on: ubuntu-24.04
+    # Keep the unsplit job's budget (858 s max over 15 runs through 48482092027).
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The review-benchmark tests resolve case commits against origin/main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun-ci
+
+      - name: Unit tests (vitest shard)
+        run: bun run test:unit --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
   # Windows unit tests in two Vitest shards. One Windows job ran every step
   # in series and was the longest leg (`pull_request` median 111 s, p90
@@ -102,8 +124,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: ./.github/actions/setup-bun-cache
+      - uses: ./.github/actions/setup-bun-ci
 
       - name: Unit tests (vitest shard)
         run: bun run test:unit --shard=${{ matrix.shard }}/${{ strategy.job-total }}
@@ -123,8 +147,10 @@ jobs:
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: ./.github/actions/setup-bun-cache
+      - uses: ./.github/actions/setup-bun-ci
 
       - name: Generated files are fresh
         run: bun run check:generated
@@ -158,7 +184,7 @@ jobs:
 
   gate:
     name: Full CI
-    needs: [request, lint, portable, portable-windows-unit, portable-windows-checks, golden-dryrun, golden-mutation]
+    needs: [request, lint, portable, portable-linux-unit, portable-windows-unit, portable-windows-checks, golden-dryrun, golden-mutation]
     if: always()
     permissions: {}
     runs-on: ubuntu-24.04
@@ -170,7 +196,7 @@ jobs:
         shell: node {0}
         run: |
           const jobs = JSON.parse(process.env.RESULTS);
-          const required = ['request', 'lint', 'portable', 'portable-windows-unit', 'portable-windows-checks', 'golden-dryrun', 'golden-mutation'];
+          const required = ['request', 'lint', 'portable', 'portable-linux-unit', 'portable-windows-unit', 'portable-windows-checks', 'golden-dryrun', 'golden-mutation'];
           if (!required.every(id => jobs[id]?.result === 'success') ||
               !Object.values(jobs).every(job => job.result === 'success')) process.exit(1);
 
@@ -184,8 +210,10 @@ jobs:
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: ./.github/actions/setup-bun-cache
+      - uses: ./.github/actions/setup-bun-ci
 
       - name: Dry-run golden regression
         run: bun run golden:dryrun
@@ -212,8 +240,10 @@ jobs:
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: ./.github/actions/setup-bun-cache
+      - uses: ./.github/actions/setup-bun-ci
 
       - name: Mutation golden regression
         run: bun run golden:mutation
