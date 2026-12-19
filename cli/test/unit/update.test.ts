@@ -315,6 +315,7 @@ const roots: Array<string> = [];
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -395,6 +396,17 @@ const runPackageUpdate = async (
       ),
     ),
   );
+
+const captureFailure = (): Array<string> => {
+  const errors: Array<string> = [];
+  vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
+    errors.push(args.map(String).join(" "));
+  });
+  vi.spyOn(process, "exit").mockImplementation((code) => {
+    throw new Error(`process.exit(${String(code)})`);
+  });
+  return errors;
+};
 
 // The chained sync runs the entry of the code that the update just installed:
 // a checkout's TypeScript source, or the file the installed package's `bin`
@@ -484,13 +496,7 @@ describe("chained sync entry", () => {
     },
   ])("fails without a chained sync for $name", async ({ bin, message }) => {
     const installed = bunGlobalPackage(bin, ["cli/src/main.ts"]);
-    const errors: Array<string> = [];
-    vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
-      errors.push(args.map(String).join(" "));
-    });
-    vi.spyOn(process, "exit").mockImplementation((code) => {
-      throw new Error(`process.exit(${String(code)})`);
-    });
+    const errors = captureFailure();
     const calls: Array<RecordedSpawn> = [];
     await expect(runPackageUpdate(installed, calls)).rejects.toThrow("process.exit(1)");
     expect(errors).toEqual([message(installed.home)]);
@@ -730,6 +736,31 @@ const movedCheckoutStdout = (touched: ReadonlyArray<string>) => {
 const isInstall = (call: RecordedSpawn): boolean =>
   call.command === process.execPath && call.args.join(" ") === "install --frozen-lockfile";
 
+it("native update refuses a missing runtime only when it needs Bun", async () => {
+  vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+  vi.stubEnv("PATH", scratchRoot("empty-path"));
+  vi.stubEnv("BUN_INSTALL", undefined);
+  useUserHome("native", "absent");
+
+  const home = scratchRoot("checkout");
+  const calls: Array<RecordedSpawn> = [];
+  const logs = captureLog();
+  const errors = captureFailure();
+  const run = (stdoutFor: typeof currentCheckoutStdout) =>
+    Effect.runPromise(
+      updateCheckout(home, true).pipe(Effect.provide(recordingProcess(calls, stdoutFor))),
+    );
+
+  await run(currentCheckoutStdout);
+  expect(logs.join("\n")).toContain("Already at the latest version");
+  expect(errors).toEqual([]);
+
+  await expect(run(movedCheckoutStdout(["package.json"]))).rejects.toThrow("process.exit(1)");
+  expect(errors.join("\n")).toMatch(/^(?=.*\bBun\b).*\bPATH\b/m);
+  expect(calls.some((call) => call.args.includes("--name-only"))).toBe(true);
+  expect(calls.filter((call) => call.command !== "git")).toEqual([]);
+});
+
 describe("checkout dependency reinstall", () => {
   it.each(["package.json", "bun.lock"])(
     "reinstalls in the checkout before the chained sync when the pull changes %s",
@@ -774,13 +805,7 @@ describe("checkout dependency reinstall", () => {
   it("fails without a chained sync when the reinstall fails", async () => {
     const home = scratchRoot("depsfail");
     vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const errors: Array<string> = [];
-    vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
-      errors.push(args.map(String).join(" "));
-    });
-    vi.spyOn(process, "exit").mockImplementation((code) => {
-      throw new Error(`process.exit(${String(code)})`);
-    });
+    const errors = captureFailure();
     const calls: Array<RecordedCwdSpawn> = [];
     await expect(
       Effect.runPromise(
@@ -925,13 +950,7 @@ describe("update children through the process service", () => {
     'argument "100%" contains a percent sign (%), which cannot be escaped on a cmd command line; the caller must pass the value another way.';
 
   it("prints the encoder's text and exits 2 for a refused argument", async () => {
-    const errors: Array<string> = [];
-    vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
-      errors.push(args.map(String).join(" "));
-    });
-    vi.spyOn(process, "exit").mockImplementation((code) => {
-      throw new Error(`process.exit(${String(code)})`);
-    });
+    const errors = captureFailure();
     const refusing = Layer.succeed(
       HostProcess,
       HostProcess.of({ run: () => Effect.fail(new HostArgumentRefused({ message: refusal })) }),
@@ -961,13 +980,7 @@ describe("update children through the process service", () => {
     );
 
   const statusOutcome = async (script: string): Promise<string> => {
-    const errors: Array<string> = [];
-    vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
-      errors.push(args.map(String).join(" "));
-    });
-    vi.spyOn(process, "exit").mockImplementation((code) => {
-      throw new Error(`process.exit(${String(code)})`);
-    });
+    const errors = captureFailure();
     const home = scratchRoot("status");
     await expect(
       Effect.runPromise(updateCheckout(home, false).pipe(Effect.provide(statusPrinting(script)))),

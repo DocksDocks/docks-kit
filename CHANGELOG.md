@@ -4,6 +4,8 @@
 
 ### Changed
 
+- `docks-kit --version` and `docks-kit -v` start faster. Other commands now load plan operations only
+  when they need them (#633).
 - Full CI now runs Linux tests in five parallel groups. Maintainers can warm the Bun and package caches
   from `main` with the manual `warm-ci.yml` workflow. Pull requests only read those caches (#632).
 - The minimum and tested Bun version is now 1.5.0. Both checkout launchers reject older versions, even when
@@ -11,6 +13,9 @@
 
 ### Fixed
 
+- The compiled CLI now handles a leading `--` like a Bun script. When `docks-kit update` needs to
+  install dependencies or run sync, it now starts Bun instead of calling itself. For compiled builds,
+  put Bun on `PATH` (#633).
 - On macOS, `docks-kit telemetry status` and `docks-kit plan stats` can now read `kit.db` after the last writer
   closes it (#641).
 

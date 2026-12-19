@@ -1,5 +1,15 @@
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { version } from "../../../../package.json" with { type: "json" };
@@ -8,15 +18,201 @@ const REPO = realpathSync(join(import.meta.dirname, "../../../.."));
 const BUNDLE = join(REPO, "cli/dist/docks-kit.js");
 const SOURCE = join(REPO, "cli/src/main.ts");
 const RUN_FLAGS = ["--no-env-file", "--no-install"];
+const HELP = "docks-kit <subcommand> [flags]";
 const CASES = [
   [["--version"], 0, version],
-  [["--help"], 0, "docks-kit <subcommand> [flags]"],
+  [["-v"], 0, version],
+  [["--", "--version"], 0, version],
+  [["--", "--", "--version"], 1, 'Unexpected positional argument: "--version"', HELP],
+  [["docs", "--", "--version"], 2, "Unknown topic '--version'"],
+  [["--ultrafast", "--version", "--fast"], 2, "Pass either --fast or --ultrafast, not both"],
+  [["--help"], 0, HELP],
   [["docs", "install"], 0, "# Installing docks-kit"],
   [["sync", "--dry-run"], 0, "--- Sync complete ---"],
   [["toolchain", "ensure", "bun", "--dry-run"], 0, `[dry-run] bun present (${Bun.version})`],
   [["sync", "omp", "--dry-run"], 1, 'Unexpected positional argument: "omp"'],
   [["sync", "--dry-run", "--prune"], 2, "unknown flag --prune for 'sync'"],
 ] as const;
+
+type Candidate = readonly [name: string, command: string, prefix: readonly string[]];
+
+function run(
+  command: string,
+  args: readonly string[],
+  expected: number,
+  { cwd, env }: { cwd: string; env: NodeJS.ProcessEnv },
+  timeout = 15_000,
+) {
+  const result = spawnSync(command, args, {
+    cwd,
+    env,
+    timeout,
+    killSignal: "SIGKILL",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (!result.error && !result.signal && result.status === expected) return result;
+  const call = `${command} ${args.join(" ")} in ${cwd}`;
+  if (result.error) {
+    const reason =
+      "code" in result.error && result.error.code === "ETIMEDOUT"
+        ? `timed out after ${timeout} ms`
+        : result.error.message;
+    throw new Error(`${call}: ${reason}`, { cause: result.error });
+  }
+  const reason = result.signal ? `signal ${result.signal}` : `exit ${result.status}`;
+  throw new Error(
+    `${call}: ${reason}, expected exit ${expected}\n${result.stdout.toString()}${result.stderr.toString()}`,
+  );
+}
+
+const CHECKOUTS = [
+  ["changed", "sync", 0],
+  ["changed", "sync", 37],
+  ["changed", "--no-sync", 0],
+  ["changed", "plugin-only", 0],
+  ["changed", "stale-lock", 1],
+  ["current", "--no-sync", 0],
+  ["current", "plugin-only", 0],
+  ["changed", "missing-bun", 1],
+  ["current", "missing-bun", 1],
+] as const;
+
+const GIT = `#!/bin/sh
+set -eu
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+  if [ -e "$EVENTS" ]; then echo recursive >> "$EVENTS"; exit 1; fi
+  echo update >> "$EVENTS"
+  exit 0
+fi
+[ "$1" = -C ] && [ "$2" = "$DOCKS_KIT_HOME" ] || exit 1
+shift 2
+cd "$DOCKS_KIT_HOME"
+case "$# $*" in
+  "3 --no-optional-locks status --porcelain") ;;
+  "4 rev-parse --abbrev-ref --symbolic-full-name @{u}") echo origin/main ;;
+  "2 rev-parse HEAD") if [ -f .git/next.json ]; then echo 1111111; else echo 2222222; fi ;;
+  "2 pull --ff-only")
+    echo pull >> "$EVENTS"
+    if [ -f .git/next.json ]; then
+      /bin/mv .git/next.json package.json
+      /bin/mv .git/next.ts cli/src/main.ts
+    fi ;;
+  "3 rev-list --count 1111111..2222222") echo 1 ;;
+  "4 diff --name-only 1111111 2222222") echo package.json ;;
+  *) echo unexpected-git >> "$EVENTS"; exit 1 ;;
+esac
+`;
+
+const EXTERNAL_BUN = `#!/bin/sh
+set -eu
+if [ "$#" -eq 2 ] && [ "$1" = install ] && [ "$2" = --frozen-lockfile ] && [ "$(pwd)" = "$DOCKS_KIT_HOME" ]; then
+  echo frozen >> "$EVENTS"
+elif [ "$#" -eq 2 ] && [ "$1" = "$DOCKS_KIT_HOME/cli/src/main.ts" ] && [ "$2" = sync ]; then
+  echo source >> "$EVENTS"
+else
+  echo unexpected-bun >> "$EVENTS"
+  exit 1
+fi
+exec "$PARITY_RUNTIME" "$@"
+`;
+
+function syncEntry(phase: string, status: number): string {
+  return `import { appendFileSync } from "node:fs";
+appendFileSync(process.env.EVENTS, JSON.stringify(["${phase}", process.cwd(), ...process.argv.slice(1)]) + "\\n");
+process.exit(${status});
+`;
+}
+
+function checkCheckout(
+  root: string,
+  [name, command, prefix]: Candidate,
+  [head, mode, status]: (typeof CHECKOUTS)[number],
+): void {
+  const label = `${name}-${head}-${mode}-${status}`;
+  const dir = mkdtempSync(join(root, `${label}-`));
+  const cwd = join(dir, "unrelated");
+  const home = join(dir, "home");
+  const kit = join(dir, "kit checkout");
+  const bin = join(dir, "bin");
+  const entry = join(kit, "cli/src/main.ts");
+  const events = join(dir, "events");
+  const env = {
+    HOME: home,
+    DOCKS_KIT_HOME: kit,
+    PATH: bin,
+    TMPDIR: dir,
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+    EVENTS: events,
+  };
+  for (const folder of [cwd, home, bin, join(kit, ".git"), join(kit, "cli/src")]) {
+    mkdirSync(folder, { recursive: true });
+  }
+  writeFileSync(join(bin, "git"), GIT, { mode: 0o755 });
+  symlinkSync("/bin/sh", join(bin, "sh"));
+  writeFileSync(join(bin, "npm"), '#!/bin/sh\necho unexpected-npm >> "$EVENTS"\nexit 1\n', {
+    mode: 0o755,
+  });
+  if (mode !== "plugin-only") {
+    const configRoot = join(home, ".omp");
+    const agentDir = join(configRoot, "agent");
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(
+      join(agentDir, ".docks-kit-full-sync.json"),
+      JSON.stringify({ version: 1, agentDir, configRoot, dataRoot: configRoot }),
+    );
+  }
+
+  const manifest = { name: "docks-kit", version: "1.0.0" };
+  writeFileSync(entry, syncEntry("before", 19));
+  const expected = ["update", "pull"];
+  const external = name === "native" && head === "changed" && mode !== "missing-bun";
+  if (external) {
+    writeFileSync(join(bin, "bun"), EXTERNAL_BUN, { mode: 0o755 });
+    expected.push("frozen");
+  }
+  if (head === "changed") {
+    const dependencies: Record<string, string> = {};
+    const dependency = (pkg: string) => {
+      mkdirSync(join(kit, pkg));
+      writeFileSync(join(kit, pkg, "package.json"), JSON.stringify({ ...manifest, name: pkg }));
+      dependencies[pkg] = `file:./${pkg}`;
+    };
+    dependency("local");
+    writeFileSync(join(kit, "package.json"), JSON.stringify({ ...manifest, dependencies }));
+    run(process.execPath, ["install", "--lockfile-only", "--ignore-scripts"], 0, { cwd: kit, env });
+    if (mode === "stale-lock") dependency("extra");
+    writeFileSync(
+      join(kit, ".git/next.json"),
+      JSON.stringify({
+        ...manifest,
+        version: "1.0.1",
+        dependencies,
+        scripts: { postinstall: 'echo install >> "$EVENTS"' },
+      }),
+    );
+    writeFileSync(join(kit, ".git/next.ts"), syncEntry("after", status));
+    if (mode !== "missing-bun" && mode !== "stale-lock") expected.push("install");
+  } else {
+    writeFileSync(join(kit, "package.json"), JSON.stringify(manifest));
+  }
+  if (mode === "sync") {
+    if (external) expected.push("source");
+    expected.push(JSON.stringify(["after", cwd, entry, "sync"]));
+  }
+
+  const args = [...prefix, "update"];
+  if (mode === "--no-sync") args.push(mode);
+  const { stdout, stderr } = run(command, args, status, {
+    cwd,
+    env: external ? { ...env, PARITY_RUNTIME: process.execPath } : env,
+  });
+  assert.equal(readFileSync(events, "utf8"), `${expected.join("\n")}\n`, label);
+  if (mode === "missing-bun") assert.match(stderr.toString(), /Bun.*PATH|PATH.*Bun/, label);
+  if (mode === "stale-lock")
+    assert.ok(stderr.includes("bun install --frozen-lockfile' failed"), label);
+  if (mode === "--no-sync") assert.ok(stdout.includes("Run: docks-kit sync"), label);
+  if (mode === "plugin-only") assert.ok(stdout.includes("omp plugin upgrade docks-kit-omp"), label);
+}
 
 function compare(root: string): void {
   const cwd = join(root, "unrelated");
@@ -28,55 +224,46 @@ function compare(root: string): void {
   copyFileSync(join(REPO, "package.json"), join(kit, "package.json"));
   symlinkSync(bun, join(root, "bun"));
   const env = { HOME: home, DOCKS_KIT_HOME: kit, PATH: `${root}:/usr/bin:/bin`, TMPDIR: root };
-
-  function run(command: string, args: readonly string[], expected: number, timeout = 15_000) {
-    const result = spawnSync(command, args, {
-      cwd,
-      env,
-      timeout,
-      killSignal: "SIGKILL",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    if (!result.error && !result.signal && result.status === expected) return result;
-    const call = `${command} ${args.join(" ")}`;
-    if (result.error) {
-      const reason =
-        "code" in result.error && result.error.code === "ETIMEDOUT"
-          ? `timed out after ${timeout} ms`
-          : result.error.message;
-      throw new Error(`${call}: ${reason}`, { cause: result.error });
-    }
-    const reason = result.signal ? `signal ${result.signal}` : `exit ${result.status}`;
-    throw new Error(
-      `${call}: ${reason}, expected exit ${expected}\n${result.stdout.toString()}${result.stderr.toString()}`,
-    );
-  }
+  const context = { cwd, env };
 
   for (const args of [
     [...RUN_FLAGS, join(REPO, "cli/scripts/build-bundle.ts")],
     ["compile", "--no-script", BUNDLE, "--outfile", native],
   ]) {
-    const { stderr } = run(bun, args, 0, 180_000);
+    const { stderr } = run(bun, args, 0, context, 180_000);
     if (stderr.length > 0) process.stderr.write(stderr);
   }
 
   const candidates = [
+    ["source", bun, [...RUN_FLAGS, SOURCE]],
     ["bundle", bun, [...RUN_FLAGS, BUNDLE]],
     ["native", native, []],
   ] as const;
-  for (const [args, status, marker] of CASES) {
-    const source = run(bun, [...RUN_FLAGS, SOURCE, ...args], status);
+  const [[, sourceCommand, sourcePrefix], ...others] = candidates;
+  for (const [args, status, marker, help] of CASES) {
+    const source = run(sourceCommand, [...sourcePrefix, ...args], status, context);
     const output = status === 0 ? "stdout" : "stderr";
-    if (!source[output].includes(marker)) {
-      throw new Error(`source ${args.join(" ")}: missing ${JSON.stringify(marker)} on ${output}`);
+    const label = `source ${args.join(" ")}`;
+    if (marker === version) {
+      assert.equal(source.stdout.toString(), `${version}\n`, label);
+      assert.equal(source.stderr.length, 0, label);
+    } else if (!source[output].includes(marker)) {
+      throw new Error(`${label}: missing ${JSON.stringify(marker)} on ${output}`);
     }
-    for (const [name, command, prefix] of candidates) {
-      const result = run(command, [...prefix, ...args], status);
+    if (help !== undefined) assert.ok(source.stdout.includes(help), label);
+    for (const [name, command, prefix] of others) {
+      const result = run(command, [...prefix, ...args], status, context);
       for (const stream of ["stdout", "stderr"] as const) {
         if (!source[stream].equals(result[stream])) {
           throw new Error(`${name} ${args.join(" ")}: ${stream} differs from source`);
         }
       }
+    }
+  }
+  for (const candidate of candidates) {
+    for (const scenario of CHECKOUTS) {
+      if (scenario[1] === "missing-bun" && candidate[0] !== "native") continue;
+      checkCheckout(root, candidate, scenario);
     }
   }
 }
@@ -104,4 +291,6 @@ try {
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
-console.log(`bun-parity: source, bundle and native match (${CASES.length} cases)`);
+console.log(
+  `bun-parity: source, bundle and native match (${CASES.length} cases + checkout updates)`,
+);

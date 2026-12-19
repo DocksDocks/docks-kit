@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { bail } from "../engine";
 import { isKitCheckout, kitHome } from "../kitHome";
+import { DEPENDENCIES, hostProbeExecutor, resolvePath } from "../engine-native/deps";
 import { HostProcess, p, SPAWN_SYNC_MAX_OUTPUT, type ProcessOptions } from "../engine-native/exec";
 import { engineHome } from "../engine-native/home";
 import { hasOmpFullSync } from "../engine-native/ompFullSync";
@@ -37,8 +38,19 @@ const git = (home: string, args: Array<string>, writer = false) =>
     })),
   );
 
-const chainSync = (args: Array<string>) =>
-  runChild(process.execPath, args, { stdio: "inherit" }).pipe(
+const bunExecutable = Effect.gen(function* () {
+  if (typeof Bun === "undefined" || !Bun.isStandaloneExecutable) return process.execPath;
+
+  const hostProcess = yield* HostProcess;
+  const bun = yield* resolvePath(DEPENDENCIES.bun, hostProbeExecutor(hostProcess));
+  if (bun === "" || bun === process.execPath) {
+    return yield* bail("Bun not found - install Bun or add it to PATH to finish the update", 1);
+  }
+  return bun;
+});
+
+const chainSync = (bun: string, entry: string) =>
+  runChild(bun, [entry, "sync"], { stdio: "inherit" }).pipe(
     Effect.flatMap((res) =>
       res.error !== undefined || res.exitCode !== 0
         ? Effect.sync(() => process.exit(res.exitCode ?? 1))
@@ -243,6 +255,7 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
     const after = (yield* git(home, ["rev-parse", "HEAD"])).out;
 
     const changed = before !== after;
+    let bun: string | undefined;
     if (changed) {
       const count = (yield* git(home, ["rev-list", "--count", `${before}..${after}`])).out;
       yield* Console.log(
@@ -251,7 +264,8 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
 
       const touched = (yield* git(home, ["diff", "--name-only", before, after])).out.split("\n");
       if (touched.includes("bun.lock") || touched.includes("package.json")) {
-        const res = yield* runChild(process.execPath, ["install", "--frozen-lockfile"], {
+        bun = yield* bunExecutable;
+        const res = yield* runChild(bun, ["install", "--frozen-lockfile"], {
           cwd: home,
           stdio: "inherit",
         });
@@ -273,13 +287,14 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       return yield* Console.log(
         changed ? "Kit updated. Run: docks-kit sync" : "Run: docks-kit sync",
       );
+    bun ??= yield* bunExecutable;
     yield* Console.log(
       changed
         ? "Kit updated - running sync with the new version..."
         : "Syncing to deliver plugin and config updates...",
     );
 
-    return yield* chainSync([join(home, "cli", "src", "main.ts"), "sync"]);
+    return yield* chainSync(bun, join(home, "cli", "src", "main.ts"));
   });
 
 export const updatePackage = (home: string, skipSync: boolean) =>
@@ -323,12 +338,13 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       );
     const bin = packageBinEntry(updated.home);
     if (!bin.ok) return yield* bail(bin.diagnostic, 1);
+    const bun = yield* bunExecutable;
     yield* Console.log(
       result.alreadyCurrent
         ? "Syncing to deliver plugin and config updates..."
         : "Kit updated - running sync with the new version...",
     );
-    return yield* chainSync([bin.entry, "sync"]);
+    return yield* chainSync(bun, bin.entry);
   });
 
 export const updateCommand = Command.make("update", { noSync }, (config) =>
