@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- On macOS, `docks-kit telemetry status` and `docks-kit plan stats` can now read `kit.db` after the last writer
+  closes it (#641).
+
 ## 2026-12-17 - docks-kit 0.42.2: omp 19.7.1
 
 ### Changed

@@ -1,7 +1,19 @@
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -12,7 +24,7 @@ import {
   runUsage,
   telemetryEnabledSince,
 } from "../../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
-import { kitDbFile } from "../../../src/engine-native/kitDb";
+import { kitDbFile, MIGRATIONS } from "../../../src/engine-native/kitDb";
 import {
   CODE_LENSES,
   PLAN_LENSES,
@@ -28,7 +40,7 @@ import {
   tempDir,
   withEnv,
 } from "../../lib/extensions/harness";
-import { childEnv } from "../../lib/goldenResources";
+import { childEnv, isolatedHomeEnv, REPO_DIR } from "../../lib/goldenResources";
 import { createV1Store, storeSchema } from "../../lib/kitStore";
 import { shellQuote } from "../../lib/plan/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
@@ -180,6 +192,176 @@ function cli(home: string, ...args: ReadonlyArray<string>): void {
 }
 
 describe("telemetryEnabledSince", () => {
+  const core = path.join(EXTENSIONS_DIR, "review-telemetry-core.ts");
+
+  function seedEnabledWal(file: string, beforeClose?: (db: DatabaseSync) => void): void {
+    mkdirSync(path.dirname(file), { mode: 0o700 });
+    const seed = new DatabaseSync(file);
+    try {
+      chmodSync(file, 0o600);
+      seed.exec("PRAGMA journal_mode = WAL");
+      for (const sql of MIGRATIONS.slice(0, 2)) seed.exec(sql);
+      seed.exec("PRAGMA user_version = 2; INSERT INTO telemetry_setting VALUES (1, 100, 100)");
+      beforeClose?.(seed);
+    } finally {
+      seed.close();
+    }
+  }
+
+  it(
+    "reads closed and live consent in the plugin and the verifier",
+    async () => {
+      const home = tempDir("review-telemetry-wal-");
+      const file = kitDbFile(home);
+      const insert = (db: DatabaseSync, key: string, start: number) =>
+        db
+          .prepare(`INSERT INTO review_dispatch (
+          dispatch_key, recorded_at, repository, plan, phase, round, lens, reason, agent,
+          models, started_at, ended_at, duration_ms, kit_version
+        ) VALUES (?, ?, ?, 7, 'code', 3, 'correctness', 'new-head', 'code-reviewer',
+          '[]', ?, ?, 1, '1.0.0')`)
+          .run(key, start + 1, DISPATCH.repository, start, start + 1);
+      seedEnabledWal(file, (seed) => {
+        insert(seed, "z", 200);
+        insert(seed, "a", 400);
+        expect(seed.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()).toEqual({
+          busy: 0,
+          log: 0,
+          checkpointed: 0,
+        });
+      });
+      expect(existsSync(`${file}-wal`)).toBe(false);
+      expect(existsSync(`${file}-shm`)).toBe(false);
+      const bytes = readFileSync(file);
+
+      const verifier = path.join(REPO_DIR, ".agents/skills/verify/scripts/smokeTelemetry.ts");
+      const source = `
+        import { writeSync } from "node:fs";
+        import { telemetryEnabledSince } from ${JSON.stringify(pathToFileURL(core).href)};
+        import { telemetryRows } from ${JSON.stringify(pathToFileURL(verifier).href)};
+        const home = process.env.HOME;
+        let since;
+        writeSync(1, "ready\\n");
+        const start = performance.now();
+        try {
+          since = telemetryEnabledSince(home);
+        } catch (error) {
+          const elapsed = performance.now() - start;
+          if (elapsed < 900 || elapsed > 2_000) throw error;
+          writeSync(1, error.code + ":" + error.errcode + "\\n");
+          process.exit(1);
+        }
+        console.log(JSON.stringify({ since, keys: telemetryRows(home).map(row => row.dispatch_key) }));
+      `;
+      const read = async (lock?: "brief" | "held") => {
+        let fd = lock && openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | 0x20);
+        let timer: NodeJS.Timeout | undefined;
+        const release = () => {
+          if (fd !== undefined) closeSync(fd);
+          fd = undefined;
+        };
+        try {
+          const child = spawn(BUN_RUNTIME, ["-e", source], {
+            env: isolatedHomeEnv(home),
+            timeout: 5_000,
+            killSignal: "SIGKILL",
+          });
+          let stdout = "";
+          let stderr = "";
+          child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+            stdout += chunk;
+            if (lock === "brief" && stdout === "ready\n") timer = setTimeout(release, 60);
+          });
+          child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+            stderr += chunk;
+          });
+          expect(await once(child, "close"), stderr).toEqual([lock === "held" ? 1 : 0, null]);
+          if (lock === "brief") expect(fd).toBeUndefined();
+          return stdout;
+        } finally {
+          clearTimeout(timer);
+          release();
+        }
+      };
+      const on = 'ready\n{"since":100,"keys":["z","a"]}\n';
+      expect(await read()).toBe(on);
+      if (process.platform === "darwin") {
+        expect(await read("brief")).toBe(on);
+        expect(await read("held")).toBe("ready\nERR_SQLITE_ERROR:5\n");
+      }
+      expect(readFileSync(file).equals(bytes)).toBe(true);
+
+      const writer = new DatabaseSync(file);
+      try {
+        writer.exec("PRAGMA wal_autocheckpoint = 0");
+        insert(writer, "m", 300);
+        writer.exec("UPDATE telemetry_setting SET enabled_since = NULL, changed_at = 500");
+        expect(statSync(`${file}-wal`).size).toBeGreaterThan(0);
+        expect(await read()).toBe('ready\n{"keys":["z","m","a"]}\n');
+        expect(readFileSync(file).equals(bytes)).toBe(true);
+      } finally {
+        writer.close();
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.skipIf(process.platform !== "darwin").each([
+    { name: "reads consent after brief WAL recovery", errcode: 261, held: false },
+    { name: "reports error 261 when WAL recovery persists", errcode: 261, held: true },
+    { name: "reads consent after a journal marker disappears", errcode: 14, held: false },
+    { name: "reports error 14 when a journal marker persists", errcode: 14, held: true },
+  ])("$name", ({ errcode, held }) => {
+    const home = tempDir("review-telemetry-contention-");
+    const file = kitDbFile(home);
+    seedEnabledWal(file);
+    const marker = errcode === 14 ? `${file}-journal` : null;
+    if (marker) writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
+
+    const releaseAfterMs = 60;
+    const source = `
+      import { unlinkSync } from "node:fs";
+      import { DatabaseSync } from "node:sqlite";
+      import { telemetryEnabledSince } from ${JSON.stringify(pathToFileURL(core).href)};
+      const marker = ${JSON.stringify(marker)};
+      const prepare = DatabaseSync.prototype.prepare;
+      let firstRead;
+      DatabaseSync.prototype.prepare = function (...args) {
+        const now = performance.now();
+        firstRead ??= now;
+        if (${!held} && now - firstRead >= ${releaseAfterMs}) {
+          DatabaseSync.prototype.prepare = prepare;
+          if (marker) unlinkSync(marker);
+        } else if (!marker) {
+          throw Object.assign(new Error("database is locked"), {
+            code: "ERR_SQLITE_ERROR", errcode: 261,
+          });
+        }
+        return prepare.apply(this, args);
+      };
+      const start = performance.now();
+      let outcome;
+      try {
+        outcome = telemetryEnabledSince(process.env.HOME);
+      } catch (error) {
+        outcome = error.code + ":" + error.errcode;
+      }
+      console.log(outcome + " " + (performance.now() - start));
+    `;
+    const result = spawnSync(BUN_RUNTIME, ["-e", source], {
+      env: isolatedHomeEnv(home),
+      encoding: "utf8",
+      timeout: 5_000,
+      killSignal: "SIGKILL",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const [outcome, elapsed] = result.stdout.trim().split(" ");
+    expect(outcome).toBe(held ? `ERR_SQLITE_ERROR:${errcode}` : "100");
+    expect(Number(elapsed)).toBeGreaterThanOrEqual(held ? 900 : releaseAfterMs);
+    expect(Number(elapsed)).toBeLessThanOrEqual(2_000);
+    if (marker) expect(existsSync(marker)).toBe(held);
+  });
+
   it("reads a missing kit.db, a v1 kit.db, and an off setting as off, without a write", () => {
     const home = tempDir("review-telemetry-probe-");
     expect(telemetryEnabledSince(home)).toBeUndefined();
@@ -325,6 +507,36 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
       await vi.waitFor(() => expect(recorded(shim.done(), "session-8")).toBe(true), WAIT);
       expect(recorded(shim.started(), "session-7")).toBe(false);
       expect(rows(home).map((row) => row["dispatch_key"])).toStrictEqual(["session-8"]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "hands off nothing for a run when telemetry is turned on during its consent probe",
+    async () => {
+      const home = tempDir("review-telemetry-opt-in-");
+      cli(home, "on");
+      const enabledSince = telemetryEnabledSince(home);
+      if (enabledSince === undefined) throw new Error("telemetry did not turn on");
+      const shim = recorder(home);
+      const probe = vi.spyOn(DatabaseSync.prototype, "prepare");
+      const now = vi.spyOn(Date, "now").mockReturnValue(enabledSince - 1);
+      try {
+        probe.mockImplementationOnce(function (this: DatabaseSync, sql: string) {
+          probe.mockRestore();
+          now.mockReturnValue(enabledSince);
+          return this.prepare(sql);
+        });
+        await reviewerRun(shim, "session-7");
+        await reviewerRun(shim, "session-8");
+      } finally {
+        probe.mockRestore();
+        now.mockRestore();
+      }
+
+      await vi.waitFor(() => expect(recorded(shim.done(), "session-8")).toBe(true), WAIT);
+      expect(recorded(shim.started(), "session-7")).toBe(false);
+      expect(rows(home)).toMatchObject([{ dispatch_key: "session-8", started_at: enabledSince }]);
     },
     SPAWN_TIMEOUT_MS,
   );

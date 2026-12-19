@@ -1,15 +1,25 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { openTelemetrySnapshot } from "../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
 import { kitDbFile, MIGRATIONS } from "../../src/engine-native/kitDb";
 import { KIT_VERSION } from "../../src/kitVersion";
 import config from "../../scripts/pluginContent/config.json" with { type: "json" };
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
-import { childEnv } from "../lib/goldenResources";
+import { childEnv, isolatedHomeEnv, REPO_DIR } from "../lib/goldenResources";
 import { createV1Store, storeSchema } from "../lib/kitStore";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
@@ -139,6 +149,147 @@ describe("docks-kit telemetry", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "reads closed and live WAL state without changing the store",
+    () => {
+      const home = join(newHome(), "WAL #1");
+      const file = kitDbFile(home);
+      const since = 1_700_000_000_000;
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      const seed = new DatabaseSync(file);
+      try {
+        chmodSync(file, 0o600);
+        seed.exec("PRAGMA journal_mode = WAL");
+        for (const sql of MIGRATIONS.slice(0, 2)) seed.exec(sql);
+        seed.exec("PRAGMA user_version = 2");
+        seed.prepare("INSERT INTO telemetry_setting VALUES (1, ?, ?)").run(since, since);
+        expect(seed.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()).toEqual({
+          busy: 0,
+          log: 0,
+          checkpointed: 0,
+        });
+      } finally {
+        seed.close();
+      }
+      expect(existsSync(`${file}-wal`)).toBe(false);
+      expect(existsSync(`${file}-shm`)).toBe(false);
+
+      const bytes = readFileSync(file);
+      const { ino, mode, mtimeNs } = statSync(file, { bigint: true });
+      const status = () => {
+        const result = telemetry(home, ["status"]);
+        expect(result.status, result.stderr).toBe(0);
+        expect(statSync(file, { bigint: true })).toMatchObject({ ino, mode, mtimeNs });
+        expect(readFileSync(file).equals(bytes)).toBe(true);
+        return enabledSince(result.stdout, home, 0);
+      };
+      expect(status()).toBe(new Date(since).toISOString());
+
+      const writer = new DatabaseSync(file);
+      try {
+        writer.exec("PRAGMA wal_autocheckpoint = 0");
+        writer.exec(
+          "UPDATE telemetry_setting SET enabled_since = NULL, changed_at = changed_at + 1",
+        );
+        expect(statSync(`${file}-wal`).size).toBeGreaterThan(0);
+        expect(status()).toBeUndefined();
+      } finally {
+        writer.close();
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "rejects writes through closed and live WAL snapshots",
+    () => {
+      const home = newHome();
+      const file = join(home, "kit.db");
+      const seed = new DatabaseSync(file);
+      try {
+        chmodSync(file, 0o600);
+        seed.exec("PRAGMA journal_mode = WAL");
+        for (const sql of MIGRATIONS.slice(0, 2)) seed.exec(sql);
+        seed.exec("PRAGMA user_version = 2; INSERT INTO telemetry_setting VALUES (1, 100, 100)");
+      } finally {
+        seed.close();
+      }
+      expect(existsSync(`${file}-wal`)).toBe(false);
+      expect(existsSync(`${file}-shm`)).toBe(false);
+
+      const source = `
+        import { openTelemetrySnapshot } from "./SoT/.omp/plugin/extensions/review-telemetry-core.ts";
+        const { db, close } = openTelemetrySnapshot(${JSON.stringify(file)});
+        try {
+          db.exec("UPDATE telemetry_setting SET enabled_since = NULL WHERE id = 1");
+        } catch (error) {
+          console.log(error.code + ":" + error.errcode);
+        } finally {
+          close();
+        }
+      `;
+      const expectReadOnly = () => {
+        const result = spawnSync(BUN_RUNTIME, ["-e", source], {
+          cwd: REPO_DIR,
+          env: isolatedHomeEnv(home),
+          encoding: "utf8",
+          timeout: 5_000,
+          killSignal: "SIGKILL",
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toBe("ERR_SQLITE_ERROR:8\n");
+      };
+      expectReadOnly();
+      const writer = new DatabaseSync(file);
+      try {
+        writer.exec("INSERT INTO harness_selection VALUES ('omp')");
+        expect(statSync(`${file}-wal`).size).toBeGreaterThan(0);
+        expectReadOnly();
+        expect(writer.prepare("SELECT * FROM telemetry_setting").get()).toEqual({
+          id: 1,
+          enabled_since: 100,
+          changed_at: 100,
+        });
+      } finally {
+        writer.close();
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it("keeps consent and schema in the same snapshot across a WAL opt-out", () => {
+    const file = join(newHome(), "kit.db");
+    const consent = "SELECT enabled_since FROM telemetry_setting WHERE id = 1";
+    const writer = new DatabaseSync(file);
+    try {
+      writer.exec("PRAGMA journal_mode = WAL");
+      for (const sql of MIGRATIONS.slice(0, 2)) writer.exec(sql);
+      writer.exec("PRAGMA user_version = 2; INSERT INTO telemetry_setting VALUES (1, 100, 100)");
+
+      const pinned = openTelemetrySnapshot(file);
+      try {
+        writer.exec(`BEGIN;
+          UPDATE telemetry_setting SET enabled_since = NULL, changed_at = 101;
+          PRAGMA user_version = 3;
+          COMMIT;`);
+        expect(pinned.version).toBe(2);
+        expect(pinned.db.prepare(consent).get()).toEqual({ enabled_since: 100 });
+      } finally {
+        pinned.close();
+      }
+
+      const fresh = openTelemetrySnapshot(file);
+      try {
+        expect(fresh.version).toBe(3);
+        expect(fresh.db.prepare(consent).get()).toEqual({ enabled_since: null });
+      } finally {
+        fresh.close();
+      }
+    } finally {
+      writer.close();
+    }
+  });
 
   it(
     "stores a dispatch that starts while telemetry is on, and nothing while it is off",
