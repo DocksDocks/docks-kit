@@ -11,9 +11,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { hostOs } from "../../src/engine-native/os";
-import { childEnv } from "../lib/goldenResources";
+import { childEnv, stubFolderProblem } from "../lib/goldenResources";
 import { floorVersion } from "../lib/toolchainManifest";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
@@ -165,6 +165,11 @@ function runLauncher(
   );
 }
 
+beforeAll(() => {
+  const problem = stubFolderProblem(tmpdir(), hostOs().id);
+  if (problem !== undefined) throw new Error(problem);
+});
+
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -181,6 +186,7 @@ describe.skipIf(pwshExecutable === null && !HOSTED_WINDOWS)("PowerShell floor", 
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain(`Bun ${OLD_BUN} is below the required floor ${BUN_FLOOR}`);
     expect(result.stderr).toContain(`checkout's lockfile requires Bun ${BUN_FLOOR} or newer`);
+    expect(result.stderr).toContain("If bun is not on PATH, add its directory first.");
     expect(result.stderr).toContain("Run: bun upgrade");
     expect(result.stderr).not.toContain("Installing CLI dependencies");
     expect(existsSync(join(fixture.root, "unexpected-bun"))).toBe(false);

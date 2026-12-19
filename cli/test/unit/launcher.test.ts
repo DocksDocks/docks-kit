@@ -13,8 +13,9 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { hostOs } from "../../src/engine-native/os/index";
+import { stubFolderProblem } from "../lib/goldenResources";
 import { floorVersion } from "../lib/toolchainManifest";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
@@ -121,6 +122,11 @@ function runLauncher(
   });
 }
 
+beforeAll(() => {
+  const problem = stubFolderProblem(tmpdir(), currentHost);
+  if (problem !== undefined) throw new Error(problem);
+});
+
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -153,6 +159,7 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain(`Bun 1.3.14 is below the required floor ${BUN_FLOOR}`);
     expect(result.stderr).toContain(`checkout's lockfile requires Bun ${BUN_FLOOR} or newer`);
+    expect(result.stderr).toContain("If bun is not on PATH, add its directory first.");
     expect(result.stderr).toContain("Run: bun upgrade");
     expect(result.stderr).not.toContain("Installing CLI dependencies");
     expect(existsSync(join(fixture.root, "bun-install.log"))).toBe(false);

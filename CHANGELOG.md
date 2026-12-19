@@ -5,7 +5,7 @@
 ### Changed
 
 - The minimum and tested Bun version is now 1.5.0. Both checkout launchers reject older versions, even when
-  dependencies are up to date. If the launcher reports an older Bun, run `bun upgrade` (#631).
+  dependencies are up to date. If needed, add the Bun directory to `PATH`. Run `bun upgrade` (#631).
 
 ### Fixed
 

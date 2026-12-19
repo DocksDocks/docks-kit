@@ -92,6 +92,9 @@ if (process.argv.length > 2) {
 }
 
 const tmp = realpathSync(tmpdir());
+if (tmp.includes(":")) {
+  throw new Error('Set TMPDIR to a folder without the PATH delimiter ":"');
+}
 if (tmp === REPO || tmp.startsWith(`${REPO}/`)) {
   throw new Error("Set TMPDIR to a folder outside the checkout");
 }

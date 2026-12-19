@@ -13,9 +13,9 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { hostOs } from "../../src/engine-native/os/index";
-import { childEnv } from "../lib/goldenResources";
+import { childEnv, stubFolderProblem } from "../lib/goldenResources";
 import { verifiedVersion } from "../lib/toolchainManifest";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
@@ -212,6 +212,11 @@ cp '${downloadedInstaller}' "$out"
   });
   return { result, recordedArgument, curlLog, bunLog };
 }
+
+beforeAll(() => {
+  const problem = stubFolderProblem(tmpdir(), currentHost);
+  if (problem !== undefined) throw new Error(problem);
+});
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
