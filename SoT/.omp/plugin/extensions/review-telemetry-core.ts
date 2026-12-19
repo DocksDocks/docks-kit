@@ -134,7 +134,8 @@ function readClosedWal(
   } finally {
     if (locked === undefined) closeSync(fd);
   }
-  return locked ?? pinSnapshot(beginRead(file));
+  if (locked === undefined) waitForLock(deadline, cause);
+  return locked;
 }
 
 export function openTelemetrySnapshot(file: string): TelemetrySnapshot {

@@ -19,7 +19,7 @@ import { kitDbFile, MIGRATIONS } from "../../src/engine-native/kitDb";
 import { KIT_VERSION } from "../../src/kitVersion";
 import config from "../../scripts/pluginContent/config.json" with { type: "json" };
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
-import { childEnv } from "../lib/goldenResources";
+import { childEnv, isolatedHomeEnv, REPO_DIR } from "../lib/goldenResources";
 import { createV1Store, storeSchema } from "../lib/kitStore";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
@@ -194,6 +194,63 @@ describe("docks-kit telemetry", () => {
         );
         expect(statSync(`${file}-wal`).size).toBeGreaterThan(0);
         expect(status()).toBeUndefined();
+      } finally {
+        writer.close();
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "rejects writes through closed and live WAL snapshots",
+    () => {
+      const home = newHome();
+      const file = join(home, "kit.db");
+      const seed = new DatabaseSync(file);
+      try {
+        chmodSync(file, 0o600);
+        seed.exec("PRAGMA journal_mode = WAL");
+        for (const sql of MIGRATIONS.slice(0, 2)) seed.exec(sql);
+        seed.exec("PRAGMA user_version = 2; INSERT INTO telemetry_setting VALUES (1, 100, 100)");
+      } finally {
+        seed.close();
+      }
+      expect(existsSync(`${file}-wal`)).toBe(false);
+      expect(existsSync(`${file}-shm`)).toBe(false);
+
+      const source = `
+        import { openTelemetrySnapshot } from "./SoT/.omp/plugin/extensions/review-telemetry-core.ts";
+        const { db, close } = openTelemetrySnapshot(${JSON.stringify(file)});
+        try {
+          db.exec("UPDATE telemetry_setting SET enabled_since = NULL WHERE id = 1");
+        } catch (error) {
+          console.log(error.code + ":" + error.errcode);
+        } finally {
+          close();
+        }
+      `;
+      const expectReadOnly = () => {
+        const result = spawnSync(BUN_RUNTIME, ["-e", source], {
+          cwd: REPO_DIR,
+          env: isolatedHomeEnv(home),
+          encoding: "utf8",
+          timeout: 5_000,
+          killSignal: "SIGKILL",
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toBe("ERR_SQLITE_ERROR:8\n");
+      };
+      expectReadOnly();
+      const writer = new DatabaseSync(file);
+      try {
+        writer.exec("INSERT INTO harness_selection VALUES ('omp')");
+        expect(statSync(`${file}-wal`).size).toBeGreaterThan(0);
+        expectReadOnly();
+        expect(writer.prepare("SELECT * FROM telemetry_setting").get()).toEqual({
+          id: 1,
+          enabled_since: 100,
+          changed_at: 100,
+        });
       } finally {
         writer.close();
       }

@@ -192,6 +192,22 @@ function cli(home: string, ...args: ReadonlyArray<string>): void {
 }
 
 describe("telemetryEnabledSince", () => {
+  const core = path.join(EXTENSIONS_DIR, "review-telemetry-core.ts");
+
+  function seedEnabledWal(file: string, beforeClose?: (db: DatabaseSync) => void): void {
+    mkdirSync(path.dirname(file), { mode: 0o700 });
+    const seed = new DatabaseSync(file);
+    try {
+      chmodSync(file, 0o600);
+      seed.exec("PRAGMA journal_mode = WAL");
+      for (const sql of MIGRATIONS.slice(0, 2)) seed.exec(sql);
+      seed.exec("PRAGMA user_version = 2; INSERT INTO telemetry_setting VALUES (1, 100, 100)");
+      beforeClose?.(seed);
+    } finally {
+      seed.close();
+    }
+  }
+
   it(
     "reads closed and live consent in the plugin and the verifier",
     async () => {
@@ -205,13 +221,7 @@ describe("telemetryEnabledSince", () => {
         ) VALUES (?, ?, ?, 7, 'code', 3, 'correctness', 'new-head', 'code-reviewer',
           '[]', ?, ?, 1, '1.0.0')`)
           .run(key, start + 1, DISPATCH.repository, start, start + 1);
-      mkdirSync(path.dirname(file), { mode: 0o700 });
-      const seed = new DatabaseSync(file);
-      try {
-        chmodSync(file, 0o600);
-        seed.exec("PRAGMA journal_mode = WAL");
-        for (const sql of MIGRATIONS.slice(0, 2)) seed.exec(sql);
-        seed.exec("PRAGMA user_version = 2; INSERT INTO telemetry_setting VALUES (1, 100, 100)");
+      seedEnabledWal(file, (seed) => {
         insert(seed, "z", 200);
         insert(seed, "a", 400);
         expect(seed.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()).toEqual({
@@ -219,14 +229,11 @@ describe("telemetryEnabledSince", () => {
           log: 0,
           checkpointed: 0,
         });
-      } finally {
-        seed.close();
-      }
+      });
       expect(existsSync(`${file}-wal`)).toBe(false);
       expect(existsSync(`${file}-shm`)).toBe(false);
       const bytes = readFileSync(file);
 
-      const core = path.join(EXTENSIONS_DIR, "review-telemetry-core.ts");
       const verifier = path.join(REPO_DIR, ".agents/skills/verify/scripts/smokeTelemetry.ts");
       const source = `
         import { writeSync } from "node:fs";
@@ -298,6 +305,62 @@ describe("telemetryEnabledSince", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it.skipIf(process.platform !== "darwin").each([
+    { name: "reads consent after brief WAL recovery", errcode: 261, held: false },
+    { name: "reports error 261 when WAL recovery persists", errcode: 261, held: true },
+    { name: "reads consent after a journal marker disappears", errcode: 14, held: false },
+    { name: "reports error 14 when a journal marker persists", errcode: 14, held: true },
+  ])("$name", ({ errcode, held }) => {
+    const home = tempDir("review-telemetry-contention-");
+    const file = kitDbFile(home);
+    seedEnabledWal(file);
+    const marker = errcode === 14 ? `${file}-journal` : null;
+    if (marker) writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
+
+    const releaseAfterMs = 60;
+    const source = `
+      import { unlinkSync } from "node:fs";
+      import { DatabaseSync } from "node:sqlite";
+      import { telemetryEnabledSince } from ${JSON.stringify(pathToFileURL(core).href)};
+      const marker = ${JSON.stringify(marker)};
+      const prepare = DatabaseSync.prototype.prepare;
+      let firstRead;
+      DatabaseSync.prototype.prepare = function (...args) {
+        const now = performance.now();
+        firstRead ??= now;
+        if (${!held} && now - firstRead >= ${releaseAfterMs}) {
+          DatabaseSync.prototype.prepare = prepare;
+          if (marker) unlinkSync(marker);
+        } else if (!marker) {
+          throw Object.assign(new Error("database is locked"), {
+            code: "ERR_SQLITE_ERROR", errcode: 261,
+          });
+        }
+        return prepare.apply(this, args);
+      };
+      const start = performance.now();
+      let outcome;
+      try {
+        outcome = telemetryEnabledSince(process.env.HOME);
+      } catch (error) {
+        outcome = error.code + ":" + error.errcode;
+      }
+      console.log(outcome + " " + (performance.now() - start));
+    `;
+    const result = spawnSync(BUN_RUNTIME, ["-e", source], {
+      env: isolatedHomeEnv(home),
+      encoding: "utf8",
+      timeout: 5_000,
+      killSignal: "SIGKILL",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const [outcome, elapsed] = result.stdout.trim().split(" ");
+    expect(outcome).toBe(held ? `ERR_SQLITE_ERROR:${errcode}` : "100");
+    expect(Number(elapsed)).toBeGreaterThanOrEqual(held ? 900 : releaseAfterMs);
+    expect(Number(elapsed)).toBeLessThanOrEqual(2_000);
+    if (marker) expect(existsSync(marker)).toBe(held);
+  });
 
   it("reads a missing kit.db, a v1 kit.db, and an off setting as off, without a write", () => {
     const home = tempDir("review-telemetry-probe-");
