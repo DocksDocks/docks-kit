@@ -9,7 +9,7 @@
  *    locked SDK; `cli/sdk-check/node_modules` links to it.
  * 3. The check package declares `@oh-my-pi/omptype` and `@oh-my-pi/pi-ai`, which
  *    `tool-schemas.ts` imports, at the versions that the installed SDK requires.
- * 4. `bun check --no-script -b -p cli/sdk-check` type-checks the extensions and the witness,
+ * 4. `bun check --no-script -p cli/sdk-check` type-checks the extensions and the witness,
  *    which assigns each default export to `ExtensionFactory` and binds the event fields that the
  *    adapters read, and the approval check of step 6.
  * 5. `cli/sdk-check/tool-schemas.ts` prints the label, the description, and the wire schema of each
@@ -365,7 +365,6 @@ async function runChecks(
     "--no-install",
     "check",
     "--no-script",
-    "-b",
     "-p",
     checkPackage,
   ]);

@@ -6,13 +6,16 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { hostOs } from "../../src/engine-native/os/index";
+import { stubFolderProblem } from "../lib/goldenResources";
 import { floorVersion } from "../lib/toolchainManifest";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
@@ -119,6 +122,11 @@ function runLauncher(
   });
 }
 
+beforeAll(() => {
+  const problem = stubFolderProblem(tmpdir(), currentHost);
+  if (problem !== undefined) throw new Error(problem);
+});
+
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -136,16 +144,28 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
     },
   );
 
-  it("rejects Bun below the floor before installing checkout dependencies", () => {
-    const fixture = launcherFixture("docks-kit-linux-x64", null, "1.3.14\r", false);
+  it.each(["cold", "warm"])("rejects Bun below the floor on a %s checkout", (checkout) => {
+    const warm = checkout === "warm";
+    const fixture = launcherFixture("docks-kit-linux-x64", null, "1.3.14\r", warm);
+    const stampPath = join(fixture.root, INSTALL_STAMP);
+    if (warm) utimesSync(stampPath, 0, 0);
+
     const result = runLauncher(fixture, { system: "Linux", machine: "x86_64" }, ["probe"]);
+    const stamp = existsSync(stampPath)
+      ? { contents: readFileSync(stampPath, "utf8"), mtime: statSync(stampPath).mtimeMs }
+      : null;
 
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain(`Bun 1.3.14 is below the required floor ${BUN_FLOOR}`);
-    expect(result.stderr).toContain(`checkout's lockfile requires Bun ${BUN_FLOOR} or newer`);
+    expect(result.stderr).toContain(
+      `Bun 1.3.14 is below the required floor ${BUN_FLOOR} for this checkout`,
+    );
+    expect(result.stderr).not.toContain("lockfile");
+    expect(result.stderr).toContain("If bun is not on PATH, add its directory first.");
     expect(result.stderr).toContain("Run: bun upgrade");
     expect(result.stderr).not.toContain("Installing CLI dependencies");
+    expect(existsSync(join(fixture.root, "bun-install.log"))).toBe(false);
+    expect(stamp).toEqual(warm ? { contents: "lock 1\n", mtime: 0 } : null);
   });
 
   it("compares installed Bun against the floor rather than the verified install pin", () => {

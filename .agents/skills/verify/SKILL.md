@@ -2,7 +2,7 @@
 name: verify
 description: "Use when checking a change to docks-kit end to end: run the CLI the way a user does (sync dry run, toolchain doctor, removed target and flag), the dry-run goldens, the real omp on the kit trigger rules, the kit plugin smoke in an isolated omp state, the talk tool between two isolated omp processes, and the talk UI of an omp in a pseudo-terminal, and inspect exit codes and output lines. Not for unit tests (run `bun run test:unit`), lint, or a release."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-19"
 ---
 
 # Verify docks-kit
@@ -15,7 +15,7 @@ Hosts: the commands are POSIX shell for Linux and macOS. On Windows, run `.\dock
 
 | Need | Check command | Expected result |
 |---|---|---|
-| Bun at the CI pin | `bun --version` | `1.4.5` |
+| Bun at the CI pin | `bun --version` | `1.5.0` |
 | omp at the toolchain floor | `omp --version` | `omp/19.7.1` |
 | Dependencies installed | `test -d node_modules && echo present` (PowerShell: `if (Test-Path node_modules) { 'present' }`) | `present` |
 | Checkout launcher | `./docks-kit --version` | One version line. V6 runs this launcher by its absolute path, so it needs no `docks-kit` on `PATH` |
