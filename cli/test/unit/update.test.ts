@@ -744,6 +744,13 @@ const movedCheckoutStdout = (touched: ReadonlyArray<string>) => {
 const isInstall = (call: RecordedSpawn): boolean =>
   call.command === process.execPath && call.args.join(" ") === "install --frozen-lockfile";
 
+const expectInstallOnlyRecovery = (errors: ReadonlyArray<string>, home: string) => {
+  const stderr = errors.join("\n");
+  expect(stderr).toContain("bun install --frozen-lockfile");
+  expect(stderr).toContain(home);
+  expect(stderr).not.toContain("docks-kit sync");
+};
+
 it("native update refuses a missing runtime only when it needs Bun", async () => {
   vi.stubGlobal("Bun", { isStandaloneExecutable: true });
   vi.stubEnv("PATH", scratchRoot("empty-path"));
@@ -765,6 +772,7 @@ it("native update refuses a missing runtime only when it needs Bun", async () =>
 
   await expect(run(movedCheckoutStdout(["package.json"]))).rejects.toThrow("process.exit(1)");
   expect(errors.join("\n")).toMatch(/^(?=.*\bBun\b).*\bPATH\b/m);
+  expectInstallOnlyRecovery(errors, home);
   expect(calls.some((call) => call.args.includes("--name-only"))).toBe(true);
   expect(calls.filter((call) => call.command !== "git")).toEqual([]);
 });
@@ -834,6 +842,38 @@ describe("checkout dependency reinstall", () => {
       cwd: undefined,
     });
   });
+
+  it.each([
+    { failure: "missing Bun", profile: "plugin-only", skipSync: false },
+    { failure: "missing Bun", profile: "default", skipSync: true },
+    { failure: "failed install", profile: "plugin-only", skipSync: false },
+    { failure: "failed install", profile: "default", skipSync: true },
+  ] as const)(
+    "omits sync advice after $failure for profile $profile (--no-sync: $skipSync)",
+    async ({ failure, profile, skipSync }) => {
+      vi.stubEnv("OMP_PROFILE", profile);
+      if (failure === "missing Bun") {
+        vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+        vi.stubEnv("PATH", scratchRoot("empty-path"));
+        vi.stubEnv("BUN_INSTALL", undefined);
+      }
+
+      const home = scratchRoot("depsfail");
+      const logs = captureLog();
+      const errors = captureFailure();
+      const calls: Array<RecordedCwdSpawn> = [];
+      const stdout = movedCheckoutStdout(["bun.lock"]);
+      const children = cwdRecordingProcess(calls, stdout, (command, args) =>
+        isInstall({ command, args }) ? 1 : 0,
+      );
+      await expect(
+        Effect.runPromise(updateCheckout(home, skipSync).pipe(Effect.provide(children))),
+      ).rejects.toThrow("process.exit(1)");
+      expect(calls.some(isInstall)).toBe(failure === "failed install");
+      expectInstallOnlyRecovery(errors, home);
+      expect(logs.join("\n")).not.toContain("docks-kit sync");
+    },
+  );
 
   it("fails without a chained sync when the reinstall fails", async () => {
     const home = scratchRoot("depsfail");

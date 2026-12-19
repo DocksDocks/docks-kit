@@ -229,6 +229,96 @@ function checkCheckout(
   if (mode === "plugin-only") assert.ok(stdout.includes("omp plugin upgrade docks-kit-omp"), label);
 }
 
+const PACKAGE_UPDATES = [
+  ["sync", 0],
+  ["sync", 37],
+  ["--no-sync", 0],
+] as const;
+
+const GLOBAL_MANAGER = `#!/bin/sh
+set -eu
+manager=\${0##*/}
+case "$manager $# $*" in
+  "npm 4 install -g --prefer-online docks-kit@latest"|"bun 4 add -g --no-cache docks-kit@latest")
+    echo "$manager update" >> "$EVENTS"
+    /bin/mv "$DOCKS_KIT_HOME/docks-kit" "$DOCKS_KIT_HOME/previous" ;;
+  "npm 2 root -g")
+    echo "npm root" >> "$EVENTS"
+    printf '%s/node_modules\\n' "$PARITY_GLOBAL" ;;
+  "bun 3 pm -g ls")
+    echo "bun root" >> "$EVENTS"
+    printf '%s node_modules (1)\\n' "$PARITY_GLOBAL" ;;
+  "bun 2 $PARITY_ENTRY sync")
+    echo runtime >> "$EVENTS"
+    exec "$PARITY_RUNTIME" "$@" ;;
+  *) echo "unexpected $manager $*" >> "$EVENTS"; exit 1 ;;
+esac
+`;
+
+function checkPackageUpdate(
+  root: string,
+  native: string,
+  manager: "npm" | "bun",
+  [mode, status]: (typeof PACKAGE_UPDATES)[number],
+): void {
+  const label = `native-${manager}-${mode}-${status}`;
+  const dir = mkdtempSync(join(root, `${label}-`));
+  const cwd = join(dir, "unrelated");
+  const home = join(dir, "home");
+  const configRoot = join(home, ".omp");
+  const agentDir = join(configRoot, "agent");
+  const bin = join(dir, "bin");
+  const kit = join(dir, manager === "bun" ? ".bun" : "npm", "node_modules/docks-kit");
+  const command = join(kit, "docks-kit");
+  const globalDir = join(dir, "selected global");
+  const updated = join(globalDir, "node_modules/docks-kit");
+  const file = "fresh entry.js";
+  const entry = join(updated, file);
+  const events = join(dir, "events");
+  for (const folder of [cwd, agentDir, bin, kit, updated]) mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(agentDir, ".docks-kit-full-sync.json"),
+    JSON.stringify({ version: 1, agentDir, configRoot, dataRoot: configRoot }),
+  );
+  linkSync(native, command);
+  writeFileSync(
+    join(kit, "package.json"),
+    JSON.stringify({ name: "docks-kit", version: "1.0.0", bin: "docks-kit" }),
+  );
+  writeFileSync(
+    join(updated, "package.json"),
+    JSON.stringify({ name: "docks-kit", version: "1.0.1", bin: { "docks-kit": file } }),
+  );
+  writeFileSync(entry, syncEntry("after", status));
+  symlinkSync("/bin/sh", join(bin, "sh"));
+  writeFileSync(join(bin, "bun"), GLOBAL_MANAGER, { mode: 0o755 });
+  linkSync(join(bin, "bun"), join(bin, "npm"));
+
+  const args = mode === "sync" ? ["update"] : ["update", mode];
+  const { stdout } = run(command, args, status, {
+    cwd,
+    env: {
+      HOME: home,
+      DOCKS_KIT_HOME: kit,
+      PATH: bin,
+      TMPDIR: dir,
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+      EVENTS: events,
+      PARITY_GLOBAL: globalDir,
+      PARITY_ENTRY: entry,
+      PARITY_RUNTIME: process.execPath,
+    },
+  });
+  const expected = [`${manager} update`, `${manager} root`];
+  if (mode === "sync") {
+    expected.push("runtime", JSON.stringify(["after", cwd, entry, "sync"]));
+  } else {
+    assert.ok(stdout.includes("Installed 1.0.1 in the selected global package root."), label);
+    assert.ok(stdout.includes("Run: docks-kit sync"), label);
+  }
+  assert.equal(readFileSync(events, "utf8"), `${expected.join("\n")}\n`, label);
+}
+
 function compare(root: string): void {
   const cwd = join(root, "unrelated");
   const home = join(root, "home");
@@ -280,6 +370,9 @@ function compare(root: string): void {
       if (scenario[1] === "missing-bun" && candidate[0] !== "native") continue;
       checkCheckout(root, candidate, scenario);
     }
+  }
+  for (const manager of ["npm", "bun"] as const) {
+    for (const scenario of PACKAGE_UPDATES) checkPackageUpdate(root, native, manager, scenario);
   }
 }
 

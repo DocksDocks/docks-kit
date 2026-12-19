@@ -38,33 +38,54 @@ const git = (home: string, args: Array<string>, writer = false) =>
     })),
   );
 
-const isExternalBun = (path: string): boolean => {
-  try {
-    const cli = statSync(process.execPath, { bigint: true });
-    const bun = statSync(path, { bigint: true });
-    return cli.isFile() && bun.isFile() && (cli.dev !== bun.dev || cli.ino !== bun.ino);
-  } catch {
-    return false;
-  }
+const fileIdentity = (path: string) => {
+  const file = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return file?.isFile() ? file : undefined;
 };
 
-const findExternalBun = Effect.gen(function* () {
-  if (typeof Bun === "undefined" || !Bun.isStandaloneExecutable) return undefined;
-  const hostProcess = yield* HostProcess;
-  return yield* resolvePath(DEPENDENCIES.bun, hostProbeExecutor(hostProcess));
+interface NativeBun {
+  readonly cli: { readonly dev: bigint; readonly ino: bigint } | undefined;
+  readonly path: string;
+}
+
+const prepareBunLookup = () => {
+  if (typeof Bun === "undefined" || !Bun.isStandaloneExecutable) return Effect.succeed(undefined);
+  const cli = fileIdentity(process.execPath);
+  return Effect.gen(function* () {
+    const hostProcess = yield* HostProcess;
+    const path = yield* resolvePath(DEPENDENCIES.bun, hostProbeExecutor(hostProcess));
+    return { cli, path };
+  });
+};
+
+const activeTargetHasFullSync = () =>
+  ompPaths({ home: engineHome(), env: process.env, platform: process.platform }).pipe(
+    Effect.flatMap(hasOmpFullSync),
+  );
+
+interface CheckoutInstall {
+  readonly home: string;
+  readonly skipSync: boolean;
+}
+
+const installFailure = Effect.fnUntraced(function* (install: CheckoutInstall, reason: string) {
+  const sync = !install.skipSync && (yield* activeTargetHasFullSync()) ? " and docks-kit sync" : "";
+  const recovery = `then run 'bun install --frozen-lockfile' in ${install.home}${sync}`;
+  return yield* bail(`dependencies changed but ${reason}, ${recovery}`, 1);
 });
 
-const installFailure = (home: string, reason: string) => {
-  const recovery = `then run 'bun install --frozen-lockfile' in ${home} and docks-kit sync`;
-  return bail(`dependencies changed but ${reason}, ${recovery}`, 1);
-};
-
-const bunExecutable = Effect.fnUntraced(function* (bun: string | undefined, installHome?: string) {
-  if (bun === undefined) return process.execPath;
-  if (bun !== "" && isExternalBun(bun)) return bun;
+const bunExecutable = Effect.fnUntraced(function* (
+  native: NativeBun | undefined,
+  install?: CheckoutInstall,
+) {
+  if (native === undefined) return process.execPath;
+  const { cli, path } = native;
+  const bun = path === "" ? undefined : fileIdentity(path);
+  if (cli !== undefined && bun !== undefined && (cli.dev !== bun.dev || cli.ino !== bun.ino))
+    return path;
 
   const message = "Bun not found - install Bun or add it to PATH";
-  if (installHome !== undefined) return yield* installFailure(installHome, message);
+  if (install !== undefined) return yield* installFailure(install, message);
   return yield* bail(`${message} to finish the update`, 1);
 });
 
@@ -75,11 +96,6 @@ const chainSync = (bun: string, entry: string) =>
         ? Effect.sync(() => process.exit(res.exitCode ?? 1))
         : Effect.void,
     ),
-  );
-
-const activeTargetHasFullSync = () =>
-  ompPaths({ home: engineHome(), env: process.env, platform: process.platform }).pipe(
-    Effect.flatMap(hasOmpFullSync),
   );
 
 const printPluginOnlySteps = () =>
@@ -269,12 +285,13 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       );
     }
     const before = (yield* git(home, ["rev-parse", "HEAD"])).out;
+    const findExternalBun = prepareBunLookup();
     const pull = yield* git(home, ["pull", "--ff-only"], true);
     if (!pull.ok) return yield* bail(`git pull --ff-only failed (diverged history?):\n${pull.out}`);
     const after = (yield* git(home, ["rev-parse", "HEAD"])).out;
 
     const changed = before !== after;
-    let nativeBun: string | undefined;
+    let nativeBun: NativeBun | undefined;
     if (changed) {
       const count = (yield* git(home, ["rev-list", "--count", `${before}..${after}`])).out;
       yield* Console.log(
@@ -283,16 +300,18 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
 
       const touched = (yield* git(home, ["diff", "--name-only", before, after])).out.split("\n");
       if (touched.includes("bun.lock") || touched.includes("package.json")) {
+        const install = { home, skipSync };
         nativeBun = yield* findExternalBun;
-        const bun = yield* bunExecutable(nativeBun, home);
+        const bun = yield* bunExecutable(nativeBun, install);
         const res = yield* runChild(bun, ["install", "--frozen-lockfile"], {
           cwd: home,
           stdio: "inherit",
         });
         if (res.error !== undefined || res.exitCode !== 0) {
+          const detail = res.error === undefined ? "" : `: ${res.error.message}`;
           return yield* installFailure(
-            home,
-            "'bun install --frozen-lockfile' failed - fix the error",
+            install,
+            `'bun install --frozen-lockfile' failed${detail} - fix the error`,
           );
         }
       }
@@ -326,6 +345,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       manager === "bun"
         ? ["add", "-g", "--no-cache", "docks-kit@latest"]
         : ["install", "-g", "--prefer-online", "docks-kit@latest"];
+    const findExternalBun = prepareBunLookup();
     const nativeBun = manager === "bun" ? yield* findExternalBun : undefined;
     const executable = nativeBun === undefined ? Effect.succeed(manager) : bunExecutable(nativeBun);
     const res = yield* runChild(yield* executable, updateArgs, { stdio: "inherit" });
