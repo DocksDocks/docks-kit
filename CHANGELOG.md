@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- The minimum and tested Bun version is now 1.5.0. Both checkout launchers reject older versions, even when
+  dependencies are up to date. If the launcher reports an older Bun, run `bun upgrade` (#631).
+
 ## 2026-12-17 - docks-kit 0.42.2: omp 19.7.1
 
 ### Changed

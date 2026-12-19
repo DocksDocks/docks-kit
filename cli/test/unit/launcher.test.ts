@@ -6,6 +6,8 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -136,9 +138,16 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
     },
   );
 
-  it("rejects Bun below the floor before installing checkout dependencies", () => {
-    const fixture = launcherFixture("docks-kit-linux-x64", null, "1.3.14\r", false);
+  it.each(["cold", "warm"])("rejects Bun below the floor on a %s checkout", (checkout) => {
+    const warm = checkout === "warm";
+    const fixture = launcherFixture("docks-kit-linux-x64", null, "1.3.14\r", warm);
+    const stampPath = join(fixture.root, INSTALL_STAMP);
+    if (warm) utimesSync(stampPath, 0, 0);
+
     const result = runLauncher(fixture, { system: "Linux", machine: "x86_64" }, ["probe"]);
+    const stamp = existsSync(stampPath)
+      ? { contents: readFileSync(stampPath, "utf8"), mtime: statSync(stampPath).mtimeMs }
+      : null;
 
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");
@@ -146,6 +155,8 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
     expect(result.stderr).toContain(`checkout's lockfile requires Bun ${BUN_FLOOR} or newer`);
     expect(result.stderr).toContain("Run: bun upgrade");
     expect(result.stderr).not.toContain("Installing CLI dependencies");
+    expect(existsSync(join(fixture.root, "bun-install.log"))).toBe(false);
+    expect(stamp).toEqual(warm ? { contents: "lock 1\n", mtime: 0 } : null);
   });
 
   it("compares installed Bun against the floor rather than the verified install pin", () => {

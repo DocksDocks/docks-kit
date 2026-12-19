@@ -6,11 +6,11 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # BEGIN GENERATED BUN PIN
-BUN_PIN="1.4.5"
+BUN_PIN="1.5.0"
 # END GENERATED BUN PIN
 
 # BEGIN GENERATED BUN FLOOR
-BUN_FLOOR="1.4.5"
+BUN_FLOOR="1.5.0"
 # END GENERATED BUN FLOOR
 
 # Reject an unsupported host before the Bun install, so that the user gets
@@ -84,6 +84,15 @@ if ! BUN="$(find_bun)"; then
   fi
 fi
 
+BUN_VERSION="$("$BUN" --version 2>/dev/null || true)"
+BUN_VERSION="${BUN_VERSION%$'\r'}"
+bun_version_status=0
+bun_version_at_least "$BUN_VERSION" "$BUN_FLOOR" || bun_version_status=$?
+if [[ "$bun_version_status" -eq 1 ]]; then
+  echo "[docks-kit] Bun $BUN_VERSION is below the required floor $BUN_FLOOR; this checkout's lockfile requires Bun $BUN_FLOOR or newer. Run: bun upgrade" >&2
+  exit 1
+fi
+
 # Sentinel is a real dependency dir, not bare node_modules/ — a failed or
 # partial install leaves node_modules/ present and would suppress the repair.
 # The stamp is a copy of bun.lock from the last successful install, so a pull
@@ -95,14 +104,6 @@ needs_install() {
   ! cmp -s "$LOCK_FILE" "$INSTALL_STAMP"
 }
 if needs_install; then
-  BUN_VERSION="$("$BUN" --version 2>/dev/null || true)"
-  BUN_VERSION="${BUN_VERSION%$'\r'}"
-  bun_version_status=0
-  bun_version_at_least "$BUN_VERSION" "$BUN_FLOOR" || bun_version_status=$?
-  if [[ "$bun_version_status" -eq 1 ]]; then
-    echo "[docks-kit] Bun $BUN_VERSION is below the required floor $BUN_FLOOR; this checkout's lockfile requires Bun $BUN_FLOOR or newer. Run: bun upgrade" >&2
-    exit 1
-  fi
   echo "[docks-kit] Installing CLI dependencies (bun install --frozen-lockfile)..." >&2
   # The stamp records the lockfile that the install read: a snapshot taken
   # before it, published only after a successful install of an unchanged lock.

@@ -26,12 +26,12 @@ const installExecutionSuiteLabel = INSTALL_SH_APPLIES
   ? "install.sh execution"
   : "install.sh execution (skipped: install.sh is a POSIX artifact and does not apply to this host)";
 const INSTALL_PS1_APPLIES = currentHost === "windows";
-const pwshProbe = INSTALL_PS1_APPLIES
-  ? spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "exit 0"], {
-      encoding: "utf8",
-    })
-  : null;
-const pwshExecutable = pwshProbe?.status === 0 ? "pwsh" : null;
+const pwshProbe = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "exit 0"], {
+  encoding: "utf8",
+});
+const pwshExecutable = pwshProbe.status === 0 ? "pwsh" : null;
+const hostedWindows = INSTALL_PS1_APPLIES && process.env.GITHUB_ACTIONS === "true";
+const skipWindowsInstaller = !INSTALL_PS1_APPLIES || pwshExecutable === null;
 const powershellExecutionSuiteLabel = !INSTALL_PS1_APPLIES
   ? "install.ps1 execution (skipped: install.ps1 is a Windows artifact and does not apply to this host)"
   : pwshExecutable === null
@@ -217,6 +217,63 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+it.skipIf(pwshExecutable === null && !hostedWindows)(
+  "PowerShell bootstrap passes the verified version to the installer",
+  () => {
+    if (pwshExecutable === null)
+      throw new Error("Hosted Windows requires pwsh to exercise install.ps1");
+    const root = mkdtempSync(join(tmpdir(), "docks-install-ps-bootstrap-"));
+    roots.push(root);
+    const emptyBin = join(root, "test-bin");
+    const bunInstall = join(root, ".bun");
+    const recordedArgument = join(root, "bun-installer-argument");
+    mkdirSync(emptyBin);
+    writeFileSync(recordedArgument, "");
+
+    const command = [
+      `$env:PATH=${powershellLiteral(emptyBin)}`,
+      "$env:PROCESSOR_ARCHITECTURE='AMD64'",
+      "$env:PROCESSOR_ARCHITEW6432=''",
+      "$downloads = @{}",
+      `function Invoke-WebRequest([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing) {
+        $downloads[$OutFile] = $Uri
+      }`,
+      `function powershell.exe {
+        $file = [Array]::IndexOf($args, '-File')
+        $version = [Array]::IndexOf($args, '-Version')
+        if ($file -ge 0 -and $downloads.ContainsKey($args[$file + 1]) -and $version -gt ($file + 1)) {
+          [IO.File]::AppendAllText(${powershellLiteral(recordedArgument)}, $args[$version + 1])
+        }
+        throw 'Stop before installing Bun'
+      }`,
+      `& ${powershellLiteral(join(REPO_DIR, "install.ps1"))}`,
+      "exit $LASTEXITCODE",
+    ].join("\n");
+    const result = spawnSync(
+      pwshExecutable,
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+      {
+        cwd: root,
+        encoding: "utf8",
+        env: childEnv({
+          HOME: root,
+          USERPROFILE: root,
+          BUN_INSTALL: bunInstall,
+          TEMP: root,
+          TMP: root,
+          TMPDIR: root,
+        }),
+      },
+    );
+
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("[err] Bun install failed. Install manually: https://bun.sh");
+    expect(readFileSync(recordedArgument, "utf8")).toBe(VERIFIED_BUN);
+    expect(result.stderr).not.toContain("Installing docks-kit via bun");
+    expect(existsSync(join(bunInstall, "bin", "bun.exe"))).toBe(false);
+  },
+);
+
 describe("global installer completion", () => {
   describe.skipIf(!INSTALL_SH_APPLIES)(installExecutionSuiteLabel, () => {
     it("prints the required PATH export instead of an unusable Next command", () => {
@@ -276,7 +333,7 @@ describe("global installer completion", () => {
     });
   });
 
-  describe.skipIf(pwshExecutable === null)(powershellExecutionSuiteLabel, () => {
+  describe.skipIf(skipWindowsInstaller)(powershellExecutionSuiteLabel, () => {
     it("rejects Windows-ARM64 before it downloads Bun or runs bun add", () => {
       if (pwshExecutable === null)
         throw new Error("install.ps1 requires a resolvable pwsh interpreter");

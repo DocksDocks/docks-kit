@@ -10,16 +10,21 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { hostOs } from "../../src/engine-native/os";
 import { childEnv } from "../lib/goldenResources";
+import { floorVersion } from "../lib/toolchainManifest";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 /** The copy of `bun.lock` that the launcher writes after a successful install. */
 const INSTALL_STAMP = join("node_modules", ".docks-kit-bun.lock");
+const INITIAL_LOCK = "lock 1\n";
+const OLD_BUN = "1.3.14";
+const BUN_FLOOR = floorVersion("bun");
 const roots: Array<string> = [];
 const WINDOWS_LAUNCHER_APPLIES = hostOs().id === "windows";
+const HOSTED_WINDOWS = WINDOWS_LAUNCHER_APPLIES && process.env["GITHUB_ACTIONS"] === "true";
 const pwshProbe = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "exit 0"], {
   encoding: "utf8",
 });
@@ -35,23 +40,59 @@ interface LauncherFixture {
   readonly binDir: string;
 }
 
+function checkoutFixture(state: "warm" | "cold"): LauncherFixture {
+  const root = mkdtempSync(join(tmpdir(), "docks-launcher-windows-"));
+  roots.push(root);
+  const binDir = join(root, "test-bin");
+  mkdirSync(binDir);
+  copyFileSync(join(REPO_DIR, "docks-kit.ps1"), join(root, "docks-kit.ps1"));
+  writeFileSync(join(root, "bun.lock"), INITIAL_LOCK);
+  if (state === "warm") {
+    mkdirSync(join(root, "node_modules", "effect"), { recursive: true });
+    copyFileSync(join(root, "bun.lock"), join(root, INSTALL_STAMP));
+  }
+  return { root, binDir };
+}
+
+function writeOldBun(binDir: string): void {
+  if (WINDOWS_LAUNCHER_APPLIES) {
+    writeFileSync(
+      join(binDir, "bun.cmd"),
+      [
+        "@echo off",
+        'if "%~1"=="--version" (',
+        `  echo ${OLD_BUN}`,
+        "  exit /b 0",
+        ")",
+        "echo unexpected Bun command >&2",
+        "echo invoked > unexpected-bun",
+        "exit /b 97",
+        "",
+      ].join("\r\n"),
+    );
+  } else {
+    writeFileSync(
+      join(binDir, "bun"),
+      `#!/bin/sh
+if [ "$1" = --version ]; then echo ${OLD_BUN}; exit 0; fi
+echo "unexpected Bun command" >&2
+echo invoked > unexpected-bun
+exit 97
+`,
+      { mode: 0o755 },
+    );
+  }
+}
+
 function launcherFixture(options: {
   readonly binaryName: string;
   readonly checkoutVersion: string | number;
   readonly binary: "bun";
 }): LauncherFixture {
-  const root = mkdtempSync(join(tmpdir(), "docks-launcher-windows-"));
-  roots.push(root);
-  const binDir = join(root, "test-bin");
+  const { root, binDir } = checkoutFixture("warm");
   const distDir = join(root, "cli", "dist");
   mkdirSync(distDir, { recursive: true });
   mkdirSync(join(root, "cli", "src"), { recursive: true });
-  mkdirSync(join(root, "node_modules", "effect"), { recursive: true });
-  writeFileSync(join(root, "bun.lock"), "lock 1\n");
-  copyFileSync(join(root, "bun.lock"), join(root, INSTALL_STAMP));
-  mkdirSync(binDir, { recursive: true });
-
-  copyFileSync(join(REPO_DIR, "docks-kit.ps1"), join(root, "docks-kit.ps1"));
   writeFileSync(
     join(root, "package.json"),
     `${JSON.stringify({ version: options.checkoutVersion }, null, 2)}\n`,
@@ -102,6 +143,8 @@ function runLauncher(
   // assignment cannot be dropped or overridden by however the host merges an
   // environment block. `exit $LASTEXITCODE` forwards the launcher's own status.
   const command = [
+    `$env:PATH=${literal(fixture.binDir)}`,
+    "function Invoke-WebRequest { throw 'unexpected download' }",
     `$env:PROCESSOR_ARCHITECTURE=${literal(architecture.native)}`,
     `$env:PROCESSOR_ARCHITEW6432=${literal(architecture.wow64 ?? "")}`,
     `& ${[join(fixture.root, "docks-kit.ps1"), ...args].map(literal).join(" ")}`,
@@ -111,12 +154,12 @@ function runLauncher(
     pwshExecutable,
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
     {
+      cwd: fixture.root,
       encoding: "utf8",
       env: childEnv({
         HOME: fixture.root,
         USERPROFILE: fixture.root,
         BUN_INSTALL: join(fixture.root, ".bun"),
-        PATH: [fixture.binDir, process.env.PATH ?? ""].join(delimiter),
       }),
     },
   );
@@ -124,6 +167,26 @@ function runLauncher(
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe.skipIf(pwshExecutable === null && !HOSTED_WINDOWS)("PowerShell floor", () => {
+  it.each(["warm", "cold"] as const)("rejects old Bun on a %s checkout", (state) => {
+    const fixture = checkoutFixture(state);
+    writeOldBun(fixture.binDir);
+    const stampPath = join(fixture.root, INSTALL_STAMP);
+
+    const result = runLauncher(fixture, { native: "AMD64" }, ["probe"]);
+
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(`Bun ${OLD_BUN} is below the required floor ${BUN_FLOOR}`);
+    expect(result.stderr).toContain(`checkout's lockfile requires Bun ${BUN_FLOOR} or newer`);
+    expect(result.stderr).toContain("Run: bun upgrade");
+    expect(result.stderr).not.toContain("Installing CLI dependencies");
+    expect(existsSync(join(fixture.root, "unexpected-bun"))).toBe(false);
+    const stamp = existsSync(stampPath) ? readFileSync(stampPath, "utf8") : null;
+    expect(stamp).toBe(state === "warm" ? INITIAL_LOCK : null);
+  });
 });
 
 describe.skipIf(!WINDOWS_LAUNCHER_APPLIES || pwshExecutable === null)(launcherSuiteLabel, () => {
