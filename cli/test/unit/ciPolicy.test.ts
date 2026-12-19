@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { type Document, isMap, isSeq, parseDocument, type YAMLSeq } from "yaml";
+import { type Document, isAlias, isMap, isSeq, parseDocument, type YAMLSeq } from "yaml";
 import { tempDir } from "../lib/extensions/harness";
 import { gitEnv, git as runGit } from "../lib/gitFixture";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
@@ -29,9 +29,36 @@ const ci = load("parity.yml");
 const jobs = ci.get("jobs", true);
 const probe = load("probe.yml");
 const gate = ["jobs", "gate"];
+const fullCiStep = [...gate, "steps", 0];
+const gateCommand = ci.getIn([...fullCiStep, "run"]);
 const SETUP_ACTION = "./.github/actions/setup-bun-cache";
 const CI_SETUP_ACTION = "./.github/actions/setup-bun-ci";
-const LINUX_UNIT = "portable-linux-unit";
+const OTHER_PRODUCERS = [
+  "request",
+  "lint",
+  "portable",
+  "portable-windows-checks",
+  "golden-dryrun",
+  "golden-mutation",
+];
+const UNIT_SHARDS = [
+  { os: "linux", runner: "ubuntu-24.04", count: 5, timeout: 25 },
+  { os: "windows", runner: "windows-2025", count: 2, timeout: 5 },
+].flatMap(({ os, runner, count, timeout }) =>
+  Array.from({ length: count }, (_, index) => ({
+    id: `portable-${os}-unit-${String(index + 1)}`,
+    fraction: `${String(index + 1)}/${String(count)}`,
+    first: index === 0,
+    os,
+    runner,
+    timeout,
+  })),
+);
+const SHARD_IDS = UNIT_SHARDS.map(({ id }) => id);
+const REQUIRED_PRODUCERS = [...OTHER_PRODUCERS, ...SHARD_IDS].sort();
+const successes = (ids: ReadonlyArray<string>) =>
+  Object.fromEntries(ids.map((id) => [id, { result: "success" }]));
+const complete = successes(REQUIRED_PRODUCERS);
 const RUNS_BUN = /\bbun\b(?![-./])/;
 const workflowFiles = readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name));
 
@@ -62,6 +89,19 @@ function runDecision(command: unknown, env: NodeJS.ProcessEnv): number | null {
   const run = spawnSync(process.execPath, ["-e", command], { env: { ...process.env, ...env } });
   if (run.error) throw run.error;
   return run.status;
+}
+
+function decide(needs: Readonly<Record<string, { readonly result?: string }>>, attempt: string) {
+  return runDecision(gateCommand, { RESULTS: JSON.stringify(needs), GITHUB_RUN_ATTEMPT: attempt });
+}
+
+function expectUnsuccessfulResultsRejected(id: string, attempt: string): void {
+  for (const result of ["failure", "skipped", "cancelled"]) {
+    expect(
+      decide({ ...complete, [id]: { result } }, attempt),
+      `${id} ${result}, attempt ${attempt}`,
+    ).toBe(1);
+  }
 }
 
 /** A reporter that the probe's `--reporter` flags cannot drop: it marks each recorded test result. */
@@ -208,43 +248,43 @@ describe("on-demand CI", () => {
   });
 
   it("runs every job on every attempt with no attempt condition", () => {
-    for (const id of producerIds()) {
-      expect(ci.getIn(["jobs", id, "if"]), id).toBeUndefined();
-      if (id !== "request") expect(ci.getIn(["jobs", id, "needs"])).toBe("request");
+    const permissions = ci.get("permissions", true);
+    for (const id of REQUIRED_PRODUCERS) {
+      const job = ["jobs", id];
+      expect(ci.getIn([...job, "if"]), id).toBeUndefined();
+      expect(ci.getIn([...job, "continue-on-error"]) ?? false, id).toBe(false);
+      if (id !== "request") expect(ci.getIn([...job, "needs"]), id).toBe("request");
+      const access = ci.getIn([...job, "permissions"], true) ?? permissions;
+      expect(isMap(access) && access.toJSON(), id).toEqual({ contents: "read" });
     }
     expect(ci.getIn([...gate, "if"])).toBe("always()");
     expect(ci.getIn([...gate, "name"])).toBe("Full CI");
+    expect(ci.getIn([...gate, "continue-on-error"]) ?? false).toBe(false);
+    const access = ci.getIn([...gate, "permissions"], true);
+    expect(isMap(access) && access.toJSON()).toEqual({});
+    const names = [...REQUIRED_PRODUCERS, "gate"].map((id) => ci.getIn(["jobs", id, "name"]) ?? id);
+    expect(new Set(names).size).toBe(names.length);
   });
 
   it("includes every producer in the required result", () => {
     const needs = ci.getIn([...gate, "needs"], true);
     if (!isSeq(needs)) throw new Error("The full gate has no dependencies");
-    expect(needs.items.map(String).sort()).toEqual(producerIds().sort());
+    expect(producerIds().sort()).toEqual(REQUIRED_PRODUCERS);
+    expect(needs.items.map(String).sort()).toEqual(REQUIRED_PRODUCERS);
   });
 
   it("passes any attempt only when every required job passed", () => {
-    const path = [...gate, "steps", 0];
-    const command = ci.getIn([...path, "run"]);
-    expect(ci.getIn([...path, "shell"])).toBe("node {0}");
-    expect(ci.getIn([...path, "env", "RESULTS"])).toBe("${{ toJSON(needs) }}");
-    const results = Object.fromEntries(producerIds().map((id) => [id, { result: "success" }]));
-    const decide = (needs: Readonly<Record<string, { readonly result?: string }>>, attempt = "2") =>
-      runDecision(command, { RESULTS: JSON.stringify(needs), GITHUB_RUN_ATTEMPT: attempt });
-    for (const attempt of ["1", "2", "3"]) expect(decide(results, attempt)).toBe(0);
-    for (const result of ["skipped", "failure"]) {
-      expect(decide({ ...results, request: { result } })).toBe(1);
+    expectRequiredStep(ci.getIn(fullCiStep, true));
+    expect(ci.getIn([...fullCiStep, "shell"])).toBe("node {0}");
+    expect(ci.getIn([...fullCiStep, "env", "RESULTS"])).toBe("${{ toJSON(needs) }}");
+    for (const attempt of ["1", "2", "3"]) expect(decide(complete, attempt)).toBe(0);
+    for (const id of REQUIRED_PRODUCERS) {
+      const { [id]: _omitted, ...incomplete } = complete;
+      expect(decide(incomplete, "2"), `without ${id}`).toBe(1);
+      expectUnsuccessfulResultsRejected(id, "2");
     }
-    for (const id of producerIds()) {
-      const { [id]: _omitted, ...incomplete } = results;
-      expect(decide(incomplete), `without ${id}`).toBe(1);
-      if (id === LINUX_UNIT) expect(decide(incomplete, "1"), "missing matrix result").toBe(1);
-    }
-    for (const result of ["failure", "skipped", "cancelled"]) {
-      expect(decide({ ...results, portable: { result } })).toBe(1);
-      expect(decide({ ...results, [LINUX_UNIT]: { result } }, "1"), result).toBe(1);
-    }
-    expect(decide({ ...results, portable: {} })).toBe(1);
-    expect(decide({ ...results, extra: { result: "failure" } })).toBe(1);
+    expect(decide({ ...complete, portable: {} }, "2")).toBe(1);
+    expect(decide({ ...complete, extra: { result: "failure" } }, "2")).toBe(1);
   });
 
   it("rejects empty and option-like probe filters before installing dependencies", () => {
@@ -383,7 +423,8 @@ function workflowJobs(file: string, workflow: Document = load(file)) {
   const fileJobs = workflow.get("jobs", true);
   if (!isMap(fileJobs)) throw new Error(`Missing jobs in ${file}`);
   return fileJobs.items.map(({ key, value }) => {
-    const jobSteps = isMap(value) ? value.get("steps", true) : undefined;
+    const sequence = isMap(value) ? value.get("steps", true) : undefined;
+    const jobSteps = isAlias(sequence) ? sequence.resolve(workflow) : sequence;
     return {
       file,
       job: String(key),
@@ -415,39 +456,54 @@ function expectCheckout(steps: ReadonlyArray<unknown>, fullHistory: boolean): vo
   );
 }
 
-it("Full CI requires every Linux shard through its matrix job", () => {
-  const job = ["jobs", LINUX_UNIT];
-  expect(ci.getIn([...job, "runs-on"])).toBe("ubuntu-24.04");
-  expect(ci.getIn([...job, "needs"])).toBe("request");
-  expect(ci.getIn([...job, "continue-on-error"]) ?? false).toBe(false);
-  expect(ci.getIn([...job, "strategy", "fail-fast"])).toBe(false);
-  const matrix = ci.getIn([...job, "strategy", "matrix"], true);
-  if (!isMap(matrix)) throw new Error("Missing Linux unit matrix");
-  expect(matrix.items).toHaveLength(1);
-  const shards = matrix.get("shard", true);
-  expect(isSeq(shards) && shards.items.map(Number).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
+it("Full CI requires each Linux and Windows shard on the first attempt and on retries", () => {
+  const legacy = successes([...OTHER_PRODUCERS, "portable-linux-unit", "portable-windows-unit"]);
+  for (const attempt of ["1", "2"]) {
+    expect(decide(legacy, attempt), `only aggregate results, attempt ${attempt}`).toBe(1);
+    for (const id of SHARD_IDS) {
+      const { [id]: _omitted, ...incomplete } = complete;
+      expect(
+        decide({ ...legacy, ...incomplete }, attempt),
+        `without ${id}, attempt ${attempt}`,
+      ).toBe(1);
+    }
+  }
+  for (const id of SHARD_IDS) expectUnsuccessfulResultsRejected(id, "1");
 
   const producers = workflowJobs("parity.yml", ci);
-  const units = producers.flatMap(({ job: id, steps }) =>
-    id === "portable-windows-unit"
-      ? []
-      : steps
-          .filter((step) => /\btest:unit\b/.test(stepField(step, ["run"])))
-          .map((step) => ({ id, step })),
+  const units = producers.flatMap(({ job, steps }) =>
+    steps.filter((step) => /\btest:unit\b/.test(stepField(step, ["run"]))).map(() => job),
   );
-  expect(units.map(({ id }) => id)).toEqual([LINUX_UNIT]);
-  const unit = units[0]?.step;
-  expectRequiredStep(unit);
-  expect(stepField(unit, ["run"]).trim()).toMatch(
-    /^bun\s+run\s+test:unit\s+--shard(?:=|\s+)\$\{\{\s*matrix\.shard\s*\}\}\/(?:5|\$\{\{\s*strategy\.job-total\s*\}\})$/,
-  );
-  expectCheckout(producers.find(({ job: id }) => id === LINUX_UNIT)?.steps ?? [], true);
+  expect(units.sort()).toEqual(SHARD_IDS);
+  expect(ci.get("defaults")).toBeUndefined();
+  for (const { id, fraction, first, os, runner, timeout } of UNIT_SHARDS) {
+    const job = ["jobs", id];
+    expect(ci.getIn([...job, "strategy"]), id).toBeUndefined();
+    expect(ci.getIn([...job, "defaults"]), id).toBeUndefined();
+    expect(ci.getIn([...job, "name"]), id).toBe(`portable (${runner}) unit ${fraction}`);
+    expect(ci.getIn([...job, "runs-on"]), id).toBe(runner);
+    expect(ci.getIn([...job, "timeout-minutes"]), id).toBe(timeout);
+    expect(ci.getIn([...job, "env", "SHARD"]), id).toBe(fraction);
+    const steps = producers.find((producer) => producer.job === id)?.steps ?? [];
+    expect(steps, id).toHaveLength(3);
+    if (!first) {
+      const shared = producers.find((producer) => producer.job === `portable-${os}-unit-1`);
+      expect(steps, id).toBe(shared?.steps);
+    }
+    expectCheckout(steps, os === "linux");
+    const [source, setup, unit] = steps;
+    if (os === "windows") expect(stepField(source, ["with", "fetch-depth"])).toBe("");
+    expectRequiredStep(setup);
+    expect(stepField(setup, ["uses"]), id).toBe(CI_SETUP_ACTION);
+    expectRequiredStep(unit);
+    expect(stepField(unit, ["shell"]), id).toBe("");
+    expect(stepField(unit, ["working-directory"]), id).toBe("");
+    expect(stepField(unit, ["env"]), id).toBe("");
+    expect(stepField(unit, ["run"]), id).toBe("bun run test:unit --shard=${{ env.SHARD }}");
+  }
   const diagnostic = workflowJobs("probe.yml", probe).find(({ job: id }) => id === "probe");
   expectCheckout(diagnostic?.steps ?? [], true);
-
-  const needs = ci.getIn([...gate, "needs"], true);
-  expect(isSeq(needs) && needs.items.map(String)).toContain(LINUX_UNIT);
-  expectRequiredStep(ci.getIn([...gate, "steps", 0], true));
+  expect(probe.getIn(["jobs", "probe", "name"]) ?? "probe").not.toBe("Full CI");
 });
 
 function exerciseCiGuards(guard: unknown, pin: unknown, verify: unknown): void {
