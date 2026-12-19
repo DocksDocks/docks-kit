@@ -230,9 +230,13 @@ function checkCheckout(
 }
 
 const PACKAGE_UPDATES = [
-  ["sync", 0],
-  ["sync", 37],
-  ["--no-sync", 0],
+  ["npm", "sync", 0],
+  ["npm", "sync", 37],
+  ["npm", "--no-sync", 0],
+  ["bun", "sync", 0],
+  ["bun", "sync", 37],
+  ["bun", "--no-sync", 0],
+  ["npm", "retargeted-bun", 1],
 ] as const;
 
 const GLOBAL_MANAGER = `#!/bin/sh
@@ -241,7 +245,11 @@ manager=\${0##*/}
 case "$manager $# $*" in
   "npm 4 install -g --prefer-online docks-kit@latest"|"bun 4 add -g --no-cache docks-kit@latest")
     echo "$manager update" >> "$EVENTS"
-    /bin/mv "$DOCKS_KIT_HOME/docks-kit" "$DOCKS_KIT_HOME/previous" ;;
+    /bin/mv "$DOCKS_KIT_HOME/docks-kit" "$DOCKS_KIT_HOME/previous"
+    if [ -f "$DOCKS_KIT_HOME/replacement" ]; then
+      /bin/mv "$DOCKS_KIT_HOME/replacement" "$DOCKS_KIT_HOME/docks-kit"
+      echo replaced >> "$EVENTS"
+    fi ;;
   "npm 2 root -g")
     echo "npm root" >> "$EVENTS"
     printf '%s/node_modules\\n' "$PARITY_GLOBAL" ;;
@@ -258,8 +266,7 @@ esac
 function checkPackageUpdate(
   root: string,
   native: string,
-  manager: "npm" | "bun",
-  [mode, status]: (typeof PACKAGE_UPDATES)[number],
+  [manager, mode, status]: (typeof PACKAGE_UPDATES)[number],
 ): void {
   const label = `native-${manager}-${mode}-${status}`;
   const dir = mkdtempSync(join(root, `${label}-`));
@@ -291,11 +298,21 @@ function checkPackageUpdate(
   );
   writeFileSync(entry, syncEntry("after", status));
   symlinkSync("/bin/sh", join(bin, "sh"));
-  writeFileSync(join(bin, "bun"), GLOBAL_MANAGER, { mode: 0o755 });
-  linkSync(join(bin, "bun"), join(bin, "npm"));
+  const expected = [`${manager} update`];
+  writeFileSync(join(bin, "npm"), GLOBAL_MANAGER, { mode: 0o755 });
+  if (mode === "retargeted-bun") {
+    symlinkSync(command, join(bin, "bun"));
+    writeFileSync(join(kit, "replacement"), '#!/bin/sh\necho replacement >> "$EVENTS"\nexit 1\n', {
+      mode: 0o755,
+    });
+    expected.push("replaced");
+  } else {
+    linkSync(join(bin, "npm"), join(bin, "bun"));
+  }
+  expected.push(`${manager} root`);
 
-  const args = mode === "sync" ? ["update"] : ["update", mode];
-  const { stdout } = run(command, args, status, {
+  const args = mode === "--no-sync" ? ["update", mode] : ["update"];
+  const { stdout, stderr } = run(command, args, status, {
     cwd,
     env: {
       HOME: home,
@@ -309,14 +326,14 @@ function checkPackageUpdate(
       PARITY_RUNTIME: process.execPath,
     },
   });
-  const expected = [`${manager} update`, `${manager} root`];
   if (mode === "sync") {
     expected.push("runtime", JSON.stringify(["after", cwd, entry, "sync"]));
   } else {
     assert.ok(stdout.includes("Installed 1.0.1 in the selected global package root."), label);
-    assert.ok(stdout.includes("Run: docks-kit sync"), label);
+    if (mode === "--no-sync") assert.ok(stdout.includes("Run: docks-kit sync"), label);
   }
   assert.equal(readFileSync(events, "utf8"), `${expected.join("\n")}\n`, label);
+  if (mode === "retargeted-bun") assert.ok(stderr.includes("install Bun or add it to PATH"), label);
 }
 
 function compare(root: string): void {
@@ -371,9 +388,7 @@ function compare(root: string): void {
       checkCheckout(root, candidate, scenario);
     }
   }
-  for (const manager of ["npm", "bun"] as const) {
-    for (const scenario of PACKAGE_UPDATES) checkPackageUpdate(root, native, manager, scenario);
-  }
+  for (const scenario of PACKAGE_UPDATES) checkPackageUpdate(root, native, scenario);
 }
 
 if (process.argv.length > 2) {

@@ -39,24 +39,29 @@ const git = (home: string, args: Array<string>, writer = false) =>
   );
 
 const fileIdentity = (path: string) => {
-  const file = statSync(path, { bigint: true, throwIfNoEntry: false });
-  return file?.isFile() ? file : undefined;
+  try {
+    const file = statSync(path, { bigint: true });
+    return file.isFile() ? file : undefined;
+  } catch {
+    return undefined;
+  }
 };
 
-interface NativeBun {
-  readonly cli: { readonly dev: bigint; readonly ino: bigint } | undefined;
-  readonly path: string;
-}
+type BunSnapshot =
+  | "script"
+  | { readonly path: string; readonly dev: bigint; readonly ino: bigint }
+  | undefined;
 
-const prepareBunLookup = () => {
-  if (typeof Bun === "undefined" || !Bun.isStandaloneExecutable) return Effect.succeed(undefined);
+const captureBun = Effect.fnUntraced(function* () {
+  if (typeof Bun === "undefined" || !Bun.isStandaloneExecutable) return "script" as const;
   const cli = fileIdentity(process.execPath);
-  return Effect.gen(function* () {
-    const hostProcess = yield* HostProcess;
-    const path = yield* resolvePath(DEPENDENCIES.bun, hostProbeExecutor(hostProcess));
-    return { cli, path };
-  });
-};
+  if (cli === undefined) return undefined;
+  const hostProcess = yield* HostProcess;
+  const path = yield* resolvePath(DEPENDENCIES.bun, hostProbeExecutor(hostProcess));
+  const bun = path === "" ? undefined : fileIdentity(path);
+  if (bun === undefined || (cli.dev === bun.dev && cli.ino === bun.ino)) return undefined;
+  return { path, dev: bun.dev, ino: bun.ino };
+});
 
 const activeTargetHasFullSync = () =>
   ompPaths({ home: engineHome(), env: process.env, platform: process.platform }).pipe(
@@ -75,14 +80,14 @@ const installFailure = Effect.fnUntraced(function* (install: CheckoutInstall, re
 });
 
 const bunExecutable = Effect.fnUntraced(function* (
-  native: NativeBun | undefined,
+  snapshot: BunSnapshot,
   install?: CheckoutInstall,
 ) {
-  if (native === undefined) return process.execPath;
-  const { cli, path } = native;
-  const bun = path === "" ? undefined : fileIdentity(path);
-  if (cli !== undefined && bun !== undefined && (cli.dev !== bun.dev || cli.ino !== bun.ino))
-    return path;
+  if (snapshot === "script") return process.execPath;
+  if (snapshot !== undefined) {
+    const current = fileIdentity(snapshot.path);
+    if (current?.dev === snapshot.dev && current.ino === snapshot.ino) return snapshot.path;
+  }
 
   const message = "Bun not found - install Bun or add it to PATH";
   if (install !== undefined) return yield* installFailure(install, message);
@@ -285,13 +290,12 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       );
     }
     const before = (yield* git(home, ["rev-parse", "HEAD"])).out;
-    const findExternalBun = prepareBunLookup();
+    const snapshot = yield* captureBun();
     const pull = yield* git(home, ["pull", "--ff-only"], true);
     if (!pull.ok) return yield* bail(`git pull --ff-only failed (diverged history?):\n${pull.out}`);
     const after = (yield* git(home, ["rev-parse", "HEAD"])).out;
 
     const changed = before !== after;
-    let nativeBun: NativeBun | undefined;
     if (changed) {
       const count = (yield* git(home, ["rev-list", "--count", `${before}..${after}`])).out;
       yield* Console.log(
@@ -301,8 +305,7 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       const touched = (yield* git(home, ["diff", "--name-only", before, after])).out.split("\n");
       if (touched.includes("bun.lock") || touched.includes("package.json")) {
         const install = { home, skipSync };
-        nativeBun = yield* findExternalBun;
-        const bun = yield* bunExecutable(nativeBun, install);
+        const bun = yield* bunExecutable(snapshot, install);
         const res = yield* runChild(bun, ["install", "--frozen-lockfile"], {
           cwd: home,
           stdio: "inherit",
@@ -326,7 +329,7 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       return yield* Console.log(
         changed ? "Kit updated. Run: docks-kit sync" : "Run: docks-kit sync",
       );
-    const bun = yield* bunExecutable(nativeBun ?? (yield* findExternalBun));
+    const bun = yield* bunExecutable(snapshot);
     yield* Console.log(
       changed
         ? "Kit updated - running sync with the new version..."
@@ -345,9 +348,11 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       manager === "bun"
         ? ["add", "-g", "--no-cache", "docks-kit@latest"]
         : ["install", "-g", "--prefer-online", "docks-kit@latest"];
-    const findExternalBun = prepareBunLookup();
-    const nativeBun = manager === "bun" ? yield* findExternalBun : undefined;
-    const executable = nativeBun === undefined ? Effect.succeed(manager) : bunExecutable(nativeBun);
+    const snapshot = manager === "npm" && skipSync ? undefined : yield* captureBun();
+    const executable =
+      manager === "bun" && snapshot !== "script"
+        ? bunExecutable(snapshot)
+        : Effect.succeed(manager);
     const res = yield* runChild(yield* executable, updateArgs, { stdio: "inherit" });
     if (res.error !== undefined || res.exitCode !== 0) {
       return yield* bail(`global package update failed (${manager} ${updateArgs.join(" ")})`, 1);
@@ -382,7 +387,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       );
     const bin = packageBinEntry(updated.home);
     if (!bin.ok) return yield* bail(bin.diagnostic, 1);
-    const bun = yield* bunExecutable(nativeBun ?? (yield* findExternalBun));
+    const bun = yield* bunExecutable(snapshot);
     yield* Console.log(
       result.alreadyCurrent
         ? "Syncing to deliver plugin and config updates..."
