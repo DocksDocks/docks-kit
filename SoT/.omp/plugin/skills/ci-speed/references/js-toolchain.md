@@ -53,7 +53,7 @@ Oxlint implements many rules from ESLint core, typescript-eslint, React, Jest, V
 - Warning: oxlint lints `node_modules` when no ignore rule covers it. Add dependencies and build output to `.gitignore` or `ignorePatterns`.
 - ESLint in CI: use `eslint --cache --cache-strategy content --cache-location <path>`. Restore `<path>` with `actions/cache/restore`. A fresh checkout changes file times, so the default `metadata` strategy misses. Warning: the ESLint cache does not track dependencies between files. Do not let `--cache` gate merges on type-aware or import rules. An ESLint run without `--cache` deletes the cache file.
 - `eslint --concurrency <n>|auto` lints files in worker threads. Keep `<n>` at or below the runner core count.
-- On Bun 1.5 or later, run `bun lint --no-script` to use the [built-in linter](https://bun.com/docs/lint) instead of a package script. Use `--doctor` to inspect the selected configuration and files. Check rule coverage before replacing a linter.
+- On Bun 1.5 or later, run `bun lint --no-script` to use the [built-in linter](https://bun.com/docs/lint) instead of a package script. Add `--doctor` to see the configuration, file count, rule coverage and package requirements. It does not list file paths.
 
 ## Type check
 

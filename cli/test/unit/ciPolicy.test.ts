@@ -237,9 +237,11 @@ describe("on-demand CI", () => {
     for (const id of producerIds()) {
       const { [id]: _omitted, ...incomplete } = results;
       expect(decide(incomplete), `without ${id}`).toBe(1);
+      if (id === LINUX_UNIT) expect(decide(incomplete, "1"), "missing matrix result").toBe(1);
     }
     for (const result of ["failure", "skipped", "cancelled"]) {
       expect(decide({ ...results, portable: { result } })).toBe(1);
+      expect(decide({ ...results, [LINUX_UNIT]: { result } }, "1"), result).toBe(1);
     }
     expect(decide({ ...results, portable: {} })).toBe(1);
     expect(decide({ ...results, extra: { result: "failure" } })).toBe(1);
@@ -446,21 +448,6 @@ it("Full CI requires every Linux shard through its matrix job", () => {
   const needs = ci.getIn([...gate, "needs"], true);
   expect(isSeq(needs) && needs.items.map(String)).toContain(LINUX_UNIT);
   expectRequiredStep(ci.getIn([...gate, "steps", 0], true));
-  const command = ci.getIn([...gate, "steps", 0, "run"]);
-  const passed = Object.fromEntries(
-    producerIds().map((id) => [id, { result: "success" }] as const),
-  );
-  const decide = (result?: string) =>
-    runDecision(command, {
-      RESULTS: JSON.stringify({
-        ...passed,
-        [LINUX_UNIT]: result === undefined ? undefined : { result },
-      }),
-      GITHUB_RUN_ATTEMPT: "1",
-    });
-  expect(decide("success")).toBe(0);
-  expect(decide(), "missing matrix result").toBe(1);
-  for (const result of ["skipped", "cancelled", "failure"]) expect(decide(result), result).toBe(1);
 });
 
 function exerciseCiGuards(guard: unknown, pin: unknown, verify: unknown): void {
