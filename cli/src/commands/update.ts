@@ -1,6 +1,6 @@
 import { Command, Flag } from "effect/cli";
 import { Console, Effect } from "effect";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { bail } from "../engine";
 import { isKitCheckout, kitHome } from "../kitHome";
@@ -38,15 +38,34 @@ const git = (home: string, args: Array<string>, writer = false) =>
     })),
   );
 
-const bunExecutable = Effect.gen(function* () {
-  if (typeof Bun === "undefined" || !Bun.isStandaloneExecutable) return process.execPath;
-
-  const hostProcess = yield* HostProcess;
-  const bun = yield* resolvePath(DEPENDENCIES.bun, hostProbeExecutor(hostProcess));
-  if (bun === "" || bun === process.execPath) {
-    return yield* bail("Bun not found - install Bun or add it to PATH to finish the update", 1);
+const isExternalBun = (path: string): boolean => {
+  try {
+    const cli = statSync(process.execPath, { bigint: true });
+    const bun = statSync(path, { bigint: true });
+    return cli.isFile() && bun.isFile() && (cli.dev !== bun.dev || cli.ino !== bun.ino);
+  } catch {
+    return false;
   }
-  return bun;
+};
+
+const findExternalBun = Effect.gen(function* () {
+  if (typeof Bun === "undefined" || !Bun.isStandaloneExecutable) return undefined;
+  const hostProcess = yield* HostProcess;
+  return yield* resolvePath(DEPENDENCIES.bun, hostProbeExecutor(hostProcess));
+});
+
+const installFailure = (home: string, reason: string) => {
+  const recovery = `then run 'bun install --frozen-lockfile' in ${home} and docks-kit sync`;
+  return bail(`dependencies changed but ${reason}, ${recovery}`, 1);
+};
+
+const bunExecutable = Effect.fnUntraced(function* (bun: string | undefined, installHome?: string) {
+  if (bun === undefined) return process.execPath;
+  if (bun !== "" && isExternalBun(bun)) return bun;
+
+  const message = "Bun not found - install Bun or add it to PATH";
+  if (installHome !== undefined) return yield* installFailure(installHome, message);
+  return yield* bail(`${message} to finish the update`, 1);
 });
 
 const chainSync = (bun: string, entry: string) =>
@@ -255,7 +274,7 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
     const after = (yield* git(home, ["rev-parse", "HEAD"])).out;
 
     const changed = before !== after;
-    let bun: string | undefined;
+    let nativeBun: string | undefined;
     if (changed) {
       const count = (yield* git(home, ["rev-list", "--count", `${before}..${after}`])).out;
       yield* Console.log(
@@ -264,15 +283,16 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
 
       const touched = (yield* git(home, ["diff", "--name-only", before, after])).out.split("\n");
       if (touched.includes("bun.lock") || touched.includes("package.json")) {
-        bun = yield* bunExecutable;
+        nativeBun = yield* findExternalBun;
+        const bun = yield* bunExecutable(nativeBun, home);
         const res = yield* runChild(bun, ["install", "--frozen-lockfile"], {
           cwd: home,
           stdio: "inherit",
         });
         if (res.error !== undefined || res.exitCode !== 0) {
-          return yield* bail(
-            `dependencies changed but 'bun install --frozen-lockfile' failed - fix the error, then run 'bun install --frozen-lockfile' in ${home} and docks-kit sync`,
-            1,
+          return yield* installFailure(
+            home,
+            "'bun install --frozen-lockfile' failed - fix the error",
           );
         }
       }
@@ -287,7 +307,7 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       return yield* Console.log(
         changed ? "Kit updated. Run: docks-kit sync" : "Run: docks-kit sync",
       );
-    bun ??= yield* bunExecutable;
+    const bun = yield* bunExecutable(nativeBun ?? (yield* findExternalBun));
     yield* Console.log(
       changed
         ? "Kit updated - running sync with the new version..."
@@ -306,12 +326,16 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       manager === "bun"
         ? ["add", "-g", "--no-cache", "docks-kit@latest"]
         : ["install", "-g", "--prefer-online", "docks-kit@latest"];
-    const res = yield* runChild(manager, updateArgs, { stdio: "inherit" });
+    const nativeBun = manager === "bun" ? yield* findExternalBun : undefined;
+    const executable = nativeBun === undefined ? Effect.succeed(manager) : bunExecutable(nativeBun);
+    const res = yield* runChild(yield* executable, updateArgs, { stdio: "inherit" });
     if (res.error !== undefined || res.exitCode !== 0) {
       return yield* bail(`global package update failed (${manager} ${updateArgs.join(" ")})`, 1);
     }
 
-    const updated = yield* resolveGlobalPackageHome(manager, capturePackageRoot);
+    const updated = yield* resolveGlobalPackageHome(manager, (_command, args) =>
+      Effect.flatMap(executable, (command) => capturePackageRoot(command, args)),
+    );
     if (!updated.ok) {
       return yield* bail(
         `global package update completed, but the updated package root could not be resolved: ${updated.diagnostic}`,
@@ -338,7 +362,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       );
     const bin = packageBinEntry(updated.home);
     if (!bin.ok) return yield* bail(bin.diagnostic, 1);
-    const bun = yield* bunExecutable;
+    const bun = yield* bunExecutable(nativeBun ?? (yield* findExternalBun));
     yield* Console.log(
       result.alreadyCurrent
         ? "Syncing to deliver plugin and config updates..."

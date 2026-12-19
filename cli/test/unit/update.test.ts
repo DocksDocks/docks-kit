@@ -28,7 +28,15 @@ import {
   makeEngineServices,
   makePlatform,
 } from "../../src/engine-native/services";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
@@ -759,6 +767,31 @@ it("native update refuses a missing runtime only when it needs Bun", async () =>
   expect(errors.join("\n")).toMatch(/^(?=.*\bBun\b).*\bPATH\b/m);
   expect(calls.some((call) => call.args.includes("--name-only"))).toBe(true);
   expect(calls.filter((call) => call.command !== "git")).toEqual([]);
+});
+
+it("refuses a native global update when bun on PATH is a hard link to the CLI", async () => {
+  const suffix = hostOs().id === "windows" ? ".exe" : "";
+  const bin = `docks-kit${suffix}`;
+  const installed = bunGlobalPackage(bin, [bin]);
+  const cli = join(installed.home, bin);
+  chmodSync(cli, 0o755);
+  linkSync(cli, join(installed.home, `bun${suffix}`));
+  vi.stubEnv("PATH", installed.home);
+  vi.stubEnv("BUN_INSTALL", undefined);
+  vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+
+  const calls: Array<RecordedSpawn> = [];
+  const errors = captureFailure();
+  const execPath = process.execPath;
+  try {
+    process.execPath = cli;
+    await expect(runPackageUpdate(installed, calls, true)).rejects.toThrow("process.exit(1)");
+  } finally {
+    process.execPath = execPath;
+  }
+
+  expect(errors).toContainEqual(expect.stringMatching(/^(?=.*\bBun\b).*\bPATH\b/m));
+  expect(calls).toEqual([]);
 });
 
 describe("checkout dependency reinstall", () => {

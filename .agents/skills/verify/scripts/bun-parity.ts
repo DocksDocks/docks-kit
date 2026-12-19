@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -75,6 +76,10 @@ const CHECKOUTS = [
   ["current", "plugin-only", 0],
   ["changed", "missing-bun", 1],
   ["current", "missing-bun", 1],
+  ["changed", "missing-bun", 1, "symlink"],
+  ["current", "missing-bun", 1, "symlink"],
+  ["changed", "missing-bun", 1, "hardlink"],
+  ["current", "missing-bun", 1, "hardlink"],
 ] as const;
 
 const GIT = `#!/bin/sh
@@ -126,9 +131,9 @@ process.exit(${status});
 function checkCheckout(
   root: string,
   [name, command, prefix]: Candidate,
-  [head, mode, status]: (typeof CHECKOUTS)[number],
+  [head, mode, status, alias]: (typeof CHECKOUTS)[number],
 ): void {
-  const label = `${name}-${head}-${mode}-${status}`;
+  const label = `${name}-${head}-${mode}-${status}${alias ? `-${alias}` : ""}`;
   const dir = mkdtempSync(join(root, `${label}-`));
   const cwd = join(dir, "unrelated");
   const home = join(dir, "home");
@@ -200,6 +205,8 @@ function checkCheckout(
     expected.push(JSON.stringify(["after", cwd, entry, "sync"]));
   }
 
+  if (alias === "symlink") symlinkSync(command, join(bin, "bun"));
+  if (alias === "hardlink") linkSync(command, join(bin, "bun"));
   const args = [...prefix, "update"];
   if (mode === "--no-sync") args.push(mode);
   const { stdout, stderr } = run(command, args, status, {
@@ -208,6 +215,14 @@ function checkCheckout(
   });
   assert.equal(readFileSync(events, "utf8"), `${expected.join("\n")}\n`, label);
   if (mode === "missing-bun") assert.match(stderr.toString(), /Bun.*PATH|PATH.*Bun/, label);
+  if (mode === "missing-bun") {
+    assert.doesNotMatch(stdout.toString(), /unknown command/i, label);
+    assert.doesNotMatch(stderr.toString(), /unknown command/i, label);
+    if (head === "changed") {
+      assert.ok(stderr.includes("bun install --frozen-lockfile"), label);
+      assert.ok(stderr.includes(kit), label);
+    }
+  }
   if (mode === "stale-lock")
     assert.ok(stderr.includes("bun install --frozen-lockfile' failed"), label);
   if (mode === "--no-sync") assert.ok(stdout.includes("Run: docks-kit sync"), label);
