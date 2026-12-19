@@ -1881,6 +1881,25 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
     return loaded.handlers.get("before_agent_start")?.(PROMPT_EVENT, ctx);
   }
 
+  async function versionNotice(loaded: Loaded, first?: unknown): Promise<string> {
+    let notice = first;
+    for (let attempt = 0; attempt < 20 && notice === undefined; attempt++) {
+      notice = await loaded.handlers.get("before_agent_start")?.(PROMPT_EVENT, { cwd: "/w" });
+    }
+    if (notice && typeof notice === "object" && "message" in notice) {
+      const { message } = notice;
+      if (
+        message &&
+        typeof message === "object" &&
+        "content" in message &&
+        typeof message.content === "string"
+      ) {
+        return message.content;
+      }
+    }
+    throw new Error("No CLI version notice on the main session's prompts");
+  }
+
   function npmInstall(): string {
     return pluginCopy(join(sandbox(), "plugins", "node_modules", "docks-kit-omp"), PLUGIN_VERSION);
   }
@@ -1897,10 +1916,7 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
       cliOnPath(cliVersion);
       const loaded = await loadFrom(npmInstall());
 
-      const result = (await noticeAtStart(loaded)) as
-        | { message?: { content?: unknown } }
-        | undefined;
-      const content = String(result?.message?.content);
+      const content = await versionNotice(loaded, await noticeAtStart(loaded));
       expect(content).toContain(command);
       expect(content).not.toContain("docks-kit sync");
       expect(
@@ -1936,12 +1952,7 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
     expect(first).toBeUndefined();
 
     writeFileSync(answer, "");
-    let later: unknown;
-    for (let attempt = 0; attempt < 20 && later === undefined; attempt++) later = await prompt();
-    const content = String(
-      (later as { message?: { content?: unknown } } | undefined)?.message?.content,
-    );
-    expect(content).toContain(`bun add -g docks-kit@${PLUGIN_VERSION}`);
+    expect(await versionNotice(loaded)).toContain(`bun add -g docks-kit@${PLUGIN_VERSION}`);
   });
 
   it.each(["--version", "-rf", ".hidden"])(

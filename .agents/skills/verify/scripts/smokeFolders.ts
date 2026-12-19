@@ -203,7 +203,7 @@ export function pathState(
   const late: PathState = { kind: "unconfirmed", code: LATE_LOOKUP, late: true };
   if (Date.now() >= cutoff) return Promise.resolve(late);
   const { promise, resolve } = Promise.withResolvers<PathState>();
-  const timer = setTimeout(() => resolve(late), cutoff - Date.now());
+  const timer = setTimeout(() => resolve(late), Math.max(0, cutoff - Date.now()));
   void lstat(path).then(
     (stat) =>
       resolve(Date.now() <= cutoff ? { kind: "present", directory: stat.isDirectory() } : late),

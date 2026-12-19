@@ -1,0 +1,78 @@
+name: Set up Bun for CI
+description: Restore the verified Bun runtime and package cache, then install locked dependencies.
+outputs:
+  runtime-path:
+    description: Path to the Bun executable.
+    value: ${{ steps.pin.outputs.runtime-path }}
+  runtime-key:
+    description: Primary key for the verified runtime.
+    value: ${{ steps.runtime.outputs.cache-primary-key }}
+  runtime-hit:
+    description: Whether the runtime key matched exactly.
+    value: ${{ steps.runtime.outputs.cache-hit }}
+  packages-path:
+    description: Package cache for the root install.
+    value: ${{ steps.pin.outputs.cache-dir }}
+  packages-key:
+    description: Primary key for the current root lockfile.
+    value: ${{ steps.packages.outputs.cache-primary-key }}
+  packages-hit:
+    description: Whether the package key matched exactly.
+    value: ${{ steps.packages.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      env:
+        CACHE_DIR: ${{ runner.temp }}/bun-install-cache
+      run: |
+        if [[ ! -f bun.lock ]]; then
+          echo '::error::Missing bun.lock at the checkout root.'
+          exit 1
+        fi
+        version="$(jq -j .tools.bun.verified SoT/toolchain.json)"
+        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo '::error::SoT/toolchain.json must pin an exact verified Bun version.'
+          exit 1
+        fi
+        suffix=''
+        if [[ "$RUNNER_OS" == Windows ]]; then suffix='.exe'; fi
+        printf 'bun-version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+        printf 'runtime-path=~/.bun/bin/bun%s\n' "$suffix" >> "$GITHUB_OUTPUT"
+        printf 'cache-dir=%s\n' "$CACHE_DIR" >> "$GITHUB_OUTPUT"
+        printf 'BUN_INSTALL_CACHE_DIR=%s\n' "$CACHE_DIR" >> "$GITHUB_ENV"
+
+    - id: runtime
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pin.outputs.runtime-path }}
+        key: bun-runtime-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.bun-version }}
+
+    - id: setup
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version: ${{ steps.pin.outputs.bun-version }}
+        no-cache: true
+
+    - name: Verify installed Bun version
+      shell: bash
+      env:
+        EXPECTED_VERSION: ${{ steps.pin.outputs.bun-version }}
+        ACTUAL_VERSION: ${{ steps.setup.outputs.bun-version }}
+      run: |
+        if [[ "$ACTUAL_VERSION" != "$EXPECTED_VERSION" ]]; then
+          echo "::error::Expected Bun $EXPECTED_VERSION, setup reported '$ACTUAL_VERSION'."
+          exit 1
+        fi
+
+    - id: packages
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pin.outputs.cache-dir }}
+        key: bun-packages-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.bun-version }}-${{ hashFiles('bun.lock') }}
+        restore-keys: bun-packages-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.bun-version }}-
+
+    - name: Install dependencies
+      shell: bash
+      run: bun install --frozen-lockfile

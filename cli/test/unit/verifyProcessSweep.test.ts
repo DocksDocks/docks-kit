@@ -708,6 +708,32 @@ describe("process sweep of the omp qualification gate", () => {
     },
   );
 
+  it.skipIf(!POSIX)("runBounded handles a cutoff crossed during launch", async () => {
+    const deadline = 1_000;
+    try {
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      vi.spyOn(Date, "now")
+        .mockReturnValueOnce(deadline - 1)
+        .mockReturnValue(deadline + 2);
+      const result = await runBounded({
+        program: BUN_RUNTIME,
+        argv: ["-e", "process.exit(0)"],
+        env: holderEnv(),
+        deadline,
+        reserveMs: 0,
+        maxBytes: 1_000,
+        stop: "none",
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.pid).toBeGreaterThan(0);
+      expect(result.failure).toMatch(/^timed out/);
+      expect(timers.mock.calls.find(([, delay = 0]) => delay < 0)).toBeUndefined();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it.skipIf(!POSIX)("runBounded fails an output over its limit", async () => {
     const result = await runBounded({
       program: BUN_RUNTIME,
