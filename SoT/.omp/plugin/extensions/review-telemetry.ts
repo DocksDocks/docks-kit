@@ -37,13 +37,13 @@ export default function reviewTelemetry(pi: ExtensionAPI): void {
       return undefined;
     const dispatch = parseDispatch(event.prompt);
     if (dispatch === undefined) return undefined;
+    const startedAt = Date.now();
     let enabledSince: number | undefined;
     try {
       enabledSince = telemetryEnabledSince(homedir());
     } catch {
       enabledSince = undefined;
     }
-    const startedAt = Date.now();
     tracked =
       enabledSince !== undefined && enabledSince <= startedAt ? { dispatch, startedAt } : "skip";
     return undefined;

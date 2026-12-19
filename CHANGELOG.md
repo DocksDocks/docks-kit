@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-### Changed
+### Fixed
 
-- The minimum and tested Bun version is now 1.5.0. Both checkout launchers reject older versions, even when
-  dependencies are up to date. If the launcher reports an older Bun, run `bun upgrade` (#631).
+- On macOS, `docks-kit telemetry status` and `docks-kit plan stats` can now read `kit.db` after the last writer
+  closes it (#641).
 
 ## 2026-12-17 - docks-kit 0.42.2: omp 19.7.1
 
