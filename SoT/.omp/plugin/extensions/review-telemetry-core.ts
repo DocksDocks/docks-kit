@@ -1,8 +1,24 @@
-import { existsSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const TELEMETRY_SCHEMA = 2;
+const SQLITE_BUSY = 5;
+const SQLITE_CANTOPEN = 14;
+const DARWIN_O_EXLOCK = 0x20;
+const SNAPSHOT_TIMEOUT_MS = 1_000;
+const LOCK_POLL_MS = 5;
+const SIDECARS = ["-wal", "-shm", "-journal"];
 const DISPATCH_LINE =
   /^Dispatch: ([^\s/#]+\/[^\s/#]+\/[^\s/#]+)#([1-9]\d*) (plan|code) round ([1-9]\d*) ([a-z-]+); reason ([a-z-]+)$/;
 
@@ -29,19 +45,134 @@ export function parseDispatch(text: string): Dispatch | undefined {
     : undefined;
 }
 
+interface TelemetrySnapshot {
+  readonly db: DatabaseSync;
+  readonly version: number;
+  readonly close: () => void;
+}
+
+function beginRead(file: string): DatabaseSync {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    db.exec("BEGIN");
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function pinSnapshot(db: DatabaseSync, lock?: number): TelemetrySnapshot {
+  try {
+    const version = db.prepare("PRAGMA user_version").get()?.["user_version"];
+    return {
+      db,
+      version: typeof version === "number" ? version : 0,
+      close() {
+        try {
+          db.close();
+        } finally {
+          if (lock !== undefined) closeSync(lock);
+        }
+      },
+    };
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function waitForLock(deadline: number, error: unknown): void {
+  const remaining = Math.floor(deadline - performance.now());
+  if (remaining <= 0) throw error;
+  Bun.sleepSync(Math.min(LOCK_POLL_MS, remaining));
+  if (performance.now() >= deadline) throw error;
+}
+
+function isWalImage(file: string, fd: number): boolean {
+  const held = fstatSync(fd, { bigint: true });
+  const named = statSync(file, { bigint: true });
+  if (!held.isFile() || held.dev !== named.dev || held.ino !== named.ino) return false;
+  const header = Buffer.alloc(20);
+  return (
+    readSync(fd, header, 0, header.length, 0) === header.length &&
+    header.toString("latin1", 0, 16) === "SQLite format 3\0" &&
+    header[18] === 2 &&
+    header[19] === 2
+  );
+}
+
+function readClosedWal(
+  file: string,
+  deadline: number,
+  cause: unknown,
+): TelemetrySnapshot | undefined {
+  const path = realpathSync(file);
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | DARWIN_O_EXLOCK;
+  let fd: number;
+  try {
+    fd = openSync(path, flags);
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !("code" in error) ||
+      (error.code !== "EAGAIN" && error.code !== "EWOULDBLOCK")
+    )
+      throw error;
+    waitForLock(deadline, error);
+    return undefined;
+  }
+
+  let locked: TelemetrySnapshot | undefined;
+  try {
+    if (
+      SIDECARS.every((suffix) => lstatSync(path + suffix, { throwIfNoEntry: false }) === undefined)
+    ) {
+      if (!isWalImage(file, fd)) throw cause;
+      locked = pinSnapshot(beginRead(`file:/dev/fd/${fd}?immutable=1`), fd);
+    }
+  } finally {
+    if (locked === undefined) closeSync(fd);
+  }
+  return locked ?? pinSnapshot(beginRead(file));
+}
+
+export function openTelemetrySnapshot(file: string): TelemetrySnapshot {
+  if (process.platform !== "darwin" || process.versions["bun"] === undefined)
+    return pinSnapshot(beginRead(file));
+
+  const deadline = performance.now() + SNAPSHOT_TIMEOUT_MS;
+  for (;;) {
+    try {
+      const db = beginRead(file);
+      try {
+        return pinSnapshot(db);
+      } catch (error) {
+        if (!(error instanceof Error) || !("errcode" in error) || error.errcode !== SQLITE_CANTOPEN)
+          throw error;
+        const snapshot = readClosedWal(file, deadline, error);
+        if (snapshot !== undefined) return snapshot;
+      }
+    } catch (error) {
+      if (!(error instanceof Error) || !("errcode" in error) || error.errcode !== SQLITE_BUSY)
+        throw error;
+      waitForLock(deadline, error);
+    }
+  }
+}
+
 export function telemetryEnabledSince(home: string): number | undefined {
   const file = join(home, ".docks-kit", "kit.db");
   if (!existsSync(file)) return undefined;
-  const db = new DatabaseSync(file, { readOnly: true });
+  const { db, version, close } = openTelemetrySnapshot(file);
   try {
-    const version = db.prepare("PRAGMA user_version").get()?.["user_version"];
-    if (typeof version !== "number" || version < TELEMETRY_SCHEMA) return undefined;
+    if (version < TELEMETRY_SCHEMA) return undefined;
     const since = db.prepare("SELECT enabled_since FROM telemetry_setting WHERE id = 1").get()?.[
       "enabled_since"
     ];
     return typeof since === "number" ? since : undefined;
   } finally {
-    db.close();
+    close();
   }
 }
 

@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { Effect, Exit, FileSystem, Schema } from "effect";
 
+import { openTelemetrySnapshot } from "../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
 import { KIT_VERSION } from "../kitVersion";
 import { errorMessage } from "./errorText";
 import { p } from "./exec";
@@ -198,14 +199,13 @@ export const probeKitDb = Effect.fnUntraced(function* <A>(
   const file = kitDbFile(home);
   if (!(yield* pathExists(file))) return undefined;
   return yield* Effect.acquireUseRelease(
-    sqlite(() => new DatabaseSync(file, { readOnly: true })),
-    (db) =>
+    sqlite(() => openTelemetrySnapshot(file)),
+    ({ db, version }) =>
       Effect.gen(function* () {
-        const version = yield* userVersion(db);
         if (version > KIT_DB_SCHEMA_VERSION) return yield* tooNew(version);
         return version < minimumVersion ? undefined : yield* sqlite(() => read(db));
       }),
-    (db) => sqlite(() => db.close()).pipe(Effect.ignore),
+    (snapshot) => sqlite(() => snapshot.close()).pipe(Effect.ignore),
   );
 });
 

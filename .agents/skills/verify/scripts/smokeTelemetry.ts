@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+
+import { openTelemetrySnapshot } from "../../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
 
 export const TELEMETRY_AGENT = "code-reviewer";
 
@@ -27,11 +28,11 @@ export interface TelemetryExpectation {
 export function telemetryRows(home: string): ReadonlyArray<TelemetryRow> {
   const file = join(home, ".docks-kit", "kit.db");
   if (!existsSync(file)) return [];
-  const db = new DatabaseSync(file, { readOnly: true });
+  const snapshot = openTelemetrySnapshot(file);
   try {
-    return db.prepare("SELECT * FROM review_dispatch ORDER BY started_at").all();
+    return snapshot.db.prepare("SELECT * FROM review_dispatch ORDER BY started_at").all();
   } finally {
-    db.close();
+    snapshot.close();
   }
 }
 

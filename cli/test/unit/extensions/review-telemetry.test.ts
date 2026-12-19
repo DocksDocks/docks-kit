@@ -1,7 +1,19 @@
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -12,7 +24,7 @@ import {
   runUsage,
   telemetryEnabledSince,
 } from "../../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
-import { kitDbFile } from "../../../src/engine-native/kitDb";
+import { kitDbFile, MIGRATIONS } from "../../../src/engine-native/kitDb";
 import {
   CODE_LENSES,
   PLAN_LENSES,
@@ -28,7 +40,7 @@ import {
   tempDir,
   withEnv,
 } from "../../lib/extensions/harness";
-import { childEnv } from "../../lib/goldenResources";
+import { childEnv, isolatedHomeEnv, REPO_DIR } from "../../lib/goldenResources";
 import { createV1Store, storeSchema } from "../../lib/kitStore";
 import { shellQuote } from "../../lib/plan/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
@@ -180,6 +192,112 @@ function cli(home: string, ...args: ReadonlyArray<string>): void {
 }
 
 describe("telemetryEnabledSince", () => {
+  it(
+    "reads closed and live consent in the plugin and the verifier",
+    async () => {
+      const home = tempDir("review-telemetry-wal-");
+      const file = kitDbFile(home);
+      const insert = (db: DatabaseSync, key: string, start: number) =>
+        db
+          .prepare(`INSERT INTO review_dispatch (
+          dispatch_key, recorded_at, repository, plan, phase, round, lens, reason, agent,
+          models, started_at, ended_at, duration_ms, kit_version
+        ) VALUES (?, ?, ?, 7, 'code', 3, 'correctness', 'new-head', 'code-reviewer',
+          '[]', ?, ?, 1, '1.0.0')`)
+          .run(key, start + 1, DISPATCH.repository, start, start + 1);
+      mkdirSync(path.dirname(file), { mode: 0o700 });
+      const seed = new DatabaseSync(file);
+      try {
+        chmodSync(file, 0o600);
+        seed.exec("PRAGMA journal_mode = WAL");
+        for (const sql of MIGRATIONS.slice(0, 2)) seed.exec(sql);
+        seed.exec("PRAGMA user_version = 2; INSERT INTO telemetry_setting VALUES (1, 100, 100)");
+        insert(seed, "z", 200);
+        insert(seed, "a", 400);
+        expect(seed.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()).toEqual({
+          busy: 0,
+          log: 0,
+          checkpointed: 0,
+        });
+      } finally {
+        seed.close();
+      }
+      expect(existsSync(`${file}-wal`)).toBe(false);
+      expect(existsSync(`${file}-shm`)).toBe(false);
+      const bytes = readFileSync(file);
+
+      const core = path.join(EXTENSIONS_DIR, "review-telemetry-core.ts");
+      const verifier = path.join(REPO_DIR, ".agents/skills/verify/scripts/smokeTelemetry.ts");
+      const source = `
+        import { writeSync } from "node:fs";
+        import { telemetryEnabledSince } from ${JSON.stringify(pathToFileURL(core).href)};
+        import { telemetryRows } from ${JSON.stringify(pathToFileURL(verifier).href)};
+        const home = process.env.HOME;
+        let since;
+        const start = performance.now();
+        writeSync(1, "ready\\n");
+        try {
+          since = telemetryEnabledSince(home);
+        } catch (error) {
+          if (performance.now() - start < 900) throw error;
+          writeSync(1, error.code + ":" + error.errcode + "\\n");
+          process.exit(1);
+        }
+        console.log(JSON.stringify({ since, keys: telemetryRows(home).map(row => row.dispatch_key) }));
+      `;
+      const read = async (lock?: "brief" | "held") => {
+        let fd = lock && openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | 0x20);
+        let timer: NodeJS.Timeout | undefined;
+        const release = () => {
+          if (fd !== undefined) closeSync(fd);
+          fd = undefined;
+        };
+        try {
+          const child = spawn(BUN_RUNTIME, ["-e", source], {
+            env: isolatedHomeEnv(home),
+            timeout: 5_000,
+            killSignal: "SIGKILL",
+          });
+          let stdout = "";
+          let stderr = "";
+          child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+            stdout += chunk;
+            if (lock === "brief" && stdout === "ready\n") timer = setTimeout(release, 60);
+          });
+          child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+            stderr += chunk;
+          });
+          expect(await once(child, "close"), stderr).toEqual([lock === "held" ? 1 : 0, null]);
+          if (lock === "brief") expect(fd).toBeUndefined();
+          return stdout;
+        } finally {
+          clearTimeout(timer);
+          release();
+        }
+      };
+      const on = 'ready\n{"since":100,"keys":["z","a"]}\n';
+      expect(await read()).toBe(on);
+      if (process.platform === "darwin") {
+        expect(await read("brief")).toBe(on);
+        expect(await read("held")).toBe("ready\nERR_SQLITE_ERROR:5\n");
+      }
+      expect(readFileSync(file).equals(bytes)).toBe(true);
+
+      const writer = new DatabaseSync(file);
+      try {
+        writer.exec("PRAGMA wal_autocheckpoint = 0");
+        insert(writer, "m", 300);
+        writer.exec("UPDATE telemetry_setting SET enabled_since = NULL, changed_at = 500");
+        expect(statSync(`${file}-wal`).size).toBeGreaterThan(0);
+        expect(await read()).toBe('ready\n{"keys":["z","m","a"]}\n');
+        expect(readFileSync(file).equals(bytes)).toBe(true);
+      } finally {
+        writer.close();
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it("reads a missing kit.db, a v1 kit.db, and an off setting as off, without a write", () => {
     const home = tempDir("review-telemetry-probe-");
     expect(telemetryEnabledSince(home)).toBeUndefined();
