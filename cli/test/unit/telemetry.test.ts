@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { openTelemetrySnapshot } from "../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
 import { kitDbFile, MIGRATIONS } from "../../src/engine-native/kitDb";
 import { KIT_VERSION } from "../../src/kitVersion";
 import config from "../../scripts/pluginContent/config.json" with { type: "json" };
@@ -199,6 +200,39 @@ describe("docks-kit telemetry", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it("keeps consent and schema in the same snapshot across a WAL opt-out", () => {
+    const file = join(newHome(), "kit.db");
+    const consent = "SELECT enabled_since FROM telemetry_setting WHERE id = 1";
+    const writer = new DatabaseSync(file);
+    try {
+      writer.exec("PRAGMA journal_mode = WAL");
+      for (const sql of MIGRATIONS.slice(0, 2)) writer.exec(sql);
+      writer.exec("PRAGMA user_version = 2; INSERT INTO telemetry_setting VALUES (1, 100, 100)");
+
+      const pinned = openTelemetrySnapshot(file);
+      try {
+        writer.exec(`BEGIN;
+          UPDATE telemetry_setting SET enabled_since = NULL, changed_at = 101;
+          PRAGMA user_version = 3;
+          COMMIT;`);
+        expect(pinned.version).toBe(2);
+        expect(pinned.db.prepare(consent).get()).toEqual({ enabled_since: 100 });
+      } finally {
+        pinned.close();
+      }
+
+      const fresh = openTelemetrySnapshot(file);
+      try {
+        expect(fresh.version).toBe(3);
+        expect(fresh.db.prepare(consent).get()).toEqual({ enabled_since: null });
+      } finally {
+        fresh.close();
+      }
+    } finally {
+      writer.close();
+    }
+  });
 
   it(
     "stores a dispatch that starts while telemetry is on, and nothing while it is off",

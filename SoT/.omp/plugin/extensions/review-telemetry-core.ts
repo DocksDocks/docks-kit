@@ -154,7 +154,12 @@ export function openTelemetrySnapshot(file: string): TelemetrySnapshot {
         if (snapshot !== undefined) return snapshot;
       }
     } catch (error) {
-      if (!(error instanceof Error) || !("errcode" in error) || error.errcode !== SQLITE_BUSY)
+      if (
+        !(error instanceof Error) ||
+        !("errcode" in error) ||
+        typeof error.errcode !== "number" ||
+        (error.errcode & 0xff) !== SQLITE_BUSY
+      )
         throw error;
       waitForLock(deadline, error);
     }

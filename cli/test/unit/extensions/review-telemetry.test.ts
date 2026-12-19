@@ -234,12 +234,13 @@ describe("telemetryEnabledSince", () => {
         import { telemetryRows } from ${JSON.stringify(pathToFileURL(verifier).href)};
         const home = process.env.HOME;
         let since;
-        const start = performance.now();
         writeSync(1, "ready\\n");
+        const start = performance.now();
         try {
           since = telemetryEnabledSince(home);
         } catch (error) {
-          if (performance.now() - start < 900) throw error;
+          const elapsed = performance.now() - start;
+          if (elapsed < 900 || elapsed > 2_000) throw error;
           writeSync(1, error.code + ":" + error.errcode + "\\n");
           process.exit(1);
         }
@@ -443,6 +444,36 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
       await vi.waitFor(() => expect(recorded(shim.done(), "session-8")).toBe(true), WAIT);
       expect(recorded(shim.started(), "session-7")).toBe(false);
       expect(rows(home).map((row) => row["dispatch_key"])).toStrictEqual(["session-8"]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "hands off nothing for a run when telemetry is turned on during its consent probe",
+    async () => {
+      const home = tempDir("review-telemetry-opt-in-");
+      cli(home, "on");
+      const enabledSince = telemetryEnabledSince(home);
+      if (enabledSince === undefined) throw new Error("telemetry did not turn on");
+      const shim = recorder(home);
+      const probe = vi.spyOn(DatabaseSync.prototype, "prepare");
+      const now = vi.spyOn(Date, "now").mockReturnValue(enabledSince - 1);
+      try {
+        probe.mockImplementationOnce(function (this: DatabaseSync, sql: string) {
+          probe.mockRestore();
+          now.mockReturnValue(enabledSince);
+          return this.prepare(sql);
+        });
+        await reviewerRun(shim, "session-7");
+        await reviewerRun(shim, "session-8");
+      } finally {
+        probe.mockRestore();
+        now.mockRestore();
+      }
+
+      await vi.waitFor(() => expect(recorded(shim.done(), "session-8")).toBe(true), WAIT);
+      expect(recorded(shim.started(), "session-7")).toBe(false);
+      expect(rows(home)).toMatchObject([{ dispatch_key: "session-8", started_at: enabledSince }]);
     },
     SPAWN_TIMEOUT_MS,
   );
