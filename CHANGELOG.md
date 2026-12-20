@@ -4,6 +4,7 @@
 
 ### Changed
 
+- New projects and explicit upgrades now check the versions of the JavaScript tools they use (#653).
 - Full CI now runs Linux tests in five parallel groups. Maintainers can warm the Bun and package caches
   from `main` with the manual `warm-ci.yml` workflow. Pull requests only read those caches (#632).
 - The minimum and tested Bun version is now 1.5.0. Both checkout launchers reject older versions, even when

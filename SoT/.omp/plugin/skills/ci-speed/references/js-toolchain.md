@@ -4,11 +4,25 @@ Use this file to make the continuous integration (CI) install, format, lint, and
 
 ## Contents
 
+- [Version checks](#version-checks)
 - [Install](#install)
 - [Format](#format)
 - [Lint](#lint)
 - [Type check](#type-check)
 - [Job sketches](#job-sketches)
+
+## Version checks
+
+For new projects and explicit upgrades, check only the tools in scope. Report older existing pins without changing them unless the user approves the upgrade.
+
+| Requirement | Check in the project environment |
+|---|---|
+| Node.js with long-term support (LTS) 26.15.1 or later | Run `node -p "[process.versions.node, process.release.lts]"`. Require a version and a nonempty LTS name. |
+| TypeScript 7.1.2 or later | Run `./node_modules/.bin/tsc --version` after the frozen install. Use the project's local compiler command if it differs. |
+| Bun 1.5.0 or later | Run `bun --version`. |
+| Effect | Follow the [Effect installation checks](skill://effect-ts/references/lint-setup.md#install). |
+
+Reject prereleases. Compare the major, minor and patch numbers in order, not as text. Pin the selected versions exactly in the project and use the same pins in CI. Fail the check if a version differs from its pin, falls below the minimum or cannot be verified. Check the installed packages and running tools, not only the manifests.
 
 ## Install
 
@@ -57,7 +71,7 @@ Oxlint implements many rules from ESLint core, typescript-eslint, React, Jest, V
 
 ## Type check
 
-TypeScript 7 `tsc` is the native compiler and the default checker. Install the `typescript` package at major 7. Do not add `@typescript/native-preview` or `tsgo`: the `tsc` of TypeScript 7 supersedes them.
+Use the compiler selected by the project. Apply the [version checks](#version-checks) to new projects and explicit upgrades. TypeScript 7 `tsc` is the native compiler and the default checker. Do not add `@typescript/native-preview` or `tsgo`: the `tsc` of TypeScript 7 supersedes them.
 
 - `--checkers <n>` sets the checker worker count. In TypeScript 7.0, the default is 4 ([announcement](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/)). `--builders <n>` applies to `tsc -b` and multiplies with `--checkers`. Give `--checkers` one fixed value in every environment, because different values can rarely change results. Other tools detect the cores, such as Vitest `maxWorkers` and Bun.
 - For a warm start, set `incremental`. Cache the `.tsbuildinfo` files, keyed on the lockfile and the tsconfig files, with a restore key. Before you rely on that cache, compare a warm run and a clean run on the same commit.
@@ -137,7 +151,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0; pnpm from packageManager; runs a frozen install
-        with: { runtime: "node@<major>", cache: true, save-cache: true } # a gate run writes only its pull request scope
+        with: { runtime: "node@<exact-version>", cache: true, save-cache: true } # a gate run writes only its pull request scope
       - run: pnpm exec prettier . --check     # the project formatter, first after the install
       - run: pnpm exec oxlint --type-aware --deny-warnings
       - run: pnpm exec tsc --noEmit

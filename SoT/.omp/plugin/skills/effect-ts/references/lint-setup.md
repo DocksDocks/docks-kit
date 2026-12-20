@@ -27,6 +27,8 @@ Both packages use the plugin name `@effect/language-service` in `tsconfig.json`.
 
 ## Install
 
+For new projects and explicit upgrades, apply the [version checks](skill://ci-speed/references/js-toolchain.md#version-checks). Select the latest compatible stable releases from the registry: `effect` 4.2.1 or later and, for TypeScript 7, `@effect/tsgo` 0.79.0 or later. Verify the exact compiler against the published support table before installation. If no supported combination meets the minimums, stop and report the conflict. Keep the Effect diagnostic gate.
+
 Each `@effect/tsgo` version supports the `typescript` versions in the "Supported Package Versions" table of its own README. The README on the GitHub default branch can name a tsgo version that is not on npm yet. Pin both packages exactly. `@effect/tsgo` has its own version numbers. Pin each Effect library package (`@effect/vitest`, `@effect/platform-*`, and others) to the exact `effect` version.
 
 ```sh

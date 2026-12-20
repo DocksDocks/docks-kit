@@ -55,7 +55,7 @@ docks-kit agent-docs verify-skill write-gate <path>...
 3. On `verify skill: present` with no `verify unverified:` line, the skill is verified. Go to step 10 to add a flow; otherwise stop.
 4. Steps 4 to 9 run only on `verify skill: missing`. Find each runnable surface. Read the root `AGENTS.md`, the build files (for example `package.json` scripts, `Makefile`, `pyproject.toml`, `Cargo.toml`, `compose.yaml`), and the entry points. Match each surface to a row of [Surface recipes](#surface-recipes).
 5. If the repository has no runnable surface, write nothing, report "no runnable surface", and stop.
-6. Fill the [Template](#template) for each surface. Use only commands that the repository defines or that the recipes name. Ask the user for a missing start command, port, or test account. No run has shown a result yet, so write each expected result as `not observed: expect <result>`: each Prerequisites row, `Ready when:`, each Drive and inspect row, and `Clean when:`.
+6. Fill the [Template](#template) for each surface. Use only commands that the repository defines or that the recipes name. For new projects and explicit upgrades, apply the [JavaScript version checks](skill://ci-speed/references/js-toolchain.md#version-checks). Record each applicable version check and its expected result under Prerequisites. Ask the user for a missing start command, port, or test account. No run has shown a result yet, so write each expected result as `not observed: expect <result>`: each Prerequisites row, `Ready when:`, each Drive and inspect row, and `Clean when:`.
 7. Print the draft `SKILL.md`, with its `not observed: expect` marks. Ask for approval. The approval covers the write and one run of each command, the prerequisite checks included.
 8. After approval, run the write gate with `.agents/skills/verify/SKILL.md`, and run this entry gate right before the write. The entry gate checks that a new skill overwrites no entry, a dangling symlink included. Write only when both gates print nothing and exit 0. A gate that prints a line, for example a `target occupied` line, or exits with a status other than 0 blocks the write: report the line or the status, write nothing, and stop:
 
@@ -181,7 +181,7 @@ notes-api is an HTTP service. Client programs create and read notes through its 
 
 | Need | Check command | Expected result |
 |---|---|---|
-| Node 22 or later | `node --version` | `v22.` or a later major |
+| Node.js LTS 26.15.1 or later | `node -p "[process.versions.node, process.release.lts]"` | `26.15.1` and `Lithium` for this example |
 | Dependencies | `npm ci` | exit 0 |
 
 ## Start

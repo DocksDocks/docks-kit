@@ -14,6 +14,8 @@ Ecosystem-specific layer to the parent SKILL.md (`../SKILL.md`). Parent covers s
 
 ## Audit & Upgrade Commands
 
+For explicit upgrades, apply the [version checks](skill://ci-speed/references/js-toolchain.md#version-checks) to the tools in scope. Before a batch update, check the selected packages for compatibility. For Effect, [verify the library and compiler versions](skill://effect-ts/references/lint-setup.md#install) together. Use the exact versions you verified instead of `latest` in the commands below.
+
 ```bash
 # Bun
 bun audit                                   # See findings
