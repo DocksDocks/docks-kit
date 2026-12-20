@@ -51,7 +51,7 @@ docks-kit agent-docs verify-skill write-gate <path>...
 ```
 
 1. On an `ERROR` line, report it, write nothing, and stop.
-2. For new projects and explicit upgrades, apply the [JavaScript version checks](skill://ci-speed/references/js-toolchain.md#version-checks). Record each applicable version check and its expected result under Prerequisites. Otherwise, leave the version requirements unchanged.
+2. For new projects and explicit upgrades, apply the [JavaScript version checks](skill://ci-speed/references/js-toolchain.md#version-checks). Record each applicable version check and its expected result under Prerequisites. For an existing project without an upgrade request, report older pins. Do not change or re-verify working requirements solely because of their age.
 
    On `verify skill: missing`, go to step 4. Include any applicable checks in the draft at step 6.
 

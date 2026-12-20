@@ -23,13 +23,15 @@ The Effect language service reports Effect mistakes as diagnostics. This file co
 | 7 | `@effect/tsgo` | `effect-tsgo` | `./node_modules/@effect/tsgo/schema.json` |
 | 5 or 6 | `@effect/language-service` | `effect-language-service` | `./node_modules/@effect/language-service/schema.json` |
 
-Both packages use the plugin name `@effect/language-service` in `tsconfig.json`. On TypeScript 5 or 6, the plugin loads only in the editor. The gate needs no patch: run `tsc --noEmit` and `effect-language-service diagnostics --project tsconfig.json --strict`. `effect-language-service patch` rewrites files in `node_modules/typescript/lib`, so the shared-store risk under [Scripts and CI](#scripts-and-ci) applies. After a patch, delete the `.tsbuildinfo` files. The rest of this file is for TypeScript 7.
+Both packages use the plugin name `@effect/language-service` in `tsconfig.json`. On TypeScript 5 or 6, the plugin loads only in the editor. The gate needs no patch: run `tsc --noEmit` and `effect-language-service diagnostics --project tsconfig.json --strict`. `effect-language-service patch` rewrites files in `node_modules/typescript/lib`, so the shared-store risk under [Scripts and CI](#scripts-and-ci) applies. After a patch, delete the `.tsbuildinfo` files.
 
 ## Install
 
-For new projects and explicit upgrades, apply the [version checks](skill://ci-speed/references/js-toolchain.md#version-checks). Select the latest compatible stable releases from the registry: `effect` 4.2.1 or later and, for TypeScript 7, `@effect/tsgo` 0.79.0 or later. Verify the exact compiler against the published support table before installation. If no supported combination meets the minimums, stop and report the conflict. Keep the Effect diagnostic gate.
+For new projects and explicit upgrades, apply the [version checks](skill://ci-speed/references/js-toolchain.md#version-checks) to the tools in scope. Select the latest compatible stable releases from the registry. When selecting Effect, require `effect` 4.2.1 or later. Pin each Effect library package (`@effect/vitest`, `@effect/platform-*`, and others) to the exact `effect` version. If no supported combination meets the minimums, stop and report the conflict. Keep the Effect diagnostic gate.
 
-Each `@effect/tsgo` version supports the `typescript` versions in the "Supported Package Versions" table of its own README. The README on the GitHub default branch can name a tsgo version that is not on npm yet. Pin both packages exactly. `@effect/tsgo` has its own version numbers. Pin each Effect library package (`@effect/vitest`, `@effect/platform-*`, and others) to the exact `effect` version.
+For an Effect-only upgrade on TypeScript 5 or 6, verify compatibility with the existing compiler. Keep the checks above. The rest of this file is for TypeScript 7.
+
+For new projects and explicit checker upgrades, select the latest compatible stable `@effect/tsgo` 0.79.0 or later. Verify the exact compiler against the published support table before installation. Each `@effect/tsgo` version supports the `typescript` versions in the "Supported Package Versions" table of its own README. The README on the GitHub default branch can name a tsgo version that is not on npm yet. Pin both packages exactly. `@effect/tsgo` has its own version numbers.
 
 ```sh
 npm view @effect/tsgo version   # the tsgo version on the npm latest tag
