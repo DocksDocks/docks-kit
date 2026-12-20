@@ -51,11 +51,17 @@ docks-kit agent-docs verify-skill write-gate <path>...
 ```
 
 1. On an `ERROR` line, report it, write nothing, and stop.
-2. On `verify skill: present` with a `verify unverified:` line, the skill is not verified yet. Print the unverified rows, and ask for approval to mark every result again and run every command again. After approval, run the write gate with `.agents/skills/verify/SKILL.md`. Before any command runs, write `not observed: expect <result>` on each result that holds no mark: each Prerequisites row, `Ready when:`, each flow, and `Clean when:`. An older mark with no `expect <result>` part lost its expected result: take that result from the git history of the skill or ask the user, and write `not observed: expect <result>; got <the old failure line>`. When neither supplies the expected result, leave the mark as it is, so the skill stays unverified, and report the row. Then run step 9 in full: the prerequisite checks, Start, every flow in order, and Stop. Do not run only the marked rows, because a flow can depend on an earlier flow.
+2. For new projects and explicit upgrades, apply the [JavaScript version checks](skill://ci-speed/references/js-toolchain.md#version-checks). Record each applicable version check and its expected result under Prerequisites. For an existing project without an upgrade request, report older pins. Do not change or re-verify working requirements solely because of their age.
+
+   On `verify skill: missing`, go to step 4. Include any applicable checks in the draft at step 6.
+
+   On `verify skill: present`, compare only the checks in scope with the selected pins. Show any missing or outdated rows and their proposed replacements. If no rows need changes and no `verify unverified:` line appears, go to step 3.
+
+   If any row needs a change or a `verify unverified:` line appears, print the unverified rows. Ask for approval to apply the proposed changes, mark every result again and run every command again. After approval, run the write gate with `.agents/skills/verify/SKILL.md`. Apply only the approved changes. Before any command runs, write `not observed: expect <result>` on each result that holds no mark: each Prerequisites row, `Ready when:`, each flow, and `Clean when:`. An older mark with no `expect <result>` part lost its expected result: take that result from the git history of the skill or ask the user, and write `not observed: expect <result>; got <the old failure line>`. When neither supplies the expected result, leave the mark as it is, so the skill stays unverified, and report the row. Then run step 9 in full: the prerequisite checks, Start, every flow in order, and Stop. Do not run only the marked rows, because a flow can depend on an earlier flow.
 3. On `verify skill: present` with no `verify unverified:` line, the skill is verified. Go to step 10 to add a flow; otherwise stop.
-4. Steps 4 to 9 run only on `verify skill: missing`. Find each runnable surface. Read the root `AGENTS.md`, the build files (for example `package.json` scripts, `Makefile`, `pyproject.toml`, `Cargo.toml`, `compose.yaml`), and the entry points. Match each surface to a row of [Surface recipes](#surface-recipes).
+4. Steps 4 to 8 run only on `verify skill: missing`. Find each runnable surface. Read the root `AGENTS.md`, the build files (for example `package.json` scripts, `Makefile`, `pyproject.toml`, `Cargo.toml`, `compose.yaml`), and the entry points. Match each surface to a row of [Surface recipes](#surface-recipes).
 5. If the repository has no runnable surface, write nothing, report "no runnable surface", and stop.
-6. Fill the [Template](#template) for each surface. Use only commands that the repository defines or that the recipes name. Ask the user for a missing start command, port, or test account. No run has shown a result yet, so write each expected result as `not observed: expect <result>`: each Prerequisites row, `Ready when:`, each Drive and inspect row, and `Clean when:`.
+6. Fill the [Template](#template) for each surface. Follow the [Rules for each command](#rules-for-each-command), including the version probes from step 2. Ask the user for a missing start command, port, or test account. No run has shown a result yet, so write each expected result as `not observed: expect <result>`: each Prerequisites row, `Ready when:`, each Drive and inspect row, and `Clean when:`.
 7. Print the draft `SKILL.md`, with its `not observed: expect` marks. Ask for approval. The approval covers the write and one run of each command, the prerequisite checks included.
 8. After approval, run the write gate with `.agents/skills/verify/SKILL.md`, and run this entry gate right before the write. The entry gate checks that a new skill overwrites no entry, a dangling symlink included. Write only when both gates print nothing and exit 0. A gate that prints a line, for example a `target occupied` line, or exits with a status other than 0 blocks the write: report the line or the status, write nothing, and stop:
 
@@ -85,7 +91,7 @@ docks-kit agent-docs verify-skill write-gate <path>...
 - Name each secret by its environment variable. Do not write a secret value into the skill, and do not print it.
 - Stop every process that a command starts. Remove temporary files and free the ports.
 - Put the log, the PID file, and other temporary files in a private folder that `mktemp -d` makes. Do not use a fixed path such as `/tmp/<project>.log`: on a shared host, another user can create that path first as a symlink to a file that you can write.
-- Use only commands that the project root `AGENTS.md` or its build files already define, or the tools in [Surface recipes](#surface-recipes).
+- Use only commands that the project root `AGENTS.md` or its build files already define, or the tools in [Surface recipes](#surface-recipes). For new projects and explicit upgrades, Prerequisites can also use the read-only version probes from step 2.
 
 ## Template
 
@@ -181,7 +187,7 @@ notes-api is an HTTP service. Client programs create and read notes through its 
 
 | Need | Check command | Expected result |
 |---|---|---|
-| Node 22 or later | `node --version` | `v22.` or a later major |
+| Node.js LTS 26.15.1 or later | `node -p "[process.versions.node, process.release.lts]"` | `26.15.1` and `Lithium` for this example |
 | Dependencies | `npm ci` | exit 0 |
 
 ## Start

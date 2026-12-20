@@ -14,6 +14,12 @@ Ecosystem-specific layer to the parent SKILL.md (`../SKILL.md`). Parent covers s
 
 ## Audit & Upgrade Commands
 
+For explicit upgrades, apply the [version checks](skill://ci-speed/references/js-toolchain.md#version-checks) to the tools in scope. Before a batch update, check the selected packages for compatibility. For Effect, [verify the library and compiler versions](skill://effect-ts/references/lint-setup.md#install) together.
+
+Before you edit any manifest, catalog or lockfile, identify every project that uses each shared pin. If any affected project is outside the approved scope, stop and report it. If you cannot determine the scope, stop.
+
+For each direct dependency that requires a pin, write the verified exact version where the project defines it. Keep its dependency group and any package alias. Run the project's package manager to update the lockfile. Check the declared and installed versions against the pins. Use the general update commands below only for other packages.
+
 ```bash
 # Bun
 bun audit                                   # See findings

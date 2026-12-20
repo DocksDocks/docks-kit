@@ -23,16 +23,25 @@ The Effect language service reports Effect mistakes as diagnostics. This file co
 | 7 | `@effect/tsgo` | `effect-tsgo` | `./node_modules/@effect/tsgo/schema.json` |
 | 5 or 6 | `@effect/language-service` | `effect-language-service` | `./node_modules/@effect/language-service/schema.json` |
 
-Both packages use the plugin name `@effect/language-service` in `tsconfig.json`. On TypeScript 5 or 6, the plugin loads only in the editor. The gate needs no patch: run `tsc --noEmit` and `effect-language-service diagnostics --project tsconfig.json --strict`. `effect-language-service patch` rewrites files in `node_modules/typescript/lib`, so the shared-store risk under [Scripts and CI](#scripts-and-ci) applies. After a patch, delete the `.tsbuildinfo` files. The rest of this file is for TypeScript 7.
+Both packages use the plugin name `@effect/language-service` in `tsconfig.json`. On TypeScript 5 or 6, the plugin loads only in the editor. The gate needs no patch: run `tsc --noEmit` and `effect-language-service diagnostics --project tsconfig.json --strict`. `effect-language-service patch` rewrites files in `node_modules/typescript/lib`, so the shared-store risk under [Scripts and CI](#scripts-and-ci) applies. After a patch, delete the `.tsbuildinfo` files.
 
 ## Install
 
-Each `@effect/tsgo` version supports the `typescript` versions in the "Supported Package Versions" table of its own README. The README on the GitHub default branch can name a tsgo version that is not on npm yet. Pin both packages exactly. `@effect/tsgo` has its own version numbers. Pin each Effect library package (`@effect/vitest`, `@effect/platform-*`, and others) to the exact `effect` version.
+For new projects and explicit upgrades, apply the [version checks](skill://ci-speed/references/js-toolchain.md#version-checks) to the tools in scope. Before any write, check the scope of shared pins as the [upgrade instructions](skill://dep-vuln-workflow/references/npm-pnpm-playbook.md#audit--upgrade-commands) require. Select the latest compatible stable releases from the registry. When selecting Effect, require `effect` 4.2.1 or later. Pin each Effect library package (`@effect/vitest`, `@effect/platform-*`, and others) to the exact `effect` version. If no supported combination meets the minimums, stop and report the conflict. Keep the Effect diagnostic gate.
+
+For an Effect-only upgrade on TypeScript 5 or 6, verify compatibility with the existing compiler. Keep the checks above. The rest of this file is for TypeScript 7.
+
+For new projects and explicit checker upgrades, select the latest compatible stable `@effect/tsgo` 0.79.0 or later. Verify the exact compiler against the published support table before installation. Each `@effect/tsgo` version supports the `typescript` versions in the "Supported Package Versions" table of its own README. The README on the GitHub default branch can name a tsgo version that is not on npm yet. Pin both packages exactly. `@effect/tsgo` has its own version numbers.
 
 ```sh
 npm view @effect/tsgo version   # the tsgo version on the npm latest tag
 # The support table of that version. npm view @effect/tsgo@<v> readme prints the README of the latest tag instead.
 curl -fsSL "$(npm view @effect/tsgo@<tsgo-version> dist.tarball)" | tar -xzO package/README.md | grep -n -A8 'Supported Package Versions'
+```
+
+For upgrades, preserve existing groups, aliases and catalog references. If the project uses both compilers, keep the TypeScript 6 API package under `typescript`. Update the selected native compiler alias in its existing dependency group. Use the `add` commands below only for new development dependencies with the standard package names. Choose one package manager.
+
+```sh
 bun add -d -E @effect/tsgo@<tsgo-version> typescript@<typescript-version>    # Bun
 pnpm add -D -E @effect/tsgo@<tsgo-version> typescript@<typescript-version>   # pnpm
 # confirm the installed pair: run the Support table check below
@@ -145,7 +154,7 @@ Keep the defaults. Plain type errors always fail the gate. To make a finding fai
 
 | Command | Output | Exit status on a failure |
 |---|---|---|
-| `effect-tsgo tsc --noEmit -p tsconfig.json` | `src/main.ts(4,3): error TS377001: <message> effect(floatingEffect)`. Warnings, suggestions, and messages use the words `warning`, `suggestion`, and `message` | 1: plain type errors, Effect errors, Effect warnings |
+| `effect-tsgo tsc --noEmit -p tsconfig.json` | `src/main.ts(4,3): error TS377001: <message> effect(floatingEffect)`. Warnings, suggestions, and messages use the words `warning`, `suggestion`, and `message` | Nonzero: plain type errors, Effect errors, Effect warnings |
 | `effect-tsgo tsrs --noEmit -p tsconfig.json` | as for `effect-tsgo tsc` | 2: the same findings as `effect-tsgo tsc` |
 | `effect-tsgo diagnostics --format text` | `<path>(4,3): error effect(floatingEffect): <message>`, then a summary. Suggestions print as `message` | 1: Effect errors; with `--strict`, Effect warnings too. Never on messages |
 | `diagnostics --format github-actions` or `json` | `::error file=<path>,line=4,...,title=floatingEffect::<message>`, or `{ "diagnostics": [...], "summary": {...} }` | as for `text` |
@@ -168,7 +177,7 @@ Keep the defaults. Plain type errors always fail the gate. To make a finding fai
 2. Plant one probe file at a time in a folder that both commands check: for the compilers, a plain type error, in a probe of its own; for both kinds, a probe for each enabled Effect severity that can fail the command, with an Effect rule that the configuration enables at that severity (an error such as `floatingEffect`; a warning such as `globalDateInEffect` when warnings fail), and at least one failing Effect probe in all. A severity at which the configuration enables no Effect rule needs no probe: for example, a native warning that fails under `--deny-warnings` does not need an Effect warning probe. A probe for a rule that is not an Effect rule, for example the native Oxlint rule `no-debugger`, does not count, because it does not exercise the Effect rules of the new command. For each probe, both commands exit nonzero, each prints the expected diagnostic for the probe file (its code or its Effect rule), and the two outputs are equal line for line, in the order printed. Do not sort the lines: a sorted comparison can move a message line to another diagnostic.
 3. Remove the probe; both commands pass again.
 
-Exit codes can differ (`tsc` exits 1, `tsrs` 2). Any other difference refuses the new command.
+Failure codes can differ. Both commands must fail on each probe and report the same diagnostics in the same order. Reject any other difference.
 
 - Run each Oxlint invocation with `--format=unix`: without it, Oxlint picks its output format from the environment.
 - With neither `oxlint-tsgolint` nor `tsrs` installed and no other backend path, `effect-tsgo oxlint --type-aware` fails with `Failed to find type-aware linter executable`.

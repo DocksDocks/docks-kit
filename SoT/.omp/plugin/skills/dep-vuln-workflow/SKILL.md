@@ -2,7 +2,7 @@
 name: dep-vuln-workflow
 description: Use when running bun/pnpm/npm/yarn audit, pip-audit, cargo audit, or govulncheck; responding to a CVE/GHSA advisory; bumping framework majors (next/react/typescript/django/fastapi/tokio/axum); handling peer-dep or version-resolution conflicts after an upgrade; investigating transitive vulnerabilities; deciding auto-patch vs hold-back; setting dependency-update cadence. Not for fixing the vulnerable code path itself (use fix-workflow) or full security audits (use security).
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-20"
 ---
 
 # Dependency Vulnerability & Upgrade Workflow

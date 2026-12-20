@@ -4,11 +4,25 @@ Use this file to make the continuous integration (CI) install, format, lint, and
 
 ## Contents
 
+- [Version checks](#version-checks)
 - [Install](#install)
 - [Format](#format)
 - [Lint](#lint)
 - [Type check](#type-check)
 - [Job sketches](#job-sketches)
+
+## Version checks
+
+For new projects and explicit upgrades, check only the tools in scope. Report older existing pins without changing them unless the user approves the upgrade.
+
+| Requirement | Check in the project environment |
+|---|---|
+| Node.js with long-term support (LTS) 26.15.1 or later | Run `node -p "[process.versions.node, process.release.lts]"`. Require a version and a nonempty LTS name. |
+| TypeScript 7.1.2 or later | Run the local compiler entry that the project selects with `--version` after the frozen install. For a standard install, use `./node_modules/.bin/tsc --version`. |
+| Bun 1.5.0 or later | Run `bun --version`. |
+| Effect | Follow the [Effect installation checks](skill://effect-ts/references/lint-setup.md#install). |
+
+Reject prereleases. Compare the major, minor and patch numbers in order, not as text. Pin the selected versions exactly in the project and use the same pins in CI. Fail the check if a version differs from its pin, falls below the minimum or cannot be verified. Check the installed packages and running tools, not only the manifests.
 
 ## Install
 
@@ -57,17 +71,17 @@ Oxlint implements many rules from ESLint core, typescript-eslint, React, Jest, V
 
 ## Type check
 
-TypeScript 7 `tsc` is the native compiler and the default checker. Install the `typescript` package at major 7. Do not add `@typescript/native-preview` or `tsgo`: the `tsc` of TypeScript 7 supersedes them.
+Use the compiler selected by the project. Apply the [version checks](#version-checks) to new projects and explicit upgrades. TypeScript 7 `tsc` is the native compiler and the default checker. Do not add `@typescript/native-preview` or `tsgo`: the `tsc` of TypeScript 7 supersedes them.
 
 - `--checkers <n>` sets the checker worker count. In TypeScript 7.0, the default is 4 ([announcement](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/)). `--builders <n>` applies to `tsc -b` and multiplies with `--checkers`. Give `--checkers` one fixed value in every environment, because different values can rarely change results. Other tools detect the cores, such as Vitest `maxWorkers` and Bun.
 - For a warm start, set `incremental`. Cache the `.tsbuildinfo` files, keyed on the lockfile and the tsconfig files, with a restore key. Before you rely on that cache, compare a warm run and a clean run on the same commit.
 - TypeScript 7 turns TypeScript 6 defaults and deprecations into errors, for example `baseUrl` and `moduleResolution: node10`. Plan that migration as its own change. Another option is `oxlint --type-aware --type-check`. It reports TypeScript errors in the lint run. It is experimental.
 - A compiler wrapper with plugin diagnostics, such as `effect-tsgo tsc --noEmit -p <project>` from `@effect/tsgo`, runs the type check and the plugin diagnostics in one pass. Run one type checker per gate: the wrapper replaces both `tsc --noEmit` and a second diagnostics command. Before you adopt it, prove that it fails on a plain type error and on each diagnostic severity that must fail, and passes on clean code. The `effect-ts` skill has the Effect details. It also runs tsrs (`effect-tsgo tsrs --noEmit`), which can replace it, and Oxlint with the Effect rules as an extra lint pass; the `effect-ts` skill gives the conditions. Type-aware Oxlint through `effect-tsgo` can run on a listed tsrs instead of `oxlint-tsgolint`: with `--tsrs-lint`, or without it when `oxlint-tsgolint` is not installed. Keep `oxlint-tsgolint` for each command that uses it, for example the old command of a `--tsrs-lint` parity run, and remove it only when no remaining command uses it.
 
-TypeScript 7.0 has no programmatic application programming interface (API). Tools that import `typescript`, such as typescript-eslint and Volar-based tools, need TypeScript 6 under the `typescript` name:
+For tools that need the TypeScript 6 application programming interface (API), keep `typescript` as the API package. Install the native checker under a separate alias. Replace both placeholders with exact versions. Check the native version through the entry that the project runs. Do not assume that the `tsc` shim selects it.
 
 ```json
-{ "devDependencies": { "typescript": "npm:@typescript/typescript6@^6", "@typescript/native": "npm:typescript@^7" } }
+{ "devDependencies": { "typescript": "npm:@typescript/typescript6@<exact-6-version>", "@typescript/native": "npm:typescript@<exact-7-version>" } }
 ```
 
 `bun check` (since Bun 1.4.3) is the faster Bun option. It applies TypeScript 7 rules and needs no `typescript` package. Know its limits:
@@ -137,7 +151,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0; pnpm from packageManager; runs a frozen install
-        with: { runtime: "node@<major>", cache: true, save-cache: true } # a gate run writes only its pull request scope
+        with: { runtime: "node@<exact-version>", cache: true, save-cache: true } # a gate run writes only its pull request scope
       - run: pnpm exec prettier . --check     # the project formatter, first after the install
       - run: pnpm exec oxlint --type-aware --deny-warnings
       - run: pnpm exec tsc --noEmit
