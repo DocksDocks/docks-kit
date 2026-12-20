@@ -453,6 +453,10 @@ export const captureWithin = Effect.fnUntraced(function* (
   return { kind: "output", stdout: res.stdout.replace(/[\r\n]+$/, "") } as const;
 });
 
+export function windowsSearchDirectory(directory: string): string {
+  return /^[A-Za-z]:$/.test(directory) ? `${directory}.` : directory;
+}
+
 function windowsPathEntries(path: string): Array<string> {
   const entries: Array<string> = [];
   let entry = "";
@@ -467,7 +471,9 @@ function windowsPathEntries(path: string): Array<string> {
     }
   }
   entries.push(entry);
-  return entries.map((value) => (/^".*"$/.test(value) ? value.slice(1, -1) : value));
+  return entries.map((value) =>
+    windowsSearchDirectory(/^".*"$/.test(value) ? value.slice(1, -1) : value),
+  );
 }
 
 export function resolveForSpawn(command: string): string {

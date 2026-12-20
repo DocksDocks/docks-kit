@@ -302,6 +302,7 @@ const CURRENT_PACKAGES = [
   ["bun", "retargeted-entry", "sync", 1],
   ["bun", "relative", "sync", 1],
   ["bun", "unlaunchable", "sync", 1],
+  ["bun", "unlaunchable", "--no-sync", 1],
   ["bun", "manager-exit", "sync", 1],
   ["bun", "external", "sync", 37],
 ] as const;
@@ -446,6 +447,8 @@ function checkCurrentPackage(
     if (target === "unlaunchable") {
       assert.ok(stderr.includes(bun), label);
       assert.match(stderr.toString(), /ENOENT|no such file/i, label);
+      const retry = mode === "--no-sync" ? "'docks-kit update --no-sync'" : "'docks-kit update'";
+      assert.ok(stderr.includes(retry), label);
     }
   }
   if (manager === "npm") assert.ok(stdout.includes("Already at the latest version"), label);
@@ -542,6 +545,7 @@ function checkPackageUpdate(
     const advice = status === 1 ? stderr : stdout;
     assert.ok(advice.includes("DOCKS_KIT_HOME"), label);
     assert.ok(advice.includes(updated), label);
+    assert.match(advice.toString(), /this package's docks-kit launcher first on PATH/, label);
     assert.ok(advice.includes("docks-kit sync"), label);
   }
   assert.equal(readFileSync(events, "utf8"), `${expected.join("\n")}\n`, label);

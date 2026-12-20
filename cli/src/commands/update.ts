@@ -129,12 +129,18 @@ const installFailure = Effect.fnUntraced(function* (install: CheckoutInstall, re
 
 const BUN_RECOVERY = "put the absolute directory of a separate Bun executable first on PATH";
 
-const movedSyncAdvice = (home: string) => `Set DOCKS_KIT_HOME to ${home}. Run: docks-kit sync`;
+type UpdateRetry = "docks-kit update" | "docks-kit update --no-sync";
+
+const updateRetry = (skipSync: boolean): UpdateRetry =>
+  skipSync ? "docks-kit update --no-sync" : "docks-kit update";
+
+const movedSyncAdvice = (home: string) =>
+  `Set DOCKS_KIT_HOME to ${home}. Put this package's docks-kit launcher first on PATH. Run: docks-kit sync`;
 
 const bunExecutable = Effect.fnUntraced(function* (
   snapshot: BunSnapshot,
   entry: string | undefined,
-  purpose: "manager" | "sync" | CheckoutInstall,
+  purpose: UpdateRetry | "docks-kit sync" | CheckoutInstall,
   newHome?: string,
 ) {
   if (snapshot === "script") return process.execPath;
@@ -154,9 +160,8 @@ const bunExecutable = Effect.fnUntraced(function* (
     if (sameFile(snapshot, target)) {
       reason = `Bun resolved to the docks-kit entry ${entry}`;
     } else if (target === undefined && typeof purpose === "string") {
-      const retry = purpose === "manager" ? "docks-kit update" : "docks-kit sync";
       const recovery =
-        newHome === undefined ? `, then run '${retry}'.` : `. ${movedSyncAdvice(newHome)}`;
+        newHome === undefined ? `, then run '${purpose}'.` : `. ${movedSyncAdvice(newHome)}`;
       return yield* bail(
         `Cannot read the docks-kit entry ${entry}. Restore the file${recovery}`,
         1,
@@ -369,7 +374,7 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
     if (!dirty.ok) return yield* bail(`git status failed in ${home}: ${dirty.out}`);
     if (dirty.out !== "") {
       return yield* bail(
-        `kit checkout ${home} has local changes - commit or stash them, then re-run docks-kit update`,
+        `kit checkout ${home} has local changes - commit or stash them, then re-run ${updateRetry(skipSync)}`,
       );
     }
     const upstream = yield* git(home, [
@@ -424,7 +429,7 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       return yield* Console.log(
         changed ? "Kit updated. Run: docks-kit sync" : "Run: docks-kit sync",
       );
-    const bun = yield* bunExecutable(snapshot, entry, "sync");
+    const bun = yield* bunExecutable(snapshot, entry, "docks-kit sync");
     yield* Console.log(
       changed
         ? "Kit updated - running sync with the new version..."
@@ -451,12 +456,12 @@ export const updatePackage = (home: string, skipSync: boolean) =>
     const managerExecutable = (entry?: string) =>
       manager === "npm" || snapshot === "script"
         ? Effect.succeed(manager)
-        : bunExecutable(snapshot, entry, "manager");
+        : bunExecutable(snapshot, entry, updateRetry(skipSync));
     const executable = yield* managerExecutable();
     const res = yield* runChild(executable, updateArgs, { stdio: "inherit" });
     if (res.error !== undefined && manager === "bun" && snapshot !== "script") {
       return yield* bail(
-        `could not start bun add at ${executable}: ${res.error.message} - ${BUN_RECOVERY}, then retry 'docks-kit update'`,
+        `could not start bun add at ${executable}: ${res.error.message} - ${BUN_RECOVERY}, then retry '${updateRetry(skipSync)}'`,
         1,
       );
     }
@@ -496,9 +501,10 @@ export const updatePackage = (home: string, skipSync: boolean) =>
     if (!bin.ok) return yield* bail(bin.diagnostic, 1);
     if (newHome !== undefined && snapshot !== "script") {
       const retained = currentEntry();
-      if (retained !== undefined) yield* bunExecutable(snapshot, retained, "sync", newHome);
+      if (retained !== undefined)
+        yield* bunExecutable(snapshot, retained, "docks-kit sync", newHome);
     }
-    const bun = yield* bunExecutable(snapshot, bin.entry, "sync", newHome);
+    const bun = yield* bunExecutable(snapshot, bin.entry, "docks-kit sync", newHome);
     yield* Console.log(
       result.alreadyCurrent
         ? "Syncing to deliver plugin and config updates..."

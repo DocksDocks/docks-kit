@@ -943,7 +943,7 @@ it.each([
     const message = errors.join("\n");
     expect(message).toContain(directory);
     expect(message).not.toContain("docks-kit sync");
-    expect(message).toContain("docks-kit update");
+    expect(message).toContain(skipSync ? "'docks-kit update --no-sync'" : "'docks-kit update'");
     expect(calls.map((call) => call.args[0])).toEqual(["add"]);
   },
 );
@@ -1250,11 +1250,13 @@ describe("update children through the process service", () => {
       }),
     );
 
-  const statusOutcome = async (script: string): Promise<string> => {
+  const statusOutcome = async (script: string, skipSync = false): Promise<string> => {
     const errors = captureFailure();
     const home = scratchRoot("status");
     await expect(
-      Effect.runPromise(updateCheckout(home, false).pipe(Effect.provide(statusPrinting(script)))),
+      Effect.runPromise(
+        updateCheckout(home, skipSync).pipe(Effect.provide(statusPrinting(script))),
+      ),
     ).rejects.toThrow("process.exit(2)");
     return (errors[0] ?? "").replace(home, "<home>");
   };
@@ -1263,13 +1265,17 @@ describe("update children through the process service", () => {
       /^git status failed in <home>: x+$/,
     );
   });
-  it("takes the dirty checkout branch for 600 KiB on each pipe", async () => {
-    expect(
-      await statusOutcome(
-        "process.stdout.write(' M a'.repeat(153_600)); process.stderr.write('e'.repeat(614_400))",
-      ),
-    ).toBe(
-      "kit checkout <home> has local changes - commit or stash them, then re-run docks-kit update",
-    );
-  });
+  it.each([false, true])(
+    "keeps the retry flags for a dirty checkout with 600 KiB on each pipe (skipSync=%s)",
+    async (skipSync) => {
+      expect(
+        await statusOutcome(
+          "process.stdout.write(' M a'.repeat(153_600)); process.stderr.write('e'.repeat(614_400))",
+          skipSync,
+        ),
+      ).toBe(
+        `kit checkout <home> has local changes - commit or stash them, then re-run docks-kit update${skipSync ? " --no-sync" : ""}`,
+      );
+    },
+  );
 });
