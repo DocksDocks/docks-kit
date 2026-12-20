@@ -39,6 +39,7 @@ export interface ProbeExecutor {
 }
 
 export const VERSION_PROBE_LIMIT_MS = 60_000;
+const VERSION_ARGS: ReadonlyArray<string> = ["--version"];
 
 type Resolver = (
   exec: ProbeExecutor,
@@ -71,7 +72,7 @@ const spec = (
   options: SpecOptions = {},
 ): DependencySpec => ({
   id,
-  versionArgs: ["--version"],
+  versionArgs: VERSION_ARGS,
   installHint,
   resolve: options.resolve,
   version: options.version,
@@ -147,6 +148,16 @@ export const hostProbeExecutor = (hostProcess: HostProcess["Service"]): ProbeExe
   which,
 });
 
+const captureVersion = Effect.fnUntraced(function* (
+  exec: ProbeExecutor,
+  command: string,
+  args = VERSION_ARGS,
+) {
+  if (exec.captureWithin === undefined) return yield* exec.capture(command, args);
+  const outcome = yield* exec.captureWithin(command, args, VERSION_PROBE_LIMIT_MS);
+  return outcome.kind === "output" ? outcome.stdout : "";
+});
+
 export const DEPENDENCIES: Record<ToolId, DependencySpec> = {
   git: spec("git", (pf = rawPlatform()) => hostOs(platformName(pf)).installHint("git")),
   jq: spec("jq", (pf = rawPlatform()) => hostOs(platformName(pf)).installHint("jq")),
@@ -161,9 +172,7 @@ export const DEPENDENCIES: Record<ToolId, DependencySpec> = {
       "install omp from https://github.com/can1357/oh-my-pi (an existing install updates with `omp update`, or through the tool that manages it, such as Tern)",
     {
       version: (exec) =>
-        exec
-          .capture("omp", ["--version"])
-          .pipe(Effect.map((out) => out.trim().replace(/^omp[/v]/, ""))),
+        captureVersion(exec, "omp").pipe(Effect.map((out) => out.trim().replace(/^omp[/v]/, ""))),
     },
   ),
   bun: spec("bun", bunInstallHint, {
@@ -171,7 +180,7 @@ export const DEPENDENCIES: Record<ToolId, DependencySpec> = {
     version: (exec, platform) =>
       findBun(exec, hostOs(platformName(platform))).pipe(
         Effect.flatMap((bun) =>
-          bun === undefined ? Effect.succeed("") : exec.capture(bun.command, ["--version"]),
+          bun === undefined ? Effect.succeed("") : captureVersion(exec, bun.command),
         ),
       ),
   }),
@@ -190,17 +199,15 @@ export const resolveVersion = Effect.fn("resolveVersion")(function* (
   exec: ProbeExecutor,
   platform: NodeJS.Platform = rawPlatform(),
 ) {
-  if ((yield* resolveDependency(specification, exec, platform)).state !== "present") return "";
-  if (specification.version !== undefined) return yield* specification.version(exec, platform);
-  if (exec.captureWithin === undefined) {
-    return yield* exec.capture(specification.id, specification.versionArgs);
-  }
-  const outcome = yield* exec.captureWithin(
-    specification.id,
-    specification.versionArgs,
-    VERSION_PROBE_LIMIT_MS,
-  );
-  return outcome.kind === "output" ? outcome.stdout : "";
+  const { id, resolve, version, versionArgs } = specification;
+  const present =
+    resolve === undefined
+      ? exec.commandExists(id)
+      : (yield* resolve(exec, platform)).state === "present";
+  if (!present) return "";
+  return yield* version === undefined
+    ? captureVersion(exec, id, versionArgs)
+    : version(exec, platform);
 });
 
 export const resolvePath = Effect.fn("resolvePath")(function* (

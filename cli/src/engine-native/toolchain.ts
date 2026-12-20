@@ -1,16 +1,20 @@
 import { Clock, Effect, Schema } from "effect";
 
-import type { ToolId } from "./deps";
+import { DEPENDENCIES, type ToolId } from "./deps";
 import type { Ctx } from "./index";
 import { compareCodepoints, isObject, parseJson } from "./jq";
 import { payloadText } from "../payload";
 import { readCache, writeCache } from "./kitDb";
 import type { FetchLike, JsonObject } from "./sharedTypes";
 
+let loadedTools: JsonObject | undefined;
+
 function manifest(): JsonObject {
+  if (loadedTools !== undefined) return loadedTools;
   const doc = parseJson(payloadText("SoT/toolchain.json"));
   const tools = doc !== undefined && isObject(doc) ? doc["tools"] : undefined;
-  return tools !== undefined && isObject(tools) ? tools : {};
+  loadedTools = tools !== undefined && isObject(tools) ? tools : {};
+  return loadedTools;
 }
 
 export function field(tool: string, name: string): string {
@@ -20,20 +24,68 @@ export function field(tool: string, name: string): string {
   return v === undefined || v === null ? "" : String(v);
 }
 
+const VERSION =
+  /^(\d+)(?:\.(\d+)(?:\.(\d+)(?:\.[\da-zA-Z-]+)*)?)?(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/;
+
+const PADDED_PRERELEASE_NUMBER = /(?:^|\.)0\d+(?:\.|$)/;
+
+function versionParts(version: string): RegExpExecArray | null {
+  const parts = VERSION.exec(version.trim());
+  if (parts?.[4] !== undefined && PADDED_PRERELEASE_NUMBER.test(parts[4])) return null;
+  return parts;
+}
+
+function compareDigits(a: string, b: string): number {
+  if (a === b) return 0;
+  const left = a.replace(/^0+/, "");
+  const right = b.replace(/^0+/, "");
+  return left.length - right.length || compareCodepoints(left, right);
+}
+
+function comparePrerelease(a: string | undefined, b: string | undefined): number {
+  if (a === b) return 0;
+  if (a === undefined) return 1;
+  if (b === undefined) return -1;
+  const left = a.split(".");
+  const right = b.split(".");
+  const common = Math.min(left.length, right.length);
+  for (let i = 0; i < common; i++) {
+    const x = left[i];
+    const y = right[i];
+    if (x === y) continue;
+    const xNumeric = /^\d+$/.test(x);
+    const yNumeric = /^\d+$/.test(y);
+    if (xNumeric !== yNumeric) return xNumeric ? -1 : 1;
+    const order = xNumeric ? compareDigits(x, y) : compareCodepoints(x, y);
+    if (order !== 0) return order;
+  }
+  return left.length - right.length;
+}
+
+function compareVersions(a: string, b: string): number | undefined {
+  const left = versionParts(a);
+  const right = versionParts(b);
+  if (left === null || right === null) return undefined;
+  for (let i = 1; i <= 3; i++) {
+    const order = compareDigits(left[i] ?? "0", right[i] ?? "0");
+    if (order !== 0) return order;
+  }
+  return comparePrerelease(left[4], right[4]);
+}
+
 export function isNewer(a: string, b: string): boolean {
   if (a === "" || b === "" || a === b) return false;
-  const fa = a.split(".");
-  const fb = b.split(".");
-  for (let i = 0; i < 3; i++) {
-    const na = parseInt(fa[i] ?? "", 10) || 0;
-    const nb = parseInt(fb[i] ?? "", 10) || 0;
-    if (na !== nb) return na > nb;
-  }
-  return compareCodepoints(a, b) > 0;
+  const order = compareVersions(a, b);
+  return order !== undefined && order > 0;
 }
 
 export function belowFloor(installed: string, floor: string): boolean {
-  return installed !== "" && floor !== "" && isNewer(floor, installed);
+  if (installed === "" || floor === "") return false;
+  const order = compareVersions(installed, floor);
+  if (order !== undefined) return order < 0;
+
+  const coreBeforeOpaqueSuffix = /^(\d+\.\d+\.\d+)[^\d\s]\S*$/.exec(installed.trim())?.[1];
+  return coreBeforeOpaqueSuffix !== undefined && isNewer(floor, coreBeforeOpaqueSuffix);
 }
 
 export const present = Effect.fn("present")(function* (ctx: Ctx, tool: ToolId) {
@@ -55,7 +107,10 @@ export const installedVersion = Effect.fn("installedVersion")(function* (ctx: Ct
     case "curl":
       return firstLineField(yield* version(), 1);
     case "bun":
-    case "omp":
+    case "omp": {
+      const installed = (yield* version()).trim();
+      return versionParts(installed) === null ? "" : installed;
+    }
     case "npm":
       return yield* version();
     default:
@@ -68,33 +123,35 @@ function row(cells: [string, string, string, string, string, string]): string {
   return cells.map((c, i) => (i < widths.length ? c.padEnd(widths[i]!) : c)).join(" ");
 }
 
+const localRow = Effect.fnUntraced(function* (ctx: Ctx, tool: ToolId) {
+  const kind = field(tool, "kind");
+  const floor = field(tool, "floor");
+  const verified = field(tool, "verified");
+  const found = yield* present(ctx, tool);
+  const installed = found ? yield* installedVersion(ctx, tool) : "";
+  let status: string;
+  if (!found) status = "missing";
+  else if (installed === "") status = "unknown";
+  else if (belowFloor(installed, floor)) status = "below-floor";
+  else status = isNewer(installed, verified) ? "above-verified" : "ok";
+  return row([
+    tool,
+    kind || "-",
+    installed || (found ? "?" : "-"),
+    floor || "-",
+    verified || "-",
+    status,
+  ]);
+});
+
 export const report = Effect.fn("report")(function* (ctx: Ctx) {
   const { echo } = ctx.services.logger;
   yield* echo(row(["TOOL", "KIND", "INSTALLED", "FLOOR", "VERIFIED", "STATUS"]));
-  for (const tool of Object.keys(manifest()).sort(compareCodepoints)) {
-    const kind = field(tool, "kind");
-    const floor = field(tool, "floor");
-    const verified = field(tool, "verified");
-    const dash = (v: string): string => (v !== "" ? v : "-");
-    let installed: string;
-    let status: string;
-    const toolId = tool as ToolId;
-    if (yield* present(ctx, toolId)) {
-      installed = yield* installedVersion(ctx, toolId);
-      status = installed === "" ? "unknown" : "ok";
-      if (belowFloor(installed, floor)) {
-        status = "below-floor";
-      } else if (verified !== "" && installed !== "" && isNewer(installed, verified)) {
-        status = "above-verified";
-      }
-      installed = installed !== "" ? installed : "?";
-    } else {
-      installed = "-";
-      status = "missing";
-    }
-    const cells = row([tool, dash(kind), installed, dash(floor), dash(verified), status]);
-    yield* echo(cells);
-  }
+  const tools = Object.keys(manifest())
+    .filter((tool): tool is ToolId => Object.hasOwn(DEPENDENCIES, tool))
+    .sort(compareCodepoints);
+  const rows = yield* Effect.forEach(tools, (tool) => localRow(ctx, tool), { concurrency: 6 });
+  for (const line of rows) yield* echo(line);
 });
 
 export type UpstreamResult = { ok: true; version: string } | { ok: false; reason: string };
@@ -240,8 +297,9 @@ export const outdatedReport = Effect.fn("outdatedReport")(function* (
     let latest = "-";
     let status: string;
     if (result.ok) {
-      latest = result.version;
-      status = isNewer(latest, verified) ? "newer" : "current";
+      const order = compareVersions(result.version, verified);
+      latest = order === undefined ? "?" : result.version;
+      status = order === undefined ? "unknown" : order > 0 ? "newer" : "current";
     } else {
       status = `lookup failed: ${result.reason}`;
     }

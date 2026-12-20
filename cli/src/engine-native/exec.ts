@@ -205,6 +205,19 @@ const stopOnWindows = (running: RunningChild, wait: boolean) =>
     }
   });
 
+const stopDirectChild = Effect.fnUntraced(function* (running: RunningChild) {
+  const { child } = running;
+  const exited = Deferred.await(running.exited);
+  if (child.pid === undefined || childExited(child)) return yield* exited;
+
+  child.kill("SIGTERM");
+  const stopped = yield* Effect.timeoutOption(exited, PROCESS_STOP_GRACE_MS);
+  if (Option.isSome(stopped)) return;
+
+  if (!childExited(child)) child.kill("SIGKILL");
+  yield* exited;
+}, Effect.uninterruptible);
+
 const stopChild = (running: RunningChild) =>
   Effect.gen(function* () {
     if (WINDOWS_PROCESS) return yield* stopOnWindows(running, running.writer);
@@ -213,10 +226,10 @@ const stopChild = (running: RunningChild) =>
       yield* stopGroup(running, pid);
 
       if (!childExited(running.child)) running.child.kill("SIGKILL");
-    } else if (!childExited(running.child)) {
-      running.child.kill("SIGTERM");
+      yield* Deferred.await(running.exited);
+    } else {
+      yield* stopDirectChild(running);
     }
-    yield* Deferred.await(running.exited);
     disposePipes(running);
   });
 
@@ -228,9 +241,7 @@ const atDeadline = (running: RunningChild) =>
       return timedOutResult(running, null);
     }
     if (running.group === "shared") {
-      if (!childExited(child)) child.kill("SIGTERM");
-      yield* Deferred.await(running.exited);
-      disposePipes(running);
+      yield* stopChild(running);
       return timedOutResult(running, child.exitCode);
     }
     const pid = child.pid;

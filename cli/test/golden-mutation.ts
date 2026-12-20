@@ -93,7 +93,12 @@ function caseGolden(
 ): { readonly golden: MutationCaseGolden | undefined; readonly problems: Array<string> } {
   const snapshot = snapshotTreeResult(home);
   if (snapshot.kind === "failed") return { golden: undefined, problems: [snapshot.problem] };
-  return { golden: { command: [...cmd], ...facts, tree: snapshot.tree }, problems: [] };
+  const concurrentProbes = cmd.length === 2 && cmd[0] === "toolchain" && cmd[1] === "check";
+  let { argvLog } = facts;
+  if (concurrentProbes && argvLog.endsWith("\n")) {
+    argvLog = `${argvLog.slice(0, -1).split("\n").sort().join("\n")}\n`;
+  }
+  return { golden: { command: [...cmd], ...facts, argvLog, tree: snapshot.tree }, problems: [] };
 }
 
 function runCase(

@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 
+import { VERSION_PROBE_LIMIT_MS } from "../engine-native/deps";
 import { refuse } from "./output";
 import { PlanProcess } from "./services";
 import { PlanRefusal } from "./types";
@@ -56,6 +57,7 @@ const NO_PROGRAMS = [
 export interface GitCallOptions {
   readonly prefix?: string;
   readonly input?: Uint8Array;
+  readonly timeoutMs?: number;
 }
 
 export const gitResult = Effect.fn("plan.gateGit.gitResult")(function* (
@@ -70,6 +72,7 @@ export const gitResult = Effect.fn("plan.gateGit.gitResult")(function* (
     env,
     encoding,
     input: options.input,
+    timeoutMs: options.timeoutMs,
   });
   const stderr = Buffer.from(result.stderr, encoding).toString("utf8");
   if (result.error !== undefined || result.status === null || !accepted.includes(result.status)) {
@@ -107,7 +110,11 @@ export const requireGit = Effect.fn("plan.gateGit.requireGit")(function* (
   what: string,
   prefix?: string,
 ) {
-  const version = (yield* runGit(["--version"], "utf8", prefix)).trim();
+  const result = yield* gitResult(["--version"], "utf8", [0], GIT_ENV, {
+    prefix,
+    timeoutMs: VERSION_PROBE_LIMIT_MS,
+  });
+  const version = result.stdout.trim();
   const found = /^git version (\d+)\.(\d+)/.exec(version);
   if (found === null || Number(found[1]) * 1000 + Number(found[2]) < 2000 + minor)
     return yield* refusal(

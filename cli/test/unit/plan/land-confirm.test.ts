@@ -1,3 +1,4 @@
+import * as childProcess from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -10,9 +11,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { PlanProcess } from "../../../src/plan/services";
+import { VERSION_PROBE_LIMIT_MS } from "../../../src/engine-native/deps";
+import { requireGit, runGit } from "../../../src/plan/gateGit";
+import { LANDING_READ_DEADLINE_MS, PlanProcess } from "../../../src/plan/services";
 
 import {
   PLAN_CLI_HOST_SUPPORTED,
@@ -30,6 +33,11 @@ import {
   recordedReads,
 } from "../../lib/plan/landConfirm";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const original = await importOriginal<typeof childProcess>();
+  return { ...original, spawnSync: vi.fn(original.spawnSync) };
+});
 
 // `docks-kit plan land-confirm` (ultra-yolo runs.md, the checks after a 200 merge). Each case confirms the
 // landing of pull request 7 against the record that land-check wrote, with recorded GitHub responses.
@@ -149,6 +157,57 @@ function expectFailure(result: PlanResult, check: number, name: string, reason: 
     `land-confirm: check ${check} ${name} failed: ${reason}; ${DEVIATION}\n`,
   );
 }
+
+it("plan Git version reads have a deadline outside publication windows", async () => {
+  const spawn = vi.mocked(childProcess.spawnSync).mockClear();
+  const shortDeadline = 125;
+  try {
+    spawn
+      .mockImplementation((_command, args) => {
+        const stdout = args?.at(-1) === "--version" ? "git version 2.45.0\n" : `${HEAD}\n`;
+        return { pid: 1, status: 0, signal: null, stdout, stderr: "", output: [null, stdout, ""] };
+      })
+      .mockReturnValueOnce({
+        pid: 1,
+        status: null,
+        signal: "SIGKILL",
+        stdout: "",
+        stderr: "",
+        output: [null, "", ""],
+        error: Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" }),
+      });
+    const refusal = await Effect.runPromise(
+      Effect.gen(function* () {
+        const processes = yield* PlanProcess;
+        const version = requireGit(31, "land-confirm", "land-confirm: refused: ");
+        const head = runGit(["rev-parse", "HEAD"]);
+        const error = yield* Effect.flip(version);
+        yield* head;
+        yield* processes.setDeadline(shortDeadline);
+        yield* version;
+        yield* processes.setDeadline(LANDING_READ_DEADLINE_MS);
+        yield* version;
+        yield* head;
+        return error;
+      }).pipe(Effect.provide(PlanProcess.layer)),
+    );
+    expect(refusal._tag).toBe("PlanRefusal");
+    expect(refusal.message).toBe(
+      "land-confirm: refused: git --version failed: spawnSync git ETIMEDOUT",
+    );
+    expect(
+      spawn.mock.calls.map(([command, args, options]) => [command, args?.at(-1), options?.timeout]),
+    ).toStrictEqual([
+      ["git", "--version", VERSION_PROBE_LIMIT_MS],
+      ["git", "HEAD", undefined],
+      ["git", "--version", shortDeadline],
+      ["git", "--version", VERSION_PROBE_LIMIT_MS],
+      ["git", "HEAD", LANDING_READ_DEADLINE_MS],
+    ]);
+  } finally {
+    spawn.mockReset();
+  }
+});
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
   it.each(["unattended", "question"] as const)(

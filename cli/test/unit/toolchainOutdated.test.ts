@@ -193,6 +193,26 @@ describe("toolchain outdated", () => {
     expect(output).not.toMatch(/^pi-intercom\s/m);
   });
 
+  it.each(["1.6.0pre", "1.6.0!", "99.0.0-01", "99.0.0-rc.01+build"])(
+    "reports an unreadable release %s as unknown on refresh and from cache",
+    async (version) => {
+      for (const refresh of [true, false]) {
+        const stdout: Array<string> = [];
+        const fetchImpl = async (url: string | URL | Request) => {
+          if (!refresh) throw new Error("expected a cache hit");
+          const tag = String(url).includes("/repos/oven-sh/bun/")
+            ? `bun-v${version}`
+            : `v${verifiedVersion("omp")}`;
+          return jsonResponse({ tag_name: tag });
+        };
+        expect(await runReport(makeCtx(stdout), { refresh, fetchImpl })).toBe(0);
+        expect
+          .soft(stdout.join(""))
+          .toMatch(/^bun\s+managed\s+\S+\s+\?\s+unknown\s+github oven-sh\/bun$/m);
+      }
+    },
+  );
+
   it("uses cached success within 24 h but refreshes on request", async () => {
     const fetchImpl = vi
       .fn(async () => jsonResponse({ tag_name: "v1.7.0" }))

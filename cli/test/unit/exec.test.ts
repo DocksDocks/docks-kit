@@ -808,7 +808,12 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
     });
   });
 
-  it("keeps the group of the CLI and sends SIGTERM to the child alone at its deadline", async () => {
+  const timeoutMs = 4_000;
+  const startWrapper = (
+    onTerm: string,
+    leaderEnd?: string,
+    options: ProcessOptions = { timeoutMs },
+  ) => {
     const lifetime = TEST_TIMEOUT_MS * 2;
     const marker = join(dir, "grandchild-term");
     const grandchildCode = [
@@ -824,27 +829,32 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
         "const { spawn } = require('node:child_process');",
         "const { writeFileSync } = require('node:fs');",
         `const grandchild = spawn(process.execPath, ['-e', ${JSON.stringify(grandchildCode)}], { stdio: 'ignore' });`,
-        "process.on('SIGTERM', () => { process.stdout.write('term'); process.exit(0); });",
+        `process.on('SIGTERM', () => { ${onTerm} });`,
         `writeFileSync(${JSON.stringify(join(dir, "pids"))}, process.pid + ' ' + grandchild.pid);`,
-        `setTimeout(() => {}, ${lifetime});`,
+        leaderEnd ?? `setTimeout(() => {}, ${lifetime});`,
       ].join(" "),
     ];
-    const pgidOf = (pid: number) =>
-      childProcess
-        .execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" })
-        .trim();
 
     vi.mocked(childProcess.spawn).mockClear();
-    const pending = Effect.runPromise(
+    const fiber = Effect.runFork(
       run(process.execPath, wrapper, {
+        ...options,
         stdio: ["ignore", "pipe", "ignore"],
         group: "shared",
-        timeoutMs: 4000,
       }),
     );
     const call = vi.mocked(childProcess.spawn).mock.results[0];
     if (call?.type !== "return") throw new Error("test wrapper did not start");
     wrappers.push(watchFixtureChild(call.value));
+    return { child: call.value, marker, fiber };
+  };
+
+  it("keeps the group of the CLI and sends SIGTERM to the child alone at its deadline", async () => {
+    const pgidOf = (pid: number) =>
+      childProcess
+        .execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" })
+        .trim();
+    const { marker, fiber } = startWrapper("process.stdout.write('term'); process.exit(0);");
     await vi.waitFor(() => expect(existsSync(join(dir, "pids"))).toBe(true), {
       timeout: TEST_TIMEOUT_MS / 2,
     });
@@ -854,13 +864,81 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
     const grandchild = grandchildPid ?? 0;
     expect(pgidOf(wrapperPid ?? 0)).toBe(pgidOf(process.pid));
 
-    const result = await pending;
+    const result = await Effect.runPromise(Fiber.join(fiber));
 
     expect(result).toStrictEqual({ exitCode: 0, timedOut: true, stdout: "term", stderr: "" });
     expect(isRunning(wrapperPid ?? 0)).toBe(false);
     expect(existsSync(marker)).toBe(false);
     expect(isRunning(grandchild)).toBe(true);
   });
+
+  it.each([
+    { trigger: "at its deadline", options: { timeoutMs } },
+    { trigger: "on overflow", options: { maxOutputBytes: 4 } },
+    { trigger: "on interruption", options: {} },
+  ])(
+    "stops a resistant direct child $trigger without stopping its grandchild",
+    async ({ trigger, options }) => {
+      const waitMs = options.timeoutMs ?? 0;
+      const safetyMs = waitMs + PROCESS_STOP_GRACE_MS + 2_000;
+      const started = performance.now();
+      const { child, marker, fiber } = startWrapper(
+        `process.stdout.write('term'); setTimeout(() => process.stdout.write(':resisting'), ${PROCESS_STOP_GRACE_MS / 2});`,
+        [
+          `setTimeout(() => { require('node:fs').writeSync(1, ':self-exit'); process.exit(42); }, ${safetyMs});`,
+          trigger === "on overflow" ? "process.stdout.write('overflow');" : "",
+        ].join(" "),
+        options,
+      );
+      if (trigger === "on interruption") {
+        await untilTrue(() => existsSync(join(dir, "pids")), started + timeoutMs, "wrapper ready");
+      }
+      const completed = Fiber.await(fiber);
+      const stop =
+        trigger === "on interruption"
+          ? Effect.andThen(Fiber.interrupt(fiber), completed)
+          : completed;
+      const cutoff = new AbortController();
+      try {
+        const exit = await Promise.race([
+          Effect.runPromise(stop),
+          sleep(TEST_TIMEOUT_MS - 3_000, undefined, { signal: cutoff.signal }),
+        ]);
+        if (exit === undefined) throw new Error("the shared child outlasted the fixture deadline");
+        expect(child.signalCode).toBe("SIGKILL");
+        expect(performance.now() - started).toBeGreaterThanOrEqual(
+          waitMs + PROCESS_STOP_GRACE_MS - 100,
+        );
+        const grandchild = Number(readFileSync(join(dir, "pids"), "utf8").split(" ")[1]);
+        expect(grandchild).toBeGreaterThan(0);
+        expect(existsSync(marker)).toBe(false);
+        expect(isRunning(grandchild)).toBe(true);
+        if (trigger === "on interruption") {
+          expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+          return;
+        }
+        if (Exit.isFailure(exit)) throw new Error("the shared child returned no process result");
+        if (trigger === "on overflow") {
+          expect(exit.value).toMatchObject({
+            error: { code: "ENOBUFS" },
+            exitCode: null,
+            stdout: "over",
+            stderr: "",
+          });
+          expect(exit.value.timedOut).toBeUndefined();
+        } else {
+          expect(exit.value).toStrictEqual({
+            exitCode: null,
+            timedOut: true,
+            stdout: "term:resisting",
+            stderr: "",
+          });
+        }
+      } finally {
+        cutoff.abort();
+      }
+    },
+  );
 });
 
 describe("processFailureSummary", () => {
