@@ -85,6 +85,9 @@ const CHECKOUTS = [
   ["changed", "missing-bun", 1, "hardlink"],
   ["current", "missing-bun", 1, "hardlink"],
   ["current", "entry-alias", 1],
+  ["changed", "pulled-alias", 1],
+  ["source-only", "pulled-alias", 1],
+  ["changed", "unlaunchable-bun", 1],
 ] as const;
 
 const GIT = `#!/bin/sh
@@ -100,15 +103,14 @@ cd "$DOCKS_KIT_HOME"
 case "$# $*" in
   "3 --no-optional-locks status --porcelain") ;;
   "4 rev-parse --abbrev-ref --symbolic-full-name @{u}") echo origin/main ;;
-  "2 rev-parse HEAD") if [ -f .git/next.json ]; then echo 1111111; else echo 2222222; fi ;;
+  "2 rev-parse HEAD") if [ -f .git/next.ts ]; then echo 1111111; else echo 2222222; fi ;;
   "2 pull --ff-only")
     echo pull >> "$EVENTS"
-    if [ -f .git/next.json ]; then
-      /bin/mv .git/next.json package.json
-      /bin/mv .git/next.ts cli/src/main.ts
-    fi ;;
+    if [ -f .git/next.json ]; then /bin/mv .git/next.json package.json; fi
+    if [ -f .git/next.ts ]; then /bin/mv .git/next.ts cli/src/main.ts; fi ;;
   "3 rev-list --count 1111111..2222222") echo 1 ;;
-  "4 diff --name-only 1111111 2222222") echo package.json ;;
+  "4 diff --name-only 1111111 2222222")
+    if [ -f .git/source-only ]; then echo cli/src/main.ts; else echo package.json; fi ;;
   *) echo unexpected-git >> "$EVENTS"; exit 1 ;;
 esac
 `;
@@ -125,6 +127,8 @@ else
 fi
 exec "$PARITY_RUNTIME" "$@"
 `;
+
+const UNLAUNCHABLE_BUN = '#!/no-docks-kit-interpreter\necho unexpected-bun >> "$EVENTS"\nexit 1\n';
 
 function syncEntry(phase: string, status: number): string {
   return `import { appendFileSync } from "node:fs";
@@ -192,9 +196,16 @@ function checkCheckout(
     writeFileSync(entry, syncEntry("before", 19));
   }
   const expected = ["update", "pull"];
+  const bun = join(bin, "bun");
   const external = name === "native" && head === "changed" && mode !== "missing-bun";
-  if (external) {
-    writeFileSync(join(bin, "bun"), EXTERNAL_BUN, { mode: 0o755 });
+  if (mode === "pulled-alias") {
+    writeFileSync(bun, '#!/bin/sh\necho unexpected-bun >> "$EVENTS"\nexit 1\n', { mode: 0o755 });
+    symlinkSync(bun, join(kit, ".git/next.ts"));
+    if (head === "source-only") writeFileSync(join(kit, ".git/source-only"), "");
+  } else if (mode === "unlaunchable-bun") {
+    writeFileSync(bun, UNLAUNCHABLE_BUN, { mode: 0o755 });
+  } else if (external) {
+    writeFileSync(bun, EXTERNAL_BUN, { mode: 0o755 });
     expected.push("frozen");
   }
   if (head === "changed") {
@@ -217,8 +228,9 @@ function checkCheckout(
         scripts: { postinstall: 'echo install >> "$EVENTS"' },
       }),
     );
-    writeFileSync(join(kit, ".git/next.ts"), syncEntry("after", status));
-    if (mode !== "missing-bun" && mode !== "stale-lock") expected.push("install");
+    if (mode !== "pulled-alias")
+      writeFileSync(join(kit, ".git/next.ts"), syncEntry("after", status));
+    if (status !== 1) expected.push("install");
   } else {
     writeFileSync(join(kit, "package.json"), JSON.stringify(manifest));
   }
@@ -236,8 +248,14 @@ function checkCheckout(
     env: external ? { ...env, PARITY_RUNTIME: process.execPath } : env,
   });
   assert.equal(readFileSync(events, "utf8"), `${expected.join("\n")}\n`, label);
-  if (mode === "missing-bun" || mode === "entry-alias") {
+  if (mode === "unlaunchable-bun") {
+    assert.match(stderr.toString(), /ENOENT|no such file/i, label);
+    assert.ok(stderr.includes("bun install --frozen-lockfile"), label);
+    assert.ok(stderr.includes(kit), label);
+  }
+  if (mode === "missing-bun" || mode === "entry-alias" || mode === "pulled-alias") {
     assertBunRecovery(stdout, stderr, label);
+    if (mode === "pulled-alias") assert.ok(stderr.includes(entry), label);
     if (head === "changed") {
       assert.ok(stderr.includes("bun install --frozen-lockfile"), label);
       assert.ok(stderr.includes(kit), label);
@@ -253,6 +271,8 @@ const PACKAGE_UPDATES = [
   ["npm", "sync", 0],
   ["npm", "sync", 37],
   ["npm", "--no-sync", 0],
+  ["npm", "plugin-only", 0],
+  ["npm", "directory-entry", 1],
   ["bun", "sync", 0],
   ["bun", "sync", 37],
   ["bun", "--no-sync", 0],
@@ -441,7 +461,7 @@ function checkPackageUpdate(
 ): void {
   const label = `native-${manager}-${mode}-${status}`;
   const { dir, cwd, kit, bin, bun, events, env } = packageFixture(root, manager, label);
-  recordFullSync(env.HOME);
+  if (mode !== "plugin-only") recordFullSync(env.HOME);
   const command = join(kit, "docks-kit");
   const globalDir = join(dir, "selected global");
   const updated = join(globalDir, "node_modules/docks-kit");
@@ -461,7 +481,9 @@ function checkPackageUpdate(
   if (mode === "removed-home" || mode === "unlaunchable-bun")
     writeFileSync(join(kit, "remove-home"), "");
   const expected = [`${manager} update`];
-  if (mode === "selected-entry") {
+  if (mode === "directory-entry") {
+    mkdirSync(entry);
+  } else if (mode === "selected-entry") {
     writeExecutableEntry(entry);
     symlinkSync(entry, bun);
   } else {
@@ -498,9 +520,7 @@ function checkPackageUpdate(
     }
     expected.push(mode);
   } else if (mode === "unlaunchable-bun") {
-    writeFileSync(bun, '#!/no-docks-kit-interpreter\necho unexpected-bun >> "$EVENTS"\nexit 1\n', {
-      mode: 0o755,
-    });
+    writeFileSync(bun, UNLAUNCHABLE_BUN, { mode: 0o755 });
   } else if (mode !== "selected-entry") {
     linkSync(join(bin, "npm"), bun);
   }
@@ -517,6 +537,12 @@ function checkPackageUpdate(
   } else {
     assert.ok(stdout.includes("Installed 1.0.1 in the selected global package root."), label);
     if (mode === "--no-sync") assert.ok(stdout.includes("Run: docks-kit sync"), label);
+    if (mode === "plugin-only")
+      assert.ok(stdout.includes("omp plugin upgrade docks-kit-omp"), label);
+    const advice = status === 1 ? stderr : stdout;
+    assert.ok(advice.includes("DOCKS_KIT_HOME"), label);
+    assert.ok(advice.includes(updated), label);
+    assert.ok(advice.includes("docks-kit sync"), label);
   }
   assert.equal(readFileSync(events, "utf8"), `${expected.join("\n")}\n`, label);
   if (beforeRewrite) {
@@ -527,12 +553,14 @@ function checkPackageUpdate(
   }
   if (status !== 1) return;
   const message = stderr.toString();
+  if (mode === "directory-entry") {
+    assert.ok(message.includes(entry), label);
+    assert.ok(message.includes("Restore the file"), label);
+    return;
+  }
   assert.match(message, /\bBun\b/, label);
   if (mode === "unlaunchable-bun") {
     assert.ok(message.includes(bun), label);
-    assert.ok(message.includes("DOCKS_KIT_HOME"), label);
-    assert.ok(message.includes(updated), label);
-    assert.ok(message.includes("docks-kit sync"), label);
     return;
   }
   assert.match(message, /\bPATH\b/, label);
@@ -598,7 +626,10 @@ function compare(root: string): void {
     for (const scenario of CHECKOUTS) {
       if (
         candidate[0] !== "native" &&
-        (scenario[1] === "missing-bun" || scenario[1] === "entry-alias")
+        (scenario[1] === "missing-bun" ||
+          scenario[1] === "entry-alias" ||
+          scenario[1] === "pulled-alias" ||
+          scenario[1] === "unlaunchable-bun")
       ) {
         continue;
       }

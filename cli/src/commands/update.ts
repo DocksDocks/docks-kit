@@ -120,10 +120,13 @@ const installFailure = Effect.fnUntraced(function* (install: CheckoutInstall, re
 
 const BUN_RECOVERY = "put the absolute directory of a separate Bun executable first on PATH";
 
+const movedSyncAdvice = (home: string) => `Set DOCKS_KIT_HOME to ${home}. Run: docks-kit sync`;
+
 const bunExecutable = Effect.fnUntraced(function* (
   snapshot: BunSnapshot,
   entry: string | undefined,
   purpose: "manager" | "sync" | CheckoutInstall,
+  newHome?: string,
 ) {
   if (snapshot === "script") return process.execPath;
   let reason: string;
@@ -143,8 +146,10 @@ const bunExecutable = Effect.fnUntraced(function* (
       reason = `Bun resolved to the docks-kit entry ${entry}`;
     } else if (target === undefined && typeof purpose === "string") {
       const retry = purpose === "manager" ? "docks-kit update" : "docks-kit sync";
+      const recovery =
+        newHome === undefined ? `, then run '${retry}'.` : `. ${movedSyncAdvice(newHome)}`;
       return yield* bail(
-        `Cannot read the docks-kit entry ${entry}. Restore the file, then run '${retry}'.`,
+        `Cannot read the docks-kit entry ${entry}. Restore the file${recovery}`,
         1,
       );
     } else {
@@ -154,6 +159,7 @@ const bunExecutable = Effect.fnUntraced(function* (
 
   const message = `${reason} - ${BUN_RECOVERY}`;
   if (typeof purpose !== "string") return yield* installFailure(purpose, message);
+  if (newHome !== undefined) return yield* bail(`${message}. ${movedSyncAdvice(newHome)}`, 1);
   return yield* bail(`${message} to finish the update`, 1);
 });
 
@@ -163,21 +169,24 @@ const chainSync = Effect.fnUntraced(function* (bun: string, entry: string, newHo
     ...(newHome === undefined ? {} : { env: { ...process.env, DOCKS_KIT_HOME: newHome } }),
   });
   if (res.error !== undefined) {
-    const home = newHome === undefined ? "" : ` set DOCKS_KIT_HOME to ${newHome},`;
+    const recovery =
+      newHome === undefined ? ", then run 'docks-kit sync'" : `. ${movedSyncAdvice(newHome)}`;
     return yield* bail(
-      `could not start sync with Bun at ${bun}: ${res.error.message} - ${BUN_RECOVERY},${home} then run 'docks-kit sync'`,
+      `could not start sync with Bun at ${bun}: ${res.error.message} - ${BUN_RECOVERY}${recovery}`,
       1,
     );
   }
   if (res.exitCode !== 0) return yield* Effect.sync(() => process.exit(res.exitCode ?? 1));
 });
 
-const printPluginOnlySteps = () =>
+const printPluginOnlySteps = (newHome?: string) =>
   Console.log(
     [
       "Sync did not run: the active omp target has no full-sync record.",
       `To update the omp plugin only, run: omp plugin upgrade ${KIT_PLUGIN_NAME}`,
-      "To install the full kit with its omp config, run: docks-kit sync",
+      newHome === undefined
+        ? "To install the full kit with its omp config, run: docks-kit sync"
+        : `To install the full kit with its omp config: ${movedSyncAdvice(newHome)}`,
     ].join("\n"),
   );
 
@@ -459,26 +468,27 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       );
     }
     const sameRoot = samePackageHome(home, updated.home);
+    const newHome = sameRoot ? undefined : updated.home;
     const result = packageUpdateResult(beforeVersion, afterVersion, sameRoot);
     if (result.message !== "") yield* Console.log(result.message);
-    if (!(yield* activeTargetHasFullSync())) return yield* printPluginOnlySteps();
-    if (skipSync)
-      return yield* Console.log(
-        result.alreadyCurrent ? "Run: docks-kit sync" : "Kit updated. Run: docks-kit sync",
-      );
+    if (!(yield* activeTargetHasFullSync())) return yield* printPluginOnlySteps(newHome);
+    if (skipSync) {
+      const advice = newHome === undefined ? "Run: docks-kit sync" : movedSyncAdvice(newHome);
+      return yield* Console.log(result.alreadyCurrent ? advice : `Kit updated. ${advice}`);
+    }
     const bin = packageBinEntry(updated.home);
     if (!bin.ok) return yield* bail(bin.diagnostic, 1);
-    if (!sameRoot && snapshot !== "script") {
+    if (newHome !== undefined && snapshot !== "script") {
       const retained = currentEntry();
-      if (retained !== undefined) yield* bunExecutable(snapshot, retained, "sync");
+      if (retained !== undefined) yield* bunExecutable(snapshot, retained, "sync", newHome);
     }
-    const bun = yield* bunExecutable(snapshot, bin.entry, "sync");
+    const bun = yield* bunExecutable(snapshot, bin.entry, "sync", newHome);
     yield* Console.log(
       result.alreadyCurrent
         ? "Syncing to deliver plugin and config updates..."
         : "Kit updated - running sync with the new version...",
     );
-    return yield* chainSync(bun, bin.entry, sameRoot ? undefined : updated.home);
+    return yield* chainSync(bun, bin.entry, newHome);
   });
 
 export const updateCommand = Command.make("update", { noSync }, (config) =>
