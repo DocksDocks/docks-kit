@@ -49,18 +49,28 @@ const fileIdentity = (path: string) => {
 
 type BunSnapshot =
   | "script"
-  | { readonly path: string; readonly dev: bigint; readonly ino: bigint }
+  | "self"
+  | {
+      readonly path: string;
+      readonly dev: bigint;
+      readonly ino: bigint;
+      readonly size: bigint;
+      readonly ctimeNs: bigint;
+      readonly mtimeNs: bigint;
+    }
   | undefined;
 
 const captureBun = Effect.fnUntraced(function* () {
   if (typeof Bun === "undefined" || !Bun.isStandaloneExecutable) return "script" as const;
-  const cli = fileIdentity(process.execPath);
-  if (cli === undefined) return undefined;
   const hostProcess = yield* HostProcess;
   const path = yield* resolvePath(DEPENDENCIES.bun, hostProbeExecutor(hostProcess));
-  const bun = path === "" ? undefined : fileIdentity(path);
-  if (bun === undefined || (cli.dev === bun.dev && cli.ino === bun.ino)) return undefined;
-  return { path, dev: bun.dev, ino: bun.ino };
+  if (path === "") return undefined;
+  const cli = fileIdentity(process.execPath);
+  const bun = fileIdentity(path);
+  if (cli === undefined || bun === undefined) return undefined;
+  if (cli.dev === bun.dev && cli.ino === bun.ino) return "self" as const;
+  const { dev, ino, size, ctimeNs, mtimeNs } = bun;
+  return { path, dev, ino, size, ctimeNs, mtimeNs };
 });
 
 const activeTargetHasFullSync = () =>
@@ -79,29 +89,47 @@ const installFailure = Effect.fnUntraced(function* (install: CheckoutInstall, re
   return yield* bail(`dependencies changed but ${reason}, ${recovery}`, 1);
 });
 
+const BUN_RECOVERY = "put a stable external Bun first on PATH";
+
 const bunExecutable = Effect.fnUntraced(function* (
   snapshot: BunSnapshot,
   install?: CheckoutInstall,
 ) {
   if (snapshot === "script") return process.execPath;
-  if (snapshot !== undefined) {
+  let reason: string;
+  if (snapshot === undefined) {
+    reason = "Bun not found";
+  } else if (snapshot === "self") {
+    reason = "Bun resolved to docks-kit";
+  } else {
     const current = fileIdentity(snapshot.path);
-    if (current?.dev === snapshot.dev && current.ino === snapshot.ino) return snapshot.path;
+    if (
+      current?.dev === snapshot.dev &&
+      current.ino === snapshot.ino &&
+      current.size === snapshot.size &&
+      current.ctimeNs === snapshot.ctimeNs &&
+      current.mtimeNs === snapshot.mtimeNs
+    ) {
+      return snapshot.path;
+    }
+    reason = "Bun changed during the update";
   }
 
-  const message = "Bun not found - install Bun or add it to PATH";
+  const message = `${reason} - ${BUN_RECOVERY}`;
   if (install !== undefined) return yield* installFailure(install, message);
   return yield* bail(`${message} to finish the update`, 1);
 });
 
-const chainSync = (bun: string, entry: string) =>
-  runChild(bun, [entry, "sync"], { stdio: "inherit" }).pipe(
-    Effect.flatMap((res) =>
-      res.error !== undefined || res.exitCode !== 0
-        ? Effect.sync(() => process.exit(res.exitCode ?? 1))
-        : Effect.void,
-    ),
-  );
+const chainSync = Effect.fnUntraced(function* (bun: string, entry: string) {
+  const res = yield* runChild(bun, [entry, "sync"], { stdio: "inherit" });
+  if (res.error !== undefined) {
+    return yield* bail(
+      `could not start sync with Bun at ${bun}: ${res.error.message} - ${BUN_RECOVERY}, then run 'docks-kit sync'`,
+      1,
+    );
+  }
+  if (res.exitCode !== 0) return yield* Effect.sync(() => process.exit(res.exitCode ?? 1));
+});
 
 const printPluginOnlySteps = () =>
   Console.log(

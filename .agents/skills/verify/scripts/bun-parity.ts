@@ -8,7 +8,9 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -237,6 +239,9 @@ const PACKAGE_UPDATES = [
   ["bun", "sync", 37],
   ["bun", "--no-sync", 0],
   ["npm", "retargeted-bun", 1],
+  ["npm", "renamed-bun", 1],
+  ["npm", "rewritten-bun", 1],
+  ["npm", "unlaunchable-bun", 1],
 ] as const;
 
 const GLOBAL_MANAGER = `#!/bin/sh
@@ -249,6 +254,12 @@ case "$manager $# $*" in
     if [ -f "$DOCKS_KIT_HOME/replacement" ]; then
       /bin/mv "$DOCKS_KIT_HOME/replacement" "$DOCKS_KIT_HOME/docks-kit"
       echo replaced >> "$EVENTS"
+    elif [ -f "$DOCKS_KIT_HOME/renamed-bun" ]; then
+      /bin/mv "$DOCKS_KIT_HOME/renamed-bun" "$PARITY_BUN"
+      echo renamed-bun >> "$EVENTS"
+    elif [ -f "$DOCKS_KIT_HOME/rewritten-bun" ]; then
+      /bin/cat "$DOCKS_KIT_HOME/rewritten-bun" > "$PARITY_BUN"
+      echo rewritten-bun >> "$EVENTS"
     fi ;;
   "npm 2 root -g")
     echo "npm root" >> "$EVENTS"
@@ -299,17 +310,33 @@ function checkPackageUpdate(
   writeFileSync(entry, syncEntry("after", status));
   symlinkSync("/bin/sh", join(bin, "sh"));
   const expected = [`${manager} update`];
+  const bun = join(bin, "bun");
   writeFileSync(join(bin, "npm"), GLOBAL_MANAGER, { mode: 0o755 });
   if (mode === "retargeted-bun") {
-    symlinkSync(command, join(bin, "bun"));
+    symlinkSync(command, bun);
     writeFileSync(join(kit, "replacement"), '#!/bin/sh\necho replacement >> "$EVENTS"\nexit 1\n', {
       mode: 0o755,
     });
     expected.push("replaced");
+  } else if (mode === "renamed-bun" || mode === "rewritten-bun") {
+    const shim = (phase: "original" | "replaced") =>
+      `#!/bin/sh\necho ${phase} >> "$EVENTS"\nexec "$PARITY_RUNTIME" "$@"\n`;
+    writeFileSync(bun, shim("original"), { mode: 0o755 });
+    writeFileSync(join(kit, mode), shim("replaced"), { mode: 0o755 });
+    if (mode === "rewritten-bun") {
+      const old = new Date("2000-01-01T00:00:00Z");
+      utimesSync(bun, old, old);
+    }
+    expected.push(mode);
+  } else if (mode === "unlaunchable-bun") {
+    writeFileSync(bun, '#!/no-docks-kit-interpreter\necho unexpected-bun >> "$EVENTS"\nexit 1\n', {
+      mode: 0o755,
+    });
   } else {
-    linkSync(join(bin, "npm"), join(bin, "bun"));
+    linkSync(join(bin, "npm"), bun);
   }
   expected.push(`${manager} root`);
+  const beforeRewrite = mode === "rewritten-bun" ? statSync(bun) : undefined;
 
   const args = mode === "--no-sync" ? ["update", mode] : ["update"];
   const { stdout, stderr } = run(command, args, status, {
@@ -323,6 +350,7 @@ function checkPackageUpdate(
       EVENTS: events,
       PARITY_GLOBAL: globalDir,
       PARITY_ENTRY: entry,
+      PARITY_BUN: bun,
       PARITY_RUNTIME: process.execPath,
     },
   });
@@ -333,7 +361,27 @@ function checkPackageUpdate(
     if (mode === "--no-sync") assert.ok(stdout.includes("Run: docks-kit sync"), label);
   }
   assert.equal(readFileSync(events, "utf8"), `${expected.join("\n")}\n`, label);
-  if (mode === "retargeted-bun") assert.ok(stderr.includes("install Bun or add it to PATH"), label);
+  if (beforeRewrite) {
+    const after = statSync(bun);
+    assert.equal(after.ino, beforeRewrite.ino, label);
+    assert.equal(after.size, beforeRewrite.size, label);
+    assert.notEqual(after.mtimeMs, beforeRewrite.mtimeMs, label);
+  }
+  if (status !== 1) return;
+  const message = stderr.toString();
+  assert.match(message, /\bBun\b/, label);
+  if (mode === "unlaunchable-bun") {
+    assert.ok(message.includes(bun), label);
+    assert.ok(message.includes("docks-kit sync"), label);
+    return;
+  }
+  assert.match(message, /\bPATH\b/, label);
+  if (mode === "retargeted-bun") {
+    assert.ok(message.includes("docks-kit"), label);
+    assert.doesNotMatch(message, /Bun not found/, label);
+  } else {
+    assert.match(message, /\bchanged\b/, label);
+  }
 }
 
 function compare(root: string): void {
