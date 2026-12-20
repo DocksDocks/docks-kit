@@ -808,7 +808,8 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
     });
   });
 
-  it("keeps the group of the CLI and sends SIGTERM to the child alone at its deadline", async () => {
+  const timeoutMs = 4_000;
+  const startWrapper = (onTerm: string, leaderEnd?: string) => {
     const lifetime = TEST_TIMEOUT_MS * 2;
     const marker = join(dir, "grandchild-term");
     const grandchildCode = [
@@ -824,27 +825,32 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
         "const { spawn } = require('node:child_process');",
         "const { writeFileSync } = require('node:fs');",
         `const grandchild = spawn(process.execPath, ['-e', ${JSON.stringify(grandchildCode)}], { stdio: 'ignore' });`,
-        "process.on('SIGTERM', () => { process.stdout.write('term'); process.exit(0); });",
+        `process.on('SIGTERM', () => { ${onTerm} });`,
         `writeFileSync(${JSON.stringify(join(dir, "pids"))}, process.pid + ' ' + grandchild.pid);`,
-        `setTimeout(() => {}, ${lifetime});`,
+        leaderEnd ?? `setTimeout(() => {}, ${lifetime});`,
       ].join(" "),
     ];
-    const pgidOf = (pid: number) =>
-      childProcess
-        .execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" })
-        .trim();
 
     vi.mocked(childProcess.spawn).mockClear();
     const pending = Effect.runPromise(
       run(process.execPath, wrapper, {
         stdio: ["ignore", "pipe", "ignore"],
         group: "shared",
-        timeoutMs: 4000,
+        timeoutMs,
       }),
     );
     const call = vi.mocked(childProcess.spawn).mock.results[0];
     if (call?.type !== "return") throw new Error("test wrapper did not start");
     wrappers.push(watchFixtureChild(call.value));
+    return { child: call.value, marker, pending };
+  };
+
+  it("keeps the group of the CLI and sends SIGTERM to the child alone at its deadline", async () => {
+    const pgidOf = (pid: number) =>
+      childProcess
+        .execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" })
+        .trim();
+    const { marker, pending } = startWrapper("process.stdout.write('term'); process.exit(0);");
     await vi.waitFor(() => expect(existsSync(join(dir, "pids"))).toBe(true), {
       timeout: TEST_TIMEOUT_MS / 2,
     });
@@ -860,6 +866,35 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
     expect(isRunning(wrapperPid ?? 0)).toBe(false);
     expect(existsSync(marker)).toBe(false);
     expect(isRunning(grandchild)).toBe(true);
+  });
+
+  it("stops a resistant direct child at its deadline without stopping its grandchild", async () => {
+    const safetyMs = timeoutMs + PROCESS_STOP_GRACE_MS + 2_000;
+    const { child, marker, pending } = startWrapper(
+      `process.stdout.write('term'); setTimeout(() => process.stdout.write(':resisting'), ${PROCESS_STOP_GRACE_MS / 2});`,
+      `setTimeout(() => { require('node:fs').writeSync(1, ':self-exit'); process.exit(42); }, ${safetyMs});`,
+    );
+    const cutoff = new AbortController();
+    try {
+      const result = await Promise.race([
+        pending,
+        sleep(TEST_TIMEOUT_MS - 3_000, undefined, { signal: cutoff.signal }),
+      ]);
+      if (result === undefined) throw new Error("the shared child outlasted the fixture deadline");
+      expect(result).toStrictEqual({
+        exitCode: null,
+        timedOut: true,
+        stdout: "term:resisting",
+        stderr: "",
+      });
+      expect(child.signalCode).toBe("SIGKILL");
+      const grandchild = Number(readFileSync(join(dir, "pids"), "utf8").split(" ")[1]);
+      expect(grandchild).toBeGreaterThan(0);
+      expect(existsSync(marker)).toBe(false);
+      expect(isRunning(grandchild)).toBe(true);
+    } finally {
+      cutoff.abort();
+    }
   });
 });
 

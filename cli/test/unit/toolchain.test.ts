@@ -11,14 +11,14 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Layer } from "effect";
-import { afterAll, describe, expect, it } from "vitest";
+import { Effect, Fiber, Layer } from "effect";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { Ctx } from "../../src/engine-native";
-import type { ProbeResult } from "../../src/engine-native/deps";
+import type { ProbeResult, ToolId } from "../../src/engine-native/deps";
 import { EngineContext } from "../../src/engine-native/engineCtx";
 import { HostProcess } from "../../src/engine-native/exec";
 import { modeToolchain, type ToolchainOperation } from "../../src/engine-native/modes";
-import { makeEngineServices } from "../../src/engine-native/services";
+import { makeEngineServices, type DependencyManager } from "../../src/engine-native/services";
 import { report } from "../../src/engine-native/toolchain";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { runPublicCli } from "../lib/goldenExecution";
@@ -132,11 +132,7 @@ describe("public toolchain operands", () => {
 });
 
 describe("engine toolchain version report", () => {
-  it.each([
-    ["0.0.1", "below-floor"],
-    ["999.0.0", "above-verified"],
-    ["", "unknown"],
-  ])("classifies installed Bun version %j as %s", async (version, status) => {
+  function reportFixture(version: DependencyManager["version"], onlyTool?: ToolId) {
     const stdout: Array<string> = [];
     const services = makeEngineServices({ sinks: { stdout: (chunk) => void stdout.push(chunk) } });
     const ctx: Ctx = {
@@ -150,14 +146,28 @@ describe("engine toolchain version report", () => {
           ...services.deps,
           probe: (tool) =>
             Effect.succeed<ProbeResult>(
-              tool === "bun" ? { state: "present", path: "/stub/bun" } : { state: "missing" },
+              onlyTool === undefined || tool === onlyTool
+                ? { state: "present", path: `/stub/${tool}` }
+                : { state: "missing" },
             ),
-          version: (tool) => Effect.succeed(tool === "bun" ? version : ""),
+          version,
         },
       },
       nextStepTriggers: { ompRestart: false },
       failures: [],
     };
+    return { ctx, stdout };
+  }
+
+  it.each([
+    ["0.0.1", "below-floor"],
+    ["999.0.0", "above-verified"],
+    ["", "unknown"],
+  ])("classifies installed Bun version %j as %s", async (version, status) => {
+    const { ctx, stdout } = reportFixture(
+      (tool) => Effect.succeed(tool === "bun" ? version : ""),
+      "bun",
+    );
 
     await Effect.runPromise(report(ctx));
 
@@ -168,6 +178,91 @@ describe("engine toolchain version report", () => {
     const cells = bun?.trim().split(/\s+/);
     expect(cells?.slice(0, 3)).toEqual(["bun", "managed", version || "?"]);
     expect(cells?.at(-1)).toBe(status);
+  });
+
+  it("orders prereleases and ignores build metadata", async () => {
+    const tools = {
+      bun: { kind: "managed", floor: "1.5.0", verified: "1.5.0" },
+      omp: { kind: "check", floor: "1.5.0-beta.11", verified: "1.5.0-beta.11" },
+    };
+    const manifest = JSON.stringify({ tools });
+    vi.resetModules();
+    vi.doMock("../../src/payload", () => ({ payloadText: () => manifest }));
+    try {
+      const { report: reportWithPins } = await vi.importActual<{ report: typeof report }>(
+        "../../src/engine-native/toolchain",
+      );
+      for (const [tool, installed, status] of [
+        ["bun", "1.5.0-rc.1", "below-floor"],
+        ["bun", "1.5.0+7fa", "ok"],
+        ["bun", "1.5.0.windows.1", "ok"],
+        ["bun", "1.5", "ok"],
+        ["bun", "1.5.1-alpha", "above-verified"],
+        ["omp", "1.5.0-beta.2", "below-floor"],
+        ["omp", "1.5.0-beta.100", "above-verified"],
+        ["omp", "1.5.0-beta.11+build.42", "ok"],
+        ["omp", "1.5.0-beta", "below-floor"],
+        ["omp", "1.5.0-beta.11.1", "above-verified"],
+        ["omp", "1.5.0-beta.-dev", "above-verified"],
+        ["omp", "1.5.0", "above-verified"],
+      ] as const) {
+        const { ctx, stdout } = reportFixture(() => Effect.succeed(installed), tool);
+        await Effect.runPromise(reportWithPins(ctx));
+        const line = stdout
+          .join("")
+          .split("\n")
+          .find((row) => row.startsWith(`${tool} `));
+        const { kind, floor, verified } = tools[tool];
+        expect
+          .soft(line?.split(/\s+/), installed)
+          .toEqual([tool, kind, installed, floor, verified, status]);
+      }
+    } finally {
+      vi.doUnmock("../../src/payload");
+      vi.resetModules();
+    }
+  });
+
+  it("overlaps independent probes and prints sorted rows", async () => {
+    const bun = verifiedVersion("bun");
+    const omp = verifiedVersion("omp");
+    const pending = new Map<ToolId, (output: string) => void>();
+    const { ctx, stdout } = reportFixture((tool) =>
+      Effect.callback<string>((resume) => {
+        pending.set(tool, (output) => resume(Effect.succeed(output)));
+      }),
+    );
+    const run = Effect.runFork(report(ctx));
+    try {
+      run.currentDispatcher.flush();
+      expect([...pending.keys()].sort()).toEqual(["bun", "curl", "git", "jq", "npm", "omp"]);
+      for (const [tool, output] of [
+        ["omp", omp],
+        ["npm", ""],
+        ["jq", "jq-1.7.1"],
+        ["git", "git version 2.49.0"],
+        ["curl", "curl 8.12.1 (fixture)"],
+        ["bun", bun],
+      ] as const) {
+        pending.get(tool)!(output);
+        run.currentDispatcher.flush();
+      }
+      Effect.runSync(Fiber.join(run));
+      expect(stdout.join("")).toBe(
+        [
+          "TOOL                         KIND      INSTALLED      FLOOR     VERIFIED  STATUS",
+          `bun                          managed   ${bun.padEnd(14)} ${floorVersion("bun").padEnd(9)} ${bun.padEnd(9)} ok`,
+          "curl                         check     8.12.1         -         -         ok",
+          "git                          check     2.49.0         -         -         ok",
+          "jq                           check     1.7.1          -         -         ok",
+          "npm                          check     ?              -         -         unknown",
+          `omp                          check     ${omp.padEnd(14)} ${floorVersion("omp").padEnd(9)} ${omp.padEnd(9)} ok`,
+          "",
+        ].join("\n"),
+      );
+    } finally {
+      await Effect.runPromise(Fiber.interrupt(run));
+    }
   });
 });
 

@@ -11,6 +11,7 @@ import {
   updateCheckout as checkoutUpdate,
   updatePackage as packageUpdate,
 } from "../../src/commands/update";
+import { VERSION_PROBE_LIMIT_MS } from "../../src/engine-native/deps";
 import {
   HostArgumentRefused,
   HostProcess,
@@ -288,18 +289,22 @@ interface RecordedSpawn {
   readonly args: ReadonlyArray<string>;
 }
 
-/** A process service that records each child and answers with the scripted stdout. */
 const recordingProcess = (
   calls: Array<RecordedSpawn>,
-  stdoutFor: (command: string, args: ReadonlyArray<string>) => string,
+  answerFor: (
+    command: string,
+    args: ReadonlyArray<string>,
+    options?: ProcessOptions,
+  ) => string | ProcessResult,
 ): Layer.Layer<HostProcess> =>
   Layer.succeed(
     HostProcess,
     HostProcess.of({
-      run: (command, args) =>
+      run: (command, args, options) =>
         Effect.sync((): ProcessResult => {
           calls.push({ command, args: [...args] });
-          return { exitCode: 0, stdout: stdoutFor(command, args), stderr: "" };
+          const answer = answerFor(command, args, options);
+          return typeof answer === "string" ? { exitCode: 0, stdout: answer, stderr: "" } : answer;
         }),
     }),
   );
@@ -729,6 +734,33 @@ const movedCheckoutStdout = (touched: ReadonlyArray<string>) => {
 
 const isInstall = (call: RecordedSpawn): boolean =>
   call.command === process.execPath && call.args.join(" ") === "install --frozen-lockfile";
+
+describe("checkout update", () => {
+  it("refuses a timed-out Git version even after a zero exit", async () => {
+    const home = scratchRoot("version");
+    const calls: Array<RecordedSpawn> = [];
+    let versionOptions: ProcessOptions | undefined;
+    const children = recordingProcess(calls, (command, args, options) => {
+      if (args[0] !== "--version") return currentCheckoutStdout(command, args);
+      versionOptions = options;
+      return { exitCode: 0, timedOut: true, stdout: "", stderr: "" };
+    });
+    const errors: Array<string> = [];
+    vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
+      errors.push(args.map(String).join(" "));
+    });
+    vi.spyOn(process, "exit").mockImplementation((code) => {
+      throw new Error(`process.exit(${String(code)})`);
+    });
+
+    await expect(
+      Effect.runPromise(updateCheckout(home, false).pipe(Effect.provide(children))),
+    ).rejects.toThrow("process.exit(2)");
+    expect(errors.join("\n")).toMatch(/git/i);
+    expect(calls).toEqual([{ command: "git", args: ["--version"] }]);
+    expect(versionOptions).toMatchObject({ timeoutMs: VERSION_PROBE_LIMIT_MS, group: "shared" });
+  });
+});
 
 describe("checkout dependency reinstall", () => {
   it.each(["package.json", "bun.lock"])(

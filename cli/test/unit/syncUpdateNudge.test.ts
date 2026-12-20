@@ -200,11 +200,22 @@ describe("sync version nudge", () => {
     expect(output).toContain(olderKit("0.9.0"));
   });
 
+  it("warns for a prerelease of the running version", async () => {
+    const installed = `${KIT_VERSION}-rc.1+build.7`;
+    const output = await runVersionNudge(recordingProcess([], [gitResult(`${installed}\n`)]));
+
+    expect(output).toContain(olderKit(installed));
+  });
+
   it.each([
     { label: "an equal version", answer: gitResult(`${KIT_VERSION}\n`) },
     { label: "a newer version", answer: gitResult("99.0.0\n") },
     { label: "a failed probe", answer: gitResult("0.0.1\n", { exitCode: 1 }) },
     { label: "an unreadable version", answer: gitResult("docks-kit 0.0.1\n") },
+    { label: "multiple version lines", answer: gitResult("0.0.1\n0.0.2\n") },
+    { label: "an empty prerelease identifier", answer: gitResult("0.0.1-rc..1\n") },
+    { label: "a zero-padded prerelease number", answer: gitResult("0.0.1-rc.01\n") },
+    { label: "an empty build identifier", answer: gitResult("0.0.1+build..\n") },
   ])("gives no warning for $label", async ({ answer }) => {
     expect(await runVersionNudge(recordingProcess([], [answer]))).toBe("");
   });

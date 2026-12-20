@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { bail } from "../engine";
 import { isKitCheckout, kitHome } from "../kitHome";
+import { VERSION_PROBE_LIMIT_MS } from "../engine-native/deps";
 import { HostProcess, p, SPAWN_SYNC_MAX_OUTPUT, type ProcessOptions } from "../engine-native/exec";
 import { engineHome } from "../engine-native/home";
 import { hasOmpFullSync } from "../engine-native/ompFullSync";
@@ -214,7 +215,14 @@ export const packageUpdateResult = (
 
 export const updateCheckout = (home: string, skipSync: boolean) =>
   Effect.gen(function* () {
-    const version = yield* runChild("git", ["--version"], { stdio: "ignore", writer: false });
+    const version = yield* runChild("git", ["--version"], {
+      stdio: "ignore",
+      timeoutMs: VERSION_PROBE_LIMIT_MS,
+      writer: false,
+    });
+    if (version.timedOut === true) {
+      return yield* bail("git --version timed out - cannot update the kit checkout");
+    }
     if (version.exitCode !== 0) {
       return yield* bail("git not found - cannot update the kit checkout");
     }

@@ -91,6 +91,7 @@ export interface ProcessOptions {
   readonly env?: NodeJS.ProcessEnv;
 
   readonly inheritStderr?: boolean;
+  readonly timeoutMs?: number;
 }
 
 export interface ProcessResult {
@@ -156,9 +157,13 @@ export class PlanProcess extends Context.Service<
         });
       const windowClosed = (window: PublicationWindow) =>
         Effect.map(clockReaders, (readers) => ranOut || windowLeft(window, readers.check()) < 1);
+      const timeoutFor = ({ timeoutMs }: ProcessOptions) => {
+        if (timeoutMs === undefined) return deadline;
+        return deadline === undefined ? timeoutMs : Math.min(deadline, timeoutMs);
+      };
       const spawnOptions = (
         options: ProcessOptions,
-        timeout: number | undefined,
+        timeout = timeoutFor(options),
       ): SpawnSyncOptionsWithStringEncoding => ({
         encoding: options.encoding ?? "utf8",
         maxBuffer: MAX_OUTPUT_MIB * 1024 * 1024,
@@ -196,7 +201,7 @@ export class PlanProcess extends Context.Service<
         const window = bound;
         if (window === undefined)
           return yield* Effect.try({
-            try: () => spawn(command, argv, spawnOptions(options, deadline)),
+            try: () => spawn(command, argv, spawnOptions(options)),
             catch: asSpawnError,
           });
         const readers = yield* clockReaders;
@@ -213,8 +218,9 @@ export class PlanProcess extends Context.Service<
               };
             }
 
-            const byWindow = deadline === undefined || left < deadline;
-            const result = spawn(command, argv, spawnOptions(options, byWindow ? left : deadline));
+            const timeout = timeoutFor(options);
+            const byWindow = timeout === undefined || left < timeout;
+            const result = spawn(command, argv, spawnOptions(options, byWindow ? left : timeout));
             if (byWindow && result.error?.code === "ETIMEDOUT") ranOut = true;
             return result;
           },
@@ -227,7 +233,7 @@ export class PlanProcess extends Context.Service<
         options: ProcessOptions = {},
       ) {
         const argv = [...args];
-        const prepared = spawnOptions(options, deadline);
+        const prepared = spawnOptions(options);
         const readers = yield* clockReaders;
         return yield* Effect.try({
           try: () => {
@@ -244,7 +250,7 @@ export class PlanProcess extends Context.Service<
         options: ProcessOptions = {},
       ) {
         const argv = [...args];
-        const prepared = spawnOptions(options, deadline);
+        const prepared = spawnOptions(options);
         const readers = yield* clockReaders;
 
         return yield* Effect.try({

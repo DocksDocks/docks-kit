@@ -324,6 +324,49 @@ describe("DependencyManager registry", () => {
     expect(bounded).toEqual([["git", ["--version"], VERSION_PROBE_LIMIT_MS]]);
   });
 
+  it("bounds Bun and omp version reads", async () => {
+    const bun = "/custom-bun/bin/bun";
+    const bounded: Array<[string, ReadonlyArray<string>, number]> = [];
+    const unboundedCapture = vi.fn(() => Effect.succeed("9.9.9"));
+    const manager = (outcome: CaptureOutcome) =>
+      makeDependencyManager(makePlatform("linux"), {
+        commandExists: (name) => name === "omp",
+        which: (name) => (name === bun ? bun : name === "omp" ? "/stub/omp" : ""),
+        capture: unboundedCapture,
+        captureWithin: (cmd, args, timeoutMs) =>
+          Effect.sync(() => {
+            bounded.push([cmd, args, timeoutMs]);
+            return outcome;
+          }),
+      });
+
+    vi.stubEnv("BUN_INSTALL", "/custom-bun");
+    try {
+      const stalled = manager({ kind: "timed-out" });
+      expect({
+        bun: await Effect.runPromise(stalled.version("bun")),
+        omp: await Effect.runPromise(stalled.version("omp")),
+      }).toEqual({ bun: "", omp: "" });
+      expect(bounded).toEqual([
+        [bun, ["--version"], VERSION_PROBE_LIMIT_MS],
+        ["omp", ["--version"], VERSION_PROBE_LIMIT_MS],
+      ]);
+
+      for (const [tool, stdout, version] of [
+        ["bun", "1.2.3", "1.2.3"],
+        ["omp", " omp/7.8.9 ", "7.8.9"],
+        ["omp", "ompv7.8.9", "7.8.9"],
+        ["omp", "7.8.9", "7.8.9"],
+      ] as const) {
+        const answering = manager({ kind: "output", stdout });
+        expect(await Effect.runPromise(answering.version(tool)), stdout).toBe(version);
+      }
+      expect(unboundedCapture).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("reads the version from the bounded probe output, and an empty one from a failed probe", async () => {
     const answering = (outcome: CaptureOutcome): ProbeExecutor => ({
       commandExists: () => true,

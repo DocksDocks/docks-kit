@@ -7,6 +7,16 @@ version that the kit tested and the exact pin of a kit-driven install. The
 checkout launchers refuse a Bun below the `floor` and tell you to run
 `bun upgrade`.
 
+The check reads local versions in parallel and prints the tools in name order.
+Each version command has a 60-second limit. If a tool is present but its version
+command fails or times out, the table shows `?` and `unknown`. If the tool is
+absent, the table shows `missing`.
+
+A prerelease such as `1.5.0-rc.1` is older than `1.5.0`. The check ignores
+build metadata and vendor fields after the three version numbers. It treats
+missing version numbers as zero. For example, `1.5`, `1.5.0+build.7` and
+`1.5.0.windows.1` compare equal to `1.5.0`.
+
 ## Managed tools
 
 - **bun**: the only managed tool. When Bun is missing, the kit installs the
