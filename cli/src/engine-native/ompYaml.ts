@@ -171,6 +171,19 @@ function parseDeployedMapping(text: string | undefined, name: string) {
   return Result.succeed(root);
 }
 
+function parseMapping(text: string, label: string) {
+  const doc = parseDocument(text);
+  const error = doc.errors[0];
+  if (error !== undefined) {
+    return Result.fail(new OmpYamlInvalid({ message: `Invalid ${label} YAML: ${error.message}` }));
+  }
+  const root = doc.contents;
+  if (!isMap(root)) {
+    return Result.fail(new OmpYamlInvalid({ message: `${label} YAML root must be a mapping` }));
+  }
+  return Result.succeed({ doc, root });
+}
+
 function mergeMappingDocument(
   sotText: string,
   deployed: YAMLMap | undefined,
@@ -178,21 +191,10 @@ function mergeMappingDocument(
   drop: DropDeployedKey,
   mergeSequence: MergeSequence,
 ) {
-  const doc = parseDocument(sotText);
-  const error = doc.errors[0];
-  if (error !== undefined) {
-    return Result.fail(
-      new OmpYamlInvalid({ message: `Invalid SoT omp ${name} YAML: ${error.message}` }),
-    );
-  }
-  const root = doc.contents;
-  if (!isMap(root)) {
-    return Result.fail(
-      new OmpYamlInvalid({ message: `SoT omp ${name} YAML root must be a mapping` }),
-    );
-  }
-  if (deployed !== undefined) mergeMappings(root, deployed, [], drop, mergeSequence);
-  return Result.succeed({ doc, root });
+  return Result.map(parseMapping(sotText, `SoT omp ${name}`), (mapping) => {
+    if (deployed !== undefined) mergeMappings(mapping.root, deployed, [], drop, mergeSequence);
+    return mapping;
+  });
 }
 
 function configDocument(sotText: string, deployedText: string | undefined) {
@@ -221,10 +223,14 @@ export function mergeOmpConfig(sotText: string, deployedText: string) {
 
 export function prepareConfig(sotText: string, deployedText: string | undefined) {
   return Result.gen(function* () {
-    const { doc, root, merged, hadMapping } = yield* configDocument(sotText, deployedText);
+    const config = yield* configDocument(sotText, deployedText);
+    const { merged, hadMapping } = config;
+    const mergeChanged = merged !== deployedText;
+    const { doc, root } =
+      hadMapping && mergeChanged ? yield* parseMapping(merged, "merged omp config.yml") : config;
     const pruned = pruneOmpConfig(root);
     const text = pruned.length === 0 ? merged : yield* yamlText(doc);
-    return { text, mergeChanged: merged !== deployedText, pruned, hadMapping };
+    return { text, mergeChanged, pruned, hadMapping };
   });
 }
 

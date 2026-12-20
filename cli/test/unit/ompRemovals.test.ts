@@ -268,6 +268,14 @@ describe("retired omp config keys", () => {
 
     expect(count).toBe(0);
     expect(doc.toString()).toBe(source);
+
+    const sot = readFileSync(join(KIT_HOME, "SoT", ".omp", "config.yml"), "utf8");
+    const chosen = Result.getOrThrow(prepareConfig(sot, source));
+    expect(parse(chosen.text)).toMatchObject({
+      modelRoles: { switch_fable: "openai-codex/gpt-6.2-sol:high" },
+      modelTags: { switch_fable: { name: "Fable switch default", hidden: true } },
+      retry: { fallbackChains: { switch_fable: [] } },
+    });
   });
 
   it("prunes the shipped switch_fable tag and chain when the role has no model", () => {
@@ -396,6 +404,22 @@ describe("retired omp config keys", () => {
       expect(existsSync(join(home, ".omp", "agent", name))).toBe(false);
     }
     expect(existsSync(join(home, ".docks-kit"))).toBe(false);
+  });
+
+  it("keeps a normalized tagged value and the original backup on the next sync", async () => {
+    const source = "display: { showTokenUsage: true }\nuserOnly: !!float 1.\n";
+    const { file, root } = deployConfig(source);
+    const home = join(root, "home");
+
+    await runOmpSync(home);
+    const first = readFileSync(file, "utf8");
+    expect(first).not.toContain("showTokenUsage");
+    expect(first).toContain("userOnly: !!float");
+    expect(readFileSync(`${file}.bak`, "utf8")).toBe(source);
+
+    await runOmpSync(home);
+    expect(readFileSync(file, "utf8")).toBe(first);
+    expect(readFileSync(`${file}.bak`, "utf8")).toBe(source);
   });
 
   it("runs as part of ompSync, after the additive config merge", async () => {
