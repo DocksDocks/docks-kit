@@ -258,6 +258,9 @@ const PACKAGE_UPDATES = [
   ["npm", "renamed-bun", 1],
   ["npm", "rewritten-bun", 1],
   ["npm", "unlaunchable-bun", 1],
+  ["npm", "retained-entry", 1],
+  ["npm", "previous-entry", 1],
+  ["npm", "changed-bin", 1],
 ] as const;
 
 const CURRENT_PACKAGES = [
@@ -290,6 +293,10 @@ case "$manager $# $*" in
       exit 0
     fi
     /bin/mv "$DOCKS_KIT_HOME/docks-kit" "$DOCKS_KIT_HOME/previous"
+    if [ -f "$DOCKS_KIT_HOME/next.json" ]; then
+      /bin/mv "$DOCKS_KIT_HOME/next.json" "$DOCKS_KIT_HOME/package.json"
+      echo changed-bin >> "$EVENTS"
+    fi
     if [ -f "$DOCKS_KIT_HOME/replacement" ]; then
       /bin/mv "$DOCKS_KIT_HOME/replacement" "$DOCKS_KIT_HOME/docks-kit"
       echo replaced >> "$EVENTS"
@@ -407,17 +414,29 @@ function checkPackageUpdate(
   const entry = join(updated, file);
   mkdirSync(updated, { recursive: true });
   linkSync(native, command);
-  writeFileSync(
-    join(kit, "package.json"),
-    JSON.stringify({ name: "docks-kit", version: "1.0.0", bin: "docks-kit" }),
-  );
+  const oldManifest = (script: string) =>
+    JSON.stringify({ name: "docks-kit", version: "1.0.0", bin: script });
+  const original = "original entry.js";
+  const retained = mode === "retained-entry" || mode === "previous-entry";
+  writeFileSync(join(kit, "package.json"), oldManifest(retained ? original : "docks-kit"));
   writeFileSync(
     join(updated, "package.json"),
     JSON.stringify({ name: "docks-kit", version: "1.0.1", bin: { "docks-kit": file } }),
   );
   writeFileSync(entry, syncEntry("after", status));
   const expected = [`${manager} update`];
-  if (mode === "retargeted-bun") {
+  if (retained || mode === "changed-bin") {
+    const previous = join(kit, original);
+    writeExecutableEntry(previous);
+    symlinkSync(previous, bun);
+    if (mode !== "retained-entry") {
+      writeFileSync(
+        join(kit, "next.json"),
+        oldManifest(mode === "previous-entry" ? "previous" : original),
+      );
+      expected.push("changed-bin");
+    }
+  } else if (mode === "retargeted-bun") {
     symlinkSync(command, bun);
     writeFileSync(join(kit, "replacement"), '#!/bin/sh\necho replacement >> "$EVENTS"\nexit 1\n', {
       mode: 0o755,
@@ -470,7 +489,9 @@ function checkPackageUpdate(
     return;
   }
   assert.match(message, /\bPATH\b/, label);
-  if (mode === "retargeted-bun") {
+  if (retained || mode === "changed-bin") {
+    assert.ok(message.includes(join(kit, original)), label);
+  } else if (mode === "retargeted-bun") {
     assert.ok(message.includes("docks-kit"), label);
     assert.doesNotMatch(message, /Bun not found/, label);
   } else {

@@ -1,11 +1,17 @@
 import { Command, Flag } from "effect/cli";
 import { Console, Effect } from "effect";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { bail } from "../engine";
 import { isKitCheckout, kitHome } from "../kitHome";
 import { DEPENDENCIES, hostProbeExecutor, resolvePath } from "../engine-native/deps";
-import { HostProcess, p, SPAWN_SYNC_MAX_OUTPUT, type ProcessOptions } from "../engine-native/exec";
+import {
+  HostProcess,
+  p,
+  resolveForSpawn,
+  SPAWN_SYNC_MAX_OUTPUT,
+  type ProcessOptions,
+} from "../engine-native/exec";
 import { engineHome } from "../engine-native/home";
 import { hasOmpFullSync } from "../engine-native/ompFullSync";
 import { KIT_PLUGIN_NAME } from "../engine-native/ompKitPlugin";
@@ -24,6 +30,7 @@ const runChild = (command: string, args: ReadonlyArray<string>, options: Process
       .run(command, args, {
         stdio: ["ignore", "pipe", "pipe"],
         ...options,
+        exactExecutable: isAbsolute(command),
         group: "shared",
         maxOutputBytes: SPAWN_SYNC_MAX_OUTPUT,
       })
@@ -63,18 +70,23 @@ interface NativeBun extends FileIdentity {
   readonly mtimeNs: bigint;
 }
 
-type BunSnapshot = "script" | "self" | NativeBun | undefined;
+type BunSnapshot = "script" | "self" | { readonly alias: string } | NativeBun | undefined;
 
-const captureBun = Effect.fnUntraced(function* () {
+const captureBun = Effect.fnUntraced(function* (originalEntry: () => string | undefined) {
   if (typeof Bun === "undefined" || !Bun.isStandaloneExecutable) return "script" as const;
   const hostProcess = yield* HostProcess;
-  const path = yield* resolvePath(DEPENDENCIES.bun, hostProbeExecutor(hostProcess));
+  const path = yield* resolvePath(DEPENDENCIES.bun, {
+    ...hostProbeExecutor(hostProcess),
+    which: resolveForSpawn,
+  });
   if (path === "") return undefined;
   const imagePath = process.execPath;
   const cli = fileIdentity(imagePath);
   const bun = fileIdentity(path);
   if (cli === undefined || bun === undefined) return undefined;
   if (sameFile(cli, bun)) return "self" as const;
+  const entry = originalEntry();
+  if (entry !== undefined && sameFile(bun, fileIdentity(entry))) return { alias: entry };
   const { dev, ino, size, ctimeNs, mtimeNs } = bun;
   return { path, imagePath, dev, ino, size, ctimeNs, mtimeNs };
 });
@@ -117,6 +129,8 @@ const bunExecutable = Effect.fnUntraced(function* (
   let reason: string;
   if (snapshot === undefined) {
     reason = "Bun not found";
+  } else if (typeof snapshot === "object" && "alias" in snapshot) {
+    reason = `Bun resolved to the docks-kit entry ${snapshot.alias}`;
   } else if (snapshot === "self" || sameFile(snapshot, fileIdentity(snapshot.imagePath))) {
     reason = "Bun resolved to docks-kit";
   } else if (!bunUnchanged(snapshot)) {
@@ -128,7 +142,10 @@ const bunExecutable = Effect.fnUntraced(function* (
     if (sameFile(snapshot, target)) {
       reason = `Bun resolved to the docks-kit entry ${entry}`;
     } else if (target === undefined && install === undefined) {
-      reason = `could not verify the docks-kit entry ${entry}`;
+      return yield* bail(
+        `Cannot read the docks-kit entry ${entry}. Restore the file, then run 'docks-kit sync'.`,
+        1,
+      );
     } else {
       return snapshot.path;
     }
@@ -337,11 +354,11 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       );
     }
     const before = (yield* git(home, ["rev-parse", "HEAD"])).out;
-    const snapshot = yield* captureBun();
+    const entry = join(home, "cli", "src", "main.ts");
+    const snapshot = yield* captureBun(() => entry);
     const pull = yield* git(home, ["pull", "--ff-only"], true);
     if (!pull.ok) return yield* bail(`git pull --ff-only failed (diverged history?):\n${pull.out}`);
     const after = (yield* git(home, ["rev-parse", "HEAD"])).out;
-    const entry = join(home, "cli", "src", "main.ts");
 
     const changed = before !== after;
     if (changed) {
@@ -396,20 +413,26 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       manager === "bun"
         ? ["add", "-g", "--no-cache", "docks-kit@latest"]
         : ["install", "-g", "--prefer-online", "docks-kit@latest"];
-    const snapshot = manager === "npm" && skipSync ? undefined : yield* captureBun();
-    const managerExecutable = () => {
-      if (manager === "npm" || snapshot === "script") return Effect.succeed(manager);
+    const currentEntry = () => {
       const bin = packageBinEntry(home);
-      return bunExecutable(snapshot, bin.ok ? bin.entry : undefined);
+      return bin.ok ? bin.entry : undefined;
     };
+    const snapshot = manager === "npm" && skipSync ? undefined : yield* captureBun(currentEntry);
+    const managerExecutable = (entry?: string) =>
+      manager === "npm" || snapshot === "script"
+        ? Effect.succeed(manager)
+        : bunExecutable(snapshot, entry);
     const res = yield* runChild(yield* managerExecutable(), updateArgs, { stdio: "inherit" });
     if (res.error !== undefined || res.exitCode !== 0) {
       return yield* bail(`global package update failed (${manager} ${updateArgs.join(" ")})`, 1);
     }
 
-    const updated = yield* resolveGlobalPackageHome(manager, (_command, args) =>
-      Effect.flatMap(managerExecutable(), (command) => capturePackageRoot(command, args)),
-    );
+    const updated = yield* resolveGlobalPackageHome(manager, (_command, args) => {
+      const entry = manager === "bun" && snapshot !== "script" ? currentEntry() : undefined;
+      return Effect.flatMap(managerExecutable(entry), (command) =>
+        capturePackageRoot(command, args),
+      );
+    });
     if (!updated.ok) {
       return yield* bail(
         `global package update completed, but the updated package root could not be resolved: ${updated.diagnostic}`,
@@ -423,11 +446,8 @@ export const updatePackage = (home: string, skipSync: boolean) =>
         1,
       );
     }
-    const result = packageUpdateResult(
-      beforeVersion,
-      afterVersion,
-      samePackageHome(home, updated.home),
-    );
+    const sameRoot = samePackageHome(home, updated.home);
+    const result = packageUpdateResult(beforeVersion, afterVersion, sameRoot);
     if (result.message !== "") yield* Console.log(result.message);
     if (!(yield* activeTargetHasFullSync())) return yield* printPluginOnlySteps();
     if (skipSync)
@@ -436,6 +456,10 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       );
     const bin = packageBinEntry(updated.home);
     if (!bin.ok) return yield* bail(bin.diagnostic, 1);
+    if (!sameRoot && snapshot !== "script") {
+      const retained = currentEntry();
+      if (retained !== undefined) yield* bunExecutable(snapshot, retained);
+    }
     const bun = yield* bunExecutable(snapshot, bin.entry);
     yield* Console.log(
       result.alreadyCurrent

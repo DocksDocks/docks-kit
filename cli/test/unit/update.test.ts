@@ -19,6 +19,7 @@ import {
   type ProcessResult,
 } from "../../src/engine-native/exec";
 import { hostOs } from "../../src/engine-native/os";
+import * as os from "../../src/engine-native/os";
 import type { Ctx } from "../../src/engine-native";
 import type { BunRuntimeState } from "../../src/engine-native/bun";
 import { EngineContext } from "../../src/engine-native/engineCtx";
@@ -34,6 +35,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -776,6 +778,71 @@ it("native update refuses a missing runtime only when it needs Bun", async () =>
   expect(calls.some((call) => call.args.includes("--name-only"))).toBe(true);
   expect(calls.filter((call) => call.command !== "git")).toEqual([]);
 });
+
+it("asks to restore a missing checkout entry when native sync has a valid Bun", async () => {
+  const home = scratchRoot("sparse");
+  const bin = scratchRoot("interpreter");
+  const runtime = join(bin, hostOs().bunExecutableName);
+  writeFileSync(runtime, "", { mode: 0o755 });
+  vi.stubEnv("PATH", bin);
+  vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+  const errors = captureFailure();
+  const calls: Array<RecordedSpawn> = [];
+  await expect(
+    Effect.runPromise(
+      updateCheckout(home, false).pipe(
+        Effect.provide(recordingProcess(calls, currentCheckoutStdout)),
+      ),
+    ),
+  ).rejects.toThrow("process.exit(1)");
+  const message = errors.join("\n");
+  expect(message).toContain(join(home, "cli", "src", "main.ts"));
+  expect(message).toMatch(/restore/i);
+  expect(message).not.toContain("PATH");
+  expect(calls.filter((call) => call.command !== "git")).toEqual([]);
+});
+
+it.each(["current folder", "extra suffix"] as const)(
+  "starts the selected Windows Bun for a frozen install despite a competing %s",
+  async (conflict) => {
+    const current = scratchRoot("current");
+    const tools = scratchRoot("tools");
+    const runtime = join(tools, "bun.exe");
+    writeFileSync(runtime, "");
+    const windows = hostOs("windows");
+    vi.spyOn(os, "hostOs").mockReturnValue(windows);
+    vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+    if (conflict === "current folder") {
+      writeFileSync(join(current, "bun.exe"), "");
+      const real = realpathSync.native;
+      vi.spyOn(realpathSync, "native").mockImplementation((path) =>
+        real(path === "." ? current : path),
+      );
+    } else {
+      writeFileSync(`${runtime}.cmd`, "");
+    }
+    vi.stubEnv("PATH", `${current};${tools}`);
+    const stdout = movedCheckoutStdout(["bun.lock"]);
+    const service = HostProcess.of({
+      run: (command, args, options) =>
+        command === "git"
+          ? Effect.succeed({ stdout: stdout(command, args), stderr: "", exitCode: 0 })
+          : liveHostProcess.run(command, args, options),
+    });
+    spawnCalls.length = 0;
+    spawnRecorder.recordSpawns = true;
+    try {
+      await Effect.runPromise(
+        updateCheckout(current, true).pipe(Effect.provide(Layer.succeed(HostProcess, service))),
+      );
+    } finally {
+      spawnRecorder.recordSpawns = false;
+    }
+    expect(spawnCalls.map(({ command, args }) => [command, ...args])).toEqual([
+      [runtime, "install", "--frozen-lockfile"],
+    ]);
+  },
+);
 
 it("refuses a native global update when bun on PATH is a hard link to the CLI", async () => {
   const suffix = hostOs().id === "windows" ? ".exe" : "";

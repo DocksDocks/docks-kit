@@ -55,6 +55,8 @@ export interface ProcessOptions {
 
   readonly host?: HostOs;
 
+  readonly exactExecutable?: boolean;
+
   readonly timeoutMs?: number;
 
   readonly group?: "own" | "shared";
@@ -366,7 +368,9 @@ const runHostProcess = (
 ): Effect.Effect<ProcessResult, HostArgumentRefused | ProcessStopFailed> =>
   Effect.suspend((): Effect.Effect<ProcessResult, HostArgumentRefused | ProcessStopFailed> => {
     const host = options.host ?? hostOs();
-    const resolvesSuffixes = host.executableSuffixes.some((suffix) => suffix !== "");
+    const resolvesSuffixes =
+      !(options.exactExecutable && isAbsolute(command)) &&
+      host.executableSuffixes.some((suffix) => suffix !== "");
     const executablePath = resolvesSuffixes
       ? hostExecutable(command, host.executableSuffixes)
       : command;
@@ -450,6 +454,13 @@ function windowsPathEntries(path: string): Array<string> {
   }
   entries.push(entry);
   return entries.map((value) => (/^".*"$/.test(value) ? value.slice(1, -1) : value));
+}
+
+export function resolveForSpawn(command: string): string {
+  const host = hostOs();
+  if (host.id !== "windows") return which(command, host.executableSuffixes);
+  if (isAbsolute(command)) return isExecutable(command, host.executableSuffixes) ? command : "";
+  return hostExecutable(command, host.executableSuffixes);
 }
 
 function hostExecutable(command: string, suffixes: ReadonlyArray<string>): string {
