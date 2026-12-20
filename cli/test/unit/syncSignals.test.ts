@@ -815,11 +815,10 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
      */
     const startCompetitor = (
       fixture: Fixture,
+      preload: string,
       env: Record<string, string>,
       go: string,
     ): Competitor => {
-      const preload = join(fixture.root, "competitor-preload.mjs");
-      writeFileSync(preload, COMPETITOR_PRELOAD);
       if (env["HOME"] !== undefined) mkdirSync(env["HOME"], { recursive: true });
       let ready = "";
       let output = "";
@@ -866,7 +865,9 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
 
     /** Wait until each competitor is ready in its preload; fail at `deadline`. */
     const competitorsReady = async (competitors: ReadonlyArray<Competitor>, deadline: number) => {
-      for (const competitor of competitors) await fileAppears(competitor.ready, deadline);
+      for (const competitor of competitors) {
+        await waitForMarker(competitor.run, competitor.ready, deadline);
+      }
     };
 
     /** The held line of a sync that finds the lock `path` held. */
@@ -916,8 +917,12 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
         };
 
         // The competitors start before the shutdown and wait in their preload.
+        const preload = join(fixture.root, "competitor-preload.mjs");
+        writeFileSync(preload, COMPETITOR_PRELOAD, { flag: "wx" });
         const firstGo = join(fixture.root, "competitors-go-1");
-        const first = names.map((name) => startCompetitor(fixture, competitorEnv[name], firstGo));
+        const first = names.map((name) =>
+          startCompetitor(fixture, preload, competitorEnv[name], firstGo),
+        );
         await competitorsReady(first, deadline);
 
         requestSignal(waiting, "SIGTERM");
@@ -957,7 +962,7 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
         writeFileSync(laterGo, "");
         for (const name of names) {
           const [ending] = await competitorEndings(
-            [startCompetitor(fixture, competitorEnv[name], laterGo)],
+            [startCompetitor(fixture, preload, competitorEnv[name], laterGo)],
             deadline,
           );
           expect(ending?.code, ending?.output).toBe(0);
