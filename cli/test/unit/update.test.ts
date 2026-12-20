@@ -19,6 +19,7 @@ import {
   type ProcessResult,
 } from "../../src/engine-native/exec";
 import { hostOs } from "../../src/engine-native/os";
+import * as os from "../../src/engine-native/os";
 import type { Ctx } from "../../src/engine-native";
 import type { BunRuntimeState } from "../../src/engine-native/bun";
 import { EngineContext } from "../../src/engine-native/engineCtx";
@@ -28,7 +29,16 @@ import {
   makeEngineServices,
   makePlatform,
 } from "../../src/engine-native/services";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
@@ -315,6 +325,7 @@ const roots: Array<string> = [];
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -395,6 +406,17 @@ const runPackageUpdate = async (
       ),
     ),
   );
+
+const captureFailure = (): Array<string> => {
+  const errors: Array<string> = [];
+  vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
+    errors.push(args.map(String).join(" "));
+  });
+  vi.spyOn(process, "exit").mockImplementation((code) => {
+    throw new Error(`process.exit(${String(code)})`);
+  });
+  return errors;
+};
 
 // The chained sync runs the entry of the code that the update just installed:
 // a checkout's TypeScript source, or the file the installed package's `bin`
@@ -484,13 +506,7 @@ describe("chained sync entry", () => {
     },
   ])("fails without a chained sync for $name", async ({ bin, message }) => {
     const installed = bunGlobalPackage(bin, ["cli/src/main.ts"]);
-    const errors: Array<string> = [];
-    vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
-      errors.push(args.map(String).join(" "));
-    });
-    vi.spyOn(process, "exit").mockImplementation((code) => {
-      throw new Error(`process.exit(${String(code)})`);
-    });
+    const errors = captureFailure();
     const calls: Array<RecordedSpawn> = [];
     await expect(runPackageUpdate(installed, calls)).rejects.toThrow("process.exit(1)");
     expect(errors).toEqual([message(installed.home)]);
@@ -730,6 +746,129 @@ const movedCheckoutStdout = (touched: ReadonlyArray<string>) => {
 const isInstall = (call: RecordedSpawn): boolean =>
   call.command === process.execPath && call.args.join(" ") === "install --frozen-lockfile";
 
+const expectInstallOnlyRecovery = (errors: ReadonlyArray<string>, home: string) => {
+  const stderr = errors.join("\n");
+  expect(stderr).toContain("bun install --frozen-lockfile");
+  expect(stderr).toContain(home);
+  expect(stderr).not.toContain("docks-kit sync");
+};
+
+it("native update refuses a missing runtime only when it needs Bun", async () => {
+  vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+  vi.stubEnv("PATH", scratchRoot("empty-path"));
+  vi.stubEnv("BUN_INSTALL", undefined);
+  useUserHome("native", "absent");
+
+  const home = scratchRoot("checkout");
+  const calls: Array<RecordedSpawn> = [];
+  const logs = captureLog();
+  const errors = captureFailure();
+  const run = (stdoutFor: typeof currentCheckoutStdout) =>
+    Effect.runPromise(
+      updateCheckout(home, true).pipe(Effect.provide(recordingProcess(calls, stdoutFor))),
+    );
+
+  await run(currentCheckoutStdout);
+  expect(logs.join("\n")).toContain("Already at the latest version");
+  expect(errors).toEqual([]);
+
+  await expect(run(movedCheckoutStdout(["package.json"]))).rejects.toThrow("process.exit(1)");
+  expect(errors.join("\n")).toMatch(/^(?=.*\bBun\b).*\bPATH\b/m);
+  expectInstallOnlyRecovery(errors, home);
+  expect(calls.some((call) => call.args.includes("--name-only"))).toBe(true);
+  expect(calls.filter((call) => call.command !== "git")).toEqual([]);
+});
+
+it("asks to restore a missing checkout entry when native sync has a valid Bun", async () => {
+  const home = scratchRoot("sparse");
+  const bin = scratchRoot("interpreter");
+  const runtime = join(bin, hostOs().bunExecutableName);
+  writeFileSync(runtime, "", { mode: 0o755 });
+  vi.stubEnv("PATH", bin);
+  vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+  const errors = captureFailure();
+  const calls: Array<RecordedSpawn> = [];
+  await expect(
+    Effect.runPromise(
+      updateCheckout(home, false).pipe(
+        Effect.provide(recordingProcess(calls, currentCheckoutStdout)),
+      ),
+    ),
+  ).rejects.toThrow("process.exit(1)");
+  const message = errors.join("\n");
+  expect(message).toContain(join(home, "cli", "src", "main.ts"));
+  expect(message).toMatch(/restore/i);
+  expect(message).not.toContain("PATH");
+  expect(calls.filter((call) => call.command !== "git")).toEqual([]);
+});
+
+it.each(["current folder", "extra suffix"] as const)(
+  "starts the selected Windows Bun for a frozen install despite a competing %s",
+  async (conflict) => {
+    const current = scratchRoot("current");
+    const tools = scratchRoot("tools");
+    const runtime = join(tools, "bun.exe");
+    writeFileSync(runtime, "");
+    const windows = hostOs("windows");
+    vi.spyOn(os, "hostOs").mockReturnValue(windows);
+    vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+    if (conflict === "current folder") {
+      writeFileSync(join(current, "bun.exe"), "");
+      const real = realpathSync.native;
+      vi.spyOn(realpathSync, "native").mockImplementation((path) =>
+        real(path === "." ? current : path),
+      );
+    } else {
+      writeFileSync(`${runtime}.cmd`, "");
+    }
+    vi.stubEnv("PATH", `${current};${tools}`);
+    const stdout = movedCheckoutStdout(["bun.lock"]);
+    const service = HostProcess.of({
+      run: (command, args, options) =>
+        command === "git"
+          ? Effect.succeed({ stdout: stdout(command, args), stderr: "", exitCode: 0 })
+          : liveHostProcess.run(command, args, options),
+    });
+    spawnCalls.length = 0;
+    spawnRecorder.recordSpawns = true;
+    try {
+      await Effect.runPromise(
+        updateCheckout(current, true).pipe(Effect.provide(Layer.succeed(HostProcess, service))),
+      );
+    } finally {
+      spawnRecorder.recordSpawns = false;
+    }
+    expect(spawnCalls.map(({ command, args }) => [command, ...args])).toEqual([
+      [runtime, "install", "--frozen-lockfile"],
+    ]);
+  },
+);
+
+it("refuses a native global update when bun on PATH is a hard link to the CLI", async () => {
+  const suffix = hostOs().id === "windows" ? ".exe" : "";
+  const bin = `docks-kit${suffix}`;
+  const installed = bunGlobalPackage(bin, [bin]);
+  const cli = join(installed.home, bin);
+  chmodSync(cli, 0o755);
+  linkSync(cli, join(installed.home, `bun${suffix}`));
+  vi.stubEnv("PATH", installed.home);
+  vi.stubEnv("BUN_INSTALL", undefined);
+  vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+
+  const calls: Array<RecordedSpawn> = [];
+  const errors = captureFailure();
+  const execPath = process.execPath;
+  try {
+    process.execPath = cli;
+    await expect(runPackageUpdate(installed, calls, true)).rejects.toThrow("process.exit(1)");
+  } finally {
+    process.execPath = execPath;
+  }
+
+  expect(errors).toContainEqual(expect.stringMatching(/^(?=.*\bBun\b).*\bPATH\b/m));
+  expect(calls).toEqual([]);
+});
+
 describe("checkout dependency reinstall", () => {
   it.each(["package.json", "bun.lock"])(
     "reinstalls in the checkout before the chained sync when the pull changes %s",
@@ -771,16 +910,42 @@ describe("checkout dependency reinstall", () => {
     });
   });
 
+  it.each([
+    { failure: "missing Bun", profile: "plugin-only", skipSync: false },
+    { failure: "missing Bun", profile: "default", skipSync: true },
+    { failure: "failed install", profile: "plugin-only", skipSync: false },
+    { failure: "failed install", profile: "default", skipSync: true },
+  ] as const)(
+    "omits sync advice after $failure for profile $profile (--no-sync: $skipSync)",
+    async ({ failure, profile, skipSync }) => {
+      vi.stubEnv("OMP_PROFILE", profile);
+      if (failure === "missing Bun") {
+        vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+        vi.stubEnv("PATH", scratchRoot("empty-path"));
+        vi.stubEnv("BUN_INSTALL", undefined);
+      }
+
+      const home = scratchRoot("depsfail");
+      const logs = captureLog();
+      const errors = captureFailure();
+      const calls: Array<RecordedCwdSpawn> = [];
+      const stdout = movedCheckoutStdout(["bun.lock"]);
+      const children = cwdRecordingProcess(calls, stdout, (command, args) =>
+        isInstall({ command, args }) ? 1 : 0,
+      );
+      await expect(
+        Effect.runPromise(updateCheckout(home, skipSync).pipe(Effect.provide(children))),
+      ).rejects.toThrow("process.exit(1)");
+      expect(calls.some(isInstall)).toBe(failure === "failed install");
+      expectInstallOnlyRecovery(errors, home);
+      expect(logs.join("\n")).not.toContain("docks-kit sync");
+    },
+  );
+
   it("fails without a chained sync when the reinstall fails", async () => {
     const home = scratchRoot("depsfail");
     vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const errors: Array<string> = [];
-    vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
-      errors.push(args.map(String).join(" "));
-    });
-    vi.spyOn(process, "exit").mockImplementation((code) => {
-      throw new Error(`process.exit(${String(code)})`);
-    });
+    const errors = captureFailure();
     const calls: Array<RecordedCwdSpawn> = [];
     await expect(
       Effect.runPromise(
@@ -925,13 +1090,7 @@ describe("update children through the process service", () => {
     'argument "100%" contains a percent sign (%), which cannot be escaped on a cmd command line; the caller must pass the value another way.';
 
   it("prints the encoder's text and exits 2 for a refused argument", async () => {
-    const errors: Array<string> = [];
-    vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
-      errors.push(args.map(String).join(" "));
-    });
-    vi.spyOn(process, "exit").mockImplementation((code) => {
-      throw new Error(`process.exit(${String(code)})`);
-    });
+    const errors = captureFailure();
     const refusing = Layer.succeed(
       HostProcess,
       HostProcess.of({ run: () => Effect.fail(new HostArgumentRefused({ message: refusal })) }),
@@ -961,20 +1120,13 @@ describe("update children through the process service", () => {
     );
 
   const statusOutcome = async (script: string): Promise<string> => {
-    const errors: Array<string> = [];
-    vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
-      errors.push(args.map(String).join(" "));
-    });
-    vi.spyOn(process, "exit").mockImplementation((code) => {
-      throw new Error(`process.exit(${String(code)})`);
-    });
+    const errors = captureFailure();
     const home = scratchRoot("status");
     await expect(
       Effect.runPromise(updateCheckout(home, false).pipe(Effect.provide(statusPrinting(script)))),
     ).rejects.toThrow("process.exit(2)");
     return (errors[0] ?? "").replace(home, "<home>");
   };
-
   it("takes the git status failed branch for 1.1 MiB on stdout", async () => {
     expect(await statusOutcome("process.stdout.write('x'.repeat(1_153_434))")).toMatch(
       /^git status failed in <home>: x+$/,

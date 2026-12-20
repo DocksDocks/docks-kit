@@ -5,6 +5,8 @@
 ### Changed
 
 - New projects and explicit upgrades now check the versions of the JavaScript tools they use (#653).
+- `docks-kit --version` and `docks-kit -v` start faster. Other commands now load plan operations only
+  when they need them (#655).
 - Full CI now runs Linux tests in five parallel groups. Maintainers can warm the Bun and package caches
   from `main` with the manual `warm-ci.yml` workflow. Pull requests only read those caches (#632).
 - The minimum and tested Bun version is now 1.5.0. Both checkout launchers reject older versions, even when
@@ -12,13 +14,16 @@
 
 ### Fixed
 
+- The compiled CLI now handles a leading `--` like a Bun script. When `docks-kit update` needs to
+  install dependencies or run sync, it now starts Bun instead of calling itself. For compiled builds,
+  put the absolute directory of a separate Bun executable first on `PATH`. If the package moves,
+  sync now uses its new directory (#655).
 - On macOS, `docks-kit telemetry status` and `docks-kit plan stats` can now read `kit.db` after the last writer
   closes it (#641).
 
 ## 2026-12-17 - docks-kit 0.42.2: omp 19.7.1
 
 ### Changed
-
 - The omp floor and verified pin move from 19.7.0 to 19.7.1. `docks-kit toolchain check` now reports an omp 19.7.0
   install as `below-floor`. To upgrade, run `omp update`, or use the manager that owns the install (#628).
 

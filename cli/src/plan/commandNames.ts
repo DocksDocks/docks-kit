@@ -1,0 +1,25 @@
+export const PLAN_COMMAND_NAMES = [
+  "new",
+  "show",
+  "export",
+  "edit",
+  "status",
+  "step",
+  "list",
+  "stats",
+  "archive",
+  "retire",
+  "reopen",
+  "follow-up",
+  "follow-ups",
+  "dispositions",
+  "land-check",
+  "land-confirm",
+  "review-inputs",
+  "round-comment",
+  "record",
+  "base-blob",
+  "checkout-state",
+] as const;
+
+export const PLAN_COMMAND_CHOICES = PLAN_COMMAND_NAMES.join("|");
