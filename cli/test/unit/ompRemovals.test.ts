@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parse } from "yaml";
+import { isMap, parse, parseDocument } from "yaml";
 
 const mocks = vi.hoisted(() => ({
   payloadText: vi.fn<(path: string) => string>(),
@@ -38,11 +38,12 @@ import { EngineContext } from "../../src/engine-native/engineCtx";
 import {
   OMP_RETIRED_VALUES,
   RETIREMENT_MINORS,
-  syncOmpRemovals,
+  pruneOmpConfig,
   type OmpRetiredValue,
 } from "../../src/engine-native/ompRemovals";
 import { ompSync, ompWriteFolders } from "../../src/engine-native/ompSync";
-import { mergeOmpConfig } from "../../src/engine-native/ompYaml";
+import { prepareConfig } from "../../src/engine-native/ompYaml";
+import { deployYaml, prepareOmpConfig } from "../../src/engine-native/ompFileDeploy";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
 import { HostProcess, p } from "../../src/engine-native/exec";
 import type { Ctx } from "../../src/engine-native";
@@ -109,7 +110,11 @@ function deployConfig(content: string): { file: string; root: string } {
  * agent directory, so an ambient value would send these writes outside the
  * temporary root.
  */
-async function runOmpSync(root: string, dryRun = false): Promise<Array<string>> {
+async function runOmpSync(
+  root: string,
+  dryRun = false,
+  stdout: Array<string> = [],
+): Promise<Array<string>> {
   const restore: Record<string, string | undefined> = {};
   for (const key of OMP_PATH_ENV_KEYS) {
     restore[key] = process.env[key];
@@ -129,7 +134,6 @@ async function runOmpSync(root: string, dryRun = false): Promise<Array<string>> 
   });
 
   try {
-    const stdout: Array<string> = [];
     const ctx = { ...testCtx(root, dryRun, stdout), home: root };
     await Effect.runPromise(
       Effect.flatMap(ompWriteFolders(), ompSync).pipe(
@@ -146,11 +150,11 @@ async function runOmpSync(root: string, dryRun = false): Promise<Array<string>> 
   }
 }
 
-/** Run the config.yml prune on the real file system; resolves with the pruned count. */
-function prune(ctx: Ctx, file: string, alreadyBackedUp: boolean): Promise<number> {
-  return Effect.runPromise(
-    syncOmpRemovals(ctx, file, alreadyBackedUp).pipe(Effect.provide(BunServices.layer)),
-  );
+function prune(source: string) {
+  const doc = parseDocument(source);
+  if (!isMap(doc.contents)) throw new Error("Expected a config mapping");
+  const pruned = pruneOmpConfig(doc.contents);
+  return { doc, count: pruned.length };
 }
 
 afterEach(() => {
@@ -158,35 +162,33 @@ afterEach(() => {
 });
 
 describe("retired omp config keys", () => {
-  it("prunes a key whose deployed value still matches the value the kit shipped", async () => {
-    const { file, root } = deployConfig(
+  it("prunes a key whose deployed value still matches the value the kit shipped", () => {
+    const { doc, count } = prune(
       "modelRoles:\n  switch_fable: anthropic/claude-fable-5:high\nuserOnly: 1\n",
     );
 
-    expect(await prune(testCtx(root), file, false)).toBe(1);
-    expect(parse(readFileSync(file, "utf8"))).toEqual({ userOnly: 1 });
+    expect(count).toBe(1);
+    expect(doc.toJS()).toEqual({ userOnly: 1 });
   });
 
-  it("keeps a retired key the user changed away from the shipped value", async () => {
-    const { file, root } = deployConfig(
-      "modelRoles:\n  switch_fable: openai-codex/gpt-6.2-astra:high\n",
-    );
+  it("keeps a retired key the user changed away from the shipped value", () => {
+    const { doc, count } = prune("modelRoles:\n  switch_fable: openai-codex/gpt-6.2-astra:high\n");
 
-    expect(await prune(testCtx(root), file, false)).toBe(0);
-    expect(parse(readFileSync(file, "utf8"))).toEqual({
+    expect(count).toBe(0);
+    expect(doc.toJS()).toEqual({
       modelRoles: { switch_fable: "openai-codex/gpt-6.2-astra:high" },
     });
   });
 
   // omp 19.4 defaults task.maxRecursionDepth to 1, so a deployed 2 allows nested delegation.
-  it("keeps a deployed task.maxRecursionDepth: 2", async () => {
-    const { file, root } = deployConfig("task:\n  maxRecursionDepth: 2\n");
+  it("keeps a deployed task.maxRecursionDepth: 2", () => {
+    const { doc, count } = prune("task:\n  maxRecursionDepth: 2\n");
 
-    expect(await prune(testCtx(root), file, false)).toBe(0);
-    expect(parse(readFileSync(file, "utf8"))).toEqual({ task: { maxRecursionDepth: 2 } });
+    expect(count).toBe(0);
+    expect(doc.toJS()).toEqual({ task: { maxRecursionDepth: 2 } });
   });
 
-  it("prunes a deployed display.showTokenUsage of true and keeps a false that the user chose", async () => {
+  it("prunes a deployed display.showTokenUsage of true and keeps a false that the user chose", () => {
     const sot = readFileSync(join(KIT_HOME, "SoT", ".omp", "config.yml"), "utf8");
     const release = readFileSync(
       join(
@@ -201,21 +203,17 @@ describe("retired omp config keys", () => {
       ),
       "utf8",
     );
-    const upgraded = deployConfig(Result.getOrThrow(mergeOmpConfig(sot, release)));
+    const upgraded = Result.getOrThrow(prepareConfig(sot, release));
+    expect(upgraded.pruned).toEqual(["display.showTokenUsage"]);
+    expect(parse(upgraded.text)).toEqual(parse(sot));
 
-    expect(await prune(testCtx(upgraded.root), upgraded.file, false)).toBe(1);
-    expect(parse(readFileSync(upgraded.file, "utf8"))).toEqual(parse(sot));
-
-    const chosen = deployConfig("display:\n  showTokenUsage: false\n");
-
-    expect(await prune(testCtx(chosen.root), chosen.file, false)).toBe(0);
-    expect(parse(readFileSync(chosen.file, "utf8"))).toEqual({
-      display: { showTokenUsage: false },
-    });
+    const chosen = Result.getOrThrow(prepareConfig(sot, "display:\n  showTokenUsage: false\n"));
+    expect(chosen.pruned).toEqual([]);
+    expect(parse(chosen.text)).toMatchObject({ display: { showTokenUsage: false } });
   });
 
-  it("removes a mapping emptied by pruning and keeps one that still holds a key", async () => {
-    const { file, root } = deployConfig(
+  it("removes a mapping emptied by pruning and keeps one that still holds a key", () => {
+    const { doc, count } = prune(
       [
         "modelTags:",
         "  switch_fable:",
@@ -230,8 +228,8 @@ describe("retired omp config keys", () => {
       ].join("\n"),
     );
 
-    expect(await prune(testCtx(root), file, false)).toBe(3);
-    expect(parse(readFileSync(file, "utf8"))).toEqual({
+    expect(count).toBe(3);
+    expect(doc.toJS()).toEqual({
       retry: { fallbackChains: { default: ["anthropic/claude-opus-5-5:high"] } },
     });
   });
@@ -255,48 +253,45 @@ describe("retired omp config keys", () => {
     "anthropic/claude-fable-5:high",
     "anthropic/claude-fable-5-1:medium",
     "anthropic/claude-fable-5-2:medium",
-  ])(
-    "prunes the switch_fable role at the shipped model %s with its tag and chain",
-    async (role) => {
-      const { file, root } = deployConfig(switchFableConfig(role, "Fable switch default"));
+  ])("prunes the switch_fable role at the shipped model %s with its tag and chain", (role) => {
+    const { doc, count } = prune(switchFableConfig(role, "Fable switch default"));
 
-      expect(await prune(testCtx(root), file, false)).toBe(4);
-      expect(parse(readFileSync(file, "utf8"))).toEqual({
-        modelRoles: { default: "anthropic/claude-opus-5-5:high" },
-      });
-    },
-  );
-
-  it("keeps the whole switch_fable role when the user chose its model", async () => {
-    const source = switchFableConfig("openai-codex/gpt-6.2-sol:high", "Fable switch default");
-    const { file, root } = deployConfig(source);
-
-    expect(await prune(testCtx(root), file, false)).toBe(0);
-    expect(readFileSync(file, "utf8")).toBe(source);
-  });
-
-  it("prunes the shipped switch_fable tag and chain when the role has no model", async () => {
-    const { file, root } = deployConfig(switchFableConfig(undefined, "Fable switch default"));
-
-    expect(await prune(testCtx(root), file, false)).toBe(3);
-    expect(parse(readFileSync(file, "utf8"))).toEqual({
+    expect(count).toBe(4);
+    expect(doc.toJS()).toEqual({
       modelRoles: { default: "anthropic/claude-opus-5-5:high" },
     });
   });
 
-  it("keeps a switch_fable tag name that the user chose and prunes the shipped rest", async () => {
-    const { file, root } = deployConfig(
+  it("keeps the whole switch_fable role when the user chose its model", () => {
+    const source = switchFableConfig("openai-codex/gpt-6.2-sol:high", "Fable switch default");
+    const { doc, count } = prune(source);
+
+    expect(count).toBe(0);
+    expect(doc.toString()).toBe(source);
+  });
+
+  it("prunes the shipped switch_fable tag and chain when the role has no model", () => {
+    const { doc, count } = prune(switchFableConfig(undefined, "Fable switch default"));
+
+    expect(count).toBe(3);
+    expect(doc.toJS()).toEqual({
+      modelRoles: { default: "anthropic/claude-opus-5-5:high" },
+    });
+  });
+
+  it("keeps a switch_fable tag name that the user chose and prunes the shipped rest", () => {
+    const { doc, count } = prune(
       switchFableConfig("anthropic/claude-fable-5-2:medium", "My Fable"),
     );
 
-    expect(await prune(testCtx(root), file, false)).toBe(3);
-    expect(parse(readFileSync(file, "utf8"))).toEqual({
+    expect(count).toBe(3);
+    expect(doc.toJS()).toEqual({
       modelRoles: { default: "anthropic/claude-opus-5-5:high" },
       modelTags: { switch_fable: { name: "My Fable" } },
     });
   });
 
-  it("keeps switch_fable settings and a non-empty chain that the user changed", async () => {
+  it("keeps switch_fable settings and a non-empty chain that the user changed", () => {
     const source = [
       "modelTags:",
       "  switch_fable:",
@@ -308,23 +303,23 @@ describe("retired omp config keys", () => {
       "      - anthropic/claude-opus-5-5:medium",
       "",
     ].join("\n");
-    const { file, root } = deployConfig(source);
+    const { doc, count } = prune(source);
 
-    expect(await prune(testCtx(root), file, false)).toBe(0);
-    expect(readFileSync(file, "utf8")).toBe(source);
+    expect(count).toBe(0);
+    expect(doc.toString()).toBe(source);
   });
 
   // A comment separated by a blank line belongs to the document and must
   // survive. A comment written directly above a key belongs to that key, so it
   // is correct for it to leave with the key rather than be orphaned onto the
   // next one.
-  it("keeps document and neighbour comments while a pruned key takes its own", async () => {
-    const { file, root } = deployConfig(
+  it("keeps document and neighbour comments while a pruned key takes its own", () => {
+    const { doc, count } = prune(
       "# kit-owned omp configuration\n\nmodelRoles:\n  default: anthropic/claude-opus-5\n\n  # roles below\n\n  # no longer set by the kit\n  switch_fable: anthropic/claude-fable-5:high\n  plan: anthropic/claude-opus-5\n",
     );
 
-    expect(await prune(testCtx(root), file, false)).toBe(1);
-    const after = readFileSync(file, "utf8");
+    expect(count).toBe(1);
+    const after = doc.toString();
     expect(after).toContain("# kit-owned omp configuration");
     expect(after.indexOf("# roles below")).toBeGreaterThan(
       after.indexOf("default: anthropic/claude-opus-5"),
@@ -336,42 +331,73 @@ describe("retired omp config keys", () => {
     expect(after).not.toContain("# no longer set by the kit");
   });
 
-  it("reports the count under dry run and leaves the file byte-identical", async () => {
+  it("lists both retired paths in preview and leaves the file byte-identical", async () => {
     const source =
       "modelRoles:\n  switch_fable: anthropic/claude-fable-5:high\nretry:\n  fallbackChains:\n    switch_fable: []\n";
     const { file, root } = deployConfig(source);
 
-    expect(await prune(testCtx(root, true), file, false)).toBe(2);
+    const stdout = await runOmpSync(join(root, "home"), true);
+    expect(stdout.join("")).toContain(
+      "config.yml: modelRoles.switch_fable, retry.fallbackChains.switch_fable\n",
+    );
+    expect(existsSync(`${file}.bak`)).toBe(false);
     expect(readFileSync(file, "utf8")).toBe(source);
   });
 
-  it("leaves an unparseable config untouched instead of throwing", async () => {
+  it("rejects an unparseable config before deployment", async () => {
     const source =
       "modelRoles:\n  switch_fable: anthropic/claude-fable-5:high\n  : : broken\n   - [\n";
     const { file, root } = deployConfig(source);
 
-    expect(await prune(testCtx(root), file, false)).toBe(0);
+    await expect(runOmpSync(join(root, "home"))).rejects.toMatchObject({
+      _tag: "OmpYamlInvalid",
+      message: expect.stringContaining("Invalid deployed omp config.yml YAML"),
+    });
+    expect(existsSync(`${file}.bak`)).toBe(false);
     expect(readFileSync(file, "utf8")).toBe(source);
   });
 
   // A trailing comment belongs to the mapping that holds it, not to the
   // document. Hoisting it to the document instead would drag a nested section
   // header to the top of the file.
-  it("keeps a carried header inside the mapping it came from", async () => {
-    const { file, root } = deployConfig(
+  it("keeps a carried header inside the mapping it came from", () => {
+    const { doc, count } = prune(
       "modelRoles:\n  default: anthropic/claude-opus-5\n\n  # roles section header\n\n  # about switch_fable\n  switch_fable: anthropic/claude-fable-5:high\nuserOnly: 1\n",
     );
 
-    expect(await prune(testCtx(root), file, false)).toBe(1);
-    const after = readFileSync(file, "utf8");
+    expect(count).toBe(1);
+    const after = doc.toString();
     const header = after.indexOf("# roles section header");
     expect(header).toBeGreaterThan(after.indexOf("default: anthropic/claude-opus-5"));
     expect(header).toBeLessThan(after.indexOf("userOnly: 1"));
     expect(after).not.toContain("switch_fable");
   });
 
-  // Without this the call site is unguarded: a refactor could drop it and every
-  // direct test above would still pass.
+  it.each([
+    ["in preview before reporting a merge", true],
+    ["before touching the config, backup or other payloads", false],
+  ] as const)("rejects an orphaned alias %s", async (_case, dryRun) => {
+    const source =
+      "modelRoles:\n  switch_fable: &fable anthropic/claude-fable-5:high\nlabel: *fable\n";
+    const { file, root } = deployConfig(source);
+    const home = join(root, "home");
+    const backup = `${file}.bak`;
+    writeFileSync(backup, "prior: backup\n");
+    const stdout: Array<string> = [];
+
+    await expect(runOmpSync(home, dryRun, stdout)).rejects.toMatchObject({
+      _tag: "OmpYamlInvalid",
+      message: "Unresolved alias (the anchor must be set before the alias): fable",
+    });
+    expect(stdout.join("")).not.toMatch(/\[dry-run\] (?:merge|prune|cp) /);
+    expect(readFileSync(file, "utf8")).toBe(source);
+    expect(readFileSync(backup, "utf8")).toBe("prior: backup\n");
+    for (const name of ["AGENTS.md", "mcp.json", "models.yml"]) {
+      expect(existsSync(join(home, ".omp", "agent", name))).toBe(false);
+    }
+    expect(existsSync(join(home, ".docks-kit"))).toBe(false);
+  });
+
   it("runs as part of ompSync, after the additive config merge", async () => {
     const root = mkdtempSync(join(tmpdir(), "omp-removals-sync-"));
     roots.push(root);
@@ -447,7 +473,8 @@ describe("retired omp config keys", () => {
   });
 
   it("backs up a pruned config.yml and keeps mode 0600", async () => {
-    const source = "modelRoles:\n  switch_fable: anthropic/claude-fable-5:high\nuserOnly: 1\n";
+    const source =
+      "modelRoles:\n  default: local\n  switch_fable: anthropic/claude-fable-5:high\nuserOnly: 1\n";
     const { file, root } = deployConfig(source);
     chmodSync(file, 0o644);
     // The logger writes `change` lines to stderr.
@@ -456,7 +483,15 @@ describe("retired omp config keys", () => {
     const logger = makeLogger({ stderr: (chunk) => stderr.push(chunk), progress: () => {} });
     const ctx: Ctx = { ...base, services: { ...base.services, logger } };
 
-    expect(await prune(ctx, file, false)).toBe(1);
+    mocks.payloadText.mockReturnValue("modelRoles:\n  default: local\n");
+    const sync = Effect.flatMap(prepareOmpConfig(file), (config) => deployYaml(ctx, config));
+    await Effect.runPromise(sync.pipe(Effect.provide(BunServices.layer)));
+
+    expect(parse(readFileSync(file, "utf8"))).toEqual({
+      modelRoles: { default: "local" },
+      userOnly: 1,
+    });
+    expect(ctx.nextStepTriggers.ompRestart).toBe(false);
 
     expect(readFileSync(`${file}.bak`, "utf8")).toBe(source);
     // Windows has no POSIX permission bits, so only POSIX hosts can check 0600.
@@ -499,24 +534,12 @@ describe("retired omp config keys", () => {
     expect(readFileSync(`${file}.bak`, "utf8")).toBe("\uFEFF# omp\n");
   });
 
-  it("fails with the YAML library message when the prune leaves an alias before its anchor", async () => {
-    const source =
-      "modelRoles:\n  switch_fable: &fable anthropic/claude-fable-5:high\nlabel: *fable\n";
-    const { file, root } = deployConfig(source);
-
-    await expect(prune(testCtx(root), file, false)).rejects.toMatchObject({
-      _tag: "OmpYamlInvalid",
-      message: "Unresolved alias (the anchor must be set before the alias): fable",
-    });
-    expect(readFileSync(file, "utf8")).toBe(source);
-  });
-
-  it("retires no key or rule the SoT config still ships", async () => {
+  it("retires no key or rule the SoT config still ships", () => {
     const source = readFileSync(join(KIT_HOME, "SoT", ".omp", "config.yml"), "utf8");
-    const { file, root } = deployConfig(source);
+    const { doc, count } = prune(source);
 
-    expect(await prune(testCtx(root), file, false)).toBe(0);
-    expect(readFileSync(file, "utf8")).toBe(source);
+    expect(count).toBe(0);
+    expect(doc.toJS()).toEqual(parse(source));
   });
 });
 

@@ -1,12 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { Effect } from "effect";
-import { isMap, isScalar, isSeq, parseDocument, type YAMLMap } from "yaml";
-
-import { replaceFile } from "./atomicWrite";
-import { pathExists, readTextKeepingBom } from "./fileText";
-import type { Ctx } from "./index";
-import { backupPrivateFile } from "./ompFileDeploy";
-import { yamlText } from "./ompYaml";
+import { isMap, isScalar, isSeq, type YAMLMap } from "yaml";
 
 export const RETIREMENT_MINORS = 5;
 
@@ -138,23 +131,7 @@ function roleChosenByUser(root: YAMLMap, role: ShippedRole): boolean {
   return !role.models.some((model) => holdsRetiredValue(node, model));
 }
 
-export const syncOmpRemovals = Effect.fnUntraced(function* (
-  ctx: Ctx,
-  configFile: string,
-  alreadyBackedUp: boolean,
-) {
-  const { change, echo, verbose, warn } = ctx.services.logger;
-  if (!(yield* pathExists(configFile))) return 0;
-
-  const doc = parseDocument(yield* readTextKeepingBom(configFile));
-  const parseError = doc.errors[0];
-  if (parseError !== undefined) {
-    yield* warn(`omp config.yml unreadable, retired entries not pruned: ${parseError.message}`);
-    return 0;
-  }
-  const contents = doc.contents;
-  if (!isMap(contents)) return 0;
-
+export function pruneOmpConfig(contents: YAMLMap): Array<string> {
   const prunable = OMP_RETIRED_VALUES.filter(
     (entry) => entry.whileRole === undefined || !roleChosenByUser(contents, entry.whileRole),
   );
@@ -167,21 +144,5 @@ export const syncOmpRemovals = Effect.fnUntraced(function* (
     }
   }
 
-  if (pruned.length === 0) {
-    yield* verbose("omp config.yml carries no retired entries");
-    return 0;
-  }
-  if (ctx.dryRun) {
-    yield* echo(`[dry-run] prune ${configFile}: ${pruned.join(", ")}`);
-    return pruned.length;
-  }
-  if (!alreadyBackedUp) yield* backupPrivateFile(configFile);
-  const text = yield* Effect.fromResult(yamlText(doc));
-
-  yield* replaceFile(configFile, text, { mode: 0o600 });
-  const backupNote = alreadyBackedUp ? "" : " (backup at config.yml.bak)";
-  yield* change(
-    `omp config.yml pruned ${pruned.length} retired entr(ies): ${pruned.join(", ")}${backupNote}`,
-  );
-  return pruned.length;
-});
+  return pruned;
+}

@@ -129,6 +129,9 @@ const filesOwnedByAnotherUser = (owned: string, chowns: Array<string>, chownDeni
     ),
   ).pipe(Layer.provide(BunServices.layer));
 
+const syncConfig = (target: string) =>
+  syncMergedYaml(ctx, "SoT/.omp/config.yml", target, (sotText) => Result.succeed(sotText));
+
 const syncAgents = (target: string) =>
   syncWholeFile(ctx, "SoT/.omp/AGENTS.md", target, "already", "synced");
 
@@ -163,6 +166,22 @@ describe("omp deploy under a failed write", () => {
       expect(readdirSync(root).sort()).toEqual(["AGENTS.md", "AGENTS.md.bak"]);
     },
   );
+
+  it("keeps a config created after the read instead of replacing it with stale output", async () => {
+    const target = join(makeRoot(), "config.yml");
+    const result = await Effect.runPromise(
+      Effect.result(
+        syncConfig(target).pipe(Effect.provide(writerAfterFirstProbe(target, "user: 2\n"))),
+      ),
+    );
+
+    expect(result).toMatchObject({
+      _tag: "Failure",
+      failure: { _tag: "OmpTargetRefused", message: expect.stringContaining(target) },
+    });
+    expect(readFileSync(target, "utf8")).toBe("user: 2\n");
+    expect(existsSync(`${target}.bak`)).toBe(false);
+  });
 
   it.each<WriteFault>(["half write", "failed rename"])(
     "installs no partial merged file after a %s",

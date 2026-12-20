@@ -22,9 +22,13 @@ replaces the deployed list, except config.yml `bash.patterns`: the merge keeps
 the user rules, and no allow rule loosens a deny or a prompt (see
 `docks-kit docs command-guards`).
 
-After the config.yml merge, every sync removes each retired config.yml key
-whose deployed value still equals the value that the kit shipped. The
-inventory is `OMP_RETIRED_VALUES` in `ompRemovals.ts`.
+Preview and sync check the same final `config.yml` before deploying files.
+They merge the settings and remove retired keys only when their values still
+match the shipped values in `OMP_RETIRED_VALUES` in `ompRemovals.ts`.
+If a removal breaks a YAML reference, fix the reference before you run sync.
+Sync leaves the files and the previous backup in place on this error.
+When the final text changes, sync saves the original file once in
+`config.yml.bak`. If the file changes during preparation, check it and retry.
 
 Each retirement names the release that stopped shipping the item, and it
 stays for `RETIREMENT_MINORS` (5) minor releases after that release; a major

@@ -4,9 +4,9 @@ import { Effect, FileSystem, Option, Schema, type Result } from "effect";
 import { payloadDisplayPath, payloadText } from "../payload";
 import type { PayloadPath } from "../payloadSource";
 import { replaceFile, replaceFileKeepingOwner } from "./atomicWrite";
-import { pathExists, readTextKeepingBom } from "./fileText";
+import { pathExists, pathMissing, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
-import type { OmpYamlInvalid } from "./ompYaml";
+import { prepareConfig, type OmpYamlInvalid } from "./ompYaml";
 import { mutationRegion } from "./signalGuard";
 
 export type OmpTextPayloadPath = Extract<PayloadPath, `SoT/.omp/${string}`>;
@@ -50,7 +50,7 @@ export const ensureDirectory = Effect.fn("ensureDirectory")(function* (directory
   );
 });
 
-export const backupPrivateFile = Effect.fn("backupPrivateFile")(function* (target: string) {
+const backupPrivateFile = Effect.fn("backupPrivateFile")(function* (target: string) {
   const fs = yield* FileSystem.FileSystem;
   const backup = `${target}.bak`;
   yield* mutationRegion(Effect.andThen(fs.copyFile(target, backup), fs.chmod(backup, 0o600)));
@@ -94,43 +94,106 @@ export const syncWholeFile = Effect.fn("syncWholeFile")(function* (
   ctx.nextStepTriggers.ompRestart = true;
 });
 
+const CONFIG_PATH = "SoT/.omp/config.yml";
+
+const readYaml = Effect.fnUntraced(function* (target: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const exists = yield* fs.stat(target).pipe(
+    Effect.as(true),
+    Effect.catchIf(pathMissing, () => Effect.succeed(false)),
+  );
+  return exists ? yield* readTextKeepingBom(target) : undefined;
+});
+
+interface YamlDeployment {
+  readonly sourcePath: OmpTextPayloadPath;
+  readonly target: string;
+  readonly deployed: string | undefined;
+  readonly text: string;
+  readonly mergeChanged: boolean;
+  readonly removals?: {
+    readonly pruned: ReadonlyArray<string>;
+    readonly hadMapping: boolean;
+  };
+}
+
+export const prepareOmpConfig = Effect.fn("prepareOmpConfig")(function* (target: string) {
+  const deployed = yield* readYaml(target);
+  const { text, mergeChanged, ...removals } = yield* Effect.fromResult(
+    prepareConfig(payloadText(CONFIG_PATH), deployed),
+  );
+  return {
+    sourcePath: CONFIG_PATH,
+    target,
+    deployed,
+    text,
+    mergeChanged,
+    removals,
+  } satisfies YamlDeployment;
+});
+
+export const deployYaml = Effect.fn("deployYaml")(function* (ctx: Ctx, plan: YamlDeployment) {
+  const { change, echo, verbose } = ctx.services.logger;
+  const { sourcePath, target, deployed, text, mergeChanged, removals } = plan;
+  const name = basename(sourcePath);
+  const source = payloadDisplayPath(sourcePath);
+  const install = deployed === undefined;
+  const changed = text !== deployed;
+
+  if (!ctx.dryRun) {
+    if (sourcePath === CONFIG_PATH && (yield* readYaml(target)) !== deployed) {
+      return yield* new OmpTargetRefused({
+        message: `${target} changed during sync. Check the file, then run docks-kit sync again`,
+      });
+    }
+    if (changed) {
+      if (!install) yield* backupPrivateFile(target);
+      yield* replaceFile(target, text, { mode: 0o600 });
+    }
+  }
+
+  if (install) {
+    if (ctx.dryRun) yield* echo(`[dry-run] cp ${source} -> ${target}`);
+    else yield* change(`omp ${name} installed`);
+  } else if (!changed || !mergeChanged) {
+    yield* verbose(`omp ${name} already in sync`);
+  } else if (ctx.dryRun) {
+    yield* echo(`[dry-run] merge ${source} -> ${target} (backup at ${target}.bak)`);
+  } else {
+    yield* change(`omp ${name} merged (backup at ${name}.bak)`);
+  }
+  if (!ctx.dryRun && changed && (install || mergeChanged)) ctx.nextStepTriggers.ompRestart = true;
+
+  if (removals !== undefined) {
+    const { pruned, hadMapping } = removals;
+    if (pruned.length === 0) {
+      if (hadMapping || !ctx.dryRun) yield* verbose("omp config.yml carries no retired entries");
+    } else if (ctx.dryRun) {
+      yield* echo(`[dry-run] prune ${target}: ${pruned.join(", ")}`);
+    } else {
+      const backupNote = mergeChanged ? "" : " (backup at config.yml.bak)";
+      yield* change(
+        `omp config.yml pruned ${pruned.length} retired entr(ies): ${pruned.join(", ")}${backupNote}`,
+      );
+    }
+  }
+  return !ctx.dryRun && !install && changed;
+});
+
 export const syncMergedYaml = Effect.fn("syncMergedYaml")(function* (
   ctx: Ctx,
   sourcePath: OmpTextPayloadPath,
   target: string,
   merge: (sotText: string, deployedText: string) => Result.Result<string, OmpYamlInvalid>,
 ) {
-  const { change, echo, verbose } = ctx.services.logger;
-  const source = payloadDisplayPath(sourcePath);
-  const sotText = payloadText(sourcePath);
-  const name = basename(sourcePath);
-
-  if (!(yield* pathExists(target))) {
-    if (ctx.dryRun) {
-      yield* echo(`[dry-run] cp ${source} -> ${target}`);
-      return false;
-    }
-    yield* replaceFile(target, sotText, { mode: 0o600 });
-    yield* change(`omp ${name} installed`);
-    ctx.nextStepTriggers.ompRestart = true;
-    return false;
-  }
-
-  const deployedText = yield* readTextKeepingBom(target);
-  const merged = yield* Effect.fromResult(merge(sotText, deployedText));
-  if (merged === deployedText) {
-    yield* verbose(`omp ${name} already in sync`);
-    return false;
-  }
-  if (ctx.dryRun) {
-    yield* echo(`[dry-run] merge ${source} -> ${target} (backup at ${target}.bak)`);
-    return false;
-  }
-
-  yield* backupPrivateFile(target);
-
-  yield* replaceFile(target, merged, { mode: 0o600 });
-  yield* change(`omp ${name} merged (backup at ${name}.bak)`);
-  ctx.nextStepTriggers.ompRestart = true;
-  return true;
+  const deployed = (yield* pathExists(target)) ? yield* readTextKeepingBom(target) : undefined;
+  const sot = payloadText(sourcePath);
+  const text = deployed === undefined ? sot : yield* Effect.fromResult(merge(sot, deployed));
+  return yield* deployYaml(ctx, {
+    sourcePath,
+    target,
+    deployed,
+    text,
+    mergeChanged: text !== deployed,
+  });
 });
