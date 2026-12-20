@@ -168,6 +168,8 @@ describe("engine toolchain version report", () => {
     ["1.x.2", "unknown", "?"],
     ["1.5.x", "unknown", "?"],
     ["1.5.0-", "unknown", "?"],
+    ["1.5.0-01", "unknown", "?"],
+    ["99.0.0-rc.01+build", "unknown", "?"],
     ["1.5.0\n1.4.0", "unknown", "?"],
   ])("classifies installed Bun version %j as %s", async (version, status, displayed) => {
     const { ctx, stdout } = reportFixture(
@@ -200,6 +202,9 @@ describe("engine toolchain version report", () => {
       );
       for (const [tool, installed, status] of [
         ["bun", "1.5.0-rc.1", "below-floor"],
+        ["bun", "1.5.0-rc.0", "below-floor"],
+        ["bun", "1.5.0-01a", "below-floor"],
+        ["bun", "1.5.0+007", "ok"],
         ["bun", "1.5.0+7fa", "ok"],
         ["bun", "1.5.0.windows.1", "ok"],
         ["bun", "1.5", "ok"],

@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { bail, engine } from "../engine";
 import { HostProcess, SPAWN_SYNC_MAX_OUTPUT } from "../engine-native/exec";
 import type { Logger } from "../engine-native/logger";
-import { belowFloor } from "../engine-native/toolchain";
+import { isNewer } from "../engine-native/toolchain";
 import { isKitCheckout, kitHome } from "../kitHome";
 import { KIT_VERSION } from "../kitVersion";
 import { LoggerService } from "../services";
@@ -45,9 +45,7 @@ export const updateNudge = Effect.fn("updateNudge")(
     ),
 );
 
-const VERSION_LINE =
-  /^(?:(?:0|[1-9]\d*)\.){2}(?:0|[1-9]\d*)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/;
-const PADDED_PRERELEASE_NUMBER = /(?:^|\.)0\d+(?:\.|$)/;
+const KIT_RELEASE_CORE = /^(?:(?:0|[1-9]\d*)\.){2}(?:0|[1-9]\d*)(?:[-+]|$)/;
 
 export const installedVersionNudge = Effect.fn("installedVersionNudge")(
   function* (logger: Logger) {
@@ -60,10 +58,10 @@ export const installedVersionNudge = Effect.fn("installedVersionNudge")(
       maxOutputBytes: SPAWN_SYNC_MAX_OUTPUT,
     });
     if (res.timedOut === true || res.error !== undefined || res.exitCode !== 0) return;
-    const installed = res.stdout.replace(/\r?\n$/, "");
-    const match = VERSION_LINE.exec(installed);
-    if (match === null || PADDED_PRERELEASE_NUMBER.test(match[1] ?? "")) return;
-    if (!belowFloor(installed, KIT_VERSION)) return;
+    const line = res.stdout.replace(/\r?\n$/, "");
+    if (/[\r\n\u2028\u2029]/.test(line)) return;
+    const installed = line.trim();
+    if (!KIT_RELEASE_CORE.test(installed) || !isNewer(KIT_VERSION, installed)) return;
     yield* logger.warn(
       `docks-kit on PATH is ${installed}, older than the ${KIT_VERSION} skills that this sync deploys; in the docks-kit repository run every plan command through ./docks-kit, and in any other repository run docks-kit update once ${KIT_VERSION} is released`,
     );

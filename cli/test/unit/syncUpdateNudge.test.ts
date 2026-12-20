@@ -179,10 +179,10 @@ const olderKit = (installed: string, running: string = KIT_VERSION): string =>
   `docks-kit on PATH is ${installed}, older than the ${running} skills that this sync deploys`;
 
 describe("sync version nudge", () => {
-  it("warns for an older docks-kit on PATH", async () => {
+  it.each(["0.9.0\n", " 0.9.0\t\r\n"])("warns for an older docks-kit on PATH: %j", async (line) => {
     const calls: Array<RecordedRun> = [];
     // Older by number but larger as text: a string comparison would give no warning.
-    const output = await runVersionNudge(recordingProcess(calls, [gitResult("0.9.0\n")]));
+    const output = await runVersionNudge(recordingProcess(calls, [gitResult(line)]));
 
     expect(calls).toEqual([
       {
@@ -213,6 +213,11 @@ describe("sync version nudge", () => {
     { label: "a failed probe", answer: gitResult("0.0.1\n", { exitCode: 1 }) },
     { label: "an unreadable version", answer: gitResult("docks-kit 0.0.1\n") },
     { label: "multiple version lines", answer: gitResult("0.0.1\n0.0.2\n") },
+    { label: "a leading blank line", answer: gitResult("\n0.0.1\n") },
+    { label: "a trailing blank line", answer: gitResult("0.0.1\r\n \r\n") },
+    { label: "a partial release", answer: gitResult("0.1\n") },
+    { label: "a vendor field", answer: gitResult("0.0.1.windows.1\n") },
+    { label: "a padded patch number", answer: gitResult("0.0.01\n") },
     { label: "an empty prerelease identifier", answer: gitResult("0.0.1-rc..1\n") },
     { label: "a zero-padded prerelease number", answer: gitResult("0.0.1-rc.01\n") },
     { label: "an empty build identifier", answer: gitResult("0.0.1+build..\n") },

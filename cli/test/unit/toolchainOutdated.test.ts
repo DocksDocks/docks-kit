@@ -193,7 +193,7 @@ describe("toolchain outdated", () => {
     expect(output).not.toMatch(/^pi-intercom\s/m);
   });
 
-  it.each(["1.6.0pre", "1.6.0!"])(
+  it.each(["1.6.0pre", "1.6.0!", "99.0.0-01", "99.0.0-rc.01+build"])(
     "reports an unreadable release %s as unknown on refresh and from cache",
     async (version) => {
       for (const refresh of [true, false]) {

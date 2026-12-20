@@ -27,6 +27,14 @@ export function field(tool: string, name: string): string {
 const VERSION =
   /^(\d+)(?:\.(\d+)(?:\.(\d+)(?:\.[\da-zA-Z-]+)*)?)?(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/;
 
+const PADDED_PRERELEASE_NUMBER = /(?:^|\.)0\d+(?:\.|$)/;
+
+function versionParts(version: string): RegExpExecArray | null {
+  const parts = VERSION.exec(version.trim());
+  if (parts?.[4] !== undefined && PADDED_PRERELEASE_NUMBER.test(parts[4])) return null;
+  return parts;
+}
+
 function compareDigits(a: string, b: string): number {
   if (a === b) return 0;
   const left = a.replace(/^0+/, "");
@@ -55,8 +63,8 @@ function comparePrerelease(a: string | undefined, b: string | undefined): number
 }
 
 function compareVersions(a: string, b: string): number | undefined {
-  const left = VERSION.exec(a.trim());
-  const right = VERSION.exec(b.trim());
+  const left = versionParts(a);
+  const right = versionParts(b);
   if (left === null || right === null) return undefined;
   for (let i = 1; i <= 3; i++) {
     const order = compareDigits(left[i] ?? "0", right[i] ?? "0");
@@ -72,7 +80,12 @@ export function isNewer(a: string, b: string): boolean {
 }
 
 export function belowFloor(installed: string, floor: string): boolean {
-  return isNewer(floor, installed);
+  if (installed === "" || floor === "") return false;
+  const order = compareVersions(installed, floor);
+  if (order !== undefined) return order < 0;
+
+  const coreBeforeOpaqueSuffix = /^(\d+\.\d+\.\d+)[^\d\s]\S*$/.exec(installed.trim())?.[1];
+  return coreBeforeOpaqueSuffix !== undefined && isNewer(floor, coreBeforeOpaqueSuffix);
 }
 
 export const present = Effect.fn("present")(function* (ctx: Ctx, tool: ToolId) {
@@ -96,7 +109,7 @@ export const installedVersion = Effect.fn("installedVersion")(function* (ctx: Ct
     case "bun":
     case "omp": {
       const installed = (yield* version()).trim();
-      return VERSION.test(installed) ? installed : "";
+      return versionParts(installed) === null ? "" : installed;
     }
     case "npm":
       return yield* version();
