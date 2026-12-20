@@ -123,7 +123,7 @@ const BUN_RECOVERY = "put the absolute directory of a separate Bun executable fi
 const bunExecutable = Effect.fnUntraced(function* (
   snapshot: BunSnapshot,
   entry: string | undefined,
-  install?: CheckoutInstall,
+  purpose: "manager" | "sync" | CheckoutInstall,
 ) {
   if (snapshot === "script") return process.execPath;
   let reason: string;
@@ -141,9 +141,10 @@ const bunExecutable = Effect.fnUntraced(function* (
     const target = fileIdentity(entry);
     if (sameFile(snapshot, target)) {
       reason = `Bun resolved to the docks-kit entry ${entry}`;
-    } else if (target === undefined && install === undefined) {
+    } else if (target === undefined && typeof purpose === "string") {
+      const retry = purpose === "manager" ? "docks-kit update" : "docks-kit sync";
       return yield* bail(
-        `Cannot read the docks-kit entry ${entry}. Restore the file, then run 'docks-kit sync'.`,
+        `Cannot read the docks-kit entry ${entry}. Restore the file, then run '${retry}'.`,
         1,
       );
     } else {
@@ -152,7 +153,7 @@ const bunExecutable = Effect.fnUntraced(function* (
   }
 
   const message = `${reason} - ${BUN_RECOVERY}`;
-  if (install !== undefined) return yield* installFailure(install, message);
+  if (typeof purpose !== "string") return yield* installFailure(purpose, message);
   return yield* bail(`${message} to finish the update`, 1);
 });
 
@@ -162,8 +163,9 @@ const chainSync = Effect.fnUntraced(function* (bun: string, entry: string, newHo
     ...(newHome === undefined ? {} : { env: { ...process.env, DOCKS_KIT_HOME: newHome } }),
   });
   if (res.error !== undefined) {
+    const home = newHome === undefined ? "" : ` set DOCKS_KIT_HOME to ${newHome},`;
     return yield* bail(
-      `could not start sync with Bun at ${bun}: ${res.error.message} - ${BUN_RECOVERY}, then run 'docks-kit sync'`,
+      `could not start sync with Bun at ${bun}: ${res.error.message} - ${BUN_RECOVERY},${home} then run 'docks-kit sync'`,
       1,
     );
   }
@@ -397,7 +399,7 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       return yield* Console.log(
         changed ? "Kit updated. Run: docks-kit sync" : "Run: docks-kit sync",
       );
-    const bun = yield* bunExecutable(snapshot, entry);
+    const bun = yield* bunExecutable(snapshot, entry, "sync");
     yield* Console.log(
       changed
         ? "Kit updated - running sync with the new version..."
@@ -424,7 +426,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
     const managerExecutable = (entry?: string) =>
       manager === "npm" || snapshot === "script"
         ? Effect.succeed(manager)
-        : bunExecutable(snapshot, entry);
+        : bunExecutable(snapshot, entry, "manager");
     const executable = yield* managerExecutable();
     const res = yield* runChild(executable, updateArgs, { stdio: "inherit" });
     if (res.error !== undefined && manager === "bun" && snapshot !== "script") {
@@ -468,9 +470,9 @@ export const updatePackage = (home: string, skipSync: boolean) =>
     if (!bin.ok) return yield* bail(bin.diagnostic, 1);
     if (!sameRoot && snapshot !== "script") {
       const retained = currentEntry();
-      if (retained !== undefined) yield* bunExecutable(snapshot, retained);
+      if (retained !== undefined) yield* bunExecutable(snapshot, retained, "sync");
     }
-    const bun = yield* bunExecutable(snapshot, bin.entry);
+    const bun = yield* bunExecutable(snapshot, bin.entry, "sync");
     yield* Console.log(
       result.alreadyCurrent
         ? "Syncing to deliver plugin and config updates..."

@@ -458,7 +458,8 @@ function checkPackageUpdate(
     join(updated, "package.json"),
     JSON.stringify({ name: "docks-kit", version: "1.0.1", bin: { "docks-kit": file } }),
   );
-  if (mode === "removed-home") writeFileSync(join(kit, "remove-home"), "");
+  if (mode === "removed-home" || mode === "unlaunchable-bun")
+    writeFileSync(join(kit, "remove-home"), "");
   const expected = [`${manager} update`];
   if (mode === "selected-entry") {
     writeExecutableEntry(entry);
@@ -529,6 +530,8 @@ function checkPackageUpdate(
   assert.match(message, /\bBun\b/, label);
   if (mode === "unlaunchable-bun") {
     assert.ok(message.includes(bun), label);
+    assert.ok(message.includes("DOCKS_KIT_HOME"), label);
+    assert.ok(message.includes(updated), label);
     assert.ok(message.includes("docks-kit sync"), label);
     return;
   }

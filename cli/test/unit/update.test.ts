@@ -330,8 +330,8 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-const scratchRoot = (label: string): string => {
-  const root = mkdtempSync(join(tmpdir(), `docks-update-${label}-`));
+const scratchRoot = (label: string, parent = tmpdir()): string => {
+  const root = mkdtempSync(join(parent, `docks-update-${label}-`));
   roots.push(root);
   return root;
 };
@@ -802,6 +802,28 @@ it("asks to restore a missing checkout entry when native sync has a valid Bun", 
   expect(calls.filter((call) => call.command !== "git")).toEqual([]);
 });
 
+it("refuses a Windows Bun found in a relative PATH directory before installing", async () => {
+  const tools = scratchRoot("relative", "node_modules");
+  writeFileSync(join(tools, "bun.exe"), "");
+  vi.spyOn(os, "hostOs").mockReturnValue(hostOs("windows"));
+  vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+  vi.stubEnv("PATH", tools);
+  vi.stubEnv("BUN_INSTALL", undefined);
+  const home = scratchRoot("checkout");
+  const calls: Array<RecordedSpawn> = [];
+  const errors = captureFailure();
+  await expect(
+    Effect.runPromise(
+      updateCheckout(home, true).pipe(
+        Effect.provide(recordingProcess(calls, movedCheckoutStdout(["bun.lock"]))),
+      ),
+    ),
+  ).rejects.toThrow("process.exit(1)");
+  expect(errors.join("\n")).toMatch(/absolute directory.*PATH/);
+  expectInstallOnlyRecovery(errors, home);
+  expect(calls.filter((call) => call.command !== "git")).toEqual([]);
+});
+
 it.each(["current folder", "extra suffix"] as const)(
   "starts the selected Windows Bun for a frozen install despite a competing %s",
   async (conflict) => {
@@ -841,6 +863,39 @@ it.each(["current folder", "extra suffix"] as const)(
     expect(spawnCalls.map(({ command, args }) => [command, ...args])).toEqual([
       [runtime, "install", "--frozen-lockfile"],
     ]);
+  },
+);
+
+it.each([
+  { profile: "default", skipSync: true },
+  { profile: "plugin-only", skipSync: false },
+])(
+  "reports a directory bin before bun pm without suggesting sync for $profile",
+  async ({ profile, skipSync }) => {
+    const installed = bunGlobalPackage("old.js", ["old.js"]);
+    const tools = scratchRoot("manager");
+    writeFileSync(join(tools, hostOs().bunExecutableName), "", { mode: 0o755 });
+    vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+    vi.stubEnv("PATH", tools);
+    vi.stubEnv("OMP_PROFILE", profile);
+    const calls: Array<RecordedSpawn> = [];
+    const errors = captureFailure();
+    const directory = join(installed.home, "dist");
+    const service = recordingProcess(calls, (_command, args) => {
+      if (args[0] === "add") {
+        mkdirSync(directory);
+        writeFileSync(join(installed.home, "package.json"), JSON.stringify({ bin: "dist" }));
+      }
+      return `${installed.globalDir} node_modules\n`;
+    });
+    await expect(
+      Effect.runPromise(updatePackage(installed.home, skipSync).pipe(Effect.provide(service))),
+    ).rejects.toThrow("process.exit(1)");
+    const message = errors.join("\n");
+    expect(message).toContain(directory);
+    expect(message).not.toContain("docks-kit sync");
+    expect(message).toContain("docks-kit update");
+    expect(calls.map((call) => call.args[0])).toEqual(["add"]);
   },
 );
 

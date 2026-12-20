@@ -376,7 +376,10 @@ const runHostProcess = (
       : command;
 
     if (executablePath === "") return Effect.succeed(notFound(command));
-    const invocation = host.invoke(executablePath, args);
+    const invocation = host.invoke(
+      resolvesSuffixes ? resolve(executablePath) : executablePath,
+      args,
+    );
     if (Result.isFailure(invocation)) return Effect.fail(invocation.failure);
     return Effect.acquireUseRelease(
       start(command, invocation.success, options),
@@ -464,18 +467,15 @@ export function resolveForSpawn(command: string): string {
 }
 
 function hostExecutable(command: string, suffixes: ReadonlyArray<string>): string {
-  let found: string;
   if (command.includes("/") || command.includes("\\")) {
-    found = findExecutable(command, suffixes, () => true);
-  } else {
-    const current = canonicalFolder(".");
-    if (current === undefined) return "";
-    found = findExecutable(command, suffixes, (candidate) => {
-      const folder = canonicalFolder(dirname(candidate));
-      return folder !== undefined && folder !== current;
-    });
+    return findExecutable(command, suffixes, () => true);
   }
-  return found === "" ? "" : resolve(found);
+  const current = canonicalFolder(".");
+  if (current === undefined) return "";
+  return findExecutable(command, suffixes, (candidate) => {
+    const folder = canonicalFolder(dirname(candidate));
+    return folder !== undefined && folder !== current;
+  });
 }
 
 function canonicalFolder(folder: string): string | undefined {
