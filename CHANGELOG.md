@@ -18,7 +18,9 @@
   install dependencies or run sync, it now starts Bun instead of calling itself. For compiled builds,
   put the absolute directory of a separate Bun executable first on `PATH`. If the package moves,
   sync now uses its new directory. On Windows, an update keeps the selected Bun drive even if the
-  checkout is on another drive (#659).
+  checkout is on another drive. If Windows refuses to start a command after a pull, the updater
+  tells you how to finish the dependency install. If a package update succeeds but the location
+  check fails, the updater reports both results (#659).
 - `docks-kit toolchain check` now checks tools in parallel and reports prereleases as older than the corresponding
   release. After startup, the CLI limits how long it waits for version checks during diagnosis, checkout updates
   and plan commands. The checkout launchers still check Bun before that limit applies (#634).

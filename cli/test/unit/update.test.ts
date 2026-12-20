@@ -941,6 +941,7 @@ it.each([
       Effect.runPromise(updatePackage(installed.home, skipSync).pipe(Effect.provide(service))),
     ).rejects.toThrow("process.exit(1)");
     const message = errors.join("\n");
+    expect(message).toContain("global package update completed");
     expect(message).toContain(directory);
     expect(message).not.toContain("docks-kit sync");
     expect(message).toContain(skipSync ? "'docks-kit update --no-sync'" : "'docks-kit update'");
@@ -1233,6 +1234,93 @@ describe("update children through the process service", () => {
       ),
     ).rejects.toThrow("process.exit(2)");
     expect(errors).toEqual([refusal]);
+  });
+
+  it.each([
+    { profile: "default", skipSync: false, adviseSync: true },
+    { profile: "default", skipSync: true, adviseSync: false },
+    { profile: "plugin-only", skipSync: false, adviseSync: false },
+  ])(
+    "recovers a refused frozen install for $profile (skipSync=$skipSync)",
+    async ({ profile, skipSync, adviseSync }) => {
+      vi.stubEnv("OMP_PROFILE", profile);
+      const home = scratchRoot("refused-install");
+      const git = movedCheckoutStdout(["bun.lock"]);
+      const errors = captureFailure();
+      const logs = captureLog();
+      const attempts: Array<ReadonlyArray<string>> = [];
+      const children = HostProcess.of({
+        run: (command, args) => {
+          if (command === "git") {
+            return Effect.succeed({ exitCode: 0, stdout: git(command, args), stderr: "" });
+          }
+          attempts.push(args);
+          return Effect.fail(new HostArgumentRefused({ message: refusal }));
+        },
+      });
+
+      await expect(
+        Effect.runPromise(
+          updateCheckout(home, skipSync).pipe(Effect.provideService(HostProcess, children)),
+        ),
+      ).rejects.toThrow("process.exit(2)");
+      expect(attempts).toEqual([["install", "--frozen-lockfile"]]);
+      const message = errors.join("\n");
+      expect(message).toContain(refusal);
+      expect(message).toContain(`run 'bun install --frozen-lockfile' in ${home}`);
+      expect(message).toMatch(/PATH.*then run/);
+      expect(message.includes("docks-kit sync")).toBe(adviseSync);
+      expect(logs.join("\n")).not.toContain("docks-kit sync");
+    },
+  );
+
+  it.each([
+    { stage: "add", skipSync: true },
+    { stage: "pm", skipSync: false },
+    { stage: "sync", skipSync: false },
+  ] as const)("recovers a refused package child at $stage", async ({ stage, skipSync }) => {
+    const installed = bunGlobalPackage("old.js", ["old.js"]);
+    const selected = bunGlobalPackage("new.js", ["new.js"]);
+    const errors = captureFailure();
+    const logs = captureLog();
+    const attempts: Array<string> = [];
+    const children = HostProcess.of({
+      run: (_command, args) => {
+        const phase = args.at(-1) === "sync" ? "sync" : (args[0] ?? "");
+        attempts.push(phase);
+        if (phase === stage) return Effect.fail(new HostArgumentRefused({ message: refusal }));
+        return Effect.succeed({
+          exitCode: 0,
+          stdout: `${selected.globalDir} node_modules\n`,
+          stderr: "",
+        });
+      },
+    });
+
+    await expect(
+      Effect.runPromise(
+        updatePackage(installed.home, skipSync).pipe(Effect.provideService(HostProcess, children)),
+      ),
+    ).rejects.toThrow("process.exit(2)");
+    const message = errors.join("\n");
+    expect(message).toContain(refusal);
+    if (stage === "sync") {
+      expect(attempts).toEqual(["add", "pm", "sync"]);
+      expect(message).toContain(`Set DOCKS_KIT_HOME to ${selected.home}`);
+      expect(message).toContain("launcher first on PATH");
+      expect(message).toContain("docks-kit sync");
+    } else {
+      expect([...logs, message].join("\n")).not.toContain("docks-kit sync");
+      if (stage === "pm") {
+        expect(attempts).toEqual(["add", "pm"]);
+        expect(message).toContain("global package update completed");
+        expect(message).toContain("root could not be resolved");
+      } else {
+        expect(attempts).toEqual(["add"]);
+        expect(message).not.toContain("update completed");
+        expect(message).toContain("'docks-kit update --no-sync'");
+      }
+    }
   });
 
   /**
