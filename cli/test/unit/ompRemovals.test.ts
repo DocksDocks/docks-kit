@@ -26,12 +26,6 @@ vi.mock("../../src/payload", () => ({
   // ompSync also writes the kit plugin files; these cases need none of them.
   payloadPaths: () => [],
 }));
-vi.mock("../../src/engine-native/bun", async () => {
-  // The hoisted factory runs before the static imports of this file.
-  const { Effect } = await import("effect");
-  return { bunBootstrap: () => Effect.succeed({ kind: "ready", executable: "bun" }) };
-});
-
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer, Result } from "effect";
 import { EngineContext } from "../../src/engine-native/engineCtx";
@@ -64,7 +58,7 @@ const recordingProcess = Layer.succeed(
   }),
 );
 
-function testCtx(root: string, dryRun = false, stdout: Array<string> = []): Ctx {
+function testCtx(root: string, dryRun = false, stdout: Array<string> = [], bun = "bun"): Ctx {
   const home = p(root, "home");
   const services: EngineServices = {
     logger: makeLogger({
@@ -75,9 +69,9 @@ function testCtx(root: string, dryRun = false, stdout: Array<string> = []): Ctx 
     platform: makePlatform("linux"),
     deps: {
       spec: (id) => DEPENDENCIES[id],
-      probe: vi.fn(() => Effect.succeed({ state: "missing" as const })),
+      probe: (id) => Effect.succeed(id === "curl" ? { state: "present" } : { state: "missing" }),
       version: () => Effect.succeed(""),
-      path: () => Effect.succeed(""),
+      path: (id) => Effect.succeed(id === "bun" ? bun : ""),
       warnMissing: () => Effect.void,
     },
   };
@@ -114,6 +108,7 @@ async function runOmpSync(
   root: string,
   dryRun = false,
   stdout: Array<string> = [],
+  bun = "bun",
 ): Promise<Array<string>> {
   const restore: Record<string, string | undefined> = {};
   for (const key of OMP_PATH_ENV_KEYS) {
@@ -121,20 +116,26 @@ async function runOmpSync(
     delete process.env[key];
   }
   mocks.payloadText.mockImplementation((path) => {
+    if (path === "SoT/toolchain.json") return readFileSync(join(KIT_HOME, path), "utf8");
     if (path === "SoT/.omp/config.yml") return "startup:\n  quiet: true\n";
     if (path === "SoT/.omp/models.yml") return "providers: {}\n";
     if (path === "SoT/.omp/AGENTS.md") return "# omp\n";
     return "{}\n";
   });
-  mocks.processRun.mockResolvedValue({
-    error: undefined,
-    exitCode: 0,
-    stdout: "",
-    stderr: "",
-  });
+  if (bun === "")
+    mocks.processRun.mockImplementation((command: string) => {
+      throw new Error(`Unexpected child before config validation: ${command}`);
+    });
+  else
+    mocks.processRun.mockResolvedValue({
+      error: undefined,
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+    });
 
   try {
-    const ctx = { ...testCtx(root, dryRun, stdout), home: root };
+    const ctx = { ...testCtx(root, dryRun, stdout, bun), home: root };
     await Effect.runPromise(
       Effect.flatMap(ompWriteFolders(), ompSync).pipe(
         Effect.provideService(EngineContext, ctx),
@@ -393,15 +394,18 @@ describe("retired omp config keys", () => {
     writeFileSync(backup, "prior: backup\n");
     const stdout: Array<string> = [];
 
-    await expect(runOmpSync(home, dryRun, stdout)).rejects.toMatchObject({
+    const agent = join(home, ".omp", "agent");
+    if (process.platform !== "win32") chmodSync(agent, 0o750);
+    await expect(runOmpSync(home, dryRun, stdout, "")).rejects.toMatchObject({
       _tag: "OmpYamlInvalid",
       message: "Unresolved alias (the anchor must be set before the alias): fable",
     });
-    expect(stdout.join("")).not.toMatch(/\[dry-run\] (?:merge|prune|cp) /);
+    expect(stdout.join("")).not.toMatch(/\[dry-run\] (?:merge|prune|cp|install Bun) /);
+    if (process.platform !== "win32") expect(statSync(agent).mode & 0o777).toBe(0o750);
     expect(readFileSync(file, "utf8")).toBe(source);
     expect(readFileSync(backup, "utf8")).toBe("prior: backup\n");
     for (const name of ["AGENTS.md", "mcp.json", "models.yml"]) {
-      expect(existsSync(join(home, ".omp", "agent", name))).toBe(false);
+      expect(existsSync(join(agent, name))).toBe(false);
     }
     expect(existsSync(join(home, ".docks-kit"))).toBe(false);
   });

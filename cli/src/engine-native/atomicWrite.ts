@@ -15,6 +15,7 @@ const SHORT_TARGET = /^\.([0-9a-f]{16})$/;
 
 export interface ReplaceFileOptions {
   readonly mode?: number;
+  readonly createOnly?: boolean;
 }
 
 const writeTarget = Effect.fnUntraced(function* (target: string) {
@@ -156,7 +157,7 @@ const replaceWith = <E>(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const file = yield* writeTarget(target);
-      const replaced = yield* replacedFile(file);
+      const replaced = options.createOnly ? undefined : yield* replacedFile(file);
       const mode = options.mode ?? replaced?.permissionBits;
       const temporary = temporaryPath(file);
       const data = typeof content === "string" ? new TextEncoder().encode(content) : content;
@@ -169,8 +170,13 @@ const replaceWith = <E>(
           );
 
           if (mode !== undefined) yield* fs.chmod(temporary, mode);
-          if (replaced !== undefined) yield* keepOwner(file, temporary, replaced, ownerDenied);
-          yield* fs.rename(temporary, file);
+          if (options.createOnly) {
+            yield* fs.link(temporary, file);
+            yield* fs.remove(temporary);
+          } else {
+            if (replaced !== undefined) yield* keepOwner(file, temporary, replaced, ownerDenied);
+            yield* fs.rename(temporary, file);
+          }
         }),
       );
       if (Exit.isFailure(written)) {

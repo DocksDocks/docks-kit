@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/payload", () => ({
-  payloadText: () => "# omp\n",
+  payloadText: (path: string) => (path === "SoT/.omp/config.yml" ? "managed: true\n" : "# omp\n"),
   payloadDisplayPath: (path: string) => `embedded:${path}`,
 }));
 
@@ -25,7 +25,12 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, Exit, FileSystem, Layer, Option, Result } from "effect";
 import { systemError } from "effect/PlatformError";
 import type { Ctx } from "../../src/engine-native";
-import { syncMergedYaml, syncWholeFile } from "../../src/engine-native/ompFileDeploy";
+import {
+  deployYaml,
+  prepareOmpConfig,
+  syncMergedYaml,
+  syncWholeFile,
+} from "../../src/engine-native/ompFileDeploy";
 import { makeEngineServices } from "../../src/engine-native/services";
 
 const roots: Array<string> = [];
@@ -56,7 +61,20 @@ const writerAfterFirstProbe = (target: string, bytes: string) => {
   ).pipe(Layer.provide(BunServices.layer));
 };
 
-type WriteFault = "half write" | "failed rename";
+const writerBeforePublication = (target: string, bytes: string) =>
+  Layer.unwrap(
+    Effect.map(FileSystem.FileSystem, (real) =>
+      FileSystem.layerNoop({
+        ...real,
+        writeFile: (path, data, options) =>
+          real
+            .writeFile(path, data, options)
+            .pipe(Effect.andThen(Effect.sync(() => writeFileSync(target, bytes, { flag: "wx" })))),
+      }),
+    ),
+  ).pipe(Layer.provide(BunServices.layer));
+
+type WriteFault = "half write" | "failed rename" | "failed link";
 
 const injectedFault = (method: string, path: string) =>
   systemError({
@@ -84,6 +102,8 @@ const filesFailingWith = (fault: WriteFault) =>
                 .writeFileString(path, data.slice(0, data.length >> 1), options)
                 .pipe(Effect.andThen(Effect.fail(injectedFault("writeFileString", path))))
             : real.writeFileString(path, data, options),
+        link: (from, to) =>
+          fault === "failed link" ? Effect.fail(injectedFault("link", from)) : real.link(from, to),
         rename: (from, to) =>
           fault === "failed rename"
             ? Effect.fail(injectedFault("rename", from))
@@ -130,7 +150,7 @@ const filesOwnedByAnotherUser = (owned: string, chowns: Array<string>, chownDeni
   ).pipe(Layer.provide(BunServices.layer));
 
 const syncConfig = (target: string) =>
-  syncMergedYaml(ctx, "SoT/.omp/config.yml", target, (sotText) => Result.succeed(sotText));
+  Effect.flatMap(prepareOmpConfig(target), (config) => deployYaml(ctx, config));
 
 const syncAgents = (target: string) =>
   syncWholeFile(ctx, "SoT/.omp/AGENTS.md", target, "already", "synced");
@@ -167,38 +187,47 @@ describe("omp deploy under a failed write", () => {
     },
   );
 
-  it("keeps a config created after the read instead of replacing it with stale output", async () => {
-    const target = join(makeRoot(), "config.yml");
-    const result = await Effect.runPromise(
-      Effect.result(
-        syncConfig(target).pipe(Effect.provide(writerAfterFirstProbe(target, "user: 2\n"))),
-      ),
-    );
-
-    expect(result).toMatchObject({
-      _tag: "Failure",
-      failure: { _tag: "OmpTargetRefused", message: expect.stringContaining(target) },
-    });
-    expect(readFileSync(target, "utf8")).toBe("user: 2\n");
-    expect(existsSync(`${target}.bak`)).toBe(false);
-  });
-
-  it.each<WriteFault>(["half write", "failed rename"])(
-    "installs no partial merged file after a %s",
-    async (fault) => {
+  it.each([
+    ["after the read", writerAfterFirstProbe],
+    ["during the temporary write", writerBeforePublication],
+  ] as const)(
+    "keeps a config created %s instead of replacing it with stale output",
+    async (_when, writer) => {
       const root = makeRoot();
       const target = join(root, "config.yml");
-
-      const exit = await Effect.runPromiseExit(
-        syncMergedYaml(ctx, "SoT/.omp/config.yml", target, (sotText) =>
-          Result.succeed(sotText),
-        ).pipe(Effect.provide(filesFailingWith(fault))),
+      const result = await Effect.runPromise(
+        Effect.result(syncConfig(target).pipe(Effect.provide(writer(target, "user: 2\n")))),
       );
 
-      expect(Exit.isFailure(exit)).toBe(true);
-      expect(readdirSync(root)).toEqual([]);
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "OmpTargetRefused", message: expect.stringContaining(target) },
+      });
+      expect(readFileSync(target, "utf8")).toBe("user: 2\n");
+      expect(existsSync(`${target}.bak`)).toBe(false);
+      expect(readdirSync(root)).toEqual(["config.yml"]);
     },
   );
+
+  it.each([
+    ["config.yml", "half write"],
+    ["config.yml", "failed link"],
+    ["models.yml", "half write"],
+    ["models.yml", "failed rename"],
+  ] as const)("installs no partial %s after a %s", async (file, fault) => {
+    const root = makeRoot();
+    const target = join(root, file);
+    const install =
+      file === "config.yml"
+        ? syncConfig(target)
+        : syncMergedYaml(ctx, "SoT/.omp/models.yml", target, (sotText) => Result.succeed(sotText));
+    const outcome = await Effect.runPromise(
+      Effect.result(install.pipe(Effect.provide(filesFailingWith(fault)))),
+    );
+
+    expect(outcome).toMatchObject({ _tag: "Failure", failure: { reason: { _tag: "Unknown" } } });
+    expect(readdirSync(root)).toEqual([]);
+  });
 });
 
 describe("omp whole-file sync", () => {
@@ -262,13 +291,11 @@ describe("omp whole-file sync", () => {
     writeFileSync(target, "user: 1\n");
 
     const merged = await Effect.runPromise(
-      syncMergedYaml(ctx, "SoT/.omp/config.yml", target, (sot, deployed) =>
-        Result.succeed(`${deployed}${sot}`),
-      ).pipe(Effect.provide(filesOwnedByAnotherUser(target, [], true))),
+      syncConfig(target).pipe(Effect.provide(filesOwnedByAnotherUser(target, [], true))),
     );
 
     expect(merged).toBe(true);
-    expect(readFileSync(target, "utf8")).toBe("user: 1\n# omp\n");
+    expect(readFileSync(target, "utf8")).toBe("managed: true\nuser: 1\n");
   });
 
   it.skipIf(process.platform === "win32")(

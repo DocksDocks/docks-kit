@@ -132,6 +132,11 @@ export const prepareOmpConfig = Effect.fn("prepareOmpConfig")(function* (target:
   } satisfies YamlDeployment;
 });
 
+const changedDuringSync = (target: string) =>
+  new OmpTargetRefused({
+    message: `${target} changed during sync. Check the file, then run docks-kit sync again`,
+  });
+
 export const deployYaml = Effect.fn("deployYaml")(function* (ctx: Ctx, plan: YamlDeployment) {
   const { change, echo, verbose } = ctx.services.logger;
   const { sourcePath, target, deployed, text, mergeChanged, removals } = plan;
@@ -142,13 +147,17 @@ export const deployYaml = Effect.fn("deployYaml")(function* (ctx: Ctx, plan: Yam
 
   if (!ctx.dryRun) {
     if (sourcePath === CONFIG_PATH && (yield* readYaml(target)) !== deployed) {
-      return yield* new OmpTargetRefused({
-        message: `${target} changed during sync. Check the file, then run docks-kit sync again`,
-      });
+      return yield* changedDuringSync(target);
     }
     if (changed) {
       if (!install) yield* backupPrivateFile(target);
-      yield* replaceFile(target, text, { mode: 0o600 });
+      const createOnly = install && sourcePath === CONFIG_PATH;
+      yield* replaceFile(target, text, { mode: 0o600, createOnly }).pipe(
+        Effect.catchIf(
+          (error) => error.reason._tag === "AlreadyExists" && error.reason.method === "link",
+          () => Effect.fail(changedDuringSync(target)),
+        ),
+      );
     }
   }
 
