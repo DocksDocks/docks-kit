@@ -29,6 +29,8 @@ const CASES = [
   [["--", "--", "--version"], 1, 'Unexpected positional argument: "--version"', HELP],
   [["docs", "--", "--version"], 2, "Unknown topic '--version'"],
   [["--ultrafast", "--version", "--fast"], 2, "Pass either --fast or --ultrafast, not both"],
+  [["--version", "--fast", "--ultrafast"], 2, "Pass either --fast or --ultrafast, not both"],
+  [["-v", "--fast", "--ultrafast"], 2, "Pass either --fast or --ultrafast, not both"],
   [["--help"], 0, HELP],
   [["docs", "install"], 0, "# Installing docks-kit"],
   [["sync", "--dry-run"], 0, "--- Sync complete ---"],
@@ -261,6 +263,8 @@ const PACKAGE_UPDATES = [
   ["npm", "retained-entry", 1],
   ["npm", "previous-entry", 1],
   ["npm", "changed-bin", 1],
+  ["npm", "selected-entry", 1],
+  ["npm", "removed-home", 37],
 ] as const;
 
 const CURRENT_PACKAGES = [
@@ -276,6 +280,9 @@ const CURRENT_PACKAGES = [
   ["bun", "symlink", "--no-sync", 1],
   ["bun", "image", "sync", 1],
   ["bun", "retargeted-entry", "sync", 1],
+  ["bun", "relative", "sync", 1],
+  ["bun", "unlaunchable", "sync", 1],
+  ["bun", "manager-exit", "sync", 1],
   ["bun", "external", "sync", 37],
 ] as const;
 
@@ -290,6 +297,10 @@ case "$manager $# $*" in
         /bin/mv "$DOCKS_KIT_HOME/next.json" "$DOCKS_KIT_HOME/package.json"
         echo retargeted-entry >> "$EVENTS"
       fi
+      exit 0
+    fi
+    if [ -f "$DOCKS_KIT_HOME/remove-home" ]; then
+      /bin/mv "$DOCKS_KIT_HOME" "$DOCKS_KIT_HOME.old"
       exit 0
     fi
     /bin/mv "$DOCKS_KIT_HOME/docks-kit" "$DOCKS_KIT_HOME/previous"
@@ -365,6 +376,17 @@ function checkCurrentPackage(
   if (target === "symlink") symlinkSync(entry, bun);
   if (target === "hardlink") linkSync(entry, bun);
   if (target === "image") linkSync(native, bun);
+  if (target === "relative") {
+    symlinkSync(process.execPath, bun);
+    env.PATH = "../bin";
+  }
+  if (target === "unlaunchable") {
+    writeFileSync(bun, "#!/no-docks-kit-interpreter\nexit 1\n", { mode: 0o755 });
+  }
+  if (target === "manager-exit") {
+    writeFileSync(bun, '#!/bin/sh\necho manager >> "$EVENTS"\nexit 41\n', { mode: 0o755 });
+    expected.push("manager");
+  }
   if (target === "external" || target === "retargeted-entry") {
     const runtime = join(dir, "bun");
     writeFileSync(runtime, GLOBAL_MANAGER, { mode: 0o755 });
@@ -392,7 +414,20 @@ function checkCurrentPackage(
     expected.length ? `${expected.join("\n")}\n` : "",
     label,
   );
-  if (status === 1) assertBunRecovery(stdout, stderr, label);
+  if (target === "manager-exit") {
+    assert.ok(
+      stderr.includes("global package update failed (bun add -g --no-cache docks-kit@latest)"),
+      label,
+    );
+    assert.ok(!stderr.includes("PATH"), label);
+  } else if (status === 1) {
+    assertBunRecovery(stdout, stderr, label);
+    if (target === "relative") assert.ok(stderr.includes("absolute"), label);
+    if (target === "unlaunchable") {
+      assert.ok(stderr.includes(bun), label);
+      assert.match(stderr.toString(), /ENOENT|no such file/i, label);
+    }
+  }
   if (manager === "npm") assert.ok(stdout.includes("Already at the latest version"), label);
   if (mode === "--no-sync" && status === 0)
     assert.ok(stdout.includes("Run: docks-kit sync"), label);
@@ -423,8 +458,17 @@ function checkPackageUpdate(
     join(updated, "package.json"),
     JSON.stringify({ name: "docks-kit", version: "1.0.1", bin: { "docks-kit": file } }),
   );
-  writeFileSync(entry, syncEntry("after", status));
+  if (mode === "removed-home") writeFileSync(join(kit, "remove-home"), "");
   const expected = [`${manager} update`];
+  if (mode === "selected-entry") {
+    writeExecutableEntry(entry);
+    symlinkSync(entry, bun);
+  } else {
+    writeFileSync(
+      entry,
+      `if (process.env.DOCKS_KIT_HOME !== import.meta.dirname) throw new Error("stale kit home");\n${syncEntry("after", status)}`,
+    );
+  }
   if (retained || mode === "changed-bin") {
     const previous = join(kit, original);
     writeExecutableEntry(previous);
@@ -456,7 +500,7 @@ function checkPackageUpdate(
     writeFileSync(bun, '#!/no-docks-kit-interpreter\necho unexpected-bun >> "$EVENTS"\nexit 1\n', {
       mode: 0o755,
     });
-  } else {
+  } else if (mode !== "selected-entry") {
     linkSync(join(bin, "npm"), bun);
   }
   expected.push(`${manager} root`);
@@ -467,7 +511,7 @@ function checkPackageUpdate(
     cwd,
     env: { ...env, PARITY_GLOBAL: globalDir, PARITY_ENTRY: entry, PARITY_BUN: bun },
   });
-  if (mode === "sync") {
+  if (mode === "sync" || mode === "removed-home") {
     expected.push("runtime", JSON.stringify(["after", cwd, entry, "sync"]));
   } else {
     assert.ok(stdout.includes("Installed 1.0.1 in the selected global package root."), label);
@@ -489,7 +533,9 @@ function checkPackageUpdate(
     return;
   }
   assert.match(message, /\bPATH\b/, label);
-  if (retained || mode === "changed-bin") {
+  if (mode === "selected-entry") {
+    assert.ok(message.includes(entry), label);
+  } else if (retained || mode === "changed-bin") {
     assert.ok(message.includes(join(kit, original)), label);
   } else if (mode === "retargeted-bun") {
     assert.ok(message.includes("docks-kit"), label);

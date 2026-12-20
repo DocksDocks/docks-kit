@@ -71,8 +71,13 @@ it(
     mkdirSync(agentDir, { recursive: true });
     writeFileSync(configPath, config);
 
-    for (const version of ["--version", "-v"]) {
-      const result = run(home, ["--ultrafast", version, "--fast"]);
+    for (const args of [
+      ["--ultrafast", "--version", "--fast"],
+      ["--ultrafast", "-v", "--fast"],
+      ["--version", "--fast", "--ultrafast"],
+      ["-v", "--fast", "--ultrafast"],
+    ]) {
+      const result = run(home, args);
 
       expect(result.status).toBe(2);
       expect(result.stdout).toBe("");

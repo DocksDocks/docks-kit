@@ -118,7 +118,7 @@ const installFailure = Effect.fnUntraced(function* (install: CheckoutInstall, re
   return yield* bail(`dependencies changed but ${reason}, ${recovery}`, 1);
 });
 
-const BUN_RECOVERY = "put a stable external Bun first on PATH";
+const BUN_RECOVERY = "put the absolute directory of a separate Bun executable first on PATH";
 
 const bunExecutable = Effect.fnUntraced(function* (
   snapshot: BunSnapshot,
@@ -156,8 +156,11 @@ const bunExecutable = Effect.fnUntraced(function* (
   return yield* bail(`${message} to finish the update`, 1);
 });
 
-const chainSync = Effect.fnUntraced(function* (bun: string, entry: string) {
-  const res = yield* runChild(bun, [entry, "sync"], { stdio: "inherit" });
+const chainSync = Effect.fnUntraced(function* (bun: string, entry: string, newHome?: string) {
+  const res = yield* runChild(bun, [entry, "sync"], {
+    stdio: "inherit",
+    ...(newHome === undefined ? {} : { env: { ...process.env, DOCKS_KIT_HOME: newHome } }),
+  });
   if (res.error !== undefined) {
     return yield* bail(
       `could not start sync with Bun at ${bun}: ${res.error.message} - ${BUN_RECOVERY}, then run 'docks-kit sync'`,
@@ -422,7 +425,14 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       manager === "npm" || snapshot === "script"
         ? Effect.succeed(manager)
         : bunExecutable(snapshot, entry);
-    const res = yield* runChild(yield* managerExecutable(), updateArgs, { stdio: "inherit" });
+    const executable = yield* managerExecutable();
+    const res = yield* runChild(executable, updateArgs, { stdio: "inherit" });
+    if (res.error !== undefined && manager === "bun" && snapshot !== "script") {
+      return yield* bail(
+        `could not start bun add at ${executable}: ${res.error.message} - ${BUN_RECOVERY}, then retry 'docks-kit update'`,
+        1,
+      );
+    }
     if (res.error !== undefined || res.exitCode !== 0) {
       return yield* bail(`global package update failed (${manager} ${updateArgs.join(" ")})`, 1);
     }
@@ -466,7 +476,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
         ? "Syncing to deliver plugin and config updates..."
         : "Kit updated - running sync with the new version...",
     );
-    return yield* chainSync(bun, bin.entry);
+    return yield* chainSync(bun, bin.entry, sameRoot ? undefined : updated.home);
   });
 
 export const updateCommand = Command.make("update", { noSync }, (config) =>

@@ -15,7 +15,8 @@
 
 - The compiled CLI now handles a leading `--` like a Bun script. When `docks-kit update` needs to
   install dependencies or run sync, it now starts Bun instead of calling itself. For compiled builds,
-  put a separate Bun executable first on `PATH` (#651).
+  put the absolute directory of a separate Bun executable first on `PATH`. If the package moves,
+  sync now uses its new directory (#651).
 - On macOS, `docks-kit telemetry status` and `docks-kit plan stats` can now read `kit.db` after the last writer
   closes it (#641).
 
