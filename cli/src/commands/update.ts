@@ -174,7 +174,7 @@ const bunExecutable = Effect.fnUntraced(function* (
   const message = `${reason} - ${BUN_RECOVERY}`;
   if (typeof purpose !== "string") return yield* installFailure(purpose, message);
   if (newHome !== undefined) return yield* bail(`${message}. ${movedSyncAdvice(newHome)}`, 1);
-  return yield* bail(`${message} to finish the update`, 1);
+  return yield* bail(`${message}, then run '${purpose}'`, 1);
 });
 
 const chainSync = Effect.fnUntraced(function* (bun: string, entry: string, newHome?: string) {

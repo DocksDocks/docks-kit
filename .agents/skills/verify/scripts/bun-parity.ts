@@ -259,6 +259,8 @@ function checkCheckout(
     if (head === "changed") {
       assert.ok(stderr.includes("bun install --frozen-lockfile"), label);
       assert.ok(stderr.includes(kit), label);
+    } else {
+      assert.ok(stderr.includes("'docks-kit sync'"), label);
     }
   }
   if (mode === "stale-lock")
@@ -372,7 +374,6 @@ function packageFixture(root: string, manager: "npm" | "bun", label: string) {
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     EVENTS: events,
     PARITY_GLOBAL: globalDir,
-    PARITY_RUNTIME: process.execPath,
   };
   return { dir, cwd, kit, bin, bun, events, env };
 }
@@ -428,7 +429,11 @@ function checkCurrentPackage(
   const args = mode === "--no-sync" ? ["update", mode] : ["update"];
   const { stdout, stderr } = run(native, args, status, {
     cwd,
-    env: { ...env, PARITY_ENTRY: entry },
+    env: {
+      ...env,
+      PARITY_ENTRY: entry,
+      PARITY_RUNTIME: target === "external" ? process.execPath : undefined,
+    },
   });
   assert.equal(
     readFileSync(events, "utf8"),
@@ -443,12 +448,12 @@ function checkCurrentPackage(
     assert.ok(!stderr.includes("PATH"), label);
   } else if (status === 1) {
     assertBunRecovery(stdout, stderr, label);
+    const retry = mode === "--no-sync" ? "'docks-kit update --no-sync'" : "'docks-kit update'";
+    assert.ok(stderr.includes(manager === "npm" ? "'docks-kit sync'" : retry), label);
     if (target === "relative") assert.ok(stderr.includes("absolute"), label);
     if (target === "unlaunchable") {
       assert.ok(stderr.includes(bun), label);
       assert.match(stderr.toString(), /ENOENT|no such file/i, label);
-      const retry = mode === "--no-sync" ? "'docks-kit update --no-sync'" : "'docks-kit update'";
-      assert.ok(stderr.includes(retry), label);
     }
   }
   if (manager === "npm") assert.ok(stdout.includes("Already at the latest version"), label);
@@ -514,7 +519,7 @@ function checkPackageUpdate(
     expected.push("replaced");
   } else if (mode === "renamed-bun" || mode === "rewritten-bun") {
     const shim = (phase: "original" | "replaced") =>
-      `#!/bin/sh\necho ${phase} >> "$EVENTS"\nexec "$PARITY_RUNTIME" "$@"\n`;
+      `#!/bin/sh\necho ${phase} >> "$EVENTS"\nexit 1\n`;
     writeFileSync(bun, shim("original"), { mode: 0o755 });
     writeFileSync(join(kit, mode), shim("replaced"), { mode: 0o755 });
     if (mode === "rewritten-bun") {
@@ -533,7 +538,13 @@ function checkPackageUpdate(
   const args = mode === "--no-sync" ? ["update", mode] : ["update"];
   const { stdout, stderr } = run(command, args, status, {
     cwd,
-    env: { ...env, PARITY_GLOBAL: globalDir, PARITY_ENTRY: entry, PARITY_BUN: bun },
+    env: {
+      ...env,
+      PARITY_GLOBAL: globalDir,
+      PARITY_ENTRY: entry,
+      PARITY_BUN: bun,
+      PARITY_RUNTIME: mode === "sync" || mode === "removed-home" ? process.execPath : undefined,
+    },
   });
   if (mode === "sync" || mode === "removed-home") {
     expected.push("runtime", JSON.stringify(["after", cwd, entry, "sync"]));

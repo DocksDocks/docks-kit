@@ -25,6 +25,7 @@ import {
   HostProcess,
   PROCESS_STOP_GRACE_MS,
   processFailureSummary,
+  which,
   type ProcessOptions,
 } from "../../src/engine-native/exec";
 import { hostOs } from "../../src/engine-native/os";
@@ -138,6 +139,16 @@ describe("HostProcess host resolution", () => {
   afterEach(() => {
     if (savedComSpec === undefined) delete process.env["ComSpec"];
     else process.env["ComSpec"] = savedComSpec;
+  });
+
+  it("keeps a quoted drive-relative PATH candidate off the drive root", () => {
+    vi.stubEnv("PATH", '"C:"');
+    try {
+      vi.mocked(statSync).mockReturnValueOnce(statSync(import.meta.filename));
+      expect(which("bun", [".exe"])).toBe(join("C:.", "bun.exe"));
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("refuses a name a suffix host cannot resolve instead of spawning it", async () => {
