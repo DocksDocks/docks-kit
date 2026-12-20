@@ -13,6 +13,7 @@ import {
   type FlagRules,
 } from "./args";
 import { baseBlob, checkoutState } from "./checkout";
+import { PLAN_COMMAND_CHOICES, PLAN_COMMAND_NAMES } from "./commandNames";
 import {
   addComment,
   associatedNodes,
@@ -161,7 +162,13 @@ import {
 } from "./grant";
 import { printErrorLine, printLine, refuse, writeOut } from "./output";
 import { readPlanIssue, type PlanRead } from "./planRead";
-import { PlanFiles, PlanProcess, PlanWaits, type PlanRepository } from "./services";
+import {
+  PlanFiles,
+  PlanProcess,
+  PlanServicesLive,
+  PlanWaits,
+  type PlanRepository,
+} from "./services";
 import {
   attempt,
   fail,
@@ -1662,7 +1669,9 @@ const exitCode =
       }),
     );
 
-const COMMANDS: Readonly<Record<string, PlanCommand>> = {
+type PlanCommandName = (typeof PLAN_COMMAND_NAMES)[number];
+
+const COMMANDS: Readonly<Record<PlanCommandName, PlanCommand>> = {
   new: { flags: NEW_FLAGS, run: exitCode(createPlan) },
   show: { flags: SHOW_FLAGS, run: exitCode(showPlan) },
   export: { flags: {}, run: exitCode(exportPlan) },
@@ -1693,14 +1702,16 @@ const COMMANDS: Readonly<Record<string, PlanCommand>> = {
 };
 
 export const PLAN_COMMANDS: ReadonlyMap<string, ReadonlyArray<string>> = new Map(
-  Object.entries(COMMANDS).map(([name, command]) => [name, Object.keys(command.flags)]),
+  PLAN_COMMAND_NAMES.map((name) => [name, Object.keys(COMMANDS[name].flags)]),
 );
 
-const USAGE = `usage: docks-kit plan <${[...PLAN_COMMANDS.keys()].join("|")}> ...`;
+const USAGE = `usage: docks-kit plan <${PLAN_COMMAND_CHOICES}> ...`;
+
+const isPlanCommand = (name: string | undefined): name is PlanCommandName =>
+  name !== undefined && Object.hasOwn(COMMANDS, name);
 
 export const runPlan = Effect.fn("plan.run")(function* (args: ReadonlyArray<string>) {
-  const [command, ...rest] = args;
-  if (command !== undefined && Object.hasOwn(COMMANDS, command))
-    return yield* COMMANDS[command].run(rest);
-  return yield* printFailure(refuse(USAGE));
-});
+  const command = args[0];
+  if (!isPlanCommand(command)) return yield* printFailure(refuse(USAGE));
+  return yield* COMMANDS[command].run(args.slice(1));
+}, Effect.provide(PlanServicesLive));

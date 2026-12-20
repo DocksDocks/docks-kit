@@ -1,22 +1,21 @@
 import { Argument, Command } from "effect/cli";
 import { Effect } from "effect";
 
-import { PLAN_COMMANDS, runPlan } from "../plan/commands";
-import { PlanServicesLive } from "../plan/services";
+import { PLAN_COMMAND_CHOICES } from "../plan/commandNames";
 
 const args: Argument.Argument<ReadonlyArray<string>> = Argument.String("args").pipe(
-  Argument.withDescription(`${[...PLAN_COMMANDS.keys()].join("|")} and their arguments`),
+  Argument.withDescription(`${PLAN_COMMAND_CHOICES} and their arguments`),
   Argument.variadic(),
 );
 
 export const planCommand = Command.make("plan", { args }, (config) =>
-  runPlan(config.args).pipe(
+  Effect.promise(() => import("../plan/commands")).pipe(
+    Effect.flatMap(({ runPlan }) => runPlan(config.args)),
     Effect.flatMap((code) =>
       Effect.sync(() => {
         process.exitCode = code;
       }),
     ),
-    Effect.provide(PlanServicesLive),
   ),
 ).pipe(
   Command.withDescription(
