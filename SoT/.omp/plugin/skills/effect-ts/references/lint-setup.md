@@ -27,7 +27,7 @@ Both packages use the plugin name `@effect/language-service` in `tsconfig.json`.
 
 ## Install
 
-For new projects and explicit upgrades, apply the [version checks](skill://ci-speed/references/js-toolchain.md#version-checks) to the tools in scope. Select the latest compatible stable releases from the registry. When selecting Effect, require `effect` 4.2.1 or later. Pin each Effect library package (`@effect/vitest`, `@effect/platform-*`, and others) to the exact `effect` version. If no supported combination meets the minimums, stop and report the conflict. Keep the Effect diagnostic gate.
+For new projects and explicit upgrades, apply the [version checks](skill://ci-speed/references/js-toolchain.md#version-checks) to the tools in scope. Before any write, check the scope of shared pins as the [upgrade instructions](skill://dep-vuln-workflow/references/npm-pnpm-playbook.md#audit--upgrade-commands) require. Select the latest compatible stable releases from the registry. When selecting Effect, require `effect` 4.2.1 or later. Pin each Effect library package (`@effect/vitest`, `@effect/platform-*`, and others) to the exact `effect` version. If no supported combination meets the minimums, stop and report the conflict. Keep the Effect diagnostic gate.
 
 For an Effect-only upgrade on TypeScript 5 or 6, verify compatibility with the existing compiler. Keep the checks above. The rest of this file is for TypeScript 7.
 
@@ -37,6 +37,11 @@ For new projects and explicit checker upgrades, select the latest compatible sta
 npm view @effect/tsgo version   # the tsgo version on the npm latest tag
 # The support table of that version. npm view @effect/tsgo@<v> readme prints the README of the latest tag instead.
 curl -fsSL "$(npm view @effect/tsgo@<tsgo-version> dist.tarball)" | tar -xzO package/README.md | grep -n -A8 'Supported Package Versions'
+```
+
+For upgrades, preserve existing groups, aliases and catalog references. If the project uses both compilers, keep the TypeScript 6 API package under `typescript`. Update the selected native compiler alias in its existing dependency group. Use the `add` commands below only for new development dependencies with the standard package names. Choose one package manager.
+
+```sh
 bun add -d -E @effect/tsgo@<tsgo-version> typescript@<typescript-version>    # Bun
 pnpm add -D -E @effect/tsgo@<tsgo-version> typescript@<typescript-version>   # pnpm
 # confirm the installed pair: run the Support table check below
