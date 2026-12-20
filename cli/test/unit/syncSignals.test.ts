@@ -961,10 +961,9 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
         const laterGo = join(fixture.root, "competitors-go-2");
         writeFileSync(laterGo, "");
         for (const name of names) {
-          const [ending] = await competitorEndings(
-            [startCompetitor(fixture, preload, competitorEnv[name], laterGo)],
-            deadline,
-          );
+          const competitor = startCompetitor(fixture, preload, competitorEnv[name], laterGo);
+          await waitForMarker(competitor.run, competitor.ready, deadline);
+          const [ending] = await competitorEndings([competitor], deadline);
           expect(ending?.code, ending?.output).toBe(0);
         }
       },
