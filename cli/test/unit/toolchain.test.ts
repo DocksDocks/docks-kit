@@ -160,10 +160,13 @@ describe("engine toolchain version report", () => {
   }
 
   it.each([
-    ["0.0.1", "below-floor"],
-    ["999.0.0", "above-verified"],
-    ["", "unknown"],
-  ])("classifies installed Bun version %j as %s", async (version, status) => {
+    ["0.0.1", "below-floor", "0.0.1"],
+    [" 1.4.0\t", "below-floor", "1.4.0"],
+    ["999.0.0", "above-verified", "999.0.0"],
+    ["", "unknown", "?"],
+    ["not-a-version", "unknown", "?"],
+    ["1.5.0\n1.4.0", "unknown", "?"],
+  ])("classifies installed Bun version %j as %s", async (version, status, displayed) => {
     const { ctx, stdout } = reportFixture(
       (tool) => Effect.succeed(tool === "bun" ? version : ""),
       "bun",
@@ -176,7 +179,7 @@ describe("engine toolchain version report", () => {
       .split("\n")
       .find((line) => line.startsWith("bun "));
     const cells = bun?.trim().split(/\s+/);
-    expect(cells?.slice(0, 3)).toEqual(["bun", "managed", version || "?"]);
+    expect(cells?.slice(0, 3)).toEqual(["bun", "managed", displayed]);
     expect(cells?.at(-1)).toBe(status);
   });
 
@@ -318,6 +321,7 @@ describe("public toolchain ensure", () => {
   it.each([
     [verifiedVersion("bun"), verifiedVersion("bun")],
     ["", "version unknown"],
+    ["not-a-version", "version unknown"],
   ])(
     "reports a present Bun with %j version without installing it",
     async (version, description) => {
@@ -344,30 +348,33 @@ describe("public toolchain ensure", () => {
     },
   );
 
-  it("warns about a present Bun below the kit floor without installing it", async () => {
-    const stderr: Array<string> = [];
-    const services = makeEngineServices({
-      sinks: { stderr: (chunk) => void stderr.push(chunk) },
-    });
-    const ctx = {
-      home: "/fixture-home",
-      dryRun: false,
-      services: {
-        ...services,
-        deps: {
-          ...services.deps,
-          probe: () => Effect.succeed({ state: "present" as const, path: "/stub/bun" }),
-          path: () => Effect.succeed("/stub/bun"),
-          version: () => Effect.succeed("1.4.0"),
+  it.each(["1.4.0", " 1.4.0\t"])(
+    "warns about Bun %j below the kit floor without installing it",
+    async (version) => {
+      const stderr: Array<string> = [];
+      const services = makeEngineServices({
+        sinks: { stderr: (chunk) => void stderr.push(chunk) },
+      });
+      const ctx = {
+        home: "/fixture-home",
+        dryRun: false,
+        services: {
+          ...services,
+          deps: {
+            ...services.deps,
+            probe: () => Effect.succeed({ state: "present" as const, path: "/stub/bun" }),
+            path: () => Effect.succeed("/stub/bun"),
+            version: () => Effect.succeed(version),
+          },
         },
-      },
-    } as unknown as Ctx;
+      } as unknown as Ctx;
 
-    expect(await runMode(ctx, ENSURE_BUN)).toBe(0);
-    expect(stderr.map(stripVTControlCharacters)).toEqual([
-      `[warn] bun 1.4.0 is below the kit floor ${floorVersion("bun")}; run bun upgrade\n`,
-    ]);
-  });
+      expect(await runMode(ctx, ENSURE_BUN)).toBe(0);
+      expect(stderr.map(stripVTControlCharacters)).toEqual([
+        `[warn] bun 1.4.0 is below the kit floor ${floorVersion("bun")}; run bun upgrade\n`,
+      ]);
+    },
+  );
 });
 
 /** The deadline of a spawned CLI child: it ends before the case deadline, so the case can still report and clean up. */

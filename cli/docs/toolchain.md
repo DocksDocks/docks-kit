@@ -3,18 +3,20 @@
 `SoT/toolchain.json` declares every external tool that the kit touches.
 `docks-kit toolchain check` reports each installed version against its
 `floor`, the lowest accepted version, and its `verified` version, the last
-version that the kit tested and the exact pin of a kit-driven install. The
-checkout launchers refuse a Bun below the `floor` and tell you to run
-`bun upgrade`.
+version that the kit tested and the exact pin of a kit-driven install.
+The checkout launchers compare only Bun's three version numbers. They ignore
+prerelease and build suffixes. If those numbers fall below the `floor`, the
+launchers refuse to start and tell you to run `bun upgrade`.
 
 The check reads local versions in parallel and prints the tools in name order.
 Each version command has a 60-second limit. If a tool is present but its version
-command fails or times out, the table shows `?` and `unknown`. If the tool is
-absent, the table shows `missing`.
+command fails or times out, the table shows `?` and `unknown`. The check also
+reports `unknown` if Bun or omp prints an unreadable version or multiple
+versions. If the tool is absent, the table shows `missing`.
 
-A prerelease such as `1.5.0-rc.1` is older than `1.5.0`. The check ignores
-build metadata and vendor fields after the three version numbers. It treats
-missing version numbers as zero. For example, `1.5`, `1.5.0+build.7` and
+Unlike the launchers, the check treats `1.5.0-rc.1` as older than `1.5.0`.
+It ignores build metadata and vendor fields after the three version numbers.
+It treats missing numbers as zero. For example, `1.5`, `1.5.0+build.7` and
 `1.5.0.windows.1` compare equal to `1.5.0`.
 
 ## Managed tools

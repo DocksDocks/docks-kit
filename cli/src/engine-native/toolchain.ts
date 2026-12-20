@@ -24,7 +24,8 @@ export function field(tool: string, name: string): string {
   return v === undefined || v === null ? "" : String(v);
 }
 
-const VERSION_PREFIX = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([^+]+))?/;
+const VERSION =
+  /^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)|(?:\.[\da-zA-Z-]+)+)?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/;
 
 function compareDigits(a: string, b: string): number {
   if (a === b) return 0;
@@ -55,8 +56,8 @@ function comparePrerelease(a: string | undefined, b: string | undefined): number
 
 export function isNewer(a: string, b: string): boolean {
   if (a === "" || b === "" || a === b) return false;
-  const left = VERSION_PREFIX.exec(a);
-  const right = VERSION_PREFIX.exec(b);
+  const left = VERSION.exec(a.trim());
+  const right = VERSION.exec(b.trim());
   if (left === null || right === null) return false;
   for (let i = 1; i <= 3; i++) {
     const order = compareDigits(left[i] ?? "0", right[i] ?? "0");
@@ -88,7 +89,10 @@ export const installedVersion = Effect.fn("installedVersion")(function* (ctx: Ct
     case "curl":
       return firstLineField(yield* version(), 1);
     case "bun":
-    case "omp":
+    case "omp": {
+      const installed = (yield* version()).trim();
+      return VERSION.test(installed) ? installed : "";
+    }
     case "npm":
       return yield* version();
     default:
