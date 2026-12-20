@@ -9,8 +9,9 @@ prerelease and build suffixes. If those numbers fall below the `floor`, the
 launchers refuse to start and tell you to run `bun upgrade`.
 
 The check reads local versions in parallel and prints the tools in name order.
-Each version command has a 60-second limit. If a tool is present but its version
-command fails or times out, the table shows `?` and `unknown`. The check also
+After startup, the check limits each version command to 60 seconds.
+This limit does not apply to the checkout launchers' initial Bun check.
+If a version command fails or times out, the table shows `?` and `unknown`. The check also
 reports `unknown` if Bun or omp prints an unreadable version or multiple
 versions. If the tool is absent, the table shows `missing`.
 
@@ -51,8 +52,9 @@ docks-kit toolchain outdated [--refresh]     # verified pins vs newest upstream 
 release of the `upstream` entry of the tool. Set `GITHUB_TOKEN` or
 `GH_TOKEN` to raise the GitHub rate limit. The command caches successful
 lookups, and `--refresh` bypasses the cache. It never installs anything and
-never edits a pin. A failed lookup prints a reason, and the command still
-exits 0.
+never edits a pin. If the command cannot compare a release with its pin,
+the table shows `?` and `unknown`. A failed lookup prints a reason, and the
+command still exits 0.
 
 ## Qualify an omp release before a pin change
 

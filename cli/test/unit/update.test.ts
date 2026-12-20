@@ -756,7 +756,7 @@ describe("checkout update", () => {
     await expect(
       Effect.runPromise(updateCheckout(home, false).pipe(Effect.provide(children))),
     ).rejects.toThrow("process.exit(2)");
-    expect(errors.join("\n")).toMatch(/git/i);
+    expect(errors.join("\n")).toContain("git --version timed out");
     expect(calls).toEqual([{ command: "git", args: ["--version"] }]);
     expect(versionOptions).toMatchObject({ timeoutMs: VERSION_PROBE_LIMIT_MS, group: "shared" });
   });

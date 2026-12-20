@@ -13,7 +13,8 @@
 ### Fixed
 
 - `docks-kit toolchain check` now checks tools in parallel and reports prereleases as older than the corresponding
-  release. A stalled version command no longer blocks the check, checkout updates or plan commands indefinitely (#634).
+  release. After startup, the CLI limits how long it waits for version checks during diagnosis, checkout updates
+  and plan commands. The checkout launchers still check Bun before that limit applies (#634).
 - On macOS, `docks-kit telemetry status` and `docks-kit plan stats` can now read `kit.db` after the last writer
   closes it (#641).
 

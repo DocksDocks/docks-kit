@@ -165,6 +165,9 @@ describe("engine toolchain version report", () => {
     ["999.0.0", "above-verified", "999.0.0"],
     ["", "unknown", "?"],
     ["not-a-version", "unknown", "?"],
+    ["1.x.2", "unknown", "?"],
+    ["1.5.x", "unknown", "?"],
+    ["1.5.0-", "unknown", "?"],
     ["1.5.0\n1.4.0", "unknown", "?"],
   ])("classifies installed Bun version %j as %s", async (version, status, displayed) => {
     const { ctx, stdout } = reportFixture(

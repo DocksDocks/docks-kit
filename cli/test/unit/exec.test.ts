@@ -870,6 +870,7 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
 
   it("stops a resistant direct child at its deadline without stopping its grandchild", async () => {
     const safetyMs = timeoutMs + PROCESS_STOP_GRACE_MS + 2_000;
+    const started = performance.now();
     const { child, marker, pending } = startWrapper(
       `process.stdout.write('term'); setTimeout(() => process.stdout.write(':resisting'), ${PROCESS_STOP_GRACE_MS / 2});`,
       `setTimeout(() => { require('node:fs').writeSync(1, ':self-exit'); process.exit(42); }, ${safetyMs});`,
@@ -888,6 +889,9 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
         stderr: "",
       });
       expect(child.signalCode).toBe("SIGKILL");
+      expect(performance.now() - started).toBeGreaterThanOrEqual(
+        timeoutMs + PROCESS_STOP_GRACE_MS - 100,
+      );
       const grandchild = Number(readFileSync(join(dir, "pids"), "utf8").split(" ")[1]);
       expect(grandchild).toBeGreaterThan(0);
       expect(existsSync(marker)).toBe(false);

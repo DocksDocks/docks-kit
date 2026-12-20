@@ -25,7 +25,7 @@ export function field(tool: string, name: string): string {
 }
 
 const VERSION =
-  /^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)|(?:\.[\da-zA-Z-]+)+)?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/;
+  /^(\d+)(?:\.(\d+)(?:\.(\d+)(?:\.[\da-zA-Z-]+)*)?)?(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/;
 
 function compareDigits(a: string, b: string): number {
   if (a === b) return 0;
@@ -54,16 +54,21 @@ function comparePrerelease(a: string | undefined, b: string | undefined): number
   return left.length - right.length;
 }
 
-export function isNewer(a: string, b: string): boolean {
-  if (a === "" || b === "" || a === b) return false;
+function compareVersions(a: string, b: string): number | undefined {
   const left = VERSION.exec(a.trim());
   const right = VERSION.exec(b.trim());
-  if (left === null || right === null) return false;
+  if (left === null || right === null) return undefined;
   for (let i = 1; i <= 3; i++) {
     const order = compareDigits(left[i] ?? "0", right[i] ?? "0");
-    if (order !== 0) return order > 0;
+    if (order !== 0) return order;
   }
-  return comparePrerelease(left[4], right[4]) > 0;
+  return comparePrerelease(left[4], right[4]);
+}
+
+export function isNewer(a: string, b: string): boolean {
+  if (a === "" || b === "" || a === b) return false;
+  const order = compareVersions(a, b);
+  return order !== undefined && order > 0;
 }
 
 export function belowFloor(installed: string, floor: string): boolean {
@@ -279,8 +284,9 @@ export const outdatedReport = Effect.fn("outdatedReport")(function* (
     let latest = "-";
     let status: string;
     if (result.ok) {
-      latest = result.version;
-      status = isNewer(latest, verified) ? "newer" : "current";
+      const order = compareVersions(result.version, verified);
+      latest = order === undefined ? "?" : result.version;
+      status = order === undefined ? "unknown" : order > 0 ? "newer" : "current";
     } else {
       status = `lookup failed: ${result.reason}`;
     }
