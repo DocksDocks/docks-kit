@@ -154,7 +154,7 @@ Keep the defaults. Plain type errors always fail the gate. To make a finding fai
 
 | Command | Output | Exit status on a failure |
 |---|---|---|
-| `effect-tsgo tsc --noEmit -p tsconfig.json` | `src/main.ts(4,3): error TS377001: <message> effect(floatingEffect)`. Warnings, suggestions, and messages use the words `warning`, `suggestion`, and `message` | 1: plain type errors, Effect errors, Effect warnings |
+| `effect-tsgo tsc --noEmit -p tsconfig.json` | `src/main.ts(4,3): error TS377001: <message> effect(floatingEffect)`. Warnings, suggestions, and messages use the words `warning`, `suggestion`, and `message` | Nonzero: plain type errors, Effect errors, Effect warnings |
 | `effect-tsgo tsrs --noEmit -p tsconfig.json` | as for `effect-tsgo tsc` | 2: the same findings as `effect-tsgo tsc` |
 | `effect-tsgo diagnostics --format text` | `<path>(4,3): error effect(floatingEffect): <message>`, then a summary. Suggestions print as `message` | 1: Effect errors; with `--strict`, Effect warnings too. Never on messages |
 | `diagnostics --format github-actions` or `json` | `::error file=<path>,line=4,...,title=floatingEffect::<message>`, or `{ "diagnostics": [...], "summary": {...} }` | as for `text` |
@@ -177,7 +177,7 @@ Keep the defaults. Plain type errors always fail the gate. To make a finding fai
 2. Plant one probe file at a time in a folder that both commands check: for the compilers, a plain type error, in a probe of its own; for both kinds, a probe for each enabled Effect severity that can fail the command, with an Effect rule that the configuration enables at that severity (an error such as `floatingEffect`; a warning such as `globalDateInEffect` when warnings fail), and at least one failing Effect probe in all. A severity at which the configuration enables no Effect rule needs no probe: for example, a native warning that fails under `--deny-warnings` does not need an Effect warning probe. A probe for a rule that is not an Effect rule, for example the native Oxlint rule `no-debugger`, does not count, because it does not exercise the Effect rules of the new command. For each probe, both commands exit nonzero, each prints the expected diagnostic for the probe file (its code or its Effect rule), and the two outputs are equal line for line, in the order printed. Do not sort the lines: a sorted comparison can move a message line to another diagnostic.
 3. Remove the probe; both commands pass again.
 
-Exit codes can differ (`tsc` exits 1, `tsrs` 2). Any other difference refuses the new command.
+Failure codes can differ. Both commands must fail on each probe and report the same diagnostics in the same order. Reject any other difference.
 
 - Run each Oxlint invocation with `--format=unix`: without it, Oxlint picks its output format from the environment.
 - With neither `oxlint-tsgolint` nor `tsrs` installed and no other backend path, `effect-tsgo oxlint --type-aware` fails with `Failed to find type-aware linter executable`.
