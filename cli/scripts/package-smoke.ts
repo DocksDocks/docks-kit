@@ -37,23 +37,19 @@ const PACKED_DEPENDENCY_SECTIONS = [
   "peerDependencies",
 ] as const;
 const START_TIME_RUNS = 10;
-// Measured on Linux x64 with Bun 1.4.4: 60 ms for the bundle, 162 ms for the
-// TypeScript source, and 4 ms for `bun -e 0`, so half the source's own start
-// keeps a wide margin.
 const START_TIME_MAX_RATIO = 0.5;
 
-/** Median start times in milliseconds of the bundle, the source, and `bun -e 0`. */
+/** Median starts in ms for the bundle, warm checkout launcher and `bun -e 0`. */
 export interface StartTimeMedians {
   readonly bundle: number;
-  readonly source: number;
+  readonly checkout: number;
   readonly bun: number;
 }
 
-/** Whether the bundle's own start, above Bun's start, is at most half the
- * source's. Subtracting Bun's start keeps a scheduling delay that hits every
- * process alike out of the ratio. */
+/** Above Bun startup, the bundle may take at most half the checkout launcher's time.
+ * Subtracting Bun removes scheduling delays common to all runs. */
 export function startTimeWithinLimit(medians: StartTimeMedians): boolean {
-  return medians.bundle - medians.bun <= START_TIME_MAX_RATIO * (medians.source - medians.bun);
+  return medians.bundle - medians.bun <= START_TIME_MAX_RATIO * (medians.checkout - medians.bun);
 }
 
 const UNRELATED_FOLDER_COMMANDS: ReadonlyArray<ReadonlyArray<string>> = [
@@ -541,39 +537,49 @@ function timedRun(
   return elapsed;
 }
 
-// The runs alternate, so a slow phase of the host affects every form alike.
+// --help loads the graph --version skips. Alternate runs to spread host delays.
 function assertStartTime(consumerDir: string, binaryPath: string): void {
-  const sourceEntry = join(REPO_DIR, "cli", "src", "main.ts");
+  const checkoutLauncher = join(REPO_DIR, "docks-kit");
+  const helpArgs = ["--help"];
+  const sourceArgs = [join(REPO_DIR, "cli", "src", "main.ts"), "--help"];
+  const bunArgs = ["-e", "0"];
+
+  // Exclude any first-run install, not the launcher's checks.
+  requireSuccess(
+    "checkout ./docks-kit --help warmup",
+    spawnSync(checkoutLauncher, helpArgs, { cwd: consumerDir, encoding: "utf8", env: CHILD_ENV }),
+  );
+
   const bundleSamples: Array<number> = [];
+  const checkoutSamples: Array<number> = [];
   const sourceSamples: Array<number> = [];
   const bunSamples: Array<number> = [];
   for (let run = 0; run < START_TIME_RUNS; run++) {
-    bundleSamples.push(timedRun("installed bin --version", binaryPath, ["--version"], consumerDir));
-    sourceSamples.push(
-      timedRun(
-        "checkout cli/src/main.ts --version",
-        process.execPath,
-        [sourceEntry, "--version"],
-        consumerDir,
-      ),
+    bundleSamples.push(timedRun("installed bundle --help", binaryPath, helpArgs, consumerDir));
+    checkoutSamples.push(
+      timedRun("checkout ./docks-kit --help", checkoutLauncher, helpArgs, consumerDir),
     );
-    bunSamples.push(timedRun("bun -e 0", process.execPath, ["-e", "0"], consumerDir));
+    sourceSamples.push(timedRun("direct source --help", process.execPath, sourceArgs, consumerDir));
+    bunSamples.push(timedRun("bun -e 0", process.execPath, bunArgs, consumerDir));
   }
   const medians: StartTimeMedians = {
     bundle: median(bundleSamples),
-    source: median(sourceSamples),
+    checkout: median(checkoutSamples),
     bun: median(bunSamples),
   };
-  const limit = medians.bun + START_TIME_MAX_RATIO * (medians.source - medians.bun);
+  const sourceMedian = median(sourceSamples);
+  const limit = medians.bun + START_TIME_MAX_RATIO * (medians.checkout - medians.bun);
   console.log(
-    `[package-smoke] start time, median of ${START_TIME_RUNS} runs: bundle --version ${medians.bundle.toFixed(1)} ms, ` +
-      `source --version ${medians.source.toFixed(1)} ms, bun -e 0 ${medians.bun.toFixed(1)} ms ` +
+    `[package-smoke] start time, median of ${START_TIME_RUNS} runs: ` +
+      `installed bundle --help ${medians.bundle.toFixed(1)} ms, ` +
+      `checkout ./docks-kit --help ${medians.checkout.toFixed(1)} ms, ` +
+      `direct source --help ${sourceMedian.toFixed(1)} ms, bun -e 0 ${medians.bun.toFixed(1)} ms ` +
       `(bundle limit ${limit.toFixed(1)} ms)`,
   );
   if (!startTimeWithinLimit(medians)) {
     fail(
-      `assertion "the bundle's start above Bun's is at most half the source's" failed: observed ` +
-        `${medians.bundle.toFixed(1)} ms against ${medians.source.toFixed(1)} ms, with Bun's start at ` +
+      `assertion "above Bun startup, the bundle takes at most half the checkout launcher's time" failed: observed ` +
+        `${medians.bundle.toFixed(1)} ms against ${medians.checkout.toFixed(1)} ms, with Bun's start at ` +
         `${medians.bun.toFixed(1)} ms. Repair: check that bin runs ${BUNDLE_PATH} and that the build still ` +
         `bundles the dependencies.`,
     );

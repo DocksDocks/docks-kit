@@ -4,7 +4,16 @@
  * completions are what a user sees.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -51,6 +60,30 @@ describe("docks-kit --fast --ultrafast", () => {
     SPAWN_TIMEOUT_MS,
   );
 });
+
+it(
+  "root version does not bypass conflicting tiers",
+  () => {
+    const home = tempHome();
+    const agentDir = join(home, ".omp", "agent");
+    const configPath = join(agentDir, "config.yml");
+    const config = "tier:\n  openai: none\n";
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(configPath, config);
+
+    for (const version of ["--version", "-v"]) {
+      const result = run(home, ["--ultrafast", version, "--fast"]);
+
+      expect(result.status).toBe(2);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe("Pass either --fast or --ultrafast, not both\n");
+      expect(readFileSync(configPath, "utf8")).toBe(config);
+      expect(readdirSync(agentDir)).toEqual(["config.yml"]);
+      expect(existsSync(join(home, ".cache"))).toBe(false);
+    }
+  },
+  SPAWN_TIMEOUT_MS,
+);
 
 describe("docks-kit --completions", () => {
   it(
