@@ -373,9 +373,9 @@ const gitSection = Effect.fnUntraced(function* (
     const worktrees = (yield* repositoryWorktrees(repo, host)) ?? [];
     const ref = yield* defaultBranchRef(repo, host);
     if (ref !== undefined) {
-      const defaultBranch = ref.replace(/^refs\/remotes\/[^/]+\//, "");
+      const defaultBranch = ref.replace(/^refs\/remotes\/[^/]+\//, "refs/heads/");
       const checkedOut = new Set(
-        worktrees.flatMap((entry) => (entry.branch === undefined ? [] : [shortRef(entry.branch)])),
+        worktrees.flatMap((entry) => (entry.branch === undefined ? [] : [entry.branch])),
       );
       const merged = yield* host.git([
         "-C",
@@ -383,12 +383,15 @@ const gitSection = Effect.fnUntraced(function* (
         "branch",
         "--merged",
         ref,
-        "--format=%(refname:short)",
+        "--format=%(refname)",
       ]);
       const branches = merged.stdout
-        .split("\n")
-        .map((line) => line.trim())
-        .filter((branch) => branch !== "" && branch !== defaultBranch && !checkedOut.has(branch));
+        .split(/\r?\n/u)
+        .filter(
+          (branch) =>
+            branch.startsWith("refs/heads/") && branch !== defaultBranch && !checkedOut.has(branch),
+        )
+        .map(shortRef);
       if (merged.code === 0 && branches.length > 0) {
         lines.push(
           `${repo}: local branches merged into ${shortRef(ref)} (${branches.length}): ${branches.join(", ")}`,
@@ -429,6 +432,8 @@ const recentNames = Effect.fnUntraced(function* (
   return names;
 });
 
+const CRON_SETTING = /^(?:"[^"=]+"|'[^'=]+'|[^\s=]+)\s*=/u;
+
 const scheduledSection = Effect.fnUntraced(function* (home: string, host: TidyHost, now: number) {
   const lines: Array<string> = [];
   const crontab = yield* host.run("crontab", ["-l"]);
@@ -436,7 +441,7 @@ const scheduledSection = Effect.fnUntraced(function* (home: string, host: TidyHo
     const entries = crontab.stdout
       .split("\n")
       .map((line) => line.trim())
-      .filter((line) => line !== "" && !line.startsWith("#")).length;
+      .filter((line) => line !== "" && !line.startsWith("#") && !CRON_SETTING.test(line)).length;
     if (entries > 0) lines.push(`crontab: ${entries} entries`);
   }
   const units =

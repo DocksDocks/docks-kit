@@ -17,6 +17,7 @@ import {
   defaultTidyHost,
   mainRepository,
   planTidy,
+  type ProcessRow,
   type TidyHost,
   type TidyInputs,
   type TidyPlan,
@@ -95,6 +96,20 @@ const planAndApplyUnderLock = Effect.fnUntraced(function* (
   );
 });
 
+function previewHost(host: TidyHost): TidyHost {
+  let snapshot: ReadonlyArray<ProcessRow> | undefined;
+  return {
+    git: (args) => host.git(args),
+    docker: (args) => host.docker(args),
+    dockerEndpoint: () => host.dockerEndpoint(),
+    run: (command, args) => host.run(command, args),
+    now: () => host.now(),
+    processes: Effect.fnUntraced(function* () {
+      snapshot ??= yield* host.processes();
+      return snapshot;
+    }),
+  };
+}
 export const runTidy = Effect.fn("runTidy")(function* (
   options: TidyOptions,
   inputs: TidyInputs,
@@ -104,11 +119,12 @@ export const runTidy = Effect.fn("runTidy")(function* (
   ProcessStopFailed | PlatformError | LockAcquireError,
   FileSystem.FileSystem
 > {
+  const probes = options.report && !options.apply ? previewHost(host) : host;
   const plan = options.apply
     ? yield* planAndApplyUnderLock(inputs, host)
-    : yield* planAndApply(false, inputs, host);
+    : yield* planAndApply(false, inputs, probes);
   if (plan === undefined || !options.report) return;
-  const sections = yield* buildTidyReport(inputs, host, plan.docker);
+  const sections = yield* buildTidyReport(inputs, probes, plan.docker);
   for (const section of sections) {
     yield* Console.log(`== ${section.title}`);
     for (const line of section.lines) yield* Console.log(line);
