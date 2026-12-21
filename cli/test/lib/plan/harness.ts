@@ -23,11 +23,12 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { expect, onTestFinished } from "vitest";
 
-import type {
-  StubChange,
-  StubIssue,
-  StubReference,
-  StubState,
+import {
+  type StubChange,
+  type StubIssue,
+  type StubReference,
+  type StubState,
+  parseStubState,
 } from "../../fixtures/gh-stub/state.ts";
 import { BUN_RUNTIME, cliEntry } from "../cliEntry";
 import { gitEnv as fixtureGitEnv, git as runGit } from "../gitFixture";
@@ -391,7 +392,7 @@ export function planCliContext(): PlanCliContext {
   }
 
   function loadState(): StubState {
-    return JSON.parse(readFileSync(statePath, "utf8")) as StubState;
+    return parseStubState(readFileSync(statePath, "utf8"));
   }
 
   function updateState(update: (state: StubState) => void): void {

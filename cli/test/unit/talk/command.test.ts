@@ -330,7 +330,7 @@ describe("list view (G3)", () => {
       const shown = resizeText(ui, columns, preset);
       expect(shown).toBe(text);
       expect(RESIZE_CUES[preset]).toContain(shown);
-      expect([...shown].length).toBeLessThanOrEqual(columns);
+      expect(Array.from(shown).length).toBeLessThanOrEqual(columns);
     }
   });
 
@@ -360,7 +360,7 @@ describe("list view (G3)", () => {
    * ambiguous characters wide.
    */
   const paintedWidth = (text: string, ambiguousWide: boolean): number =>
-    [...text].reduce((cells, character) => {
+    Array.from(text).reduce((cells, character) => {
       if (PRINTABLE_ASCII.test(character)) return cells + 1;
       const width = EAST_ASIAN_WIDTH[character];
       if (width === undefined) throw new Error(`no width data for ${character}`);
@@ -570,7 +570,7 @@ describe("list view (G3)", () => {
    * The test cannot import the pinned painter, so it applies the same rule.
    */
   const emptyComposeRow = (placeholder: string, columns: number): string => {
-    const gap = columns - 1 - [...placeholder].length;
+    const gap = columns - 1 - Array.from(placeholder).length;
     return gap >= 1 ? `|${" ".repeat(gap)}${placeholder}` : "|";
   };
 
@@ -599,7 +599,7 @@ describe("list view (G3)", () => {
       expect(shown).toBe(placeholder);
       // The painted row holds the whole placeholder, so the operator sees the destination.
       const painted = emptyComposeRow(shown, columns);
-      expect([...painted]).toHaveLength(columns);
+      expect(Array.from(painted)).toHaveLength(columns);
       expect(painted.endsWith(shown)).toBe(true);
       press(compose, "escape");
       await flow;

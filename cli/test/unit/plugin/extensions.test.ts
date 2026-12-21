@@ -23,11 +23,25 @@ afterEach(() => {
 
 const GOOD = "export default function extension(): void {}\n";
 
+function hasOwn(value: unknown, key: string): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && Object.hasOwn(value, key);
+}
+
 function liveExtensions(): ReadonlyArray<string> {
-  const manifest = JSON.parse(
+  const manifest: unknown = JSON.parse(
     readFileSync(join(REPO_ROOT, config.pluginDir, "package.json"), "utf8"),
-  ) as { readonly omp: { readonly extensions: ReadonlyArray<string> } };
-  return manifest.omp.extensions;
+  );
+  if (!hasOwn(manifest, "omp") || !hasOwn(manifest["omp"], "extensions")) {
+    throw new Error(`${config.pluginDir}/package.json: missing omp.extensions`);
+  }
+  const extensions = manifest["omp"]["extensions"];
+  if (
+    !Array.isArray(extensions) ||
+    !extensions.every((entry: unknown) => typeof entry === "string")
+  ) {
+    throw new Error(`${config.pluginDir}/package.json: omp.extensions must be an array of strings`);
+  }
+  return extensions;
 }
 
 const BUILT_ENTRY_SOURCES: ReadonlyMap<string, string> = new Map([

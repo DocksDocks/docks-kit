@@ -17,6 +17,7 @@ const requireSupportedHost = () => {
 };
 
 const failureDetail = (error: EngineFailure): string => {
+  let detail: string;
   switch (error._tag) {
     case "KitHomeInvalid":
     case "OmpYamlInvalid":
@@ -26,14 +27,19 @@ const failureDetail = (error: EngineFailure): string => {
     case "BunInstallFolderFailed":
     case "ProcessStopFailed":
     case "LoggerWriteFailed":
-      return error.message;
+      detail = error.message;
+      break;
     case "LockAcquireError":
-      return failureText(error.cause);
+      detail = failureText(error.cause);
+      break;
     case "PlatformError":
-      return failureText(nodeError(error));
+      detail = failureText(nodeError(error));
+      break;
     case "LeaseHeld":
-      return failureText(error);
+      detail = failureText(error);
+      break;
   }
+  return detail;
 };
 
 export const engineFailureDetail = (cause: Cause.Cause<EngineFailure>): string => {
@@ -55,11 +61,13 @@ const operationWords = (operation: EngineOperation): Array<string> => {
       ]),
     ];
   }
+  let words: Array<string>;
   switch (operation.op) {
     case "check":
-      return ["toolchain", "check", ...flagWords([[operation.verbose, "--verbose"]])];
+      words = ["toolchain", "check", ...flagWords([[operation.verbose, "--verbose"]])];
+      break;
     case "ensure":
-      return [
+      words = [
         "toolchain",
         "ensure",
         operation.tool,
@@ -68,9 +76,12 @@ const operationWords = (operation: EngineOperation): Array<string> => {
           [operation.dryRun, "--dry-run"],
         ]),
       ];
+      break;
     case "outdated":
-      return ["toolchain", "outdated", ...flagWords([[operation.refresh, "--refresh"]])];
+      words = ["toolchain", "outdated", ...flagWords([[operation.refresh, "--refresh"]])];
+      break;
   }
+  return words;
 };
 
 export const engine = (operation: EngineOperation) =>
@@ -92,6 +103,7 @@ export const engine = (operation: EngineOperation) =>
     if (code !== 0) {
       return yield* Effect.sync(() => process.exit(code));
     }
+    return undefined;
   });
 
 export const bail = (message: string, code = 2) =>

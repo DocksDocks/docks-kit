@@ -21,7 +21,13 @@ export function field(tool: string, name: string): string {
   const entry = manifest()[tool];
   if (entry === undefined || !isObject(entry)) return "";
   const v = entry[name];
-  return v === undefined || v === null ? "" : String(v);
+  if (v === undefined || v === null) return "";
+  if (typeof v !== "object") return String(v);
+  if (Array.isArray(v)) return Array.prototype.toString.call(v);
+  if (v.toString !== Object.prototype.toString) {
+    throw new TypeError("Cannot convert object to primitive value");
+  }
+  return Object.prototype.toString.call(v);
 }
 
 const VERSION =
@@ -120,7 +126,7 @@ export const installedVersion = Effect.fn("installedVersion")(function* (ctx: Ct
 
 function row(cells: [string, string, string, string, string, string]): string {
   const widths = [28, 9, 14, 9, 9];
-  return cells.map((c, i) => (i < widths.length ? c.padEnd(widths[i]!) : c)).join(" ");
+  return cells.map((c, i) => (i < widths.length ? c.padEnd(widths[i]) : c)).join(" ");
 }
 
 const localRow = Effect.fnUntraced(function* (ctx: Ctx, tool: ToolId) {
@@ -293,7 +299,7 @@ export const outdatedReport = Effect.fn("outdatedReport")(function* (
   const lines = [row(["TOOL", "KIND", "VERIFIED", "LATEST", "STATUS", "UPSTREAM"])];
   tools.forEach((tool, index) => {
     const verified = field(tool, "verified");
-    const result = results[index]!;
+    const result = results[index];
     let latest = "-";
     let status: string;
     if (result.ok) {

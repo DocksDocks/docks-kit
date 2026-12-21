@@ -71,7 +71,7 @@ export function skillReferencePath(reference: string): string | undefined {
   const skill = SKILL_REFERENCE.exec(reference);
   return skill === null
     ? undefined
-    : join(CONTRACT_REFERENCES, "..", "..", skill[1]!, skill[2] || "SKILL.md");
+    : join(CONTRACT_REFERENCES, "..", "..", skill[1], skill[2] || "SKILL.md");
 }
 
 export const contractText = (): string =>

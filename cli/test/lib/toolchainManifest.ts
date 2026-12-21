@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+
 import manifest from "../../../SoT/toolchain.json" with { type: "json" };
 
 /**
@@ -18,15 +20,15 @@ export function floorVersion(tool: string): string {
 }
 
 function manifestVersion(tool: string, key: "verified" | "floor"): string {
-  const tools: object = manifest.tools;
+  const tools: Readonly<Record<string, unknown>> = manifest.tools;
   if (!(tool in tools)) {
     throw new Error(`toolchain manifest has no ${tool} entry`);
   }
-  const entry = (tools as Record<string, unknown>)[tool];
-  if (entry === null || typeof entry !== "object" || !(key in entry)) {
+  const entry = tools[tool];
+  if (typeof entry !== "object" || !Predicate.hasProperty(entry, key)) {
     throw new Error(`toolchain entry ${tool} has no ${key} version`);
   }
-  const version = (entry as Record<string, unknown>)[key];
+  const version = entry[key];
   if (typeof version !== "string" || version === "") {
     throw new Error(`toolchain entry ${tool} has a non-string ${key} version`);
   }

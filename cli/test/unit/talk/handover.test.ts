@@ -878,7 +878,7 @@ describe("agent-started handover (#260 H2, H4, H5)", () => {
       const shownName = name === undefined ? "(no name)" : `(${literal(name)})`;
       expect(text).toBe(`talk: agent handover to ${ID_C} ${shownName} · ⎋ cancels`);
       // The row that a 40-column pane shows still holds the origin and the whole instance id.
-      expect([...text].slice(0, 40).join("")).toBe(`talk: agent handover to ${ID_C}`);
+      expect(Array.from(text).slice(0, 40).join("")).toBe(`talk: agent handover to ${ID_C}`);
       press(h.tui.top.node, "escape");
       expect(await flow).toEqual({ _tag: "Cancelled" });
     },

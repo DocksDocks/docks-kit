@@ -111,7 +111,7 @@ const prepareLockFolder = Effect.fnUntraced(function* (path: string, privateDire
     });
   }
   const fs = yield* FileSystem.FileSystem;
-  yield* fs
+  return yield* fs
     .makeDirectory(dirname(path), { recursive: true, mode: 0o700 })
     .pipe(Effect.mapError((error) => lockFailure(path)(error.cause ?? error)));
 });

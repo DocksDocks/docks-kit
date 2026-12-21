@@ -545,10 +545,14 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
       }),
     );
 
+    let body: Schema.Json;
     switch (outcome._tag) {
       case "Result": {
         const { result } = outcome;
-        if (result.status === "ok") return result.body;
+        if (result.status === "ok") {
+          body = result.body;
+          break;
+        }
         if (result.status === "not-live") {
           return yield* failed("not-live", "the target ended while the listener held the request");
         }
@@ -578,6 +582,7 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
       case "Cancelled":
         return yield* Effect.interrupt;
     }
+    return body;
   });
 
   const deliverWithin = (
@@ -631,9 +636,8 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
   const pruneOrphanSockets = Effect.fnUntraced(function* (named: ReadonlySet<string>) {
     const sockets = yield* Effect.result(registry.sockets);
     if (Result.isFailure(sockets)) {
-      return yield* Effect.logWarning(
-        `the socket sweep failed: ${describeFailure(sockets.failure)}`,
-      );
+      yield* Effect.logWarning(`the socket sweep failed: ${describeFailure(sockets.failure)}`);
+      return;
     }
     for (const socket of sockets.success) {
       const endpoint: Endpoint = { kind: "unix", path: socket.path };
@@ -686,6 +690,7 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
       return yield* failed("not-found", "no entry names the target");
     }
     keep(entry.value);
+    return undefined;
   });
 
   const client: Client = {

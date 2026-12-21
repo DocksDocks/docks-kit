@@ -36,22 +36,24 @@ vi.mock("node:fs", async () => {
     call: string,
     real: Real,
   ): Real {
-    return ((path: FsModule.PathLike, ...rest: Array<never>) => {
-      const target = String(path);
-      faults.seen.push({ call, path: target });
-      const index = faults.pending.findIndex(
-        (fault) =>
-          fault.call === call &&
-          (fault.match === "prefix" ? target.startsWith(fault.path) : target === fault.path),
-      );
-      if (index !== -1) {
-        const { code } = faults.pending.splice(index, 1)[0]!;
-        throw Object.assign(new Error(`${code}: injected fault, ${call} '${target}'`), {
-          code,
-        });
-      }
-      return real(path, ...rest);
-    }) as Real;
+    return new Proxy(real, {
+      apply(wrapped, _self: unknown, args: Array<unknown>): unknown {
+        const target = String(args[0]);
+        faults.seen.push({ call, path: target });
+        const index = faults.pending.findIndex(
+          (fault) =>
+            fault.call === call &&
+            (fault.match === "prefix" ? target.startsWith(fault.path) : target === fault.path),
+        );
+        if (index !== -1) {
+          const { code } = faults.pending.splice(index, 1)[0];
+          throw Object.assign(new Error(`${code}: injected fault, ${call} '${target}'`), {
+            code,
+          });
+        }
+        return Reflect.apply(wrapped, undefined, args);
+      },
+    });
   }
   return {
     ...actual,
@@ -747,13 +749,13 @@ describe("reminders", () => {
   };
 
   it("quotes a path with a space", () => {
-    expect(cleanupCommand(resources[3] as HygieneResource)).toBe(
+    expect(cleanupCommand(resources[3])).toBe(
       "docks-kit scratch remove '/h/.cache/docks-kit/scratch/a b'",
     );
   });
 
   it("names the cleanup command in a creation reminder", () => {
-    expect(creationReminder(resources[0] as HygieneResource)).toBe(
+    expect(creationReminder(resources[0])).toBe(
       "You created the worktree /w/feat. When the task no longer needs it, run `git worktree remove -- /w/feat`.",
     );
     expect(creationReminder(other)).toBe(
@@ -894,7 +896,7 @@ describe("sweep scheduling", () => {
         child.stdout.setEncoding("utf8");
         child.stdout.on("data", (chunk: string) => {
           outputs[index] += chunk;
-          if (outputs[index]?.includes("ready\n") === true) done();
+          if (outputs[index].includes("ready\n")) done();
         });
         return Promise.race([promise, closed[index]]);
       });
@@ -1020,7 +1022,9 @@ describe("sweep scheduling", () => {
       try {
         return String(claimSweep(cacheDir, nowMs));
       } catch (cause) {
-        return `threw ${String((cause as NodeJS.ErrnoException).code)}`;
+        const code =
+          typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined;
+        return `threw ${String(code)}`;
       }
     }
 
@@ -1134,7 +1138,7 @@ describe("sweep scheduling", () => {
         site: string;
         call: "openSync" | "readFileSync" | "unlinkSync";
         /** Makes the files that the claim code finds before the fault. */
-        prepare(claim: string, nowMs: number): void;
+        prepare: (claim: string, nowMs: number) => void;
         /** The result of claimSweep when the EPERM is contention. */
         contention: "true" | "false";
       }
@@ -1325,6 +1329,20 @@ describe("extension handlers", () => {
 
   let callCount = 0;
 
+  function additionalContext(result: unknown): string | undefined {
+    if (result === undefined) return undefined;
+    if (
+      typeof result === "object" &&
+      result !== null &&
+      !Array.isArray(result) &&
+      "additionalContext" in result
+    ) {
+      const text = result.additionalContext;
+      if (typeof text === "string") return text;
+    }
+    throw new Error("Expected a handler result with additionalContext text");
+  }
+
   /**
    * Sends tool_call and tool_result for one bash call, the same as omp does.
    * `cwd` is the session folder (`ctx.cwd`), `/w` when it is not given.
@@ -1341,11 +1359,12 @@ describe("extension handlers", () => {
     const ctx = { cwd: call.cwd ?? "/w" };
     expect(await handlers.get("tool_call")?.(event, ctx)).toBeUndefined();
     call.execute?.();
-    const result = (await handlers.get("tool_result")?.(
-      { ...event, content: [{ type: "text", text: output }], isError: false },
-      ctx,
-    )) as { additionalContext: string } | undefined;
-    return result?.additionalContext;
+    return additionalContext(
+      await handlers.get("tool_result")?.(
+        { ...event, content: [{ type: "text", text: output }], isError: false },
+        ctx,
+      ),
+    );
   }
 
   it("registers the three tools and the six handlers", async () => {
@@ -1389,11 +1408,11 @@ describe("extension handlers", () => {
     }
 
     async function stopText(handlers: ReadonlyMap<string, Handler>): Promise<string> {
-      const result = (await handlers.get("session_stop")?.(
+      const result = await handlers.get("session_stop")?.(
         { stop_hook_active: false },
         { cwd: "/w" },
-      )) as { additionalContext: string } | undefined;
-      return result?.additionalContext ?? "";
+      );
+      return additionalContext(result) ?? "";
     }
 
     it("names the kept entry once at stop and never the older entry", async () => {
@@ -1451,11 +1470,11 @@ describe("extension handlers", () => {
 
       await handlers.get("tool_call")?.(event, { cwd: repo.main });
       repo.git(repo.main, "stash", "push", "-q", "-m", "agent");
-      const result = (await handlers.get("tool_result")?.(
+      const result = await handlers.get("tool_result")?.(
         { ...event, content: [], isError: true },
         { cwd: repo.main },
-      )) as { additionalContext: string } | undefined;
-      expect(result?.additionalContext).toContain(
+      );
+      expect(additionalContext(result)).toContain(
         `the git stash entry ${shortStash(repo)} (On main: agent)`,
       );
       await stopText(handlers);
@@ -1561,16 +1580,14 @@ describe("extension handlers", () => {
         const { handlers } = await load();
         await bash(handlers, "docker --context dev compose -p app up -d");
         await bash(handlers, "DOCKER_HOST=ssh://u@h docker run -d --rm img", `${CONTAINER_ID}\n`);
-        const stop = (await handlers.get("session_stop")?.({ stop_hook_active: false }, {})) as {
-          additionalContext: string;
-        };
+        const stop = additionalContext(
+          await handlers.get("session_stop")?.({ stop_hook_active: false }, {}),
+        );
 
-        expect(stop.additionalContext).toContain(
+        expect(stop).toContain(
           "run `docker --context dev compose -p app --project-directory /w down`",
         );
-        expect(stop.additionalContext).toContain(
-          `run \`DOCKER_HOST=ssh://u@h docker stop ${SHORT_ID}\``,
-        );
+        expect(stop).toContain(`run \`DOCKER_HOST=ssh://u@h docker stop ${SHORT_ID}\``);
         expect(readFileSync(log, "utf8").trim().split("\n").sort()).toEqual(
           [
             "|--context dev ps -q --filter label=com.docker.compose.project.working_dir=/w",
@@ -1613,10 +1630,8 @@ describe("extension handlers", () => {
     await bash(handlers, "mktemp", `${file}\n`);
 
     const stop = handlers.get("session_stop");
-    const result = (await stop?.({ stop_hook_active: false }, { cwd: "/w" })) as
-      | { additionalContext: string }
-      | undefined;
-    expect(result?.additionalContext).toContain(`the temporary file ${file}`);
+    const result = await stop?.({ stop_hook_active: false }, { cwd: "/w" });
+    expect(additionalContext(result)).toContain(`the temporary file ${file}`);
   });
 
   describe("overlapping stops", () => {
@@ -2025,8 +2040,9 @@ describe.skipIf(process.platform === "win32")("CLI version check of the plugin i
           (error: unknown) => error,
         );
       expect(failure).toBeInstanceOf(Error);
-      expect(String((failure as Error).message)).toContain(expected);
-      expect(String((failure as Error).message)).not.toContain(absent);
+      if (!(failure instanceof Error)) return;
+      expect(failure.message).toContain(expected);
+      expect(failure.message).not.toContain(absent);
     },
   );
 });

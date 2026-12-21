@@ -89,7 +89,7 @@ const SKILL_READ_PROBLEM =
 // Each fixture file, relative to FIXTURES.
 const fixtureFiles = () =>
   fs
-    .readdirSync(FIXTURES, { recursive: true })
+    .readdirSync(FIXTURES, { recursive: true, encoding: 'utf8' })
     .filter((file) => file.endsWith('.jsonl'))
     .sort();
 const fixtureText = (file) => fs.readFileSync(path.join(FIXTURES, file), 'utf8');
@@ -599,7 +599,6 @@ test('the main-session fixture is revived by two user messages and has one task 
   assert.deepEqual(parseTranscript(entries, file, MAIN), { seconds: 1.4, tokens: 550 });
   assert.equal(parseTranscript(entries, file, MAIN).tokens, totalTokens(text, MAIN));
   const facts = transcriptFacts(entries);
-  // A transcript with more than one user message is revived: this one holds two prompts.
   assert.equal(facts.revived, true);
   assert.equal(facts.requestedTier, null);
   // One `task` dispatch wrote the task-label side call, and one `find` call wrote the judge side calls.
@@ -607,9 +606,15 @@ test('the main-session fixture is revived by two user messages and has one task 
     facts.toolCalls.filter((call) => call.name === 'task' || call.name === 'find').map((call) => call.name),
     ['task', 'find'],
   );
+  /** @type {(a: string[], b: string[]) => number} */
+  const bySideCall = (a, b) => {
+    const left = a.join(',');
+    const right = b.join(',');
+    return left < right ? -1 : left > right ? 1 : 0;
+  };
   assert.deepEqual(
-    facts.sideCalls.map((call) => [call.model, call.purpose]).sort(),
-    [[TINY, 'task-label'], ...Array.from({ length: 15 }, () => [JUDGE, 'find'])].sort(),
+    facts.sideCalls.map((call) => [call.model, call.purpose]).sort(bySideCall),
+    [[TINY, 'task-label'], ...Array.from({ length: 15 }, () => [JUDGE, 'find'])].sort(bySideCall),
   );
   assert.ok(facts.sideCalls.every((call) => call.tokens === 110));
 });
@@ -636,7 +641,10 @@ test('transcripts reads the probe fixtures into the probe workspace with the con
   }
   const runDir = path.join(ws, 'probe', 'C1-low', 'run-1');
   assert.equal(dispatchName('probe', 'C1-low', 'run-1', 'full'), 'ProbeC1LowR1Full');
-  assert.deepEqual(transcriptsCommand(ws, sessions).sort(), ['ProbeC1LowR1Full', 'ProbeC1LowR1Manager1']);
+  assert.deepEqual(
+    transcriptsCommand(ws, sessions).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+    ['ProbeC1LowR1Full', 'ProbeC1LowR1Manager1'],
+  );
   const meta = readJson(path.join(runDir, 'meta.json'));
   const reviewer = meta.reviewers.full;
   assert.deepEqual([reviewer.seconds, reviewer.tokens, reviewer.ompVersion], [0, 220, '19.7.1']);

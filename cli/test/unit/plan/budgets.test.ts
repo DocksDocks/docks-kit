@@ -42,7 +42,12 @@ const WIDE = "\u{1F600}";
 // At most this many wide pad characters: a `new --goal` argument stays below the 128 KiB that Linux allows one argument.
 const WIDE_PAD_MAX = 20_000;
 
-const codePoints = (text: string): number => [...text].length;
+function codePoints(text: string): number {
+  const points = text[Symbol.iterator]();
+  let count = 0;
+  while (!points.next().done) count += 1;
+  return count;
+}
 
 // `count` code points of padding: wide characters first, so the bytes and the UTF-16 units pass the count, then `x`.
 function padding(count: number): string {

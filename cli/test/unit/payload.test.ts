@@ -211,13 +211,19 @@ describe("package version", () => {
   // prebuilt bundle for speed, so this case is what proves the TypeScript
   // entry - the form the checkout launchers run - still boots and reports.
   it("reports the root package version from the public CLI", () => {
-    const manifest = JSON.parse(readFileSync(join(REPO_DIR, "package.json"), "utf8")) as {
-      version: string;
-    };
+    const manifest: unknown = JSON.parse(readFileSync(join(REPO_DIR, "package.json"), "utf8"));
     const result = spawnSync("bun", [join(REPO_DIR, "cli", "src", "main.ts"), "--version"], {
       encoding: "utf8",
     });
     expect(result.status).toBe(0);
+    if (
+      typeof manifest !== "object" ||
+      manifest === null ||
+      !("version" in manifest) ||
+      !Object.hasOwn(manifest, "version")
+    ) {
+      throw new Error("package.json has no valid version");
+    }
     expect(result.stdout.trim()).toBe(manifest.version);
   });
 });

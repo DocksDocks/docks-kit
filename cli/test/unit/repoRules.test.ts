@@ -8,6 +8,8 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parse as parseSyntax } from "@babel/parser";
+import { type Node as SyntaxNode, isNode } from "@babel/types";
+import { Predicate, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import type { SectionTable } from "../../src/agentDocs/routingTable";
@@ -40,28 +42,45 @@ function codeLines(text: string): Array<[number, string]> {
     .filter(([, line]) => !line.trimStart().startsWith("#"));
 }
 
-const manifest = JSON.parse(read("package.json")) as {
-  dependencies?: Record<string, string>;
-  devDependencies: Record<string, string>;
-};
+function at(value: unknown, ...keys: ReadonlyArray<string>): unknown {
+  for (const key of keys) {
+    if (!Predicate.hasProperty(value, key)) return undefined;
+    value = value[key];
+  }
+  return value;
+}
 
-type ActionStep = { readonly uses?: unknown };
-type ActionFile = {
-  readonly jobs?: Record<string, ActionStep & { readonly steps?: ReadonlyArray<ActionStep> }>;
-  readonly runs?: { readonly steps?: ReadonlyArray<ActionStep> };
-} | null;
+function versionText(value: unknown): string {
+  const text = String(value);
+  return value === null || value === undefined ? "missing" : text;
+}
+
+const manifest: unknown = JSON.parse(read("package.json"));
+Schema.asserts(
+  Schema.Struct({
+    dependencies: Schema.optionalKey(Schema.Unknown),
+    devDependencies: Schema.Record(Schema.String, Schema.Unknown),
+  }),
+  manifest,
+);
+
 type ActionRef = { readonly kind: "job" | "step"; readonly ref: string };
 
 function actionRefs(text: string): Array<ActionRef> {
-  const file = parse(text) as ActionFile;
-  const named = (kind: ActionRef["kind"], step: ActionStep | null | undefined): Array<ActionRef> =>
-    typeof step?.uses === "string" ? [{ kind, ref: step.uses }] : [];
+  const file: unknown = parse(text);
+  const named = (kind: ActionRef["kind"], step: unknown): Array<ActionRef> => {
+    const ref = at(step, "uses");
+    return typeof ref === "string" ? [{ kind, ref }] : [];
+  };
+  const steps = (action: unknown): Array<ActionRef> => {
+    const list = at(action, "steps") ?? [];
+    if (!Array.isArray(list)) throw new TypeError("action steps must be an array");
+    return list.flatMap((step: unknown) => named("step", step));
+  };
+  const jobs: ReadonlyArray<unknown> = Object.values(at(file, "jobs") ?? {});
   return [
-    ...Object.values(file?.jobs ?? {}).flatMap((job) => [
-      ...named("job", job),
-      ...(job?.steps ?? []).flatMap((step) => named("step", step)),
-    ]),
-    ...(file?.runs?.steps ?? []).flatMap((step) => named("step", step)),
+    ...jobs.flatMap((job) => [...named("job", job), ...steps(job)]),
+    ...steps(at(file, "runs")),
   ];
 }
 
@@ -160,7 +179,7 @@ describe("supply chain", () => {
 
   it("moves the three Effect packages in one lockstep version", () => {
     const versions = ["effect", "@effect/platform-bun", "@effect/platform-node-shared"].map(
-      (name) => `${name}=${manifest.devDependencies[name] ?? "missing"}`,
+      (name) => `${name}=${versionText(manifest.devDependencies[name])}`,
     );
     const distinct = new Set(versions.map((entry) => entry.split("=")[1]));
     expect(
@@ -171,8 +190,8 @@ describe("supply chain", () => {
 
   it("pins every development dependency exactly", () => {
     const ranged = Object.entries(manifest.devDependencies)
-      .filter(([, version]) => !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version))
-      .map(([name, version]) => `${name}@${version}`);
+      .filter(([, version]) => !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(String(version)))
+      .map(([name, version]) => `${name}@${String(version)}`);
     expect(
       ranged,
       "pin each devDependency to an exact version; build:bundle inlines what the CLI imports, so a range would change the published bundle without a commit",
@@ -182,10 +201,8 @@ describe("supply chain", () => {
   it("types Bun at the verified Bun pin in both manifests", () => {
     const pin = verifiedVersion("bun");
     const typed = ["package.json", "cli/sdk-check/package.json"].map((file) => {
-      const { devDependencies } = JSON.parse(read(file)) as {
-        devDependencies?: Record<string, string>;
-      };
-      return `${file}: @types/bun ${devDependencies?.["@types/bun"] ?? "missing"}`;
+      const version = at(JSON.parse(read(file)), "devDependencies", "@types/bun");
+      return `${file}: @types/bun ${versionText(version)}`;
     });
     expect(
       typed,
@@ -251,32 +268,6 @@ describe("POSIX launcher and installer", () => {
   }
 });
 
-type SyntaxNode = {
-  readonly type: string;
-  readonly name?: string;
-  readonly value?: unknown;
-  readonly computed?: boolean;
-  readonly imported?: SyntaxNode;
-  readonly local?: SyntaxNode;
-  readonly specifiers?: ReadonlyArray<SyntaxNode>;
-  readonly source?: SyntaxNode;
-  readonly callee?: SyntaxNode;
-  readonly object?: SyntaxNode;
-  readonly property?: SyntaxNode;
-  readonly init?: SyntaxNode | null;
-  readonly id?: SyntaxNode;
-  readonly right?: SyntaxNode;
-  readonly left?: SyntaxNode;
-  readonly key?: SyntaxNode;
-  readonly properties?: ReadonlyArray<SyntaxNode>;
-  readonly argument?: SyntaxNode;
-  readonly expression?: SyntaxNode;
-  readonly moduleReference?: SyntaxNode;
-  readonly arguments?: ReadonlyArray<SyntaxNode>;
-  readonly expressions?: ReadonlyArray<SyntaxNode>;
-  readonly quasis?: ReadonlyArray<{ readonly value: { readonly cooked?: string | null } }>;
-};
-
 function syntaxNodes(text: string, name: string): Array<SyntaxNode> {
   const nodes: Array<SyntaxNode> = [];
   const walk = (node: unknown): void => {
@@ -285,7 +276,7 @@ function syntaxNodes(text: string, name: string): Array<SyntaxNode> {
       return;
     }
     if (node === null || typeof node !== "object") return;
-    if (typeof (node as { type?: unknown }).type === "string") nodes.push(node as SyntaxNode);
+    if (isNode(node)) nodes.push(node);
     for (const value of Object.values(node)) walk(value);
   };
   walk(
@@ -298,37 +289,43 @@ function syntaxNodes(text: string, name: string): Array<SyntaxNode> {
 }
 
 function literalText(node: SyntaxNode | undefined): string | undefined {
-  if (node?.type === "StringLiteral" && typeof node.value === "string") return node.value;
-  if (node?.type === "TemplateLiteral" && node.expressions?.length === 0) {
-    return node.quasis?.[0]?.value.cooked ?? undefined;
+  if (node?.type === "StringLiteral") return node.value;
+  if (node?.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis[0]?.value.cooked ?? undefined;
   }
   return undefined;
 }
 
+const propertyName = (node: SyntaxNode): string | undefined =>
+  node.type === "Identifier" ? node.name : literalText(node);
+
 /** The import specifiers of a TypeScript file, static and dynamic. */
 function importSpecifiers(text: string, name: string): Array<string | undefined> {
   return syntaxNodes(text, name).flatMap((node): Array<string | undefined> => {
-    if (/^(?:Import|Export\w*)Declaration$/.test(node.type)) {
+    if (
+      node.type === "ImportDeclaration" ||
+      node.type === "ExportAllDeclaration" ||
+      node.type === "ExportNamedDeclaration"
+    ) {
       return node.source === undefined || node.source === null ? [] : [literalText(node.source)];
     }
-    if (node.type === "ImportExpression") return [literalText(node.source)];
-    // A TypeScript wrapper such as `(require as R)(…)` or `require!(…)` leaves the load in the emitted code.
-    const callee = /^(?:Optional)?CallExpression$/.test(node.type)
-      ? valueOf(node.callee)
-      : undefined;
-    if (callee?.type === "Identifier" && callee.name === "require") {
-      return [literalText(node.arguments?.[0])];
+    if (node.type === "ImportExpression" || node.type === "TSImportType") {
+      return [literalText(node.source)];
     }
-    if (node.type === "CallExpression" && node.callee?.type === "Import") {
-      return [literalText(node.arguments?.[0])];
+    if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
+      // A TypeScript wrapper such as `(require as R)(…)` or `require!(…)` leaves the load in the emitted code.
+      const callee = valueOf(node.callee);
+      if (
+        (callee?.type === "Identifier" && callee.name === "require") ||
+        (node.type === "CallExpression" && node.callee.type === "Import")
+      ) {
+        return [literalText(node.arguments[0])];
+      }
     }
     if (node.type === "TSImportEqualsDeclaration") {
-      return node.moduleReference?.type === "TSExternalModuleReference"
+      return node.moduleReference.type === "TSExternalModuleReference"
         ? [literalText(node.moduleReference.expression)]
         : [];
-    }
-    if (node.type === "TSImportType") {
-      return [literalText(node.source)];
     }
     return [];
   });
@@ -336,17 +333,18 @@ function importSpecifiers(text: string, name: string): Array<string | undefined>
 
 const SIGNAL_CALLS = new Set(["kill", "processExited", "hasExited"]);
 const PROCESS_MODULES = new Set(["process", "node:process"]);
-const EXPRESSION_WRAPPERS = new Set([
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSInstantiationExpression",
-  "TSNonNullExpression",
-  "TSSatisfiesExpression",
-  "TSTypeAssertion",
-]);
 
 function valueOf(node: SyntaxNode | undefined): SyntaxNode | undefined {
-  while (node !== undefined && EXPRESSION_WRAPPERS.has(node.type)) node = node.expression;
+  while (
+    node?.type === "ParenthesizedExpression" ||
+    node?.type === "TSAsExpression" ||
+    node?.type === "TSInstantiationExpression" ||
+    node?.type === "TSNonNullExpression" ||
+    node?.type === "TSSatisfiesExpression" ||
+    node?.type === "TSTypeAssertion"
+  ) {
+    node = node.expression;
+  }
   return node;
 }
 
@@ -359,12 +357,13 @@ function isNumber(node: SyntaxNode | undefined): boolean {
 }
 
 const isProcess = (node: SyntaxNode | undefined, names: ReadonlySet<string>): boolean =>
-  node?.type === "Identifier" && names.has(node.name ?? "");
+  node?.type === "Identifier" && names.has(node.name);
 function isProcessKill(node: SyntaxNode | undefined, names: ReadonlySet<string>): boolean {
   const value = valueOf(node);
   return (
-    isProcess(valueOf(value?.object), names) &&
-    (value?.computed === true ? literalText(valueOf(value.property)) : value?.property?.name) ===
+    (value?.type === "MemberExpression" || value?.type === "OptionalMemberExpression") &&
+    isProcess(valueOf(value.object), names) &&
+    (value.computed ? literalText(valueOf(value.property)) : propertyName(value.property)) ===
       "kill"
   );
 }
@@ -378,12 +377,11 @@ function bindsProcessKill(
     isProcessKill(value, names) ||
     (isProcess(valueOf(value), names) &&
       target?.type === "ObjectPattern" &&
-      (target.properties ?? []).some(
+      target.properties.some(
         (property) =>
           property.type === "RestElement" ||
-          (property.computed === true
-            ? literalText(valueOf(property.key))
-            : (property.key?.name ?? literalText(property.key))) === "kill",
+          (property.computed ? literalText(valueOf(property.key)) : propertyName(property.key)) ===
+            "kill",
       ))
   );
 }
@@ -395,29 +393,22 @@ function literalPidCalls(text: string, name: string): number {
   for (const node of nodes) {
     if (node.type === "TSImportEqualsDeclaration") {
       const module = node.moduleReference;
-      const alias = node.id?.name;
       if (
-        alias !== undefined &&
-        module?.type === "TSExternalModuleReference" &&
-        PROCESS_MODULES.has(literalText(module.expression) ?? "")
+        module.type === "TSExternalModuleReference" &&
+        PROCESS_MODULES.has(module.expression.value)
       ) {
-        names.add(alias);
+        names.add(node.id.name);
       }
     }
-    if (node.type !== "ImportDeclaration" || !PROCESS_MODULES.has(literalText(node.source) ?? "")) {
-      continue;
-    }
-    for (const specifier of node.specifiers ?? []) {
-      const alias = specifier.local?.name;
-      const imported = specifier.imported?.name ?? literalText(specifier.imported);
-      if (alias === undefined) continue;
-      if (
-        specifier.type === "ImportDefaultSpecifier" ||
-        specifier.type === "ImportNamespaceSpecifier" ||
-        imported === "default"
-      ) {
+    if (node.type !== "ImportDeclaration" || !PROCESS_MODULES.has(node.source.value)) continue;
+    for (const specifier of node.specifiers) {
+      const alias = specifier.local.name;
+      if (specifier.type !== "ImportSpecifier") {
         names.add(alias);
+        continue;
       }
+      const imported = propertyName(specifier.imported);
+      if (imported === "default") names.add(alias);
       if (imported === "kill" && alias !== "kill") renamedKills += 1;
     }
   }
@@ -429,26 +420,23 @@ function literalPidCalls(text: string, name: string): number {
         bindsProcessKill(node.right, node.left, names)),
   ).length;
   const calls = nodes.filter((node) => {
-    if (!/^(?:Optional)?CallExpression$/.test(node.type) || !isNumber(node.arguments?.[0])) {
-      return false;
-    }
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") return false;
+    if (!isNumber(node.arguments[0])) return false;
     const callee = valueOf(node.callee);
-    if (callee?.type === "Identifier") return SIGNAL_CALLS.has(callee.name ?? "");
+    if (callee?.type === "Identifier") return SIGNAL_CALLS.has(callee.name);
     return isProcessKill(callee, names);
   }).length;
   return renamedKills + killAliases + calls;
 }
 
-const TS_PATHS = (
-  JSON.parse(read("cli/tsconfig.json")) as {
-    compilerOptions: { paths: Record<string, ReadonlyArray<string>> };
-  }
-).compilerOptions.paths;
+const STRING_LIST = Schema.Array(Schema.String);
+const TS_PATHS = at(JSON.parse(read("cli/tsconfig.json")), "compilerOptions", "paths");
+Schema.asserts(Schema.Record(Schema.String, STRING_LIST), TS_PATHS);
 
-function aliasTarget(specifier: string): string | undefined {
+const aliasTarget = (specifier: string): string | undefined => {
   const target = TS_PATHS[specifier]?.[0];
   return target === undefined ? undefined : relative(REPO, resolve(REPO, "cli", target));
-}
+};
 
 describe("source boundaries", () => {
   it("keeps cli/talk and cli/src apart", () => {
@@ -545,18 +533,24 @@ describe("source boundaries", () => {
   });
 });
 
+const SECTION_TABLE = Schema.NullOr(
+  Schema.Struct({ header: STRING_LIST, rows: Schema.Array(STRING_LIST) }),
+);
+
 /**
  * The first table of the level-2 section `title` of `text`, read by the parser of the CLI under Bun, since this
  * suite does not run under Bun.
  */
 function sectionTable(text: string, title: string): SectionTable | null {
-  return JSON.parse(
+  const table: unknown = JSON.parse(
     execFileSync("bun", [join(import.meta.dirname, "../lib/sectionTableStdin.ts"), title], {
       input: text,
       cwd: REPO,
       encoding: "utf8",
     }),
-  ) as SectionTable | null;
+  );
+  Schema.asserts(SECTION_TABLE, table);
+  return table;
 }
 
 function routingTable(text: string): Array<string> {
@@ -708,7 +702,7 @@ describe("shipped prompt text style", () => {
 });
 
 describe("omp SoT", () => {
-  const config = parse(read("SoT/.omp/config.yml")) as Record<string, unknown>;
+  const config: unknown = parse(read("SoT/.omp/config.yml"));
 
   /** Every leaf path of a YAML mapping; a sequence or a scalar is one leaf. */
   function leafPaths(node: unknown, prefix = ""): Array<string> {
@@ -720,7 +714,9 @@ describe("omp SoT", () => {
 
   it("retires every config key that the SoT stops shipping", () => {
     const ledgerFile = "cli/test/fixtures/omp-config-shipped-keys.json";
-    const ledger = new Set(JSON.parse(read(ledgerFile)) as Array<string>);
+    const keys: unknown = JSON.parse(read(ledgerFile));
+    Schema.asserts(STRING_LIST, keys);
+    const ledger = new Set(keys);
     const shipped = leafPaths(config);
     const retired = new Set(OMP_RETIRED_VALUES.map(({ path }) => path));
 
@@ -786,13 +782,15 @@ describe("omp SoT", () => {
   }
 
   it("keeps the AA rows of each model and level that a role or a retry chain uses", () => {
-    const roles = Object.values((config["modelRoles"] ?? {}) as Record<string, string>);
-    const chains = Object.values(
-      ((config["retry"] as Record<string, unknown> | undefined)?.["fallbackChains"] ??
-        {}) as Record<string, Array<string>>,
-    ).flat();
+    const roles: ReadonlyArray<unknown> = Object.values(at(config, "modelRoles") ?? {});
+    const chains: ReadonlyArray<unknown> = Object.values(
+      at(config, "retry", "fallbackChains") ?? {},
+    );
+    const selectors: Array<string> = [];
+    for (const role of roles) selectors.push(String(role));
+    for (const model of chains.flat()) selectors.push(String(model));
     expect(
-      aaRowFaults(read("cli/docs/omp-models.md"), [...roles, ...chains]),
+      aaRowFaults(read("cli/docs/omp-models.md"), selectors),
       `a role or chain change updates the AA table of cli/docs/omp-models.md in the same commit: add the rows of each model at high, xhigh, and each configured level, with the index version and the capture date; mark a configured level without AA figures "${NOT_CAPTURED}"`,
     ).toEqual([]);
   });
@@ -912,16 +910,14 @@ describe("vendored text", () => {
     "never edit .agents/skills/unslop: a maintainer refreshes it with `npx skills@1.7.0 add cursor/plugins -s unslop -y -a universal`";
 
   it("keeps the vendored unslop skill as skills-lock.json records it", () => {
-    const lock = JSON.parse(read("skills-lock.json")) as {
-      skills: { unslop: { computedHash: string } };
-    };
+    const lock: unknown = JSON.parse(read("skills-lock.json"));
     const folderHash = createHash("sha256");
     for (const file of filesUnder(UNSLOP, (name) => name !== "LICENSE")) {
       folderHash.update(relative(UNSLOP, file).split(sep).join("/"));
       folderHash.update(readFileSync(join(REPO, file)));
     }
     expect(folderHash.digest("hex"), `${REFRESH}, which also updates skills-lock.json`).toBe(
-      lock.skills.unslop.computedHash,
+      at(lock, "skills", "unslop", "computedHash"),
     );
   });
 

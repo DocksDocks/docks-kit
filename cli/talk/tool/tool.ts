@@ -582,6 +582,7 @@ export const resolveTarget = Effect.fnUntraced(function* (
   selector: Selector,
   signal: AbortSignal | undefined = context.signal,
 ): Effect.fn.Return<ResolvedTarget, TalkToolFailed> {
+  let resolved: ResolvedTarget;
   switch (selector._tag) {
     case "None":
     case "Group":
@@ -631,7 +632,8 @@ export const resolveTarget = Effect.fnUntraced(function* (
           },
         );
       const listed = listing.find((peer) => peer.instanceId === instanceId);
-      return { target: resolution.target, name: listed?.name, cwd: listed?.cwd };
+      resolved = { target: resolution.target, name: listed?.name, cwd: listed?.cwd };
+      break;
     }
     case "To": {
       const { to } = selector;
@@ -656,11 +658,12 @@ export const resolveTarget = Effect.fnUntraced(function* (
       const decision = decideTo(candidates);
       switch (decision._tag) {
         case "Target":
-          return {
+          resolved = {
             target: { instanceId: decision.peer.instanceId, sessionId: decision.peer.sessionId },
             name: decision.peer.name,
             cwd: decision.peer.cwd,
           };
+          break;
         case "NotFound":
           return yield* fail(`talk: no listed session matches ${literal(to)} (not-found).`, {
             outcome: "not-found",
@@ -692,8 +695,10 @@ export const resolveTarget = Effect.fnUntraced(function* (
           );
         }
       }
+      break;
     }
   }
+  return resolved;
 });
 
 const sender = (self: TalkSelf): DeliverBody["from"] => ({
@@ -721,16 +726,21 @@ const NOTHING_DELIVERED = "Nothing was delivered.";
 type FailedCase = "Not sent" | "Not delivered" | "Not live" | "Unknown";
 
 const failedCase = (trace: RequestTrace, outcome: string | undefined): FailedCase => {
+  let failure: FailedCase;
   switch (trace.write) {
     case "none":
-      return "Not sent";
+      failure = "Not sent";
+      break;
     case "failed":
-      return "Not delivered";
+      failure = "Not delivered";
+      break;
     case "pending":
     case "done":
       if (outcome === "unknown-kind") return "Not delivered";
-      return outcome === "not-live" ? "Not live" : "Unknown";
+      failure = outcome === "not-live" ? "Not live" : "Unknown";
+      break;
   }
+  return failure;
 };
 
 const nextStepAfterFailure = (
@@ -739,16 +749,22 @@ const nextStepAfterFailure = (
   messageId: string,
   target: ResolvedTarget,
 ): string => {
+  let next: string;
   switch (failedCase(trace, outcome)) {
     case "Not sent":
-      return NOTHING_SENT;
+      next = NOTHING_SENT;
+      break;
     case "Not delivered":
-      return NOTHING_DELIVERED;
+      next = NOTHING_DELIVERED;
+      break;
     case "Not live":
-      return "";
+      next = "";
+      break;
     case "Unknown":
-      return cancelBeforeResend(messageId, target);
+      next = cancelBeforeResend(messageId, target);
+      break;
   }
+  return next;
 };
 
 /**
@@ -1027,47 +1043,58 @@ const askOutcome = (
   const lines = idLines(askId, target);
   const afterWait = (sent: boolean): string =>
     `${lines}\n${sent ? cancelBeforeResend(askId, target) : NOTHING_SENT}`;
+  let result: Effect.Effect<TalkToolOutcome, TalkToolFailed>;
   switch (outcome._tag) {
     case "NoReplyAddress":
-      return fail(NO_REPLY_ADDRESS);
+      result = fail(NO_REPLY_ADDRESS);
+      break;
     case "WaiterBusy":
-      return fail("talk: this session already waits for a reply. Nothing was sent.");
+      result = fail("talk: this session already waits for a reply. Nothing was sent.");
+      break;
     case "AbortedBeforeSend":
-      return fail(ASK_ABORTED_BEFORE_SEND, { outcome: "aborted" });
+      result = fail(ASK_ABORTED_BEFORE_SEND, { outcome: "aborted" });
+      break;
     case "Refused":
-      return fail(`talk: ${OUTCOME_TEXT[outcome.result.outcome]}\n${lines}`, {
+      result = fail(`talk: ${OUTCOME_TEXT[outcome.result.outcome]}\n${lines}`, {
         ...ids,
         outcome: outcome.result.outcome,
       });
+      break;
     case "Asked":
-      return Effect.succeed({
+      result = Effect.succeed({
         ok: true,
         text: `${askedText(askId)}\n${OUTCOME_TEXT[outcome.result.outcome]}\n${lines}`,
         details: { action: "ask", ...ids, outcome: outcome.result.outcome },
       });
+      break;
     case "Replied":
-      return Effect.succeed({
+      result = Effect.succeed({
         ok: true,
         text: `${replyText(outcome.reply)}\n\n${lines}`,
         details: { action: "ask", ...ids, outcome: "replied" },
       });
+      break;
     case "TimedOut":
-      return fail(`talk: no reply came before the ask timed out.\n${afterWait(outcome.sent)}`, {
+      result = fail(`talk: no reply came before the ask timed out.\n${afterWait(outcome.sent)}`, {
         ...ids,
         outcome: "timeout",
       });
+      break;
     case "NotLive":
-      return fail(
+      result = fail(
         `talk: the session ended or moved before it replied (not-live), so no reply can come.\n${lines}`,
         { ...ids, outcome: "not-live" },
       );
+      break;
     case "Aborted":
       if (laterReply && outcome.sent) return abortedSentAsk(outcome.result, askId, target);
-      return fail(`talk: the ask was aborted.\n${afterWait(outcome.sent)}`, {
+      result = fail(`talk: the ask was aborted.\n${afterWait(outcome.sent)}`, {
         ...ids,
         outcome: "aborted",
       });
+      break;
   }
+  return result;
 };
 
 type GroupSelector = Extract<Selector, { readonly _tag: "Group" | "Folder" }>;
@@ -1737,6 +1764,8 @@ const answerOutcome = (
       return "not-live";
     case "unknown-kind":
       return "unknown-kind";
+    default:
+      return undefined;
   }
 };
 
@@ -1769,38 +1798,50 @@ const dispatchResult = (
         })
       : fail(`talk: ${report}`, { ...ids, outcome: answered });
   }
+  let result: Effect.Effect<TalkToolOutcome, TalkToolFailed>;
   switch (trace.write) {
     case "pending":
     case "done":
-      return fail(`${HANDOVER_UNKNOWN}${lines}`, { ...ids, outcome: "unknown" });
+      result = fail(`${HANDOVER_UNKNOWN}${lines}`, { ...ids, outcome: "unknown" });
+      break;
     case "failed":
-      return fail(`${HANDOVER_WRITE_FAILED}${lines}`, { ...ids, outcome: "failed" });
+      result = fail(`${HANDOVER_WRITE_FAILED}${lines}`, { ...ids, outcome: "failed" });
+      break;
     case "none":
       if (!settled) return fail(HANDOVER_CANCELLED, { outcome: "cancelled" });
       if (refused === undefined) return fail(HANDOVER_NOT_SENT, { outcome: "failed" });
-      return fail(
+      result = fail(
         refused.text === undefined
           ? HANDOVER_NOT_SENT
           : `talk: Handover: ${refused.text.replace(/^talk: /u, "")}`,
         { instanceId: refused.instanceId, outcome: refused.outcome },
       );
+      break;
   }
+  return result;
 };
 
 /** The result of a flow that the action started; a refusal of `start` never gets here (H4). */
 const handoverResult = (end: FlowEnd): Effect.Effect<TalkToolOutcome, TalkToolFailed> => {
+  let result: Effect.Effect<TalkToolOutcome, TalkToolFailed>;
   switch (end._tag) {
     case "Cancelled":
-      return fail(HANDOVER_CANCELLED, { outcome: "cancelled" });
+      result = fail(HANDOVER_CANCELLED, { outcome: "cancelled" });
+      break;
     case "Failed":
-      return fail(HANDOVER_FAILED, { outcome: "failed" });
+      result = fail(HANDOVER_FAILED, { outcome: "failed" });
+      break;
     case "SideTurnFailed":
-      return fail(HANDOVER_SIDE_TURN_FAILED, { outcome: "failed" });
+      result = fail(HANDOVER_SIDE_TURN_FAILED, { outcome: "failed" });
+      break;
     case "Dispatched":
-      return dispatchResult(end.record, end.settled);
+      result = dispatchResult(end.record, end.settled);
+      break;
     case "OwnTarget":
-      return fail(HANDOVER_OWN_TARGET, { outcome: "cancelled" });
+      result = fail(HANDOVER_OWN_TARGET, { outcome: "cancelled" });
+      break;
   }
+  return result;
 };
 
 /** Fails with the refusal of H3 that holds now; a check that throws fails with its error. */
@@ -1934,24 +1975,34 @@ const runAction = (
 ): Effect.Effect<TalkToolOutcome, Error> =>
   Effect.fromResult(selectorFor(params.action, params)).pipe(
     Effect.flatMap((selector): Effect.Effect<TalkToolOutcome, Error> => {
+      let action: Effect.Effect<TalkToolOutcome, Error>;
       switch (params.action) {
         case "list":
-          return runList(context);
+          action = runList(context);
+          break;
         case "send":
-          return runSend(context, params, selector);
+          action = runSend(context, params, selector);
+          break;
         case "ask":
-          return runAsk(context, params, selector);
+          action = runAsk(context, params, selector);
+          break;
         case "reply":
-          return runReply(context, params);
+          action = runReply(context, params);
+          break;
         case "pending":
-          return Effect.succeed(runPending(context));
+          action = Effect.succeed(runPending(context));
+          break;
         case "status":
-          return runStatus(context);
+          action = runStatus(context);
+          break;
         case "cancel":
-          return runCancel(context, params, selector);
+          action = runCancel(context, params, selector);
+          break;
         case "handover":
-          return runHandover(context, params, selector);
+          action = runHandover(context, params, selector);
+          break;
       }
+      return action;
     }),
   );
 

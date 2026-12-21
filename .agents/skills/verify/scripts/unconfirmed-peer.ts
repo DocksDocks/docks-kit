@@ -4,7 +4,7 @@ import { ScriptedSession } from "./smokeTalkTurns.ts";
 
 const realShutdown = shutdown.peerShutdown;
 let afterClose = false;
-mock.module(import.meta.resolve("./smokePeerShutdown.ts"), () => ({
+const registration = mock.module(import.meta.resolve("./smokePeerShutdown.ts"), () => ({
   ...shutdown,
   peerShutdown(...args: Parameters<typeof realShutdown>): shutdown.PeerShutdown {
     const peer = realShutdown(...args);
@@ -24,13 +24,12 @@ mock.module(import.meta.resolve("./smokePeerShutdown.ts"), () => ({
     };
   },
 }));
+if (registration !== undefined) await registration;
 
-const realCall = ScriptedSession.prototype.call;
-spyOn(ScriptedSession.prototype, "call").mockImplementation(function (
-  this: ScriptedSession,
-  name,
-  args,
-) {
+const call = spyOn(ScriptedSession.prototype, "call");
+const realCall = call.getMockImplementation();
+if (realCall === undefined) throw new Error("the control requires the real scripted session call");
+call.mockImplementation(function (this: ScriptedSession, name, args) {
   if (afterClose && args["action"] === "send") console.error("fixture: attempted post-close send");
   return realCall.call(this, name, args);
 });

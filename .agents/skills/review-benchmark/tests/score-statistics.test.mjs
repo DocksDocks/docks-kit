@@ -45,8 +45,6 @@ import {
   VERIFIED_OMP,
 } from './helpers.mjs';
 
-// Plan #135: the statistics of a decision, the fixed reference, the sequential looks, the batch control, and the
-// harness fixes.
 
 test('the exact Poisson rate test gives the binomial tail of the count of a column on known inputs', () => {
   // Two events, both in the column, with equal exposures: P(Binomial(2, 1/2) >= 2) = 1/4.
@@ -986,11 +984,13 @@ test('probe gives the manager a prompt, and transcripts records the served tier 
       assistantLine(5, provider, model, setting.tier, { input: 90, output: 10 }),
     ]);
   };
-  for (const [name, file, setting] of [
+  /** @satisfies {[name: string, file: string, setting: typeof manager][]} */
+  const probeTranscripts = [
     ['ProbeC1HighR1Full', path.join(ws, 'probe', 'C1-high', 'run-1', 'prompts', 'full.txt'), CONFIGS.high],
     ['ProbeC1LowFastR1Full', path.join(runDir, 'prompts', 'full.txt'), config],
     ['ProbeC1LowFastR1Manager1', path.join(runDir, 'manager', 'manager-1.txt'), manager],
-  ]) {
+  ];
+  for (const [name, file, setting] of probeTranscripts) {
     put(sessions, `${name}.jsonl`, transcript(file, setting));
   }
   transcriptsCommand(ws, sessions);

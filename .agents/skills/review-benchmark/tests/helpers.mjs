@@ -1040,7 +1040,7 @@ export function selfReviewAgents(projectFolder = 'project', options = {}) {
 // The result of `fn` and the lines that it prints to stdout through the display sink (score.mjs writeDisplay).
 export function logged(fn) {
   const lines = [];
-  const write = process.stdout.write;
+  const write = Object.getOwnPropertyDescriptor(process.stdout, 'write');
   process.stdout.write = (chunk) => {
     lines.push(...String(chunk).replace(/\n$/, '').split('\n'));
     return true;
@@ -1048,7 +1048,8 @@ export function logged(fn) {
   try {
     return { result: fn(), lines };
   } finally {
-    process.stdout.write = write;
+    if (write) Object.defineProperty(process.stdout, 'write', write);
+    else Reflect.deleteProperty(process.stdout, 'write');
   }
 }
 // The options of `agents` at the effort low and the tier default in the project and scratch folder of

@@ -86,16 +86,13 @@ export const COMMENT_FLAGS: FlagRules = {
 const refused = (reason: string) => refusal(reason, PREFIX);
 
 const localRefusal = (mismatch: LocalMismatch, reviewedHead: string): string => {
-  switch (mismatch.kind) {
-    case "dirty":
-      return "the checkout holds an uncommitted or untracked file; commit or restore each tracked change, and commit or remove each untracked file, then post again";
-    case "head":
-      return `HEAD ${mismatch.head === undefined ? "names no commit," : `${mismatch.head} is`} not the reviewed head ${reviewedHead}; check out the reviewed head and post again`;
-    case "missing-tip":
-      return `refs/remotes/origin/${mismatch.branch} names no commit; fetch the default branch, then post again; when the default branch is no longer ${mismatch.branch}, the inputs changed; build the round again`;
-    case "tip":
-      return `the inputs changed: ${mismatch.condition}; fetch the default branch, update the branch, and build the round again`;
-  }
+  if (mismatch.kind === "dirty")
+    return "the checkout holds an uncommitted or untracked file; commit or restore each tracked change, and commit or remove each untracked file, then post again";
+  if (mismatch.kind === "head")
+    return `HEAD ${mismatch.head === undefined ? "names no commit," : `${mismatch.head} is`} not the reviewed head ${reviewedHead}; check out the reviewed head and post again`;
+  if (mismatch.kind === "missing-tip")
+    return `refs/remotes/origin/${mismatch.branch} names no commit; fetch the default branch, then post again; when the default branch is no longer ${mismatch.branch}, the inputs changed; build the round again`;
+  return `the inputs changed: ${mismatch.condition}; fetch the default branch, update the branch, and build the round again`;
 };
 
 interface CommentArguments {
@@ -363,7 +360,7 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
     const unknown = new UnknownPostError({
       message: `round-comment: unknown: round ${round} may have posted on plan #${number}; reconcile with its comments before any retry`,
     });
-    yield* posted(
+    return yield* posted(
       yield* postRoundComment(PREFIX, pinned, read, number, body, window, closed, unknown),
     );
   });

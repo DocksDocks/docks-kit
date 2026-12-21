@@ -21,6 +21,7 @@ import {
   processLive,
   recordedFolders,
   smokeModes,
+  smokeStdout,
   stubDriver,
   type Run,
 } from "../lib/ompQualify";
@@ -277,7 +278,7 @@ describe.skipIf(WINDOWS)(
         expect([name, load?.["exit"], fileLines(`${records}.stops`)]).toEqual([name, 3, stops]);
         const used = [...new Set(folders())];
         expect(used).toHaveLength(2);
-        const retained = String(load?.["stdout"] ?? "")
+        const retained = smokeStdout(load)
           .split("\n")
           .filter((line) => line.startsWith("cleanup: retained "));
         expect(retained).toHaveLength(2);
@@ -359,7 +360,7 @@ describe.skipIf(WINDOWS)(
       ];
       expect(used).toHaveLength(2);
       expect(used.filter((folder) => !existsSync(folder))).toEqual([]);
-      const retained = String(load?.["stdout"] ?? "")
+      const retained = smokeStdout(load)
         .split("\n")
         .filter((line) => line.startsWith("cleanup: retained "));
       expect(retained).toHaveLength(2);
@@ -383,7 +384,7 @@ describe.skipIf(WINDOWS)(
             /; the process\(es\) ([\d, ]+) of the run did not end by the sweep cutoff; the sweep sent no signal/.exec(
               line,
             )?.[1];
-          expect(listed?.split(", ")).toContain(members[0]!);
+          expect(listed?.split(", ")).toContain(members[0]);
           expect(line).not.toContain("the fresh member scan found no run member");
         }
       },

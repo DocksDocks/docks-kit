@@ -299,3 +299,51 @@ export type StubState = {
   issueCloseErrorAfterCommentOnce?: string;
   afterCloseOnce?: StubChange & { graphqlError?: StubGraphqlError };
 };
+
+function isStateObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isArgv(value: unknown): value is Array<string> {
+  return Array.isArray(value) && value.every((arg: unknown) => typeof arg === "string");
+}
+
+function isStubState(value: unknown): value is StubState {
+  if (!isStateObject(value)) return false;
+  const { repo, labels, issues, prs, nextIssue, calls, recorded, pages } = value;
+  return (
+    isStateObject(repo) &&
+    typeof repo["nameWithOwner"] === "string" &&
+    typeof repo["visibility"] === "string" &&
+    isStateObject(labels) &&
+    Array.isArray(issues) &&
+    issues.every(
+      (issue: unknown) =>
+        isStateObject(issue) && typeof issue["number"] === "number" && Array.isArray(issue["labels"]),
+    ) &&
+    Array.isArray(prs) &&
+    prs.every(
+      (pr: unknown) =>
+        isStateObject(pr) && typeof pr["number"] === "number" && typeof pr["repository"] === "string",
+    ) &&
+    typeof nextIssue === "number" &&
+    (calls === undefined || calls === null || (Array.isArray(calls) && calls.every(isArgv))) &&
+    (recorded === undefined ||
+      recorded === null ||
+      (Array.isArray(recorded) &&
+        recorded.every((entry: unknown) => isStateObject(entry) && isArgv(entry["args"])))) &&
+    (pages === undefined ||
+      (isStateObject(pages) &&
+        Object.values(pages).every(
+          (entry) =>
+            isStateObject(entry) &&
+            (typeof entry["exit"] === "number" || Array.isArray(entry["pages"])),
+        )))
+  );
+}
+
+export function parseStubState(text: string): StubState {
+  const state: unknown = JSON.parse(text);
+  if (!isStubState(state)) throw new TypeError("invalid gh stub state");
+  return state;
+}

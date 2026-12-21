@@ -457,8 +457,8 @@ describe("process sweep of the omp qualification gate", () => {
     // a unit that became detached fails the cleanup.
     expect(stopDecision(units, ids.live)).toBe("stop");
     expect(stopDecision(units, ids.ended)).toBe("skip");
-    expect(stopDecision([units[1]!, units[2]!], ids.live)).toBe("skip");
-    expect(stopDecision([{ ...units[0]!, hold: "detached" }], ids.live)).toEqual({
+    expect(stopDecision([units[1], units[2]], ids.live)).toBe("skip");
+    expect(stopDecision([{ ...units[0], hold: "detached" }], ids.live)).toEqual({
       failure: expect.stringContaining(`the unit ${ids.live} became detached`),
     });
     // Each stop is then checked twice. Its JSON output must report the listed unit, ended and not detached: a stub
@@ -491,24 +491,18 @@ describe("process sweep of the omp qualification gate", () => {
       expect(stoppedUnitProblem(output, ids.live)).toContain(problem);
     const stoppedLive = { id: ids.live, state: "exited", hold: "leases" };
     const fresh = "3e1a4f5b-7a8d-4e9f-9a0b-2c3d4e5f6a7b";
-    expect(stopProblem(units, [stoppedLive, units[1]!, units[2]!], ids.live)).toBeUndefined();
-    expect(stopProblem(units, [units[1]!, units[2]!], ids.live)).toBeUndefined();
+    expect(stopProblem(units, [stoppedLive, units[1], units[2]], ids.live)).toBeUndefined();
+    expect(stopProblem(units, [units[1], units[2]], ids.live)).toBeUndefined();
     for (const [after, problem] of [
-      [[units[0]!, units[1]!, { ...units[2]!, state: "exited" }], "ready, not ended"],
+      [[units[0], units[1], { ...units[2], state: "exited" }], "ready, not ended"],
+      [[{ ...stoppedLive, hold: "detached" }, units[1], units[2]], "the stopped unit is detached"],
+      [[stoppedLive, units[1], { ...units[2], state: "exited" }], `the unit ${ids.kept}, detached`],
       [
-        [{ ...stoppedLive, hold: "detached" }, units[1]!, units[2]!],
-        "the stopped unit is detached",
-      ],
-      [
-        [stoppedLive, units[1]!, { ...units[2]!, state: "exited" }],
-        `the unit ${ids.kept}, detached`,
-      ],
-      [
-        [stoppedLive, units[1]!],
+        [stoppedLive, units[1]],
         `the unit ${ids.kept}, detached and ready in the first listing, is not listed`,
       ],
       [
-        [stoppedLive, units[1]!, units[2]!, { id: fresh, state: "stopping", hold: "leases" }],
+        [stoppedLive, units[1], units[2], { id: fresh, state: "stopping", hold: "leases" }],
         `the unit ${fresh}, which the first listing did not name`,
       ],
     ] as const)
@@ -618,7 +612,7 @@ describe("process sweep of the omp qualification gate", () => {
       const logged = readFileSync(calls, "utf8").split("\n").filter(Boolean);
       expect(logged).toHaveLength(2);
       for (const call of logged) expect(call).toMatch(/^-o ppid=,lstart= -p \d+$/);
-      expect(alive(Number(logged[0]!.split(" ").pop()))).toBe(false);
+      expect(alive(Number(logged[0].split(" ").pop()))).toBe(false);
 
       // A second identity program answers at the spawn and then sleeps past the end of the identity read.
       const count = join(dir, "count");

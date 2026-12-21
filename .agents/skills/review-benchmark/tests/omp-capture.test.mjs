@@ -141,7 +141,7 @@ test('capture publishes only the six checked redacted copies, byte for byte, and
   assert.deepEqual(entries(setup.out), [...NAMES, 'PinRaise194'].sort());
   // Each published file holds the bytes that capture checked, as its `checked <name> sha256 <hex>` line gives them.
   const digests = new Map([...stdout.matchAll(/^checked (\S+) sha256 ([0-9a-f]{64})$/gm)].map(([, name, hex]) => [name, hex]));
-  assert.deepEqual([...digests.keys()].sort(), [...NAMES].sort());
+  assert.deepEqual([...digests.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), [...NAMES].sort());
   for (const name of NAMES) {
     const published = fs.readFileSync(path.join(setup.out, name));
     assert.equal(crypto.createHash('sha256').update(published).digest('hex'), digests.get(name), name);
@@ -403,15 +403,14 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   assert.equal(reply.result.status, 0, reply.result.stderr);
   assert.equal(reply.records()[1].message.content[0].text, 'see `/work/project-old` and /fixture-home/checkout.');
 
-  // A root that redaction left anywhere in a key or a string stops it, unless a letter, a digit, `_`, or `-`, or a `.`
-  // with one of these, comes after it: a key, a second line, the second target of a `glob` or an `ast_grep` path list
-  // (which a complete path move reads as one path), a root after `//`, a path whose name continues with `!`, a space,
-  // or `:`, a root before a closing quote, and a key that ends a sentence with the root.
+  // A root left in a key or string stops redaction unless a letter, digit, `_` or `-` follows it, directly or
+  // after a dot. A complete path move reads a `glob` or `ast_grep` path list as one path.
   const call = (name, target) => ({
     type: 'message',
     message: { role: 'assistant', content: [{ type: 'toolCall', name, arguments: { path: target } }] },
   });
-  for (const [index, [record, root]] of [
+  /** @satisfies {[record: Record<string, unknown>, root: string][]} */
+  const leftovers = [
     [{ type: 'custom', '/work/project/k': 1 }, '/work/project'],
     [{ type: 'custom', 'x\n/work/project/k': 1 }, '/work/project'],
     [call('glob', '/work/scratch/**/*.md; /work/project/docs/*.md'), '/work/project'],
@@ -422,7 +421,8 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
     [{ type: 'custom', path: '/work/project:old/e' }, '/work/project'],
     [{ type: 'custom', id: 'see "//work/project"' }, '/work/project'],
     [{ type: 'custom', 'see /work/project.': 1 }, '/work/project'],
-  ].entries()) {
+  ];
+  for (const [index, [record, root]] of leftovers.entries()) {
     const left = redact(`left-${index}`, [runtime, record]);
     assert.equal(left.result.status, 2, `${index}: ${left.result.stderr}`);
     assert.equal(left.result.stderr, `redact.mjs: the fixture still names ${root}\n`);
@@ -453,7 +453,8 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
   const SKILL_PATH = '/fixture-home/checkout/SoT/.omp/plugin/skills/code-reviewer/SKILL.md';
   const OMP_SKILL_PATH =
     '/fixture-home/scratch/omp-home/.omp-capture/plugins/node_modules/docks-kit-omp/skills/code-reviewer/SKILL.md';
-  for (const [args, problem] of [
+  /** @satisfies {[args: string[], problem: string][]} */
+  const refusals = [
     [['--checkout', '/work/my project', ...HOME_OPTION], portable('--checkout', '/work/my project')],
     [['--checkout', '/work/team:lab', ...HOME_OPTION], portable('--checkout', '/work/team:lab')],
     [['--home', '/work/team:lab'], portable('--home', '/work/team:lab')],
@@ -480,7 +481,8 @@ test('redact.mjs moves a root only at whole path components and stops on a root 
       ['--checkout', '/work/a', '--scratch', '/work/a', '--home', '/work/h'],
       '--checkout and --scratch are the same folder /work/a; name different folders',
     ],
-  ]) {
+  ];
+  for (const [args, problem] of refusals) {
     const refused = spawnSync(
       BUN_RUNTIME,
       [REDACT, path.join(dir, 'none.jsonl'), path.join(dir, 'none.out.jsonl'), ...args],

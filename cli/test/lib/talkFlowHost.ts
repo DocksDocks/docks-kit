@@ -61,8 +61,8 @@ const fakeModules: HostModuleLoader = {
     isUiNode: isFakeNode,
   }),
   width: async () => ({
-    visibleWidth: (text: string) => [...text].length,
-    truncate: (text: string, width: number) => [...text].slice(0, width).join(""),
+    visibleWidth: (text: string) => Array.from(text).length,
+    truncate: (text: string, width: number) => Array.from(text).slice(0, width).join(""),
     wrap: (text: string) => [text],
   }),
 };

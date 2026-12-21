@@ -234,7 +234,7 @@ const printAdvice = Effect.fn("plan.printAdvice")(function* (
 });
 
 const isClosed = (issue: Pick<PlanIssue, "state">): boolean =>
-  String(issue.state).toUpperCase() === "CLOSED";
+  issue.state.toUpperCase() === "CLOSED";
 
 interface WritablePlanRead extends PlanRead {
   readonly issue: WritablePlanIssue;
@@ -282,7 +282,7 @@ const writeMarker = (issue: PlanIssue, status: string): string =>
 function openPlanOf(issue: PlanIssue, login: string | undefined): boolean {
   return (
     contractVersion(issue.body) > 0 &&
-    String(issue.state).toUpperCase() === "OPEN" &&
+    issue.state.toUpperCase() === "OPEN" &&
     hasPlanLabel(issue) &&
     PLAN_STATUSES.has(statusFromIssueOf(issue)) &&
     issue.assignees.length === 1 &&
@@ -318,6 +318,7 @@ const exportPlan = Effect.fn("plan.export")(function* (args: ReadonlyArray<strin
   yield* files.chmod(destinationBytes, 0o600);
   yield* files.chmod(originBytes, 0o600);
   yield* writeOut(Buffer.from(`${destination}\n`, "latin1"));
+  return undefined;
 });
 
 const readOrigin = Effect.fn("plan.readOrigin")(function* (planFile: string, planBytes: Buffer) {
@@ -409,6 +410,7 @@ const createPlan = Effect.fn("plan.new")(function* (args: ReadonlyArray<string>)
   if (pendingParent !== undefined) yield* linkSubIssue(pendingParent, Number(number));
   yield* printLine(`plan created: #${number} ${url}`);
   yield* printAdvice(source, "drafting", [], { mode });
+  return undefined;
 });
 
 function delegationLinesAdvice(authority: Authority, lines: ReadonlyArray<string>): string {
@@ -449,7 +451,7 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
     const shown = yield* readShownPlan(value);
     yield* printErrorLine(metadataOf(shown.plan, shown.grant, shown.authority));
     yield* writeOut(shown.plan.issue.body);
-    return;
+    return undefined;
   }
   const { plan, grant } = yield* readPlanGrant(value, SHOW_CONNECTIONS);
   const { issue, parsed, status } = plan;
@@ -463,6 +465,7 @@ const showPlan = Effect.fn("plan.show")(function* (args: ReadonlyArray<string>) 
   if (status === "finished") extra.push(...closedChildAdvice(issue, parsed));
   extra.push(...budgetAdvice(issue.body, parsed, issue.comments.length), ...grant.state.advice);
   yield* printAdvice(issue.body, status, extra);
+  return undefined;
 });
 
 function unfinishedStepAdvice(issue: PlanIssue, step: Step): string {
@@ -663,6 +666,7 @@ const editPlan = Effect.fn("plan.edit")(function* (args: ReadonlyArray<string>) 
     );
   extra.push(...budgetAdvice(body, incomingPlan, issue.comments.length));
   yield* printAdvice(source, status, extra);
+  return undefined;
 });
 
 const setPlanStatus = Effect.fn("plan.status")(function* (args: ReadonlyArray<string>) {
@@ -699,6 +703,7 @@ const setPlanStatus = Effect.fn("plan.status")(function* (args: ReadonlyArray<st
   });
   yield* printLine(`plan #${issue.number} status: ${status} -> ${target}`);
   yield* printAdvice(issue.body, target);
+  return undefined;
 });
 
 const setStepStatus = Effect.fn("plan.step")(function* (args: ReadonlyArray<string>) {
@@ -745,6 +750,7 @@ const setStepStatus = Effect.fn("plan.step")(function* (args: ReadonlyArray<stri
   yield* writeIssueIfUnchanged(issue, { body });
   yield* printLine(`plan #${issue.number} step ${row.id}: ${current} -> ${target}`);
   yield* printAdvice(source, status, advice);
+  return undefined;
 });
 
 const listPlans = Effect.fn("plan.list")(function* (args: ReadonlyArray<string>) {
@@ -823,6 +829,7 @@ const refuseChangedBeforeClose = Effect.fn("plan.refuseChangedBeforeClose")(func
   if (yield* changedChild(plan.issue))
     return yield* refuse("plan issue changed remotely; re-read and retry");
   yield* refuseChangedIssue(plan.issue, yield* preWriteIssue(plan.issue.number));
+  return undefined;
 });
 
 function openWork(
@@ -883,6 +890,7 @@ const checkAfterOwnClose = Effect.fn("plan.checkAfterOwnClose")(function* (
   if (work) return yield* reopenForOpenWork(after, work, snapshot);
   if (!isClosed(after.issue))
     return yield* refuse("plan issue changed remotely; re-read and retry");
+  return undefined;
 });
 
 function planPassRecorded(issue: CommentSource): boolean {
@@ -968,6 +976,7 @@ const archiveParent = Effect.fn("plan.archiveParent")(function* (number: number)
   yield* printLine(
     `plan #${number} finished (${finished} of ${children.length} children finished)`,
   );
+  return undefined;
 });
 
 const archivePlan = Effect.fn("plan.archive")(function* (args: ReadonlyArray<string>) {
@@ -1042,6 +1051,7 @@ const archivePlan = Effect.fn("plan.archive")(function* (args: ReadonlyArray<str
     stateReason: "COMPLETED",
   });
   yield* printLine(`plan #${number} finished (closed by ${pullRequest.url})`);
+  return undefined;
 });
 
 const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<string>) {
@@ -1060,6 +1070,7 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
   const { nameWithOwner } = yield* currentRepository();
   yield* closeIssue(nameWithOwner, issue.number, "not planned", scrubDashes(reason));
   yield* printLine(`plan #${issue.number} retired`);
+  return undefined;
 });
 
 const bodyBlobId = Effect.fn("plan.bodyBlobId")(function* (body: string) {
@@ -1434,7 +1445,7 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
           attempt(() => refuseStuck(now)).pipe(
             Effect.andThen(
               refuse(
-                `${isClosed(now) ? `the reopen request of plan #${issue.number} failed` : `plan #${issue.number} reopened, but its request failed`} (${error.message}); it reads ${String(now.state).toLowerCase()} with phase labels ${phaseList(now.labels)} and owners ${now.assignees.map((owner) => owner.login).join(", ") || "none"}; no comment was posted; ${reopenRecovery(now, login, expectedPhase, command, comment)}`,
+                `${isClosed(now) ? `the reopen request of plan #${issue.number} failed` : `plan #${issue.number} reopened, but its request failed`} (${error.message}); it reads ${now.state.toLowerCase()} with phase labels ${phaseList(now.labels)} and owners ${now.assignees.map((owner) => owner.login).join(", ") || "none"}; no comment was posted; ${reopenRecovery(now, login, expectedPhase, command, comment)}`,
               ),
             ),
           ),
@@ -1481,6 +1492,7 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
   };
   yield* postReopenComment(reopened, expectedPhase, comment, command);
   yield* printLine(`plan #${issue.number} reopened: ${statusFromIssueOf(current)}`);
+  return undefined;
 });
 
 function reopenRecovery(
@@ -1590,6 +1602,7 @@ const refuseChildPlanReopen = Effect.fn("plan.refuseChildPlanReopen")(function* 
     return yield* refuse(
       `plan #${number} uses child plans; a partial pull request is not allowed (open a child plan with new --parent ${number})`,
     );
+  return undefined;
 });
 
 const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<string>) {
@@ -1606,7 +1619,7 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
     yield* printLine(
       `pull request #${pullRequest.number} does not close plan #${number}; nothing to reopen`,
     );
-    return;
+    return undefined;
   }
 
   const read = () => readWritablePlan(String(number), { closure: true, labelLookup: true });
@@ -1628,7 +1641,7 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
 
   if (!isClosed(observed.issue)) {
     yield* printLine(`plan #${number} is open: ${observed.status}`);
-    return;
+    return undefined;
   }
   const current = yield* settleAndReopen({
     observed,
@@ -1638,6 +1651,7 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
     comment: `Reopened: partial pull request #${pullRequest.number} closed this plan through its linked branch. Work continues.`,
   });
   if (current) yield* printLine(`plan #${number} is open: ${current.status}`);
+  return undefined;
 });
 
 type ExitCode = (args: ReadonlyArray<string>) => Effect.Effect<number, never, PlanServices>;

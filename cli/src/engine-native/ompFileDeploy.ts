@@ -38,6 +38,7 @@ const refuseUnreplaceable = Effect.fnUntraced(function* (target: string) {
       message: `${target} has more than one hard link; sync does not replace it, because its other names would keep the old text. Remove the other links, then run docks-kit sync again`,
     });
   }
+  return undefined;
 });
 
 export const ensureDirectory = Effect.fn("ensureDirectory")(function* (directory: string) {

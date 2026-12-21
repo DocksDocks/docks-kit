@@ -1,3 +1,5 @@
+import * as Iterable from "effect/Iterable";
+
 import {
   extractFrontmatter,
   type FrontmatterMapping,
@@ -72,7 +74,7 @@ export function scoreSkill(content: string, nowMillis: number): number {
   let points = 0;
   const upstream = metadataUpstream(front);
   const description = textField(front, "description");
-  const descriptionLength = [...description].length;
+  const descriptionLength = Iterable.size(description);
   if (upstream !== undefined ? /use when/i.test(description) : /^use when/i.test(description)) {
     points += 2;
   }

@@ -2206,7 +2206,7 @@ describe("group thread (#505)", () => {
 
   it("writes the thread into the details", async () => {
     const long = `ev\u0007e ${"z".repeat(100)}`;
-    const shown = [...oneLine(long)].slice(0, 64).join("");
+    const shown = Array.from(oneLine(long)).slice(0, 64).join("");
     const { fake, delivery } = setup();
     const body = sendBody({
       thread: { id: THREAD, members: [member(1, "alice"), member(2, long), member(3, "carol")] },

@@ -261,10 +261,10 @@ describe("HostProcess host resolution", () => {
     const savedPath = process.env["PATH"];
     const realNative = realpathSync.native;
     // The host cannot give the real path of the current directory.
-    const lookup = vi.spyOn(realpathSync, "native").mockImplementation(((path: string) => {
+    const lookup = vi.spyOn(realpathSync, "native").mockImplementation((path) => {
       if (path === ".") throw Object.assign(new Error("realpath failed"), { code: "EIO" });
       return realNative(path);
-    }) as typeof realpathSync.native);
+    });
     try {
       writeFileSync(tool, "");
       process.env["PATH"] = folder;
@@ -290,10 +290,10 @@ describe("HostProcess host resolution", () => {
     const savedPath = process.env["PATH"];
     const realNative = realpathSync.native;
     // The host cannot give the real path of the current directory.
-    const lookup = vi.spyOn(realpathSync, "native").mockImplementation(((path: string) => {
+    const lookup = vi.spyOn(realpathSync, "native").mockImplementation((path) => {
       if (path === ".") throw Object.assign(new Error("realpath failed"), { code: "EIO" });
       return realNative(path);
-    }) as typeof realpathSync.native);
+    });
     try {
       writeFileSync(join(folder, `${name}.exe`), "");
       process.env["PATH"] = folder;
@@ -464,9 +464,7 @@ describe("HostProcess time limit", () => {
       // The exit and close events of the child are held back, as for a child
       // that the kernel has not reaped yet; the deadline result must not wait for them.
       const held: Array<() => void> = [];
-      vi.mocked(childProcess.spawn).mockImplementationOnce(((
-        ...args: Parameters<typeof childProcess.spawn>
-      ) => {
+      vi.mocked(childProcess.spawn).mockImplementationOnce((...args) => {
         const child = realSpawn(...args);
         const emit = child.emit.bind(child);
         child.emit = ((event: string, ...rest: Array<unknown>) => {
@@ -475,7 +473,7 @@ describe("HostProcess time limit", () => {
           return true;
         }) as typeof child.emit;
         return child;
-      }) as typeof childProcess.spawn);
+      });
       try {
         const result = await Effect.runPromise(
           run(process.execPath, idleArgs, { host: hostOs("linux"), timeoutMs: 200 }),

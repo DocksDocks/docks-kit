@@ -148,7 +148,7 @@ export const tidyCommand = Command.make("tidy", { apply, repo, report }, (config
         scratchRoot: scratchRoot(home),
         ...(repository === undefined ? {} : { repo: repository }),
       };
-      yield* runTidy({ apply: config.apply, report: config.report }, inputs, host);
+      return yield* runTidy({ apply: config.apply, report: config.report }, inputs, host);
     }),
   ).pipe(
     Effect.catch((error) =>

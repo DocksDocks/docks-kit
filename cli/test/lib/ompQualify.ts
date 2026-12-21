@@ -144,6 +144,12 @@ export function smokeModes(run: Run): JsonObject[] {
   return Array.isArray(modes) ? modes.filter((mode) => isObject(mode)) : [];
 }
 
+export function smokeStdout(mode: JsonObject | undefined): string {
+  const stdout = mode?.["stdout"] ?? "";
+  if (typeof stdout !== "string") throw new Error("Smoke mode stdout must be a string");
+  return stdout;
+}
+
 export function expectDriverSignals(run: Run, sent: "SIGTERM" | "SIGTERM and SIGKILL"): void {
   const drivers = smokeModes(run).slice(0, 4);
   expect(drivers.map((mode) => mode["mode"])).toEqual(["load", "hooks", "agents", "plugin-only"]);
@@ -210,7 +216,7 @@ export function recordedFolders(records: string): Array<{ scratch: string; regis
   const fields = existsSync(records) ? readFileSync(records, "utf8").split("\0") : [];
   const calls: Array<{ scratch: string; registry: string }> = [];
   for (let index = 0; index + 1 < fields.length; index += 2)
-    calls.push({ scratch: dirname(fields[index]!), registry: fields[index + 1]! });
+    calls.push({ scratch: dirname(fields[index]), registry: fields[index + 1] });
   return calls;
 }
 

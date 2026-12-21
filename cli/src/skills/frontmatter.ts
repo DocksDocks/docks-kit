@@ -49,8 +49,7 @@ export function parseFrontmatter(text: string): Parsed {
     uniqueKeys: true,
     stringKeys: true,
   });
-  const firstLine = (error: YAMLError): string =>
-    error.message.split("\n", 1)[0]!.replace(/:$/, "");
+  const firstLine = (error: YAMLError): string => error.message.split("\n", 1)[0].replace(/:$/, "");
   const errors = document.errors.filter((error) => error.code !== "DUPLICATE_KEY");
   if (errors.length > 0) return { ok: false, error: errors.map(firstLine).join("; ") };
   const duplicateKeys = document.errors.map(firstLine);

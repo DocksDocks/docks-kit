@@ -11,19 +11,51 @@ function readSot(name: string): string {
   return readFileSync(join(OMP_SOT, name), "utf8");
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isMapping(value: unknown): value is Record<string, unknown> {
+  return isObject(value) && !Array.isArray(value);
+}
+
 function ompConfig(): Record<string, unknown> {
-  const parsed = parse(readSot("config.yml")) as unknown;
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error("SoT/.omp/config.yml must parse to a mapping");
-  }
-  return parsed as Record<string, unknown>;
+  const parsed: unknown = parse(readSot("config.yml"));
+  if (!isMapping(parsed)) throw new Error("SoT/.omp/config.yml must parse to a mapping");
+  return parsed;
+}
+
+function configField<T>(
+  map: Record<string, unknown>,
+  key: string,
+  valid: (value: unknown) => value is T,
+): T {
+  if (Object.hasOwn(map, key) && valid(map[key])) return map[key];
+  throw new Error(`SoT/.omp/config.yml: missing or invalid ${key}`);
+}
+
+function isModelRoles(value: unknown): value is Record<string, string> {
+  return isMapping(value) && Object.values(value).every((selector) => typeof selector === "string");
+}
+
+function isChain(value: unknown): value is ReadonlyArray<string> {
+  return Array.isArray(value) && value.every((selector) => typeof selector === "string");
+}
+
+function isChainMap(value: unknown): value is Record<string, ReadonlyArray<string>> {
+  return isMapping(value) && Object.values(value).every(isChain);
+}
+
+function fallbackChains(config: Record<string, unknown>) {
+  const retry = configField(config, "retry", isMapping);
+  return configField(retry, "fallbackChains", isChainMap);
 }
 
 function hasPath(root: unknown, segments: ReadonlyArray<string>): boolean {
   let node = root;
   for (const segment of segments) {
-    if (typeof node !== "object" || node === null || !Object.hasOwn(node, segment)) return false;
-    node = (node as Record<string, unknown>)[segment];
+    if (!isObject(node) || !Object.hasOwn(node, segment)) return false;
+    node = node[segment];
   }
   return true;
 }
@@ -49,7 +81,7 @@ describe("SoT omp tree", () => {
   // silently keep one role on the retired model.
   it("selects Opus 5.5 for Anthropic roles and retries, never the retired Opus 5 id", () => {
     const config = ompConfig();
-    const roles = config["modelRoles"] as Record<string, string>;
+    const roles = configField(config, "modelRoles", isModelRoles);
     expect(roles).toMatchObject({
       default: "anthropic/claude-opus-5-5:high",
       slow: "anthropic/claude-opus-5-5:xhigh",
@@ -58,10 +90,7 @@ describe("SoT omp tree", () => {
       vision: "anthropic/claude-opus-5-5:medium",
       task: "anthropic/claude-opus-5-5:high",
     });
-    const chains = (config["retry"] as Record<string, unknown>)["fallbackChains"] as Record<
-      string,
-      Array<string>
-    >;
+    const chains = fallbackChains(config);
     expect(chains).toMatchObject({
       smol: ["anthropic/claude-opus-5-5:low"],
       tiny: ["anthropic/claude-opus-5-5:low"],
@@ -84,8 +113,7 @@ describe("SoT omp tree", () => {
   });
 
   it("keeps the main session on its model and the cross-vendor role retries", () => {
-    const retry = ompConfig()["retry"] as Record<string, unknown>;
-    const chains = retry["fallbackChains"] as Record<string, ReadonlyArray<string>>;
+    const chains = fallbackChains(ompConfig());
     expect(chains["default"]).toEqual([]);
     expect(chains["vision"]).toEqual(["openai-codex/gpt-6.2-sol:medium"]);
     expect(chains["astra"]).toEqual(["anthropic/claude-fable-5-2:medium"]);
@@ -97,11 +125,8 @@ describe("SoT omp tree", () => {
   // selector would keep one role or retry on the previous generation.
   it("never selects a previous GPT-6.1 Sol, GPT-6 Astra, GPT-6.2 Astra, or GPT-6.1 Terra id", () => {
     const config = ompConfig();
-    const roles = config["modelRoles"] as Record<string, string>;
-    const chains = (config["retry"] as Record<string, unknown>)["fallbackChains"] as Record<
-      string,
-      Array<string>
-    >;
+    const roles = configField(config, "modelRoles", isModelRoles);
+    const chains = fallbackChains(config);
     expect(
       [...Object.values(roles), ...Object.values(chains).flat()].filter((selector) =>
         /\/(?:gpt-6\.1-sol|gpt-6-astra|gpt-6\.2-astra|gpt-6\.1-terra)(?::|$)/.test(selector),
@@ -111,7 +136,7 @@ describe("SoT omp tree", () => {
 
   it("runs the three reviewer roles on GPT-6.3 Astra medium through hidden roles and keeps Astra off every other subagent", () => {
     const config = ompConfig();
-    const roles = config["modelRoles"] as Record<string, string>;
+    const roles = configField(config, "modelRoles", isModelRoles);
     expect(roles).toMatchObject({
       task: "anthropic/claude-opus-5-5:high",
       smol: "openai-codex/gpt-6-luna:medium",
@@ -130,11 +155,11 @@ describe("SoT omp tree", () => {
     expect(config["modelTags"]).toHaveProperty(["reviewer", "hidden"], true);
     expect(config["modelTags"]).toHaveProperty(["code_reviewer", "hidden"], true);
     expect(config["modelTags"]).toHaveProperty(["plan_reviewer", "hidden"], true);
-    const chains = (config["retry"] as Record<string, unknown>)["fallbackChains"];
+    const chains = fallbackChains(config);
     expect(chains).toHaveProperty("reviewer", ["anthropic/claude-sonnet-5-5:xhigh"]);
     expect(chains).toHaveProperty("code_reviewer", ["anthropic/claude-sonnet-5-5:xhigh"]);
     expect(chains).toHaveProperty("plan_reviewer", ["anthropic/claude-sonnet-5-5:xhigh"]);
-    const task = config["task"] as Record<string, unknown>;
+    const task = configField(config, "task", isMapping);
     expect(task["agentModelOverrides"]).toEqual({
       reviewer: "@reviewer",
       "security-reviewer": "@reviewer",
@@ -176,7 +201,7 @@ describe("SoT omp tree", () => {
     const config = ompConfig();
     expect(config).not.toHaveProperty("advisor");
     expect(config["modelRoles"]).not.toHaveProperty("advisor");
-    const chains = (config["retry"] as Record<string, unknown>)["fallbackChains"];
+    const chains = fallbackChains(config);
     expect(chains).not.toHaveProperty("advisor");
     const shipped = OMP_RETIRED_VALUES.map(({ path }) => path).filter((path) =>
       hasPath(config, path.split(".")),
@@ -210,8 +235,8 @@ describe("SoT omp tree", () => {
     const config = ompConfig();
     expect(hasPath(config, ["providers", "webSearchOrder"])).toBe(false);
     expect(config["modelRoles"]).toHaveProperty("web", "web/firecrawl");
-    const chains = (config["retry"] as Record<string, unknown>)["fallbackChains"];
-    const web = (chains as Record<string, unknown>)["web"] as ReadonlyArray<string>;
+    const chains = fallbackChains(config);
+    const web = chains["web"];
     expect(web).toHaveLength(20);
     expect(new Set(web).size).toBe(20);
     expect(web[0]).toBe("web/exa");

@@ -1,6 +1,5 @@
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { fetchJson, runChild } from "../../../.agents/skills/verify/scripts/deadlines.ts";
@@ -35,7 +34,11 @@ describe("verify script deadlines", () => {
     servers.push(server);
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
-    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("Expected a TCP address");
+    }
+    const url = `http://127.0.0.1:${address.port}/`;
     await expect(fetchJson(url, 200)).rejects.toThrow(`${url} did not answer within 0.2 s`);
   });
 });

@@ -361,19 +361,24 @@ export function formatGrant(authority: Authority, lines: ReadonlyArray<string>):
     line: reason ? `grant: none; ${reason}` : "grant: none",
     advice: [],
   });
+  let state: GrantState;
   switch (authority.kind) {
     case "none":
-      return none(
+      state = none(
         lines.length ? "the Goal delegation line has no trusted authority event" : undefined,
       );
+      break;
     case "revoked":
-      return { line: `grant: ended by revocation comment ${authority.id}`, advice: [] };
+      state = { line: `grant: ended by revocation comment ${authority.id}`, advice: [] };
+      break;
     case "invalid":
-      return none(authority.reason);
+      state = none(authority.reason);
+      break;
     case "parentUnreadable":
-      return none(`parent #${authority.parent} cannot be read`);
+      state = none(`parent #${authority.parent} cannot be read`);
+      break;
     case "ended":
-      return {
+      state = {
         line: `grant: ended by parent #${authority.parent} comment ${authority.id}`,
         advice: lines.length
           ? [
@@ -381,6 +386,7 @@ export function formatGrant(authority: Authority, lines: ReadonlyArray<string>):
             ]
           : [],
       };
+      break;
     case "event": {
       const { event } = authority;
       if (lines.length !== 1)
@@ -397,7 +403,9 @@ export function formatGrant(authority: Authority, lines: ReadonlyArray<string>):
             ? lines[0] === ULTRA_YOLO_DELEGATION_LINE
             : quote !== undefined && delegationQuote(quote) === delegationQuote(event.quote);
       if (!matches) return none(`the Goal delegation line does not match comment ${event.id}`);
-      return { line: `grant: in force (${event.kind}) by comment ${event.id}`, advice: [] };
+      state = { line: `grant: in force (${event.kind}) by comment ${event.id}`, advice: [] };
+      break;
     }
   }
+  return state;
 }

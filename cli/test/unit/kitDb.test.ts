@@ -287,7 +287,10 @@ describe("kit store", () => {
 
   it("refuses a store that another kit migrated to a newer schema between its first read and its lock", async () => {
     const file = kitDbFile(home);
-    const prepare = DatabaseSync.prototype.prepare;
+    const prepare: (this: DatabaseSync, sql: string) => StatementSync = Reflect.get(
+      DatabaseSync.prototype,
+      "prepare",
+    );
     let migratedByOther = false;
     const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
       this: DatabaseSync,

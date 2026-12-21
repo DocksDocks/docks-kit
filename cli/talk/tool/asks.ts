@@ -355,23 +355,20 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
       acknowledged,
       waiter.settled.then((end): FirstEnd => ({ _tag: "Waited", ended: end })),
     ]);
-    switch (first._tag) {
-      case "Waited":
-        if (!sent) unsent.abort();
-        return waited(first.ended, undefined, sent);
-      case "RequestFailed":
-        // A reply that came first wins over the failure of its request.
-        if (!waiter.settle({ _tag: "Aborted" }))
-          return waited(await waiter.settled, undefined, sent);
-        throw first.error;
-      case "Acknowledged": {
-        const { result } = first;
-        if (acceptsDelivery(result.outcome)) return waited(await waiter.settled, result, sent);
-        // A refusal ends the call only while no reply came.
-        if (!waiter.settle({ _tag: "Aborted" })) return waited(await waiter.settled, result, sent);
-        return { _tag: "Refused", result };
-      }
+    if (first._tag === "Waited") {
+      if (!sent) unsent.abort();
+      return waited(first.ended, undefined, sent);
     }
+    if (first._tag === "RequestFailed") {
+      // A reply that came first wins over the failure of its request.
+      if (!waiter.settle({ _tag: "Aborted" })) return waited(await waiter.settled, undefined, sent);
+      throw first.error;
+    }
+    const { result } = first;
+    if (acceptsDelivery(result.outcome)) return waited(await waiter.settled, result, sent);
+    // A refusal ends the call only while no reply came.
+    if (!waiter.settle({ _tag: "Aborted" })) return waited(await waiter.settled, result, sent);
+    return { _tag: "Refused", result };
   };
 
   const complete = (reply: ReplyBody): boolean => {

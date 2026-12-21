@@ -106,6 +106,18 @@ export class TalkRegisterError extends Schema.TaggedError<
   reason: Schema.String,
 }) {}
 
+const invalidId = (
+  field: "session" | "instance",
+  sessionId: unknown,
+  issue: Schema.SchemaError,
+): TalkRegisterError => {
+  const id = typeof sessionId === "string" ? sessionId : String(sessionId);
+  return new TalkRegisterError({
+    sessionId: id,
+    reason: `the ${field} id is not valid: ${issue.message}`,
+  });
+};
+
 /** A registration could not be updated: it is not live, or its entry could not be published. */
 export class TalkUpdateError extends Schema.TaggedError<
   TalkUpdateError,
@@ -418,7 +430,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     if (!isLive(served)) return yield* connection.finish;
     const link: ServedConnection = { connection, held: new HeldRequests() };
     served.connections.add(link);
-    yield* Effect.gen(function* () {
+    return yield* Effect.gen(function* () {
       for (;;) {
         const request = yield* Effect.flatMap(connection.read, decodeRequest);
         // A withdrawal ended the set: it admits no more requests.
@@ -465,7 +477,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     if (Result.isFailure(end) || Option.isNone(end.success)) return yield* connection.close;
     const outcome = end.success.value;
     if (outcome._tag === "Ended") return yield* connection.finish;
-    yield* serveRequests(connection, outcome.served);
+    return yield* serveRequests(connection, outcome.served);
   });
 
   const onConnection = (socket: Socket): void => {
@@ -509,25 +521,13 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
 
   const register = Effect.fn("TalkListener.register")(function* (input: RegistrationInput) {
     const sessionId = yield* decodeSessionId(input.sessionId).pipe(
-      Effect.mapError(
-        (issue) =>
-          new TalkRegisterError({
-            sessionId: String(input.sessionId),
-            reason: `the session id is not valid: ${issue.message}`,
-          }),
-      ),
+      Effect.mapError((issue) => invalidId("session", input.sessionId, issue)),
     );
     const chosen =
       input.instanceId === undefined
         ? undefined
         : yield* decodeInstanceId(input.instanceId).pipe(
-            Effect.mapError(
-              (issue) =>
-                new TalkRegisterError({
-                  sessionId,
-                  reason: `the instance id is not valid: ${issue.message}`,
-                }),
-            ),
+            Effect.mapError((issue) => invalidId("instance", sessionId, issue)),
           );
     return yield* locked(
       Effect.gen(function* () {
@@ -585,7 +585,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
         }
         // The publication commits the new name and folder only when it succeeds, so a failed
         // one leaves the old ones, and the repair pass publishes those again.
-        yield* publishServed(served, bound.endpoint, input);
+        return yield* publishServed(served, bound.endpoint, input);
       }),
     ).pipe(
       Effect.mapError((error) =>

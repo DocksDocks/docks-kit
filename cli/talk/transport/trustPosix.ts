@@ -212,7 +212,7 @@ export function evaluateRegistryFolder(
       if (chain.length > 1) chain.pop();
       continue;
     }
-    const parent = chain[chain.length - 1]!;
+    const parent = chain[chain.length - 1];
     const path = childPath(parent.path, name);
     const final = queue.length === 0;
     const entry = view.lstat(path);
@@ -255,7 +255,7 @@ const ACL_ENTRY_LINE = /^\s*\d+: /;
  */
 export function aclListingFault(listing: string): string | undefined {
   const lines = listing.split(/\r?\n/).filter((line) => line !== "");
-  if (lines[0]?.startsWith("d") !== true) return "ls -led printed no folder line";
+  if (!lines[0]?.startsWith("d")) return "ls -led printed no folder line";
   const entry = lines.find((line) => ACL_ENTRY_LINE.test(line));
   return entry === undefined ? undefined : `the folder has an ACL entry: ${entry.trim()}`;
 }
@@ -394,6 +394,7 @@ export class TalkPosixSystem extends Context.Service<
             reason: `chmod -N failed: ${result.stderr.trim()}`,
           });
         }
+        return undefined;
       });
       const aclListing = Effect.fn("TalkPosixSystem.aclListing")(function* (path: string) {
         const result = yield* runTool(DARWIN_LS, ["-led", path]).pipe(

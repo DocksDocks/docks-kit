@@ -47,7 +47,8 @@ function git(root: string, args: ReadonlyArray<string>, options: GitOptions = {}
 
 function gitOutput(root: string, args: ReadonlyArray<string>, options?: GitOptions): Buffer {
   const result = git(root, args, options);
-  if (!result.ok) throw new Error(`git ${args.join(" ")} failed in ${root}: ${result.stderr}`);
+  if (!result.ok)
+    throw new Error(`git ${args.join(" ")} failed in ${root}: ${result.stderr.toString("utf8")}`);
   return result.stdout;
 }
 

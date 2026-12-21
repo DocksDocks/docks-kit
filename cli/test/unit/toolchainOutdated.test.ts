@@ -2,11 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Exit, Fiber, Option } from "effect";
+import { Effect, Exit, Fiber, Option, Predicate } from "effect";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
 import type { Ctx } from "../../src/engine-native";
@@ -34,11 +34,16 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 function makeCtx(stdout: Array<string>): Ctx {
   return {
+    repoDir: REPO_DIR,
     home,
+    dryRun: false,
+    verbose: false,
     services: makeEngineServices({
       sinks: { stderr: () => {}, stdout: (chunk) => stdout.push(chunk) },
     }),
-  } as Ctx;
+    nextStepTriggers: { ompRestart: false },
+    failures: [],
+  };
 }
 
 const lookup = (tool: string, inputs: UpstreamInputs) =>
@@ -51,20 +56,23 @@ const runReport = (
 
 /** The manifest tools that `toolchain outdated` looks up: a verified pin and an upstream. */
 function upstreamTools(): Array<{ readonly tool: string; readonly verified: string }> {
-  const manifest = JSON.parse(readFileSync(join(REPO_DIR, "SoT", "toolchain.json"), "utf8")) as {
-    readonly tools: Record<
-      string,
-      { readonly verified?: string | null; readonly upstream?: unknown }
-    >;
-  };
-  return Object.entries(manifest.tools).flatMap(([tool, entry]) =>
-    typeof entry.verified === "string" &&
-    entry.verified !== "" &&
-    typeof entry.upstream === "object" &&
-    entry.upstream !== null
-      ? [{ tool, verified: entry.verified }]
-      : [],
+  const manifest: unknown = JSON.parse(
+    readFileSync(join(REPO_DIR, "SoT", "toolchain.json"), "utf8"),
   );
+  if (!Predicate.hasProperty(manifest, "tools") || manifest.tools === null) {
+    throw new TypeError("toolchain manifest has no tools");
+  }
+  if (!Predicate.isObjectOrArray(manifest.tools)) return [];
+  return Object.entries(manifest.tools).flatMap(([tool, entry]) => {
+    if (entry === null) throw new TypeError(`toolchain entry ${tool} is null`);
+    return Predicate.isObject(entry) &&
+      typeof entry.verified === "string" &&
+      entry.verified !== "" &&
+      typeof entry.upstream === "object" &&
+      entry.upstream !== null
+      ? [{ tool, verified: entry.verified }]
+      : [];
+  });
 }
 
 /** A source of lookup deadlines that replaces `AbortSignal.timeout` inside one report. */
@@ -140,9 +148,7 @@ describe("toolchain outdated", () => {
   });
 
   it("reports a failed lookup in the row, reads only GitHub, and still exits 0", async () => {
-    const fetchImpl = vi.fn(async (_url: string | URL | Request) =>
-      jsonResponse({ message: "rate limited" }, 403),
-    );
+    const fetchImpl = vi.fn(async (_url: string) => jsonResponse({ message: "rate limited" }, 403));
     const stdout: Array<string> = [];
 
     const code = await runReport(makeCtx(stdout), { refresh: false, fetchImpl });
@@ -158,7 +164,7 @@ describe("toolchain outdated", () => {
       /^omp\s+check\s+\S+\s+-\s+lookup failed: HTTP 403 github can1357\/oh-my-pi$/m,
     );
     expect(output).toContain("Report only: update a verified pin after testing that release");
-    const urls = fetchImpl.mock.calls.map(([url]) => String(url));
+    const urls = fetchImpl.mock.calls.map(([url]) => url);
     expect(urls.length).toBeGreaterThan(0);
     expect(urls.filter((url) => !url.startsWith("https://api.github.com/repos/"))).toEqual([]);
   });
@@ -168,9 +174,8 @@ describe("toolchain outdated", () => {
     // each pin move.
     const bunPin = verifiedVersion("bun");
     const [major, minor, patch] = bunPin.split(".").map(Number);
-    const bunNewer = `${major}.${minor}.${Number(patch) + 1}`;
-    const fetchImpl = async (url: string | URL | Request): Promise<Response> => {
-      const address = String(url);
+    const bunNewer = `${major}.${minor}.${patch + 1}`;
+    const fetchImpl: FetchLike = async (address) => {
       if (address.includes("/repos/oven-sh/bun/"))
         return jsonResponse({ tag_name: `bun-v${bunNewer}` });
       if (address.includes("/repos/can1357/oh-my-pi/"))
@@ -198,9 +203,9 @@ describe("toolchain outdated", () => {
     async (version) => {
       for (const refresh of [true, false]) {
         const stdout: Array<string> = [];
-        const fetchImpl = async (url: string | URL | Request) => {
+        const fetchImpl: FetchLike = async (url) => {
           if (!refresh) throw new Error("expected a cache hit");
-          const tag = String(url).includes("/repos/oven-sh/bun/")
+          const tag = url.includes("/repos/oven-sh/bun/")
             ? `bun-v${version}`
             : `v${verifiedVersion("omp")}`;
           return jsonResponse({ tag_name: tag });
@@ -285,11 +290,7 @@ describe("toolchain outdated", () => {
     const omp = Promise.withResolvers<ReturnType<typeof Promise.withResolvers<string>>>();
     let bunBodyStarted = false;
     let ended = false;
-    const fetchImpl = async (
-      url: string | URL | Request,
-      init?: RequestInit,
-    ): Promise<Response> => {
-      const address = String(url);
+    const fetchImpl: FetchLike = async (address, init) => {
       started.push(address);
       const body = Promise.withResolvers<string>();
       body.promise.catch(() => {});
@@ -298,13 +299,12 @@ describe("toolchain outdated", () => {
       init?.signal?.addEventListener("abort", () => body.reject(init.signal?.reason));
       if (ended) body.reject(new Error("case ended"));
       // The headers arrive at once; the body read waits for the case or the deadline.
-      return {
-        status: 200,
-        text: () => {
-          if (address === bunUrl) bunBodyStarted = true;
-          return body.promise;
-        },
-      } as Response;
+      const response = new Response(null, { status: 200 });
+      response.text = () => {
+        if (address === bunUrl) bunBodyStarted = true;
+        return body.promise;
+      };
+      return response;
     };
     const stdout: Array<string> = [];
     // The case owns the report: the teardown cancels it and awaits its exit.
@@ -320,7 +320,7 @@ describe("toolchain outdated", () => {
       await vi.waitFor(() => expect([...started].sort()).toEqual([bunUrl, ompUrl].sort()));
       await vi.waitFor(() => expect(bunBodyStarted).toBe(true));
       expect(deadlines).toHaveLength(2);
-      deadlines[started.indexOf(bunUrl)]!.abort(
+      deadlines[started.indexOf(bunUrl)].abort(
         new DOMException("The operation timed out.", "TimeoutError"),
       );
       (await omp.promise).resolve(JSON.stringify({ tag_name: `v${verifiedVersion("omp")}` }));
@@ -398,7 +398,10 @@ describe("toolchain outdated", () => {
       const exitB = await exitOf(b);
       expect(Option.isSome(exitB) && Exit.isSuccess(exitB.value)).toBe(true);
       expect(fakes.b, "report B got the native deadline").toHaveLength(lookups);
-      expect(vi.isMockFunction(AbortSignal.timeout), "the spy outlived both reports").toBe(false);
+      expect(
+        vi.isMockFunction(Reflect.get(AbortSignal, "timeout")),
+        "the spy outlived both reports",
+      ).toBe(false);
     } finally {
       gateA.resolve();
       gateB.resolve();
@@ -422,7 +425,11 @@ describe("toolchain outdated", () => {
         try {
           listener.listen(0, "127.0.0.1");
           await once(listener, "listening");
-          const proxy = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
+          const address = listener.address();
+          if (address === null || typeof address === "string") {
+            throw new Error("the proxy is not listening on a TCP port");
+          }
+          const proxy = `http://127.0.0.1:${address.port}`;
           const tools = upstreamTools();
           expect(tools.length).toBeGreaterThan(0);
           for (const { tool } of tools) {
@@ -468,7 +475,8 @@ describe("toolchain outdated", () => {
           }, CHILD_DEADLINE_MS);
           let code: number | null;
           try {
-            [code] = (await once(child, "close")) as [number | null];
+            await once(child, "close");
+            code = child.exitCode;
           } finally {
             clearTimeout(deadline);
           }

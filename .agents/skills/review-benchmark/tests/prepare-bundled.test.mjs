@@ -200,11 +200,15 @@ test('agents --bundled needs its own --project and does not replace the setup of
   for (const [kind, write] of Object.entries(setups)) {
     const project = path.join(root, `project-${kind}`);
     write(project);
-    const files = fs.readdirSync(project, { recursive: true }).sort();
+    const files = fs.readdirSync(project, { recursive: true, encoding: 'utf8' }).sort();
     assert.throws(() => agentsOnBun({ ...options, project }, root), {
       message: `agents --bundled would replace the setup of another agents run in ${project}: ${found[kind](project)}; give agents --bundled a --project of its own, or remove that setup with prepare.mjs clean --project '${project}'`,
     });
-    assert.deepEqual(fs.readdirSync(project, { recursive: true }).sort(), files, `${kind}: the refused run changed a file`);
+    assert.deepEqual(
+      fs.readdirSync(project, { recursive: true, encoding: 'utf8' }).sort(),
+      files,
+      `${kind}: the refused run changed a file`,
+    );
   }
 });
 
@@ -504,7 +508,7 @@ test('case refuses a bundled case whose seed edits a file that the snapshot and 
 // file; null when `dir` does not exist.
 function treeOf(dir) {
   if (!fs.existsSync(dir)) return null;
-  const entries = fs.readdirSync(dir, { recursive: true }).sort();
+  const entries = fs.readdirSync(dir, { recursive: true, encoding: 'utf8' }).sort();
   return Object.fromEntries(
     entries.map((name) => {
       const file = path.join(dir, name);
@@ -521,10 +525,9 @@ const isEmptyOut = (out) => !fs.existsSync(out) || fs.readdirSync(out).length ==
 // Case A, a bundled case, and case B, a dev case for the ordinary arms.
 const CASE_A = 'bundled-sec-01';
 const CASE_B = 'code-9';
-// The run of case A, relative to the workspace.
 const STALE_RUN = path.join(CASE_A, 'R1-low', 'run-1');
-// The meta.json fields of the run of case A that score.mjs refuses: another release, either side of the vendored
-// one, no record, and a record that is not a string.
+// Invalid release stamps for case A.
+/** @type {[string, { bundledOmp?: string | number }][]} */
 const STALE_STAMPS = [
   ['an older release', { bundledOmp: OLDER_OMP }],
   ['a newer release', { bundledOmp: NEWER_OMP }],
@@ -532,10 +535,8 @@ const STALE_STAMPS = [
   ['a non-string bundledOmp', { bundledOmp: 42 }],
 ];
 
-// The fixture of bundledRepo with a workspace `ws` whose case A holds the R1 run STALE_RUN, which `case` prepared with
-// the bundled project `project` from the case file `caseA`, and `plain`, the project of an ordinary `agents` run with
-// the configuration low. `caseB` is the case file of case B, `cli(...args)` runs the copied prepare.mjs on Bun, and
-// `stamp(fields)` writes the meta.json of the run of case A with its configuration and `fields`.
+// Prepare R1 for case A in the bundled project. Case B uses the ordinary project with the low configuration.
+// `stamp` changes the metadata of R1 without changing its configuration.
 function bundledWorkspace() {
   const { root, project, script, writeCase, runCase, seed, fix } = bundledRepo();
   const ws = path.join(root, 'ws');
@@ -698,6 +699,7 @@ function linkAway(dir, target) {
 test('the preparation scan finds a bundled run of a code case by its stamp, its block, or its arm alone', () => {
   const fixture = bundledWorkspace();
   const { config } = fixture;
+  /** @satisfies {[string, string, Record<string, unknown>][]} */
   const scenarios = [
     ['a stale stamp only', 'C1-low', { 'meta.json': { config, bundledOmp: OLDER_OMP } }],
     ['an unrecorded block only', 'C1-low', { 'blocks/reviewer.md': 'reply\n' }],
@@ -765,6 +767,7 @@ test('the preparation scan reports malformed data of a run folder on one line wi
   const fixture = bundledWorkspace();
   const caseData = readJson(path.join(fixture.ws, CASE_A, 'case.json'));
   const folder = `forged${FORGED}`;
+  /** @type {[string, string, (copy: string, run: string) => void][]} */
   const scenarios = [
     [
       'a truncated meta.json of a bundled run under a forged path',
@@ -894,6 +897,7 @@ test('preparation rejects a FIFO without waiting for a writer', () => {
 test('the preparation scan does not skip a stale run behind a linked case, arm, or run folder', () => {
   const fixture = bundledWorkspace();
   const { root } = fixture;
+  /** @type {[string, (run: string) => string][]} */
   const scenarios = [
     ['case', (run) => path.dirname(path.dirname(run))],
     ['arm', (run) => path.dirname(run)],
@@ -988,10 +992,12 @@ test('case refuses a bundled arm of a project whose bundled agents another or no
   const forged = `${OLDER_OMP}\u001b[2K\nforged`;
   const escaped = refuses('control', { ompVersion: forged });
   assert.ok(escaped.includes(JSON.stringify(forged)), escaped);
-  for (const [name, bundled] of [
+  /** @type {[string, { ompVersion?: number }][]} */
+  const malformedVersions = [
     ['number', { ompVersion: 42 }],
     ['missing', {}],
-  ]) {
+  ];
+  for (const [name, bundled] of malformedVersions) {
     const error = refuses(name, bundled);
     assert.ok(error.includes('missing or non-string ompVersion'), `${name}: ${error}`);
   }

@@ -1,26 +1,18 @@
 import { EventEmitter } from "node:events";
 import type * as NetModule from "node:net";
 
-import { Effect, Exit, Layer, Option, Result, Scheduler, type Schema } from "effect";
+import { Effect, Exit, Layer, Option, Result, Scheduler, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeClient } from "../../../talk/transport/client";
 import { encodeFrame } from "../../../talk/transport/frame";
-import {
-  Nonce,
-  type RequestFrame,
-  computeHmac,
-  decodeHello,
-} from "../../../talk/transport/handshake";
+import { Nonce, computeHmac, decodeHello } from "../../../talk/transport/handshake";
 import { type RegistryEntry, TalkRegistry, entryFileName } from "../../../talk/transport/registry";
 import { TalkRequestFailed } from "../../../talk/transport/request";
 import { TalkFileError } from "../../../talk/transport/trustPosix";
 
-type ClientFrame =
-  | { readonly type: "hello" }
-  | { readonly type: "proof"; readonly hmac: string }
-  | RequestFrame;
+const isFrameObject = Schema.is(Schema.JsonObject);
 
 const net = vi.hoisted(() => ({
   open: undefined as undefined | ((path: string) => unknown),
@@ -176,7 +168,7 @@ class Connection {
   proofReceived = false;
   clientProofValid = false;
   end: "ready" | "ended" | undefined = undefined;
-  requestIds: Array<number> = [];
+  requestIds: Array<Schema.Json | undefined> = [];
   responded = false;
 
   constructor(
@@ -213,9 +205,10 @@ class Connection {
     this.clientNonce = nonce;
   }
 
-  private receive(value: unknown): void {
-    const frame = value as ClientFrame;
-    if (frame.type === "hello") this.hello(value);
+  private receive(frame: unknown): void {
+    if (frame === null) throw new TypeError("Cannot read properties of null (reading 'type')");
+    if (!isFrameObject(frame)) return;
+    if (frame.type === "hello") this.hello(frame);
     else if (frame.type === "proof") {
       this.proofReceived = true;
       const expected =
@@ -459,10 +452,10 @@ class StepDispatcher implements Scheduler.SchedulerDispatcher {
     while (this.tasks.length > 0) {
       let next = 0;
       for (let index = 1; index < this.tasks.length; index += 1) {
-        if (this.tasks[index]!.priority < this.tasks[next]!.priority) next = index;
+        if (this.tasks[index].priority < this.tasks[next].priority) next = index;
       }
       const [entry] = this.tasks.splice(next, 1);
-      entry!.task();
+      entry.task();
     }
   }
 
@@ -516,11 +509,11 @@ let activeWorld: World | undefined;
 let probesOutsideWorld: Array<string> = [];
 
 const stepEvents = (events: ReadonlyArray<Event>, choice: number): ReadonlyArray<Event> => {
-  if (choice < events.length) return [events[choice]!];
+  if (choice < events.length) return [events[choice]];
   const pair = choice - events.length;
   const first = Math.floor(pair / (events.length - 1));
   const rest = pair % (events.length - 1);
-  return [events[first]!, events[rest >= first ? rest + 1 : rest]!];
+  return [events[first], events[rest >= first ? rest + 1 : rest]];
 };
 
 const runOnce = async (scenario: Scenario, prefix: ReadonlyArray<number>): Promise<Run> => {
@@ -559,7 +552,7 @@ const runOnce = async (scenario: Scenario, prefix: ReadonlyArray<number>): Promi
     world.checkRequiredCalls();
     const events = world.events();
     if (events.length === 0) break;
-    const choice = step < prefix.length ? prefix[step]! : 0;
+    const choice = step < prefix.length ? prefix[step] : 0;
     choices.push(choice);
     counts.push(paired ? events.length : events.length * events.length);
     paired ||= choice >= events.length;
@@ -581,9 +574,9 @@ const explore = async (scenario: Scenario): Promise<void> => {
       `${JSON.stringify(scenario)} in the order ${JSON.stringify(run.choices)}`,
     ).toEqual([]);
     let at = run.counts.length - 1;
-    while (at >= 0 && run.choices[at]! + 1 >= run.counts[at]!) at -= 1;
+    while (at >= 0 && run.choices[at] + 1 >= run.counts[at]) at -= 1;
     if (at < 0) return;
-    prefix = [...run.choices.slice(0, at), run.choices[at]! + 1];
+    prefix = [...run.choices.slice(0, at), run.choices[at] + 1];
   }
 };
 

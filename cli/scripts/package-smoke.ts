@@ -59,19 +59,17 @@ const UNRELATED_FOLDER_COMMANDS: ReadonlyArray<ReadonlyArray<string>> = [
   ["sync", "--dry-run"],
 ];
 const CONSUMER_NODE_MODULES = [".bin", "docks-kit"];
-const TRUTHY_FLAG_VALUES: Record<string, true> = { "1": true, true: true, yes: true };
-const KEEP_WORK_DIR =
-  TRUTHY_FLAG_VALUES[(process.env.DOCKS_KIT_KEEP_SMOKE_DIR ?? "").toLowerCase()] === true;
+const TRUTHY_FLAG_VALUES = { "1": true, true: true, yes: true };
+const KEEP_WORK_DIR = Object.hasOwn(
+  TRUTHY_FLAG_VALUES,
+  (process.env.DOCKS_KIT_KEEP_SMOKE_DIR ?? "").toLowerCase(),
+);
 
 // An ambient BUN_OPTIONS or NODE_OPTIONS diverts the
 // installed CLI, so a local override would look like a broken package.
 const CHILD_ENV: NodeJS.ProcessEnv = { ...process.env };
 delete CHILD_ENV.BUN_OPTIONS;
 delete CHILD_ENV.NODE_OPTIONS;
-
-interface Manifest {
-  readonly version: string;
-}
 
 function fail(message: string): never {
   throw new Error(message);
@@ -88,11 +86,11 @@ function requireSuccess(label: string, result: SpawnSyncReturns<string>): void {
   }
 }
 
-function readManifest(path: string, label: string): Manifest {
+function readManifest(path: string, label: string): unknown {
   if (!existsSync(path)) {
     fail(`${label} is missing at ${path}`);
   }
-  return JSON.parse(readFileSync(path, "utf8")) as Manifest;
+  return JSON.parse(readFileSync(path, "utf8"));
 }
 
 function displayPath(consumerDir: string, path: string): string {
@@ -249,7 +247,7 @@ function assertBinTarget(consumerDir: string): string {
 
 // An unrelated folder proves that the bundle finds its package root from its
 // own location, not from the working directory.
-function assertUnrelatedFolderRuns(workDir: string, binaryPath: string, expected: string): void {
+function assertUnrelatedFolderRuns(workDir: string, binaryPath: string, expected: unknown): void {
   const unrelatedDir = join(workDir, "unrelated");
   mkdirSync(unrelatedDir, { recursive: true });
   for (const args of UNRELATED_FOLDER_COMMANDS) {
@@ -263,7 +261,7 @@ function assertUnrelatedFolderRuns(workDir: string, binaryPath: string, expected
     if (args[0] === "--version" && run.stdout.trim() !== expected) {
       fail(
         `assertion "installed binary reports the packaged version" failed: observed ` +
-          `${JSON.stringify(run.stdout.trim())}, expected ${expected}. Repair: rebuild the tarball from a clean tree ` +
+          `${JSON.stringify(run.stdout.trim())}, expected ${String(expected)}. Repair: rebuild the tarball from a clean tree ` +
           `so the packed bundle matches the root package.json version.`,
       );
     }
@@ -586,15 +584,16 @@ function assertStartTime(consumerDir: string, binaryPath: string): void {
   }
 }
 
-function smoke(workDir: string, manifest: Manifest): void {
-  const { path: tarball, mapPath } = resolveTarball(workDir, manifest.version);
+function smoke(workDir: string, manifest: unknown): void {
+  const version: unknown = Object.getOwnPropertyDescriptor(manifest, "version")?.value;
+  const { path: tarball, mapPath } = resolveTarball(workDir, String(version));
   const consumerDir = installConsumer(workDir, tarball);
   console.log(`[package-smoke] consumer install: ${consumerDir}`);
 
   assertTarballContents(tarballMembers(tarball));
   assertNoDependency(consumerDir, tarball);
   const binaryPath = assertBinTarget(consumerDir);
-  assertUnrelatedFolderRuns(workDir, binaryPath, manifest.version);
+  assertUnrelatedFolderRuns(workDir, binaryPath, version);
   assertTestGuardRuns(workDir, binaryPath);
   assertMapMatchesBundle(mapPath, readFileSync(realpathSync(binaryPath), "utf8"));
   assertTierToggles(workDir, binaryPath);

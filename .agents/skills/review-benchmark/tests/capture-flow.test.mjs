@@ -69,10 +69,10 @@ function seams({ holdRedactions = false, heldRead, onValidate = () => {} } = {})
 test('a stop during a redaction closes its control pipe and publishes nothing', async () => {
   const stop = createStop();
   const { calls, seam, redactions } = seams({ holdRedactions: true });
-  const result = finishCapture({ names: NAMES, stop, ...seam });
   let settled = false;
-  result.then(() => {
+  const result = finishCapture({ names: NAMES, stop, ...seam }).then((status) => {
     settled = true;
+    return status;
   });
   assert.deepEqual(calls.redact, [NAMES[0]]);
   stop.raise('SIGTERM');

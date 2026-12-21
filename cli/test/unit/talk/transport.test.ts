@@ -28,6 +28,7 @@ import {
   Option,
   Predicate,
   Scheduler,
+  Schema,
   type Scope,
 } from "effect";
 import { TestClock } from "effect/testing";
@@ -39,7 +40,7 @@ import {
   MAX_BUFFERED_BYTES,
   makeConnection,
 } from "../../../talk/transport/connection";
-import type { Endpoint } from "../../../talk/transport/endpoint";
+import { Endpoint } from "../../../talk/transport/endpoint";
 import { Nonce, PROTOCOL_VERSION, computeHmac } from "../../../talk/transport/handshake";
 import {
   HeldRequests,
@@ -329,6 +330,12 @@ function writePosixEntry(folder: string, entry: RegistryEntry): string {
   return path;
 }
 
+function readPosixEntry(folder: string, fileName: string) {
+  const entry: unknown = JSON.parse(readFileSync(join(folder, fileName), "utf8"));
+  if (!Predicate.isObject(entry)) throw new Error("expected a registry entry");
+  return entry;
+}
+
 /** Counts the reads of the socket names in the registry folder. */
 interface SocketReads {
   count: number;
@@ -520,7 +527,8 @@ describe("bounded connection input", () => {
       expect(connection.bufferedBytes()).toBeLessThan(2 * MAX_BUFFERED_BYTES);
       const indexes: Array<unknown> = [];
       for (let index = 0; index < count; index += 1) {
-        const value = (await Effect.runPromise(connection.read)) as { readonly index: number };
+        const value = await Effect.runPromise(connection.read);
+        if (!Predicate.hasProperty(value, "index")) throw new Error("expected an indexed frame");
         indexes.push(value.index);
       }
       expect(indexes).toEqual(Array.from({ length: count }, (_, index) => index));
@@ -856,7 +864,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
           Effect.gen(function* () {
             const registration = yield* register(listener, "kept");
             const path = join(folder, registration.fileName);
-            const first = published[0]!;
+            const first = published[0];
             failPublish = true;
             unlinkSync(path);
             yield* TestClock.adjust(REPAIR_MS);
@@ -1238,9 +1246,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
           Effect.gen(function* () {
             const registration = yield* register(listener, "token");
             const own = yield* registry.processStart(process.pid);
-            const entry = JSON.parse(
-              readFileSync(join(folder, registration.fileName), "utf8"),
-            ) as RegistryEntry;
+            const entry = readPosixEntry(folder, registration.fileName);
             expect(own).toBeDefined();
             expect(entry.processStart).toBe(own);
           }),
@@ -1995,8 +2001,8 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
       for (let index = 0; index < 5; index += 1)
         sockets.push(await fake({ mode: "silent", gauge }));
       const other = { instanceId: hex(8), sessionId: "route-2" };
-      writePosixEntry(folder, entryAt(sockets[0]!.path));
-      writePosixEntry(folder, entryAt(sockets[1]!.path, other));
+      writePosixEntry(folder, entryAt(sockets[0].path));
+      writePosixEntry(folder, entryAt(sockets[1].path, other));
       await withClient(
         folder,
         (client) =>
@@ -2043,7 +2049,7 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
             const results = yield* client.probeAll(pairs);
             const counted = reads.count;
             // The listener of the target rebinds: its old socket and its entry go away.
-            const old = listeners[0]!;
+            const old = listeners[0];
             old.fake.server.close();
             rmSync(old.path, { force: true });
             rmSync(join(folder, entryFileName(target.instanceId, target.sessionId)));
@@ -2118,50 +2124,65 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
 
 // --- Spawned peers ---------------------------------------------------------------
 
-interface Reply {
-  readonly id: number;
-  readonly ok: boolean;
-  readonly value?: unknown;
-  readonly tag?: string;
-  readonly outcome?: string;
-  readonly reason?: string;
-}
+const Reply = Schema.Struct({
+  id: Schema.Number,
+  ok: Schema.Boolean,
+  value: Schema.optionalKey(Schema.Unknown),
+  tag: Schema.optionalKey(Schema.String),
+  outcome: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.String),
+});
+type Reply = typeof Reply.Type;
+const isReply = Schema.is(Reply);
 
-interface Ready {
-  readonly pid: number;
-  readonly folder: string;
-}
+const Ready = Schema.Struct({
+  ready: Schema.Literal(true),
+  pid: Schema.Number,
+  folder: Schema.String,
+});
+type Ready = typeof Ready.Type;
+const isReady = Schema.is(Ready);
 
-interface Registration {
-  readonly instanceId: string;
-  readonly sessionId: string;
-  readonly fileName: string;
-}
+const Registration = Schema.Struct({
+  instanceId: Schema.String,
+  sessionId: Schema.String,
+  fileName: Schema.String,
+});
+type Registration = typeof Registration.Type;
+const isRegistration = Schema.is(Registration);
 
-interface Status {
-  readonly folder: string;
-  readonly endpoint: Endpoint | undefined;
-  readonly closedListeners: number;
-  readonly unauthenticated: number;
-  readonly heldRequests: number;
-  readonly registrations: ReadonlyArray<{
-    readonly instanceId: string;
-    readonly sessionId: string;
-    readonly live: boolean;
-    readonly stale: boolean;
-  }>;
-}
+const Status = Schema.Struct({
+  folder: Schema.String,
+  endpoint: Schema.optionalKey(Endpoint),
+  closedListeners: Schema.Number,
+  unauthenticated: Schema.Number,
+  heldRequests: Schema.Number,
+  registrations: Schema.Array(
+    Schema.Struct({
+      instanceId: Schema.String,
+      sessionId: Schema.String,
+      live: Schema.Boolean,
+      stale: Schema.Boolean,
+    }),
+  ),
+});
+type Status = typeof Status.Type;
+const isStatus = Schema.is(Status);
 
-interface Listing {
-  readonly peers: ReadonlyArray<{
-    readonly instanceId: string;
-    readonly sessionId: string;
-    readonly name: string;
-    readonly cwd: string;
-  }>;
-  readonly rejected: ReadonlyArray<{ readonly fileName: string; readonly reason: string }>;
-  readonly pruned: ReadonlyArray<string>;
-}
+const Listing = Schema.Struct({
+  peers: Schema.Array(
+    Schema.Struct({
+      instanceId: Schema.String,
+      sessionId: Schema.String,
+      name: Schema.String,
+      cwd: Schema.String,
+    }),
+  ),
+  rejected: Schema.Array(Schema.Struct({ fileName: Schema.String, reason: Schema.String })),
+  pruned: Schema.Array(Schema.String),
+});
+type Listing = typeof Listing.Type;
+const isListing = Schema.is(Listing);
 
 const targetOf = (registration: Registration) => ({
   instanceId: registration.instanceId,
@@ -2207,12 +2228,17 @@ class Peer {
         this.stderr.push(`${line}\n`);
         return;
       }
-      const message = JSON.parse(line) as Reply & { readonly ready?: boolean };
-      if (message.ready === true) {
-        ready.resolve(message as unknown as Ready);
+      const message: unknown = JSON.parse(line);
+      if (Predicate.hasProperty(message, "ready") && message.ready === true) {
+        if (isReady(message)) ready.resolve(message);
+        else ready.reject(new Error("invalid peer ready message"));
         return;
       }
-      this.waiting.get(message.id)?.resolve(message);
+      if (!Predicate.hasProperty(message, "id") || !Predicate.isNumber(message.id)) return;
+      const pending = this.waiting.get(message.id);
+      if (pending === undefined) return;
+      if (isReply(message)) pending.resolve(message);
+      else pending.reject(new Error(`invalid peer reply to ${pending.op}`));
       this.waiting.delete(message.id);
     });
   }
@@ -2232,12 +2258,23 @@ class Peer {
     return reply.promise;
   }
 
-  async call<A>(op: string, args: Record<string, unknown> = {}): Promise<A> {
+  call(op: "register", args: Record<string, unknown>): Promise<Registration>;
+  call(op: "status"): Promise<Status>;
+  call(op: "list"): Promise<Listing>;
+  call(op: string, args?: Record<string, unknown>): Promise<unknown>;
+  async call(op: string, args: Record<string, unknown> = {}): Promise<unknown> {
     const reply = await this.send(op, args);
     if (!reply.ok) {
       throw new Error(`${op} failed: ${reply.tag} ${reply.outcome} ${reply.reason}`);
     }
-    return reply.value as A;
+    if (
+      (op === "register" && !isRegistration(reply.value)) ||
+      (op === "status" && !isStatus(reply.value)) ||
+      (op === "list" && !isListing(reply.value))
+    ) {
+      throw new Error(`invalid peer result for ${op}`);
+    }
+    return reply.value;
   }
 
   kill(): void {
@@ -2269,7 +2306,7 @@ describe("talk transport between spawned Bun peers", () => {
   const foreignNames = ["foreign.txt", "token", "daemon.sock", "units"];
   const garbageEntry = entryFileName("cccccccccccccccc", "garbage");
 
-  const status = (peer: Peer): Promise<Status> => peer.call<Status>("status");
+  const status = (peer: Peer): Promise<Status> => peer.call("status");
   const unixPath = (endpoint: Endpoint | undefined): string =>
     endpoint?.kind === "unix" ? endpoint.path : "";
   const startPeer = async (extraEnv: NodeJS.ProcessEnv = {}): Promise<Peer> => {
@@ -2286,7 +2323,7 @@ describe("talk transport between spawned Bun peers", () => {
       const [blob] = await Effect.runPromise(
         sealEntries([encodeEntry(entry)]).pipe(Effect.provide(TalkDpapi.layer)),
       );
-      writeFileSync(path, blob!);
+      writeFileSync(path, blob);
     } else {
       writeFileSync(path, encodeEntry(entry), { mode: 0o600 });
       chmodSync(path, 0o600);
@@ -2324,8 +2361,8 @@ describe("talk transport between spawned Bun peers", () => {
     b = Peer.start(bundle, env);
     const [readyA] = await Promise.all([a.ready, b.ready]);
     expect(readyA.folder).toBe(folder);
-    aRegistration = await a.call<Registration>("register", { sessionId: "session-a", name: "a" });
-    bRegistration = await b.call<Registration>("register", { sessionId: "session-b", name: "b" });
+    aRegistration = await a.call("register", { sessionId: "session-a", name: "a" });
+    bRegistration = await b.call("register", { sessionId: "session-b", name: "b" });
     expect(aRegistration.instanceId).toMatch(/^[0-9a-f]{16}$/);
   }, SPAWN_TIMEOUT_MS);
 
@@ -2344,7 +2381,7 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "lists both peers and carries a request in each direction",
     async () => {
-      const listing = await b.call<Listing>("list");
+      const listing = await b.call("list");
       expect(listing.peers.map((peer) => peer.sessionId).sort()).toEqual([
         "session-a",
         "session-b",
@@ -2474,7 +2511,7 @@ describe("talk transport between spawned Bun peers", () => {
     async () => {
       // A long repair interval keeps the entry absent during the sends.
       const slow = await startPeer({ TALK_PEER_REPAIR_MS: "600000" });
-      const registration = await slow.call<Registration>("register", { sessionId: "slow" });
+      const registration = await slow.call("register", { sessionId: "slow" });
       await b.call("list");
       // A never listed this target; its first request reads the entry and keeps it.
       expect(
@@ -2528,9 +2565,7 @@ describe("talk transport between spawned Bun peers", () => {
         );
       });
       expect(after.closedListeners).toBe(before.closedListeners + 1);
-      const entry = JSON.parse(
-        readFileSync(join(folder, aRegistration.fileName), "utf8"),
-      ) as RegistryEntry;
+      const entry = readPosixEntry(folder, aRegistration.fileName);
       expect(entry.endpoint).toEqual(after.endpoint);
       if (LINUX) {
         const refused = await rawConnect({ kind: "unix", path: held }).then(
@@ -2555,7 +2590,7 @@ describe("talk transport between spawned Bun peers", () => {
     "gives unreachable with the reason when the entry lookup fails a trust check",
     async () => {
       // A target that A never listed or reached, so A must read its entry.
-      const fresh = await b.call<Registration>("register", { sessionId: "lookup" });
+      const fresh = await b.call("register", { sessionId: "lookup" });
       if (!WINDOWS) chmodSync(folder, 0o755);
       try {
         const reply = await a.send("request", { target: targetOf(fresh), kind: "echo" });
@@ -2597,7 +2632,7 @@ describe("talk transport between spawned Bun peers", () => {
         secret: hex(32),
       });
       try {
-        const listing = await b.call<Listing>("list");
+        const listing = await b.call("list");
         const rejected = listing.rejected.find(
           (item) => item.fileName === entryFileName("bbbbbbbbbbbbbbbb", "bad-path"),
         );
@@ -2615,7 +2650,7 @@ describe("talk transport between spawned Bun peers", () => {
     "admits 32 unauthenticated connections and closes the 33rd at once",
     async () => {
       const capped = await startPeer({ TALK_PEER_HANDSHAKE_MS: String(SPAWN_TIMEOUT_MS) });
-      const registration = await capped.call<Registration>("register", { sessionId: "capped" });
+      const registration = await capped.call("register", { sessionId: "capped" });
       const { endpoint } = await status(capped);
       const pending = await Promise.all(
         Array.from({ length: MAX_UNAUTHENTICATED }, () => rawConnect(endpoint!)),
@@ -2719,7 +2754,7 @@ describe("talk transport between spawned Bun peers", () => {
       });
       expect(existsSync(join(folder, aRegistration.fileName))).toBe(false);
       // The same session id registers again: a new target on the same listener.
-      const resumed = await a.call<Registration>("register", { sessionId: "session-a" });
+      const resumed = await a.call("register", { sessionId: "session-a" });
       expect(resumed.instanceId).not.toBe(oldTarget.instanceId);
       const ended = {
         ok: false,
@@ -2727,7 +2762,7 @@ describe("talk transport between spawned Bun peers", () => {
         reason: expect.stringMatching(/ended/),
       };
       expect(await b.send("request", { target: oldTarget, kind: "echo" })).toMatchObject(ended);
-      const listing = await b.call<Listing>("list");
+      const listing = await b.call("list");
       expect(listing.peers.map((peer) => peer.instanceId)).toContain(resumed.instanceId);
       expect(listing.peers.map((peer) => peer.instanceId)).not.toContain(oldTarget.instanceId);
       expect(await b.send("request", { target: oldTarget, kind: "echo" })).toMatchObject(ended);
@@ -2742,13 +2777,13 @@ describe("talk transport between spawned Bun peers", () => {
     "prunes a killed peer: a client that knew it gets not-live, a fresh client not-found",
     async () => {
       const c = await startPeer();
-      const registration = await c.call<Registration>("register", { sessionId: "session-c" });
+      const registration = await c.call("register", { sessionId: "session-c" });
       const cStatus = await status(c);
-      const listed = await b.call<Listing>("list");
+      const listed = await b.call("list");
       expect(listed.peers.some((peer) => peer.sessionId === "session-c")).toBe(true);
       c.kill();
       await c.exited;
-      const listing = await b.call<Listing>("list");
+      const listing = await b.call("list");
       expect(listing.pruned).toEqual([registration.fileName]);
       expect(listing.peers.some((peer) => peer.sessionId === "session-c")).toBe(false);
       expect(existsSync(join(folder, registration.fileName))).toBe(false);
@@ -2785,7 +2820,7 @@ describe("talk transport between spawned Bun peers", () => {
     async () => {
       for (const name of foreignNames) expect(existsSync(join(folder, name)), name).toBe(true);
       expect(readFileSync(join(folder, garbageEntry), "utf8")).toBe("garbage");
-      const listing = await b.call<Listing>("list");
+      const listing = await b.call("list");
       expect(listing.rejected.map((item) => item.fileName)).toContain(garbageEntry);
       expect(listing.pruned).toEqual([]);
     },
@@ -2795,8 +2830,8 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "re-creates a removed registry folder, rebinds on POSIX, and republishes",
     async () => {
-      const own = await a.call<Registration>("register", { sessionId: "folder-a" });
-      const other = await b.call<Registration>("register", { sessionId: "folder-b" });
+      const own = await a.call("register", { sessionId: "folder-a" });
+      const other = await b.call("register", { sessionId: "folder-b" });
       const before = await status(a);
       removesFolder = true;
       rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
@@ -2817,7 +2852,7 @@ describe("talk transport between spawned Bun peers", () => {
         expect(unixPath(after.endpoint)).not.toBe(unixPath(before.endpoint));
         expect(after.closedListeners).toBe(before.closedListeners + 1);
       }
-      const listing = await b.call<Listing>("list");
+      const listing = await b.call("list");
       expect(listing.peers.map((peer) => peer.sessionId)).toEqual(
         expect.arrayContaining(["folder-a", "folder-b"]),
       );
@@ -2831,7 +2866,7 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "updates the name and folder of a registration under the same identity",
     async () => {
-      const registration = await a.call<Registration>("register", {
+      const registration = await a.call("register", {
         sessionId: "update-a",
         name: "before",
       });
@@ -2843,7 +2878,7 @@ describe("talk transport between spawned Bun peers", () => {
         echo: "kept",
         by: "update-a",
       });
-      const listing = await b.call<Listing>("list");
+      const listing = await b.call("list");
       expect(
         listing.peers.find((peer) => peer.instanceId === registration.instanceId),
       ).toMatchObject({ sessionId: "update-a", name: "after", cwd: base });
@@ -2861,9 +2896,9 @@ describe("talk transport between spawned Bun peers", () => {
     async () => {
       // A long repair interval keeps the entry absent during the send.
       const slow = await startPeer({ TALK_PEER_REPAIR_MS: "600000" });
-      const registration = await slow.call<Registration>("register", { sessionId: "retained" });
+      const registration = await slow.call("register", { sessionId: "retained" });
       const target = targetOf(registration);
-      const listing = await b.call<Listing>("list");
+      const listing = await b.call("list");
       expect(listing.peers.map((peer) => peer.instanceId)).toContain(registration.instanceId);
       // A peer that never listed or reached the pair.
       const keeper = await startPeer();
@@ -2887,10 +2922,10 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "finds the old pair of a session that registered again, whose request reads not-live, and nothing for an id never seen",
     async () => {
-      const old = await a.call<Registration>("register", { sessionId: "known-a" });
+      const old = await a.call("register", { sessionId: "known-a" });
       await b.call("list");
       await a.call("withdraw", { target: targetOf(old) });
-      const renewed = await a.call<Registration>("register", { sessionId: "known-a" });
+      const renewed = await a.call("register", { sessionId: "known-a" });
       expect(renewed.instanceId).not.toBe(old.instanceId);
       const pair = await b.call("known", { instanceId: old.instanceId });
       expect(pair).toEqual(targetOf(old));
@@ -2907,8 +2942,8 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "withdraws a registration whose admission the hook refuses: a request and a probe read not-live and the listing drops it",
     async () => {
-      const requested = await a.call<Registration>("register", { sessionId: "refused-r" });
-      const probed = await a.call<Registration>("register", { sessionId: "refused-p" });
+      const requested = await a.call("register", { sessionId: "refused-r" });
+      const probed = await a.call("register", { sessionId: "refused-p" });
       await b.call("list");
       for (const registration of [requested, probed]) {
         await a.call("refuse", { target: targetOf(registration) });
@@ -2923,7 +2958,7 @@ describe("talk transport between spawned Bun peers", () => {
       expect(await b.send("request", { target: targetOf(probed), kind: "echo" })).toMatchObject(
         notLive,
       );
-      const listing = await b.call<Listing>("list");
+      const listing = await b.call("list");
       const listed = listing.peers.map((peer) => peer.instanceId);
       expect(listed).not.toContain(requested.instanceId);
       expect(listed).not.toContain(probed.instanceId);
@@ -2940,8 +2975,8 @@ describe("talk transport between spawned Bun peers", () => {
   it(
     "keeps two live registrations of one session id apart: each is reachable and withdraws alone",
     async () => {
-      const first = await a.call<Registration>("register", { sessionId: "twin" });
-      const second = await a.call<Registration>("register", { sessionId: "twin" });
+      const first = await a.call("register", { sessionId: "twin" });
+      const second = await a.call("register", { sessionId: "twin" });
       expect(second.instanceId).not.toBe(first.instanceId);
       expect(second.fileName).not.toBe(first.fileName);
       for (const registration of [first, second]) {
@@ -2968,7 +3003,7 @@ describe("talk transport between spawned Bun peers", () => {
     "reads not-live through the rebound listener beside a silent old socket, but probes time out while all dial slots are held",
     async () => {
       const r = await startPeer();
-      const registration = await r.call<Registration>("register", { sessionId: "rebind-x" });
+      const registration = await r.call("register", { sessionId: "rebind-x" });
       const target = targetOf(registration);
       const oldPath = unixPath((await status(r)).endpoint);
       await b.call("list");
@@ -3002,7 +3037,7 @@ describe("talk transport between spawned Bun peers", () => {
               // Hold the slots with requests whose deadlines outlast the probes. If the probes
               // held their own slots, one timeout could let a sibling reach the rebound listener.
               const holder = targetOf(
-                yield* promised(() => r.call<Registration>("register", { sessionId: "holder" })),
+                yield* promised(() => r.call("register", { sessionId: "holder" })),
               );
               yield* client.retain(holder);
               const targets = Array.from({ length: DIAL_SLOTS }, () => target);
@@ -3047,7 +3082,7 @@ describe("talk transport between spawned Bun peers", () => {
     async () => {
       const k = await startPeer();
       const { pid: deadPid } = await k.ready;
-      const registration = await k.call<Registration>("register", { sessionId: "orphan-k" });
+      const registration = await k.call("register", { sessionId: "orphan-k" });
       const orphan = unixPath((await status(k)).endpoint);
       expect(orphan.slice(folder.length + 1)).toMatch(
         new RegExp(`^${deadPid}-[0-9a-f]{16}\\.sock$`),
@@ -3075,7 +3110,7 @@ describe("talk transport between spawned Bun peers", () => {
         secret: hex(32),
       });
       try {
-        const listing = await b.call<Listing>("list");
+        const listing = await b.call("list");
         expect(existsSync(orphan)).toBe(false);
         expect(existsSync(starting)).toBe(true);
         expect(existsSync(named)).toBe(true);
@@ -3237,7 +3272,7 @@ describe.runIf(process.env["CI"] !== undefined && process.env["CI"] !== "")(
           expect(readyX.folder).toBe(defaultFolder());
           expect(readyY.folder).toBe(defaultFolder());
           const session = `ci-${hex(4)}`;
-          const registration = await y.call<Registration>("register", { sessionId: session });
+          const registration = await y.call("register", { sessionId: session });
           expect(
             await x.call("request", { target: targetOf(registration), kind: "echo", body: "ci" }),
           ).toEqual({ echo: "ci", by: session });

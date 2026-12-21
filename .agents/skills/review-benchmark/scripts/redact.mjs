@@ -211,8 +211,8 @@ function rootPaths(text, roots) {
 // `""`; other text gives its root paths (see rootPaths).
 const pathTextItem = (item, roots) => (isCompletePath(item) ? (rootPath(item, roots) ?? '') : rootPaths(item, roots));
 
-// The first root of `roots` that a key or a string of the records `records` still holds after singleSlashes, by the
-// residual check (see anyFolderPattern), or undefined.
+// Find the first root left in a key or string after singleSlashes (see anyFolderPattern).
+/** @returns {string | undefined} */
 function leftRoot(records, roots) {
   let left;
   for (const record of records) {

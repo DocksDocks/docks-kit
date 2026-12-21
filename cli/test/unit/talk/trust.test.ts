@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Layer, Option, Result } from "effect";
+import { Effect, Layer, Option, Predicate, Result } from "effect";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -798,11 +798,19 @@ interface Ids {
 /** The caller's id check: the decoded ids must give the expected file name. */
 const expectIds = (expected: Ids) => (json: string) =>
   Effect.try({
-    try: () => JSON.parse(json) as Ids,
+    try: (): unknown => JSON.parse(json),
     catch: () => "not JSON",
   }).pipe(
     Effect.filterOrFail(
-      (ids) => ids.instanceId === expected.instanceId && ids.sessionKey === expected.sessionKey,
+      (ids): ids is Ids => {
+        if (ids === null)
+          throw new TypeError("Cannot read properties of null (reading 'instanceId')");
+        return (
+          Predicate.isObject(ids) &&
+          ids.instanceId === expected.instanceId &&
+          ids.sessionKey === expected.sessionKey
+        );
+      },
       () => "foreign ids",
     ),
   );
@@ -828,7 +836,7 @@ describe("sealEntries and unsealEntries", () => {
         const notUtf8 = new Uint8Array([0xff, 0xfe, 7]);
         const tampered = new Uint8Array([1, 2, 3]);
         return yield* unsealEntries(
-          [good!, tampered, notUtf8],
+          [good, tampered, notUtf8],
           expectIds({ ...ids, sessionKey: "cccc" }),
         );
       }).pipe(Effect.provide(fakeDpapi)),
@@ -864,7 +872,7 @@ describe.skipIf(!WINDOWS)("Windows DPAPI (real)", () => {
   it("seals and unseals entries in one batch", async () => {
     const blobs = await live(sealEntries([entry, entry]));
     expect(blobs).toHaveLength(2);
-    expect(Buffer.from(blobs[0]!).includes("aaaa")).toBe(false);
+    expect(Buffer.from(blobs[0]).includes("aaaa")).toBe(false);
     const opened = await live(unsealEntries(blobs, expectIds(ids)));
     // The id check returns the decoded entry, so each result is the whole entry.
     const decoded: unknown = JSON.parse(entry);
@@ -876,12 +884,12 @@ describe.skipIf(!WINDOWS)("Windows DPAPI (real)", () => {
 
   it("rejects a tampered blob and foreign ids", async () => {
     const [blob] = await live(sealEntries([entry]));
-    const tampered = new Uint8Array(blob!);
-    tampered[tampered.length - 8] = (tampered[tampered.length - 8]! + 1) % 256;
+    const tampered = new Uint8Array(blob);
+    tampered[tampered.length - 8] = (tampered[tampered.length - 8] + 1) % 256;
     const opened = await live(unsealEntries([tampered], expectIds(ids)));
-    expect(Result.isFailure(opened[0]!)).toBe(true);
-    const foreign = await live(unsealEntries([blob!], expectIds({ ...ids, instanceId: "cccc" })));
-    expect(Result.isFailure(foreign[0]!) && foreign[0].failure).toBe("foreign ids");
+    expect(Result.isFailure(opened[0])).toBe(true);
+    const foreign = await live(unsealEntries([blob], expectIds({ ...ids, instanceId: "cccc" })));
+    expect(Result.isFailure(foreign[0]) && foreign[0].failure).toBe("foreign ids");
   });
 });
 
@@ -946,7 +954,7 @@ describe("runTool deadline", () => {
       () => {
         const { proxy, revoke } = Proxy.revocable({}, {});
         revoke();
-        return proxy as unknown;
+        return proxy;
       },
       /spawn observer failed: a value that has no text form/,
     ],

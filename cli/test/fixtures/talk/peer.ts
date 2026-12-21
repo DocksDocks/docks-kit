@@ -17,14 +17,26 @@
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
-import { Effect, ManagedRuntime, Predicate, type Schema } from "effect";
+import { Effect, ManagedRuntime, Predicate, Schema } from "effect";
 
 import type * as Talk from "../../../talk/index";
+
+function isTransport(value: unknown): value is Pick<typeof Talk.TalkTransport, "layer" | "use"> {
+  return (
+    Predicate.hasProperty(value, "layer") &&
+    typeof value.layer === "function" &&
+    Predicate.hasProperty(value, "use") &&
+    typeof value.use === "function"
+  );
+}
 
 const bundle = process.argv[2];
 if (bundle === undefined) throw new Error("usage: bun peer.ts <talk.js>");
 // The bundle path comes from argv, so a static import cannot name it.
-const talk = (await import(pathToFileURL(bundle).href)) as typeof Talk;
+const talk: unknown = await import(pathToFileURL(bundle).href);
+if (!Predicate.hasProperty(talk, "TalkTransport") || !isTransport(talk.TalkTransport))
+  throw new TypeError("talk bundle has no TalkTransport service");
+const { TalkTransport } = talk;
 
 const repairIntervalMs = Number(process.env["TALK_PEER_REPAIR_MS"] ?? "1000");
 const handshake = process.env["TALK_PEER_HANDSHAKE_MS"];
@@ -32,47 +44,46 @@ const handshake = process.env["TALK_PEER_HANDSHAKE_MS"];
 const refused = new Set<string>();
 const pairKey = (pair: Talk.Target): string => `${pair.instanceId}/${pair.sessionId}`;
 const runtime = ManagedRuntime.make(
-  talk.TalkTransport.layer({
+  TalkTransport.layer({
     repairIntervalMs,
     handshakeTimeoutMs: handshake === undefined ? undefined : Number(handshake),
     admit: (registration) => !refused.has(pairKey(registration)),
   }),
 );
-const { TalkTransport } = talk;
 
 const print = (line: unknown): void => {
   process.stdout.write(`${JSON.stringify(line)}\n`);
 };
 
-interface Command {
-  readonly id: number;
-  readonly op: string;
-  readonly sessionId?: string;
-  readonly name?: string;
-  readonly cwd?: string;
-  readonly instanceId?: string;
-  readonly target?: Talk.Target;
-  readonly kind?: string;
-  readonly body?: Schema.Json;
-  readonly timeoutMs?: number;
-}
+const field = (value: unknown, name: string): unknown =>
+  Predicate.hasProperty(value, name) ? value[name] : undefined;
+const decodeText = Schema.decodeUnknownSync(Schema.String);
+const decodeBody = Schema.decodeUnknownSync(Schema.Json);
+const decodeTimeout = Schema.decodeUnknownSync(Schema.UndefinedOr(Schema.Number));
+const isTarget = Schema.is(Schema.Struct({ instanceId: Schema.String, sessionId: Schema.String }));
 
 const run = <A, E>(effect: Effect.Effect<A, E, Talk.TalkTransport>): Promise<A> =>
   runtime.runPromise(effect);
 
-const target = (command: Command): Talk.Target => {
-  if (command.target === undefined) throw new Error(`${command.op} needs a target`);
-  return command.target;
+const target = (command: unknown): Talk.Target => {
+  const pair = field(command, "target");
+  if (!isTarget(pair)) throw new Error(`${String(field(command, "op"))} needs a target`);
+  return pair;
 };
 
-async function perform(command: Command): Promise<unknown> {
-  switch (command.op) {
+async function perform(command: unknown): Promise<unknown> {
+  const op = field(command, "op");
+  switch (op) {
     case "register": {
-      const { sessionId } = command;
+      const sessionId = field(command, "sessionId");
       if (sessionId === undefined) throw new Error("register needs a sessionId");
       return run(
         TalkTransport.use((transport) =>
-          transport.register({ sessionId, name: command.name ?? "peer", cwd: process.cwd() }),
+          transport.register({
+            sessionId: decodeText(sessionId),
+            name: decodeText(field(command, "name") ?? "peer"),
+            cwd: process.cwd(),
+          }),
         ),
       );
     }
@@ -80,17 +91,19 @@ async function perform(command: Command): Promise<unknown> {
       return run(
         TalkTransport.use((transport) =>
           transport.update(target(command), {
-            name: command.name ?? "peer",
-            cwd: command.cwd ?? process.cwd(),
+            name: decodeText(field(command, "name") ?? "peer"),
+            cwd: decodeText(field(command, "cwd") ?? process.cwd()),
           }),
         ),
       );
     case "retain":
       return run(TalkTransport.use((transport) => transport.retain(target(command))));
     case "known": {
-      const { instanceId } = command;
+      const instanceId = field(command, "instanceId");
       if (instanceId === undefined) throw new Error("known needs an instanceId");
-      const pair = await run(TalkTransport.use((transport) => transport.known(instanceId)));
+      const pair = await run(
+        TalkTransport.use((transport) => transport.known(decodeText(instanceId))),
+      );
       return pair._tag === "Some" ? pair.value : null;
     }
     case "refuse":
@@ -105,9 +118,9 @@ async function perform(command: Command): Promise<unknown> {
         TalkTransport.use((transport) =>
           transport.request(
             target(command),
-            command.kind ?? "echo",
-            command.body ?? null,
-            command.timeoutMs,
+            decodeText(field(command, "kind") ?? "echo"),
+            decodeBody(field(command, "body") ?? null),
+            decodeTimeout(field(command, "timeoutMs")),
           ),
         ),
       );
@@ -129,16 +142,12 @@ async function perform(command: Command): Promise<unknown> {
       return null;
     case "exit":
       await runtime.dispose();
-      print({ id: command.id, ok: true, value: null });
-      process.exit(0);
-      break;
+      print({ id: field(command, "id"), ok: true, value: null });
+      return process.exit(0);
     default:
-      throw new Error(`unknown op ${command.op}`);
+      throw new Error(`unknown op ${String(op)}`);
   }
 }
-
-const field = (error: unknown, name: string): unknown =>
-  Predicate.hasProperty(error, name) ? error[name] : undefined;
 
 await run(
   TalkTransport.use((transport) =>
@@ -159,12 +168,13 @@ print({ ready: true, pid: process.pid, folder: status.folder });
 
 for await (const line of createInterface({ input: process.stdin })) {
   if (line.trim() === "") continue;
-  const command = JSON.parse(line) as Command;
+  const command: unknown = JSON.parse(line);
+  const id = field(command, "id");
   perform(command).then(
-    (value) => print({ id: command.id, ok: true, value: value ?? null }),
+    (value) => print({ id, ok: true, value: value ?? null }),
     (error: unknown) =>
       print({
-        id: command.id,
+        id,
         ok: false,
         tag: field(error, "_tag"),
         outcome: field(error, "outcome"),

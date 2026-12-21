@@ -35,8 +35,10 @@ function measured(text: string, path: string): number {
   try {
     return commentBytes(text, JSX_FILE.test(path));
   } catch (error) {
+    const message =
+      typeof error === "object" && error !== null && "message" in error ? error.message : undefined;
     throw new Error(
-      `${path}: the comment budget cannot parse this file: ${(error as Error).message}. Fix its syntax, or give a file that is not code a name without a code extension.`,
+      `${path}: the comment budget cannot parse this file: ${String(message)}. Fix its syntax, or give a file that is not code a name without a code extension.`,
       { cause: error },
     );
   }

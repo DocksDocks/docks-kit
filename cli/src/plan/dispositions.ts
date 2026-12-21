@@ -671,7 +671,7 @@ function findingInventory(
     const id = INVENTORY_ITEM.exec(line)?.[1];
     const finding = id === undefined ? null : FINDING_ID.exec(id);
     if (id === undefined || finding === null)
-      return refused(`inventory line ${index + 1} is not a finding item: ${line}`);
+      throw refusal(`inventory line ${index + 1} is not a finding item: ${line}`);
     if (seen.has(id)) refused(`ID ${id} appears twice`);
     const identity = issueIdentity(finding[1], finding[2], nameWithOwner);
     if (!closing.has(identity)) refused(`ID ${id} names an issue that the Goal does not close`);
@@ -702,7 +702,7 @@ function dispositionList(
     if (isBlank(line)) return;
     const match = DISPOSITION.exec(line);
     if (match === null)
-      return refused(`Dispositions line ${index + 1} is not a disposition: ${line}`);
+      throw refusal(`Dispositions line ${index + 1} is not a disposition: ${line}`);
     const [, id, rows, evidence] = match;
     const part = REJECTED_PART.exec(id);
     if (
@@ -909,7 +909,7 @@ function readResults(
     if (index === 0 || isBlank(line)) return;
     const match = RESULT_LINE.exec(line);
     if (match === null || Number(match[2]) > 255)
-      return refused(`results line ${index + 1} is not <row> <status>: ${line}`);
+      throw refusal(`results line ${index + 1} is not <row> <status>: ${line}`);
     const [, row, status] = match;
     if (!mapped.has(row)) refused(`results name row ${row}, which the map lacks`);
     if (statuses.has(row)) refused(`results name row ${row} twice`);
@@ -1120,7 +1120,7 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
     for (const row of rows) yield* printLine(`row ${row.id}: ${row.command}`);
     yield* printLine(RUN_INSTRUCTION);
     yield* printLine(header);
-    return;
+    return undefined;
   }
   for (const { id, status } of results.statuses)
     yield* printLine(`row ${id}: ${status === 0 ? "pass" : `fail (status ${status})`}`);
@@ -1137,4 +1137,5 @@ export const dispositions = Effect.fn("plan.dispositions")(function* (args: Read
   yield* printLine(
     `dispositions: ${outcomes.length} of ${outcomes.length} IDs and parts fixed or rejected`,
   );
+  return undefined;
 });

@@ -36,7 +36,7 @@ function markLineEnds(chunks: ReadonlyArray<Chunk>, children: string): void {
   last.ends = true;
   let at = children.length;
   while (at > 0 && index >= 0) {
-    const chunk = chunks[index]!;
+    const chunk = chunks[index];
     if (children.endsWith(chunk.text, at)) {
       at -= chunk.text.length;
       index -= 1;
@@ -62,7 +62,7 @@ function trailing(chunks: ReadonlyArray<Chunk>, length: number): ReadonlyArray<C
 const htmlTargetsOf = (html: string): Array<string> =>
   [...html.matchAll(HTML_TARGET)].map((match) => match[1] ?? match[2] ?? match[3] ?? "");
 
-function scanText(text: string, title: string): MarkdownScan {
+function scanText(text: string, title: string | undefined): MarkdownScan {
   const htmlBlocks: Array<string> = [];
   const chunks: Array<Chunk> = [];
   const htmlHeadings: Array<number> = [];
@@ -147,22 +147,33 @@ function scanText(text: string, title: string): MarkdownScan {
   return { count, htmlHeadings, headings: headingList, links, htmlTargets, prose };
 }
 
-const scanMarkdown = (texts: ReadonlyArray<string>, title: string): Array<MarkdownScan> =>
-  texts.map((text) => scanText(text, title));
+const scanMarkdown = (
+  texts: ReadonlyArray<string>,
+  title: string | undefined,
+): Array<MarkdownScan> => texts.map((text) => scanText(text, title));
 
 const isStrings = (value: unknown): value is ReadonlyArray<string> =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
 
 function isMarkdownScan(value: unknown): value is MarkdownScan {
-  if (typeof value !== "object" || value === null) return false;
-  const { count, htmlHeadings, headings, links, htmlTargets, prose } = value as Record<
-    string,
-    unknown
-  >;
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("count" in value) ||
+    !("htmlHeadings" in value) ||
+    !("headings" in value) ||
+    !("links" in value) ||
+    !("htmlTargets" in value) ||
+    !("prose" in value)
+  ) {
+    return false;
+  }
+  const { count, htmlHeadings, headings, links, htmlTargets, prose } = value;
   return (
     typeof prose === "string" &&
+    typeof count === "number" &&
     Number.isInteger(count) &&
-    (count as number) >= 0 &&
+    count >= 0 &&
     Array.isArray(htmlHeadings) &&
     htmlHeadings.every((position) => Number.isInteger(position) && position >= 1) &&
     Array.isArray(headings) &&
@@ -198,9 +209,15 @@ export function markdownScans(texts: ReadonlyArray<string>, title = ""): Array<M
 }
 
 if (import.meta.main) {
-  const { texts, title } = JSON.parse(await Bun.stdin.text()) as {
-    readonly texts: ReadonlyArray<string>;
-    readonly title: string;
-  };
-  process.stdout.write(JSON.stringify(scanMarkdown(texts, title)));
+  const input: unknown = JSON.parse(await Bun.stdin.text());
+  if (
+    typeof input !== "object" ||
+    input === null ||
+    !("texts" in input) ||
+    !isStrings(input.texts)
+  ) {
+    throw new TypeError("expected an array of Markdown texts");
+  }
+  const title = "title" in input && typeof input.title === "string" ? input.title : undefined;
+  process.stdout.write(JSON.stringify(scanMarkdown(input.texts, title)));
 }

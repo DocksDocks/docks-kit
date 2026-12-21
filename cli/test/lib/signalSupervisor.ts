@@ -55,10 +55,12 @@ const SHUTDOWN_REPORT_BOUND_MS = 1_000;
 
 const root = process.env["SIGNAL_SUPERVISOR_ROOT"] ?? "";
 const launch = process.env["SIGNAL_SUPERVISOR_LAUNCH"] ?? "";
-const [command, ...args] = JSON.parse(
-  process.env["SIGNAL_SUPERVISOR_COMMAND"] ?? "[]",
-) as Array<string>;
-const env = JSON.parse(process.env["SIGNAL_SUPERVISOR_ENV"] ?? "{}") as Record<string, string>;
+const argv: unknown = JSON.parse(process.env["SIGNAL_SUPERVISOR_COMMAND"] ?? "[]");
+if (!Array.isArray(argv) && typeof argv !== "string") {
+  throw new TypeError("SIGNAL_SUPERVISOR_COMMAND is not iterable");
+}
+const [command, ...args]: Iterable<unknown> = argv;
+const env: unknown = JSON.parse(process.env["SIGNAL_SUPERVISOR_ENV"] ?? "{}");
 const shutdownBoundMs = Number(
   process.env["SIGNAL_SUPERVISOR_SHUTDOWN_MS"] ?? DEFAULT_SHUTDOWN_BOUND_MS,
 );
@@ -164,6 +166,14 @@ process.stdin.once("end", shutDown);
 process.stdin.once("close", shutDown);
 process.stdin.resume();
 
-const cli = spawn(command, args, { env: { ...env, [PID_RECORD_ENV]: record }, stdio: "ignore" });
+if (typeof command !== "string") throw new TypeError("the CLI command must be a string");
+const entries: Array<[string, unknown]> =
+  env === null || env === undefined ? [] : Object.entries(env);
+const childEnv = Object.fromEntries(entries.map(([key, value]) => [key, String(value)]));
+childEnv[PID_RECORD_ENV] = record;
+const cli = spawn(command, args.every((arg) => typeof arg === "string") ? args : args.map(String), {
+  env: childEnv,
+  stdio: "ignore",
+});
 cli.once("exit", (code, signal) => cliDone({ exit: { code, signal } }));
 cli.once("error", (error) => cliDone({ error: error.message }));

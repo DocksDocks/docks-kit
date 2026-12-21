@@ -8,6 +8,7 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 
+import { errnoCode } from "../../src/engine-native/errorText";
 import { PROCESS_STOP_GRACE_MS } from "../../src/engine-native/exec";
 
 /** The signal call of `process.kill`, which a test can replace. */
@@ -19,7 +20,7 @@ function signalGroup(pid: number, signal: NodeJS.Signals, kill: Kill): boolean {
     kill(-pid, signal);
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    if (errnoCode(error) === "ESRCH") return false;
     throw error;
   }
 }
@@ -40,9 +41,13 @@ export async function awaitProcessGroup(
   child: ChildProcess,
   options: { readonly deadlineMs: number; readonly graceMs?: number; readonly kill?: Kill },
 ): Promise<{ readonly code: number | null; readonly expired: boolean }> {
-  const { deadlineMs, graceMs = PROCESS_STOP_GRACE_MS + 2_000, kill = process.kill } = options;
+  const {
+    deadlineMs,
+    graceMs = PROCESS_STOP_GRACE_MS + 2_000,
+    kill = process.kill.bind(process),
+  } = options;
   // Observed at once: a failed spawn has no pid and emits `error`, which rejects this wait.
-  const closed = once(child, "close") as Promise<[number | null]>;
+  const closed = once(child, "close");
   const pid = child.pid;
   if (pid === undefined) {
     await closed;
@@ -69,8 +74,8 @@ export async function awaitProcessGroup(
     }, deadlineMs),
   );
   try {
-    const [code] = await Promise.race([closed, failed.promise]);
-    return { code, expired };
+    await Promise.race([closed, failed.promise]);
+    return { code: child.exitCode, expired };
   } finally {
     for (const timer of timers) clearTimeout(timer);
   }

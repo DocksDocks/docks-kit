@@ -15,13 +15,14 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 
-import type {
-  StubChange,
-  StubComment,
-  StubGraphqlErrorEntry,
-  StubIssue,
-  StubReference,
-  StubState,
+import {
+  parseStubState,
+  type StubChange,
+  type StubComment,
+  type StubGraphqlErrorEntry,
+  type StubIssue,
+  type StubReference,
+  type StubState,
 } from "./state.ts";
 
 /** A value that a GraphQL argument or a `gh api` field holds. */
@@ -52,7 +53,7 @@ if (!statePath) {
   process.exit(2);
 }
 
-const state = JSON.parse(fs.readFileSync(statePath, "utf8")) as StubState;
+const state = parseStubState(fs.readFileSync(statePath, "utf8"));
 state.calls ??= [];
 state.calls.push(process.argv.slice(2));
 if (state.recordTokens)
@@ -86,9 +87,9 @@ if (swap !== undefined) {
   }
 }
 
-function save(): void {
-  fs.writeFileSync(statePath as string, `${JSON.stringify(state, null, 2)}\n`);
-}
+const save = (): void => {
+  fs.writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
+};
 
 function die(message: string): never {
   save();
@@ -233,12 +234,12 @@ function values(flag: string): Array<string> {
   return found;
 }
 
-function value(flag: string): string | undefined {
+function flagValue(flag: string): string | undefined {
   return values(flag).at(-1);
 }
 
 function issueNumber(position = 2): number {
-  const number = Number(String(args[position] ?? "").replace(/^#/, ""));
+  const number = Number((args[position] ?? "").replace(/^#/, ""));
   if (!Number.isInteger(number) || number < 1) die(`invalid issue number: ${args[position] ?? ""}`);
   return number;
 }
@@ -277,9 +278,25 @@ function addSubIssue(parent: StubIssue, child: StubIssue): void {
   touch(parent);
 }
 
+function variableText(value: Variable): string {
+  if (value === null || typeof value !== "object") return String(value);
+  if (!Array.isArray(value)) {
+    if (Object.hasOwn(value, "toString"))
+      throw new TypeError("Cannot convert object to primitive value");
+    return Object.prototype.toString.call(value);
+  }
+  let text = "";
+  for (let i = 0; i < value.length; i += 1) {
+    if (i > 0) text += ",";
+    const item = value[i];
+    if (item !== undefined && item !== null) text += variableText(item);
+  }
+  return text;
+}
+
 function issueByNodeId(id: Variable): StubIssue {
   const issue = state.issues.find((entry) => issueNodeId(entry) === id);
-  if (!issue) die(`Could not resolve to a node with the global id of '${String(id)}'`);
+  if (!issue) die(`Could not resolve to a node with the global id of '${variableText(id)}'`);
   return issue;
 }
 
@@ -337,6 +354,21 @@ function validateJsonFields(fields: string | undefined, allowed: ReadonlySet<str
   }
 }
 
+function isVariable(value: unknown): value is Variable {
+  return (
+    value === undefined ||
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    (Array.isArray(value) ? value.every(isVariable) : isVariableRecord(value))
+  );
+}
+
+function isVariableRecord(value: unknown): value is VariableRecord {
+  return isFieldObject(value) && Object.values(value).every(isVariable);
+}
+
 // `gh api graphql` fields as cli/cli pkg/cmd/api/fields.go reads them: gh reads every -f field before any -F
 // field. A -f value stays raw. An `@<path>` -F value is the file's bytes. Any other -F value becomes an
 // integer, true, false, or null, or else gets its {owner}, {repo}, {branch}, :owner, :repo, and :branch
@@ -344,13 +376,24 @@ function validateJsonFields(fields: string | undefined, allowed: ReadonlySet<str
 // `--input <file>` (`-` for stdin), the request body is that file, a JSON object with the query and its variables, and
 // `inputs` records its bytes.
 function graphqlFields(): VariableRecord {
-  const input = value("--input");
+  const input = flagValue("--input");
   if (input !== undefined) {
     if (values("-f").length > 0 || values("-F").length > 0) die("--input takes no -f or -F field");
     const text = fs.readFileSync(input === "-" ? 0 : input, "utf8");
     (state.inputs ??= []).push(text);
-    const request = JSON.parse(text) as { query?: Variable; variables?: VariableRecord };
-    return { query: request.query, ...request.variables };
+    const request: unknown = JSON.parse(text);
+    if (request === null) throw new TypeError("Cannot read properties of null (reading 'query')");
+    const variables = member(request, "variables");
+    const requestFields = {
+      query: member(request, "query"),
+      ...(typeof variables === "string"
+        ? Object.fromEntries(Object.entries(variables))
+        : typeof variables === "object"
+          ? variables
+          : undefined),
+    };
+    if (!isVariableRecord(requestFields)) die("invalid GraphQL input");
+    return requestFields;
   }
   const [owner, repo] = state.repo.nameWithOwner.split("/");
   const placeholders: Record<string, string | undefined> = {
@@ -432,7 +475,10 @@ function graphqlValue(expression: string | undefined, variables: VariableRecord)
   if (expression === "false") return false;
   if (expression === "null") return null;
   if (/^\d+$/.test(expression)) return Number(expression);
-  if (expression.startsWith('"')) return JSON.parse(expression) as Variable;
+  if (expression.startsWith('"')) {
+    const literal: unknown = JSON.parse(expression);
+    if (typeof literal === "string") return literal;
+  }
   if (expression.startsWith("[")) {
     return splitArguments(expression.slice(1, -1)).map((item) => graphqlValue(item, variables));
   }
@@ -631,9 +677,14 @@ function graphqlPage(
   }
   const first = graphqlValue(selection.args.get("first") ?? "100", variables);
   if (typeof first !== "number" || !Number.isInteger(first) || first < 1 || first > 100)
-    die(`invalid GraphQL page size: ${String(first)}`);
+    die(`invalid GraphQL page size: ${variableText(first)}`);
   const after = graphqlValue(selection.args.get("after") ?? "", variables) || undefined;
-  return connectionPage(nodes, after === undefined ? undefined : String(after), selection.alias, first);
+  return connectionPage(
+    nodes,
+    after === undefined ? undefined : variableText(after),
+    selection.alias,
+    first,
+  );
 }
 
 function observeIssue(issue: StubIssue): void {
@@ -682,11 +733,13 @@ function readIssue(issue: StubIssue): void {
   issue.graphqlReads = (issue.graphqlReads ?? 0) + 1;
 }
 
+function isFieldObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** The field `key` of `parent` when `parent` is an object, as `parent?.[key]` reads it. */
 function member(parent: unknown, key: string): unknown {
-  return typeof parent === "object" && parent !== null && !Array.isArray(parent)
-    ? (parent as Record<string, unknown>)[key]
-    : undefined;
+  return isFieldObject(parent) ? parent[key] : undefined;
 }
 
 function respondGraphql(data: GqlObject, stage: string): never {
@@ -698,7 +751,7 @@ function respondGraphql(data: GqlObject, stage: string): never {
       ? error
       : typeof error === "string"
         ? [{ message: error }]
-        : (error.errors ?? [{ message: String(error.message ?? error) }]);
+        : (error.errors ?? [{ message: variableText(error.message ?? error) }]);
     delete state.graphqlError;
   }
   const missing = state.graphqlMissingData;
@@ -713,8 +766,9 @@ function respondGraphql(data: GqlObject, stage: string): never {
       missingCursor.field,
     );
     const pageInfo = member(connection, "pageInfo");
-    if (member(pageInfo, "hasNextPage") !== true) die(`no next page for ${missingCursor.field}`);
-    (pageInfo as Record<string, unknown>)["endCursor"] = null;
+    if (!isFieldObject(pageInfo) || pageInfo["hasNextPage"] !== true)
+      die(`no next page for ${missingCursor.field}`);
+    pageInfo["endCursor"] = null;
     delete state.graphqlMissingCursor;
   }
   emit(JSON.stringify(response));
@@ -827,7 +881,7 @@ function commitObject(oid: Variable, variables: VariableRecord): GqlObject {
           entry.oid === oid &&
           (entry.repository ?? state.repo.nameWithOwner) === state.repo.nameWithOwner,
       );
-      if (!commit) die(`commit not found: ${state.repo.nameWithOwner}@${String(oid)}`);
+      if (!commit) die(`commit not found: ${state.repo.nameWithOwner}@${variableText(oid)}`);
       return graphqlPage(
         (commit.associatedPullRequests ?? []).map((reference) => pullRequestObject(reference)),
         selection,
@@ -1241,25 +1295,25 @@ function emitIncluded(status: string, headers: Readonly<Record<string, string>>,
 // The trust read of the filing check (`TIMELINE_TRUST_QUERY`): the comments, the deleted-comment and assignment events
 // in time order, 100 to a page, each page as its own JSON document, as `gh api graphql --paginate` prints them.
 function respondTrustRead(variables: VariableRecord): never {
-  const requested = `${String(variables["owner"])}/${String(variables["repo"])}`;
+  const requested = `${variableText(variables["owner"])}/${variableText(variables["repo"])}`;
   if (requested.toLowerCase() !== state.repo.nameWithOwner.toLowerCase())
     die(`repository not found: ${requested}`);
   const issue = issueByNumber(Number(variables["n"]));
   if (issue.readError) die(issue.readError);
   readIssue(issue);
-  const comments = (issue.comments ?? []).map(
-    (comment): GqlObject => ({
+  const comments = (issue.comments ?? []).map((comment) => {
+    const login = commentLogin(comment);
+    return {
       __typename: "IssueComment",
       fullDatabaseId: String(comment.id),
-      author: commentLogin(comment) ? { login: commentLogin(comment) as string } : null,
+      author: login ? { login } : null,
       createdAt: comment.createdAt ?? issue.createdAt,
       lastEditedAt: comment.lastEditedAt ?? null,
       body: comment.id === state.trustReadOmitsBodyOf ? undefined : comment.body,
-    }),
-  );
-  const events = (issue.trustEvents ?? []).map((event): GqlObject => ({ ...event }));
-  const nodes = [...comments, ...events].sort(
-    (a, b) => Date.parse(String(a["createdAt"])) - Date.parse(String(b["createdAt"])),
+    };
+  });
+  const nodes = [...comments, ...(issue.trustEvents ?? [])].sort(
+    (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
   );
   const actors = [...(issue.assignees ?? []), ...(issue.botAssignees ?? [])].map(
     (login): GqlObject => ({ login }),
@@ -1326,7 +1380,7 @@ const PR_JSON_FIELDS = new Set([
 ]);
 
 const commentsEndpoint = /^repos\/([^/]+)\/([^/]+)\/issues\/([1-9]\d*)\/comments$/.exec(
-  `${command ?? ""}`,
+  command ?? "",
 );
 if (group === "api" && commentsEndpoint) {
   if (!args.includes("--paginate") || !args.includes("--slurp"))
@@ -1341,7 +1395,7 @@ if (group === "api" && commentsEndpoint) {
 }
 
 const eventsEndpoint = /^repos\/([^/]+)\/([^/]+)\/issues\/([1-9]\d*)\/events$/.exec(
-  `${command ?? ""}`,
+  command ?? "",
 );
 if (group === "api" && eventsEndpoint) {
   if (!args.includes("--paginate") || !args.includes("--slurp"))
@@ -1370,7 +1424,7 @@ if (group === "api" && reactionsEndpoint) {
     .flatMap((issue) => issue.comments ?? [])
     .find((entry) => entry.id === id);
   if (!comment) die("gh: Not Found (HTTP 404)");
-  const method = (value("--method") ?? value("-X") ?? "GET").toUpperCase();
+  const method = (flagValue("--method") ?? flagValue("-X") ?? "GET").toUpperCase();
   if (method === "DELETE" && reactionsEndpoint[4] !== undefined) {
     if (state.reactionDeleteErrorOnce) {
       const message = state.reactionDeleteErrorOnce;
@@ -1501,15 +1555,15 @@ if (group === "api" && invocation().key === "zen") {
 // The REST issue read and the REST sub-issue add, the path that the helper takes when gh lacks `issue create --parent`.
 // `subIssueErrorOnce` fails one sub-issue add before it writes anything.
 const issueEndpoint = /^repos\/([^/]+)\/([^/]+)\/issues\/([1-9]\d*)(\/sub_issues)?$/.exec(
-  `${command ?? ""}`,
+  command ?? "",
 );
 if (group === "api" && issueEndpoint) {
   const repo = `${issueEndpoint[1]}/${issueEndpoint[2]}`;
   if (repo !== state.repo.nameWithOwner) die(`repository not found: ${repo}`);
   const issue = issueByNumber(Number(issueEndpoint[3]));
   const method = (
-    value("--method") ??
-    value("-X") ??
+    flagValue("--method") ??
+    flagValue("-X") ??
     (values("-F").length || values("-f").length ? "POST" : "GET")
   ).toUpperCase();
   if (!issueEndpoint[4]) {
@@ -1555,7 +1609,7 @@ if (group === "auth" && command === "token") {
 
 if (group === "api" && command === "graphql") {
   // The fake gh serves only github.com, so a read pinned to another host fails as gh does for an unknown host.
-  const hostname = value("--hostname");
+  const hostname = flagValue("--hostname");
   if (hostname !== undefined && hostname !== "github.com") die(`unknown host: ${hostname}`);
   const { query, ...variables } = graphqlFields();
   if (typeof query !== "string" || !query) die("graphql requires -f query=<query>");
@@ -1565,7 +1619,7 @@ if (group === "api" && command === "graphql") {
     if (!args.includes("--paginate")) die("the trust read requires --paginate");
     respondTrustRead(variables);
   }
-  const requested = `${String(variables["owner"])}/${String(variables["name"])}`;
+  const requested = `${variableText(variables["owner"])}/${variableText(variables["name"])}`;
   // GitHub resolves names without case, and an earlier name of a renamed repository to the repository under its
   // current name.
   const known = [state.repo.nameWithOwner, ...(state.repo.formerNames ?? [])];
@@ -1634,7 +1688,7 @@ if (group === "api" && command === "graphql") {
       const argument = (name: string, fallback: string): Variable =>
         graphqlValue(selection.args.get(name) ?? fallback, variables);
       const wanted = listArgument(argument("labels", "[]"), "labels").map((name) =>
-        String(name).toLowerCase(),
+        variableText(name).toLowerCase(),
       );
       const states = listArgument(argument("states", "[OPEN,CLOSED]"), "states");
       const order = argument("orderBy", "{field:CREATED_AT,direction:ASC}");
@@ -1685,7 +1739,7 @@ if (group === "api" && command === "graphql") {
         errors.push({
           type: "NOT_FOUND",
           path: ["repository", selection.alias],
-          message: `Could not resolve to a PullRequest with the number of ${String(number)}.`,
+          message: `Could not resolve to a PullRequest with the number of ${variableText(number)}.`,
         });
         return null;
       }
@@ -1727,7 +1781,7 @@ if (group === "api" && command === "graphql") {
 
 if (group === "api" && command === "user") {
   if (state.viewerError) die(state.viewerError);
-  if (value("--jq") !== ".login") die("api user requires --jq .login");
+  if (flagValue("--jq") !== ".login") die("api user requires --jq .login");
   process.stdout.write(`${state.viewerLogin ?? ""}\n`);
   save();
   process.exit(0);
@@ -1735,7 +1789,7 @@ if (group === "api" && command === "user") {
 
 if (group === "repo" && command === "view") {
   if (state.repoError) die(state.repoError);
-  const repo = value("--repo") ?? state.repo.nameWithOwner;
+  const repo = flagValue("--repo") ?? state.repo.nameWithOwner;
   const defaultBranch = state.repositoryDefaults?.[repo] ?? state.repo.defaultBranchRef?.name;
   const details =
     repo === state.repo.nameWithOwner
@@ -1745,7 +1799,7 @@ if (group === "repo" && command === "view") {
           visibility: "PUBLIC",
           defaultBranchRef: defaultBranch ? { name: defaultBranch } : null,
         };
-  emit(JSON.stringify(select(details, value("--json"))));
+  emit(JSON.stringify(select(details, flagValue("--json"))));
   save();
   process.exit(0);
 }
@@ -1757,10 +1811,10 @@ if (group === "label" && command === "create") {
     (label) => label.toLowerCase() === name.toLowerCase(),
   );
   if (existing && !args.includes("--force")) die(`label already exists: ${name}`);
-  const description = value("--description");
+  const description = flagValue("--description");
   state.labels[existing ?? name] = {
     ...(existing === undefined ? {} : state.labels[existing]),
-    color: value("--color") ?? "ededed",
+    color: flagValue("--color") ?? "ededed",
     ...(description !== undefined && { description }),
   };
   // `afterLabelCreateOnce` lands a change right after the label exists, such as a body edit during label setup.
@@ -1777,14 +1831,27 @@ if (group === "label" && command === "list") {
   const entries = Object.keys(state.labels)
     .sort()
     .map((name) => ({ name }));
-  emit(JSON.stringify(entries.map((entry) => select(entry, value("--json")))));
+  emit(JSON.stringify(entries.map((entry) => select(entry, flagValue("--json")))));
   save();
   process.exit(0);
 }
 
+function createAssignees(): Array<string> {
+  const logins: Array<string> = [];
+  if (!state.dropCreateAssignee) {
+    for (const name of values("--assignee")) {
+      const login = name === "@me" ? state.viewerLogin : name;
+      // An `@me` with no viewer login is stored as null, as JSON writes a missing login.
+      if (login === undefined) logins.length += 1;
+      else logins.push(login);
+    }
+  }
+  return logins;
+}
+
 if (group === "issue" && command === "create") {
-  const title = value("--title");
-  const bodyFile = value("--body-file");
+  const title = flagValue("--title");
+  const bodyFile = flagValue("--body-file");
   if (!title || !bodyFile) die("issue create requires --title and --body-file");
   // `ghLacksParentFlag` models a gh release before `issue create --parent`: flag parsing fails before any request.
   if (args.includes("--parent") && state.ghLacksParentFlag)
@@ -1794,7 +1861,7 @@ if (group === "issue" && command === "create") {
     delete state.issueCreateErrorOnce;
     die(message);
   }
-  const parentFlag = value("--parent");
+  const parentFlag = flagValue("--parent");
   const parent = parentFlag === undefined ? undefined : issueByNumber(Number(parentFlag));
   const number = state.nextIssue++;
   // A created issue comes after every comment, as on GitHub; the harness dates comments from their IDs.
@@ -1808,12 +1875,7 @@ if (group === "issue" && command === "create") {
     state: "OPEN",
     stateReason: null,
     labels: values("--label"),
-    // An `@me` with no viewer login is stored as null, as JSON writes a missing login.
-    assignees: state.dropCreateAssignee
-      ? []
-      : values("--assignee").map((login) =>
-          login === "@me" ? (state.viewerLogin as string) : login,
-        ),
+    assignees: createAssignees(),
     url: `https://github.com/${state.repo.nameWithOwner}/issues/${number}`,
     createdAt: now,
     updatedAt: now,
@@ -1837,14 +1899,14 @@ if (group === "issue" && command === "create") {
 if (group === "issue" && command === "view") {
   const number = issueNumber();
   const issue = issueByNumber(number);
-  validateJsonFields(value("--json"), ISSUE_JSON_FIELDS);
+  validateJsonFields(flagValue("--json"), ISSUE_JSON_FIELDS);
   observeIssue(issue);
   // `issue view` is not a GraphQL read, so it lands due changes without counting toward `afterReads`.
   applyDueChanges(issue);
   // Real gh reads `labels(first:100)` for `issue view` (cli/cli api/query_builder.go), so it never
   // returns a label past the first 100.
   const view = issueJson(issue);
-  const selected = select({ ...view, labels: view.labels.slice(0, 100) }, value("--json"));
+  const selected = select({ ...view, labels: view.labels.slice(0, 100) }, flagValue("--json"));
   // `issueViewOmitsViewerLoginOnce` shows the viewer assignee of one view with its node id alone, as an actor reply
   // whose login is missing.
   const viewer = state.viewerLogin;
@@ -1884,7 +1946,7 @@ if (group === "issue" && command === "view") {
 // `graphqlError` field becomes `state.graphqlError`, so the next GraphQL request after the close fails.
 if (group === "issue" && command === "close") {
   const issue = issueByNumber(issueNumber());
-  const reason = value("--reason");
+  const reason = flagValue("--reason");
   if (reason !== "completed" && reason !== "not planned")
     die("issue close requires a supported --reason");
   if (state.issueCloseErrorBeforeWriteOnce) {
@@ -1893,13 +1955,13 @@ if (group === "issue" && command === "close") {
     die(message);
   }
   applyDueChanges(issue);
-  if (String(issue.state).toUpperCase() === "CLOSED") {
-    const repo = value("--repo") ?? state.repo.nameWithOwner;
+  if (variableText(issue.state).toUpperCase() === "CLOSED") {
+    const repo = flagValue("--repo") ?? state.repo.nameWithOwner;
     save();
     console.error(`! Issue ${repo}#${issue.number} (${issue.title}) is already closed`);
     process.exit(0);
   }
-  const comment = value("--comment");
+  const comment = flagValue("--comment");
   if (comment !== undefined) {
     touch(issue);
     state.nextComment ??= 1;
@@ -1933,11 +1995,11 @@ if (group === "issue" && command === "close") {
 
 if (group === "pr" && command === "view") {
   const number = Number(args[2]);
-  const repo = value("--repo") ?? state.repo.nameWithOwner;
-  validateJsonFields(value("--json"), PR_JSON_FIELDS);
+  const repo = flagValue("--repo") ?? state.repo.nameWithOwner;
+  validateJsonFields(flagValue("--json"), PR_JSON_FIELDS);
   const pullRequest = state.prs.find((entry) => entry.number === number && entry.repository === repo);
   if (!pullRequest) die(`pull request not found: ${repo}#${number}`);
-  emit(JSON.stringify(select(pullRequest, value("--json"))));
+  emit(JSON.stringify(select(pullRequest, flagValue("--json"))));
   save();
   process.exit(0);
 }

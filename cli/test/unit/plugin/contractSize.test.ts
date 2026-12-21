@@ -61,7 +61,8 @@ describe("plan contract size", () => {
   });
 
   it.each(BUDGETS)("keeps $file at or under $budget characters", ({ file, budget }) => {
-    const size = [...readFileSync(join(CONTRACT_REFERENCES, file), "utf8")].length;
+    let size = 0;
+    for (const _ of readFileSync(join(CONTRACT_REFERENCES, file), "utf8")) size += 1;
     expect(
       size,
       `${file} holds ${size} characters, over the budget of ${budget}: remove text before you add text (#507)`,

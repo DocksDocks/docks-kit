@@ -30,7 +30,8 @@ const rootManifest = jsonObject(
   readFileSync(join(checkout, "package.json"), "utf8"),
   "package.json",
 );
-const rootVersion = String(rootManifest["version"]);
+const rootVersion = rootManifest["version"];
+if (typeof rootVersion !== "string") throw new Error("package.json has no valid version");
 const sourceManifest = jsonObject(
   payloadText(`${SOURCE_PREFIX}package.json`),
   "the plugin manifest",

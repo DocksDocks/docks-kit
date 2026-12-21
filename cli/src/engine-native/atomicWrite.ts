@@ -214,7 +214,7 @@ const replaceWith = <E>(
       if (options.createOnly) {
         yield* fs.remove(temporary).pipe(Effect.retry({ times: 1 }), Effect.ignore);
       }
-      yield* removeStaleTemporariesOf(file);
+      return yield* removeStaleTemporariesOf(file);
     }),
   );
 

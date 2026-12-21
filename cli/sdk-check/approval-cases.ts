@@ -324,10 +324,11 @@ const SHORT_OPTIONS = {
 
 /** Each cluster of up to `maxLength` letters of `alphabet`. */
 function clustersUpTo(alphabet: string, maxLength: number): Array<string> {
+  const options = Array.from(alphabet);
   const clusters: Array<string> = [];
   let previous = [""];
   for (let length = 1; length <= maxLength; length++) {
-    previous = previous.flatMap((prefix) => [...alphabet].map((option) => prefix + option));
+    previous = previous.flatMap((prefix) => options.map((option) => prefix + option));
     clusters.push(...previous);
   }
   return clusters;

@@ -49,13 +49,17 @@ const load = (importModule: () => Promise<unknown>): Promise<Loaded> =>
     (): Loaded => ({ ok: false }),
   );
 
-/** The function export `name` of a loaded module; undefined when it is no function. */
-const exported = <K extends keyof HostUi>(loaded: Loaded, name: K): HostUi[K] | undefined => {
-  if (!loaded.ok || !Predicate.hasProperty(loaded.module, name)) return undefined;
-  const found = loaded.module[name];
-  // The run-time check can only see a function; `cli/talk/types/` declares its signature.
-  return Predicate.isFunction(found) ? (found as HostUi[K]) : undefined;
-};
+const exported = (loaded: Loaded, name: keyof HostUi): unknown =>
+  loaded.ok && Predicate.hasProperty(loaded.module, name) ? loaded.module[name] : undefined;
+
+// The run-time check can only see a function; `cli/talk/types/` declares its signature.
+const isHostUi = (ui: Record<keyof HostUi, unknown>): ui is HostUi =>
+  Predicate.isFunction(ui.jsx) &&
+  Predicate.isFunction(ui.signal) &&
+  Predicate.isFunction(ui.isUiNode) &&
+  Predicate.isFunction(ui.visibleWidth) &&
+  Predicate.isFunction(ui.truncate) &&
+  Predicate.isFunction(ui.wrap);
 
 /**
  * Loads both host modules and checks each export that talk uses (G7). The
@@ -64,40 +68,26 @@ const exported = <K extends keyof HostUi>(loaded: Loaded, name: K): HostUi[K] | 
  */
 export const probeHost = async (loader: HostModuleLoader): Promise<HostProbe> => {
   const [tui, width] = await Promise.all([load(loader.tui), load(loader.width)]);
-  const jsx = exported(tui, "jsx");
-  const signal = exported(tui, "signal");
-  const isUiNode = exported(tui, "isUiNode");
-  const visibleWidth = exported(width, "visibleWidth");
-  const truncate = exported(width, "truncate");
-  const wrap = exported(width, "wrap");
-  const missingIn = (
-    loaded: Loaded,
-    module: string,
-    checks: ReadonlyArray<readonly [string, unknown]>,
-  ): ReadonlyArray<string> =>
-    loaded.ok
-      ? checks.filter(([, found]) => found === undefined).map(([name]) => `${name} of ${module}`)
-      : [module];
-  const missing = [
-    ...missingIn(tui, TUI_MODULE, [
-      ["jsx", jsx],
-      ["signal", signal],
-      ["isUiNode", isUiNode],
-    ]),
-    ...missingIn(width, WIDTH_MODULE, [
-      ["visibleWidth", visibleWidth],
-      ["truncate", truncate],
-      ["wrap", wrap],
-    ]),
-  ];
-  if (
-    jsx === undefined ||
-    signal === undefined ||
-    isUiNode === undefined ||
-    visibleWidth === undefined ||
-    truncate === undefined ||
-    wrap === undefined
-  )
-    return { _tag: "Missing", missing };
-  return { _tag: "Ready", ui: { jsx, signal, isUiNode, visibleWidth, truncate, wrap } };
+  const ui = {
+    jsx: exported(tui, "jsx"),
+    signal: exported(tui, "signal"),
+    isUiNode: exported(tui, "isUiNode"),
+    visibleWidth: exported(width, "visibleWidth"),
+    truncate: exported(width, "truncate"),
+    wrap: exported(width, "wrap"),
+  };
+  if (isHostUi(ui)) return { _tag: "Ready", ui };
+  const missing: Array<string> = [];
+  const check = (loaded: Loaded, module: string, names: ReadonlyArray<keyof HostUi>): void => {
+    if (!loaded.ok) {
+      missing.push(module);
+      return;
+    }
+    for (const name of names) {
+      if (!Predicate.isFunction(ui[name])) missing.push(`${name} of ${module}`);
+    }
+  };
+  check(tui, TUI_MODULE, ["jsx", "signal", "isUiNode"]);
+  check(width, WIDTH_MODULE, ["visibleWidth", "truncate", "wrap"]);
+  return { _tag: "Missing", missing };
 };

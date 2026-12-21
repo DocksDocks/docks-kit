@@ -153,12 +153,12 @@ export const checkLandingProof = Effect.fn("plan.landingRecord.checkLandingProof
     return yield* refuse(
       `archive refused: land-confirm reported a landing deviation for pull request #${pr}; when the landing holds, run ${rerun} again, whose pass clears the mark, then run archive again`,
     );
-  if (text === undefined || isSixLineRecord(text)) return;
+  if (text === undefined || isSixLineRecord(text)) return undefined;
   if (parsed?.pr !== pr)
     return yield* unreadable({
       message: `land-${pr}.record is no land-check record of pull request #${pr}`,
     });
-  if (merge.parents.length === 1 || record === undefined) return;
+  if (merge.parents.length === 1 || record === undefined) return undefined;
   const confirmation = yield* read("confirmed");
   const landing = confirmation === undefined ? undefined : parseConfirmation(confirmation);
   if (
@@ -170,4 +170,5 @@ export const checkLandingProof = Effect.fn("plan.landingRecord.checkLandingProof
     return yield* refuse(
       `archive refused: the land-check record of pull request #${pr} has no matching land-confirm confirmation; run ${rerun}, then run archive again`,
     );
+  return undefined;
 });

@@ -15,7 +15,7 @@ import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 // folder `<root>/<name>/SKILL.md`, one level below the skills root; a folder without a SKILL.md is not a skill, and
 // the scorer does not go into it.
 const flatSkill = (name: string): string =>
-  `${[
+  [
     "---",
     `name: ${name}`,
     `description: Use when a test scores the ${name} fixture. Not for real work.`,
@@ -26,7 +26,7 @@ const flatSkill = (name: string): string =>
     "",
     "1. Score the fixture.",
     "",
-  ].join("\n")}`;
+  ].join("\n");
 
 const FLAT_FILES = {
   "skills/alpha/SKILL.md": flatSkill("alpha"),

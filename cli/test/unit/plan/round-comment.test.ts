@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 
 import { BunServices } from "@effect/platform-bun";
-import { Clock, Effect, Layer } from "effect";
+import { Clock, Effect, Layer, Schema } from "effect";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import type { PinnedIssue, PinnedRepository } from "../../../src/plan/github";
@@ -399,10 +399,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
         "--input",
         "-",
       ]);
-      const request = JSON.parse(state.inputs?.at(-1) ?? "{}") as {
-        query?: string;
-        variables?: { id?: string; body?: string };
-      };
+      const request: unknown = JSON.parse(state.inputs?.at(-1) ?? "{}");
+      Schema.asserts(
+        Schema.Struct({
+          query: Schema.optionalKey(Schema.NullOr(Schema.String)),
+          variables: Schema.optionalKey(Schema.Unknown),
+        }),
+        request,
+      );
       expect(request.query?.startsWith("mutation")).toBe(true);
       expect(request.variables).toEqual({ id: nodeId, body: posted });
       expect(state.calls.flat().some((argument) => argument.includes("Reviewed export"))).toBe(

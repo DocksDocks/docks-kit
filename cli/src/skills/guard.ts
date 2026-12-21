@@ -1,6 +1,7 @@
 import { basename, join } from "node:path";
 
 import { Effect } from "effect";
+import * as Iterable from "effect/Iterable";
 import { type Document, isAlias, isMap, isScalar } from "yaml";
 
 import { SkillFiles } from "./files";
@@ -53,12 +54,13 @@ const warn = (rule: Rule, message: string): Finding => ({ level: "warn", rule, m
 
 function nameFindings(folder: string, front: FrontmatterMapping): Array<Finding> {
   const field = front["name"];
-  const name = field === undefined || field === null || field === "" ? folder : String(field);
+  const rendered = String(field);
+  const name = field === undefined || field === null || field === "" ? folder : rendered;
   const findings: Array<Finding> = [];
   if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) {
     findings.push(fail("name", `name '${name}' must be lowercase hyphen-case`));
   }
-  const length = [...name].length;
+  const length = Iterable.size(name);
   if (length > MAX_NAME_LENGTH) findings.push(fail("name", `name exceeds 64 chars (${length})`));
   if (name !== folder) {
     findings.push(fail("name", `name '${name}' must match directory '${folder}'`));
@@ -105,7 +107,7 @@ function descriptionFindings(
   const description = textField(front, "description");
   if (description.trim() === "") return [fail("description", "description must be non-empty")];
   const findings: Array<Finding> = [];
-  const length = [...description].length;
+  const length = Iterable.size(description);
   if (length > MAX_DESCRIPTION_LENGTH) {
     findings.push(fail("description-length", `description exceeds 1024 chars (${length})`));
   }

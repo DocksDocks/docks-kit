@@ -19,9 +19,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+type ProcessArgs = Parameters<HostProcess["Service"]["run"]>;
+
 const mocks = vi.hoisted(() => ({
   payloadText: vi.fn<(path: string) => string>(),
-  processRun: vi.fn(),
+  processRun: vi.fn<(...args: ProcessArgs) => Promise<ProcessResult | HostArgumentRefused>>(),
 }));
 
 vi.mock("../../src/payload", () => ({
@@ -127,13 +129,14 @@ function makeCtx(
     platform,
   };
   return {
+    repoDir: join(import.meta.dirname, "..", "..", ".."),
     home: root,
     dryRun: options.dryRun ?? false,
     verbose: false,
     services,
     nextStepTriggers: { ompRestart: false },
     failures: [],
-  } as unknown as Ctx;
+  };
 }
 
 /**
@@ -176,7 +179,7 @@ function syncOmpPlugins(ctx: Ctx): Promise<number | undefined> {
 
 /** Every `omp` argv the pipeline spawned, as one joined string per call. */
 function ompCommands(): Array<string> {
-  return mocks.processRun.mock.calls.map((call) => (call[1] as ReadonlyArray<string>).join(" "));
+  return mocks.processRun.mock.calls.map(([, args]) => args.join(" "));
 }
 
 /**

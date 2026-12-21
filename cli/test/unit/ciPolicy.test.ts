@@ -14,7 +14,16 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { type Document, isAlias, isMap, isSeq, parseDocument, type YAMLSeq } from "yaml";
+import {
+  type Document,
+  isAlias,
+  isMap,
+  isNode,
+  isScalar,
+  isSeq,
+  parseDocument,
+  type YAMLSeq,
+} from "yaml";
 import { tempDir } from "../lib/extensions/harness";
 import { gitEnv, git as runGit } from "../lib/gitFixture";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
@@ -62,8 +71,14 @@ const complete = successes(REQUIRED_PRODUCERS);
 const RUNS_BUN = /\bbun\b(?![-./])/;
 const workflowFiles = readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name));
 
+function yamlField(node: unknown): string | undefined {
+  if (!isNode(node)) return undefined;
+  if (isScalar(node) && (node.value === null || node.value === undefined)) return undefined;
+  return node.toString();
+}
+
 const stepField = (step: unknown, path: ReadonlyArray<string>): string =>
-  isMap(step) ? String(step.getIn(path) ?? "") : "";
+  isMap(step) ? (yamlField(step.getIn(path, true)) ?? "") : "";
 
 function runBashStep(
   script: string,
@@ -219,7 +234,7 @@ function probeRecord(
   const run = runProbe(filter, "json");
   const records = run.stdout.split("\n").filter((line) => line.startsWith("PROBE-RESULTS {"));
   expect(records, `one result record for ${filter}`).toHaveLength(1);
-  return { status: run.status, record: JSON.parse(records[0]!.slice("PROBE-RESULTS ".length)) };
+  return { status: run.status, record: JSON.parse(records[0].slice("PROBE-RESULTS ".length)) };
 }
 
 describe("on-demand CI", () => {
@@ -1071,13 +1086,13 @@ describe("SDK check cache", () => {
       if (!isSeq(steps)) throw new Error(`Missing steps of the release job ${String(key)}`);
       return steps.items.map((step, index) => {
         if (!isMap(step)) throw new Error(`Step ${String(index)} of ${String(key)} is not a map`);
-        const run = step.get("run");
-        const condition = step.get("if");
+        const run = step.get("run", true);
+        const condition = step.get("if", true);
         return {
           job: String(key),
-          step: String(step.get("name") ?? `#${String(index)}`),
-          run: run === undefined ? undefined : String(run),
-          condition: condition === undefined ? undefined : String(condition),
+          step: yamlField(step.get("name", true)) ?? `#${String(index)}`,
+          run: yamlField(run),
+          condition: yamlField(condition),
         };
       });
     });
@@ -1130,8 +1145,7 @@ describe("SDK check cache", () => {
   function stepFields(file: string, job: string) {
     const steps = load(file).getIn(["jobs", job, "steps"], true);
     if (!isSeq(steps)) throw new Error(`Missing ${job} steps in ${file}`);
-    const field = (path: ReadonlyArray<string>) =>
-      steps.items.map((step) => (isMap(step) ? String(step.getIn(path) ?? "") : ""));
+    const field = (path: ReadonlyArray<string>) => steps.items.map((step) => stepField(step, path));
     const uses = field(["uses"]);
     const keys = field(["with", "key"]);
     const sdkCache = uses.findIndex(
@@ -1415,16 +1429,12 @@ describe("docks-kit-omp release", () => {
   ): ReadonlyArray<{ name: string; run: string; uses: string; path: string }> {
     const steps = release.getIn(["jobs", job, "steps"], true);
     if (!isSeq(steps)) throw new Error(`Missing ${job} steps in release-cli.yml`);
-    return steps.items.map((step) => {
-      const field = (path: ReadonlyArray<string>) =>
-        isMap(step) ? String(step.getIn(path) ?? "") : "";
-      return {
-        name: field(["name"]),
-        run: field(["run"]),
-        uses: field(["uses"]),
-        path: field(["with", "path"]),
-      };
-    });
+    return steps.items.map((step) => ({
+      name: stepField(step, ["name"]),
+      run: stepField(step, ["run"]),
+      uses: stepField(step, ["uses"]),
+      path: stepField(step, ["with", "path"]),
+    }));
   }
 
   function uploadPaths(): ReadonlyArray<string> {

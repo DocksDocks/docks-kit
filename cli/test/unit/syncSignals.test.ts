@@ -48,6 +48,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { Predicate, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
@@ -228,6 +229,17 @@ type Ending =
   | { readonly kind: "exit"; readonly code: number | null; readonly signal: string | null }
   | { readonly kind: "error"; readonly error: string };
 
+const SUPERVISOR_EVENT = Schema.Struct({
+  exit: Schema.optionalKey(
+    Schema.Struct({ code: Schema.NullOr(Schema.Number), signal: Schema.NullOr(Schema.String) }),
+  ),
+  error: Schema.optionalKey(Schema.String),
+  diagnostic: Schema.optionalKey(Schema.String),
+  shutdown: Schema.optionalKey(
+    Schema.Struct({ elapsedMs: Schema.Number, confirmed: Schema.Boolean }),
+  ),
+});
+
 /** One fixture root: the working folder, the home, the caches, the stubs, and the launches. */
 interface Fixture {
   readonly root: string;
@@ -323,7 +335,7 @@ async function stopAndRemove(
         fixture.closed = true;
       } catch (error) {
         // Any other error: a stub still holds a ticket, and the next round tries again.
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") lost.add(fixture);
+        if (Predicate.hasProperty(error, "code") && error.code === "ENOENT") lost.add(fixture);
       }
     }
     if (settled() || performance.now() >= deadline) break;
@@ -488,13 +500,9 @@ function launch(
   supervisor.stdout?.on("data", (chunk: string) => {
     buffered += chunk;
     for (let newline = buffered.indexOf("\n"); newline >= 0; newline = buffered.indexOf("\n")) {
-      const event = JSON.parse(buffered.slice(0, newline)) as {
-        exit?: { code: number | null; signal: string | null };
-        error?: string;
-        diagnostic?: string;
-        shutdown?: { elapsedMs: number; confirmed: boolean };
-      };
+      const event: unknown = JSON.parse(buffered.slice(0, newline));
       buffered = buffered.slice(newline + 1);
+      Schema.asserts(SUPERVISOR_EVENT, event);
       if (event.exit !== undefined) {
         ended.resolve({ kind: "exit", ...event.exit });
         cliExited.resolve({ kind: "exit", ...event.exit });
@@ -937,7 +945,7 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
         writeFileSync(firstGo, "");
         const refusals = await competitorEndings(first, deadline);
         names.forEach((name, index) => {
-          const refused = refusals[index]!;
+          const refused = refusals[index];
           expect(refused.code, refused.output).toBe(1);
           expect(refused.output).toContain(held[name]);
           for (const other of names) {
@@ -1178,7 +1186,7 @@ while (!existsSync(process.env["COMPETITOR_GO"])) await sleep(20)
           // Its shutdown starts after the launch, so this bounds its exit after the report wait.
           expect(performance.now() - launchedAt, "supervisor exit bound").toBeLessThan(shutdownMs);
           expect(run.shutdowns).toHaveLength(1);
-          expect(run.shutdowns[0]!.confirmed).toBe(false);
+          expect(run.shutdowns[0].confirmed).toBe(false);
           expect(run.diagnostics).toEqual([
             `the CLI ended without its pid record ${join(run.folder, CLI_PID)}`,
           ]);
@@ -1239,7 +1247,7 @@ setTimeout(() => process.exit(0), ${lifetimeMs})
           }
           const prefix = `cannot write the stop request ${run.request}: `;
           expect(run.diagnostics).toHaveLength(1);
-          expect(run.diagnostics[0]!.slice(0, prefix.length)).toBe(prefix);
+          expect(run.diagnostics[0].slice(0, prefix.length)).toBe(prefix);
           // The CLI still runs, and the supervisor still waits for it.
           expect(existsSync(standInEnded)).toBe(false);
           expect(supervisorClosed).toBe(false);
@@ -1247,8 +1255,8 @@ setTimeout(() => process.exit(0), ${lifetimeMs})
           expect(await run.supervisorClosed).toEqual({ code: 1, signal: null });
           expect(performance.now() - stoppedAt).toBeGreaterThanOrEqual(FAULT_SHUTDOWN_MS);
           expect(run.shutdowns).toHaveLength(1);
-          expect(run.shutdowns[0]!.confirmed).toBe(false);
-          expect(run.shutdowns[0]!.elapsedMs).toBeGreaterThanOrEqual(FAULT_SHUTDOWN_MS);
+          expect(run.shutdowns[0].confirmed).toBe(false);
+          expect(run.shutdowns[0].elapsedMs).toBeGreaterThanOrEqual(FAULT_SHUTDOWN_MS);
           // The stand-in was alive through the whole bound.
           expect(existsSync(standInEnded)).toBe(false);
           expect(existsSync(join(run.folder, SHUTDOWN_CONFIRMED))).toBe(false);

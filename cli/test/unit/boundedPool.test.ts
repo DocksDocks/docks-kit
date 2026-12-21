@@ -46,8 +46,8 @@ describe("runBounded", () => {
                 started.push(name);
                 active += 1;
                 maxActive = Math.max(maxActive, active);
-                yield* Deferred.succeed(starts[index]!, undefined);
-                const result = yield* Deferred.await(controls[index]!);
+                yield* Deferred.succeed(starts[index], undefined);
+                const result = yield* Deferred.await(controls[index]);
                 active -= 1;
                 return result;
               }),
@@ -55,14 +55,14 @@ describe("runBounded", () => {
             2,
           ),
         );
-        yield* Deferred.await(starts[0]!);
-        yield* Deferred.await(starts[1]!);
+        yield* Deferred.await(starts[0]);
+        yield* Deferred.await(starts[1]);
         expect(started).toEqual(["first", "second"]);
-        yield* Deferred.succeed(controls[1]!, "second-result");
-        yield* Deferred.await(starts[2]!);
+        yield* Deferred.succeed(controls[1], "second-result");
+        yield* Deferred.await(starts[2]);
         expect(active).toBe(2);
-        yield* Deferred.succeed(controls[0]!, "first-result");
-        yield* Deferred.succeed(controls[2]!, "third-result");
+        yield* Deferred.succeed(controls[0], "first-result");
+        yield* Deferred.succeed(controls[2], "third-result");
         expect(yield* Fiber.join(run)).toEqual(["first-result", "second-result", "third-result"]);
         expect(maxActive).toBe(2);
       }),

@@ -625,8 +625,10 @@ class TestScan {
         const value: unknown = operand.value;
         try {
           if (node.operator === "!") return { value: !value };
-          if (node.operator === "-") return { value: -(value as number) };
-          if (node.operator === "+") return { value: +(value as number) };
+          if (node.operator === "-") {
+            return { value: typeof value === "bigint" ? -value : -Number(value) };
+          }
+          if (node.operator === "+" && typeof value !== "bigint") return { value: Number(value) };
         } catch {
           return undefined;
         }

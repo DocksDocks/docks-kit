@@ -23,7 +23,7 @@ import {
 import { hostOs } from "../../src/engine-native/os";
 import * as os from "../../src/engine-native/os";
 import type { Ctx } from "../../src/engine-native";
-import type { BunRuntimeState } from "../../src/engine-native/bun";
+import type { BunBootstrapFailure, BunRuntimeState } from "../../src/engine-native/bun";
 import { EngineContext } from "../../src/engine-native/engineCtx";
 import { ompSync, ompWriteFolders } from "../../src/engine-native/ompSync";
 import {
@@ -555,7 +555,7 @@ type MissingTool = "omp" | "git" | undefined;
 const fullSyncCtx = (home: string, missingTool: MissingTool): Ctx => {
   const platform = makePlatform(hostOs().id === "windows" ? "win32" : "linux");
   const discard = (): void => undefined;
-  const bunRuntime = Deferred.makeUnsafe<BunRuntimeState>();
+  const bunRuntime = Deferred.makeUnsafe<BunRuntimeState, BunBootstrapFailure>();
   Deferred.doneUnsafe(bunRuntime, Effect.succeed({ kind: "ready", executable: "bun" }));
   const services = {
     ...makeEngineServices({ sinks: { stderr: discard, stdout: discard } }),
@@ -567,6 +567,7 @@ const fullSyncCtx = (home: string, missingTool: MissingTool): Ctx => {
     platform,
   };
   return {
+    repoDir: join(import.meta.dirname, "..", "..", ".."),
     home,
     dryRun: false,
     verbose: false,
@@ -574,7 +575,7 @@ const fullSyncCtx = (home: string, missingTool: MissingTool): Ctx => {
     bunRuntime,
     nextStepTriggers: { ompRestart: false },
     failures: [],
-  } as unknown as Ctx;
+  };
 };
 
 const ompInventoryProcess = (inventoryExitCode: number): Layer.Layer<HostProcess> =>

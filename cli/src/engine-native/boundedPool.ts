@@ -28,7 +28,7 @@ export const runBounded = <A, E, R>(
       while (pool.state.kind === "accepting" && pool.state.nextIndex < tasks.length) {
         const index = pool.state.nextIndex++;
 
-        yield* tasks[index]!.pipe(
+        yield* tasks[index].pipe(
           Effect.onExit((exit) => {
             if (Exit.isSuccess(exit)) results[index] = exit.value;
             else pool.state = drainAfterFailure(pool.state, index, exit.cause);

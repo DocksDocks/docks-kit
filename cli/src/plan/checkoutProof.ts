@@ -263,4 +263,5 @@ export const checkCheckout = Effect.fn("plan.checkoutProof.checkCheckout")(funct
 
   const current = (yield* runGit(["rev-parse", "HEAD"])).trim();
   if (current !== head) return yield* refusal(`HEAD is ${current}, not ${head}`);
+  return undefined;
 });

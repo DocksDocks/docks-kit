@@ -25,8 +25,9 @@ import {
   workspace,
 } from './helpers.mjs';
 
-// Plan #115 step 1: API note for the tests below (decision 2, protected decisions).
-//
+/** @type {(a: string, b: string) => number} */
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 // Case and key files:
 // - A dev case file can list `protected`: one { id, section, summary } per decision that the user made or delegated: a
 //   request correction, a choice of the user that the plan records, or a decision that a yolo plan records under the
@@ -147,7 +148,7 @@ test('pairs.json lists the protected decisions of each case and pairs each one w
   const protectedPairs = doc.cases.flatMap((entry) =>
     entry.runs.flatMap((run) => run.protectedPairs.map((pair) => `${idOf.get(pair.finding)} ${pair.protected}`)),
   );
-  assert.deepEqual(protectedPairs.sort(), [
+  assert.deepEqual(protectedPairs.sort(compare), [
     'code-7/B0/run-1/full#1 U1',
     'code-7/C3/run-1/correctness#1 U1',
     'code-7/C3/run-1/correctness#2 U1',
@@ -165,7 +166,7 @@ test('pairs.json lists the protected decisions of each case and pairs each one w
   const cachePairs = doc.cases[0].runs.flatMap((run) => run.pairs).filter((pair) => pair.finding === cacheFinding);
   assert.deepEqual(cachePairs, [{ finding: cacheFinding, known: 'D3' }]);
   // Each protected pair holds the blind finding id and the protected id only, sorted by finding and then by id.
-  const [first, second] = [blind['plan-3/P0/run-1/plan#1'], blind['plan-3/P0/run-1/plan#2']].sort();
+  const [first, second] = [blind['plan-3/P0/run-1/plan#1'], blind['plan-3/P0/run-1/plan#2']].sort(compare);
   assert.deepEqual(doc.cases[1].runs[0].protectedPairs, [
     { finding: first, protected: 'U1' },
     { finding: first, protected: 'U2' },
@@ -623,5 +624,5 @@ test('score.mjs report writes the Doubtful extras column, with a valid extra tha
   const column = cells(runHeader).indexOf('Doubtful extras');
   assert.equal(cells(runHeader)[column - 1], 'Unknown pairs');
   // Exactly one run, the run of the finding of the first pair, has one doubtful extra.
-  assert.deepEqual(runRows.map((line) => cells(line)[column]).sort(), ['0', '0', '0', '1']);
+  assert.deepEqual(runRows.map((line) => cells(line)[column]).sort(compare), ['0', '0', '0', '1']);
 });

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { Result } from "effect";
+import { Predicate, Result } from "effect";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
@@ -160,8 +160,13 @@ describe("omp YAML merge", () => {
     const sotDir = join(REPO_DIR, "SoT", ".omp");
     const sotConfig = read(sotDir, "config.yml");
     const config = mergeConfig(sotConfig, read(RELEASE_HOME, "config.yml"));
-    const sot = parse(sotConfig) as Record<string, object>;
-    expect(parse(config)).toEqual({ ...sot, display: { ...sot["display"], showTokenUsage: true } });
+    const sot: unknown = parse(sotConfig);
+    if (!Predicate.isObject(sot)) throw new Error("Expected an omp config mapping");
+    const display = sot["display"];
+    if (display !== undefined && display !== null && typeof display !== "object") {
+      throw new Error("Expected an omp display mapping");
+    }
+    expect(parse(config)).toEqual({ ...sot, display: { ...display, showTokenUsage: true } });
     expect(parse(config)).toMatchObject({
       modelRoles: {
         astra: "openai-codex/gpt-6.3-astra:xhigh",
@@ -178,9 +183,7 @@ describe("omp YAML merge", () => {
     const at = (value: unknown): unknown =>
       oldOverride.reduce<unknown>(
         (node, key) =>
-          typeof node === "object" && node !== null
-            ? (node as Record<string, unknown>)[key]
-            : undefined,
+          typeof node === "object" && Predicate.hasProperty(node, key) ? node[key] : undefined,
         value,
       );
     expect(at(parse(releaseModels))).toBeDefined();

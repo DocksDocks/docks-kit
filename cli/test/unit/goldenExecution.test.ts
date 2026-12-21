@@ -23,7 +23,7 @@ describe("run home cleanup", () => {
    * gets it. The `finally` gives the folders back their mode when a removal
    * failed, so a failed test leaves no folder that a later removal cannot list.
    */
-  function withLockedHome(run: (home: EngineRun) => void): void {
+  function withLockedHome(run: (home: Pick<EngineRun, "home">) => void): void {
     const home = mkdtempSync(join(tmpdir(), "golden-cleanup-test-"));
     const outer = join(home, "locked", "outer");
     const inner = join(outer, "inner");
@@ -33,7 +33,7 @@ describe("run home cleanup", () => {
     chmodSync(inner, 0o000);
     chmodSync(outer, 0o000);
     try {
-      run({ home } as EngineRun);
+      run({ home });
     } finally {
       if (existsSync(home)) {
         chmodSync(outer, 0o700);
@@ -65,7 +65,7 @@ describe("run home cleanup", () => {
 
   it("reports a home that cannot be removed as a problem line, without a throw", () => {
     // A NUL byte makes every file system call fail at once.
-    expect(cleanupProblems([{ home: join(tmpdir(), "golden\0cleanup") } as EngineRun])).toEqual([
+    expect(cleanupProblems([{ home: join(tmpdir(), "golden\0cleanup") }])).toEqual([
       expect.stringMatching(/^ {2}the run home .* cannot be removed: /),
     ]);
   });

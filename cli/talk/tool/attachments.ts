@@ -190,18 +190,23 @@ const fenced = (content: string, language = ""): string => {
  */
 export const formatAttachment = (attachment: Attachment, sentAt: number): string => {
   const label = `**Attachment (${attachment.type}): ${literal(attachment.name)}**`;
+  let block: string;
   switch (attachment.type) {
     case "file": {
       const sent = DateTime.formatIso(DateTime.makeUnsafe(sentAt));
-      return [
+      block = [
         label,
         `Name and content as the sender gave them, sent ${sent}; freshness unknown.`,
         fenced(attachment.content),
       ].join("\n");
+      break;
     }
     case "snippet":
-      return `${label}\n${fenced(attachment.content, attachment.language)}`;
+      block = `${label}\n${fenced(attachment.content, attachment.language)}`;
+      break;
     case "context":
-      return `${label}\n${fenced(attachment.content)}`;
+      block = `${label}\n${fenced(attachment.content)}`;
+      break;
   }
+  return block;
 };

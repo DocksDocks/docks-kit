@@ -16,6 +16,8 @@ const TABLE = "table ";
 const omit = (): string => "";
 const markup = (): string => "\x01";
 const cell = (value: string): string => `${JSON.stringify(value)},`;
+const isTableRow = (row: unknown): row is Array<string> =>
+  Array.isArray(row) && row.every((value: unknown) => typeof value === "string");
 
 export function sectionTable(text: string, title: string): SectionTable | null {
   const records = Bun.markdown
@@ -49,9 +51,9 @@ export function sectionTable(text: string, title: string): SectionTable | null {
   const section = records.findIndex((record) => record.startsWith(SECTION));
   const first = section === -1 ? undefined : records[section + 1];
   if (first === undefined || !first.startsWith(TABLE)) return null;
-  const [header = [], ...rows] = JSON.parse(
-    first.slice(TABLE.length, first.indexOf("\n")),
-  ) as Array<Array<string>>;
+  const table: unknown = JSON.parse(first.slice(TABLE.length, first.indexOf("\n")));
+  if (!Array.isArray(table) || !table.every(isTableRow)) return null;
+  const [header = [], ...rows] = table;
   return { header, rows };
 }
 

@@ -1151,7 +1151,10 @@ test('transcripts on the probe workspace writes the effort and the served tier o
       ]),
     );
   }
-  assert.deepEqual(transcriptsCommand(ws, sessions).sort(), ['ProbeC1HighR1Full', 'ProbeC1LowFastR1Full']);
+  assert.deepEqual(
+    transcriptsCommand(ws, sessions).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+    ['ProbeC1HighR1Full', 'ProbeC1LowFastR1Full'],
+  );
   for (const [index, config] of configs.entries()) {
     assert.deepEqual(readJson(path.join(runDir(config), 'meta.json')), {
       config,

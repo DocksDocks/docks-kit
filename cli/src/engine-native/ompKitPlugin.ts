@@ -105,8 +105,8 @@ export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
   for (const { source, target } of files) {
     let content = payloadBytes(source);
     if (source === `${SOURCE_PREFIX}package.json`) {
-      const manifest = JSON.parse(content.toString("utf8")) as Record<string, unknown>;
-      manifest["version"] = KIT_VERSION;
+      const manifest: unknown = JSON.parse(content.toString("utf8"));
+      Object.defineProperty(manifest, "version", { value: KIT_VERSION, enumerable: true });
       content = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
     }
     yield* ensureDirectory(target.slice(0, target.lastIndexOf("/")));

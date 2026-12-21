@@ -36,11 +36,6 @@ import {
 } from "./lib/goldenSnapshot";
 import { readGolden, selectProveRedMismatch } from "./lib/goldenProveRed";
 
-interface MutationGolden {
-  readonly version: 1;
-  readonly cases: Record<string, MutationCaseGolden>;
-}
-
 interface MutationCaseGolden {
   readonly command: ReadonlyArray<string>;
   readonly exitCode: number;
@@ -373,11 +368,33 @@ function channelInvariantProblems(): Array<string> {
   return problems;
 }
 
-function compareCase(actual: MutationCaseGolden, expected: MutationCaseGolden): Array<string> {
+function isTreeSnapshot(tree: unknown): tree is TreeSnapshot {
+  return (
+    typeof tree === "object" &&
+    tree !== null &&
+    !Array.isArray(tree) &&
+    Object.values(tree).every((entry) => typeof entry === "string")
+  );
+}
+
+function compareCase(actual: MutationCaseGolden, expected: unknown): Array<string> {
+  if (
+    typeof expected !== "object" ||
+    expected === null ||
+    !("tree" in expected) ||
+    !isTreeSnapshot(expected.tree) ||
+    !("argvLog" in expected) ||
+    typeof expected.argvLog !== "string" ||
+    !("output" in expected) ||
+    typeof expected.output !== "string"
+  ) {
+    throw new TypeError(`${GOLDEN_PATH}: expected a tree, argument log and text output`);
+  }
+  const exitCode = "exitCode" in expected ? expected.exitCode : undefined;
   return [
-    ...(actual.exitCode === expected.exitCode
+    ...(actual.exitCode === exitCode
       ? []
-      : [`  exit codes differ: actual=${actual.exitCode} expected=${expected.exitCode}`]),
+      : [`  exit codes differ: actual=${actual.exitCode} expected=${String(exitCode)}`]),
     ...diffTrees(expected.tree, actual.tree),
     ...diffText("argv log", actual.argvLog, expected.argvLog),
     ...diffText("output", actual.output, expected.output),
@@ -465,9 +482,12 @@ if (options.updateGoldens) {
   const cases =
     options.filter === undefined
       ? selectedCases
-      : { ...readGolden<MutationCaseGolden>(GOLDEN_PATH).cases, ...selectedCases };
+      : { ...readGolden(GOLDEN_PATH).cases, ...selectedCases };
   mkdirSync(dirname(GOLDEN_PATH), { recursive: true });
-  writeFileSync(GOLDEN_PATH, stableStringify({ version: 1, cases } satisfies MutationGolden));
+  writeFileSync(
+    GOLDEN_PATH,
+    stableStringify({ version: 1, cases } satisfies ReturnType<typeof readGolden>),
+  );
   console.log(
     `golden-mutation: updated ${Object.keys(selectedCases).length} case(s) at ${GOLDEN_PATH}`,
   );
@@ -477,7 +497,7 @@ if (options.updateGoldens) {
   process.exit(0);
 }
 
-const goldens = readGolden<MutationCaseGolden>(GOLDEN_PATH);
+const goldens = readGolden(GOLDEN_PATH);
 const { cases: actualCases, invariantFailures, selectedChecks } = collectCases();
 if (options.filter !== undefined && selectedChecks === 0) {
   console.error("GOLDEN_FILTER matched no cases");
