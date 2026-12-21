@@ -38,7 +38,7 @@ it(
     const bundle = join(kit, BUNDLE_PATH);
     const bin = manifest.bin["docks-kit"];
     const entry = join(kit, bin);
-    mkdirSync(dirname(bundle), { recursive: true });
+    mkdirSync(dirname(bundle), { recursive: true, mode: 0o700 });
     writeFileSync(join(kit, "package.json"), JSON.stringify(manifest));
     if (entry !== bundle) copyFileSync(join(import.meta.dirname, "../../..", bin), entry);
     writeFileSync(bundle, command("one"));
@@ -89,6 +89,19 @@ it(
     expect(launch(["opt-out"], { DOCKS_KIT_NATIVE: "0" }).stdout).toBe(
       output("one", false, "opt-out"),
     );
+
+    const wizard = launch(["--wizard"]);
+    writeFileSync(
+      join(root, "preload.ts"),
+      'process.on("exit", () => console.log("preload exit"));',
+    );
+    writeFileSync(join(root, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
+    const preloaded = launch(["with-preload"]);
+    writeFileSync(join(root, "bunfig.toml"), "");
+    expect([wizard, preloaded]).toEqual([
+      { status: 0, stdout: output("one", false, "--wizard"), stderr: "" },
+      { status: 0, stdout: output("one", false, "with-preload") + "preload exit\n", stderr: "" },
+    ]);
 
     writeFileSync(bundle, command("two"));
     expect(launch(["warm"]).stdout).toBe(output("two", true, "warm"));

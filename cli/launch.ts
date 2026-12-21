@@ -25,10 +25,13 @@ const mode = process.env.DOCKS_KIT_NATIVE;
 const args = process.argv.slice(2);
 
 function canCompile(): boolean {
-  if (mode === "0" || args.includes("update")) return false;
+  if (mode === "0" || args.includes("update") || args.includes("--wizard")) return false;
   if (process.env.BUN_OPTIONS || process.env.NODE_OPTIONS || process.env.BUN_INSPECT) return false;
   if (process.execArgv.some((arg) => arg !== "--no-install" && arg !== "--no-env-file"))
     return false;
+  for (const path in require.cache) {
+    if (path !== import.meta.path) return false;
+  }
   return Bun.semver.satisfies(Bun.version, ">=1.5.0") && (windows || process.execve !== undefined);
 }
 

@@ -612,9 +612,14 @@ function compare(root: string): void {
   }
 
   const installed = join(kit, packageBin["docks-kit"]);
-  mkdirSync(join(kit, "cli/dist"), { recursive: true });
+  mkdirSync(join(kit, "cli/dist"), { recursive: true, mode: 0o700 });
   copyFileSync(join(REPO, packageBin["docks-kit"]), installed);
   copyFileSync(BUNDLE, join(kit, "cli/dist/docks-kit.js"));
+  const traced = run(bun, [...RUN_FLAGS, installed, "--version"], 0, {
+    cwd,
+    env: { ...env, DOCKS_KIT_NATIVE: "trace" },
+  });
+  assert.equal(traced.stderr.toString(), "docks-kit: compiled\n");
   const candidates = [
     ["source", bun, [...RUN_FLAGS, SOURCE]],
     ["bundle", bun, [...RUN_FLAGS, BUNDLE]],

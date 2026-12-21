@@ -18,12 +18,15 @@ export function nativeSmoke(binary: string, cwd: string): void {
     return { status: result.status, stdout: result.stdout, stderr: result.stderr };
   };
   const start = performance.now();
-  const first = run(["--help"]);
-  console.log(`native-smoke: first installed --help ${(performance.now() - start).toFixed(1)} ms`);
+  const first = run(["--help"], "trace");
+  const elapsed = performance.now() - start;
   assert.equal(first.status, 0, first.stderr);
   assert.ok(first.stdout.includes("docks-kit <subcommand> [flags]"));
-  assert.equal(first.stderr, "");
-  assert.deepEqual(run(["--help"], "0"), first);
+  assert.equal(first.stderr, "docks-kit: compiled\n");
+  console.log(`native-smoke: first installed --help ${elapsed.toFixed(1)} ms`);
+  const help = { ...first, stderr: "" };
+  assert.deepEqual(run(["--help"]), help);
+  assert.deepEqual(run(["--help"], "0"), help);
   for (const [args, status] of [
     [["--version"], 0],
     [["--fast", "--ultrafast"], 2],
