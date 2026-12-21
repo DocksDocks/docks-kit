@@ -81,6 +81,14 @@ function recordedPid(path: string): number {
   return /^\d+$/.test(text) ? Number(text) : 0;
 }
 
+function publishPids(path: string, value = "String(process.pid)"): string {
+  const pending = JSON.stringify(`${path}.pending`);
+  return [
+    `require('node:fs').writeFileSync(${pending}, ${value});`,
+    `require('node:fs').renameSync(${pending}, ${JSON.stringify(path)});`,
+  ].join(" ");
+}
+
 /**
  * The `-e` code of a launcher that starts a holder of its stdout pipe, records
  * the holder pid in `record` (whole, by rename), and then writes past the
@@ -94,16 +102,14 @@ function budgetLauncher(lifeline: FixtureLifeline, record: string): string {
   const holderPid = join(dirname(lifeline.path), "holder.pid");
   const holder = [
     lifeline.guard,
-    `require('node:fs').writeFileSync(${JSON.stringify(holderPid)}, String(process.pid));`,
+    publishPids(holderPid),
     `setTimeout(() => {}, ${lifetime});`,
   ].join(" ");
   return [
     lifeline.guard,
     "const { spawn } = require('node:child_process');",
-    "const { renameSync, writeFileSync } = require('node:fs');",
     `const holder = spawn(process.execPath, ['-e', ${JSON.stringify(holder)}], { detached: true, stdio: ['ignore', 'inherit', 'ignore'] });`,
-    `writeFileSync(${JSON.stringify(`${record}.pending`)}, String(holder.pid));`,
-    `renameSync(${JSON.stringify(`${record}.pending`)}, ${JSON.stringify(record)});`,
+    publishPids(record, "String(holder.pid)"),
     "process.stdout.write('x'.repeat(1_153_434));",
     `setTimeout(() => {}, ${lifetime});`,
   ].join(" ");
@@ -652,9 +658,8 @@ const groupFixture = (
   const lifetime = TEST_TIMEOUT_MS * 2;
   const grandchild = [
     guard,
-    "const { writeFileSync } = require('node:fs');",
     `process.on('SIGTERM', () => { ${onGrandchildTerm} });`,
-    `writeFileSync(${JSON.stringify(join(dir, "grandchild"))}, String(process.pid));`,
+    publishPids(join(dir, "grandchild")),
     `setTimeout(() => {}, ${lifetime});`,
   ].join(" ");
   return [
@@ -662,10 +667,9 @@ const groupFixture = (
     [
       guard,
       "const { spawn } = require('node:child_process');",
-      "const { writeFileSync } = require('node:fs');",
       `spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: ['ignore', 'inherit', 'inherit'] });`,
       `process.on('SIGTERM', () => { ${onLeaderTerm} });`,
-      `writeFileSync(${JSON.stringify(join(dir, "leader"))}, String(process.pid));`,
+      publishPids(join(dir, "leader")),
       leaderEnd ?? `setTimeout(() => {}, ${lifetime});`,
     ].join(" "),
   ];
@@ -735,7 +739,7 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
     const marker = join(dir, "grandchild-term");
     const { fiber, leader, grandchild } = await startGroup(
       "",
-      `writeFileSync(${JSON.stringify(marker)}, ''); setTimeout(() => process.exit(0), 300);`,
+      `require('node:fs').writeFileSync(${JSON.stringify(marker)}, ''); setTimeout(() => process.exit(0), 300);`,
       "setTimeout(() => process.exit(0), 100);",
     );
     const call = vi.mocked(childProcess.spawn).mock.results[0];
@@ -838,10 +842,9 @@ describe.skipIf(!POSIX)("HostProcess shared group", () => {
       [
         lifeline.guard,
         "const { spawn } = require('node:child_process');",
-        "const { writeFileSync } = require('node:fs');",
         `const grandchild = spawn(process.execPath, ['-e', ${JSON.stringify(grandchildCode)}], { stdio: 'ignore' });`,
         `process.on('SIGTERM', () => { ${onTerm} });`,
-        `writeFileSync(${JSON.stringify(join(dir, "pids"))}, process.pid + ' ' + grandchild.pid);`,
+        publishPids(join(dir, "pids"), "process.pid + ' ' + grandchild.pid"),
         leaderEnd ?? `setTimeout(() => {}, ${lifetime});`,
       ].join(" "),
     ];
