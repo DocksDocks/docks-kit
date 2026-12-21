@@ -14,12 +14,13 @@
 
 - `docks-kit sync --dry-run` and `docks-kit sync` now reject a broken reference in the final `config.yml`
   before deploying files or replacing the previous backup (#635).
+- On first install, `docks-kit sync` now keeps a `config.yml` that another process creates. The file system must
+  support hard links. A cleanup error after installation no longer prevents the restart notice (#663).
 - `docks-kit toolchain check` now checks tools in parallel and reports prereleases as older than the corresponding
   release. After startup, the CLI limits how long it waits for version checks during diagnosis, checkout updates
   and plan commands. The checkout launchers still check Bun before that limit applies (#634).
 - On macOS, `docks-kit telemetry status` and `docks-kit plan stats` can now read `kit.db` after the last writer
   closes it (#641).
-
 ## 2026-12-17 - docks-kit 0.42.2: omp 19.7.1
 
 ### Changed

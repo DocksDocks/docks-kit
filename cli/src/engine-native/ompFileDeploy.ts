@@ -4,7 +4,7 @@ import { Effect, FileSystem, Option, Schema, type Result } from "effect";
 import { payloadDisplayPath, payloadText } from "../payload";
 import type { PayloadPath } from "../payloadSource";
 import { replaceFile, replaceFileKeepingOwner } from "./atomicWrite";
-import { pathExists, pathMissing, readTextKeepingBom } from "./fileText";
+import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
 import { prepareConfig, type OmpYamlInvalid } from "./ompYaml";
 import { mutationRegion } from "./signalGuard";
@@ -100,7 +100,10 @@ const readYaml = Effect.fnUntraced(function* (target: string) {
   const fs = yield* FileSystem.FileSystem;
   const exists = yield* fs.stat(target).pipe(
     Effect.as(true),
-    Effect.catchIf(pathMissing, () => Effect.succeed(false)),
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.succeed(false),
+    ),
   );
   return exists ? yield* readTextKeepingBom(target) : undefined;
 });

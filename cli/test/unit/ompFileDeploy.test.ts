@@ -74,7 +74,7 @@ const writerBeforePublication = (target: string, bytes: string) =>
     ),
   ).pipe(Layer.provide(BunServices.layer));
 
-type WriteFault = "half write" | "failed rename" | "failed link";
+type WriteFault = "half write" | "failed rename" | "failed link" | "failed stat";
 
 const injectedFault = (method: string, path: string) =>
   systemError({
@@ -90,6 +90,8 @@ const filesFailingWith = (fault: WriteFault) =>
     Effect.map(FileSystem.FileSystem, (real) =>
       FileSystem.layerNoop({
         ...real,
+        stat: (path) =>
+          fault === "failed stat" ? Effect.fail(injectedFault("stat", path)) : real.stat(path),
         writeFile: (path, data, options) =>
           fault === "half write"
             ? real
@@ -149,8 +151,8 @@ const filesOwnedByAnotherUser = (owned: string, chowns: Array<string>, chownDeni
     ),
   ).pipe(Layer.provide(BunServices.layer));
 
-const syncConfig = (target: string) =>
-  Effect.flatMap(prepareOmpConfig(target), (config) => deployYaml(ctx, config));
+const syncConfig = (target: string, run = ctx) =>
+  Effect.flatMap(prepareOmpConfig(target), (config) => deployYaml(run, config));
 
 const syncAgents = (target: string) =>
   syncWholeFile(ctx, "SoT/.omp/AGENTS.md", target, "already", "synced");
@@ -161,11 +163,61 @@ function makeRoot(): string {
   return root;
 }
 
-const ctx = {
+const ctx: Ctx = {
+  home: tmpdir(),
+  repoDir: tmpdir(),
+  verbose: false,
+  failures: [],
   dryRun: false,
   services: makeEngineServices({ sinks: { stderr: () => {}, stdout: () => {} } }),
   nextStepTriggers: { ompRestart: false },
-} as unknown as Ctx;
+};
+
+describe.skipIf(process.platform === "win32")("first config install through symbolic links", () => {
+  it.each(["relative", "absolute", "alias before .."])(
+    "installs at the missing file and keeps both links: %s",
+    async (kind) => {
+      const root = makeRoot();
+      const target = join(root, "config.yml");
+      const middle = join(root, "links", "middle");
+      const file = join(root, "store", "config.yml");
+      mkdirSync(join(root, "links"));
+      mkdirSync(join(root, "store", "child"), { recursive: true });
+      symlinkSync("links/middle", target);
+      if (kind === "alias before ..") {
+        symlinkSync("../store/child", join(root, "links", "alias"));
+        symlinkSync("alias/../config.yml", middle);
+      } else {
+        symlinkSync(kind === "absolute" ? file : "../store/config.yml", middle);
+      }
+
+      await Effect.runPromise(syncConfig(target).pipe(Effect.provide(BunServices.layer)));
+
+      expect(lstatSync(target).isSymbolicLink()).toBe(true);
+      expect(lstatSync(middle).isSymbolicLink()).toBe(true);
+      expect(readFileSync(file, "utf8")).toBe("managed: true\n");
+      expect(readFileSync(target, "utf8")).toBe("managed: true\n");
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    },
+  );
+
+  it("reports a link loop without replacing either link", async () => {
+    const root = makeRoot();
+    const target = join(root, "config.yml");
+    const middle = join(root, "middle");
+    symlinkSync("middle", target);
+    symlinkSync("config.yml", middle);
+
+    const error = await Effect.runPromise(
+      Effect.flip(syncConfig(target).pipe(Effect.provide(BunServices.layer))),
+    );
+
+    expect(error._tag).toBe("PlatformError");
+    expect(lstatSync(target).isSymbolicLink()).toBe(true);
+    expect(lstatSync(middle).isSymbolicLink()).toBe(true);
+    expect(readdirSync(root).sort()).toEqual(["config.yml", "middle"]);
+  });
+});
 
 describe("omp deploy under a failed write", () => {
   it.each<WriteFault>(["half write", "failed rename"])(
@@ -188,6 +240,100 @@ describe("omp deploy under a failed write", () => {
   );
 
   it.each([
+    ["transient", 1],
+    ["persistent", 2],
+  ] as const)("keeps the installed config after a %s cleanup error", async (_kind, failures) => {
+    const root = makeRoot();
+    const target = join(root, "config.yml");
+    const log: Array<string> = [];
+    const run: Ctx = {
+      ...ctx,
+      home: root,
+      repoDir: root,
+      services: makeEngineServices({ sinks: { stderr: (chunk) => log.push(chunk) } }),
+      nextStepTriggers: { ompRestart: false },
+      failures: [],
+    };
+    const published: Array<string> = [];
+    const files = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          remove: (path, options) =>
+            Effect.suspend(() => {
+              if (!path.startsWith(`${target}.`) || !path.endsWith(".tmp")) {
+                return real.remove(path, options);
+              }
+              published.push(readFileSync(target, "utf8"));
+              return published.length <= failures
+                ? Effect.fail(injectedFault("remove", path))
+                : real.remove(path, options);
+            }),
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    const result = await Effect.runPromise(
+      Effect.result(syncConfig(target, run).pipe(Effect.provide(files))),
+    );
+
+    expect(published).toEqual(["managed: true\n", "managed: true\n"]);
+    expect(readFileSync(target, "utf8")).toBe("managed: true\n");
+    if (process.platform !== "win32") expect(statSync(target).mode & 0o777).toBe(0o600);
+    const names = readdirSync(root).sort();
+    expect(names).toEqual(
+      failures === 1
+        ? ["config.yml"]
+        : ["config.yml", expect.stringMatching(/^config\.yml\..+\.tmp$/)],
+    );
+    expect(result).toMatchObject({ _tag: "Success" });
+    expect(log.join("")).toContain("omp config.yml installed");
+    expect(run.nextStepTriggers.ompRestart).toBe(true);
+  });
+
+  it("propagates a cleanup defect after publishing the complete config", async () => {
+    const root = makeRoot();
+    const target = join(root, "config.yml");
+    const defect = new Error("cleanup defect");
+    const files = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({ ...real, remove: () => Effect.die(defect) }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    await expect(Effect.runPromise(syncConfig(target).pipe(Effect.provide(files)))).rejects.toThrow(
+      defect,
+    );
+    expect(readFileSync(target, "utf8")).toBe("managed: true\n");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the models link when only readLink can resolve the destination",
+    async () => {
+      const root = makeRoot();
+      const target = join(root, "models.yml");
+      const file = join(root, "other.yml");
+      symlinkSync("other.yml", target);
+      const files = Layer.unwrap(
+        Effect.map(FileSystem.FileSystem, (real) =>
+          FileSystem.layerNoop({
+            ...real,
+            realPath: (path) => Effect.fail(injectedFault("realPath", path)),
+          }),
+        ),
+      ).pipe(Layer.provide(BunServices.layer));
+
+      const install = syncMergedYaml(ctx, "SoT/.omp/models.yml", target, (text) =>
+        Result.succeed(text),
+      );
+      await Effect.runPromise(install.pipe(Effect.provide(files)));
+
+      expect(lstatSync(target).isSymbolicLink()).toBe(true);
+      expect(readFileSync(file, "utf8")).toBe("# omp\n");
+    },
+  );
+
+  it.each([
     ["after the read", writerAfterFirstProbe],
     ["during the temporary write", writerBeforePublication],
   ] as const)(
@@ -201,7 +347,12 @@ describe("omp deploy under a failed write", () => {
 
       expect(result).toMatchObject({
         _tag: "Failure",
-        failure: { _tag: "OmpTargetRefused", message: expect.stringContaining(target) },
+        failure: {
+          _tag: "OmpTargetRefused",
+          message: expect.stringContaining(
+            `${target} changed during sync. Check the file, then run docks-kit sync again`,
+          ),
+        },
       });
       expect(readFileSync(target, "utf8")).toBe("user: 2\n");
       expect(existsSync(`${target}.bak`)).toBe(false);
@@ -210,6 +361,7 @@ describe("omp deploy under a failed write", () => {
   );
 
   it.each([
+    ["config.yml", "failed stat"],
     ["config.yml", "half write"],
     ["config.yml", "failed link"],
     ["models.yml", "half write"],

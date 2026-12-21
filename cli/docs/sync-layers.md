@@ -15,6 +15,13 @@ Sync refuses to replace a deployed file, and stops with a message that names
 it, when the file is read-only, when it has more than one hard link, or when
 the new file cannot get its owner and group.
 
+The first install of `config.yml` requires a file system that supports hard
+links. On Windows, use NTFS, not exFAT or FAT32. If another process creates
+`config.yml` first, sync keeps that file and stops. Check the file, then run
+`docks-kit sync` again. If sync cannot remove the temporary name after the
+install, the private file remains installed. A later write can remove the
+extra name after the writer exits.
+
 config.yml and models.yml are deep-merged: SoT keys win, mappings merge, and
 keys that only the deployed file holds survive, except a config.yml key with
 `/` directly under `retry.fallbackChains`, which the merge drops. A SoT list
@@ -28,7 +35,9 @@ match the shipped values in `OMP_RETIRED_VALUES` in `ompRemovals.ts`.
 If a removal breaks a YAML reference, fix the reference before you run sync.
 Sync leaves the files and the previous backup in place on this error.
 When the final text changes, sync saves the original file once in
-`config.yml.bak`. If the file changes during preparation, check it and retry.
+`config.yml.bak`. Before writing, sync compares the file with the copy it
+read during preparation. It cannot detect an edit after this check. Close
+other editors before you run sync.
 
 Each retirement names the release that stopped shipping the item, and it
 stays for `RETIREMENT_MINORS` (5) minor releases after that release; a major
