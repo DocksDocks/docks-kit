@@ -11,6 +11,7 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { Result } from "effect";
+import * as YAML from "yaml";
 import { prepareConfig } from "../src/engine-native/ompYaml";
 import { CONFIG_PATH, readPayloadFiles, type PayloadFiles } from "../src/payloadSource";
 import {
@@ -96,6 +97,25 @@ export const payloadFiles = () => {
 `;
 }
 
+const lazyYaml: Bun.BunPlugin = {
+  name: "lazy-yaml",
+  setup(builder) {
+    const modulePath = join(import.meta.dirname, "bundledYaml.cjs");
+    builder.onResolve({ filter: /^yaml$/ }, ({ kind }) =>
+      kind === "import-statement" ? { path: modulePath } : undefined,
+    );
+    builder.onLoad({ filter: /[/\\]bundledYaml\.cjs$/ }, ({ path }) => {
+      if (path !== modulePath) return;
+      return {
+        loader: "js",
+        contents: `for (const name of ${JSON.stringify(Object.keys(YAML))}) {
+  Object.defineProperty(exports, name, { enumerable: true, get: () => require("yaml")[name] });
+}`,
+      };
+    });
+  },
+};
+
 function cliBuild(entry: string): CliBuild {
   const payloadModule = embeddedPayloadModule(readPayloadFiles(REPO_DIR));
   const embedPayload: Bun.BunPlugin = {
@@ -113,7 +133,7 @@ function cliBuild(entry: string): CliBuild {
       target: "bun",
       optimizeImports: ["effect"],
       sourcemap: "external",
-      plugins: [embedPayload],
+      plugins: [embedPayload, lazyYaml],
     },
     payloadModule,
   };
