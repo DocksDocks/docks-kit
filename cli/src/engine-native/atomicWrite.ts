@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, format, isAbsolute, resolve } from "node:path";
 import { Cause, Effect, Exit, FileSystem, Option, Schema } from "effect";
 import { PlatformError } from "effect/PlatformError";
 
@@ -15,6 +15,7 @@ const SHORT_TARGET = /^\.([0-9a-f]{16})$/;
 
 export interface ReplaceFileOptions {
   readonly mode?: number;
+  readonly createOnly?: boolean;
 }
 
 const writeTarget = Effect.fnUntraced(function* (target: string) {
@@ -29,6 +30,27 @@ const writeTarget = Effect.fnUntraced(function* (target: string) {
     .pipe(
       Effect.catch(() => Effect.map(fs.readLink(target), (link) => resolve(dirname(target), link))),
     );
+});
+
+const missingAsNull = <A>(lookup: Effect.Effect<A, PlatformError>) =>
+  Effect.catchIf(
+    lookup,
+    (error) => error.reason._tag === "NotFound",
+    () => Effect.succeed(null),
+  );
+
+const firstInstallTarget = Effect.fnUntraced(function* (target: string) {
+  const fs = yield* FileSystem.FileSystem;
+  let file = target;
+  for (;;) {
+    const info = yield* missingAsNull(fs.lstat(file));
+    if (info?.type !== "SymbolicLink") return file;
+    const resolved = yield* missingAsNull(fs.realPath(file));
+    if (resolved !== null) return resolved;
+
+    const link = yield* fs.readLink(file);
+    file = isAbsolute(link) ? link : format({ dir: dirname(file), base: link });
+  }
 });
 
 interface ReplacedFile {
@@ -87,7 +109,10 @@ function temporaryPath(file: string): string {
   const unique = randomBytes(8).toString("hex");
   const long = `${file}.${process.pid}.${unique}.tmp`;
   if (Buffer.byteLength(basename(long)) <= MAX_NAME_BYTES) return long;
-  return join(dirname(file), `.${nameTag(basename(file))}.${process.pid}.${unique}.tmp`);
+  return format({
+    dir: dirname(file),
+    base: `.${nameTag(basename(file))}.${process.pid}.${unique}.tmp`,
+  });
 }
 
 type TemporaryTarget =
@@ -121,7 +146,7 @@ const removeStaleTemporaries = Effect.fnUntraced(function* (
   for (const entry of entries) {
     const parsed = parseTemporaryName(entry);
     if (parsed === undefined || parsed.pid === process.pid || !owns(parsed.target)) continue;
-    const path = join(dir, entry);
+    const path = format({ dir, base: entry });
     const regular = yield* fs.lstat(path).pipe(
       Effect.map((info) => info.type === "File"),
       Effect.orElseSucceed(() => false),
@@ -155,8 +180,8 @@ const replaceWith = <E>(
   mutationRegion(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const file = yield* writeTarget(target);
-      const replaced = yield* replacedFile(file);
+      const file = yield* options.createOnly ? firstInstallTarget(target) : writeTarget(target);
+      const replaced = options.createOnly ? undefined : yield* replacedFile(file);
       const mode = options.mode ?? replaced?.permissionBits;
       const temporary = temporaryPath(file);
       const data = typeof content === "string" ? new TextEncoder().encode(content) : content;
@@ -169,8 +194,12 @@ const replaceWith = <E>(
           );
 
           if (mode !== undefined) yield* fs.chmod(temporary, mode);
-          if (replaced !== undefined) yield* keepOwner(file, temporary, replaced, ownerDenied);
-          yield* fs.rename(temporary, file);
+          if (options.createOnly) {
+            yield* fs.link(temporary, file);
+          } else {
+            if (replaced !== undefined) yield* keepOwner(file, temporary, replaced, ownerDenied);
+            yield* fs.rename(temporary, file);
+          }
         }),
       );
       if (Exit.isFailure(written)) {
@@ -181,6 +210,9 @@ const replaceWith = <E>(
           errorSyscall(nodeError(failure.error)) === "open";
         if (!openFailed) yield* fs.remove(temporary).pipe(Effect.ignore);
         return yield* written;
+      }
+      if (options.createOnly) {
+        yield* fs.remove(temporary).pipe(Effect.retry({ times: 1 }), Effect.ignore);
       }
       yield* removeStaleTemporariesOf(file);
     }),
