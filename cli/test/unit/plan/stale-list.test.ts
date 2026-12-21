@@ -162,19 +162,25 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan list --stale", () => {
     () => {
       const context = planCliContext();
       const changed = plan(context, body());
+      const shared = plan(context, body(), (entry) => {
+        entry.assignees = [VIEWER, "other-agent"];
+      });
       recordTimelines(context, [
         {
           number: changed,
           assignees: ["new-agent"],
           comments: [{ author: "new-agent", createdAt: ago(1) }],
         },
+        { number: shared, comments: [{ author: VIEWER, createdAt: ago(1) }] },
       ]);
       const result = context.run("list", "--stale", "9999");
       expectSuccess(result, "list after reassignment");
       expect(result.stdout).toBe(
         [
           `planned\t#${changed}\tplan ${changed}\tidle unknown (actor-differs)\tnot blocked\treason absent\treview none\tassignee ${VIEWER}\towner none\tbody edit none`,
+          `planned\t#${shared}\tplan ${shared}\tidle unknown (actor-differs)\tnot blocked\treason absent\treview none\tassignee ${VIEWER},other-agent\towner none\tbody edit none`,
           `advice: #${changed} activity unknown: the listing and timeline report different assignees; ${choices(changed)}`,
+          `advice: #${shared} activity unknown: the listing and timeline report different assignees; ${choices(shared)}`,
           "",
         ].join("\n"),
       );
@@ -193,17 +199,20 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan list --stale", () => {
       });
       const fresh = plan(context, body(), blocked);
       const stale = plan(context, body(), blocked);
+      const invalid = plan(context, body(), blocked);
       recordTimelines(context, [
         { number: fresh, comments: [{ author: VIEWER, createdAt: ago(3) }] },
         { number: stale, comments: [{ author: VIEWER, createdAt: ago(30) }] },
+        { number: invalid, comments: [{ author: VIEWER, createdAt: "invalid" }] },
       ]);
       const result = context.run("list", "--stale", "14");
       expectSuccess(result, "list blocked plans");
+      expect(result.stdout).not.toContain(`#${invalid}\t`);
       expect(result.stdout).toContain(`#${stale}\tplan ${stale}\tidle 30d\tblocked 5d`);
       expect(result.stdout).not.toContain(`#${fresh}\t`);
       const { calls } = context.loadState();
       expect(calls.filter((args) => args.includes(`query=${TIMELINE_TRUST_QUERY}`))).toEqual(
-        expect.arrayContaining([trustRead(fresh), trustRead(stale)]),
+        expect.arrayContaining([trustRead(fresh), trustRead(stale), trustRead(invalid)]),
       );
       expect(
         calls

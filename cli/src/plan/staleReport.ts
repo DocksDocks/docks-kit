@@ -211,7 +211,8 @@ export const staleReport = Effect.fn("plan.staleReport")(function* (
       `the activity read of plan #${plan.number}`,
     );
     const activity = activityOf(trust, plan.assignees);
-    if (activity.kind === "commented" && daysSince(activity.at, now) < days) continue;
+    const stale = activity.kind !== "commented" || daysSince(activity.at, now) >= days;
+    if (!stale) continue;
     const blockStart: BlockStart =
       status === "blocked" ? yield* blockStartOf(plan.number) : { kind: "not-blocked" };
     rows.push({
