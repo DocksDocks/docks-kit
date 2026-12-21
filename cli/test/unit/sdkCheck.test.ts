@@ -25,6 +25,7 @@ import {
   stopOnSignal,
 } from "../../scripts/sdk-check";
 import { tempDir } from "../lib/extensions/harness";
+import { BOUNDED_IDLE_SCRIPT } from "../lib/spawnTimeout";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const original = await importOriginal<typeof childProcess>();
@@ -316,7 +317,7 @@ describe("check:sdk", () => {
     const call = {
       args: [
         "-e",
-        `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`,
+        `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); ${BOUNDED_IDLE_SCRIPT}`,
       ],
       cwd: dirname(pidFile),
       env: { PATH: process.env["PATH"] ?? "" },
@@ -364,7 +365,7 @@ describe("check:sdk", () => {
   it("stops a Bun child that runs past its deadline", async () => {
     const started = Date.now();
     const result = await bunRunner(200).run({
-      args: ["-e", "for (;;) {}"],
+      args: ["-e", BOUNDED_IDLE_SCRIPT],
       cwd: tempDir("sdk-child-"),
       env: { PATH: process.env["PATH"] ?? "" },
     });

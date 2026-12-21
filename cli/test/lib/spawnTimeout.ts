@@ -48,3 +48,5 @@ export const TEST_TIMEOUT_MS = WINDOWS ? 45_000 : 15_000;
 
 /** Ceiling for a case that spawns the public CLI at least once. */
 export const SPAWN_TIMEOUT_MS = WINDOWS ? 90_000 : 60_000;
+
+export const BOUNDED_IDLE_SCRIPT = `setTimeout(() => {}, ${TEST_TIMEOUT_MS * 2});`;
