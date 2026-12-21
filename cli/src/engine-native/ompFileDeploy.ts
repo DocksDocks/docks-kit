@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import { Effect, FileSystem, Option, Schema, type Result } from "effect";
 
 import { payloadDisplayPath, payloadText } from "../payload";
-import type { PayloadPath } from "../payloadSource";
+import { CONFIG_IS_STABLE, CONFIG_PATH, type PayloadPath } from "../payloadSource";
 import { replaceFile, replaceFileKeepingOwner } from "./atomicWrite";
 import { pathExists, readTextKeepingBom } from "./fileText";
 import type { Ctx } from "./index";
@@ -94,8 +94,6 @@ export const syncWholeFile = Effect.fn("syncWholeFile")(function* (
   ctx.nextStepTriggers.ompRestart = true;
 });
 
-const CONFIG_PATH = "SoT/.omp/config.yml";
-
 const readYaml = Effect.fnUntraced(function* (target: string) {
   const fs = yield* FileSystem.FileSystem;
   const exists = yield* fs.stat(target).pipe(
@@ -122,9 +120,12 @@ interface YamlDeployment {
 
 export const prepareOmpConfig = Effect.fn("prepareOmpConfig")(function* (target: string) {
   const deployed = yield* readYaml(target);
-  const { text, mergeChanged, ...removals } = yield* Effect.fromResult(
-    prepareConfig(payloadText(CONFIG_PATH), deployed),
-  );
+  const shipped = payloadText(CONFIG_PATH);
+  const install = deployed === undefined;
+  const { text, mergeChanged, ...removals } =
+    CONFIG_IS_STABLE && (install || deployed === shipped)
+      ? { text: shipped, mergeChanged: install, pruned: [], hadMapping: !install }
+      : yield* Effect.fromResult(prepareConfig(shipped, deployed));
   return {
     sourcePath: CONFIG_PATH,
     target,

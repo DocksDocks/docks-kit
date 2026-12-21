@@ -10,7 +10,9 @@
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { readPayloadFiles } from "../src/payloadSource";
+import { Result } from "effect";
+import { prepareConfig } from "../src/engine-native/ompYaml";
+import { CONFIG_PATH, readPayloadFiles, type PayloadFiles } from "../src/payloadSource";
 import {
   MissingLicenseError,
   packageOfInput,
@@ -49,18 +51,38 @@ interface CliBuild {
   readonly payloadModule: string;
 }
 
-function cliBuild(entry: string): CliBuild {
+function configIsStable(text: string | undefined): boolean {
+  if (text === undefined) return false;
+  for (const deployed of [undefined, text]) {
+    const result = prepareConfig(text, deployed);
+    if (Result.isFailure(result)) return false;
+    const { text: prepared, pruned, mergeChanged, hadMapping } = result.success;
+    if (
+      prepared !== text ||
+      pruned.length !== 0 ||
+      mergeChanged !== (deployed === undefined) ||
+      hadMapping !== (deployed !== undefined)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function embeddedPayloadModule(files: PayloadFiles): string {
   const contents: Array<string> = [];
   const index: Array<[path: string, end: number]> = [];
   let end = 0;
-  for (const [path, text] of readPayloadFiles(REPO_DIR)) {
+  for (const [path, text] of files) {
     contents.push(text);
     end += text.length;
     index.push([path, end]);
   }
   const payload = Buffer.from(contents.join(""), "utf8");
   const encodedPayload = Bun.zstdCompressSync(payload, { level: 12 }).toString("base64");
-  const payloadModule = `export const payloadFiles = () => {
+  return `export const CONFIG_PATH = ${JSON.stringify(CONFIG_PATH)};
+export const CONFIG_IS_STABLE = ${configIsStable(files.get(CONFIG_PATH))};
+export const payloadFiles = () => {
   const compressed = Buffer.from("${encodedPayload}", "base64");
   const text = Bun.zstdDecompressSync(compressed).toString("utf8");
   const files = new Map();
@@ -72,6 +94,10 @@ function cliBuild(entry: string): CliBuild {
   return files;
 };
 `;
+}
+
+function cliBuild(entry: string): CliBuild {
+  const payloadModule = embeddedPayloadModule(readPayloadFiles(REPO_DIR));
   const embedPayload: Bun.BunPlugin = {
     name: "embedded-payload",
     setup(builder) {

@@ -1,10 +1,13 @@
 import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
 import { join, resolve } from "node:path";
 
+export const CONFIG_PATH = "SoT/.omp/config.yml";
+export const CONFIG_IS_STABLE = false;
+
 const FIXED_PAYLOAD_PATHS = [
   "SoT/toolchain.json",
   "SoT/.omp/AGENTS.md",
-  "SoT/.omp/config.yml",
+  CONFIG_PATH,
   "SoT/.omp/mcp.json",
   "SoT/.omp/models.yml",
 ] as const;
