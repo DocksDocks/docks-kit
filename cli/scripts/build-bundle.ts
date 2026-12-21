@@ -85,6 +85,7 @@ function cliBuild(entry: string): CliBuild {
     config: {
       entrypoints: [entry],
       target: "bun",
+      optimizeImports: ["effect"],
       sourcemap: "external",
       plugins: [embedPayload],
     },

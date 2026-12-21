@@ -10,7 +10,10 @@ import { rootCommand, TIER_USAGE } from "./commands/root";
 import { OmpYamlReader } from "./engine-native/ompFastMode";
 import { runPublicMain } from "./publicRun";
 
-const root = rootCommand.pipe(Command.withSubcommands(COMMANDS));
+const root = rootCommand.pipe(
+  Command.withSubcommands(COMMANDS),
+  Command.provide(Layer.mergeAll(EngineServicesLive, OmpYamlReader.layer)),
+);
 
 const ROOT_USAGE = "docks-kit <subcommand> [flags]";
 
@@ -33,14 +36,7 @@ export function runCli(args: ReadonlyArray<string>): void {
   }
 
   Command.runWith(root, { version: KIT_VERSION })(prepared.args).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        BunServices.layer,
-        EngineServicesLive,
-        OmpYamlReader.layer,
-        CliOutput.layer(kitFormatter),
-      ),
-    ),
+    Effect.provide(Layer.mergeAll(BunServices.layer, CliOutput.layer(kitFormatter))),
     runPublicMain,
   );
 }
