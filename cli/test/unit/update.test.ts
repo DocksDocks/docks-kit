@@ -851,17 +851,22 @@ it.runIf(process.platform === "win32").each(["bun.cmd", "bun.exe"])(
   },
 );
 
-it.each(["relative", "current"] as const)(
+it.each(["relative", "current", "configured", "default"] as const)(
   "refuses a Windows Bun found only in the %s directory before installing",
   async (location) => {
-    const tools =
-      location === "relative" ? scratchRoot("relative", "node_modules") : scratchRoot("current");
+    const install =
+      location === "default"
+        ? join(useUserHome("fallback", "manifest"), ".bun")
+        : scratchRoot(location, location === "relative" ? "node_modules" : undefined);
+    const fallback = location === "configured" || location === "default";
+    const tools = fallback ? join(install, "bin") : install;
+    if (fallback) mkdirSync(tools, { recursive: true });
     writeFileSync(join(tools, "bun.exe"), "");
     vi.spyOn(os, "hostOs").mockReturnValue(hostOs("windows"));
-    if (location === "current") useCurrentDirectory(tools);
+    if (location !== "relative") useCurrentDirectory(tools);
     vi.stubGlobal("Bun", { isStandaloneExecutable: true });
     vi.stubEnv("PATH", tools);
-    vi.stubEnv("BUN_INSTALL", undefined);
+    vi.stubEnv("BUN_INSTALL", location === "configured" ? install : undefined);
     const home = scratchRoot("checkout");
     const calls: Array<RecordedSpawn> = [];
     const errors = captureFailure();

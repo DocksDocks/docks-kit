@@ -479,20 +479,27 @@ function windowsPathEntries(path: string): Array<string> {
 export function resolveForSpawn(command: string): string {
   const host = hostOs();
   if (host.id !== "windows") return which(command, host.executableSuffixes);
-  if (isAbsolute(command)) return isExecutable(command, host.executableSuffixes) ? command : "";
-  return hostExecutable(command, host.executableSuffixes);
+  return windowsSearch(command, host.executableSuffixes);
 }
 
 function hostExecutable(command: string, suffixes: ReadonlyArray<string>): string {
   if (command.includes("/") || command.includes("\\")) {
     return findExecutable(command, suffixes, () => true);
   }
+  return windowsSearch(command, suffixes);
+}
+
+function windowsSearch(command: string, suffixes: ReadonlyArray<string>): string {
   const current = canonicalFolder(".");
   if (current === undefined) return "";
-  return findExecutable(command, suffixes, (candidate) => {
+  const outsideCurrent = (candidate: string): boolean => {
     const folder = canonicalFolder(dirname(candidate));
     return folder !== undefined && folder !== current;
-  });
+  };
+  if (isAbsolute(command)) {
+    return isExecutable(command, suffixes) && outsideCurrent(command) ? command : "";
+  }
+  return findExecutable(command, suffixes, outsideCurrent);
 }
 
 function canonicalFolder(folder: string): string | undefined {
