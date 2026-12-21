@@ -9,12 +9,14 @@
  * `omp-qualify.ts runs on Linux and macOS only`, and that is the only case that runs there.
  *
  * Each qualification file needs a private home and a separate, short temporary root. Scratch removal rejects
- * a writable ancestor or a temporary root containing HOME. On macOS a socket path must fit in 103 bytes.
+ * a parent folder that another user can change or a temporary root that contains HOME.
+ * On macOS a socket path must fit in 103 bytes.
  * The parallel gate starts two launchers per check and can take tens of seconds per case. Keep the 120 s limit.
  * Cleanup of 58,000 entries exceeded the default hook limit on a release runner. Allow 60 s (plan #396, E9).
  *
- * In the smoke cases, only the driver carries a run marker. The qualifier scans the version home and the plugin
- * snapshot, not the folders a driver removed. The snapshot must populate read-only folders before applying modes.
+ * The qualifier runs its own scans without a marker. The version stub has a home marker. The driver and its
+ * descendants share a smoke marker. The qualifier scans the version home and the plugin snapshot, not folders
+ * the driver removed. The snapshot must populate read-only folders before applying modes.
  * A daemon that stops the wrong unit cannot release either folder. Detached sleepers ignore SIGTERM and have
  * a separate HOME, so only the run marker identifies them. Use the release file, never a recorded pid, to end them.
  * The release wait also has a 60 s limit. The real driver needs time after SIGTERM to clean up its folders.
