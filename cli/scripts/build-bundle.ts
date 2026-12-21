@@ -50,7 +50,28 @@ interface CliBuild {
 }
 
 function cliBuild(entry: string): CliBuild {
-  const payloadModule = `export const payloadFiles = () => new Map(${JSON.stringify([...readPayloadFiles(REPO_DIR)])});\n`;
+  const contents: Array<string> = [];
+  const index: Array<[path: string, end: number]> = [];
+  let end = 0;
+  for (const [path, text] of readPayloadFiles(REPO_DIR)) {
+    contents.push(text);
+    end += text.length;
+    index.push([path, end]);
+  }
+  const payload = Buffer.from(contents.join(""), "utf8");
+  const encodedPayload = Bun.zstdCompressSync(payload, { level: 12 }).toString("base64");
+  const payloadModule = `export const payloadFiles = () => {
+  const compressed = Buffer.from("${encodedPayload}", "base64");
+  const text = Bun.zstdDecompressSync(compressed).toString("utf8");
+  const files = new Map();
+  let start = 0;
+  for (const [path, end] of ${JSON.stringify(index)}) {
+    files.set(path, text.slice(start, end));
+    start = end;
+  }
+  return files;
+};
+`;
   const embedPayload: Bun.BunPlugin = {
     name: "embedded-payload",
     setup(builder) {
@@ -64,6 +85,7 @@ function cliBuild(entry: string): CliBuild {
     config: {
       entrypoints: [entry],
       target: "bun",
+      optimizeImports: ["effect"],
       sourcemap: "external",
       plugins: [embedPayload],
     },

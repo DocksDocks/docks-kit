@@ -55,6 +55,8 @@ export interface ProcessOptions {
 
   readonly host?: HostOs;
 
+  readonly exactExecutable?: boolean;
+
   readonly timeoutMs?: number;
 
   readonly group?: "own" | "shared";
@@ -377,13 +379,18 @@ const runHostProcess = (
 ): Effect.Effect<ProcessResult, HostArgumentRefused | ProcessStopFailed> =>
   Effect.suspend((): Effect.Effect<ProcessResult, HostArgumentRefused | ProcessStopFailed> => {
     const host = options.host ?? hostOs();
-    const resolvesSuffixes = host.executableSuffixes.some((suffix) => suffix !== "");
+    const resolvesSuffixes =
+      !(options.exactExecutable && isAbsolute(command)) &&
+      host.executableSuffixes.some((suffix) => suffix !== "");
     const executablePath = resolvesSuffixes
       ? hostExecutable(command, host.executableSuffixes)
       : command;
 
     if (executablePath === "") return Effect.succeed(notFound(command));
-    const invocation = host.invoke(executablePath, args);
+    const invocation = host.invoke(
+      resolvesSuffixes ? resolve(executablePath) : executablePath,
+      args,
+    );
     if (Result.isFailure(invocation)) return Effect.fail(invocation.failure);
     return Effect.acquireUseRelease(
       start(command, invocation.success, options),
@@ -446,6 +453,10 @@ export const captureWithin = Effect.fnUntraced(function* (
   return { kind: "output", stdout: res.stdout.replace(/[\r\n]+$/, "") } as const;
 });
 
+export function windowsSearchDirectory(directory: string): string {
+  return /^[A-Za-z]:$/.test(directory) ? `${directory}.` : directory;
+}
+
 function windowsPathEntries(path: string): Array<string> {
   const entries: Array<string> = [];
   let entry = "";
@@ -460,22 +471,35 @@ function windowsPathEntries(path: string): Array<string> {
     }
   }
   entries.push(entry);
-  return entries.map((value) => (/^".*"$/.test(value) ? value.slice(1, -1) : value));
+  return entries.map((value) =>
+    windowsSearchDirectory(/^".*"$/.test(value) ? value.slice(1, -1) : value),
+  );
+}
+
+export function resolveForSpawn(command: string): string {
+  const host = hostOs();
+  if (host.id !== "windows") return which(command, host.executableSuffixes);
+  return windowsSearch(command, host.executableSuffixes);
 }
 
 function hostExecutable(command: string, suffixes: ReadonlyArray<string>): string {
-  let found: string;
   if (command.includes("/") || command.includes("\\")) {
-    found = findExecutable(command, suffixes, () => true);
-  } else {
-    const current = canonicalFolder(".");
-    if (current === undefined) return "";
-    found = findExecutable(command, suffixes, (candidate) => {
-      const folder = canonicalFolder(dirname(candidate));
-      return folder !== undefined && folder !== current;
-    });
+    return findExecutable(command, suffixes, () => true);
   }
-  return found === "" ? "" : resolve(found);
+  return windowsSearch(command, suffixes);
+}
+
+function windowsSearch(command: string, suffixes: ReadonlyArray<string>): string {
+  const current = canonicalFolder(".");
+  if (current === undefined) return "";
+  const outsideCurrent = (candidate: string): boolean => {
+    const folder = canonicalFolder(dirname(candidate));
+    return folder !== undefined && folder !== current;
+  };
+  if (isAbsolute(command)) {
+    return isExecutable(command, suffixes) && outsideCurrent(command) ? command : "";
+  }
+  return findExecutable(command, suffixes, outsideCurrent);
 }
 
 function canonicalFolder(folder: string): string | undefined {

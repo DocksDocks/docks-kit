@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, join, resolve, win32 } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
@@ -11,7 +11,13 @@ import {
   VERSION_PROBE_LIMIT_MS,
   type ProbeExecutor,
 } from "../../src/engine-native/deps";
-import { capture, HostProcess, which, type CaptureOutcome } from "../../src/engine-native/exec";
+import {
+  capture,
+  HostProcess,
+  which,
+  windowsSearchDirectory,
+  type CaptureOutcome,
+} from "../../src/engine-native/exec";
 import {
   makeDependencyManager,
   makeEngineServices,
@@ -98,6 +104,41 @@ describe("DependencyManager registry", () => {
       if (previousPath === undefined) delete process.env["PATH"];
       else process.env["PATH"] = previousPath;
       rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["C:", "C:bun.exe"],
+    ["d:", "d:bun.exe"],
+    ["C:tools", "C:tools\\bun.exe"],
+    ["C:\\", "C:\\bun.exe"],
+    ["\\tools", "\\tools\\bun.exe"],
+    ["\\\\server\\share", "\\\\server\\share\\bun.exe"],
+  ])("keeps the Windows search directory %s on its original volume and path", (dir, expected) => {
+    const path = win32.join(windowsSearchDirectory(dir), "bun.exe");
+    expect(path).toBe(expected);
+    expect(win32.isAbsolute(path)).toBe(win32.isAbsolute(dir));
+  });
+
+  it.each([
+    ["C:", "/fixture-home", "/fixture-home/.bun/bin/bun.exe"],
+    ["", "D:", ""],
+  ])("never searches a drive root for BUN_INSTALL=%s and home=%s", (install, home, expected) => {
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("BUN_INSTALL", install);
+    try {
+      const manager = makeDependencyManager(makePlatform("win32"), {
+        commandExists: () => true,
+        capture: () => Effect.succeed(""),
+        which: (name) => {
+          if (/^[A-Za-z]:[\\/]/.test(name)) return "/wrong-drive-root/bun.exe";
+          return name === "/fixture-home/.bun/bin/bun.exe" ? name : "";
+        },
+      });
+      expect(Effect.runSync(manager.path("bun"))).toBe(expected);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

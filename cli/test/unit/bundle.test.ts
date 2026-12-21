@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   BUNDLE_PATH,
@@ -11,6 +13,9 @@ import {
   noticeProblems,
   strayOutputs,
 } from "../../scripts/build-bundle";
+import { readPayloadFiles } from "../../src/payloadSource";
+import { BUN_RUNTIME, buildCliEntry, processCliEntryPath, removeCliEntry } from "../lib/cliEntry";
+import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 const SHEBANG = "#!/usr/bin/env bun";
@@ -42,6 +47,28 @@ describe("embedded payload proof", () => {
     sources: ["../src/payload.ts", "../src/payloadSource.ts"],
     sourcesContent: ["import {} from './payloadSource';\n", content],
   });
+
+  it(
+    "preserves every checkout path and file in order after bundling",
+    () => {
+      const source = join(REPO_DIR, "cli", "src", "payloadSource.ts");
+      const bundle = processCliEntryPath(source);
+      const expected = Buffer.from(JSON.stringify([...readPayloadFiles(REPO_DIR)]));
+      try {
+        buildCliEntry(bundle, source);
+        const moduleUrl = JSON.stringify(pathToFileURL(bundle).href);
+        const script = `import { payloadFiles } from ${moduleUrl}; process.stdout.write(JSON.stringify([...payloadFiles()]));`;
+        const output = execFileSync(BUN_RUNTIME, ["--no-env-file", "--no-install", "-e", script], {
+          maxBuffer: expected.length + 1,
+          timeout: SPAWN_TIMEOUT_MS,
+        });
+        expect(output.equals(expected)).toBe(true);
+      } finally {
+        removeCliEntry(bundle);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
   it("accepts a map whose payload source is the module that the build passed in", () => {
     expect(embeddedPayloadProblem(mapWith(payloadModule), mapDir, REPO_DIR, payloadModule)).toBe(
