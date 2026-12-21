@@ -38,7 +38,7 @@ import {
   type FixtureChild,
   type FixtureLifeline,
 } from "../lib/goldenResources";
-import { TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
+import { BOUNDED_IDLE_SCRIPT, TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const original = await importOriginal<typeof childProcess>();
@@ -375,7 +375,7 @@ describe("HostProcess host resolution", () => {
 
 describe("HostProcess time limit", () => {
   // captureWithin below uses the real clock; the tree test advances the deadline after both reads.
-  const neverCloses = ["-e", "setInterval(() => {}, 1000)"];
+  const idleArgs = ["-e", BOUNDED_IDLE_SCRIPT];
 
   it("returns both partial streams on timeout and ends the child and its grandchild", async () => {
     const dir = mkdtempSync(join(tmpdir(), "docks-exec-tree-"));
@@ -472,7 +472,7 @@ describe("HostProcess time limit", () => {
       }) as typeof childProcess.spawn);
       try {
         const result = await Effect.runPromise(
-          run(process.execPath, neverCloses, { host: hostOs("linux"), timeoutMs: 200 }),
+          run(process.execPath, idleArgs, { host: hostOs("linux"), timeoutMs: 200 }),
         );
         expect(result).toStrictEqual({ exitCode: null, timedOut: true, stdout: "", stderr: "" });
         expect(held).toEqual([]);
@@ -487,7 +487,7 @@ describe("HostProcess time limit", () => {
       Effect.runPromise(
         captureWithin(process.execPath, args, timeoutMs).pipe(Effect.provide(HostProcess.layer)),
       );
-    await expect(probe(neverCloses, 200)).resolves.toEqual({ kind: "timed-out" });
+    await expect(probe(idleArgs, 200)).resolves.toEqual({ kind: "timed-out" });
     await expect(probe(["-e", "process.stdout.write('1.2.3\\n')"], 30_000)).resolves.toEqual({
       kind: "output",
       stdout: "1.2.3",
