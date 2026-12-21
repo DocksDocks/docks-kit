@@ -12,8 +12,8 @@
 
 ### Fixed
 
-- `docks-kit sync --dry-run` and `docks-kit sync` now reject a broken reference in the final `config.yml`
-  before deploying files or replacing the previous backup (#635).
+- `docks-kit sync --dry-run` and `docks-kit sync` now reject changes that break a reference in
+  `config.yml` or redirect it to another value. They keep the files and the previous backup (#635).
 - On first install, `docks-kit sync` now keeps a `config.yml` that another process creates. The file system must
   support hard links. A cleanup error after installation no longer prevents the restart notice (#663).
 - `docks-kit toolchain check` now checks tools in parallel and reports prereleases as older than the corresponding

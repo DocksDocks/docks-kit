@@ -410,6 +410,50 @@ describe("retired omp config keys", () => {
     expect(existsSync(join(home, ".docks-kit"))).toBe(false);
   });
 
+  it.each([
+    ["preview", true],
+    ["apply", false],
+  ] as const)("refuses to redirect a surviving alias during %s", async (_case, dryRun) => {
+    const source =
+      "modelRoles: { custom: &x local, switch_fable: &x anthropic/claude-fable-5:high, selected: *x }\n";
+    const { file, root } = deployConfig(source);
+    writeFileSync(`${file}.bak`, "prior: backup\n");
+    await expect(runOmpSync(join(root, "home"), dryRun)).rejects.toMatchObject({
+      _tag: "OmpYamlInvalid",
+      message: expect.stringContaining("*x"),
+    });
+    expect(readFileSync(file, "utf8")).toBe(source);
+    expect(readFileSync(`${file}.bak`, "utf8")).toBe("prior: backup\n");
+  });
+
+  it.each([
+    ["a managed value", "managed: kit\n", "other: &x old\nmanaged: &x chosen\nref: [*x]\n"],
+    [
+      "a wildcard rule",
+      "retry: {}\n",
+      "retry:\n  fallbackChains:\n    user: &x [a]\n    'vendor/*': &x [b]\n    selected: *x\n",
+    ],
+    ["a new sibling", "managed: &x kit\noptions: {}\nref: *x\n", "options: { item: &x user }\n"],
+    ["an empty parent", "{}\n", "first: &x {}\ndisplay: &x { showTokenUsage: true }\nref: *x\n"],
+  ])("refuses alias rebinding after changing %s", (_case, sot, deployed) => {
+    expect(prepareConfig(sot, deployed)).toMatchObject({
+      _tag: "Failure",
+      failure: { _tag: "OmpYamlInvalid", message: expect.stringContaining("*x") },
+    });
+  });
+
+  it("preserves aliases that still point to the same anchors after pruning", () => {
+    const deployed =
+      "user: &x local\nfirst: *x\ndisplay: { showTokenUsage: &x true }\nnext: &x [one, two]\nlast: *x\n";
+    const config = Result.getOrThrow(prepareConfig("{}\n", deployed));
+    expect(parse(config.text)).toEqual({
+      user: "local",
+      first: "local",
+      next: ["one", "two"],
+      last: ["one", "two"],
+    });
+  });
+
   it("keeps a normalized tagged value and the original backup on the next sync", async () => {
     const source = "display: { showTokenUsage: true }\nuserOnly: !!float 1.\n";
     const { file, root } = deployConfig(source);
@@ -500,26 +544,30 @@ describe("retired omp config keys", () => {
     });
   });
 
+  async function applyConfig(root: string, file: string, managed: string) {
+    const stderr: Array<string> = [];
+    const base = testCtx(root);
+    const logger = makeLogger({ stderr: (chunk) => stderr.push(chunk) });
+    const ctx: Ctx = { ...base, services: { ...base.services, logger } };
+    mocks.payloadText.mockReturnValue(managed);
+    const sync = Effect.flatMap(prepareOmpConfig(file), (config) => deployYaml(ctx, config));
+    await Effect.runPromise(sync.pipe(Effect.provide(BunServices.layer)));
+
+    return { messages: stderr.join(""), restart: ctx.nextStepTriggers.ompRestart };
+  }
+
   it("backs up a pruned config.yml and keeps mode 0600", async () => {
     const source =
       "modelRoles:\n  default: local\n  switch_fable: anthropic/claude-fable-5:high\nuserOnly: 1\n";
     const { file, root } = deployConfig(source);
     chmodSync(file, 0o644);
-    // The logger writes `change` lines to stderr.
-    const stderr: Array<string> = [];
-    const base = testCtx(root);
-    const logger = makeLogger({ stderr: (chunk) => stderr.push(chunk), progress: () => {} });
-    const ctx: Ctx = { ...base, services: { ...base.services, logger } };
-
-    mocks.payloadText.mockReturnValue("modelRoles:\n  default: local\n");
-    const sync = Effect.flatMap(prepareOmpConfig(file), (config) => deployYaml(ctx, config));
-    await Effect.runPromise(sync.pipe(Effect.provide(BunServices.layer)));
+    const { messages, restart } = await applyConfig(root, file, "modelRoles:\n  default: local\n");
 
     expect(parse(readFileSync(file, "utf8"))).toEqual({
       modelRoles: { default: "local" },
       userOnly: 1,
     });
-    expect(ctx.nextStepTriggers.ompRestart).toBe(false);
+    expect(restart).toBe(false);
 
     expect(readFileSync(`${file}.bak`, "utf8")).toBe(source);
     // Windows has no POSIX permission bits, so only POSIX hosts can check 0600.
@@ -527,7 +575,7 @@ describe("retired omp config keys", () => {
       expect(statSync(file).mode & 0o777).toBe(0o600);
       expect(statSync(`${file}.bak`).mode & 0o777).toBe(0o600);
     }
-    expect(stderr.join("")).toContain("backup at config.yml.bak");
+    expect(messages).toContain("backup at config.yml.bak");
   });
 
   // A second backup in the same sync would replace the pre-sync bytes with
@@ -545,6 +593,19 @@ describe("retired omp config keys", () => {
 
     expect(parse(readFileSync(file, "utf8"))).toEqual({ userOnly: 1, startup: { quiet: true } });
     expect(readFileSync(`${file}.bak`, "utf8")).toBe(source);
+  });
+
+  it("reports a merge before pruning, with one backup note and a restart request", async () => {
+    const source = "modelRoles:\n  switch_fable: anthropic/claude-fable-5:high\nuserOnly: 1\n";
+    const { file, root } = deployConfig(source);
+    const { messages, restart } = await applyConfig(root, file, "startup:\n  quiet: true\n");
+    expect(restart).toBe(true);
+    expect(messages.split("\n")).toEqual([
+      expect.stringContaining("omp config.yml merged (backup at config.yml.bak)"),
+      expect.stringContaining("omp config.yml pruned 1 retired entr(ies): modelRoles.switch_fable"),
+      "",
+    ]);
+    expect(messages.match(/backup at/gu)).toHaveLength(1);
   });
 
   // `FileSystem.readFileString` drops a leading byte order mark; the deploy compares every byte.

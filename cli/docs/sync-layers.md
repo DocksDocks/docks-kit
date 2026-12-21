@@ -32,7 +32,8 @@ the user rules, and no allow rule loosens a deny or a prompt (see
 Preview and sync check the same final `config.yml` before deploying files.
 They merge the settings and remove retired keys only when their values still
 match the shipped values in `OMP_RETIRED_VALUES` in `ompRemovals.ts`.
-If a removal breaks a YAML reference, fix the reference before you run sync.
+If a merge or removal breaks a YAML reference or redirects it to another
+value, give each anchor a unique name. Update the references and run sync again.
 Sync leaves the files and the previous backup in place on this error.
 When the final text changes, sync saves the original file once in
 `config.yml.bak`. Before writing, sync compares the file with the copy it

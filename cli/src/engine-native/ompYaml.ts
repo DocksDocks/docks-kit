@@ -4,7 +4,10 @@ import {
   isScalar,
   isSeq,
   parseDocument,
+  visit,
+  type Alias,
   type Document,
+  type Node,
   type YAMLMap,
   type YAMLSeq,
 } from "yaml";
@@ -19,11 +22,41 @@ export class OmpYamlInvalid extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-function yamlText(doc: Document): Result.Result<string, OmpYamlInvalid> {
-  return Result.try({
+function aliasTargets(...roots: ReadonlyArray<Document | YAMLMap>) {
+  const targets = new Map<Alias, Node | undefined>();
+  for (const root of roots) {
+    const lastAnchor = new Map<string, Node>();
+    visit(root, {
+      Value(_, node) {
+        if (node.anchor !== undefined) lastAnchor.set(node.anchor, node);
+      },
+      Alias(_, alias) {
+        targets.set(alias, lastAnchor.get(alias.source));
+      },
+    });
+  }
+  return targets;
+}
+
+function yamlText(
+  doc: Document,
+  before?: ReadonlyMap<Alias, Node | undefined>,
+): Result.Result<string, OmpYamlInvalid> {
+  const text = Result.try({
     try: () => doc.toString(),
     catch: (cause) => new OmpYamlInvalid({ message: failureText(cause) }),
   });
+  if (Result.isFailure(text) || before === undefined || before.size === 0) return text;
+  for (const [alias, target] of aliasTargets(doc)) {
+    if (before.get(alias) !== target) {
+      return Result.fail(
+        new OmpYamlInvalid({
+          message: `Sync would change the target of YAML alias *${alias.source}. Give each anchor a unique name, then run docks-kit sync again`,
+        }),
+      );
+    }
+  }
+  return text;
 }
 
 type DropDeployedKey = (path: ReadonlyArray<string>, key: string) => boolean;
@@ -190,24 +223,28 @@ function mergeMappingDocument(
   name: string,
   drop: DropDeployedKey,
   mergeSequence: MergeSequence,
+  checkAliases = false,
 ) {
-  return Result.map(parseMapping(sotText, `SoT omp ${name}`), (mapping) => {
-    if (deployed !== undefined) mergeMappings(mapping.root, deployed, [], drop, mergeSequence);
-    return mapping;
+  return Result.map(parseMapping(sotText, `SoT omp ${name}`), ({ doc, root }) => {
+    const aliases =
+      checkAliases && deployed !== undefined ? aliasTargets(root, deployed) : undefined;
+    if (deployed !== undefined) mergeMappings(root, deployed, [], drop, mergeSequence);
+    return { doc, root, aliases };
   });
 }
 
 function configDocument(sotText: string, deployedText: string | undefined) {
   return Result.gen(function* () {
     const deployed = yield* parseDeployedMapping(deployedText, "config.yml");
-    const { doc, root } = yield* mergeMappingDocument(
+    const { doc, root, aliases } = yield* mergeMappingDocument(
       sotText,
       deployed,
       "config.yml",
       dropFallbackWildcard,
       mergeBashPatterns,
+      sotText.includes("&") || deployedText?.includes("&"),
     );
-    const rendered = yield* yamlText(doc);
+    const rendered = yield* yamlText(doc, aliases);
     return {
       doc,
       root,
@@ -228,8 +265,9 @@ export function prepareConfig(sotText: string, deployedText: string | undefined)
     const mergeChanged = merged !== deployedText;
     const { doc, root } =
       hadMapping && mergeChanged ? yield* parseMapping(merged, "merged omp config.yml") : config;
+    const aliases = merged.includes("&") ? aliasTargets(root) : undefined;
     const pruned = pruneOmpConfig(root);
-    const text = pruned.length === 0 ? merged : yield* yamlText(doc);
+    const text = pruned.length === 0 ? merged : yield* yamlText(doc, aliases);
     return { text, mergeChanged, pruned, hadMapping };
   });
 }

@@ -333,6 +333,31 @@ describe("omp deploy under a failed write", () => {
     },
   );
 
+  it.each(["user: 1\n", "managed: true\n"])(
+    "keeps an edit and the previous backup when the prepared snapshot was %j",
+    async (original) => {
+      const target = join(makeRoot(), "config.yml");
+      writeFileSync(target, original);
+      writeFileSync(`${target}.bak`, "earlier: backup\n");
+      const plan = await Effect.runPromise(
+        prepareOmpConfig(target).pipe(Effect.provide(BunServices.layer)),
+      );
+      writeFileSync(target, "user: 2\n");
+      const result = await Effect.runPromise(
+        Effect.result(deployYaml(ctx, plan).pipe(Effect.provide(BunServices.layer))),
+      );
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: {
+          _tag: "OmpTargetRefused",
+          message: expect.stringContaining(`${target} changed during sync`),
+        },
+      });
+      expect(readFileSync(target, "utf8")).toBe("user: 2\n");
+      expect(readFileSync(`${target}.bak`, "utf8")).toBe("earlier: backup\n");
+    },
+  );
+
   it.each([
     ["after the read", writerAfterFirstProbe],
     ["during the temporary write", writerBeforePublication],
