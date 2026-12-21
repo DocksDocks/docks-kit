@@ -601,13 +601,15 @@ async function cleanup(): Promise<CleanupReport> {
   );
   const empties = await Promise.all(
     entries.map((entry) =>
-      entry.pgid === undefined ? true : awaitGroupEmpty(entry.pgid, started + GROUP_PHASE_MS),
+      entry.pgid === undefined
+        ? Promise.resolve(true)
+        : awaitGroupEmpty(entry.pgid, started + GROUP_PHASE_MS),
     ),
   );
   for (const [index, entry] of entries.entries()) {
     if (empties[index]) owned.delete(entry);
     else {
-      const stop = stops[index]!;
+      const stop = stops[index];
       problems.push(
         `the process group ${String(entry.pgid)} of a child still had a process; the smoke sent ${stop.sent}${stop.reason === undefined ? "" : ` (${stop.reason})`}`,
       );
@@ -1742,7 +1744,7 @@ async function labeledAttribution(
   label: string,
   processId: number | undefined,
   cwd: string,
-  sessionId: string | undefined = undefined,
+  ...[sessionId]: [sessionId?: string]
 ): Promise<Attribution> {
   const attribution =
     processId === undefined
@@ -2354,7 +2356,7 @@ async function pluginOnlyMode(): Promise<{ lines: string[]; registry: string | n
       `omp plugin list --json lists ${npmRows.length} ${PACKAGE_NAME} rows, expected 1`,
     );
   if (npmRow !== undefined && text(npmRow["version"]) !== version)
-    npmProblems.push(`the row has version ${String(npmRow["version"])}, expected ${version}`);
+    npmProblems.push(`the row has version ${errorText(npmRow["version"])}, expected ${version}`);
   const npmPlugin = rowPlugin(npmRow, failures);
   if (npmPlugin !== null) {
     const stat = lstatSync(npmPlugin.path);
@@ -2582,9 +2584,9 @@ async function upgradeMode(
     try {
       const state = await loadedState(ompEnv, run.workDir, `@${role}`);
       const model = member(state, "model");
-      const loaded = `${String(model["provider"])}/${String(model["id"])}:${String(state["thinkingLevel"])}`;
+      const loaded = `${errorText(model["provider"])}/${errorText(model["id"])}:${errorText(state["thinkingLevel"])}`;
       const problem =
-        loaded === roles[role] ? "" : `omp loads ${loaded}, the role is ${String(roles[role])}`;
+        loaded === roles[role] ? "" : `omp loads ${loaded}, the role is ${errorText(roles[role])}`;
       checks.push(checkLine(`upgrade-role ${role}${problem ? "" : ` ${loaded}`}`, problem));
     } catch (error) {
       checks.push(checkLine(`upgrade-role ${role}`, errorText(error)));
@@ -2613,7 +2615,7 @@ async function upgradeMode(
           "thinking",
         );
         const efforts = Array.isArray(ladder["efforts"]) ? ladder["efforts"].map(String) : [];
-        const loaded = `${efforts.join(",")} default ${String(ladder["defaultLevel"])}`;
+        const loaded = `${efforts.join(",")} default ${errorText(ladder["defaultLevel"])}`;
         const problem =
           JSON.stringify(ladder["efforts"]) === JSON.stringify(wanted["efforts"]) &&
           ladder["defaultLevel"] === wanted["defaultLevel"]
@@ -3374,12 +3376,16 @@ function failStep(problem: string): never {
   throw new Error(problem);
 }
 
+interface RpcCommand extends JsonObject {
+  readonly type: string;
+}
+
 /** An omp process in RPC mode: one JSON command per stdin line, one JSON response or event per stdout line. */
 interface RpcPeer {
   /** The process id of the omp process, or undefined when it did not start. */
   readonly pid: number | undefined;
   /** Sends a command; gives the `data` of a response with `success: true`, and fails on any other response. */
-  readonly send: (command: JsonObject) => Promise<Json>;
+  readonly send: (command: RpcCommand) => Promise<Json>;
   /**
    * Ends stdin and waits for the exit; SIGTERM, then SIGKILL, when omp does not exit in time. A process that
    * already exited still receives its bounded output drain. Repeated calls share the first result.
@@ -3457,20 +3463,20 @@ function startRpcOmp(
     if (message["success"] !== true)
       reply.reject(
         new Error(
-          `RPC ${String(message["command"])} failed: ${JSON.stringify(message["error"] ?? null)}`,
+          `RPC ${errorText(message["command"])} failed: ${JSON.stringify(message["error"] ?? null)}`,
         ),
       );
     else reply.resolve(message["data"] ?? null);
   });
 
-  const send = (rpcCommand: JsonObject): Promise<Json> => {
+  const send: RpcPeer["send"] = (rpcCommand) => {
     if (ended) return Promise.reject(new Error("the peer omp has ended"));
     next += 1;
     const id = `smoke-${next}`;
     const reply = Promise.withResolvers<Json>();
     waiting.set(id, reply);
     child.stdin.write(`${JSON.stringify({ id, ...rpcCommand })}\n`);
-    return withTimeout(reply.promise, STEP_TIMEOUT_MS, `RPC ${String(rpcCommand["type"])}`);
+    return withTimeout(reply.promise, STEP_TIMEOUT_MS, `RPC ${rpcCommand.type}`);
   };
   return {
     peer: { pid: child.pid, send, close: shutdown.close },
@@ -3558,12 +3564,16 @@ function mentionsMessage(
   });
 }
 
+interface SessionEntry extends JsonObject {
+  readonly id: string;
+}
+
 /**
  * One RPC `get_entries` answer of the peer, checked. `get_entries` without a cursor gives every entry of the
  * session in append order (omp `rpc-compat.ts` v19.2.1:3-19); `parents` maps each entry id to its `parentId`.
  */
 interface EntriesAnswer {
-  readonly entries: readonly JsonObject[];
+  readonly entries: readonly SessionEntry[];
   readonly leafId: string;
   readonly parents: ReadonlyMap<string, string | null>;
 }
@@ -3581,17 +3591,20 @@ function checkedEntries(data: Json): EntriesAnswer {
   if (!isObject(data) || !Array.isArray(entries) || !entries.every(isObject))
     return bad(`no array of entry objects: ${short(JSON.stringify(data))}`);
   const parents = new Map<string, string | null>();
-  for (const entry of entries) {
-    const id = text(entry["id"]);
-    if (id === undefined || text(entry["type"]) === undefined || parents.has(id))
-      return bad(`an entry without a unique id and a type: ${short(JSON.stringify(entry))}`);
-    const parentId = entry["parentId"];
-    if (parentId !== null && (typeof parentId !== "string" || parentId === id))
-      return bad(`the entry ${id} a parentId that is not null or another id`);
-    parents.set(id, parentId);
+  function indexParents(rows: JsonObject[]): asserts rows is SessionEntry[] {
+    for (const entry of rows) {
+      const id = text(entry["id"]);
+      if (id === undefined || text(entry["type"]) === undefined || parents.has(id))
+        return bad(`an entry without a unique id and a type: ${short(JSON.stringify(entry))}`);
+      const parentId = entry["parentId"];
+      if (parentId !== null && (typeof parentId !== "string" || parentId === id))
+        return bad(`the entry ${id} a parentId that is not null or another id`);
+      parents.set(id, parentId);
+    }
   }
+  indexParents(entries);
   for (const entry of entries) {
-    const id = String(entry["id"]);
+    const id = entry.id;
     const parentId = entry["parentId"];
     if (typeof parentId === "string" && !parents.has(parentId))
       return bad(`the entry ${id} the parent ${parentId}, which it does not hold`);
@@ -3639,14 +3652,14 @@ function expectContinues(kept: EntriesAnswer, later: EntriesAnswer, sentinel: st
   for (const entry of kept.entries) {
     const messageId = talkMessageId(entry);
     if (messageId === undefined) continue;
-    const again = later.entries.find((other) => other["id"] === entry["id"]);
+    const again = later.entries.find((other) => other.id === entry.id);
     if (
       again === undefined ||
       talkMessageId(again) !== messageId ||
       again["content"] !== entry["content"]
     )
       failStep(
-        `RPC get_entries no longer holds the talk message ${messageId} in the entry ${String(entry["id"])}`,
+        `RPC get_entries no longer holds the talk message ${messageId} in the entry ${entry.id}`,
       );
   }
   const chain = leafChain(later);
@@ -3895,7 +3908,7 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
       );
     });
     if (handoverEntry !== undefined)
-      failStep(`the peer session holds the handover entry ${String(handoverEntry["id"])}`);
+      failStep(`the peer session holds the handover entry ${handoverEntry.id}`);
     pass();
 
     step = "talk-ask-reply";
@@ -4004,17 +4017,17 @@ async function talkMode(): Promise<{ lines: string[]; registry: string | null }>
      */
     const change = async (
       prefix: "new-session" | "fork",
-      rpcCommand: JsonObject,
+      rpcCommand: RpcCommand,
       before: { readonly sessionId: string; readonly instance: string },
       inherited: string | null,
     ): Promise<{ sessionId: string; instance: string; delivered: string }> => {
       step = `${prefix}-list`;
       const changed = await rpc.send(rpcCommand);
       if (isObject(changed) && changed["cancelled"] === true)
-        failStep(`RPC ${String(rpcCommand["type"])} was cancelled`);
+        failStep(`RPC ${rpcCommand.type} was cancelled`);
       const sessionId = await peerSessionId();
       if (sessionId === before.sessionId)
-        failStep(`RPC ${String(rpcCommand["type"])} kept the session id ${sessionId}`);
+        failStep(`RPC ${rpcCommand.type} kept the session id ${sessionId}`);
       // The session change makes a new registration of the peer. Its attribution starts now, apart from the list,
       // so a registration only in the default folder gets its diagnostic also when the list fails.
       const attribution = labeledAttribution(
@@ -5049,9 +5062,9 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
       return { result };
     };
     /** The talk entries of `later` whose entry id `kept` does not hold. */
-    const newTalkEntries = (kept: EntriesAnswer, later: EntriesAnswer): JsonObject[] =>
+    const newTalkEntries = (kept: EntriesAnswer, later: EntriesAnswer): SessionEntry[] =>
       later.entries.filter(
-        (entry) => !kept.parents.has(String(entry["id"])) && talkMessageId(entry) !== undefined,
+        (entry) => !kept.parents.has(entry.id) && talkMessageId(entry) !== undefined,
       );
     /**
      * #260 H2: the start notice shows only in the talk views of the flow. After the flow, the TUI turn ends
@@ -5231,7 +5244,7 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
       text(sentinel["content"])?.includes(CANCEL_SENTINEL_TEXT) !== true
     )
       failStep(
-        `the peer session holds the new talk entries ${added.map((entry) => String(entry["id"])).join(", ")}, expected only the sentinel`,
+        `the peer session holds the new talk entries ${added.map((entry) => entry.id).join(", ")}, expected only the sentinel`,
       );
     expectContinues(kept, later, talkMessageId(sentinel) ?? "");
     for (const { draft } of cancellations)

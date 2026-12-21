@@ -83,6 +83,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { basename, join } from "node:path";
+import { Predicate } from "effect";
 
 import { REPO_DIR } from "./goldenResources";
 import { parseTriggerRule } from "./ompTriggerRules";
@@ -1353,6 +1354,16 @@ interface Pending {
   readonly skipped: Array<number>;
 }
 
+function isPending(value: unknown): value is Pending {
+  return (
+    Predicate.isObject(value) &&
+    typeof value.index === "number" &&
+    typeof value.parallel === "string" &&
+    Array.isArray(value.skipped) &&
+    value.skipped.every((index: unknown) => typeof index === "number")
+  );
+}
+
 /** The prefix of each pending pair line that a parallel child prints. */
 const PENDING = "PENDING ";
 const SHOW = "--show=";
@@ -1624,13 +1635,16 @@ async function main(): Promise<void> {
         : screenChild(probes, indexes, `dense, head-run, and nested share ${share + 1}/${shares}`);
   } else if (confirmMode !== undefined) {
     const regexJitOff = confirmMode === "off";
-    const pending = JSON.parse(await Bun.stdin.text()) as Array<Pending>;
+    const pending: unknown = JSON.parse(await Bun.stdin.text());
     const probes = regexJitOff ? scalingProbes(conditions) : jitProbes(conditions);
     const fault = jitModeFault(regexJitOff);
-    lines =
-      fault !== undefined
-        ? [fault]
-        : confirmChild(probes, pending, `confirm with the regex JIT ${confirmMode}`);
+    if (fault !== undefined) {
+      lines = [fault];
+    } else if (Array.isArray(pending) && pending.every(isPending)) {
+      lines = confirmChild(probes, pending, `confirm with the regex JIT ${confirmMode}`);
+    } else {
+      throw new TypeError("expected an array of pending pairs");
+    }
   } else if (parentFault !== undefined) {
     lines = [
       `${parentFault}. Run this script without ${REGEX_JIT_ENV}: each scaling child sets its own regex JIT mode.`,

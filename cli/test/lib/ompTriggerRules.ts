@@ -299,18 +299,22 @@ export function toolArgumentText(call: TriggerToolCall): string {
       : { language: call.language ?? "py", code: call.code };
   const intent = call.intent === undefined ? {} : { i: call.intent };
   const value = call.intentLast === true ? { ...fields, ...intent } : { ...intent, ...fields };
+  let text: string;
   switch (call.layout ?? "compact") {
     case "compact":
-      return JSON.stringify(value);
+      text = JSON.stringify(value);
+      break;
     case "pretty":
-      return JSON.stringify(value, null, 2);
+      text = JSON.stringify(value, null, 2);
+      break;
     case "spaced": {
       const entries = Object.entries(value).map(
-        ([key, text]) => `${JSON.stringify(key)}: ${JSON.stringify(text)}`,
+        ([key, field]) => `${JSON.stringify(key)}: ${JSON.stringify(field)}`,
       );
-      return `{${entries.join(", ")}}`;
+      text = `{${entries.join(", ")}}`;
     }
   }
+  return text;
 }
 
 function matchesAny(rule: TriggerRule, text: string): boolean {

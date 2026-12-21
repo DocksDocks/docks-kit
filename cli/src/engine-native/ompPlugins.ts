@@ -54,12 +54,7 @@ export function piIntercomNotice(store: string, version: string | undefined): st
 }
 
 function describeOperation(operation: PluginOperation): string {
-  switch (operation.kind) {
-    case "link":
-      return `${operation.id} linked`;
-    case "uninstall":
-      return `${operation.id} uninstalled`;
-  }
+  return operation.kind === "link" ? `${operation.id} linked` : `${operation.id} uninstalled`;
 }
 
 const runPluginCommand = Effect.fnUntraced(function* (

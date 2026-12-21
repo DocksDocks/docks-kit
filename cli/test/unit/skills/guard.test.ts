@@ -25,7 +25,7 @@ const NODE_FAIL =
 // line target, and measures the description as YAML reads it. The docks fixtures set metadata.updated to 2026-07-20;
 // these set a date 30 days back, so the output does not change with the day of the run.
 const portedSkill = (name: string, description: ReadonlyArray<string>): string =>
-  `${[
+  [
     "---",
     `name: ${name}`,
     ...description,
@@ -35,7 +35,7 @@ const portedSkill = (name: string, description: ReadonlyArray<string>): string =
     "---",
     `# ${name}`,
     "",
-  ].join("\n")}`;
+  ].join("\n");
 
 const text = (n: number): string => `Use when ${"x".repeat(n - 9)}`;
 const word = (n: number): string => "y".repeat(n);

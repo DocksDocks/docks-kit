@@ -158,7 +158,7 @@ test('the tar step gives the same bytes for the same folder, whatever the file t
   }
   fs.chmodSync(other, 0o700);
   assert.ok(keyBackup.archiveBytes(other).equals(first));
-  // The manifest holds the SHA-256 and the path of every file, and a changed file changes the bytes.
+  // Each manifest row pairs a digest with a path.
   assert.equal(
     keyBackup
       .manifestOf(keys)
@@ -614,7 +614,7 @@ test('restore stops at SIGHUP, SIGINT, and SIGTERM during the decrypt with the e
     assert.equal(during.homes.length, 1);
     assert.ok(
       during.processes.some((line) => line.startsWith('gpg-agent')),
-      `no agent: ${during.processes}`,
+      `no agent: ${during.processes.join(',')}`,
     );
     child.kill(signal);
     assert.deepEqual(await exit, { status: code, killed: null });
@@ -636,11 +636,13 @@ test('restore without --key or with a key file that it cannot read stops before 
   const out = path.join(gnupg.root, 'bad', 'restored');
   const usage = 'keys.mjs: restore needs --archive <file> --key <secret-key export> --out <new dir>\n';
   const missing = path.join(gnupg.root, 'none.asc');
-  for (const [args, stderr] of [
+  /** @type {[string[], string | RegExp][]} */
+  const cases = [
     [[], usage],
     [['--key', missing], new RegExp(`^keys\\.mjs: cannot read the key file ${escapeRegExp(missing)}: ENOENT\\b`)],
     [['--key', gnupg.root], new RegExp(`^keys\\.mjs: cannot read the key file ${escapeRegExp(gnupg.root)}: EISDIR\\b`)],
-  ]) {
+  ];
+  for (const [args, stderr] of cases) {
     const cli = restoreCli(gnupg, ['--archive', archive, ...args, '--out', out]);
     assert.equal(cli.status, 1);
     assert.equal(cli.stdout, '');
@@ -787,7 +789,10 @@ test('an encrypt-to line of the gpg options file adds no recipient to a backup',
   // Without --no-options, the line adds the other key, so the check below can see a second recipient.
   const plain = path.join(gnupg.root, 'plain.gpg');
   gnupg.gpg(['--batch', '--trust-model', 'always', '--recipient-file', file, '--output', plain, '--encrypt', file]);
-  assert.deepEqual(recipientsOf(gnupg, plain).sort(), [subkey, gnupg.keys['bench other'].subkey].sort());
+  assert.deepEqual(
+    recipientsOf(gnupg, plain).sort(),
+    [subkey, gnupg.keys['bench other'].subkey].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
   const archive = keyBackup.backup({
     keys: keysFixture(gnupg.root),
     out: vaultFor(gnupg, fingerprint),

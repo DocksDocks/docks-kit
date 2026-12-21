@@ -52,14 +52,10 @@ export const reviewFolder = Effect.fn("plan.roundRecord.reviewFolder")(function*
     encoding: "latin1",
   })).stdout;
   const resolved = yield* reviewPath(printed);
-  switch (resolved.kind) {
-    case "path":
-      return resolved.path;
-    case "empty":
-      return yield* refusal("git rev-parse failed: empty git path", prefix);
-    case "lost":
-      return yield* refusal(resolved.cause, prefix);
-  }
+  if (resolved.kind === "path") return resolved.path;
+  if (resolved.kind === "empty")
+    return yield* refusal("git rev-parse failed: empty git path", prefix);
+  return yield* refusal(resolved.cause, prefix);
 });
 
 export const instructionFiles = Effect.fn("plan.roundRecord.instructionFiles")(function* (

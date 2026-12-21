@@ -19,11 +19,6 @@ import { REPO_DIR, makeStubDir } from "./lib/goldenResources";
 import { diffText, stableStringify } from "./lib/goldenSnapshot";
 import { readGolden, selectProveRedMismatch } from "./lib/goldenProveRed";
 
-interface DryRunGolden {
-  readonly version: 1;
-  readonly cases: Record<string, DryRunCaseGolden>;
-}
-
 interface DryRunCaseGolden {
   readonly fixture: string;
   readonly command: ReadonlyArray<string>;
@@ -128,9 +123,12 @@ if (options.updateGoldens) {
   const cases =
     options.filter === undefined
       ? selectedCases
-      : { ...readGolden<DryRunCaseGolden>(GOLDEN_PATH).cases, ...selectedCases };
+      : { ...readGolden(GOLDEN_PATH).cases, ...selectedCases };
   mkdirSync(dirname(GOLDEN_PATH), { recursive: true });
-  writeFileSync(GOLDEN_PATH, stableStringify({ version: 1, cases } satisfies DryRunGolden));
+  writeFileSync(
+    GOLDEN_PATH,
+    stableStringify({ version: 1, cases } satisfies ReturnType<typeof readGolden>),
+  );
   console.log(
     `golden-dryrun: updated ${Object.keys(selectedCases).length} case(s) at ${GOLDEN_PATH}`,
   );
@@ -140,7 +138,7 @@ if (options.updateGoldens) {
   process.exit(0);
 }
 
-const goldens = readGolden<DryRunCaseGolden>(GOLDEN_PATH);
+const goldens = readGolden(GOLDEN_PATH);
 let failures = 0;
 let checked = 0;
 let selectedChecks = 0;
@@ -159,10 +157,19 @@ for (const { fixture, cmd, public: usePublic = false } of MATRIX) {
   }
   const actual = runCase(fixture, cmd, usePublic);
   checked++;
+  if (
+    typeof expected !== "object" ||
+    expected === null ||
+    !("output" in expected) ||
+    typeof expected.output !== "string"
+  ) {
+    throw new TypeError(`${GOLDEN_PATH}: expected text output for ${label}`);
+  }
+  const exitCode = "exitCode" in expected ? expected.exitCode : undefined;
   const problems = [
-    ...(actual.exitCode === expected.exitCode
+    ...(actual.exitCode === exitCode
       ? []
-      : [`  exit codes differ: actual=${actual.exitCode} expected=${expected.exitCode}`]),
+      : [`  exit codes differ: actual=${actual.exitCode} expected=${String(exitCode)}`]),
     ...diffText("dry-run output", actual.output, expected.output),
   ];
   proveRed?.recordComparison(problems.length > 0);

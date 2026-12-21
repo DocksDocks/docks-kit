@@ -225,8 +225,11 @@ describe("resolveKitHome file system", () => {
         _tag: "KitHomeInvalid",
         message: expect.stringMatching(/ package\.json cannot be read \(EISDIR\): EISDIR/),
       });
-      expect(String((failure as Error).message)).toMatch(
-        new RegExp(`^DOCKS_KIT_HOME=${dir.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")} `),
+      expect(failure).toHaveProperty(
+        "message",
+        expect.stringMatching(
+          new RegExp(`^DOCKS_KIT_HOME=${dir.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")} `),
+        ),
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

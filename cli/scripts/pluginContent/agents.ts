@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
+import * as Iterable from "effect/Iterable";
 import { type FrontmatterMapping, readFrontmatter } from "../../src/skills/frontmatter.ts";
 import {
   anyLine,
@@ -50,7 +51,7 @@ function guardErrors(name: string, content: string): Array<string> {
   }
 
   const description = textField(front.value, "description");
-  const descriptionLength = [...description].length;
+  const descriptionLength = Iterable.size(description);
   if (descriptionLength < MIN_DESCRIPTION_LENGTH) {
     errors.push(`description missing or too short (${descriptionLength} chars)`);
   } else if (descriptionLength > MAX_DESCRIPTION_LENGTH) {
@@ -62,8 +63,10 @@ function guardErrors(name: string, content: string): Array<string> {
   }
 
   if (Object.hasOwn(front.value, "model")) {
+    const model = front.value["model"];
+    const rendered = String(model);
     errors.push(
-      `remove 'model: ${String(front.value["model"] ?? "")}'; plugin agents must omit it (omp reads the value as a model id, and without the key the agent uses the parent session model). Pin per-agent models with task.agentModelOverrides.<agent> instead`,
+      `remove 'model: ${model === null || model === undefined ? "" : rendered}'; plugin agents must omit it (omp reads the value as a model id, and without the key the agent uses the parent session model). Pin per-agent models with task.agentModelOverrides.<agent> instead`,
     );
   }
 
@@ -137,7 +140,7 @@ export function scoreAgent(content: string): number {
   const description = textField(front, "description");
   if (/^use when/i.test(description)) score += 2;
   if (/\bnot\b/i.test(description)) score += 1;
-  const descriptionLength = [...description].length;
+  const descriptionLength = Iterable.size(description);
   if (descriptionLength >= 80 && descriptionLength <= 500) score += 1;
   score += Math.min(2, countLines(lines, /<constraint>/));
   if (anyLine(lines, /^## Workflow/)) score += 1;

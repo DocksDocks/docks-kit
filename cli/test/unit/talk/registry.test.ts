@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  type BigIntStats,
   appendFileSync,
   chmodSync,
   closeSync,
@@ -388,19 +387,19 @@ const posixRegistry = (folder: string) =>
   TalkRegistry.layerPosix(folder).pipe(Layer.provide(TalkPosixSystem.layer));
 
 const runIn = <A, E>(
-  layer: Layer.Layer<TalkRegistry, never>,
+  layer: Layer.Layer<TalkRegistry>,
   effect: Effect.Effect<A, E, TalkRegistry>,
 ): Promise<A> => Effect.runPromise(Effect.provide(effect, layer));
 
 const failIn = <A, E>(
-  layer: Layer.Layer<TalkRegistry, never>,
+  layer: Layer.Layer<TalkRegistry>,
   effect: Effect.Effect<A, E, TalkRegistry>,
 ): Promise<E> => Effect.runPromise(Effect.provide(Effect.flip(effect), layer));
 
 describe.skipIf(!POSIX)("POSIX registry (real)", () => {
   let base = "";
   let folder = "";
-  let layer: Layer.Layer<TalkRegistry, never>;
+  let layer: Layer.Layer<TalkRegistry>;
 
   beforeEach(async () => {
     base = mkdtempSync(join(tmpdir(), "tr-"));
@@ -809,9 +808,9 @@ describe.skipIf(!POSIX)("POSIX registry (real)", () => {
         ...live,
         fstat: (fd) => {
           const real = live.fstat(fd);
-          return Object.assign(Object.create(Object.getPrototypeOf(real)), real, {
-            size,
-          }) as BigIntStats;
+          const copy = {};
+          Object.setPrototypeOf(copy, Reflect.getPrototypeOf(real));
+          return Object.assign(copy, real, { size });
         },
         read: (fd, buffer, offset, length, position) => {
           const count = live.read(fd, buffer, offset, length, position);
@@ -888,7 +887,7 @@ const windowsCases = (label: string, dpapi: Layer.Layer<TalkDpapi>) =>
   describe(label, () => {
     let base = "";
     let folder = "";
-    let layer: Layer.Layer<TalkRegistry, never>;
+    let layer: Layer.Layer<TalkRegistry>;
 
     beforeEach(async () => {
       base = mkdtempSync(join(tmpdir(), "tr-"));

@@ -131,7 +131,7 @@ const sizeLines = Effect.fnUntraced(function* (
     ...new Set(present.flatMap((entry) => (entry.hint === undefined ? [] : [entry.hint]))),
   ];
   return [
-    ...present.map((entry, index) => `${formatKb(sizes[index]!)}  ${entry.path}`),
+    ...present.map((entry, index) => `${formatKb(sizes[index])}  ${entry.path}`),
     ...hints.map((hint) => `hint: ${hint}`),
   ];
 });
@@ -230,7 +230,7 @@ const temporarySection = Effect.fnUntraced(function* (host: TidyHost, now: numbe
   );
   const measured = [
     ...entries.filter((entry) => !entry.directory),
-    ...directories.map((entry, index) => ({ ...entry, kb: sizes[index]! })),
+    ...directories.map((entry, index) => ({ ...entry, kb: sizes[index] })),
   ];
   const largest = measured.sort((a, b) => b.kb - a.kb).slice(0, TEMP_ENTRY_COUNT);
   if (largest.length === 0) return [];

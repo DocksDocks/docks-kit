@@ -210,18 +210,23 @@ export type ProbeState = "answered" | "ended" | "unresolved";
  * `not-found` and `unknown-kind` included, proves neither.
  */
 export const probeState = (result: ProbeResult): ProbeState => {
+  let state: ProbeState;
   switch (result) {
     case "ok":
-      return "answered";
+      state = "answered";
+      break;
     case "not-live":
-      return "ended";
+      state = "ended";
+      break;
     case "not-found":
     case "auth-failed":
     case "timeout":
     case "unreachable":
     case "unknown-kind":
-      return "unresolved";
+      state = "unresolved";
+      break;
   }
+  return state;
 };
 
 /** One match of `to` with the result of its probe. */

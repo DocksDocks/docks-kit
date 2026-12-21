@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 
 import type { Ctx } from "../../src/engine-native";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
@@ -76,10 +76,8 @@ describe("omp kit plugin files", () => {
     await syncPluginFiles(ctx);
 
     const pluginDir = kitPluginDir(ctx.home);
-    const manifest = JSON.parse(readFileSync(join(pluginDir, "package.json"), "utf8")) as {
-      name: string;
-      version: string;
-    };
+    const manifest: unknown = JSON.parse(readFileSync(join(pluginDir, "package.json"), "utf8"));
+    if (!Predicate.isObject(manifest)) throw new Error("Expected a plugin package manifest");
     expect(manifest.name).toBe(KIT_PLUGIN_NAME);
     expect(manifest.version).toBe(KIT_VERSION);
     for (const agent of ["code-reviewer", "plan-reviewer"]) {

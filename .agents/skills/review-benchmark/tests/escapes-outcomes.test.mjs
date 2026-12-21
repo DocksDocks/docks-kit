@@ -110,7 +110,6 @@ test('outcomes counts the reverts and follow-up defects of each landed plan', ()
   ]) {
     assert.equal(outcomes.cites(text, repo, 10), cited, text);
   }
-  // fetchRepository reads the plans, the issues, the pull requests, and the commit lines through gh.
   const calls = [];
   const run = repositoryRunner({ plans, issues, pulls, commits: [commits[0], commits[2]] }, {}, calls);
   const fetched = outcomes.fetchRepository(repo, run);
@@ -754,7 +753,7 @@ test('escape frozen record and manifest are byte-stable and reveal no held-out u
   const reordered = structuredClone(fixture);
   reordered.comments[10].reverse();
   assert.deepEqual(escapes.buildDraw(reordered, 'test', DRAW_OPTIONS).record.frozen.units, first.record.frozen.units);
-  assert.deepEqual(hashes, [...hashes].sort());
+  assert.deepEqual(hashes, [...hashes].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
   assert.equal(
     first.record.frozen.seeded_plans.some((item) => item.issue === 20),
     false,
@@ -1223,6 +1222,7 @@ test('escape outcomes refuse outcome files that do not match the frozen draw, an
       casesDir: fixture.cases,
     });
   const taken = fixture.outcome(held1, { outcome: 'taken', case: 'code-10-r1' });
+  /** @satisfies {[{ name?: string; body: Record<string, unknown> }[], RegExp][]} */
   const cases = [
     [[{ body: { ...taken, unit: '99-code-1' } }], /names no unit of the draw/],
     [[{ name: 'other.json', body: taken }], /must be named/],

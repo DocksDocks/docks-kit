@@ -9,15 +9,15 @@
  *    locked SDK; `cli/sdk-check/node_modules` links to it.
  * 3. The check package declares `@oh-my-pi/omptype` and `@oh-my-pi/pi-ai`, which
  *    `tool-schemas.ts` imports, at the versions that the installed SDK requires.
- * 4. `bun check --no-script -p cli/sdk-check` type-checks the extensions and the witness,
- *    which assigns each default export to `ExtensionFactory` and binds the event fields that the
- *    adapters read, and the approval check of step 6.
+ * 4. `bun check --no-script -p cli/sdk-check` checks extension factories, adapter event fields
+ *    and the approval check against the SDK.
  * 5. `cli/sdk-check/tool-schemas.ts` prints the label, the description, and the wire schema of each
  *    hygiene tool, and the output must equal `cli/sdk-check/hygiene-tools.json`.
  * 6. `cli/sdk-check/approval-check.ts` evaluates each bash approval case of `approval-cases.ts`
  *    with the SDK and finds no difference from its expectation.
  * 7. `cli/sdk-check/catalog-check.ts` finds each model of the shipped `modelRoles` and
  *    `retry.fallbackChains`, and its effort, in the bundled catalog of the SDK.
+ * 8. Bun lints the repository with type information while the SDK link exists.
  *
  * The script prints one line per result and exits 1 when a result fails, 130 or 143 on SIGINT
  * or SIGTERM.
@@ -407,7 +407,18 @@ async function runChecks(
   const approvalOk = await countCheck("approval");
   const catalogOk = await countCheck("catalog");
 
-  return pinsOk && typesOk && schemasOk && approvalOk && catalogOk;
+  const lint = await bun([
+    "--no-env-file",
+    "--no-install",
+    "lint",
+    "--no-script",
+    "--type-aware",
+    "--max-warnings",
+    "0",
+  ]);
+  const lintOk = report(lint.ok, "type-aware lint of the repository", lint.output);
+
+  return pinsOk && typesOk && schemasOk && approvalOk && catalogOk && lintOk;
 }
 
 async function main(): Promise<void> {

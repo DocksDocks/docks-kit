@@ -67,8 +67,9 @@ const reply: ReplyBody = {
 
 const cancel: CancelBody = { messageId: MESSAGE_ID, senderSessionId: "0193a1b2-c3d4-7e5f" };
 
-/** Sends the value through JSON text, as a frame does. */
-const overTheWire = (json: Schema.Json): unknown => JSON.parse(JSON.stringify(json));
+/** A JSON frame omits undefined fields. */
+const overTheWire = (json: Schema.Json | Partial<Schema.JsonObject>): unknown =>
+  JSON.parse(JSON.stringify(json));
 
 const run = <A, E>(effect: Effect.Effect<A, E>): A => Effect.runSync(effect);
 
@@ -91,7 +92,8 @@ describe("deliver body", () => {
 
   it("refuses a session id above 256 UTF-16 code units as the sender, in the reply address, as the replier, and in a cancel body, and accepts one of 256", () => {
     type Decode = (json: unknown) => Effect.Effect<unknown, TalkBodyInvalid | TalkMessageTooLarge>;
-    const bodies = (sessionId: string): ReadonlyArray<readonly [Decode, object, string]> => [
+    type Body = readonly [Decode, Schema.JsonObject, string];
+    const bodies = (sessionId: string): ReadonlyArray<Body> => [
       [decodeDeliverBody, { ...send, from: { ...send.from, sessionId } }, "deliver body"],
       [
         decodeDeliverBody,
@@ -103,10 +105,10 @@ describe("deliver body", () => {
     ];
     for (const fits of ["s".repeat(256), "\u{1F600}".repeat(128)])
       for (const [decode, body] of bodies(fits))
-        expect(run(decode(overTheWire(body as Schema.Json)))).toEqual(body);
+        expect(run(decode(overTheWire(body)))).toEqual(body);
     for (const over of ["s".repeat(257), "\u{1F600}".repeat(129)])
       for (const [decode, body, expected] of bodies(over))
-        expect(invalid(decode(overTheWire(body as Schema.Json)))).toMatchObject({
+        expect(invalid(decode(overTheWire(body)))).toMatchObject({
           _tag: "TalkBodyInvalid",
           expected,
         });
@@ -153,7 +155,7 @@ describe("deliver body", () => {
     ["the kind ask, which only the ask route gives", { ...send, kind: "ask" }],
     ["an ask that is also a handover", { ...ask, kind: "handover" }],
   ])("rejects %s", (_label, body) => {
-    const error = invalid(decodeDeliverBody(overTheWire(body as Schema.Json)));
+    const error = invalid(decodeDeliverBody(overTheWire(body)));
     expect(error._tag).toBe("TalkBodyInvalid");
     expect(error).toMatchObject({ expected: "deliver body" });
   });
@@ -196,7 +198,7 @@ describe("deliver body", () => {
       withThread([member(1), member(2)], "nope"),
       withThread([{ instanceId: "fedc", name: "short id" }, member(2)]),
     ]) {
-      const refused = Effect.runSyncExit(decodeDeliverBody(overTheWire(body as Schema.Json)));
+      const refused = Effect.runSyncExit(decodeDeliverBody(overTheWire(body)));
       expect(Exit.isFailure(refused)).toBe(true);
       expect(failure(refused)).toMatchObject({ _tag: "TalkBodyInvalid", expected: "deliver body" });
       expect(invalid(encodeDeliverBody(body))).toMatchObject({ _tag: "TalkBodyInvalid" });
@@ -224,7 +226,7 @@ describe("reply body", () => {
     ["an origin flag other than main or sub", { ...reply, origin: "both" }],
     ["a replier without an instance id", { ...reply, replier: { sessionId: "s" } }],
   ])("rejects %s", (_label, body) => {
-    const error = invalid(decodeReplyBody(overTheWire(body as Schema.Json)));
+    const error = invalid(decodeReplyBody(overTheWire(body)));
     expect(error).toMatchObject({ _tag: "TalkBodyInvalid", expected: "reply body" });
   });
 });

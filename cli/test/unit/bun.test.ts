@@ -29,6 +29,7 @@ import { engineFailureDetail } from "../../src/engine";
 import { bunBootstrap, type BunRuntimeState } from "../../src/engine-native/bun";
 import type { Ctx } from "../../src/engine-native";
 import type { ProbeExecutor } from "../../src/engine-native/deps";
+import { errnoCode } from "../../src/engine-native/errorText";
 import { HostProcess, type ProcessOptions, type ProcessResult } from "../../src/engine-native/exec";
 import { hostOs } from "../../src/engine-native/os";
 import {
@@ -341,7 +342,7 @@ describe("per-run Bun bootstrap", () => {
         fs.symlinkSync(sentinel, predictableSymlink);
         symlinkStaged = true;
       } catch (cause) {
-        const code = (cause as NodeJS.ErrnoException).code;
+        const code = errnoCode(cause);
         if (code !== "EPERM" && code !== "EACCES" && code !== "ENOTSUP" && code !== "EINVAL")
           throw cause;
       }

@@ -41,7 +41,7 @@ const runAction = Effect.fnUntraced(function* (name: string, home: string) {
       const row = parseDispatchRow(yield* Effect.promise(() => Bun.stdin.text()));
       if (typeof row === "string") return yield* bail(`telemetry record refused the row: ${row}`);
       yield* recordDispatch(home, row, yield* Clock.currentTimeMillis);
-      return;
+      return undefined;
     }
     default:
       return yield* bail(`Unknown telemetry action '${name}'; use on, off, or status`);

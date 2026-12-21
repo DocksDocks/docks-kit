@@ -262,7 +262,7 @@ async function identityProgramRead(
     return { failure: `${program} exited ${String(result.code ?? result.signal)}` };
   const parsed = /^\s*(\d+)\s+(\S.*?)\s*$/.exec(result.stdout.trim());
   if (parsed === null) return { failure: `${program} printed no parent and start` };
-  return { parent: Number(parsed[1]), start: parsed[2]! };
+  return { parent: Number(parsed[1]), start: parsed[2] };
 }
 
 /**
@@ -652,14 +652,14 @@ async function boundedRun(call: BoundedCall, abort: Promise<number>): Promise<Bo
  */
 function namesRun(command: string, match: RunMatch): boolean {
   for (const token of command.matchAll(MARKER_TOKENS)) {
-    const value = token[1]!;
+    const value = token[1];
     if (match.markers.some((marker) => value === marker || value.startsWith(`${marker}-`)))
       return true;
   }
   return match.folders.some((folder) => {
     const field = `HOME=${folder}`;
     for (let at = command.indexOf(field); at >= 0; at = command.indexOf(field, at + 1)) {
-      const before = at === 0 ? " " : command[at - 1]!;
+      const before = at === 0 ? " " : command[at - 1];
       const after = command[at + field.length];
       if (/\s/.test(before) && (after === undefined || after === sep || /\s/.test(after)))
         return true;
@@ -779,7 +779,7 @@ async function scanWork(
     const parsed = (linux ? PS_SHORT_LINE : PS_LINE).exec(line);
     if (parsed === null) return { failure: "ps printed a line without a process id" };
     const pid = Number(parsed[1]);
-    if (pid === process.pid || pid === listed.pid || parsed[2]!.startsWith("Z")) continue;
+    if (pid === process.pid || pid === listed.pid || parsed[2].startsWith("Z")) continue;
     if (!linux) {
       if (namesRun(parsed[3] ?? "", match)) possible.push(pid);
       continue;

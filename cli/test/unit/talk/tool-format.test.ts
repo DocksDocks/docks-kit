@@ -162,7 +162,7 @@ describe("formatDelivery", () => {
         { instanceId: "cccccccccccccccc", name: "carol" },
       ],
     };
-    const shownForged = literal([...forged.replace("\n", " ")].slice(0, 64).join(""));
+    const shownForged = literal(Array.from(forged.replace("\n", " ")).slice(0, 64).join(""));
     const groupLine =
       `Group thread ${THREAD}. The sender lists 3 sessions as its members, and talk did not check this list: ` +
       `\`alice\` (instance aaaaaaaaaaaaaaaa), ${shownForged} (instance bbbbbbbbbbbbbbbb), \`carol\` (instance cccccccccccccccc). ` +

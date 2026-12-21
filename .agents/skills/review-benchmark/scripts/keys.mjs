@@ -70,7 +70,7 @@ function fail(message) {
   throw new Error(message);
 }
 
-// Runs a command to completion and gives its stdout as bytes; a start error or a non-zero exit stops.
+// Return stdout bytes only on success.
 function run(command, args, { input, env = process.env, cwd } = {}) {
   const result = spawnSync(command, args, { input, env, cwd, maxBuffer: MAX_OUTPUT });
   if (result.error) fail(`${command} failed: ${result.error.message}`);
@@ -359,7 +359,7 @@ function revParse(dir, args, env) {
   if (result.status === 0) return result.stdout.split('\n').filter(Boolean);
   const error = result.stderr.trim();
   if (/^fatal: not a git repository\b/m.test(error)) return undefined;
-  fail(`git cannot check the folder ${dir}: ${error}`);
+  return fail(`git cannot check the folder ${dir}: ${error}`);
 }
 
 // Tells whether `dir`, an existing folder, is inside a git work tree or git folder.
@@ -493,6 +493,7 @@ async function decryptWithKey(archive, keyBytes, env) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'keys-restore-gnupg-'));
   const gpg = ['--homedir', home, '--pinentry-mode', 'loopback'];
   let child;
+  /** @type {NodeJS.Signals | undefined} */
   let signal;
   const stop = (name) => {
     signal ??= name;

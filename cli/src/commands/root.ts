@@ -101,7 +101,7 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
     }
     if (!config.fast && !config.ultrafast) {
       for (const line of SUMMARY) yield* Console.log(line);
-      return;
+      return undefined;
     }
     const onTier = config.ultrafast ? ULTRAFAST_ON_TIER : FAST_ON_TIER;
     const home = engineHome(process.env);
@@ -109,7 +109,7 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
       .agentDir;
 
     const fail = (message: string, code: number) => bail(printable(message), code);
-    yield* toggleTierUnderLocks(home, agentDir, onTier).pipe(
+    return yield* toggleTierUnderLocks(home, agentDir, onTier).pipe(
       Effect.catchTags({
         TierToggleError: (error) => fail(error.reason.message, 2),
         LockWaitInvalid: (error) => fail(error.message, 2),

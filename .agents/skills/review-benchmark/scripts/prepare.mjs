@@ -810,7 +810,7 @@ function yamlFlow(value) {
   if (typeof value === 'object') {
     return `{${Object.entries(value).map(([key, item]) => `${yamlString(key)}: ${yamlFlow(item)}`).join(', ')}}`;
   }
-  fail(`the agent frontmatter holds a ${typeof value} value, which the copy cannot write`);
+  return fail(`the agent frontmatter holds a ${typeof value} value, which the copy cannot write`);
 }
 
 // The frontmatter keys that renderAgent writes itself, the pins of the copy, as omp names them (ompKey).
@@ -1145,7 +1145,7 @@ function readJson(file) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (error) {
-    fail(`cannot read ${file}: ${error.message}`);
+    return fail(`cannot read ${file}: ${error.message}`);
   }
 }
 
@@ -1513,7 +1513,7 @@ function writeContractCopy(snapshot, diff, copy) {
   const lines = new Set(fs.readFileSync(contract, 'utf8').split('\n'));
   const removed = removedText(patch);
   if (removed.length && !removed.some((line) => lines.has(line))) return 'not applicable';
-  fail(`the contract change does not apply to ${contract} for the run ${dir}: ${escapeDisplay(applied.stderr.toString().trim())}`);
+  return fail(`the contract change does not apply to ${contract} for the run ${dir}: ${escapeDisplay(applied.stderr.toString().trim())}`);
 }
 
 // `case --extend` adds arm folders to the case folder that the same case file gave, so the snapshot and the diffs of
@@ -1789,11 +1789,8 @@ export function sequentialPlan(options, repo) {
   say(`wrote ${file}: ${cases.length} cases x ${folders.join(', ')} x ${runs.length} looks, ${keys.length} keys`);
 }
 
-// The arms of a `case --sequential` call for the case `caseData` in the workspace `ws`: every arm folder that
-// `<ws>/run-plan.json` declares for the case, as `{ arm, config }` with the configuration of `lists`, and `runs`, the
-// declared run numbers of the case. The declaration, not the options, gives the arms, so each look prepares every
-// declared arm of the case. `--arms` and `--configs` may only repeat the declared arms and configurations. The call
-// refuses a workspace without the file and a case that the file does not declare.
+// Read all declared runs from `<ws>/run-plan.json`. Each look adds one run per arm folder.
+// `--arms` and `--configs` can repeat the declaration but cannot change it. Refuse a missing plan or case.
 function declaredEntries(ws, caseData, options, lists) {
   const file = path.join(ws, RUN_PLAN);
   const plan = fromScore(() => readRunPlan(ws));
@@ -1810,6 +1807,7 @@ function declaredEntries(ws, caseData, options, lists) {
   });
   const declaredArms = [...new Set(entries.map((entry) => entry.arm))];
   const declaredConfigs = [...new Set(entries.map((entry) => entry.config.name))];
+  /** @type {(value: string, declared: string[]) => boolean} */
   const same = (value, declared) =>
     [...new Set(value.split(',').map((item) => item.trim()))].sort().join(',') === [...declared].sort().join(',');
   if (options.arms && !same(options.arms, declaredArms)) {
@@ -2020,7 +2018,7 @@ function fromScore(read) {
   try {
     return read();
   } catch (error) {
-    fail(error.lines ?? error.message);
+    return fail(error.lines ?? error.message);
   }
 }
 
@@ -2149,6 +2147,7 @@ const emptyPatch = (file) => fs.existsSync(file) && fs.readFileSync(file, 'utf8'
 // The result depends only on the reviewed tree and the patches, so each loop call on the round gets the same result.
 function applyFixes({ repo, env, fixes, knownDir, roundLabel }) {
   const applied = [];
+  /** @type {{ fixAlreadyApplied: string[], fixedByFixer: string[], fixLeftOut: string[] }} */
   const notApplied = { fixAlreadyApplied: [], fixedByFixer: [], fixLeftOut: [] };
   for (const fix of fixes) {
     const label = `the fix patch of ${fix.known} does not apply to ${roundLabel}`;
@@ -3161,7 +3160,7 @@ function ompJson(run, args, cwd) {
   try {
     return JSON.parse(output);
   } catch {
-    fail(`${OMP_COMMAND} ${args.join(' ')} printed no JSON: ${refusalField(output.trim().slice(0, 200))}`);
+    return fail(`${OMP_COMMAND} ${args.join(' ')} printed no JSON: ${refusalField(output.trim().slice(0, 200))}`);
   }
 }
 
@@ -3444,10 +3443,11 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
       if (config.tier !== null) overrides[selfReview] = config.tier;
     }
   }
-  for (const [agentFile, source, setting] of [
-    [FIXER_AGENT, FIXER_SOURCE, fixer],
-    [MANAGER_AGENT, MANAGER_SOURCE, manager],
-  ]) {
+  const helpers = [
+    { label: 'fixer', agentFile: FIXER_AGENT, source: FIXER_SOURCE, setting: fixer },
+    { label: 'manager', agentFile: MANAGER_AGENT, source: MANAGER_SOURCE, setting: manager },
+  ];
+  for (const { agentFile, source, setting } of helpers) {
     const text = renderAgent(source, { name: agentFile, model: setting.model, effort: setting.effort });
     agentFiles.push([agentFile, text]);
     if (setting.tier !== null) overrides[agentFile] = setting.tier;
@@ -3494,10 +3494,7 @@ export function prepareAgents(options, repo, { run = runOmp } = {}) {
       `${model} gets the tier null: omp sets a service tier only for a model of a tier family (${families}), so ${dropped}`,
     );
   }
-  for (const [label, agentFile, setting] of [
-    ['fixer', FIXER_AGENT, fixer],
-    ['manager', MANAGER_AGENT, manager],
-  ]) {
+  for (const { label, agentFile, setting } of helpers) {
     const tier = setting.tier === null ? '' : `, tier ${setting.tier}`;
     say(`wrote the ${label} agent ${agentFile}: ${setting.model}, effort ${setting.effort}${tier}`);
   }

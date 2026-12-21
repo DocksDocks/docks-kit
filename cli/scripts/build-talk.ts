@@ -200,7 +200,7 @@ function identifierEnd(code: string, at: number): number {
 }
 
 /** After one of these words, a "/" starts a regular expression. */
-const WORDS_BEFORE_EXPRESSION: Readonly<Record<string, true>> = {
+const WORDS_BEFORE_EXPRESSION = {
   await: true,
   case: true,
   delete: true,
@@ -217,7 +217,7 @@ const WORDS_BEFORE_EXPRESSION: Readonly<Record<string, true>> = {
   yield: true,
 };
 /** After the "(...)" of one of these words, a "/" starts a regular expression. */
-const CONTROL_WORDS: Readonly<Record<string, true>> = {
+const CONTROL_WORDS = {
   for: true,
   if: true,
   while: true,
@@ -331,7 +331,7 @@ export function lexCode(code: string): LexedCode {
         word = name;
       }
       propertyNext = false;
-      regexNext = WORDS_BEFORE_EXPRESSION[word] === true;
+      regexNext = Object.hasOwn(WORDS_BEFORE_EXPRESSION, word);
       continue;
     }
     // A comment keeps the word and the "/" rule of the token before it.
@@ -405,7 +405,7 @@ export function lexCode(code: string): LexedCode {
         openParens.push(called.start);
       } else {
         if (called?.kind === "require") requireCalls.set(called.start, at);
-        openParens.push(CONTROL_WORDS[before] === true ? "control" : "plain");
+        openParens.push(Object.hasOwn(CONTROL_WORDS, before) ? "control" : "plain");
       }
     }
     if (char === "{") braces += 1;
@@ -477,7 +477,13 @@ export function readPackageLicense({ name, dir }: ContributingPackage, output: s
     try {
       return readFileSync(join(dir, file), "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (
+        typeof error !== "object" ||
+        error === null ||
+        !("code" in error) ||
+        error.code !== "ENOENT"
+      )
+        throw error;
     }
   }
   throw new MissingLicenseError(name, dir, output);
@@ -521,7 +527,7 @@ export async function buildTalk({
     throw: false,
   });
   if (!result.success) {
-    throw new BundleError(result.logs.map((log) => String(log)).join("\n"));
+    throw new BundleError(result.logs.map(String).join("\n"));
   }
   const [artifact] = result.outputs;
   const outputs = Object.values(result.metafile?.outputs ?? {});

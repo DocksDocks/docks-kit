@@ -46,8 +46,14 @@ const requestedSignal = (): "SIGTERM" | "SIGINT" | undefined => {
 };
 
 const liveClock = Clock.Clock.defaultValue();
-const signallingClock: Clock.Clock = Object.assign(Object.create(liveClock) as Clock.Clock, {
-  sleep: (duration: Parameters<Clock.Clock["sleep"]>[0]) => {
+const signallingClock: Clock.Clock = {
+  currentTimeMillis: liveClock.currentTimeMillis,
+  currentTimeMillisUnsafe: () => liveClock.currentTimeMillisUnsafe(),
+  currentTimeNanos: liveClock.currentTimeNanos,
+  currentTimeNanosUnsafe: () => liveClock.currentTimeNanosUnsafe(),
+  monotonicTimeNanos: liveClock.monotonicTimeNanos,
+  monotonicTimeNanosUnsafe: () => liveClock.monotonicTimeNanosUnsafe(),
+  sleep: (duration) => {
     if (!marked) {
       marked = true;
       if (marker !== "") writeFileSync(marker, String(process.pid));
@@ -60,7 +66,7 @@ const signallingClock: Clock.Clock = Object.assign(Object.create(liveClock) as C
     }
     return liveClock.sleep(duration);
   },
-});
+};
 
 const failingLogger = Layer.effect(
   LoggerService,

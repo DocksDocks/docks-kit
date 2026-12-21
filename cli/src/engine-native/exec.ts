@@ -196,7 +196,7 @@ const stopOnWindows = (running: RunningChild, wait: boolean) =>
     const killed = childExited(running.child) || running.child.kill();
     disposePipes(running);
     if (wait) return yield* Deferred.await(running.exited);
-    if (childExited(running.child)) return;
+    if (childExited(running.child)) return undefined;
     running.child.unref();
     if (!killed) {
       return yield* new ProcessStopFailed({
@@ -205,6 +205,7 @@ const stopOnWindows = (running: RunningChild, wait: boolean) =>
         cause: running.error,
       });
     }
+    return undefined;
   });
 
 const stopDirectChild = Effect.fnUntraced(function* (running: RunningChild) {
@@ -214,10 +215,10 @@ const stopDirectChild = Effect.fnUntraced(function* (running: RunningChild) {
 
   child.kill("SIGTERM");
   const stopped = yield* Effect.timeoutOption(exited, PROCESS_STOP_GRACE_MS);
-  if (Option.isSome(stopped)) return;
+  if (Option.isSome(stopped)) return undefined;
 
   if (!childExited(child)) child.kill("SIGKILL");
-  yield* exited;
+  return yield* exited;
 }, Effect.uninterruptible);
 
 const stopChild = (running: RunningChild) =>
@@ -233,6 +234,7 @@ const stopChild = (running: RunningChild) =>
       yield* stopDirectChild(running);
     }
     disposePipes(running);
+    return undefined;
   });
 
 const atDeadline = (running: RunningChild) =>

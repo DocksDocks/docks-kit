@@ -17,10 +17,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { resolveApproval } from "@oh-my-pi/pi-coding-agent/tools/approval";
 import { BashTool } from "@oh-my-pi/pi-coding-agent/tools/bash";
-import { APPROVAL_CASES, type ApprovalCase, type BashRule, type Policy } from "./approval-cases.ts";
+import { APPROVAL_CASES, type ApprovalCase, type BashRule } from "./approval-cases.ts";
 
 const SOT_CONFIG = resolve(import.meta.dirname, "../../SoT/.omp/config.yml");
 const DENY_PREFIX = "Blocked by bash pattern: ";
@@ -29,7 +28,7 @@ const PROMPT_PREFIX = "Prompt required by bash pattern: ";
 /** The decision and the yolo policy that the SDK gives one case. */
 interface Outcome {
   readonly decision: string;
-  readonly yolo: Policy | string;
+  readonly yolo: string;
 }
 
 // The fields of a parsed YAML value; `Object` gives no fields for a missing section.
@@ -51,12 +50,14 @@ function bashPatterns(text: string): ReadonlyArray<BashRule> {
   });
 }
 
-/**
- * The bash tool of a session with `settings`. The approval reads only the settings of its session,
- * so the session holds only those; the cast stands for the rest of a live session.
- */
 function bashTool(settings: Settings): BashTool {
-  return new BashTool({ settings } as unknown as ToolSession);
+  return new BashTool({
+    cwd: process.cwd(),
+    hasUI: false,
+    getSessionFile: () => null,
+    getSessionSpawns: () => null,
+    settings,
+  });
 }
 
 /** The text form of a tool-level decision of `BashTool.approval`. */

@@ -449,9 +449,9 @@ const makePosixRegistry = Effect.fnUntraced(function* (folder: string) {
 
   const remove = Effect.fn("TalkRegistry.remove")(function* (fileName: string) {
     if (!ENTRY_NAME.test(fileName)) return yield* notEntryName(folder, fileName);
-    if (!(yield* folderPresent)) return;
+    if (!(yield* folderPresent)) return undefined;
     const path = join(folder, fileName);
-    yield* ignoreMissing(fileCall(path, "unlink", () => unlinkSync(path)));
+    return yield* ignoreMissing(fileCall(path, "unlink", () => unlinkSync(path)));
   });
 
   const removeSocket = Effect.fn("TalkRegistry.removeSocket")(function* (endpoint: Endpoint) {
@@ -651,7 +651,7 @@ const makeWindowsRegistry = Effect.fnUntraced(function* (folder: string, seams: 
   const remove = Effect.fn("TalkRegistry.remove")(function* (fileName: string) {
     if (!ENTRY_NAME.test(fileName)) return yield* notEntryName(folder, fileName);
     const path = join(folder, fileName);
-    yield* ignoreMissing(fileCall(path, "unlink", () => unlinkSync(path)));
+    return yield* ignoreMissing(fileCall(path, "unlink", () => unlinkSync(path)));
   });
 
   return TalkRegistry.of({

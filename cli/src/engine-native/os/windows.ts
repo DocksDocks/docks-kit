@@ -116,13 +116,18 @@ export const windows: HostOs = {
     };
   },
   installHint: (tool) => {
+    let hint: string;
     switch (tool) {
       case "git":
-        return "winget install --id Git.Git -e";
+        hint = "winget install --id Git.Git -e";
+        break;
       case "jq":
-        return "winget install --id jqlang.jq -e";
+        hint = "winget install --id jqlang.jq -e";
+        break;
       case "curl":
-        return "winget install --id cURL.cURL -e";
+        hint = "winget install --id cURL.cURL -e";
+        break;
     }
+    return hint;
   },
 };

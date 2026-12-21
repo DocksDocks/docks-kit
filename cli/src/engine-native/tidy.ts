@@ -168,7 +168,7 @@ function parsePsFields(
     if (line.trim() === "") continue;
     const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\d+)(?:\s+(.*))?$/.exec(line);
     if (match === null) return undefined;
-    const ageMs = parseAge(match[3]!);
+    const ageMs = parseAge(match[3]);
     if (ageMs === undefined) return undefined;
     rows.set(Number(match[1]), {
       ppid: Number(match[2]),
@@ -186,7 +186,7 @@ function parsePsNames(stdout: string): Map<number, string> | undefined {
     if (line.trim() === "") continue;
     const match = /^\s*(\d+)\s(.*)$/.exec(line);
     if (match === null) return undefined;
-    names.set(Number(match[1]), match[2]!.trim());
+    names.set(Number(match[1]), match[2].trim());
   }
   return names.size === 0 ? undefined : names;
 }
@@ -197,7 +197,7 @@ function parseElapsed(text: string): number | undefined {
   const [d, h, m, s] = [match[1], match[2], match[3], match[4]].map((part) =>
     part === undefined ? 0 : Number(part),
   );
-  return (((d! * 24 + h!) * 60 + m!) * 60 + s!) * 1000;
+  return (((d * 24 + h) * 60 + m) * 60 + s) * 1000;
 }
 
 function parseSeconds(text: string): number | undefined {
@@ -241,7 +241,7 @@ export const resolveProcessCwds = Effect.fnUntraced(function* <E, R>(
   });
   const resolved: Array<ProcessRow> = [];
   for (const [index, row] of rows.entries()) {
-    const probe = yield* probes[index]!;
+    const probe = yield* probes[index];
     if (probe.kind === "exited") continue;
     if (probe.kind === "cwd") {
       resolved.push({ ...row, cwd: probe.path });
@@ -464,19 +464,26 @@ export function actionVerb(action: TidyAction): "remove" | "stop" {
 }
 
 export function actionSubject(action: TidyAction): string {
+  let subject: string;
   switch (action.kind) {
     case "remove-worktree":
-      return action.containerIds.length === 0
-        ? `worktree ${action.path}`
-        : `worktree ${action.path} with ${plural(action.containerIds.length, "container")}`;
+      subject =
+        action.containerIds.length === 0
+          ? `worktree ${action.path}`
+          : `worktree ${action.path} with ${plural(action.containerIds.length, "container")}`;
+      break;
     case "stop-containers":
     case "remove-containers":
-      return `${plural(action.ids.length, "container")} of ${action.project || "(no project)"} in ${action.workingDir}`;
+      subject = `${plural(action.ids.length, "container")} of ${action.project || "(no project)"} in ${action.workingDir}`;
+      break;
     case "stop-process":
-      return `process ${action.pid} (${shorten(action.args, 80)}) in ${action.cwd}`;
+      subject = `process ${action.pid} (${shorten(action.args, 80)}) in ${action.cwd}`;
+      break;
     case "remove-scratch":
-      return `scratch ${action.path}`;
+      subject = `scratch ${action.path}`;
+      break;
   }
+  return subject;
 }
 
 interface AgentRoots {
@@ -575,9 +582,9 @@ function parseWorktreeList(
   const blocks = stdout
     .split(/\r?\n\r?\n/)
     .map((block) => block.split(/\r?\n/).filter((line) => line !== ""))
-    .filter((lines) => lines.length > 0 && lines[0]!.startsWith("worktree "));
+    .filter((lines) => lines.length > 0 && lines[0].startsWith("worktree "));
   return Effect.forEach(blocks, (lines) =>
-    normalizePath(lines[0]!.slice("worktree ".length)).pipe(
+    normalizePath(lines[0].slice("worktree ".length)).pipe(
       Effect.map((path) => ({
         path,
         prunable: lines.some((line) => line === "prunable" || line.startsWith("prunable ")),
@@ -751,7 +758,7 @@ function changedPaths(worktree: string, stdout: string): Array<string> {
   const fields = stdout.split("\0");
   const paths: Array<string> = [];
   for (let index = 0; index < fields.length; index += 1) {
-    const entry = fields[index]!;
+    const entry = fields[index];
     if (entry.length < 4) continue;
     paths.push(resolve(worktree, entry.slice(3)));
     if (/[RC]/.test(entry.slice(0, 2))) index += 1;
@@ -960,7 +967,7 @@ export const planTidy = Effect.fn("planTidy")(function* (
       groups.set(key, [...(groups.get(key) ?? []), row]);
     }
     for (const group of groups.values()) {
-      const { project, workingDir } = group[0]!;
+      const { project, workingDir } = group[0];
       const subject = `containers of ${project || "(no project)"} in ${workingDir}`;
       const ids = group.map((row) => row.id);
       const removal = [...removals].find(([path]) => isSameOrInside(path, workingDir))?.[1];

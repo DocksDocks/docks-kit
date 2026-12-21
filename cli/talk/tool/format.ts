@@ -23,8 +23,18 @@ export const replyNote = (askId: string): string => `Reply to ask ${askId}.`;
 
 const MAX_MEMBER_NAME_LENGTH = 64;
 
-export const memberName = (name: string): string =>
-  [...oneLine(name)].slice(0, MAX_MEMBER_NAME_LENGTH).join("");
+export const memberName = (name: string): string => {
+  const line = oneLine(name);
+  if (line.length <= MAX_MEMBER_NAME_LENGTH) return line;
+  let end = 0;
+  let remaining = MAX_MEMBER_NAME_LENGTH;
+  for (const character of line) {
+    end += character.length;
+    remaining -= 1;
+    if (remaining === 0) return line.slice(0, end);
+  }
+  return line;
+};
 
 const groupLine = (thread: Thread): string => {
   const members = thread.members

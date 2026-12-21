@@ -111,36 +111,51 @@ const blockStartOf = Effect.fn("plan.staleBlockStart")(function* (number: number
 });
 
 function activityCell(activity: Activity, now: number): string {
+  let cell: string;
   switch (activity.kind) {
     case "commented":
-      return `idle ${daysSince(activity.at, now)}d`;
+      cell = `idle ${daysSince(activity.at, now)}d`;
+      break;
     case "no-comment":
-      return "idle none (no trusted comment)";
+      cell = "idle none (no trusted comment)";
+      break;
     case "unknown":
-      return `idle unknown (${activity.failure})`;
+      cell = `idle unknown (${activity.failure})`;
+      break;
   }
+  return cell;
 }
 
 function blockCell(start: BlockStart, now: number): string {
+  let cell: string;
   switch (start.kind) {
     case "not-blocked":
-      return "not blocked";
+      cell = "not blocked";
+      break;
     case "since":
-      return `blocked ${daysSince(start.at, now)}d`;
+      cell = `blocked ${daysSince(start.at, now)}d`;
+      break;
     case "unknown":
-      return `blocked unknown (${start.reason})`;
+      cell = `blocked unknown (${start.reason})`;
+      break;
   }
+  return cell;
 }
 
 function reasonCell(blocked: BlockedLine): string {
+  let cell: string;
   switch (blocked.kind) {
     case "absent":
-      return "reason absent";
+      cell = "reason absent";
+      break;
     case "structured":
-      return `reason ${blocked.block}: ${blocked.what}; waits on ${blocked.waitsOn}`;
+      cell = `reason ${blocked.block}: ${blocked.what}; waits on ${blocked.waitsOn}`;
+      break;
     case "legacy":
-      return `reason legacy: ${blocked.text}${blocked.note === undefined ? "" : ` (${blocked.note})`}`;
+      cell = `reason legacy: ${blocked.text}${blocked.note === undefined ? "" : ` (${blocked.note})`}`;
+      break;
   }
+  return cell;
 }
 
 function openQuestionCells(questions: OpenQuestions): ReadonlyArray<string> {
@@ -173,14 +188,19 @@ function rowLine(row: StaleRow, now: number): string {
 }
 
 function activityAdvice(activity: Activity, now: number): string {
+  let advice: string;
   switch (activity.kind) {
     case "commented":
-      return `idle ${daysSince(activity.at, now)}d`;
+      advice = `idle ${daysSince(activity.at, now)}d`;
+      break;
     case "no-comment":
-      return "no trusted comment of the assignee";
+      advice = "no trusted comment of the assignee";
+      break;
     case "unknown":
-      return `activity unknown: ${oneLine(activity.message)}`;
+      advice = `activity unknown: ${oneLine(activity.message)}`;
+      break;
   }
+  return advice;
 }
 
 function reviewAdvice(questions: OpenQuestions, now: number): string {

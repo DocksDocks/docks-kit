@@ -116,7 +116,7 @@ const lazyYaml: Bun.BunPlugin = {
       kind === "import-statement" ? { path: modulePath } : undefined,
     );
     builder.onLoad({ filter: /[/\\]bundledYaml\.cjs$/ }, ({ path }) => {
-      if (path !== modulePath) return;
+      if (path !== modulePath) return undefined;
       return {
         loader: "js",
         contents: `for (const name of ${JSON.stringify(Object.keys(YAML))}) {
@@ -152,18 +152,26 @@ function cliBuild(entry: string): CliBuild {
 
 async function build(config: Bun.BuildConfig): Promise<Bun.BuildOutput> {
   const result = await Bun.build({ ...config, throw: false });
-  if (result.success) return result;
-  for (const log of result.logs) console.error(`[build-bundle] ${String(log)}`);
-  process.exit(1);
+  if (!result.success) {
+    for (const log of result.logs) console.error("[build-bundle] %s", log);
+    process.exit(1);
+  }
+  return result;
 }
 
 function requireEmbeddedPayload(
   bundlePath: string,
-  map: SourceMapSources,
+  map: unknown,
   mapDir: string,
   payloadModule: string,
-): void {
-  const problem = embeddedPayloadProblem(map, mapDir, REPO_DIR, payloadModule);
+): asserts map is SourceMapSources {
+  if (!isSourceMap(map)) throw new TypeError(`${bundlePath}: invalid source map`);
+  const problem = embeddedPayloadProblem(
+    map.sourcesContent === null ? { sources: map.sources } : map,
+    mapDir,
+    REPO_DIR,
+    payloadModule,
+  );
   if (problem === undefined) return;
   console.error(`[build-bundle] ${bundlePath}: ${problem}`);
   process.exit(1);
@@ -173,6 +181,22 @@ function requireEmbeddedPayload(
 interface SourceMapSources {
   readonly sources: ReadonlyArray<string>;
   sourcesContent?: Array<string | null>;
+}
+
+function isSourceMap(
+  map: unknown,
+): map is SourceMapSources | { readonly sources: ReadonlyArray<string>; sourcesContent: null } {
+  return (
+    typeof map === "object" &&
+    map !== null &&
+    "sources" in map &&
+    Array.isArray(map.sources) &&
+    map.sources.every((source: unknown) => typeof source === "string") &&
+    (!("sourcesContent" in map) ||
+      map.sourcesContent === null ||
+      (Array.isArray(map.sourcesContent) &&
+        map.sourcesContent.every((text: unknown) => text === null || typeof text === "string")))
+  );
 }
 
 export function embeddedPayloadProblem(
@@ -316,7 +340,7 @@ async function main(): Promise<void> {
       console.error("[build-bundle] the test build gave no entry point or no source map");
       process.exit(1);
     }
-    const map = JSON.parse(await mapOutput.text()) as SourceMapSources;
+    const map: unknown = JSON.parse(await mapOutput.text());
     requireEmbeddedPayload(testEntry, map, process.cwd(), test.payloadModule);
     await Bun.write(resolve(testEntry), entryOutput);
     return;
@@ -347,7 +371,7 @@ async function main(): Promise<void> {
   );
   // Bun has no option that leaves dependency source text out of a map, so the build edits the map it wrote.
   const mapPath = join(REPO_DIR, `${BUNDLE_PATH}.map`);
-  const map = JSON.parse(readFileSync(mapPath, "utf8")) as SourceMapSources;
+  const map: unknown = JSON.parse(readFileSync(mapPath, "utf8"));
   requireEmbeddedPayload(BUNDLE_PATH, map, dirname(mapPath), release.payloadModule);
   console.log(`[build-bundle] ${BUNDLE_PATH}: the embedded SoT/ payload`);
   const leftOut = leaveOutDependencySources(map);

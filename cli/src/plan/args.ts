@@ -3,7 +3,7 @@ import { fail } from "./types";
 export const ROUND_NUMBER = /^[1-9][0-9]{0,5}$/;
 
 export function parseIssueNumber(value: string | undefined, kind = "plan issue"): number {
-  const match = /^#?([1-9]\d*)$/.exec(String(value ?? ""));
+  const match = /^#?([1-9]\d*)$/.exec(value ?? "");
   if (!match) return fail(`invalid ${kind}: ${value ?? "(missing)"}`);
   return Number(match[1]);
 }

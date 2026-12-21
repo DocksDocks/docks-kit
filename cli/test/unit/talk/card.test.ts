@@ -164,11 +164,13 @@ const talkMessage = (
   text: string,
   attachments: ReadonlyArray<Attachment> = [],
 ) => {
+  let message: Record<string, unknown>;
   switch (kind) {
     case "message": {
       const body = deliverBody({ text, attachments });
       const formatted = formatDelivery(body);
-      return messageOf(formatted.content, detailsFor(kind, body, formatted, undefined));
+      message = messageOf(formatted.content, detailsFor(kind, body, formatted, undefined));
+      break;
     }
     case "ask": {
       const body = deliverBody({
@@ -178,19 +180,23 @@ const talkMessage = (
         ask: { origin: "main", replyTo: { instanceId: "fedcba9876543210", sessionId: "s" } },
       });
       const formatted = formatDelivery(body);
-      return messageOf(formatted.content, detailsFor(kind, body, formatted, ASK_ID));
+      message = messageOf(formatted.content, detailsFor(kind, body, formatted, ASK_ID));
+      break;
     }
     case "reply": {
       const body = replyBody({ text, attachments });
       const formatted = formatReply(body);
-      return messageOf(formatted.content, detailsFor(kind, body, formatted, ASK_ID));
+      message = messageOf(formatted.content, detailsFor(kind, body, formatted, ASK_ID));
+      break;
     }
     case "handover": {
       const body = deliverBody({ kind: "handover", text, attachments });
       const formatted = formatDelivery(body);
-      return messageOf(formatted.content, detailsFor(kind, body, formatted, undefined));
+      message = messageOf(formatted.content, detailsFor(kind, body, formatted, undefined));
+      break;
     }
   }
+  return message;
 };
 
 const render = async (message: unknown, expanded: boolean): Promise<unknown> =>

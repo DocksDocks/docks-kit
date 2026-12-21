@@ -60,7 +60,7 @@ const launchedCommands = (): Array<string> =>
     childProcess.execFileSync,
     childProcess.exec,
     childProcess.execSync,
-  ].flatMap((launch) => vi.mocked(launch).mock.calls.map((call) => String(call[0])));
+  ].flatMap((launch) => vi.mocked(launch).mock.calls.map((call) => call[0]));
 
 /** `command args` through the live process service. */
 const run = (command: string, args: ReadonlyArray<string>, options?: ProcessOptions) =>
@@ -100,15 +100,16 @@ function controlNextSpawn(
 ): Promise<Controlled> {
   const { promise, resolve: started } = Promise.withResolvers<Controlled>();
   let taken = false;
-  vi.mocked(childProcess.spawn).mockImplementation(((...args: Parameters<typeof realSpawn>) => {
+  vi.mocked(childProcess.spawn).mockImplementation((...args) => {
     if (taken || !matches(args)) return realSpawn(...args);
     taken = true;
-    const spawnOptions = (args.find((arg) => typeof arg === "object" && !Array.isArray(arg)) ??
-      {}) as childProcess.SpawnOptions;
+    const spawnOptions = args.find(
+      (arg): arg is childProcess.SpawnOptions => typeof arg === "object" && !Array.isArray(arg),
+    );
     const child =
       options.keepCommand === true
         ? realSpawn(...args)
-        : realSpawn(process.execPath, WAITS, { stdio: spawnOptions.stdio ?? "ignore" });
+        : realSpawn(process.execPath, WAITS, { stdio: spawnOptions?.stdio ?? "ignore" });
     const held = { exit: [] as Array<() => void>, close: [] as Array<() => void> };
     const released = { exit: options.holdExit !== true, close: options.holdExit !== true };
     const emit = child.emit.bind(child);
@@ -130,7 +131,7 @@ function controlNextSpawn(
       releaseClose: releaseOf("close"),
     });
     return child;
-  }) as typeof childProcess.spawn);
+  });
   return promise;
 }
 
@@ -402,7 +403,7 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
       vi.stubEnv("PATH", bin);
 
       const controlled = controlNextSpawn(
-        (args) => (args[1] as ReadonlyArray<string> | undefined)?.includes("fetch") === true,
+        (args) => Array.isArray(args[1]) && args[1].includes("fetch"),
         { holdExit: true },
       );
       const logger = makeLogger({ stderr: () => {}, progress: () => {} });
@@ -437,7 +438,7 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
       vi.stubEnv("PATH", bin);
 
       const controlled = controlNextSpawn(
-        (args) => (args[1] as ReadonlyArray<string> | undefined)?.includes("fetch") === true,
+        (args) => Array.isArray(args[1]) && args[1].includes("fetch"),
         { killFails: true },
       );
       const warnings: Array<string> = [];
@@ -506,7 +507,7 @@ describe.skipIf(process.platform !== "win32")("Windows stop policy", () => {
       cli.stdout.setEncoding("utf8").on("data", (chunk: string) => {
         stdout += chunk;
       });
-      const closed = once(cli, "close") as Promise<[number | null, NodeJS.Signals | null]>;
+      const closed: Promise<Array<unknown>> = once(cli, "close");
       const deadline = performance.now() + TEST_TIMEOUT_MS / 3;
       // The case owns the probe and its runner before it waits for the exit of the CLI.
       await untilTrue(() => positivePid(probePid) > 0, deadline, "the record of the probe");

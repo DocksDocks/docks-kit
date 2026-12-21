@@ -96,13 +96,14 @@ export const makeConnection = Effect.fnUntraced(function* (socket: Socket) {
     // An untracked frame, such as a handshake frame or a ping, needs no completion callback.
     if (track === undefined) {
       socket.write(frame);
-      return;
+    } else {
+      track("pending");
+      // Bun can return false and report EPIPE later, so only the completion tells whether the socket took the bytes.
+      socket.write(frame, (error) => {
+        track(error === undefined || error === null ? "done" : "failed");
+      });
     }
-    track("pending");
-    // Bun can return false and report EPIPE later, so only the completion tells whether the socket took the bytes.
-    socket.write(frame, (error) => {
-      track(error === undefined || error === null ? "done" : "failed");
-    });
+    return undefined;
   });
 
   const connection: Connection = {

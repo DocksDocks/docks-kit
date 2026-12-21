@@ -114,7 +114,7 @@ export const TOOL_TIMEOUT_MS = 30_000;
  */
 function thrownText(value: unknown): string {
   try {
-    return value instanceof Error ? String(value.message) : String(value);
+    return String(value instanceof Error ? value.message : value);
   } catch {
     return "a value that has no text form";
   }

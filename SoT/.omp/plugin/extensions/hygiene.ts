@@ -162,7 +162,7 @@ async function resourceLines(
   const id = event.toolCallId;
   const snapshot = id === undefined ? undefined : stashSnapshots.get(id);
   if (id !== undefined) stashSnapshots.delete(id);
-  const failed = event.isError === true;
+  const failed = Object.is(event.isError, true);
   // A failed call can still have added a stash entry, as in
   // `git stash push -q && false`, so the stash lists are compared also then.
   if (failed && snapshot === undefined) return [];
@@ -290,7 +290,7 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
 
   pi.on("session_stop", async (event) => {
     try {
-      if (event.stop_hook_active === true) return undefined;
+      if (Object.is(event.stop_hook_active, true)) return undefined;
       // Each check holds the resource as it was when this stop started.
       const pending: Array<[string, HygieneResource]> = [];
       for (const [key, entry] of ledger) {

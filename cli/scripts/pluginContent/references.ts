@@ -41,7 +41,7 @@ function linkFailure(
   anchors: ReadonlyMap<string, Set<string>>,
 ): string | undefined {
   const [beforeFragment = "", fragment] = href.split("#", 2);
-  const target = beforeFragment.split("?", 1)[0]!;
+  const target = beforeFragment.split("?", 1)[0];
   if (URL_SCHEME.test(target)) return undefined;
   if (target === "") {
     const problem = sectionFailure(anchors, file, fragment);
@@ -84,7 +84,7 @@ export function checkReferences(repoRoot: string): Array<string> {
   const linkScans = markdownScans(files.map(markdownText));
   const anchors = anchorIndex(files, linkScans);
   linkScans.forEach((scan, index) => {
-    const file = files[index]!;
+    const file = files[index];
     const problems = new Set([
       ...scan.links.map((href) => linkFailure(plugin, file, href, anchors)),
       ...scan.htmlTargets.map(htmlTargetFailure),
@@ -123,8 +123,8 @@ export function checkReferences(repoRoot: string): Array<string> {
     ]),
   );
   longReferences.forEach(({ file, text }, index) => {
-    const headings = scans[2 * index]!.headings.filter(({ level }) => level === 2 || level === 3);
-    const hasToc = scans[2 * index + 1]!.headings.some(
+    const headings = scans[2 * index].headings.filter(({ level }) => level === 2 || level === 3);
+    const hasToc = scans[2 * index + 1].headings.some(
       ({ level, text: title }) => level === 2 && /^(?:Contents|Table of contents)\b/i.test(title),
     );
     if (headings.length >= TOC_HEADING_MIN && !hasToc) {
@@ -149,12 +149,12 @@ export function checkSkillNames(
   markdownScans(files.map((file) => readFileSync(file, "utf8"))).forEach(({ prose }, index) => {
     const unknown = new Set(
       [...prose.matchAll(SKILL_MENTION)]
-        .map((match) => match[1]!)
+        .map((match) => match[1])
         .filter((name) => !known.has(name)),
     );
     for (const name of unknown) {
       failures.push(
-        `${shown(repoRoot, files[index]!)}: names the \`${name}\` skill, which is no kit skill; name an existing skill, or add a third-party skill to externalSkills of config.json`,
+        `${shown(repoRoot, files[index])}: names the \`${name}\` skill, which is no kit skill; name an existing skill, or add a third-party skill to externalSkills of config.json`,
       );
     }
   });
@@ -194,7 +194,7 @@ const anchorIndex = (
   files: ReadonlyArray<string>,
   scans: ReadonlyArray<MarkdownScan>,
 ): ReadonlyMap<string, Set<string>> =>
-  new Map(files.map((file, index) => [file, githubHeadingAnchors(scans[index]!)]));
+  new Map(files.map((file, index) => [file, githubHeadingAnchors(scans[index])]));
 
 function sectionFailure(
   anchors: ReadonlyMap<string, Set<string>>,
@@ -214,7 +214,7 @@ function sectionFailure(
 
 function skillFolderOrOwnFolder(plugin: string, file: string): string {
   const [top, name, ...rest] = relative(plugin, file).split(sep);
-  return top === "skills" && rest.length > 0 ? join(plugin, top, name!) : dirname(file);
+  return top === "skills" && rest.length > 0 ? join(plugin, top, name) : dirname(file);
 }
 
 function openableReferenceForm(plugin: string, path: string, fragment: string | undefined): string {
@@ -267,12 +267,12 @@ export function checkPointers(repoRoot: string): Array<string> {
       problems.add(problem);
       failures.push(`${shown(repoRoot, file)}: ${problem}`);
     };
-    for (const [, name, rawPath, fragment] of texts[index]!.matchAll(SKILL_URL)) {
-      const path = rawPath!.replace(/\.+$/, "");
-      const problem = skillUrlProblem(skills, names, anchors, [name!, path, fragment]);
+    for (const [, name, rawPath, fragment] of texts[index].matchAll(SKILL_URL)) {
+      const path = rawPath.replace(/\.+$/, "");
+      const problem = skillUrlProblem(skills, names, anchors, [name, path, fragment]);
       if (problem !== undefined) report(`skill://${name}${path} ${problem}`);
     }
-    for (const href of scans[index]!.links) {
+    for (const href of scans[index].links) {
       if (!href.startsWith("skill://")) continue;
       const [, name, path = "", fragment] = SKILL_LINK.exec(href) ?? [];
       const problem =
@@ -282,13 +282,13 @@ export function checkPointers(repoRoot: string): Array<string> {
       if (problem !== undefined)
         report(name === undefined ? problem : `skill://${name}${path} ${problem}`);
     }
-    for (const [, name] of texts[index]!.matchAll(RULE_URL)) {
+    for (const [, name] of texts[index].matchAll(RULE_URL)) {
       if (!existsSync(join(plugin, "rules", `${name}.md`))) {
         report(`rule://${name} names no rule file under rules/`);
       }
     }
-    for (const [, span] of scans[index]!.prose.matchAll(CODE_SPAN)) {
-      const problem = codeSpanPointerProblem(plugin, file, span!);
+    for (const [, span] of scans[index].prose.matchAll(CODE_SPAN)) {
+      const problem = codeSpanPointerProblem(plugin, file, span);
       if (problem !== undefined) report(problem);
     }
   });
@@ -489,14 +489,8 @@ function anchorKind(line: string, anchor: LineAnchor, path: string): AnchorKind 
 /** True when an anchor is live: an absolute path, or a lookup path that `isLiveByLookup` finds; never a URL host. */
 function isLiveAnchor(root: string, folder: string, line: string, anchor: LineAnchor): boolean {
   const path = anchor.text.slice(0, anchor.text.lastIndexOf(":"));
-  switch (anchorKind(line, anchor, path)) {
-    case "url-host":
-      return false;
-    case "absolute":
-      return true;
-    case "lookup":
-      return isLiveByLookup(root, folder, path);
-  }
+  const kind = anchorKind(line, anchor, path);
+  return kind === "absolute" || (kind === "lookup" && isLiveByLookup(root, folder, path));
 }
 
 /** True when a path that is not absolute has a `.` or `..` part, or names a file from the root or from `folder`. */

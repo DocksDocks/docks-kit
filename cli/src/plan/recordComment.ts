@@ -153,7 +153,7 @@ export const recordComment = Effect.fn("plan.record")(function* (args: ReadonlyA
     const unknown = new UnknownPostError({
       message: `record: unknown: the record of ${phase} round ${round} may have posted on plan #${number}; reconcile with its comments before any retry`,
     });
-    yield* posted(
+    return yield* posted(
       yield* postRoundComment(PREFIX, pinned, read, number, body, window, closed, unknown),
     );
   });

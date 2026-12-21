@@ -71,14 +71,14 @@ export const docsCommand = Command.make("docs", { topic, json }, (config) =>
       for (const [name, t] of Object.entries(TOPICS)) {
         yield* Console.log(`  ${name.padEnd(14)} ${t.summary}`);
       }
-      return;
+      return undefined;
     }
 
     const entry = Object.hasOwn(TOPICS, requested) ? TOPICS[requested] : undefined;
     if (entry === undefined) {
       return yield* bail(`Unknown topic '${requested}'. Valid: ${Object.keys(TOPICS).join(", ")}`);
     }
-    yield* Console.log(entry.body);
+    return yield* Console.log(entry.body);
   }),
 ).pipe(
   Command.withDescription(

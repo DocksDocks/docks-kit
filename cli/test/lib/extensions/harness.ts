@@ -220,7 +220,7 @@ export async function captureOutput<T>(
 ): Promise<{ readonly result: T; readonly printed: ReadonlyArray<string> }> {
   const printed: string[] = [];
   const streams = [process.stdout, process.stderr];
-  const writes = streams.map((stream) => stream.write);
+  const writes = streams.map((stream) => Object.getOwnPropertyDescriptor(stream, "write"));
   const consoleOriginals = CONSOLE_METHODS.map((name) => console[name]);
   for (const stream of streams) {
     stream.write = (chunk: unknown, ...rest: ReadonlyArray<unknown>): boolean => {
@@ -240,7 +240,8 @@ export async function captureOutput<T>(
   } finally {
     for (const [index, stream] of streams.entries()) {
       const write = writes[index];
-      if (write !== undefined) stream.write = write;
+      if (write === undefined) Reflect.deleteProperty(stream, "write");
+      else Object.defineProperty(stream, "write", write);
     }
     for (const [index, name] of CONSOLE_METHODS.entries()) {
       const original = consoleOriginals[index];

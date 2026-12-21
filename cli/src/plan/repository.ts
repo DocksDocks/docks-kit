@@ -43,14 +43,10 @@ const gitFolder = Effect.fn("plan.gitFolder")(function* (args: ReadonlyArray<str
     });
   }
   const resolved = yield* reviewPath(result.stdout);
-  switch (resolved.kind) {
-    case "path":
-      return resolved.path;
-    case "empty":
-      return yield* new GitError({ message: "git rev-parse failed: empty git path" });
-    case "lost":
-      return yield* new PlanRefusal({ message: resolved.cause });
-  }
+  if (resolved.kind === "empty")
+    return yield* new GitError({ message: "git rev-parse failed: empty git path" });
+  if (resolved.kind === "lost") return yield* new PlanRefusal({ message: resolved.cause });
+  return resolved.path;
 });
 
 export const reviewDirectory = Effect.fn("plan.reviewDirectory")(function* () {

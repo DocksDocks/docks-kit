@@ -231,6 +231,7 @@ const chainSync = Effect.fnUntraced(function* (bun: string, entry: string, phase
     );
   }
   if (res.exitCode !== 0) return yield* Effect.sync(() => process.exit(res.exitCode ?? 1));
+  return undefined;
 });
 
 const printPluginOnlySteps = (newHome?: string) =>

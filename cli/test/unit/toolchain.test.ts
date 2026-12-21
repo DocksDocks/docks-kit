@@ -37,7 +37,12 @@ const runMode = (ctx: Ctx, operation: ToolchainOperation): Promise<number> =>
     ),
   );
 
-const ENSURE_BUN: ToolchainOperation = { op: "ensure", tool: "bun", verbose: false, dryRun: false };
+const ENSURE_BUN = {
+  op: "ensure",
+  tool: "bun",
+  verbose: false,
+  dryRun: false,
+} satisfies ToolchainOperation;
 
 afterAll(cleanupTemporaryDirs);
 
@@ -278,6 +283,31 @@ describe("engine toolchain version report", () => {
 });
 
 describe("public toolchain ensure", () => {
+  function presentBunFixture(version: string) {
+    const stderr: Array<string> = [];
+    const services = makeEngineServices({
+      sinks: { stderr: (chunk) => void stderr.push(chunk) },
+    });
+    const ctx: Ctx = {
+      repoDir: "/fixture-kit",
+      home: "/fixture-home",
+      dryRun: ENSURE_BUN.dryRun,
+      verbose: ENSURE_BUN.verbose,
+      services: {
+        ...services,
+        deps: {
+          ...services.deps,
+          probe: () => Effect.succeed<ProbeResult>({ state: "present", path: "/stub/bun" }),
+          path: () => Effect.succeed("/stub/bun"),
+          version: () => Effect.succeed(version),
+        },
+      },
+      nextStepTriggers: { ompRestart: false },
+      failures: [],
+    };
+    return { ctx, stderr };
+  }
+
   it(
     "rejects unknown managed tools at the public boundary",
     () => {
@@ -333,23 +363,7 @@ describe("public toolchain ensure", () => {
   ])(
     "reports a present Bun with %j version without installing it",
     async (version, description) => {
-      const stderr: Array<string> = [];
-      const services = makeEngineServices({
-        sinks: { stderr: (chunk) => void stderr.push(chunk) },
-      });
-      const ctx = {
-        home: "/fixture-home",
-        dryRun: false,
-        services: {
-          ...services,
-          deps: {
-            ...services.deps,
-            probe: () => Effect.succeed({ state: "present" as const, path: "/stub/bun" }),
-            path: () => Effect.succeed("/stub/bun"),
-            version: () => Effect.succeed(version),
-          },
-        },
-      } as unknown as Ctx;
+      const { ctx, stderr } = presentBunFixture(version);
 
       expect(await runMode(ctx, ENSURE_BUN)).toBe(0);
       expect(stderr.map(stripVTControlCharacters)).toEqual([`[ok] bun present (${description})\n`]);
@@ -359,23 +373,7 @@ describe("public toolchain ensure", () => {
   it.each(["1.4.0", " 1.4.0\t"])(
     "warns about Bun %j below the kit floor without installing it",
     async (version) => {
-      const stderr: Array<string> = [];
-      const services = makeEngineServices({
-        sinks: { stderr: (chunk) => void stderr.push(chunk) },
-      });
-      const ctx = {
-        home: "/fixture-home",
-        dryRun: false,
-        services: {
-          ...services,
-          deps: {
-            ...services.deps,
-            probe: () => Effect.succeed({ state: "present" as const, path: "/stub/bun" }),
-            path: () => Effect.succeed("/stub/bun"),
-            version: () => Effect.succeed(version),
-          },
-        },
-      } as unknown as Ctx;
+      const { ctx, stderr } = presentBunFixture(version);
 
       expect(await runMode(ctx, ENSURE_BUN)).toBe(0);
       expect(stderr.map(stripVTControlCharacters)).toEqual([

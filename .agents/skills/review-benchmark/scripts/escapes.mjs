@@ -821,7 +821,7 @@ export function main(argv) {
     });
     writeRestricted(values.record, result.record, { replace: true });
     fs.writeFileSync(values.manifest, result.manifest);
-    return `outcomes: ${result.outcomes.length} decided units written to ${values.record} and ${values.manifest}\n`;
+    return `outcomes: ${result.outcomes.length} decided units written to ${String(values.record)} and ${String(values.manifest)}\n`;
   }
   if (!values.snapshot) throw new Error('draw needs --snapshot <file>');
   if (values.record && values.manifest && path.resolve(values.record) === path.resolve(values.manifest))

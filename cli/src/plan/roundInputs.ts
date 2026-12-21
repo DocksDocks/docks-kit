@@ -179,25 +179,21 @@ const planInputs = Effect.fn("plan.roundInputs.planInputs")(function* (
     [],
   );
   yield* printPlanInputs(folder, { blob: oid, ref }, delta?.lines, previous !== undefined);
+  return undefined;
 });
 
 function planDiffLines(folder: string, planDiff: PlanDiff): Array<string> {
-  switch (planDiff.kind) {
-    case "noPass":
-      return ["plan diff: none (no plan pass)"];
-    case "same":
-      return [
-        `plan diff: none (the plan copy is the export of plan-review round ${planDiff.pass.round})`,
-      ];
-    case "patch": {
-      const { pass, file, sections } = planDiff;
-      const names = sections.length === 0 ? "none" : sections.join(", ");
-      return [
-        `plan diff ${folder}/plan.diff (${file.lines} lines, from plan-review round ${pass.round} blob ${pass.blob})`,
-        `plan diff sections: ${names}`,
-      ];
-    }
-  }
+  if (planDiff.kind === "noPass") return ["plan diff: none (no plan pass)"];
+  if (planDiff.kind === "same")
+    return [
+      `plan diff: none (the plan copy is the export of plan-review round ${planDiff.pass.round})`,
+    ];
+  const { pass, file, sections } = planDiff;
+  const names = sections.length === 0 ? "none" : sections.join(", ");
+  return [
+    `plan diff ${folder}/plan.diff (${file.lines} lines, from plan-review round ${pass.round} blob ${pass.blob})`,
+    `plan diff sections: ${names}`,
+  ];
 }
 
 const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
@@ -285,6 +281,7 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
     yield* printLine(
       `delta facts: half ${patches.deltaLines * 2 <= patches.fullLines ? "yes" : "no"}, base tip ${reviewed.baseTip === commits.tip ? "same" : "changed"}`,
     );
+  return undefined;
 });
 
 export const reviewInputs = Effect.fn("plan.review-inputs")(function* (
@@ -301,8 +298,8 @@ export const reviewInputs = Effect.fn("plan.review-inputs")(function* (
     if (!contractVersion(read.facts.body))
       return yield* refusal(`unreadable plan contract: #${options.number}`, PREFIX);
     const header = recordHeader(options);
-    if (options.kind === "plan") yield* planInputs(options, read, header);
-    else yield* codeInputs(options, read, header);
+    if (options.kind === "plan") return yield* planInputs(options, read, header);
+    return yield* codeInputs(options, read, header);
   });
   return yield* run.pipe(Effect.mapError(asRoundRefusal(PREFIX)));
 });

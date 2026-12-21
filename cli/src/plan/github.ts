@@ -237,9 +237,10 @@ const responseData = Effect.fn("plan.responseData")(function* (output: string) {
   const response = yield* parseJson(output, "gh api graphql");
   const errors = field(response, "errors");
   if (!response || (errors !== undefined && (!Array.isArray(errors) || errors.length))) {
-    const message = field(field(errors, "0"), "message") ?? "malformed errors";
+    const message = field(field(errors, "0"), "message");
+    const detail = String(message);
     return yield* new GraphqlError({
-      message: `gh api graphql returned errors: ${String(message)}`,
+      message: `gh api graphql returned errors: ${Predicate.isNullish(message) ? "malformed errors" : detail}`,
     });
   }
   const data = field(response, "data");
@@ -1403,7 +1404,10 @@ export const refuseChangedIssue = Effect.fn("plan.refuseChangedIssue")(function*
 ) {
   const { names, latest: current } = yield* currentIssue(issue.number, read);
   const closed = state.toUpperCase() === "CLOSED";
-  const reason = (value: string | null | undefined): string => String(value ?? "").toUpperCase();
+  const reason = (value: string | null | undefined): string => {
+    const text = String(value);
+    return Predicate.isNullish(value) ? "" : text.toUpperCase();
+  };
   if (
     current.body !== issue.body ||
     current.state.toUpperCase() !== state.toUpperCase() ||
@@ -1440,7 +1444,7 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
 ) {
   const claims = issue.claim === "pending";
   const sends = body !== undefined || !!add || remove.length > 0 || claims;
-  if (!sends && !verify) return;
+  if (!sends && !verify) return undefined;
   const addId = add ? (labelIds?.get(add) ?? (yield* createdLabelId(add))) : undefined;
   const current = yield* refuseChangedIssue(issue, yield* preWriteIssue(issue.number), {
     ...(state && { state }),
@@ -1451,7 +1455,8 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
   const removeIds = issue.labels
     .filter((label) => removed.has(token(label.name)))
     .map((label) => label.id);
-  if (body === undefined && addId === undefined && removeIds.length === 0 && !claims) return;
+  if (body === undefined && addId === undefined && removeIds.length === 0 && !claims)
+    return undefined;
   const idLists: Array<readonly [string, ReadonlyArray<string>]> = [];
   const fields: Array<MutationField> = [];
   if (body !== undefined || claims) {

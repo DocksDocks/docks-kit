@@ -121,4 +121,5 @@ export const requireGit = Effect.fn("plan.gateGit.requireGit")(function* (
       `${what} needs Git 2.${minor} or later, and git reports ${version === "" ? "no version" : version}`,
       prefix,
     );
+  return undefined;
 });

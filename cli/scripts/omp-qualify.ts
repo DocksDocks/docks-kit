@@ -541,7 +541,9 @@ function releaseFolders(
         await Promise.all(
           taken.map((folder) => {
             const reason = shutdown.held.get(folder);
-            return reason === undefined ? undefined : keptProblem(folder, reason, sweepCutoff);
+            return reason === undefined
+              ? Promise.resolve(undefined)
+              : keptProblem(folder, reason, sweepCutoff);
           }),
         )
       ).filter((problem) => problem !== undefined);
@@ -752,19 +754,17 @@ async function withHome(
 ): Promise<CheckOutcome> {
   if (shutdown.cancelled) return invalid("the run was interrupted before the check started");
   const provision = await provisionFolder(`omp-qualify-${label}`);
-  switch (provision.kind) {
-    case "launcher": {
-      const failed = invalid("./docks-kit scratch new failed", provision.launcher);
-      return provision.folder === undefined ? failed : releasedAfter(failed, provision.folder);
-    }
-    case "unusable":
-      return releasedAfter(
-        invalid(unusableFolder(provision.problem), { launcher: provision.launcher }),
-        provision.folder,
-      );
-    case "made":
-      return inScratchFolder(provision.folder, (owner) => body(setUpHome(provision.folder, owner)));
+  if (provision.kind === "launcher") {
+    const failed = invalid("./docks-kit scratch new failed", provision.launcher);
+    return provision.folder === undefined ? failed : releasedAfter(failed, provision.folder);
   }
+  if (provision.kind === "unusable") {
+    return releasedAfter(
+      invalid(unusableFolder(provision.problem), { launcher: provision.launcher }),
+      provision.folder,
+    );
+  }
+  return inScratchFolder(provision.folder, (owner) => body(setUpHome(provision.folder, owner)));
 }
 
 /** The owner of the next home, whose folder is the scratch folder `folder`. */
@@ -1262,7 +1262,7 @@ async function pooled<T, R>(
   const worker = async (): Promise<void> => {
     while (!shutdown.cancelled && next < items.length && Date.now() < deadline) {
       const index = next++;
-      results[index] = await work(items[index]!);
+      results[index] = await work(items[index]);
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
@@ -1531,7 +1531,7 @@ async function smokeMode(
   // The lookups race the sweep cutoff: one that does not settle by then counts as not confirmed gone.
   const cutoff = Date.now() + SWEEP_CUTOFF_MS;
   const states = await Promise.all(folders.map((folder) => pathState(folder, cutoff)));
-  const present = folders.filter((_, index) => states[index]!.kind !== "absent");
+  const present = folders.filter((_, index) => states[index].kind !== "absent");
   const sweep =
     present.length === 0
       ? undefined
@@ -1556,7 +1556,7 @@ async function smokeMode(
       ? {}
       : {
           present: folders.flatMap((folder, index) => {
-            const state = states[index]!;
+            const state = states[index];
             return state.kind === "absent"
               ? []
               : [
@@ -1903,7 +1903,7 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
   for (const [index, result] of ended.entries())
     if (result.code === "not-stopped")
       problems.push({
-        pgid: programs[index]!.pgid,
+        pgid: programs[index].pgid,
         sent: result.sent,
         ...(result.stopReason === undefined ? {} : { reason: result.stopReason }),
       });

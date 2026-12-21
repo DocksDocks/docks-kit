@@ -223,14 +223,14 @@ export function checkSharedTexts(
   const shared = texts.map((entry, index) => ({
     name: entry.name,
     canonical: flowText(entry.text),
-    rendered: spaced(scans[paths.length + index]!.prose).trim(),
+    rendered: spaced(scans[paths.length + index].prose).trim(),
     variant: new RegExp(entry.variant, "i"),
     files: new Set(entry.files.map((file) => join(skills, file))),
     templates: new Set(entry.templates.map((file) => join(skills, file))),
   }));
   paths.forEach((file, index) => {
-    const text = flowText(sources[index]!);
-    const prose = spaced(scans[index]!.prose);
+    const text = flowText(sources[index]);
+    const prose = spaced(scans[index].prose);
     for (const { name, canonical, rendered, variant, files, templates } of shared) {
       if (files.has(file) && !prose.includes(rendered) && !prose.includes(canonical)) {
         failures.push(

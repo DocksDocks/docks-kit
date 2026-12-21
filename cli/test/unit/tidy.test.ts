@@ -26,6 +26,7 @@ import { systemError } from "effect/PlatformError";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { runTidy } from "../../src/commands/tidy";
+import { errnoCode } from "../../src/engine-native/errorText";
 import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
 import { kitCacheDir, scratchRoot, tidyApplyLockPath } from "../../src/engine-native/scratch";
 import {
@@ -68,7 +69,7 @@ let rows: Array<ProcessRow>;
 let busyChild: ChildProcess;
 let wipOrphan: ChildProcess;
 let srvOrphan: ChildProcess;
-let wipOrphanExit: Promise<[number | null, NodeJS.Signals | null]>;
+let wipOrphanExit: Promise<Ending>;
 const children: Array<ChildProcess> = [];
 const calls: Array<string> = [];
 const srvApp = resolve("/srv/app");
@@ -233,7 +234,18 @@ beforeAll(() => {
   busyChild = spawnIdle();
   wipOrphan = spawnIdle();
   srvOrphan = spawnIdle();
-  wipOrphanExit = once(wipOrphan, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
+  const exited = Promise.withResolvers<Ending>();
+  function onExit(code: number | null, signal: NodeJS.Signals | null) {
+    wipOrphan.off("error", onError);
+    exited.resolve({ code, signal });
+  }
+  function onError(error: Error) {
+    wipOrphan.off("exit", onExit);
+    exited.reject(error);
+  }
+  wipOrphan.once("exit", onExit);
+  wipOrphan.once("error", onError);
+  wipOrphanExit = exited.promise;
   const row = (child: ChildProcess, fields: Partial<ProcessRow>): ProcessRow => ({
     pid: child.pid!,
     ppid: 1,
@@ -764,7 +776,7 @@ describe("scratch and marker reads", () => {
     expect(outcome.lines[0]).toBe(
       `failed 1 container of proj-gone in ${join(quiet.home, "gone")}: docker unavailable`,
     );
-    expect(outcome.lines[1]!.startsWith(`failed log ${log}: ENOENT`)).toBe(true);
+    expect(outcome.lines[1].startsWith(`failed log ${log}: ENOENT`)).toBe(true);
     expect(outcome.failures).toBe(2);
   });
 
@@ -1030,7 +1042,8 @@ describe("applyTidy", () => {
       try {
         return new Date(Number.NaN).toISOString();
       } catch (error) {
-        return (error as Error).message;
+        if (!(error instanceof Error)) throw error;
+        return error.message;
       }
     })();
 
@@ -1232,7 +1245,7 @@ describe("applyTidy", () => {
       expect(call.startsWith(`docker --host ${LOCAL_ENDPOINT} `)).toBe(true);
     }
 
-    const [, signal] = await wipOrphanExit;
+    const { signal } = await wipOrphanExit;
     if (POSIX) expect(signal).toBe("SIGTERM");
     expect(srvOrphan.exitCode).toBeNull();
     expect(srvOrphan.signalCode).toBeNull();
@@ -1651,7 +1664,7 @@ async function removeFixture(fixture: Fixture): Promise<string | undefined> {
       break;
     } catch (error) {
       // Only this teardown closes the folder, so a missing folder proves no closure.
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      if (errnoCode(error) === "ENOENT") {
         return `the ticket folder of ${fixture.root} is gone; the root stays`;
       }
       if (performance.now() > deadline) {
@@ -1874,7 +1887,7 @@ describe("spawned docks-kit tidy", () => {
             ["-e", "process.stdout.write(String(process.pid))"],
             { encoding: "utf8" },
           );
-          writeFileSync(fixture.env[PID_RECORD_ENV]!, finished.stdout);
+          writeFileSync(fixture.env[PID_RECORD_ENV], finished.stdout);
 
           // The stub starts after its CLI has ended; its parent, this test, still runs.
           const stub = track(

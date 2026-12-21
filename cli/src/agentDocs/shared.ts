@@ -514,10 +514,11 @@ export const legacyContext = Effect.fn("agentDocs.legacyContext")(function* (roo
 });
 
 export function recordField(field: string): string {
-  const quoted =
-    field.includes(" -> ") ||
-    [...field].some((char) => char === '"' || char === "\\" || char.charCodeAt(0) < 0x20);
-  return quoted ? JSON.stringify(field) : field;
+  if (field.includes(" -> ")) return JSON.stringify(field);
+  for (const char of field) {
+    if (char === '"' || char === "\\" || char.charCodeAt(0) < 0x20) return JSON.stringify(field);
+  }
+  return field;
 }
 
 const ROUTE_CELL = /^\0@?[^\0` ]*AGENTS\.md\0$/u;

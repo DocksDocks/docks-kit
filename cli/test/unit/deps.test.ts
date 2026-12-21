@@ -1,6 +1,6 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve, win32 } from "node:path";
+import { delimiter, join, win32 } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
@@ -23,6 +23,7 @@ import {
   makeEngineServices,
   makePlatform,
 } from "../../src/engine-native/services";
+import { verifiedVersion } from "../lib/toolchainManifest";
 
 /** `capture` through the live process service. */
 const captured = (cmd: string, args: ReadonlyArray<string>) =>
@@ -160,10 +161,7 @@ describe("DependencyManager registry", () => {
   });
 
   it("gives a pinned download-then-run Bun hint on every host", () => {
-    const toolchain = JSON.parse(
-      readFileSync(resolve(import.meta.dirname, "..", "..", "..", "SoT", "toolchain.json"), "utf8"),
-    ) as { tools: { bun: { verified: string } } };
-    const pin = toolchain.tools.bun.verified;
+    const pin = verifiedVersion("bun");
     const posixHint = `tmp=$(mktemp -d) && curl -fsSL https://bun.sh/install -o "$tmp/install.sh" && bash "$tmp/install.sh" bun-v${pin}`;
 
     expect(DEPENDENCIES.bun.installHint("linux")).toBe(posixHint);

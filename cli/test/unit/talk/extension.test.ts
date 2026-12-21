@@ -165,6 +165,21 @@ const clearGlobals = (): void => {
   Reflect.deleteProperty(globalThis, VERSION_NOTICE_KEY);
 };
 
+const hasAskStore = (
+  talk: unknown,
+): talk is { readonly asks: Pick<TalkProcess["asks"], "ask" | "ancestryRows"> } =>
+  Predicate.hasProperty(talk, "asks") &&
+  Predicate.hasProperty(talk.asks, "ask") &&
+  Predicate.isFunction(talk.asks.ask) &&
+  Predicate.hasProperty(talk.asks, "ancestryRows") &&
+  Predicate.isNumber(talk.asks.ancestryRows);
+
+const talkSingleton = () => {
+  const talk: unknown = Reflect.get(globalThis, TALK_SINGLETON_KEY);
+  if (!hasAskStore(talk)) throw new Error("no talk ask store");
+  return talk;
+};
+
 /** Lets every microtask and every due zero-delay timer run. */
 const settle = (): Promise<void> => vi.advanceTimersByTimeAsync(0).then(() => undefined);
 
@@ -1204,8 +1219,8 @@ describe("runtime (E12)", () => {
       // A placeholder source path does not end the entry: the marker row is still listed.
       fake.marker = "placeholder";
     });
-    const talk: unknown = Reflect.get(globalThis, TALK_SINGLETON_KEY);
-    const rows = (): number => (talk as TalkProcess).asks.ancestryRows;
+    const talk = talkSingleton();
+    const rows = (): number => talk.asks.ancestryRows;
     // The main session has no entry; each subagent has one.
     expect(rows()).toBe(2);
     await vi.advanceTimersByTimeAsync(SWEEP_INTERVAL_MS);
@@ -1224,8 +1239,8 @@ describe("runtime (E12)", () => {
     const middle = await start(bind, "s-sub-1", (fake) => {
       fake.agent = { kind: "sub", id: "sub-1", parentId: "main" };
     });
-    const talk: unknown = Reflect.get(globalThis, TALK_SINGLETON_KEY);
-    const rows = (): number => (talk as TalkProcess).asks.ancestryRows;
+    const talk = talkSingleton();
+    const rows = (): number => talk.asks.ancestryRows;
     // omp suspends the extension: the marker row goes, and the managed timers keep running (F13).
     middle.suspended = true;
     await vi.advanceTimersByTimeAsync(4 * CLOSED_AFTER_SWEEPS * SWEEP_INTERVAL_MS);
@@ -2316,8 +2331,7 @@ describe("talk tool (E10)", () => {
       fake.mode = "print";
     });
     const asker = await start(bind, "s-asker");
-    const talk: unknown = Reflect.get(globalThis, TALK_SINGLETON_KEY);
-    const { asks } = talk as TalkProcess;
+    const { asks } = talkSingleton();
     const ask = asks.ask;
     const abort = new AbortController();
     vi.spyOn(asks, "ask").mockImplementation((request) =>
@@ -2360,8 +2374,7 @@ describe("talk tool (E10)", () => {
       fake.idle = false;
       fake.mode = "print";
     });
-    const talk: unknown = Reflect.get(globalThis, TALK_SINGLETON_KEY);
-    const { asks } = talk as TalkProcess;
+    const { asks } = talkSingleton();
     const ask = asks.ask;
     let abort = new AbortController();
     vi.spyOn(asks, "ask").mockImplementation((request) =>
@@ -3923,7 +3936,8 @@ describe.skipIf(process.platform === "win32")("real transport facade (in-process
         }
         pairs.forEach((pair, index) => {
           const entry: unknown = JSON.parse(readFileSync(entryPath(pair), "utf8"));
-          Reflect.set(entry as object, "endpoint", { kind: "unix", path: proxyPaths[index % 5] });
+          if (!Predicate.isObject(entry)) throw new Error("expected a registry entry");
+          Reflect.set(entry, "endpoint", { kind: "unix", path: proxyPaths[index % 5] });
           writeFileSync(entryPath(pair), JSON.stringify(entry), { mode: 0o600 });
         });
         expect(new Set(readdirSync(folder).filter((name) => name.endsWith(".sock"))).size).toBe(6);
@@ -4350,7 +4364,7 @@ describe("/talk, alt+t, and the views (#251 G1 to G4)", () => {
     await until(() => alpha.views.length === 1);
     alpha.reset("s-alpha-2");
     await vi.advanceTimersByTimeAsync(REPAIR_INTERVAL_MS);
-    await until(() => alpha.views[0]?.closed() === true);
+    await until(() => alpha.views.at(0)?.closed() === true);
     await flow;
   });
 

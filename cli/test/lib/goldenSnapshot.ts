@@ -309,7 +309,7 @@ export function seededTreeProblems(home: string, seed: SeededTree): Array<string
         problems.push(`  seeded file ${seed.root}/${name} is missing`);
       } else if (
         !stat.isFile() ||
-        !readFileSync(path).equals(Buffer.from(seed.files[name]!, "utf8"))
+        !readFileSync(path).equals(Buffer.from(seed.files[name], "utf8"))
       ) {
         problems.push(`  seeded file ${seed.root}/${name} changed its bytes`);
       }
@@ -349,7 +349,7 @@ function stableJson(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stableJson);
   if (value === null || typeof value !== "object") return value;
   return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
+    Object.entries(value)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([key, item]) => [key, stableJson(item)]),
   );

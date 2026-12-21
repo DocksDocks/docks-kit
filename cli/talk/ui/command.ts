@@ -813,28 +813,35 @@ export const makeFlowSlot = (ui: HostUi, options: FlowSlotOptions = {}): FlowSlo
   };
 
   const steps = async (flow: Flow, flowUi: FlowUi, command: TalkCommand): Promise<FlowEnd> => {
+    let result: FlowEnd | Promise<FlowEnd>;
     switch (command._tag) {
       case "List":
-        return listFlow(flow, flowUi, "message");
+        result = listFlow(flow, flowUi, "message");
+        break;
       case "Handover": {
         if (command.target === undefined) return listFlow(flow, flowUi, "handover");
         const destination = await resolveTarget(flow, flowUi, command.target);
-        return "_tag" in destination
-          ? destination
-          : handover(flow, flowUi, destination, OPERATOR_HANDOVER);
+        result =
+          "_tag" in destination
+            ? destination
+            : handover(flow, flowUi, destination, OPERATOR_HANDOVER);
+        break;
       }
       case "Compose": {
         const destination = await resolveTarget(flow, flowUi, command.target);
-        return "_tag" in destination ? destination : compose(flow, flowUi, destination);
+        result = "_tag" in destination ? destination : compose(flow, flowUi, destination);
+        break;
       }
       case "AgentHandover":
-        return handover(flow, flowUi, command.destination, {
+        result = handover(flow, flowUi, command.destination, {
           notice: undefined,
           waiting: agentHandoverWaiting(command.destination),
           note: command.note,
           origin: { byAgent: true, isOwn: command.isOwn },
         });
+        break;
     }
+    return result;
   };
 
   return {

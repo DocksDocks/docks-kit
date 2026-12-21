@@ -51,12 +51,15 @@ async function checkLines(
   run: (call: BunCall) => BunResult | Promise<BunResult>,
   execPath = join(tempDir("sdk-bun-"), "bun"),
   results: Array<boolean> = [],
+  errors?: Array<string>,
 ): Promise<ReadonlyArray<string>> {
   const lines: Array<string> = [];
   const log = vi.spyOn(console, "log").mockImplementation((line: unknown) => {
     lines.push(String(line));
   });
-  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const error = vi.spyOn(console, "error").mockImplementation((line: unknown) => {
+    errors?.push(String(line));
+  });
   try {
     results.push(await sdkCheck(checkout, { execPath, run: async (call) => run(call) }));
   } finally {
@@ -193,7 +196,7 @@ describe("check:sdk", () => {
       return INSTALLED;
     });
     const [install, ...checks] = calls;
-    expect(checks).toHaveLength(4);
+    expect(checks).toHaveLength(5);
     for (const call of checks) {
       expect(call.env, call.args.join(" ")).toEqual(install?.env);
       expect(call.cwd).toBe(checkout);
@@ -374,47 +377,62 @@ describe("check:sdk", () => {
     expect(result.output).toContain("did not end within 0.2 s");
   });
 
-  it("reports a cleanup failure and still removes the temporary project", async () => {
-    const checkout = lockedCheckout();
-    const tools = '{"scratch_new":{}}';
-    writeFileSync(join(checkout, "cli", "sdk-check", "hygiene-tools.json"), tools);
-    const linked = join(checkout, "cli", "sdk-check", "node_modules");
-    let root = "";
-    const results: Array<boolean> = [];
-    const lines = await checkLines(
-      checkout,
-      (call) => {
-        if (call.args[0] === "install") {
-          root = dirname(call.cwd);
-          writeInstall(call.cwd, true);
-          return INSTALLED;
-        }
-        if (lstatSync(linked).isSymbolicLink()) {
-          unlinkSync(linked);
-          mkdirSync(linked);
-          writeFileSync(join(linked, "kept"), "kept");
-        }
-        const script = call.args.at(-1) ?? "";
-        const name = script.endsWith("approval-check.ts") ? "approval" : "catalog";
-        const stdout = script.endsWith("tool-schemas.ts")
-          ? tools
-          : script.endsWith("-check.ts")
-            ? `${name}: 1 cases, 0 differences\n`
-            : "";
-        return { ok: true, stdout, output: stdout };
-      },
-      undefined,
-      results,
-    );
-    const failures = lines.filter((line) => line.includes(" FAIL "));
-    expect(failures).toHaveLength(1);
-    expect(failures[0]).toMatch(
-      `[check:sdk] FAIL could not remove ${join("cli", "sdk-check", "node_modules")}: `,
-    );
-    expect(results).toEqual([false]);
-    expect(existsSync(root)).toBe(false);
-    expect(existsSync(join(checkout, RUN_LOCK))).toBe(false);
-  });
+  it.each(["cleanup", "typed lint"])(
+    "reports a %s failure and still removes the temporary project",
+    async (failure) => {
+      const checkout = lockedCheckout();
+      const tools = '{"scratch_new":{}}';
+      writeFileSync(join(checkout, "cli", "sdk-check", "hygiene-tools.json"), tools);
+      const linked = join(checkout, "cli", "sdk-check", "node_modules");
+      const errors: Array<string> = [];
+      const diagnostic = "case.ts:4:9: await-thenable";
+      let root = "";
+      const results: Array<boolean> = [];
+      const lines = await checkLines(
+        checkout,
+        (call) => {
+          if (call.args[0] === "install") {
+            root = dirname(call.cwd);
+            writeInstall(call.cwd, true);
+            return INSTALLED;
+          }
+          if (failure === "typed lint" && call.args.includes("lint")) {
+            return { ...FAILED, output: diagnostic };
+          }
+          if (failure === "cleanup" && lstatSync(linked).isSymbolicLink()) {
+            unlinkSync(linked);
+            mkdirSync(linked);
+            writeFileSync(join(linked, "kept"), "kept");
+          }
+          const script = call.args.at(-1) ?? "";
+          const name = script.endsWith("approval-check.ts") ? "approval" : "catalog";
+          const stdout = script.endsWith("tool-schemas.ts")
+            ? tools
+            : script.endsWith("-check.ts")
+              ? `${name}: 1 cases, 0 differences\n`
+              : "";
+          return { ok: true, stdout, output: stdout };
+        },
+        undefined,
+        results,
+        errors,
+      );
+      const failures = lines.filter((line) => line.includes(" FAIL "));
+      if (failure === "typed lint") {
+        expect(failures).toEqual(["[check:sdk] FAIL type-aware lint of the repository"]);
+        expect(errors).toEqual([diagnostic]);
+        expect(lstatSync(linked, { throwIfNoEntry: false })).toBeUndefined();
+      } else {
+        expect(failures).toHaveLength(1);
+        expect(failures[0]).toMatch(
+          `[check:sdk] FAIL could not remove ${join("cli", "sdk-check", "node_modules")}: `,
+        );
+      }
+      expect(results).toEqual([false]);
+      expect(existsSync(root)).toBe(false);
+      expect(existsSync(join(checkout, RUN_LOCK))).toBe(false);
+    },
+  );
 
   it.each([
     { label: "a missing addon", addon: false, besideBun: false },

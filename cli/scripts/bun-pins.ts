@@ -150,18 +150,23 @@ const GENERATED_SCRIPTS: ReadonlyArray<GeneratedScript> = [
 ];
 
 function bunVersions(root: string): BunVersions {
-  const manifest = JSON.parse(readFileSync(join(root, "SoT", "toolchain.json"), "utf8")) as {
-    tools?: { bun?: { verified?: unknown; floor?: unknown } };
-  };
-  const verified = manifest.tools?.bun?.verified;
-  if (typeof verified !== "string" || verified === "") {
+  const manifest: unknown = JSON.parse(readFileSync(join(root, "SoT", "toolchain.json"), "utf8"));
+  const tools: unknown = Object.getOwnPropertyDescriptor(manifest, "tools")?.value;
+  const bun = typeof tools === "object" && tools !== null && "bun" in tools ? tools.bun : undefined;
+  if (
+    typeof bun !== "object" ||
+    bun === null ||
+    !("verified" in bun) ||
+    typeof bun.verified !== "string" ||
+    bun.verified === ""
+  ) {
     throw new Error("SoT/toolchain.json has no verified Bun version");
   }
-  const floor = manifest.tools?.bun?.floor;
+  const floor = "floor" in bun ? bun.floor : undefined;
   if (typeof floor !== "string" || floor === "") {
     throw new Error("SoT/toolchain.json has no Bun version floor");
   }
-  return { verified, floor };
+  return { verified: bun.verified, floor };
 }
 
 interface RenderedScript {

@@ -66,6 +66,7 @@ import {
   recordedFolders,
   replaceOnce,
   smokeModes,
+  smokeStdout,
   stubDriver,
   waitForRelease,
   type Run,
@@ -400,7 +401,7 @@ describe.skipIf(WINDOWS)(
         expect(check(run, "version")["reason"]).toMatch(/^could not release the scratch folder /);
         expect(JSON.stringify(release)).toContain("the processes could not be listed");
         expect(kept).toHaveLength(1);
-        expect(existsSync(kept[0]!)).toBe(true);
+        expect(existsSync(kept[0])).toBe(true);
       },
     );
 
@@ -437,7 +438,7 @@ describe.skipIf(WINDOWS)(
         expectSummary(run, "INVALID version", 1);
         expect(check(run, "version")["reason"]).toMatch(/^could not release the scratch folder /);
         expect(kept).toHaveLength(1);
-        expect(existsSync(kept[0]!)).toBe(true);
+        expect(existsSync(kept[0])).toBe(true);
         expect(fileLines(pids)).toHaveLength(1);
         expect(fileLines(pids).map(Number).filter(processLive)).toHaveLength(1);
       },
@@ -617,7 +618,7 @@ describe.skipIf(WINDOWS)(
         "agents",
         "plugin-only",
       ]);
-      expect(written[0]!.registry.startsWith(`${tmp}${sep}`)).toBe(true);
+      expect(written[0].registry.startsWith(`${tmp}${sep}`)).toBe(true);
       expect(
         written.slice(1).filter((record) => record.registry.startsWith(`${tmp}${sep}`)),
       ).toEqual([]);
@@ -651,7 +652,7 @@ describe.skipIf(WINDOWS)(
       ]);
       const registries = [...new Set(recordedFolders(records).map((record) => record.registry))];
       expect(registries).toHaveLength(1);
-      const registry = registries[0]!;
+      const registry = registries[0];
       // The registry lies in the first root after the excluded temporary root that can hold it.
       expect(registry.startsWith(`${tmp}${sep}`)).toBe(false);
       expect(basename(registry)).toMatch(/^dkt-/);
@@ -660,7 +661,7 @@ describe.skipIf(WINDOWS)(
         realpathSync("/var/tmp"),
         join(home, ".cache", "docks-kit", "scratch"),
       ]).toContain(dirname(registry));
-      const stdout = String(load?.["stdout"] ?? "");
+      const stdout = smokeStdout(load);
       expect(folders()).toHaveLength(2);
       for (const folder of folders()) expect(stdout).toContain(`cleanup: removed ${folder}\n`);
       expect(folders().filter(existsSync)).toEqual([]);
@@ -793,7 +794,7 @@ describe.skipIf(WINDOWS)(
       );
       const [homeDir] = fileLines(homes);
       expect(homeDir).toBeDefined();
-      const folder = dirname(homeDir!);
+      const folder = dirname(homeDir);
       removeAfterTest(() => [folder]);
       expectSummary(run, "INVALID config", 1);
       expect(JSON.stringify(check(run, "config"))).toContain(
@@ -1267,10 +1268,10 @@ describe.skipIf(WINDOWS)(
       expect(path).toBeDefined();
       const config = check(run, "config");
       expect(config["reason"]).toBe(
-        `the folder that ./docks-kit scratch new printed cannot be used: ${String(path)} is not a directory`,
+        `the folder that ./docks-kit scratch new printed cannot be used: ${path} is not a directory`,
       );
       expect(config["details"]).toEqual({
-        launcher: { exit: 0, stdout: `${String(path)}\n`, stderr: "" },
+        launcher: { exit: 0, stdout: `${path}\n`, stderr: "" },
       });
       expect(config["release"]).toEqual([
         { folder: path, removal: { exit: 1, stdout: "", stderr: "remove refused\n" } },
@@ -1408,7 +1409,7 @@ describe.skipIf(WINDOWS)(
       const recorded = recordedFolders(records)[0];
       expect(recorded).toBeDefined();
       if (recorded === undefined) return;
-      const stdout = String(load?.["stdout"] ?? "");
+      const stdout = smokeStdout(load);
       expect(stdout).toContain(
         `cleanup: unconfirmed ${recorded.scratch}: the folder cannot be looked up (the lookup did not end by its cutoff)\n`,
       );
@@ -1451,7 +1452,7 @@ describe.skipIf(WINDOWS)(
       const recorded = recordedFolders(records)[0];
       expect(recorded).toBeDefined();
       if (recorded === undefined) return;
-      const stdout = String(load?.["stdout"] ?? "");
+      const stdout = smokeStdout(load);
       expect(stdout).toContain(`cleanup: removed ${recorded.registry}\n`);
       expect(stdout).toMatch(/^ok registry-removed(?::|$)/m);
       expect(fileLines(`${records}.lookups`)).toEqual([recorded.registry]);

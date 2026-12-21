@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import manifest from "../../../package.json" with { type: "json" };
 import { hostOs } from "../../src/engine-native/os/index";
 import { stubFolderProblem } from "../lib/goldenResources";
 import { floorVersion } from "../lib/toolchainManifest";
@@ -22,9 +23,7 @@ const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 /** The copy of `bun.lock` that the launcher writes after a successful install. */
 const INSTALL_STAMP = join("node_modules", ".docks-kit-bun.lock");
 const BUN_FLOOR = floorVersion("bun");
-const CURRENT_VERSION = (
-  JSON.parse(readFileSync(join(REPO_DIR, "package.json"), "utf8")) as { version: string }
-).version;
+const CURRENT_VERSION = manifest.version;
 const roots: Array<string> = [];
 const currentHost = hostOs().id;
 const POSIX_LAUNCHER_APPLIES = currentHost === "linux" || currentHost === "darwin";

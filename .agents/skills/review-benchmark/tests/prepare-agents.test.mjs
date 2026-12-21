@@ -54,9 +54,7 @@ import {
   VERIFIED_OMP,
 } from './helpers.mjs';
 
-// Plan #100 step 6: API note for the self-review tests below (#98).
-//
-// New exports of prepare.mjs:
+// Self-review (#98):
 // - prepareAgents(options, repo): the `agents` command. options holds the flags by long name, as parseArgs gives them.
 //   For each configuration it also writes the agent selfReviewAgent(<config>) = `review-bench-selfreview-<config>`,
 //   with the model, the effort, and the tier override of the reviewer agents of that configuration. Its agent text
@@ -997,13 +995,13 @@ test('the round policy limits the modes that the rules of plan-contract.md give'
   assert.equal(prepare.roundMode({ policy: 'full-delta', round: 1, fullLines: 50 }), 'full');
   assert.equal(prepare.roundMode({ policy: 'full-delta', ...repaired }), 'delta');
   assert.equal(prepare.roundMode({ policy: 'full-delta', ...pulledIn }), 'full');
-  // No panel round and no delta round.
   assert.equal(prepare.roundMode({ policy: 'full', round: 1, fullLines: 50 }), 'full');
   assert.equal(prepare.roundMode({ policy: 'full', ...repaired }), 'full');
   assert.equal(prepare.roundMode({ policy: 'full', ...pulledIn }), 'full');
 });
 // The round modes of each arm: round 1 from `case --loop`, round 2 from `loop` after the fix of D1 in one line.
-for (const [count, modes] of [
+/** @satisfies {[count: number, modes: Record<keyof typeof POLICY_ARMS, [string, string]>][]} */
+const policyCases = [
   [
     49,
     {
@@ -1024,7 +1022,8 @@ for (const [count, modes] of [
       C3: ['panel', 'delta'],
     },
   ],
-]) {
+];
+for (const [count, modes] of policyCases) {
   test(`case --loop and loop give each arm the rounds of its policy on a diff of ${count} lines`, () => {
     const { repo, ws, cases, caseData, caseDir, run } = policyLoops(count);
     const paths = prepare.workspacePaths(caseDir, caseData);

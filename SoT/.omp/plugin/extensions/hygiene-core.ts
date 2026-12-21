@@ -649,7 +649,7 @@ function commandWords(segmentWords: ReadonlyArray<string>): {
         break;
       }
       const name = result[start + 1] ?? "";
-      const keepsDaemon = VARIABLE_NAME.test(name) && DOCKER_ENVIRONMENT[name] !== true;
+      const keepsDaemon = VARIABLE_NAME.test(name) && !Object.hasOwn(DOCKER_ENVIRONMENT, name);
       if ((option !== "-u" && option !== "--unset") || !keepsDaemon) {
         return { assignments, words: [], assignsShell: false };
       }
@@ -670,7 +670,8 @@ function dockerEnvironment(
     if (!ASSIGNMENT.test(assignment)) continue;
     const equals = assignment.indexOf("=");
     const variable = assignment.slice(0, equals);
-    if (DOCKER_ENVIRONMENT[variable] === true) result[variable] = assignment.slice(equals + 1);
+    if (Object.hasOwn(DOCKER_ENVIRONMENT, variable))
+      result[variable] = assignment.slice(equals + 1);
   }
   return result;
 }
@@ -696,7 +697,7 @@ function settledEnvironment(
 /** True when the `NAME` or `NAME=value` word names a variable that selects the Docker daemon. */
 function namesDaemonVariable(word: string): boolean {
   const equals = word.indexOf("=");
-  return DOCKER_ENVIRONMENT[equals < 0 ? word : word.slice(0, equals)] === true;
+  return Object.hasOwn(DOCKER_ENVIRONMENT, equals < 0 ? word : word.slice(0, equals));
 }
 
 /**
@@ -801,7 +802,7 @@ function gitArguments(
   let index = 1;
   while (index < words.length) {
     const word = words[index] ?? "";
-    if (GIT_VALUE_OPTIONS[word] === true) {
+    if (Object.hasOwn(GIT_VALUE_OPTIONS, word)) {
       const value = words[index + 1];
       if (word === "-C")
         current = value === undefined ? undefined : resolvePath(value, current, home);
@@ -851,8 +852,8 @@ function dockerCommand(
       if (UNRESOLVED.test(value)) literal = false;
       target.options.push(longName, value);
     } else {
-      if (DOCKER_CONNECTION_FLAGS[option] === true) target.options.push(word);
-      index += DOCKER_LOG_LEVEL_OPTIONS[option] === true && equals < 0 ? 2 : 1;
+      if (Object.hasOwn(DOCKER_CONNECTION_FLAGS, option)) target.options.push(word);
+      index += Object.hasOwn(DOCKER_LOG_LEVEL_OPTIONS, option) && equals < 0 ? 2 : 1;
     }
   }
   return { target: literal ? target : undefined, args: words.slice(index) };
@@ -1009,8 +1010,8 @@ export function detectResources(
       continue;
     }
     if (
-      SHELL_CODE_COMMANDS[name] === true ||
-      (DECLARATION_COMMANDS[name] === true && !declarationIsTracked(args))
+      Object.hasOwn(SHELL_CODE_COMMANDS, name) ||
+      (Object.hasOwn(DECLARATION_COMMANDS, name) && !declarationIsTracked(args))
     ) {
       state.dockerEnvironment = undefined;
     }
@@ -1201,7 +1202,7 @@ function detectWorktree(
     const word = args[index] ?? "";
     if (!optionsEnded && word === "--") {
       optionsEnded = true;
-    } else if (!optionsEnded && WORKTREE_VALUE_OPTIONS[word] === true) {
+    } else if (!optionsEnded && Object.hasOwn(WORKTREE_VALUE_OPTIONS, word)) {
       index++;
     } else if (optionsEnded || !word.startsWith("-") || word === "-") {
       const path = resolvePath(word, directory, home);
@@ -1230,7 +1231,7 @@ function detectCompose(
     const word = args[index] ?? "";
     const equals = word.startsWith("-") ? word.indexOf("=") : -1;
     const option = equals > 0 ? word.slice(0, equals) : word;
-    if (COMPOSE_VALUE_OPTIONS[option] === true) {
+    if (Object.hasOwn(COMPOSE_VALUE_OPTIONS, option)) {
       const value = equals > 0 ? word.slice(equals + 1) : args[++index];
       if (value === undefined) break;
       if (option === "-f" || option === "--file") files.push(value);
@@ -1401,47 +1402,64 @@ function otherRules(context: CommandContext, background: boolean): Array<OtherRu
 function stashDirectory(context: CommandContext, home: string): string | undefined {
   if (context.name !== "git") return undefined;
   const git = gitArguments(context.words, context.directory, home);
-  if (git.args[0] !== "stash" || STASH_WITHOUT_ENTRY[git.args[1] ?? ""] === true) return undefined;
+  if (git.args[0] !== "stash" || Object.hasOwn(STASH_WITHOUT_ENTRY, git.args[1] ?? ""))
+    return undefined;
   return git.directory;
 }
 
 // ----------------------------------------------------------- reminders ----
 
 export function resourceKey(resource: HygieneResource): string {
+  let key: string;
   switch (resource.kind) {
     case "worktree":
     case "scratch":
     case "tempDir":
     case "tempFile":
-      return `${resource.kind}:${resource.path}`;
+      key = `${resource.kind}:${resource.path}`;
+      break;
     case "compose":
-      return `compose:${dockerPrefix(resource.docker)}:${resource.workingDir}`;
+      key = `compose:${dockerPrefix(resource.docker)}:${resource.workingDir}`;
+      break;
     case "container":
-      return `container:${dockerPrefix(resource.docker)}:${resource.id}`;
+      key = `container:${dockerPrefix(resource.docker)}:${resource.id}`;
+      break;
     case "stash":
-      return `stash:${resource.gitDir}:${resource.id}`;
+      key = `stash:${resource.gitDir}:${resource.id}`;
+      break;
     case "other":
-      return `other:${resource.category}:${resource.command}`;
+      key = `other:${resource.category}:${resource.command}`;
+      break;
   }
+  return key;
 }
 
 function describeResource(resource: PathResource): string {
+  let description: string;
   switch (resource.kind) {
     case "worktree":
-      return `the worktree ${resource.path}`;
+      description = `the worktree ${resource.path}`;
+      break;
     case "compose":
-      return `the compose project in ${resource.workingDir}`;
+      description = `the compose project in ${resource.workingDir}`;
+      break;
     case "container":
-      return `the container ${resource.id}`;
+      description = `the container ${resource.id}`;
+      break;
     case "scratch":
-      return `the scratch directory ${resource.path}`;
+      description = `the scratch directory ${resource.path}`;
+      break;
     case "tempDir":
-      return `the temporary directory ${resource.path}`;
+      description = `the temporary directory ${resource.path}`;
+      break;
     case "tempFile":
-      return `the temporary file ${resource.path}`;
+      description = `the temporary file ${resource.path}`;
+      break;
     case "stash":
-      return `the git stash entry ${resource.shortId} (${resource.message}) in ${resource.directory}`;
+      description = `the git stash entry ${resource.shortId} (${resource.message}) in ${resource.directory}`;
+      break;
   }
+  return description;
 }
 
 /**
@@ -1452,23 +1470,30 @@ function describeResource(resource: PathResource): string {
  * directory; it needs no worktree.
  */
 export function cleanupCommand(resource: HygieneResource): string {
+  let command: string;
   switch (resource.kind) {
     case "worktree":
-      return `git worktree remove -- ${quote(resource.path)}`;
+      command = `git worktree remove -- ${quote(resource.path)}`;
+      break;
     case "compose":
     case "container":
-      return resource.down;
+      command = resource.down;
+      break;
     case "scratch":
     case "tempDir":
     case "tempFile":
-      return `docks-kit scratch remove ${quote(resource.path)}`;
+      command = `docks-kit scratch remove ${quote(resource.path)}`;
+      break;
     case "stash":
-      return existsSync(resource.directory)
+      command = existsSync(resource.directory)
         ? `git -C ${quote(resource.directory)} stash list --format='%h %gd %gs'`
         : `git --git-dir=${quote(resource.gitDir)} stash list --format='%h %gd %gs'`;
+      break;
     case "other":
-      return resource.hint;
+      command = resource.hint;
+      break;
   }
+  return command;
 }
 
 export function creationReminder(resource: HygieneResource): string {
@@ -1779,21 +1804,25 @@ async function commonGitDir(directory: string): Promise<string | undefined> {
 }
 
 export async function stillExists(resource: HygieneResource): Promise<boolean> {
+  let exists: boolean | Promise<boolean>;
   switch (resource.kind) {
     case "worktree":
     case "scratch":
     case "tempDir":
     case "tempFile":
-      return existsSync(resource.path);
+      exists = existsSync(resource.path);
+      break;
     case "compose":
-      return dockerListsAny(resource.docker, [
+      exists = dockerListsAny(resource.docker, [
         "ps",
         "-q",
         "--filter",
         `label=com.docker.compose.project.working_dir=${resource.workingDir}`,
       ]);
+      break;
     case "container":
-      return dockerListsAny(resource.docker, ["ps", "-aq", "--filter", `id=${resource.id}`]);
+      exists = dockerListsAny(resource.docker, ["ps", "-aq", "--filter", `id=${resource.id}`]);
+      break;
     case "stash": {
       // The read uses the common git directory, so it also works after the
       // agent removes the worktree where the command ran. A failed read gives
@@ -1801,11 +1830,14 @@ export async function stillExists(resource: HygieneResource): Promise<boolean> {
       // the repository is gone, and its stash list is then gone too. A
       // reminder that the extension cannot check is a possible false reminder.
       const entries = await stashList([`--git-dir=${resource.gitDir}`], GIT_CHECK_TIMEOUT_MS);
-      return entries?.some((entry) => entry.id === resource.id) === true;
+      exists = entries?.some((entry) => entry.id === resource.id) === true;
+      break;
     }
     case "other":
-      return true;
+      exists = true;
+      break;
   }
+  return exists;
 }
 
 /**

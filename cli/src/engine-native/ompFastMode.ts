@@ -220,8 +220,8 @@ function sameValue(left: unknown, right: unknown): boolean {
     if (keys.length !== otherKeys.length) return false;
     for (const [index, key] of keys.entries()) {
       if (otherKeys[index] !== key) return false;
-      const x = (a as Record<string, unknown>)[key];
-      const y = (b as Record<string, unknown>)[key];
+      const x: unknown = Reflect.get(a, key);
+      const y: unknown = Reflect.get(b, key);
       if (Object.is(x, y)) continue;
       if (!Predicate.isObjectOrArray(x) || !Predicate.isObjectOrArray(y)) return false;
       pending.push([x, y]);
@@ -248,6 +248,7 @@ export const requireDeployedConfig = Effect.fn("requireDeployedConfig")(function
       ),
     );
   if (!present) return yield* missingConfig(configPath);
+  return undefined;
 });
 
 interface ConfigIdentity {

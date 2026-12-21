@@ -1,5 +1,6 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Predicate } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { runPublicCli } from "../lib/goldenExecution";
@@ -17,10 +18,14 @@ afterAll(cleanupTemporaryDirs);
 function valueAt(root: unknown, path: string): unknown {
   let node = root;
   for (const segment of path.split(".")) {
-    if (typeof node !== "object" || node === null || !Object.hasOwn(node, segment)) {
+    if (
+      typeof node !== "object" ||
+      !Predicate.hasProperty(node, segment) ||
+      !Object.hasOwn(node, segment)
+    ) {
       return undefined;
     }
-    node = (node as Record<string, unknown>)[segment];
+    node = node[segment];
   }
   return node;
 }

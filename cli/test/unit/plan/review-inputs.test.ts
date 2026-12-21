@@ -416,9 +416,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
       const folder = inputsFolder(codeInputs(context, number, 1, { head, base }, instructions));
       const record = readFileSync(join(folder, "inputs.txt"), "utf8").split("\n");
       expect(record.filter((line) => line.startsWith("instruction "))).toEqual(
-        ["AGENTS.md", "MANIFEST", "sub/AGENTS.md"].map(
-          (name) =>
-            `instruction ${sha256(files[name as keyof typeof files])} ${Buffer.from(name).toString("hex")}`,
+        (["AGENTS.md", "MANIFEST", "sub/AGENTS.md"] as const).map(
+          (name) => `instruction ${sha256(files[name])} ${Buffer.from(name).toString("hex")}`,
         ),
       );
     },

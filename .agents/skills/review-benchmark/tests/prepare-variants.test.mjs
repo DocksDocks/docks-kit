@@ -60,9 +60,6 @@ import {
   VERIFIED_OMP,
 } from './helpers.mjs';
 
-// Plan #109 step 1: API note for the variant tests below (decision 2).
-//
-// prepare.mjs:
 // - prepareAgents takes `variants` (`--variants <name>=<git ref>[,...]`) and `full-only` (`--full-only <name,...>`).
 //   For each variant, it extracts plugins/plan-lifecycle at the ref into the folder `variant-<name>-<commit>-plugin`
 //   next to the baseline copy (in the parent folder of the baseline dir), `<commit>` being the first 12 characters of
@@ -143,7 +140,7 @@ test('agents --variants writes an agent per variant and configuration from the p
       .sort(),
     Object.keys(VARIANT_REFS)
       .flatMap((name) => list.configs.map((config) => `${variantAgent(name, shas[VARIANT_REFS[name]], config.name)}.md`))
-      .sort(),
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
   );
   const overrides = tierOverrides(project);
   for (const [name, ref] of Object.entries(VARIANT_REFS)) {
@@ -495,10 +492,12 @@ test('a case with show_benchmark gets the benchmark skill folder without its cas
   gitIn(repo, 'commit', '-q', '-m', 'skill');
   const head = gitIn(repo, 'rev-parse', 'HEAD').trim();
   put(project, '.omp/agents/review-bench-configs.json', { ompVersion: VERIFIED_OMP, configs: [CONFIGS.low] });
-  for (const [id, field] of [
+  /** @satisfies {[id: string, field: { show_benchmark?: boolean }][]} */
+  const planCases = [
     ['plan-5', { show_benchmark: true }],
     ['plan-6', {}],
-  ]) {
+  ];
+  for (const [id, field] of planCases) {
     const caseData = { id, kind: 'plan', split: 'dev', issue: 5, round: 1, plan: `${id}-plan.md`, repo_ref: head };
     put(cases, `dev/${id}.json`, { ...caseData, known: [], ...field });
     put(cases, `dev/${id}-plan.md`, '# Plan 5\n');

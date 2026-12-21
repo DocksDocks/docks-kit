@@ -695,6 +695,7 @@ const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
     if (!fromRequiredApp(checkRun, required))
       return yield* stop(`check run ${checkId} comes from another app than the required one`);
   }
+  return undefined;
 });
 
 const checksGate = Effect.fn("plan.landing.checksGate")(function* (
@@ -1175,6 +1176,7 @@ const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
     const receipt = yield* attempt(() => boundReceipt(receipts(id), id));
     if (receipt === undefined) return yield* stop(`the pending response ${id} has no receipt`);
   }
+  return undefined;
 });
 
 const identity = (node: unknown): string =>
@@ -1311,6 +1313,7 @@ const targetGate = Effect.fn("plan.landing.targetGate")(function* (
       `the repository default is ${displayed(current, defaultBranch)}, not ${defaultBranch}`,
       BACK,
     );
+  return undefined;
 });
 
 const grantGate = Effect.fn("plan.landing.grantGate")(function* (
@@ -1443,6 +1446,7 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
         return yield* stop(`the rules of ${defaultBranch} changed since gate 2`);
       if (again.strict !== true)
         return yield* stop(`the rule of ruleset ${String(again.ruleset)} is not strict`);
+      return undefined;
     }),
     () => `${required.context} strict in ruleset ${String(required.ruleset)}`,
     discard,
@@ -1458,6 +1462,7 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
         return yield* stop(
           `ruleset ${String(required.ruleset)} reads enforcement ${enforcement}, bypass ${bypass}`,
         );
+      return undefined;
     }),
     () => `${String(required.ruleset)} active, bypass never`,
     discard,
@@ -1490,6 +1495,7 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
   yield* printLine(
     `land-check: all gates hold; send the REST merge with sha=${options.head}, then run land-confirm --pr ${options.pr} --merge <merge-sha> --base ${options.base} --head ${options.head}`,
   );
+  return undefined;
 });
 
 const missingRecord = (landing: Landing) =>
@@ -1582,6 +1588,7 @@ export const landConfirm = Effect.fn("plan.landConfirm")(function* (args: Readon
     ),
   );
   yield* printLine(`land-confirm: the landing holds (${record.path} path)`);
+  return undefined;
 });
 
 const confirmLanding = Effect.fn("plan.landing.confirmLanding")(function* (
@@ -1609,6 +1616,7 @@ const confirmLanding = Effect.fn("plan.landing.confirmLanding")(function* (
       const oid = String(at(pull, "mergeCommit", "oid"));
       if (oid !== merge)
         return yield* stop(`pull request ${pr} has merge commit ${oid}, not ${merge}`);
+      return undefined;
     }),
   );
   yield* runCheck(
@@ -1640,6 +1648,7 @@ const confirmLanding = Effect.fn("plan.landing.confirmLanding")(function* (
         return yield* stop(`the MergedEvent names ${ref}, not ${record.defaultBranch}`);
       const oid = String(at(event, "commit", "oid"));
       if (oid !== merge) return yield* stop(`the MergedEvent names commit ${oid}, not ${merge}`);
+      return undefined;
     }),
   );
   yield* runCheck(
@@ -1649,6 +1658,7 @@ const confirmLanding = Effect.fn("plan.landing.confirmLanding")(function* (
       const status = String(at(yield* restRead(target, `compare/${comparison}`), "status"));
       if (status !== "identical" && status !== "ahead")
         return yield* stop(`compare ${comparison} reads ${status}`);
+      return undefined;
     }),
   );
   yield* runCheck(
@@ -1659,6 +1669,7 @@ const confirmLanding = Effect.fn("plan.landing.confirmLanding")(function* (
       );
       if (parents.join(" ") !== `${base} ${head}`)
         return yield* stop(`${merge} has parents ${parents.join(" ")}, not ${base} ${head}`);
+      return undefined;
     }),
   );
   return record;

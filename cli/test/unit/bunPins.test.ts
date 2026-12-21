@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { Predicate } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
@@ -49,8 +50,13 @@ function rootFiles(): ReadonlyMap<string, string> {
   );
 }
 
-const hostData = (): Array<Record<string, unknown>> =>
-  JSON.parse(readFileSync(join(root, HOSTS_DATA), "utf8")) as Array<Record<string, unknown>>;
+function hostData(): Array<Record<string, unknown>> {
+  const targets: unknown = JSON.parse(readFileSync(join(root, HOSTS_DATA), "utf8"));
+  if (!Array.isArray(targets) || !targets.every(Predicate.isObject)) {
+    throw new Error(`${HOSTS_DATA} must contain an array of objects`);
+  }
+  return targets;
+}
 
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });

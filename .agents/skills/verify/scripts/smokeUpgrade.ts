@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isObject } from "effect/Predicate";
 
 export function homeSnapshot(root: string): Array<string> {
   const rows: Array<string> = [];
@@ -45,22 +46,19 @@ export function previewProblems(lines: ReadonlyArray<string>): Array<string> {
 }
 
 function field(value: unknown, key: string): unknown {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)[key]
-    : undefined;
+  return isObject(value) ? value[key] : undefined;
 }
 
-function entries(value: unknown): Array<[string, unknown]> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? Object.entries(value)
-    : [];
+function entries(value: unknown, key: string): Array<[string, unknown]> {
+  const member = field(value, key);
+  return isObject(member) ? Object.entries(member) : [];
 }
 
 function thinkingOverrides(
   models: unknown,
 ): Array<[provider: string, id: string, thinking: unknown]> {
-  return entries(field(models, "providers")).flatMap(([provider, settings]) =>
-    entries(field(settings, "modelOverrides")).flatMap(
+  return entries(models, "providers").flatMap(([provider, settings]) =>
+    entries(settings, "modelOverrides").flatMap(
       ([id, override]): Array<[string, string, unknown]> => {
         const thinking = field(override, "thinking");
         return thinking === undefined ? [] : [[provider, id, thinking]];

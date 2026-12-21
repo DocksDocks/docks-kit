@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { Schema } from "effect";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { StubState } from "../fixtures/gh-stub/state.ts";
 import { tempDir } from "../lib/extensions/harness";
@@ -70,6 +71,8 @@ function measureRecipe(firstLine: string): string {
   return recipe;
 }
 
+const isCallLog = Schema.is(Schema.Struct({ calls: Schema.Array(Schema.Array(Schema.String)) }));
+
 function replay(script: string, fixture: Fixture): Replay {
   const statePath = join(tempDir("ci-speed-replay-"), "gh-state.json");
   const state: StubState = {
@@ -93,11 +96,12 @@ function replay(script: string, fixture: Fixture): Replay {
     },
   });
   if (run.error) throw run.error;
-  const { calls } = JSON.parse(readFileSync(statePath, "utf8")) as StubState;
+  const log: unknown = JSON.parse(readFileSync(statePath, "utf8"));
+  if (!isCallLog(log)) throw new Error(`Invalid gh call log in ${statePath}`);
   return {
     stdout: run.stdout,
     stderr: run.stderr,
-    calls: calls.map((call) => `${call.join(" ")}\n`).join(""),
+    calls: log.calls.map((call) => `${call.join(" ")}\n`).join(""),
   };
 }
 
@@ -313,12 +317,12 @@ describe("ci-speed workflow snippets", () => {
     ];
     const floating = files.flatMap((file) =>
       [...readFileSync(file, "utf8").matchAll(/```ya?ml\n([\s\S]*?)\n```/g)].flatMap(([, block]) =>
-        [...block!.matchAll(/^\s*(?:-\s+)?uses:\s*(\S+)(.*)$/gm)]
+        [...block.matchAll(/^\s*(?:-\s+)?uses:\s*(\S+)(.*)$/gm)]
           .filter(
             ([, ref, rest]) =>
-              !ref!.startsWith("./") && !(/@[0-9a-f]{40}$/.test(ref!) && /^\s+# v\d/.test(rest!)),
+              !ref.startsWith("./") && !(/@[0-9a-f]{40}$/.test(ref) && /^\s+# v\d/.test(rest)),
           )
-          .map(([line]) => `${file}: ${line!.trim()}`),
+          .map(([line]) => `${file}: ${line.trim()}`),
       ),
     );
     expect(

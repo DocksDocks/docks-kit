@@ -471,6 +471,7 @@ export class PlanWaits extends Context.Service<
           return yield* Effect.sleep(Duration.millis(milliseconds));
         const log = process.env["PLAN_CLI_WAIT_LOG"];
         if (log) yield* fileOperation(() => fs.appendFileSync(log, `${milliseconds}\n`));
+        return undefined;
       });
       return PlanWaits.of({ sleep });
     }),

@@ -897,22 +897,27 @@ export type ReplayReading =
   | { readonly kind: "preEditRefused" };
 
 export function findingListChange(reading: ReplayReading): FindingListChange {
+  let change: FindingListChange;
   switch (reading.kind) {
     case "read":
-      return {
+      change = {
         researchChanged: reviewedWorkChanges(reading.before, reading.after, false).includes(
           "Research",
         ),
         listsKept: keepsFindingLists(reading.before, reading.after),
       };
+      break;
     case "publishedRefused":
-      return {
+      change = {
         researchChanged: false,
         listsKept: keepsFindingLists(reading.before, reading.after),
       };
+      break;
     case "preEditRefused":
-      return { researchChanged: true, listsKept: false };
+      change = { researchChanged: true, listsKept: false };
+      break;
   }
+  return change;
 }
 
 const PARENT_REVIEWED_SECTIONS: ReadonlyArray<string> = ["Goal", "Acceptance", "Do not touch"];
@@ -1061,9 +1066,11 @@ function statusFromLabels(labels: ReadonlyArray<NamedLabel>): string {
   return statuses.length === 1 ? statuses[0] : "unreadable";
 }
 
+const issueStateText = (value: string | null): string => String(value).toUpperCase();
+
 export function statusFromIssue(issue: StatusSource): string {
-  if (String(issue.state).toUpperCase() !== "CLOSED") return statusFromLabels(issue.labels);
-  switch (String(issue.stateReason).toUpperCase()) {
+  if (issueStateText(issue.state) !== "CLOSED") return statusFromLabels(issue.labels);
+  switch (issueStateText(issue.stateReason)) {
     case "COMPLETED":
       return "finished";
     case "NOT_PLANNED":
@@ -1077,8 +1084,7 @@ export function statusFromIssue(issue: StatusSource): string {
 
 export function stuckClosed(issue: Pick<StatusSource, "state" | "stateReason">): boolean {
   return (
-    String(issue.state).toUpperCase() === "CLOSED" &&
-    String(issue.stateReason).toUpperCase() === "REOPENED"
+    issueStateText(issue.state) === "CLOSED" && issueStateText(issue.stateReason) === "REOPENED"
   );
 }
 

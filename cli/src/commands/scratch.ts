@@ -35,8 +35,7 @@ export const scratchCommand = Command.make("scratch", { action, operands }, (con
             bail(error._tag === "PlatformError" ? errorMessage(nodeError(error)) : error.message),
           ),
         );
-        yield* Console.log(created);
-        return;
+        return yield* Console.log(created);
       }
       case "remove": {
         if (config.operands.length === 0) {
@@ -64,7 +63,7 @@ export const scratchCommand = Command.make("scratch", { action, operands }, (con
             process.exitCode = 1;
           });
         }
-        return;
+        return undefined;
       }
       default:
         return yield* bail(`Unknown scratch action '${config.action}'; use new or remove`);

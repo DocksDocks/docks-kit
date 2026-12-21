@@ -172,7 +172,10 @@ describe("golden temporary resources", () => {
       mtimeMs: NOW_MS - 30 * 60 * 1000,
       ownerPid: deadPid,
     });
-    vi.spyOn(process, "getuid").mockImplementation(() => undefined as never);
+    Object.defineProperty(process, "getuid", {
+      configurable: true,
+      value: vi.fn(() => undefined),
+    });
     vi.spyOn(process, "kill").mockImplementation(() => {
       throw Object.assign(new Error("process missing"), { code: "ESRCH" });
     });

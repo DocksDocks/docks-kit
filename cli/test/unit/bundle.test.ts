@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
+import manifest from "../../../package.json" with { type: "json" };
 import {
   BUNDLE_PATH,
   bundleDebugId,
@@ -20,16 +21,6 @@ import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 const SHEBANG = "#!/usr/bin/env bun";
 const DEBUG_ID_LINE = "//# debugId=E46DDC915B7C939964756E2164756E21";
-
-interface PackageManifest {
-  readonly bin: Record<string, string>;
-  readonly files: ReadonlyArray<string>;
-  readonly scripts: Record<string, string>;
-}
-
-const manifest = JSON.parse(
-  readFileSync(join(REPO_DIR, "package.json"), "utf8"),
-) as PackageManifest;
 
 // git cannot see an ignored file, and `bun pm pack` ships it, so the guard
 // reads the file system.

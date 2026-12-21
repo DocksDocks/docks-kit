@@ -16,6 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { errnoCode } from "../../src/engine-native/errorText";
 import { hostOs, type PlatformName } from "../../src/engine-native/os";
 import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
 import { STUB_EXITED_SUFFIX, STUB_STARTED_SUFFIX } from "./supervisedRun";
@@ -106,7 +107,7 @@ function sweepOrphanOwnerMarker(
     lstatSync(directoryPath);
     return;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+    if (errnoCode(error) !== "ENOENT") return;
   }
 
   const ownerPath = join(root, entryName);
@@ -150,7 +151,7 @@ export function processIsAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+    return errnoCode(error) !== "ESRCH";
   }
 }
 
@@ -400,7 +401,7 @@ export function registeredTemporaryDirs(): ReadonlyArray<string> {
  * folder below holds entries that it cannot list.
  */
 function mayNeedPermissionRepair(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  const code = errnoCode(error);
   return code === "EACCES" || code === "EPERM" || code === "ENOTEMPTY";
 }
 

@@ -315,14 +315,15 @@ function readJson(file, hint = '') {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (error) {
-    fail(`${file} is not valid JSON: ${escapeDisplay(error.message)}`);
+    return fail(`${file} is not valid JSON: ${escapeDisplay(error.message)}`);
   }
 }
 // The existence check of a failed read: `probe.exists` of the shared probe of a transcript when the caller gives one
 // (see cachedProbe; the path resolves against the working directory of this process, as the read resolved it), else
 // `fs.existsSync`.
-const existenceCheck = (probe) =>
-  probe === undefined ? (file) => fs.existsSync(file) : (file) => probe.exists(path.resolve(file));
+const directProbe = { exists: (file) => fs.existsSync(file) };
+const existenceCheck = (probe = directProbe) =>
+  probe === directProbe ? directProbe.exists : (file) => probe.exists(path.resolve(file));
 // The result of `read(file)`, or null when no file is there. The read runs first, and only a failed read asks
 // `exists` whether the file exists (see existenceCheck); another error, for example of a folder, goes on.
 function presentRead(file, read, exists) {
@@ -336,7 +337,7 @@ function presentRead(file, read, exists) {
 // The text of `file`, or null when no file is there (see presentRead).
 const presentText = (file, probe) => presentRead(file, (item) => fs.readFileSync(item, 'utf8'), existenceCheck(probe));
 // The text of `file`, or a failure with the hint `hint` when no file is there (see presentText).
-function readText(file, hint = '', probe = undefined) {
+function readText(file, hint = '', probe) {
   const text = presentText(file, probe);
   if (text === null) fail(`${file} is missing${hint}`);
   return text;
@@ -366,7 +367,7 @@ function isLinkedFolder(link) {
 }
 // The names of the files of `dir` that end with `extension`, without it; none when `dir` does not exist (see
 // presentRead).
-function baseNames(dir, extension, probe = undefined) {
+function baseNames(dir, extension, probe) {
   const names = presentRead(dir, (item) => fs.readdirSync(item), existenceCheck(probe)) ?? [];
   return names.filter((name) => name.endsWith(extension)).map((name) => name.slice(0, -extension.length));
 }
@@ -598,7 +599,7 @@ function shownValue(value) {
 function schemaProblems(schema, value, at = '') {
   if (schema.nullable === true && value === null) return [];
   const place = at || 'the result';
-  const misfit = [`${place} ${escapeDisplay(String(JSON.stringify(value)))} does not fit`];
+  const misfit = [escapeDisplay(`${place} ${JSON.stringify(value)} does not fit`)];
   if (Array.isArray(schema.enum)) return schema.enum.includes(value) ? [] : misfit;
   if (isRecord(schema.elements)) {
     if (!Array.isArray(value)) return [`${place} is not a list`];
@@ -896,7 +897,7 @@ function scanRead(file, read, optional = false) {
     return read(file);
   } catch (error) {
     if (optional && error.code === 'ENOENT') return null;
-    fail(`cannot read ${refusalField(file)} to check the workspace: ${refusalField(error.code ?? error.message)}`);
+    return fail(`cannot read ${refusalField(file)} to check the workspace: ${refusalField(error.code ?? error.message)}`);
   }
 }
 const scanFolders = (dir, include) => scanRead(dir, (item) => directories(item, true, include));
@@ -2327,11 +2328,11 @@ const escapedWeight = (known) => known / 50;
 
 // Each interval row: the measure, the value of a run, the weight of a case from its known defects, the format, and
 // the runs that the row compares. A single review has no loop, so the loop seconds row compares loop runs only.
-const INTERVAL_ROWS = [
+const INTERVAL_ROWS = /** @type {const} */ ([
   ['Round 1 recall', (run) => run.rounds[0].found.length, (known) => known, ratio, () => true],
   ['Escaped per 50 known', escapedValue, escapedWeight, ratio, () => true],
   ['Loop seconds', (run) => run.seconds, () => 1, oneDecimal, (run) => run.loop],
-];
+]);
 
 // The cases that both lists of runs ran, in case order: in each case, the values of the runs of each list that have a
 // value (see pairedBootstrap), and the weight of the case from its known defects.
@@ -3285,7 +3286,7 @@ function transcriptEntry(line, source, number) {
   try {
     return JSON.parse(line);
   } catch {
-    fail(`${source} line ${number} is not JSON`);
+    return fail(`${source} line ${number} is not JSON`);
   }
 }
 
@@ -3803,11 +3804,10 @@ function scopeRules(
   };
 }
 
-// The names of the skill folders under `<root>/skills/` of each root of `roots`: each folder directly in `skills/`,
-// and each folder in a category folder (a folder without SKILL.md). These are the skills that a measured plugin copy
-// holds, so a read of their installed copy is outside the read scope (see readScope). transcriptsCommand gives the file
-// probe of the transcript as `probe` (see cachedProbe), so the existence checks here share its cache.
-export function pluginSkills(roots, probe = undefined) {
+// Include direct skills and skills in categories (folders without SKILL.md). The measured plugin supplies them,
+// so readScope excludes installed copies. Share the file cache of the transcript via cachedProbe.
+/** @param {Pick<ReturnType<typeof cachedProbe>, 'exists'>} [probe] */
+export function pluginSkills(roots, probe = directProbe) {
   const exists = existenceCheck(probe);
   const held = new Set();
   for (const root of roots) {
@@ -3820,7 +3820,7 @@ export function pluginSkills(roots, probe = undefined) {
       for (const inner of fs.readdirSync(folder, { withFileTypes: true })) if (inner.isDirectory()) held.add(inner.name);
     }
   }
-  return [...held].sort();
+  return [...held].sort(compare);
 }
 
 // A path under the folder of one of the skills `names` in `<root>/skills/`, directly or in a category folder.
@@ -5594,7 +5594,7 @@ export function reportCommand(ws, { keys, configs, arms, reference, margin, sequ
     );
   }
   const { verified } = ompPins();
-  const versions = distinct(scores.runs.flatMap((run) => run.ompVersions)).sort();
+  const versions = distinct(scores.runs.flatMap((run) => run.ompVersions)).sort(compare);
   if (versions.length > 1) {
     const runsOf = (version) =>
       scores.runs.filter((run) => run.ompVersions.includes(version)).map((run) => `${run.case}/${run.arm}/${run.run}`);
@@ -5607,7 +5607,7 @@ export function reportCommand(ws, { keys, configs, arms, reference, margin, sequ
   }
   const unverified = distinct([...scores.runs.flatMap((run) => run.knownOmpVersions), ...workspaceOmpVersions(ws)])
     .filter((version) => version !== verified)
-    .sort();
+    .sort(compare);
   if (unverified.length) {
     fail(
       `report: the runs of ${refusalField(ws)} used omp ${unverified.map(refusalField).join(', ')}, but ${verifiedPinAdvice(verified)}`,

@@ -534,7 +534,7 @@ test('pairs keep code pairs that share a file and always keep plan pairs and pai
   const pairs = doc.cases.flatMap((entry) =>
     entry.runs.flatMap((run) => run.pairs.map((pair) => `${idOf.get(pair.finding)} ${pair.known}`)),
   );
-  assert.deepEqual(pairs.sort(), [
+  assert.deepEqual(pairs.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), [
     'code-7/B0/run-1/full#1 D1',
     'code-7/B0/run-1/full#1 D3',
     'code-7/C3/run-1/correctness#1 D1',

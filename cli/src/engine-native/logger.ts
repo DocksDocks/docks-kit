@@ -161,7 +161,7 @@ export function makeLogger(sinks: LoggerSinks): Logger {
   const outWrite = writerOf(sinks.stdout ?? process.stdout);
   const progressSink =
     sinks.progress ??
-    (sinks.stderr === undefined && process.stderr.isTTY === true ? process.stderr : undefined);
+    (sinks.stderr === undefined && process.stderr.isTTY ? process.stderr : undefined);
   const progressWrite = progressSink === undefined ? undefined : writerOf(progressSink);
   let progressPending = false;
   let activeLease: TerminalLease | undefined;
@@ -367,7 +367,7 @@ export function makeLogger(sinks: LoggerSinks): Logger {
     };
     if (!streams.some((entry) => entry.state.pending > 0)) {
       done();
-      return;
+      return undefined;
     }
 
     const unsubscribe = (): void => {

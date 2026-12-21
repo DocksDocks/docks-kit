@@ -6,6 +6,7 @@
  */
 import { mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
+import { errorMessage } from "../../../../cli/src/engine-native/errorText.ts";
 import { LAUNCHER_NAME, shellQuote } from "./smokeLauncher.ts";
 import { isObject, type JsonObject, objects, toolResultText } from "./smokeTalkTurns.ts";
 
@@ -111,8 +112,9 @@ export function removalOperands(requests: readonly JsonObject[]): ReadonlyArray<
           continue;
         const parsed: unknown = JSON.parse(fn["arguments"]);
         const paths = isObject(parsed) ? parsed["paths"] : undefined;
+        const id = call["id"];
         calls.set(
-          String(call["id"]),
+          typeof id === "string" ? id : errorMessage(id),
           Array.isArray(paths) ? paths.filter((path) => typeof path === "string") : [],
         );
       }

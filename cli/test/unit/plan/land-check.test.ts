@@ -333,9 +333,7 @@ function rules({
   ];
 }
 
-function protection(
-  required: unknown = { enforcement_level: "off", contexts: [], checks: [] },
-): unknown {
+function protection(required: unknown = { enforcement_level: "off", contexts: [], checks: [] }) {
   return {
     name: DEFAULT,
     protected: true,
@@ -356,7 +354,7 @@ function prChecks({ mergeStateStatus = "CLEAN" }: { readonly mergeStateStatus?: 
 
 const suites = (total: number): unknown => ({ total_count: total, check_suites: [] });
 
-function commitStatus(sha: string, statuses: ReadonlyArray<unknown> = []): unknown {
+function commitStatus(sha: string, statuses: ReadonlyArray<unknown> = []) {
   return {
     state: statuses.length ? "success" : "pending",
     sha,
@@ -368,7 +366,7 @@ function commitStatus(sha: string, statuses: ReadonlyArray<unknown> = []): unkno
 function checkRun({
   id = CHECK_JOB,
   conclusion = "success",
-}: { readonly id?: number; readonly conclusion?: string } = {}): unknown {
+}: { readonly id?: number; readonly conclusion?: string } = {}) {
   return {
     id,
     name: CHECK,
@@ -589,7 +587,7 @@ function earlierRun(
     const id = EARLIER_JOB + index;
     return {
       checkRun: {
-        ...(checkRun({ id, conclusion: "failure" }) as Record<string, unknown>),
+        ...checkRun({ id, conclusion: "failure" }),
         check_suite: { id: EARLIER_SUITE },
         details_url: jobUrl(EARLIER_RUN, id),
       },
@@ -617,7 +615,7 @@ const commit = (sha: string, parents: ReadonlyArray<string>): unknown => ({
 });
 
 // A contents response: base64 in lines of 60 characters, as GitHub sends it.
-function contents(file: string): unknown {
+function contents(file: string) {
   const encoded = Buffer.from(file).toString("base64");
   return {
     type: "file",
@@ -638,7 +636,7 @@ const ready = (createdAt = READY_AT): unknown => ({
   },
 });
 
-const permission = (push = true): unknown => ({
+const permission = (push = true) => ({
   permission: push ? "write" : "read",
   role_name: push ? "write" : "read",
   user: {
@@ -1598,7 +1596,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     ({ change }) => {
       const land = landing();
       reRun(land);
-      const stray = checkRun({ conclusion: "failure" }) as Record<string, unknown>;
+      const stray = checkRun({ conclusion: "failure" });
       change(stray);
       land.evidence.checkRuns = json(checkRuns(checkRun({ id: RERUN_CHECK_JOB }), stray));
       expectStop(
@@ -1891,7 +1889,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
         reRun(land);
         land.evidence.checkRuns = json(
           checkRuns(checkRun({ id: RERUN_CHECK_JOB }), {
-            ...(checkRun({ conclusion: "failure" }) as object),
+            ...checkRun({ conclusion: "failure" }),
             id,
           }),
         );
@@ -1954,7 +1952,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       label: "lacks a check suite id",
       change: (run: Record<string, unknown>, land: Landing) => {
         delete run.check_suite_id;
-        const stray = checkRun() as Record<string, unknown>;
+        const stray: Record<string, unknown> = checkRun();
         delete stray.check_suite;
         land.evidence.checkRuns = json(checkRuns(stray));
       },
@@ -2029,7 +2027,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     {
       label: "a branch response with another name",
       arrange: (land: Landing) => {
-        land.evidence.protection = json({ ...(protection() as object), name: "other" });
+        land.evidence.protection = json({ ...protection(), name: "other" });
         return `the response of branches/${DEFAULT} names name other, not ${DEFAULT}`;
       },
     },
@@ -2140,14 +2138,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     {
       label: "a check run of another name",
       arrange: (land: Landing) => {
-        land.evidence.checkRuns = json(checkRuns({ ...(checkRun() as object), name: "full ci" }));
+        land.evidence.checkRuns = json(checkRuns({ ...checkRun(), name: "full ci" }));
         return `the response of commits/${HEAD}/check-runs?check_name=Full%20CI&filter=all names name full ci, not ${CHECK}`;
       },
     },
     {
       label: "a check run at another head",
       arrange: (land: Landing) => {
-        land.evidence.checkRuns = json(checkRuns({ ...(checkRun() as object), head_sha: OTHER }));
+        land.evidence.checkRuns = json(checkRuns({ ...checkRun(), head_sha: OTHER }));
         return `the response of commits/${HEAD}/check-runs?check_name=Full%20CI&filter=all names head_sha ${OTHER}, not ${HEAD}`;
       },
     },
@@ -2167,7 +2165,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       label: "a permission response of another login",
       arrange: (land: Landing) => {
         land.evidence.permission = json({
-          ...(permission() as object),
+          ...permission(),
           user: { login: "someone-else", permissions: { push: true } },
         });
         return `the response of collaborators/${ACTOR}/permission names user.login someone-else, not ${ACTOR}`;
@@ -2196,7 +2194,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       label: "a contents response with another path",
       arrange: (land: Landing) => {
         land.evidence.workflowFile = json({
-          ...(contents(workflowFile()) as object),
+          ...contents(workflowFile()),
           path: ".github/workflows/other.yml",
         });
         return `the response of contents/${WORKFLOW}?ref=${TEST_MERGE} names path .github/workflows/other.yml, not ${WORKFLOW}`;
@@ -2890,8 +2888,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     }));
     const mine = { context: CHECK, state: "success", target_url: null };
     land.evidence.headStatus = json([
-      { ...(commitStatus(HEAD, others) as object), total_count: 101 },
-      { ...(commitStatus(HEAD, [mine]) as object), total_count: 101 },
+      { ...commitStatus(HEAD, others), total_count: 101 },
+      { ...commitStatus(HEAD, [mine]), total_count: 101 },
     ]);
     return `the head has a commit status ${CHECK}`;
   });
@@ -2911,7 +2909,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       const land = landing();
       land.evidence.checkRuns = json(
         checkRuns({
-          ...(checkRun() as object),
+          ...checkRun(),
           details_url: `https://${HOST}/${NWO.toLowerCase()}/actions/runs/${RUN}/job/${CHECK_JOB}`,
         }),
       );

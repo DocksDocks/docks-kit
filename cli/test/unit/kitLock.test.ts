@@ -203,7 +203,7 @@ function startChild(script: string, lock: string, args: ReadonlyArray<string> = 
 
 async function nextLine(started: Child): Promise<string> {
   const line = await started.lines.next();
-  return line.done === true ? "closed" : String(line.value);
+  return line.done === true ? "closed" : line.value;
 }
 
 function send(started: ReadonlyArray<Child>, command: string): void {
@@ -220,12 +220,12 @@ async function expectLines(
   lines: ReadonlyArray<string>,
   allowed: Record<string, true>,
 ): Promise<void> {
-  const strays = lines.flatMap((line, index) => (allowed[line] === true ? [] : [index]));
+  const strays = lines.flatMap((line, index) => (Object.hasOwn(allowed, line) ? [] : [index]));
   if (strays.length === 0) return;
   for (const one of started) one.child.kill();
   const reports = await Promise.all(
     strays.map(async (index) => {
-      const one = started[index]!;
+      const one = started[index];
       const [code, signal] = await one.closed;
       return [
         `child ${index} printed ${JSON.stringify(lines[index])}`,

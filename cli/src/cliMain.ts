@@ -20,7 +20,9 @@ const ROOT_USAGE = "docks-kit <subcommand> [flags]";
 const defaultFormatter = CliOutput.defaultFormatter();
 
 const kitFormatter: CliOutput.Formatter = {
-  ...defaultFormatter,
+  formatCliError: defaultFormatter.formatCliError,
+  formatError: defaultFormatter.formatError,
+  formatErrors: defaultFormatter.formatErrors,
   formatVersion: (_name, version) => version,
   formatHelpDoc: (doc) =>
     defaultFormatter.formatHelpDoc(

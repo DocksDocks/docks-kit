@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { isObject, isObjectOrArray } from "effect/Predicate";
 import { fetchJson, runChild } from "./deadlines.ts";
 
 const OIDC_ISSUER = "https://token.actions.githubusercontent.com";
@@ -72,11 +73,12 @@ function run(
 
 function lockEntries(text: string): ReadonlyMap<string, LockEntry> {
   const lock: unknown = Bun.JSONC.parse(text);
-  const packages = Object(Object(lock).packages) as Record<string, unknown>;
+  const packages = isObject(lock) ? lock["packages"] : undefined;
   const entries = new Map<string, LockEntry>();
+  if (!isObjectOrArray(packages)) return entries;
   for (const [key, value] of Object.entries(packages)) {
     if (!Array.isArray(value)) continue;
-    const [ident, , , integrity] = value as ReadonlyArray<unknown>;
+    const [ident, , , integrity]: readonly unknown[] = value;
     if (typeof ident !== "string") continue;
     const at = ident.lastIndexOf("@");
     entries.set(key, {
@@ -91,14 +93,17 @@ function lockEntries(text: string): ReadonlyMap<string, LockEntry> {
 
 function changedEntries(): Array<LockEntry> {
   const checkout = process.cwd();
-  const baseManifest = JSON.parse(
+  const baseManifest: unknown = JSON.parse(
     run("git", ["show", `${base}:cli/sdk-check/package.json`], checkout, "inherit"),
-  ) as Record<string, unknown>;
-  for (const section of ["dependencies", "devDependencies"]) {
-    const deps = baseManifest[section];
-    if (typeof deps !== "object" || deps === null) continue;
-    for (const name of Object.keys(deps)) {
-      if (name.startsWith(scope)) (deps as Record<string, string>)[name] = version;
+  );
+  if (baseManifest === null) throw new TypeError("the base cli/sdk-check/package.json is null");
+  if (isObject(baseManifest)) {
+    for (const section of ["dependencies", "devDependencies"]) {
+      const deps = baseManifest[section];
+      if (!isObjectOrArray(deps)) continue;
+      for (const name of Object.keys(deps)) {
+        if (name.startsWith(scope)) Reflect.set(deps, name, version);
+      }
     }
   }
   const baseLock = run("git", ["show", `${base}:cli/sdk-check/bun.lock`], checkout, "inherit");
@@ -130,10 +135,15 @@ async function verify(entry: LockEntry): Promise<string | undefined> {
   if (!entry.name.startsWith(scope)) return `outside ${scope}`;
   if (entry.version !== version) return `version ${entry.version}, not ${version}`;
   const spec = `${entry.name}@${entry.version}`;
-  const packed = JSON.parse(
+  const packed: unknown = JSON.parse(
     run("npm", ["pack", spec, "--ignore-scripts", "--json", "--pack-destination", tgz], out),
-  ) as ReadonlyArray<{ filename: string }>;
-  const file = join(tgz, packed[0]?.filename ?? "");
+  );
+  if (packed === null) throw new TypeError("npm pack returned null");
+  const first = isObjectOrArray(packed) ? packed[0] : undefined;
+  const filename = isObject(first) ? first["filename"] : undefined;
+  if (filename !== undefined && filename !== null && typeof filename !== "string")
+    throw new TypeError("npm pack returned a non-string filename");
+  const file = join(tgz, filename ?? "");
   const bytes = readFileSync(file);
   const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
   if (integrity !== entry.integrity) return `tarball ${integrity}, lock ${entry.integrity}`;
@@ -142,14 +152,20 @@ async function verify(entry: LockEntry): Promise<string | undefined> {
     FETCH_TIMEOUT_MS,
   );
   if (!response.ok) return `attestations HTTP ${response.status}`;
-  const body = response.body as {
-    attestations?: ReadonlyArray<{ predicateType?: string; bundle?: unknown }>;
-  };
-  const slsa = body.attestations?.find((item) => item.predicateType === SLSA_V1);
-  if (slsa?.bundle === undefined) return "no SLSA v1 provenance";
+  if (response.body === null || response.body === undefined)
+    throw new TypeError("the npm registry returned no attestations response body");
+  const attestations = isObject(response.body) ? response.body["attestations"] : undefined;
+  if (attestations === undefined || attestations === null) return "no SLSA v1 provenance";
+  if (!Array.isArray(attestations))
+    throw new TypeError("the npm registry returned a non-array attestations field");
+  const slsa: unknown = attestations.find((item: unknown) => {
+    if (item === null) throw new TypeError("the npm registry returned a null attestation");
+    return isObject(item) && item["predicateType"] === SLSA_V1;
+  });
+  if (!isObject(slsa) || slsa["bundle"] === undefined) return "no SLSA v1 provenance";
   const bundle = `${file}.sigstore.json`;
-  writeFileSync(bundle, JSON.stringify(slsa.bundle));
-  const verified = JSON.parse(
+  writeFileSync(bundle, JSON.stringify(slsa["bundle"]));
+  const verified: unknown = JSON.parse(
     run(
       "gh",
       [
@@ -179,19 +195,30 @@ async function verify(entry: LockEntry): Promise<string | undefined> {
       out,
       "inherit",
     ),
-  ) as ReadonlyArray<{
-    verificationResult?: {
-      statement?: { subject?: ReadonlyArray<{ name?: string; digest?: { sha512?: string } }> };
-    };
-  }>;
-  const subjects = verified.flatMap(
-    (result) => result.verificationResult?.statement?.subject ?? [],
   );
+  if (!Array.isArray(verified)) throw new TypeError("gh attestation verify returned no array");
+  const subjects = verified.flatMap((result: unknown): unknown => {
+    if (result === null) throw new TypeError("gh attestation verify returned a null result");
+    const verification = isObject(result) ? result["verificationResult"] : undefined;
+    const statement = isObject(verification) ? verification["statement"] : undefined;
+    return isObject(statement) ? (statement["subject"] ?? []) : [];
+  });
   const purl = `pkg:npm/${entry.name.replace("@", "%40")}@${entry.version}`;
   const hex = createHash("sha512").update(bytes).digest("hex");
   const [only] = subjects;
-  if (subjects.length !== 1 || only?.name !== purl || only.digest?.sha512 !== hex) {
-    return `verified subjects ${JSON.stringify(subjects.map((subject) => subject.name))}, not ${purl} with the tarball SHA-512`;
+  const digest = isObject(only) ? only["digest"] : undefined;
+  if (
+    subjects.length !== 1 ||
+    !isObject(only) ||
+    only["name"] !== purl ||
+    !isObject(digest) ||
+    digest["sha512"] !== hex
+  ) {
+    const names = subjects.map((subject) => {
+      if (subject === null) throw new TypeError("gh attestation verify returned a null subject");
+      return isObject(subject) ? subject["name"] : undefined;
+    });
+    return `verified subjects ${JSON.stringify(names)}, not ${purl} with the tarball SHA-512`;
   }
   return undefined;
 }

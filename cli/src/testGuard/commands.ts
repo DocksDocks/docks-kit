@@ -86,21 +86,17 @@ const checkOperand = Effect.fnUntraced(function* (operand: string) {
     if (type !== "folder") return yield* refuse(`${show(prefix)} is not a folder`);
   }
   const type = yield* entryType(operand);
-  switch (type) {
-    case "missing":
-      return yield* refuse(`cannot read ${show(operand)}: ENOENT`);
-    case "link":
-      return yield* refuse(`${show(operand)} is a symbolic link; name a path without links`);
-    case "other":
-      return yield* refuse(`${show(operand)} is not a regular file or folder`);
-    case "file":
-      if (!isScriptPath(operand)) {
-        return yield* refuse(`${show(operand)} is not a JavaScript or TypeScript file`);
-      }
-      return type;
-    case "folder":
-      return type;
+  if (type === "missing") return yield* refuse(`cannot read ${show(operand)}: ENOENT`);
+  if (type === "link") {
+    return yield* refuse(`${show(operand)} is a symbolic link; name a path without links`);
   }
+  if (type === "other") {
+    return yield* refuse(`${show(operand)} is not a regular file or folder`);
+  }
+  if (type === "file" && !isScriptPath(operand)) {
+    return yield* refuse(`${show(operand)} is not a JavaScript or TypeScript file`);
+  }
+  return type;
 });
 
 const walkFolder: (
