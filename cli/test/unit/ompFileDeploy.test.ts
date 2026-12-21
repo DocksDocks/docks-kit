@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/payload", () => ({
-  payloadText: () => "# omp\n",
+  payloadText: (path: string) => (path === "SoT/.omp/config.yml" ? "managed: true\n" : "# omp\n"),
   payloadDisplayPath: (path: string) => `embedded:${path}`,
 }));
 
@@ -25,7 +25,12 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, Exit, FileSystem, Layer, Option, Result } from "effect";
 import { systemError } from "effect/PlatformError";
 import type { Ctx } from "../../src/engine-native";
-import { syncMergedYaml, syncWholeFile } from "../../src/engine-native/ompFileDeploy";
+import {
+  deployYaml,
+  prepareOmpConfig,
+  syncMergedYaml,
+  syncWholeFile,
+} from "../../src/engine-native/ompFileDeploy";
 import { makeEngineServices } from "../../src/engine-native/services";
 
 const roots: Array<string> = [];
@@ -147,7 +152,7 @@ const filesOwnedByAnotherUser = (owned: string, chowns: Array<string>, chownDeni
   ).pipe(Layer.provide(BunServices.layer));
 
 const syncConfig = (target: string, run = ctx) =>
-  syncMergedYaml(run, "SoT/.omp/config.yml", target, (text) => Result.succeed(text));
+  Effect.flatMap(prepareOmpConfig(target), (config) => deployYaml(run, config));
 
 const syncAgents = (target: string) =>
   syncWholeFile(ctx, "SoT/.omp/AGENTS.md", target, "already", "synced");
@@ -190,8 +195,8 @@ describe.skipIf(process.platform === "win32")("first config install through symb
 
       expect(lstatSync(target).isSymbolicLink()).toBe(true);
       expect(lstatSync(middle).isSymbolicLink()).toBe(true);
-      expect(readFileSync(file, "utf8")).toBe("# omp\n");
-      expect(readFileSync(target, "utf8")).toBe("# omp\n");
+      expect(readFileSync(file, "utf8")).toBe("managed: true\n");
+      expect(readFileSync(target, "utf8")).toBe("managed: true\n");
       expect(statSync(file).mode & 0o777).toBe(0o600);
     },
   );
@@ -272,8 +277,8 @@ describe("omp deploy under a failed write", () => {
       Effect.result(syncConfig(target, run).pipe(Effect.provide(files))),
     );
 
-    expect(published).toEqual(["# omp\n", "# omp\n"]);
-    expect(readFileSync(target, "utf8")).toBe("# omp\n");
+    expect(published).toEqual(["managed: true\n", "managed: true\n"]);
+    expect(readFileSync(target, "utf8")).toBe("managed: true\n");
     if (process.platform !== "win32") expect(statSync(target).mode & 0o777).toBe(0o600);
     const names = readdirSync(root).sort();
     expect(names).toEqual(
@@ -299,7 +304,7 @@ describe("omp deploy under a failed write", () => {
     await expect(Effect.runPromise(syncConfig(target).pipe(Effect.provide(files)))).rejects.toThrow(
       defect,
     );
-    expect(readFileSync(target, "utf8")).toBe("# omp\n");
+    expect(readFileSync(target, "utf8")).toBe("managed: true\n");
   });
 
   it.skipIf(process.platform === "win32")(
@@ -325,6 +330,31 @@ describe("omp deploy under a failed write", () => {
 
       expect(lstatSync(target).isSymbolicLink()).toBe(true);
       expect(readFileSync(file, "utf8")).toBe("# omp\n");
+    },
+  );
+
+  it.each(["user: 1\n", "managed: true\n"])(
+    "keeps an edit and the previous backup when the prepared snapshot was %j",
+    async (original) => {
+      const target = join(makeRoot(), "config.yml");
+      writeFileSync(target, original);
+      writeFileSync(`${target}.bak`, "earlier: backup\n");
+      const plan = await Effect.runPromise(
+        prepareOmpConfig(target).pipe(Effect.provide(BunServices.layer)),
+      );
+      writeFileSync(target, "user: 2\n");
+      const result = await Effect.runPromise(
+        Effect.result(deployYaml(ctx, plan).pipe(Effect.provide(BunServices.layer))),
+      );
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: {
+          _tag: "OmpTargetRefused",
+          message: expect.stringContaining(`${target} changed during sync`),
+        },
+      });
+      expect(readFileSync(target, "utf8")).toBe("user: 2\n");
+      expect(readFileSync(`${target}.bak`, "utf8")).toBe("earlier: backup\n");
     },
   );
 
@@ -438,13 +468,11 @@ describe("omp whole-file sync", () => {
     writeFileSync(target, "user: 1\n");
 
     const merged = await Effect.runPromise(
-      syncMergedYaml(ctx, "SoT/.omp/config.yml", target, (sot, deployed) =>
-        Result.succeed(`${deployed}${sot}`),
-      ).pipe(Effect.provide(filesOwnedByAnotherUser(target, [], true))),
+      syncConfig(target).pipe(Effect.provide(filesOwnedByAnotherUser(target, [], true))),
     );
 
     expect(merged).toBe(true);
-    expect(readFileSync(target, "utf8")).toBe("user: 1\n# omp\n");
+    expect(readFileSync(target, "utf8")).toBe("managed: true\nuser: 1\n");
   });
 
   it.skipIf(process.platform === "win32")(

@@ -4,12 +4,16 @@ import {
   isScalar,
   isSeq,
   parseDocument,
+  visit,
+  type Alias,
   type Document,
+  type Node,
   type YAMLMap,
   type YAMLSeq,
 } from "yaml";
 
 import { failureText } from "./errorText";
+import { pruneOmpConfig } from "./ompRemovals";
 
 export class OmpYamlInvalid extends Schema.TaggedError<
   OmpYamlInvalid,
@@ -18,11 +22,41 @@ export class OmpYamlInvalid extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-export function yamlText(doc: Document): Result.Result<string, OmpYamlInvalid> {
-  return Result.try({
+function aliasTargets(...roots: ReadonlyArray<Document | YAMLMap>) {
+  const targets = new Map<Alias, Node | undefined>();
+  for (const root of roots) {
+    const lastAnchor = new Map<string, Node>();
+    visit(root, {
+      Value(_, node) {
+        if (node.anchor !== undefined) lastAnchor.set(node.anchor, node);
+      },
+      Alias(_, alias) {
+        targets.set(alias, lastAnchor.get(alias.source));
+      },
+    });
+  }
+  return targets;
+}
+
+function yamlText(
+  doc: Document,
+  before?: ReadonlyMap<Alias, Node | undefined>,
+): Result.Result<string, OmpYamlInvalid> {
+  const text = Result.try({
     try: () => doc.toString(),
     catch: (cause) => new OmpYamlInvalid({ message: failureText(cause) }),
   });
+  if (Result.isFailure(text) || before === undefined || before.size === 0) return text;
+  for (const [alias, target] of aliasTargets(doc)) {
+    if (before.get(alias) !== target) {
+      return Result.fail(
+        new OmpYamlInvalid({
+          message: `Sync would change the target of YAML alias *${alias.source}. Give each anchor a unique name, then run docks-kit sync again`,
+        }),
+      );
+    }
+  }
+  return text;
 }
 
 type DropDeployedKey = (path: ReadonlyArray<string>, key: string) => boolean;
@@ -149,61 +183,106 @@ function mergeMappings(
   }
 }
 
-function mergeYamlDocuments(
+function parseDeployedMapping(text: string | undefined, name: string) {
+  if (text === undefined) return Result.succeed(undefined);
+  const doc = parseDocument(text);
+  const error = doc.errors[0];
+  if (error !== undefined) {
+    return Result.fail(
+      new OmpYamlInvalid({ message: `Invalid deployed omp ${name} YAML: ${error.message}` }),
+    );
+  }
+  const root = doc.contents;
+  if (root === null || root === undefined || (isScalar(root) && root.value === null)) {
+    return Result.succeed(undefined);
+  }
+  if (!isMap(root)) {
+    return Result.fail(
+      new OmpYamlInvalid({ message: `Deployed omp ${name} YAML root must be a mapping` }),
+    );
+  }
+  return Result.succeed(root);
+}
+
+function parseMapping(text: string, label: string) {
+  const doc = parseDocument(text);
+  const error = doc.errors[0];
+  if (error !== undefined) {
+    return Result.fail(new OmpYamlInvalid({ message: `Invalid ${label} YAML: ${error.message}` }));
+  }
+  const root = doc.contents;
+  if (!isMap(root)) {
+    return Result.fail(new OmpYamlInvalid({ message: `${label} YAML root must be a mapping` }));
+  }
+  return Result.succeed({ doc, root });
+}
+
+function mergeMappingDocument(
   sotText: string,
-  deployedText: string,
+  deployed: YAMLMap | undefined,
   name: string,
   drop: DropDeployedKey,
   mergeSequence: MergeSequence,
-): Result.Result<string, OmpYamlInvalid> {
-  const invalid = (message: string) => Result.fail(new OmpYamlInvalid({ message }));
-  const deployedDoc = parseDocument(deployedText);
-  const deployedError = deployedDoc.errors[0];
-  if (deployedError !== undefined) {
-    return invalid(`Invalid deployed omp ${name} YAML: ${deployedError.message}`);
-  }
-
-  const deployedContents = deployedDoc.contents;
-  if (
-    deployedContents === null ||
-    deployedContents === undefined ||
-    (isScalar(deployedContents) && deployedContents.value === null)
-  ) {
-    return Result.succeed(sotText);
-  }
-  if (!isMap(deployedContents)) {
-    return invalid(`Deployed omp ${name} YAML root must be a mapping`);
-  }
-
-  const sotDoc = parseDocument(sotText);
-  const sotError = sotDoc.errors[0];
-  if (sotError !== undefined) {
-    return invalid(`Invalid SoT omp ${name} YAML: ${sotError.message}`);
-  }
-  if (!isMap(sotDoc.contents)) {
-    return invalid(`SoT omp ${name} YAML root must be a mapping`);
-  }
-
-  mergeMappings(sotDoc.contents, deployedContents, [], drop, mergeSequence);
-  return yamlText(sotDoc);
+  checkAliases = false,
+) {
+  return Result.map(parseMapping(sotText, `SoT omp ${name}`), ({ doc, root }) => {
+    const aliases =
+      checkAliases && deployed !== undefined ? aliasTargets(root, deployed) : undefined;
+    if (deployed !== undefined) mergeMappings(root, deployed, [], drop, mergeSequence);
+    return { doc, root, aliases };
+  });
 }
 
-export function mergeOmpConfig(
-  sotText: string,
-  deployedText: string,
-): Result.Result<string, OmpYamlInvalid> {
-  return mergeYamlDocuments(
-    sotText,
-    deployedText,
-    "config.yml",
-    dropFallbackWildcard,
-    mergeBashPatterns,
-  );
+function configDocument(sotText: string, deployedText: string | undefined) {
+  return Result.gen(function* () {
+    const deployed = yield* parseDeployedMapping(deployedText, "config.yml");
+    const { doc, root, aliases } = yield* mergeMappingDocument(
+      sotText,
+      deployed,
+      "config.yml",
+      dropFallbackWildcard,
+      mergeBashPatterns,
+      sotText.includes("&") || deployedText?.includes("&"),
+    );
+    const rendered = yield* yamlText(doc, aliases);
+    return {
+      doc,
+      root,
+      hadMapping: deployed !== undefined,
+      merged: deployed === undefined ? sotText : rendered,
+    };
+  });
 }
 
-export function mergeOmpModels(
-  sotText: string,
-  deployedText: string,
-): Result.Result<string, OmpYamlInvalid> {
-  return mergeYamlDocuments(sotText, deployedText, "models.yml", keepEveryKey, keepSotSequence);
+export function mergeOmpConfig(sotText: string, deployedText: string) {
+  return Result.map(configDocument(sotText, deployedText), ({ merged }) => merged);
+}
+
+export function prepareConfig(sotText: string, deployedText: string | undefined) {
+  return Result.gen(function* () {
+    const config = yield* configDocument(sotText, deployedText);
+    const { merged, hadMapping } = config;
+    const mergeChanged = merged !== deployedText;
+    const { doc, root } =
+      hadMapping && mergeChanged ? yield* parseMapping(merged, "merged omp config.yml") : config;
+    const aliases = merged.includes("&") ? aliasTargets(root) : undefined;
+    const pruned = pruneOmpConfig(root);
+    const text = pruned.length === 0 ? merged : yield* yamlText(doc, aliases);
+    return { text, mergeChanged, pruned, hadMapping };
+  });
+}
+
+export function mergeOmpModels(sotText: string, deployedText: string) {
+  return Result.gen(function* () {
+    const deployed = yield* parseDeployedMapping(deployedText, "models.yml");
+    if (deployed === undefined) return sotText;
+    const { doc } = yield* mergeMappingDocument(
+      sotText,
+      deployed,
+      "models.yml",
+      keepEveryKey,
+      keepSotSequence,
+    );
+    return yield* yamlText(doc);
+  });
 }

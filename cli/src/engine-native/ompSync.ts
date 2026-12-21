@@ -5,12 +5,17 @@ import { EngineContext, type Ctx } from "./engineCtx";
 import { p } from "./exec";
 import { recordFailure } from "./failures";
 import { ompPaths, type OmpPaths } from "./ompPaths";
-import { mergeOmpConfig, mergeOmpModels } from "./ompYaml";
-import { ensureDirectory, syncMergedYaml, syncWholeFile } from "./ompFileDeploy";
+import { mergeOmpModels } from "./ompYaml";
+import {
+  deployYaml,
+  ensureDirectory,
+  prepareOmpConfig,
+  syncMergedYaml,
+  syncWholeFile,
+} from "./ompFileDeploy";
 import { recordOmpFullSync } from "./ompFullSync";
 import { syncKitPlugin } from "./ompKitPlugin";
 import { syncPlugins } from "./ompPlugins";
-import { syncOmpRemovals } from "./ompRemovals";
 
 export interface OmpState {
   readonly pluginsInstalled: number | undefined;
@@ -27,9 +32,9 @@ export const ompWriteFolders = Effect.fn("ompWriteFolders")(function* () {
 
 export const ompSync = Effect.fn("ompSync")(function* (paths: OmpPaths) {
   const ctx = yield* EngineContext;
-  yield* bunBootstrap(ctx, ctx.services);
-
   const agentDir = paths.agentDir;
+  const config = yield* prepareOmpConfig(p(agentDir, "config.yml"));
+  yield* bunBootstrap(ctx, ctx.services);
   if (!ctx.dryRun) yield* ensureDirectory(agentDir);
 
   yield* syncWholeFile(
@@ -46,15 +51,7 @@ export const ompSync = Effect.fn("ompSync")(function* (paths: OmpPaths) {
     "omp mcp.json already in sync",
     "omp mcp.json synced",
   );
-  const configFile = p(agentDir, "config.yml");
-  const configBackedUp = yield* syncMergedYaml(
-    ctx,
-    "SoT/.omp/config.yml",
-    configFile,
-    mergeOmpConfig,
-  );
-
-  yield* syncOmpRemovals(ctx, configFile, configBackedUp);
+  yield* deployYaml(ctx, config);
   yield* syncMergedYaml(ctx, "SoT/.omp/models.yml", p(agentDir, "models.yml"), mergeOmpModels);
 
   yield* syncKitPlugin(ctx);
