@@ -69,7 +69,7 @@ const writerBeforePublication = (target: string, bytes: string) =>
     ),
   ).pipe(Layer.provide(BunServices.layer));
 
-type WriteFault = "half write" | "failed rename" | "failed link";
+type WriteFault = "half write" | "failed rename" | "failed link" | "failed stat";
 
 const injectedFault = (method: string, path: string) =>
   systemError({
@@ -85,6 +85,8 @@ const filesFailingWith = (fault: WriteFault) =>
     Effect.map(FileSystem.FileSystem, (real) =>
       FileSystem.layerNoop({
         ...real,
+        stat: (path) =>
+          fault === "failed stat" ? Effect.fail(injectedFault("stat", path)) : real.stat(path),
         writeFile: (path, data, options) =>
           fault === "half write"
             ? real
@@ -284,6 +286,48 @@ describe("omp deploy under a failed write", () => {
     expect(run.nextStepTriggers.ompRestart).toBe(true);
   });
 
+  it("propagates a cleanup defect after publishing the complete config", async () => {
+    const root = makeRoot();
+    const target = join(root, "config.yml");
+    const defect = new Error("cleanup defect");
+    const files = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({ ...real, remove: () => Effect.die(defect) }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    await expect(Effect.runPromise(syncConfig(target).pipe(Effect.provide(files)))).rejects.toThrow(
+      defect,
+    );
+    expect(readFileSync(target, "utf8")).toBe("# omp\n");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the models link when only readLink can resolve the destination",
+    async () => {
+      const root = makeRoot();
+      const target = join(root, "models.yml");
+      const file = join(root, "other.yml");
+      symlinkSync("other.yml", target);
+      const files = Layer.unwrap(
+        Effect.map(FileSystem.FileSystem, (real) =>
+          FileSystem.layerNoop({
+            ...real,
+            realPath: (path) => Effect.fail(injectedFault("realPath", path)),
+          }),
+        ),
+      ).pipe(Layer.provide(BunServices.layer));
+
+      const install = syncMergedYaml(ctx, "SoT/.omp/models.yml", target, (text) =>
+        Result.succeed(text),
+      );
+      await Effect.runPromise(install.pipe(Effect.provide(files)));
+
+      expect(lstatSync(target).isSymbolicLink()).toBe(true);
+      expect(readFileSync(file, "utf8")).toBe("# omp\n");
+    },
+  );
+
   it.each([
     ["after the read", writerAfterFirstProbe],
     ["during the temporary write", writerBeforePublication],
@@ -298,7 +342,12 @@ describe("omp deploy under a failed write", () => {
 
       expect(result).toMatchObject({
         _tag: "Failure",
-        failure: { _tag: "OmpTargetRefused", message: expect.stringContaining(target) },
+        failure: {
+          _tag: "OmpTargetRefused",
+          message: expect.stringContaining(
+            `${target} changed during sync. Check the file, then run docks-kit sync again`,
+          ),
+        },
       });
       expect(readFileSync(target, "utf8")).toBe("user: 2\n");
       expect(existsSync(`${target}.bak`)).toBe(false);
@@ -307,6 +356,7 @@ describe("omp deploy under a failed write", () => {
   );
 
   it.each([
+    ["config.yml", "failed stat"],
     ["config.yml", "half write"],
     ["config.yml", "failed link"],
     ["models.yml", "half write"],

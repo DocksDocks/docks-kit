@@ -94,6 +94,17 @@ export const syncWholeFile = Effect.fn("syncWholeFile")(function* (
   ctx.nextStepTriggers.ompRestart = true;
 });
 
+const configExists = Effect.fnUntraced(function* (target: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.stat(target).pipe(
+    Effect.as(true),
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.succeed(false),
+    ),
+  );
+});
+
 export const syncMergedYaml = Effect.fn("syncMergedYaml")(function* (
   ctx: Ctx,
   sourcePath: OmpTextPayloadPath,
@@ -105,13 +116,14 @@ export const syncMergedYaml = Effect.fn("syncMergedYaml")(function* (
   const sotText = payloadText(sourcePath);
   const name = basename(sourcePath);
 
-  if (!(yield* pathExists(target))) {
+  const config = sourcePath === "SoT/.omp/config.yml";
+  const exists = yield* config ? configExists(target) : pathExists(target);
+  if (!exists) {
     if (ctx.dryRun) {
       yield* echo(`[dry-run] cp ${source} -> ${target}`);
       return false;
     }
-    const createOnly = sourcePath === "SoT/.omp/config.yml";
-    yield* replaceFile(target, sotText, { mode: 0o600, createOnly }).pipe(
+    yield* replaceFile(target, sotText, { mode: 0o600, createOnly: config }).pipe(
       Effect.catchIf(
         (error) => error.reason._tag === "AlreadyExists" && error.reason.method === "link",
         () =>

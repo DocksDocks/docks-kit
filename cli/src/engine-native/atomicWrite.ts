@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { basename, dirname, format, isAbsolute } from "node:path";
+import { basename, dirname, format, isAbsolute, resolve } from "node:path";
 import { Cause, Effect, Exit, FileSystem, Option, Schema } from "effect";
 import { PlatformError } from "effect/PlatformError";
 
@@ -18,6 +18,20 @@ export interface ReplaceFileOptions {
   readonly createOnly?: boolean;
 }
 
+const writeTarget = Effect.fnUntraced(function* (target: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const isLink = yield* fs.lstat(target).pipe(
+    Effect.map((info) => info.type === "SymbolicLink"),
+    Effect.orElseSucceed(() => false),
+  );
+  if (!isLink) return target;
+  return yield* fs
+    .realPath(target)
+    .pipe(
+      Effect.catch(() => Effect.map(fs.readLink(target), (link) => resolve(dirname(target), link))),
+    );
+});
+
 const missingAsNull = <A>(lookup: Effect.Effect<A, PlatformError>) =>
   Effect.catchIf(
     lookup,
@@ -25,7 +39,7 @@ const missingAsNull = <A>(lookup: Effect.Effect<A, PlatformError>) =>
     () => Effect.succeed(null),
   );
 
-const writeTarget = Effect.fnUntraced(function* (target: string) {
+const firstInstallTarget = Effect.fnUntraced(function* (target: string) {
   const fs = yield* FileSystem.FileSystem;
   let file = target;
   for (;;) {
@@ -166,7 +180,7 @@ const replaceWith = <E>(
   mutationRegion(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const file = yield* writeTarget(target);
+      const file = yield* options.createOnly ? firstInstallTarget(target) : writeTarget(target);
       const replaced = options.createOnly ? undefined : yield* replacedFile(file);
       const mode = options.mode ?? replaced?.permissionBits;
       const temporary = temporaryPath(file);
