@@ -669,6 +669,9 @@ const tmp = realpathSync(tmpdir());
 if (tmp.includes(":")) {
   throw new Error('Set TMPDIR to a folder without the PATH delimiter ":"');
 }
+if (tmp.endsWith("/.bun") || tmp.includes("/.bun/")) {
+  throw new Error("Set TMPDIR outside .bun so the updater recognizes the npm fixtures");
+}
 if (tmp === REPO || tmp.startsWith(`${REPO}/`)) {
   throw new Error("Set TMPDIR to a folder outside the checkout");
 }
