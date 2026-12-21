@@ -9,6 +9,7 @@ import {
   HostProcess,
   p,
   which,
+  windowsSearchDirectory,
   type CaptureOutcome,
   type ProcessStopFailed,
 } from "./exec";
@@ -124,10 +125,13 @@ const findBun = (exec: ProbeExecutor, host: HostOs): Effect.Effect<FoundBun | un
     if (onPath !== "" && isAbsolute(onPath)) {
       return { command: "bun", path: onPath };
     }
-    const home = yield* Effect.sync(() => engineHome());
+    const userHome = yield* Effect.sync(() => engineHome());
+    const home = host.id === "windows" ? windowsSearchDirectory(userHome) : userHome;
     const root = bunRoot(home, process.env);
     for (const entry of host.bunSearch) {
-      const found = yield* whichOf(exec, p(entry.base === "bunRoot" ? root : home, ...entry.rest));
+      const directory = entry.base === "bunRoot" ? root : home;
+      if (!isAbsolute(directory)) continue;
+      const found = yield* whichOf(exec, p(directory, ...entry.rest));
       if (found !== "" && isAbsolute(found)) return { command: found, path: found };
     }
     return undefined;

@@ -5,6 +5,8 @@
 ### Changed
 
 - New projects and explicit upgrades now check the versions of the JavaScript tools they use (#653).
+- `docks-kit --version` and `docks-kit -v` start faster. Other commands now load plan operations only
+  when they need them (#664).
 - Full CI now runs Linux tests in five parallel groups. Maintainers can warm the Bun and package caches
   from `main` with the manual `warm-ci.yml` workflow. Pull requests only read those caches (#632).
 - The minimum and tested Bun version is now 1.5.0. Both checkout launchers reject older versions, even when
@@ -12,6 +14,13 @@
 
 ### Fixed
 
+- The compiled CLI now handles a leading `--` like a Bun script. When `docks-kit update` needs to
+  install dependencies or run sync, it now starts Bun instead of calling itself. For compiled builds,
+  put the absolute directory of a separate Bun executable first on `PATH`. If the package moves,
+  sync now uses its new directory. On Windows, an update keeps the selected Bun drive even if the
+  checkout is on another drive. If Windows refuses to start a command after a pull, the updater
+  tells you how to finish the dependency install. If a package update succeeds but the location
+  check fails, the updater reports both results (#664).
 - `docks-kit sync --dry-run` and `docks-kit sync` now reject changes that break a reference in
   `config.yml` or redirect it to another value. They keep the files and the previous backup (#635).
 - On first install, `docks-kit sync` now keeps a `config.yml` that another process creates. The file system must

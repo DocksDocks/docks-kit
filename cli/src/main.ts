@@ -1,44 +1,14 @@
 #!/usr/bin/env bun
-import { Command, CliOutput } from "effect/cli";
-import { BunServices } from "@effect/platform-bun";
-import { Effect, Layer } from "effect";
-import { EngineServicesLive } from "./services";
 import { KIT_VERSION } from "./kitVersion";
-import { prepareArgv } from "./argv";
-import { COMMANDS } from "./commands/registry";
-import { rootCommand, TIER_USAGE } from "./commands/root";
-import { OmpYamlReader } from "./engine-native/ompFastMode";
-import { runPublicMain } from "./publicRun";
 
-const root = rootCommand.pipe(Command.withSubcommands(COMMANDS));
+const { argv } = process;
+const skipStandaloneSeparator = Bun.isStandaloneExecutable && argv[2] === "--";
+const argsStart = skipStandaloneSeparator ? 3 : 2;
+const first = argv[argsStart];
 
-const ROOT_USAGE = "docks-kit <subcommand> [flags]";
-
-const defaultFormatter = CliOutput.defaultFormatter();
-
-const kitFormatter: CliOutput.Formatter = {
-  ...defaultFormatter,
-  formatVersion: (_name, version) => version,
-  formatHelpDoc: (doc) =>
-    defaultFormatter.formatHelpDoc(
-      doc.usage === ROOT_USAGE ? { ...doc, usage: `${TIER_USAGE}\n  ${ROOT_USAGE}` } : doc,
-    ),
-};
-
-const prepared = prepareArgv(process.argv.slice(2));
-if (prepared.kind === "reject") {
-  process.stderr.write(`${prepared.message}\n`);
-  process.exit(prepared.exitCode);
+if (argv.length === argsStart + 1 && (first === "--version" || first === "-v")) {
+  process.stdout.write(`${KIT_VERSION}\n`);
+} else {
+  const { runCli } = await import("./cliMain");
+  runCli(argv.slice(argsStart));
 }
-
-Command.runWith(root, { version: KIT_VERSION })(prepared.args).pipe(
-  Effect.provide(
-    Layer.mergeAll(
-      BunServices.layer,
-      EngineServicesLive,
-      OmpYamlReader.layer,
-      CliOutput.layer(kitFormatter),
-    ),
-  ),
-  runPublicMain,
-);
