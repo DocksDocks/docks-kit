@@ -4,6 +4,8 @@
 
 ### Changed
 
+- The Effect skill now shows when to use `bun check` and why the Effect checker must still run.
+  Only the Effect checker reports a discarded Effect (#648).
 - New projects and explicit upgrades now check the versions of the JavaScript tools they use (#653).
 - `docks-kit --version` and `docks-kit -v` start faster. Other commands now load plan operations only
   when they need them (#664).
