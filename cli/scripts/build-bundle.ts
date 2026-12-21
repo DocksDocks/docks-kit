@@ -4,8 +4,7 @@
 // and its external source map in cli/dist. Identifiers stay unminified so a
 // stack trace keeps its names; the closing `//# debugId=` line ties a trace to
 // the map, which the release attaches instead of the package shipping it. The
-// map keeps the text of the cli/src sources only: the text of each dependency
-// source is left out, so the release asset holds no copy of a dependency.
+// map keeps first-party source text but omits dependency source text.
 
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -100,7 +99,7 @@ export const payloadFiles = () => {
 const lazyYaml: Bun.BunPlugin = {
   name: "lazy-yaml",
   setup(builder) {
-    const modulePath = join(import.meta.dirname, "bundledYaml.cjs");
+    const modulePath = join(dirname(CLI_ENTRY), "bundledYaml.cjs");
     builder.onResolve({ filter: /^yaml$/ }, ({ kind }) =>
       kind === "import-statement" ? { path: modulePath } : undefined,
     );
