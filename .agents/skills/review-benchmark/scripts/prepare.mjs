@@ -1789,7 +1789,7 @@ export function sequentialPlan(options, repo) {
   say(`wrote ${file}: ${cases.length} cases x ${folders.join(', ')} x ${runs.length} looks, ${keys.length} keys`);
 }
 
-// Each sequential look prepares all arms and run numbers for the case in `<ws>/run-plan.json`.
+// Read all declared runs from `<ws>/run-plan.json`. Each look adds one run per arm folder.
 // `--arms` and `--configs` can repeat the declaration but cannot change it. Refuse a missing plan or case.
 function declaredEntries(ws, caseData, options, lists) {
   const file = path.join(ws, RUN_PLAN);
