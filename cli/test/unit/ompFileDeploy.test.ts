@@ -166,6 +166,52 @@ const ctx: Ctx = {
   nextStepTriggers: { ompRestart: false },
 };
 
+describe.skipIf(process.platform === "win32")("first config install through symbolic links", () => {
+  it.each(["relative", "absolute", "alias before .."])(
+    "installs at the missing file and keeps both links: %s",
+    async (kind) => {
+      const root = makeRoot();
+      const target = join(root, "config.yml");
+      const middle = join(root, "links", "middle");
+      const file = join(root, "store", "config.yml");
+      mkdirSync(join(root, "links"));
+      mkdirSync(join(root, "store", "child"), { recursive: true });
+      symlinkSync("links/middle", target);
+      if (kind === "alias before ..") {
+        symlinkSync("../store/child", join(root, "links", "alias"));
+        symlinkSync("alias/../config.yml", middle);
+      } else {
+        symlinkSync(kind === "absolute" ? file : "../store/config.yml", middle);
+      }
+
+      await Effect.runPromise(syncConfig(target).pipe(Effect.provide(BunServices.layer)));
+
+      expect(lstatSync(target).isSymbolicLink()).toBe(true);
+      expect(lstatSync(middle).isSymbolicLink()).toBe(true);
+      expect(readFileSync(file, "utf8")).toBe("# omp\n");
+      expect(readFileSync(target, "utf8")).toBe("# omp\n");
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    },
+  );
+
+  it("reports a link loop without replacing either link", async () => {
+    const root = makeRoot();
+    const target = join(root, "config.yml");
+    const middle = join(root, "middle");
+    symlinkSync("middle", target);
+    symlinkSync("config.yml", middle);
+
+    const error = await Effect.runPromise(
+      Effect.flip(syncConfig(target).pipe(Effect.provide(BunServices.layer))),
+    );
+
+    expect(error._tag).toBe("PlatformError");
+    expect(lstatSync(target).isSymbolicLink()).toBe(true);
+    expect(lstatSync(middle).isSymbolicLink()).toBe(true);
+    expect(readdirSync(root).sort()).toEqual(["config.yml", "middle"]);
+  });
+});
+
 describe("omp deploy under a failed write", () => {
   it.each<WriteFault>(["half write", "failed rename"])(
     "keeps the old whole file and leaves no partial file after a %s",

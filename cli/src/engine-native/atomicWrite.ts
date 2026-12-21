@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, format, isAbsolute } from "node:path";
 import { Cause, Effect, Exit, FileSystem, Option, Schema } from "effect";
 import { PlatformError } from "effect/PlatformError";
 
@@ -18,18 +18,25 @@ export interface ReplaceFileOptions {
   readonly createOnly?: boolean;
 }
 
+const missingAsNull = <A>(lookup: Effect.Effect<A, PlatformError>) =>
+  Effect.catchIf(
+    lookup,
+    (error) => error.reason._tag === "NotFound",
+    () => Effect.succeed(null),
+  );
+
 const writeTarget = Effect.fnUntraced(function* (target: string) {
   const fs = yield* FileSystem.FileSystem;
-  const isLink = yield* fs.lstat(target).pipe(
-    Effect.map((info) => info.type === "SymbolicLink"),
-    Effect.orElseSucceed(() => false),
-  );
-  if (!isLink) return target;
-  return yield* fs
-    .realPath(target)
-    .pipe(
-      Effect.catch(() => Effect.map(fs.readLink(target), (link) => resolve(dirname(target), link))),
-    );
+  let file = target;
+  for (;;) {
+    const info = yield* missingAsNull(fs.lstat(file));
+    if (info?.type !== "SymbolicLink") return file;
+    const resolved = yield* missingAsNull(fs.realPath(file));
+    if (resolved !== null) return resolved;
+
+    const link = yield* fs.readLink(file);
+    file = isAbsolute(link) ? link : format({ dir: dirname(file), base: link });
+  }
 });
 
 interface ReplacedFile {
@@ -88,7 +95,10 @@ function temporaryPath(file: string): string {
   const unique = randomBytes(8).toString("hex");
   const long = `${file}.${process.pid}.${unique}.tmp`;
   if (Buffer.byteLength(basename(long)) <= MAX_NAME_BYTES) return long;
-  return join(dirname(file), `.${nameTag(basename(file))}.${process.pid}.${unique}.tmp`);
+  return format({
+    dir: dirname(file),
+    base: `.${nameTag(basename(file))}.${process.pid}.${unique}.tmp`,
+  });
 }
 
 type TemporaryTarget =
@@ -122,7 +132,7 @@ const removeStaleTemporaries = Effect.fnUntraced(function* (
   for (const entry of entries) {
     const parsed = parseTemporaryName(entry);
     if (parsed === undefined || parsed.pid === process.pid || !owns(parsed.target)) continue;
-    const path = join(dir, entry);
+    const path = format({ dir, base: entry });
     const regular = yield* fs.lstat(path).pipe(
       Effect.map((info) => info.type === "File"),
       Effect.orElseSucceed(() => false),
