@@ -80,7 +80,6 @@ jobs:
         run: bun run smoke:package
 
   # A matrix result can hide a cancelled shard. Full CI needs each job's result.
-  # Vitest shards by file, so one runner still gets the entire qualification suite.
   portable-linux-unit-1:
     needs: request
     name: portable (ubuntu-24.04) unit 1/5
