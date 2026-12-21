@@ -1,8 +1,8 @@
-import { payloadFiles, type PayloadFiles, type PayloadPath } from "./payloadSource";
+import { payloadFiles, type PayloadPath, type PayloadReader } from "./payloadSource";
 
-let loadedFiles: PayloadFiles | undefined;
+let loadedFiles: PayloadReader | undefined;
 
-function files(): PayloadFiles {
+function files(): PayloadReader {
   loadedFiles ??= payloadFiles();
   return loadedFiles;
 }

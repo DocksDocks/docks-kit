@@ -13,7 +13,7 @@ import {
   noticeProblems,
   strayOutputs,
 } from "../../scripts/build-bundle";
-import { readPayloadFiles } from "../../src/payloadSource";
+import { PLUGIN_PAYLOAD_DIR, readPayloadFiles } from "../../src/payloadSource";
 import { BUN_RUNTIME, buildCliEntry, processCliEntryPath, removeCliEntry } from "../lib/cliEntry";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
@@ -57,7 +57,33 @@ describe("embedded payload proof", () => {
       try {
         buildCliEntry(bundle, source);
         const moduleUrl = JSON.stringify(pathToFileURL(bundle).href);
-        const script = `import { payloadFiles } from ${moduleUrl}; process.stdout.write(JSON.stringify([...payloadFiles()]));`;
+        const pluginPrefix = JSON.stringify(`${PLUGIN_PAYLOAD_DIR}/`);
+        const script = `
+          import assert from "node:assert/strict";
+          const decompress = Bun.zstdDecompressSync;
+          let decoded = 0;
+          Bun.zstdDecompressSync = (...args) => {
+            const bytes = decompress(...args);
+            decoded += bytes.byteLength;
+            return bytes;
+          };
+          const { payloadFiles } = await import(${moduleUrl});
+          const files = payloadFiles();
+          const paths = [...files.keys()];
+          assert.equal(decoded, 0, "listing paths");
+          let required = 0;
+          for (const plugin of [false, true]) {
+            for (const path of paths) {
+              if (path.startsWith(${pluginPrefix}) === plugin) {
+                required += Buffer.byteLength(files.get(path));
+              }
+            }
+            assert.equal(decoded, required, plugin ? "all files" : "fixed files");
+          }
+          const entries = paths.map(path => [path, files.get(path)]);
+          assert.equal(decoded, required, "repeated reads");
+          process.stdout.write(JSON.stringify(entries));
+        `;
         const output = execFileSync(BUN_RUNTIME, ["--no-env-file", "--no-install", "-e", script], {
           maxBuffer: expected.length + 1,
           timeout: SPAWN_TIMEOUT_MS,
