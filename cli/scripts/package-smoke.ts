@@ -23,7 +23,7 @@ import {
   bundleDebugId,
   bundleLastLine,
 } from "./build-bundle";
-import { nativeSmoke } from "./native-smoke";
+import { nativeSmoke, nativeTestEnv } from "./native-smoke";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..");
 const PACKAGE_FILES: ReadonlyArray<string> = [
@@ -66,13 +66,7 @@ const KEEP_WORK_DIR = Object.hasOwn(
   (process.env.DOCKS_KIT_KEEP_SMOKE_DIR ?? "").toLowerCase(),
 );
 
-// An ambient BUN_OPTIONS or NODE_OPTIONS diverts the
-// installed CLI, so a local override would look like a broken package.
-const CHILD_ENV: NodeJS.ProcessEnv = { ...process.env };
-delete CHILD_ENV.BUN_OPTIONS;
-delete CHILD_ENV.NODE_OPTIONS;
-delete CHILD_ENV.DOCKS_KIT_HOME;
-delete CHILD_ENV.DOCKS_KIT_NATIVE;
+const CHILD_ENV = nativeTestEnv();
 const JS_ENV = { ...CHILD_ENV, DOCKS_KIT_NATIVE: "0" };
 
 function fail(message: string): never {

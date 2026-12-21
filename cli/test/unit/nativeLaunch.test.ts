@@ -17,6 +17,7 @@ import { promisify } from "node:util";
 import { expect, it } from "vitest";
 import manifest from "../../../package.json" with { type: "json" };
 import { BUNDLE_PATH } from "../../scripts/build-bundle";
+import { nativeTestEnv } from "../../scripts/native-smoke";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { tempDir } from "../lib/extensions/harness";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
@@ -25,6 +26,7 @@ function command(revision: string): string {
   return `import { appendFileSync } from "node:fs";
 const native = Bun.isStandaloneExecutable;
 const args = process.argv.slice(native ? 3 : 2);
+if (args[0] === "home") args.push(process.env.DOCKS_KIT_HOME);
 console.log(JSON.stringify(["${revision}", native, ...args]));
 if (args[0] === "mutate") {
   appendFileSync("events", "write\\n");
@@ -46,10 +48,7 @@ it(
     if (entry !== bundle) copyFileSync(join(import.meta.dirname, "../../..", bin), entry);
     writeFileSync(bundle, command("one"));
     writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { compile: "exit 1" } }));
-    const env: NodeJS.ProcessEnv = { ...process.env, HOME: root, USERPROFILE: root };
-    delete env.BUN_OPTIONS;
-    delete env.NODE_OPTIONS;
-    delete env.DOCKS_KIT_NATIVE;
+    const env = { ...nativeTestEnv(), HOME: root, USERPROFILE: root };
     const options = { cwd: root, env, timeout: SPAWN_TIMEOUT_MS };
     const programs = () =>
       readdirSync(kit, { recursive: true, encoding: "utf8" }).filter((p) => p.endsWith(".aot"));
@@ -75,6 +74,10 @@ it(
       [output("one", true, "left"), ""],
       [output("one", true, "right"), ""],
     ]);
+    expect(launch(["home"]).stdout).toBe(output("one", true, "home", kit));
+    expect(launch(["home"], { DOCKS_KIT_HOME: root }).stdout).toBe(
+      output("one", true, "home", root),
+    );
     const first = programs();
     expect(first).toHaveLength(1);
     const path = join(kit, first[0]);

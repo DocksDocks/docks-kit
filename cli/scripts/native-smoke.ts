@@ -4,12 +4,18 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { version } from "../../package.json" with { type: "json" };
 
-export function nativeSmoke(binary: string, cwd: string, kit: string): void {
+export function nativeTestEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   delete env.BUN_OPTIONS;
   delete env.NODE_OPTIONS;
+  delete env.BUN_INSPECT;
   delete env.DOCKS_KIT_HOME;
   delete env.DOCKS_KIT_NATIVE;
+  return env;
+}
+
+export function nativeSmoke(binary: string, cwd: string, kit: string): void {
+  const env = nativeTestEnv();
   const run = (args: readonly string[], mode?: string) => {
     const result = spawnSync(binary, args, {
       cwd,
