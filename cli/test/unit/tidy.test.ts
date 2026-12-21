@@ -1237,6 +1237,7 @@ describe("applyTidy", () => {
     expect(srvOrphan.exitCode).toBeNull();
     expect(srvOrphan.signalCode).toBeNull();
     expect(busyChild.exitCode).toBeNull();
+    expect(busyChild.signalCode).toBeNull();
 
     expect(existsSync(join(sandbox.scratchRoot, "old-ab12"))).toBe(false);
     expect(existsSync(join(sandbox.scratchRoot, "fresh-cd34"))).toBe(true);
