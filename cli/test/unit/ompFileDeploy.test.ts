@@ -56,7 +56,20 @@ const writerAfterFirstProbe = (target: string, bytes: string) => {
   ).pipe(Layer.provide(BunServices.layer));
 };
 
-type WriteFault = "half write" | "failed rename";
+const writerBeforePublication = (target: string, bytes: string) =>
+  Layer.unwrap(
+    Effect.map(FileSystem.FileSystem, (real) =>
+      FileSystem.layerNoop({
+        ...real,
+        writeFile: (path, data, options) =>
+          real
+            .writeFile(path, data, options)
+            .pipe(Effect.andThen(Effect.sync(() => writeFileSync(target, bytes, { flag: "wx" })))),
+      }),
+    ),
+  ).pipe(Layer.provide(BunServices.layer));
+
+type WriteFault = "half write" | "failed rename" | "failed link";
 
 const injectedFault = (method: string, path: string) =>
   systemError({
@@ -84,6 +97,8 @@ const filesFailingWith = (fault: WriteFault) =>
                 .writeFileString(path, data.slice(0, data.length >> 1), options)
                 .pipe(Effect.andThen(Effect.fail(injectedFault("writeFileString", path))))
             : real.writeFileString(path, data, options),
+        link: (from, to) =>
+          fault === "failed link" ? Effect.fail(injectedFault("link", from)) : real.link(from, to),
         rename: (from, to) =>
           fault === "failed rename"
             ? Effect.fail(injectedFault("rename", from))
@@ -129,6 +144,9 @@ const filesOwnedByAnotherUser = (owned: string, chowns: Array<string>, chownDeni
     ),
   ).pipe(Layer.provide(BunServices.layer));
 
+const syncConfig = (target: string, run = ctx) =>
+  syncMergedYaml(run, "SoT/.omp/config.yml", target, (text) => Result.succeed(text));
+
 const syncAgents = (target: string) =>
   syncWholeFile(ctx, "SoT/.omp/AGENTS.md", target, "already", "synced");
 
@@ -138,11 +156,15 @@ function makeRoot(): string {
   return root;
 }
 
-const ctx = {
+const ctx: Ctx = {
+  home: tmpdir(),
+  repoDir: tmpdir(),
+  verbose: false,
+  failures: [],
   dryRun: false,
   services: makeEngineServices({ sinks: { stderr: () => {}, stdout: () => {} } }),
   nextStepTriggers: { ompRestart: false },
-} as unknown as Ctx;
+};
 
 describe("omp deploy under a failed write", () => {
   it.each<WriteFault>(["half write", "failed rename"])(
@@ -164,22 +186,99 @@ describe("omp deploy under a failed write", () => {
     },
   );
 
-  it.each<WriteFault>(["half write", "failed rename"])(
-    "installs no partial merged file after a %s",
-    async (fault) => {
+  it.each([
+    ["transient", 1],
+    ["persistent", 2],
+  ] as const)("keeps the installed config after a %s cleanup error", async (_kind, failures) => {
+    const root = makeRoot();
+    const target = join(root, "config.yml");
+    const log: Array<string> = [];
+    const run: Ctx = {
+      ...ctx,
+      home: root,
+      repoDir: root,
+      services: makeEngineServices({ sinks: { stderr: (chunk) => log.push(chunk) } }),
+      nextStepTriggers: { ompRestart: false },
+      failures: [],
+    };
+    const published: Array<string> = [];
+    const files = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          remove: (path, options) =>
+            Effect.suspend(() => {
+              if (!path.startsWith(`${target}.`) || !path.endsWith(".tmp")) {
+                return real.remove(path, options);
+              }
+              published.push(readFileSync(target, "utf8"));
+              return published.length <= failures
+                ? Effect.fail(injectedFault("remove", path))
+                : real.remove(path, options);
+            }),
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    const result = await Effect.runPromise(
+      Effect.result(syncConfig(target, run).pipe(Effect.provide(files))),
+    );
+
+    expect(published).toEqual(["# omp\n", "# omp\n"]);
+    expect(readFileSync(target, "utf8")).toBe("# omp\n");
+    if (process.platform !== "win32") expect(statSync(target).mode & 0o777).toBe(0o600);
+    const names = readdirSync(root).sort();
+    expect(names).toEqual(
+      failures === 1
+        ? ["config.yml"]
+        : ["config.yml", expect.stringMatching(/^config\.yml\..+\.tmp$/)],
+    );
+    expect(result).toMatchObject({ _tag: "Success" });
+    expect(log.join("")).toContain("omp config.yml installed");
+    expect(run.nextStepTriggers.ompRestart).toBe(true);
+  });
+
+  it.each([
+    ["after the read", writerAfterFirstProbe],
+    ["during the temporary write", writerBeforePublication],
+  ] as const)(
+    "keeps a config created %s instead of replacing it with stale output",
+    async (_when, writer) => {
       const root = makeRoot();
       const target = join(root, "config.yml");
-
-      const exit = await Effect.runPromiseExit(
-        syncMergedYaml(ctx, "SoT/.omp/config.yml", target, (sotText) =>
-          Result.succeed(sotText),
-        ).pipe(Effect.provide(filesFailingWith(fault))),
+      const result = await Effect.runPromise(
+        Effect.result(syncConfig(target).pipe(Effect.provide(writer(target, "user: 2\n")))),
       );
 
-      expect(Exit.isFailure(exit)).toBe(true);
-      expect(readdirSync(root)).toEqual([]);
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "OmpTargetRefused", message: expect.stringContaining(target) },
+      });
+      expect(readFileSync(target, "utf8")).toBe("user: 2\n");
+      expect(existsSync(`${target}.bak`)).toBe(false);
+      expect(readdirSync(root)).toEqual(["config.yml"]);
     },
   );
+
+  it.each([
+    ["config.yml", "half write"],
+    ["config.yml", "failed link"],
+    ["models.yml", "half write"],
+    ["models.yml", "failed rename"],
+  ] as const)("installs no partial %s after a %s", async (file, fault) => {
+    const root = makeRoot();
+    const target = join(root, file);
+    const install =
+      file === "config.yml"
+        ? syncConfig(target)
+        : syncMergedYaml(ctx, "SoT/.omp/models.yml", target, (sotText) => Result.succeed(sotText));
+    const outcome = await Effect.runPromise(
+      Effect.result(install.pipe(Effect.provide(filesFailingWith(fault)))),
+    );
+
+    expect(outcome).toMatchObject({ _tag: "Failure", failure: { reason: { _tag: "Unknown" } } });
+    expect(readdirSync(root)).toEqual([]);
+  });
 });
 
 describe("omp whole-file sync", () => {

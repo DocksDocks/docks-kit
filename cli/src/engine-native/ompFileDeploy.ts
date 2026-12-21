@@ -110,7 +110,18 @@ export const syncMergedYaml = Effect.fn("syncMergedYaml")(function* (
       yield* echo(`[dry-run] cp ${source} -> ${target}`);
       return false;
     }
-    yield* replaceFile(target, sotText, { mode: 0o600 });
+    const createOnly = sourcePath === "SoT/.omp/config.yml";
+    yield* replaceFile(target, sotText, { mode: 0o600, createOnly }).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "AlreadyExists" && error.reason.method === "link",
+        () =>
+          Effect.fail(
+            new OmpTargetRefused({
+              message: `${target} changed during sync. Check the file, then run docks-kit sync again`,
+            }),
+          ),
+      ),
+    );
     yield* change(`omp ${name} installed`);
     ctx.nextStepTriggers.ompRestart = true;
     return false;
