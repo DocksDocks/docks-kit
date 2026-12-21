@@ -66,7 +66,7 @@ const runChild = (
           if (phase === "git") return bail(refused.message, 2);
           const fix =
             phase.kind === "install" || phase.kind === "sync"
-              ? BUN_RECOVERY
+              ? bunRecovery()
               : "fix the package manager command";
           return phaseFailure(phase, `${refused.message} To continue, ${fix}`, 2);
         }),
@@ -147,7 +147,12 @@ const activeTargetHasFullSync = () =>
     Effect.flatMap(hasOmpFullSync),
   );
 
-const BUN_RECOVERY = "put the absolute directory of a separate Bun executable first on PATH";
+const bunRecovery = (): string => {
+  const advice = "put the absolute directory of a separate Bun executable first on PATH";
+  return hostOs().id === "windows"
+    ? `${advice} (run the updater from a different directory)`
+    : advice;
+};
 const UNRESOLVED_ROOT =
   "global package update completed, but the updated package root could not be resolved";
 
@@ -205,7 +210,7 @@ const bunExecutable = Effect.fnUntraced(function* (
     }
   }
 
-  return yield* phaseFailure(phase, `${reason} - ${BUN_RECOVERY}`);
+  return yield* phaseFailure(phase, `${reason} - ${bunRecovery()}`);
 });
 
 const chainSync = Effect.fnUntraced(function* (bun: string, entry: string, phase: SyncPhase) {
@@ -222,7 +227,7 @@ const chainSync = Effect.fnUntraced(function* (bun: string, entry: string, phase
   if (res.error !== undefined) {
     return yield* phaseFailure(
       phase,
-      `could not start sync with Bun at ${bun}: ${res.error.message} - ${BUN_RECOVERY}`,
+      `could not start sync with Bun at ${bun}: ${res.error.message} - ${bunRecovery()}`,
     );
   }
   if (res.exitCode !== 0) return yield* Effect.sync(() => process.exit(res.exitCode ?? 1));
@@ -507,21 +512,26 @@ export const updatePackage = (home: string, skipSync: boolean) =>
     const add: PackagePhase = { kind: "add", retry };
     const executable = yield* managerExecutable(add);
     const res = yield* runChild(executable, updateArgs, { stdio: "inherit" }, add);
-    if (res.error !== undefined && manager === "bun" && snapshot !== "script") {
-      return yield* phaseFailure(
-        add,
-        `could not start bun add at ${executable}: ${res.error.message} - ${BUN_RECOVERY}`,
-      );
-    }
     if (res.error !== undefined || res.exitCode !== 0) {
-      return yield* bail(`global package update failed (${manager} ${updateArgs.join(" ")})`, 1);
+      const failure = `global package update failed (${manager} ${updateArgs.join(" ")})`;
+      if (res.error === undefined) return yield* bail(failure, 1);
+      const reason =
+        manager === "bun" && snapshot !== "script"
+          ? `could not start bun add at ${executable}: ${res.error.message} - ${bunRecovery()}`
+          : `${failure}: ${res.error.message} - check the ${manager} installation and PATH`;
+      return yield* phaseFailure(add, reason);
     }
 
     const root: PackagePhase = { kind: "root", retry };
     const updated = yield* resolveGlobalPackageHome(manager, (_command, args) =>
       Effect.flatMap(managerExecutable(root), (command) => capturePackageRoot(command, args, root)),
     );
-    if (!updated.ok) return yield* bail(`${UNRESOLVED_ROOT}: ${updated.diagnostic}`, 1);
+    if (!updated.ok) {
+      return yield* phaseFailure(
+        root,
+        `${updated.diagnostic} - check the ${manager} installation and PATH`,
+      );
+    }
     const afterVersion = readPackageVersion(updated.home);
     if (afterVersion === "") {
       return yield* bail(

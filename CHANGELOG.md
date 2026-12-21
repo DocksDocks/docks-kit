@@ -16,11 +16,12 @@
 
 - The compiled CLI now handles a leading `--` like a Bun script. When `docks-kit update` needs to
   install dependencies or run sync, it now starts Bun instead of calling itself. For compiled builds,
-  put the absolute directory of a separate Bun executable first on `PATH`. If the package moves,
-  sync now uses its new directory. On Windows, an update keeps the selected Bun drive even if the
-  checkout is on another drive. If Windows refuses to start a command after a pull, the updater
-  tells you how to finish the dependency install. If a package update succeeds but the location
-  check fails, the updater reports both results (#664).
+  put the absolute directory of a separate Bun executable first on `PATH`. On Windows, run the
+  updater from a different directory. The update keeps the selected Bun drive even if the checkout
+  is on another drive. If Windows refuses to start a command after a pull, the updater tells you
+  how to finish the dependency install. If the package moves, sync uses its new directory. If the
+  updater cannot start the package manager or find the updated package, it reports which step
+  failed and how to retry (#664).
 - `docks-kit sync --dry-run` and `docks-kit sync` now reject changes that break a reference in
   `config.yml` or redirect it to another value. They keep the files and the previous backup (#635).
 - On first install, `docks-kit sync` now keeps a `config.yml` that another process creates. The file system must

@@ -851,33 +851,48 @@ it.runIf(process.platform === "win32").each(["bun.cmd", "bun.exe"])(
   },
 );
 
-it("refuses a Windows Bun found in a relative PATH directory before installing", async () => {
-  const tools = scratchRoot("relative", "node_modules");
-  writeFileSync(join(tools, "bun.exe"), "");
-  vi.spyOn(os, "hostOs").mockReturnValue(hostOs("windows"));
-  vi.stubGlobal("Bun", { isStandaloneExecutable: true });
-  vi.stubEnv("PATH", tools);
-  vi.stubEnv("BUN_INSTALL", undefined);
-  const home = scratchRoot("checkout");
-  const calls: Array<RecordedSpawn> = [];
-  const errors = captureFailure();
-  await expect(
-    Effect.runPromise(
-      updateCheckout(home, true).pipe(
-        Effect.provide(recordingProcess(calls, movedCheckoutStdout(["bun.lock"]))),
+it.each(["relative", "current"] as const)(
+  "refuses a Windows Bun found only in the %s directory before installing",
+  async (location) => {
+    const tools =
+      location === "relative" ? scratchRoot("relative", "node_modules") : scratchRoot("current");
+    writeFileSync(join(tools, "bun.exe"), "");
+    vi.spyOn(os, "hostOs").mockReturnValue(hostOs("windows"));
+    if (location === "current") useCurrentDirectory(tools);
+    vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+    vi.stubEnv("PATH", tools);
+    vi.stubEnv("BUN_INSTALL", undefined);
+    const home = scratchRoot("checkout");
+    const calls: Array<RecordedSpawn> = [];
+    const errors = captureFailure();
+    await expect(
+      Effect.runPromise(
+        updateCheckout(home, true).pipe(
+          Effect.provide(recordingProcess(calls, movedCheckoutStdout(["bun.lock"]))),
+        ),
       ),
-    ),
-  ).rejects.toThrow("process.exit(1)");
-  expect(errors.join("\n")).toMatch(/absolute directory.*PATH/);
-  expectInstallOnlyRecovery(errors, home);
-  expect(calls.filter((call) => call.command !== "git")).toEqual([]);
-});
+    ).rejects.toThrow("process.exit(1)");
+    expect(errors.join("\n")).toMatch(/absolute directory.*PATH/);
+    expect(errors.join("\n")).toContain("run the updater from a different directory");
+    expectInstallOnlyRecovery(errors, home);
+    expect(calls.filter((call) => call.command !== "git")).toEqual([]);
+  },
+);
 
-it.each(["current folder", "extra suffix"] as const)(
+function useCurrentDirectory(directory: string): void {
+  const real = realpathSync.native;
+  vi.spyOn(realpathSync, "native").mockImplementation((path) =>
+    real(path === "." ? directory : path),
+  );
+}
+
+it.each(["current folder", "extra suffix", "fallback suffix"] as const)(
   "starts the selected Windows Bun for a frozen install despite a competing %s",
   async (conflict) => {
     const current = scratchRoot("current");
-    const tools = scratchRoot("tools");
+    const install = scratchRoot("tools");
+    const tools = join(install, "bin");
+    mkdirSync(tools);
     const runtime = join(tools, "bun.exe");
     writeFileSync(runtime, "");
     const windows = hostOs("windows");
@@ -885,14 +900,13 @@ it.each(["current folder", "extra suffix"] as const)(
     vi.stubGlobal("Bun", { isStandaloneExecutable: true });
     if (conflict === "current folder") {
       writeFileSync(join(current, "bun.exe"), "");
-      const real = realpathSync.native;
-      vi.spyOn(realpathSync, "native").mockImplementation((path) =>
-        real(path === "." ? current : path),
-      );
+      useCurrentDirectory(current);
     } else {
       writeFileSync(`${runtime}.cmd`, "");
     }
-    vi.stubEnv("PATH", `${current};${tools}`);
+    const fallback = conflict === "fallback suffix";
+    vi.stubEnv("PATH", fallback ? "" : `${current};${tools}`);
+    vi.stubEnv("BUN_INSTALL", fallback ? install : undefined);
     const stdout = movedCheckoutStdout(["bun.lock"]);
     const service = HostProcess.of({
       run: (command, args, options) =>
@@ -1271,6 +1285,43 @@ describe("update children through the process service", () => {
       expect(message).toMatch(/PATH.*then run/);
       expect(message.includes("docks-kit sync")).toBe(adviseSync);
       expect(logs.join("\n")).not.toContain("docks-kit sync");
+    },
+  );
+
+  it.each([
+    { stage: "add", manager: "bun", skipSync: false, root: false },
+    { stage: "pm", manager: "bun", skipSync: true, root: true },
+    { stage: "install", manager: "npm", skipSync: true, root: false },
+    { stage: "root", manager: "npm", skipSync: false, root: true },
+  ])(
+    "recovers a launch error from $manager $stage (skipSync=$skipSync)",
+    async ({ stage, manager, skipSync, root }) => {
+      vi.stubEnv("BUN_INSTALL", undefined);
+      vi.stubEnv("BUN_INSTALL_GLOBAL_DIR", undefined);
+      const home =
+        manager === "bun"
+          ? bunGlobalPackage("old.js", ["old.js"]).home
+          : scratchRoot("npm", "node_modules");
+      const calls: Array<RecordedSpawn> = [];
+      const errors = captureFailure();
+      const service = recordingProcess(calls, (_command, args) =>
+        args[0] === stage
+          ? { exitCode: null, stdout: "", stderr: "", error: new Error("launch denied") }
+          : "",
+      );
+      await expect(
+        Effect.runPromise(updatePackage(home, skipSync).pipe(Effect.provide(service))),
+      ).rejects.toThrow("process.exit(1)");
+      const message = errors.join("\n");
+      expect(message).toContain(`${manager} ${stage}`);
+      expect(message).toContain("launch denied");
+      expect(message).toContain(`check the ${manager} installation`);
+      expect(message).toContain(skipSync ? "'docks-kit update --no-sync'" : "'docks-kit update'");
+      expect(message.includes("global package update completed")).toBe(root);
+      expect(message).not.toContain("docks-kit sync");
+      expect(calls.map((call) => call.args[0])).toEqual(
+        root ? [manager === "bun" ? "add" : "install", stage] : [stage],
+      );
     },
   );
 
