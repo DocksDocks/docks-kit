@@ -127,6 +127,12 @@ it(
       writeFileSync(join(dir, "docks-kit.js"), "partial");
       return dir;
     };
+    const interruptedPeer = stage(finished.pid);
+    writeFileSync(join(interruptedPeer, "program.aot"), "partial");
+    writeFileSync(bundle, command("one"));
+    expect(launch(["cached"]).stdout).toBe(output("one", true, "cached"));
+    expect(existsSync(interruptedPeer)).toBe(false);
+
     const abandoned = stage(finished.pid);
     writeFileSync(join(abandoned, "program.aot"), "partial");
     writeFileSync(join(abandoned, "tsconfig.json"), "{}");

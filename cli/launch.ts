@@ -136,7 +136,6 @@ function reclaimInterruptedBuilds(): void {
 }
 
 function compile(source: Buffer, dir: string, key: string): string | undefined {
-  reclaimInterruptedBuilds();
   const stage = mkdtempSync(join(cli, `.compile-${process.pid}-`));
   try {
     const input = join(stage, BUNDLE_NAME);
@@ -191,6 +190,7 @@ function nativeProgram(): string | undefined {
   const source = readFileSync(bundle);
   const key = cacheKey(source);
   const dir = join(cli, `.native-${key}`);
+  reclaimInterruptedBuilds();
   return lstatSync(dir, { throwIfNoEntry: false })
     ? checkedProgram(dir, key)
     : compile(source, dir, key);
