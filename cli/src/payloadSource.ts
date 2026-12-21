@@ -12,13 +12,14 @@ const FIXED_PAYLOAD_PATHS = [
   "SoT/.omp/models.yml",
 ] as const;
 
-const PLUGIN_PAYLOAD_DIR = "SoT/.omp/plugin";
+export const PLUGIN_PAYLOAD_DIR = "SoT/.omp/plugin";
 
 export type PayloadPath =
   | (typeof FIXED_PAYLOAD_PATHS)[number]
   | `${typeof PLUGIN_PAYLOAD_DIR}/${string}`;
 
 export type PayloadFiles = ReadonlyMap<PayloadPath, string>;
+export type PayloadReader = Pick<PayloadFiles, "keys" | "get">;
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -119,6 +120,6 @@ export function readPayloadFiles(root: string): PayloadFiles {
   );
 }
 
-export function payloadFiles(): PayloadFiles {
+export function payloadFiles(): PayloadReader {
   return readPayloadFiles(resolve(import.meta.dirname, "..", ".."));
 }

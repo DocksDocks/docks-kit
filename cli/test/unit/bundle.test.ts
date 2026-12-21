@@ -57,7 +57,11 @@ describe("embedded payload proof", () => {
       try {
         buildCliEntry(bundle, source);
         const moduleUrl = JSON.stringify(pathToFileURL(bundle).href);
-        const script = `import { payloadFiles } from ${moduleUrl}; process.stdout.write(JSON.stringify([...payloadFiles()]));`;
+        const script = `
+          import { payloadFiles } from ${moduleUrl};
+          const files = payloadFiles();
+          process.stdout.write(JSON.stringify(Array.from(files.keys(), path => [path, files.get(path)])));
+        `;
         const output = execFileSync(BUN_RUNTIME, ["--no-env-file", "--no-install", "-e", script], {
           maxBuffer: expected.length + 1,
           timeout: SPAWN_TIMEOUT_MS,

@@ -12,7 +12,12 @@ import { parseArgs } from "node:util";
 import { Result } from "effect";
 import * as YAML from "yaml";
 import { prepareConfig } from "../src/engine-native/ompYaml";
-import { CONFIG_PATH, readPayloadFiles, type PayloadFiles } from "../src/payloadSource";
+import {
+  CONFIG_PATH,
+  PLUGIN_PAYLOAD_DIR,
+  readPayloadFiles,
+  type PayloadFiles,
+} from "../src/payloadSource";
 import {
   MissingLicenseError,
   packageOfInput,
@@ -70,28 +75,35 @@ function configIsStable(text: string | undefined): boolean {
 }
 
 export function embeddedPayloadModule(files: PayloadFiles): string {
-  const contents: Array<string> = [];
-  const index: Array<[path: string, end: number]> = [];
-  let end = 0;
+  const blocks: [fixed: string[], plugin: string[]] = [[], []];
+  const ends: [number, number] = [0, 0];
+  const index: Array<[path: string, span: [block: number, start: number, end: number]]> = [];
   for (const [path, text] of files) {
-    contents.push(text);
-    end += text.length;
-    index.push([path, end]);
+    const block = path.startsWith(`${PLUGIN_PAYLOAD_DIR}/`) ? 1 : 0;
+    const start = ends[block];
+    blocks[block].push(text);
+    ends[block] += text.length;
+    index.push([path, [block, start, ends[block]]]);
   }
-  const payload = Buffer.from(contents.join(""), "utf8");
-  const encodedPayload = Bun.zstdCompressSync(payload, { level: 12 }).toString("base64");
+  const encoded = blocks.map((parts) =>
+    Bun.zstdCompressSync(Buffer.from(parts.join("")), { level: 12 }).toString("base64"),
+  );
   return `export const CONFIG_PATH = ${JSON.stringify(CONFIG_PATH)};
 export const CONFIG_IS_STABLE = ${configIsStable(files.get(CONFIG_PATH))};
 export const payloadFiles = () => {
-  const compressed = Buffer.from("${encodedPayload}", "base64");
-  const text = Bun.zstdDecompressSync(compressed).toString("utf8");
-  const files = new Map();
-  let start = 0;
-  for (const [path, end] of ${JSON.stringify(index)}) {
-    files.set(path, text.slice(start, end));
-    start = end;
-  }
-  return files;
+  const index = new Map(${JSON.stringify(index)});
+  const encoded = ${JSON.stringify(encoded)};
+  const decoded = [];
+  return {
+    keys: () => index.keys(),
+    get(path) {
+      const span = index.get(path);
+      if (span === undefined) return undefined;
+      const [block, start, end] = span;
+      decoded[block] ??= Bun.zstdDecompressSync(Buffer.from(encoded[block], "base64")).toString("utf8");
+      return decoded[block].slice(start, end);
+    },
+  };
 };
 `;
 }
