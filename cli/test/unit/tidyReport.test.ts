@@ -176,7 +176,15 @@ describe("buildTidyReport", () => {
   );
 
   it.skipIf(WINDOWS)("counts scheduled jobs without environment settings", async () => {
-    const settings = '  # jobs\n\nSHELL=/bin/sh\n\tMAILTO = "ops team"\n';
+    const settings = [
+      "  # jobs",
+      "",
+      "SHELL=/bin/sh",
+      '\tMAILTO = "ops team"',
+      "'JOB NAME'=sync",
+      '"LOG NAME" = tidy',
+      "",
+    ].join("\n");
     const schedule = async (stdout: string) => {
       const host = stubHost([]);
       const sections = await report(
