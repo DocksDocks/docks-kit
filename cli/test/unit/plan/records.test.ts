@@ -364,6 +364,22 @@ describe("plan records", () => {
       [],
     ],
     [
+      "shared-path advice follows nonconsecutive links in both directions",
+      [
+        "| 2 | middle | Middle | a | before | local | planned | Middle |",
+        "| 3 | side | Side | a | - | local | planned | Side |",
+        "| 4 | before | Before | - | start | local | planned | Before |",
+        "| 5 | after | After | - | middle | local | planned | After |",
+        "| 6 | start | Start | a | - | local | planned | First |",
+        "| 7 | finish | Finish | a | after | local | planned | Last |",
+      ],
+      [
+        "steps middle and side share a with no Depends link",
+        "steps side and start share a with no Depends link",
+        "steps side and finish share a with no Depends link",
+      ],
+    ],
+    [
       "shared-path advice requires a cycle to connect rows with one display",
       [
         "| x | start | Start | a | x | local | planned | First |",
