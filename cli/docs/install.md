@@ -34,8 +34,11 @@ extra download is necessary. Keep Bun on `PATH`.
 - To run the JavaScript bundle instead, set `DOCKS_KIT_NATIVE=0`.
 - To see which path ran, set `DOCKS_KIT_NATIVE=trace`. The command prints
   `docks-kit: compiled` or `docks-kit: javascript` on standard error.
-- Updates use JavaScript so the package manager can replace the install.
-  Runtime preloads, an unusable cache or a failed build also select JavaScript.
+- Updates and `--wizard` use JavaScript so the package manager can replace
+  the installation.
+- The launcher uses JavaScript if `BUN_INSPECT`, `BUN_OPTIONS` or `NODE_OPTIONS`
+  has a nonempty value. Runtime preloads also select JavaScript.
+- If compilation fails or the cache is unusable, the launcher runs JavaScript.
   If the cache is damaged, reinstall the package. The launcher never retries
   a command that started.
 

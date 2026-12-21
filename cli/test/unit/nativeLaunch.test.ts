@@ -96,6 +96,38 @@ it(
       output("one", false, "opt-out"),
     );
 
+    for (const [option, value] of [
+      ["BUN_INSPECT", "127.0.0.1:0"],
+      ["BUN_OPTIONS", "--no-install"],
+      ["NODE_OPTIONS", "--no-warnings"],
+    ]) {
+      expect.soft(launch([option, "two words"], { [option]: value }), option).toEqual({
+        status: 0,
+        stdout: output("one", false, option, "two words"),
+        stderr: "",
+      });
+    }
+
+    if (process.platform !== "win32") {
+      for (const [target, mode] of [
+        [dirname(entry), 0o770],
+        [path, 0o640],
+      ] as const) {
+        const original = statSync(target).mode & 0o777;
+        chmodSync(target, mode);
+        try {
+          expect.soft(launch(["shared"]), target).toEqual({
+            status: 0,
+            stdout: output("one", false, "shared"),
+            stderr: "",
+          });
+        } finally {
+          chmodSync(target, original);
+        }
+        expect(launch(["restored"]).stdout).toBe(output("one", true, "restored"));
+      }
+    }
+
     const wizard = launch(["--wizard"]);
     writeFileSync(
       join(root, "preload.ts"),
