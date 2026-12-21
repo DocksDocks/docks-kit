@@ -1,10 +1,8 @@
 /// <reference types="bun" />
 
-// Builds the npm package's entry: one minified JavaScript bundle of the CLI
-// and its external source map in cli/dist. Identifiers stay unminified so a
-// stack trace keeps its names; the closing `//# debugId=` line ties a trace to
-// the map, which the release attaches instead of the package shipping it. The
-// map keeps first-party source text but omits dependency source text.
+// The launcher uses the JavaScript bundle in cli/dist. Keep identifier names
+// for stack traces. The last debugId line links the bundle to the release map,
+// which includes our source text but omits dependency source text.
 
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -26,7 +24,7 @@ import {
   type LicenseSection,
 } from "./build-talk";
 
-/** The bundle path relative to the package root, as `bin` names it. */
+export const LAUNCHER_PATH = "cli/launch.ts";
 export const BUNDLE_PATH = "cli/dist/docks-kit.js";
 
 export const NOTICE_FILE = "THIRD_PARTY_NOTICES.md";

@@ -26,12 +26,26 @@ bunx docks-kit toolchain check
 `--no-cache` makes Bun fetch the package data again. Without it, a Bun cache
 from before a release can resolve `docks-kit@latest` to the older release.
 
-The npm package runs one JavaScript bundle of the CLI with the `SoT/` files
-embedded (`cli/dist/docks-kit.js`). The package holds only that bundle,
-`README.md`, the license, and `THIRD_PARTY_NOTICES.md`, and it installs no
-other package. It does not ship the `SoT/` tree. The
-source map is a GitHub release asset (`docks-kit.js.map`), matched by the
-`//# debugId=` line of the bundle.
+Bun compiles the installed bundle on first use. The first command takes
+longer. Later commands reuse the compiled program in the package directory.
+A different Bun build or bundle needs a new program. No install script or
+extra download is necessary. Keep Bun on `PATH`.
+
+- To run the JavaScript bundle instead, set `DOCKS_KIT_NATIVE=0`.
+- To see which path ran, set `DOCKS_KIT_NATIVE=trace`. The command prints
+  `docks-kit: compiled` or `docks-kit: javascript` on standard error.
+- Updates and `--wizard` use JavaScript so the package manager can replace
+  the installation.
+- The launcher uses JavaScript if `BUN_INSPECT`, `BUN_OPTIONS` or `NODE_OPTIONS`
+  has a nonempty value. Runtime preloads also select JavaScript.
+- If compilation fails or the cache is unusable, the launcher runs JavaScript.
+  If the cache is damaged, reinstall the package. The launcher never retries
+  a command that started.
+
+The package includes the launcher, `cli/dist/docks-kit.js`, `README.md`,
+the license and `THIRD_PARTY_NOTICES.md`. It installs no dependencies.
+The bundle embeds `SoT/` instead of shipping that tree. Its `//# debugId=`
+line identifies the source map (`docks-kit.js.map`) on GitHub Releases.
 
 ## 3. curl installer (POSIX)
 

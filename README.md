@@ -149,13 +149,17 @@ Tagging `cli-v*` attaches the bundle's source map `docks-kit.js.map` to the
 GitHub release. npm publishes the exact package tarball through trusted
 publishing with OIDC provenance. Source maps and release notes are available on
 [GitHub Releases](https://github.com/DocksDocks/docks-kit/releases).
-Each `docks-kit` npm release runs one minified JavaScript bundle of the CLI
-(`cli/dist/docks-kit.js`) that embeds the `SoT/` files at build time, so releases
-are versioned config snapshots without shipping the authoring `SoT/` tree. A
-checkout reads `SoT/` at run time. The package holds only the
-bundle, `README.md`, the license, and `THIRD_PARTY_NOTICES.md`, and it installs
-no other package. It does not ship the source map; the bundle's last line
-`//# debugId=<hex>` matches the map of the same release.
+Bun compiles the installed bundle on first use. Later commands reuse the
+compiled program in the package directory. The first command takes longer.
+If compilation is unavailable, the launcher runs JavaScript. To use JavaScript
+for every command, set `DOCKS_KIT_NATIVE=0`. See `docks-kit docs install`.
+The checkout still runs the source and reads `SoT/` at run time.
+
+The npm package ships the launcher and one minified JavaScript bundle
+(`cli/dist/docks-kit.js`) with the `SoT/` files embedded at build time.
+It includes `README.md`, the license and `THIRD_PARTY_NOTICES.md`. It installs
+no dependencies. The last line of the bundle, `//# debugId=<hex>`, identifies
+the map on GitHub. The package does not include that map.
 
 ## Deeper docs
 

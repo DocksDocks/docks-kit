@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { version } from "../../../../package.json" with { type: "json" };
+import { bin as packageBin, version } from "../../../../package.json" with { type: "json" };
 
 const REPO = realpathSync(join(import.meta.dirname, "../../../.."));
 const BUNDLE = join(REPO, "cli/dist/docks-kit.js");
@@ -611,10 +611,20 @@ function compare(root: string): void {
     if (stderr.length > 0) process.stderr.write(stderr);
   }
 
+  const installed = join(kit, packageBin["docks-kit"]);
+  mkdirSync(join(kit, "cli/dist"), { recursive: true, mode: 0o700 });
+  copyFileSync(join(REPO, packageBin["docks-kit"]), installed);
+  copyFileSync(BUNDLE, join(kit, "cli/dist/docks-kit.js"));
+  const traced = run(bun, [...RUN_FLAGS, installed, "--version"], 0, {
+    cwd,
+    env: { ...env, DOCKS_KIT_NATIVE: "trace" },
+  });
+  assert.equal(traced.stderr.toString(), "docks-kit: compiled\n");
   const candidates = [
     ["source", bun, [...RUN_FLAGS, SOURCE]],
     ["bundle", bun, [...RUN_FLAGS, BUNDLE]],
     ["native", native, []],
+    ["installed", bun, [...RUN_FLAGS, installed]],
   ] as const;
   const [[, sourceCommand, sourcePrefix], ...others] = candidates;
   for (const [args, status, marker, help] of CASES) {
@@ -682,5 +692,5 @@ try {
   rmSync(root, { recursive: true, force: true });
 }
 console.log(
-  `bun-parity: source, bundle and native match (${CASES.length} cases + checkout updates). Native package updates: ${PACKAGE_UPDATES.length + CURRENT_PACKAGES.length} passed.`,
+  `bun-parity: source, bundle, native and installed match (${CASES.length} cases + checkout updates). Native package updates: ${PACKAGE_UPDATES.length + CURRENT_PACKAGES.length} passed.`,
 );

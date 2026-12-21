@@ -79,6 +79,25 @@ jobs:
       - name: Clean-room package install
         run: bun run smoke:package
 
+  # Bun compiles for its own host. The two x64 jobs cannot qualify arm64 programs.
+  native-linux-arm64:
+    needs: request
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 6
+    steps: &native-install
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun-ci
+      - name: Clean-room package install
+        run: bun run smoke:package
+
+  native-macos-arm64:
+    needs: request
+    runs-on: macos-15
+    timeout-minutes: 6
+    steps: *native-install
+
   # A matrix result can hide a cancelled shard. Full CI needs each job's result.
   portable-linux-unit-1:
     needs: request
@@ -203,9 +222,9 @@ jobs:
         run: bun run check:generated
 
       # install.ps1 installs the CLI with `bun add -g` and runs the Bun shim
-      # $BUN_INSTALL\bin\docks-kit.exe, which runs the bundle that bin names.
+      # $BUN_INSTALL\bin\docks-kit.exe, which runs the launcher that bin names.
       # An isolated BUN_INSTALL keeps the runner's own Bun install untouched.
-      - name: Global install runs the bundle
+      - name: Global install runs compiled and JavaScript commands
         shell: pwsh
         run: |
           $pack = Join-Path $env:RUNNER_TEMP 'docks-kit-pack'
@@ -214,12 +233,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = (Get-Content -Raw -LiteralPath package.json | ConvertFrom-Json).version
           $env:BUN_INSTALL = Join-Path $env:RUNNER_TEMP 'docks-kit-bun-install'
+          $env:BUN_INSTALL_GLOBAL_DIR = Join-Path $env:BUN_INSTALL 'install\global'
           bun add -g (Join-Path $pack "docks-kit-$version.tgz")
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $shim = Join-Path $env:BUN_INSTALL 'bin\docks-kit.exe'
           if (-not (Test-Path -LiteralPath $shim -PathType Leaf)) { throw "no Bun shim at $shim" }
           $unrelated = Join-Path $env:RUNNER_TEMP 'docks-kit-unrelated'
           New-Item -ItemType Directory -Force -Path $unrelated | Out-Null
+          $kit = Join-Path $env:BUN_INSTALL_GLOBAL_DIR 'node_modules\docks-kit'
+          bun cli/scripts/native-smoke.ts $shim $unrelated $kit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Set-Location -LiteralPath $unrelated
           $reported = (& $shim --version | Out-String).Trim()
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -243,6 +266,8 @@ jobs:
       - portable-windows-unit-1
       - portable-windows-unit-2
       - portable-windows-checks
+      - native-linux-arm64
+      - native-macos-arm64
       - golden-dryrun
       - golden-mutation
     if: always()
@@ -261,6 +286,7 @@ jobs:
             'portable-linux-unit-1', 'portable-linux-unit-2', 'portable-linux-unit-3',
             'portable-linux-unit-4', 'portable-linux-unit-5',
             'portable-windows-unit-1', 'portable-windows-unit-2', 'portable-windows-checks',
+            'native-linux-arm64', 'native-macos-arm64',
             'golden-dryrun', 'golden-mutation',
           ];
           if (!required.every(id => jobs[id]?.result === 'success') ||

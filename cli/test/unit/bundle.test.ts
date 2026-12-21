@@ -232,8 +232,8 @@ describe("license notices", () => {
 });
 
 describe("package entry", () => {
-  it("points the bin at the bundle and ships it without its map", () => {
-    expect(manifest.bin).toEqual({ "docks-kit": BUNDLE_PATH });
+  it("ships the command entry and the bundle without its map", () => {
+    expect(manifest.files).toContain(manifest.bin["docks-kit"]);
     expect(manifest.files).toContain(BUNDLE_PATH);
     expect(
       manifest.files.filter((entry) => entry.endsWith(".map") || entry === "cli/dist"),
