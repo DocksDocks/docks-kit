@@ -1755,18 +1755,9 @@ const UNKNOWN_KIND_TEXT =
 const answerOutcome = (
   answer: ResponseResult,
 ): DeliverResult["outcome"] | "unknown-kind" | undefined => {
-  switch (answer.status) {
-    case "ok": {
-      const decoded = decodeDeliverResultNow(answer.body);
-      return Result.isSuccess(decoded) ? decoded.success.outcome : undefined;
-    }
-    case "not-live":
-      return "not-live";
-    case "unknown-kind":
-      return "unknown-kind";
-    default:
-      return undefined;
-  }
+  if (answer.status !== "ok") return answer.status;
+  const decoded = decodeDeliverResultNow(answer.body);
+  return Result.isSuccess(decoded) ? decoded.success.outcome : undefined;
 };
 
 /**
