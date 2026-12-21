@@ -1,7 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { rmSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
+import { AgentDocsServicesLive } from "../../../src/agentDocs/services";
+import { agentsDocs, nestedNodes } from "../../../src/agentDocs/shared";
 
 import {
   AGENT_DOCS_HOST_SUPPORTED,
@@ -147,6 +151,35 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       const fx = fixture(BASE);
       expectRun(run("agent-first", ["check"], fx), 0, []);
       expectRun(run("agent-first", ["check"], fx, ".github"), 0, []);
+    });
+
+    it("shares plain-tree paths but rechecks files before each use", async () => {
+      const fx = fixture({ git: false, files: { "old/AGENTS.md": STALE } });
+      const discover = () => nestedNodes(agentsDocs({ root: fx.dir, prune: [], inGit: false }));
+      const current = discover();
+      const paths = await Effect.runPromise(
+        Effect.gen(function* () {
+          const first = yield* current;
+          renameSync(join(fx.dir, "old"), join(fx.dir, "new"));
+          return [first, yield* current, yield* discover()];
+        }).pipe(Effect.provide(AgentDocsServicesLive)),
+      );
+      expect(paths).toEqual([["old/AGENTS.md"], [], ["new/AGENTS.md"]]);
+    });
+
+    it.skipIf(IS_ROOT)("keeps Git warnings from each successful listing", () => {
+      const fx = fixture({
+        files: { ...BASE_FILES, ".gitignore": "" },
+        modes: { ".gitignore": 0o000 },
+      });
+      const listing = spawnSync("git", ["ls-files", "-co", "--exclude-standard"], {
+        cwd: fx.dir,
+        env: fx.env,
+        encoding: "utf8",
+      });
+      expect(listing.status).toBe(0);
+      expect(listing.stderr).toContain(".gitignore");
+      expectRun(run("agent-first", ["check"], fx), 0, [], listing.stderr.repeat(5));
     });
 
     it("C1 a missing root AGENTS.md, and one that names no test or lint command", () => {

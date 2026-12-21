@@ -294,7 +294,7 @@ type FailRow = {
   readonly files: Readonly<Record<string, string>>;
   readonly dir?: string;
   readonly dirs?: ReadonlyArray<string>;
-  /** The FAIL lines, then the WARN lines, in output order (without their indent and kind). */
+  /** Fully formatted diagnostics in emission order. */
   readonly lines: ReadonlyArray<string>;
   readonly fails: number;
   readonly warns: number;

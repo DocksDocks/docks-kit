@@ -430,10 +430,15 @@ export const listFiles = ({
   prune,
   inGit,
   filesOnly = false,
-}: ListFilesOptions): FileListing =>
-  inGit
-    ? gitFiles(root, pathspecs, excludeStandard)
-    : walkFiles(root, pathspecs, { prune, caseVariants: false }, filesOnly);
+}: ListFilesOptions): FileListing => {
+  if (inGit) return gitFiles(root, pathspecs, excludeStandard);
+  const walk = walkFiles(root, pathspecs, { prune, caseVariants: false }, filesOnly);
+  let cached: ReadonlyArray<string> | undefined;
+  return Effect.gen(function* () {
+    if (cached === undefined) cached = yield* walk;
+    return cached;
+  });
+};
 
 const fromRoot = (root: string, file: string): string =>
   path.isAbsolute(file) ? file : `${root}/${file}`;
