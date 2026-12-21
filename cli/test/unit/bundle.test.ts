@@ -70,6 +70,29 @@ describe("embedded payload proof", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  it.each([
+    ["stable mapping", "quiet: true\n", true],
+    ["invalid YAML", "quiet: [\n", false],
+    ["scalar root", "true\n", false],
+    ["reformatted mapping", "quiet:    true\n", false],
+    ["retired key", "display:\n  showTokenUsage: true\n", false],
+    ["unresolved alias", "value: *missing\n", false],
+  ] as const)("decides whether to reuse configuration checks for %s", (_label, config, stable) => {
+    const script = `
+      import { embeddedPayloadModule } from "./cli/scripts/build-bundle.ts";
+      const source = embeddedPayloadModule(new Map([["SoT/.omp/config.yml", ${JSON.stringify(config)}]]));
+      const url = "data:text/javascript;base64," + Buffer.from(source).toString("base64");
+      const { CONFIG_PATH, CONFIG_IS_STABLE, payloadFiles } = await import(url);
+      process.stdout.write(JSON.stringify([CONFIG_IS_STABLE, payloadFiles().get(CONFIG_PATH)]));
+    `;
+    const output = execFileSync(BUN_RUNTIME, ["--no-env-file", "--no-install", "-e", script], {
+      cwd: REPO_DIR,
+      encoding: "utf8",
+      timeout: SPAWN_TIMEOUT_MS,
+    });
+    expect(output).toBe(JSON.stringify([stable, config]));
+  });
+
   it("accepts a map whose payload source is the module that the build passed in", () => {
     expect(embeddedPayloadProblem(mapWith(payloadModule), mapDir, REPO_DIR, payloadModule)).toBe(
       undefined,
