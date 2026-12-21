@@ -341,6 +341,38 @@ describe("plan records", () => {
       ],
       ["steps parse_dates and format_dates share src/shared.mjs with no Depends link"],
     ],
+    [
+      "shared-path advice keeps sibling pairs and their first path order",
+      [
+        "| 2 | start | Start | b, a, b | 1 | local | planned | First |",
+        "| 3 | finish | Finish | a, b | 1 | local | planned | Second |",
+        "| 4 | other | Other | a | - | local | planned | Third |",
+      ],
+      [
+        "steps start and finish share b, a with no Depends link",
+        "steps start and other share a with no Depends link",
+        "steps finish and other share a with no Depends link",
+      ],
+    ],
+    [
+      "shared-path advice follows forward links through steps with no files",
+      [
+        "| 2 | start | Start | a | middle | local | planned | First |",
+        "| 3 | middle | Middle | - | finish | local | planned | Second |",
+        "| 4 | finish | Finish | a | - | local | planned | Third |",
+      ],
+      [],
+    ],
+    [
+      "shared-path advice requires a cycle to connect rows with one display",
+      [
+        "| x | start | Start | a | x | local | planned | First |",
+        "| x | finish | Finish | a | - | local | planned | Second |",
+        "| y | loop | Loop | b | - | local | planned | Third |",
+        "| y | again | Again | b | y | local | planned | Fourth |",
+      ],
+      ["steps start and finish share a with no Depends link"],
+    ],
   ];
   for (const [name, rows, advised] of sharedPaths)
     it(name, () => {

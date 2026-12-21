@@ -158,6 +158,63 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan list --stale", () => {
   );
 
   it(
+    "keeps a changed assignee visible with unknown activity",
+    () => {
+      const context = planCliContext();
+      const changed = plan(context, body());
+      recordTimelines(context, [
+        {
+          number: changed,
+          assignees: ["new-agent"],
+          comments: [{ author: "new-agent", createdAt: ago(1) }],
+        },
+      ]);
+      const result = context.run("list", "--stale", "9999");
+      expectSuccess(result, "list after reassignment");
+      expect(result.stdout).toBe(
+        [
+          `planned\t#${changed}\tplan ${changed}\tidle unknown (actor-differs)\tnot blocked\treason absent\treview none\tassignee ${VIEWER}\towner none\tbody edit none`,
+          `advice: #${changed} activity unknown: the listing and timeline report different assignees; ${choices(changed)}`,
+          "",
+        ].join("\n"),
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reads label history only for blocked rows that survive the activity filter",
+    () => {
+      const context = planCliContext();
+      const blocked = blockedSince({
+        event: "labeled",
+        label: { name: "plan:blocked" },
+        createdAt: ago(5),
+      });
+      const fresh = plan(context, body(), blocked);
+      const stale = plan(context, body(), blocked);
+      recordTimelines(context, [
+        { number: fresh, comments: [{ author: VIEWER, createdAt: ago(3) }] },
+        { number: stale, comments: [{ author: VIEWER, createdAt: ago(30) }] },
+      ]);
+      const result = context.run("list", "--stale", "14");
+      expectSuccess(result, "list blocked plans");
+      expect(result.stdout).toContain(`#${stale}\tplan ${stale}\tidle 30d\tblocked 5d`);
+      expect(result.stdout).not.toContain(`#${fresh}\t`);
+      const { calls } = context.loadState();
+      expect(calls.filter((args) => args.includes(`query=${TIMELINE_TRUST_QUERY}`))).toEqual(
+        expect.arrayContaining([trustRead(fresh), trustRead(stale)]),
+      );
+      expect(
+        calls
+          .filter((args) => args.some((arg) => arg.includes("[LABELED_EVENT]")))
+          .map((args) => args.find((arg) => arg.startsWith("number="))),
+      ).toEqual([`number=${stale}`]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
     "lists a plan with two assignees as idle unknown with the trust failure, never as zero days",
     () => {
       const context = planCliContext();

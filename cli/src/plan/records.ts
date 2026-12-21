@@ -438,35 +438,107 @@ function filePaths(cell: string): Set<string> {
 
 export const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
 
-function sharedFilesAdvice(rows: ReadonlyArray<ReadonlyArray<string>>): Array<string> {
-  const paths = rows.map((row) => filePaths(row[3]));
-  const steps = rows.map(([display, id]) => ({ display, id }));
-  const dependencies = new Map(
-    rows.map((row) => [
-      row[0],
-      row[4] === "-"
-        ? []
-        : row[4]
-            .split(",")
-            .map((part) => dependencyStep(steps, part.trim())?.display ?? part.trim()),
-    ]),
-  );
-  const reaches = (from: string, to: string, seen = new Set<string>()): boolean => {
-    if (seen.has(from)) return false;
-    seen.add(from);
-    return (dependencies.get(from) ?? []).some((next) => next === to || reaches(next, to, seen));
-  };
-  const advice: Array<string> = [];
-  rows.forEach((row, index) => {
-    for (let other = index + 1; other < rows.length; other += 1) {
-      const shared = [...paths[index]].filter((entry) => paths[other].has(entry));
-      if (shared.length && !reaches(row[0], rows[other][0]) && !reaches(rows[other][0], row[0]))
+interface AdviceStep {
+  lastRow: number;
+  readonly needs: Array<AdviceStep>;
+  readonly users: Array<AdviceStep>;
+  visit: number;
+}
+
+function adviceSteps(rows: ReadonlyArray<ReadonlyArray<string>>): Array<AdviceStep> {
+  const displays = new Map<string, AdviceStep>();
+  const firstById = new Map<string, AdviceStep>();
+  const steps = rows.map(([display, id], row) => {
+    let step = displays.get(display);
+    if (step === undefined) {
+      step = { lastRow: row, needs: [], users: [], visit: 0 };
+      displays.set(display, step);
+    } else {
+      step.lastRow = row;
+    }
+    if (!firstById.has(id)) firstById.set(id, step);
+    return step;
+  });
+
+  for (const step of displays.values()) {
+    const depends = rows[step.lastRow][4];
+    if (depends === "-") continue;
+    for (const part of depends.split(",")) {
+      const entry = part.trim();
+      const target = displays.get(entry) ?? firstById.get(stepId(entry));
+      if (target === undefined) continue;
+      step.needs.push(target);
+      target.users.push(step);
+    }
+  }
+  return steps;
+}
+
+function markReachableByEdge(
+  source: AdviceStep,
+  direction: "needs" | "users",
+  visit: number,
+  pending: Array<AdviceStep>,
+): void {
+  let step: AdviceStep | undefined = source;
+  while (step !== undefined) {
+    for (const next of step[direction]) {
+      if (next.visit === visit) continue;
+      next.visit = visit;
+      pending.push(next);
+    }
+    step = pending.pop();
+  }
+}
+
+function linkedThrough(
+  steps: ReadonlyArray<AdviceStep>,
+  first: number,
+  direction: "needs" | "users",
+): number {
+  let last = first;
+  while (last + 1 < steps.length && steps[last][direction].includes(steps[last + 1])) last += 1;
+  return last;
+}
+
+function adviseSharedFiles(
+  rows: ReadonlyArray<ReadonlyArray<string>>,
+  advice: Array<string>,
+): void {
+  const lastUse = new Map<string, number>();
+  const paths = rows.map((row, index) => {
+    const files = filePaths(row[3]);
+    for (const file of files) lastUse.set(file, index);
+    return files;
+  });
+  const pending: Array<AdviceStep> = [];
+  let steps: Array<AdviceStep> | undefined;
+  let needsThrough = 0;
+  let usersThrough = 0;
+  for (let index = 0; index < rows.length; index += 1) {
+    let last = index;
+    for (const file of paths[index]) last = Math.max(last, lastUse.get(file) ?? index);
+    if (last === index) continue;
+    steps ??= adviceSteps(rows);
+    if (needsThrough <= index) needsThrough = linkedThrough(steps, index, "needs");
+    if (needsThrough >= last) continue;
+    if (usersThrough <= index) usersThrough = linkedThrough(steps, index, "users");
+    if (usersThrough >= last) continue;
+    const visit = index * 2 + 1;
+    markReachableByEdge(steps[index], "needs", visit, pending);
+    markReachableByEdge(steps[index], "users", visit + 1, pending);
+    for (let other = index + 1; other <= last; other += 1) {
+      if (steps[other].visit >= visit) continue;
+      let shared = "";
+      for (const file of paths[index]) {
+        if (paths[other].has(file)) shared += shared === "" ? file : `, ${file}`;
+      }
+      if (shared !== "")
         advice.push(
-          `steps ${row[1]} and ${rows[other][1]} share ${shared.join(", ")} with no Depends link`,
+          `steps ${rows[index][1]} and ${rows[other][1]} share ${shared} with no Depends link`,
         );
     }
-  });
-  return advice;
+  }
 }
 
 export function normalizePlan(
@@ -526,7 +598,10 @@ export function normalizePlan(
   for (const row of rows)
     if (row.length === 8)
       row[4] = row[4] === "-" ? "-" : row[4].split(",").map(dependency).join(", ");
-  advice.push(...sharedFilesAdvice(rows.filter((row) => row.length === 8)));
+  adviseSharedFiles(
+    rows.filter((row) => row.length === 8),
+    advice,
+  );
   replaceTable(sections, "Steps", STEPS_HEADER, STEPS_SEPARATOR, rows);
   replaceTable(
     sections,

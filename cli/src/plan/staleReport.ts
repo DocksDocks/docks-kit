@@ -69,9 +69,15 @@ const newest = <T extends { readonly createdAt: string }>(
     undefined,
   );
 
-function activityOf(trust: TimelineTrust): Activity {
+function activityOf(trust: TimelineTrust, assignees: ReadonlyArray<string>): Activity {
   if (trust.kind === "untrusted")
     return { kind: "unknown", failure: trust.failure, message: trust.message };
+  if (assignees.length !== 1 || assignees[0] !== trust.owner)
+    return {
+      kind: "unknown",
+      failure: "actor-differs",
+      message: "the listing and timeline report different assignees",
+    };
   const comment = newest(trust.trusted);
   return comment === undefined
     ? { kind: "no-comment" }
@@ -204,24 +210,23 @@ export const staleReport = Effect.fn("plan.staleReport")(function* (
       plan.number,
       `the activity read of plan #${plan.number}`,
     );
+    const activity = activityOf(trust, plan.assignees);
+    if (activity.kind === "commented" && daysSince(activity.at, now) < days) continue;
     const blockStart: BlockStart =
       status === "blocked" ? yield* blockStartOf(plan.number) : { kind: "not-blocked" };
     rows.push({
       number: plan.number,
       title: summary.title,
       status,
-      activity: activityOf(trust),
+      activity,
       blockStart,
       openQuestions: yield* openQuestionsOf(plan.body),
       assignees: plan.assignees,
       lastEditedAt: plan.lastEditedAt,
     });
   }
-  const listed = rows.filter(
-    (row) => row.activity.kind !== "commented" || daysSince(row.activity.at, now) >= days,
-  );
-  for (const row of listed) yield* printLine(rowLine(row, now));
-  for (const row of listed)
+  for (const row of rows) yield* printLine(rowLine(row, now));
+  for (const row of rows)
     yield* printLine(
       `advice: #${row.number} ${activityAdvice(row.activity, now)}${reviewAdvice(row.openQuestions, now)}; resume it, pause it with status ${row.number} blocked --reason "${PAUSE_REASON}", or retire it with retire ${row.number} --reason <text>`,
     );
