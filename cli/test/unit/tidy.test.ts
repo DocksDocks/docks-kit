@@ -75,10 +75,10 @@ const srvApp = resolve("/srv/app");
 const srvOther = resolve("/srv/other");
 const LOCAL_ENDPOINT = "unix:///run/stub/docker.sock";
 
-/** A child that only waits; tidy may signal only these PIDs. */
+/** Tidy may signal only these children. */
 function spawnIdle(): ChildProcess {
-  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-    stdio: "ignore",
+  const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+    stdio: ["pipe", "ignore", "ignore"],
   });
   children.push(child);
   return child;
@@ -256,6 +256,13 @@ afterAll(() => {
     if (child.exitCode === null && child.signalCode === null) child.kill();
   }
   sandbox.dispose();
+});
+
+it("exits when the worker closes the idle child input", async () => {
+  const child = spawnIdle();
+  const exited = once(child, "exit");
+  child.stdin?.end();
+  expect(await exited).toEqual([0, null]);
 });
 
 describe("resolveProcessCwds", () => {
