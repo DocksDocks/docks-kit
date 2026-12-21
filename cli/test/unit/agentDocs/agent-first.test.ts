@@ -1,7 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
+import { AgentDocsServicesLive } from "../../../src/agentDocs/services";
+import { agentsDocs, nestedNodes } from "../../../src/agentDocs/shared";
 
 import {
   AGENT_DOCS_HOST_SUPPORTED,
@@ -149,6 +153,35 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       expectRun(run("agent-first", ["check"], fx, ".github"), 0, []);
     });
 
+    it("shares plain-tree paths but rechecks files before each use", async () => {
+      const fx = fixture({ git: false, files: { "old/AGENTS.md": STALE } });
+      const discover = () => nestedNodes(agentsDocs({ root: fx.dir, prune: [], inGit: false }));
+      const current = discover();
+      const paths = await Effect.runPromise(
+        Effect.gen(function* () {
+          const first = yield* current;
+          renameSync(join(fx.dir, "old"), join(fx.dir, "new"));
+          return [first, yield* current, yield* discover()];
+        }).pipe(Effect.provide(AgentDocsServicesLive)),
+      );
+      expect(paths).toEqual([["old/AGENTS.md"], [], ["new/AGENTS.md"]]);
+    });
+
+    it.skipIf(IS_ROOT)("keeps Git warnings from each successful listing", () => {
+      const fx = fixture({
+        files: { ...BASE_FILES, ".gitignore": "" },
+        modes: { ".gitignore": 0o000 },
+      });
+      const listing = spawnSync("git", ["ls-files", "-co", "--exclude-standard"], {
+        cwd: fx.dir,
+        env: fx.env,
+        encoding: "utf8",
+      });
+      expect(listing.status).toBe(0);
+      expect(listing.stderr).toContain(".gitignore");
+      expectRun(run("agent-first", ["check"], fx), 0, [], listing.stderr.repeat(5));
+    });
+
     it("C1 a missing root AGENTS.md, and one that names no test or lint command", () => {
       expectRun(run("agent-first", ["check"], fixture()), 0, [
         "FAIL C1 root AGENTS.md missing",
@@ -247,13 +280,23 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           "AGENTS.md": routed("api/AGENTS.md"),
           "api/AGENTS.md": STALE,
           "old/AGENTS.md": STALE,
+          "old skill/SKILL.md": skill("old", "Use when checking removed skills."),
+          "empty/SKILL.md": "",
+          "node_modules/lib/AGENTS.md": "We currently ship.\n",
+          "node_modules/lib/SKILL.md": "",
+          "node_modules/lib/skills/lib/references/notes.md": "We currently ship.\n",
         },
       });
       const add = spawnSync("git", ["add", "-A"], { cwd: fx.dir, env: fx.env, encoding: "utf8" });
       expect(add.status, `git add: ${add.stderr}`).toBe(0);
       // The refresh removes the node and its row; the index still lists the node.
       rmSync(join(fx.dir, "old/AGENTS.md"));
-      expectRun(run("agent-first", ["check"], fx), 0, []);
+      renameSync(join(fx.dir, "old skill/SKILL.md"), join(fx.dir, "old skill/disabled.md"));
+      expectRun(run("agent-first", ["check"], fx), 0, [
+        "FINDING C5 time-relative node_modules/lib/skills/lib/references/notes.md:1",
+        "FAIL C6 description does not start with 'Use when': empty/SKILL.md",
+        "FAIL C6 description does not start with 'Use when': node_modules/lib/SKILL.md",
+      ]);
       expectRun(run("agent-first", ["detect"], fx), 0, [
         fx.dir,
         "root AGENTS.md: present",
@@ -491,6 +534,7 @@ The row \`@docs/guide.md\` is a code span.
         files: {
           "AGENTS.md": ROOT_AGENTS,
           "dist/CLAUDE.md": "built\n",
+          "line\nbreak/AGENTS.md": `${STALE}Read @missing.md now.\n`,
           "vendor/CLAUDE.md": "vendored\n",
           "node_modules/pkg/AGENTS.md": "We currently ship.\n",
         },
@@ -500,7 +544,14 @@ The row \`@docs/guide.md\` is a code span.
       expectRun(
         run("agent-first", ["check"], fx),
         2,
-        [C3_ALONE("dist/CLAUDE.md"), C3_ALONE("vendor/CLAUDE.md"), C9_NO_SKILL, C10_ERROR],
+        [
+          'FAIL C2 node not routed from root: "line\\nbreak/AGENTS.md"',
+          C3_ALONE("dist/CLAUDE.md"),
+          C3_ALONE("vendor/CLAUDE.md"),
+          'FINDING C7 eager import "line\\nbreak/AGENTS.md":2: @missing.md (no file at "line\\nbreak/missing.md")',
+          C9_NO_SKILL,
+          C10_ERROR,
+        ],
         NOT_A_REPOSITORY,
       );
       expectUsage(run("agent-first", ["bogus"], fx), "agent-first");

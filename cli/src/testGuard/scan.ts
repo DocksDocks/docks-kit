@@ -544,7 +544,8 @@ function staticKeyName(key: Node, computed: boolean): string | undefined {
 }
 
 class TestScan {
-  private readonly scopes: Array<Map<string, Binding>> = [];
+  private readonly bindings = new Map<string, Binding>();
+  private shadowed: Map<string, Binding | undefined> | undefined;
   private readonly findings: Array<TestGuardFinding> = [];
 
   private readonly roles = new Map<Node, ParameterRole>();
@@ -567,35 +568,33 @@ class TestScan {
     this.findings.push({ ...positionOf(node), form });
   }
 
-  private lookup(name: string): Binding | undefined {
-    for (let index = this.scopes.length - 1; index >= 0; index -= 1) {
-      const binding = this.scopes[index]?.get(name);
-      if (binding !== undefined) return binding;
-    }
-    return undefined;
-  }
-
   private declare(names: ReadonlyArray<string>, binding: Binding = { kind: "local" }): void {
-    const scope = this.scopes.at(-1);
-    if (scope === undefined) return;
-    for (const name of names) scope.set(name, binding);
+    for (const name of names) {
+      this.shadowed ??= new Map();
+      if (!this.shadowed.has(name)) this.shadowed.set(name, this.bindings.get(name));
+      this.bindings.set(name, binding);
+    }
   }
 
   private rebind(name: string, binding: Binding): void {
-    for (let index = this.scopes.length - 1; index >= 0; index -= 1) {
-      const scope = this.scopes[index];
-      if (scope?.has(name)) {
-        scope.set(name, binding);
-        return;
-      }
-    }
+    if (this.bindings.has(name)) this.bindings.set(name, binding);
   }
 
   private inScope(names: ReadonlyArray<string>, body: () => void): void {
-    this.scopes.push(new Map());
+    const outer = this.shadowed;
+    this.shadowed = undefined;
     this.declare(names);
     body();
-    this.scopes.pop();
+    this.restoreBindings();
+    this.shadowed = outer;
+  }
+
+  private restoreBindings(): void {
+    if (this.shadowed === undefined) return;
+    for (const [name, previous] of this.shadowed) {
+      if (previous === undefined) this.bindings.delete(name);
+      else this.bindings.set(name, previous);
+    }
   }
 
   private literal(node: Node): { readonly value: unknown } | undefined {
@@ -614,7 +613,7 @@ class TestScan {
           ? { value: node.quasis[0]?.value.cooked ?? "" }
           : undefined;
       case "Identifier": {
-        if (this.lookup(node.name) !== undefined) return undefined;
+        if (this.bindings.has(node.name)) return undefined;
         if (node.name === "undefined") return { value: undefined };
         if (node.name === "NaN") return { value: Number.NaN };
         if (node.name === "Infinity") return { value: Number.POSITIVE_INFINITY };
@@ -659,6 +658,7 @@ class TestScan {
       case "TSAsExpression":
       case "TSSatisfiesExpression":
       case "TSNonNullExpression":
+      case "TSTypeAssertion":
         return this.literal(node.expression);
       default:
         return undefined;
@@ -697,7 +697,7 @@ class TestScan {
     if (root.type !== "Identifier") return undefined;
     const first = links[0];
     const firstName = first?.kind === "member" ? first.name : undefined;
-    const binding = this.lookup(root.name);
+    const binding = this.bindings.get(root.name);
     if (binding === undefined) {
       const global = TestScan.apiNamed(root.name, "vitest", links);
       if (global !== undefined) return global;
@@ -929,7 +929,7 @@ class TestScan {
         : root.name === "globalThis" && first?.kind === "member" && second?.kind === "call"
           ? first.name
           : undefined;
-    return name !== undefined && JASMINE_GLOBALS.has(name) && this.lookup(root.name) === undefined
+    return name !== undefined && JASMINE_GLOBALS.has(name) && !this.bindings.has(root.name)
       ? name
       : undefined;
   }

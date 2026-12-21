@@ -85,9 +85,9 @@ interface Repository {
 
 interface Listings {
   readonly tracked: (...pathspecs: ReadonlyArray<string>) => FileListing;
-  readonly agentsDocs: () => FileListing;
-  readonly nodes: () => FileListing;
-  readonly routingGaps: () => Effect.Effect<
+  readonly agentsDocs: FileListing;
+  readonly nodes: FileListing;
+  readonly routingGaps: Effect.Effect<
     RoutingGaps,
     CheckError | SpawnError,
     AgentDocsFiles | AgentDocsGit
@@ -96,11 +96,13 @@ interface Listings {
 
 function repositoryListings(repo: Repository): Listings {
   const listing: Listing = { root: repo.root, prune: AGENT_FIRST_PRUNE, inGit: repo.inGit };
+  const docs = agentsDocs(listing);
+  const nodes = nestedNodes(docs);
   return {
     tracked: (...pathspecs) => listFiles({ ...listing, pathspecs, excludeStandard: true }),
-    agentsDocs: () => agentsDocs(listing),
-    nodes: () => nestedNodes(listing),
-    routingGaps: () => routingGaps(listing),
+    agentsDocs: docs,
+    nodes,
+    routingGaps: routingGaps(repo.root, nodes),
   };
 }
 
@@ -135,7 +137,7 @@ const detectLines = Effect.fn("agentFirst.detectLines")(function* (repo: Reposit
     ...legacy,
     ...(yield* guarded(
       "node:",
-      Effect.map(list.nodes(), (nodes) => nodes.map((node) => `node: ${recordField(node)}`)),
+      Effect.map(list.nodes, (nodes) => nodes.map((node) => `node: ${recordField(node)}`)),
     )),
     ...(yield* guarded(
       "not-a-symlink:",
@@ -166,7 +168,7 @@ const rootCommandLines = Effect.fn("agentFirst.rootCommandLines")(function* () {
 });
 
 const routingLines = Effect.fn("agentFirst.routingLines")(function* (list: Listings) {
-  const { unroutedNodes, deadRoutes } = yield* list.routingGaps();
+  const { unroutedNodes, deadRoutes } = yield* list.routingGaps;
   return [
     ...unroutedNodes.map((node) => `FAIL C2 node not routed from root: ${recordField(node)}`),
     ...deadRoutes.map((route) => `FAIL C2 dead route in root table: ${recordField(route)}`),
@@ -277,9 +279,9 @@ const durableDocLines = Effect.fn("agentFirst.durableDocLines")(function* (list:
   return yield* durableDocScan(docs, { findingLabel: "FINDING C5", errorLabel: "C5" });
 });
 
-function descriptionStart(text: string | null): string | null {
+function descriptionStart(text: string): string | null {
   let inBlock = false;
-  for (const line of textLines(text ?? "")) {
+  for (const line of textLines(text)) {
     if (DESCRIPTION_BLOCK.test(line)) inBlock = true;
     else if (inBlock && AWK_FIELD.test(line)) return line.replace(LEADING_SPACE, "");
     else if (line.startsWith("description:")) return line.replace(DESCRIPTION_VALUE, "");
@@ -290,7 +292,7 @@ function descriptionStart(text: string | null): string | null {
 const descriptionLines = Effect.fn("agentFirst.descriptionLines")(function* (list: Listings) {
   return yield* eachGuarded("C6", yield* list.tracked(":(glob)**/SKILL.md"), (skill) =>
     Effect.map(readText(skill), (text) =>
-      descriptionStart(text)?.startsWith("Use when")
+      text === null || descriptionStart(text)?.startsWith("Use when")
         ? []
         : [`FAIL C6 description does not start with 'Use when': ${recordField(skill)}`],
     ),
@@ -331,7 +333,7 @@ const eagerImportLine = Effect.fn("agentFirst.eagerImportLine")(function* (
 });
 
 const eagerImportLines = Effect.fn("agentFirst.eagerImportLines")(function* (list: Listings) {
-  return yield* eachGuarded("C7", yield* list.agentsDocs(), (file) =>
+  return yield* eachGuarded("C7", yield* list.agentsDocs, (file) =>
     Effect.gen(function* () {
       const lines: Array<string> = [];
       for (const [number, line] of proseLines((yield* readText(file)) ?? ""))
@@ -346,7 +348,7 @@ const eagerImportLines = Effect.fn("agentFirst.eagerImportLines")(function* (lis
 });
 
 const nodeSizeLines = Effect.fn("agentFirst.nodeSizeLines")(function* (list: Listings) {
-  return yield* eachGuarded("C8", yield* list.agentsDocs(), (file) =>
+  return yield* eachGuarded("C8", yield* list.agentsDocs, (file) =>
     Effect.map(lineCount(file), (lines) =>
       lines === null || lines <= NODE_LINE_LIMIT
         ? []

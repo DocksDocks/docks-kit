@@ -294,7 +294,7 @@ type FailRow = {
   readonly files: Readonly<Record<string, string>>;
   readonly dir?: string;
   readonly dirs?: ReadonlyArray<string>;
-  /** The FAIL lines, then the WARN lines, in output order (without their indent and kind). */
+  /** Fully formatted diagnostics in emission order. */
   readonly lines: ReadonlyArray<string>;
   readonly fails: number;
   readonly warns: number;
@@ -305,7 +305,19 @@ const plant = (
   body: ReadonlyArray<string> = BASE_BODY,
 ): Readonly<Record<string, string>> => ({ "SKILL.md": skillText(frontmatter, body) });
 
+const DUPLICATE_KEY =
+  "frontmatter repeats a key (Map keys must be unique at line 6, column 1); omp reads only the last value";
+const ANCHORED_DESCRIPTION = '"description": &d Use when probing the validator.';
+
 const FAILS: ReadonlyArray<FailRow> = [
+  {
+    label: "last duplicate description has an anchor",
+    files: plant([...BASE_FRONTMATTER, ANCHORED_DESCRIPTION]),
+    lines: [`  WARN: ${DUPLICATE_KEY}`, NODE_FAIL],
+    fails: 1,
+    warns: 1,
+    points: BASE_POINTS,
+  },
   {
     label: "no opening frontmatter fence",
     files: { "SKILL.md": `${[...BASE_FRONTMATTER, "---", ...BASE_BODY].join("\n")}\n` },
@@ -491,9 +503,16 @@ const WARNS: ReadonlyArray<WarnRow> = [
   {
     label: "a key given twice, which omp reads as its last value",
     frontmatter: [...BASE_FRONTMATTER, "name: probe"],
-    warnings: [
-      "frontmatter repeats a key (Map keys must be unique at line 6, column 1); omp reads only the last value",
+    warnings: [DUPLICATE_KEY],
+    points: BASE_POINTS,
+  },
+  {
+    label: "earlier duplicate description has an anchor",
+    frontmatter: [
+      ...replaced("description:", ANCHORED_DESCRIPTION),
+      "description: Use when checking the final value.",
     ],
+    warnings: [DUPLICATE_KEY],
     points: BASE_POINTS,
   },
   ...["yes", "2026-12-14"].map((value): WarnRow => ({
@@ -593,9 +612,14 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
     ]);
   });
 
-  it.each(WARNS)(
-    "WARN and FAIL(strict): $label",
-    ({ frontmatter = BASE_FRONTMATTER, body = BASE_BODY, warnings, points }) => {
+  for (const {
+    label,
+    frontmatter = BASE_FRONTMATTER,
+    body = BASE_BODY,
+    warnings,
+    points,
+  } of WARNS) {
+    it(`WARN and FAIL(strict): ${label}`, () => {
       const fx = fixture({
         git: false,
         files: { "skills/probe/SKILL.md": skillText(frontmatter, body) },
@@ -612,8 +636,8 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
         scoreLine(points),
         failed(warnings.length, 0, 1),
       ]);
-    },
-  );
+    });
+  }
 
   it("an upstream skill with Use when inside its description and no metadata.updated gets no warning", () => {
     const fx = fixture({

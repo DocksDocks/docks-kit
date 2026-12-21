@@ -63,6 +63,29 @@ it("refuses each form that guards no defect, at the position of its root name", 
     [{ lines: ['expect([1, { a: "x" }]).not.toStrictEqual([-1, null])'] }, found(3, 1, literal)],
     [{ lines: ["expect.soft(`x`).toBe(true)"] }, found(3, 1, literal)],
     [{ lines: ["expect(1 as number).toBe(1)"] }, found(3, 1, literal)],
+    [{ lines: ["expect(<number>1).toBe(1)"] }, found(3, 1, literal)],
+    [{ lines: ["expect(1).toBe((<number>1)!)"] }, found(3, 1, literal)],
+    [{ lines: ["expect([(<number>1)!]).toEqual([1])"] }, found(3, 1, literal)],
+    [
+      {
+        lines: [
+          'import * as v from "bun:test";',
+          'it("a", ({ expect: v }) => {',
+          "  v(1).toBe(1);",
+          "  { const v = f; v(1).toBe(1); }",
+          "  v(1).toBe(1);",
+          "});",
+          'v.xit("b", f);',
+        ],
+      },
+      {
+        findings: [
+          { line: 5, column: 3, form: literal },
+          { line: 7, column: 3, form: literal },
+          { line: 9, column: 1, form: skip },
+        ],
+      },
+    ],
     [{ lines: ["expect.assert(true)"] }, found(3, 1, literal)],
     [{ lines: ["assert.ok(true)"] }, found(3, 1, literal)],
     [{ lines: ["globalThis.expect(1).toBe(1)"] }, found(3, 1, literal)],
@@ -145,6 +168,8 @@ it("refuses each form that guards no defect, at the position of its root name", 
 it("passes each form whose effect depends on the code or the environment", () => {
   const rows: ReadonlyArray<Row> = [
     { lines: ["expect(f()).toBe(1)"] },
+    { lines: ["expect((<number>f())!).toBe(1)"] },
+    { lines: ["expect(1).toEqual({ n: <number>f() })"] },
     { lines: ["expect(1).toEqual(expect.any(Number))"] },
     { lines: [ASSERT_IMPORT, 'assert.fail("x");'] },
     { lines: ['it.skipIf(false)("a", f)'] },

@@ -254,38 +254,43 @@ export const repositoryRoot = Effect.fn("agentDocs.repositoryRoot")(function* ()
   return result.stdout.replace(/\n+$/u, "");
 });
 
-const gitFiles = Effect.fn("agentDocs.gitFiles")(function* (
+function gitFiles(
   root: string,
   pathspecs: ReadonlyArray<string>,
   excludeStandard: boolean,
-) {
-  const git = yield* AgentDocsGit;
-  const args = ["-c", "core.quotePath=false", "ls-files", "-z", "-co"];
-  if (excludeStandard) args.push("--exclude-standard");
-  args.push("--", ...pathspecs);
-  const result = yield* git.run(args, root);
-  if (result.error !== undefined) {
-    yield* writeStderr(
-      `agent-docs: git ls-files failed (${result.error.message}); fix the cause and run the check again\n`,
-    );
-    return yield* new CheckError({ message: LISTING_FAILED });
-  }
-  yield* writeStderr(result.stderr);
-  if (result.status !== 0) {
-    const end =
-      result.status === null
-        ? `the signal ${String(result.signal)}`
-        : `the status ${String(result.status)}`;
-    yield* writeStderr(
-      `agent-docs: git ls-files stopped with ${end}; fix the cause and run the check again\n`,
-    );
-    return yield* new CheckError({ message: LISTING_FAILED });
-  }
-  const files = result.stdout.split("\0");
+): FileListing {
+  let cached: ReadonlyArray<string> | undefined;
+  return Effect.gen(function* () {
+    if (cached !== undefined) return cached;
+    const git = yield* AgentDocsGit;
+    const args = ["-c", "core.quotePath=false", "ls-files", "-z", "-co"];
+    if (excludeStandard) args.push("--exclude-standard");
+    args.push("--", ...pathspecs);
+    const result = yield* git.run(args, root);
+    if (result.error !== undefined) {
+      yield* writeStderr(
+        `agent-docs: git ls-files failed (${result.error.message}); fix the cause and run the check again\n`,
+      );
+      return yield* new CheckError({ message: LISTING_FAILED });
+    }
+    yield* writeStderr(result.stderr);
+    if (result.status !== 0) {
+      const end =
+        result.status === null
+          ? `the signal ${String(result.signal)}`
+          : `the status ${String(result.status)}`;
+      yield* writeStderr(
+        `agent-docs: git ls-files stopped with ${end}; fix the cause and run the check again\n`,
+      );
+      return yield* new CheckError({ message: LISTING_FAILED });
+    }
+    const files = result.stdout.split("\0");
 
-  files.pop();
-  return files;
-});
+    files.pop();
+    if (result.stderr === "") cached = files;
+    return files;
+  }).pipe(Effect.withSpan("agentDocs.gitFiles"));
+}
 
 function globPattern(glob: string): RegExp {
   let source = "";
@@ -300,7 +305,7 @@ function globPattern(glob: string): RegExp {
     else if (glob[i] === "?") source += "[^/]";
     else source += (glob[i] ?? "").replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   }
-  return new RegExp(`^${source}$`, "u");
+  return new RegExp(`^${source}$`, "su");
 }
 
 interface Pathspec {
@@ -425,10 +430,15 @@ export const listFiles = ({
   prune,
   inGit,
   filesOnly = false,
-}: ListFilesOptions): FileListing =>
-  inGit
-    ? gitFiles(root, pathspecs, excludeStandard)
-    : walkFiles(root, pathspecs, { prune, caseVariants: false }, filesOnly);
+}: ListFilesOptions): FileListing => {
+  if (inGit) return gitFiles(root, pathspecs, excludeStandard);
+  const walk = walkFiles(root, pathspecs, { prune, caseVariants: false }, filesOnly);
+  let cached: ReadonlyArray<string> | undefined;
+  return Effect.gen(function* () {
+    if (cached === undefined) cached = yield* walk;
+    return cached;
+  });
+};
 
 const fromRoot = (root: string, file: string): string =>
   path.isAbsolute(file) ? file : `${root}/${file}`;
@@ -446,8 +456,8 @@ export const agentsDocs = (listing: Listing): FileListing =>
       ),
   );
 
-export const nestedNodes = (listing: Listing): FileListing =>
-  Effect.map(agentsDocs(listing), (files) => files.filter((file) => file !== ROOT_AGENTS));
+export const nestedNodes = (docs: FileListing): FileListing =>
+  Effect.map(docs, (files) => files.filter((file) => file !== ROOT_AGENTS));
 
 const CONTEXT_PRUNE: ReadonlyArray<string> = [".git", "node_modules"];
 
@@ -535,13 +545,16 @@ export interface RoutingGaps {
   readonly deadRoutes: ReadonlyArray<string>;
 }
 
-export const routingGaps = Effect.fn("agentDocs.routingGaps")(function* (listing: Listing) {
-  const rootText = yield* readText(fromRoot(listing.root, ROOT_AGENTS));
+export const routingGaps = Effect.fn("agentDocs.routingGaps")(function* (
+  root: string,
+  nodes: FileListing,
+) {
+  const rootText = yield* readText(fromRoot(root, ROOT_AGENTS));
   const routes = rootText === null ? [] : routingRows(rootText);
   const gaps: RoutingGaps = {
-    unroutedNodes: (yield* nestedNodes(listing)).filter((node) => !routes.includes(node)),
+    unroutedNodes: (yield* nodes).filter((node) => !routes.includes(node)),
     deadRoutes: yield* Effect.filter(routes, (route) =>
-      Effect.map(isFile(fromRoot(listing.root, route)), (file) => !file),
+      Effect.map(isFile(fromRoot(root, route)), (file) => !file),
     ),
   };
   return gaps;
