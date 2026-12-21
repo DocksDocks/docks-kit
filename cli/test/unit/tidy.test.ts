@@ -953,6 +953,39 @@ describe("runTidy", () => {
     expect(lockState(lock)).toBe("acquired");
   });
 
+  for (const [name, first, expectedReads, resident] of [
+    ["reuses the successful process list for a preview report", "present", 1, true],
+    ["reuses an empty process list for a preview report", "empty", 1, false],
+    ["reads the process list again when the preview had none", "missing", 2, true],
+  ] as const) {
+    it.skipIf(process.platform === "win32")(name, async () => {
+      const quiet = quietInputs(`preview-${first}`);
+      const entry = join(quiet.scratchRoot, "idle-entry");
+      if (first === "missing") seedScratchEntry(entry);
+      const session: ProcessRow = { ...rows[0], comm: "omp", cwd: undefined };
+      let reads = 0;
+      const host = stubHost({
+        ps: ok(""),
+        processes: () =>
+          Effect.sync(() => {
+            reads += 1;
+            if (reads === 1 && first === "missing") return undefined;
+            if (reads === 1 && first === "empty") return [];
+            return [session];
+          }),
+      });
+      const result = await run({ apply: false, report: true }, quiet, host);
+      expect(result.lines.filter((line) => line.startsWith("omp processes:"))).toEqual(
+        resident ? ["omp processes: 1, 1.0 MB resident"] : [],
+      );
+      if (first === "missing") {
+        expect(result.lines).toContain(`keep scratch ${entry}: process list unavailable`);
+      }
+      expect(reads).toBe(expectedReads);
+      expect(result.lines).not.toContain("unavailable: process list unavailable");
+    });
+  }
+
   // The report reads the process list only on Linux and macOS (buildTidyReport).
   it.skipIf(process.platform === "win32")("releases the lock before the report runs", async () => {
     const quiet = quietInputs("quiet-report");

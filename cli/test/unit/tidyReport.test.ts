@@ -80,9 +80,13 @@ function stubHost(processes: ReadonlyArray<ProcessRow> | undefined): TidyHost {
 }
 
 /** Build the report with the Bun services, as the CLI does. */
-function report(host: TidyHost, docker: DockerAccess): Promise<ReadonlyArray<TidyReportSection>> {
+function report(
+  host: TidyHost,
+  docker: DockerAccess,
+  scope: TidyInputs = inputs,
+): Promise<ReadonlyArray<TidyReportSection>> {
   return Effect.runPromise(
-    buildTidyReport(inputs, host, docker).pipe(Effect.provide(BunServices.layer)),
+    buildTidyReport(scope, host, docker).pipe(Effect.provide(BunServices.layer)),
   );
 }
 
@@ -152,6 +156,54 @@ describe("buildTidyReport", () => {
       expect(lines).toContain("hint: git branch -d <branch>");
     },
   );
+
+  it.skipIf(WINDOWS)(
+    "counts merged branches without a detached head or checked-out refs",
+    async () => {
+      const detached = createGitSandbox();
+      try {
+        const { git, main, doneBranch } = detached;
+        git(main, "switch", "--detach", "--quiet");
+        for (const name of ["main", "merged", doneBranch]) git(main, "tag", name);
+        const sections = await report(stubHost([]), NO_DOCKER, { ...inputs, repo: main });
+        expect(sectionLines(sections, "Git")).toContain(
+          `${main}: local branches merged into origin/main (1): ${doneBranch}`,
+        );
+      } finally {
+        detached.dispose();
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS)("counts scheduled jobs without environment settings", async () => {
+    const settings = [
+      "  # jobs",
+      "",
+      "SHELL=/bin/sh",
+      '\tMAILTO = "ops team"',
+      "'JOB NAME'=sync",
+      '"LOG NAME" = tidy',
+      "",
+    ].join("\n");
+    const schedule = async (stdout: string) => {
+      const host = stubHost([]);
+      const sections = await report(
+        {
+          ...host,
+          run: (command, args) =>
+            `${command} ${args.join(" ")}` === "crontab -l"
+              ? Effect.succeed({ code: 0, stdout, stderr: "", missing: false })
+              : host.run(command, args),
+        },
+        NO_DOCKER,
+      );
+      return sectionLines(sections, "Scheduled jobs and services");
+    };
+    expect(await schedule(`${settings}0 1 * * * tool --out=log\n@reboot run\n`)).toEqual([
+      "crontab: 2 entries",
+    ]);
+    expect(await schedule(settings)).toEqual([]);
+  });
 
   it.skipIf(WINDOWS)("never calls Docker through an endpoint that is not local", async () => {
     dockerCalls.length = 0;

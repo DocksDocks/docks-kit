@@ -14,6 +14,8 @@
 
 ### Fixed
 
+- `tidy --report` no longer counts a detached Git head as a merged branch or a scheduler
+  setting as a job. A preview reuses a successful process list (#638).
 - `plan list --stale` reports unknown activity if the assignee changes between reads. It skips
   label history for plans it filters out. Large plans now check shared files faster (#637).
 - `agent-docs agent-first check` ignores removed skills, still reports empty ones, and finds nodes
