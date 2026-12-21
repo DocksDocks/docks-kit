@@ -9,6 +9,7 @@ import {
   readdirSync,
   readSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -19,8 +20,12 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const COMPILE_TIMEOUT_MS = 8_000;
+const PROGRAM_FILE = /^[a-f0-9]{64}\.aot$/;
+const BUNDLE_NAME = "docks-kit.js";
+const COMPILE_CONFIG = "tsconfig.json";
+const COMPILE_OUTPUT = "program.aot";
 const cli = import.meta.dir;
-const bundle = join(cli, "dist", "docks-kit.js");
+const bundle = join(cli, "dist", BUNDLE_NAME);
 const windows = process.platform === "win32";
 const mode = process.env.DOCKS_KIT_NATIVE;
 const args = process.argv.slice(2);
@@ -82,7 +87,7 @@ function checkedProgram(dir: string, key: string): string | undefined {
   const folder = lstatSync(dir);
   if (!folder.isDirectory() || !privateEntry(folder)) return undefined;
   const [name, extra] = readdirSync(dir);
-  if (extra !== undefined || !name || !/^[a-f0-9]{64}\.aot$/.test(name)) return undefined;
+  if (extra !== undefined || !name || !PROGRAM_FILE.test(name)) return undefined;
   const path = join(dir, name);
   const file = lstatSync(path);
   if (!file.isFile() || !privateEntry(file) || file.nlink !== 1 || file.size === 0)
@@ -90,12 +95,53 @@ function checkedProgram(dir: string, key: string): string | undefined {
   return programName(path, key) === name ? path : undefined;
 }
 
-function compile(source: Buffer, dir: string, key: string): string | undefined {
-  const stage = mkdtempSync(join(cli, ".compile-"));
+function buildOwnerExited(name: string): boolean {
+  const owner = /^\.compile-([1-9]\d*)-[A-Za-z0-9]{6}$/.exec(name);
+  if (!owner) return false;
+  const pid = Number(owner[1]);
+  if (!Number.isSafeInteger(pid)) return false;
   try {
-    const input = join(stage, "docks-kit.js");
-    const config = join(stage, "tsconfig.json");
-    const output = join(stage, "program.aot");
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ESRCH";
+  }
+}
+
+function isBuildFile(file: string): boolean {
+  return (
+    file === BUNDLE_NAME ||
+    file === COMPILE_CONFIG ||
+    file === COMPILE_OUTPUT ||
+    PROGRAM_FILE.test(file)
+  );
+}
+
+function reclaimInterruptedBuilds(): void {
+  for (const name of readdirSync(cli)) {
+    if (!buildOwnerExited(name)) continue;
+
+    const stage = join(cli, name);
+    try {
+      const entry = lstatSync(stage);
+      if (!entry.isDirectory() || !privateEntry(entry)) continue;
+      const files = readdirSync(stage);
+      if (!files.every(isBuildFile)) continue;
+      for (const file of files) unlinkSync(join(stage, file));
+      rmdirSync(stage);
+    } catch {
+      continue;
+    }
+  }
+}
+
+function compile(source: Buffer, dir: string, key: string): string | undefined {
+  reclaimInterruptedBuilds();
+  const stage = mkdtempSync(join(cli, `.compile-${process.pid}-`));
+  try {
+    const input = join(stage, BUNDLE_NAME);
+    const config = join(stage, COMPILE_CONFIG);
+    const output = join(stage, COMPILE_OUTPUT);
     writeFileSync(input, source);
     writeFileSync(config, '{"compilerOptions":{"types":[],"allowJs":true}}');
     const build = Bun.spawnSync({
@@ -107,7 +153,7 @@ function compile(source: Buffer, dir: string, key: string): string | undefined {
         "--no-script",
         "--no-macros",
         "--no-compile-runtime",
-        "./docks-kit.js",
+        `./${BUNDLE_NAME}`,
         "--outfile",
         output,
       ],

@@ -1,7 +1,10 @@
 import { execFile, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -114,8 +117,40 @@ it(
     expect(programs()).toEqual(first);
     expect(readdirSync(dirname(entry)).filter((name) => name.startsWith(".compile-"))).toEqual([]);
 
+    const finished = spawnSync(BUN_RUNTIME, ["-e", "0"], options);
+    expect(finished.status).toBe(0);
+    const stage = (pid: number) => {
+      const dir = mkdtempSync(join(dirname(entry), `.compile-${pid}-`));
+      writeFileSync(join(dir, "docks-kit.js"), "partial");
+      return dir;
+    };
+    const abandoned = stage(finished.pid);
+    writeFileSync(join(abandoned, "program.aot"), "partial");
+    writeFileSync(join(abandoned, "tsconfig.json"), "{}");
+    const unpublished = stage(finished.pid);
+    writeFileSync(join(unpublished, `${"a".repeat(64)}.aot`), "complete");
+    const active = stage(process.pid);
+    const unrelated = stage(finished.pid);
+    writeFileSync(join(unrelated, "other"), "keep");
+    const redirected = mkdtempSync(join(dirname(entry), `.compile-${finished.pid}-`));
+    const outside = join(root, "other-build");
+    renameSync(redirected, outside);
+    writeFileSync(join(outside, "docks-kit.js"), "keep");
+    symlinkSync(outside, redirected, "junction");
+    const malformed = join(dirname(entry), `.compile-${finished.pid}-not-a-stage`);
+    mkdirSync(malformed);
+    const shared = stage(finished.pid);
+    if (process.platform !== "win32") chmodSync(shared, 0o755);
     writeFileSync(bundle, command("two"));
     expect(launch(["warm"]).stdout).toBe(output("two", true, "warm"));
+    expect(existsSync(abandoned)).toBe(false);
+    expect(existsSync(unpublished)).toBe(false);
+    expect(readFileSync(join(active, "docks-kit.js"), "utf8")).toBe("partial");
+    expect(readFileSync(join(unrelated, "other"), "utf8")).toBe("keep");
+    expect(readFileSync(join(unrelated, "docks-kit.js"), "utf8")).toBe("partial");
+    expect(readFileSync(join(redirected, "docks-kit.js"), "utf8")).toBe("keep");
+    expect(existsSync(malformed)).toBe(true);
+    expect(existsSync(shared)).toBe(process.platform !== "win32");
     const replacement = programs().filter((p) => p !== first[0]);
     expect(replacement).toHaveLength(1);
     const next = join(kit, replacement[0]);
