@@ -103,6 +103,17 @@ it(
       { status: 0, stdout: output("one", false, "with-preload") + "preload exit\n", stderr: "" },
     ]);
 
+    writeFileSync(join(dirname(bundle), "runtime-only.js"), "export {};");
+    writeFileSync(bundle, `import "./runtime-only.js";\n${command("fallback")}`);
+    expect(launch(["mutate"])).toEqual({
+      status: 37,
+      stdout: output("fallback", false, "mutate"),
+      stderr: "failed after write\n",
+    });
+    expect(readFileSync(join(root, "events"), "utf8")).toBe("write\nwrite\n");
+    expect(programs()).toEqual(first);
+    expect(readdirSync(dirname(entry)).filter((name) => name.startsWith(".compile-"))).toEqual([]);
+
     writeFileSync(bundle, command("two"));
     expect(launch(["warm"]).stdout).toBe(output("two", true, "warm"));
     const replacement = programs().filter((p) => p !== first[0]);

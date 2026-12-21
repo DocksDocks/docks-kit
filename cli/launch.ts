@@ -18,6 +18,7 @@ import {
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+const COMPILE_TIMEOUT_MS = 8_000;
 const cli = import.meta.dir;
 const bundle = join(cli, "dist", "docks-kit.js");
 const windows = process.platform === "win32";
@@ -113,6 +114,8 @@ function compile(source: Buffer, dir: string, key: string): string | undefined {
       cwd: stage,
       env: windows ? { SystemRoot: process.env.SystemRoot } : {},
       stdio: ["ignore", "ignore", "ignore"],
+      timeout: COMPILE_TIMEOUT_MS,
+      killSignal: "SIGKILL",
     });
     if (!build.success) return undefined;
     unlinkSync(input);

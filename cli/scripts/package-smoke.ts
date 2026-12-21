@@ -249,10 +249,7 @@ function assertBinTarget(consumerDir: string): string {
   return binaryPath;
 }
 
-// An unrelated folder proves that the bundle finds its package root from its
-// own location, not from the working directory.
 function assertUnrelatedFolderRuns(unrelatedDir: string, binaryPath: string): void {
-  nativeSmoke(binaryPath, unrelatedDir);
   for (const args of UNRELATED_FOLDER_COMMANDS) {
     const label = `docks-kit ${args.join(" ")}`;
     const run = spawnSync(binaryPath, args, {
@@ -631,13 +628,9 @@ function smoke(workDir: string, manifest: unknown): void {
   const binaryPath = assertBinTarget(consumerDir);
   const unrelated = join(workDir, "unrelated");
   mkdirSync(unrelated);
-  assertUnrelatedFolderRuns(unrelated, binaryPath);
   const kit = join(consumerDir, "node_modules", "docks-kit");
-  const programs = readdirSync(kit, { recursive: true, encoding: "utf8" }).filter((file) =>
-    file.endsWith(".aot"),
-  );
-  if (programs.length !== 1) fail(`Expected one compiled program, found ${programs.length}`);
-  console.log(`[package-smoke] compiled program: ${Bun.file(join(kit, programs[0])).size} bytes`);
+  nativeSmoke(binaryPath, unrelated, kit);
+  assertUnrelatedFolderRuns(unrelated, binaryPath);
   assertOfflineUpdate(consumerDir, unrelated, binaryPath, String(version));
   const bundle = readFileSync(join(kit, BUNDLE_PATH), "utf8");
   assertTestGuardRuns(workDir, binaryPath, bundle);

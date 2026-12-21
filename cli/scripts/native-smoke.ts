@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { version } from "../../package.json" with { type: "json" };
 
-export function nativeSmoke(binary: string, cwd: string): void {
+export function nativeSmoke(binary: string, cwd: string, kit: string): void {
   const env = { ...process.env };
   delete env.BUN_OPTIONS;
   delete env.NODE_OPTIONS;
@@ -17,16 +19,23 @@ export function nativeSmoke(binary: string, cwd: string): void {
     if (result.error) throw result.error;
     return { status: result.status, stdout: result.stdout, stderr: result.stderr };
   };
+  const programs = () =>
+    readdirSync(kit, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".aot"));
+  const help = run(["--help"], "0");
+  assert.equal(help.status, 0, help.stderr);
+  assert.ok(help.stdout.includes("docks-kit <subcommand> [flags]"));
+  assert.equal(help.stderr, "");
+  assert.deepEqual(programs(), [], "Forced JavaScript must leave the installation uncompiled");
+
   const start = performance.now();
-  const first = run(["--help"], "trace");
+  const first = run(["--help"]);
   const elapsed = performance.now() - start;
-  assert.equal(first.status, 0, first.stderr);
-  assert.ok(first.stdout.includes("docks-kit <subcommand> [flags]"));
-  assert.equal(first.stderr, "docks-kit: compiled\n");
-  console.log(`native-smoke: first installed --help ${elapsed.toFixed(1)} ms`);
-  const help = { ...first, stderr: "" };
-  assert.deepEqual(run(["--help"]), help);
-  assert.deepEqual(run(["--help"], "0"), help);
+  assert.deepEqual(first, help);
+  const compiled = programs();
+  assert.equal(compiled.length, 1, "Default startup must compile the installed command");
+  assert.deepEqual(run(["--help"], "trace"), { ...help, stderr: "docks-kit: compiled\n" });
+  console.log(`native-smoke: first default --help ${elapsed.toFixed(1)} ms`);
+  console.log(`native-smoke: compiled program: ${Bun.file(join(kit, compiled[0])).size} bytes`);
   for (const [args, status] of [
     [["--version"], 0],
     [["--fast", "--ultrafast"], 2],
@@ -49,7 +58,7 @@ export function nativeSmoke(binary: string, cwd: string): void {
 }
 
 if (import.meta.main) {
-  const [binary, cwd] = process.argv.slice(2);
-  assert.ok(binary && cwd, "Pass the installed command and an unrelated working directory");
-  nativeSmoke(binary, cwd);
+  const [binary, cwd, kit] = process.argv.slice(2);
+  assert.ok(binary && cwd && kit, "Pass the installed command, working directory and package root");
+  nativeSmoke(binary, cwd, kit);
 }

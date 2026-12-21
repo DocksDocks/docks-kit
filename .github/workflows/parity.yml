@@ -233,13 +233,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = (Get-Content -Raw -LiteralPath package.json | ConvertFrom-Json).version
           $env:BUN_INSTALL = Join-Path $env:RUNNER_TEMP 'docks-kit-bun-install'
+          $env:BUN_INSTALL_GLOBAL_DIR = Join-Path $env:BUN_INSTALL 'install\global'
           bun add -g (Join-Path $pack "docks-kit-$version.tgz")
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $shim = Join-Path $env:BUN_INSTALL 'bin\docks-kit.exe'
           if (-not (Test-Path -LiteralPath $shim -PathType Leaf)) { throw "no Bun shim at $shim" }
           $unrelated = Join-Path $env:RUNNER_TEMP 'docks-kit-unrelated'
           New-Item -ItemType Directory -Force -Path $unrelated | Out-Null
-          bun cli/scripts/native-smoke.ts $shim $unrelated
+          $kit = Join-Path $env:BUN_INSTALL_GLOBAL_DIR 'node_modules\docks-kit'
+          bun cli/scripts/native-smoke.ts $shim $unrelated $kit
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Set-Location -LiteralPath $unrelated
           $reported = (& $shim --version | Out-String).Trim()
