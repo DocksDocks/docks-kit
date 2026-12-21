@@ -2,8 +2,12 @@
 
 ## Unreleased
 
+## 2026-12-21 - docks-kit 0.43.0: native startup for installed commands
+
 ### Changed
 
+- Bun compiles the installed bundle on first use. Later commands reuse the compiled program.
+  To run JavaScript instead, set `DOCKS_KIT_NATIVE=0`. The checkout still runs the source (#686).
 - The Effect skill now shows when to use `bun check` and why the Effect checker must still run.
   Only the Effect checker reports a discarded Effect (#648).
 - New projects and explicit upgrades now check the versions of the JavaScript tools they use (#653).
@@ -41,6 +45,7 @@
   and plan commands. The checkout launchers still check Bun before that limit applies (#634).
 - On macOS, `docks-kit telemetry status` and `docks-kit plan stats` can now read `kit.db` after the last writer
   closes it (#641).
+
 ## 2026-12-17 - docks-kit 0.42.2: omp 19.7.1
 
 ### Changed

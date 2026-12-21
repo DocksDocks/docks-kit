@@ -26,7 +26,7 @@ import {
   type LicenseSection,
 } from "./build-talk";
 
-/** The bundle path relative to the package root, as `bin` names it. */
+export const LAUNCHER_PATH = "cli/launch.ts";
 export const BUNDLE_PATH = "cli/dist/docks-kit.js";
 
 export const NOTICE_FILE = "THIRD_PARTY_NOTICES.md";

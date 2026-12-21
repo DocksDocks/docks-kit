@@ -18,16 +18,19 @@ import {
   BUNDLE_BANNER,
   BUNDLE_PATH,
   DEPENDENCY_SOURCE,
+  LAUNCHER_PATH,
   NOTICE_FILE,
   bundleDebugId,
   bundleLastLine,
 } from "./build-bundle";
+import { nativeSmoke } from "./native-smoke";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..");
 const PACKAGE_FILES: ReadonlyArray<string> = [
   "LICENSE",
   NOTICE_FILE,
   "README.md",
+  LAUNCHER_PATH,
   BUNDLE_PATH,
   "package.json",
 ];
@@ -53,8 +56,6 @@ export function startTimeWithinLimit(medians: StartTimeMedians): boolean {
 }
 
 const UNRELATED_FOLDER_COMMANDS: ReadonlyArray<ReadonlyArray<string>> = [
-  ["--version"],
-  ["--help"],
   ["docs", "install"],
   ["sync", "--dry-run"],
 ];
@@ -70,6 +71,9 @@ const KEEP_WORK_DIR = Object.hasOwn(
 const CHILD_ENV: NodeJS.ProcessEnv = { ...process.env };
 delete CHILD_ENV.BUN_OPTIONS;
 delete CHILD_ENV.NODE_OPTIONS;
+delete CHILD_ENV.DOCKS_KIT_HOME;
+delete CHILD_ENV.DOCKS_KIT_NATIVE;
+const JS_ENV = { ...CHILD_ENV, DOCKS_KIT_NATIVE: "0" };
 
 function fail(message: string): never {
   throw new Error(message);
@@ -230,15 +234,15 @@ function assertBinTarget(consumerDir: string): string {
   if (!existsSync(binaryPath)) {
     fail(
       `assertion "installed binary exists" failed: observed no executable at ${displayPath(consumerDir, binaryPath)}. ` +
-        `Repair: keep the "docks-kit" bin entry in the root package.json and keep ${BUNDLE_PATH} in its files.`,
+        `Repair: keep the "docks-kit" bin entry in the root package.json and keep ${LAUNCHER_PATH} in its files.`,
     );
   }
   const packageDir = realpathSync(join(consumerDir, "node_modules", "docks-kit"));
   const target = relative(packageDir, realpathSync(binaryPath)).split(sep).join("/");
-  if (target !== BUNDLE_PATH) {
+  if (target !== LAUNCHER_PATH) {
     fail(
-      `assertion "the installed bin runs the bundle" failed: observed ${target}, expected ${BUNDLE_PATH}. ` +
-        `Repair: point package.json bin.docks-kit at ${BUNDLE_PATH}.`,
+      `assertion "the installed bin runs the launcher" failed: observed ${target}, expected ${LAUNCHER_PATH}. ` +
+        `Repair: point package.json bin.docks-kit at ${LAUNCHER_PATH}.`,
     );
   }
   console.log(`[package-smoke] bin target: ${target}`);
@@ -247,9 +251,8 @@ function assertBinTarget(consumerDir: string): string {
 
 // An unrelated folder proves that the bundle finds its package root from its
 // own location, not from the working directory.
-function assertUnrelatedFolderRuns(workDir: string, binaryPath: string, expected: unknown): void {
-  const unrelatedDir = join(workDir, "unrelated");
-  mkdirSync(unrelatedDir, { recursive: true });
+function assertUnrelatedFolderRuns(unrelatedDir: string, binaryPath: string): void {
+  nativeSmoke(binaryPath, unrelatedDir);
   for (const args of UNRELATED_FOLDER_COMMANDS) {
     const label = `docks-kit ${args.join(" ")}`;
     const run = spawnSync(binaryPath, args, {
@@ -258,15 +261,44 @@ function assertUnrelatedFolderRuns(workDir: string, binaryPath: string, expected
       env: CHILD_ENV,
     });
     requireSuccess(`installed ${label} from an unrelated folder`, run);
-    if (args[0] === "--version" && run.stdout.trim() !== expected) {
-      fail(
-        `assertion "installed binary reports the packaged version" failed: observed ` +
-          `${JSON.stringify(run.stdout.trim())}, expected ${String(expected)}. Repair: rebuild the tarball from a clean tree ` +
-          `so the packed bundle matches the root package.json version.`,
-      );
-    }
     console.log(`[package-smoke] ${label} (from an unrelated folder): exit ${run.status}`);
   }
+}
+
+function assertOfflineUpdate(consumer: string, cwd: string, binary: string, version: string): void {
+  const bin = join(cwd, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "bun"),
+    `#!/bin/sh
+set -eu
+case "$*" in
+  "add -g --no-cache docks-kit@latest") echo updated >> "$HOME/events" ;;
+  "pm -g ls") echo queried >> "$HOME/events"; printf '%s node_modules (1)\\n' "$BUN_INSTALL_GLOBAL_DIR" ;;
+  *) exit 42 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const result = spawnSync(process.execPath, [realpathSync(binary), "update", "--no-sync"], {
+    cwd,
+    encoding: "utf8",
+    env: {
+      PATH: bin,
+      HOME: cwd,
+      BUN_INSTALL_GLOBAL_DIR: realpathSync(consumer),
+      DOCKS_KIT_NATIVE: "trace",
+    },
+  });
+  requireSuccess("installed offline update", result);
+  if (
+    result.stderr !== "docks-kit: javascript\n" ||
+    !result.stdout.includes(`Already at the latest version (${version}).`) ||
+    readFileSync(join(cwd, "events"), "utf8") !== "updated\nqueried\n"
+  ) {
+    fail(`Offline update did not select the installed package: ${result.stdout}${result.stderr}`);
+  }
+  console.log("[package-smoke] installed offline update: JavaScript, correct package root");
 }
 
 const BUNDLE_BANNER_LINES = 5;
@@ -278,10 +310,8 @@ const GUARD_EXPECTED_STDOUT =
  * The bundle carries the parser of `docks-kit tests guard` and names the license notices. The guard runs from an
  * unrelated folder.
  */
-function assertTestGuardRuns(workDir: string, binaryPath: string): void {
-  const bundleHead = readFileSync(realpathSync(binaryPath), "utf8")
-    .split("\n")
-    .slice(0, BUNDLE_BANNER_LINES);
+function assertTestGuardRuns(workDir: string, binaryPath: string, bundle: string): void {
+  const bundleHead = bundle.split("\n", BUNDLE_BANNER_LINES);
   if (!bundleHead.includes(BUNDLE_BANNER)) {
     fail(
       `assertion "the first ${BUNDLE_BANNER_LINES} lines of the bundle name the notice" failed: observed ` +
@@ -527,15 +557,16 @@ function timedRun(
   command: string,
   args: ReadonlyArray<string>,
   cwd: string,
+  env = CHILD_ENV,
 ): number {
   const start = performance.now();
-  const run = spawnSync(command, args, { cwd, encoding: "utf8", env: CHILD_ENV });
+  const run = spawnSync(command, args, { cwd, encoding: "utf8", env });
   const elapsed = performance.now() - start;
   requireSuccess(label, run);
   return elapsed;
 }
 
-// --help loads the graph --version skips. Alternate runs to spread host delays.
+// --help loads the graph that --version skips.
 function assertStartTime(consumerDir: string, binaryPath: string): void {
   const checkoutLauncher = join(REPO_DIR, "docks-kit");
   const helpArgs = ["--help"];
@@ -549,11 +580,15 @@ function assertStartTime(consumerDir: string, binaryPath: string): void {
   );
 
   const bundleSamples: Array<number> = [];
+  const jsSamples: Array<number> = [];
   const checkoutSamples: Array<number> = [];
   const sourceSamples: Array<number> = [];
   const bunSamples: Array<number> = [];
   for (let run = 0; run < START_TIME_RUNS; run++) {
-    bundleSamples.push(timedRun("installed bundle --help", binaryPath, helpArgs, consumerDir));
+    bundleSamples.push(timedRun("installed native --help", binaryPath, helpArgs, consumerDir));
+    jsSamples.push(
+      timedRun("installed JavaScript --help", binaryPath, helpArgs, consumerDir, JS_ENV),
+    );
     checkoutSamples.push(
       timedRun("checkout ./docks-kit --help", checkoutLauncher, helpArgs, consumerDir),
     );
@@ -569,7 +604,8 @@ function assertStartTime(consumerDir: string, binaryPath: string): void {
   const limit = medians.bun + START_TIME_MAX_RATIO * (medians.checkout - medians.bun);
   console.log(
     `[package-smoke] start time, median of ${START_TIME_RUNS} runs: ` +
-      `installed bundle --help ${medians.bundle.toFixed(1)} ms, ` +
+      `installed native --help ${medians.bundle.toFixed(1)} ms, ` +
+      `installed JavaScript --help ${median(jsSamples).toFixed(1)} ms, ` +
       `checkout ./docks-kit --help ${medians.checkout.toFixed(1)} ms, ` +
       `direct source --help ${sourceMedian.toFixed(1)} ms, bun -e 0 ${medians.bun.toFixed(1)} ms ` +
       `(bundle limit ${limit.toFixed(1)} ms)`,
@@ -578,7 +614,7 @@ function assertStartTime(consumerDir: string, binaryPath: string): void {
     fail(
       `assertion "above Bun startup, the bundle takes at most half the checkout launcher's time" failed: observed ` +
         `${medians.bundle.toFixed(1)} ms against ${medians.checkout.toFixed(1)} ms, with Bun's start at ` +
-        `${medians.bun.toFixed(1)} ms. Repair: check that bin runs ${BUNDLE_PATH} and that the build still ` +
+        `${medians.bun.toFixed(1)} ms. Repair: check that bin runs ${LAUNCHER_PATH} and that the build still ` +
         `bundles the dependencies.`,
     );
   }
@@ -593,9 +629,19 @@ function smoke(workDir: string, manifest: unknown): void {
   assertTarballContents(tarballMembers(tarball));
   assertNoDependency(consumerDir, tarball);
   const binaryPath = assertBinTarget(consumerDir);
-  assertUnrelatedFolderRuns(workDir, binaryPath, version);
-  assertTestGuardRuns(workDir, binaryPath);
-  assertMapMatchesBundle(mapPath, readFileSync(realpathSync(binaryPath), "utf8"));
+  const unrelated = join(workDir, "unrelated");
+  mkdirSync(unrelated);
+  assertUnrelatedFolderRuns(unrelated, binaryPath);
+  const kit = join(consumerDir, "node_modules", "docks-kit");
+  const programs = readdirSync(kit, { recursive: true, encoding: "utf8" }).filter((file) =>
+    file.endsWith(".aot"),
+  );
+  if (programs.length !== 1) fail(`Expected one compiled program, found ${programs.length}`);
+  console.log(`[package-smoke] compiled program: ${Bun.file(join(kit, programs[0])).size} bytes`);
+  assertOfflineUpdate(consumerDir, unrelated, binaryPath, String(version));
+  const bundle = readFileSync(join(kit, BUNDLE_PATH), "utf8");
+  assertTestGuardRuns(workDir, binaryPath, bundle);
+  assertMapMatchesBundle(mapPath, bundle);
   assertTierToggles(workDir, binaryPath);
   assertStartTime(consumerDir, binaryPath);
 }
