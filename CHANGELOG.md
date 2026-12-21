@@ -14,6 +14,8 @@
 
 ### Fixed
 
+- `plan list --stale` reports unknown activity if the assignee changes between reads. It skips
+  label history for plans it filters out. Large plans now check shared files faster (#637).
 - `agent-docs agent-first check` ignores removed skills, still reports empty ones, and finds nodes
   in folders with line breaks. It reuses Git file lists within one check. `skill guard` checks the
   last duplicate description. `tests guard` now detects literal assertions through TypeScript
