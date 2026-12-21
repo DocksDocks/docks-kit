@@ -14,6 +14,10 @@
 
 ### Fixed
 
+- `agent-docs agent-first check` ignores removed skills, still reports empty ones, and finds nodes
+  in folders with line breaks. It reuses Git file lists within one check. `skill guard` checks the
+  last duplicate description. `tests guard` now detects literal assertions through TypeScript
+  angle-bracket casts and resolves names faster in deeply nested scopes (#636).
 - The compiled CLI now handles a leading `--` like a Bun script. When `docks-kit update` needs to
   install dependencies or run sync, it now starts Bun instead of calling itself. For compiled builds,
   put the absolute directory of a separate Bun executable first on `PATH`. On Windows, run the

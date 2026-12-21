@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -247,13 +247,23 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           "AGENTS.md": routed("api/AGENTS.md"),
           "api/AGENTS.md": STALE,
           "old/AGENTS.md": STALE,
+          "old skill/SKILL.md": skill("old", "Use when checking removed skills."),
+          "empty/SKILL.md": "",
+          "node_modules/lib/AGENTS.md": "We currently ship.\n",
+          "node_modules/lib/SKILL.md": "",
+          "node_modules/lib/skills/lib/references/notes.md": "We currently ship.\n",
         },
       });
       const add = spawnSync("git", ["add", "-A"], { cwd: fx.dir, env: fx.env, encoding: "utf8" });
       expect(add.status, `git add: ${add.stderr}`).toBe(0);
       // The refresh removes the node and its row; the index still lists the node.
       rmSync(join(fx.dir, "old/AGENTS.md"));
-      expectRun(run("agent-first", ["check"], fx), 0, []);
+      renameSync(join(fx.dir, "old skill/SKILL.md"), join(fx.dir, "old skill/disabled.md"));
+      expectRun(run("agent-first", ["check"], fx), 0, [
+        "FINDING C5 time-relative node_modules/lib/skills/lib/references/notes.md:1",
+        "FAIL C6 description does not start with 'Use when': empty/SKILL.md",
+        "FAIL C6 description does not start with 'Use when': node_modules/lib/SKILL.md",
+      ]);
       expectRun(run("agent-first", ["detect"], fx), 0, [
         fx.dir,
         "root AGENTS.md: present",
@@ -491,6 +501,7 @@ The row \`@docs/guide.md\` is a code span.
         files: {
           "AGENTS.md": ROOT_AGENTS,
           "dist/CLAUDE.md": "built\n",
+          "line\nbreak/AGENTS.md": `${STALE}Read @missing.md now.\n`,
           "vendor/CLAUDE.md": "vendored\n",
           "node_modules/pkg/AGENTS.md": "We currently ship.\n",
         },
@@ -500,7 +511,14 @@ The row \`@docs/guide.md\` is a code span.
       expectRun(
         run("agent-first", ["check"], fx),
         2,
-        [C3_ALONE("dist/CLAUDE.md"), C3_ALONE("vendor/CLAUDE.md"), C9_NO_SKILL, C10_ERROR],
+        [
+          'FAIL C2 node not routed from root: "line\\nbreak/AGENTS.md"',
+          C3_ALONE("dist/CLAUDE.md"),
+          C3_ALONE("vendor/CLAUDE.md"),
+          'FINDING C7 eager import "line\\nbreak/AGENTS.md":2: @missing.md (no file at "line\\nbreak/missing.md")',
+          C9_NO_SKILL,
+          C10_ERROR,
+        ],
         NOT_A_REPOSITORY,
       );
       expectUsage(run("agent-first", ["bogus"], fx), "agent-first");

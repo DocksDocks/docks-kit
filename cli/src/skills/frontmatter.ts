@@ -1,4 +1,4 @@
-import { type Document, isMap, parseDocument, type YAMLError } from "yaml";
+import { type Document, isMap, isScalar, parseDocument, type YAMLError } from "yaml";
 
 export type FrontmatterMapping = { readonly [key: string]: unknown };
 
@@ -81,5 +81,12 @@ export const mappingField = (
   return isMapping(field) ? field : undefined;
 };
 
-export const fieldNode = (document: Document.Parsed, key: string): unknown =>
-  isMap(document.contents) ? document.contents.get(key, true) : undefined;
+export const fieldNode = (document: Document.Parsed, key: string): unknown => {
+  if (!isMap(document.contents)) return undefined;
+  const { items } = document.contents;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const pair = items[i];
+    if (isScalar(pair.key) && pair.key.value === key) return pair.value;
+  }
+  return undefined;
+};
