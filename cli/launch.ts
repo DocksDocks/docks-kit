@@ -196,6 +196,8 @@ function nativeProgram(): string | undefined {
     : compile(source, dir, key);
 }
 
+const leaveConsoleInterruptToChild = (): void => undefined;
+
 function launch(): Bun.Subprocess | undefined {
   if (!canCompile()) return undefined;
   try {
@@ -204,6 +206,7 @@ function launch(): Bun.Subprocess | undefined {
     const cmd = [process.execPath, "--aot-program-file", program, "--", ...args];
     const env = { ...process.env, DOCKS_KIT_HOME: process.env.DOCKS_KIT_HOME || dirname(cli) };
     if (!windows) return process.execve?.(process.execPath, cmd, env);
+    process.on("SIGINT", leaveConsoleInterruptToChild);
     return Bun.spawn({ cmd, env, stdio: ["inherit", "inherit", "inherit"] });
   } catch (error) {
     if (mode === "trace") console.error("docks-kit: native launch unavailable:", error);
@@ -213,4 +216,5 @@ function launch(): Bun.Subprocess | undefined {
 
 const child = launch();
 if (child) process.exitCode = await child.exited;
-else await import(pathToFileURL(bundle).href);
+if (windows) process.off("SIGINT", leaveConsoleInterruptToChild);
+if (!child) await import(pathToFileURL(bundle).href);
