@@ -20,7 +20,7 @@ import { BUNDLE_PATH } from "../../scripts/build-bundle";
 import { nativeTestEnv } from "../../scripts/native-smoke";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { tempDir } from "../lib/extensions/harness";
-import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
+import { SPAWN_TIMEOUT_MS, TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 function command(revision: string): string {
   return `import { appendFileSync } from "node:fs";
@@ -171,6 +171,79 @@ it(
       stdout: output("one", false, "damaged"),
       stderr: "",
     });
+  },
+  SPAWN_TIMEOUT_MS,
+);
+
+it(
+  "waits for interrupt cleanup through the installed shim in both modes",
+  () => {
+    const root = tempDir("native interrupt-");
+    const pkg = join(root, "pkg");
+    const env = {
+      ...nativeTestEnv(),
+      HOME: root,
+      USERPROFILE: root,
+      BUN_INSTALL_CACHE_DIR: join(root, "cache"),
+    };
+    const options = { cwd: root, env, timeout: SPAWN_TIMEOUT_MS, encoding: "utf8" } as const;
+    const { name, version, bin, type } = manifest;
+    mkdirSync(dirname(join(pkg, BUNDLE_PATH)), { recursive: true });
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name, version, bin, type }));
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({ dependencies: { [name]: "file:./pkg" } }),
+    );
+    const launcher = bin["docks-kit"];
+    copyFileSync(join(import.meta.dirname, "../../..", launcher), join(pkg, launcher));
+    writeFileSync(
+      join(pkg, BUNDLE_PATH),
+      `import { writeFileSync } from "node:fs";
+const mode = Bun.isStandaloneExecutable ? "native" : "javascript";
+const deadline = setTimeout(() => process.exit(7), ${TEST_TIMEOUT_MS});
+process.once("SIGINT", () => {
+  clearTimeout(deadline);
+  setTimeout(() => {
+    writeFileSync(mode, "complete");
+    process.exit(130);
+  }, 100);
+});
+console.log("ready-" + mode);`,
+    );
+    const install = spawnSync(BUN_RUNTIME, ["install", "--ignore-scripts"], options);
+    expect(install.status, install.stderr).toBe(0);
+    if (process.platform !== "win32") chmodSync(join(root, "node_modules", name, "cli"), 0o700);
+
+    const driver = String.raw`
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+const windows = process.platform === "win32";
+const ctrlC = "\x03";
+const bin = resolve("node_modules/.bin/docks-kit" + (windows ? ".exe" : ""));
+for (const mode of ["javascript", "native"]) {
+  let output = "";
+  let sent = false;
+  await using terminal = new Bun.Terminal({
+    data(term, bytes) {
+      output += new TextDecoder().decode(bytes);
+      if (sent || !output.includes("ready-" + mode)) return;
+      sent = true;
+      if (windows) term.write(ctrlC);
+      else child.kill("SIGINT");
+    },
+  });
+  const env = mode === "javascript" ? { ...process.env, DOCKS_KIT_NATIVE: "0" } : process.env;
+  const child = Bun.spawn([bin, "interrupt"], { env, terminal, timeout: ${TEST_TIMEOUT_MS} });
+  const code = await child.exited;
+  console.log(mode, code, sent, existsSync(mode));
+  if (code !== 130) console.error(output);
+}`;
+    const result = spawnSync(BUN_RUNTIME, ["-e", driver], options);
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+    expect(result.stdout.trim().split(/\r?\n/), result.stderr).toEqual([
+      "javascript 130 true true",
+      "native 130 true true",
+    ]);
   },
   SPAWN_TIMEOUT_MS,
 );
