@@ -960,6 +960,8 @@ describe("runTidy", () => {
   ] as const) {
     it.skipIf(process.platform === "win32")(name, async () => {
       const quiet = quietInputs(`preview-${first}`);
+      const entry = join(quiet.scratchRoot, "idle-entry");
+      if (first === "missing") seedScratchEntry(entry);
       const session: ProcessRow = { ...rows[0], comm: "omp", cwd: undefined };
       let reads = 0;
       const host = stubHost({
@@ -976,6 +978,9 @@ describe("runTidy", () => {
       expect(result.lines.filter((line) => line.startsWith("omp processes:"))).toEqual(
         resident ? ["omp processes: 1, 1.0 MB resident"] : [],
       );
+      if (first === "missing") {
+        expect(result.lines).toContain(`keep scratch ${entry}: process list unavailable`);
+      }
       expect(reads).toBe(expectedReads);
       expect(result.lines).not.toContain("unavailable: process list unavailable");
     });
