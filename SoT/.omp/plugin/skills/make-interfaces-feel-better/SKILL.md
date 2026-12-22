@@ -1,6 +1,6 @@
 ---
 name: make-interfaces-feel-better
-description: "Use when polishing UI components that feel off or look weird: popover/tooltip placement, animations, hover/press states, shadows, borders, typography, icons, and transitions. Not for color tokens (use design-tokenization), React APIs (use react-component-patterns), or keyboard/ARIA (use accessibility)."
+description: "Use when building or reviewing UI components or polishing UI that feels off or looks weird: hit areas, popover/tooltip placement, animations, hover/press states, shadows, borders, typography, icons, and transitions. Not for color tokens (use design-tokenization), React APIs (use react-component-patterns), or keyboard/ARIA (use accessibility)."
 metadata:
   updated: "2026-12-22"
   upstream:

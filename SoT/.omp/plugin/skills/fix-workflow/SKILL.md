@@ -1,6 +1,6 @@
 ---
 name: fix-workflow
-description: "Use when fixing a known bug, review/security finding, CVE code path, perf regression, or dead-code report with a tiered fix and test plan. Not for reviewing diffs (use code-review), security audits (use security), package upgrades (use dep-vuln-workflow), or refactoring sweeps (use refactor)."
+description: "Use when fixing a known bug, review/security finding, CVE code path, perf regression, or dead-code report with a tiered fix and test plan. Not for reviewing diffs (use code-review), security audits (use security), dependency audits or package upgrades (use dep-vuln-workflow), or refactoring sweeps (use refactor)."
 metadata:
   updated: "2026-12-22"
 ---

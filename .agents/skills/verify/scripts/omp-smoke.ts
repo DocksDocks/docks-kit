@@ -146,13 +146,16 @@ import {
   writePrintedPathLauncher,
 } from "./smokeScratchTools.ts";
 import {
+  catalogSkillBlocks,
   type Deferred,
   expectTalkOffered,
   HANDOVER_PROMPT_TEXT,
+  hiddenCatalogProblems,
   holdsHandoverPrompt,
   isObject,
   type Json,
   type JsonObject,
+  loadOpening,
   loadVerdict,
   newUserText,
   objects,
@@ -1863,38 +1866,6 @@ function pluginHiddenSkillNames(root: string): string[] {
   return hidden.sort();
 }
 
-const SKILLS_CATALOG = /<skills>\n([\s\S]*?)<\/skills>/;
-const SKILL_BULLET = /^- ([^:\s]+): /gm;
-
-function catalogSkillNames(request: JsonObject): string[] | null {
-  for (const part of messageTexts(request, true)) {
-    const match = SKILLS_CATALOG.exec(part);
-    if (match !== null) {
-      return [...(match[1] ?? "").matchAll(SKILL_BULLET)].map((hit) => hit[1] ?? "");
-    }
-  }
-  return null;
-}
-
-function hiddenCatalogProblems(
-  request: JsonObject | undefined,
-  shipped: readonly string[],
-  hidden: readonly string[],
-): string[] {
-  if (request === undefined) return ["no opening fixture request to inspect the skill catalog"];
-  const listed = catalogSkillNames(request);
-  if (listed === null) return ["the opening system prompt has no <skills> catalog"];
-  const catalog = new Set(listed);
-  const problems: string[] = [];
-  const leaked = hidden.filter((name) => catalog.has(name));
-  if (leaked.length > 0)
-    problems.push(`hidden skills leaked into the model catalog: ${leaked.join(",")}`);
-  const missing = shipped.filter((name) => !hidden.includes(name) && !catalog.has(name));
-  if (missing.length > 0)
-    problems.push(`visible skills missing from the model catalog: ${missing.join(",")}`);
-  return problems;
-}
-
 function stateLogLines(stateDir: string): string[] {
   const logsDir = join(stateDir, "logs");
   if (!existsSync(logsDir)) return [];
@@ -2253,20 +2224,10 @@ async function loadChecks(
   if (skillTwice.length > 0) failures.push(`skills loaded more than once: ${skillTwice.join(",")}`);
 
   const sessionRequests = run.requests.slice(start);
-  const openingRequest = sessionRequests.find(
-    (request) =>
-      request["model"] === MODEL_ID &&
-      !holdsHandoverPrompt(request) &&
-      offeredTool(request, TASK_TOOL) !== undefined,
-  );
-  const catalogListed =
-    openingRequest === undefined
-      ? null
-      : (catalogSkillNames(openingRequest)
-          ?.filter((name) => shipped.includes(name))
-          .sort() ?? null);
+  const openingRequest = loadOpening(sessionRequests, MODEL_ID, SESSION_PROMPT);
+  const catalog = openingRequest === undefined ? null : catalogSkillBlocks(openingRequest);
   lines.push(
-    `catalog skills: ${catalogListed === null ? "missing" : String(catalogListed.length)}`,
+    `catalog skills: ${catalog === null || catalog.blockCount !== 1 ? "missing" : String(catalog.names.length)}`,
   );
   failures.push(...hiddenCatalogProblems(openingRequest, shipped, hidden));
 
@@ -3279,7 +3240,6 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
   const telemetryOn = await shortCall(launcher, ["telemetry", "on"], { env: run.env });
   check("telemetry-on", telemetryOn.ok && telemetryOn.code === 0 ? "" : callFailure(telemetryOn));
   let taskSchema: Json | undefined;
-  let mainOpening: JsonObject | undefined;
   const dispatchProblems: string[] = [];
   // A subagent request has the agent body in its system prompt and offers no task tool.
   const mainRequest = (request: JsonObject): boolean =>
@@ -3289,10 +3249,7 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
   run.script.respond = async (request) => {
     if (mainRequest(request)) {
       const calls = assistantCount(request);
-      if (calls === 0) {
-        mainOpening = request;
-        taskSchema = offeredTool(request, TASK_TOOL)?.["parameters"];
-      }
+      if (calls === 0) taskSchema = offeredTool(request, TASK_TOOL)?.["parameters"];
       const agent = dispatched[calls]?.agent;
       if (agent === undefined) return PLAIN_ANSWER;
       const reply = `Reply with ${AGENT_ANSWER}.`;
@@ -3319,6 +3276,7 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
     mainRequest(request) &&
     assistantCount(request) >= dispatched.length &&
     firstRequests.size === dispatched.length;
+  const start = run.requests.length;
   const registry = printSessionRegistry(run, "agents", run.workDir);
   const result = await run.omp(
     [
@@ -3335,6 +3293,7 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
   );
   run.script.respond = undefined;
   run.script.final = undefined;
+  const mainOpening = loadOpening(run.requests.slice(start), MODEL_ID, SCRIPTED_PROMPT);
   const registryProblem = await registry.problem();
 
   const expected = {

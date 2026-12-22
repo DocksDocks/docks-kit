@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  catalogSkillBlocks,
   expectTalkOffered,
   HANDOVER_PROMPT_TEXT,
+  hiddenCatalogProblems,
   holdsHandoverPrompt,
   type JsonObject,
   type LoadFixture,
   type LoadVerdict,
+  loadOpening,
   loadVerdict,
   PeerModel,
   PLAIN_ANSWER,
@@ -350,6 +353,97 @@ describe("loadVerdict", () => {
       );
       expect(await settles(peer.firstRequest)).toBe(true);
     });
+  });
+});
+
+describe("hiddenCatalogProblems", () => {
+  const SHIPPED = ["accessibility", "code-reviewer", "plan-manager", "plan-reviewer", "tests"];
+  const HIDDEN = ["code-reviewer", "plan-reviewer"];
+  const VISIBLE = ["accessibility", "plan-manager", "tests"];
+  const MODEL = "smoke-model";
+  const TASK_TOOL_OBJ: JsonObject = {
+    type: "function",
+    function: { name: "task", description: "# Available Agents\n- `code-reviewer`: Reviews.\n" },
+  };
+  const skillBlock = (names: readonly string[]): string =>
+    `<skills>\n${names.map((name) => `- ${name}: Use when ${name}.`).join("\n")}\n</skills>`;
+  const systemRequest = (
+    systemTexts: readonly string[],
+    prompt: string,
+    tools: JsonObject[] = [TASK_TOOL_OBJ],
+  ): JsonObject => ({
+    model: MODEL,
+    messages: [
+      ...systemTexts.map((content): JsonObject => ({ role: "system", content })),
+      reminded(prompt),
+    ],
+    tools,
+  });
+
+  it("passes when one skills block matches the exact visible skills", () => {
+    const opening = systemRequest([`Intro\n${skillBlock(VISIBLE)}`], PEER_PROMPT);
+    expect(catalogSkillBlocks(opening)).toEqual({ blockCount: 1, names: VISIBLE });
+    expect(hiddenCatalogProblems(opening, SHIPPED, HIDDEN)).toEqual([]);
+  });
+
+  it("fails on duplicate entries even when the unique names match", () => {
+    const opening = systemRequest(
+      [skillBlock(["accessibility", "accessibility", "plan-manager", "tests"])],
+      PEER_PROMPT,
+    );
+    expect(hiddenCatalogProblems(opening, SHIPPED, HIDDEN)).toEqual([
+      "duplicate skills in the model catalog: accessibility",
+    ]);
+  });
+
+  it("fails when a second skills block leaks a hidden reviewer or splits the catalog", () => {
+    const withLeakedSecond = systemRequest(
+      [skillBlock(VISIBLE), skillBlock(["plan-reviewer"])],
+      PEER_PROMPT,
+    );
+    expect(hiddenCatalogProblems(withLeakedSecond, SHIPPED, HIDDEN)).toEqual([
+      "the opening system prompt has 2 <skills> catalogs, expected 1",
+      "hidden skills leaked into the model catalog: plan-reviewer",
+    ]);
+    const splitAcrossTwo = systemRequest(
+      [`${skillBlock(["accessibility"])}\n${skillBlock(["plan-manager", "tests"])}`],
+      PEER_PROMPT,
+    );
+    expect(hiddenCatalogProblems(splitAcrossTwo, SHIPPED, HIDDEN)).toEqual([
+      "the opening system prompt has 2 <skills> catalogs, expected 1",
+    ]);
+    const noBlock = systemRequest(["You are omp."], PEER_PROMPT);
+    expect(hiddenCatalogProblems(noBlock, SHIPPED, HIDDEN)).toEqual([
+      "the opening system prompt has no <skills> catalog",
+    ]);
+  });
+
+  it("rejects auxiliary requests that carry the task tool and a clean catalog", () => {
+    const auxiliaryWithTask = systemRequest([skillBlock(VISIBLE)], "Name this session.");
+    const realOpeningWithLeak = systemRequest(
+      [skillBlock([...VISIBLE, "code-reviewer"])],
+      PEER_PROMPT,
+    );
+    const chosen = loadOpening([auxiliaryWithTask, realOpeningWithLeak], MODEL, PEER_PROMPT);
+    expect(chosen).toBe(realOpeningWithLeak);
+    expect(hiddenCatalogProblems(chosen, SHIPPED, HIDDEN)).toEqual([
+      "hidden skills leaked into the model catalog: code-reviewer",
+    ]);
+    expect(loadOpening([auxiliaryWithTask], MODEL, PEER_PROMPT)).toBeUndefined();
+    expect(
+      hiddenCatalogProblems(loadOpening([auxiliaryWithTask], MODEL, PEER_PROMPT), SHIPPED, HIDDEN),
+    ).toEqual(["no opening fixture request to inspect the skill catalog"]);
+  });
+
+  it("reports missing visible skills and unexpected skills", () => {
+    const opening = systemRequest(
+      [skillBlock(["accessibility", "plan-manager", "extra-skill"])],
+      PEER_PROMPT,
+    );
+    expect(hiddenCatalogProblems(opening, SHIPPED, HIDDEN)).toEqual([
+      "visible skills missing from the model catalog: tests",
+      "unexpected skills in the model catalog: extra-skill",
+    ]);
   });
 });
 

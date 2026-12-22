@@ -1,6 +1,6 @@
 ---
 name: react-component-patterns
-description: "Use when designing or reviewing React components: useEffect/hooks, composition APIs, React 19 ref-as-prop, Next.js RSC boundaries, or shadcn/Base UI/Radix primitives. Not for ARIA/keyboard (use accessibility), color tokens (use design-tokenization), or polish (use make-interfaces-feel-better)."
+description: "Use when designing or reviewing React components: useEffect/hooks, composition APIs, React 19 ref-as-prop, Next.js RSC boundaries, or shadcn/Base UI/Radix primitives. Not for ARIA/keyboard (use accessibility), color tokens (use design-tokenization), polish (use make-interfaces-feel-better), or speculative single-caller abstractions."
 metadata:
   updated: "2026-12-22"
 ---

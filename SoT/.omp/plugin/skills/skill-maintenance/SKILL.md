@@ -1,6 +1,6 @@
 ---
 name: skill-maintenance
-description: "Use when validating, refreshing, or comparing project-local SKILL.md files: broken YAML, long descriptions, missing/warned skills in omp, .claude/skills shadowing, stale metadata, or pruning review rules. Not for new skills (use write-skill) or full-repo agent-text audits (use setup)."
+description: "Use when validating, refreshing, or comparing project-local SKILL.md files: broken YAML, long descriptions, missing/warned skills in omp, .claude/skills shadowing, stale metadata, or pruning review rules. Not for new skills (use write-skill) or a complete setup pass (use setup)."
 metadata:
   updated: "2026-12-22"
 ---

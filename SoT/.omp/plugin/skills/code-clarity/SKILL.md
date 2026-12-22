@@ -1,6 +1,6 @@
 ---
 name: code-clarity
-description: "Use when code is hard to read: improving names, boundaries, comments, docstrings, error messages, or test names, or removing comments that restate mechanics. Not for dead-code sweeps (use refactor), SOLID design (use solid), bug/security review (use code-review), or type design (use type-safety-discipline)."
+description: "Use when code is hard to read: improving names, types, boundaries, comments, docstrings, error messages, or test names, deciding what belongs in code versus documentation, or removing comments that restate mechanics. Not for dead-code/duplication sweeps (use refactor), SOLID design (use solid), bug/security review (use code-review), or type design alone (use type-safety-discipline)."
 metadata:
   updated: "2026-12-22"
 ---

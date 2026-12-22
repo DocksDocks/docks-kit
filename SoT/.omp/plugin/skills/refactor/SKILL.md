@@ -1,6 +1,6 @@
 ---
 name: refactor
-description: "Use when auditing a codebase for structural cleanup: dead code, duplication, modernization, and cross-module SOLID violations, then refactoring incrementally with test-revert checks. Not for designing one module/class (use solid), security audits (use security), or single bug fixes (use fix-workflow)."
+description: "Use when auditing a codebase for structural cleanup: dead code, duplication, missing abstractions, modernization, and cross-module SOLID violations, then refactoring incrementally with test-revert checks. Not for designing a module/service/class (use solid), security audits (use security), or single bug fixes (use fix-workflow)."
 metadata:
   updated: "2026-12-22"
 ---

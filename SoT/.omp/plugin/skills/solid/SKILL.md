@@ -1,6 +1,6 @@
 ---
 name: solid
-description: "Use when splitting a module/class with mixed concerns, replacing switches with strategy maps, instanceof with unions, fat interfaces, or hard-coded SDK deps (TS/Rust/Python/Go). Not for repo-wide sweeps (use refactor), React APIs (use react-component-patterns), or type design (use type-safety-discipline)."
+description: "Use when applying SOLID while designing a module/service/class with mixed concerns, replacing switches with strategy maps, instanceof with unions, fat interfaces, or hard-coded SDK deps (TS/Rust/Python/Go). Not for repo-wide sweeps (use refactor), React APIs (use react-component-patterns), or type design (use type-safety-discipline)."
 metadata:
   updated: "2026-12-22"
 ---

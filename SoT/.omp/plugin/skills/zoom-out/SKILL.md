@@ -1,6 +1,6 @@
 ---
 name: zoom-out
-description: "Use when stuck in code details and needing a system map (modules, callers, data flow, seams) in domain terms, or when asked to zoom out, give a map, or explain how pieces fit. Not for single-symbol lookup or small fixes, or structural refactoring (use solid or refactor)."
+description: "Use when stuck in code details and needing a system map (modules, callers, data flow, seams) in domain terms, or when the user says \"zoom out\", \"give me a map\", \"I'm lost in this code\", or asks how pieces fit. Not for single-symbol lookup or small fixes, or structural refactoring (use solid or refactor)."
 metadata:
   updated: "2026-12-22"
 ---

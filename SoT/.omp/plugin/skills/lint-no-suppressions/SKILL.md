@@ -1,6 +1,6 @@
 ---
 name: lint-no-suppressions
-description: "Use when a lint/type error tempts eslint-disable, @ts-ignore/@ts-expect-error/@ts-nocheck, # noqa, # type: ignore, or @SuppressWarnings, when reviewing PR suppressions, or adding suppression pre-commit hooks. Not for linter rule config (use code-guardrails)."
+description: "Use when a linter or type-checker flags an error, a rule seems wrong for the current line, tempted to add eslint-disable, @ts-ignore, @ts-expect-error, @ts-nocheck, # noqa, # type: ignore, # pylint: disable, or @SuppressWarnings, reviewing PR suppressions, or setting up initial project tooling with pre-commit hooks that block suppressions. Not for lint config (use code-guardrails)."
 metadata:
   updated: "2026-12-22"
 ---

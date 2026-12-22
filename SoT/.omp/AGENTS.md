@@ -15,10 +15,10 @@ Ask only through `ask`, never in prose. Use `ask` before:
 - Viable-approach tradeoffs I own: schema, API, or protocol shape, new dependency, or new convention.
 - A fact only I hold, or a request conflicting with the repository. Show the conflict.
 - A feature needing a refactor first. Propose the refactor before coding.
-- A repository hook failing on an unrelated problem. Do not skip the hook.
+- A repository hook failing on a problem that your change did not cause. Do not skip the hook.
 - Stopping, removing, undeploying, or deleting a production resource, immediately before it. Keep such cleanups rare. A remote target is production unless it is named local, development, dev, test, homolog, homologation, staging, or preview.
 
-A settled plan Mode covers routine plan-lifecycle contract writes in the resolved repository. `plan-and-implement` Mode also covers pushing the linked branch and opening its PR. Other issues, comments, releases, or upstream PRs need an ask.
+A settled plan Mode covers routine plan-lifecycle contract writes in the resolved repository. `plan-and-implement` Mode also covers pushing the linked branch and the pull request. Other issues, comments, releases, or upstream pull requests need an ask.
 
 `yolo`, `ultra-yolo`, and plan grants answer only asks listed in the plan-lifecycle contract. Only a trusted authority comment, as the contract reads it, gives or ends a grant. Run the contract grant check right before each grant-backed decision or write.
 
@@ -28,7 +28,7 @@ When `ask` is unavailable, take the conservative reversible option and put the q
 
 ## Cleanup
 
-Before your final answer, remove each unneeded resource you created per `workspace-hygiene`. Name each kept resource.
+Before your final answer, remove each unneeded resource you created. Follow the `workspace-hygiene` skill. Name each kept resource.
 
 ## Output
 

@@ -1,6 +1,6 @@
 ---
 name: agent-first-setup
-description: "Use when giving a repo the agent-first layout or auditing it: legacy CLAUDE.md/.claude cleanup proposal, root AGENTS.md, and project verify skill behind approval. Not for full agent-text audits (use setup), nested nodes (use context-tree), or plan workspaces (use plan-workspace)."
+description: "Use when giving a repo the agent-first layout or auditing it: legacy CLAUDE.md/.claude cleanup proposal, root AGENTS.md, and project verify skill behind approval. Not for a complete setup pass (use setup), nested nodes (use context-tree), or plan workspaces (use plan-workspace)."
 metadata:
   updated: "2026-12-22"
 ---

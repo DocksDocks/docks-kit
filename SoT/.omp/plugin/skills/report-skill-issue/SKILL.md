@@ -1,6 +1,6 @@
 ---
 name: report-skill-issue
-description: "Use when reporting a wrong, outdated, unsafe, or failing docks-kit skill, agent, extension, or script by drafting a redacted DocksDocks/docks-kit issue (never public for security bugs). Not for editing skills locally (use write-skill or skill-maintenance) or user code bugs (use fix-workflow)."
+description: "Use when reporting a wrong, outdated, unsafe, or failing docks-kit skill, agent, extension, or script. Drafts a redacted DocksDocks/docks-kit issue and files only after the user approves the exact text (never public for security bugs). Not for editing skills locally (use write-skill or skill-maintenance) or user code bugs (use fix-workflow)."
 metadata:
   updated: "2026-12-22"
 ---

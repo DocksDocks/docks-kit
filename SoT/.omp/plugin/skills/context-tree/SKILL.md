@@ -1,6 +1,6 @@
 ---
 name: context-tree
-description: "Use when root AGENTS.md is too large and per-folder conventions belong in nested AGENTS.md nodes (init, audit, refresh). Not for single-root repos, legacy CLAUDE.md cleanup (use agent-first-setup), generic docs, plan workspaces (use plan-workspace), or full agent-text audits (use setup)."
+description: "Use when root AGENTS.md is too large and per-folder conventions belong in nested AGENTS.md nodes (init, audit, refresh). Not for single-root repos, legacy CLAUDE.md cleanup (use agent-first-setup), generic docs, plan workspaces (use plan-workspace), or a complete setup pass (use setup)."
 metadata:
   updated: "2026-12-22"
 ---

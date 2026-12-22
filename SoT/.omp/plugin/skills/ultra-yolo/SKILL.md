@@ -1,9 +1,9 @@
 ---
 name: ultra-yolo
-description: "Use when the user explicitly invokes ultra-yolo for the full plan lifecycle with auto-merge once grant, reviewed head, checks, and checklist hold. Not for merge confirmation (use yolo), checkpoints (use plan-manager), workspace setup (use plan-workspace), or production releases."
+description: "Use when the user explicitly invokes ultra-yolo with a request and wants the yolo plan lifecycle with reviews until each phase passes and a merge without the merge question when the grant, the reviewed head, the required checks, and every Checklist item hold. Not for runs that keep the merge question (use yolo), user checkpoints (use plan-manager), workspace setup (use plan-workspace), or production deploys, publishing, and releases."
 disable-model-invocation: true
 metadata:
-  updated: "2026-12-22"
+  updated: "2026-12-17"
 ---
 
 # Ultra-yolo

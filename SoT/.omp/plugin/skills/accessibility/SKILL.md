@@ -1,6 +1,6 @@
 ---
 name: accessibility
-description: "Use when making UI accessible (WCAG 2.2, APG): modal focus traps, roving tabindex, :focus-visible, skip links, keyboard nav, ARIA roles/names, live regions, landmarks, reduced motion. Not for contrast (design-tokenization), polish (make-interfaces-feel-better), or React APIs (react-component-patterns)."
+description: "Use when making UI accessible (WCAG 2.2, APG): modal focus traps and focus restoration, roving tabindex, :focus-visible, skip links, keyboard nav, ARIA roles/names, live regions, landmarks, visually hidden text, reduced motion. Not for contrast (use design-tokenization), touch-target/hit-area size or polish (use make-interfaces-feel-better), or React APIs (use react-component-patterns)."
 metadata:
   updated: "2026-12-22"
 ---

@@ -1,6 +1,6 @@
 ---
 name: code-guardrails
-description: "Use when adding strict linter rules (oxlint, clippy, SwiftLint, Ruff, ShellCheck) or replacing repeated raw numbers, strings, or test data with one named constant. Not for lint errors tempting suppressions (use lint-no-suppressions), naming/comments (use code-clarity), or repo-wide sweeps (use refactor)."
+description: "Use when adding strict linter rules (oxlint, clippy, SwiftLint, Ruff, ShellCheck) or replacing repeated raw numbers, strings, or test data with one named constant. Not for lint/type errors or suppressions (use lint-no-suppressions), naming/comments (use code-clarity), or repo-wide sweeps (use refactor)."
 metadata:
   updated: "2026-12-22"
 ---
