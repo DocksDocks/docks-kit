@@ -162,6 +162,31 @@ const parsePorcelainV2Status = (stdout: string): PorcelainV2Status => {
   return { hasLocalChanges, branch, upstream, hasAheadBehind, headOid };
 };
 
+const parseGitConfigAll = (stdout: string): ReadonlyArray<string> => {
+  if (stdout === "") return [];
+  const normalized = stdout.endsWith("\r\n")
+    ? stdout.slice(0, -2)
+    : stdout.endsWith("\n")
+      ? stdout.slice(0, -1)
+      : stdout;
+  return normalized.split(/\r?\n/).map((line) => line.trim());
+};
+
+const parsePorcelainFetchHead = (stdout: string): string | undefined => {
+  const matches: Array<string> = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.endsWith(" FETCH_HEAD")) continue;
+    const parsed =
+      /^([ *+=]) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) FETCH_HEAD$/.exec(line);
+    if (parsed === null) return undefined;
+    const [, , oldOid, newOid] = parsed;
+    if (oldOid === undefined || newOid === undefined) return undefined;
+    if (oldOid.length !== newOid.length || /^0+$/.test(newOid)) return undefined;
+    matches.push(newOid);
+  }
+  return matches.length === 1 ? matches[0] : undefined;
+};
+
 const fsErrorCode = (error: unknown): unknown =>
   error instanceof Error && "code" in error ? error.code : undefined;
 
@@ -628,26 +653,38 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
         "current branch has no upstream - set one (git branch --set-upstream-to) or update manually",
       );
     }
-    const remoteRes = yield* git(home, ["config", "--get", `branch.${parsed.branch}.remote`]);
-    const mergeRes = yield* git(home, ["config", "--get", `branch.${parsed.branch}.merge`]);
-    const remote = remoteRes.ok ? remoteRes.stdout.trim() : "";
-    const mergeRef = mergeRes.ok ? mergeRes.stdout.trim() : "";
+    const remoteRes = yield* git(home, ["config", "--get-all", `branch.${parsed.branch}.remote`]);
+    const mergeRes = yield* git(home, ["config", "--get-all", `branch.${parsed.branch}.merge`]);
+    const remotes = remoteRes.ok ? parseGitConfigAll(remoteRes.stdout) : [];
+    const merges = mergeRes.ok ? parseGitConfigAll(mergeRes.stdout) : [];
+    if (remotes.length > 1) {
+      return yield* bail(
+        "current branch has multiple configured upstream remotes - update manually",
+      );
+    }
+    if (merges.length > 1) {
+      return yield* bail(
+        "current branch has multiple configured upstream merge refs - update manually",
+      );
+    }
+    const remote = remotes[0] ?? "";
+    const mergeRef = merges[0] ?? "";
     if (remote === "" || mergeRef === "") {
       return yield* bail(
         "current branch has no upstream - set one (git branch --set-upstream-to) or update manually",
       );
     }
+    const expectedHeadRef = `refs/heads/${parsed.branch}`;
     const upstream = parsed.upstream;
     const before = parsed.headOid;
     const entry = join(home, "cli", "src", "main.ts");
     const snapshot = yield* captureBun(() => entry);
     yield* Effect.promise(loadPostUpdateModules);
-    const fetched = yield* git(home, ["fetch", "--", remote, mergeRef], true);
+    const fetched = yield* git(home, ["fetch", "--porcelain", "--", remote, mergeRef], true);
     if (!fetched.ok) return yield* bail(`git fetch failed:\n${fetched.out}`);
-    const targetRes = yield* git(home, ["rev-parse", "FETCH_HEAD"]);
-    const target = targetRes.stdout.trim();
-    if (!targetRes.ok || target === "") {
-      return yield* bail(`git rev-parse FETCH_HEAD failed:\n${targetRes.out}`);
+    const target = parsePorcelainFetchHead(fetched.stdout);
+    if (target === undefined) {
+      return yield* bail(`git fetch --porcelain did not report FETCH_HEAD:\n${fetched.out}`);
     }
 
     let changed = false;
@@ -700,8 +737,25 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
             return yield* phaseFailure(preInstall, `${removeError} - fix the cause`);
           }
         }
+        const verifyHeadRef = (stage: "before merge" | "after merge") =>
+          Effect.gen(function* () {
+            const refRes = yield* git(home, ["symbolic-ref", "--quiet", "HEAD"]);
+            if (!refRes.ok && refRes.out !== "") {
+              return yield* bail(`git symbolic-ref HEAD failed ${stage}:\n${refRes.out}`);
+            }
+            const currentRef = refRes.ok ? refRes.stdout.trim() : "";
+            if (currentRef !== expectedHeadRef) {
+              const actual = currentRef === "" ? "detached HEAD" : currentRef;
+              return yield* bail(
+                `HEAD changed from ${expectedHeadRef} to ${actual} ${stage} - update aborted`,
+              );
+            }
+            return undefined;
+          });
+        yield* verifyHeadRef("before merge");
         const merged = yield* git(home, ["merge", "--ff-only", target], true);
         if (!merged.ok) return yield* bail(`git merge --ff-only failed:\n${merged.out}`);
+        yield* verifyHeadRef("after merge");
         const afterRes = yield* git(home, ["rev-parse", "HEAD"]);
         const after = afterRes.stdout.trim();
         if (!afterRes.ok || after === "") {
@@ -709,10 +763,26 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
         }
         let actualCount = behind;
         if (after !== target) {
-          const ancestorRes = yield* git(home, ["merge-base", "--is-ancestor", before, after]);
-          if (!ancestorRes.ok) {
+          const beforeAncestorRes = yield* git(home, [
+            "merge-base",
+            "--is-ancestor",
+            before,
+            after,
+          ]);
+          if (!beforeAncestorRes.ok) {
             return yield* bail(
               `HEAD moved unexpectedly from ${before.slice(0, 7)} to ${after.slice(0, 7)} during update`,
+            );
+          }
+          const targetAncestorRes = yield* git(home, [
+            "merge-base",
+            "--is-ancestor",
+            target,
+            after,
+          ]);
+          if (!targetAncestorRes.ok) {
+            return yield* bail(
+              `HEAD moved unexpectedly from ${before.slice(0, 7)} to ${after.slice(0, 7)} without incorporating ${target.slice(0, 7)} during update`,
             );
           }
           const countRes = yield* git(home, ["rev-list", "--count", `${before}..${after}`]);
