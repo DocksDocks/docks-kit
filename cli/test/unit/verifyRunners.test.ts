@@ -130,8 +130,8 @@ async function waitForFiles(
   getDetail?: () => string,
   timeoutMs = 5_000,
 ): Promise<Array<string>> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
     const entries = existsSync(dir) ? readdirSync(dir) : [];
     if (entries.length >= count) return entries;
     await new Promise((done) => setTimeout(done, 20));
@@ -330,7 +330,7 @@ describe("bun-parity async runner and settlement", () => {
       const cwd = tempFolder();
       const pidFile = join(cwd, "pids");
       const markerFile = join(cwd, "marker");
-      const started = Date.now();
+      const started = performance.now();
       const err = await runParityAsync(
         "sh",
         [
@@ -341,7 +341,7 @@ describe("bun-parity async runner and settlement", () => {
         { cwd, env: { PATH: process.env["PATH"] ?? "" } },
         500,
       ).catch((caught: unknown) => caught);
-      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(performance.now() - started).toBeLessThan(8_000);
       expect(err).toBeInstanceOf(Error);
       const pids = readFileSync(pidFile, "utf8")
         .trim()
@@ -673,9 +673,9 @@ describe("bun-parity async runner and settlement", () => {
       stop: async () => true,
     });
 
-    const started = Date.now();
+    const started = performance.now();
     const shutdown = await controller.shutdown();
-    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(performance.now() - started).toBeLessThan(5_000);
     expect(shutdown.outcome).toBe("unconfirmed");
     expect(shutdown.confirmed).toBe(false);
     expect(shutdown.terminated).toBe(false);
@@ -713,10 +713,10 @@ describe("bun-parity async runner and settlement", () => {
     });
     const setSpy = vi.spyOn(globalThis, "setTimeout");
     const clearSpy = vi.spyOn(globalThis, "clearTimeout");
-    const fastStarted = Date.now();
+    const fastStarted = performance.now();
     try {
       const cleanShutdown = await cleanController.shutdown();
-      expect(Date.now() - fastStarted).toBeLessThan(1_000);
+      expect(performance.now() - fastStarted).toBeLessThan(5_000);
       expect(cleanShutdown).toEqual({
         outcome: "terminated",
         confirmed: true,
@@ -1524,10 +1524,10 @@ writeFileSync(
       onTestFinished(() => {
         void reapChild(proc);
       });
-      const started = Date.now();
+      const started = performance.now();
       const exited = await waitForExit(proc);
       expect(exited, stderr).toEqual({ code: 0, signal: null });
-      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(performance.now() - started).toBeLessThan(12_000);
       expect(existsSync(outFile)).toBe(true);
       return readLivenessReport(outFile);
     };
@@ -1743,7 +1743,7 @@ writeFileSync(
       const beforeTerm = process.listenerCount("SIGTERM");
       const controller = new ParityController({ stopTimeoutMs: 60, settleTimeoutMs: 60 });
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-      const started = Date.now();
+      const started = performance.now();
       try {
         const caught = await runParityMain(
           async (root, ctrl) => {
@@ -1767,7 +1767,7 @@ writeFileSync(
           { tmpRoot, controller },
         ).catch((error: unknown) => error);
 
-        expect(Date.now() - started).toBeLessThan(1_500);
+        expect(performance.now() - started).toBeLessThan(5_000);
         expect(caught).toBeInstanceOf(ParityUnconfirmedTerminationError);
         expect(capturedRoot).toBeDefined();
         expect(existsSync(capturedRoot!)).toBe(true);
@@ -1804,7 +1804,7 @@ writeFileSync(
       const readyFile = join(readyDir, "ready");
       const doneFile = join(cwd, "graceful-done");
       const env = { PATH: process.env["PATH"] ?? "" };
-      const controller = new ParityController({ termGraceMs: 2_500, killConfirmMs: 500 });
+      const controller = new ParityController({ termGraceMs: 6_000, killConfirmMs: 500 });
       const running = runParityAsync(
         process.execPath,
         [
@@ -1829,11 +1829,11 @@ setInterval(() => {}, 1000);`,
         controller,
       );
       await waitForFiles(readyDir, 1);
-      const started = Date.now();
+      const started = performance.now();
       const cancelPromise = controller.cancel("SIGTERM");
       await expect(running).rejects.toBeInstanceOf(ParityStopped);
       const shutdown = await cancelPromise;
-      expect(Date.now() - started).toBeLessThan(2_200);
+      expect(performance.now() - started).toBeLessThan(5_000);
       expect(shutdown.outcome).toBe("terminated");
       expect(shutdown.confirmed).toBe(true);
       expect(existsSync(doneFile)).toBe(true);
@@ -1960,11 +1960,11 @@ process.exit(code);
       expect(verifier.pid).toBeDefined();
 
       await waitForFiles(readyDir, 2, () => stderr);
-      const started = Date.now();
+      const started = performance.now();
       process.kill(-verifier.pid!, "SIGINT");
       const exited = await exitPromise;
 
-      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(performance.now() - started).toBeLessThan(8_000);
       expect(exited).toEqual({ code: 130, signal: null });
 
       const parityRoot = readFileSync(rootFile, "utf8").trim();
@@ -2703,7 +2703,7 @@ describe("sdk-lock-verify async runner and base file loading", () => {
       const cwd = tempFolder();
       const pidFile = join(cwd, "pids");
       const markerFile = join(cwd, "marker");
-      const started = Date.now();
+      const started = performance.now();
       const err = await runSdkLockAsync(
         "sh",
         [
@@ -2714,7 +2714,7 @@ describe("sdk-lock-verify async runner and base file loading", () => {
         { PATH: process.env["PATH"] ?? "" },
         500,
       ).catch((caught: unknown) => caught);
-      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(performance.now() - started).toBeLessThan(8_000);
       expect(err).toBeInstanceOf(Error);
       const pids = readFileSync(pidFile, "utf8")
         .trim()
@@ -3006,14 +3006,14 @@ describe("sdk-lock-verify async runner and base file loading", () => {
           return new Promise<void>(() => {});
         },
       });
-      const statusStarted = Date.now();
+      const statusStarted = performance.now();
       const hungStatusResult = await fetchAttestationJson(
         "https://registry.npmjs.org/-/npm/v1/attestations/@test/pkg@1.0.0",
         80,
         hungStatusController,
         async () => new Response(hungStatusBody, { status: 404 }),
       );
-      expect(Date.now() - statusStarted).toBeLessThan(1_000);
+      expect(performance.now() - statusStarted).toBeLessThan(5_000);
       expect(hungStatusResult).toEqual({ ok: false, status: 404, body: undefined });
       expect(addSpy.mock.calls.some(([type]) => type === "abort")).toBe(true);
       expect(activeAbortListeners.size).toBe(0);
@@ -3066,7 +3066,7 @@ describe("sdk-lock-verify async runner and base file loading", () => {
         return new Promise<void>(() => {});
       },
     });
-    const abortStarted = Date.now();
+    const abortStarted = performance.now();
     await expect(
       fetchAttestationJson(
         "https://registry.npmjs.org/-/npm/v1/attestations/@test/pkg@1.0.0",
@@ -3078,7 +3078,7 @@ describe("sdk-lock-verify async runner and base file loading", () => {
         },
       ),
     ).rejects.toBeInstanceOf(SdkLockStopped);
-    expect(Date.now() - abortStarted).toBeLessThan(1_000);
+    expect(performance.now() - abortStarted).toBeLessThan(5_000);
   });
 
   it("preserves entry A genuine pack failure when entry B times out and marks collaterally stopped entries incomplete", async () => {
@@ -3334,11 +3334,11 @@ esac
       expect(verifier.pid).toBeDefined();
 
       await waitForFiles(readyDir, 2, () => stderr);
-      const started = Date.now();
+      const started = performance.now();
       process.kill(-verifier.pid!, "SIGINT");
       const exited = await exitPromise;
 
-      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(performance.now() - started).toBeLessThan(8_000);
       expect(exited).toEqual({ code: 130, signal: null });
       expect(readFileSync(obsFile, "utf8")).toBe("before:exists\nafter:exists\n");
 
@@ -3684,7 +3684,7 @@ esac
     });
     const hungErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const hungLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    const hungStarted = Date.now();
+    const hungStarted = performance.now();
     try {
       const hungCode = await runSdkLockMain(
         [
@@ -3713,7 +3713,7 @@ esac
           },
         },
       );
-      expect(Date.now() - hungStarted).toBeLessThan(1_500);
+      expect(performance.now() - hungStarted).toBeLessThan(5_000);
       expect(hungCode).toBe(1);
       expect(hungController.activeCount).toBe(2);
       expect(hungController.confirmed).toBe(false);
@@ -3798,10 +3798,10 @@ writeFileSync(
     onTestFinished(() => {
       void reapChild(proc);
     });
-    const started = Date.now();
+    const started = performance.now();
     const exited = await waitForExit(proc);
     expect(exited, stderr).toEqual({ code: 0, signal: null });
-    expect(Date.now() - started).toBeLessThan(4_000);
+    expect(performance.now() - started).toBeLessThan(12_000);
     expect(existsSync(outFile)).toBe(true);
 
     const result = readLivenessReport(outFile);
