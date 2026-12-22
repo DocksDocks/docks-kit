@@ -6,14 +6,14 @@ import type { FileError } from "../fileOperation";
 import { SkillFiles } from "./files";
 import {
   type Finding,
-  frontFindings,
+  frontFindingsOf,
   NESTED_REFERENCES,
   scoreFolder,
   scoreLine,
-  slopFindings,
+  slopFindingsOf,
   walkSkillFiles,
 } from "./guard";
-import { scoreSkill } from "./rubric";
+import { parseSkill, scoreSkillOf } from "./rubric";
 
 const USAGE = "usage: docks-kit skill guard [--strict] <dir>... | score [--per-file] [root]";
 const GUARD_USAGE = "usage: docks-kit skill guard [--strict] <skill-dir|skills-root> ...";
@@ -73,14 +73,15 @@ const guard = Effect.fn("skills.guard")(function* (args: ReadonlyArray<string>) 
     yield* writeStdout(`== ${dir}\n`);
     checked += 1;
     const content = yield* files.readFile(join(dir, "SKILL.md"));
-    yield* Effect.forEach(frontFindings(dir, content, nowMillis), report, { discard: true });
+    const parsed = parseSkill(content);
+    yield* Effect.forEach(frontFindingsOf(dir, parsed, nowMillis), report, { discard: true });
     const references = join(dir, "references");
     if ((yield* files.exists(references)) && (yield* files.isDirectory(references))) {
       const entries = yield* files.readFolder(references);
       if (entries.some((entry) => entry.isDirectory)) yield* report(NESTED_REFERENCES);
     }
-    yield* Effect.forEach(slopFindings(content), report, { discard: true });
-    yield* writeStdout(`${scoreLine(scoreSkill(content, nowMillis))}\n`);
+    yield* Effect.forEach(slopFindingsOf(parsed), report, { discard: true });
+    yield* writeStdout(`${scoreLine(scoreSkillOf(parsed, nowMillis))}\n`);
   });
 
   for (const target of targets) {

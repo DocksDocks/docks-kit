@@ -111,7 +111,10 @@ export const makeConnection = Effect.fnUntraced(function* (socket: Socket) {
     write,
     finish: Effect.sync(() => {
       socket.end();
-      setTimeout(() => socket.destroy(), FINISH_GRACE_MS).unref();
+      if (socket.destroyed) return;
+      const timer = setTimeout(() => socket.destroy(), FINISH_GRACE_MS);
+      timer.unref();
+      socket.once("close", () => clearTimeout(timer));
     }),
     close: Effect.sync(() => {
       socket.destroy();

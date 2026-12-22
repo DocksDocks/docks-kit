@@ -528,7 +528,11 @@ const runOnce = async (scenario: Scenario, prefix: ReadonlyArray<number>): Promi
   };
   const program = Effect.scoped(
     Effect.gen(function* () {
-      const client = yield* makeClient({ requestTimeoutMs: 60_000, probeTimeoutMs: 60_000 });
+      const client = yield* makeClient({
+        requestTimeoutMs: 60_000,
+        probeTimeoutMs: 60_000,
+        secondaryDialStaggerMs: 0,
+      });
       return yield* client.request(
         { instanceId: INSTANCE_ID, sessionId: SESSION_ID },
         REQUEST_KIND,
