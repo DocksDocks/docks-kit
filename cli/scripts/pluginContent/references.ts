@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import config from "./config.json" with { type: "json" };
 import { loadPluginContent, type PluginContent } from "./load.ts";
 import { type MarkdownScan, markdownScans } from "./markdownScan.ts";
-import { pluginDir, skillsDir } from "./pluginTree.ts";
+import { pluginDir, SKIPPED_PATHS, skillsDir } from "./pluginTree.ts";
 
 /**
  * The reference checks of the DocksDocks/docks gate, ported to the kit plugin:
@@ -302,7 +302,7 @@ export function checkPointers(repoRoot: string, content?: PluginContent): Array<
   return failures;
 }
 
-/** Folder names that the docks anchor guard skipped, and the kit build output folders. */
+/** Folder names that the docks anchor guard skipped. */
 const SKIPPED_NAMES: ReadonlyArray<string> = [
   ".git",
   "node_modules",
@@ -310,7 +310,6 @@ const SKIPPED_NAMES: ReadonlyArray<string> = [
   ".claude",
   ".codex",
 ];
-const SKIPPED_PATHS: ReadonlyArray<string> = ["cli/dist", "cli/dist-test"];
 
 /**
  * Each markdown file below `root` outside the folders in `skip`. The walk
