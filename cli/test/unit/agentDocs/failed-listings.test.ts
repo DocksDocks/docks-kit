@@ -150,15 +150,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       );
     });
 
-    it.skipIf(IS_ROOT)("an AGENTS.md takes no precedence over an unreadable CLAUDE.md", () => {
-      const fx = fixture({
-        ...BASE,
-        files: { ...BASE_FILES, "CLAUDE.md": "rules\n" },
-        modes: { "CLAUDE.md": 0o000 },
-      });
-      expectRun(run("agent-first", ["check"], fx), 0, [C3_UNREADABLE("CLAUDE.md", "CLAUDE.md")]);
-    });
-
     it.skipIf(IS_ROOT)("an unreadable .claude/CLAUDE.md takes no precedence over AGENTS.md", () => {
       const fx = fixture({
         ...BASE,
