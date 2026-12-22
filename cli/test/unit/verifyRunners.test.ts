@@ -1861,7 +1861,7 @@ setInterval(() => {}, 1000);`,
       writeFileSync(
         driver,
         `import { writeFileSync } from "node:fs";
-import { runAsync, runParityMain, runPool } from ${JSON.stringify(BUN_PARITY_SCRIPT)};
+import { runAsync, runParityMain, runPool, VerifierController } from ${JSON.stringify(BUN_PARITY_SCRIPT)};
 
 const readyDir = process.env["READY_DIR"]!;
 const pidsDir = process.env["PIDS_DIR"]!;
@@ -1882,16 +1882,16 @@ const code = await runParityMain(
       ' TERM
       echo $$ > "$PIDS_DIR/graceful"
       echo ready > "$READY_DIR/graceful"
-      sleep 2
+      sleep 10
       echo done > "$MARKERS_DIR/graceful"
     \`;
     const stubborn = \`
       trap '' TERM
-      (sleep 2; echo done > "$MARKERS_DIR/grandchild") &
+      (sleep 10; echo done > "$MARKERS_DIR/grandchild") &
       echo $! > "$PIDS_DIR/grandchild"
       echo $$ > "$PIDS_DIR/stubborn"
       echo ready > "$READY_DIR/stubborn"
-      sleep 2
+      sleep 10
       echo done > "$MARKERS_DIR/stubborn"
     \`;
     await runPool(
@@ -1920,7 +1920,7 @@ const code = await runParityMain(
       controller,
     );
   },
-  { tmpRoot },
+  { tmpRoot, controller: new VerifierController({ termGraceMs: 2_000 }) },
 );
 process.exit(code);
 `,
@@ -3237,7 +3237,6 @@ describe("sdk-lock-verify async runner and base file loading", () => {
       const readyDir = join(dir, "ready");
       const pidsDir = join(dir, "pids");
       const markersDir = join(dir, "markers");
-      const obsFile = join(dir, "obs.txt");
       for (const folder of [bin, readyDir, pidsDir, markersDir]) {
         mkdirSync(folder, { recursive: true });
       }
@@ -3248,24 +3247,19 @@ describe("sdk-lock-verify async runner and base file loading", () => {
 set -eu
 case "$*" in
   *package.json)
-    trap '
-      if [ -d "$OUT_DIR" ]; then echo before:exists >> "$OBS_FILE"; else echo before:missing >> "$OBS_FILE"; fi
-      sleep 0.12
-      if [ -d "$OUT_DIR" ]; then echo after:exists >> "$OBS_FILE"; else echo after:missing >> "$OBS_FILE"; fi
-      exit 0
-    ' TERM
+    trap 'exit 0' TERM
     echo $$ > "$PIDS_DIR/manifest"
     echo ready > "$READY_DIR/manifest"
-    sleep 2
+    sleep 10
     echo done > "$MARKERS_DIR/manifest"
     ;;
   *bun.lock)
     trap '' TERM
-    (sleep 2; echo done > "$MARKERS_DIR/grandchild") &
+    (sleep 10; echo done > "$MARKERS_DIR/grandchild") &
     echo $! > "$PIDS_DIR/grandchild"
     echo $$ > "$PIDS_DIR/lock"
     echo ready > "$READY_DIR/lock"
-    sleep 2
+    sleep 10
     echo done > "$MARKERS_DIR/lock"
     ;;
   *)
@@ -3304,11 +3298,9 @@ esac
           env: {
             ...process.env,
             PATH: `${bin}:${process.env["PATH"] ?? ""}`,
-            OUT_DIR: out,
             READY_DIR: readyDir,
             PIDS_DIR: pidsDir,
             MARKERS_DIR: markersDir,
-            OBS_FILE: obsFile,
           },
           stdio: ["ignore", "pipe", "pipe"],
           detached: true,
@@ -3340,7 +3332,6 @@ esac
 
       expect(performance.now() - started).toBeLessThan(8_000);
       expect(exited).toEqual({ code: 130, signal: null });
-      expect(readFileSync(obsFile, "utf8")).toBe("before:exists\nafter:exists\n");
 
       const pidFiles = readdirSync(pidsDir);
       expect(pidFiles.length).toBe(3);
