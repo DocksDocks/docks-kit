@@ -128,7 +128,7 @@ const changesSinceRead = Effect.fn("plan.changesSinceRead")(function* (
 
 export const SHOW_CONNECTIONS: SnapshotConnections = { closure: true, children: true };
 
-export const SHOWN_READ: SnapshotConnections = {
+const SHOWN_READ: SnapshotConnections = {
   ...SHOW_CONNECTIONS,
   comments: true,
   parent: true,

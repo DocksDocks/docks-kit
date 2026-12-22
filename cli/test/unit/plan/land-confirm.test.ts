@@ -15,6 +15,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { VERSION_PROBE_LIMIT_MS } from "../../../src/engine-native/deps";
 import { requireGit, runGit } from "../../../src/plan/gateGit";
+import { MERGED_EVENT_QUERY } from "../../../src/plan/landing";
 import { LANDING_READ_DEADLINE_MS, PlanProcess } from "../../../src/plan/services";
 
 import {
@@ -66,7 +67,22 @@ const LANDING: ConfirmedLanding = {
   base: BASE,
   head: HEAD,
 };
-const READS = landConfirmReads(LANDING);
+const BASE_READS = landConfirmReads(LANDING);
+const MERGED_QUERY_READ = [
+  "api",
+  "graphql",
+  "--hostname",
+  HOST,
+  "-f",
+  `owner=${LANDING.owner}`,
+  "-f",
+  `repo=${LANDING.name}`,
+  "-F",
+  `number=${PR}`,
+  "-f",
+  `query=${MERGED_EVENT_QUERY}`,
+];
+const READS = [MERGED_QUERY_READ, ...BASE_READS.slice(2)];
 
 const CHECK_LINES = [
   "check 1 merged: ok",
@@ -127,8 +143,32 @@ function landConfirm(
   cwd: string = context.scratch,
   env: NodeJS.ProcessEnv = {},
 ): PlanResult {
+  const base = recordedReads(LANDING, responses);
+  const toRecord = (value: unknown): Record<string, unknown> => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+    return Object.fromEntries(new Map<string, unknown>(Object.entries(value)));
+  };
+  const mergedRaw: unknown = JSON.parse(base[0]?.stdout ?? "{}");
+  const eventRaw: unknown = JSON.parse(base[1]?.stdout ?? "{}");
+  const merged = toRecord(mergedRaw);
+  const eventPr = toRecord(toRecord(toRecord(eventRaw)["data"])["repository"])["pullRequest"];
   context.updateState((state) => {
-    state.recorded = recordedReads(LANDING, responses);
+    state.recorded = [
+      {
+        args: MERGED_QUERY_READ,
+        stdout: `${JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                ...merged,
+                ...toRecord(eventPr),
+              },
+            },
+          },
+        })}\n`,
+      },
+      ...base.slice(2),
+    ];
   });
   // As land-check: Git finds the scratch repository, never a repository that the caller's environment names.
   return context.runWithEnv({ cwd, env }, "land-confirm", ...LANDING_ARGS);

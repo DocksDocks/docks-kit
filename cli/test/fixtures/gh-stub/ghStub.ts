@@ -920,10 +920,13 @@ function timelineItems(
   }
   const last = graphqlValue(selection.args.get("last") ?? "1", variables);
   if (last !== 1) die("latest closure must request last:1");
-  const latest = (issue.timelineItems ?? [])
-    .filter((event) => event.__typename === "ClosedEvent" || Object.hasOwn(event, "closer"))
-    .at(-1);
+  const closedEvents = (issue.timelineItems ?? []).filter(
+    (event) => event.__typename === "ClosedEvent" || Object.hasOwn(event, "closer"),
+  );
+  const latest = closedEvents.at(-1);
   if (!latest) return { nodes: [] };
+  const latestId = member(latest, "id");
+  const id = typeof latestId === "string" ? latestId : `CE_${issue.number}_${closedEvents.length}`;
   const stored = latest.closer;
   let closer: GqlValue = stored;
   if (stored?.__typename === "PullRequest") closer = pullRequestObject(stored);
@@ -931,7 +934,7 @@ function timelineItems(
   // GitHub stamps every close; a fixture close without a time reads as the issue's last update.
   return {
     nodes: [
-      { __typename: "ClosedEvent", createdAt: latest.createdAt ?? issue.updatedAt, closer },
+      { __typename: "ClosedEvent", id, createdAt: latest.createdAt ?? issue.updatedAt, closer },
     ],
   };
 }
