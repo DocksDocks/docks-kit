@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -714,9 +715,10 @@ describe("plan performance invariants", () => {
             Effect.provide(PlanProcess.layer),
           ),
         );
+        expect(runGit(repo, ["cat-file", "-t", blob], GIT_ENV).trim()).toBe("blob");
         const withoutSections = await Effect.runPromise(
           codePlanDiff("round-comment: refused: ", pass, copy, {
-            oid: blob,
+            storedOid: blob,
             includeSections: false,
           }).pipe(Effect.provide(PlanProcess.layer)),
         );
@@ -767,18 +769,36 @@ describe("plan performance invariants", () => {
   );
 
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "keeps blobPatch uncolored and counts lines accurately when color.ui=always",
+    "preserves colored patch bytes and exact line counts in blobPatch when color.diff=always",
     async () => {
       const root = mkdtempSync(join(tmpdir(), "blob-patch-color-"));
       onTestFinished(() => rmSync(root, { recursive: true, force: true }));
       const repo = join(root, "repo");
       mkdirSync(repo, { recursive: true });
       runGit(repo, ["init", "-q", "-b", "main"], GIT_ENV);
-      runGit(repo, ["config", "color.ui", "always"], GIT_ENV);
+      runGit(repo, ["config", "color.diff", "always"], GIT_ENV);
       writeFileSync(join(repo, "a.txt"), "one\ntwo\n");
-      writeFileSync(join(repo, "b.txt"), "one\nthree\nfour\n");
+      writeFileSync(join(repo, "b.txt"), "one\nthree\n");
       const oldBlob = runGit(repo, ["hash-object", "-w", "a.txt"], GIT_ENV).trim();
       const newBlob = runGit(repo, ["hash-object", "-w", "b.txt"], GIT_ENV).trim();
+      const expected = spawnSync(
+        "git",
+        [
+          "--no-replace-objects",
+          "-c",
+          "diff.relative=false",
+          "diff",
+          "--no-relative",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--exit-code",
+          oldBlob,
+          newBlob,
+        ],
+        { cwd: repo, env: GIT_ENV, encoding: "latin1" },
+      );
+      expect(expected.status).toBe(1);
+      expect(expected.stdout).toContain("\u001b[");
       const prevCwd = process.cwd();
       process.chdir(repo);
       try {
@@ -788,8 +808,8 @@ describe("plan performance invariants", () => {
           ),
         );
         expect(patch).toBeDefined();
-        expect(patch?.bytes.toString("latin1")).not.toContain("\u001b[");
-        expect(patch?.lines).toBe(3);
+        expect(patch?.bytes.toString("latin1")).toBe(expected.stdout);
+        expect(patch?.lines).toBe(2);
       } finally {
         process.chdir(prevCwd);
       }

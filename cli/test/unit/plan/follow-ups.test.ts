@@ -296,4 +296,60 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-ups", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "isolates a comment-author GraphQL error to only that plan in a multi-plan batch",
+    () => {
+      const context = planCliContext();
+      const first = context.stubPlan();
+      const second = context.stubPlan();
+      const third = context.stubPlan();
+      const entries = [
+        timelineEntry(first, [{ text: "Work continues." }]),
+        timelineEntry(second, []),
+        timelineEntry(third, []),
+      ];
+      context.updateState((state) => {
+        state.recorded = [
+          {
+            args: [
+              "api",
+              "graphql",
+              "--hostname",
+              HOST,
+              "-f",
+              `owner=${OWNER}`,
+              "-f",
+              `repo=${NAME}`,
+              "-f",
+              `query=${timelineBatchQuery(entries.map((entry) => ({ number: entry.number })))}`,
+            ],
+            status: 1,
+            stderr: "gh: author failed",
+            stdout: `${JSON.stringify({
+              data: {
+                repository: Object.fromEntries(
+                  entries.map((entry) => [`i${entry.number}`, entry.node]),
+                ),
+              },
+              errors: [
+                {
+                  path: ["repository", `i${first}`, "timelineItems", "nodes", 0, "author"],
+                  message: "Could not resolve author",
+                },
+              ],
+            })}\n`,
+          },
+        ];
+      });
+      const result = context.run("follow-ups");
+      expectSuccess(result, "follow-ups with field-local author error");
+      expect(result.stdout).toBe(
+        `gap: #${first} untrusted: read-errors: the timeline read of plan #${first} returned errors\n`,
+      );
+      expect(result.stdout).not.toContain(`#${second}`);
+      expect(result.stdout).not.toContain(`#${third}`);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

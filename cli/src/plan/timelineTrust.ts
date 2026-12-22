@@ -353,25 +353,29 @@ export const readTimelineTrustBatch = Effect.fn("plan.readTimelineTrustBatch")(f
     const rawErrors = field(doc, "errors");
     const repoNode = at(doc, "data", "repository");
     const hasRepo = typeof repoNode === "object" && repoNode !== null;
-    const aliases = new Set(chunk.map((req) => `i${req.number}`));
+    const requestsByAlias = new Map(chunk.map((req) => [`i${req.number}`, req]));
     const aliasErrors = new Set<string>();
+    const labeledEventErrors = new Set<string>();
     let hasGlobalError = rawErrors !== undefined && !Array.isArray(rawErrors);
     if (Array.isArray(rawErrors)) {
       for (const entry of rawErrors) {
         const entryPath = field(entry, "path");
         const first = Array.isArray(entryPath) ? entryPath[0] : undefined;
         const second = Array.isArray(entryPath) ? text(entryPath[1]) : undefined;
+        const third = Array.isArray(entryPath) ? text(entryPath[2]) : undefined;
+        const req = second === undefined ? undefined : requestsByAlias.get(second);
         if (
           typeof entry === "object" &&
           entry !== null &&
           typeof field(entry, "message") === "string" &&
           first === "repository" &&
           second !== undefined &&
-          aliases.has(second) &&
-          (!hasRepo || field(repoNode, second) === null || field(repoNode, second) === undefined)
-        )
-          aliasErrors.add(second);
-        else hasGlobalError = true;
+          req !== undefined
+        ) {
+          if (third === "labeledEvents" && req.labeledEvents === true)
+            labeledEventErrors.add(second);
+          else aliasErrors.add(second);
+        } else hasGlobalError = true;
       }
     }
 
@@ -380,7 +384,7 @@ export const readTimelineTrustBatch = Effect.fn("plan.readTimelineTrustBatch")(f
       (result.status === null ||
         hasGlobalError ||
         !Array.isArray(rawErrors) ||
-        aliasErrors.size === 0);
+        (aliasErrors.size === 0 && labeledEventErrors.size === 0));
     if (hasGlobalError || !hasRepo || unexplainedNonZero) {
       const failure =
         unexplainedNonZero || (result.status !== 0 && !hasRepo) ? "read-failed" : "read-errors";
@@ -403,6 +407,15 @@ export const readTimelineTrustBatch = Effect.fn("plan.readTimelineTrustBatch")(f
 
     for (const req of chunk) {
       const alias = `i${req.number}`;
+      const node = field(repoNode, alias);
+      if (
+        req.labeledEvents === true &&
+        (aliasErrors.has(alias) ||
+          (labeledEventErrors.has(alias) && (node === null || node === undefined)))
+      ) {
+        needsPagination.push({ req, labeledEvents: undefined });
+        continue;
+      }
       if (aliasErrors.has(alias)) {
         results.set(req.number, {
           trust: {
@@ -414,8 +427,10 @@ export const readTimelineTrustBatch = Effect.fn("plan.readTimelineTrustBatch")(f
         });
         continue;
       }
-      const node = field(repoNode, alias);
-      const labeled = req.labeledEvents === true ? labeledEventPage(node) : undefined;
+      const labeled =
+        req.labeledEvents === true && !labeledEventErrors.has(alias)
+          ? labeledEventPage(node)
+          : undefined;
       if (at(node, "timelineItems", "pageInfo", "hasNextPage") === true) {
         needsPagination.push({ req, labeledEvents: labeled });
         continue;

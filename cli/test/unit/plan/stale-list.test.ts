@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { daysSince } from "../../../src/plan/staleReport";
-import { timelineBatchQuery } from "../../../src/plan/timelineTrust";
+import { TIMELINE_TRUST_QUERY, timelineBatchQuery } from "../../../src/plan/timelineTrust";
 import type { StubEvent, StubIssue } from "../../fixtures/gh-stub/state.ts";
 import {
   PLAN_CLI_HOST_SUPPORTED,
@@ -514,6 +514,219 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan list and status keep their bytes
       );
       expectSuccess(context.run("status", String(number), "ongoing"), "status ongoing");
       expect(context.issue(number).body).toBe(openQuestions(`Owner: ${VIEWER}\n\nNone.`));
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "isolates field-local labeledEvents, whole-issue label, and comment-author errors in stale batches",
+    () => {
+      const recent = ago(2);
+
+      const contextA = planCliContext();
+      const a1 = plan(
+        contextA,
+        body("blocked"),
+        blockedSince({ event: "labeled", label: { name: "plan:blocked" }, createdAt: ago(20) }),
+      );
+      const a2 = plan(contextA, body("active"), (entry) => {
+        entry.labels = ["plan", "plan:ongoing"];
+      });
+      const a3 = plan(contextA, body("active"), (entry) => {
+        entry.labels = ["plan", "plan:ongoing"];
+      });
+      const builtA = [a1, a2, a3].map((number) => ({
+        number,
+        ...timelineNode(contextA, {
+          number,
+          comments: [{ author: VIEWER, createdAt: recent }],
+        }),
+      }));
+      contextA.updateState((state) => {
+        state.recorded = [
+          {
+            args: [
+              "api",
+              "graphql",
+              "--hostname",
+              HOST,
+              "-f",
+              `owner=${OWNER}`,
+              "-f",
+              `repo=${NAME}`,
+              "-f",
+              `query=${timelineBatchQuery(builtA.map(({ number, labeledEvents }) => ({ number, labeledEvents })))}`,
+            ],
+            status: 1,
+            stderr: "gh: labeledEvents failed",
+            stdout: `${JSON.stringify({
+              data: {
+                repository: {
+                  [`i${a1}`]: { ...builtA[0]?.node, labeledEvents: null },
+                  [`i${a2}`]: builtA[1]?.node,
+                  [`i${a3}`]: builtA[2]?.node,
+                },
+              },
+              errors: [
+                {
+                  path: ["repository", `i${a1}`, "labeledEvents"],
+                  message: "Could not read labeledEvents",
+                },
+              ],
+            })}\n`,
+          },
+        ];
+      });
+      const resA = contextA.run("list", "--stale", "14");
+      expectSuccess(resA, "list --stale 14 with labeledEvents error");
+      expect(resA.stdout).toBe("");
+
+      const contextB = planCliContext();
+      const b1 = plan(
+        contextB,
+        body("blocked"),
+        blockedSince({ event: "labeled", label: { name: "plan:blocked" }, createdAt: ago(20) }),
+      );
+      const b2 = plan(contextB, body("active"), (entry) => {
+        entry.labels = ["plan", "plan:ongoing"];
+      });
+      const b3 = plan(contextB, body("active"), (entry) => {
+        entry.labels = ["plan", "plan:ongoing"];
+      });
+      const builtB = [b1, b2, b3].map((number) => ({
+        number,
+        ...timelineNode(contextB, {
+          number,
+          comments: [{ author: VIEWER, createdAt: recent }],
+        }),
+      }));
+      const retryNodeB1 = {
+        url: `https://${HOST}/${OWNER}/${NAME}/issues/${b1}`,
+        assignedActors: { totalCount: 1, nodes: [{ login: VIEWER }] },
+        timelineItems: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [
+            {
+              __typename: "IssueComment",
+              fullDatabaseId: String(b1 * 100),
+              author: { login: VIEWER },
+              createdAt: recent,
+              lastEditedAt: null,
+              body: "Work continues.",
+            },
+          ],
+        },
+      };
+      contextB.updateState((state) => {
+        state.recorded = [
+          {
+            args: [
+              "api",
+              "graphql",
+              "--hostname",
+              HOST,
+              "-f",
+              `owner=${OWNER}`,
+              "-f",
+              `repo=${NAME}`,
+              "-f",
+              `query=${timelineBatchQuery(builtB.map(({ number, labeledEvents }) => ({ number, labeledEvents })))}`,
+            ],
+            status: 1,
+            stderr: "gh: label error",
+            stdout: `${JSON.stringify({
+              data: {
+                repository: {
+                  [`i${b1}`]: null,
+                  [`i${b2}`]: builtB[1]?.node,
+                  [`i${b3}`]: builtB[2]?.node,
+                },
+              },
+              errors: [{ path: ["repository", `i${b1}`], message: "Could not resolve label" }],
+            })}\n`,
+          },
+          {
+            args: [
+              "api",
+              "graphql",
+              "--paginate",
+              "--hostname",
+              HOST,
+              "-f",
+              `owner=${OWNER}`,
+              "-f",
+              `repo=${NAME}`,
+              "-F",
+              `n=${b1}`,
+              "-f",
+              `query=${TIMELINE_TRUST_QUERY}`,
+            ],
+            stdout: `${JSON.stringify({ data: { repository: { issue: retryNodeB1 } } })}\n`,
+          },
+        ];
+      });
+      const resB = contextB.run("list", "--stale", "14");
+      expectSuccess(resB, "list --stale 14 with nulled blocked issue");
+      expect(resB.stdout).toBe("");
+
+      const contextC = planCliContext();
+      const c1 = plan(contextC, body("active"), (entry) => {
+        entry.labels = ["plan", "plan:ongoing"];
+      });
+      const c2 = plan(contextC, body("active"), (entry) => {
+        entry.labels = ["plan", "plan:ongoing"];
+      });
+      const c3 = plan(contextC, body("active"), (entry) => {
+        entry.labels = ["plan", "plan:ongoing"];
+      });
+      const builtC = [c1, c2, c3].map((number) => ({
+        number,
+        ...timelineNode(contextC, {
+          number,
+          comments: [{ author: VIEWER, createdAt: recent }],
+        }),
+      }));
+      contextC.updateState((state) => {
+        state.recorded = [
+          {
+            args: [
+              "api",
+              "graphql",
+              "--hostname",
+              HOST,
+              "-f",
+              `owner=${OWNER}`,
+              "-f",
+              `repo=${NAME}`,
+              "-f",
+              `query=${timelineBatchQuery(builtC.map(({ number, labeledEvents }) => ({ number, labeledEvents })))}`,
+            ],
+            status: 1,
+            stderr: "gh: author failed",
+            stdout: `${JSON.stringify({
+              data: {
+                repository: {
+                  [`i${c1}`]: builtC[0]?.node,
+                  [`i${c2}`]: builtC[1]?.node,
+                  [`i${c3}`]: builtC[2]?.node,
+                },
+              },
+              errors: [
+                {
+                  path: ["repository", `i${c1}`, "timelineItems", "nodes", 0, "author"],
+                  message: "Could not resolve author",
+                },
+              ],
+            })}\n`,
+          },
+        ];
+      });
+      const resC = contextC.run("list", "--stale", "14");
+      expectSuccess(resC, "list --stale 14 with comment-author error");
+      expect(resC.stdout).toContain(`#${c1}\t`);
+      expect(resC.stdout).toContain("idle unknown (read-errors)");
+      expect(resC.stdout).not.toContain(`#${c2}`);
+      expect(resC.stdout).not.toContain(`#${c3}`);
     },
     SPAWN_TIMEOUT_MS,
   );

@@ -569,4 +569,71 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "archive refuses when a body edit lands right before the final pre-close read of 101 finished children",
+    () => {
+      const context = planCliContext();
+      const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
+      const childNumbers: Array<number> = [];
+      context.updateState((state) => {
+        for (let index = 0; index < 101; index += 1) {
+          const childNumber = 500 + index;
+          childNumbers.push(childNumber);
+          state.issues.push({
+            number: childNumber,
+            title: `finished child ${index}`,
+            body: "<!-- plan-contract: v5 -->\n",
+            state: "CLOSED",
+            stateReason: "COMPLETED",
+            url: `https://github.com/DocksDocks/fixture/issues/${childNumber}`,
+            createdAt: "2026-08-20T20:00:00Z",
+            labels: ["plan"],
+            assignees: ["plan-agent"],
+            comments: [],
+            updatedAt: "2026-08-20T20:00:00Z",
+          });
+        }
+        const entry = state.issues.find((candidate) => candidate.number === plan.number);
+        if (entry) {
+          entry.assignees = ["plan-agent"];
+          entry.subIssues = childNumbers;
+        }
+      });
+      const baseReads = context.issue(plan.number).graphqlReads ?? 0;
+      const editedBody = `${context.issue(plan.number).body}\nMaintainer edit.\n`;
+      context.schedule(plan.number, { afterReads: baseReads + 70, body: editedBody });
+      refuse(archive(context, plan), "plan issue changed remotely; re-read and retry");
+      expect(context.issue(plan.number).state).toBe("OPEN");
+      expect(context.writes()).toStrictEqual([]);
+      expect(context.issue(plan.number).graphqlReads).toBe(baseReads + 71);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "archive refuses before closing when ownership changes to another agent during 101-label pagination",
+    () => {
+      const context = planCliContext();
+      const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
+      const extraLabels = Array.from({ length: 99 }, (_, index) => `topic:${index}`);
+      context.updateIssue(plan.number, (entry) => {
+        entry.labels = ["plan", ...extraLabels, "plan:ongoing"];
+        entry.assignees = ["plan-agent"];
+      });
+      const baseReads = context.issue(plan.number).graphqlReads ?? 0;
+      context.schedule(plan.number, { afterReads: baseReads + 70, assignees: ["other-agent"] });
+      refuse(archive(context, plan), `plan #${plan.number} is owned by other-agent`);
+      expect(context.issue(plan.number).state).toBe("OPEN");
+      expect(context.writes()).toStrictEqual([]);
+      expect(context.issue(plan.number).graphqlReads).toBe(baseReads + 70);
+      expect(
+        context.loadState().calls.some((call) => call[0] === "issue" && call[1] === "view"),
+      ).toBe(true);
+      expect(
+        context.loadState().calls.some((call) => call[0] === "issue" && call[1] === "close"),
+      ).toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

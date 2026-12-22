@@ -195,10 +195,7 @@ const BLOB_DIFF = [
   "--no-replace-objects",
   "-c",
   "diff.relative=false",
-  "-c",
-  "color.ui=never",
   "diff",
-  "--no-color",
   "--no-relative",
   "--no-ext-diff",
   "--no-textconv",
@@ -232,9 +229,17 @@ export const blobPatch = Effect.fn("plan.roundGit.blobPatch")(function* (
       `git diff of blobs ${old} and ${now} reported a change with an empty patch`,
       prefix,
     );
+  let lines: number;
+  if (changed.stdout.includes("\u001b")) {
+    const numstat = (yield* git([...BLOB_DIFF, "--numstat", old, now], { accepted: [1] })).stdout;
+    const counts = /^(\d+)\t(\d+)\t/.exec(numstat);
+    lines = counts ? Number(counts[1]) + Number(counts[2]) : 0;
+  } else {
+    lines = unifiedDiffLines(changed.stdout);
+  }
   return {
     bytes: Buffer.from(changed.stdout, "latin1"),
-    lines: unifiedDiffLines(changed.stdout),
+    lines,
   };
 });
 

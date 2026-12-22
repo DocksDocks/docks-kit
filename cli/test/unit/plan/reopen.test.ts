@@ -1236,4 +1236,31 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "reopen refuses before mutating when ownership changes to another agent during 101-label pagination",
+    () => {
+      const context = planCliContext();
+      const plan = context.partialMerge("reopen 101-label ownership race", {
+        assignees: ["plan-agent"],
+      });
+      const extraLabels = Array.from({ length: 99 }, (_, index) => `topic:${index}`);
+      context.updateIssue(plan.number, (entry) => {
+        entry.labels = ["plan", ...extraLabels, "plan:ongoing"];
+      });
+      const baseReads = context.issue(plan.number).graphqlReads ?? 0;
+      context.schedule(
+        plan.number,
+        { afterReads: baseReads, ...closedBy(plan.closer) },
+        { afterReads: baseReads + 7, assignees: ["other-agent"] },
+      );
+      refuse(reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
+      expect(context.issue(plan.number).state).toBe("CLOSED");
+      expect(context.writes()).toStrictEqual([]);
+      expect(
+        context.loadState().calls.some((call) => call[0] === "issue" && call[1] === "view"),
+      ).toBe(true);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

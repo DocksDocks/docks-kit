@@ -47,6 +47,8 @@ const REPOSITORY_LABEL_NAMES = PLAN_LABELS.map(
   (name) => `${name.split(":").at(-1)}:label(name:"${name}"){name}`,
 ).join(" ");
 
+const PRE_WRITE_FIELDS = "id,body,state,stateReason,labels,assignees";
+
 const STORED_ISSUE_FIELDS = `body state stateReason labels(first:100){nodes{name} ${PAGE_INFO}} assignedActors(first:100){nodes{... on Actor{login} ... on Node{id}} ${PAGE_INFO}}`;
 
 export const ISSUE_SUMMARY_FIELDS = `number title state stateReason labels(first:100){nodes{name} ${PAGE_INFO}}`;
@@ -137,6 +139,14 @@ const DefaultBranch = Schema.Struct({ name: Schema.String });
 const PreWriteActor = Schema.Struct({
   id: Schema.NonEmptyString,
   login: Schema.optionalKey(Schema.Unknown),
+});
+const PreWriteFields = Schema.Struct({
+  id: Schema.NonEmptyString,
+  body: Schema.String,
+  state: Schema.String,
+  stateReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  labels: Schema.Array(Schema.Struct({ name: Schema.String })),
+  assignees: Schema.Array(PreWriteActor),
 });
 const StoredIssue = Schema.Struct({
   body: Schema.String,
@@ -1299,6 +1309,11 @@ export interface PreWriteRead {
   readonly closeEvent: PlanIssue["closeEvent"];
 }
 
+const decodePreWrite = decodeWith(
+  PreWriteFields,
+  () => new GhError({ message: "gh issue view returned malformed plan issue" }),
+);
+
 const decodeGraphqlPreWrite = malformed(
   Schema.Struct({
     id: Schema.NonEmptyString,
@@ -1308,10 +1323,25 @@ const decodeGraphqlPreWrite = malformed(
   }),
   "plan issue",
 );
+const decodeClosureState = malformed(
+  Schema.Struct({
+    body: Schema.String,
+    state: Schema.String,
+    stateReason: Schema.NullOr(Schema.String),
+  }),
+  "plan issue",
+);
 const decodePreWriteActors = malformed(Schema.Array(PreWriteActor), ownersMessage);
+const decodeLabelConnection = malformed(Connection, "labels");
+const decodeActorConnection = malformed(Connection, "assignedActors");
+
+const GH_VIEW_LIMIT = 100;
 
 const hasNextPage = (connection: unknown): boolean =>
   field(field(connection, "pageInfo"), "hasNextPage") === true;
+
+const normalizedReason = (value: string | null | undefined): string =>
+  Predicate.isNullish(value) ? "" : value.toUpperCase();
 
 const readPreWriteOnce = Effect.fn("plan.readPreWriteOnce")(function* (
   number: number,
@@ -1323,7 +1353,9 @@ const readPreWriteOnce = Effect.fn("plan.readPreWriteOnce")(function* (
   const rawLabels = field(raw, "labels");
   const rawActors = field(raw, "assignedActors");
   const rawChildren = options.children ? field(raw, "subIssues") : undefined;
-  let paginated = hasNextPage(rawLabels) || hasNextPage(rawActors) || hasNextPage(rawChildren);
+  const labelsPaginated = hasNextPage(rawLabels);
+  const actorsPaginated = hasNextPage(rawActors);
+  let childrenPaginated = hasNextPage(rawChildren);
   const labelNames = (yield* decodeStoredLabels(
     yield* issueNodes(number, rawLabels, "labels", "name"),
   )).map((label) => label.name);
@@ -1333,7 +1365,7 @@ const readPreWriteOnce = Effect.fn("plan.readPreWriteOnce")(function* (
   let children: ReadonlyArray<IssueSummary> = [];
   if (options.children) {
     const childNodes = yield* issueNodes(number, rawChildren, "subIssues", ISSUE_SUMMARY_FIELDS);
-    if (childNodes.some((node) => hasNextPage(field(node, "labels")))) paginated = true;
+    if (childNodes.some((node) => hasNextPage(field(node, "labels")))) childrenPaginated = true;
     children = yield* issueSummaries(childNodes, "sub-issues");
   }
   const closeEvent = options.closure ? yield* latestCloser(field(raw, "latestClosure")) : undefined;
@@ -1347,7 +1379,7 @@ const readPreWriteOnce = Effect.fn("plan.readPreWriteOnce")(function* (
     children,
     closeEvent,
   };
-  return { result, paginated };
+  return { result, labelsPaginated, actorsPaginated, childrenPaginated };
 });
 
 export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
@@ -1355,8 +1387,90 @@ export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
   options: PreWriteOptions = {},
 ) {
   const first = yield* readPreWriteOnce(number, options);
-  if (!first.paginated) return first.result;
-  return (yield* readPreWriteOnce(number, options)).result;
+  if (!first.labelsPaginated && !first.actorsPaginated && !first.childrenPaginated)
+    return first.result;
+  if (!first.labelsPaginated && !first.actorsPaginated) {
+    const parentQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")}${options.closure ? ` latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${CLOSED_EVENT_FIELDS}}}` : ""}}}}`;
+    const raw = field(field(yield* graphql(parentQuery, { number }), "repository"), "issue");
+    const read = yield* decodeGraphqlPreWrite(raw);
+    const labelConnection = yield* decodeLabelConnection(field(raw, "labels"));
+    const actorConnection = yield* decodeActorConnection(field(raw, "assignedActors"));
+    if (!labelConnection.pageInfo.hasNextPage && !actorConnection.pageInfo.hasNextPage) {
+      const labelNames = (yield* decodeStoredLabels(labelConnection.nodes)).map(
+        (label) => label.name,
+      );
+      const actorNodes = yield* decodePreWriteActors(actorConnection.nodes);
+      const closeEvent = options.closure
+        ? yield* latestCloser(field(raw, "latestClosure"))
+        : undefined;
+      const fresh: PreWriteRead = {
+        id: read.id,
+        body: read.body,
+        state: read.state,
+        stateReason: read.stateReason,
+        labels: labelNames,
+        assignees: actorNodes,
+        children: first.result.children,
+        closeEvent,
+      };
+      return fresh;
+    }
+  }
+  const { nameWithOwner } = yield* currentRepository();
+  const output = yield* runGh([
+    "issue",
+    "view",
+    String(number),
+    "--json",
+    PRE_WRITE_FIELDS,
+    "--repo",
+    nameWithOwner,
+  ]);
+  const view = yield* decodePreWrite(yield* parseJson(output, "gh issue view"));
+  const viewStateReason = view.stateReason ?? null;
+  let closeEvent = first.result.closeEvent;
+  if (options.closure) {
+    const closureQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){body state stateReason latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${CLOSED_EVENT_FIELDS}}}}}}`;
+    const rawClosure = field(
+      field(yield* graphql(closureQuery, { number }), "repository"),
+      "issue",
+    );
+    const closureState = yield* decodeClosureState(rawClosure);
+    if (
+      closureState.body !== view.body ||
+      closureState.state.toUpperCase() !== view.state.toUpperCase() ||
+      normalizedReason(closureState.stateReason) !== normalizedReason(viewStateReason)
+    )
+      return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
+    closeEvent = yield* latestCloser(field(rawClosure, "latestClosure"));
+  }
+  const viewLabels = view.labels.map((label) => label.name);
+  const labels =
+    viewLabels.length >= GH_VIEW_LIMIT &&
+    first.result.labels.length > viewLabels.length &&
+    sameList(viewLabels, first.result.labels.slice(0, viewLabels.length))
+      ? first.result.labels
+      : viewLabels;
+  const assignees =
+    view.assignees.length >= GH_VIEW_LIMIT &&
+    first.result.assignees.length > view.assignees.length &&
+    sameList(
+      view.assignees.map((owner) => owner.id),
+      first.result.assignees.slice(0, view.assignees.length).map((owner) => owner.id),
+    )
+      ? first.result.assignees
+      : view.assignees;
+  const fresh: PreWriteRead = {
+    id: view.id,
+    body: view.body,
+    state: view.state,
+    stateReason: viewStateReason,
+    labels,
+    assignees,
+    children: first.result.children,
+    closeEvent,
+  };
+  return fresh;
 });
 
 const decodeCreatedLabel = malformed(LabelWithId, "repository labels");

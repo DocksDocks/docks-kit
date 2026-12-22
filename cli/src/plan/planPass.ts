@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import { Effect } from "effect";
 
 import { ROUND_NUMBER } from "./args";
@@ -100,15 +98,9 @@ export type PlanDiff =
     };
 
 export interface CodePlanDiffOptions {
-  readonly oid?: string;
+  readonly storedOid?: string;
   readonly includeSections?: boolean;
 }
-
-const blobOid = (copy: Buffer, hexLength: number): string | undefined => {
-  const algorithm = hexLength === 64 ? "sha256" : hexLength === 40 ? "sha1" : undefined;
-  if (algorithm === undefined) return undefined;
-  return createHash(algorithm).update(`blob ${copy.length}\0`).update(copy).digest("hex");
-};
 
 export const codePlanDiff = Effect.fn("plan.planPass.codePlanDiff")(function* (
   prefix: string,
@@ -116,12 +108,16 @@ export const codePlanDiff = Effect.fn("plan.planPass.codePlanDiff")(function* (
   copy: Buffer,
   options: CodePlanDiffOptions = {},
 ) {
+  const copyOid =
+    options.storedOid ??
+    (yield* roundGit(prefix)(["hash-object", "--no-filters", "-w", "--stdin"], {
+      input: copy,
+    })).stdout.trim();
   if (pass === undefined) {
     const noPass: PlanDiff = { kind: "noPass" };
     return noPass;
   }
-  const copyOid = options.oid ?? blobOid(copy, pass.blob.length);
-  if (copyOid !== undefined && copyOid === pass.blob) {
+  if (copyOid === pass.blob) {
     const same: PlanDiff = { kind: "same", pass };
     return same;
   }
@@ -133,10 +129,7 @@ export const codePlanDiff = Effect.fn("plan.planPass.codePlanDiff")(function* (
   } else {
     if (!(yield* blobStored(prefix, pass.blob))) return yield* refusal(missingExport(pass), prefix);
   }
-  const stored = yield* roundGit(prefix)(["hash-object", "--no-filters", "-w", "--stdin"], {
-    input: copy,
-  });
-  const patch = yield* blobPatch(prefix, pass.blob, stored.stdout.trim());
+  const patch = yield* blobPatch(prefix, pass.blob, copyOid);
   if (patch === undefined) {
     const same: PlanDiff = { kind: "same", pass };
     return same;
