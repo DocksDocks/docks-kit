@@ -2,9 +2,9 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import { parseArgs } from "node:util";
 import { isObject, isObjectOrArray } from "effect/Predicate";
-import { fetchJson } from "./deadlines.ts";
 
 const OIDC_ISSUER = "https://token.actions.githubusercontent.com";
 const SLSA_V1 = "https://slsa.dev/provenance/v1";
@@ -18,16 +18,31 @@ const POLL_INTERVAL_MS = 15;
 
 type VerifierSignal = "SIGINT" | "SIGTERM";
 
-interface ActiveChildHandle {
+export interface ProcessSignalOps {
+  readonly killProcessGroup?: (pid: number, signal: NodeJS.Signals | 0) => void;
+  readonly killChild?: (child: ChildProcess, signal: NodeJS.Signals) => boolean;
+  readonly isGroupAlive?: (pid: number) => boolean;
+}
+
+export interface ActiveChildHandle {
   readonly pid: number | undefined;
+  readonly label?: string;
   readonly settled: Promise<void>;
-  readonly stop: () => Promise<void>;
+  readonly stop: () => Promise<boolean>;
+}
+
+export interface ShutdownResult {
+  readonly confirmed: boolean;
+  readonly unconfirmed: ReadonlyArray<string>;
 }
 
 interface VerifierControllerOptions {
   readonly termGraceMs?: number;
   readonly killConfirmMs?: number;
+  readonly signalOps?: ProcessSignalOps;
 }
+
+export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 export class VerifierStopped extends Error {
   constructor(
@@ -38,17 +53,28 @@ export class VerifierStopped extends Error {
   }
 }
 
+export class UnconfirmedTerminationError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
+  }
+}
+
 export class VerifierController {
   readonly termGraceMs: number;
   readonly killConfirmMs: number;
+  readonly signalOps: ProcessSignalOps | undefined;
   private readonly abortController = new AbortController();
   private readonly children = new Set<ActiveChildHandle>();
+  private readonly unconfirmedDetails = new Map<ActiveChildHandle, string>();
   private stoppedError: VerifierStopped | undefined;
+  private abortReason: unknown;
+  private hasAbortReason = false;
   private drainPromise: Promise<void> | undefined;
 
   constructor(options: VerifierControllerOptions = {}) {
     this.termGraceMs = options.termGraceMs ?? DEFAULT_TERM_GRACE_MS;
     this.killConfirmMs = options.killConfirmMs ?? DEFAULT_KILL_CONFIRM_MS;
+    this.signalOps = options.signalOps;
   }
 
   get signal(): AbortSignal {
@@ -63,16 +89,25 @@ export class VerifierController {
     return this.stoppedError?.exitCode;
   }
 
-  get reason(): VerifierStopped | undefined {
-    return this.stoppedError;
+  get reason(): unknown {
+    return this.stoppedError ?? (this.hasAbortReason ? this.abortReason : undefined);
   }
 
   get activeCount(): number {
     return this.children.size;
   }
 
+  get confirmed(): boolean {
+    return this.unconfirmedDetails.size === 0;
+  }
+
+  get unconfirmed(): ReadonlyArray<string> {
+    return [...this.unconfirmedDetails.values()];
+  }
+
   throwIfAborted(): void {
     if (this.stoppedError !== undefined) throw this.stoppedError;
+    if (this.hasAbortReason) throw this.abortReason;
   }
 
   register(handle: ActiveChildHandle): () => void {
@@ -85,30 +120,66 @@ export class VerifierController {
     };
   }
 
-  cancel(signal: VerifierSignal): Promise<void> {
+  markUnconfirmed(handle: ActiveChildHandle, detail: string): void {
+    this.children.add(handle);
+    if (!this.unconfirmedDetails.has(handle)) {
+      this.unconfirmedDetails.set(handle, detail);
+    }
+  }
+
+  abort(reason: unknown): void {
+    if (!this.hasAbortReason) {
+      this.abortReason = reason;
+      this.hasAbortReason = true;
+    }
+    if (!this.abortController.signal.aborted) {
+      this.abortController.abort(reason);
+    }
+    for (const handle of Array.from(this.children)) {
+      if (!this.unconfirmedDetails.has(handle)) {
+        void handle.stop();
+      }
+    }
+  }
+
+  cancel(signal: VerifierSignal): Promise<ShutdownResult> {
     if (this.stoppedError === undefined) {
       const exitCode = signal === "SIGINT" ? 130 : 143;
       this.stoppedError = new VerifierStopped(signal, exitCode);
-      this.abortController.abort(this.stoppedError);
+      if (!this.abortController.signal.aborted) {
+        this.abortController.abort(this.stoppedError);
+      }
     }
     return this.shutdown();
   }
 
-  async shutdown(): Promise<void> {
+  async shutdown(): Promise<ShutdownResult> {
     if (this.drainPromise !== undefined) {
       await this.drainPromise;
     }
-    if (this.children.size === 0) return;
     const run = (async () => {
-      while (this.children.size > 0) {
-        const snapshot = [...this.children];
+      const attempted = new Set<ActiveChildHandle>();
+      while (true) {
+        const snapshot = [...this.children].filter(
+          (handle) => !this.unconfirmedDetails.has(handle) && !attempted.has(handle),
+        );
+        if (snapshot.length === 0) break;
+        for (const handle of snapshot) attempted.add(handle);
         await Promise.allSettled(
           snapshot.map(async (handle) => {
-            await handle.stop();
-            await handle.settled;
+            let confirmed = false;
+            try {
+              confirmed = await handle.stop();
+            } catch {
+              confirmed = false;
+            }
+            await handle.settled.catch(() => {});
+            if (!confirmed || this.children.has(handle)) {
+              const fallback = `child termination unconfirmed${handle.label ? ` for ${handle.label}` : ""}${handle.pid !== undefined ? ` (pid ${handle.pid})` : ""}`;
+              this.markUnconfirmed(handle, this.unconfirmedDetails.get(handle) ?? fallback);
+            }
           }),
         );
-        if (snapshot.every((handle) => this.children.has(handle))) break;
       }
     })();
     this.drainPromise = run;
@@ -119,50 +190,77 @@ export class VerifierController {
         this.drainPromise = undefined;
       }
     }
+    const unconfirmed = [...this.unconfirmedDetails.values()];
+    return {
+      confirmed: unconfirmed.length === 0 && this.children.size === 0,
+      unconfirmed,
+    };
   }
 
   installSignalHandlers(onSignal?: (signal: VerifierSignal) => void): () => void {
     const listeners = new Map<VerifierSignal, () => void>();
-    for (const signal of ["SIGINT", "SIGTERM"] as const) {
-      const listener = () => {
-        void this.cancel(signal);
-        onSignal?.(signal);
-      };
-      listeners.set(signal, listener);
-      process.on(signal, listener);
-    }
-    return () => {
+    const remove = (): void => {
       for (const [signal, listener] of listeners) {
         process.off(signal, listener);
       }
+      listeners.clear();
     };
+    try {
+      for (const signal of ["SIGINT", "SIGTERM"] as const) {
+        const listener = () => {
+          void this.cancel(signal);
+          onSignal?.(signal);
+        };
+        listeners.set(signal, listener);
+        process.on(signal, listener);
+      }
+    } catch (error) {
+      remove();
+      throw error;
+    }
+    return remove;
   }
 }
 
-function isProcessGroupAlive(pid: number): boolean {
+function isProcessGroupAlive(pid: number, ops?: ProcessSignalOps): boolean {
+  if (ops?.isGroupAlive !== undefined) return ops.isGroupAlive(pid);
   if (process.platform === "win32") return false;
   try {
-    process.kill(-pid, 0);
+    if (ops?.killProcessGroup !== undefined) {
+      ops.killProcessGroup(pid, 0);
+    } else {
+      process.kill(-pid, 0);
+    }
     return true;
   } catch (error) {
     return error instanceof Error && "code" in error && error.code === "EPERM";
   }
 }
 
-function sendGroupSignal(child: ChildProcess, signal: NodeJS.Signals): void {
+function sendGroupSignal(
+  child: ChildProcess,
+  signal: NodeJS.Signals,
+  ops?: ProcessSignalOps,
+): boolean {
   if (process.platform !== "win32" && child.pid !== undefined) {
     try {
-      process.kill(-child.pid, signal);
-      return;
+      if (ops?.killProcessGroup !== undefined) {
+        ops.killProcessGroup(child.pid, signal);
+      } else {
+        process.kill(-child.pid, signal);
+      }
+      return true;
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ESRCH") {
-        return;
+        return true;
       }
     }
   }
   try {
-    child.kill(signal);
-  } catch {}
+    return ops?.killChild !== undefined ? ops.killChild(child, signal) : child.kill(signal);
+  } catch {
+    return false;
+  }
 }
 
 async function waitUntil(
@@ -172,7 +270,7 @@ async function waitUntil(
 ): Promise<boolean> {
   if (check()) return true;
   if (timeoutMs <= 0) return check();
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   let eventPending = waitEvent !== undefined;
   if (waitEvent !== undefined) {
     void waitEvent.then(() => {
@@ -181,7 +279,7 @@ async function waitUntil(
   }
   while (true) {
     if (check()) return true;
-    const remaining = deadline - Date.now();
+    const remaining = deadline - performance.now();
     if (remaining <= 0) return check();
     const step = Math.min(POLL_INTERVAL_MS, remaining);
     await new Promise<void>((done) => {
@@ -201,26 +299,29 @@ async function waitUntil(
   }
 }
 
-function raceSignal<T>(promise: Promise<T>, controller: VerifierController): Promise<T> {
-  if (controller.aborted) {
-    return Promise.reject(controller.reason ?? new VerifierStopped("SIGTERM", 143));
+export async function fetchAttestationJson(
+  url: string,
+  timeoutMs: number,
+  controller: VerifierController,
+  fetchImpl: FetchLike = fetch,
+): Promise<{ readonly ok: boolean; readonly status: number; readonly body: unknown }> {
+  controller.throwIfAborted();
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = AbortSignal.any([controller.signal, timeoutSignal]);
+  try {
+    const response = await fetchImpl(url, { signal });
+    controller.throwIfAborted();
+    if (!response.ok) return { ok: false, status: response.status, body: undefined };
+    return { ok: true, status: response.status, body: await response.json() };
+  } catch (error) {
+    if (controller.aborted) {
+      throw controller.reason ?? new VerifierStopped("SIGTERM", 143);
+    }
+    if (timeoutSignal.aborted) {
+      throw new Error(`${url} did not answer within ${timeoutMs / 1000} s`, { cause: error });
+    }
+    throw error;
   }
-  const { promise: out, resolve: finish, reject } = Promise.withResolvers<T>();
-  const onAbort = (): void => {
-    reject(controller.reason ?? new VerifierStopped("SIGTERM", 143));
-  };
-  controller.signal.addEventListener("abort", onAbort, { once: true });
-  promise.then(
-    (value) => {
-      controller.signal.removeEventListener("abort", onAbort);
-      finish(value);
-    },
-    (error) => {
-      controller.signal.removeEventListener("abort", onAbort);
-      reject(error);
-    },
-  );
-  return out;
 }
 
 interface LockEntry {
@@ -249,6 +350,7 @@ export function runAsync(
     stdio: ["ignore", "pipe", "pipe"],
     ...(process.platform !== "win32" ? { detached: true } : {}),
   });
+  const signalOps = controller?.signalOps;
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
   let stdoutBytes = 0;
@@ -256,81 +358,106 @@ export function runAsync(
   let settled = false;
   let terminating = false;
   let terminationReason: unknown;
+  let terminationConfirmed = true;
   let exited = false;
   let closed = false;
   const exitGate = Promise.withResolvers<void>();
   const closeGate = Promise.withResolvers<void>();
   const settledGate = Promise.withResolvers<void>();
-  let stopPromise: Promise<void> | undefined;
+  let stopPromise: Promise<boolean> | undefined;
   const call = `${command} ${args.join(" ")}`;
 
   const isGone = (): boolean =>
-    exited && (child.pid === undefined || !isProcessGroupAlive(child.pid));
+    exited && (child.pid === undefined || !isProcessGroupAlive(child.pid, signalOps));
 
-  const stopChild = (): Promise<void> => {
+  const stopChild = (): Promise<boolean> => {
     if (stopPromise !== undefined) return stopPromise;
     stopPromise = (async () => {
       const termGraceMs = controller?.termGraceMs ?? DEFAULT_TERM_GRACE_MS;
       const killConfirmMs = controller?.killConfirmMs ?? DEFAULT_KILL_CONFIRM_MS;
       if (!isGone()) {
-        sendGroupSignal(child, "SIGTERM");
+        sendGroupSignal(child, "SIGTERM", signalOps);
         await waitUntil(isGone, exitGate.promise, termGraceMs);
       }
-      if (!isGone()) {
-        sendGroupSignal(child, "SIGKILL");
+      let confirmed = isGone();
+      if (!confirmed) {
+        sendGroupSignal(child, "SIGKILL", signalOps);
         child.stdout?.destroy();
         child.stderr?.destroy();
-        await waitUntil(isGone, exitGate.promise, killConfirmMs);
+        confirmed = await waitUntil(isGone, exitGate.promise, killConfirmMs);
       }
       child.stdout?.destroy();
       child.stderr?.destroy();
       child.unref();
-      if (!closed) {
+      if (confirmed && !closed) {
         await waitUntil(() => closed, closeGate.promise, 100);
       }
+      terminationConfirmed = confirmed;
+      return confirmed;
     })();
     return stopPromise;
   };
 
-  const finishReject = (reason: unknown): void => {
+  const finishReject = (reason: unknown, confirmed = true): void => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
-    unregister?.();
+    let finalReason = reason;
+    if (confirmed) {
+      unregister?.();
+    } else {
+      const detail = `child termination unconfirmed for ${call}${child.pid !== undefined ? ` (pid ${child.pid})` : ""}`;
+      controller?.markUnconfirmed(handle, detail);
+      const baseMessage = reason instanceof Error ? reason.message : String(reason);
+      finalReason = new UnconfirmedTerminationError(`${baseMessage}; ${detail}`, reason);
+    }
     settledGate.resolve();
-    reject(reason);
+    reject(finalReason);
   };
 
-  const triggerStop = (reason: unknown): Promise<void> => {
-    if (settled) return stopPromise ?? Promise.resolve();
+  const triggerStop = (reason: unknown, abortOnTrigger = false): Promise<boolean> => {
+    if (settled) return stopPromise ?? Promise.resolve(terminationConfirmed);
     if (terminationReason === undefined) {
       terminationReason = reason;
     }
+    const firstTrigger = !terminating;
     terminating = true;
     clearTimeout(timer);
-    child.stdout?.pause();
-    child.stderr?.pause();
+    stdoutChunks.length = 0;
+    stderrChunks.length = 0;
+    child.stdout?.resume();
+    child.stderr?.resume();
     const stopping = stopChild();
-    void stopping.then(() => {
-      finishReject(terminationReason);
-    });
+    if (firstTrigger) {
+      if (abortOnTrigger) {
+        controller?.abort(reason);
+      }
+      void stopping.then((confirmed) => {
+        finishReject(terminationReason, confirmed);
+      });
+    }
     return stopping;
   };
 
   const timer = setTimeout(() => {
     if (settled || terminating) return;
-    void triggerStop(new Error(`${call} did not end within ${timeoutMs / 1000} s`));
+    void triggerStop(new Error(`${call} did not end within ${timeoutMs / 1000} s`), true);
   }, timeoutMs);
 
-  const unregister = controller?.register({
+  const handle: ActiveChildHandle = {
     pid: child.pid,
+    label: call,
     settled: settledGate.promise,
-    stop: () => triggerStop(controller.reason ?? new VerifierStopped("SIGTERM", 143)),
-  });
+    stop: () => triggerStop(controller?.reason ?? new VerifierStopped("SIGTERM", 143)),
+  };
+  const unregister = controller?.register(handle);
 
   const failOverflow = (): void => {
     if (settled || terminating) return;
-    void triggerStop(Object.assign(new Error(`spawn ${command} ENOBUFS`), { code: "ENOBUFS" }));
+    void triggerStop(
+      Object.assign(new Error(`spawn ${command} ENOBUFS`), { code: "ENOBUFS" }),
+      true,
+    );
   };
 
   child.stdout.on("error", () => {});
@@ -387,7 +514,7 @@ export function runAsync(
 }
 
 function lockEntries(text: string): ReadonlyMap<string, LockEntry> {
-  const lock: unknown = Bun.JSONC.parse(text);
+  const lock: unknown = typeof Bun === "undefined" ? JSON.parse(text) : Bun.JSONC.parse(text);
   const packages = isObject(lock) ? lock["packages"] : undefined;
   const entries = new Map<string, LockEntry>();
   if (!isObjectOrArray(packages)) return entries;
@@ -435,6 +562,13 @@ export async function runSdkLockMain(
     readonly controller?: VerifierController;
     readonly cwd?: string;
     readonly env?: NodeJS.ProcessEnv;
+    readonly fetch?: FetchLike;
+    readonly run?: (
+      command: string,
+      args: ReadonlyArray<string>,
+      cwd: string,
+      env?: Record<string, string> | "inherit",
+    ) => Promise<string>;
   } = {},
 ): Promise<number> {
   const { values } = parseArgs({
@@ -493,217 +627,248 @@ export async function runSdkLockMain(
   const checkout = options.cwd ?? process.cwd();
   const baseEnv = options.env ?? process.env;
   const controller = options.controller ?? new VerifierController();
-  const removeSignals = controller.installSignalHandlers();
-
-  const sdk = join(out, "sdk");
-  const tgz = join(out, "tgz");
-  const cache = join(out, "cache");
-  const npmrc = join(out, "npmrc");
-  for (const dir of [sdk, tgz, cache]) mkdirSync(dir, { recursive: true });
-  writeFileSync(npmrc, "");
-  const childEnv: Record<string, string> = {
-    PATH: baseEnv["PATH"] ?? "",
-    BUN_INSTALL_CACHE_DIR: cache,
-    npm_config_cache: join(cache, "npm"),
-    npm_config_userconfig: npmrc,
-  };
-
-  const run = (
-    command: string,
-    args: ReadonlyArray<string>,
-    cwd: string,
-    env: Record<string, string> | "inherit" = childEnv,
-  ): Promise<string> =>
-    runAsync(
-      command,
-      args,
-      cwd,
-      env === "inherit" ? baseEnv : env,
-      CHILD_TIMEOUT_MS,
-      DEFAULT_MAX_BUFFER,
-      controller,
-    );
-
-  async function changedEntries(): Promise<Array<LockEntry>> {
-    const { manifest: baseManifest, lock: baseLock } = await loadBaseSdkFiles(
-      () => run("git", ["show", `${base}:cli/sdk-check/package.json`], checkout, "inherit"),
-      () => run("git", ["show", `${base}:cli/sdk-check/bun.lock`], checkout, "inherit"),
-      scope,
-      version,
-    );
-    controller.throwIfAborted();
-    writeFileSync(join(sdk, "package.json"), `${JSON.stringify(baseManifest, null, 2)}\n`);
-    writeFileSync(join(sdk, "bun.lock"), baseLock);
-    await run(process.execPath, ["install", "--ignore-scripts", "--lockfile-only"], sdk);
-
-    const before = lockEntries(baseLock);
-    return [...lockEntries(readFileSync(join(sdk, "bun.lock"), "utf8")).values()].filter(
-      (entry) => {
-        const old = before.get(entry.key);
-        return (
-          old === undefined ||
-          old.name !== entry.name ||
-          old.version !== entry.version ||
-          old.integrity !== entry.integrity
-        );
-      },
-    );
-  }
-
-  async function verify(entry: LockEntry): Promise<string | undefined> {
-    controller.throwIfAborted();
-    if (!entry.name.startsWith(scope)) return `outside ${scope}`;
-    if (entry.version !== version) return `version ${entry.version}, not ${version}`;
-    const spec = `${entry.name}@${entry.version}`;
-    const [packSettled, attestSettled] = await Promise.allSettled([
-      run("npm", ["pack", spec, "--ignore-scripts", "--json", "--pack-destination", tgz], out),
-      raceSignal(
-        fetchJson(`https://registry.npmjs.org/-/npm/v1/attestations/${spec}`, FETCH_TIMEOUT_MS),
-        controller,
-      ),
-    ]);
-    controller.throwIfAborted();
-    if (packSettled.status === "rejected") throw packSettled.reason;
-    const packed: unknown = JSON.parse(packSettled.value);
-    if (packed === null) throw new TypeError("npm pack returned null");
-    const first = isObjectOrArray(packed) ? packed[0] : undefined;
-    const filename = isObject(first) ? first["filename"] : undefined;
-    if (filename !== undefined && filename !== null && typeof filename !== "string")
-      throw new TypeError("npm pack returned a non-string filename");
-    const file = join(tgz, filename ?? "");
-    const bytes = readFileSync(file);
-    const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
-    if (integrity !== entry.integrity) return `tarball ${integrity}, lock ${entry.integrity}`;
-    if (attestSettled.status === "rejected") throw attestSettled.reason;
-    const response = attestSettled.value;
-    if (!response.ok) return `attestations HTTP ${response.status}`;
-    if (response.body === null || response.body === undefined)
-      throw new TypeError("the npm registry returned no attestations response body");
-    const attestations = isObject(response.body) ? response.body["attestations"] : undefined;
-    if (attestations === undefined || attestations === null) return "no SLSA v1 provenance";
-    if (!Array.isArray(attestations))
-      throw new TypeError("the npm registry returned a non-array attestations field");
-    const slsa: unknown = attestations.find((item: unknown) => {
-      if (item === null) throw new TypeError("the npm registry returned a null attestation");
-      return isObject(item) && item["predicateType"] === SLSA_V1;
-    });
-    if (!isObject(slsa) || slsa["bundle"] === undefined) return "no SLSA v1 provenance";
-    const bundle = `${file}.sigstore.json`;
-    writeFileSync(bundle, JSON.stringify(slsa["bundle"]));
-    controller.throwIfAborted();
-    const verified: unknown = JSON.parse(
-      await run(
-        "gh",
-        [
-          "attestation",
-          "verify",
-          file,
-          "--bundle",
-          bundle,
-          "--format",
-          "json",
-          "--hostname",
-          "github.com",
-          "--digest-alg",
-          "sha512",
-          "--repo",
-          repo,
-          "--signer-workflow",
-          `${repo}/${workflow}`,
-          "--source-ref",
-          sourceRef,
-          "--source-digest",
-          commit,
-          "--cert-oidc-issuer",
-          OIDC_ISSUER,
-          "--deny-self-hosted-runners",
-        ],
-        out,
-        "inherit",
-      ),
-    );
-    if (!Array.isArray(verified)) throw new TypeError("gh attestation verify returned no array");
-    const subjects = verified.flatMap((result: unknown): unknown => {
-      if (result === null) throw new TypeError("gh attestation verify returned a null result");
-      const verification = isObject(result) ? result["verificationResult"] : undefined;
-      const statement = isObject(verification) ? verification["statement"] : undefined;
-      return isObject(statement) ? (statement["subject"] ?? []) : [];
-    });
-    const purl = `pkg:npm/${entry.name.replace("@", "%40")}@${entry.version}`;
-    const hex = createHash("sha512").update(bytes).digest("hex");
-    const [only] = subjects;
-    const digest = isObject(only) ? only["digest"] : undefined;
-    if (
-      subjects.length !== 1 ||
-      !isObject(only) ||
-      only["name"] !== purl ||
-      !isObject(digest) ||
-      digest["sha512"] !== hex
-    ) {
-      const names = subjects.map((subject) => {
-        if (subject === null) throw new TypeError("gh attestation verify returned a null subject");
-        return isObject(subject) ? subject["name"] : undefined;
-      });
-      return `verified subjects ${JSON.stringify(names)}, not ${purl} with the tarball SHA-512`;
-    }
-    return undefined;
-  }
+  const fetchImpl = options.fetch ?? fetch;
 
   let exitCode = 0;
+  let removeSignals: (() => void) | undefined;
   try {
-    let changed: Array<LockEntry> | undefined;
-    try {
-      changed = await changedEntries();
-    } catch (error) {
-      if (controller.aborted || error instanceof VerifierStopped) {
-        exitCode = controller.exitCode ?? 130;
-      } else {
-        console.log(`FAIL lock: ${error instanceof Error ? error.message : String(error)}`);
-        exitCode = 1;
-      }
+    removeSignals = controller.installSignalHandlers();
+
+    const sdk = join(out, "sdk");
+    const tgz = join(out, "tgz");
+    const cache = join(out, "cache");
+    const npmrc = join(out, "npmrc");
+    for (const dir of [sdk, tgz, cache]) mkdirSync(dir, { recursive: true });
+    writeFileSync(npmrc, "");
+    const childEnv: Record<string, string> = {
+      PATH: baseEnv["PATH"] ?? "",
+      BUN_INSTALL_CACHE_DIR: cache,
+      npm_config_cache: join(cache, "npm"),
+      npm_config_userconfig: npmrc,
+    };
+
+    const run = (
+      command: string,
+      args: ReadonlyArray<string>,
+      cwd: string,
+      env: Record<string, string> | "inherit" = childEnv,
+    ): Promise<string> =>
+      options.run !== undefined
+        ? options.run(command, args, cwd, env)
+        : runAsync(
+            command,
+            args,
+            cwd,
+            env === "inherit" ? baseEnv : env,
+            CHILD_TIMEOUT_MS,
+            DEFAULT_MAX_BUFFER,
+            controller,
+          );
+
+    async function changedEntries(): Promise<Array<LockEntry>> {
+      const { manifest: baseManifest, lock: baseLock } = await loadBaseSdkFiles(
+        () => run("git", ["show", `${base}:cli/sdk-check/package.json`], checkout, "inherit"),
+        () => run("git", ["show", `${base}:cli/sdk-check/bun.lock`], checkout, "inherit"),
+        scope,
+        version,
+      );
+      controller.throwIfAborted();
+      writeFileSync(join(sdk, "package.json"), `${JSON.stringify(baseManifest, null, 2)}\n`);
+      writeFileSync(join(sdk, "bun.lock"), baseLock);
+      await run(process.execPath, ["install", "--ignore-scripts", "--lockfile-only"], sdk);
+
+      const before = lockEntries(baseLock);
+      return [...lockEntries(readFileSync(join(sdk, "bun.lock"), "utf8")).values()].filter(
+        (entry) => {
+          const old = before.get(entry.key);
+          return (
+            old === undefined ||
+            old.name !== entry.name ||
+            old.version !== entry.version ||
+            old.integrity !== entry.integrity
+          );
+        },
+      );
     }
 
-    if (changed !== undefined && !controller.aborted) {
-      const problems: Array<string | undefined> = Array.from({ length: changed.length });
-      let nextEntry = 0;
-      await Promise.all(
-        Array.from({ length: Math.min(VERIFY_CONCURRENCY, changed.length) }, async () => {
-          while (nextEntry < changed.length) {
-            if (controller.aborted) break;
-            const index = nextEntry++;
-            try {
-              problems[index] = await verify(changed[index]);
-            } catch (error) {
-              if (controller.aborted || error instanceof VerifierStopped) break;
-              problems[index] = error instanceof Error ? error.message : String(error);
+    async function verify(entry: LockEntry): Promise<string | undefined> {
+      controller.throwIfAborted();
+      if (!entry.name.startsWith(scope)) return `outside ${scope}`;
+      if (entry.version !== version) return `version ${entry.version}, not ${version}`;
+      const spec = `${entry.name}@${entry.version}`;
+      const [packSettled, attestSettled] = await Promise.allSettled([
+        run("npm", ["pack", spec, "--ignore-scripts", "--json", "--pack-destination", tgz], out),
+        fetchAttestationJson(
+          `https://registry.npmjs.org/-/npm/v1/attestations/${spec}`,
+          FETCH_TIMEOUT_MS,
+          controller,
+          fetchImpl,
+        ),
+      ]);
+      controller.throwIfAborted();
+      if (packSettled.status === "rejected") throw packSettled.reason;
+      const packed: unknown = JSON.parse(packSettled.value);
+      if (packed === null) throw new TypeError("npm pack returned null");
+      const first = isObjectOrArray(packed) ? packed[0] : undefined;
+      const filename = isObject(first) ? first["filename"] : undefined;
+      if (filename !== undefined && filename !== null && typeof filename !== "string")
+        throw new TypeError("npm pack returned a non-string filename");
+      const file = join(tgz, filename ?? "");
+      const bytes = readFileSync(file);
+      const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+      if (integrity !== entry.integrity) return `tarball ${integrity}, lock ${entry.integrity}`;
+      if (attestSettled.status === "rejected") throw attestSettled.reason;
+      const response = attestSettled.value;
+      if (!response.ok) return `attestations HTTP ${response.status}`;
+      if (response.body === null || response.body === undefined)
+        throw new TypeError("the npm registry returned no attestations response body");
+      const attestations = isObject(response.body) ? response.body["attestations"] : undefined;
+      if (attestations === undefined || attestations === null) return "no SLSA v1 provenance";
+      if (!Array.isArray(attestations))
+        throw new TypeError("the npm registry returned a non-array attestations field");
+      const slsa: unknown = attestations.find((item: unknown) => {
+        if (item === null) throw new TypeError("the npm registry returned a null attestation");
+        return isObject(item) && item["predicateType"] === SLSA_V1;
+      });
+      if (!isObject(slsa) || slsa["bundle"] === undefined) return "no SLSA v1 provenance";
+      const bundle = `${file}.sigstore.json`;
+      writeFileSync(bundle, JSON.stringify(slsa["bundle"]));
+      controller.throwIfAborted();
+      const verified: unknown = JSON.parse(
+        await run(
+          "gh",
+          [
+            "attestation",
+            "verify",
+            file,
+            "--bundle",
+            bundle,
+            "--format",
+            "json",
+            "--hostname",
+            "github.com",
+            "--digest-alg",
+            "sha512",
+            "--repo",
+            repo,
+            "--signer-workflow",
+            `${repo}/${workflow}`,
+            "--source-ref",
+            sourceRef,
+            "--source-digest",
+            commit,
+            "--cert-oidc-issuer",
+            OIDC_ISSUER,
+            "--deny-self-hosted-runners",
+          ],
+          out,
+          "inherit",
+        ),
+      );
+      if (!Array.isArray(verified)) throw new TypeError("gh attestation verify returned no array");
+      const subjects = verified.flatMap((result: unknown): unknown => {
+        if (result === null) throw new TypeError("gh attestation verify returned a null result");
+        const verification = isObject(result) ? result["verificationResult"] : undefined;
+        const statement = isObject(verification) ? verification["statement"] : undefined;
+        return isObject(statement) ? (statement["subject"] ?? []) : [];
+      });
+      const purl = `pkg:npm/${entry.name.replace("@", "%40")}@${entry.version}`;
+      const hex = createHash("sha512").update(bytes).digest("hex");
+      const [only] = subjects;
+      const digest = isObject(only) ? only["digest"] : undefined;
+      if (
+        subjects.length !== 1 ||
+        !isObject(only) ||
+        only["name"] !== purl ||
+        !isObject(digest) ||
+        digest["sha512"] !== hex
+      ) {
+        const names = subjects.map((subject) => {
+          if (subject === null)
+            throw new TypeError("gh attestation verify returned a null subject");
+          return isObject(subject) ? subject["name"] : undefined;
+        });
+        return `verified subjects ${JSON.stringify(names)}, not ${purl} with the tarball SHA-512`;
+      }
+      return undefined;
+    }
+
+    try {
+      let changed: Array<LockEntry> | undefined;
+      try {
+        changed = await changedEntries();
+      } catch (error) {
+        if (controller.exitCode !== undefined || error instanceof VerifierStopped) {
+          exitCode = controller.exitCode ?? 130;
+        } else {
+          console.log(`FAIL lock: ${error instanceof Error ? error.message : String(error)}`);
+          exitCode = 1;
+        }
+      }
+
+      if (changed !== undefined && !controller.aborted) {
+        const attempted: Array<boolean> = Array.from({ length: changed.length }, () => false);
+        const problems: Array<string | undefined> = Array.from({ length: changed.length });
+        let nextEntry = 0;
+        await Promise.all(
+          Array.from({ length: Math.min(VERIFY_CONCURRENCY, changed.length) }, async () => {
+            while (nextEntry < changed.length) {
+              if (controller.aborted) break;
+              const index = nextEntry++;
+              attempted[index] = true;
+              try {
+                problems[index] = await verify(changed[index]);
+              } catch (error) {
+                if (controller.exitCode !== undefined || error instanceof VerifierStopped) break;
+                problems[index] = error instanceof Error ? error.message : String(error);
+              }
+            }
+          }),
+        );
+
+        if (controller.exitCode === undefined) {
+          let failed = 0;
+          let completed = 0;
+          for (let index = 0; index < changed.length; index += 1) {
+            if (!attempted[index]) continue;
+            completed += 1;
+            const entry = changed[index];
+            const problem = problems[index];
+            if (problem === undefined) {
+              console.log(`ok entry ${entry.name}@${entry.version}`);
+            } else {
+              failed += 1;
+              console.log(`FAIL entry ${entry.name}@${entry.version}: ${problem}`);
             }
           }
-        }),
-      );
-
-      if (!controller.aborted) {
-        let failed = 0;
-        for (let index = 0; index < changed.length; index += 1) {
-          const entry = changed[index];
-          const problem = problems[index];
-          if (problem === undefined) {
-            console.log(`ok entry ${entry.name}@${entry.version}`);
+          if (controller.aborted) {
+            const detail =
+              controller.reason instanceof Error
+                ? controller.reason.message
+                : typeof controller.reason === "string"
+                  ? controller.reason
+                  : "aborted";
+            console.log(`sdk lock: aborted (${detail})`);
+            exitCode = 1;
+          } else if (failed > 0 || completed === 0) {
+            console.log(`sdk lock: ${failed} of ${changed.length} changed entries failed`);
+            exitCode = 1;
           } else {
-            failed += 1;
-            console.log(`FAIL entry ${entry.name}@${entry.version}: ${problem}`);
+            console.log(`sdk lock: ${changed.length} changed entries verified`);
           }
         }
-        if (failed > 0 || changed.length === 0) {
-          console.log(`sdk lock: ${failed} of ${changed.length} changed entries failed`);
-          exitCode = 1;
-        } else {
-          console.log(`sdk lock: ${changed.length} changed entries verified`);
-        }
+      }
+    } finally {
+      const shutdown = await controller.shutdown();
+      if (!shutdown.confirmed) {
+        console.error(
+          `sdk-lock-verify: child termination could not be confirmed (${shutdown.unconfirmed.join("; ")})`,
+        );
+        if (exitCode === 0) exitCode = 1;
       }
     }
   } finally {
-    await controller.shutdown();
-    removeSignals();
+    removeSignals?.();
   }
   return controller.exitCode ?? exitCode;
 }

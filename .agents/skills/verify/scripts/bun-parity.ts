@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { bin as packageBin, version } from "../../../../package.json" with { type: "json" };
 
 const REPO = realpathSync(join(import.meta.dirname, "../../../.."));
@@ -58,15 +59,28 @@ interface RunOutput {
   readonly stderr: Buffer;
 }
 
-interface ActiveChildHandle {
+export interface ProcessSignalOps {
+  readonly killProcessGroup?: (pid: number, signal: NodeJS.Signals | 0) => void;
+  readonly killChild?: (child: ChildProcess, signal: NodeJS.Signals) => boolean;
+  readonly isGroupAlive?: (pid: number) => boolean;
+}
+
+export interface ActiveChildHandle {
   readonly pid: number | undefined;
+  readonly label?: string;
   readonly settled: Promise<void>;
-  readonly stop: () => Promise<void>;
+  readonly stop: () => Promise<boolean>;
+}
+
+export interface ShutdownResult {
+  readonly confirmed: boolean;
+  readonly unconfirmed: ReadonlyArray<string>;
 }
 
 interface VerifierControllerOptions {
   readonly termGraceMs?: number;
   readonly killConfirmMs?: number;
+  readonly signalOps?: ProcessSignalOps;
 }
 
 export class VerifierStopped extends Error {
@@ -78,17 +92,32 @@ export class VerifierStopped extends Error {
   }
 }
 
+export class UnconfirmedTerminationError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
+  }
+}
+
 export class VerifierController {
   readonly termGraceMs: number;
   readonly killConfirmMs: number;
+  readonly signalOps: ProcessSignalOps | undefined;
   private readonly abortController = new AbortController();
   private readonly children = new Set<ActiveChildHandle>();
+  private readonly unconfirmedDetails = new Map<ActiveChildHandle, string>();
   private stoppedError: VerifierStopped | undefined;
+  private abortReason: unknown;
+  private hasAbortReason = false;
   private drainPromise: Promise<void> | undefined;
 
   constructor(options: VerifierControllerOptions = {}) {
     this.termGraceMs = options.termGraceMs ?? DEFAULT_TERM_GRACE_MS;
     this.killConfirmMs = options.killConfirmMs ?? DEFAULT_KILL_CONFIRM_MS;
+    this.signalOps = options.signalOps;
+  }
+
+  get signal(): AbortSignal {
+    return this.abortController.signal;
   }
 
   get aborted(): boolean {
@@ -99,16 +128,25 @@ export class VerifierController {
     return this.stoppedError?.exitCode;
   }
 
-  get reason(): VerifierStopped | undefined {
-    return this.stoppedError;
+  get reason(): unknown {
+    return this.stoppedError ?? (this.hasAbortReason ? this.abortReason : undefined);
   }
 
   get activeCount(): number {
     return this.children.size;
   }
 
+  get confirmed(): boolean {
+    return this.unconfirmedDetails.size === 0;
+  }
+
+  get unconfirmed(): ReadonlyArray<string> {
+    return [...this.unconfirmedDetails.values()];
+  }
+
   throwIfAborted(): void {
     if (this.stoppedError !== undefined) throw this.stoppedError;
+    if (this.hasAbortReason) throw this.abortReason;
   }
 
   register(handle: ActiveChildHandle): () => void {
@@ -121,30 +159,66 @@ export class VerifierController {
     };
   }
 
-  cancel(signal: VerifierSignal): Promise<void> {
+  markUnconfirmed(handle: ActiveChildHandle, detail: string): void {
+    this.children.add(handle);
+    if (!this.unconfirmedDetails.has(handle)) {
+      this.unconfirmedDetails.set(handle, detail);
+    }
+  }
+
+  abort(reason: unknown): void {
+    if (!this.hasAbortReason) {
+      this.abortReason = reason;
+      this.hasAbortReason = true;
+    }
+    if (!this.abortController.signal.aborted) {
+      this.abortController.abort(reason);
+    }
+    for (const handle of Array.from(this.children)) {
+      if (!this.unconfirmedDetails.has(handle)) {
+        void handle.stop();
+      }
+    }
+  }
+
+  cancel(signal: VerifierSignal): Promise<ShutdownResult> {
     if (this.stoppedError === undefined) {
       const exitCode = signal === "SIGINT" ? 130 : 143;
       this.stoppedError = new VerifierStopped(signal, exitCode);
-      this.abortController.abort(this.stoppedError);
+      if (!this.abortController.signal.aborted) {
+        this.abortController.abort(this.stoppedError);
+      }
     }
     return this.shutdown();
   }
 
-  async shutdown(): Promise<void> {
+  async shutdown(): Promise<ShutdownResult> {
     if (this.drainPromise !== undefined) {
       await this.drainPromise;
     }
-    if (this.children.size === 0) return;
     const run = (async () => {
-      while (this.children.size > 0) {
-        const snapshot = [...this.children];
+      const attempted = new Set<ActiveChildHandle>();
+      while (true) {
+        const snapshot = [...this.children].filter(
+          (handle) => !this.unconfirmedDetails.has(handle) && !attempted.has(handle),
+        );
+        if (snapshot.length === 0) break;
+        for (const handle of snapshot) attempted.add(handle);
         await Promise.allSettled(
           snapshot.map(async (handle) => {
-            await handle.stop();
-            await handle.settled;
+            let confirmed = false;
+            try {
+              confirmed = await handle.stop();
+            } catch {
+              confirmed = false;
+            }
+            await handle.settled.catch(() => {});
+            if (!confirmed || this.children.has(handle)) {
+              const fallback = `child termination unconfirmed${handle.label ? ` for ${handle.label}` : ""}${handle.pid !== undefined ? ` (pid ${handle.pid})` : ""}`;
+              this.markUnconfirmed(handle, this.unconfirmedDetails.get(handle) ?? fallback);
+            }
           }),
         );
-        if (snapshot.every((handle) => this.children.has(handle))) break;
       }
     })();
     this.drainPromise = run;
@@ -155,50 +229,77 @@ export class VerifierController {
         this.drainPromise = undefined;
       }
     }
+    const unconfirmed = [...this.unconfirmedDetails.values()];
+    return {
+      confirmed: unconfirmed.length === 0 && this.children.size === 0,
+      unconfirmed,
+    };
   }
 
   installSignalHandlers(onSignal?: (signal: VerifierSignal) => void): () => void {
     const listeners = new Map<VerifierSignal, () => void>();
-    for (const signal of ["SIGINT", "SIGTERM"] as const) {
-      const listener = () => {
-        void this.cancel(signal);
-        onSignal?.(signal);
-      };
-      listeners.set(signal, listener);
-      process.on(signal, listener);
-    }
-    return () => {
+    const remove = (): void => {
       for (const [signal, listener] of listeners) {
         process.off(signal, listener);
       }
+      listeners.clear();
     };
+    try {
+      for (const signal of ["SIGINT", "SIGTERM"] as const) {
+        const listener = () => {
+          void this.cancel(signal);
+          onSignal?.(signal);
+        };
+        listeners.set(signal, listener);
+        process.on(signal, listener);
+      }
+    } catch (error) {
+      remove();
+      throw error;
+    }
+    return remove;
   }
 }
 
-function isProcessGroupAlive(pid: number): boolean {
+function isProcessGroupAlive(pid: number, ops?: ProcessSignalOps): boolean {
+  if (ops?.isGroupAlive !== undefined) return ops.isGroupAlive(pid);
   if (process.platform === "win32") return false;
   try {
-    process.kill(-pid, 0);
+    if (ops?.killProcessGroup !== undefined) {
+      ops.killProcessGroup(pid, 0);
+    } else {
+      process.kill(-pid, 0);
+    }
     return true;
   } catch (error) {
     return error instanceof Error && "code" in error && error.code === "EPERM";
   }
 }
 
-function sendGroupSignal(child: ChildProcess, signal: NodeJS.Signals): void {
+function sendGroupSignal(
+  child: ChildProcess,
+  signal: NodeJS.Signals,
+  ops?: ProcessSignalOps,
+): boolean {
   if (process.platform !== "win32" && child.pid !== undefined) {
     try {
-      process.kill(-child.pid, signal);
-      return;
+      if (ops?.killProcessGroup !== undefined) {
+        ops.killProcessGroup(child.pid, signal);
+      } else {
+        process.kill(-child.pid, signal);
+      }
+      return true;
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ESRCH") {
-        return;
+        return true;
       }
     }
   }
   try {
-    child.kill(signal);
-  } catch {}
+    return ops?.killChild !== undefined ? ops.killChild(child, signal) : child.kill(signal);
+  } catch {
+    return false;
+  }
 }
 
 async function waitUntil(
@@ -208,7 +309,7 @@ async function waitUntil(
 ): Promise<boolean> {
   if (check()) return true;
   if (timeoutMs <= 0) return check();
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   let eventPending = waitEvent !== undefined;
   if (waitEvent !== undefined) {
     void waitEvent.then(() => {
@@ -217,7 +318,7 @@ async function waitUntil(
   }
   while (true) {
     if (check()) return true;
-    const remaining = deadline - Date.now();
+    const remaining = deadline - performance.now();
     if (remaining <= 0) return check();
     const step = Math.min(POLL_INTERVAL_MS, remaining);
     await new Promise<void>((done) => {
@@ -256,6 +357,7 @@ export function runAsync(
     stdio: ["ignore", "pipe", "pipe"],
     ...(process.platform !== "win32" ? { detached: true } : {}),
   });
+  const signalOps = controller?.signalOps;
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
   let stdoutBytes = 0;
@@ -263,82 +365,104 @@ export function runAsync(
   let settled = false;
   let terminating = false;
   let terminationReason: unknown;
+  let terminationConfirmed = true;
   let exited = false;
   let closed = false;
   const exitGate = Promise.withResolvers<void>();
   const closeGate = Promise.withResolvers<void>();
   const settledGate = Promise.withResolvers<void>();
-  let stopPromise: Promise<void> | undefined;
+  let stopPromise: Promise<boolean> | undefined;
   const call = `${command} ${args.join(" ")} in ${cwd}`;
 
   const isGone = (): boolean =>
-    exited && (child.pid === undefined || !isProcessGroupAlive(child.pid));
+    exited && (child.pid === undefined || !isProcessGroupAlive(child.pid, signalOps));
 
-  const stopChild = (): Promise<void> => {
+  const stopChild = (): Promise<boolean> => {
     if (stopPromise !== undefined) return stopPromise;
     stopPromise = (async () => {
       const termGraceMs = controller?.termGraceMs ?? DEFAULT_TERM_GRACE_MS;
       const killConfirmMs = controller?.killConfirmMs ?? DEFAULT_KILL_CONFIRM_MS;
       if (!isGone()) {
-        sendGroupSignal(child, "SIGTERM");
+        sendGroupSignal(child, "SIGTERM", signalOps);
         await waitUntil(isGone, exitGate.promise, termGraceMs);
       }
-      if (!isGone()) {
-        sendGroupSignal(child, "SIGKILL");
+      let confirmed = isGone();
+      if (!confirmed) {
+        sendGroupSignal(child, "SIGKILL", signalOps);
         child.stdout?.destroy();
         child.stderr?.destroy();
-        await waitUntil(isGone, exitGate.promise, killConfirmMs);
+        confirmed = await waitUntil(isGone, exitGate.promise, killConfirmMs);
       }
       child.stdout?.destroy();
       child.stderr?.destroy();
       child.unref();
-      if (!closed) {
+      if (confirmed && !closed) {
         await waitUntil(() => closed, closeGate.promise, 100);
       }
+      terminationConfirmed = confirmed;
+      return confirmed;
     })();
     return stopPromise;
   };
 
-  const finishReject = (reason: unknown): void => {
+  const finishReject = (reason: unknown, confirmed = true): void => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
-    unregister?.();
+    let finalReason = reason;
+    if (confirmed) {
+      unregister?.();
+    } else {
+      const detail = `child termination unconfirmed for ${call}${child.pid !== undefined ? ` (pid ${child.pid})` : ""}`;
+      controller?.markUnconfirmed(handle, detail);
+      const baseMessage = reason instanceof Error ? reason.message : String(reason);
+      finalReason = new UnconfirmedTerminationError(`${baseMessage}; ${detail}`, reason);
+    }
     settledGate.resolve();
-    reject(reason);
+    reject(finalReason);
   };
 
-  const triggerStop = (reason: unknown): Promise<void> => {
-    if (settled) return stopPromise ?? Promise.resolve();
+  const triggerStop = (reason: unknown, abortOnTrigger = false): Promise<boolean> => {
+    if (settled) return stopPromise ?? Promise.resolve(terminationConfirmed);
     if (terminationReason === undefined) {
       terminationReason = reason;
     }
+    const firstTrigger = !terminating;
     terminating = true;
     clearTimeout(timer);
-    child.stdout?.pause();
-    child.stderr?.pause();
+    stdoutChunks.length = 0;
+    stderrChunks.length = 0;
+    child.stdout?.resume();
+    child.stderr?.resume();
     const stopping = stopChild();
-    void stopping.then(() => {
-      finishReject(terminationReason);
-    });
+    if (firstTrigger) {
+      if (abortOnTrigger) {
+        controller?.abort(reason);
+      }
+      void stopping.then((confirmed) => {
+        finishReject(terminationReason, confirmed);
+      });
+    }
     return stopping;
   };
 
   const timer = setTimeout(() => {
     if (settled || terminating) return;
-    void triggerStop(new Error(`${call}: timed out after ${timeout} ms`));
+    void triggerStop(new Error(`${call}: timed out after ${timeout} ms`), true);
   }, timeout);
 
-  const unregister = controller?.register({
+  const handle: ActiveChildHandle = {
     pid: child.pid,
+    label: call,
     settled: settledGate.promise,
-    stop: () => triggerStop(controller.reason ?? new VerifierStopped("SIGTERM", 143)),
-  });
+    stop: () => triggerStop(controller?.reason ?? new VerifierStopped("SIGTERM", 143)),
+  };
+  const unregister = controller?.register(handle);
 
   const failOverflow = (): void => {
     if (settled || terminating) return;
     const overflow = Object.assign(new Error(`spawn ${command} ENOBUFS`), { code: "ENOBUFS" });
-    void triggerStop(new Error(`${call}: ${overflow.message}`, { cause: overflow }));
+    void triggerStop(new Error(`${call}: ${overflow.message}`, { cause: overflow }), true);
   };
 
   child.stdout.on("error", () => {});
@@ -1134,35 +1258,51 @@ export async function runParityMain(
     readonly controller?: VerifierController;
   } = {},
 ): Promise<number> {
-  const tmp = realpathSync(options.tmpRoot ?? tmpdir());
-  if (tmp.includes(":")) {
-    throw new Error('Set TMPDIR to a folder without the PATH delimiter ":"');
-  }
-  if (tmp.endsWith("/.bun") || tmp.includes("/.bun/")) {
-    throw new Error("Set TMPDIR outside .bun so the updater recognizes the npm fixtures");
-  }
-  if (tmp === REPO || tmp.startsWith(`${REPO}/`)) {
-    throw new Error("Set TMPDIR to a folder outside the checkout");
-  }
-  const root = mkdtempSync(join(tmp, "docks-kit-bun-parity-"));
   const controller = options.controller ?? new VerifierController();
-  const removeSignals = controller.installSignalHandlers();
+  let removeSignals: (() => void) | undefined;
+  let root: string | undefined;
   let failed: unknown;
   let hasFailed = false;
+  let shutdownResult: ShutdownResult = { confirmed: true, unconfirmed: [] };
   try {
-    await work(root, controller);
-  } catch (error) {
-    if (!(error instanceof VerifierStopped) && !controller.aborted) {
-      failed = error;
-      hasFailed = true;
+    removeSignals = controller.installSignalHandlers();
+    const tmp = realpathSync(options.tmpRoot ?? tmpdir());
+    if (tmp.includes(":")) {
+      throw new Error('Set TMPDIR to a folder without the PATH delimiter ":"');
+    }
+    if (tmp.endsWith("/.bun") || tmp.includes("/.bun/")) {
+      throw new Error("Set TMPDIR outside .bun so the updater recognizes the npm fixtures");
+    }
+    if (tmp === REPO || tmp.startsWith(`${REPO}/`)) {
+      throw new Error("Set TMPDIR to a folder outside the checkout");
+    }
+    root = mkdtempSync(join(tmp, "docks-kit-bun-parity-"));
+    try {
+      await work(root, controller);
+    } catch (error) {
+      if (!(error instanceof VerifierStopped) && controller.exitCode === undefined) {
+        failed = error;
+        hasFailed = true;
+      }
+    } finally {
+      shutdownResult = await controller.shutdown();
+      if (shutdownResult.confirmed) {
+        rmSync(root, { recursive: true, force: true });
+      } else {
+        console.error(
+          `bun-parity: retaining temporary fixture directory ${root} because child termination could not be confirmed (${shutdownResult.unconfirmed.join("; ")})`,
+        );
+      }
     }
   } finally {
-    await controller.shutdown();
-    rmSync(root, { recursive: true, force: true });
-    removeSignals();
+    removeSignals?.();
   }
   if (controller.exitCode !== undefined) {
     return controller.exitCode;
+  }
+  if (!shutdownResult.confirmed) {
+    const detail = `child termination unconfirmed (${shutdownResult.unconfirmed.join("; ")}); retained fixture directory ${root ?? "<none>"}`;
+    throw new UnconfirmedTerminationError(detail, hasFailed ? failed : undefined);
   }
   if (hasFailed) throw failed;
   return 0;
