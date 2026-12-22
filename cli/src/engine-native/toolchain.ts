@@ -283,12 +283,8 @@ export const latestUpstream = Effect.fn("latestUpstream")(function* (
       return hit;
     }
   }
-  const startedClock = yield* Clock.currentTimeMillis;
   const result = yield* fetchUpstreamTool(tool, fetchImpl, env);
-  if (result.ok) {
-    const elapsed = Math.max(0, (yield* Clock.currentTimeMillis) - startedClock);
-    yield* writeCache(home, key, result.version, now, now + elapsed);
-  }
+  if (result.ok) yield* writeCache(home, key, result.version, now);
   return result;
 });
 

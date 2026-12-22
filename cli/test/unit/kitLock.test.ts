@@ -23,7 +23,6 @@ import {
   renameSync,
   rmSync,
   statSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -228,7 +227,6 @@ describe("tryAcquireKitLock in one process", () => {
       if (sql === "PRAGMA busy_timeout = 0") busyTimeoutCalls += 1;
       if (sql === "BEGIN IMMEDIATE" && !injectedOnce) {
         injectedOnce = true;
-        if (existsSync(path)) unlinkSync(path);
         throw Object.assign(new Error("disk I/O error"), { errcode: 1802 });
       }
       return origExec.call(this, sql);

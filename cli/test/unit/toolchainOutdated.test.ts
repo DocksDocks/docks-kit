@@ -610,6 +610,78 @@ describe("toolchain outdated", () => {
     expect(recoveredOut.join("")).toMatch(/^omp\s+check\s+\S+\s+3\.0\.0\s/m);
   });
 
+  it("does not let a paused latestUpstream overwrite a newer refresh committed before its DB transaction", async () => {
+    let clockMs = 100;
+    const clock = fixedClock(() => clockMs);
+    const reached = Deferred.makeUnsafe<void>();
+    const dbGate = Deferred.makeUnsafe<void>();
+    let gatedOnce = false;
+    const gatedFiles = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          makeDirectory: (path, options) => {
+            if (!gatedOnce && path.endsWith(".docks-kit")) {
+              gatedOnce = true;
+              return Deferred.succeed(reached, undefined).pipe(
+                Effect.andThen(Deferred.await(dbGate)),
+                Effect.andThen(real.makeDirectory(path, options)),
+              );
+            }
+            return real.makeDirectory(path, options);
+          },
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    const pausedFiber = Effect.runFork(
+      latestUpstream("omp", {
+        home,
+        refresh: false,
+        now: clockMs,
+        fetchImpl: async () => jsonResponse({ tag_name: "v1.0.0" }),
+      }).pipe(Effect.provide(gatedFiles), Effect.provideService(Clock.Clock, clock)),
+    );
+    try {
+      await Effect.runPromise(Deferred.await(reached));
+
+      clockMs = 110;
+      expect(
+        await Effect.runPromise(
+          latestUpstream("omp", {
+            home,
+            refresh: true,
+            now: clockMs,
+            fetchImpl: async () => jsonResponse({ tag_name: "v2.0.0" }),
+          }).pipe(Effect.provide(BunServices.layer), Effect.provideService(Clock.Clock, clock)),
+        ),
+      ).toEqual({ ok: true, version: "2.0.0" });
+
+      clockMs = 120;
+    } finally {
+      await Effect.runPromise(Deferred.succeed(dbGate, undefined));
+    }
+    expect(await Effect.runPromise(Fiber.join(pausedFiber))).toEqual({
+      ok: true,
+      version: "1.0.0",
+    });
+
+    const neverFetch = vi.fn<FetchLike>(async () => {
+      throw new Error("expected cache hit");
+    });
+    expect(
+      await Effect.runPromise(
+        latestUpstream("omp", {
+          home,
+          refresh: false,
+          now: clockMs,
+          fetchImpl: neverFetch,
+        }).pipe(Effect.provide(BunServices.layer), Effect.provideService(Clock.Clock, clock)),
+      ),
+    ).toEqual({ ok: true, version: "2.0.0" });
+    expect(neverFetch).not.toHaveBeenCalled();
+  });
+
   describe("spawned CLI", () => {
     it(
       "prints the seeded upstream versions from a fresh cache without a network request",
