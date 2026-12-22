@@ -66,6 +66,8 @@ export interface ProcessSignalOps {
   readonly killProcessGroup?: (pid: number, signal: NodeJS.Signals | 0) => void;
   readonly killChild?: (child: ChildProcess, signal: NodeJS.Signals) => boolean;
   readonly isGroupAlive?: (pid: number) => boolean;
+  readonly platform?: NodeJS.Platform;
+  readonly onSpawn?: (child: ChildProcess) => void;
 }
 
 export interface ActiveChildHandle {
@@ -97,9 +99,21 @@ function formatErrorMessage(error: unknown): string {
 }
 
 class InternalStopError extends Error {
+  readonly code?: string;
   constructor(reason: unknown) {
     super(formatErrorMessage(reason), reason === undefined ? undefined : { cause: reason });
+    if (reason instanceof Error && "code" in reason && typeof reason.code === "string") {
+      this.code = reason.code;
+    }
   }
+}
+
+function isCollateralStopError(error: unknown): boolean {
+  if (error instanceof InternalStopError || error instanceof VerifierStopped) return true;
+  if (error instanceof UnconfirmedTerminationError) {
+    return error.cause instanceof InternalStopError || error.cause instanceof VerifierStopped;
+  }
+  return false;
 }
 
 async function raceWithDeadline<T>(
@@ -390,8 +404,9 @@ export class VerifierController {
 }
 
 function isProcessGroupAlive(pid: number, ops?: ProcessSignalOps): boolean {
+  if (ops?.platform === "win32") return false;
   if (ops?.isGroupAlive !== undefined) return ops.isGroupAlive(pid);
-  if (process.platform === "win32") return false;
+  if ((ops?.platform ?? process.platform) === "win32") return false;
   try {
     if (ops?.killProcessGroup !== undefined) {
       ops.killProcessGroup(pid, 0);
@@ -409,7 +424,8 @@ function sendGroupSignal(
   signal: NodeJS.Signals,
   ops?: ProcessSignalOps,
 ): boolean {
-  if (process.platform !== "win32" && child.pid !== undefined) {
+  const platform = ops?.platform ?? process.platform;
+  if (platform !== "win32" && child.pid !== undefined) {
     try {
       if (ops?.killProcessGroup !== undefined) {
         ops.killProcessGroup(child.pid, signal);
@@ -430,7 +446,7 @@ function sendGroupSignal(
   }
 }
 
-async function waitUntil(
+export async function waitUntil(
   check: () => boolean,
   waitEvent: Promise<void> | undefined,
   timeoutMs: number,
@@ -497,16 +513,19 @@ export function runAsync(
     ...(process.platform !== "win32" ? { detached: true } : {}),
   });
   const signalOps = controller?.signalOps;
+  const effectivePlatform = signalOps?.platform ?? process.platform;
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
   let stdoutBytes = 0;
   let stderrBytes = 0;
   let settled = false;
   let terminating = false;
+  let postCloseStopping = false;
   let terminationReason: unknown;
   let terminationConfirmed = true;
   let stopFailure: unknown;
   let hasStopFailure = false;
+  let spawned = child.pid !== undefined;
   let exited = false;
   let closed = false;
   const exitGate = Promise.withResolvers<void>();
@@ -527,14 +546,14 @@ export function runAsync(
       try {
         if (!isGone()) {
           sendGroupSignal(child, "SIGTERM", signalOps);
-          await waitUntil(isGone, exitGate.promise, termGraceMs);
+          await waitUntil(isGone, exited ? undefined : exitGate.promise, termGraceMs);
         }
         let confirmed = isGone();
         if (!confirmed) {
           sendGroupSignal(child, "SIGKILL", signalOps);
           child.stdout?.destroy();
           child.stderr?.destroy();
-          confirmed = await waitUntil(isGone, exitGate.promise, killConfirmMs);
+          confirmed = await waitUntil(isGone, exited ? undefined : exitGate.promise, killConfirmMs);
         }
         child.stdout?.destroy();
         child.stderr?.destroy();
@@ -578,6 +597,9 @@ export function runAsync(
 
   const triggerStop = (reason: unknown, abortOnTrigger = false): Promise<boolean> => {
     if (settled) return stopPromise ?? Promise.resolve(terminationConfirmed);
+    if (postCloseStopping && !controller?.interrupted) {
+      return stopChild();
+    }
     if (terminationReason === undefined) {
       terminationReason = reason;
     }
@@ -662,40 +684,113 @@ export function runAsync(
     }
     stderrChunks.push(chunk);
   });
+  child.once("spawn", () => {
+    spawned = true;
+    signalOps?.onSpawn?.(child);
+  });
   child.on("exit", () => {
     exited = true;
     exitGate.resolve();
   });
   child.on("error", (error) => {
-    exited = true;
-    closed = true;
-    exitGate.resolve();
-    closeGate.resolve();
-    if (terminating) return;
-    finishReject(new Error(`${call}: ${error.message}`, { cause: error }));
+    if (!spawned) {
+      exited = true;
+      closed = true;
+      exitGate.resolve();
+      closeGate.resolve();
+      if (terminating) return;
+      finishReject(new Error(`${call}: ${error.message}`, { cause: error }));
+      return;
+    }
+    if (terminating || postCloseStopping) {
+      if (!hasStopFailure) {
+        stopFailure = error;
+        hasStopFailure = true;
+      }
+      return;
+    }
+    if (settled) return;
+    void triggerStop(new Error(`${call}: ${error.message}`, { cause: error }));
   });
   child.on("close", (status, signal) => {
     exited = true;
     closed = true;
     exitGate.resolve();
     closeGate.resolve();
-    if (settled || terminating) return;
-    settled = true;
+    if (settled || terminating || postCloseStopping) return;
     clearTimeout(timer);
-    unregister?.();
-    settledGate.resolve();
     const stdout = Buffer.concat(stdoutChunks);
     const stderr = Buffer.concat(stderrChunks);
-    if (signal === null && status === expected) {
-      resolve({ stdout, stderr });
+    const normalError =
+      signal === null && status === expected
+        ? undefined
+        : new Error(
+            `${call}: ${signal ? `signal ${signal}` : `exit ${status}`}, expected exit ${expected}\n${stdout.toString()}${stderr.toString()}`,
+          );
+    const finishNormal = (): void => {
+      if (settled) return;
+      settled = true;
+      unregister?.();
+      settledGate.resolve();
+      if (normalError === undefined) {
+        resolve({ stdout, stderr });
+      } else {
+        reject(normalError);
+      }
+    };
+    const pid = child.pid;
+    const shouldCheckGroup =
+      pid !== undefined &&
+      (signalOps?.platform === "win32"
+        ? false
+        : signalOps?.isGroupAlive !== undefined || effectivePlatform !== "win32");
+    if (!shouldCheckGroup) {
+      finishNormal();
       return;
     }
-    const reason = signal ? `signal ${signal}` : `exit ${status}`;
-    reject(
-      new Error(
-        `${call}: ${reason}, expected exit ${expected}\n${stdout.toString()}${stderr.toString()}`,
-      ),
-    );
+    let groupAlive: boolean;
+    try {
+      groupAlive = isProcessGroupAlive(pid, signalOps);
+    } catch (error) {
+      const baseReason =
+        normalError ??
+        new Error(`${call}: failed to verify process-group cleanup`, { cause: error });
+      finishReject(baseReason, false, `stop failed: ${formatErrorMessage(error)}`);
+      return;
+    }
+    if (!groupAlive) {
+      finishNormal();
+      return;
+    }
+    postCloseStopping = true;
+    const stopBudgetMs =
+      controller?.stopTimeoutMs ??
+      DEFAULT_TERM_GRACE_MS +
+        DEFAULT_KILL_CONFIRM_MS +
+        DEFAULT_CLOSE_CONFIRM_MS +
+        DEFAULT_STOP_OVERHEAD_MS;
+    void raceWithDeadline(() => stopChild(), stopBudgetMs).then((outcome) => {
+      if (settled) return;
+      if (outcome.status === "resolved" && outcome.value) {
+        if (controller?.interrupted) {
+          finishReject(controller.reason ?? new VerifierStopped("SIGTERM", 143), true);
+          return;
+        }
+        finishNormal();
+        return;
+      }
+      const baseReason =
+        normalError ?? new Error(`${call}: surviving process-group descendants after close`);
+      const detail =
+        outcome.status === "rejected"
+          ? `stop failed: ${formatErrorMessage(outcome.reason)}`
+          : outcome.status === "timeout"
+            ? `stop timed out after ${stopBudgetMs} ms`
+            : hasStopFailure
+              ? `stop failed: ${formatErrorMessage(stopFailure)}`
+              : "surviving process-group descendants after close";
+      finishReject(baseReason, false, detail);
+    });
   });
   return promise;
 }
@@ -765,15 +860,42 @@ export async function runPool<T>(
     }),
   );
   controller?.throwIfInterrupted();
+  let firstGenuineError: unknown;
+  let hasGenuineError = false;
+  let firstUnconfirmedError: UnconfirmedTerminationError | undefined;
+  let firstAnyError: unknown;
+  let hasAnyError = false;
   for (let index = 0; index < items.length; index += 1) {
     if (!hasError[index]) continue;
     const error = errors[index];
-    if (error instanceof InternalStopError || error instanceof VerifierStopped) continue;
-    throw error;
+    if (!hasAnyError) {
+      firstAnyError = error;
+      hasAnyError = true;
+    }
+    if (firstUnconfirmedError === undefined && error instanceof UnconfirmedTerminationError) {
+      firstUnconfirmedError = error;
+    }
+    if (!hasGenuineError && !isCollateralStopError(error)) {
+      firstGenuineError = error;
+      hasGenuineError = true;
+    }
   }
-  for (let index = 0; index < items.length; index += 1) {
-    if (hasError[index]) throw errors[index];
+  const hasUnconfirmed =
+    firstUnconfirmedError !== undefined || (controller !== undefined && !controller.confirmed);
+  if (hasGenuineError) {
+    if (!hasUnconfirmed) throw firstGenuineError;
+    const detail =
+      controller !== undefined && controller.unconfirmed.length > 0
+        ? `child termination unconfirmed (${controller.unconfirmed.join("; ")})`
+        : firstUnconfirmedError !== undefined
+          ? firstUnconfirmedError.message
+          : "child termination unconfirmed";
+    const baseMessage = formatErrorMessage(firstGenuineError);
+    const message = baseMessage.includes(detail) ? baseMessage : `${baseMessage}; ${detail}`;
+    throw new UnconfirmedTerminationError(message, firstGenuineError);
   }
+  if (firstUnconfirmedError !== undefined) throw firstUnconfirmedError;
+  if (hasAnyError) throw firstAnyError;
   controller?.throwIfAborted();
 }
 
@@ -1442,13 +1564,18 @@ export async function runParityMain(
   options: {
     readonly tmpRoot?: string;
     readonly controller?: VerifierController;
+    readonly removeFixture?: (path: string) => void;
   } = {},
 ): Promise<number> {
   const controller = options.controller ?? new VerifierController();
+  const removeFixture =
+    options.removeFixture ?? ((dir: string) => rmSync(dir, { recursive: true, force: true }));
   let removeSignals: (() => void) | undefined;
   let root: string | undefined;
   let failed: unknown;
   let hasFailed = false;
+  let cleanupError: unknown;
+  let hasCleanupError = false;
   let shutdownResult: ShutdownResult = {
     outcome: "completed",
     confirmed: true,
@@ -1479,7 +1606,15 @@ export async function runParityMain(
     } finally {
       shutdownResult = await controller.shutdown();
       if (shutdownResult.confirmed) {
-        rmSync(root, { recursive: true, force: true });
+        try {
+          removeFixture(root);
+        } catch (error) {
+          cleanupError = error;
+          hasCleanupError = true;
+          console.error(
+            `bun-parity: failed to remove temporary fixture directory ${root}: ${formatErrorMessage(error)}`,
+          );
+        }
       } else {
         console.error(
           `bun-parity: retaining temporary fixture directory ${root} because child termination could not be confirmed (${shutdownResult.unconfirmed.join("; ")})`,
@@ -1494,12 +1629,22 @@ export async function runParityMain(
   }
   if (!shutdownResult.confirmed) {
     const detail = `child termination unconfirmed (${shutdownResult.unconfirmed.join("; ")}); retained fixture directory ${root ?? "<none>"}`;
-    throw new UnconfirmedTerminationError(detail, hasFailed ? failed : undefined);
+    if (hasFailed) {
+      const rootCause =
+        failed instanceof UnconfirmedTerminationError && failed.cause !== undefined
+          ? failed.cause
+          : failed;
+      const base = formatErrorMessage(rootCause);
+      const message = base.includes(detail) ? base : `${base}; ${detail}`;
+      throw new UnconfirmedTerminationError(message, rootCause);
+    }
+    throw new UnconfirmedTerminationError(detail);
   }
   if (hasFailed) throw failed;
   if (controller.aborted) {
     throw controller.reason ?? new Error("bun-parity aborted");
   }
+  if (hasCleanupError) throw cleanupError;
   return 0;
 }
 

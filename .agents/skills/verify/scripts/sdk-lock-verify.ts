@@ -25,6 +25,8 @@ export interface ProcessSignalOps {
   readonly killProcessGroup?: (pid: number, signal: NodeJS.Signals | 0) => void;
   readonly killChild?: (child: ChildProcess, signal: NodeJS.Signals) => boolean;
   readonly isGroupAlive?: (pid: number) => boolean;
+  readonly platform?: NodeJS.Platform;
+  readonly onSpawn?: (child: ChildProcess) => void;
 }
 
 export interface ActiveChildHandle {
@@ -53,6 +55,24 @@ interface VerifierControllerOptions {
 
 function formatErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+class InternalStopError extends Error {
+  readonly code?: string;
+  constructor(reason: unknown) {
+    super(formatErrorMessage(reason), reason === undefined ? undefined : { cause: reason });
+    if (reason instanceof Error && "code" in reason && typeof reason.code === "string") {
+      this.code = reason.code;
+    }
+  }
+}
+
+function isCollateralStopError(error: unknown): boolean {
+  if (error instanceof InternalStopError || error instanceof VerifierStopped) return true;
+  if (error instanceof UnconfirmedTerminationError) {
+    return error.cause instanceof InternalStopError || error.cause instanceof VerifierStopped;
+  }
+  return false;
 }
 
 async function raceWithDeadline<T>(
@@ -147,6 +167,10 @@ export class VerifierController {
     return this.abortController.signal.aborted;
   }
 
+  get interrupted(): boolean {
+    return this.stoppedError !== undefined;
+  }
+
   get exitCode(): number | undefined {
     return this.stoppedError?.exitCode;
   }
@@ -165,6 +189,10 @@ export class VerifierController {
 
   get unconfirmed(): ReadonlyArray<string> {
     return [...this.unconfirmedDetails.values()];
+  }
+
+  throwIfInterrupted(): void {
+    if (this.stoppedError !== undefined) throw this.stoppedError;
   }
 
   throwIfAborted(): void {
@@ -337,8 +365,9 @@ export class VerifierController {
 }
 
 function isProcessGroupAlive(pid: number, ops?: ProcessSignalOps): boolean {
+  if (ops?.platform === "win32") return false;
   if (ops?.isGroupAlive !== undefined) return ops.isGroupAlive(pid);
-  if (process.platform === "win32") return false;
+  if ((ops?.platform ?? process.platform) === "win32") return false;
   try {
     if (ops?.killProcessGroup !== undefined) {
       ops.killProcessGroup(pid, 0);
@@ -356,7 +385,8 @@ function sendGroupSignal(
   signal: NodeJS.Signals,
   ops?: ProcessSignalOps,
 ): boolean {
-  if (process.platform !== "win32" && child.pid !== undefined) {
+  const platform = ops?.platform ?? process.platform;
+  if (platform !== "win32" && child.pid !== undefined) {
     try {
       if (ops?.killProcessGroup !== undefined) {
         ops.killProcessGroup(child.pid, signal);
@@ -377,7 +407,7 @@ function sendGroupSignal(
   }
 }
 
-async function waitUntil(
+export async function waitUntil(
   check: () => boolean,
   waitEvent: Promise<void> | undefined,
   timeoutMs: number,
@@ -421,29 +451,66 @@ async function waitUntil(
   }
 }
 
+async function cancelBodyBounded(
+  response: Response,
+  budgetMs: number,
+  abortSignal?: AbortSignal,
+): Promise<void> {
+  const body = response.body;
+  if (body === null || body === undefined) return;
+  if (abortSignal?.aborted) {
+    await raceWithDeadline(
+      () => body.cancel().catch(() => {}),
+      Math.min(Math.max(0, budgetMs), DEFAULT_CLOSE_CONFIRM_MS),
+    );
+    return;
+  }
+  await raceWithDeadline(() => {
+    const cancelling = body.cancel().catch(() => {});
+    if (abortSignal === undefined) return cancelling;
+    return new Promise<void>((done) => {
+      const onAbort = () => done();
+      abortSignal.addEventListener("abort", onAbort, { once: true });
+      void cancelling.finally(() => {
+        abortSignal.removeEventListener("abort", onAbort);
+        done();
+      });
+    });
+  }, budgetMs);
+}
+
 export async function fetchAttestationJson(
   url: string,
   timeoutMs: number,
   controller: VerifierController,
   fetchImpl: FetchLike = fetch,
 ): Promise<{ readonly ok: boolean; readonly status: number; readonly body: unknown }> {
-  controller.throwIfAborted();
+  controller.throwIfInterrupted();
+  if (controller.aborted) {
+    throw new InternalStopError(controller.reason ?? "verifier aborted");
+  }
+  const deadline = performance.now() + Math.max(0, timeoutMs);
+  const remainingMs = (): number => Math.max(0, deadline - performance.now());
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = AbortSignal.any([controller.signal, timeoutSignal]);
   try {
     const response = await fetchImpl(url, { signal });
     if (controller.aborted) {
-      await response.body?.cancel().catch(() => {});
-      controller.throwIfAborted();
+      await cancelBodyBounded(response, Math.min(remainingMs(), controller.closeConfirmMs));
+      controller.throwIfInterrupted();
+      throw new InternalStopError(controller.reason ?? "verifier aborted");
     }
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
+      await cancelBodyBounded(response, remainingMs(), controller.signal);
       return { ok: false, status: response.status, body: undefined };
     }
     return { ok: true, status: response.status, body: await response.json() };
   } catch (error) {
-    if (controller.aborted) {
+    if (controller.interrupted) {
       throw controller.reason ?? new VerifierStopped("SIGTERM", 143);
+    }
+    if (controller.aborted) {
+      throw new InternalStopError(controller.reason ?? "verifier aborted");
     }
     if (timeoutSignal.aborted) {
       throw new Error(`${url} did not answer within ${timeoutMs / 1000} s`, { cause: error });
@@ -469,7 +536,10 @@ export function runAsync(
   controller?: VerifierController,
 ): Promise<string> {
   if (controller?.aborted) {
-    return Promise.reject(controller.reason ?? new VerifierStopped("SIGTERM", 143));
+    if (controller.interrupted) {
+      return Promise.reject(controller.reason ?? new VerifierStopped("SIGTERM", 143));
+    }
+    return Promise.reject(new InternalStopError(controller.reason ?? "verifier aborted"));
   }
   const { promise, resolve: done, reject } = Promise.withResolvers<string>();
   const child = spawn(command, [...args], {
@@ -479,16 +549,19 @@ export function runAsync(
     ...(process.platform !== "win32" ? { detached: true } : {}),
   });
   const signalOps = controller?.signalOps;
+  const effectivePlatform = signalOps?.platform ?? process.platform;
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
   let stdoutBytes = 0;
   let stderrBytes = 0;
   let settled = false;
   let terminating = false;
+  let postCloseStopping = false;
   let terminationReason: unknown;
   let terminationConfirmed = true;
   let stopFailure: unknown;
   let hasStopFailure = false;
+  let spawned = child.pid !== undefined;
   let exited = false;
   let closed = false;
   const exitGate = Promise.withResolvers<void>();
@@ -509,14 +582,14 @@ export function runAsync(
       try {
         if (!isGone()) {
           sendGroupSignal(child, "SIGTERM", signalOps);
-          await waitUntil(isGone, exitGate.promise, termGraceMs);
+          await waitUntil(isGone, exited ? undefined : exitGate.promise, termGraceMs);
         }
         let confirmed = isGone();
         if (!confirmed) {
           sendGroupSignal(child, "SIGKILL", signalOps);
           child.stdout?.destroy();
           child.stderr?.destroy();
-          confirmed = await waitUntil(isGone, exitGate.promise, killConfirmMs);
+          confirmed = await waitUntil(isGone, exited ? undefined : exitGate.promise, killConfirmMs);
         }
         child.stdout?.destroy();
         child.stderr?.destroy();
@@ -560,6 +633,9 @@ export function runAsync(
 
   const triggerStop = (reason: unknown, abortOnTrigger = false): Promise<boolean> => {
     if (settled) return stopPromise ?? Promise.resolve(terminationConfirmed);
+    if (postCloseStopping && !controller?.interrupted) {
+      return stopChild();
+    }
     if (terminationReason === undefined) {
       terminationReason = reason;
     }
@@ -609,7 +685,12 @@ export function runAsync(
     pid: child.pid,
     label: call,
     settled: settledGate.promise,
-    stop: () => triggerStop(controller?.reason ?? new VerifierStopped("SIGTERM", 143)),
+    stop: () => {
+      const reason = controller?.interrupted
+        ? (controller.reason ?? new VerifierStopped("SIGTERM", 143))
+        : new InternalStopError(controller?.reason ?? "verifier aborted");
+      return triggerStop(reason);
+    },
   };
   const unregister = controller?.register(handle);
 
@@ -641,35 +722,109 @@ export function runAsync(
     }
     stderrChunks.push(chunk);
   });
+  child.once("spawn", () => {
+    spawned = true;
+    signalOps?.onSpawn?.(child);
+  });
   child.on("exit", () => {
     exited = true;
     exitGate.resolve();
   });
   child.on("error", (error) => {
-    exited = true;
-    closed = true;
-    exitGate.resolve();
-    closeGate.resolve();
-    if (terminating) return;
-    finishReject(error);
+    if (!spawned) {
+      exited = true;
+      closed = true;
+      exitGate.resolve();
+      closeGate.resolve();
+      if (terminating) return;
+      finishReject(error);
+      return;
+    }
+    if (terminating || postCloseStopping) {
+      if (!hasStopFailure) {
+        stopFailure = error;
+        hasStopFailure = true;
+      }
+      return;
+    }
+    if (settled) return;
+    void triggerStop(error);
   });
   child.on("close", (status) => {
     exited = true;
     closed = true;
     exitGate.resolve();
     closeGate.resolve();
-    if (settled || terminating) return;
-    settled = true;
+    if (settled || terminating || postCloseStopping) return;
     clearTimeout(timer);
-    unregister?.();
-    settledGate.resolve();
     const stdout = Buffer.concat(stdoutChunks).toString("utf8");
     const stderr = Buffer.concat(stderrChunks).toString("utf8");
-    if (status !== 0) {
-      reject(new Error(`${call} exited ${status}: ${stderr.trim()}`));
+    const normalError =
+      status !== 0 ? new Error(`${call} exited ${status}: ${stderr.trim()}`) : undefined;
+    const finishNormal = (): void => {
+      if (settled) return;
+      settled = true;
+      unregister?.();
+      settledGate.resolve();
+      if (normalError === undefined) {
+        done(stdout);
+      } else {
+        reject(normalError);
+      }
+    };
+    const pid = child.pid;
+    const shouldCheckGroup =
+      pid !== undefined &&
+      (signalOps?.platform === "win32"
+        ? false
+        : signalOps?.isGroupAlive !== undefined || effectivePlatform !== "win32");
+    if (!shouldCheckGroup) {
+      finishNormal();
       return;
     }
-    done(stdout);
+    let groupAlive: boolean;
+    try {
+      groupAlive = isProcessGroupAlive(pid, signalOps);
+    } catch (error) {
+      const baseReason =
+        normalError ??
+        new Error(`${call}: failed to verify process-group cleanup`, { cause: error });
+      finishReject(baseReason, false, `stop failed: ${formatErrorMessage(error)}`);
+      return;
+    }
+    if (!groupAlive) {
+      finishNormal();
+      return;
+    }
+    postCloseStopping = true;
+    const stopBudgetMs =
+      controller?.stopTimeoutMs ??
+      DEFAULT_TERM_GRACE_MS +
+        DEFAULT_KILL_CONFIRM_MS +
+        DEFAULT_CLOSE_CONFIRM_MS +
+        DEFAULT_STOP_OVERHEAD_MS;
+    void raceWithDeadline(() => stopChild(), stopBudgetMs).then((outcome) => {
+      if (settled) return;
+      if (outcome.status === "resolved" && outcome.value) {
+        if (controller?.interrupted) {
+          finishReject(controller.reason ?? new VerifierStopped("SIGTERM", 143), true);
+          return;
+        }
+        finishNormal();
+        return;
+      }
+      const baseReason =
+        normalError ?? new Error(`${call}: surviving process-group descendants after close`);
+      const detail =
+        outcome.status === "rejected"
+          ? `stop failed: ${formatErrorMessage(outcome.reason)}`
+          : outcome.status === "timeout"
+            ? `stop timed out after ${stopBudgetMs} ms`
+            : hasStopFailure
+              ? `stop failed: ${formatErrorMessage(stopFailure)}`
+              : "surviving process-group descendants after close";
+      finishReject(baseReason, false, detail);
+    });
   });
   return promise;
 }
@@ -701,7 +856,16 @@ export async function loadBaseSdkFiles(
   targetVersion: string,
 ): Promise<{ readonly manifest: unknown; readonly lock: string }> {
   const [manifestSettled, lockSettled] = await Promise.allSettled([readManifest(), readLock()]);
-  if (manifestSettled.status === "rejected") throw manifestSettled.reason;
+  if (manifestSettled.status === "rejected") {
+    if (
+      isCollateralStopError(manifestSettled.reason) &&
+      lockSettled.status === "rejected" &&
+      !isCollateralStopError(lockSettled.reason)
+    ) {
+      throw lockSettled.reason;
+    }
+    throw manifestSettled.reason;
+  }
   const baseManifest: unknown = JSON.parse(manifestSettled.value);
   if (baseManifest === null) throw new TypeError("the base cli/sdk-check/package.json is null");
   if (isObject(baseManifest)) {
@@ -853,7 +1017,10 @@ export async function runSdkLockMain(
     }
 
     async function verify(entry: LockEntry): Promise<string | undefined> {
-      controller.throwIfAborted();
+      controller.throwIfInterrupted();
+      if (controller.aborted) {
+        throw new InternalStopError(controller.reason ?? "verifier aborted");
+      }
       if (!entry.name.startsWith(scope)) return `outside ${scope}`;
       if (entry.version !== version) return `version ${entry.version}, not ${version}`;
       const spec = `${entry.name}@${entry.version}`;
@@ -866,7 +1033,7 @@ export async function runSdkLockMain(
           fetchImpl,
         ),
       ]);
-      controller.throwIfAborted();
+      controller.throwIfInterrupted();
       if (packSettled.status === "rejected") throw packSettled.reason;
       const packed: unknown = JSON.parse(packSettled.value);
       if (packed === null) throw new TypeError("npm pack returned null");
@@ -894,7 +1061,10 @@ export async function runSdkLockMain(
       if (!isObject(slsa) || slsa["bundle"] === undefined) return "no SLSA v1 provenance";
       const bundle = `${file}.sigstore.json`;
       writeFileSync(bundle, JSON.stringify(slsa["bundle"]));
-      controller.throwIfAborted();
+      controller.throwIfInterrupted();
+      if (controller.aborted) {
+        throw new InternalStopError(controller.reason ?? "verifier aborted");
+      }
       const verified: unknown = JSON.parse(
         await run(
           "gh",
@@ -968,20 +1138,37 @@ export async function runSdkLockMain(
       }
 
       if (changed !== undefined && !controller.aborted) {
-        const attempted: Array<boolean> = Array.from({ length: changed.length }, () => false);
-        const problems: Array<string | undefined> = Array.from({ length: changed.length });
+        type EntryOutcome =
+          | { readonly status: "unattempted" }
+          | { readonly status: "ok" }
+          | { readonly status: "failed"; readonly message: string }
+          | { readonly status: "incomplete"; readonly reason: string };
+        const outcomes: Array<EntryOutcome> = Array.from({ length: changed.length }, () => ({
+          status: "unattempted",
+        }));
         let nextEntry = 0;
         await Promise.all(
           Array.from({ length: Math.min(VERIFY_CONCURRENCY, changed.length) }, async () => {
             while (nextEntry < changed.length) {
               if (controller.aborted) break;
               const index = nextEntry++;
-              attempted[index] = true;
               try {
-                problems[index] = await verify(changed[index]);
+                const problem = await verify(changed[index]);
+                outcomes[index] =
+                  problem === undefined ? { status: "ok" } : { status: "failed", message: problem };
               } catch (error) {
-                if (controller.exitCode !== undefined || error instanceof VerifierStopped) break;
-                problems[index] = error instanceof Error ? error.message : String(error);
+                if (controller.interrupted || error instanceof VerifierStopped) break;
+                if (isCollateralStopError(error)) {
+                  outcomes[index] = {
+                    status: "incomplete",
+                    reason: formatErrorMessage(error),
+                  };
+                  continue;
+                }
+                outcomes[index] = {
+                  status: "failed",
+                  message: formatErrorMessage(error),
+                };
               }
             }
           }),
@@ -989,17 +1176,25 @@ export async function runSdkLockMain(
 
         if (controller.exitCode === undefined) {
           let failed = 0;
-          let completed = 0;
+          let verifiedCount = 0;
+          let incomplete = 0;
+          let unattempted = 0;
           for (let index = 0; index < changed.length; index += 1) {
-            if (!attempted[index]) continue;
-            completed += 1;
             const entry = changed[index];
-            const problem = problems[index];
-            if (problem === undefined) {
+            const outcome = outcomes[index];
+            if (outcome.status === "ok") {
+              verifiedCount += 1;
               console.log(`ok entry ${entry.name}@${entry.version}`);
-            } else {
+            } else if (outcome.status === "failed") {
               failed += 1;
-              console.log(`FAIL entry ${entry.name}@${entry.version}: ${problem}`);
+              console.log(`FAIL entry ${entry.name}@${entry.version}: ${outcome.message}`);
+            } else if (outcome.status === "incomplete") {
+              incomplete += 1;
+              console.log(
+                `incomplete entry ${entry.name}@${entry.version}: stopped before completion`,
+              );
+            } else {
+              unattempted += 1;
             }
           }
           if (controller.aborted) {
@@ -1009,9 +1204,14 @@ export async function runSdkLockMain(
                 : typeof controller.reason === "string"
                   ? controller.reason
                   : "aborted";
-            console.log(`sdk lock: aborted (${detail})`);
+            const summaryParts: Array<string> = [];
+            if (failed > 0) summaryParts.push(`${failed} failed`);
+            if (incomplete > 0) summaryParts.push(`${incomplete} incomplete`);
+            if (unattempted > 0) summaryParts.push(`${unattempted} unattempted`);
+            const counts = summaryParts.length > 0 ? `; ${summaryParts.join(", ")}` : "";
+            console.log(`sdk lock: aborted (${detail}${counts})`);
             exitCode = 1;
-          } else if (failed > 0 || completed === 0) {
+          } else if (failed > 0 || verifiedCount === 0) {
             console.log(`sdk lock: ${failed} of ${changed.length} changed entries failed`);
             exitCode = 1;
           } else {
