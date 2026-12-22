@@ -56,7 +56,10 @@ const ASSIGNEE_FIELDS = "... on Actor{login}";
 
 const COMMENT_FIELDS = "fullDatabaseId body createdAt author{login}";
 const LABELED_EVENT_FIELDS = "... on LabeledEvent{label{name}}";
+const CLOSED_EVENT_IDENTITY_FIELDS = `... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{${PULL_REQUEST_FIELDS}} ... on Commit{oid}}}`;
 const CLOSED_EVENT_FIELDS = `... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{${PULL_REQUEST_FIELDS}} ... on Commit{oid associatedPullRequests(first:100){${PULL_REQUEST_CONNECTION}}}}}`;
+const latestClosureSelection = (withAssociations: boolean): string =>
+  `latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${withAssociations ? CLOSED_EVENT_FIELDS : CLOSED_EVENT_IDENTITY_FIELDS}}}`;
 
 export type GhServices = PlanProcess | PlanRepository;
 
@@ -985,7 +988,7 @@ export interface SnapshotConnections {
   readonly comments?: boolean;
   readonly history?: boolean;
   readonly defaultBranch?: boolean;
-  readonly closure?: boolean;
+  readonly closure?: boolean | "associations";
   readonly children?: boolean;
   readonly parent?: boolean;
 }
@@ -1065,9 +1068,7 @@ function snapshotQuery(
                 ",itemTypes:[LABELED_EVENT]",
               )
             : "",
-          options.closure
-            ? `latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${CLOSED_EVENT_FIELDS}}}`
-            : "",
+          options.closure ? latestClosureSelection(options.closure === "associations") : "",
           options.children ? issueConnectionSelection("subIssues", ISSUE_SUMMARY_FIELDS) : "",
           options.parent ? "parent{number repository{nameWithOwner}}" : "",
         ].join(" ");
@@ -1287,16 +1288,23 @@ export const currentRepository = Effect.fn("plan.currentRepository")(function* (
   return repository.current;
 });
 
-export interface CommitPullRequestCheck {
-  readonly oid: string;
-  readonly expected: PullRequestNode;
-  readonly onMismatch: string;
-}
+export type QualifyingClosureCheck =
+  | {
+      readonly kind: "pullRequest";
+      readonly expected: PullRequestNode;
+      readonly onMismatch: string;
+    }
+  | {
+      readonly kind: "commit";
+      readonly oid: string;
+      readonly expected: PullRequestNode;
+      readonly onMismatch: string;
+    };
 
 export interface PreWriteOptions {
   readonly children?: boolean;
   readonly closure?: boolean;
-  readonly verifyCommitPullRequest?: CommitPullRequestCheck;
+  readonly verifyQualifyingClosure?: QualifyingClosureCheck;
 }
 
 export interface PreWriteRead {
@@ -1381,20 +1389,27 @@ export const sameCloseEvent = (
   closerKey(left?.closer) === closerKey(right?.closer);
 
 type CommitAssociationPage =
-  | {
-      readonly kind: "verified";
-      readonly hasNextPage: boolean;
-      readonly endCursor: string | null;
-    }
+  | { readonly kind: "verified" }
   | {
       readonly kind: "paginated";
       readonly commit: Extract<Closer, { readonly __typename: "Commit" }>;
       readonly endCursor: string;
     };
 
+const verifyPullRequestEvidence = Effect.fn("plan.verifyPullRequestEvidence")(function* (
+  closeEvent: PlanIssue["closeEvent"],
+  check: Extract<QualifyingClosureCheck, { readonly kind: "pullRequest" }>,
+  mismatchMessage: string = check.onMismatch,
+) {
+  const closer = closeEvent?.closer;
+  if (closer?.__typename !== "PullRequest" || !sameQualifyingPullRequest(closer, check.expected))
+    return yield* new PlanRefusal({ message: mismatchMessage });
+  return undefined;
+});
+
 const inspectCommitPullRequests = Effect.fn("plan.inspectCommitPullRequests")(function* (
   closeEvent: PlanIssue["closeEvent"],
-  check: CommitPullRequestCheck,
+  check: Extract<QualifyingClosureCheck, { readonly kind: "commit" }>,
   mismatchMessage: string = check.onMismatch,
 ) {
   const closer = closeEvent?.closer;
@@ -1409,12 +1424,7 @@ const inspectCommitPullRequests = Effect.fn("plan.inspectCommitPullRequests")(fu
   const prs = yield* pullRequestNodes(connection.nodes);
   const status = hasQualifyingPullRequest(prs, check.expected);
   if (status === "mismatch") return yield* new PlanRefusal({ message: mismatchMessage });
-  if (status === "matched")
-    return {
-      kind: "verified",
-      hasNextPage: connection.pageInfo.hasNextPage,
-      endCursor: cursor,
-    } satisfies CommitAssociationPage;
+  if (status === "matched") return { kind: "verified" } satisfies CommitAssociationPage;
   if (!connection.pageInfo.hasNextPage || cursor === null || !cursor)
     return yield* new PlanRefusal({ message: mismatchMessage });
   return {
@@ -1426,7 +1436,7 @@ const inspectCommitPullRequests = Effect.fn("plan.inspectCommitPullRequests")(fu
 
 const verifyCommitEvidenceOnPage = Effect.fn("plan.verifyCommitEvidenceOnPage")(function* (
   closeEvent: PlanIssue["closeEvent"],
-  check: CommitPullRequestCheck,
+  check: Extract<QualifyingClosureCheck, { readonly kind: "commit" }>,
   hydratedCursor: string | undefined,
   mismatchMessage: string,
 ) {
@@ -1468,11 +1478,11 @@ const sameParentFacts = (left: ParentFacts, right: ParentFacts): boolean =>
 const readParentPass = Effect.fn("plan.readParentPass")(function* (
   number: number,
   includeClosure: boolean,
-  commitCheck?: CommitPullRequestCheck,
+  closureCheck?: QualifyingClosureCheck,
   hydratedCommitCursor?: string,
 ) {
   const closureSelection = includeClosure
-    ? ` latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${CLOSED_EVENT_FIELDS}}}`
+    ? ` ${latestClosureSelection(closureCheck?.kind === "commit")}`
     : "";
   const governingFields = `id body state stateReason ${issueConnectionSelection("labels", "name", "", true)} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")}${closureSelection}`;
   const firstPageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){${governingFields}}}}`;
@@ -1505,18 +1515,18 @@ const readParentPass = Effect.fn("plan.readParentPass")(function* (
     const closeEvent = includeClosure
       ? yield* latestCloser(field(raw, "latestClosure"))
       : undefined;
-    if (commitCheck !== undefined) {
-      const page = yield* verifyCommitEvidenceOnPage(
-        closeEvent,
-        commitCheck,
-        stillHydrated ? hydratedCommitCursor : undefined,
-        CHANGED_REMOTELY,
-      );
-      if (
-        page.kind === "verified" &&
-        (!page.hasNextPage || page.endCursor !== hydratedCommitCursor)
-      )
-        stillHydrated = false;
+    if (closureCheck !== undefined) {
+      if (closureCheck.kind === "pullRequest") {
+        yield* verifyPullRequestEvidence(closeEvent, closureCheck, CHANGED_REMOTELY);
+      } else {
+        const page = yield* verifyCommitEvidenceOnPage(
+          closeEvent,
+          closureCheck,
+          stillHydrated ? hydratedCommitCursor : undefined,
+          CHANGED_REMOTELY,
+        );
+        if (page.kind === "verified") stillHydrated = false;
+      }
     }
     const facts: ParentFacts = {
       id: read.id,
@@ -1552,14 +1562,14 @@ const readVerifiedParent = Effect.fn("plan.readVerifiedParent")(function* (
   number: number,
   includeClosure: boolean,
   children: ReadonlyArray<IssueSummary>,
-  commitCheck?: CommitPullRequestCheck,
+  closureCheck?: QualifyingClosureCheck,
   hydratedCommitCursor?: string,
 ) {
-  const pass1 = yield* readParentPass(number, includeClosure, commitCheck, hydratedCommitCursor);
+  const pass1 = yield* readParentPass(number, includeClosure, closureCheck, hydratedCommitCursor);
   const pass2 = yield* readParentPass(
     number,
     includeClosure,
-    commitCheck,
+    closureCheck,
     pass1.stillHydrated ? hydratedCommitCursor : undefined,
   );
   if (!sameParentFacts(pass1, pass2) || !sameList(pass1.labels, pass2.labels))
@@ -1581,7 +1591,8 @@ const readPreWriteOnce = Effect.fn("plan.readPreWriteOnce")(function* (
   number: number,
   options: PreWriteOptions,
 ) {
-  const query = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")}${options.children ? ` ${issueConnectionSelection("subIssues", ISSUE_SUMMARY_FIELDS)}` : ""}${options.closure ? ` latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${CLOSED_EVENT_FIELDS}}}` : ""}}}}`;
+  const includeClosure = options.closure === true || options.verifyQualifyingClosure !== undefined;
+  const query = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")}${options.children ? ` ${issueConnectionSelection("subIssues", ISSUE_SUMMARY_FIELDS)}` : ""}${includeClosure ? ` ${latestClosureSelection(options.verifyQualifyingClosure?.kind === "commit")}` : ""}}}}`;
   const raw = field(field(yield* graphql(query, { number }), "repository"), "issue");
   const read = yield* decodeGraphqlPreWrite(raw);
   const labelConnection = yield* decodeLabelConnection(field(raw, "labels"));
@@ -1606,7 +1617,7 @@ const readPreWriteOnce = Effect.fn("plan.readPreWriteOnce")(function* (
     children = yield* issueSummaries(childNodes, "sub-issues");
   }
   const actorNodes = yield* decodePreWriteActors(actorConnection.nodes);
-  const closeEvent = options.closure ? yield* latestCloser(field(raw, "latestClosure")) : undefined;
+  const closeEvent = includeClosure ? yield* latestCloser(field(raw, "latestClosure")) : undefined;
   const facts: ParentFacts = {
     id: read.id,
     body: read.body,
@@ -1637,27 +1648,35 @@ export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
   number: number,
   options: PreWriteOptions = {},
 ) {
+  const includeClosure = options.closure === true || options.verifyQualifyingClosure !== undefined;
   const first = yield* readPreWriteOnce(number, options);
   if (first.actorsPaginated || first.facts === undefined)
     return yield* preWriteActorsRefusal(number);
-  const commitCheck = options.verifyCommitPullRequest;
+  const closureCheck = options.verifyQualifyingClosure;
   let hydratedCommitCursor: string | undefined;
-  if (commitCheck !== undefined) {
-    const firstAssociation = yield* inspectCommitPullRequests(first.facts.closeEvent, commitCheck);
-    if (firstAssociation.kind === "paginated") {
-      const hydrated = yield* pullRequestNodes(yield* associatedNodes(firstAssociation.commit));
-      if (hasQualifyingPullRequest(hydrated, commitCheck.expected) !== "matched")
-        return yield* new PlanRefusal({ message: commitCheck.onMismatch });
-      hydratedCommitCursor = firstAssociation.endCursor;
+  if (closureCheck !== undefined) {
+    if (closureCheck.kind === "pullRequest") {
+      yield* verifyPullRequestEvidence(first.facts.closeEvent, closureCheck);
+    } else {
+      const firstAssociation = yield* inspectCommitPullRequests(
+        first.facts.closeEvent,
+        closureCheck,
+      );
+      if (firstAssociation.kind === "paginated") {
+        const hydrated = yield* pullRequestNodes(yield* associatedNodes(firstAssociation.commit));
+        if (hasQualifyingPullRequest(hydrated, closureCheck.expected) !== "matched")
+          return yield* new PlanRefusal({ message: closureCheck.onMismatch });
+        hydratedCommitCursor = firstAssociation.endCursor;
+      }
     }
   }
   const commitPaginated = hydratedCommitCursor !== undefined;
   if (first.labelsPaginated || first.result === undefined) {
     const verified = yield* readVerifiedParent(
       number,
-      options.closure === true,
+      includeClosure,
       first.children,
-      commitCheck,
+      closureCheck,
       hydratedCommitCursor,
     );
     if (commitPaginated && !sameParentFacts(first.facts, verified))
@@ -1665,7 +1684,7 @@ export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
     return verified;
   }
   if (!first.childrenPaginated && !commitPaginated) return first.result;
-  const parentQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")}${options.closure ? ` latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${CLOSED_EVENT_FIELDS}}}` : ""}}}}`;
+  const parentQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")}${includeClosure ? ` ${latestClosureSelection(closureCheck?.kind === "commit")}` : ""}}}}`;
   const raw = field(field(yield* graphql(parentQuery, { number }), "repository"), "issue");
   const read = yield* decodeGraphqlPreWrite(raw);
   const labelConnection = yield* decodeLabelConnection(field(raw, "labels"));
@@ -1675,22 +1694,27 @@ export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
     if (commitPaginated) return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
     return yield* readVerifiedParent(
       number,
-      options.closure === true,
+      includeClosure,
       first.children,
-      commitCheck,
+      closureCheck,
       hydratedCommitCursor,
     );
   }
   const labelNames = (yield* decodeStoredLabels(labelConnection.nodes)).map((label) => label.name);
   const actorNodes = yield* decodePreWriteActors(actorConnection.nodes);
-  const closeEvent = options.closure ? yield* latestCloser(field(raw, "latestClosure")) : undefined;
-  if (commitCheck !== undefined)
-    yield* verifyCommitEvidenceOnPage(
-      closeEvent,
-      commitCheck,
-      hydratedCommitCursor,
-      commitPaginated ? CHANGED_REMOTELY : commitCheck.onMismatch,
-    );
+  const closeEvent = includeClosure ? yield* latestCloser(field(raw, "latestClosure")) : undefined;
+  if (closureCheck !== undefined) {
+    if (closureCheck.kind === "pullRequest") {
+      yield* verifyPullRequestEvidence(closeEvent, closureCheck, closureCheck.onMismatch);
+    } else {
+      yield* verifyCommitEvidenceOnPage(
+        closeEvent,
+        closureCheck,
+        hydratedCommitCursor,
+        commitPaginated ? CHANGED_REMOTELY : closureCheck.onMismatch,
+      );
+    }
+  }
   const fresh: PreWriteRead = {
     id: read.id,
     body: read.body,

@@ -264,14 +264,41 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan status", () => {
       const shown = context.run("show", String(plan));
       expectSuccess(shown, "show closed plan with 101-PR commit closer");
       expect(shown.stdout).toContain(`closed by commit ${closingOid}`);
+      const shownBody = context.run("show", String(plan), "--body");
+      expectSuccess(shownBody, "show --body closed plan with 101-PR commit closer");
       expect(
         context
           .loadState()
-          .calls.filter((call) =>
-            call.some((arg) => arg.includes("commit:object(expression:$oid)")),
-          ),
+          .calls.filter((call) => call.some((arg) => arg.includes("associatedPullRequests"))),
       ).toStrictEqual([]);
       expect(context.loadState().recorded).toHaveLength(1);
+
+      const missingCommitCtx = planCliContext();
+      const missingCommitPlan = missingCommitCtx.createPlan(
+        "closed by unindexed commit",
+        body("in-flight"),
+      );
+      const missingOid = "c0ffee0000000000000000000000000000000203";
+      missingCommitCtx.updateIssue(missingCommitPlan, (entry) => {
+        entry.state = "CLOSED";
+        entry.stateReason = "COMPLETED";
+        entry.labels = ["plan"];
+        entry.timelineItems = [
+          {
+            __typename: "ClosedEvent",
+            closer: { __typename: "Commit", oid: missingOid },
+            createdAt: "2026-08-21T00:00:02Z",
+          },
+        ];
+      });
+      const missingShown = missingCommitCtx.run("show", String(missingCommitPlan));
+      expectSuccess(missingShown, "show closed plan without commit association lookup");
+      expect(missingShown.stdout).toContain(`closed by commit ${missingOid}`);
+      expect(
+        missingCommitCtx
+          .loadState()
+          .calls.filter((call) => call.some((arg) => arg.includes("associatedPullRequests"))),
+      ).toStrictEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );

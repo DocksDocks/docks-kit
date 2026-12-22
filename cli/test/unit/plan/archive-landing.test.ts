@@ -704,11 +704,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         number: 6000 + index,
         baseRefName: "main",
       }));
-      const nestedCalls = (context: PlanCliContext) =>
+      const closureAssociationCalls = (context: PlanCliContext) =>
         context
           .loadState()
           .calls.filter((call) =>
-            call.some((arg) => arg.includes("commit:object(expression:$oid)")),
+            call.some(
+              (arg) =>
+                arg.includes("commit:object(expression:$oid)") ||
+                (arg.includes("latestClosure:timelineItems") &&
+                  arg.includes("associatedPullRequests")),
+            ),
           );
 
       const closedCtx = planCliContext();
@@ -735,7 +740,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         `plan #${closedPlan.number} finished (closed by ${closedPlan.closer.url})\n`,
       );
       expect(closedCtx.issue(closedPlan.number).labels).toStrictEqual(["plan"]);
-      expect(nestedCalls(closedCtx)).toStrictEqual([]);
+      expect(closureAssociationCalls(closedCtx)).toStrictEqual([]);
       expect(closedCtx.loadState().recorded).toHaveLength(1);
 
       const openChildCtx = planCliContext();
@@ -777,7 +782,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       );
       expect(openChildCtx.issue(openChildPlan.number).state).toBe("OPEN");
       expect(openChildCtx.issue(openChildPlan.number).stateReason).toBe("REOPENED");
-      expect(nestedCalls(openChildCtx)).toStrictEqual([]);
+      expect(closureAssociationCalls(openChildCtx)).toStrictEqual([]);
       expect(openChildCtx.loadState().recorded).toHaveLength(1);
 
       const postCloseCtx = planCliContext();
@@ -823,18 +828,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       );
       expect(postCloseCtx.issue(postClosePlan.number).state).toBe("OPEN");
       expect(postCloseCtx.issue(postClosePlan.number).stateReason).toBe("REOPENED");
-      expect(nestedCalls(postCloseCtx)).toStrictEqual([]);
+      expect(closureAssociationCalls(postCloseCtx)).toStrictEqual([]);
       expect(postCloseCtx.loadState().recorded).toHaveLength(1);
     },
     SPAWN_TIMEOUT_MS,
   );
 
   it.each(["before the settle read", "before the pre-write read"] as const)(
-    "archive compensation with an open child reopens cleanly when unrelated commit PR metadata changes %s",
+    "archive compensation with an open child skips commit associatedPullRequests and ignores mutable PR metadata %s",
     (timing) => {
       const closingOid = "c0ffee0000000000000000000000000000000202";
-      const closedEventFields =
-        "... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid associatedPullRequests(first:100){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}";
+      const closedEventIdentityFields =
+        "... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid}}}";
       const repositoryLabels = PLAN_LABELS.map(
         (name) => `${name.split(":").at(-1)}:label(name:"${name}"){name id}`,
       ).join(" ");
@@ -844,44 +849,90 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         issueConnectionSelection("assignedActors", "... on Actor{login}"),
         issueConnectionSelection("comments", "fullDatabaseId body createdAt author{login}"),
         "",
-        `latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}`,
+        `latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventIdentityFields}}}`,
         issueConnectionSelection("subIssues", ISSUE_SUMMARY_FIELDS),
         "",
       ].join(" ");
       const archiveSnapshotQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login id} repository(owner:$owner,name:$name){nameWithOwner visibility  ${repositoryLabels} issue(number:$number){${archiveIssueFields}}}}`;
-      const preWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
+      const preWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventIdentityFields}}}}}}`;
       const labelNode = (name: string) => ({
         name,
         id: `LA_${Buffer.from(name.toLowerCase(), "utf8").toString("base64url")}`,
       });
-      const initialUnrelatedPr = {
-        number: 6100,
-        url: "https://github.com/DocksDocks/fixture/pull/6100",
-        state: "OPEN",
-        mergedAt: null,
+      const commitContext = planCliContext();
+      const commitPlan = landedWith(commitContext, TWO, { path: "unattended", confirmed: {} });
+      const commitChildNumber = 703;
+      commitContext.updateState((state) => {
+        state.issues.push({
+          number: commitChildNumber,
+          title: "child reopened after close",
+          body: "<!-- plan-contract: v5 -->\n",
+          state: "CLOSED",
+          stateReason: "COMPLETED",
+          url: `https://github.com/DocksDocks/fixture/issues/${commitChildNumber}`,
+          createdAt: "2026-08-20T20:00:00Z",
+          labels: ["plan"],
+          assignees: ["plan-agent"],
+          comments: [],
+          updatedAt: "2026-08-20T20:00:00Z",
+        });
+        state.afterCloseOnce = {
+          closedEvent: {
+            closer: { __typename: "Commit", oid: closingOid },
+            createdAt: "2026-08-21T00:00:02Z",
+          },
+          otherIssues: {
+            [String(commitChildNumber)]: {
+              state: "OPEN",
+              stateReason: "REOPENED",
+              labels: ["plan", "plan:ongoing"],
+            },
+          },
+        };
+      });
+      commitContext.updateIssue(commitPlan.number, (entry) => {
+        entry.assignees = ["plan-agent"];
+        entry.subIssues = [commitChildNumber];
+      });
+      refuse(
+        archive(commitContext, commitPlan),
+        `archive refused: child #${commitChildNumber} is ongoing`,
+      );
+      expect(commitContext.issue(commitPlan.number).state, timing).toBe("OPEN");
+      expect(commitContext.issue(commitPlan.number).stateReason, timing).toBe("REOPENED");
+      expect(
+        commitContext
+          .loadState()
+          .calls.filter((call) =>
+            call.some(
+              (arg) =>
+                arg.includes("latestClosure:timelineItems") &&
+                arg.includes("associatedPullRequests"),
+            ),
+          ),
+        timing,
+      ).toStrictEqual([]);
+
+      const prContext = planCliContext();
+      const prPlan = landedWith(prContext, TWO, { path: "unattended", confirmed: {} });
+      const prChildNumber = 704;
+      const body = prContext.issue(prPlan.number).body;
+      const initialCloser = {
+        __typename: "PullRequest",
+        number: prPlan.pr,
+        url: prPlan.closer.url,
+        state: "MERGED",
+        mergedAt: "2026-08-21T00:00:00Z",
         baseRefName: "main",
         repository: { nameWithOwner: "DocksDocks/fixture" },
       };
-      const mutatedUnrelatedPrs = [
-        {
-          ...initialUnrelatedPr,
-          state: "CLOSED",
-          baseRefName: "release",
-        },
-        {
-          number: 6101,
-          url: "https://github.com/DocksDocks/fixture/pull/6101",
-          state: "OPEN",
-          mergedAt: null,
-          baseRefName: "feature",
-          repository: { nameWithOwner: "DocksDocks/fixture" },
-        },
-      ];
-      const context = planCliContext();
-      const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
-      const childNumber = 703;
-      const body = context.issue(plan.number).body;
-      const snapshotReply = (associatedPrs: ReadonlyArray<Record<string, unknown>>): string =>
+      const mutatedCloser = {
+        ...initialCloser,
+        state: "CLOSED",
+        mergedAt: null,
+        baseRefName: "release",
+      };
+      const snapshotReply = (closer: Record<string, unknown>): string =>
         `${JSON.stringify({
           data: {
             viewer: { login: "plan-agent", id: "U_plan-agent" },
@@ -892,12 +943,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
                 PLAN_LABELS.map((name) => [name.split(":").at(-1) ?? name, labelNode(name)]),
               ),
               issue: {
-                number: plan.number,
+                number: prPlan.number,
                 title: "landing files",
                 body,
                 state: "CLOSED",
                 stateReason: "COMPLETED",
-                url: `https://github.com/DocksDocks/fixture/issues/${plan.number}`,
+                url: `https://github.com/DocksDocks/fixture/issues/${prPlan.number}`,
                 createdAt: "2026-08-20T20:00:00Z",
                 updatedAt: "2026-08-21T00:00:02Z",
                 labels: {
@@ -915,23 +966,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
                 latestClosure: {
                   nodes: [
                     {
-                      id: `CE_${plan.number}_2`,
+                      id: `CE_${prPlan.number}_2`,
                       createdAt: "2026-08-21T00:00:02Z",
-                      closer: {
-                        __typename: "Commit",
-                        oid: closingOid,
-                        associatedPullRequests: {
-                          nodes: associatedPrs,
-                          pageInfo: { hasNextPage: false, endCursor: null },
-                        },
-                      },
+                      closer,
                     },
                   ],
                 },
                 subIssues: {
                   nodes: [
                     {
-                      number: childNumber,
+                      number: prChildNumber,
                       title: "child reopened after close",
                       state: "OPEN",
                       stateReason: "REOPENED",
@@ -947,13 +991,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
             },
           },
         })}\n`;
-      const preWriteReply = (associatedPrs: ReadonlyArray<Record<string, unknown>>): string =>
+      const preWriteReply = (closer: Record<string, unknown>): string =>
         `${JSON.stringify({
           data: {
             viewer: { login: "plan-agent" },
             repository: {
               issue: {
-                id: `I_${plan.number}`,
+                id: `I_${prPlan.number}`,
                 body,
                 state: "CLOSED",
                 stateReason: "COMPLETED",
@@ -968,16 +1012,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
                 latestClosure: {
                   nodes: [
                     {
-                      id: `CE_${plan.number}_2`,
+                      id: `CE_${prPlan.number}_2`,
                       createdAt: "2026-08-21T00:00:02Z",
-                      closer: {
-                        __typename: "Commit",
-                        oid: closingOid,
-                        associatedPullRequests: {
-                          nodes: associatedPrs,
-                          pageInfo: { hasNextPage: false, endCursor: null },
-                        },
-                      },
+                      closer,
                     },
                   ],
                 },
@@ -995,7 +1032,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         "-f",
         "name=fixture",
         "-F",
-        `number=${plan.number}`,
+        `number=${prPlan.number}`,
       ];
       const preWriteArgs = [
         "api",
@@ -1007,24 +1044,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         "-f",
         "name=fixture",
         "-F",
-        `number=${plan.number}`,
+        `number=${prPlan.number}`,
       ];
-      context.updateState((state) => {
-        state.commits = [
-          {
-            oid: closingOid,
-            associatedPullRequests: [
-              { number: 6100, state: "OPEN", mergedAt: null, baseRefName: "main" },
-            ],
-          },
-        ];
+      prContext.updateState((state) => {
         state.issues.push({
-          number: childNumber,
+          number: prChildNumber,
           title: "child reopened after close",
           body: "<!-- plan-contract: v5 -->\n",
           state: "CLOSED",
           stateReason: "COMPLETED",
-          url: `https://github.com/DocksDocks/fixture/issues/${childNumber}`,
+          url: `https://github.com/DocksDocks/fixture/issues/${prChildNumber}`,
           createdAt: "2026-08-20T20:00:00Z",
           labels: ["plan"],
           assignees: ["plan-agent"],
@@ -1033,11 +1062,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         });
         state.afterCloseOnce = {
           closedEvent: {
-            closer: { __typename: "Commit", oid: closingOid },
+            closer: prPlan.closer,
             createdAt: "2026-08-21T00:00:02Z",
           },
           otherIssues: {
-            [String(childNumber)]: {
+            [String(prChildNumber)]: {
               state: "OPEN",
               stateReason: "REOPENED",
               labels: ["plan", "plan:ongoing"],
@@ -1047,23 +1076,23 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         state.recorded =
           timing === "before the settle read"
             ? [
-                { args: snapshotArgs, stdout: snapshotReply([initialUnrelatedPr]) },
-                { args: snapshotArgs, stdout: snapshotReply(mutatedUnrelatedPrs) },
-                { args: preWriteArgs, stdout: preWriteReply(mutatedUnrelatedPrs) },
+                { args: snapshotArgs, stdout: snapshotReply(initialCloser) },
+                { args: snapshotArgs, stdout: snapshotReply(mutatedCloser) },
+                { args: preWriteArgs, stdout: preWriteReply(mutatedCloser) },
               ]
-            : [{ args: preWriteArgs, stdout: preWriteReply(mutatedUnrelatedPrs) }];
+            : [{ args: preWriteArgs, stdout: preWriteReply(mutatedCloser) }];
       });
-      context.updateIssue(plan.number, (entry) => {
+      prContext.updateIssue(prPlan.number, (entry) => {
         entry.assignees = ["plan-agent"];
-        entry.subIssues = [childNumber];
+        entry.subIssues = [prChildNumber];
       });
-      refuse(archive(context, plan), `archive refused: child #${childNumber} is ongoing`);
-      expect(context.issue(plan.number).state, timing).toBe("OPEN");
-      expect(context.issue(plan.number).stateReason, timing).toBe("REOPENED");
-      expect(context.issue(plan.number).comments?.at(-1)?.body, timing).toBe(
-        `Reopened: child #${childNumber} changed while plan #${plan.number} closed; work continues.`,
+      refuse(archive(prContext, prPlan), `archive refused: child #${prChildNumber} is ongoing`);
+      expect(prContext.issue(prPlan.number).state, timing).toBe("OPEN");
+      expect(prContext.issue(prPlan.number).stateReason, timing).toBe("REOPENED");
+      expect(prContext.issue(prPlan.number).comments?.at(-1)?.body, timing).toBe(
+        `Reopened: child #${prChildNumber} changed while plan #${prPlan.number} closed; work continues.`,
       );
-      expect(context.loadState().recorded, timing).toStrictEqual([]);
+      expect(prContext.loadState().recorded, timing).toStrictEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );
