@@ -2,7 +2,8 @@ import { Effect } from "effect";
 
 import { bunBootstrap } from "./bun";
 import { EngineContext } from "./engineCtx";
-import { belowFloor, field, installedVersion, outdatedReport, present, report } from "./toolchain";
+import { belowFloor, installedVersion, outdatedReport, present, report } from "./toolchain";
+import { field } from "./toolchainManifest";
 
 export const MANAGED_TOOLS = ["bun"] as const;
 

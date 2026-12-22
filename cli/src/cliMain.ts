@@ -5,9 +5,10 @@ import { Command, CliOutput } from "effect/cli";
 import { KIT_VERSION } from "./kitVersion";
 import { prepareArgv } from "./argv";
 import { COMMANDS } from "./commands/registry";
-import { rootCommand, TIER_USAGE } from "./commands/root";
+import { rootCommand } from "./commands/root";
 import { OmpYamlReader } from "./engine-native/ompYamlReader";
 import { runPublicMain } from "./publicRun";
+import { TIER_USAGE } from "./summary";
 
 const root = rootCommand.pipe(
   Command.withSubcommands(COMMANDS),

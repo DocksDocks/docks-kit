@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { Effect } from "effect";
 
-import { p } from "./exec";
+import { p } from "./pathJoin";
 import { pathExists } from "./fileText";
 
 const DEFAULT_CONFIG_DIR_NAME = ".omp";

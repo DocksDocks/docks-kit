@@ -2,21 +2,15 @@ import { Effect } from "effect";
 
 import * as payload from "../payload";
 import { bunBootstrap } from "./bun";
-import { EngineContext, type Ctx } from "./engineCtx";
-import { p } from "./exec";
-import { recordFailure } from "./failures";
+import { EngineContext, recordFailure, type Ctx } from "./engineCtx";
+import { ensureDirectory } from "./fileText";
 import { ompPaths, type OmpPaths } from "./ompPaths";
 import { mergeOmpModels } from "./ompYaml";
-import {
-  deployYaml,
-  ensureDirectory,
-  prepareMergedYaml,
-  prepareOmpConfig,
-  syncWholeFile,
-} from "./ompFileDeploy";
+import { deployYaml, prepareMergedYaml, prepareOmpConfig, syncWholeFile } from "./ompFileDeploy";
 import { recordOmpFullSync } from "./ompFullSync";
 import { syncKitPlugin } from "./ompKitPlugin";
 import { syncPlugins } from "./ompPlugins";
+import { p } from "./pathJoin";
 
 export interface OmpState {
   readonly pluginsInstalled: number | undefined;

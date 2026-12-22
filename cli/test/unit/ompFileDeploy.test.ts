@@ -25,7 +25,8 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, Exit, FileSystem, Layer, Option, Result } from "effect";
 import { systemError } from "effect/PlatformError";
 import type { Ctx } from "../../src/engine-native";
-import { readBytesIfExists, readTextIfExists } from "../../src/engine-native/fileText";
+import { errnoCode } from "../../src/engine-native/errorText";
+import { nodeError, readBytesIfExists, readTextIfExists } from "../../src/engine-native/fileText";
 import {
   deployYaml,
   prepareMergedYaml,
@@ -825,4 +826,57 @@ describe("omp whole-file sync", () => {
     expect(mergeFailure._tag).toBe("PlatformError");
     expect(existsSync(target)).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "propagates ENOTDIR on both stat and readFile in prepareOmpConfig",
+    async () => {
+      const root = makeRoot();
+      const blocker = join(root, "blocker");
+      writeFileSync(blocker, "x\n");
+      const underFile = join(blocker, "config.yml");
+
+      const statFailure = await Effect.runPromise(
+        Effect.flip(prepareOmpConfig(underFile).pipe(Effect.provide(BunServices.layer))),
+      );
+      expect(statFailure._tag).toBe("PlatformError");
+      if (statFailure._tag === "PlatformError") {
+        expect(statFailure.reason._tag).toBe("BadResource");
+        expect(errnoCode(nodeError(statFailure))).toBe("ENOTDIR");
+      }
+
+      const target = join(root, "config.yml");
+      writeFileSync(target, "user: 1\n");
+      const enotdirOnRead = Layer.unwrap(
+        Effect.map(FileSystem.FileSystem, (real) =>
+          FileSystem.layerNoop({
+            ...real,
+            readFile: (path) =>
+              path === target
+                ? Effect.fail(
+                    systemError({
+                      _tag: "BadResource",
+                      module: "FileSystem",
+                      method: "readFile",
+                      pathOrDescriptor: path,
+                      cause: Object.assign(new Error(`ENOTDIR: not a directory, open '${path}'`), {
+                        code: "ENOTDIR",
+                      }),
+                    }),
+                  )
+                : real.readFile(path),
+          }),
+        ),
+      ).pipe(Layer.provide(BunServices.layer));
+
+      const readFailure = await Effect.runPromise(
+        Effect.flip(prepareOmpConfig(target).pipe(Effect.provide(enotdirOnRead))),
+      );
+      expect(readFailure._tag).toBe("PlatformError");
+      if (readFailure._tag === "PlatformError") {
+        expect(readFailure.reason._tag).toBe("BadResource");
+        expect(readFailure.reason.method).toBe("readFile");
+        expect(errnoCode(nodeError(readFailure))).toBe("ENOTDIR");
+      }
+    },
+  );
 });

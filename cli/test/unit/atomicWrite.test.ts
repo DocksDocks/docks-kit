@@ -24,7 +24,7 @@ import {
   sweepStaleTemporariesForFiles,
   type ReplaceFileOptions,
 } from "../../src/engine-native/atomicWrite";
-import { errorMessage } from "../../src/engine-native/errorText";
+import { errnoCode, errorMessage } from "../../src/engine-native/errorText";
 import { nodeError } from "../../src/engine-native/fileText";
 
 const faults = {
@@ -389,6 +389,58 @@ describe("replaceFile", () => {
     expect(readFileSync(file, "utf8")).toBe('{"a":2}');
     expect(readdirSync(sandbox)).toEqual(["settings.json"]);
   });
+
+  it.skipIf(windows)(
+    "fails at lstat or realPath on createOnly ENOTDIR instead of reaching temporary file open",
+    async () => {
+      const blocker = join(sandbox, "blocker");
+      writeFileSync(blocker, "x\n");
+      const underFile = join(blocker, "config.yml");
+      const link = join(sandbox, "config.yml");
+      symlinkSync(underFile, link);
+
+      const writeFileCalls: Array<string> = [];
+      const spyFiles = Layer.unwrap(
+        Effect.map(FileSystem.FileSystem, (real) =>
+          FileSystem.layerNoop({
+            ...real,
+            writeFile: (path, data, options) => {
+              writeFileCalls.push(path);
+              return real.writeFile(path, data, options);
+            },
+          }),
+        ),
+      ).pipe(Layer.provide(BunServices.layer));
+
+      const directError = await Effect.runPromise(
+        Effect.flip(replaceFile(underFile, "a: 1\n", { createOnly: true })).pipe(
+          Effect.provide(spyFiles),
+        ),
+      );
+      expect(directError).toBeInstanceOf(PlatformError);
+      expect(directError.reason).toMatchObject({
+        _tag: "BadResource",
+        method: "lstat",
+        pathOrDescriptor: underFile,
+      });
+      expect(errnoCode(nodeError(directError))).toBe("ENOTDIR");
+
+      const linkError = await Effect.runPromise(
+        Effect.flip(replaceFile(link, "a: 1\n", { createOnly: true })).pipe(
+          Effect.provide(spyFiles),
+        ),
+      );
+      expect(linkError).toBeInstanceOf(PlatformError);
+      expect(linkError.reason).toMatchObject({
+        _tag: "BadResource",
+        method: "realPath",
+        pathOrDescriptor: link,
+      });
+      expect(errnoCode(nodeError(linkError))).toBe("ENOTDIR");
+
+      expect(writeFileCalls).toEqual([]);
+    },
+  );
 });
 
 /**
