@@ -1,6 +1,6 @@
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { Cause, Console, Effect, FileSystem, Option, Result, Schema } from "effect";
+import { Cause, Console, Deferred, Effect, FileSystem, Option, Result, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { errnoCode, errorMessage } from "./errorText";
@@ -9,7 +9,13 @@ import { nodeError, readTextKeepingBom } from "./fileText";
 import { ensureDirectory } from "./ompFileDeploy";
 import { rawPlatform } from "./os";
 import { processExited } from "./processes";
-import { isSameOrInside, kitCacheDir, removeTemporaryPath } from "./scratch";
+import {
+  isSameOrInside,
+  kitCacheDir,
+  prepareRemovalContext,
+  removeTemporaryPathWithContext,
+  type RemovalContext,
+} from "./scratch";
 import { mutationRegion } from "./signalGuard";
 import { runBounded } from "./boundedPool";
 
@@ -22,6 +28,8 @@ const SCRATCH_IDLE_MS = 7 * DAY_MS;
 const LOG_ROTATE_BYTES = 262_144;
 
 const CWD_READ_CONCURRENCY = 8;
+const SCRATCH_SCAN_CONCURRENCY = 4;
+const APPLY_CONCURRENCY = 4;
 
 export const PROCESS_LIST_UNAVAILABLE = "process list unavailable";
 const PROCESS_LIST_UNAVAILABLE_NOTE =
@@ -74,10 +82,73 @@ export function tidyLogPath(home: string): string {
   return join(kitCacheDir(home), "tidy.log");
 }
 
-export const normalizePath = Effect.fnUntraced(function* (path: string) {
-  const fs = yield* FileSystem.FileSystem;
+interface MemoMap<A, E, R> {
+  readonly getOrCompute: (
+    key: string,
+    compute: () => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
+  readonly alias: (existingKey: string, aliasKey: string) => void;
+  readonly delete: (key: string) => void;
+}
+
+function createMemoMap<A, E, R>(): MemoMap<A, E, R> {
+  const entries = new Map<string, Effect.Effect<A, E, R>>();
+  return {
+    getOrCompute: (key, compute) =>
+      Effect.suspend(() => {
+        const existing = entries.get(key);
+        if (existing !== undefined) return existing;
+        return Effect.cached(compute()).pipe(
+          Effect.flatMap((cached) => {
+            const winner = entries.get(key);
+            if (winner !== undefined) return winner;
+            entries.set(key, cached);
+            return cached;
+          }),
+        );
+      }),
+    alias: (existingKey, aliasKey) => {
+      const existing = entries.get(existingKey);
+      if (existing !== undefined && !entries.has(aliasKey)) {
+        entries.set(aliasKey, existing);
+      }
+    },
+    delete: (key) => {
+      entries.delete(key);
+    },
+  };
+}
+
+export interface TidyCache {
+  readonly realPath: MemoMap<string, never, FileSystem.FileSystem>;
+  readonly defaultBranch: MemoMap<string | undefined, ProcessStopFailed, never>;
+  readonly gitLocation: MemoMap<GitLocation | undefined, ProcessStopFailed, FileSystem.FileSystem>;
+  readonly worktreeList: MemoMap<
+    ReadonlyArray<WorktreeEntry> | undefined,
+    ProcessStopFailed,
+    FileSystem.FileSystem
+  >;
+  readonly worktreeListing: MemoMap<WorktreeListing, ProcessStopFailed, FileSystem.FileSystem>;
+}
+
+export function createTidyCache(): TidyCache {
+  return {
+    realPath: createMemoMap(),
+    defaultBranch: createMemoMap(),
+    gitLocation: createMemoMap(),
+    worktreeList: createMemoMap(),
+    worktreeListing: createMemoMap(),
+  };
+}
+
+export const normalizePath = Effect.fnUntraced(function* (path: string, cache?: TidyCache) {
   const resolved = resolve(path);
-  return yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved));
+  const compute = () =>
+    Effect.flatMap(FileSystem.FileSystem, (fs) =>
+      fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved)),
+    );
+  if (cache === undefined) return yield* compute();
+  return yield* cache.realPath.getOrCompute(resolved, compute);
 });
 
 export interface TidyProcess {
@@ -495,11 +566,12 @@ interface AgentRoots {
 
 export const agentRoots = Effect.fnUntraced(function* (
   inputs: TidyInputs,
+  cache?: TidyCache,
 ): Effect.fn.Return<AgentRoots, never, FileSystem.FileSystem> {
-  const home = yield* normalizePath(inputs.home);
+  const home = yield* normalizePath(inputs.home, cache);
   const notes: Array<string> = [];
   const guard = Effect.fnUntraced(function* (root: string) {
-    const path = yield* normalizePath(root);
+    const path = yield* normalizePath(root, cache);
     if (!isSameOrInside(path, home)) return path;
     notes.push(`refusing root ${path}: it contains the home directory`);
     return undefined;
@@ -537,13 +609,13 @@ export const sortedEntries = Effect.fnUntraced(function* (directory: string) {
   );
 });
 
-const adminDirectory = Effect.fnUntraced(function* (worktree: string) {
+const adminDirectory = Effect.fnUntraced(function* (worktree: string, cache?: TidyCache) {
   const text = yield* readTextKeepingBom(join(worktree, ".git")).pipe(Effect.option);
   if (Option.isNone(text) || !text.value.startsWith("gitdir: ")) return undefined;
-  return yield* normalizePath(resolve(worktree, text.value.slice("gitdir: ".length).trim()));
+  return yield* normalizePath(resolve(worktree, text.value.slice("gitdir: ".length).trim()), cache);
 });
 
-const scanWorktreeRoot = Effect.fnUntraced(function* (root: string) {
+const scanWorktreeRoot = Effect.fnUntraced(function* (root: string, cache?: TidyCache) {
   const candidates: Array<WorktreeCandidate> = [];
   const kept: Array<TidyKept> = [];
   const visit = (
@@ -559,7 +631,7 @@ const scanWorktreeRoot = Effect.fnUntraced(function* (root: string) {
           if (depth === 0) yield* visit(path, 1);
           continue;
         }
-        const admin = marker.type === "File" ? yield* adminDirectory(path) : undefined;
+        const admin = marker.type === "File" ? yield* adminDirectory(path, cache) : undefined;
         if (admin === undefined)
           kept.push({ subject: `directory ${path}`, reason: "not a linked worktree" });
         else candidates.push({ path, admin });
@@ -578,76 +650,117 @@ export interface WorktreeEntry {
 
 function parseWorktreeList(
   stdout: string,
+  cache?: TidyCache,
 ): Effect.Effect<Array<WorktreeEntry>, never, FileSystem.FileSystem> {
   const blocks = stdout
     .split(/\r?\n\r?\n/)
     .map((block) => block.split(/\r?\n/).filter((line) => line !== ""))
     .filter((lines) => lines.length > 0 && lines[0].startsWith("worktree "));
-  return Effect.forEach(blocks, (lines) =>
-    normalizePath(lines[0].slice("worktree ".length)).pipe(
-      Effect.map((path) => ({
-        path,
-        prunable: lines.some((line) => line === "prunable" || line.startsWith("prunable ")),
-        branch: lines.find((line) => line.startsWith("branch "))?.slice("branch ".length),
-      })),
-    ),
+  return Effect.forEach(
+    blocks,
+    (lines) =>
+      normalizePath(lines[0].slice("worktree ".length), cache).pipe(
+        Effect.map((path) => ({
+          path,
+          prunable: lines.some((line) => line === "prunable" || line.startsWith("prunable ")),
+          branch: lines.find((line) => line.startsWith("branch "))?.slice("branch ".length),
+        })),
+      ),
+    { concurrency: CWD_READ_CONCURRENCY },
   );
 }
 
-export const repositoryWorktrees = Effect.fnUntraced(function* (repo: string, host: TidyHost) {
-  const result = yield* host.git(["-C", repo, "worktree", "list", "--porcelain"]);
-  return result.code === 0 ? yield* parseWorktreeList(result.stdout) : undefined;
+export const repositoryWorktrees = Effect.fnUntraced(function* (
+  repo: string,
+  host: TidyHost,
+  cache?: TidyCache,
+) {
+  const compute = () =>
+    Effect.gen(function* () {
+      const result = yield* host.git(["-C", repo, "worktree", "list", "--porcelain"]);
+      return result.code === 0 ? yield* parseWorktreeList(result.stdout, cache) : undefined;
+    });
+  if (cache === undefined) return yield* compute();
+  const key = yield* normalizePath(repo, cache);
+  return yield* cache.worktreeList.getOrCompute(key, compute);
 });
 
 export const listWorktreeCandidates = Effect.fnUntraced(function* (
   inputs: TidyInputs,
   host: TidyHost,
+  cache?: TidyCache,
+  resolvedRoots?: AgentRoots,
 ): Effect.fn.Return<WorktreeListing, ProcessStopFailed, FileSystem.FileSystem> {
-  if (inputs.repo !== undefined) {
-    const entries = yield* repositoryWorktrees(inputs.repo, host);
-    if (entries === undefined) {
-      return { candidates: [], kept: [], notes: [`git worktree list failed in ${inputs.repo}`] };
-    }
-    const candidates = yield* Effect.forEach(
-      entries.slice(1).filter((entry) => !entry.prunable),
-      (entry) =>
-        adminDirectory(entry.path).pipe(Effect.map((admin) => ({ path: entry.path, admin }))),
-    );
-    return { candidates, kept: [], notes: [] };
-  }
-  const root = (yield* agentRoots(inputs)).worktreeRoot;
-  if (root === undefined) return { candidates: [], kept: [], notes: [] };
-  if ((yield* lstatOrUndefined(root))?.type !== "Directory") {
-    return { candidates: [], kept: [], notes: [`worktree root ${root} does not exist`] };
-  }
-  return { ...(yield* scanWorktreeRoot(root)), notes: [] };
+  const compute = () =>
+    Effect.gen(function* () {
+      if (inputs.repo !== undefined) {
+        const entries = yield* repositoryWorktrees(inputs.repo, host, cache);
+        if (entries === undefined) {
+          return {
+            candidates: [],
+            kept: [],
+            notes: [`git worktree list failed in ${inputs.repo}`],
+          };
+        }
+        const candidates = yield* Effect.forEach(
+          entries.slice(1).filter((entry) => !entry.prunable),
+          (entry) =>
+            adminDirectory(entry.path, cache).pipe(
+              Effect.map((admin) => ({ path: entry.path, admin })),
+            ),
+          { concurrency: CWD_READ_CONCURRENCY },
+        );
+        return { candidates, kept: [], notes: [] };
+      }
+      const root = (resolvedRoots ?? (yield* agentRoots(inputs, cache))).worktreeRoot;
+      if (root === undefined) return { candidates: [], kept: [], notes: [] };
+      if ((yield* lstatOrUndefined(root))?.type !== "Directory") {
+        return { candidates: [], kept: [], notes: [`worktree root ${root} does not exist`] };
+      }
+      return { ...(yield* scanWorktreeRoot(root, cache)), notes: [] };
+    });
+  if (cache === undefined) return yield* compute();
+  const key =
+    inputs.repo !== undefined
+      ? `repo:${yield* normalizePath(inputs.repo, cache)}`
+      : `root:${yield* normalizePath(inputs.worktreeRoot, cache)}`;
+  return yield* cache.worktreeListing.getOrCompute(key, compute);
 });
 
 export const defaultBranchRef = Effect.fnUntraced(function* (
   directory: string,
   host: TidyHost,
+  cache?: TidyCache,
+  cacheKey?: string,
 ): Effect.fn.Return<string | undefined, ProcessStopFailed> {
-  const symbolic = yield* host.git([
-    "-C",
-    directory,
-    "symbolic-ref",
-    "--quiet",
-    "refs/remotes/origin/HEAD",
-  ]);
-  const refs = ["refs/remotes/origin/main", "refs/remotes/origin/master"];
-  if (symbolic.code === 0 && symbolic.stdout.trim() !== "") refs.unshift(symbolic.stdout.trim());
-  for (const ref of refs) {
-    const verify = yield* host.git([
-      "-C",
-      directory,
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      `${ref}^{commit}`,
-    ]);
-    if (verify.code === 0) return ref;
-  }
-  return undefined;
+  const compute = () =>
+    Effect.gen(function* () {
+      const symbolic = yield* host.git([
+        "-C",
+        directory,
+        "symbolic-ref",
+        "--quiet",
+        "refs/remotes/origin/HEAD",
+      ]);
+      const refs = ["refs/remotes/origin/main", "refs/remotes/origin/master"];
+      if (symbolic.code === 0 && symbolic.stdout.trim() !== "")
+        refs.unshift(symbolic.stdout.trim());
+      for (const ref of refs) {
+        const verify = yield* host.git([
+          "-C",
+          directory,
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          `${ref}^{commit}`,
+        ]);
+        if (verify.code === 0) return ref;
+      }
+      return undefined;
+    });
+  if (cache === undefined) return yield* compute();
+  const key = cacheKey ?? resolve(directory);
+  return yield* cache.defaultBranch.getOrCompute(key, compute);
 });
 
 export function shortRef(ref: string): string {
@@ -663,35 +776,59 @@ interface GitLocation {
 const gitLocation = Effect.fnUntraced(function* (
   directory: string,
   host: TidyHost,
+  cache?: TidyCache,
+  sharedKey?: string,
 ): Effect.fn.Return<GitLocation | undefined, ProcessStopFailed, FileSystem.FileSystem> {
-  const result = yield* host.git([
-    "-C",
-    directory,
-    "rev-parse",
-    "--path-format=absolute",
-    "--git-common-dir",
-  ]);
-  if (result.code !== 0 || result.stdout.trim() === "") return undefined;
-  const common = yield* normalizePath(result.stdout.trim());
-  return { common, repo: basename(common) === ".git" ? dirname(common) : common };
+  const compute = () =>
+    Effect.gen(function* () {
+      const result = yield* host.git([
+        "-C",
+        directory,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+      ]);
+      if (result.code !== 0 || result.stdout.trim() === "") return undefined;
+      const common = yield* normalizePath(result.stdout.trim(), cache);
+      return { common, repo: basename(common) === ".git" ? dirname(common) : common };
+    });
+  if (cache === undefined) return yield* compute();
+  const key = sharedKey ?? (yield* normalizePath(directory, cache));
+  const location = yield* cache.gitLocation.getOrCompute(key, compute);
+  if (location === undefined && sharedKey !== undefined) {
+    cache.gitLocation.delete(key);
+  } else if (location !== undefined) {
+    cache.gitLocation.alias(key, location.repo);
+    cache.defaultBranch.alias(key, location.repo);
+    cache.defaultBranch.alias(location.repo, key);
+  }
+  return location;
 });
 
 export const mainRepository = Effect.fn("mainRepository")(function* (
   directory: string,
   host: TidyHost,
+  cache?: TidyCache,
 ) {
-  return (yield* gitLocation(directory, host))?.repo;
+  return (yield* gitLocation(directory, host, cache))?.repo;
 });
 
 export const worktreeRepository = Effect.fnUntraced(function* (
   worktree: string,
   admin: string,
   host: TidyHost,
+  cache?: TidyCache,
 ) {
-  const location = yield* gitLocation(worktree, host);
+  const adminParent = yield* normalizePath(dirname(admin), cache);
+  const location = yield* gitLocation(worktree, host, cache, adminParent);
   if (location === undefined) return undefined;
-  const expected = yield* normalizePath(join(location.common, "worktrees"));
-  return (yield* normalizePath(dirname(admin))) === expected ? location.repo : undefined;
+  const expected = yield* normalizePath(join(location.common, "worktrees"), cache);
+  if (adminParent !== expected) return undefined;
+  if (cache !== undefined) {
+    cache.defaultBranch.alias(adminParent, location.repo);
+    cache.defaultBranch.alias(location.repo, adminParent);
+  }
+  return location.repo;
 });
 
 const lstatIfPresent = Effect.fnUntraced(function* (
@@ -777,8 +914,9 @@ interface InspectedWorktree {
 interface PlanContext {
   readonly home: string;
   readonly now: number;
-  readonly inUse: ReadonlyArray<string> | undefined;
+  readonly inUse: Effect.Effect<ReadonlyArray<string> | undefined>;
   readonly host: TidyHost;
+  readonly cache: TidyCache;
 }
 
 function hours(ms: number): number {
@@ -847,7 +985,8 @@ const checkWorktree = Effect.fnUntraced(function* (
   if ((yield* lstatIfPresent(join(admin, "locked"))) !== undefined) return keep("locked", latest);
   if (status.code !== 0) return keep(`git status failed: ${firstLine(status)}`, latest);
   if (changed.length > 0) return keep("has changes", latest);
-  const ref = yield* defaultBranchRef(path, host);
+  const adminParent = yield* normalizePath(dirname(admin), context.cache);
+  const ref = yield* defaultBranchRef(path, host, context.cache, adminParent);
   if (ref === undefined) return keep("no remote default branch", latest);
   const merged = yield* host.git(["-C", path, "merge-base", "--is-ancestor", "HEAD", ref]);
   if (merged.code !== 0) return keep(`not merged into ${shortRef(ref)}`, latest);
@@ -856,9 +995,9 @@ const checkWorktree = Effect.fnUntraced(function* (
     activity === undefined || (latest !== undefined && latest > activity) ? latest : activity;
   const idle = newest === undefined ? 0 : now - newest;
   if (idle < WORKTREE_IDLE_MS) return keep(`active ${hours(idle)} h ago`, latest);
-  const blocked = inUseReason(path, context.inUse);
+  const blocked = inUseReason(path, yield* context.inUse);
   if (blocked !== undefined) return keep(blocked, latest);
-  const repo = yield* worktreeRepository(path, admin, host);
+  const repo = yield* worktreeRepository(path, admin, host, context.cache);
   if (repo === undefined) return keep("not a linked worktree", latest);
   return {
     path,
@@ -875,14 +1014,31 @@ interface ContainerRow {
   readonly workingDir: string;
 }
 
-const parseContainerRows = Effect.fnUntraced(function* (stdout: string) {
-  const rows: Array<ContainerRow> = [];
+const parseContainerRows = Effect.fnUntraced(function* (stdout: string, cache?: TidyCache) {
+  const parsed: Array<{
+    readonly id: string;
+    readonly state: string;
+    readonly project: string;
+    readonly rawDir: string;
+  }> = [];
   for (const line of stdout.split("\n")) {
     const [id = "", state = "", project = "", workingDir = ""] = line.trim().split("\t");
     if (id === "" || workingDir.trim() === "") continue;
-    rows.push({ id, state, project, workingDir: yield* normalizePath(workingDir.trim()) });
+    parsed.push({ id, state, project, rawDir: workingDir.trim() });
   }
-  return rows;
+  return yield* Effect.forEach(
+    parsed,
+    (row) =>
+      normalizePath(row.rawDir, cache).pipe(
+        Effect.map((workingDir) => ({
+          id: row.id,
+          state: row.state,
+          project: row.project,
+          workingDir,
+        })),
+      ),
+    { concurrency: CWD_READ_CONCURRENCY },
+  );
 });
 
 function scratchEntryOf(scratchRoot: string | undefined, path: string): string | undefined {
@@ -896,32 +1052,105 @@ const scratchEntryActivity = Effect.fnUntraced(function* (path: string) {
   return yield* entryActivity(path);
 });
 
+export const normalizeUniquePaths = Effect.fnUntraced(function* (
+  paths: ReadonlyArray<string>,
+  cache?: TidyCache,
+) {
+  const unique = [...new Set(paths)];
+  const normalized = yield* Effect.forEach(unique, (path) => normalizePath(path, cache), {
+    concurrency: CWD_READ_CONCURRENCY,
+  });
+  return [...new Set(normalized)];
+});
+
 export const planTidy = Effect.fn("planTidy")(function* (
   inputs: TidyInputs,
   host: TidyHost,
+  sharedCache?: TidyCache,
 ): Effect.fn.Return<TidyPlan, ProcessStopFailed, FileSystem.FileSystem> {
-  const roots = yield* agentRoots(inputs);
+  const cache = sharedCache ?? createTidyCache();
+  const roots = yield* agentRoots(inputs, cache);
   const notes: Array<string> = [...roots.notes];
   const kept: Array<TidyKept> = [];
   const now = host.now();
-  const rows = yield* host.processes();
-  if (rows === undefined) notes.push(PROCESS_LIST_UNAVAILABLE_NOTE);
-  const inUse =
-    rows === undefined
-      ? undefined
-      : yield* Effect.forEach(
-          rows.flatMap((row) => (row.cwd === undefined ? [] : [row.cwd])),
-          (cwd) => normalizePath(cwd),
-        );
-  const context: PlanContext = { home: roots.home, now, inUse, host };
+  const inUseDeferred = yield* Deferred.make<ReadonlyArray<string> | undefined>();
+  const context: PlanContext = {
+    home: roots.home,
+    now,
+    inUse: Deferred.await(inUseDeferred),
+    host,
+    cache,
+  };
 
-  const listing = yield* listWorktreeCandidates(inputs, host);
+  const processesProbe = Effect.gen(function* () {
+    const rows = yield* host.processes();
+    const inUse =
+      rows === undefined
+        ? undefined
+        : yield* normalizeUniquePaths(
+            rows.flatMap((row) => (row.cwd === undefined ? [] : [row.cwd])),
+            cache,
+          );
+    yield* Deferred.succeed(inUseDeferred, inUse);
+    return { rows, inUse };
+  });
+
+  const worktreesProbe = Effect.gen(function* () {
+    const listing = yield* listWorktreeCandidates(inputs, host, cache, roots);
+    const inspected = yield* runBounded(
+      listing.candidates.map((candidate) => inspectWorktree(candidate, context)),
+      3,
+    );
+    return { listing, inspected };
+  });
+
+  const dockerProbe = Effect.gen(function* () {
+    const docker = yield* resolveDockerAccess(host);
+    const runDocker = localDocker(host, docker);
+    if (runDocker === undefined) {
+      return {
+        docker,
+        listed: undefined as TidyProcess | undefined,
+        containerRows: [] as ReadonlyArray<ContainerRow>,
+      };
+    }
+    const listed = yield* runDocker(["ps", "-a", "--no-trunc", "--format", DOCKER_PS_FORMAT]);
+    const containerRows = listed.code === 0 ? yield* parseContainerRows(listed.stdout, cache) : [];
+    return { docker, listed, containerRows };
+  });
+
+  const scratchProbe = Effect.gen(function* () {
+    const scratch = roots.scratchRoot;
+    if (scratch === undefined || (yield* lstatOrUndefined(scratch))?.type !== "Directory") {
+      return [] as ReadonlyArray<{
+        readonly path: string;
+        readonly checked: Result.Result<number | "symbolic link" | undefined, TidyCheckFailed>;
+      }>;
+    }
+    const entries = yield* sortedEntries(scratch);
+    return yield* Effect.forEach(
+      entries,
+      (entry) => {
+        const path = join(scratch, entry);
+        return Effect.result(scratchEntryActivity(path)).pipe(
+          Effect.map((checked) => ({ path, checked })),
+        );
+      },
+      { concurrency: SCRATCH_SCAN_CONCURRENCY },
+    );
+  });
+
+  const [processResult, worktreeResult, dockerResult, scratchEntries] = yield* Effect.all(
+    [processesProbe, worktreesProbe, dockerProbe, scratchProbe],
+    { concurrency: "unbounded" },
+  );
+
+  const { rows, inUse } = processResult;
+  if (rows === undefined) notes.push(PROCESS_LIST_UNAVAILABLE_NOTE);
+
+  const { listing, inspected } = worktreeResult;
   kept.push(...listing.kept);
   notes.push(...listing.notes);
-  const inspected = yield* runBounded(
-    listing.candidates.map((candidate) => inspectWorktree(candidate, context)),
-    3,
-  );
   const removals = new Map<
     string,
     { repo: string; reason: string; containerIds: Array<string>; projects: Array<string> }
@@ -941,17 +1170,15 @@ export const planTidy = Effect.fn("planTidy")(function* (
 
   const stopContainers: Array<TidyAction> = [];
   const removeContainers: Array<TidyAction> = [];
-  const docker = yield* resolveDockerAccess(host);
-  const runDocker = localDocker(host, docker);
+  const { docker, listed, containerRows } = dockerResult;
 
   let containersUnknown: string | undefined;
   if (docker.kind === "missing") {
     notes.push(`docker unavailable: ${docker.reason}`);
-  } else if (runDocker === undefined) {
+  } else if (listed === undefined) {
     notes.push(`${notLocalMessage(docker.endpoint)}; skipped container rules`);
     containersUnknown = "docker endpoint not local";
   } else {
-    const listed = yield* runDocker(["ps", "-a", "--no-trunc", "--format", DOCKER_PS_FORMAT]);
     if (listed.code !== 0) {
       notes.push(`docker unavailable: ${firstLine(listed)}`);
       containersUnknown = "container list unavailable";
@@ -962,7 +1189,7 @@ export const planTidy = Effect.fn("planTidy")(function* (
       ...(inputs.repo === undefined ? [] : listing.candidates.map((candidate) => candidate.path)),
     ].filter((path): path is string => path !== undefined);
     const groups = new Map<string, Array<ContainerRow>>();
-    for (const row of listed.code === 0 ? yield* parseContainerRows(listed.stdout) : []) {
+    for (const row of containerRows) {
       const key = `${row.project}\0${row.workingDir}`;
       groups.set(key, [...(groups.get(key) ?? []), row]);
     }
@@ -1048,7 +1275,7 @@ export const planTidy = Effect.fn("planTidy")(function* (
     for (const row of rows) {
       if (!parents.has(row.ppid) || row.ageMs < STACK_IDLE_MS || row.cwd === undefined) continue;
       if (isProtectedProcess(row)) continue;
-      const cwd = yield* normalizePath(row.cwd);
+      const cwd = yield* normalizePath(row.cwd, cache);
       if (!processRoots.some((root) => isSameOrInside(root, cwd))) continue;
       stopProcesses.push({
         kind: "stop-process",
@@ -1061,34 +1288,29 @@ export const planTidy = Effect.fn("planTidy")(function* (
   }
 
   const removeScratch: Array<TidyAction> = [];
-  const scratch = roots.scratchRoot;
-  if (scratch !== undefined && (yield* lstatOrUndefined(scratch))?.type === "Directory") {
-    for (const entry of yield* sortedEntries(scratch)) {
-      const path = join(scratch, entry);
-      const subject = `scratch ${path}`;
-      const checked = yield* Effect.result(scratchEntryActivity(path));
-      if (Result.isFailure(checked)) {
-        kept.push({ subject, reason: checked.failure.message });
-        continue;
-      }
-      const activity = checked.success;
-      if (activity === "symbolic link") {
-        kept.push({ subject, reason: "is a symbolic link" });
-        continue;
-      }
-      if (activity === undefined) continue;
-      const idle = now - activity;
-      if (idle < SCRATCH_IDLE_MS) {
-        kept.push({ subject, reason: `active ${hours(idle)} h ago` });
-        continue;
-      }
-      const blocked = inUseReason(path, inUse);
-      if (blocked !== undefined) {
-        kept.push({ subject, reason: blocked });
-        continue;
-      }
-      removeScratch.push({ kind: "remove-scratch", path, reason: `idle ${days(idle)} d` });
+  for (const { path, checked } of scratchEntries) {
+    const subject = `scratch ${path}`;
+    if (Result.isFailure(checked)) {
+      kept.push({ subject, reason: checked.failure.message });
+      continue;
     }
+    const activity = checked.success;
+    if (activity === "symbolic link") {
+      kept.push({ subject, reason: "is a symbolic link" });
+      continue;
+    }
+    if (activity === undefined) continue;
+    const idle = now - activity;
+    if (idle < SCRATCH_IDLE_MS) {
+      kept.push({ subject, reason: `active ${hours(idle)} h ago` });
+      continue;
+    }
+    const blocked = inUseReason(path, inUse);
+    if (blocked !== undefined) {
+      kept.push({ subject, reason: blocked });
+      continue;
+    }
+    removeScratch.push({ kind: "remove-scratch", path, reason: `idle ${days(idle)} d` });
   }
 
   const removeWorktrees: Array<TidyAction> = [...removals].map(([path, removal]) => ({
@@ -1157,13 +1379,15 @@ const removeProjectNetworks = Effect.fnUntraced(function* (
   projects: ReadonlyArray<string>,
   runDocker: DockerRunner,
 ) {
-  for (const project of projects) {
+  const unique = [...new Set(projects.filter((project) => project !== ""))];
+  if (unique.length === 0) return;
+  if (unique.length === 1) {
     const list = yield* runDocker([
       "network",
       "ls",
       "-q",
       "--filter",
-      `label=com.docker.compose.project=${project}`,
+      `label=com.docker.compose.project=${unique[0]}`,
     ]);
     const ids =
       list.code === 0
@@ -1172,9 +1396,30 @@ const removeProjectNetworks = Effect.fnUntraced(function* (
             .map((id) => id.trim())
             .filter((id) => id !== "")
         : [];
-
     if (ids.length > 0) yield* runDocker(["network", "rm", ...ids]);
+    return;
   }
+  const wanted = new Set(unique);
+  const list = yield* runDocker([
+    "network",
+    "ls",
+    "--filter",
+    "label=com.docker.compose.project",
+    "--format",
+    '{{.ID}}\\t{{.Label "com.docker.compose.project"}}',
+  ]);
+  const ids =
+    list.code === 0
+      ? [
+          ...new Set(
+            list.stdout.split("\n").flatMap((line) => {
+              const [id = "", project = ""] = line.trim().split("\t");
+              return id !== "" && wanted.has(project) ? [id] : [];
+            }),
+          ),
+        ]
+      : [];
+  if (ids.length > 0) yield* runDocker(["network", "rm", ...ids]);
 });
 
 export const applyTidy = Effect.fn("applyTidy")(function* (
@@ -1186,7 +1431,7 @@ export const applyTidy = Effect.fn("applyTidy")(function* (
   ProcessStopFailed | PlatformError,
   FileSystem.FileSystem
 > {
-  const outcome: ApplyOutcome = { lines: [], failures: 0, unfinished: undefined };
+  const outcome: ApplyOutcome = { lines: [], failures: 0, unfinished: new Set() };
   yield* applyActions(plan, inputs, host, outcome).pipe(
     Effect.onExit(() => mutationRegion(logAndPrint(inputs, host, outcome))),
   );
@@ -1197,7 +1442,7 @@ interface ApplyOutcome {
   readonly lines: Array<string>;
   failures: number;
 
-  unfinished: string | undefined;
+  readonly unfinished: Set<string>;
 }
 
 const logAndPrint = Effect.fnUntraced(function* (
@@ -1205,8 +1450,8 @@ const logAndPrint = Effect.fnUntraced(function* (
   host: TidyHost,
   outcome: ApplyOutcome,
 ) {
-  if (outcome.unfinished !== undefined) outcome.lines.push(outcome.unfinished);
-  outcome.unfinished = undefined;
+  for (const line of outcome.unfinished) outcome.lines.push(line);
+  outcome.unfinished.clear();
 
   const logFailure = yield* Effect.suspend(() =>
     appendLog(tidyLogPath(inputs.home), outcome.lines, host.now()),
@@ -1266,60 +1511,171 @@ const applyActions = Effect.fnUntraced(function* (
   const noDocker =
     plan.docker.kind === "missing" ? "docker unavailable" : notLocalMessage(plan.docker.endpoint);
 
-  const touched = new Set<string>();
+  const worktreeGroups: Array<Array<Extract<TidyAction, { kind: "remove-worktree" }>>> = [];
+  const groupByRepo = new Map<string, Array<Extract<TidyAction, { kind: "remove-worktree" }>>>();
   for (const action of byKind("remove-worktree")) {
-    const subject = actionSubject(action);
-    if (action.containerIds.length > 0) {
-      if (runDocker === undefined) {
-        failed(subject, noDocker);
-        continue;
+    let group = groupByRepo.get(action.repo);
+    if (group === undefined) {
+      group = [];
+      groupByRepo.set(action.repo, group);
+      worktreeGroups.push(group);
+    }
+    group.push(action);
+  }
+  if (worktreeGroups.length > 0) {
+    const groupResults = worktreeGroups.map(() => ({
+      lines: [] as Array<string>,
+      failures: 0,
+    }));
+    const flushWorktrees = Effect.sync(() => {
+      for (const group of groupResults) {
+        lines.push(...group.lines);
+        outcome.failures += group.failures;
       }
-      const removed = yield* runDocker(["rm", "--force", "--volumes", ...action.containerIds]);
-      if (removed.code !== 0) {
-        failed(subject, `docker rm: ${firstLine(removed)}`);
-        continue;
+    });
+    yield* Effect.forEach(
+      worktreeGroups,
+      (group, groupIndex) =>
+        Effect.gen(function* () {
+          const bucket = groupResults[groupIndex];
+          let touched = false;
+          for (const action of group) {
+            const subject = actionSubject(action);
+            let pending: string | undefined;
+            if (action.containerIds.length > 0) {
+              if (runDocker === undefined) {
+                bucket.failures += 1;
+                bucket.lines.push(`failed ${subject}: ${noDocker}`);
+                continue;
+              }
+              const removed = yield* runDocker([
+                "rm",
+                "--force",
+                "--volumes",
+                ...action.containerIds,
+              ]);
+              if (removed.code !== 0) {
+                bucket.failures += 1;
+                bucket.lines.push(`failed ${subject}: docker rm: ${firstLine(removed)}`);
+                continue;
+              }
+              pending = `removed ${plural(action.containerIds.length, "container")} of worktree ${action.path}`;
+              outcome.unfinished.add(pending);
+              yield* removeProjectNetworks(action.projects, runDocker);
+            }
+            touched = true;
+            const result = yield* host.git([
+              "-C",
+              action.repo,
+              "worktree",
+              "remove",
+              "--",
+              action.path,
+            ]);
+            if (pending !== undefined) outcome.unfinished.delete(pending);
+            if (result.code === 0) bucket.lines.push(`removed ${subject}`);
+            else {
+              bucket.failures += 1;
+              bucket.lines.push(`failed ${subject}: ${firstLine(result)}`);
+            }
+          }
+          if (touched) {
+            const repo = group[0].repo;
+            const result = yield* host.git(["-C", repo, "worktree", "prune"]);
+            if (result.code !== 0) {
+              bucket.failures += 1;
+              bucket.lines.push(`failed worktree prune in ${repo}: ${firstLine(result)}`);
+            }
+          }
+        }),
+      { concurrency: APPLY_CONCURRENCY },
+    ).pipe(Effect.onExit(() => flushWorktrees));
+  }
+
+  const stopContainerActions = byKind("stop-containers");
+  if (stopContainerActions.length > 0) {
+    const results = Array.from<{ readonly line: string; readonly failed: boolean } | undefined>({
+      length: stopContainerActions.length,
+    });
+    const flushStop = Effect.sync(() => {
+      for (const entry of results) {
+        if (entry === undefined) continue;
+        lines.push(entry.line);
+        if (entry.failed) outcome.failures += 1;
       }
-
-      outcome.unfinished = `removed ${plural(action.containerIds.length, "container")} of worktree ${action.path}`;
-      yield* removeProjectNetworks(action.projects, runDocker);
-    }
-    touched.add(action.repo);
-    const result = yield* host.git(["-C", action.repo, "worktree", "remove", "--", action.path]);
-    outcome.unfinished = undefined;
-    if (result.code === 0) done("removed", subject);
-    else failed(subject, firstLine(result));
-  }
-  for (const repo of touched) {
-    const result = yield* host.git(["-C", repo, "worktree", "prune"]);
-    if (result.code !== 0) failed(`worktree prune in ${repo}`, firstLine(result));
-  }
-
-  for (const action of byKind("stop-containers")) {
-    if (runDocker === undefined) {
-      failed(actionSubject(action), noDocker);
-      continue;
-    }
-    const result = yield* runDocker(["stop", ...action.ids]);
-    if (result.code === 0) done("stopped", actionSubject(action));
-    else failed(actionSubject(action), firstLine(result));
+    });
+    yield* Effect.forEach(
+      stopContainerActions,
+      (action, index) =>
+        Effect.gen(function* () {
+          const subject = actionSubject(action);
+          if (runDocker === undefined) {
+            results[index] = { line: `failed ${subject}: ${noDocker}`, failed: true };
+            return;
+          }
+          const result = yield* runDocker(["stop", ...action.ids]);
+          results[index] =
+            result.code === 0
+              ? { line: `stopped ${subject}`, failed: false }
+              : { line: `failed ${subject}: ${firstLine(result)}`, failed: true };
+        }),
+      { concurrency: APPLY_CONCURRENCY },
+    ).pipe(Effect.onExit(() => flushStop));
   }
 
-  for (const action of byKind("remove-containers")) {
-    if (runDocker === undefined) {
-      failed(actionSubject(action), noDocker);
-      continue;
+  const removeContainerActions = byKind("remove-containers");
+  if (removeContainerActions.length > 0) {
+    const results = Array.from<
+      { readonly line: string; readonly failed: boolean; readonly project: string } | undefined
+    >({
+      length: removeContainerActions.length,
+    });
+    const flushRemove = Effect.sync(() => {
+      for (const entry of results) {
+        if (entry === undefined) continue;
+        lines.push(entry.line);
+        if (entry.failed) outcome.failures += 1;
+      }
+    });
+    yield* Effect.forEach(
+      removeContainerActions,
+      (action, index) =>
+        Effect.gen(function* () {
+          const subject = actionSubject(action);
+          if (runDocker === undefined) {
+            results[index] = {
+              line: `failed ${subject}: ${noDocker}`,
+              failed: true,
+              project: "",
+            };
+            return;
+          }
+          const result = yield* runDocker(["rm", "--force", "--volumes", ...action.ids]);
+          results[index] =
+            result.code === 0
+              ? { line: `removed ${subject}`, failed: false, project: action.project }
+              : {
+                  line: `failed ${subject}: ${firstLine(result)}`,
+                  failed: true,
+                  project: "",
+                };
+        }),
+      { concurrency: APPLY_CONCURRENCY },
+    ).pipe(Effect.onExit(() => flushRemove));
+    if (runDocker !== undefined) {
+      const projects = [
+        ...new Set(
+          results.flatMap((entry) =>
+            entry !== undefined && !entry.failed && entry.project !== "" ? [entry.project] : [],
+          ),
+        ),
+      ];
+      yield* removeProjectNetworks(projects, runDocker);
     }
-    const result = yield* runDocker(["rm", "--force", "--volumes", ...action.ids]);
-    if (result.code !== 0) {
-      failed(actionSubject(action), firstLine(result));
-      continue;
-    }
-
-    done("removed", actionSubject(action));
-    yield* removeProjectNetworks(action.project === "" ? [] : [action.project], runDocker);
   }
 
   const scratch = (yield* agentRoots(inputs)).scratchRoot;
+  let removalContext: RemovalContext | undefined;
   for (const action of byKind("remove-scratch")) {
     const subject = actionSubject(action);
     if (scratch === undefined) {
@@ -1342,8 +1698,9 @@ const applyActions = Effect.fnUntraced(function* (
       continue;
     }
 
+    const context = (removalContext ??= yield* prepareRemovalContext([scratch], inputs.home));
     yield* mutationRegion(
-      removeTemporaryPath(action.path, [scratch], inputs.home).pipe(
+      removeTemporaryPathWithContext(action.path, context).pipe(
         Effect.map((removal) => {
           if (removal.kind === "removed") done("removed", subject);
           else failed(subject, removal.reason);

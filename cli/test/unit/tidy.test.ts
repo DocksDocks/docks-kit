@@ -1024,6 +1024,52 @@ describe("runTidy", () => {
 
     expect(lockStates).toEqual(["held", "acquired"]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "reuses git default branch and location cache from planTidy during preview report",
+    async () => {
+      const gitCalls: Array<string> = [];
+      const base = stubHost({ ps: ok(""), processes: () => Effect.succeed([]) });
+      const host: TidyHost = {
+        ...base,
+        git: (args) =>
+          Effect.suspend(() => {
+            gitCalls.push(args.join(" "));
+            return base.git(args);
+          }),
+      };
+
+      const result = await run({ apply: false, report: true }, inputs, host);
+
+      expect(result.lines).toContain("== Git");
+      const symbolicCalls = gitCalls.filter((call) => call.includes("symbolic-ref"));
+      const commonDirCalls = gitCalls.filter((call) => call.includes("--git-common-dir"));
+      expect(symbolicCalls).toHaveLength(1);
+      expect(commonDirCalls).toHaveLength(1);
+    },
+  );
+
+  it("runs planTidy processes and docker probes concurrently", async () => {
+    const quiet = quietInputs("concurrent-probes");
+    const bothStarted = Deferred.makeUnsafe<void>();
+    let started = 0;
+    const markStarted = Effect.gen(function* () {
+      started += 1;
+      if (started === 2) yield* Deferred.succeed(bothStarted, undefined);
+      yield* Deferred.await(bothStarted);
+    });
+    const base = stubHost({ ps: ok(""), processes: () => Effect.succeed([]) });
+    const host: TidyHost = {
+      ...base,
+      processes: () => markStarted.pipe(Effect.andThen(Effect.succeed([]))),
+      dockerEndpoint: () => markStarted.pipe(Effect.andThen(base.dockerEndpoint())),
+    };
+
+    const tidyPlan = await plan(quiet, host);
+
+    expect(started).toBe(2);
+    expect(tidyPlan.actions).toEqual([]);
+  });
 });
 
 describe("applyTidy", () => {
@@ -1257,6 +1303,95 @@ describe("applyTidy", () => {
     const log = readFileSync(tidyLogPath(sandbox.home), "utf8");
     expect(log).toContain(`removed worktree ${sandbox.worktrees.merged} with 1 container`);
     expect(log).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ stopped process /m);
+  });
+
+  it("runs stop-containers and remove-containers concurrently in deterministic order and batches network ls", async () => {
+    const quiet = quietInputs("batch-containers");
+    const bothStopped = Deferred.makeUnsafe<void>();
+    const bothRemoved = Deferred.makeUnsafe<void>();
+    let stopStarted = 0;
+    let rmStarted = 0;
+    const recorded: Array<string> = [];
+    const base = stubHost();
+    const host: TidyHost = {
+      ...base,
+      docker: (args) =>
+        Effect.gen(function* () {
+          const line = `docker ${args.join(" ")}`;
+          recorded.push(line);
+          if (args[2] === "stop") {
+            stopStarted += 1;
+            if (stopStarted === 2) yield* Deferred.succeed(bothStopped, undefined);
+            yield* Deferred.await(bothStopped);
+            if (args[3] === "c-stop-1") {
+              yield* Effect.yieldNow;
+              yield* Effect.yieldNow;
+            }
+            return ok();
+          }
+          if (args[2] === "rm") {
+            rmStarted += 1;
+            if (rmStarted === 2) yield* Deferred.succeed(bothRemoved, undefined);
+            yield* Deferred.await(bothRemoved);
+            if (args[5] === "c-rm-1") {
+              yield* Effect.yieldNow;
+              yield* Effect.yieldNow;
+            }
+            return ok();
+          }
+          if (args[2] === "network" && args[3] === "ls") {
+            return ok("net-1\tproj-a\nnet-other\tproj-other\nnet-2\tproj-b\n");
+          }
+          return ok();
+        }),
+    };
+
+    const outcome = await apply(
+      planOf([
+        {
+          kind: "stop-containers",
+          project: "proj-s1",
+          workingDir: join(quiet.worktreeRoot, "s1"),
+          ids: ["c-stop-1"],
+          reason: "idle 30 h",
+        },
+        {
+          kind: "stop-containers",
+          project: "proj-s2",
+          workingDir: join(quiet.worktreeRoot, "s2"),
+          ids: ["c-stop-2"],
+          reason: "idle 30 h",
+        },
+        {
+          kind: "remove-containers",
+          project: "proj-a",
+          workingDir: join(quiet.worktreeRoot, "r1"),
+          ids: ["c-rm-1"],
+          reason: "directory is gone",
+        },
+        {
+          kind: "remove-containers",
+          project: "proj-b",
+          workingDir: join(quiet.worktreeRoot, "r2"),
+          ids: ["c-rm-2"],
+          reason: "directory is gone",
+        },
+      ]),
+      quiet,
+      host,
+    );
+
+    expect(outcome.failures).toBe(0);
+    expect(outcome.lines).toEqual([
+      `stopped 1 container of proj-s1 in ${join(quiet.worktreeRoot, "s1")}`,
+      `stopped 1 container of proj-s2 in ${join(quiet.worktreeRoot, "s2")}`,
+      `removed 1 container of proj-a in ${join(quiet.worktreeRoot, "r1")}`,
+      `removed 1 container of proj-b in ${join(quiet.worktreeRoot, "r2")}`,
+    ]);
+    const networkLsCalls = recorded.filter((call) => call.includes(" network ls "));
+    const networkRmCalls = recorded.filter((call) => call.includes(" network rm "));
+    expect(networkLsCalls).toHaveLength(1);
+    expect(networkRmCalls).toEqual([`docker --host ${LOCAL_ENDPOINT} network rm net-1 net-2`]);
   });
 });
 
@@ -1498,11 +1633,17 @@ function writeMeasuringDu(fixture: Fixture, measured: string): void {
   writeShStub(
     fixture,
     "du",
-    `if [ "$2" = ${shQuote(measured)} ]; then
-  ${shQuote(realTool("du"))} "$@"
-  exit $?
-fi
-printf '${STUB_DU_KB}\\t%s\\n' "$2"`,
+    `for arg in "$@"; do
+  if [ "$arg" = ${shQuote(measured)} ]; then
+    ${shQuote(realTool("du"))} "$@"
+    exit $?
+  fi
+done
+shift
+if [ "$1" = "--" ]; then shift; fi
+for arg in "$@"; do
+  printf '${STUB_DU_KB}\\t%s\\n' "$arg"
+done`,
   );
 }
 
@@ -1512,8 +1653,12 @@ function writeWaitingDu(fixture: Fixture, waitPath: string): void {
   writeShStub(
     fixture,
     "du",
-    `printf '${STUB_DU_KB}\\t%s\\n' "$2"`,
-    `if [ "$2" = ${shQuote(waitPath)} ]; then exec ${shQuote(process.execPath)} ${shQuote(runner)} du-wait "$@"; fi`,
+    `shift
+if [ "$1" = "--" ]; then shift; fi
+for arg in "$@"; do
+  printf '${STUB_DU_KB}\\t%s\\n' "$arg"
+done`,
+    `for arg in "$@"; do if [ "$arg" = ${shQuote(waitPath)} ]; then exec ${shQuote(process.execPath)} ${shQuote(runner)} du-wait "$@"; fi; done`,
   );
 }
 

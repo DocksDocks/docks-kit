@@ -10,7 +10,7 @@ import { engineHome } from "../engine-native/home";
 import {
   allowedRemovalRoots,
   createScratchDir,
-  removeTemporaryPath,
+  removeTemporaryPaths,
   scratchRoot,
 } from "../engine-native/scratch";
 
@@ -48,9 +48,9 @@ export const scratchCommand = Command.make("scratch", { action, operands }, (con
           tmp: tmpdir(),
           platform: process.platform,
         }).pipe(Effect.catchTag("PlatformError", (error) => Effect.die(nodeError(error))));
+        const outcomes = yield* removeTemporaryPaths(config.operands, roots, home);
         let refused = false;
-        for (const operand of config.operands) {
-          const outcome = yield* removeTemporaryPath(operand, roots, home);
+        for (const outcome of outcomes) {
           if (outcome.kind === "removed") {
             yield* Console.log(`removed ${outcome.path}`);
           } else {

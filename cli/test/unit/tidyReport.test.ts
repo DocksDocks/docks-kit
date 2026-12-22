@@ -1,4 +1,7 @@
-import { resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -11,7 +14,11 @@ import {
   type TidyInputs,
 } from "../../src/engine-native/tidy";
 import { HostProcess } from "../../src/engine-native/exec";
-import { buildTidyReport, type TidyReportSection } from "../../src/engine-native/tidyReport";
+import {
+  buildTidyReport,
+  measureTempDirectorySizes,
+  type TidyReportSection,
+} from "../../src/engine-native/tidyReport";
 import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 
 const HOUR_MS = 3_600_000;
@@ -246,4 +253,161 @@ describe("buildTidyReport", () => {
       );
     },
   );
+
+  it.skipIf(WINDOWS)(
+    "reads trash info entries concurrently and reports the earliest deletion date",
+    async () => {
+      const home = mkdtempSync(join(tmpdir(), "tidy-trash-"));
+      try {
+        const files = join(home, ".local", "share", "Trash", "files");
+        const info = join(home, ".local", "share", "Trash", "info");
+        mkdirSync(files, { recursive: true });
+        mkdirSync(info, { recursive: true });
+        writeFileSync(
+          join(info, "newer.trashinfo"),
+          "[Trash Info]\nDeletionDate=2026-05-10T12:00:00\n",
+        );
+        writeFileSync(
+          join(info, "older.trashinfo"),
+          "[Trash Info]\nDeletionDate=2025-11-01T08:30:00\n",
+        );
+        const base = stubHost([]);
+        const host: TidyHost = {
+          ...base,
+          run: (command, args) => {
+            if (command === "du" && args.at(-1) === files) {
+              return Effect.succeed({
+                code: 0,
+                stdout: `2048\t${files}\n`,
+                stderr: "",
+                missing: false,
+              });
+            }
+            if (command === "gsettings") {
+              return Effect.succeed({ code: 0, stdout: "false\n", stderr: "", missing: false });
+            }
+            return base.run(command, args);
+          },
+        };
+        const sections = await report(host, NO_DOCKER, { ...inputs, home });
+        expect(sectionLines(sections, "Trash")).toEqual([
+          `2.0 MB  ${files}`,
+          "oldest item deleted 2025-11-01T08:30:00",
+          "hint: gsettings set org.gnome.desktop.privacy remove-old-trash-files true",
+        ]);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("measureTempDirectorySizes", () => {
+  it.skipIf(WINDOWS)(
+    "matches single-path du -sk for disjoint sibling directories and skips vanished entries",
+    async () => {
+      const real = Effect.runSync(defaultTidyHost.pipe(Effect.provide(HostProcess.layer)));
+      const base = mkdtempSync(join(tmpdir(), "tidy-du-batch-"));
+      try {
+        const dirA = join(base, "alpha");
+        const dirB = join(base, "beta");
+        const vanished = join(base, "vanished");
+        mkdirSync(dirA);
+        mkdirSync(dirB);
+        writeFileSync(join(dirA, "a.bin"), Buffer.alloc(64 * 1024, 0x61));
+        writeFileSync(join(dirB, "b.bin"), Buffer.alloc(128 * 1024, 0x62));
+
+        const singleA = Number.parseInt(
+          spawnSync("du", ["-sk", dirA], { encoding: "utf8" }).stdout,
+          10,
+        );
+        const singleB = Number.parseInt(
+          spawnSync("du", ["-sk", dirB], { encoding: "utf8" }).stdout,
+          10,
+        );
+        const duCalls: Array<ReadonlyArray<string>> = [];
+        const host: TidyHost = {
+          ...real,
+          run: (command, args) => {
+            if (command === "du") duCalls.push(args);
+            return real.run(command, args);
+          },
+        };
+
+        const sizes = await Effect.runPromise(
+          measureTempDirectorySizes([[dirA, vanished, dirB]], host).pipe(
+            Effect.provide(BunServices.layer),
+          ),
+        );
+
+        expect(duCalls).toEqual([["-sk", "--", dirA, vanished, dirB]]);
+        expect(sizes.get(dirA)).toBe(singleA);
+        expect(sizes.get(dirB)).toBe(singleB);
+        expect(sizes.has(vanished)).toBe(false);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS)(
+    "falls back to single-path du for newline paths and handles inaccessible subdirectories",
+    async () => {
+      const real = Effect.runSync(defaultTidyHost.pipe(Effect.provide(HostProcess.layer)));
+      const base = mkdtempSync(join(tmpdir(), "tidy-du-edge-"));
+      const lockedSub = join(base, "locked", "sub");
+      try {
+        const plain = join(base, "plain");
+        const newline = join(base, "line1\nline2");
+        const locked = join(base, "locked");
+        mkdirSync(plain);
+        mkdirSync(newline);
+        mkdirSync(lockedSub, { recursive: true });
+        writeFileSync(join(plain, "p.txt"), "hello\n");
+        writeFileSync(join(newline, "n.txt"), "world\n");
+        writeFileSync(join(lockedSub, "s.txt"), "secret\n");
+        if (process.getuid?.() !== 0) chmodSync(lockedSub, 0o000);
+
+        const duCalls: Array<ReadonlyArray<string>> = [];
+        const host: TidyHost = {
+          ...real,
+          run: (command, args) => {
+            if (command === "du") duCalls.push(args);
+            return real.run(command, args);
+          },
+        };
+
+        const sizes = await Effect.runPromise(
+          measureTempDirectorySizes([[plain, newline, locked]], host).pipe(
+            Effect.provide(BunServices.layer),
+          ),
+        );
+
+        expect(duCalls.some((args) => args.includes(plain) && args.includes(locked))).toBe(true);
+        expect(duCalls.some((args) => args.length === 3 && args[2] === newline)).toBe(true);
+        expect(sizes.has(plain)).toBe(true);
+        expect(sizes.has(newline)).toBe(true);
+        expect(sizes.has(locked)).toBe(true);
+      } finally {
+        chmodSync(lockedSub, 0o700);
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS)("fails when du is missing from PATH", async () => {
+    const missing = { code: null, stdout: "", stderr: "ENOENT", missing: true };
+    const host: TidyHost = {
+      ...stubHost([]),
+      run: () => Effect.succeed(missing),
+    };
+
+    const failure = await Effect.runPromise(
+      Effect.flip(measureTempDirectorySizes([["/tmp/a"]], host)).pipe(
+        Effect.provide(BunServices.layer),
+      ),
+    );
+
+    expect(failure.message).toBe("du is not on PATH");
+  });
 });

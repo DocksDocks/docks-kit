@@ -7,18 +7,20 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, FileSystem } from "effect";
+import { Effect, FileSystem, Option } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
   allowedRemovalRoots,
   createScratchDir,
   removeTemporaryPath,
+  removeTemporaryPaths,
   scratchRoot,
 } from "../../src/engine-native/scratch";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
@@ -248,5 +250,153 @@ describe("docks-kit scratch", () => {
       expect(existsSync(folder)).toBe(false);
     },
     SPAWN_TIMEOUT_MS,
+  );
+});
+
+describe("removeTemporaryPaths", () => {
+  it("removes multiple disjoint entries and preserves deterministic operand order with mixed refusals", async () => {
+    const { scratch, outside, roots, home } = await sandbox();
+    const first = join(scratch, "batch-1");
+    const second = join(scratch, "batch-2");
+    const missing = join(scratch, "batch-missing");
+    mkdirSync(join(first, "nested"), { recursive: true });
+    writeFileSync(join(first, "nested", "a.txt"), "a\n");
+    mkdirSync(second, { recursive: true });
+
+    const outcomes = await run(
+      removeTemporaryPaths([first, outside, second, missing], roots, home),
+    );
+
+    expect(outcomes).toEqual([
+      { kind: "removed", path: first },
+      {
+        kind: "refused",
+        path: outside,
+        reason: "is outside the scratch root, the system temporary directory, and /var/tmp",
+      },
+      { kind: "removed", path: second },
+      { kind: "refused", path: missing, reason: "does not exist" },
+    ]);
+    expect(existsSync(first)).toBe(false);
+    expect(existsSync(second)).toBe(false);
+    expect(existsSync(outside)).toBe(true);
+  });
+
+  it("serializes overlapping operands even when sibling names sort between parent and child", async () => {
+    const { scratch, roots, home } = await sandbox();
+    const parent = join(scratch, "item");
+    const child = join(parent, "child");
+    const sibling = join(scratch, "item-sibling");
+    mkdirSync(child, { recursive: true });
+    mkdirSync(sibling, { recursive: true });
+
+    const outcomes = await run(removeTemporaryPaths([parent, sibling, child], roots, home));
+
+    expect(outcomes).toEqual([
+      { kind: "removed", path: parent },
+      { kind: "removed", path: sibling },
+      { kind: "refused", path: child, reason: "does not exist" },
+    ]);
+    expect(existsSync(parent)).toBe(false);
+    expect(existsSync(sibling)).toBe(false);
+  });
+
+  it("refuses cross-device targets, other-user targets, and late symlink swaps via pre-removal lstat", async () => {
+    const { scratch, roots, home } = await sandbox();
+    const crossDev = join(scratch, "cross-dev");
+    const otherUser = join(scratch, "other-user");
+    const swapped = join(scratch, "swapped");
+    mkdirSync(crossDev);
+    mkdirSync(otherUser);
+    mkdirSync(swapped);
+    let swappedCalls = 0;
+
+    const outcomes = await run(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        return yield* removeTemporaryPaths([crossDev, otherUser, swapped], roots, home).pipe(
+          Effect.provideService(
+            FileSystem.FileSystem,
+            FileSystem.FileSystem.of({
+              ...fs,
+              lstat: (path) =>
+                fs.lstat(path).pipe(
+                  Effect.map((info) => {
+                    if (path === crossDev) return { ...info, dev: info.dev + 1n };
+                    if (path === otherUser) {
+                      const uid = Option.getOrElse(info.uid, () => 0);
+                      return { ...info, uid: Option.some(uid + 1) };
+                    }
+                    if (path === swapped) {
+                      swappedCalls += 1;
+                      if (swappedCalls >= 2) return { ...info, type: "SymbolicLink" as const };
+                    }
+                    return info;
+                  }),
+                ),
+            }),
+          ),
+        );
+      }),
+    );
+
+    expect(outcomes[0]).toEqual({
+      kind: "refused",
+      path: crossDev,
+      reason: "is on another filesystem",
+    });
+    if (process.getuid !== undefined) {
+      expect(outcomes[1]).toEqual({
+        kind: "refused",
+        path: otherUser,
+        reason: "is owned by another user",
+      });
+    }
+    expect(outcomes[2]).toEqual({
+      kind: "refused",
+      path: swapped,
+      reason: "is a symbolic link",
+    });
+    expect(existsSync(crossDev)).toBe(true);
+    expect(existsSync(swapped)).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "caches root ancestor checks once per batch and avoids double-lstat on sticky parents",
+    async () => {
+      const { scratch, roots, home } = await sandbox();
+      const sticky = join(scratch, "sticky");
+      const first = join(sticky, "one");
+      const second = join(sticky, "two");
+      mkdirSync(first, { recursive: true });
+      mkdirSync(second, { recursive: true });
+      chmodSync(sticky, 0o1777);
+      const counts = new Map<string, number>();
+
+      const outcomes = await run(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          return yield* removeTemporaryPaths([first, second], roots, home).pipe(
+            Effect.provideService(
+              FileSystem.FileSystem,
+              FileSystem.FileSystem.of({
+                ...fs,
+                lstat: (path) => {
+                  counts.set(path, (counts.get(path) ?? 0) + 1);
+                  return fs.lstat(path);
+                },
+              }),
+            ),
+          );
+        }),
+      );
+
+      expect(outcomes).toEqual([
+        { kind: "removed", path: first },
+        { kind: "removed", path: second },
+      ]);
+      expect(counts.get(scratch)).toBe(1);
+      expect(counts.get(sticky)).toBe(2);
+    },
   );
 });
