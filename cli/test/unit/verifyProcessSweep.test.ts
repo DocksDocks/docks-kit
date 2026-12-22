@@ -900,3 +900,100 @@ describe("process sweep of the omp qualification gate", () => {
     },
   );
 });
+
+describe("processSweep concrete per-PID read failures", () => {
+  it.skipIf(!LINUX)(
+    "preserves the first concrete /proc read failure when another PID read stalls",
+    { timeout: MEMBER_TEST_MS },
+    async () => {
+      let failedPid: number | undefined;
+      let failedAt: number | undefined;
+      const started = Date.now();
+      const result = await scanRun(
+        { markers: ["sweep-concrete-eio"], folders: [] },
+        started + SCAN_MS,
+        "linux",
+        (path) => {
+          if (path === `/proc/${String(process.pid)}/stat`) {
+            return Promise.resolve(readFileSync(path));
+          }
+          const match = /^\/proc\/(\d+)\/environ$/.exec(path);
+          if (match !== null) {
+            const pid = Number(match[1]);
+            if (failedPid === undefined) {
+              failedPid = pid;
+              failedAt = Date.now();
+              return Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" }));
+            }
+            return new Promise<Buffer>(() => {});
+          }
+          return Promise.resolve(readFileSync(path));
+        },
+      );
+      expect(failedPid).toBeDefined();
+      expect(failedAt).toBeDefined();
+      expect(Date.now() - failedAt!).toBeLessThan(2_000);
+      expect(result).toEqual({
+        failure: `/proc/${String(failedPid)}/environ cannot be read (EIO)`,
+      });
+    },
+  );
+
+  it.skipIf(!LINUX)(
+    "preserves a later concrete /proc read failure at cutoff instead of replacing it with a generic cutoff failure",
+    { timeout: MEMBER_TEST_MS },
+    async () => {
+      let stalledPid: number | undefined;
+      let failedPid: number | undefined;
+      const failedInjected = Promise.withResolvers<void>();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const nudge = setInterval(() => {
+        vi.advanceTimersByTime(50);
+      }, 50);
+      try {
+        const scanPromise = scanRun(
+          { markers: ["sweep-concrete-eio-at-cutoff"], folders: [] },
+          Date.now() + SCAN_MS,
+          "linux",
+          (path) => {
+            if (path === `/proc/${String(process.pid)}/stat`) {
+              return Promise.resolve(readFileSync(path));
+            }
+            const match = /^\/proc\/(\d+)\/environ$/.exec(path);
+            if (match !== null) {
+              const pid = Number(match[1]);
+              if (stalledPid === undefined) {
+                stalledPid = pid;
+                return new Promise<Buffer>(() => {});
+              }
+              if (failedPid === undefined) {
+                failedPid = pid;
+                failedInjected.resolve();
+                return Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" }));
+              }
+              return Promise.resolve(Buffer.from(""));
+            }
+            return Promise.resolve(readFileSync(path));
+          },
+        );
+        const injected = await Promise.race([
+          failedInjected.promise.then(() => true),
+          scanPromise.then(() => false),
+        ]);
+        expect(injected).toBe(true);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        clearInterval(nudge);
+        vi.advanceTimersByTime(SCAN_MS + 100);
+        const result = await scanPromise;
+        expect(stalledPid).toBeDefined();
+        expect(failedPid).toBeDefined();
+        expect(result).toEqual({
+          failure: `/proc/${String(failedPid)}/environ cannot be read (EIO)`,
+        });
+      } finally {
+        clearInterval(nudge);
+        vi.useRealTimers();
+      }
+    },
+  );
+});

@@ -187,18 +187,38 @@ describe("tryAcquireKitLock in one process", () => {
       expect(busyTimeoutCalls).toBe(1);
       expect(closeCalls).toBe(1);
 
+      let busyAttempts = 0;
+      let holderReleased = false;
       execSpy.mockImplementation(function (this: DatabaseSync, sql: string) {
         if (sql === "PRAGMA busy_timeout = 0") busyTimeoutCalls += 1;
-        return origExec.call(this, sql);
+        try {
+          return origExec.call(this, sql);
+        } catch (cause) {
+          if (
+            sql === "BEGIN IMMEDIATE" &&
+            typeof cause === "object" &&
+            cause !== null &&
+            "errcode" in cause &&
+            typeof cause.errcode === "number" &&
+            (cause.errcode & 0xff) === 5
+          ) {
+            busyAttempts += 1;
+            if (!holderReleased && busyAttempts === 2) {
+              holderReleased = true;
+              releaseKitLock(holder);
+            }
+          }
+          throw cause;
+        }
       });
       busyTimeoutCalls = 0;
       closeCalls = 0;
-      setTimeout(() => releaseKitLock(holder), 130);
       await Effect.runPromise(
-        Effect.scoped(scopedKitLock(path, { waitMs: 2_000, privateDirectory: false })).pipe(
+        Effect.scoped(scopedKitLock(path, { waitMs: 5_000, privateDirectory: false })).pipe(
           Effect.provide(BunServices.layer),
         ),
       );
+      expect(busyAttempts).toBe(2);
       expect(busyTimeoutCalls).toBeGreaterThanOrEqual(2);
       expect(closeCalls).toBe(busyTimeoutCalls + 1);
     } finally {

@@ -142,21 +142,33 @@ describe("smokeRegistryScan", () => {
         chmodSync(filePath, 0o600);
       };
 
-      const scanPromise = captureScan(
-        JSON.stringify({
-          kind: "attribution",
-          privateFolder,
-          defaultFolder,
-          registration: { processId: process.pid, cwd: linkedCwd },
-          stopAt: Date.now() + 350,
-        }),
-      );
-      await new Promise((done) => setTimeout(done, 50));
-      unlinkSync(linkedCwd);
-      symlinkSync(targetB, linkedCwd);
-      writeValidEntry("1111111111111111", "session-b", targetB);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+      let retargeted: { code: number; stdout: string };
+      try {
+        const scanPromise = captureScan(
+          JSON.stringify({
+            kind: "attribution",
+            privateFolder,
+            defaultFolder,
+            registration: { processId: process.pid, cwd: linkedCwd },
+            stopAt: Date.now() + 350,
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
 
-      const retargeted = await scanPromise;
+        unlinkSync(linkedCwd);
+        symlinkSync(targetB, linkedCwd);
+        writeValidEntry("1111111111111111", "session-b", targetB);
+
+        await vi.advanceTimersByTimeAsync(100);
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+        await vi.advanceTimersByTimeAsync(300);
+        retargeted = await scanPromise;
+      } finally {
+        vi.useRealTimers();
+      }
       expect(retargeted.code).toBe(0);
       expect(JSON.parse(retargeted.stdout)).toEqual({ kind: "attribution", status: "none" });
 
@@ -169,7 +181,7 @@ describe("smokeRegistryScan", () => {
           privateFolder,
           defaultFolder,
           registration: { processId: process.pid, cwd: linkedCwd },
-          stopAt: Date.now() + 1_000,
+          stopAt: Date.now() + 5_000,
         }),
       );
       expect(matched.code).toBe(0);
