@@ -3,13 +3,13 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { Cause, Console, Deferred, Effect, Exit, FileSystem, Option, Result, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
+import { kitCacheDir } from "./cachePaths";
 import { errnoCode, errorMessage } from "./errorText";
 import { HostProcess, refusalAsResult, type ProcessResult, type ProcessStopFailed } from "./exec";
-import { nodeError, readTextKeepingBom } from "./fileText";
-import { ensureDirectory } from "./ompFileDeploy";
+import { ensureDirectory, nodeError, readTextKeepingBom } from "./fileText";
 import { rawPlatform } from "./os";
 import { processExited } from "./processes";
-import { isSameOrInside, kitCacheDir, removeTemporaryPath } from "./scratch";
+import { isSameOrInside, removeTemporaryPath } from "./scratch";
 import { mutationRegion } from "./signalGuard";
 import { runBounded } from "./boundedPool";
 

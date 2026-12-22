@@ -22,7 +22,7 @@ import { Effect, Fiber, type FileSystem } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { releaseKitLock, tryAcquireKitLock, type KitLock } from "../../src/engine-native/kitLock";
-import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/scratch";
+import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/cachePaths";
 import { homeAndFolderLocks } from "../../src/engine-native/syncLocks";
 
 const POSIX = process.platform !== "win32";

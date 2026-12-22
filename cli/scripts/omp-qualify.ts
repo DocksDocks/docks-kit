@@ -70,9 +70,9 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { parse } from "yaml";
 
 import { engineHome } from "../src/engine-native/home.ts";
-import { isObject, type Json, parseJson } from "../src/engine-native/jq.ts";
+import { isObject, parseJson } from "../src/engine-native/jq.ts";
 import { scratchRoot } from "../src/engine-native/scratch.ts";
-import type { JsonObject } from "../src/engine-native/sharedTypes";
+import type { Json, JsonObject } from "../src/engine-native/sharedTypes";
 import { CASES, shellCalls } from "../test/lib/ompTriggerCases.ts";
 import {
   TRIGGER_RULE_NAMES,

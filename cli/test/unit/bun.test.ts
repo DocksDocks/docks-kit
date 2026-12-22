@@ -26,8 +26,9 @@ vi.mock("node:os", async () => {
 
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect";
 import { engineFailureDetail } from "../../src/engine";
-import { bunBootstrap, type BunRuntimeState } from "../../src/engine-native/bun";
+import { bunBootstrap } from "../../src/engine-native/bun";
 import type { Ctx } from "../../src/engine-native";
+import type { BunRuntimeState } from "../../src/engine-native/engineCtx";
 import type { ProbeExecutor } from "../../src/engine-native/deps";
 import { errnoCode } from "../../src/engine-native/errorText";
 import { HostProcess, type ProcessOptions, type ProcessResult } from "../../src/engine-native/exec";

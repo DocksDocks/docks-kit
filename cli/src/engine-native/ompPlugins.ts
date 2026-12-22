@@ -1,13 +1,13 @@
 import { Effect, FileSystem, Option, Result } from "effect";
 
-import { p, processFailureSummary } from "./exec";
-import { recordFailure } from "./failures";
+import { recordFailure, type Ctx } from "./engineCtx";
+import { processFailureSummary } from "./exec";
 import { readTextKeepingBom } from "./fileText";
-import type { Ctx } from "./index";
 import { isObject, parseJson } from "./jq";
 import { spawnOmp } from "./ompChild";
 import { KIT_PLUGIN_NAME, kitPluginDir } from "./ompKitPlugin";
 import type { OmpPaths } from "./ompPaths";
+import { p } from "./pathJoin";
 
 interface InstalledNpmPlugin {
   readonly version: string | undefined;
