@@ -7,7 +7,6 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   renameSync,
   statSync,
   symlinkSync,
@@ -15,12 +14,30 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter as PATH_DELIMITER, join } from "node:path";
+import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 
+import { parseOptions, readFlags, ROUND_NUMBER } from "../../../src/plan/args";
+import {
+  checkCodeRoundComment,
+  checkPlanReceipt,
+  completesPlanPass,
+  passRecord,
+  planRoundReceipt,
+  strictPlan,
+  verifiedReceipts,
+  type PassExport,
+} from "../../../src/plan/dispositions";
+import { RECORD_FLAGS } from "../../../src/plan/recordComment";
+import {
+  receiptCandidate,
+  type CommentSource,
+  type ReceiptCandidate,
+  type ReviewKind,
+} from "../../../src/plan/reviews";
+import { PlanRefusal, type IssueComment } from "../../../src/plan/types";
 import { ULTRA_LINE, post, postUltra, withGoal } from "../../lib/plan/grantFixtures";
 import {
-  GH_STUB_DIR,
   PLAN_CLI_HOST_SUPPORTED,
   REVIEW_TARGET,
   type PlanCliContext,
@@ -28,6 +45,7 @@ import {
   planCliContext,
   refuse,
 } from "../../lib/plan/harness";
+import { olderGit } from "../../lib/plan/landConfirm";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 // `docks-kit plan dispositions` (contract, Disposition gate). Each case runs the CLI on a scratch repository, the
@@ -709,17 +727,69 @@ const CHECKOUT_REFUSALS: ReadonlyArray<CheckoutRefusal> = [
   },
 ];
 
-/** A gate whose thread is `thread`, on its own context. */
-const gated = (thread: (values: Values) => ReadonlyArray<Entry>) => (): Gate =>
-  gate(planCliContext(), { thread });
+const PURE_OWNER = "reviewer";
+const PURE_BLOB = "a".repeat(40);
+const PURE_HEAD = "b".repeat(40);
+const PURE_VALUES: Values = { S: PURE_BLOB, R: PURE_HEAD };
 
-// The comment ID that a receipt of `filingThread` names: a second receipt after the plan response names the plan
-// response, and the code receipt, one entry later, names the code response.
+const pureExport = (text = planText(1)): PassExport => ({
+  plan: strictPlan(text, "the reviewed export"),
+  blob: PURE_BLOB,
+  closures: ["docksdocks/fixture#41"],
+  nameWithOwner: "DocksDocks/fixture",
+});
+
+const DEFAULT_PURE_EXPORT = pureExport();
+
+interface BuiltThread {
+  readonly source: CommentSource;
+  readonly posted: ReadonlyArray<string>;
+}
+
+function buildThread(entries: ReadonlyArray<Entry>): BuiltThread {
+  const comments: Array<IssueComment> = [];
+  const posted: Array<string> = [];
+  for (const entry of entries) {
+    const id = String(100 + comments.length + 1);
+    const body =
+      typeof entry === "string" ? entry : typeof entry === "function" ? entry(posted) : entry.text;
+    const author = typeof entry === "object" ? entry.author : PURE_OWNER;
+    posted.push(id);
+    comments.push({
+      fullDatabaseId: id,
+      body,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, comments.length)).toISOString(),
+      author: { login: author },
+    });
+  }
+  return { source: { assignees: [{ login: PURE_OWNER }], comments }, posted };
+}
+
+function expectPlanRefusal(fn: () => unknown, message: string): void {
+  let caught: unknown;
+  try {
+    fn();
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(PlanRefusal);
+  if (caught instanceof PlanRefusal) expect(caught.message).toBe(message);
+}
+
+const expectRefused = (fn: () => unknown, reason: string): void =>
+  expectPlanRefusal(fn, `dispositions: refused: ${reason}`);
+
+const expectOptionRefused = (fn: () => unknown, message: string): void =>
+  expectPlanRefusal(fn, message);
+
 const rebind = (posted: ReadonlyArray<string>, response: number): string =>
   posted[response === 5 ? 6 : response];
 
-const receiptOf = (built: Gate, at: number, phase = "plan"): string =>
-  `the receipt ${built.posted[at]} after the pass response to ${phase} round 3`;
+const receiptOf = (
+  built: { readonly posted: ReadonlyArray<string> },
+  at: number,
+  phase = "plan",
+): string => `the receipt ${built.posted[at]} after the pass response to ${phase} round 3`;
 
 const OTHER_URL = FOLLOW_UP.replace("/50", "/51");
 const DOTTED = "Follow-up issue: https://github.com/DocksDocks/../issues/50";
@@ -728,7 +798,6 @@ const PORT = "Follow-up issue: https://github.com:99999/DocksDocks/fixture/issue
 const BARE = "Follow-up issue:";
 const SPLIT_URL = FOLLOW_UP.replace("/fixture/", "/fix\rture/");
 
-// The default plan pass and a code pass of `round` whose response ends with `tail`.
 const responseTail =
   (tail: string, round = 3) =>
   (values: Values): Array<Entry> =>
@@ -738,7 +807,6 @@ const responseTail =
       round,
     );
 
-// The filing thread with `text` as a second receipt right after the plan receipt.
 const secondReceipt =
   (text: (posted: ReadonlyArray<string>) => string) =>
   (values: Values): Array<Entry> =>
@@ -746,7 +814,6 @@ const secondReceipt =
       index === 2 ? [entry, text] : [entry],
     );
 
-// The filing thread with `text` as a competing record right after the plan record.
 const competingRecord =
   (text: string) =>
   (values: Values): Array<Entry> =>
@@ -754,227 +821,258 @@ const competingRecord =
       index === 3 ? [entry, text] : [entry],
     );
 
-// The filing thread with the entry at `index` replaced by `entry`.
 const filingWith =
   (index: number, entry: Entry) =>
   (values: Values): Array<Entry> =>
     filingThread(values).map((old, position) => (position === index ? entry : old));
 
-/** A record refusal: its gate, the `list` overrides, and the refusal as a function of the built gate. */
-interface RecordRefusal {
+interface PureRecordRefusal {
   readonly label: string;
-  readonly build: () => Gate;
-  readonly overrides?: Overrides;
-  readonly reason: (built: Gate) => string;
+  readonly phase: ReviewKind;
+  readonly round: number;
+  readonly entries: ReadonlyArray<Entry>;
+  readonly reason: (built: BuiltThread) => string;
 }
 
-// One row per gate fixture of the record checks, so that each gets its own deadline (`spawnTimeout.ts`).
-const RECORD_REFUSALS: ReadonlyArray<RecordRefusal> = [
+const RECORD_REFUSALS: ReadonlyArray<PureRecordRefusal> = [
   {
     label: "a code record without a response",
-    build: gated(codePass(({ S, R }) => [codeRecord(R, S)])),
-    reason: () => "code review round 1 has no single completion response before its record",
+    phase: "code",
+    round: 1,
+    entries: codePass(({ S, R }) => [codeRecord(R, S)])(PURE_VALUES),
+    reason: () => "code review round 1 has no single completion response",
   },
   {
     label: "two complete code responses",
-    build: gated(codePass(({ S, R }) => [codeResponse(R), codeResponse(R), codeRecord(R, S)])),
-    reason: () => "code review round 1 has no single completion response before its record",
+    phase: "code",
+    round: 1,
+    entries: codePass(({ S, R }) => [codeResponse(R), codeResponse(R), codeRecord(R, S)])(
+      PURE_VALUES,
+    ),
+    reason: () => "code review round 1 has no single completion response",
   },
   {
     label: "a plan record without a response",
-    build: gated((values) => passedThread(values).filter((_, index) => index !== PLAN_RESPONSE)),
-    reason: () => "plan review round 1 has no single completion response before its record",
+    phase: "plan",
+    round: 1,
+    entries: passedThread(PURE_VALUES)
+      .slice(0, 3)
+      .filter((_, index) => index !== PLAN_RESPONSE),
+    reason: () => "plan review round 1 has no single completion response",
   },
   {
-    // A pass that files a follow-up issue needs the receipt that names its response before the record.
     label: "a filing plan pass without its receipt",
-    build: gated((values) => filingThread(values).filter((_, index) => index !== 2 && index !== 6)),
-    overrides: ROUND_3,
-    reason: (built) =>
-      `the pass response to plan round 3 files a follow-up issue, and no receipt For: ${built.posted[1]} comes before its record`,
+    phase: "plan",
+    round: 3,
+    entries: filingThread(PURE_VALUES)
+      .slice(0, 4)
+      .filter((_, index) => index !== 2),
+    reason: () =>
+      "the pass response to plan round 3 files a follow-up issue, and no receipt names its URL",
   },
   {
-    // A receipt candidate is any comment of the window whose first line starts with `Follow-up issue:`; it names its
-    // own comment ID when it refuses.
     label: "a receipt bound to another response",
-    build: gated((values) => filingThread(values, (posted) => posted[1])),
-    overrides: ROUND_3,
+    phase: "code",
+    round: 3,
+    entries: filingThread(PURE_VALUES, (posted) => posted[1]),
     reason: (built) =>
       `${receiptOf(built, 6, "code")} is not exactly its Follow-up issue line and the line For: ${built.posted[5]}`,
   },
   {
-    // A URL only in a fenced example, or in a response that is pending, is no filing evidence.
     label: "a URL only in a fenced example",
-    build: gated(responseTail(`\`\`\`text\n${FOLLOW_UP}\n\`\`\``)),
-    overrides: ROUND_3,
-    reason: (built) =>
-      `the pass response to code round 3 files a follow-up issue, and no receipt For: ${built.posted[4]} comes before its record`,
+    phase: "code",
+    round: 3,
+    entries: responseTail(`\`\`\`text\n${FOLLOW_UP}\n\`\`\``)(PURE_VALUES),
+    reason: () =>
+      "the pass response to code round 3 files a follow-up issue, and no receipt names its URL",
   },
   {
     label: "a URL in a pending response",
-    build: gated(responseTail(`Follow-up issue: pending\n\n${FOLLOW_UP}`)),
-    overrides: ROUND_3,
-    reason: (built) =>
-      `the pass response to code round 3 files a follow-up issue, and no receipt For: ${built.posted[4]} comes before its record`,
+    phase: "code",
+    round: 3,
+    entries: responseTail(`Follow-up issue: pending\n\n${FOLLOW_UP}`)(PURE_VALUES),
+    reason: () =>
+      "the pass response to code round 3 files a follow-up issue, and no receipt names its URL",
   },
   {
-    // The record of a filing pass names the URL of its receipt.
     label: "a filing record without a Follow-up issue line",
-    build: gated(filingWith(3, "Plan pass: item 3, round 3")),
-    overrides: ROUND_3,
-    reason: () => `the record of plan round 3 names no Follow-up issue line, not ${FOLLOW_UP}`,
+    phase: "plan",
+    round: 3,
+    entries: filingWith(3, "Plan pass: item 3, round 3")(PURE_VALUES).slice(0, 4),
+    reason: (built) =>
+      `comment ${built.posted[3]} differs from the record at line 2, where the record reads ${FOLLOW_UP}`,
   },
   {
     label: "a filing record with another URL",
-    build: gated((values) =>
-      filingWith(7, `${codeRecord(values.R, values.S, REOPENED, 4)}\n${OTHER_URL}`)(values),
-    ),
-    overrides: ROUND_3,
-    reason: () => `the record of code round 3 names ${OTHER_URL}, not ${FOLLOW_UP}`,
+    phase: "code",
+    round: 3,
+    entries: filingWith(
+      7,
+      `${codeRecord(PURE_HEAD, PURE_BLOB, REOPENED, 4)}\n${OTHER_URL}`,
+    )(PURE_VALUES),
+    reason: (built) =>
+      `comment ${built.posted[7]} differs from the record at line 5, where the record reads ${FOLLOW_UP}`,
   },
   {
-    // A receipt with a line break other than LF or CRLF refuses.
     label: "a receipt with a bare CR",
-    build: gated(filingWith(2, (posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\r`)),
-    overrides: ROUND_3,
+    phase: "plan",
+    round: 3,
+    entries: filingWith(
+      2,
+      (posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\r`,
+    )(PURE_VALUES).slice(0, 4),
     reason: (built) => `${receiptOf(built, 2)} holds a line break other than LF or CRLF: line 2`,
   },
   {
-    // A receipt-backed filing needs the pending header in its response; the inline URL route needs none.
     label: "a receipt-backed filing without the pending header",
-    build: gated(
-      filingWith(
-        1,
-        "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nThe open finding stays LOW.",
-      ),
-    ),
-    overrides: ROUND_3,
+    phase: "plan",
+    round: 3,
+    entries: filingWith(
+      1,
+      "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nThe open finding stays LOW.",
+    )(PURE_VALUES).slice(0, 4),
     reason: () =>
       "the pass response to plan round 3 does not start with the pending header (line 5)",
   },
   {
-    // A pass that files nothing holds no Follow-up issue field, in its record or in its response.
     label: "a Follow-up issue line in a record that files nothing",
-    build: gated(codePass(({ S, R }) => [codeResponse(R), `${codeRecord(R, S)}\n${FOLLOW_UP}`])),
-    reason: () => `the code pass of round 1 files no follow-up issue, but it holds ${FOLLOW_UP}`,
+    phase: "code",
+    round: 1,
+    entries: codePass(({ S, R }) => [codeResponse(R), `${codeRecord(R, S)}\n${FOLLOW_UP}`])(
+      PURE_VALUES,
+    ),
+    reason: (built) =>
+      `comment ${built.posted[5]} differs from the record at line 5, where the record ends`,
   },
   {
     label: "a pending line in a response that files nothing",
-    build: gated(
-      codePass(({ S, R }) => [`${codeResponse(R)}\n\nFollow-up issue: pending`, codeRecord(R, S)]),
-    ),
+    phase: "code",
+    round: 1,
+    entries: codePass(({ S, R }) => [
+      `${codeResponse(R)}\n\nFollow-up issue: pending`,
+      codeRecord(R, S),
+    ])(PURE_VALUES),
     reason: () =>
       "the code pass of round 1 files no follow-up issue, but it holds Follow-up issue: pending",
   },
   {
-    // A filing URL must be an issue URL as the URL Standard parser writes it back. Each candidate is found by its field
-    // name and checked with a valid record, so a malformed receipt or inline line refuses and is not dropped.
     label: "a receipt with a dot-segment URL",
-    build: gated(filingWith(2, (posted) => `${DOTTED}\nFor: ${posted[1]}`)),
-    overrides: ROUND_3,
+    phase: "plan",
+    round: 3,
+    entries: filingWith(2, (posted) => `${DOTTED}\nFor: ${posted[1]}`)(PURE_VALUES).slice(0, 4),
     reason: (built) => `${receiptOf(built, 2)} holds ${DOTTED}, which names no issue URL`,
   },
   {
     label: "a second receipt with a repository URL",
-    build: gated(secondReceipt((posted) => `${PAGE}\nFor: ${posted[1]}`)),
-    overrides: ROUND_3,
+    phase: "plan",
+    round: 3,
+    entries: secondReceipt((posted) => `${PAGE}\nFor: ${posted[1]}`)(PURE_VALUES).slice(0, 5),
     reason: (built) => `${receiptOf(built, 3)} holds ${PAGE}, which names no issue URL`,
   },
   {
     label: "an inline URL with a port out of range",
-    build: gated(responseTail(PORT)),
-    overrides: ROUND_3,
+    phase: "code",
+    round: 3,
+    entries: responseTail(PORT)(PURE_VALUES),
     reason: () => `the pass response to code round 3 holds ${PORT}, which names no issue URL`,
   },
   {
     label: "a second inline URL that is no issue URL",
-    build: gated(responseTail(`${FOLLOW_UP}\n\n${PAGE}`)),
-    overrides: ROUND_3,
+    phase: "code",
+    round: 3,
+    entries: responseTail(`${FOLLOW_UP}\n\n${PAGE}`)(PURE_VALUES),
     reason: () => `the pass response to code round 3 holds ${PAGE}, which names no issue URL`,
   },
   {
     label: "a record with a URL that is no issue URL",
-    build: gated(filingWith(3, `Plan pass: item 3, round 3\n${PAGE}`)),
-    overrides: ROUND_3,
-    reason: () => `the record of plan round 3 holds ${PAGE}, which names no issue URL`,
+    phase: "plan",
+    round: 3,
+    entries: filingWith(3, `Plan pass: item 3, round 3\n${PAGE}`)(PURE_VALUES).slice(0, 4),
+    reason: (built) =>
+      `comment ${built.posted[3]} differs from the record at line 2, where the record reads ${FOLLOW_UP}`,
   },
   {
-    // The field name alone makes a candidate: a bare `Follow-up issue:` line, with no separator and no value, refuses
-    // next to a valid URL, as the first line of a bound receipt, and in a competing record.
     label: "a bare Follow-up issue line next to an inline URL",
-    build: gated(responseTail(`${FOLLOW_UP}\n\n${BARE}`)),
-    overrides: ROUND_3,
+    phase: "code",
+    round: 3,
+    entries: responseTail(`${FOLLOW_UP}\n\n${BARE}`)(PURE_VALUES),
     reason: () => `the pass response to code round 3 holds ${BARE}, which names no issue URL`,
   },
   {
     label: "a receipt with a bare Follow-up issue line",
-    build: gated(filingWith(2, (posted) => `${BARE}\nFor: ${posted[1]}`)),
-    overrides: ROUND_3,
+    phase: "plan",
+    round: 3,
+    entries: filingWith(2, (posted) => `${BARE}\nFor: ${posted[1]}`)(PURE_VALUES).slice(0, 4),
     reason: (built) => `${receiptOf(built, 2)} holds ${BARE}, which names no issue URL`,
   },
   {
-    // A U+2028 inside the value of a bound receipt keeps the receipt a candidate, so its line break refuses.
     label: "a receipt with a U+2028 in its URL",
-    build: gated(filingWith(2, (posted) => `${FOLLOW_UP}\u2028x\nFor: ${posted[1]}`)),
-    overrides: ROUND_3,
+    phase: "plan",
+    round: 3,
+    entries: filingWith(
+      2,
+      (posted) => `${FOLLOW_UP}\u2028x\nFor: ${posted[1]}`,
+    )(PURE_VALUES).slice(0, 4),
     reason: (built) => `${receiptOf(built, 2)} holds a line break other than LF or CRLF: line 1`,
   },
   {
     label: "a competing record with a bare Follow-up issue line",
-    build: gated(competingRecord(`Plan pass: item 3, round 3\n${BARE}`)),
-    overrides: ROUND_3,
-    reason: () => "plan review round 3 has no single record comment with a Plan pass line",
+    phase: "plan",
+    round: 3,
+    entries: competingRecord(`Plan pass: item 3, round 3\n${BARE}`)(PURE_VALUES).slice(0, 5),
+    reason: () => "plan review round 3 has two record candidates",
   },
   {
-    // Next to valid evidence, a candidate refuses before any split can drop it: a second bound receipt with a third
-    // line, a second receipt whose URL a bare CR splits, and a competing record whose field value a bare CR splits.
     label: "a second receipt with a third line",
-    build: gated(secondReceipt((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n${BARE}`)),
-    overrides: ROUND_3,
+    phase: "plan",
+    round: 3,
+    entries: secondReceipt((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n${BARE}`)(
+      PURE_VALUES,
+    ).slice(0, 5),
     reason: (built) =>
       `${receiptOf(built, 3)} is not exactly its Follow-up issue line and the line For: ${built.posted[1]}`,
   },
   {
     label: "a second receipt whose URL a bare CR splits",
-    build: gated(secondReceipt((posted) => `${SPLIT_URL}\nFor: ${posted[1]}`)),
-    overrides: ROUND_3,
+    phase: "plan",
+    round: 3,
+    entries: secondReceipt((posted) => `${SPLIT_URL}\nFor: ${posted[1]}`)(PURE_VALUES).slice(0, 5),
     reason: (built) => `${receiptOf(built, 3)} holds a line break other than LF or CRLF: line 1`,
   },
   {
     label: "a competing record whose URL a bare CR splits",
-    build: gated(competingRecord(`Plan pass: item 3, round 3\n${SPLIT_URL}`)),
-    overrides: ROUND_3,
-    reason: () => "plan review round 3 has no single record comment with a Plan pass line",
+    phase: "plan",
+    round: 3,
+    entries: competingRecord(`Plan pass: item 3, round 3\n${SPLIT_URL}`)(PURE_VALUES).slice(0, 5),
+    reason: () => "plan review round 3 has two record candidates",
   },
-  // Discovery reads the raw body: a competing record whose fields a U+2028, U+2029, or U+0085 separates counts.
-  ...(["2028", "2029", "0085"] as const).map((code): RecordRefusal => ({
+  ...(["2028", "2029", "0085"] as const).map((code): PureRecordRefusal => ({
     label: `a competing record split by U+${code}`,
-    build: gated(
-      codePass(({ S, R }) => [
-        codeResponse(R),
-        codeRecord(R, S),
-        `Reviewed plan: blob ${S}${String.fromCharCode(Number.parseInt(code, 16))}${landingLine(R)}`,
-      ]),
-    ),
-    reason: () => "code review round 1 has no single record comment with a Landing line",
+    phase: "code",
+    round: 1,
+    entries: codePass(({ S, R }) => [
+      codeResponse(R),
+      codeRecord(R, S),
+      `Reviewed plan: blob ${S}${String.fromCharCode(Number.parseInt(code, 16))}${landingLine(R)}`,
+    ])(PURE_VALUES),
+    reason: () => "code review round 1 has two record candidates",
   })),
   {
-    // A record candidate of the other phase counts too.
     label: "a stray Landing record in a plan round",
-    build: gated((values) =>
-      passedThread(values).flatMap((entry, index): Array<Entry> =>
-        index === 2 ? [entry, landingLine(values.R)] : [entry],
-      ),
-    ),
-    reason: () => "plan review round 1 has no single record comment with a Plan pass line",
+    phase: "plan",
+    round: 1,
+    entries: [...passedThread(PURE_VALUES).slice(0, 3), landingLine(PURE_HEAD)],
+    reason: () => "plan review round 1 has two record candidates",
   },
   {
     label: "a stray Plan pass record in a code round",
-    build: gated(codePass(({ S, R }) => [codeResponse(R), codeRecord(R, S), planPassLine()])),
-    reason: () => "code review round 1 has no single record comment with a Landing line",
+    phase: "code",
+    round: 1,
+    entries: codePass(({ S, R }) => [codeResponse(R), codeRecord(R, S), planPassLine()])(
+      PURE_VALUES,
+    ),
+    reason: () => "code review round 1 has two record candidates",
   },
-  // A heading that is not exactly a manager-response heading with a canonical round, followed by LF, CRLF, or the end
-  // of the body, exempts nothing; a bare CR after the heading is no line ending of the heading.
   ...(
     [
       ["a heading with trailing words", "#### Manager response to round 1 notes\n\n"],
@@ -982,53 +1080,190 @@ const RECORD_REFUSALS: ReadonlyArray<RecordRefusal> = [
       ["a heading of round 01", "#### Manager response to round 01\n\n"],
       ["a heading with a bare CR", "#### Manager response to round 1\r"],
     ] as const
-  ).map(([label, first]): RecordRefusal => ({
+  ).map(([label, first]): PureRecordRefusal => ({
     label,
-    build: gated(
-      codePass(({ S, R }) => [codeResponse(R), codeRecord(R, S), `${first}${landingLine(R)}`]),
-    ),
-    reason: () => "code review round 1 has no single record comment with a Landing line",
+    phase: "code",
+    round: 1,
+    entries: codePass(({ S, R }) => [
+      codeResponse(R),
+      codeRecord(R, S),
+      `${first}${landingLine(R)}`,
+    ])(PURE_VALUES),
+    reason: () => "code review round 1 has two record candidates",
   })),
   {
-    // A receipt ends in at most one line ending: two refuse.
     label: "a receipt with two line endings",
-    build: gated(secondReceipt((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n\n`)),
-    overrides: ROUND_3,
+    phase: "plan",
+    round: 3,
+    entries: secondReceipt((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n\n`)(PURE_VALUES).slice(
+      0,
+      5,
+    ),
     reason: (built) =>
       `${receiptOf(built, 3)} is not exactly its Follow-up issue line and the line For: ${built.posted[1]}`,
   },
   {
-    // A receipt candidate after a pass that files nothing refuses.
     label: "a receipt after a pass that files nothing",
-    build: gated(codePass(({ S, R }) => [codeResponse(R), "Follow-up issue:", codeRecord(R, S)])),
+    phase: "code",
+    round: 1,
+    entries: codePass(({ S, R }) => [codeResponse(R), "Follow-up issue:", codeRecord(R, S)])(
+      PURE_VALUES,
+    ),
     reason: (built) =>
       `the receipt ${built.posted[5]} after the pass response to code round 1 follows a pass that files no follow-up issue`,
   },
   {
-    // A receipt is exactly two lines: a third line of spaces refuses.
     label: "a receipt with a third line of spaces",
-    build: gated(secondReceipt((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n   `)),
-    overrides: ROUND_3,
+    phase: "plan",
+    round: 3,
+    entries: secondReceipt((posted) => `${FOLLOW_UP}\nFor: ${posted[1]}\n   `)(PURE_VALUES).slice(
+      0,
+      5,
+    ),
     reason: (built) =>
       `${receiptOf(built, 3)} is not exactly its Follow-up issue line and the line For: ${built.posted[1]}`,
   },
   {
-    // A Follow-up issue line refuses a pass that files nothing in any position, also right after the pass line.
     label: "a Follow-up issue line right after the pass line",
-    build: gated(codePass(({ S, R }) => [`${codeResponse(R)}\n${FOLLOW_UP}`, codeRecord(R, S)])),
+    phase: "code",
+    round: 1,
+    entries: codePass(({ S, R }) => [`${codeResponse(R)}\n${FOLLOW_UP}`, codeRecord(R, S)])(
+      PURE_VALUES,
+    ),
     reason: () => `the code pass of round 1 files no follow-up issue, but it holds ${FOLLOW_UP}`,
   },
   {
-    // A receipt-backed filing whose response holds a second pending line refuses, as `plan follow-up` refuses it.
     label: "a second pending line in a receipt-backed response",
-    build: gated(
-      filingWith(
-        1,
-        "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nFollow-up issue: pending\n\nFollow-up issue: pending",
-      ),
-    ),
-    overrides: ROUND_3,
+    phase: "plan",
+    round: 3,
+    entries: filingWith(
+      1,
+      "#### Manager response to round 3\n\nPlan pass: item 3, round 3\n\nFollow-up issue: pending\n\nFollow-up issue: pending",
+    )(PURE_VALUES).slice(0, 4),
     reason: () => "the pass response to plan round 3 holds another pass or pending line (line 7)",
+  },
+];
+
+const withProse = (lines: string) => (number: number) =>
+  planText(number, {
+    research: RESEARCH.replace("Run `git status` to see the findings of #41.", lines),
+  });
+const notFinding = (lines: string, line: string): string =>
+  `inventory line ${lines.split("\n").indexOf(line) + 2} is not a finding item: ${line.replaceAll("\t", String.raw`\x09`)}`;
+const nonProse: ReadonlyArray<readonly [string, string]> = [
+  ["1234567890. Export batch of #41.", "1234567890. Export batch of #41."],
+  ["-\u00a0Export batch of #41.", "-\u00a0Export batch of #41."],
+  ["The oldest export is from\n2026. It is the first batch.", "2026. It is the first batch."],
+  [
+    "The oldest export is from\n2026. `plan export` wrote it first.",
+    "2026. `plan export` wrote it first.",
+  ],
+  ["The first note.\n\n- - -\n\nThe second note.", "- - -"],
+  ["- #41-1 The parser keeps the case.", "- #41-1 The parser keeps the case."],
+  ["Export notes.\n\n1. Export batch of #41.", "1. Export batch of #41."],
+  ["Export notes.\n1. Export batch of #41.", "1. Export batch of #41."],
+  [">\t- #41-1 The parser keeps the case.", ">\t- #41-1 The parser keeps the case."],
+  ["Export notes.\n\n    git status\n2. Export batch of #41.", "    git status"],
+];
+const planTextFixtures: ReadonlyArray<{
+  readonly name: string;
+  readonly text: (number: number) => string;
+  readonly reason: string | null;
+}> = [
+  {
+    name: "a fence in a Research list after `>`",
+    text: (number) =>
+      planText(number, {
+        research: RESEARCH.replace(
+          "- `#41-3` The parser keeps the comments.",
+          "- `#41-3` The parser keeps the comments.\n\n> ```text\n> - `#41-9` A quoted example.\n> ```",
+        ),
+      }),
+    reason: "the reviewed export holds an unsupported fence on line 21",
+  },
+  {
+    name: "a no-break space line after the first inventory item",
+    text: (number) =>
+      planText(number, { research: RESEARCH.replace("- `#41-2`", "\u00a0\n- `#41-2`") }),
+    reason: "inventory line 5 is not a finding item: \u00a0",
+  },
+  {
+    name: "inventory prose lines that start with a letter, a backtick, or (",
+    text: withProse("Export notes.\n`git status` lists them\n(as of #41).\n\nÉtat des lieux."),
+    reason: null,
+  },
+  ...nonProse.map(([lines, line]) => ({
+    name: `the inventory line ${JSON.stringify(line)} before the first item`,
+    text: withProse(lines),
+    reason: notFinding(lines, line),
+  })),
+  {
+    name: "an HTML block in Research",
+    text: (number) => planText(number).replace("The parser loses", "<pre>\nThe parser loses"),
+    reason: "the reviewed export holds HTML on line 11",
+  },
+  {
+    name: "an HTML comment around the Goal and Research headings",
+    text: (number) =>
+      planText(number).replace("## Goal", "<!--\n## Goal").replace("## Steps", "-->\n\n## Steps"),
+    reason: "the reviewed export holds HTML on line 3",
+  },
+  {
+    name: "a <pre> block around the Acceptance heading and table",
+    text: (number) =>
+      planText(number)
+        .replace("## Acceptance", "<pre>\n## Acceptance")
+        .replace("## Do not touch", "</pre>\n\n## Do not touch"),
+    reason: "the reviewed export holds HTML on line 35",
+  },
+  {
+    name: "a <pre> block opened after `- ` around an indented Goal heading",
+    text: (number) => planText(number).replace("## Goal", "- <pre>\n  ## Goal"),
+    reason: "the reviewed export holds HTML on line 3",
+  },
+  {
+    name: "a <pre> block opened after `1. ` around an indented Goal heading",
+    text: (number) => planText(number).replace("## Goal", "1. <pre>\n   ## Goal"),
+    reason: "the reviewed export holds HTML on line 3",
+  },
+  {
+    name: "a <pre> block opened after `> ` around a quoted Goal heading",
+    text: (number) => planText(number).replace("## Goal", "> <pre>\n> ## Goal"),
+    reason: "the reviewed export holds HTML on line 3",
+  },
+  {
+    name: "a heading nested under a finding",
+    text: (number) =>
+      planText(number).replace("record.\n- `#41-2`", "record.\n  ### Notes\n- `#41-2`"),
+    reason: "the reviewed export holds a heading that is not at column 0 on line 18",
+  },
+  {
+    name: "a setext heading",
+    text: (number) => planText(number).replace("## Acceptance", "Acceptance\n=========="),
+    reason: "the reviewed export holds a setext heading on line 36",
+  },
+  {
+    name: "a setext heading in a block quote",
+    text: (number) => planText(number).replace("## Acceptance", "> Acceptance\n> =========="),
+    reason: "the reviewed export holds a setext heading on line 36",
+  },
+  {
+    name: "a setext heading under a line that starts with a pipe",
+    text: (number) => planText(number).replace("Release tooling.", "| a note on the tooling\n---"),
+    reason: "the reviewed export holds a setext heading on line 47",
+  },
+  {
+    name: "a U+0085 line break in a Research list",
+    text: (number) =>
+      planText(number, {
+        research: RESEARCH.replace("keeps the comments.", "keeps the comments.\u0085"),
+      }),
+    reason: "the reviewed export holds a line break other than LF or CRLF: line 19",
+  },
+  {
+    name: "a U+2029 line break at the end of the last Research list",
+    text: (number) => planText(number, { research: `${RESEARCH}\u2029` }),
+    reason: "the reviewed export holds a line break other than LF or CRLF: line 26",
   },
 ];
 
@@ -1713,50 +1948,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // Only Code pass items 1 and 4 land: item 5 is a repair round, and item 6 does not land.
-  it.each([
-    ["refuses a Landing line of item 5", 5],
-    ["refuses a Landing line of item 6", 6],
-  ] as const)(
-    "%s",
-    (_title, item) => {
-      const g = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [codeResponse(R, item), codeRecord(R, S, REOPENED, item)]),
-      });
-      refused(list(g), `the Landing line reads item ${item}, which does not land`);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  // A plan pass that files a follow-up issue counts only from round 3; the gate reads the item as a number, so `03` is
-  // a filing item too.
-  it.each(["3", "03"])(
-    "refuses a Plan pass item %s record of round 1",
-    (item) => {
-      const earlyPlan = gate(planCliContext(), {
-        thread: (values) => [
-          planReview(values.S),
-          `#### Manager response to round 1\n\nPlan pass: item ${item}, round 1\n\n${FOLLOW_UP}`,
-          `Plan pass: item ${item}, round 1\n${FOLLOW_UP}`,
-          ...passedThread(values).slice(3),
-        ],
-      });
-      refused(list(earlyPlan), "Plan pass item 3 counts only from round 3, not round 1");
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  // A code pass files a follow-up issue in any round. A response that holds the URL itself, as earlier docks-kit
-  // versions wrote it, needs no receipt.
-  it.each([1, 3])(
-    "takes a Code pass item 4 record of round %s",
-    (round) => {
-      const g = gate(planCliContext(), { thread: responseTail(FOLLOW_UP, round) });
-      listed(list(g, { round: String(round) }));
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
   it(
     "refuses an older --round after a newer code review",
     () => {
@@ -2075,142 +2266,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // The other inventory and plan-text fixtures, one case each, so that each fixture has its own deadline.
-  const withProse = (lines: string) => (number: number) =>
-    planText(number, {
-      research: RESEARCH.replace("Run `git status` to see the findings of #41.", lines),
-    });
-  // The refusal of `line`, one of the `lines` that replace the prose line; a tab prints as `\x09`.
-  const notFinding = (lines: string, line: string): string =>
-    `inventory line ${lines.split("\n").indexOf(line) + 2} is not a finding item: ${line.replaceAll("\t", String.raw`\x09`)}`;
-  // Before the first item, a line is prose only when it starts at column 0 with a letter, a backtick, or `(`; every
-  // other non-blank line must be a finding item, whatever its Markdown context.
-  const nonProse: ReadonlyArray<readonly [string, string]> = [
-    ["1234567890. Export batch of #41.", "1234567890. Export batch of #41."],
-    ["-\u00a0Export batch of #41.", "-\u00a0Export batch of #41."],
-    ["The oldest export is from\n2026. It is the first batch.", "2026. It is the first batch."],
-    [
-      "The oldest export is from\n2026. `plan export` wrote it first.",
-      "2026. `plan export` wrote it first.",
-    ],
-    ["The first note.\n\n- - -\n\nThe second note.", "- - -"],
-    ["- #41-1 The parser keeps the case.", "- #41-1 The parser keeps the case."],
-    ["Export notes.\n\n1. Export batch of #41.", "1. Export batch of #41."],
-    ["Export notes.\n1. Export batch of #41.", "1. Export batch of #41."],
-    [">\t- #41-1 The parser keeps the case.", ">\t- #41-1 The parser keeps the case."],
-    ["Export notes.\n\n    git status\n2. Export batch of #41.", "    git status"],
-  ];
-  const planTextFixtures: ReadonlyArray<{
-    readonly name: string;
-    readonly text: (number: number) => string;
-    /** The refusal reason, or `null` when the gate lists the rows. */
-    readonly reason: string | null;
-  }> = [
-    {
-      name: "a fence in a Research list after `>`",
-      text: (number) =>
-        planText(number, {
-          research: RESEARCH.replace(
-            "- `#41-3` The parser keeps the comments.",
-            "- `#41-3` The parser keeps the comments.\n\n> ```text\n> - `#41-9` A quoted example.\n> ```",
-          ),
-        }),
-      reason: "the reviewed export holds an unsupported fence on line 21",
-    },
-    {
-      // A no-break space line after the first item is text, not a blank line.
-      name: "a no-break space line after the first inventory item",
-      text: (number) =>
-        planText(number, { research: RESEARCH.replace("- `#41-2`", "\u00a0\n- `#41-2`") }),
-      reason: "inventory line 5 is not a finding item: \u00a0",
-    },
-    {
-      name: "inventory prose lines that start with a letter, a backtick, or (",
-      text: withProse("Export notes.\n`git status` lists them\n(as of #41).\n\nÉtat des lieux."),
-      reason: null,
-    },
-    ...nonProse.map(([lines, line]) => ({
-      name: `the inventory line ${JSON.stringify(line)} before the first item`,
-      text: withProse(lines),
-      reason: notFinding(lines, line),
-    })),
-    // HTML anywhere in the export refuses before any section is read, also after container prefixes.
-    {
-      name: "an HTML block in Research",
-      text: (number) => planText(number).replace("The parser loses", "<pre>\nThe parser loses"),
-      reason: "the reviewed export holds HTML on line 11",
-    },
-    {
-      name: "an HTML comment around the Goal and Research headings",
-      text: (number) =>
-        planText(number).replace("## Goal", "<!--\n## Goal").replace("## Steps", "-->\n\n## Steps"),
-      reason: "the reviewed export holds HTML on line 3",
-    },
-    {
-      name: "a <pre> block around the Acceptance heading and table",
-      text: (number) =>
-        planText(number)
-          .replace("## Acceptance", "<pre>\n## Acceptance")
-          .replace("## Do not touch", "</pre>\n\n## Do not touch"),
-      reason: "the reviewed export holds HTML on line 35",
-    },
-    {
-      name: "a <pre> block opened after `- ` around an indented Goal heading",
-      text: (number) => planText(number).replace("## Goal", "- <pre>\n  ## Goal"),
-      reason: "the reviewed export holds HTML on line 3",
-    },
-    {
-      name: "a <pre> block opened after `1. ` around an indented Goal heading",
-      text: (number) => planText(number).replace("## Goal", "1. <pre>\n   ## Goal"),
-      reason: "the reviewed export holds HTML on line 3",
-    },
-    {
-      name: "a <pre> block opened after `> ` around a quoted Goal heading",
-      text: (number) => planText(number).replace("## Goal", "> <pre>\n> ## Goal"),
-      reason: "the reviewed export holds HTML on line 3",
-    },
-    // A heading that is not at column 0, here nested under a finding, and a setext heading refuse before any section
-    // is read, so only column-0 headings end a section or a Research list.
-    {
-      name: "a heading nested under a finding",
-      text: (number) =>
-        planText(number).replace("record.\n- `#41-2`", "record.\n  ### Notes\n- `#41-2`"),
-      reason: "the reviewed export holds a heading that is not at column 0 on line 18",
-    },
-    {
-      name: "a setext heading",
-      text: (number) => planText(number).replace("## Acceptance", "Acceptance\n=========="),
-      reason: "the reviewed export holds a setext heading on line 36",
-    },
-    {
-      name: "a setext heading in a block quote",
-      text: (number) => planText(number).replace("## Acceptance", "> Acceptance\n> =========="),
-      reason: "the reviewed export holds a setext heading on line 36",
-    },
-    {
-      name: "a setext heading under a line that starts with a pipe",
-      text: (number) =>
-        planText(number).replace("Release tooling.", "| a note on the tooling\n---"),
-      reason: "the reviewed export holds a setext heading on line 47",
-    },
-    // A line break other than LF or CRLF in a Research list refuses, also at the end of the last list.
-    {
-      name: "a U+0085 line break in a Research list",
-      text: (number) =>
-        planText(number, {
-          research: RESEARCH.replace("keeps the comments.", "keeps the comments.\u0085"),
-        }),
-      reason: "the reviewed export holds a line break other than LF or CRLF: line 19",
-    },
-    {
-      name: "a U+2029 line break at the end of the last Research list",
-      text: (number) => planText(number, { research: `${RESEARCH}\u2029` }),
-      reason: "the reviewed export holds a line break other than LF or CRLF: line 26",
-    },
-  ];
-
-  it.each(planTextFixtures)(
-    "checks the plan text with $name",
+  it.each([planTextFixtures[2], planTextFixtures[13]])(
+    "checks the plan text via CLI with $name",
     ({ text, reason }) => {
       const g = gate(planCliContext(), { text });
       if (reason === null) listed(list(g));
@@ -2543,86 +2600,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
   );
 
   it(
-    "counts no Reopened line outside the record comment",
-    () => {
-      const g = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [
-          `${codeResponse(R)}\n\n${REOPENED[1]}`,
-          codeRecord(R, S, [REOPENED[0]]),
-        ]),
-      });
-      refused(list(g), "the code record has 0 lines Reopened: none (#41/extra)");
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "refuses two record comments for one round",
-    () => {
-      const g = gate(planCliContext(), {
-        thread: (values) => [...passedThread(values), codeRecord(values.R, values.S)],
-      });
-      refused(list(g), "code review round 1 has no single record comment with a Landing line");
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "refuses a round comment with two Reviewed export lines",
-    () => {
-      const g = gate(planCliContext(), {
-        thread: (values) =>
-          replaced(
-            PLAN_REVIEW,
-            `${planReview(values.S)}\n\nReviewed export: plan-review round 1 blob ${values.S}`,
-          )(values),
-      });
-      refused(list(g), "plan review round 1 holds 2 Reviewed export lines");
-      // A malformed receipt line counts by its field name.
-      const malformed = gate(planCliContext(), {
-        thread: (values) =>
-          replaced(
-            PLAN_REVIEW,
-            [
-              "### Plan review round 1",
-              "",
-              "Plan-review: pass",
-              "",
-              "Reviewed export: plan-review round 1 blob abc",
-              "",
-              `Reviewed export: plan-review round 1 blob ${values.S}`,
-            ].join("\n"),
-          )(values),
-      });
-      refused(list(malformed), "plan review round 1 holds 2 Reviewed export lines");
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "refuses a receipt at another position",
-    () => {
-      const g = gate(planCliContext(), {
-        thread: (values) =>
-          replaced(
-            PLAN_REVIEW,
-            [
-              "### Plan review round 1",
-              "",
-              "Plan-review: pass",
-              "",
-              `Reviewed export: plan-review round 1 blob ${values.S}`,
-              "",
-              "None.",
-            ].join("\n"),
-          )(values),
-      });
-      refused(list(g), "plan review round 1 holds its Reviewed export line at another position");
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
     "refuses a Reopened ID outside the rejection map",
     () => {
       const g = gate(planCliContext(), {
@@ -2653,12 +2630,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // `%s` prints the whole label: Vitest cuts a `$label` value at 40 characters.
-  it.each(RECORD_REFUSALS.map((row) => [row.label, row] as const))(
-    "refuses a record without its pass response: %s",
-    (_label, { build, overrides, reason }) => {
-      const built = build();
-      refused(list(built, overrides), reason(built));
+  it(
+    "refuses a filing plan pass without its receipt",
+    () => {
+      const built = gate(planCliContext(), {
+        thread: (values) => filingThread(values).filter((_, index) => index !== 2 && index !== 6),
+      });
+      refused(
+        list(built, ROUND_3),
+        `the pass response to plan round 3 files a follow-up issue, and no receipt For: ${built.posted[1]} comes before its record`,
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -2670,248 +2651,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
         thread: codePass(({ S, R }) => [codeResponse(OTHER_HEAD), codeRecord(R, S)]),
       });
       refused(list(g), "the pass response to code round 1 does not agree with its record");
-      // The plan round has the same check with its own label.
-      const plan = gate(planCliContext(), {
-        thread: replaced(
-          PLAN_RESPONSE,
-          "#### Manager response to round 1\n\nPlan pass: item 3, round 1",
-        ),
-      });
-      refused(list(plan), "the pass response to plan round 1 does not agree with its record");
-      // Decision lines of both kinds count: a response that holds its Landing line and a Plan pass line refuses.
-      const both = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [
-          `${codeResponse(R)}\n\n${planPassLine()}`,
-          codeRecord(R, S),
-        ]),
-      });
-      refused(list(both), "the pass response to code round 1 does not agree with its record");
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "refuses a round 1 receipt that ends an unclosed fence",
-    () => {
-      const g = gate(planCliContext(), {
-        thread: (values) =>
-          replaced(
-            PLAN_REVIEW,
-            [
-              "### Plan review round 1",
-              "",
-              "Plan-review: pass",
-              "",
-              "```text",
-              `Reviewed export: plan-review round 1 blob ${values.S}`,
-            ].join("\n"),
-          )(values),
-      });
-      refused(list(g), "plan review round 1 holds 0 Reviewed export lines");
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "ignores a closed example with a receipt and a response heading above the real ones",
-    () => {
-      const g = gate(planCliContext(), {
-        thread: ({ S, R }) => [
-          [
-            "### Plan review round 2",
-            "",
-            "Plan-review: pass",
-            "",
-            "An example of the layout:",
-            "",
-            "```text",
-            `Reviewed export: plan-review round 2 blob ${OTHER_DIGEST}`,
-            "#### Manager response to round 1",
-            "```",
-            "",
-            `Reviewed export: plan-review round 2 blob ${S}`,
-            "",
-            "#### Manager response to round 1",
-            "",
-            "Fixed the findings of round 1.",
-          ].join("\n"),
-          planResponse(2),
-          planPassLine(2),
-          codeReview(R),
-          codeResponse(R),
-          codeRecord(R, S),
-        ],
-      });
-      listed(list(g));
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "refuses a round comment with an HTML pre line",
-    () => {
-      const g = gate(planCliContext(), {
-        thread: (values) =>
-          replaced(
-            PLAN_REVIEW,
-            [
-              "### Plan review round 1",
-              "",
-              "Plan-review: pass",
-              "",
-              "<pre>",
-              "None.",
-              "</pre>",
-              "",
-              `Reviewed export: plan-review round 1 blob ${values.S}`,
-            ].join("\n"),
-          )(values),
-      });
-      refused(list(g), "plan review round 1 holds markup that can hide an example: line 5");
-      // The deciding code review comment gets the same check. Entry 3 of the thread is the code review.
-      const code = gate(planCliContext(), {
-        thread: replaced(3, "### Code review round 1\n\nCode-review: pass\n\n<pre>\nNone.\n</pre>"),
-      });
-      refused(list(code), "code review round 1 holds markup that can hide an example: line 5");
-      // An indented inline span of three backticks is no fence, so it is no markup that can hide an example.
-      const inline = gate(planCliContext(), {
-        thread: (values) =>
-          replaced(
-            3,
-            `### Code review round 1\n\nCode-review: pass\n\n  \`\`\`a\`\`\` is inline.\n\nReviewed head: ${values.R} base tip ${values.R}`,
-          )(values),
-      });
-      listed(list(inline));
-      // A round comment, a pass response, or a record with a line break other than LF or CRLF refuses.
-      const review = gate(planCliContext(), {
-        thread: (values) =>
-          replaced(PLAN_REVIEW, planReview(values.S).replace("None.", "None.\u2029"))(values),
-      });
-      refused(list(review), "plan review round 1 holds a line break other than LF or CRLF: line 5");
-      const response = gate(planCliContext(), {
-        thread: replaced(PLAN_RESPONSE, `${planResponse()}\rDone.`),
-      });
-      refused(
-        list(response),
-        "the pass response to plan round 1 holds a line break other than LF or CRLF: line 3",
-      );
-      const record = gate(planCliContext(), { thread: replaced(2, `${planPassLine()}\r`) });
-      refused(
-        list(record),
-        "the record of plan round 1 holds a line break other than LF or CRLF: line 1",
-      );
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "takes no fenced Landing line as corroboration",
-    () => {
-      const g = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [
-          `#### Manager response to round 1\n\n\`\`\`text\n${landingLine(R)}\n\`\`\``,
-          codeRecord(R, S),
-        ]),
-      });
-      refused(list(g), "code review round 1 has no single completion response before its record");
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "ignores a receipt line under a quoted example",
-    () => {
-      const g = gate(planCliContext(), {
-        thread: (values) =>
-          replaced(
-            PLAN_REVIEW,
-            [
-              "### Plan review round 1",
-              "",
-              "Plan-review: pass",
-              "",
-              "> Example:",
-              `Reviewed export: plan-review round 1 blob ${OTHER_DIGEST}`,
-              "",
-              `Reviewed export: plan-review round 1 blob ${values.S}`,
-            ].join("\n"),
-          )(values),
-      });
-      listed(list(g));
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "takes no Landing line under a list item as corroboration",
-    () => {
-      const g = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [
-          `#### Manager response to round 1\n\n- Example:\n${landingLine(R)}`,
-          codeRecord(R, S),
-        ]),
-      });
-      refused(list(g), "code review round 1 has no single completion response before its record");
-      // A line with only a no-break space is text in Markdown, so it does not end the list item.
-      const noBreak = gate(planCliContext(), {
-        thread: codePass(({ S, R }) => [
-          `#### Manager response to round 1\n\n- Example:\n\u00a0\n${landingLine(R)}`,
-          codeRecord(R, S),
-        ]),
-      });
-      refused(
-        list(noBreak),
-        "code review round 1 has no single completion response before its record",
-      );
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "takes a receipt directly before the response heading",
-    () => {
-      const g = gate(planCliContext(), {
-        thread: ({ S, R }) => [
-          "### Plan review round 1\n\nPlan-review: repair\n\n- [medium] Step 2 names no file.",
-          [
-            "### Plan review round 2",
-            "",
-            "Plan-review: pass",
-            "",
-            "None.",
-            "",
-            `Reviewed export: plan-review round 2 blob ${S}`,
-            "#### Manager response to round 1",
-            "",
-            "Step 2 names its file.",
-          ].join("\n"),
-          planResponse(2),
-          planPassLine(2),
-          codeReview(R),
-          codeResponse(R),
-          codeRecord(R, S),
-        ],
-      });
-      listed(list(g));
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "takes a Plan pass line directly after the response heading",
-    () => {
-      const g = gate(planCliContext(), {
-        thread: replaced(PLAN_RESPONSE, `#### Manager response to round 1\n${planPassLine()}`),
-      });
-      listed(list(g));
-      // A decision line directly after an ATX heading with a tab after its marks counts too.
-      const tab = gate(planCliContext(), {
-        thread: replaced(
-          PLAN_RESPONSE,
-          `#### Manager response to round 1\n\n####\tResult\n${planPassLine()}`,
-        ),
-      });
-      listed(list(tab));
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -2959,38 +2698,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
   const dashPrintFile = (g: Gate): void =>
     writeFileSync(join(g.context.scratch, "--print"), `${codeRecord(g.R, g.S)}\n`);
 
-  it.each([
-    { args: [...CODE_ROUND, "--print", "--file"], reason: "--file has no value" },
-    { args: [...CODE_ROUND, "--file", "--print"], reason: "--file has no value" },
-    {
-      args: [...CODE_ROUND, "--file", "--print"],
-      reason: "--file has no value",
-      dashFile: true,
-    },
-    {
-      args: ["--phase", "code", "--file", "--round", "1", "--print"],
-      reason: "--file has no value",
-    },
-    { args: [...CODE_ROUND, "--print", "--file="], reason: "invalid option: --file=" },
-    { args: [...CODE_ROUND, "--print", "--file", ""], reason: "--file has no value" },
-    {
-      args: [...CODE_ROUND, "--print", "--file", "a", "--file", "b"],
-      reason: "invalid option: --file",
-    },
-    { args: [...CODE_ROUND, "--print", "--print"], reason: "invalid option: --print" },
-    { args: ["--phase", "code", "--round", "--print", "1"], reason: "--round has no value" },
-    { args: ["--phase", "", "--round", "1", "--print"], reason: "--phase has no value" },
-  ])(
-    "refuses $args (a file named --print: $dashFile) with no GitHub call: $reason",
-    ({ args, reason, dashFile }) => {
+  it(
+    "refuses --file --print with a file named --print on disk and no GitHub call",
+    () => {
       const g = stored({ thread: unrecorded });
-      if (dashFile) dashPrintFile(g);
+      dashPrintFile(g);
       g.context.updateState((state) => {
         state.calls = [];
       });
-      const result = record(g, args);
+      const result = record(g, [...CODE_ROUND, "--file", "--print"]);
       expect(result.status).toBe(1);
-      expect(result.stderr).toBe(`${RECORD_REFUSED}${reason}\n`);
+      expect(result.stderr).toBe(`${RECORD_REFUSED}--file has no value\n`);
       expect(g.context.loadState().calls).toStrictEqual([]);
     },
     SPAWN_TIMEOUT_MS,
@@ -3185,33 +2903,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
     {
       label: "Git older than 2.45",
       thread: unrecorded,
-      env: (g) => {
-        const bin = join(g.context.scratch, ".git", "old-git");
-        mkdirSync(bin);
-        writeFileSync(join(bin, "git"), "#!/bin/sh\necho 'git version 2.44.0'\n", { mode: 0o755 });
-        return {
-          PATH: `${bin}${PATH_DELIMITER}${GH_STUB_DIR}${PATH_DELIMITER}${process.env["PATH"] ?? ""}`,
-        };
-      },
-      reason: () => "record needs Git 2.45 or later, and git reports git version 2.44.0",
-    },
-    {
-      label: "an unknown --phase",
-      thread: unrecorded,
-      args: () => ["--phase", "both", "--round", "1"],
-      reason: () => "invalid --phase: both (use plan or code)",
-    },
-    {
-      label: "a --round with a leading zero",
-      thread: unrecorded,
-      args: () => ["--phase", "code", "--round", "01"],
-      reason: () => "invalid --round: 01",
-    },
-    {
-      label: "a body without a contract marker",
-      thread: unrecorded,
-      live: (text) => text.replace("<!-- plan-contract: v5 -->\n", ""),
-      reason: (g) => `unreadable plan contract: #${g.number}`,
+      env: (g) => olderGit(join(g.context.scratch, ".git", "old-git")),
+      reason: () => "record needs Git 2.45 or later, and git reports git version 2.30.0",
     },
     {
       label: "a plan with another owner",
@@ -3244,75 +2937,18 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
         `the export of plan-review round 1, blob ${g.S}, is not in the object store; store it with git hash-object -w`,
     },
     {
-      label: "a code review that does not pass",
-      thread: (values) => [
-        ...passedThread(values).slice(0, 3),
-        codeReview(values.R, 1, LOW_FINDING, "fixes-required"),
-      ],
-      reason: () => "code review reads fixes-required, not pass",
-    },
-    {
-      label: "another round than the latest",
-      thread: unrecorded,
-      args: () => ["--phase", "code", "--round", "2"],
-      reason: () => "the latest code review is round 1, not 2",
-    },
-    {
-      label: "a review after the deciding review",
-      thread: (values) => [
-        ...unrecorded(values),
-        `${planReview(values.S, 2)}\n\n#### Manager response to round 1\n\nNo finding to answer.`,
-      ],
-      reason: () => "a later review follows code review round 1",
-    },
-    {
-      label: "two record candidates",
-      thread: (values) => [
-        ...unrecorded(values),
-        codeRecord(values.R, values.S),
-        codeRecord(values.R, values.S),
-      ],
-      reason: () => "code review round 1 has two record candidates",
-    },
-    {
-      label: "a round without one pass response",
-      thread: (values) => passedThread(values).slice(0, 4),
-      reason: () => "code review round 1 has no single completion response",
-    },
-    {
-      label: "a response with two pass lines",
-      thread: (values) => [
-        ...passedThread(values).slice(0, 4),
-        `${codeResponse(values.R)}\n\n${landingLine(values.R)}`,
-      ],
-      reason: () => "the pass response to code round 1 holds 2 pass lines",
-    },
-    {
-      label: "a filing without a receipt",
-      thread: (values) => [
-        ...passedThread(values).slice(0, 3),
-        codeReview(values.R, 1, LOW_FINDING),
-        `#### Manager response to round 1\n\n${landingLine(values.R, 4)}\n\nFollow-up issue: pending\n\nThe open finding stays LOW.`,
-      ],
-      reason: () =>
-        "the pass response to code round 1 files a follow-up issue, and no receipt names its URL",
-    },
-    {
       label: "a record file with an extra line",
       thread: unrecorded,
       args: (g) => recordFile(g, `${codeRecord(g.R, g.S)}\nReopened: none (#41-9)\n`),
       reason: () => "the record file differs at line 5, where the record ends",
     },
     {
-      // A no-break space is text to the gate, which drops only lines of spaces and tabs.
       label: "a record file with a no-break space",
       thread: unrecorded,
       args: (g) => recordFile(g, `${codeRecord(g.R, g.S)}\n\u00a0\n`),
       reason: () => "the record file differs at line 5, where the record ends",
     },
     {
-      // A publication window shorter than the 2 s uptime allowance is closed before the first check, so the post never
-      // starts.
       label: "a post after its publication window",
       thread: unrecorded,
       env: () => ({ PLAN_CLI_ROUND_WINDOW_MS: "1" }),
@@ -3398,34 +3034,503 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
   );
 });
 
-// Git older than 2.45 cannot turn off lazy fetches. This case runs on any Git: its fake git reports 2.44.0, and the
+// Git older than 2.45 cannot turn off lazy fetches. This case runs on any Git: its fake git reports 2.30.0, and the
 // gate refuses before any other git call.
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions on an older Git", () => {
   it(
     "refuses Git older than 2.45 before any other git call",
     () => {
       const g = gate(planCliContext());
-      const bin = join(g.context.scratch, ".git", "old-git");
-      mkdirSync(bin);
-      const calls = join(bin, "calls.log");
-      writeFileSync(
-        join(bin, "git"),
-        `#!/bin/sh\necho "$@" >> "$DISPOSITIONS_GIT_LOG"\necho 'git version 2.44.0'\n`,
-        { mode: 0o755 },
-      );
+      g.context.updateState((state) => {
+        state.calls = [];
+      });
       refused(
-        list(g, {
-          env: {
-            PATH: `${bin}${PATH_DELIMITER}${GH_STUB_DIR}${PATH_DELIMITER}${process.env["PATH"] ?? ""}`,
-            DISPOSITIONS_GIT_LOG: calls,
-          },
-        }),
-        "the disposition gate needs Git 2.45 or later, and git reports git version 2.44.0",
+        list(g, { env: olderGit(join(g.context.scratch, ".git", "old-git")) }),
+        "the disposition gate needs Git 2.45 or later, and git reports git version 2.30.0",
       );
-      expect(readFileSync(calls, "utf8")).toBe(
-        "-c core.fsmonitor=false -c core.hooksPath=/dev/null --version\n",
-      );
+      expect(g.context.loadState().calls).toStrictEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );
+});
+
+describe("plan dispositions pure checks", () => {
+  const RECORD_CODE_ARGS: ReadonlyArray<string> = [
+    "--repo",
+    REVIEW_TARGET,
+    "--phase",
+    "code",
+    "--round",
+    "1",
+  ];
+
+  it.each([
+    {
+      args: [...RECORD_CODE_ARGS, "--print", "--file"],
+      problem: { kind: "no value", flag: "--file" },
+      reason: "--file has no value",
+    },
+    {
+      args: [...RECORD_CODE_ARGS, "--file", "--print"],
+      problem: { kind: "no value", flag: "--file" },
+      reason: "--file has no value",
+    },
+    {
+      args: ["--repo", REVIEW_TARGET, "--phase", "code", "--file", "--round", "1", "--print"],
+      problem: { kind: "no value", flag: "--file" },
+      reason: "--file has no value",
+    },
+    {
+      args: [...RECORD_CODE_ARGS, "--print", "--file="],
+      problem: { kind: "unknown", flag: "--file=" },
+      reason: "invalid option: --file=",
+    },
+    {
+      args: [...RECORD_CODE_ARGS, "--print", "--file", ""],
+      problem: { kind: "no value", flag: "--file" },
+      reason: "--file has no value",
+    },
+    {
+      args: [...RECORD_CODE_ARGS, "--print", "--file", "a", "--file", "b"],
+      problem: { kind: "twice", flag: "--file" },
+      reason: "invalid option: --file",
+    },
+    {
+      args: [...RECORD_CODE_ARGS, "--print", "--print"],
+      problem: { kind: "twice", flag: "--print" },
+      reason: "invalid option: --print",
+    },
+    {
+      args: ["--repo", REVIEW_TARGET, "--phase", "code", "--round", "--print", "1"],
+      problem: { kind: "no value", flag: "--round" },
+      reason: "--round has no value",
+    },
+    {
+      args: ["--repo", REVIEW_TARGET, "--phase", "", "--round", "1", "--print"],
+      problem: { kind: "no value", flag: "--phase" },
+      reason: "--phase has no value",
+    },
+    {
+      args: ["--repo", "--print", "--phase", "code", "--round", "1"],
+      problem: { kind: "no value", flag: "--repo" },
+      reason: "--repo has no value",
+    },
+  ] as const)("rejects malformed record flags $args: $reason", ({ args, problem, reason }) => {
+    expect(readFlags(args, RECORD_FLAGS)).toStrictEqual(problem);
+    expectOptionRefused(() => parseOptions(args, RECORD_FLAGS), reason);
+  });
+
+  it("rejects non-canonical round numbers", () => {
+    expect(ROUND_NUMBER.test("01")).toBe(false);
+    expect(ROUND_NUMBER.test("0")).toBe(false);
+    expect(ROUND_NUMBER.test("1")).toBe(true);
+    expect(ROUND_NUMBER.test("3")).toBe(true);
+  });
+
+  it.each(planTextFixtures)("checks plan text directly with $name", ({ text, reason }) => {
+    const body = text(1);
+    const check = (): void => {
+      const exported = pureExport(body);
+      passRecord(buildThread(passedThread(PURE_VALUES)).source, PURE_OWNER, "code", 1, exported);
+    };
+    if (reason === null) expect(check).not.toThrow();
+    else expectRefused(check, reason);
+  });
+
+  it.each(RECORD_REFUSALS.map((row) => [row.label, row] as const))(
+    "refuses a record without its pass response: %s",
+    (_label, { phase, round, entries, reason }) => {
+      const built = buildThread(entries);
+      expectRefused(
+        () => passRecord(built.source, PURE_OWNER, phase, round, DEFAULT_PURE_EXPORT),
+        reason(built),
+      );
+    },
+  );
+
+  it.each([
+    ["refuses a Landing line of item 5", 5],
+    ["refuses a Landing line of item 6", 6],
+  ] as const)("%s", (_title, item) => {
+    const built = buildThread(
+      codePass(({ S, R }) => [codeResponse(R, item), codeRecord(R, S, REOPENED, item)])(
+        PURE_VALUES,
+      ),
+    );
+    expectRefused(
+      () => passRecord(built.source, PURE_OWNER, "code", 1, DEFAULT_PURE_EXPORT),
+      `the Landing line reads item ${item}, which does not land`,
+    );
+  });
+
+  it.each(["3", "03"])("refuses a Plan pass item %s record of round 1", (item) => {
+    expect(completesPlanPass(item, 1)).toBe(false);
+    expect(completesPlanPass(item, 2)).toBe(false);
+    expect(completesPlanPass(item, 3)).toBe(true);
+    expect(completesPlanPass("1", 1)).toBe(true);
+    const built = buildThread([
+      planReview(PURE_BLOB),
+      `#### Manager response to round 1\n\nPlan pass: item ${item}, round 1\n\n${FOLLOW_UP}`,
+      `Plan pass: item ${item}, round 1\n${FOLLOW_UP}`,
+    ]);
+    expectRefused(
+      () => passRecord(built.source, PURE_OWNER, "plan", 1, DEFAULT_PURE_EXPORT),
+      "Plan pass item 3 counts only from round 3, not round 1",
+    );
+  });
+
+  it.each([1, 3])("takes a Code pass item 4 record of round %s", (round) => {
+    const built = buildThread(responseTail(FOLLOW_UP, round)(PURE_VALUES));
+    const result = passRecord(built.source, PURE_OWNER, "code", round, DEFAULT_PURE_EXPORT);
+    expect(result.posted?.fullDatabaseId).toBe(built.posted.at(-1));
+    expect(result.lines).toStrictEqual([
+      landingLine(PURE_HEAD, 4),
+      `Reviewed plan: blob ${PURE_BLOB}`,
+      ...REOPENED,
+      FOLLOW_UP,
+    ]);
+  });
+
+  it("refuses passRecord when review verdict, round, or window fails", () => {
+    const failedReview = buildThread([
+      ...passedThread(PURE_VALUES).slice(0, 3),
+      codeReview(PURE_HEAD, 1, LOW_FINDING, "fixes-required"),
+    ]);
+    expectRefused(
+      () => passRecord(failedReview.source, PURE_OWNER, "code", 1, DEFAULT_PURE_EXPORT),
+      "code review reads fixes-required, not pass",
+    );
+
+    const wrongRound = buildThread(passedThread(PURE_VALUES).slice(0, 5));
+    expectRefused(
+      () => passRecord(wrongRound.source, PURE_OWNER, "code", 2, DEFAULT_PURE_EXPORT),
+      "the latest code review is round 1, not 2",
+    );
+
+    const laterReview = buildThread([
+      ...passedThread(PURE_VALUES).slice(0, 5),
+      `${planReview(PURE_BLOB, 2)}\n\n#### Manager response to round 1\n\nNo finding to answer.`,
+    ]);
+    expectRefused(
+      () => passRecord(laterReview.source, PURE_OWNER, "code", 1, DEFAULT_PURE_EXPORT),
+      "a later review follows code review round 1",
+    );
+  });
+
+  it("counts no Reopened line outside the record comment", () => {
+    const built = buildThread(
+      codePass(({ S, R }) => [
+        `${codeResponse(R)}\n\n${REOPENED[1]}`,
+        codeRecord(R, S, [REOPENED[0]]),
+      ])(PURE_VALUES),
+    );
+    expectRefused(
+      () => passRecord(built.source, PURE_OWNER, "code", 1, DEFAULT_PURE_EXPORT),
+      `comment ${built.posted[5]} differs from the record at line 4, where the record reads ${REOPENED[1]}`,
+    );
+  });
+
+  it("refuses two record comments for one round", () => {
+    const built = buildThread([...passedThread(PURE_VALUES), codeRecord(PURE_HEAD, PURE_BLOB)]);
+    expectRefused(
+      () => passRecord(built.source, PURE_OWNER, "code", 1, DEFAULT_PURE_EXPORT),
+      "code review round 1 has two record candidates",
+    );
+  });
+
+  it("refuses a round comment with two Reviewed export lines", () => {
+    expectRefused(
+      () =>
+        planRoundReceipt(
+          `${planReview(PURE_BLOB)}\n\nReviewed export: plan-review round 1 blob ${PURE_BLOB}`,
+          1,
+          PURE_BLOB,
+        ),
+      "plan review round 1 holds 2 Reviewed export lines",
+    );
+    expectRefused(
+      () =>
+        planRoundReceipt(
+          [
+            "### Plan review round 1",
+            "",
+            "Plan-review: pass",
+            "",
+            "Reviewed export: plan-review round 1 blob abc",
+            "",
+            `Reviewed export: plan-review round 1 blob ${PURE_BLOB}`,
+          ].join("\n"),
+          1,
+          PURE_BLOB,
+        ),
+      "plan review round 1 holds 2 Reviewed export lines",
+    );
+  });
+
+  it("refuses a receipt at another position", () => {
+    expectRefused(
+      () =>
+        planRoundReceipt(
+          [
+            "### Plan review round 1",
+            "",
+            "Plan-review: pass",
+            "",
+            `Reviewed export: plan-review round 1 blob ${PURE_BLOB}`,
+            "",
+            "None.",
+          ].join("\n"),
+          1,
+          PURE_BLOB,
+        ),
+      "plan review round 1 holds its Reviewed export line at another position",
+    );
+  });
+
+  it("refuses disagreeing or multi-decision pass responses", () => {
+    const plan = buildThread([
+      planReview(PURE_BLOB),
+      "#### Manager response to round 1\n\nPlan pass: item 3, round 1",
+      planPassLine(),
+    ]);
+    expectRefused(
+      () => passRecord(plan.source, PURE_OWNER, "plan", 1, DEFAULT_PURE_EXPORT),
+      "the pass response to plan round 1 files a follow-up issue, and no receipt names its URL",
+    );
+
+    const both = buildThread(
+      codePass(({ S, R }) => [`${codeResponse(R)}\n\n${planPassLine()}`, codeRecord(R, S)])(
+        PURE_VALUES,
+      ),
+    );
+    expectRefused(
+      () => passRecord(both.source, PURE_OWNER, "code", 1, DEFAULT_PURE_EXPORT),
+      "the pass response to code round 1 holds 2 pass lines",
+    );
+  });
+
+  it("refuses a round 1 receipt that ends an unclosed fence", () => {
+    expectRefused(
+      () =>
+        planRoundReceipt(
+          [
+            "### Plan review round 1",
+            "",
+            "Plan-review: pass",
+            "",
+            "```text",
+            `Reviewed export: plan-review round 1 blob ${PURE_BLOB}`,
+          ].join("\n"),
+          1,
+          PURE_BLOB,
+        ),
+      "plan review round 1 holds 0 Reviewed export lines",
+    );
+  });
+
+  it("ignores a closed example with a receipt and a response heading above the real ones", () => {
+    const reviewBody = [
+      "### Plan review round 2",
+      "",
+      "Plan-review: pass",
+      "",
+      "An example of the layout:",
+      "",
+      "```text",
+      `Reviewed export: plan-review round 2 blob ${OTHER_DIGEST}`,
+      "#### Manager response to round 1",
+      "```",
+      "",
+      `Reviewed export: plan-review round 2 blob ${PURE_BLOB}`,
+      "",
+      "#### Manager response to round 1",
+      "",
+      "Fixed the findings of round 1.",
+    ].join("\n");
+    expect(planRoundReceipt(reviewBody, 2, PURE_BLOB)).toBe(PURE_BLOB);
+    const built = buildThread([reviewBody, planResponse(2), planPassLine(2)]);
+    expect(checkPlanReceipt(built.source, PURE_BLOB).round).toBe(2);
+    expect(
+      passRecord(built.source, PURE_OWNER, "plan", 2, DEFAULT_PURE_EXPORT).posted?.fullDatabaseId,
+    ).toBe(built.posted[2]);
+  });
+
+  it("checks HTML pre lines, inline triple backticks, and non-LF line breaks in round comments and records", () => {
+    expectRefused(
+      () =>
+        planRoundReceipt(
+          [
+            "### Plan review round 1",
+            "",
+            "Plan-review: pass",
+            "",
+            "<pre>",
+            "None.",
+            "</pre>",
+            "",
+            `Reviewed export: plan-review round 1 blob ${PURE_BLOB}`,
+          ].join("\n"),
+          1,
+          PURE_BLOB,
+        ),
+      "plan review round 1 holds markup that can hide an example: line 5",
+    );
+
+    expectRefused(
+      () =>
+        checkCodeRoundComment(
+          "### Code review round 1\n\nCode-review: pass\n\n<pre>\nNone.\n</pre>",
+          1,
+          PURE_HEAD,
+        ),
+      "code review round 1 holds markup that can hide an example: line 5",
+    );
+
+    expect(
+      checkCodeRoundComment(
+        `### Code review round 1\n\nCode-review: pass\n\n  \`\`\`a\`\`\` is inline.\n\nReviewed head: ${PURE_HEAD} base tip ${PURE_HEAD}`,
+        1,
+        PURE_HEAD,
+      ).head,
+    ).toBe(PURE_HEAD);
+
+    expectRefused(
+      () => planRoundReceipt(planReview(PURE_BLOB).replace("None.", "None.\u2029"), 1, PURE_BLOB),
+      "plan review round 1 holds a line break other than LF or CRLF: line 5",
+    );
+
+    const responseBreak = buildThread([
+      planReview(PURE_BLOB),
+      `${planResponse()}\rDone.`,
+      planPassLine(),
+    ]);
+    expectRefused(
+      () => passRecord(responseBreak.source, PURE_OWNER, "plan", 1, DEFAULT_PURE_EXPORT),
+      "the pass response to plan round 1 holds a line break other than LF or CRLF: line 3",
+    );
+
+    const recordBreak = buildThread([planReview(PURE_BLOB), planResponse(), `${planPassLine()}\r`]);
+    expectRefused(
+      () => passRecord(recordBreak.source, PURE_OWNER, "plan", 1, DEFAULT_PURE_EXPORT),
+      "the record of plan round 1 holds a line break other than LF or CRLF: line 1",
+    );
+  });
+
+  it("takes no fenced or list-nested Landing line as corroboration", () => {
+    for (const response of [
+      `#### Manager response to round 1\n\n\`\`\`text\n${landingLine(PURE_HEAD)}\n\`\`\``,
+      `#### Manager response to round 1\n\n- Example:\n${landingLine(PURE_HEAD)}`,
+      `#### Manager response to round 1\n\n- Example:\n\u00a0\n${landingLine(PURE_HEAD)}`,
+    ]) {
+      const built = buildThread(codePass(({ S, R }) => [response, codeRecord(R, S)])(PURE_VALUES));
+      expectRefused(
+        () => passRecord(built.source, PURE_OWNER, "code", 1, DEFAULT_PURE_EXPORT),
+        "code review round 1 has no single completion response",
+      );
+    }
+  });
+
+  it("ignores a receipt line under a quoted example", () => {
+    const body = [
+      "### Plan review round 1",
+      "",
+      "Plan-review: pass",
+      "",
+      "> Example:",
+      `Reviewed export: plan-review round 1 blob ${OTHER_DIGEST}`,
+      "",
+      `Reviewed export: plan-review round 1 blob ${PURE_BLOB}`,
+    ].join("\n");
+    expect(planRoundReceipt(body, 1, PURE_BLOB)).toBe(PURE_BLOB);
+  });
+
+  it("takes a receipt directly before the response heading", () => {
+    const built = buildThread([
+      "### Plan review round 1\n\nPlan-review: repair\n\n- [medium] Step 2 names no file.",
+      [
+        "### Plan review round 2",
+        "",
+        "Plan-review: pass",
+        "",
+        "None.",
+        "",
+        `Reviewed export: plan-review round 2 blob ${PURE_BLOB}`,
+        "#### Manager response to round 1",
+        "",
+        "Step 2 names its file.",
+      ].join("\n"),
+      planResponse(2),
+      planPassLine(2),
+    ]);
+    expect(checkPlanReceipt(built.source, PURE_BLOB).round).toBe(2);
+    expect(
+      passRecord(built.source, PURE_OWNER, "plan", 2, DEFAULT_PURE_EXPORT).posted?.fullDatabaseId,
+    ).toBe(built.posted[3]);
+  });
+
+  it("takes a Plan pass line directly after the response heading", () => {
+    for (const response of [
+      `#### Manager response to round 1\n${planPassLine()}`,
+      `#### Manager response to round 1\n\n####\tResult\n${planPassLine()}`,
+    ]) {
+      const built = buildThread([planReview(PURE_BLOB), response, planPassLine()]);
+      expect(
+        passRecord(built.source, PURE_OWNER, "plan", 1, DEFAULT_PURE_EXPORT).posted?.fullDatabaseId,
+      ).toBe(built.posted[2]);
+    }
+  });
+
+  it("verifies receipt candidates directly", () => {
+    const candidate = (id: string, body: string): ReceiptCandidate => {
+      const comment: IssueComment = {
+        fullDatabaseId: id,
+        body,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        author: { login: PURE_OWNER },
+      };
+      const found = receiptCandidate(comment);
+      if (found === undefined) throw new Error(`expected receipt candidate for ${id}`);
+      return found;
+    };
+    const whereOf = (receipt: ReceiptCandidate): string =>
+      `the receipt ${receipt.comment.fullDatabaseId}`;
+    const multiple = (count: number): string => `receipts for ${count} follow-up issues`;
+
+    const valid = verifiedReceipts(
+      [candidate("201", `${FOLLOW_UP}\nFor: 101`)],
+      "101",
+      whereOf,
+      multiple,
+    );
+    expect(valid.first?.comment.fullDatabaseId).toBe("201");
+    expect([...valid.lines]).toStrictEqual([FOLLOW_UP]);
+
+    expectRefused(
+      () =>
+        verifiedReceipts(
+          [candidate("201", `${FOLLOW_UP}\nFor: 101`), candidate("202", `${OTHER_URL}\nFor: 101`)],
+          "101",
+          whereOf,
+          multiple,
+        ),
+      "receipts for 2 follow-up issues",
+    );
+
+    expectRefused(
+      () =>
+        verifiedReceipts([candidate("203", `${FOLLOW_UP}\nFor: 101\r`)], "101", whereOf, multiple),
+      "the receipt 203 holds a line break other than LF or CRLF: line 2",
+    );
+
+    expectRefused(
+      () => verifiedReceipts([candidate("204", `${PAGE}\nFor: 101`)], "101", whereOf, multiple),
+      `the receipt 204 holds ${PAGE}, which names no issue URL`,
+    );
+
+    expectRefused(
+      () =>
+        verifiedReceipts([candidate("205", `${FOLLOW_UP}\nFor: 999`)], "101", whereOf, multiple),
+      "the receipt 205 is not exactly its Follow-up issue line and the line For: 101",
+    );
+  });
 });
