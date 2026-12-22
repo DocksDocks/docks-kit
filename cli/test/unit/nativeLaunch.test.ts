@@ -133,7 +133,7 @@ describe("native launch", () => {
   it.concurrent(
     "falls back to JavaScript from a warm cache for update, opt-out, runtime options, wizard, and preload",
     async (context) => {
-      const { root, programs, launch } = createLaunchFixture(context);
+      const { root, kit, programs, launch } = createLaunchFixture(context);
       context.expect((await launch(["warm"])).stdout).toBe(output("one", true, "warm"));
       const first = programs();
       context.expect(first).toHaveLength(1);
@@ -174,6 +174,8 @@ describe("native launch", () => {
           stderr: "",
         },
       ]);
+      context.expect(programs()).toEqual(first);
+      context.expect(existsSync(join(kit, first[0]))).toBe(true);
     },
     SPAWN_TIMEOUT_MS,
   );

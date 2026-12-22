@@ -30,7 +30,11 @@ import { AgentDocsServicesLive } from "../../../src/agentDocs/services";
 import { BUN_RUNTIME, type CliResult, runCli } from "../cliEntry";
 import { gitEnv } from "../gitFixture";
 import { copyEmptyGitRepo } from "../gitSandbox";
+import { TEST_TIMEOUT_MS } from "../spawnTimeout";
 import { type Helper, usageLine } from "./entry";
+
+const MARKDOWN_BRIDGE_TIMEOUT_MS = TEST_TIMEOUT_MS;
+const MARKDOWN_BRIDGE_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 
 const MARKDOWN_AST_SCRIPT = `
 const tags = [
@@ -88,10 +92,14 @@ function parseMarkdownAst(text: string, options?: Record<string, unknown>): Mark
   const result = spawnSync(BUN_RUNTIME, args, {
     input: text,
     encoding: "utf8",
+    timeout: MARKDOWN_BRIDGE_TIMEOUT_MS,
+    maxBuffer: MARKDOWN_BRIDGE_MAX_BUFFER_BYTES,
   });
   if (result.error !== undefined) throw result.error;
   if (result.status !== 0) {
-    throw new Error(`markdownAst bridge failed (exit ${String(result.status)}): ${result.stderr}`);
+    const termination =
+      result.status === null ? `signal ${String(result.signal)}` : `exit ${String(result.status)}`;
+    throw new Error(`markdownAst bridge failed (${termination}): ${result.stderr}`);
   }
   const ast: MarkdownAst = JSON.parse(result.stdout);
   markdownAstCache.set(key, ast);

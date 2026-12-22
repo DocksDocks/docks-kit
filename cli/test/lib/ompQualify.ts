@@ -4,9 +4,11 @@ import {
   constants,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -29,19 +31,6 @@ export const WINDOWS = process.platform === "win32";
 export const SCRIPT = join(REPO_DIR, "cli", "scripts", "omp-qualify.ts");
 export const PLATFORM_LINE = "omp-qualify.ts runs on Linux and macOS only";
 
-interface RepoFileEntry {
-  readonly rel: string;
-  readonly source: string;
-  readonly mode: number;
-}
-
-interface RepoSnapshot {
-  readonly dirs: ReadonlyArray<string>;
-  readonly files: ReadonlyArray<RepoFileEntry>;
-}
-
-let cachedRepoSnapshot: RepoSnapshot | undefined;
-
 function normalizeReplacementKey(rawKey: string): string {
   if (rawKey === "" || rawKey.includes("\0")) {
     throw new Error(`checkoutCopy replacement path is invalid: ${JSON.stringify(rawKey)}`);
@@ -49,18 +38,16 @@ function normalizeReplacementKey(rawKey: string): string {
   if (
     isAbsolute(rawKey) ||
     posix.isAbsolute(rawKey) ||
-    win32.isAbsolute(rawKey) ||
     rawKey.startsWith("/") ||
-    rawKey.startsWith("\\") ||
-    /^[A-Za-z]:/.test(rawKey)
+    (WINDOWS && (win32.isAbsolute(rawKey) || rawKey.startsWith("\\") || /^[A-Za-z]:/.test(rawKey)))
   ) {
     throw new Error(`checkoutCopy replacement path must be relative: ${rawKey}`);
   }
-  const slashed = rawKey.replaceAll("\\", "/");
-  if (slashed.split("/").includes("..")) {
+  const candidate = WINDOWS ? rawKey.replaceAll("\\", "/") : rawKey;
+  if (candidate.split("/").includes("..")) {
     throw new Error(`checkoutCopy replacement path must not contain "..": ${rawKey}`);
   }
-  const normalized = posix.normalize(slashed);
+  const normalized = posix.normalize(candidate);
   if (
     normalized === "" ||
     normalized === "." ||
@@ -91,29 +78,71 @@ function normalizeReplacements(
   return normalized;
 }
 
-function repoSnapshot(): RepoSnapshot {
-  if (cachedRepoSnapshot !== undefined) return cachedRepoSnapshot;
+export function copyCheckoutTree(
+  sourceRoot: string,
+  destinationRoot: string,
+  replace: Readonly<Record<string, string | null>> = {},
+): string {
+  const normalized = normalizeReplacements(replace);
+  mkdirSync(destinationRoot, { recursive: true });
   const listed = spawnSync(
     "git",
     ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-    { cwd: REPO_DIR, encoding: "utf8" },
+    { cwd: sourceRoot, encoding: "utf8" },
   );
   if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
-  const dirs = new Set<string>();
-  const files: Array<RepoFileEntry> = [];
+  const written = new Set<string>();
   for (const rawFile of new Set(listed.stdout.split("\0").filter(Boolean))) {
-    const rel = rawFile.replaceAll("\\", "/");
+    const rel = WINDOWS ? rawFile.replaceAll("\\", "/") : rawFile;
     if (rel === "node_modules" || rel.startsWith("node_modules/")) continue;
-    const source = join(REPO_DIR, rel);
-    if (!existsSync(source)) continue;
-    const stat = statSync(source);
+    const source = join(sourceRoot, rel);
+    const target = join(destinationRoot, rel);
+    const replacement = normalized.get(rel);
+    if (replacement === null) {
+      written.add(rel);
+      continue;
+    }
+    const stat = lstatSync(source, { throwIfNoEntry: false });
+    if (replacement !== undefined) {
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, replacement);
+      if (!WINDOWS && stat !== undefined && stat.isFile()) {
+        chmodSync(target, stat.mode & 0o777);
+      }
+      written.add(rel);
+      continue;
+    }
+    if (stat === undefined) continue;
+    if (stat.isSymbolicLink()) {
+      mkdirSync(dirname(target), { recursive: true });
+      symlinkSync(readlinkSync(source), target);
+      continue;
+    }
     if (!stat.isFile()) continue;
-    const dir = posix.dirname(rel);
-    if (dir !== ".") dirs.add(dir);
-    files.push({ rel, source, mode: stat.mode & 0o777 });
+    mkdirSync(dirname(target), { recursive: true });
+    try {
+      copyFileSync(source, target, constants.COPYFILE_FICLONE);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
+      throw error;
+    }
+    if (!WINDOWS) chmodSync(target, stat.mode & 0o777);
   }
-  cachedRepoSnapshot = { dirs: [...dirs], files };
-  return cachedRepoSnapshot;
+  for (const [rel, text] of normalized) {
+    if (text === null || written.has(rel)) continue;
+    const target = join(destinationRoot, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, text);
+  }
+  const sourceModules = join(sourceRoot, "node_modules");
+  if (existsSync(sourceModules)) {
+    symlinkSync(
+      sourceModules,
+      join(destinationRoot, "node_modules"),
+      WINDOWS ? "junction" : undefined,
+    );
+  }
+  return destinationRoot;
 }
 
 export const CASE_TIMEOUT_MS = 120_000;
@@ -454,42 +483,8 @@ export function createQualifyFixture() {
   }
 
   function checkoutCopy(replace: Readonly<Record<string, string | null>>): string {
-    const normalized = normalizeReplacements(replace);
     stubCount += 1;
-    const copy = join(root, `${String(stubCount)}-checkout`);
-    mkdirSync(copy, { recursive: true });
-    const snapshot = repoSnapshot();
-    for (const dir of snapshot.dirs) {
-      mkdirSync(join(copy, dir), { recursive: true });
-    }
-    const written = new Set<string>();
-    for (const { rel, source, mode } of snapshot.files) {
-      const replacement = normalized.get(rel);
-      if (replacement === null) {
-        written.add(rel);
-        continue;
-      }
-      const target = join(copy, rel);
-      if (replacement !== undefined) {
-        writeFileSync(target, replacement);
-        written.add(rel);
-      } else {
-        copyFileSync(source, target, constants.COPYFILE_FICLONE);
-      }
-      chmodSync(target, mode);
-    }
-    for (const [rel, text] of normalized) {
-      if (text === null || written.has(rel)) continue;
-      const target = join(copy, rel);
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, text);
-    }
-    symlinkSync(
-      join(REPO_DIR, "node_modules"),
-      join(copy, "node_modules"),
-      WINDOWS ? "junction" : undefined,
-    );
-    return copy;
+    return copyCheckoutTree(REPO_DIR, join(root, `${String(stubCount)}-checkout`), replace);
   }
 
   function removeAfterTest(paths: () => readonly string[]): void {

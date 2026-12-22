@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -31,8 +32,10 @@ import {
   makeStubDir,
   processIsAlive,
   readStubHost,
+  registerBeforeTemporaryDirRemoval,
   releaseRetainedTemporaryDir,
   removeTemporaryDirs,
+  runBeforeTemporaryDirRemoval,
   temporaryDir,
 } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
@@ -358,4 +361,248 @@ describe("async golden execution hardening", () => {
       }),
     ).rejects.toThrow("earlier-lane-failure");
   });
+
+  it.each([
+    ["merged", spawnAsyncMerged],
+    ["split", spawnAsyncSplit],
+  ] as const)(
+    "retains fixtures and preserves primary failure alongside unconfirmed teardown on %s timeout and overflow",
+    async (mode, runner) => {
+      const sleeperCode = [
+        'import { writeFileSync } from "node:fs";',
+        "writeFileSync(process.env.PID_FILE!, String(process.pid));",
+        "setInterval(() => {}, 10_000);",
+      ].join(" ");
+      const floodCode = [
+        'import { writeFileSync } from "node:fs";',
+        "writeFileSync(process.env.PID_FILE!, String(process.pid));",
+        'const block = "x".repeat(4096);',
+        "setInterval(() => { process.stdout.write(block); process.stderr.write(block); }, 5);",
+      ].join(" ");
+
+      const cases = [
+        {
+          kind: "timeout",
+          code: sleeperCode,
+          primaryRe: /timed out after 150ms/,
+          limits: { timeoutMs: 150, graceMs: 40, killConfirmMs: 60 },
+        },
+        {
+          kind: "overflow",
+          code: floodCode,
+          primaryRe: /exceeded maxBuffer/,
+          limits: { timeoutMs: 10_000, graceMs: 40, killConfirmMs: 60, maxBufferBytes: 8 * 1024 },
+        },
+      ] as const;
+
+      for (const entry of cases) {
+        const home = temporaryDir(`golden-home-${mode}-${entry.kind}-unconfirmed-`);
+        const sharedDir = temporaryDir(`golden-stubs-${mode}-${entry.kind}-unconfirmed-`);
+        const pidFile = join(home, "worker.pid");
+        try {
+          let caught: unknown;
+          try {
+            await runner(
+              ["-e", entry.code],
+              home,
+              { ...process.env, PID_FILE: pidFile },
+              `synthetic-${mode}-${entry.kind}`,
+              {
+                ...entry.limits,
+                home,
+                sharedDirs: [sharedDir],
+                probeGroupAlive: () => true,
+              },
+            );
+          } catch (error) {
+            caught = error;
+          }
+          expect(caught).toBeInstanceOf(Error);
+          if (!(caught instanceof Error)) throw new Error("expected Error");
+          expect(caught.message).toMatch(entry.primaryRe);
+          expect(caught.message).toMatch(/cleanup unconfirmed:/);
+          expect(caught.cause).toBeInstanceOf(Error);
+          if (!(caught.cause instanceof Error)) throw new Error("expected Error cause");
+          expect(caught.cause.message).toMatch(entry.primaryRe);
+          expect(isTemporaryDirRetained(home)).toBe(true);
+          expect(isTemporaryDirRetained(sharedDir)).toBe(true);
+          expect(cleanupProblems([{ home }])).toEqual([
+            expect.stringMatching(/was retained: .*shutdown unconfirmed/),
+          ]);
+          expect(existsSync(home)).toBe(true);
+          const sweep = removeTemporaryDirs();
+          expect(sweep).toContainEqual(
+            expect.stringMatching(
+              new RegExp(`retained temporary folder .*${entry.kind}-unconfirmed`),
+            ),
+          );
+          expect(existsSync(home)).toBe(true);
+          expect(existsSync(sharedDir)).toBe(true);
+        } finally {
+          releaseRetainedTemporaryDir(home);
+          releaseRetainedTemporaryDir(sharedDir);
+          rmSync(home, { recursive: true, force: true });
+          rmSync(sharedDir, { recursive: true, force: true });
+          resetGoldenInterruption();
+        }
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    ["merged", spawnAsyncMerged],
+    ["split", spawnAsyncSplit],
+  ] as const)(
+    "distinguishes unsuccessful spawn from post-spawn child error on %s",
+    async (mode, runner) => {
+      const missingHome = temporaryDir(`golden-home-${mode}-spawn-fail-`);
+      try {
+        await expect(
+          runner(["-e", "0"], join(missingHome, "no-such-cwd"), process.env, `spawn-fail-${mode}`, {
+            timeoutMs: 5_000,
+            home: missingHome,
+          }),
+        ).rejects.toThrow(/failed to spawn:/);
+        expect(isTemporaryDirRetained(missingHome)).toBe(false);
+        expect(cleanupProblems([{ home: missingHome }])).toEqual([]);
+        expect(existsSync(missingHome)).toBe(false);
+      } finally {
+        releaseRetainedTemporaryDir(missingHome);
+        rmSync(missingHome, { recursive: true, force: true });
+      }
+
+      const sleeperCode = [
+        'import { writeFileSync } from "node:fs";',
+        "writeFileSync(process.env.PID_FILE!, String(process.pid));",
+        "setInterval(() => {}, 10_000);",
+      ].join(" ");
+
+      const confirmedHome = temporaryDir(`golden-home-${mode}-post-spawn-ok-`);
+      const confirmedPidFile = join(confirmedHome, "worker.pid");
+      try {
+        let caught: unknown;
+        let childRef: ChildProcess | undefined;
+        const pending = runner(
+          ["-e", sleeperCode],
+          confirmedHome,
+          { ...process.env, PID_FILE: confirmedPidFile },
+          `post-spawn-ok-${mode}`,
+          {
+            timeoutMs: 10_000,
+            graceMs: 100,
+            killConfirmMs: 1_000,
+            home: confirmedHome,
+            onChild: (child) => {
+              childRef = child;
+            },
+          },
+        );
+        const pid = Number(await waitForFile(confirmedPidFile));
+        expect(processIsAlive(pid)).toBe(true);
+        childRef?.emit("error", new Error("post-spawn transport broken"));
+        try {
+          await pending;
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        if (!(caught instanceof Error)) throw new Error("expected Error");
+        expect(caught.message).toMatch(/child process error: Error: post-spawn transport broken/);
+        expect(caught.message).not.toMatch(/failed to spawn/);
+        expect(processIsAlive(pid)).toBe(false);
+        expect(isTemporaryDirRetained(confirmedHome)).toBe(false);
+        expect(cleanupProblems([{ home: confirmedHome }])).toEqual([]);
+        expect(existsSync(confirmedHome)).toBe(false);
+      } finally {
+        releaseRetainedTemporaryDir(confirmedHome);
+        rmSync(confirmedHome, { recursive: true, force: true });
+      }
+
+      const unconfirmedHome = temporaryDir(`golden-home-${mode}-post-spawn-unconfirmed-`);
+      const unconfirmedPidFile = join(unconfirmedHome, "worker.pid");
+      try {
+        let caught: unknown;
+        let childRef: ChildProcess | undefined;
+        const pending = runner(
+          ["-e", sleeperCode],
+          unconfirmedHome,
+          { ...process.env, PID_FILE: unconfirmedPidFile },
+          `post-spawn-unconfirmed-${mode}`,
+          {
+            timeoutMs: 10_000,
+            graceMs: 40,
+            killConfirmMs: 60,
+            home: unconfirmedHome,
+            probeGroupAlive: () => true,
+            onChild: (child) => {
+              childRef = child;
+            },
+          },
+        );
+        await waitForFile(unconfirmedPidFile);
+        childRef?.emit("error", new Error("post-spawn stream reset"));
+        try {
+          await pending;
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        if (!(caught instanceof Error)) throw new Error("expected Error");
+        expect(caught.message).toMatch(/child process error: Error: post-spawn stream reset/);
+        expect(caught.message).not.toMatch(/failed to spawn/);
+        expect(caught.message).toMatch(/cleanup unconfirmed:/);
+        expect(isTemporaryDirRetained(unconfirmedHome)).toBe(true);
+        expect(cleanupProblems([{ home: unconfirmedHome }])).toEqual([
+          expect.stringMatching(/was retained:/),
+        ]);
+        expect(existsSync(unconfirmedHome)).toBe(true);
+      } finally {
+        releaseRetainedTemporaryDir(unconfirmedHome);
+        rmSync(unconfirmedHome, { recursive: true, force: true });
+        resetGoldenInterruption();
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "awaits all registered before-removal stop outcomes and retains shared dirs when any stop is unconfirmed or fails",
+    async () => {
+      const sharedDir = temporaryDir("golden-stubs-before-removal-");
+      let slowCompleted = false;
+      const unregisterSlow = registerBeforeTemporaryDirRemoval(async () => {
+        await sleep(60);
+        slowCompleted = true;
+        return true;
+      });
+      const unregisterFail = registerBeforeTemporaryDirRemoval(async () => {
+        throw new Error("stop callback failed");
+      });
+      let releaseHookRetentions: (() => void) | undefined;
+      try {
+        const result = await runBeforeTemporaryDirRemoval("SIGTERM", 1_000);
+        releaseHookRetentions = result.release;
+        expect(slowCompleted).toBe(true);
+        expect(result.confirmed).toBe(false);
+        expect(result.reasons).toContainEqual(
+          expect.stringMatching(/before-removal teardown failed on SIGTERM: stop callback failed/),
+        );
+        expect(isTemporaryDirRetained(sharedDir)).toBe(true);
+        const sweep = removeTemporaryDirs();
+        expect(sweep).toContainEqual(
+          expect.stringMatching(/retained temporary folder .*before-removal/),
+        );
+        expect(existsSync(sharedDir)).toBe(true);
+      } finally {
+        unregisterSlow();
+        unregisterFail();
+        releaseHookRetentions?.();
+        releaseRetainedTemporaryDir(sharedDir);
+        rmSync(sharedDir, { recursive: true, force: true });
+        resetGoldenInterruption();
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

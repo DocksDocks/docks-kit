@@ -434,10 +434,9 @@ export function planCliContext(): PlanCliContext {
   const isolatedEnv = isolatedGitEnv(childEnv, gitHome);
 
   function spawnPlan(args: ReadonlyArray<string>, skipWaits: boolean): PlanResult {
-    return runPlanCommand(args, {
-      cwd: scratch,
-      env: skipWaits ? { ...childEnv, [SKIP_WAITS_ENV]: "1" } : childEnv,
-    });
+    const env = skipWaits ? { ...childEnv, [SKIP_WAITS_ENV]: "1" } : childEnv;
+    if (PLAN_CLI_HOST_SUPPORTED) assertGhResolvesToStub(env.PATH ?? "", GH_STUB);
+    return runPlanCommand(args, { cwd: scratch, env });
   }
 
   function run(...args: ReadonlyArray<string>): PlanResult {
@@ -452,9 +451,11 @@ export function planCliContext(): PlanCliContext {
     },
     ...args: ReadonlyArray<string>
   ): PlanResult {
+    const env = { ...isolatedEnv, ...options.env };
+    if (PLAN_CLI_HOST_SUPPORTED) assertGhResolvesToStub(env["PATH"] ?? "", GH_STUB);
     return runPlanCommand(args, {
       cwd: options.cwd ?? scratch,
-      env: { ...isolatedEnv, ...options.env },
+      env,
       deadlineMs: options.deadlineMs,
     });
   }

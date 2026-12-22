@@ -51,7 +51,9 @@ export interface GoldenSpawnLimits {
   readonly killConfirmMs?: number;
   readonly maxBufferBytes?: number;
   readonly home?: string;
+  readonly sharedDirs?: ReadonlyArray<string>;
   readonly probeGroupAlive?: (pid: number) => boolean;
+  readonly onChild?: (child: ChildProcess) => void;
 }
 
 export interface RunBoundedOptions<R> {
@@ -67,20 +69,42 @@ export interface InterruptResult {
 
 interface TrackedChildGroup {
   readonly child: ChildProcess;
-  readonly pid: number | undefined;
+  pid: number | undefined;
   readonly detached: boolean;
   readonly home?: string;
+  readonly retainedDirs: ReadonlyArray<string>;
+  readonly retentionOwner: symbol;
   readonly destroyPipes: () => void;
-  readonly notifyInterrupted: (signal: "SIGINT" | "SIGTERM") => void;
+  readonly notifyInterrupted: (signal: "SIGINT" | "SIGTERM", unconfirmedReason?: string) => void;
   readonly probeGroupAlive?: (pid: number) => boolean;
   stopPromise?: Promise<boolean>;
   escalateKill?: () => void;
+  unconfirmedReason?: string;
   killSent: boolean;
   confirmedGone: boolean;
 }
 
 const activeGroups = new Set<TrackedChildGroup>();
 let interruptedSignal: "SIGINT" | "SIGTERM" | undefined;
+
+function collectRetainedDirs(limits: GoldenSpawnLimits): ReadonlyArray<string> {
+  const dirs = new Set<string>();
+  if (limits.home !== undefined) dirs.add(limits.home);
+  for (const dir of limits.sharedDirs ?? []) dirs.add(dir);
+  return [...dirs];
+}
+
+function retainGroupDirs(group: TrackedChildGroup, reason: string): void {
+  for (const dir of group.retainedDirs) {
+    retainTemporaryDir(dir, reason, group.retentionOwner);
+  }
+}
+
+function releaseGroupDirs(group: TrackedChildGroup): void {
+  for (const dir of group.retainedDirs) {
+    releaseRetainedTemporaryDir(dir, group.retentionOwner);
+  }
+}
 
 function isGroupAlive(group: TrackedChildGroup): boolean {
   if (group.pid === undefined) return false;
@@ -211,33 +235,46 @@ export async function interruptActiveGoldenRuns(
   const immediateKill = options?.immediateKill ?? false;
   const groups = [...activeGroups];
   for (const group of groups) {
-    if (group.home !== undefined) {
-      retainTemporaryDir(
-        group.home,
+    retainGroupDirs(
+      group,
+      group.unconfirmedReason ??
         `process group ${String(group.pid ?? "unknown")} shutdown unconfirmed after ${signal}`,
-      );
-    }
+    );
   }
   const retainedHomes: Array<{ readonly home: string; readonly reason: string }> = [];
+  let allConfirmed = true;
   await Promise.all(
     groups.map(async (group) => {
       group.destroyPipes();
-      const confirmed = await stopChildGroup(group, { graceMs, killConfirmMs, immediateKill });
-      group.notifyInterrupted(signal);
+      let confirmed = false;
+      let stopFailure: string | undefined;
+      try {
+        confirmed = await stopChildGroup(group, { graceMs, killConfirmMs, immediateKill });
+      } catch (error) {
+        stopFailure = error instanceof Error ? error.message : String(error);
+      }
       if (confirmed) {
-        if (group.home !== undefined) releaseRetainedTemporaryDir(group.home);
+        releaseGroupDirs(group);
+        group.notifyInterrupted(signal, undefined);
         return;
       }
+      allConfirmed = false;
+      const reason =
+        group.unconfirmedReason ??
+        (stopFailure !== undefined
+          ? `process group ${String(group.pid ?? "unknown")} shutdown failed (${stopFailure}) after ${signal}`
+          : `process group ${String(group.pid ?? "unknown")} shutdown unconfirmed after ${signal}`);
+      group.unconfirmedReason = reason;
+      retainGroupDirs(group, reason);
       if (group.home !== undefined) {
-        const reason = `process group ${String(group.pid ?? "unknown")} shutdown unconfirmed after ${signal}`;
-        retainTemporaryDir(group.home, reason);
         retainedHomes.push({ home: group.home, reason });
       }
+      group.notifyInterrupted(signal, reason);
     }),
   );
   return {
     signal,
-    confirmed: retainedHomes.length === 0 && activeGroups.size === 0,
+    confirmed: allConfirmed && retainedHomes.length === 0 && activeGroups.size === 0,
     retainedHomes,
   };
 }
@@ -250,7 +287,8 @@ export function resetGoldenInterruption(): void {
 }
 
 registerBeforeTemporaryDirRemoval(async (signal) => {
-  await interruptActiveGoldenRuns(signal);
+  const result = await interruptActiveGoldenRuns(signal);
+  return result.confirmed;
 });
 
 export async function runBounded<T, R>(
@@ -336,16 +374,26 @@ export interface SplitRun {
  * unrelated tools reachable — the real omp may live beside jq/git in
  * /usr/local/bin, and hiding those would fail the run for the wrong reason.
  */
-function maskedPath(names: ReadonlyArray<string>): string {
+function maskedPathWithDirs(names: ReadonlyArray<string>): {
+  readonly path: string;
+  readonly shadowDirs: ReadonlyArray<string>;
+} {
   const dirs = (process.env["PATH"] ?? "").split(delimiter);
-  if (names.length === 0) return dirs.join(delimiter);
+  if (names.length === 0) return { path: dirs.join(delimiter), shadowDirs: [] };
   const blockedNames = names.flatMap((name) =>
     hostOs().executableSuffixes.map((suffix) => `${name}${suffix}`.toLowerCase()),
   );
   const blocked = new Set(blockedNames);
   const holdsMasked = (dir: string): boolean =>
     dir !== "" && blockedNames.some((name) => existsSync(join(dir, name)));
-  return dirs.map((dir) => (holdsMasked(dir) ? shadowDir(dir, blocked) : dir)).join(delimiter);
+  const shadowDirs: Array<string> = [];
+  const mapped = dirs.map((dir) => {
+    if (!holdsMasked(dir)) return dir;
+    const shadow = shadowDir(dir, blocked);
+    shadowDirs.push(shadow);
+    return shadow;
+  });
+  return { path: mapped.join(delimiter), shadowDirs };
 }
 
 function shadowDir(dir: string, blocked: ReadonlySet<string>): string {
@@ -410,16 +458,17 @@ function materializeHome(kind: string, fixture: string, reuseHome?: string): str
   return home;
 }
 
-function runEnv(
+function buildRunEnv(
   home: string,
   stubDir: string,
   argvLog: string,
   opts: RunOpts,
-): Record<string, string> {
-  return {
+): { readonly env: Record<string, string>; readonly sharedDirs: ReadonlyArray<string> } {
+  const masked = maskedPathWithDirs(opts.maskTools ?? []);
+  const env: Record<string, string> = {
     HOME: home,
     USERPROFILE: home,
-    PATH: `${stubDir}${delimiter}${maskedPath(opts.maskTools ?? [])}`,
+    PATH: `${stubDir}${delimiter}${masked.path}`,
     GOLDEN_ARGV_LOG: argvLog,
     GOLDEN_STUB_DIR: stubDir,
     LC_ALL: "C",
@@ -432,6 +481,24 @@ function runEnv(
     // No process.env spread: nothing leaks in from the invoking shell.
     ...opts.env,
   };
+  return {
+    env,
+    sharedDirs: [
+      stubDir,
+      BUN_INSTALL_CACHE_DIR,
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH,
+      ...masked.shadowDirs,
+    ],
+  };
+}
+
+function runEnv(
+  home: string,
+  stubDir: string,
+  argvLog: string,
+  opts: RunOpts,
+): Record<string, string> {
+  return buildRunEnv(home, stubDir, argvLog, opts).env;
 }
 
 /** Run the `goldenEngineEntry.ts` operation `args`: no CLI parse, no sync nudge. */
@@ -544,8 +611,21 @@ export function spawnAsyncMerged(
       pid: child.pid,
       detached,
       home: limits.home,
+      retainedDirs: collectRetainedDirs(limits),
+      retentionOwner: Symbol("golden-merged"),
       destroyPipes,
-      notifyInterrupted: (signal) => finishReject(new Error(`${command} interrupted by ${signal}`)),
+      notifyInterrupted: (signal, unconfirmedReason) => {
+        const primary = new Error(`${command} interrupted by ${signal}`);
+        if (unconfirmedReason === undefined) {
+          finishReject(primary);
+          return;
+        }
+        finishReject(
+          new Error(`${primary.message}; cleanup unconfirmed: ${unconfirmedReason}`, {
+            cause: primary,
+          }),
+        );
+      },
       probeGroupAlive: limits.probeGroupAlive,
       killSent: false,
       confirmedGone: false,
@@ -556,6 +636,7 @@ export function spawnAsyncMerged(
     let totalBytes = 0;
     let settled = false;
     let stopping = false;
+    let spawned = child.pid !== undefined;
     let closeObserved = false;
     let closeCode: number | null = null;
     let closeSignal: NodeJS.Signals | null = null;
@@ -575,6 +656,7 @@ export function spawnAsyncMerged(
       clearTimeout(timeoutTimer);
       if (lingeringPoll !== undefined) clearInterval(lingeringPoll);
       activeGroups.delete(group);
+      releaseGroupDirs(group);
       resolvePromise(value);
     };
 
@@ -584,9 +666,33 @@ export function spawnAsyncMerged(
       clearTimeout(timeoutTimer);
       if (lingeringPoll !== undefined) clearInterval(lingeringPoll);
       destroyPipes();
+      retainGroupDirs(
+        group,
+        `process group ${String(group.pid ?? "unknown")} shutdown in progress after ${error.message}`,
+      );
       void stopChildGroup(group, { graceMs, killConfirmMs, immediateKill }).then(
-        () => finishReject(error),
-        () => finishReject(error),
+        (confirmed) => {
+          if (confirmed) {
+            releaseGroupDirs(group);
+            finishReject(error);
+            return;
+          }
+          const reason = `process group ${String(group.pid ?? "unknown")} shutdown unconfirmed after ${error.message}`;
+          group.unconfirmedReason = reason;
+          retainGroupDirs(group, reason);
+          finishReject(
+            new Error(`${error.message}; cleanup unconfirmed: ${reason}`, { cause: error }),
+          );
+        },
+        (stopError) => {
+          const detail = stopError instanceof Error ? stopError.message : String(stopError);
+          const reason = `process group ${String(group.pid ?? "unknown")} shutdown failed (${detail}) after ${error.message}`;
+          group.unconfirmedReason = reason;
+          retainGroupDirs(group, reason);
+          finishReject(
+            new Error(`${error.message}; cleanup unconfirmed: ${reason}`, { cause: error }),
+          );
+        },
       );
     };
 
@@ -610,9 +716,22 @@ export function spawnAsyncMerged(
     child.stdout?.on("data", onChunk);
     child.stderr?.on("data", onChunk);
 
-    child.once("error", (error) => {
-      activeGroups.delete(group);
-      finishReject(new Error(`${command} failed to spawn: ${String(error)}`));
+    child.once("spawn", () => {
+      spawned = true;
+      group.pid = child.pid;
+    });
+
+    child.on("error", (error) => {
+      if (!spawned && child.pid === undefined) {
+        activeGroups.delete(group);
+        releaseGroupDirs(group);
+        finishReject(new Error(`${command} failed to spawn: ${String(error)}`, { cause: error }));
+        return;
+      }
+      failAndStop(
+        new Error(`${command} child process error: ${String(error)}`, { cause: error }),
+        false,
+      );
     });
 
     const settleAfterClose = (): void => {
@@ -622,8 +741,33 @@ export function spawnAsyncMerged(
         stopping = true;
         clearTimeout(timeoutTimer);
         if (lingeringPoll !== undefined) clearInterval(lingeringPoll);
-        void (group.stopPromise ?? Promise.resolve(true)).then(() =>
-          finishReject(new Error(`${command} interrupted by ${signal}`)),
+        void (group.stopPromise ?? Promise.resolve(true)).then(
+          (confirmed) => {
+            const primary = new Error(`${command} interrupted by ${signal}`);
+            if (confirmed) {
+              releaseGroupDirs(group);
+              finishReject(primary);
+              return;
+            }
+            const reason =
+              group.unconfirmedReason ??
+              `process group ${String(group.pid ?? "unknown")} shutdown unconfirmed after ${signal}`;
+            group.unconfirmedReason = reason;
+            retainGroupDirs(group, reason);
+            finishReject(
+              new Error(`${primary.message}; cleanup unconfirmed: ${reason}`, { cause: primary }),
+            );
+          },
+          (stopError) => {
+            const detail = stopError instanceof Error ? stopError.message : String(stopError);
+            const primary = new Error(`${command} interrupted by ${signal}`);
+            const reason = `process group ${String(group.pid ?? "unknown")} shutdown failed (${detail}) after ${signal}`;
+            group.unconfirmedReason = reason;
+            retainGroupDirs(group, reason);
+            finishReject(
+              new Error(`${primary.message}; cleanup unconfirmed: ${reason}`, { cause: primary }),
+            );
+          },
         );
         return;
       }
@@ -636,6 +780,7 @@ export function spawnAsyncMerged(
         finishResolve({ exitCode, output: Buffer.concat(chunks).toString("utf8") });
       } catch (error) {
         activeGroups.delete(group);
+        releaseGroupDirs(group);
         finishReject(error);
       }
     };
@@ -665,6 +810,8 @@ export function spawnAsyncMerged(
         }
       }, 20);
     });
+
+    limits.onChild?.(child);
   });
 }
 
@@ -700,8 +847,21 @@ export function spawnAsyncSplit(
       pid: child.pid,
       detached,
       home: limits.home,
+      retainedDirs: collectRetainedDirs(limits),
+      retentionOwner: Symbol("golden-split"),
       destroyPipes,
-      notifyInterrupted: (signal) => finishReject(new Error(`${command} interrupted by ${signal}`)),
+      notifyInterrupted: (signal, unconfirmedReason) => {
+        const primary = new Error(`${command} interrupted by ${signal}`);
+        if (unconfirmedReason === undefined) {
+          finishReject(primary);
+          return;
+        }
+        finishReject(
+          new Error(`${primary.message}; cleanup unconfirmed: ${unconfirmedReason}`, {
+            cause: primary,
+          }),
+        );
+      },
       probeGroupAlive: limits.probeGroupAlive,
       killSent: false,
       confirmedGone: false,
@@ -714,6 +874,7 @@ export function spawnAsyncSplit(
     let stderrBytes = 0;
     let settled = false;
     let stopping = false;
+    let spawned = child.pid !== undefined;
     let closeObserved = false;
     let closeCode: number | null = null;
     let closeSignal: NodeJS.Signals | null = null;
@@ -737,6 +898,7 @@ export function spawnAsyncSplit(
       clearTimeout(timeoutTimer);
       if (lingeringPoll !== undefined) clearInterval(lingeringPoll);
       activeGroups.delete(group);
+      releaseGroupDirs(group);
       resolvePromise(value);
     };
 
@@ -746,9 +908,33 @@ export function spawnAsyncSplit(
       clearTimeout(timeoutTimer);
       if (lingeringPoll !== undefined) clearInterval(lingeringPoll);
       destroyPipes();
+      retainGroupDirs(
+        group,
+        `process group ${String(group.pid ?? "unknown")} shutdown in progress after ${error.message}`,
+      );
       void stopChildGroup(group, { graceMs, killConfirmMs, immediateKill }).then(
-        () => finishReject(error),
-        () => finishReject(error),
+        (confirmed) => {
+          if (confirmed) {
+            releaseGroupDirs(group);
+            finishReject(error);
+            return;
+          }
+          const reason = `process group ${String(group.pid ?? "unknown")} shutdown unconfirmed after ${error.message}`;
+          group.unconfirmedReason = reason;
+          retainGroupDirs(group, reason);
+          finishReject(
+            new Error(`${error.message}; cleanup unconfirmed: ${reason}`, { cause: error }),
+          );
+        },
+        (stopError) => {
+          const detail = stopError instanceof Error ? stopError.message : String(stopError);
+          const reason = `process group ${String(group.pid ?? "unknown")} shutdown failed (${detail}) after ${error.message}`;
+          group.unconfirmedReason = reason;
+          retainGroupDirs(group, reason);
+          finishReject(
+            new Error(`${error.message}; cleanup unconfirmed: ${reason}`, { cause: error }),
+          );
+        },
       );
     };
 
@@ -782,9 +968,22 @@ export function spawnAsyncSplit(
       stderrChunks.push(chunk);
     });
 
-    child.once("error", (error) => {
-      activeGroups.delete(group);
-      finishReject(new Error(`${command} failed to spawn: ${String(error)}`));
+    child.once("spawn", () => {
+      spawned = true;
+      group.pid = child.pid;
+    });
+
+    child.on("error", (error) => {
+      if (!spawned && child.pid === undefined) {
+        activeGroups.delete(group);
+        releaseGroupDirs(group);
+        finishReject(new Error(`${command} failed to spawn: ${String(error)}`, { cause: error }));
+        return;
+      }
+      failAndStop(
+        new Error(`${command} child process error: ${String(error)}`, { cause: error }),
+        false,
+      );
     });
 
     const settleAfterClose = (): void => {
@@ -794,8 +993,33 @@ export function spawnAsyncSplit(
         stopping = true;
         clearTimeout(timeoutTimer);
         if (lingeringPoll !== undefined) clearInterval(lingeringPoll);
-        void (group.stopPromise ?? Promise.resolve(true)).then(() =>
-          finishReject(new Error(`${command} interrupted by ${signal}`)),
+        void (group.stopPromise ?? Promise.resolve(true)).then(
+          (confirmed) => {
+            const primary = new Error(`${command} interrupted by ${signal}`);
+            if (confirmed) {
+              releaseGroupDirs(group);
+              finishReject(primary);
+              return;
+            }
+            const reason =
+              group.unconfirmedReason ??
+              `process group ${String(group.pid ?? "unknown")} shutdown unconfirmed after ${signal}`;
+            group.unconfirmedReason = reason;
+            retainGroupDirs(group, reason);
+            finishReject(
+              new Error(`${primary.message}; cleanup unconfirmed: ${reason}`, { cause: primary }),
+            );
+          },
+          (stopError) => {
+            const detail = stopError instanceof Error ? stopError.message : String(stopError);
+            const primary = new Error(`${command} interrupted by ${signal}`);
+            const reason = `process group ${String(group.pid ?? "unknown")} shutdown failed (${detail}) after ${signal}`;
+            group.unconfirmedReason = reason;
+            retainGroupDirs(group, reason);
+            finishReject(
+              new Error(`${primary.message}; cleanup unconfirmed: ${reason}`, { cause: primary }),
+            );
+          },
         );
         return;
       }
@@ -812,6 +1036,7 @@ export function spawnAsyncSplit(
         });
       } catch (error) {
         activeGroups.delete(group);
+        releaseGroupDirs(group);
         finishReject(error);
       }
     };
@@ -841,6 +1066,8 @@ export function spawnAsyncSplit(
         }
       }, 20);
     });
+
+    limits.onChild?.(child);
   });
 }
 
@@ -858,13 +1085,11 @@ export async function runEngineAsync(
 
   const argv = childArgv(testEntry(GOLDEN_ENGINE_SOURCE), args, opts);
   const command = [BUN_RUNTIME, ...argv].join(" ");
-  const result = await spawnAsyncMerged(
-    argv,
-    opts.cwd ?? REPO_DIR,
-    runEnv(home, stubDir, argvLog, opts),
-    command,
-    { home },
-  );
+  const { env, sharedDirs } = buildRunEnv(home, stubDir, argvLog, opts);
+  const result = await spawnAsyncMerged(argv, opts.cwd ?? REPO_DIR, env, command, {
+    home,
+    sharedDirs,
+  });
   const output = normalizeOutput(result.output, home, stubDir);
   return {
     exitCode: result.exitCode,
@@ -887,13 +1112,11 @@ export async function runEngineSplitAsync(
   writeFileSync(argvLog, "");
   const argv = childArgv(testEntry(GOLDEN_ENGINE_SOURCE), args, opts);
   const command = [BUN_RUNTIME, ...argv].join(" ");
-  const result = await spawnAsyncSplit(
-    argv,
-    opts.cwd ?? REPO_DIR,
-    runEnv(home, stubDir, argvLog, opts),
-    command,
-    { home },
-  );
+  const { env, sharedDirs } = buildRunEnv(home, stubDir, argvLog, opts);
+  const result = await spawnAsyncSplit(argv, opts.cwd ?? REPO_DIR, env, command, {
+    home,
+    sharedDirs,
+  });
   return {
     exitCode: result.exitCode,
     stdout: normalizeOutput(result.stdout, home, stubDir),
@@ -914,13 +1137,11 @@ export async function runPublicCliAsync(
   writeFileSync(argvLog, "");
   const argv = childArgv(cliEntry(), args, opts);
   const command = [BUN_RUNTIME, ...argv].join(" ");
-  const result = await spawnAsyncSplit(
-    argv,
-    opts.cwd ?? REPO_DIR,
-    runEnv(home, stubDir, argvLog, opts),
-    command,
-    { home },
-  );
+  const { env, sharedDirs } = buildRunEnv(home, stubDir, argvLog, opts);
+  const result = await spawnAsyncSplit(argv, opts.cwd ?? REPO_DIR, env, command, {
+    home,
+    sharedDirs,
+  });
   return {
     exitCode: result.exitCode,
     stdout: normalizeOutput(result.stdout, home, stubDir),

@@ -12,6 +12,7 @@ import {
   expectUsage,
   fixture,
   routed,
+  run,
   runCliHelper,
   withBunMarkdown,
 } from "../../lib/agentDocs/harness";
@@ -99,7 +100,26 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           "api/AGENTS.md": STALE,
         },
       });
-      expectRun(runCliHelper("agent-first", ["check"], routedFx), 0, []);
+      const cliRouted = runCliHelper("agent-first", ["check"], routedFx);
+      expectRun(cliRouted, 0, []);
+      expect(cliRouted).toEqual(run("agent-first", ["check"], routedFx));
+
+      const brokenRoutedFx = fixture({
+        git: true,
+        files: {
+          ...BASE_FILES,
+          "AGENTS.md": routed("api/AGENTS.md", "gone/AGENTS.md"),
+          "api/AGENTS.md": STALE,
+          "lib/AGENTS.md": STALE,
+        },
+      });
+      const cliBrokenRouted = runCliHelper("agent-first", ["check"], brokenRoutedFx);
+      const inProcessBrokenRouted = run("agent-first", ["check"], brokenRoutedFx);
+      expectRun(cliBrokenRouted, 0, [
+        "FAIL C2 node not routed from root: lib/AGENTS.md",
+        "FAIL C2 dead route in root table: gone/AGENTS.md",
+      ]);
+      expect(cliBrokenRouted).toEqual(inProcessBrokenRouted);
       expectUsage(runCliHelper("agent-first", ["bogus"], fx), "agent-first");
       expectRun(
         runCli(["agent-docs", "unknown"], { cwd: fx.dir, env: fx.env }),

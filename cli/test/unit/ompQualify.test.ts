@@ -53,6 +53,7 @@ import {
   PLATFORM_LINE,
   CASE_TIMEOUT_MS,
   check,
+  copyCheckoutTree,
   createQualifyFixture,
   driverRecords,
   expectDriverSignals,
@@ -1464,7 +1465,8 @@ describe.skipIf(WINDOWS)(
       const realLauncher = join(REPO_DIR, "docks-kit");
       const realQualifier = join(REPO_DIR, "cli", "scripts", "omp-qualify.ts");
       const realPackage = join(REPO_DIR, "package.json");
-      const realPrivate = join(REPO_DIR, "review-private.txt");
+      const fixtureOnlyRel = `checkout-copy-fixture-only-${String(process.pid)}.txt`;
+      const realFixtureOnly = join(REPO_DIR, fixtureOnlyRel);
       const beforeConfig = readFileSync(realConfig, "utf8");
       const beforeExtensionsMode = statSync(realExtensions).mode & 0o777;
       const beforeLauncher = readFileSync(realLauncher, "utf8");
@@ -1472,8 +1474,7 @@ describe.skipIf(WINDOWS)(
       const beforeQualifier = readFileSync(realQualifier, "utf8");
       const beforePackage = readFileSync(realPackage, "utf8");
       const beforePackageMode = statSync(realPackage).mode & 0o777;
-      const beforePrivateExists = existsSync(realPrivate);
-      const beforePrivate = beforePrivateExists ? readFileSync(realPrivate, "utf8") : undefined;
+      expect(existsSync(realFixtureOnly)).toBe(false);
 
       expect(() => checkoutCopy({ "../escape.txt": "x" })).toThrow(/must not contain "\.\."/);
       expect(() => checkoutCopy({ "a/../escape.txt": "x" })).toThrow(/must not contain "\.\."/);
@@ -1484,7 +1485,7 @@ describe.skipIf(WINDOWS)(
       );
 
       const copy = checkoutCopy({
-        "./review-private.txt": "changed",
+        [`./${fixtureOnlyRel}`]: "changed",
         "cli/scripts/omp-qualify.ts": "export {};\n",
       });
       const copyConfig = join(copy, "SoT", ".omp", "config.yml");
@@ -1492,17 +1493,17 @@ describe.skipIf(WINDOWS)(
       const copyLauncher = join(copy, "docks-kit");
       const copyQualifier = join(copy, "cli", "scripts", "omp-qualify.ts");
       const copyPackage = join(copy, "package.json");
-      const copyPrivate = join(copy, "review-private.txt");
+      const copyFixtureOnly = join(copy, fixtureOnlyRel);
 
       expect(lstatSync(copyConfig).isSymbolicLink()).toBe(false);
       expect(lstatSync(copyExtensions).isSymbolicLink()).toBe(false);
       expect(lstatSync(copyLauncher).isSymbolicLink()).toBe(false);
       expect(lstatSync(copyQualifier).isSymbolicLink()).toBe(false);
       expect(lstatSync(copyPackage).isSymbolicLink()).toBe(false);
-      expect(lstatSync(copyPrivate).isSymbolicLink()).toBe(false);
+      expect(lstatSync(copyFixtureOnly).isSymbolicLink()).toBe(false);
       expect(lstatSync(join(copy, "cli", "test")).isSymbolicLink()).toBe(false);
       expect(lstatSync(join(copy, "node_modules")).isSymbolicLink()).toBe(true);
-      expect(readFileSync(copyPrivate, "utf8")).toBe("changed");
+      expect(readFileSync(copyFixtureOnly, "utf8")).toBe("changed");
 
       const copyExtensionsMode = statSync(copyExtensions).mode & 0o777;
       const copyPackageMode = statSync(copyPackage).mode & 0o777;
@@ -1521,10 +1522,7 @@ describe.skipIf(WINDOWS)(
         expect(readFileSync(realQualifier, "utf8")).toBe(beforeQualifier);
         expect(readFileSync(realPackage, "utf8")).toBe(beforePackage);
         expect(statSync(realPackage).mode & 0o777).toBe(beforePackageMode);
-        expect(existsSync(realPrivate)).toBe(beforePrivateExists);
-        if (beforePrivate !== undefined) {
-          expect(readFileSync(realPrivate, "utf8")).toBe(beforePrivate);
-        }
+        expect(existsSync(realFixtureOnly)).toBe(false);
         expect(existsSync(`${realLauncher}.real`)).toBe(false);
       } finally {
         chmodSync(copyExtensions, copyExtensionsMode);
@@ -1536,6 +1534,66 @@ describe.skipIf(WINDOWS)(
         '{"name":"normalized"}\n',
       );
       expect(readFileSync(realPackage, "utf8")).toBe(beforePackage);
+    });
+
+    it("copies live additions, deletions, mode changes, type changes, and POSIX literal backslash filenames", () => {
+      const repo = mkdtempSync(join(root, "live-checkout-source-"));
+      const gitEnv = {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.invalid",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.invalid",
+      };
+      const runGit = (...args: ReadonlyArray<string>): void => {
+        const res = spawnSync("git", [...args], { cwd: repo, env: gitEnv, encoding: "utf8" });
+        expect(res.status, res.stderr).toBe(0);
+      };
+      runGit("init", "-q");
+      writeFileSync(join(repo, ".gitignore"), "ignored.txt\n");
+      writeFileSync(join(repo, "tracked.txt"), "v1\n");
+      chmodSync(join(repo, "tracked.txt"), 0o644);
+      writeFileSync(join(repo, "ephemeral.txt"), "remove-me\n");
+      writeFileSync(join(repo, "morph.txt"), "was-file\n");
+      writeFileSync(join(repo, "ignored.txt"), "secret-ignored\n");
+      mkdirSync(join(repo, "nested"), { recursive: true });
+      const literalBackslashRel = "nested/a\\b.txt";
+      writeFileSync(join(repo, literalBackslashRel), "backslash-v1\n");
+      runGit("add", ".gitignore", "tracked.txt", "morph.txt", literalBackslashRel);
+      runGit("commit", "-q", "-m", "initial");
+
+      const firstCopy = copyCheckoutTree(repo, join(root, "live-copy-1"));
+      expect(readFileSync(join(firstCopy, "tracked.txt"), "utf8")).toBe("v1\n");
+      expect(statSync(join(firstCopy, "tracked.txt")).mode & 0o777).toBe(0o644);
+      expect(readFileSync(join(firstCopy, "ephemeral.txt"), "utf8")).toBe("remove-me\n");
+      expect(existsSync(join(firstCopy, "ignored.txt"))).toBe(false);
+      expect(readFileSync(join(firstCopy, literalBackslashRel), "utf8")).toBe("backslash-v1\n");
+      expect(existsSync(join(firstCopy, "nested", "a"))).toBe(false);
+
+      rmSync(join(repo, "ephemeral.txt"));
+      writeFileSync(join(repo, "added-live.txt"), "new-file\n");
+      chmodSync(join(repo, "added-live.txt"), 0o755);
+      writeFileSync(join(repo, "tracked.txt"), "v2\n");
+      chmodSync(join(repo, "tracked.txt"), 0o755);
+      rmSync(join(repo, "morph.txt"));
+      symlinkSync("tracked.txt", join(repo, "morph.txt"));
+
+      const secondCopy = copyCheckoutTree(repo, join(root, "live-copy-2"), {
+        [`./${literalBackslashRel}`]: "backslash-replaced\n",
+      });
+      expect(existsSync(join(secondCopy, "ephemeral.txt"))).toBe(false);
+      expect(readFileSync(join(secondCopy, "added-live.txt"), "utf8")).toBe("new-file\n");
+      expect(statSync(join(secondCopy, "added-live.txt")).mode & 0o777).toBe(0o755);
+      expect(readFileSync(join(secondCopy, "tracked.txt"), "utf8")).toBe("v2\n");
+      expect(statSync(join(secondCopy, "tracked.txt")).mode & 0o777).toBe(0o755);
+      expect(lstatSync(join(secondCopy, "morph.txt")).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(secondCopy, literalBackslashRel), "utf8")).toBe(
+        "backslash-replaced\n",
+      );
+      expect(existsSync(join(secondCopy, "nested", "a"))).toBe(false);
+      expect(readFileSync(join(repo, literalBackslashRel), "utf8")).toBe("backslash-v1\n");
     });
   },
 );

@@ -560,6 +560,21 @@ console.log(JSON.stringify({ dir: GH_STUB_DIR, status: r.status, out: r.stdout.t
         expect(() => assertGhResolvesToStub(join(root, "empty-bin"), wrappedGh)).toThrow(
           /PATH does not resolve gh/,
         );
+
+        const context = planCliContext();
+        const rogueMarker = join(root, "rogue-gh-invoked");
+        writeFileSync(wrongGh, `#!/bin/sh\necho ran > ${JSON.stringify(rogueMarker)}\nexit 0\n`);
+        chmodSync(wrongGh, 0o755);
+        expect(() =>
+          context.runWithEnv(
+            { env: { PATH: `${wrongBin}${delimiter}${context.env["PATH"] ?? ""}` } },
+            "list",
+          ),
+        ).toThrow(/PATH resolves gh to/);
+        expect(() =>
+          context.runWithEnv({ env: { PATH: join(root, "empty-bin") } }, "list"),
+        ).toThrow(/PATH does not resolve gh/);
+        expect(existsSync(rogueMarker)).toBe(false);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
