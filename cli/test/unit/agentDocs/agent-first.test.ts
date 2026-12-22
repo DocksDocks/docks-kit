@@ -500,7 +500,12 @@ The row \`@docs/guide.md\` is a code span.
       ]);
     });
 
-    it("C9 unverified commands in the verify skill", () => {
+    it("C9 a missing skill and unverified commands", () => {
+      const noSkill = fixture({
+        git: true,
+        files: { ...BASE_FILES, ".agents/skills/verify/SKILL.md": undefined },
+      });
+      expectRun(run("agent-first", ["check"], noSkill), 0, [C9_NO_SKILL]);
       const marked = fixture({
         ...BASE,
         files: { ...BASE_FILES, ".agents/skills/verify/SKILL.md": MARKED_SKILL },

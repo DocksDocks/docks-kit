@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -21,19 +21,21 @@ const claudeAgent = (...fields: ReadonlyArray<string>): string =>
 
 let suiteFx: Fixture | undefined;
 
+function resetSuiteDir(dir: string): void {
+  for (const entry of readdirSync(dir)) {
+    rmSync(join(dir, entry), { recursive: true, force: true });
+  }
+  mkdirSync(join(dir, dirname(AGENT_PATH)), { recursive: true });
+  writeFileSync(join(dir, "AGENTS.md"), ROOT_AGENTS);
+}
+
 // One convert-agent run on a Claude agent file; the run must leave every entry of the fixture as it was.
-function convertAgent(
-  text: string,
-  args: ReadonlyArray<string> = [AGENT_PATH],
-  verifyTree = false,
-): CliResult {
+function convertAgent(text: string, args: ReadonlyArray<string> = [AGENT_PATH]): CliResult {
   if (suiteFx === undefined) throw new Error("convert-agent fixture was not initialized");
   writeFileSync(join(suiteFx.dir, AGENT_PATH), text);
-  const before = verifyTree ? treeEntries(suiteFx.dir) : undefined;
+  const before = treeEntries(suiteFx.dir);
   const result = run("agent-first", ["convert-agent", ...args], suiteFx);
-  if (before !== undefined) {
-    expect(treeEntries(suiteFx.dir), "convert-agent writes no file").toEqual(before);
-  }
+  expect(treeEntries(suiteFx.dir), "convert-agent writes no file").toStrictEqual(before);
   return result;
 }
 
@@ -71,7 +73,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
     });
 
     afterEach(() => {
-      if (suiteFx !== undefined) rmSync(join(suiteFx.dir, AGENT_PATH), { force: true });
+      if (suiteFx !== undefined) resetSuiteDir(suiteFx.dir);
     });
 
     afterAll(() => {
@@ -81,7 +83,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       cleanupSuite = undefined;
       try {
         if (fx !== undefined) {
-          expect(treeEntries(fx.dir), "convert-agent writes no file").toEqual({
+          expect(treeEntries(fx.dir), "convert-agent writes no file").toStrictEqual({
             "AGENTS.md": ROOT_AGENTS,
             ".claude": "folder",
             ".claude/agents": "folder",
@@ -102,8 +104,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           "color: blue",
           "effort: high",
         ),
-        [AGENT_PATH],
-        true,
       );
       expectRun(
         result,
