@@ -26,11 +26,14 @@ import {
   REPO_DIR,
   childHostId,
   isTemporaryDirRetained,
+  pendingBeforeTemporaryDirRemoval,
   processIsAlive,
   readStubHost,
   registerBeforeTemporaryDirRemoval,
+  releaseRetainedExitFile,
   releaseRetainedTemporaryDir,
   removeTree,
+  retainExitFile,
   retainTemporaryDir,
   retainedTemporaryDirReason,
   temporaryDir,
@@ -52,6 +55,7 @@ export interface GoldenSpawnLimits {
   readonly maxBufferBytes?: number;
   readonly home?: string;
   readonly sharedDirs?: ReadonlyArray<string>;
+  readonly sharedFiles?: ReadonlyArray<string>;
   readonly probeGroupAlive?: (pid: number) => boolean;
   readonly onChild?: (child: ChildProcess) => void;
 }
@@ -73,6 +77,7 @@ interface TrackedChildGroup {
   readonly detached: boolean;
   readonly home?: string;
   readonly retainedDirs: ReadonlyArray<string>;
+  readonly retainedFiles: ReadonlyArray<string>;
   readonly retentionOwner: symbol;
   readonly destroyPipes: () => void;
   readonly notifyInterrupted: (signal: "SIGINT" | "SIGTERM", unconfirmedReason?: string) => void;
@@ -94,15 +99,25 @@ function collectRetainedDirs(limits: GoldenSpawnLimits): ReadonlyArray<string> {
   return [...dirs];
 }
 
+function collectRetainedFiles(limits: GoldenSpawnLimits): ReadonlyArray<string> {
+  return [...new Set(limits.sharedFiles ?? [])];
+}
+
 function retainGroupDirs(group: TrackedChildGroup, reason: string): void {
   for (const dir of group.retainedDirs) {
     retainTemporaryDir(dir, reason, group.retentionOwner);
+  }
+  for (const file of group.retainedFiles) {
+    retainExitFile(file, reason, group.retentionOwner);
   }
 }
 
 function releaseGroupDirs(group: TrackedChildGroup): void {
   for (const dir of group.retainedDirs) {
     releaseRetainedTemporaryDir(dir, group.retentionOwner);
+  }
+  for (const file of group.retainedFiles) {
+    releaseRetainedExitFile(file, group.retentionOwner);
   }
 }
 
@@ -580,7 +595,11 @@ export function spawnAsyncMerged(
   limits: GoldenSpawnLimits = {},
 ): Promise<{ readonly exitCode: number; readonly output: string }> {
   if (interruptedSignal !== undefined) {
-    return Promise.reject(new Error(`${command} interrupted by ${interruptedSignal}`));
+    const error = new Error(`${command} interrupted by ${interruptedSignal}`);
+    const barrier = pendingBeforeTemporaryDirRemoval();
+    return barrier === undefined
+      ? Promise.reject(error)
+      : barrier.then(() => Promise.reject(error));
   }
   const timeoutMs = limits.timeoutMs ?? GOLDEN_TIMEOUT_MS;
   const graceMs = limits.graceMs ?? GOLDEN_STOP_GRACE_MS;
@@ -612,6 +631,7 @@ export function spawnAsyncMerged(
       detached,
       home: limits.home,
       retainedDirs: collectRetainedDirs(limits),
+      retainedFiles: collectRetainedFiles(limits),
       retentionOwner: Symbol("golden-merged"),
       destroyPipes,
       notifyInterrupted: (signal, unconfirmedReason) => {
@@ -647,7 +667,12 @@ export function spawnAsyncMerged(
       settled = true;
       clearTimeout(timeoutTimer);
       if (lingeringPoll !== undefined) clearInterval(lingeringPoll);
-      rejectPromise(error);
+      const barrier = pendingBeforeTemporaryDirRemoval();
+      if (barrier === undefined) {
+        rejectPromise(error);
+        return;
+      }
+      void barrier.then(() => rejectPromise(error));
     };
 
     const finishResolve = (value: { readonly exitCode: number; readonly output: string }): void => {
@@ -657,7 +682,12 @@ export function spawnAsyncMerged(
       if (lingeringPoll !== undefined) clearInterval(lingeringPoll);
       activeGroups.delete(group);
       releaseGroupDirs(group);
-      resolvePromise(value);
+      const barrier = pendingBeforeTemporaryDirRemoval();
+      if (barrier === undefined) {
+        resolvePromise(value);
+        return;
+      }
+      void barrier.then(() => resolvePromise(value));
     };
 
     const failAndStop = (error: Error, immediateKill: boolean): void => {
@@ -823,7 +853,11 @@ export function spawnAsyncSplit(
   limits: GoldenSpawnLimits = {},
 ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
   if (interruptedSignal !== undefined) {
-    return Promise.reject(new Error(`${command} interrupted by ${interruptedSignal}`));
+    const error = new Error(`${command} interrupted by ${interruptedSignal}`);
+    const barrier = pendingBeforeTemporaryDirRemoval();
+    return barrier === undefined
+      ? Promise.reject(error)
+      : barrier.then(() => Promise.reject(error));
   }
   const timeoutMs = limits.timeoutMs ?? GOLDEN_TIMEOUT_MS;
   const graceMs = limits.graceMs ?? GOLDEN_STOP_GRACE_MS;
@@ -848,6 +882,7 @@ export function spawnAsyncSplit(
       detached,
       home: limits.home,
       retainedDirs: collectRetainedDirs(limits),
+      retainedFiles: collectRetainedFiles(limits),
       retentionOwner: Symbol("golden-split"),
       destroyPipes,
       notifyInterrupted: (signal, unconfirmedReason) => {
@@ -885,7 +920,12 @@ export function spawnAsyncSplit(
       settled = true;
       clearTimeout(timeoutTimer);
       if (lingeringPoll !== undefined) clearInterval(lingeringPoll);
-      rejectPromise(error);
+      const barrier = pendingBeforeTemporaryDirRemoval();
+      if (barrier === undefined) {
+        rejectPromise(error);
+        return;
+      }
+      void barrier.then(() => rejectPromise(error));
     };
 
     const finishResolve = (value: {
@@ -899,7 +939,12 @@ export function spawnAsyncSplit(
       if (lingeringPoll !== undefined) clearInterval(lingeringPoll);
       activeGroups.delete(group);
       releaseGroupDirs(group);
-      resolvePromise(value);
+      const barrier = pendingBeforeTemporaryDirRemoval();
+      if (barrier === undefined) {
+        resolvePromise(value);
+        return;
+      }
+      void barrier.then(() => resolvePromise(value));
     };
 
     const failAndStop = (error: Error, immediateKill: boolean): void => {
@@ -1083,12 +1128,14 @@ export async function runEngineAsync(
   const argvLog = join(home, ".golden-argv.log");
   writeFileSync(argvLog, "");
 
-  const argv = childArgv(testEntry(GOLDEN_ENGINE_SOURCE), args, opts);
+  const entry = testEntry(GOLDEN_ENGINE_SOURCE);
+  const argv = childArgv(entry, args, opts);
   const command = [BUN_RUNTIME, ...argv].join(" ");
   const { env, sharedDirs } = buildRunEnv(home, stubDir, argvLog, opts);
   const result = await spawnAsyncMerged(argv, opts.cwd ?? REPO_DIR, env, command, {
     home,
     sharedDirs,
+    sharedFiles: [entry],
   });
   const output = normalizeOutput(result.output, home, stubDir);
   return {
@@ -1110,12 +1157,14 @@ export async function runEngineSplitAsync(
   const home = materializeHome("native", fixture, opts.reuseHome);
   const argvLog = join(home, ".golden-argv.log");
   writeFileSync(argvLog, "");
-  const argv = childArgv(testEntry(GOLDEN_ENGINE_SOURCE), args, opts);
+  const entry = testEntry(GOLDEN_ENGINE_SOURCE);
+  const argv = childArgv(entry, args, opts);
   const command = [BUN_RUNTIME, ...argv].join(" ");
   const { env, sharedDirs } = buildRunEnv(home, stubDir, argvLog, opts);
   const result = await spawnAsyncSplit(argv, opts.cwd ?? REPO_DIR, env, command, {
     home,
     sharedDirs,
+    sharedFiles: [entry],
   });
   return {
     exitCode: result.exitCode,
@@ -1135,12 +1184,14 @@ export async function runPublicCliAsync(
   const home = materializeHome("cli", fixture, opts.reuseHome);
   const argvLog = join(home, ".golden-argv.log");
   writeFileSync(argvLog, "");
-  const argv = childArgv(cliEntry(), args, opts);
+  const entry = cliEntry();
+  const argv = childArgv(entry, args, opts);
   const command = [BUN_RUNTIME, ...argv].join(" ");
   const { env, sharedDirs } = buildRunEnv(home, stubDir, argvLog, opts);
   const result = await spawnAsyncSplit(argv, opts.cwd ?? REPO_DIR, env, command, {
     home,
     sharedDirs,
+    sharedFiles: [entry],
   });
   return {
     exitCode: result.exitCode,

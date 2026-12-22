@@ -46,6 +46,7 @@ import {
   writeLauncherScript,
 } from "../../../.agents/skills/verify/scripts/smokeLauncher";
 import { BUN_RUNTIME } from "../lib/cliEntry";
+import { gitEnv } from "../lib/gitFixture";
 import { REPO_DIR } from "../lib/goldenResources";
 import {
   WINDOWS,
@@ -1538,17 +1539,8 @@ describe.skipIf(WINDOWS)(
 
     it("copies live additions, deletions, mode changes, type changes, and POSIX literal backslash filenames", () => {
       const repo = mkdtempSync(join(root, "live-checkout-source-"));
-      const gitEnv = {
-        ...process.env,
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_AUTHOR_NAME: "Test",
-        GIT_AUTHOR_EMAIL: "test@example.invalid",
-        GIT_COMMITTER_NAME: "Test",
-        GIT_COMMITTER_EMAIL: "test@example.invalid",
-      };
       const runGit = (...args: ReadonlyArray<string>): void => {
-        const res = spawnSync("git", [...args], { cwd: repo, env: gitEnv, encoding: "utf8" });
+        const res = spawnSync("git", [...args], { cwd: repo, env: gitEnv(), encoding: "utf8" });
         expect(res.status, res.stderr).toBe(0);
       };
       runGit("init", "-q");
@@ -1588,12 +1580,143 @@ describe.skipIf(WINDOWS)(
       expect(statSync(join(secondCopy, "added-live.txt")).mode & 0o777).toBe(0o755);
       expect(readFileSync(join(secondCopy, "tracked.txt"), "utf8")).toBe("v2\n");
       expect(statSync(join(secondCopy, "tracked.txt")).mode & 0o777).toBe(0o755);
-      expect(lstatSync(join(secondCopy, "morph.txt")).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(secondCopy, "morph.txt")).isSymbolicLink()).toBe(false);
+      expect(lstatSync(join(secondCopy, "morph.txt")).isFile()).toBe(true);
+      expect(readFileSync(join(secondCopy, "morph.txt"), "utf8")).toBe("v2\n");
+      writeFileSync(join(secondCopy, "morph.txt"), "mutated-morph\n");
+      expect(readFileSync(join(repo, "tracked.txt"), "utf8")).toBe("v2\n");
+      expect(readFileSync(join(secondCopy, "tracked.txt"), "utf8")).toBe("v2\n");
       expect(readFileSync(join(secondCopy, literalBackslashRel), "utf8")).toBe(
         "backslash-replaced\n",
       );
       expect(existsSync(join(secondCopy, "nested", "a"))).toBe(false);
       expect(readFileSync(join(repo, literalBackslashRel), "utf8")).toBe("backslash-v1\n");
+    });
+
+    it("enforces symlink containment and refuses replacements through symlinked paths", () => {
+      const sandbox = mkdtempSync(join(root, "symlink-contain-"));
+      const outsideFile = join(sandbox, "outside.txt");
+      const outsideDir = join(sandbox, "outside-dir");
+      mkdirSync(outsideDir, { recursive: true });
+      writeFileSync(outsideFile, "outside-secret\n");
+      writeFileSync(join(outsideDir, "nested.txt"), "outside-dir-secret\n");
+
+      const repo = join(sandbox, "repo");
+      mkdirSync(join(repo, "nested"), { recursive: true });
+      const runGit = (...args: ReadonlyArray<string>): void => {
+        const res = spawnSync("git", [...args], { cwd: repo, env: gitEnv(), encoding: "utf8" });
+        expect(res.status, res.stderr).toBe(0);
+      };
+      runGit("init", "-q");
+      writeFileSync(join(repo, "inside.txt"), "inside-v1\n");
+      chmodSync(join(repo, "inside.txt"), 0o644);
+      writeFileSync(join(repo, "nested", "keep.txt"), "nested-v1\n");
+      symlinkSync("inside.txt", join(repo, "in-tree-file-link.txt"));
+      symlinkSync(outsideFile, join(repo, "abs-escape.txt"));
+      symlinkSync("../outside.txt", join(repo, "rel-escape.txt"));
+      symlinkSync("../missing-outside.txt", join(repo, "dangling.txt"));
+      symlinkSync("nested", join(repo, "in-tree-dir-link"));
+      symlinkSync(outsideDir, join(repo, "escape-dir-link"));
+      runGit("add", "-A");
+      runGit("commit", "-q", "-m", "symlinks");
+
+      const copy = copyCheckoutTree(repo, join(sandbox, "copy"));
+      expect(lstatSync(join(copy, "in-tree-file-link.txt")).isSymbolicLink()).toBe(false);
+      expect(lstatSync(join(copy, "in-tree-file-link.txt")).isFile()).toBe(true);
+      expect(readFileSync(join(copy, "in-tree-file-link.txt"), "utf8")).toBe("inside-v1\n");
+      writeFileSync(join(copy, "in-tree-file-link.txt"), "copy-only-mutation\n");
+      expect(readFileSync(join(repo, "inside.txt"), "utf8")).toBe("inside-v1\n");
+      expect(readFileSync(join(copy, "inside.txt"), "utf8")).toBe("inside-v1\n");
+
+      expect(lstatSync(join(copy, "abs-escape.txt"), { throwIfNoEntry: false })).toBeUndefined();
+      expect(lstatSync(join(copy, "rel-escape.txt"), { throwIfNoEntry: false })).toBeUndefined();
+      expect(lstatSync(join(copy, "dangling.txt"), { throwIfNoEntry: false })).toBeUndefined();
+      expect(lstatSync(join(copy, "in-tree-dir-link"), { throwIfNoEntry: false })).toBeUndefined();
+      expect(lstatSync(join(copy, "escape-dir-link"), { throwIfNoEntry: false })).toBeUndefined();
+
+      expect(() =>
+        copyCheckoutTree(repo, join(sandbox, "copy-src-dir-link"), {
+          "in-tree-dir-link/pwn.txt": "bad\n",
+        }),
+      ).toThrow(/refuses symlink in source/);
+      expect(existsSync(join(repo, "nested", "pwn.txt"))).toBe(false);
+
+      expect(() =>
+        copyCheckoutTree(repo, join(sandbox, "copy-escape-dir-link"), {
+          "escape-dir-link/pwn.txt": "bad\n",
+        }),
+      ).toThrow(/refuses symlink in source/);
+      expect(existsSync(join(outsideDir, "pwn.txt"))).toBe(false);
+
+      const prebuiltDestDir = join(sandbox, "dest-with-dir-symlink");
+      mkdirSync(prebuiltDestDir, { recursive: true });
+      symlinkSync(outsideDir, join(prebuiltDestDir, "sym-dir"));
+      expect(() => copyCheckoutTree(repo, prebuiltDestDir, { "sym-dir/pwn.txt": "bad\n" })).toThrow(
+        /refuses symlink in destination/,
+      );
+      expect(existsSync(join(outsideDir, "pwn.txt"))).toBe(false);
+
+      const prebuiltDestTarget = join(sandbox, "dest-with-file-symlink");
+      mkdirSync(prebuiltDestTarget, { recursive: true });
+      symlinkSync(outsideFile, join(prebuiltDestTarget, "inside.txt"));
+      expect(() =>
+        copyCheckoutTree(repo, prebuiltDestTarget, { "inside.txt": "overwrite\n" }),
+      ).toThrow(/refuses symlink in destination/);
+
+      expect(readFileSync(outsideFile, "utf8")).toBe("outside-secret\n");
+      expect(readFileSync(join(outsideDir, "nested.txt"), "utf8")).toBe("outside-dir-secret\n");
+    });
+
+    it("ignores ambient GIT_DIR, GIT_WORK_TREE, and GIT_INDEX_FILE when setting up and copying a repo", () => {
+      const sandbox = mkdtempSync(join(root, "ambient-git-"));
+      const ambientRepo = join(sandbox, "ambient");
+      const targetRepo = join(sandbox, "target");
+      mkdirSync(ambientRepo, { recursive: true });
+      mkdirSync(targetRepo, { recursive: true });
+
+      const runGitIn = (dir: string, ...args: ReadonlyArray<string>): string => {
+        const res = spawnSync("git", [...args], { cwd: dir, env: gitEnv(), encoding: "utf8" });
+        expect(res.status, res.stderr).toBe(0);
+        return res.stdout;
+      };
+
+      runGitIn(ambientRepo, "init", "-q");
+      writeFileSync(join(ambientRepo, "ambient-only.txt"), "do-not-touch\n");
+      runGitIn(ambientRepo, "add", "ambient-only.txt");
+      runGitIn(ambientRepo, "commit", "-q", "-m", "ambient initial");
+      const ambientHeadBefore = runGitIn(ambientRepo, "rev-parse", "HEAD");
+      const ambientStatusBefore = runGitIn(ambientRepo, "status", "--porcelain");
+      const ambientIndexBefore = readFileSync(join(ambientRepo, ".git", "index"));
+
+      const saved = {
+        GIT_DIR: process.env["GIT_DIR"],
+        GIT_WORK_TREE: process.env["GIT_WORK_TREE"],
+        GIT_INDEX_FILE: process.env["GIT_INDEX_FILE"],
+      };
+      process.env["GIT_DIR"] = join(ambientRepo, ".git");
+      process.env["GIT_WORK_TREE"] = ambientRepo;
+      process.env["GIT_INDEX_FILE"] = join(ambientRepo, ".git", "index");
+      try {
+        runGitIn(targetRepo, "init", "-q");
+        writeFileSync(join(targetRepo, "target-only.txt"), "isolated-copy\n");
+        runGitIn(targetRepo, "add", "target-only.txt");
+        runGitIn(targetRepo, "commit", "-q", "-m", "target initial");
+
+        const copy = copyCheckoutTree(targetRepo, join(sandbox, "target-copy"));
+        expect(readFileSync(join(copy, "target-only.txt"), "utf8")).toBe("isolated-copy\n");
+        expect(existsSync(join(copy, "ambient-only.txt"))).toBe(false);
+      } finally {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+
+      expect(runGitIn(ambientRepo, "rev-parse", "HEAD")).toBe(ambientHeadBefore);
+      expect(runGitIn(ambientRepo, "status", "--porcelain")).toBe(ambientStatusBefore);
+      expect(readFileSync(join(ambientRepo, ".git", "index")).equals(ambientIndexBefore)).toBe(
+        true,
+      );
     });
   },
 );

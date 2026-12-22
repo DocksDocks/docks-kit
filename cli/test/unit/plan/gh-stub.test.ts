@@ -575,6 +575,32 @@ console.log(JSON.stringify({ dir: GH_STUB_DIR, status: r.status, out: r.stdout.t
           context.runWithEnv({ env: { PATH: join(root, "empty-bin") } }, "list"),
         ).toThrow(/PATH does not resolve gh/);
         expect(existsSync(rogueMarker)).toBe(false);
+
+        const childCwd = join(root, "child-cwd");
+        const relativeBin = join(childCwd, "bin");
+        mkdirSync(relativeBin, { recursive: true });
+        const relativeGh = join(relativeBin, "gh");
+        writeFileSync(relativeGh, `#!/bin/sh\necho ran > ${JSON.stringify(rogueMarker)}\nexit 0\n`);
+        chmodSync(relativeGh, 0o755);
+        expect(() =>
+          assertGhResolvesToStub(`bin${delimiter}${stubDir}`, wrappedGh, childCwd),
+        ).toThrow(/PATH resolves gh to/);
+        expect(() =>
+          assertGhResolvesToStub(`missing-rel${delimiter}${stubDir}`, wrappedGh, childCwd),
+        ).toThrow(/PATH contains non-absolute segment/);
+        expect(() => assertGhResolvesToStub(`${delimiter}${stubDir}`, wrappedGh, childCwd)).toThrow(
+          /PATH contains non-absolute segment/,
+        );
+        expect(() =>
+          context.runWithEnv(
+            {
+              cwd: childCwd,
+              env: { PATH: `bin${delimiter}${context.env["PATH"] ?? ""}` },
+            },
+            "list",
+          ),
+        ).toThrow(/PATH resolves gh to/);
+        expect(existsSync(rogueMarker)).toBe(false);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }

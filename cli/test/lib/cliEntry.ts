@@ -39,7 +39,7 @@ import {
 import { basename, delimiter, join, resolve } from "node:path";
 
 import { hostOs } from "../../src/engine-native/os";
-import { REPO_DIR, processIsAlive, removeAtExit } from "./goldenResources";
+import { REPO_DIR, isExitFileRetained, processIsAlive, removeAtExit } from "./goldenResources";
 
 /** Env var naming the entry to spawn; set by the shared build, or by hand. */
 export const CLI_ENTRY_ENV = "DOCKS_KIT_TEST_CLI_ENTRY";
@@ -131,6 +131,7 @@ export const processCliEntryPath = (source = CLI_SOURCE): string =>
  * empty directory carries no cost.
  */
 export function removeCliEntry(outFile: string): void {
+  if (isExitFileRetained(outFile)) return;
   rmSync(outFile, { force: true });
 }
 

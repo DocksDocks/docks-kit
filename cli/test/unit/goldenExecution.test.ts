@@ -1,4 +1,4 @@
-import type { ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -9,10 +9,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 
+import { BUN_RUNTIME, removeCliEntry } from "../lib/cliEntry";
 import {
   checkedSpawnExitCode,
   cleanup,
@@ -26,15 +27,22 @@ import {
   type EngineRun,
 } from "../lib/goldenExecution";
 import {
+  AGGREGATE_SHUTDOWN_OWNER,
   childHostId,
   cleanupTemporaryDirs,
+  isExitFileRetained,
   isTemporaryDirRetained,
   makeStubDir,
   processIsAlive,
   readStubHost,
   registerBeforeTemporaryDirRemoval,
+  releaseRetainedExitFile,
   releaseRetainedTemporaryDir,
+  removeAtExit,
+  removeExitFiles,
   removeTemporaryDirs,
+  retainExitFile,
+  retainTemporaryDir,
   runBeforeTemporaryDirRemoval,
   temporaryDir,
 } from "../lib/goldenResources";
@@ -601,6 +609,192 @@ describe("async golden execution hardening", () => {
         releaseRetainedTemporaryDir(sharedDir);
         rmSync(sharedDir, { recursive: true, force: true });
         resetGoldenInterruption();
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "keeps aggregate shutdown retention independent of individual group holds for temp dirs and owned exit files",
+    async () => {
+      const heldDir = temporaryDir("golden-home-overlap-");
+      const entryRoot = mkdtempSync(join(tmpdir(), "golden-entry-overlap-"));
+      const ownedEntry = join(entryRoot, "shared-entry.js");
+      writeFileSync(ownedEntry, "export {};\n");
+      removeAtExit(ownedEntry);
+
+      const groupOwnerA = Symbol("group-a");
+      const groupOwnerB = Symbol("group-b");
+      retainTemporaryDir(heldDir, "group A shutdown in progress", groupOwnerA);
+      retainExitFile(ownedEntry, "group A shutdown in progress", groupOwnerA);
+
+      const unregisterUnconfirmed = registerBeforeTemporaryDirRemoval(async () => false);
+      let releaseAggregate: (() => void) | undefined;
+      try {
+        const result = await runBeforeTemporaryDirRemoval("SIGTERM", 1_000);
+        releaseAggregate = result.release;
+        expect(result.confirmed).toBe(false);
+
+        releaseRetainedTemporaryDir(heldDir, groupOwnerA);
+        releaseRetainedExitFile(ownedEntry, groupOwnerA);
+
+        expect(isTemporaryDirRetained(heldDir)).toBe(true);
+        expect(isExitFileRetained(ownedEntry)).toBe(true);
+        expect(cleanupProblems([{ home: heldDir }])).toEqual([
+          expect.stringMatching(/was retained: .*before-removal teardown unconfirmed/),
+        ]);
+        expect(removeTemporaryDirs()).toContainEqual(
+          expect.stringMatching(/retained temporary folder .*overlap-/),
+        );
+        expect(removeExitFiles()).toContainEqual(
+          expect.stringMatching(/retained exit file .*shared-entry\.js/),
+        );
+        removeCliEntry(ownedEntry);
+        expect(existsSync(heldDir)).toBe(true);
+        expect(existsSync(ownedEntry)).toBe(true);
+
+        retainTemporaryDir(heldDir, "group B unconfirmed", groupOwnerB);
+        retainExitFile(ownedEntry, "group B unconfirmed", groupOwnerB);
+        releaseRetainedTemporaryDir(heldDir, AGGREGATE_SHUTDOWN_OWNER);
+        releaseRetainedExitFile(ownedEntry, AGGREGATE_SHUTDOWN_OWNER);
+        releaseAggregate();
+        releaseAggregate = undefined;
+
+        expect(isTemporaryDirRetained(heldDir)).toBe(true);
+        expect(isExitFileRetained(ownedEntry)).toBe(true);
+        removeCliEntry(ownedEntry);
+        expect(existsSync(heldDir)).toBe(true);
+        expect(existsSync(ownedEntry)).toBe(true);
+
+        releaseRetainedTemporaryDir(heldDir, groupOwnerB);
+        releaseRetainedExitFile(ownedEntry, groupOwnerB);
+
+        expect(isTemporaryDirRetained(heldDir)).toBe(false);
+        expect(isExitFileRetained(ownedEntry)).toBe(false);
+        expect(cleanupProblems([{ home: heldDir }])).toEqual([]);
+        expect(existsSync(heldDir)).toBe(false);
+        removeCliEntry(ownedEntry);
+        expect(existsSync(ownedEntry)).toBe(false);
+      } finally {
+        unregisterUnconfirmed();
+        releaseAggregate?.();
+        releaseRetainedTemporaryDir(heldDir);
+        releaseRetainedExitFile(ownedEntry);
+        rmSync(heldDir, { recursive: true, force: true });
+        rmSync(entryRoot, { recursive: true, force: true });
+        resetGoldenInterruption();
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "awaits slower sibling stop hooks before cleanup or exit on real SIGINT and SIGTERM in merged and split modes",
+    async () => {
+      const executionPath = resolve(import.meta.dirname, "../lib/goldenExecution.ts");
+      const resourcesPath = resolve(import.meta.dirname, "../lib/goldenResources.ts");
+      const cases = [
+        { mode: "merged", signal: "SIGTERM", siblingConfirmed: true },
+        { mode: "split", signal: "SIGINT", siblingConfirmed: true },
+        { mode: "merged", signal: "SIGINT", siblingConfirmed: false },
+        { mode: "split", signal: "SIGTERM", siblingConfirmed: false },
+      ] as const;
+
+      for (const entry of cases) {
+        const scratch = mkdtempSync(join(tmpdir(), `golden-real-sig-${entry.mode}-`));
+        const pidFile = join(scratch, "inner.pid");
+        const pathsFile = join(scratch, "paths.json");
+        const siblingMarker = join(scratch, "sibling-done.txt");
+        const ownedEntry = join(scratch, "owned-entry.js");
+        writeFileSync(ownedEntry, "export {};\n");
+        const runnerName = entry.mode === "merged" ? "spawnAsyncMerged" : "spawnAsyncSplit";
+        const driverCode = [
+          'import { writeFileSync } from "node:fs";',
+          'import { setTimeout as sleep } from "node:timers/promises";',
+          `import { ${runnerName}, cleanup } from ${JSON.stringify(executionPath)};`,
+          `import { registerBeforeTemporaryDirRemoval, removeAtExit, temporaryDir } from ${JSON.stringify(resourcesPath)};`,
+          `const home = temporaryDir(${JSON.stringify(`golden-home-realsig-${entry.mode}-`)});`,
+          `const sharedDir = temporaryDir(${JSON.stringify(`golden-stubs-realsig-${entry.mode}-`)});`,
+          `removeAtExit(${JSON.stringify(ownedEntry)});`,
+          `writeFileSync(${JSON.stringify(pathsFile)}, \`\${home}\\n\${sharedDir}\`);`,
+          "registerBeforeTemporaryDirRemoval(async (sig) => {",
+          "  await sleep(250);",
+          `  writeFileSync(${JSON.stringify(siblingMarker)}, sig);`,
+          `  return ${String(entry.siblingConfirmed)};`,
+          "});",
+          `const innerCode = 'import { writeFileSync } from "node:fs"; writeFileSync(process.env.INNER_PID_FILE!, String(process.pid)); setInterval(() => {}, 10_000);';`,
+          "try {",
+          `  await ${runnerName}(["-e", innerCode], home, { ...process.env, INNER_PID_FILE: ${JSON.stringify(pidFile)} }, ${JSON.stringify(`realsig-${entry.mode}`)}, {`,
+          "    timeoutMs: 15_000,",
+          "    graceMs: 100,",
+          "    killConfirmMs: 1_000,",
+          "    home,",
+          "    sharedDirs: [sharedDir],",
+          `    sharedFiles: [${JSON.stringify(ownedEntry)}],`,
+          "  });",
+          "} finally {",
+          "  cleanup([{ home }]);",
+          "}",
+        ].join("\n");
+
+        let recordedPaths: { readonly home: string; readonly sharedDir: string } | undefined;
+        try {
+          const driver = spawn(BUN_RUNTIME, ["-e", driverCode], {
+            cwd: scratch,
+            env: { ...process.env },
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          let stderr = "";
+          driver.stderr?.on("data", (chunk: Buffer) => {
+            stderr += chunk.toString("utf8");
+          });
+          const closed = new Promise<{
+            readonly code: number | null;
+            readonly signal: NodeJS.Signals | null;
+          }>((resolveClose) => {
+            driver.once("close", (code, signal) => resolveClose({ code, signal }));
+          });
+
+          const innerPid = Number(await waitForFile(pidFile, 10_000));
+          expect(Number.isInteger(innerPid) && innerPid > 0).toBe(true);
+          const [homePath = "", sharedDirPath = ""] = (await waitForFile(pathsFile, 5_000)).split(
+            "\n",
+          );
+          expect(homePath).not.toBe("");
+          expect(sharedDirPath).not.toBe("");
+          recordedPaths = { home: homePath, sharedDir: sharedDirPath };
+
+          driver.kill(entry.signal);
+          const exit = await closed;
+
+          expect(exit.signal, `${entry.mode} ${entry.signal}: ${stderr}`).toBe(entry.signal);
+          expect(exit.code, `${entry.mode} ${entry.signal}: ${stderr}`).toBeNull();
+          expect(existsSync(siblingMarker), `${entry.mode} ${entry.signal} sibling marker`).toBe(
+            true,
+          );
+          expect(readFileSync(siblingMarker, "utf8")).toBe(entry.signal);
+          expect(processIsAlive(innerPid)).toBe(false);
+
+          if (entry.siblingConfirmed) {
+            expect(existsSync(recordedPaths.home)).toBe(false);
+            expect(existsSync(recordedPaths.sharedDir)).toBe(false);
+            expect(existsSync(ownedEntry)).toBe(false);
+          } else {
+            expect(existsSync(recordedPaths.home)).toBe(true);
+            expect(existsSync(recordedPaths.sharedDir)).toBe(true);
+            expect(existsSync(ownedEntry)).toBe(true);
+            expect(stderr).toMatch(/retained temporary folder/);
+            expect(stderr).toMatch(/retained exit file/);
+          }
+        } finally {
+          if (recordedPaths !== undefined) {
+            rmSync(recordedPaths.home, { recursive: true, force: true });
+            rmSync(`${recordedPaths.home}.owner-pid`, { force: true });
+            rmSync(recordedPaths.sharedDir, { recursive: true, force: true });
+            rmSync(`${recordedPaths.sharedDir}.owner-pid`, { force: true });
+          }
+          rmSync(scratch, { recursive: true, force: true });
+        }
       }
     },
     SPAWN_TIMEOUT_MS,

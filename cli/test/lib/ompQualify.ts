@@ -8,7 +8,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -16,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, posix, win32 } from "node:path";
+import { delimiter, dirname, isAbsolute, join, posix, relative, sep, win32 } from "node:path";
 import { expect, onTestFinished } from "vitest";
 
 import { isObject, type Json, parseJson } from "../../src/engine-native/jq";
@@ -24,6 +23,7 @@ import type { JsonObject } from "../../src/engine-native/sharedTypes";
 import { shellQuote } from "../../../.agents/skills/verify/scripts/smokeLauncher";
 import { socketFileName } from "../../talk/transport/endpoint";
 import { BUN_RUNTIME } from "./cliEntry";
+import { gitEnv } from "./gitFixture";
 import { REPO_DIR } from "./goldenResources";
 import { registerSuiteCleanup } from "./suiteCleanup";
 
@@ -78,6 +78,22 @@ function normalizeReplacements(
   return normalized;
 }
 
+function isStrictlyInside(rootReal: string, candidateReal: string): boolean {
+  const rel = relative(rootReal, candidateReal);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function assertNoSymlinkSegments(root: string, rel: string, side: string): void {
+  let current = root;
+  for (const segment of rel.split("/")) {
+    current = join(current, segment);
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) {
+      throw new Error(`checkoutCopy refuses symlink ${side}: ${rel}`);
+    }
+  }
+}
+
 export function copyCheckoutTree(
   sourceRoot: string,
   destinationRoot: string,
@@ -85,11 +101,18 @@ export function copyCheckoutTree(
 ): string {
   const normalized = normalizeReplacements(replace);
   mkdirSync(destinationRoot, { recursive: true });
+  const sourceRootReal = realpathSync(sourceRoot);
+  for (const [rel, text] of normalized) {
+    if (text === null) continue;
+    assertNoSymlinkSegments(sourceRoot, rel, "in source");
+    assertNoSymlinkSegments(destinationRoot, rel, "in destination");
+  }
   const listed = spawnSync(
     "git",
     ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-    { cwd: sourceRoot, encoding: "utf8" },
+    { cwd: sourceRoot, env: gitEnv(), encoding: "utf8" },
   );
+  if (listed.error !== undefined) throw listed.error;
   if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
   const written = new Set<string>();
   for (const rawFile of new Set(listed.stdout.split("\0").filter(Boolean))) {
@@ -104,6 +127,7 @@ export function copyCheckoutTree(
     }
     const stat = lstatSync(source, { throwIfNoEntry: false });
     if (replacement !== undefined) {
+      assertNoSymlinkSegments(destinationRoot, rel, "in destination");
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, replacement);
       if (!WINDOWS && stat !== undefined && stat.isFile()) {
@@ -114,11 +138,28 @@ export function copyCheckoutTree(
     }
     if (stat === undefined) continue;
     if (stat.isSymbolicLink()) {
+      let resolved: string;
+      try {
+        resolved = realpathSync(source);
+      } catch {
+        continue;
+      }
+      if (!isStrictlyInside(sourceRootReal, resolved)) continue;
+      const resolvedStat = lstatSync(resolved, { throwIfNoEntry: false });
+      if (resolvedStat === undefined || !resolvedStat.isFile()) continue;
+      assertNoSymlinkSegments(destinationRoot, rel, "in destination");
       mkdirSync(dirname(target), { recursive: true });
-      symlinkSync(readlinkSync(source), target);
+      try {
+        copyFileSync(resolved, target, constants.COPYFILE_FICLONE);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
+        throw error;
+      }
+      if (!WINDOWS) chmodSync(target, resolvedStat.mode & 0o777);
       continue;
     }
     if (!stat.isFile()) continue;
+    assertNoSymlinkSegments(destinationRoot, rel, "in destination");
     mkdirSync(dirname(target), { recursive: true });
     try {
       copyFileSync(source, target, constants.COPYFILE_FICLONE);
@@ -130,6 +171,7 @@ export function copyCheckoutTree(
   }
   for (const [rel, text] of normalized) {
     if (text === null || written.has(rel)) continue;
+    assertNoSymlinkSegments(destinationRoot, rel, "in destination");
     const target = join(destinationRoot, rel);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, text);

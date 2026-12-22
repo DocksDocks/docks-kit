@@ -107,21 +107,38 @@ export function resolveGhStubDir(
   return dir;
 }
 
-export function assertGhResolvesToStub(pathEnv: string, expectedStub: string): void {
+export function assertGhResolvesToStub(
+  pathEnv: string,
+  expectedStub: string,
+  cwd: string = process.cwd(),
+): void {
+  if (pathEnv === "") {
+    throw new Error(`PATH does not resolve gh to stub '${expectedStub}'`);
+  }
   const expectedReal = realpathSync(expectedStub);
   for (const segment of pathEnv.split(delimiter)) {
-    if (segment === "") continue;
-    const candidate = join(segment, "gh");
+    const dir = segment === "" ? cwd : isAbsolute(segment) ? segment : resolve(cwd, segment);
+    const candidate = join(dir, "gh");
+    let executable = false;
     try {
-      if (!statSync(candidate).isFile()) continue;
-      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) {
+        accessSync(candidate, constants.X_OK);
+        executable = true;
+      }
     } catch {
-      continue;
+      executable = false;
     }
-    if (realpathSync(candidate) !== expectedReal) {
-      throw new Error(`PATH resolves gh to '${candidate}' instead of stub '${expectedStub}'`);
+    if (executable) {
+      if (realpathSync(candidate) !== expectedReal) {
+        throw new Error(`PATH resolves gh to '${candidate}' instead of stub '${expectedStub}'`);
+      }
+      return;
     }
-    return;
+    if (segment === "" || !isAbsolute(segment)) {
+      throw new Error(
+        `PATH contains non-absolute segment '${segment}' ahead of stub '${expectedStub}'`,
+      );
+    }
   }
   throw new Error(`PATH does not resolve gh to stub '${expectedStub}'`);
 }
@@ -430,12 +447,12 @@ export function planCliContext(): PlanCliContext {
     XDG_STATE_HOME: stateHome,
     PLAN_CLI_WAIT_LOG: waitLog,
   };
-  if (PLAN_CLI_HOST_SUPPORTED) assertGhResolvesToStub(childEnv.PATH, GH_STUB);
+  if (PLAN_CLI_HOST_SUPPORTED) assertGhResolvesToStub(childEnv.PATH, GH_STUB, scratch);
   const isolatedEnv = isolatedGitEnv(childEnv, gitHome);
 
   function spawnPlan(args: ReadonlyArray<string>, skipWaits: boolean): PlanResult {
     const env = skipWaits ? { ...childEnv, [SKIP_WAITS_ENV]: "1" } : childEnv;
-    if (PLAN_CLI_HOST_SUPPORTED) assertGhResolvesToStub(env.PATH ?? "", GH_STUB);
+    if (PLAN_CLI_HOST_SUPPORTED) assertGhResolvesToStub(env.PATH ?? "", GH_STUB, scratch);
     return runPlanCommand(args, { cwd: scratch, env });
   }
 
@@ -451,10 +468,11 @@ export function planCliContext(): PlanCliContext {
     },
     ...args: ReadonlyArray<string>
   ): PlanResult {
+    const childCwd = options.cwd ?? scratch;
     const env = { ...isolatedEnv, ...options.env };
-    if (PLAN_CLI_HOST_SUPPORTED) assertGhResolvesToStub(env["PATH"] ?? "", GH_STUB);
+    if (PLAN_CLI_HOST_SUPPORTED) assertGhResolvesToStub(env["PATH"] ?? "", GH_STUB, childCwd);
     return runPlanCommand(args, {
-      cwd: options.cwd ?? scratch,
+      cwd: childCwd,
       env,
       deadlineMs: options.deadlineMs,
     });
