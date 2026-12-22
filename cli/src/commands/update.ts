@@ -87,6 +87,28 @@ type UpdatePhase =
       readonly restoreLockfile?: boolean;
     };
 
+interface BailExit {
+  readonly _tag: "BailExit";
+  readonly message: string;
+  readonly code: number;
+}
+
+const failBail = (message: string, code = 2): Effect.Effect<never, BailExit> =>
+  Effect.fail({ _tag: "BailExit", message, code });
+
+const runHostProcess = (command: string, args: ReadonlyArray<string>, options: ProcessOptions) =>
+  Effect.gen(function* () {
+    const { HostProcess, SPAWN_SYNC_MAX_OUTPUT } = yield* Effect.promise(loadExecModule);
+    const hostProcess = yield* HostProcess;
+    return yield* hostProcess.run(command, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      ...options,
+      exactExecutable: isAbsolute(command),
+      group: "shared",
+      maxOutputBytes: SPAWN_SYNC_MAX_OUTPUT,
+    });
+  });
+
 const runChild = (
   command: string,
   args: ReadonlyArray<string>,
@@ -94,28 +116,19 @@ const runChild = (
   phase: UpdatePhase | "git",
 ) =>
   Effect.gen(function* () {
-    const [{ HostProcess, SPAWN_SYNC_MAX_OUTPUT }, { hostOs }] = yield* Effect.promise(() =>
+    const [, { hostOs }] = yield* Effect.promise(() =>
       Promise.all([loadExecModule(), loadOsModule()]),
     );
-    const hostProcess = yield* HostProcess;
-    return yield* hostProcess
-      .run(command, args, {
-        stdio: ["ignore", "pipe", "pipe"],
-        ...options,
-        exactExecutable: isAbsolute(command),
-        group: "shared",
-        maxOutputBytes: SPAWN_SYNC_MAX_OUTPUT,
-      })
-      .pipe(
-        Effect.catchTag("HostArgumentRefused", (refused) => {
-          if (phase === "git") return bail(refused.message, 2);
-          const fix =
-            phase.kind === "install" || phase.kind === "pre-install" || phase.kind === "sync"
-              ? bunRecovery(hostOs())
-              : "fix the package manager command";
-          return phaseFailure(phase, `${refused.message} To continue, ${fix}`, 2);
-        }),
-      );
+    return yield* runHostProcess(command, args, options).pipe(
+      Effect.catchTag("HostArgumentRefused", (refused) => {
+        if (phase === "git") return failBail(refused.message, 2);
+        const fix =
+          phase.kind === "install" || phase.kind === "pre-install" || phase.kind === "sync"
+            ? bunRecovery(hostOs())
+            : "fix the package manager command";
+        return phaseFailure(phase, `${refused.message} To continue, ${fix}`, 2);
+      }),
+    );
   });
 
 const git = (home: string, args: Array<string>, writer = false) =>
@@ -125,6 +138,37 @@ const git = (home: string, args: Array<string>, writer = false) =>
       stdout: res.stdout,
       out: `${res.stdout}${res.stderr}`.trim(),
     })),
+  );
+
+const warnTempRefCleanup = (tempRef: string, detail: string) =>
+  Console.error(`warning: failed to remove temporary git ref ${tempRef}: ${detail}`);
+
+const cleanupTempRef = (home: string, tempRef: string) =>
+  runHostProcess("git", ["-C", home, "update-ref", "-d", tempRef], { writer: true }).pipe(
+    Effect.flatMap((res) => {
+      if (res.error === undefined && res.exitCode === 0) return Effect.void;
+      const out = `${res.stdout}${res.stderr}`.trim();
+      const detail =
+        res.error !== undefined
+          ? out === ""
+            ? res.error.message
+            : `${res.error.message}: ${out}`
+          : out !== ""
+            ? out
+            : `exit ${res.exitCode ?? "without status"}`;
+      return warnTempRefCleanup(tempRef, detail);
+    }),
+    Effect.catch((error) =>
+      warnTempRefCleanup(
+        tempRef,
+        typeof error === "object" &&
+          error !== null &&
+          "message" in error &&
+          typeof error.message === "string"
+          ? error.message
+          : String(error),
+      ),
+    ),
   );
 
 interface PorcelainV2Status {
@@ -344,7 +388,7 @@ const movedSyncAdvice = (home: string) =>
 
 const phaseFailure = Effect.fnUntraced(function* (phase: UpdatePhase, reason: string, status = 1) {
   if (phase.kind === "pre-install") {
-    return yield* bail(
+    return yield* failBail(
       `update aborted before merge: ${reason}, then re-run '${phase.retry}'`,
       status,
     );
@@ -354,17 +398,17 @@ const phaseFailure = Effect.fnUntraced(function* (phase: UpdatePhase, reason: st
     const recovery = phase.restoreLockfile
       ? `restore bun.lock in ${phase.home} first, then run 'bun install --frozen-lockfile'${sync}`
       : `then run 'bun install --frozen-lockfile' in ${phase.home}${sync}`;
-    return yield* bail(`dependencies changed but ${reason}, ${recovery}`, status);
+    return yield* failBail(`dependencies changed but ${reason}, ${recovery}`, status);
   }
   if (phase.kind === "sync") {
     const recovery =
       phase.newHome === undefined
         ? ", then run 'docks-kit sync'"
         : `. ${movedSyncAdvice(phase.newHome)}`;
-    return yield* bail(`${reason}${recovery}`, status);
+    return yield* failBail(`${reason}${recovery}`, status);
   }
   const prefix = phase.kind === "root" ? `${UNRESOLVED_ROOT}: ` : "";
-  return yield* bail(`${prefix}${reason}, then run '${phase.retry}'`, status);
+  return yield* failBail(`${prefix}${reason}, then run '${phase.retry}'`, status);
 });
 
 const bunExecutable = Effect.fnUntraced(function* (
@@ -607,10 +651,10 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       "git",
     );
     if (version.timedOut === true) {
-      return yield* bail("git --version timed out - cannot update the kit checkout");
+      return yield* failBail("git --version timed out - cannot update the kit checkout");
     }
     if (version.exitCode !== 0) {
-      return yield* bail("git not found - cannot update the kit checkout");
+      return yield* failBail("git not found - cannot update the kit checkout");
     }
 
     const status = yield* git(home, [
@@ -621,15 +665,15 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       "--untracked-files=normal",
       "--ignore-submodules=none",
     ]);
-    if (!status.ok) return yield* bail(`git status failed in ${home}: ${status.out}`);
+    if (!status.ok) return yield* failBail(`git status failed in ${home}: ${status.out}`);
     const parsed = parsePorcelainV2Status(status.stdout);
     if (parsed.hasLocalChanges) {
-      return yield* bail(
+      return yield* failBail(
         `kit checkout ${home} has local changes - commit or stash them, then re-run ${updateRetry(skipSync)}`,
       );
     }
     if (parsed.headOid === undefined) {
-      return yield* bail(`kit checkout ${home} has no commits (unborn HEAD) - cannot update`);
+      return yield* failBail(`kit checkout ${home} has no commits (unborn HEAD) - cannot update`);
     }
     if (
       parsed.branch === undefined ||
@@ -637,28 +681,27 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       parsed.upstream === "" ||
       !parsed.hasAheadBehind
     ) {
-      return yield* bail(
+      return yield* failBail(
         "current branch has no upstream - set one (git branch --set-upstream-to) or update manually",
       );
     }
-    const remoteRes = yield* git(home, ["config", "--get-all", `branch.${parsed.branch}.remote`]);
-    const mergeRes = yield* git(home, ["config", "--get-all", `branch.${parsed.branch}.merge`]);
-    const remotes = remoteRes.ok ? parseGitConfigAll(remoteRes.stdout) : [];
+    const remoteRes = yield* git(home, ["config", "--get", "--", `branch.${parsed.branch}.remote`]);
+    const mergeRes = yield* git(home, [
+      "config",
+      "--get-all",
+      "--",
+      `branch.${parsed.branch}.merge`,
+    ]);
     const merges = mergeRes.ok ? parseGitConfigAll(mergeRes.stdout) : [];
-    if (remotes.length > 1) {
-      return yield* bail(
-        "current branch has multiple configured upstream remotes - update manually",
-      );
-    }
     if (merges.length > 1) {
-      return yield* bail(
+      return yield* failBail(
         "current branch has multiple configured upstream merge refs - update manually",
       );
     }
-    const remote = remotes[0] ?? "";
+    const remote = remoteRes.ok ? remoteRes.stdout.trim() : "";
     const mergeRef = merges[0] ?? "";
     if (remote === "" || mergeRef === "") {
-      return yield* bail(
+      return yield* failBail(
         "current branch has no upstream - set one (git branch --set-upstream-to) or update manually",
       );
     }
@@ -668,27 +711,25 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
     const entry = join(home, "cli", "src", "main.ts");
     const snapshot = yield* captureBun(() => entry);
     yield* Effect.promise(loadPostUpdateModules);
+    const preInstall: PreInstallPhase = { kind: "pre-install", retry: updateRetry(skipSync) };
+    const install: UpdatePhase = { kind: "install", home, skipSync };
+    const lockFile = join(home, "bun.lock");
+    const installStamp = join(home, "node_modules", ".docks-kit-bun.lock");
     const tempRef = `refs/docks-kit/update-${process.pid}-${randomBytes(6).toString("hex")}`;
-    const fetchedTarget = yield* Effect.gen(function* () {
+    const mergeOutcome = yield* Effect.gen(function* () {
       const fetched = yield* git(home, ["fetch", "--", remote, `+${mergeRef}:${tempRef}`], true);
       if (!fetched.ok) {
-        return { ok: false as const, message: `git fetch failed:\n${fetched.out}` };
+        return yield* failBail(`git fetch failed:\n${fetched.out}`);
       }
       const targetRes = yield* git(home, ["rev-parse", "--verify", `${tempRef}^{commit}`]);
-      const resolved = targetRes.stdout.trim();
-      if (!targetRes.ok || !isCommitOid(resolved)) {
-        return {
-          ok: false as const,
-          message: `git rev-parse --verify ${tempRef}^{commit} failed:\n${targetRes.out}`,
-        };
+      const target = targetRes.stdout.trim();
+      if (!targetRes.ok || !isCommitOid(target)) {
+        return yield* failBail(
+          `git rev-parse --verify ${tempRef}^{commit} failed:\n${targetRes.out}`,
+        );
       }
-      return { ok: true as const, target: resolved };
-    }).pipe(Effect.ensuring(git(home, ["update-ref", "-d", tempRef], true).pipe(Effect.ignore)));
-    if (!fetchedTarget.ok) return yield* bail(fetchedTarget.message);
-    const target = fetchedTarget.target;
+      if (target === before) return { changed: false as const };
 
-    let changed = false;
-    if (target !== before) {
       const countsRes = yield* git(home, [
         "rev-list",
         "--left-right",
@@ -696,172 +737,165 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
         `${before}...${target}`,
       ]);
       if (!countsRes.ok) {
-        return yield* bail(`git rev-list --left-right --count failed:\n${countsRes.out}`);
+        return yield* failBail(`git rev-list --left-right --count failed:\n${countsRes.out}`);
       }
       const countsMatch = /^(\d+)\s+(\d+)$/.exec(countsRes.out);
       if (countsMatch === null) {
-        return yield* bail(`git rev-list --left-right --count failed:\n${countsRes.out}`);
+        return yield* failBail(`git rev-list --left-right --count failed:\n${countsRes.out}`);
       }
       const ahead = Number(countsMatch[1]);
       const behind = Number(countsMatch[2]);
       if (ahead > 0 && behind > 0) {
-        return yield* bail(
+        return yield* failBail(
           `git pull --ff-only failed (diverged history?):\nlocal branch and ${upstream} have diverged`,
         );
       }
-      if (behind > 0) {
-        changed = true;
-        const diffRes = yield* git(home, [
+      if (behind === 0) return { changed: false as const };
+
+      const diffRes = yield* git(home, [
+        "diff",
+        "--name-only",
+        before,
+        target,
+        "--",
+        "bun.lock",
+        "package.json",
+      ]);
+      if (!diffRes.ok) {
+        return yield* failBail(`git diff --name-only failed:\n${diffRes.out}`);
+      }
+      const touched = diffRes.stdout.split(/\r?\n/);
+      const needsReinstall = touched.includes("bun.lock") || touched.includes("package.json");
+      const verifyHeadRef = (stage: "before merge" | "after merge") =>
+        Effect.gen(function* () {
+          const refRes = yield* git(home, ["symbolic-ref", "--quiet", "HEAD"]);
+          if (!refRes.ok && refRes.out !== "") {
+            return yield* failBail(`git symbolic-ref HEAD failed ${stage}:\n${refRes.out}`);
+          }
+          const currentRef = refRes.ok ? refRes.stdout.trim() : "";
+          if (currentRef !== expectedHeadRef) {
+            const actual = currentRef === "" ? "detached HEAD" : currentRef;
+            return yield* failBail(
+              `HEAD changed from ${expectedHeadRef} to ${actual} ${stage} - update aborted`,
+            );
+          }
+          return undefined;
+        });
+      const stampRemoved = needsReinstall;
+      if (needsReinstall) {
+        yield* bunExecutable(snapshot, entry, preInstall);
+        yield* verifyHeadRef("before merge");
+        const removeError = removeInstallStamp(installStamp);
+        if (removeError !== undefined) {
+          return yield* phaseFailure(preInstall, `${removeError} - fix the cause`);
+        }
+      }
+      yield* verifyHeadRef("before merge");
+      const merged = yield* git(home, ["merge", "--ff-only", target], true);
+      if (!merged.ok) return yield* failBail(`git merge --ff-only failed:\n${merged.out}`);
+      yield* verifyHeadRef("after merge");
+      const afterRes = yield* git(home, ["rev-parse", "HEAD"]);
+      const after = afterRes.stdout.trim();
+      if (!afterRes.ok || after === "") {
+        return yield* failBail(`git rev-parse HEAD failed:\n${afterRes.out}`);
+      }
+      if (after !== target) {
+        const beforeAncestorRes = yield* git(home, ["merge-base", "--is-ancestor", before, after]);
+        if (!beforeAncestorRes.ok) {
+          return yield* failBail(
+            `HEAD moved unexpectedly from ${before.slice(0, 7)} to ${after.slice(0, 7)} during update`,
+          );
+        }
+        const targetAncestorRes = yield* git(home, ["merge-base", "--is-ancestor", target, after]);
+        if (!targetAncestorRes.ok) {
+          return yield* failBail(
+            `HEAD moved unexpectedly from ${before.slice(0, 7)} to ${after.slice(0, 7)} without incorporating ${target.slice(0, 7)} during update`,
+          );
+        }
+      }
+      return { changed: true as const, target, after, behind, needsReinstall, stampRemoved };
+    }).pipe(Effect.ensuring(cleanupTempRef(home, tempRef)));
+
+    const changed = mergeOutcome.changed;
+    if (mergeOutcome.changed) {
+      let { needsReinstall } = mergeOutcome;
+      const { target, after, behind, stampRemoved } = mergeOutcome;
+      let actualCount = behind;
+      if (after !== target) {
+        const countRes = yield* git(home, ["rev-list", "--count", `${before}..${after}`]);
+        const countText = countRes.stdout.trim();
+        if (!countRes.ok || !/^\d+$/.test(countText)) {
+          return yield* failBail(`git rev-list --count failed:\n${countRes.out}`);
+        }
+        actualCount = Number(countText);
+        const actualDiffRes = yield* git(home, [
           "diff",
           "--name-only",
           before,
-          target,
+          after,
           "--",
           "bun.lock",
           "package.json",
         ]);
-        if (!diffRes.ok) {
-          return yield* bail(`git diff --name-only failed:\n${diffRes.out}`);
+        if (!actualDiffRes.ok) {
+          return yield* failBail(`git diff --name-only failed:\n${actualDiffRes.out}`);
         }
-        const touched = diffRes.stdout.split(/\r?\n/);
-        let needsReinstall = touched.includes("bun.lock") || touched.includes("package.json");
-        const preInstall: PreInstallPhase = { kind: "pre-install", retry: updateRetry(skipSync) };
-        const install: UpdatePhase = { kind: "install", home, skipSync };
-        const lockFile = join(home, "bun.lock");
-        const installStamp = join(home, "node_modules", ".docks-kit-bun.lock");
-        const verifyHeadRef = (stage: "before merge" | "after merge") =>
-          Effect.gen(function* () {
-            const refRes = yield* git(home, ["symbolic-ref", "--quiet", "HEAD"]);
-            if (!refRes.ok && refRes.out !== "") {
-              return yield* bail(`git symbolic-ref HEAD failed ${stage}:\n${refRes.out}`);
-            }
-            const currentRef = refRes.ok ? refRes.stdout.trim() : "";
-            if (currentRef !== expectedHeadRef) {
-              const actual = currentRef === "" ? "detached HEAD" : currentRef;
-              return yield* bail(
-                `HEAD changed from ${expectedHeadRef} to ${actual} ${stage} - update aborted`,
-              );
-            }
-            return undefined;
-          });
-        const stampRemoved = needsReinstall;
-        if (needsReinstall) {
-          yield* bunExecutable(snapshot, entry, preInstall);
-          yield* verifyHeadRef("before merge");
+        const actualTouched = actualDiffRes.stdout.split(/\r?\n/);
+        needsReinstall =
+          needsReinstall ||
+          actualTouched.includes("bun.lock") ||
+          actualTouched.includes("package.json");
+        if (needsReinstall && !stampRemoved) {
           const removeError = removeInstallStamp(installStamp);
           if (removeError !== undefined) {
-            return yield* phaseFailure(preInstall, `${removeError} - fix the cause`);
-          }
-        }
-        yield* verifyHeadRef("before merge");
-        const merged = yield* git(home, ["merge", "--ff-only", target], true);
-        if (!merged.ok) return yield* bail(`git merge --ff-only failed:\n${merged.out}`);
-        yield* verifyHeadRef("after merge");
-        const afterRes = yield* git(home, ["rev-parse", "HEAD"]);
-        const after = afterRes.stdout.trim();
-        if (!afterRes.ok || after === "") {
-          return yield* bail(`git rev-parse HEAD failed:\n${afterRes.out}`);
-        }
-        let actualCount = behind;
-        if (after !== target) {
-          const beforeAncestorRes = yield* git(home, [
-            "merge-base",
-            "--is-ancestor",
-            before,
-            after,
-          ]);
-          if (!beforeAncestorRes.ok) {
-            return yield* bail(
-              `HEAD moved unexpectedly from ${before.slice(0, 7)} to ${after.slice(0, 7)} during update`,
-            );
-          }
-          const targetAncestorRes = yield* git(home, [
-            "merge-base",
-            "--is-ancestor",
-            target,
-            after,
-          ]);
-          if (!targetAncestorRes.ok) {
-            return yield* bail(
-              `HEAD moved unexpectedly from ${before.slice(0, 7)} to ${after.slice(0, 7)} without incorporating ${target.slice(0, 7)} during update`,
-            );
-          }
-          const countRes = yield* git(home, ["rev-list", "--count", `${before}..${after}`]);
-          const countText = countRes.stdout.trim();
-          if (!countRes.ok || !/^\d+$/.test(countText)) {
-            return yield* bail(`git rev-list --count failed:\n${countRes.out}`);
-          }
-          actualCount = Number(countText);
-          const actualDiffRes = yield* git(home, [
-            "diff",
-            "--name-only",
-            before,
-            after,
-            "--",
-            "bun.lock",
-            "package.json",
-          ]);
-          if (!actualDiffRes.ok) {
-            return yield* bail(`git diff --name-only failed:\n${actualDiffRes.out}`);
-          }
-          const actualTouched = actualDiffRes.stdout.split(/\r?\n/);
-          needsReinstall =
-            needsReinstall ||
-            actualTouched.includes("bun.lock") ||
-            actualTouched.includes("package.json");
-          if (needsReinstall && !stampRemoved) {
-            const removeError = removeInstallStamp(installStamp);
-            if (removeError !== undefined) {
-              return yield* phaseFailure(install, removeError);
-            }
-          }
-        }
-        yield* Console.log(
-          `Updated ${before.slice(0, 7)}..${after.slice(0, 7)} (${actualCount} commit(s) from ${upstream}).`,
-        );
-        if (needsReinstall) {
-          const lockSnapshot = readLockSnapshot(lockFile);
-          if (!lockSnapshot.ok) {
-            return yield* phaseFailure(
-              lockSnapshot.missing ? { ...install, restoreLockfile: true } : install,
-              lockSnapshot.message,
-            );
-          }
-          const installBun = yield* bunExecutable(snapshot, entry, install);
-          const res = yield* runChild(
-            installBun,
-            ["install", "--frozen-lockfile"],
-            {
-              cwd: home,
-              stdio: "inherit",
-            },
-            install,
-          );
-          if (res.error !== undefined || res.exitCode !== 0) {
-            const detail = res.error === undefined ? "" : `: ${res.error.message}`;
-            return yield* phaseFailure(
-              install,
-              `'bun install --frozen-lockfile' failed${detail} - fix the error`,
-            );
-          }
-          const currentLock = readLockSnapshot(lockFile);
-          if (!currentLock.ok) {
-            return yield* phaseFailure(
-              currentLock.missing ? { ...install, restoreLockfile: true } : install,
-              currentLock.message,
-            );
-          }
-          if (!lockSnapshot.bytes.equals(currentLock.bytes)) {
-            return yield* phaseFailure(install, "bun.lock changed during the install");
-          }
-          const writeError = writeInstallStamp(home, lockSnapshot.bytes);
-          if (writeError !== undefined) {
-            return yield* phaseFailure(install, writeError);
+            return yield* phaseFailure(install, removeError);
           }
         }
       }
-    }
-    if (!changed) {
+      yield* Console.log(
+        `Updated ${before.slice(0, 7)}..${after.slice(0, 7)} (${actualCount} commit(s) from ${upstream}).`,
+      );
+      if (needsReinstall) {
+        const lockSnapshot = readLockSnapshot(lockFile);
+        if (!lockSnapshot.ok) {
+          return yield* phaseFailure(
+            lockSnapshot.missing ? { ...install, restoreLockfile: true } : install,
+            lockSnapshot.message,
+          );
+        }
+        const installBun = yield* bunExecutable(snapshot, entry, install);
+        const res = yield* runChild(
+          installBun,
+          ["install", "--frozen-lockfile"],
+          {
+            cwd: home,
+            stdio: "inherit",
+          },
+          install,
+        );
+        if (res.error !== undefined || res.exitCode !== 0) {
+          const detail = res.error === undefined ? "" : `: ${res.error.message}`;
+          return yield* phaseFailure(
+            install,
+            `'bun install --frozen-lockfile' failed${detail} - fix the error`,
+          );
+        }
+        const currentLock = readLockSnapshot(lockFile);
+        if (!currentLock.ok) {
+          return yield* phaseFailure(
+            currentLock.missing ? { ...install, restoreLockfile: true } : install,
+            currentLock.message,
+          );
+        }
+        if (!lockSnapshot.bytes.equals(currentLock.bytes)) {
+          return yield* phaseFailure(install, "bun.lock changed during the install");
+        }
+        const writeError = writeInstallStamp(home, lockSnapshot.bytes);
+        if (writeError !== undefined) {
+          return yield* phaseFailure(install, writeError);
+        }
+      }
+    } else {
       yield* Console.log(
         `Already at the latest version (${before.slice(0, 7)}, upstream ${upstream}).`,
       );
@@ -881,7 +915,7 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
     );
 
     return yield* chainSync(bun, entry, sync);
-  });
+  }).pipe(Effect.catchTag("BailExit", ({ message, code }) => bail(message, code)));
 
 export const updatePackage = (home: string, skipSync: boolean) =>
   Effect.gen(function* () {
@@ -910,7 +944,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
     const res = yield* runChild(executable, updateArgs, { stdio: "inherit" }, add);
     if (res.error !== undefined || res.exitCode !== 0) {
       const failure = `global package update failed (${manager} ${updateArgs.join(" ")})`;
-      if (res.error === undefined) return yield* bail(failure, 1);
+      if (res.error === undefined) return yield* failBail(failure, 1);
       const reason =
         manager === "bun" && snapshot !== "script"
           ? `could not start bun add at ${executable}: ${res.error.message} - ${bunRecovery(host)}`
@@ -930,7 +964,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
     }
     const afterVersion = readPackageVersion(updated.home);
     if (afterVersion === "") {
-      return yield* bail(
+      return yield* failBail(
         `global package update completed, but ${joinSlash(updated.home, "package.json")} has no readable version`,
         1,
       );
@@ -945,7 +979,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       return yield* Console.log(result.alreadyCurrent ? advice : `Kit updated. ${advice}`);
     }
     const bin = packageBinEntry(updated.home);
-    if (!bin.ok) return yield* bail(bin.diagnostic, 1);
+    if (!bin.ok) return yield* failBail(bin.diagnostic, 1);
     const sync: SyncPhase = { kind: "sync", newHome };
     if (newHome !== undefined && snapshot !== "script") {
       const retained = currentEntry();
@@ -958,7 +992,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
         : "Kit updated - running sync with the new version...",
     );
     return yield* chainSync(bun, bin.entry, sync);
-  });
+  }).pipe(Effect.catchTag("BailExit", ({ message, code }) => bail(message, code)));
 
 export const updateCommand = Command.make("update", { noSync }, (config) =>
   Effect.gen(function* () {

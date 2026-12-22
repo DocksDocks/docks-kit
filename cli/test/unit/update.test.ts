@@ -1124,8 +1124,8 @@ describe("checkout update", () => {
         "--untracked-files=normal",
         "--ignore-submodules=none",
       ],
-      ["-C", home, "config", "--get-all", "branch.main.remote"],
-      ["-C", home, "config", "--get-all", "branch.main.merge"],
+      ["-C", home, "config", "--get", "--", "branch.main.remote"],
+      ["-C", home, "config", "--get-all", "--", "branch.main.merge"],
       ["-C", home, "fetch", "--", "origin", `+refs/heads/main:${tempRef}`],
       ["-C", home, "rev-parse", "--verify", `${tempRef}^{commit}`],
       ["-C", home, "update-ref", "-d", tempRef],
@@ -1162,11 +1162,10 @@ describe("checkout update", () => {
         "--untracked-files=normal",
         "--ignore-submodules=none",
       ],
-      ["-C", home, "config", "--get-all", "branch.main.remote"],
-      ["-C", home, "config", "--get-all", "branch.main.merge"],
+      ["-C", home, "config", "--get", "--", "branch.main.remote"],
+      ["-C", home, "config", "--get-all", "--", "branch.main.merge"],
       ["-C", home, "fetch", "--", "origin", `+refs/heads/main:${tempRef}`],
       ["-C", home, "rev-parse", "--verify", `${tempRef}^{commit}`],
-      ["-C", home, "update-ref", "-d", tempRef],
       ["-C", home, "rev-list", "--left-right", "--count", `${BEFORE_HEAD}...${AFTER_HEAD}`],
       [
         "-C",
@@ -1183,6 +1182,7 @@ describe("checkout update", () => {
       ["-C", home, "merge", "--ff-only", AFTER_HEAD],
       ["-C", home, "symbolic-ref", "--quiet", "HEAD"],
       ["-C", home, "rev-parse", "HEAD"],
+      ["-C", home, "update-ref", "-d", tempRef],
     ]);
   });
 
@@ -1666,44 +1666,387 @@ describe("checkout update", () => {
     expect(calls.some(isInstall)).toBe(false);
   });
 
-  it.each([
-    {
-      name: "multiple configured branch merge refs",
-      remote: "origin\n",
-      merge: "refs/heads/main\nrefs/heads/extra\n",
-      expectedError: "current branch has multiple configured upstream merge refs - update manually",
-    },
-    {
-      name: "multiple configured branch remotes",
-      remote: "origin\nbackup\n",
-      merge: "refs/heads/main\n",
-      expectedError: "current branch has multiple configured upstream remotes - update manually",
-    },
-  ] as const)(
-    "refuses a checkout with $name without fetching or merging",
-    async ({ remote, merge, expectedError }) => {
-      const home = scratchRoot("multi-upstream-config");
+  it("refuses a checkout with multiple configured branch merge refs without fetching or merging", async () => {
+    const home = scratchRoot("multi-upstream-config");
+    const errors = captureFailure();
+    const calls: Array<RecordedSpawn> = [];
+    const multiConfig = recordingProcess(calls, (_command, args) => {
+      if (args.includes("status")) {
+        return `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n`;
+      }
+      if (args.includes("config")) {
+        return args.at(-1)?.endsWith(".remote")
+          ? "origin\n"
+          : "refs/heads/main\nrefs/heads/extra\n";
+      }
+      return "";
+    });
+
+    await expect(
+      Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(multiConfig))),
+    ).rejects.toThrow("process.exit(2)");
+    expect(errors.join("\n")).toContain(
+      "current branch has multiple configured upstream merge refs - update manually",
+    );
+    expect(calls.some((call) => call.args.includes("fetch") || call.args.includes("merge"))).toBe(
+      false,
+    );
+  });
+
+  it(
+    "resolves layered global and local branch.main.remote config to the effective local remote",
+    async () => {
+      const sandbox = scratchRoot("layered-remote-config");
+      const remote = join(sandbox, "remote.git");
+      const backupRemote = join(sandbox, "backup.git");
+      const checkout = join(sandbox, "checkout");
+      const pusher = join(sandbox, "pusher");
+      const globalConfig = join(sandbox, "global.gitconfig");
+      mkdirSync(checkout, { recursive: true });
+      writeFileSync(globalConfig, '[branch "main"]\n\tremote = backup\n');
+      vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
+
+      const runGit = (cwd: string, args: ReadonlyArray<string>): string => {
+        const res = childProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+        expect(res.status, `git ${args.join(" ")}: ${res.stderr}`).toBe(0);
+        return res.stdout.trim();
+      };
+
+      runGit(sandbox, ["init", "--bare", "-b", "main", remote]);
+      runGit(sandbox, ["init", "--bare", "-b", "main", backupRemote]);
+      runGit(checkout, ["init", "-b", "main"]);
+      writeFileSync(join(checkout, "README.md"), "v1\n");
+      runGit(checkout, ["add", "README.md"]);
+      runGit(checkout, ["commit", "-m", "base"]);
+      runGit(checkout, ["remote", "add", "origin", remote]);
+      runGit(checkout, ["remote", "add", "backup", backupRemote]);
+      runGit(checkout, ["push", "-u", "origin", "main"]);
+      runGit(checkout, ["push", "backup", "main"]);
+      expect(
+        runGit(checkout, ["config", "--get-all", "--", "branch.main.remote"]).split("\n"),
+      ).toEqual(["backup", "origin"]);
+
+      runGit(sandbox, ["clone", remote, pusher]);
+      writeFileSync(join(pusher, "README.md"), "v2-from-origin\n");
+      runGit(pusher, ["add", "README.md"]);
+      runGit(pusher, ["commit", "-m", "origin advance"]);
+      runGit(pusher, ["push", "origin", "main"]);
+      const expectedHead = runGit(pusher, ["rev-parse", "HEAD"]);
+
+      const logs = captureLog();
       const errors = captureFailure();
-      const calls: Array<RecordedSpawn> = [];
-      const multiConfig = recordingProcess(calls, (_command, args) => {
-        if (args.includes("status")) {
-          return `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n`;
-        }
-        if (args.includes("config")) {
-          return args.at(-1)?.endsWith(".remote") ? remote : merge;
-        }
-        return "";
+      await Effect.runPromise(
+        updateCheckout(checkout, true).pipe(Effect.provideService(HostProcess, liveHostProcess)),
+      );
+
+      expect(errors).toEqual([]);
+      expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(expectedHead);
+      expect(readFileSync(join(checkout, "README.md"), "utf8")).toBe("v2-from-origin\n");
+      expect(logs.join("\n")).toContain("1 commit(s) from origin/main");
+      expectNoPrivateUpdateRefs(checkout, runGit);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "retains the private update ref through the final merge-base OID consumer and deletes it on exit",
+    async () => {
+      const sandbox = scratchRoot("retain-temp-ref");
+      const remote = join(sandbox, "remote.git");
+      const checkout = join(sandbox, "checkout");
+      const pusher = join(sandbox, "pusher");
+      mkdirSync(checkout, { recursive: true });
+
+      const runGit = (cwd: string, args: ReadonlyArray<string>): string => {
+        const res = childProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+        expect(res.status, `git ${args.join(" ")}: ${res.stderr}`).toBe(0);
+        return res.stdout.trim();
+      };
+
+      runGit(sandbox, ["init", "--bare", "-b", "main", remote]);
+      runGit(checkout, ["init", "-b", "main"]);
+      writeFileSync(join(checkout, "README.md"), "v1\n");
+      runGit(checkout, ["add", "README.md"]);
+      runGit(checkout, ["commit", "-m", "base"]);
+      runGit(checkout, ["remote", "add", "origin", remote]);
+      runGit(checkout, ["push", "-u", "origin", "main"]);
+
+      runGit(sandbox, ["clone", remote, pusher]);
+      writeFileSync(join(pusher, "README.md"), "v2\n");
+      runGit(pusher, ["add", "README.md"]);
+      runGit(pusher, ["commit", "-m", "target commit"]);
+      runGit(pusher, ["push", "origin", "main"]);
+      const targetCommit = runGit(pusher, ["rev-parse", "HEAD"]);
+
+      writeFileSync(join(pusher, "README.md"), "v3\n");
+      runGit(pusher, ["add", "README.md"]);
+      runGit(pusher, ["commit", "-m", "concurrent commit"]);
+      const secondCommit = runGit(pusher, ["rev-parse", "HEAD"]);
+
+      const logs = captureLog();
+      const errors = captureFailure();
+      const retainedDuring: Array<string> = [];
+      let raced = false;
+      const processLayer = Layer.succeed(
+        HostProcess,
+        HostProcess.of({
+          run: (command, args, options) => {
+            if (command === "git") {
+              const hasPrivateRef = () =>
+                runGit(checkout, ["for-each-ref", "refs/docks-kit"]) !== "";
+              if (args.includes("rev-list") && args.includes("--left-right")) {
+                if (hasPrivateRef()) retainedDuring.push("rev-list");
+              } else if (
+                args.includes("diff") &&
+                args.includes("--name-only") &&
+                args.includes(targetCommit)
+              ) {
+                if (hasPrivateRef()) retainedDuring.push("diff");
+              } else if (args.includes("merge") && args.includes(targetCommit)) {
+                if (hasPrivateRef()) retainedDuring.push("merge");
+                if (!raced) {
+                  raced = true;
+                  runGit(pusher, ["push", "origin", "main"]);
+                  runGit(checkout, ["fetch", "origin", "refs/heads/main"]);
+                  runGit(checkout, ["merge", "--ff-only", secondCommit]);
+                }
+              } else if (args.includes("merge-base") && args.includes(targetCommit)) {
+                if (hasPrivateRef()) retainedDuring.push("merge-base-target");
+              }
+            }
+            return liveHostProcess.run(command, args, options);
+          },
+        }),
+      );
+
+      await Effect.runPromise(updateCheckout(checkout, true).pipe(Effect.provide(processLayer)));
+
+      expect(errors).toEqual([]);
+      expect(retainedDuring).toEqual(["rev-list", "diff", "merge", "merge-base-target"]);
+      expect(logs.join("\n")).toContain(`2 commit(s) from origin/main`);
+      expectNoPrivateUpdateRefs(checkout, runGit);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "warns on stderr naming the leftover private ref when a reference-transaction hook blocks deletion without masking success or primary failure",
+    async () => {
+      const sandbox = scratchRoot("ref-cleanup-hook-failure");
+      const remote = join(sandbox, "remote.git");
+      const checkout = join(sandbox, "checkout");
+      const pusher = join(sandbox, "pusher");
+      const hooksDir = join(sandbox, "hooks");
+      mkdirSync(checkout, { recursive: true });
+      mkdirSync(hooksDir, { recursive: true });
+
+      const hookPath = join(hooksDir, "reference-transaction");
+      writeFileSync(
+        hookPath,
+        [
+          "#!/bin/sh",
+          'if [ "$1" = "prepared" ]; then',
+          "  while read -r _old new ref; do",
+          '    case "$new:$ref" in',
+          "      0000000000000000000000000000000000000000:refs/docks-kit/update-*|0000000000000000000000000000000000000000000000000000000000000000:refs/docks-kit/update-*)",
+          '        echo "blocked deletion of $ref" >&2',
+          "        exit 1",
+          "        ;;",
+          "    esac",
+          "  done",
+          "fi",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const runGit = (cwd: string, args: ReadonlyArray<string>): string => {
+        const res = childProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+        expect(res.status, `git ${args.join(" ")}: ${res.stderr}`).toBe(0);
+        return res.stdout.trim();
+      };
+
+      runGit(sandbox, ["init", "--bare", "-b", "main", remote]);
+      runGit(checkout, ["init", "-b", "main"]);
+      writeFileSync(join(checkout, "README.md"), "v1\n");
+      runGit(checkout, ["add", "README.md"]);
+      runGit(checkout, ["commit", "-m", "base"]);
+      runGit(checkout, ["remote", "add", "origin", remote]);
+      runGit(checkout, ["push", "-u", "origin", "main"]);
+      runGit(checkout, ["config", "core.hooksPath", hooksDir]);
+
+      runGit(sandbox, ["clone", remote, pusher]);
+      writeFileSync(join(pusher, "README.md"), "v2\n");
+      runGit(pusher, ["add", "README.md"]);
+      runGit(pusher, ["commit", "-m", "upstream advance"]);
+      runGit(pusher, ["push", "origin", "main"]);
+      const upstreamHead = runGit(pusher, ["rev-parse", "HEAD"]);
+
+      const logs = captureLog();
+      const errors = captureFailure();
+      await Effect.runPromise(
+        updateCheckout(checkout, true).pipe(Effect.provideService(HostProcess, liveHostProcess)),
+      );
+
+      expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(upstreamHead);
+      expect(logs.join("\n")).toContain("1 commit(s) from origin/main");
+      const leftoverAfterSuccess = runGit(checkout, [
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/docks-kit",
+      ])
+        .split("\n")
+        .filter((line) => line !== "");
+      expect(leftoverAfterSuccess).toHaveLength(1);
+      const firstRef = leftoverAfterSuccess[0] ?? "";
+      expect(firstRef).toMatch(/^refs\/docks-kit\/update-\d+-[0-9a-f]{12}$/);
+      expect(errors.join("\n")).toContain(firstRef);
+      expect(errors.join("\n")).toContain(`blocked deletion of ${firstRef}`);
+
+      writeFileSync(join(checkout, "LOCAL.md"), "local\n");
+      runGit(checkout, ["add", "LOCAL.md"]);
+      runGit(checkout, ["commit", "-m", "local divergence"]);
+      const divergedLocalHead = runGit(checkout, ["rev-parse", "HEAD"]);
+
+      writeFileSync(join(pusher, "UPSTREAM.md"), "upstream\n");
+      runGit(pusher, ["add", "UPSTREAM.md"]);
+      runGit(pusher, ["commit", "-m", "upstream divergence"]);
+      runGit(pusher, ["push", "origin", "main"]);
+
+      errors.length = 0;
+      const events: Array<string> = [];
+      vi.spyOn(process, "exit").mockImplementation((code) => {
+        events.push(`exit:${String(code)}`);
+        throw new Error(`process.exit(${String(code)})`);
       });
+      const trackingProcess = Layer.succeed(
+        HostProcess,
+        HostProcess.of({
+          run: (command, args, options) => {
+            if (command === "git" && args.includes("update-ref")) events.push("update-ref");
+            return liveHostProcess.run(command, args, options);
+          },
+        }),
+      );
 
       await expect(
-        Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(multiConfig))),
+        Effect.runPromise(updateCheckout(checkout, true).pipe(Effect.provide(trackingProcess))),
       ).rejects.toThrow("process.exit(2)");
-      expect(errors.join("\n")).toContain(expectedError);
-      expect(calls.some((call) => call.args.includes("fetch") || call.args.includes("merge"))).toBe(
-        false,
+
+      expect(events).toEqual(["update-ref", "exit:2"]);
+      expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(divergedLocalHead);
+      const leftoverAfterFailure = runGit(checkout, [
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/docks-kit",
+      ])
+        .split("\n")
+        .filter((line) => line !== "" && line !== firstRef);
+      expect(leftoverAfterFailure).toHaveLength(1);
+      const secondRef = leftoverAfterFailure[0] ?? "";
+      expect(secondRef).toMatch(/^refs\/docks-kit\/update-\d+-[0-9a-f]{12}$/);
+      const failureStderr = errors.join("\n");
+      expect(failureStderr).toContain(
+        "git pull --ff-only failed (diverged history?):\nlocal branch and origin/main have diverged",
       );
+      expect(failureStderr).toContain(secondRef);
+      expect(failureStderr).toContain(`blocked deletion of ${secondRef}`);
     },
+    SPAWN_TIMEOUT_MS,
   );
+
+  it("warns on stderr when temp-ref cleanup fails with a typed Effect error without masking success or primary exit code", async () => {
+    const refusal = "refused cleanup argument";
+    const home = scratchRoot("cleanup-effect-error");
+    const logs = captureLog();
+    const errors = captureFailure();
+    let cleanupRef = "";
+    const successProcess = Layer.succeed(
+      HostProcess,
+      HostProcess.of({
+        run: (command, args) => {
+          if (command === "git" && args.includes("update-ref")) {
+            cleanupRef = args.at(-1) ?? "";
+            return Effect.fail(new HostArgumentRefused({ message: refusal }));
+          }
+          return Effect.succeed({
+            exitCode: 0,
+            stdout: currentCheckoutStdout(command, args),
+            stderr: "",
+          });
+        },
+      }),
+    );
+
+    await Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(successProcess)));
+
+    expect(cleanupRef).toMatch(/^refs\/docks-kit\/update-\d+-[0-9a-f]{12}$/);
+    expect(logs.join("\n")).toContain("Already at the latest version");
+    expect(errors.join("\n")).toContain(cleanupRef);
+    expect(errors.join("\n")).toContain(refusal);
+
+    const failHome = scratchRoot("cleanup-effect-error-primary");
+    const stamp = join(failHome, "node_modules", ".docks-kit-bun.lock");
+    mkdirSync(stamp, { recursive: true });
+    errors.length = 0;
+    let primaryCleanupRef = "";
+    const primaryFailProcess = Layer.succeed(
+      HostProcess,
+      HostProcess.of({
+        run: (command, args) => {
+          if (command === "git" && args.includes("update-ref")) {
+            primaryCleanupRef = args.at(-1) ?? "";
+            return Effect.fail(new HostArgumentRefused({ message: refusal }));
+          }
+          return Effect.succeed({
+            exitCode: 0,
+            stdout: movedCheckoutStdout(["bun.lock"])(command, args),
+            stderr: "",
+          });
+        },
+      }),
+    );
+
+    await expect(
+      Effect.runPromise(updateCheckout(failHome, true).pipe(Effect.provide(primaryFailProcess))),
+    ).rejects.toThrow("process.exit(1)");
+
+    expect(primaryCleanupRef).toMatch(/^refs\/docks-kit\/update-\d+-[0-9a-f]{12}$/);
+    const stderr = errors.join("\n");
+    expect(stderr).toContain(`update aborted before merge: could not remove ${stamp}`);
+    expect(stderr).toContain(primaryCleanupRef);
+    expect(stderr).toContain(refusal);
+  });
 
   it(
     "ignores a concurrent git fetch overwriting .git/FETCH_HEAD and merges its own private-ref OID",

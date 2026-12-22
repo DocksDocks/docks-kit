@@ -106,8 +106,8 @@ case "$# $*" in
   "6 --no-optional-locks status --porcelain=v2 --branch --untracked-files=normal --ignore-submodules=none")
     if [ -f .git/next.ts ]; then oid="$before"; else oid="$after"; fi
     printf '# branch.oid %s\\n# branch.head main\\n# branch.upstream origin/main\\n# branch.ab +0 -0\\n' "$oid" ;;
-  "3 config --get-all branch.main.remote") echo origin ;;
-  "3 config --get-all branch.main.merge") echo refs/heads/main ;;
+  "4 config --get -- branch.main.remote") echo origin ;;
+  "4 config --get-all -- branch.main.merge") echo refs/heads/main ;;
   "4 fetch -- origin +refs/heads/main:refs/docks-kit/update-"*) echo pull >> "$EVENTS" ;;
   "3 rev-parse --verify refs/docks-kit/update-"*"^{commit}") echo "$after" ;;
   "3 update-ref -d refs/docks-kit/update-"*) ;;
