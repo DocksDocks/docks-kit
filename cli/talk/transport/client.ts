@@ -10,7 +10,7 @@
  */
 import { type Socket, createConnection } from "node:net";
 
-import { Deferred, Effect, Option, Predicate, Result, Schema, Semaphore } from "effect";
+import { Clock, Deferred, Effect, Option, Predicate, Result, Schema, Semaphore } from "effect";
 
 import { type Connection, makeConnection } from "./connection";
 import type { Endpoint } from "./endpoint";
@@ -443,8 +443,8 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
   /**
    * #250 Step 2: the routes of one request. The #249 path dials first: the
    * kept endpoint and, when missing or refused, a fresh entry's endpoint.
-   * After connect fails, or once it ends or 25 ms pass without claiming,
-   * other sockets of the process dial as slots free. No route stops before
+   * After connect fails, or once it ends or stagger passes (0 when <= 2x
+   * stagger remains), other sockets dial as slots free. No route stops before
    * one completes the mutual proof. The first to complete it alone sends the
    * body; every other route then stops, closing its connection and ending its
    * slot wait. Without such a route, the #249 path result stands.
@@ -453,7 +453,9 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
     target: Target,
     outgoing: Outgoing,
     sockets: Effect.Effect<SocketIndex>,
+    timeoutMs: number,
   ) {
+    const startedAt = yield* Clock.currentTimeMillis;
     const key = targetKey(target);
     const fileName = entryFileName(target.instanceId, target.sessionId);
     const first = kept.get(key) ?? Option.getOrUndefined(yield* readEntry(fileName));
@@ -534,9 +536,14 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
             Effect.gen(function* () {
               const connected = yield* Deferred.await(dialed);
               if (connected && secondaryDialStaggerMs > 0) {
-                yield* Effect.raceFirst(Deferred.await(claim), Deferred.await(primaryEnded)).pipe(
-                  Effect.timeoutOption(secondaryDialStaggerMs),
-                );
+                const remainingMs = timeoutMs - ((yield* Clock.currentTimeMillis) - startedAt);
+                const staggerMs =
+                  remainingMs > secondaryDialStaggerMs * 2 ? secondaryDialStaggerMs : 0;
+                if (staggerMs > 0) {
+                  yield* Effect.raceFirst(Deferred.await(claim), Deferred.await(primaryEnded)).pipe(
+                    Effect.timeoutOption(staggerMs),
+                  );
+                }
                 if (Deferred.isDoneUnsafe(claim)) return;
               }
               yield* Effect.forEach(
@@ -603,7 +610,7 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
     timeoutMs: number,
     sockets: Effect.Effect<SocketIndex>,
   ) =>
-    deliver(target, outgoing, sockets).pipe(
+    deliver(target, outgoing, sockets, timeoutMs).pipe(
       Effect.timeoutOrElse({
         duration: timeoutMs,
         orElse: () => Effect.fail(failed("timeout", `no answer within ${timeoutMs} ms`)),

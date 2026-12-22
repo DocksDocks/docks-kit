@@ -3357,7 +3357,7 @@ describe("group messages (#505)", () => {
       message: "x",
     });
     expect(network.listReads - before).toBe(1);
-    expect(network.probeBatches - probesBefore).toBe(1);
+    expect(network.probeBatches - probesBefore).toBe(2);
     expect(call.ok).toBe(true);
     expect([alpha.sent.length, beta.sent.length, gamma.sent.length]).toEqual([1, 1, 1]);
   });
@@ -3548,6 +3548,35 @@ describe("group messages (#505)", () => {
     expect(listFailed.ok).toBe(false);
     expect(listFailed.text).not.toContain("the group entry `alpha` does not name one live session");
     expect(listFailed.text).toContain("batch list boom");
+  });
+
+  it("refuses a group send with no partial delivery when a member disappears between initial probe and final recheck", async () => {
+    const bind = factory();
+    const alpha = await named(bind, "s-alpha", "alpha");
+    const beta = await named(bind, "s-beta", "beta");
+    const sender = await start(bind, "s-sender");
+    const betaEntry = network.only("s-beta");
+    const probesBefore = network.probeBatches;
+    const firstProbe = Promise.withResolvers<void>();
+    const secondProbe = Promise.withResolvers<void>();
+    network.probeGate = firstProbe.promise;
+    const call = sender.tool({ action: "send", group: ["alpha", "beta"], message: "x" });
+    await settle();
+    expect(network.probeBatches - probesBefore).toBe(1);
+    network.probeGate = secondProbe.promise;
+    firstProbe.resolve();
+    await settle();
+    expect(network.probeBatches - probesBefore).toBe(2);
+    betaEntry.live = false;
+    secondProbe.resolve();
+    const result = await call;
+    expect(result.ok).toBe(false);
+    expect(result.text).toBe(
+      `talk: the session \`beta\` (instance ${betaEntry.instanceId}) of the group did not answer its probe (not-live). Nothing was sent.`,
+    );
+    expect(alpha.sent).toEqual([]);
+    expect(beta.sent).toEqual([]);
+    expect(network.bodies).toEqual([]);
   });
 
   it("reports each member with its outcome and its message id, counts the acknowledged copies, and gives the cancel step for a copy without an acknowledgement", async () => {

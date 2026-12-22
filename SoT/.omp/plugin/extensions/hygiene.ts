@@ -130,26 +130,8 @@ function bashCall(
   return { command, cwd: ctx.cwd };
 }
 
-function readsOutputText(command: string): boolean {
-  return (
-    command.includes("mktemp") ||
-    command.includes("scratch") ||
-    (command.includes("docker") && command.includes("run"))
-  );
-}
-
 function commandBaseName(word: string): string {
   return (word.split(/[\\/]/).pop() ?? word).replace(/\.exe$/i, "");
-}
-
-function mayReadOutput(command: string): boolean {
-  if (!QUOTED_OR_ESCAPED.test(command)) return readsOutputText(command);
-  return splitShellSegments(command).some((segment) =>
-    segment.words.some((word) => {
-      const base = commandBaseName(word);
-      return base === "mktemp" || base === "scratch" || base === "docker";
-    }),
-  );
 }
 
 function mayStash(command: string): boolean {
@@ -209,15 +191,21 @@ async function resourceLines(
   if (failed && snapshot === undefined) return [];
   const call = bashCall(event, ctx);
   if (call === undefined) return [];
-  const output =
-    !failed && mayReadOutput(call.command)
-      ? (event.content ?? [])
-          .map((block) =>
-            block.type === "text" && typeof block.text === "string" ? block.text : "",
-          )
-          .join("\n")
-      : "";
-  const detected = detectResources(call.command, call.cwd, output, homedir());
+  const detected = detectResources(
+    call.command,
+    call.cwd,
+    failed
+      ? ""
+      : () =>
+          (event.content ?? [])
+            .map((block) => {
+              if (block.type !== "text") return "";
+              const { text } = block;
+              return typeof text === "string" ? text : "";
+            })
+            .join("\n"),
+    homedir(),
+  );
   const resources: Array<HygieneResource> = failed ? [] : detected.resources;
   resources.push(...(await createdStashes(detected.stashes, snapshot)));
   for (const resource of resources) recordResource(resource);

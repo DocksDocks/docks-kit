@@ -1841,6 +1841,91 @@ describe("extension handlers", () => {
       expect(contentRead).toBe(false);
     });
 
+    it("reads event.content lazily only when a detector branch needs stdout", async () => {
+      const { handlers } = await load();
+      const scratchPath = resolve("/h/.cache/docks-kit/scratch/demo-ab12");
+      const tempDirPath = resolve("/tmp/demo-dir");
+      const runWithCountingContent = async (
+        toolCallId: string,
+        command: string,
+        text: string,
+      ): Promise<{ reads: number; context: string | undefined }> => {
+        let reads = 0;
+        const result = await handlers.get("tool_result")?.(
+          {
+            toolName: "bash",
+            toolCallId,
+            input: { command },
+            content: [
+              {
+                type: "text",
+                get text(): string {
+                  reads += 1;
+                  return text;
+                },
+              },
+            ],
+            isError: false,
+          },
+          { cwd: "/w" },
+        );
+        return { reads, context: additionalContext(result) };
+      };
+
+      const noReadCases: ReadonlyArray<string> = [
+        'd"ocker" ps',
+        'docker logs "api"',
+        'echo "docker"',
+        "docker run alpine",
+        "mktemp -u",
+        "true && docker run -d alpine",
+        "DOCKER_HOST=$X docker run -d alpine",
+      ];
+      for (const [index, command] of noReadCases.entries()) {
+        const outcome = await runWithCountingContent(
+          `lazy-zero-${index}`,
+          command,
+          `${CONTAINER_ID}\n`,
+        );
+        expect(outcome.reads, command).toBe(0);
+      }
+
+      const readCases: ReadonlyArray<{ command: string; text: string; expected: string }> = [
+        {
+          command: 'docker r"un" -d alpine',
+          text: `${CONTAINER_ID}\n`,
+          expected: CONTAINER_ID.slice(0, 12),
+        },
+        {
+          command: `# don't forget\ndocker r"un" -d alpine`,
+          text: `${CONTAINER_ID}\n`,
+          expected: CONTAINER_ID.slice(0, 12),
+        },
+        {
+          command: "# don't\nmktem\\p -d",
+          text: `${tempDirPath}\n`,
+          expected: tempDirPath,
+        },
+        {
+          command: "docks-kit scratch 2>&1 new demo",
+          text: `${scratchPath}\n`,
+          expected: scratchPath,
+        },
+      ];
+      for (const [index, entry] of readCases.entries()) {
+        const outcome = await runWithCountingContent(
+          `lazy-one-${index}`,
+          entry.command,
+          entry.text,
+        );
+        expect(outcome.reads, entry.command).toBe(1);
+        expect(outcome.context, entry.command).toContain(entry.expected);
+      }
+
+      dockerChecks.answer = (respond) => respond("");
+      await stopText(handlers);
+    });
+
     it("snapshots stashes for quoted git stash commands and reads stdout for quoted docker run commands", async () => {
       const { handlers } = await load();
       const repo = repository();

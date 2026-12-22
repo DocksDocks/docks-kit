@@ -1377,6 +1377,14 @@ const groupMembers = Effect.fnUntraced(function* (
       return yield* fail(
         `talk: the group names no session other than this session. ${NOTHING_SENT}`,
       );
+    const candidates = yield* probeAll(
+      context,
+      members.map(({ target, name, cwd }) => ({ ...target, name, cwd: cwd ?? "" })),
+      context.signal,
+    );
+    const silent = candidates.find(({ probe }) => probeState(probe) !== "answered");
+    if (silent !== undefined)
+      return yield* memberUnanswered(silent.peer, silent.probe, "the group");
     return members;
   }
   const { folder } = selector;

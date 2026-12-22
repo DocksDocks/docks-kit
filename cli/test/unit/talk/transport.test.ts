@@ -2596,6 +2596,75 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
       cleanUp();
     }
   });
+
+  it("dials secondary sockets immediately under tight deadlines when primary stalls and keeps stagger under generous deadlines", async () => {
+    fresh();
+    try {
+      const stalled = await fake({ mode: "silent" });
+      const secondary = await fake({ mode: "answer", label: "secondary" });
+      writePosixEntry(folder, entryAt(stalled.path));
+
+      const shortDeadlineAnswer = await runCase(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const client = yield* makeClient({
+              requestTimeoutMs: 5_000,
+              probeTimeoutMs: 500,
+              secondaryDialStaggerMs: 2_000,
+            });
+            yield* client.list;
+            return yield* client.request(target, "echo", null, 1_500);
+          }),
+        ).pipe(
+          Effect.provide(
+            TalkRegistry.layerPosix(folder).pipe(Layer.provide(TalkPosixSystem.layer)),
+          ),
+        ),
+      );
+      expect(shortDeadlineAnswer).toBe("secondary");
+      expect(stalled.fake.accepted()).toBeGreaterThanOrEqual(1);
+      expect(secondary.fake.accepted()).toBe(1);
+
+      const boundaryAnswer = await withClient(
+        folder,
+        (client) =>
+          Effect.gen(function* () {
+            yield* client.list;
+            return yield* client.request(target, "echo", null, SECONDARY_DIAL_STAGGER_MS * 2);
+          }),
+        "test",
+      );
+      expect(boundaryAnswer).toBe("secondary");
+      expect(secondary.fake.accepted()).toBe(2);
+
+      closeFake(stalled.fake);
+      rmSync(stalled.path, { force: true });
+      const fastPrimary = await fake({ mode: "answer", label: "primary" });
+      writePosixEntry(folder, entryAt(fastPrimary.path));
+      const beforeGenerous = secondary.fake.accepted();
+      const generousAnswer = await runCase(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const client = yield* makeClient({
+              requestTimeoutMs: 5_000,
+              probeTimeoutMs: 500,
+              secondaryDialStaggerMs: 2_000,
+            });
+            yield* client.list;
+            return yield* client.request(target, "echo", null, 5_000);
+          }),
+        ).pipe(
+          Effect.provide(
+            TalkRegistry.layerPosix(folder).pipe(Layer.provide(TalkPosixSystem.layer)),
+          ),
+        ),
+      );
+      expect(generousAnswer).toBe("primary");
+      expect(secondary.fake.accepted()).toBe(beforeGenerous);
+    } finally {
+      cleanUp();
+    }
+  });
 });
 
 // --- Spawned peers ---------------------------------------------------------------

@@ -935,7 +935,7 @@ interface CommandContext {
 export function detectResources(
   command: string,
   cwd: string,
-  output: string,
+  output: string | (() => string),
   home: string,
   platform: NodeJS.Platform = process.platform,
 ): { resources: Array<HygieneResource>; notes: Array<string>; stashes: Array<string> } {
@@ -1055,17 +1055,26 @@ export function detectResources(
  *
  * The callers then give the generic note.
  */
-function ownedOutput(segments: ReadonlyArray<ScopedSegment>, output: string): string | undefined {
+function ownedOutput(
+  segments: ReadonlyArray<ScopedSegment>,
+  output: string | (() => string),
+): (() => string) | undefined {
   const sole = segments.length === 1 ? segments[0] : undefined;
-  return sole !== undefined && printsToOutput(sole.words) && runsWithoutWrapper(sole.words)
-    ? output
-    : undefined;
+  if (sole === undefined || !printsToOutput(sole.words) || !runsWithoutWrapper(sole.words)) {
+    return undefined;
+  }
+  if (typeof output === "string") return () => output;
+  let cached: string | undefined;
+  return () => {
+    cached ??= output();
+    return cached;
+  };
 }
 
 function detectCreation(
   context: CommandContext,
   home: string,
-  owned: string | undefined,
+  owned: (() => string) | undefined,
   platform: NodeJS.Platform,
   findings: Findings,
 ): void {
@@ -1089,8 +1098,8 @@ function detectCreation(
     return;
   }
 
-  const ownPath = owned === undefined ? undefined : lastAbsoluteLine(owned);
   if (name === "docks-kit" && words[1] === "scratch" && words[2] === "new") {
+    const ownPath = owned === undefined ? undefined : lastAbsoluteLine(owned());
     if (ownPath === undefined) {
       findings.note(unresolvedNote("scratch directory", "docks-kit scratch remove <path>"));
     } else {
@@ -1099,18 +1108,19 @@ function detectCreation(
     return;
   }
 
-  if (name === "mktemp") detectMktemp(words.slice(1), ownPath, platform, findings);
+  if (name === "mktemp") detectMktemp(words.slice(1), owned, platform, findings);
 }
 
 /** mktemp creates a file, or a directory with `-d`; a dry run (`-u`) creates nothing. */
 function detectMktemp(
   args: ReadonlyArray<string>,
-  path: string | undefined,
+  owned: (() => string) | undefined,
   platform: NodeJS.Platform,
   findings: Findings,
 ): void {
   const effect = mktempEffect(args, platform);
   if (effect === "nothing") return;
+  const path = owned === undefined ? undefined : lastAbsoluteLine(owned());
   const directory = effect === "directory";
   if (path === undefined) {
     const noun = directory ? "temporary directory" : "temporary file";
@@ -1292,7 +1302,7 @@ function detectCompose(
 function detectContainer(
   args: ReadonlyArray<string>,
   target: DockerTarget | undefined,
-  owned: string | undefined,
+  owned: (() => string) | undefined,
   findings: Findings,
 ): void {
   const detached = args.some(
@@ -1300,7 +1310,8 @@ function detectContainer(
   );
   const removesItself = args.some((word) => word === "--rm" || word === "--rm=true");
   if (detached) {
-    const fullId = owned === undefined ? undefined : lastContainerIdLine(owned);
+    const fullId =
+      target !== undefined && owned !== undefined ? lastContainerIdLine(owned()) : undefined;
     if (target !== undefined && fullId !== undefined) {
       const id = fullId.slice(0, 12);
       const prefix = dockerPrefix(target);
