@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Effect, FileSystem, Option, Result, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
@@ -10,6 +10,10 @@ import { mutationRegion } from "./signalGuard";
 
 const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const REMOVE_CONCURRENCY = 8;
+
+function pathSplit(): RegExp | string {
+  return rawPlatform() === "win32" ? /[\\/]/ : "/";
+}
 
 class ScratchLabelInvalid extends Schema.TaggedError<
   ScratchLabelInvalid,
@@ -233,8 +237,9 @@ export const removeTemporaryPath = Effect.fnUntraced(function* (
 });
 
 function comparePathSegments(a: string, b: string): number {
-  const partsA = a.split(/[\\/]/).filter((part) => part !== "");
-  const partsB = b.split(/[\\/]/).filter((part) => part !== "");
+  const split = pathSplit();
+  const partsA = a.split(split).filter((part) => part !== "");
+  const partsB = b.split(split).filter((part) => part !== "");
   const limit = Math.min(partsA.length, partsB.length);
   for (let index = 0; index < limit; index += 1) {
     if (partsA[index] !== partsB[index]) return partsA[index] < partsB[index] ? -1 : 1;
@@ -255,7 +260,8 @@ const hasOverlappingOperands = Effect.fnUntraced(function* (
   roots: ReadonlyArray<string>,
 ) {
   if (operands.length <= 1) return false;
-  if (operands.some((operand) => operand.split(/[\\/]/).includes(".."))) return true;
+  const split = pathSplit();
+  if (operands.some((operand) => operand.split(split).includes(".."))) return true;
   const fs = yield* FileSystem.FileSystem;
   const lexical = operands.map((operand) => resolve(operand));
   if (hasPathOverlap(lexical)) return true;
@@ -277,6 +283,13 @@ const hasOverlappingOperands = Effect.fnUntraced(function* (
   if (unresolved || hasPathOverlap(canonical)) return true;
   for (let index = 0; index < operands.length; index += 1) {
     if (lexical[index] === canonical[index]) continue;
+    const parentDirReal = yield* realpathOrUndefined(dirname(lexical[index]));
+    if (
+      parentDirReal === undefined ||
+      join(parentDirReal, basename(lexical[index])) !== canonical[index]
+    ) {
+      return true;
+    }
     let previous = lexical[index];
     for (let ancestor = dirname(previous); ancestor !== previous; ancestor = dirname(ancestor)) {
       previous = ancestor;
@@ -294,15 +307,12 @@ const hasOverlappingOperands = Effect.fnUntraced(function* (
           return true;
         }
         const rawTarget = yield* fs.readLink(ancestor).pipe(Effect.orElseSucceed(() => undefined));
-        if (rawTarget === undefined || rawTarget.split(/[\\/]/).includes("..")) return true;
+        if (rawTarget === undefined || rawTarget.split(split).includes("..")) return true;
         const hop = resolve(dirname(ancestor), rawTarget);
         const hopStats = yield* fs.lstat(hop).pipe(Effect.orElseSucceed(() => undefined));
         if (hopStats === undefined || hopStats.type !== "Directory") return true;
         const hopReal = yield* realpathOrUndefined(hop);
-        if (
-          hopReal === undefined ||
-          !roots.some((allowedRoot) => isSameOrInside(hopReal, allowedRoot))
-        ) {
+        if (hopReal !== hop || !roots.some((allowedRoot) => isSameOrInside(hopReal, allowedRoot))) {
           return true;
         }
       }

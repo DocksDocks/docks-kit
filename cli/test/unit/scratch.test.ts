@@ -828,6 +828,106 @@ describe("removeTemporaryPaths", () => {
       ]);
       expect(existsSync(outsideHopA)).toBe(false);
       expect(existsSync(outsideHopFile)).toBe(true);
+
+      const n1A = join(scratch, "n1-a");
+      const n1B = join(scratch, "n1-b");
+      mkdirSync(n1A);
+      mkdirSync(n1B);
+      const n1In = join(n1A, "in");
+      symlinkSync(n1B, n1In);
+      const n1X = join(scratch, "n1-x");
+      symlinkSync(n1In, n1X);
+      const n1Operand = `${n1X}/.`;
+      const n1Result = await measureMaxInFlight([n1A, n1Operand]);
+      expect(n1Result.maxInFlight).toBe(1);
+      expect(n1Result.outcomes).toEqual([
+        { kind: "removed", path: n1A },
+        { kind: "refused", path: n1Operand, reason: "does not exist" },
+      ]);
+      expect(existsSync(n1A)).toBe(false);
+      expect(existsSync(n1B)).toBe(true);
+
+      const n2A = join(scratch, "n2-a");
+      const n2B = join(scratch, "n2-b");
+      mkdirSync(n2A);
+      mkdirSync(n2B);
+      const n2In = join(n2A, "in");
+      symlinkSync(n2B, n2In);
+      const n2Operand = `${n2In}/.`;
+      const n2Result = await measureMaxInFlight([join(rootAlias, "n2-a"), n2Operand]);
+      expect(n2Result.maxInFlight).toBe(1);
+      expect(n2Result.outcomes).toEqual([
+        { kind: "removed", path: n2A },
+        { kind: "refused", path: n2Operand, reason: "does not exist" },
+      ]);
+      expect(existsSync(n2A)).toBe(false);
+      expect(existsSync(n2B)).toBe(true);
+
+      const n3A = join(scratch, "n3-a");
+      const n3B = join(scratch, "n3-b");
+      mkdirSync(n3A);
+      mkdirSync(n3B);
+      symlinkSync(base, join(n3A, "up"));
+      const n3Outside = join(outside, "n3-l");
+      symlinkSync(join(n3A, "up", "scratch"), n3Outside);
+      const n3Operand = join(n3Outside, "n3-b");
+      const n3Result = await measureMaxInFlight([n3A, n3Operand]);
+      expect(n3Result.maxInFlight).toBe(1);
+      expect(n3Result.outcomes).toEqual([
+        { kind: "removed", path: n3A },
+        { kind: "refused", path: n3Operand, reason: "does not exist" },
+      ]);
+      expect(existsSync(n3A)).toBe(false);
+      expect(existsSync(n3B)).toBe(true);
+
+      const n4A = join(scratch, "n4-a");
+      const n4B = join(scratch, "n4-b");
+      mkdirSync(n4A);
+      mkdirSync(n4B);
+      const n4Link = join(n4A, "link");
+      symlinkSync(n4B, n4Link);
+      const n4Result = await measureMaxInFlight([join(rootAlias, "n4-a"), n4Link]);
+      expect(n4Result.maxInFlight).toBe(1);
+      expect(n4Result.outcomes).toEqual([
+        { kind: "removed", path: n4A },
+        { kind: "refused", path: n4Link, reason: "does not exist" },
+      ]);
+      expect(existsSync(n4A)).toBe(false);
+      expect(existsSync(n4B)).toBe(true);
+
+      const astraA = join(scratch, "astra-a");
+      const astraB = join(scratch, "astra-b");
+      const astraFile = join(astraB, "file");
+      mkdirSync(astraA);
+      mkdirSync(astraB);
+      writeFileSync(astraFile, "keep\n");
+      symlinkSync(base, join(astraA, "link"));
+      const astraOutsideLink = join(outside, "astra-outside-link");
+      symlinkSync(join(astraA, "link", "scratch"), astraOutsideLink);
+      const astraOperand = join(astraOutsideLink, "astra-b", "file");
+      const astraResult = await measureMaxInFlight([astraA, astraOperand]);
+      expect(astraResult.maxInFlight).toBe(1);
+      expect(astraResult.outcomes).toEqual([
+        { kind: "removed", path: astraA },
+        { kind: "refused", path: astraOperand, reason: "does not exist" },
+      ]);
+      expect(existsSync(astraA)).toBe(false);
+      expect(existsSync(astraFile)).toBe(true);
+
+      const bsA = join(scratch, "bs-a");
+      const bsBackslash = join(scratch, "bs-a\\a");
+      const bsZ = join(bsA, "z");
+      mkdirSync(bsZ, { recursive: true });
+      mkdirSync(bsBackslash);
+      const bsResult = await measureMaxInFlight([bsA, bsBackslash, bsZ]);
+      expect(bsResult.maxInFlight).toBe(1);
+      expect(bsResult.outcomes).toEqual([
+        { kind: "removed", path: bsA },
+        { kind: "removed", path: bsBackslash },
+        { kind: "refused", path: bsZ, reason: "does not exist" },
+      ]);
+      expect(existsSync(bsA)).toBe(false);
+      expect(existsSync(bsBackslash)).toBe(false);
     },
   );
 

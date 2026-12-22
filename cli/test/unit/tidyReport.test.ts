@@ -16,7 +16,9 @@ import { systemError } from "effect/PlatformError";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  createTidyCache,
   defaultTidyHost,
+  planTidy,
   type DockerAccess,
   type ProcessRow,
   type TidyHost,
@@ -172,6 +174,48 @@ describe("buildTidyReport", () => {
         `${sandbox.main}: local branches merged into origin/main (1): ${sandbox.doneBranch}`,
       );
       expect(lines).toContain("hint: git branch -d <branch>");
+    },
+  );
+
+  it.skipIf(WINDOWS)(
+    "retries repositoryWorktrees on a shared cache after a failed planTidy lookup so checked-out branches are not suggested for deletion",
+    async () => {
+      const cache = createTidyCache();
+      const scope: TidyInputs = { ...inputs, repo: sandbox.main };
+      const base = stubHost([]);
+      let worktreeListCalls = 0;
+      const host: TidyHost = {
+        ...base,
+        git: (args) => {
+          if (args[2] === "worktree" && args[3] === "list") {
+            worktreeListCalls += 1;
+            if (worktreeListCalls === 1) {
+              return Effect.succeed({
+                code: 128,
+                stdout: "",
+                stderr: "transient git worktree list failure",
+                missing: false,
+              });
+            }
+          }
+          return base.git(args);
+        },
+      };
+
+      const tidyPlan = await Effect.runPromise(
+        planTidy(scope, host, cache).pipe(Effect.provide(BunServices.layer)),
+      );
+      expect(tidyPlan.notes).toContain(`git worktree list failed in ${sandbox.main}`);
+      expect(worktreeListCalls).toBe(1);
+
+      const sections = await Effect.runPromise(
+        buildTidyReport(scope, host, NO_DOCKER, cache).pipe(Effect.provide(BunServices.layer)),
+      );
+      const gitLines = sectionLines(sections, "Git");
+      expect(worktreeListCalls).toBe(2);
+      expect(gitLines.find((line) => line.includes("local branches merged into"))).toBe(
+        `${sandbox.main}: local branches merged into origin/main (1): ${sandbox.doneBranch}`,
+      );
     },
   );
 

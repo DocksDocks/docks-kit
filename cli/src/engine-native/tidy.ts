@@ -1,6 +1,6 @@
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { Cause, Console, Deferred, Effect, FileSystem, Option, Result, Schema } from "effect";
+import { Cause, Console, Deferred, Effect, Exit, FileSystem, Option, Result, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { errnoCode, errorMessage } from "./errorText";
@@ -91,10 +91,23 @@ function createMemoMap<A, E, R>(): MemoMap<A, E, R> {
       Effect.suspend(() => {
         const existing = entries.get(key);
         if (existing !== undefined) return existing;
-        return Effect.cached(compute()).pipe(
+        let entry: Effect.Effect<A, E, R> | undefined;
+        const evict = () => {
+          if (entry === undefined) return;
+          for (const [entryKey, entryValue] of entries) {
+            if (entryValue === entry) entries.delete(entryKey);
+          }
+        };
+        const guarded = compute().pipe(
+          Effect.onExit((exit) =>
+            Exit.isSuccess(exit) && exit.value !== undefined ? Effect.void : Effect.sync(evict),
+          ),
+        );
+        return Effect.cached(guarded).pipe(
           Effect.flatMap((cached) => {
             const winner = entries.get(key);
             if (winner !== undefined) return winner;
+            entry = cached;
             entries.set(key, cached);
             return cached;
           }),
