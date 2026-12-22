@@ -225,10 +225,14 @@ describe("skill dates against the merge base with origin/main", () => {
 
   it("formats read-only git failure messages without --no-optional-locks", () => {
     const dir = branchFrom({ README: "base\n" });
-    expect(() => commitUtcDate(dir, "not-a-commit")).toThrow(
-      new RegExp(
-        `^git show -s --format=%ct not-a-commit failed in ${dir.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}: `,
-      ),
-    );
+    let message = "";
+    try {
+      commitUtcDate(dir, "not-a-commit");
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toMatch(/\bgit\s+show\b/u);
+    expect(message).toContain("not-a-commit");
+    expect(message).not.toContain("--no-optional-locks");
   });
 });

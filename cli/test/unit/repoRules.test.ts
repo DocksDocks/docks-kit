@@ -20,18 +20,26 @@ import { verifiedVersion } from "../lib/toolchainManifest";
 const REPO = resolve(import.meta.dirname, "..", "..", "..");
 const read = (path: string): string => readFileSync(join(REPO, path), "utf8");
 
+const allFilesCache = new Map<string, ReadonlyArray<string>>();
+
+function allFilesUnder(dir: string): ReadonlyArray<string> {
+  const root = join(dir);
+  const cached = allFilesCache.get(root);
+  if (cached !== undefined) return cached;
+  const found: Array<string> = [];
+  for (const entry of readdirSync(join(REPO, root), { withFileTypes: true })) {
+    const path = join(root, entry.name);
+    if (entry.isDirectory()) found.push(...allFilesUnder(path));
+    else found.push(path);
+  }
+  found.sort();
+  allFilesCache.set(root, found);
+  return found;
+}
+
 /** Every file under `dir` (repository-relative) whose name `keep` accepts. */
 function filesUnder(dir: string, keep: (name: string) => boolean): Array<string> {
-  const found: Array<string> = [];
-  const walk = (folder: string): void => {
-    for (const entry of readdirSync(join(REPO, folder), { withFileTypes: true })) {
-      const path = join(folder, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (keep(entry.name)) found.push(path);
-    }
-  };
-  walk(dir);
-  return found.sort();
+  return allFilesUnder(dir).filter((file) => keep(basename(file)));
 }
 
 /** The lines of `text` that are not shell comments, with their 1-based numbers. */
@@ -536,21 +544,68 @@ describe("source boundaries", () => {
 const SECTION_TABLE = Schema.NullOr(
   Schema.Struct({ header: STRING_LIST, rows: Schema.Array(STRING_LIST) }),
 );
+const SECTION_TABLE_LIST = Schema.Array(SECTION_TABLE);
+const SECTION_TABLE_SCRIPT = join(import.meta.dirname, "../lib/sectionTableStdin.ts");
+const AA_SECTION = "AA rows for each role model";
+const sectionTableCache = new Map<string, SectionTable | null>();
+const queuedSectionTables: Array<{ readonly text: string; readonly title: string }> = [];
+let sectionTablesWarmed = false;
+
+const sectionTableKey = (text: string, title: string): string => `${title}\0${text}`;
+
+function queueSectionTable(text: string, title: string): void {
+  queuedSectionTables.push({ text, title });
+}
+
+function batchSectionTables(
+  requests: ReadonlyArray<{ readonly text: string; readonly title: string }>,
+): void {
+  const missing: Array<{
+    readonly key: string;
+    readonly text: string;
+    readonly title: string;
+  }> = [];
+  const seen = new Set<string>();
+  for (const { text, title } of requests) {
+    const key = sectionTableKey(text, title);
+    if (sectionTableCache.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    missing.push({ key, text, title });
+  }
+  if (missing.length === 0) return;
+  const tables: unknown = JSON.parse(
+    execFileSync("bun", [SECTION_TABLE_SCRIPT, "--batch"], {
+      input: JSON.stringify(missing.map(({ text, title }) => ({ text, title }))),
+      cwd: REPO,
+      encoding: "utf8",
+    }),
+  );
+  Schema.asserts(SECTION_TABLE_LIST, tables);
+  if (tables.length !== missing.length) {
+    throw new Error(`sectionTable batch returned ${tables.length} results for ${missing.length}`);
+  }
+  for (let index = 0; index < missing.length; index += 1) {
+    sectionTableCache.set(missing[index].key, tables[index]);
+  }
+}
 
 /**
  * The first table of the level-2 section `title` of `text`, read by the parser of the CLI under Bun, since this
  * suite does not run under Bun.
  */
 function sectionTable(text: string, title: string): SectionTable | null {
-  const table: unknown = JSON.parse(
-    execFileSync("bun", [join(import.meta.dirname, "../lib/sectionTableStdin.ts"), title], {
-      input: text,
-      cwd: REPO,
-      encoding: "utf8",
-    }),
-  );
-  Schema.asserts(SECTION_TABLE, table);
-  return table;
+  if (!sectionTablesWarmed) {
+    sectionTablesWarmed = true;
+    batchSectionTables([
+      { text: read("AGENTS.md"), title: "Context tree" },
+      { text: read("cli/docs/omp-models.md"), title: AA_SECTION },
+      ...queuedSectionTables,
+      { text, title },
+    ]);
+  } else if (!sectionTableCache.has(sectionTableKey(text, title))) {
+    batchSectionTables([{ text, title }]);
+  }
+  return sectionTableCache.get(sectionTableKey(text, title)) ?? null;
 }
 
 function routingTable(text: string): Array<string> {
@@ -584,7 +639,7 @@ describe("context tree", () => {
 
   const table = "| Node | Governs |\n|---|---|\n| `a/AGENTS.md` | a |\n";
   const section = "## Context tree\n\n";
-  it.each([
+  const routingCases: ReadonlyArray<readonly [string, string, Array<string>]> = [
     [
       "a real table before a tab-separated heading",
       `${section}${table}\n###\tNotes\n\n${table}`,
@@ -613,20 +668,29 @@ describe("context tree", () => {
       [],
     ],
     ["rows without a delimiter", `${section}${table.replace("|---|---|\n", "")}`, []],
-  ])("reads only the root routing table: %s", (_name, text, expected) => {
+  ];
+  for (const [, text] of routingCases) queueSectionTable(text, "Context tree");
+  it.each(routingCases)("reads only the root routing table: %s", (_name, text, expected) => {
     expect(routingTable(text)).toEqual(expected);
   });
 
-  it.each([
+  const obsoleteRouteCases: ReadonlyArray<readonly [string, string]> = [
     ["plain text", "old/AGENTS.md"],
     ["a link", "[`old/AGENTS.md`](missing/AGENTS.md)"],
     ["bold text", "**`old/AGENTS.md`**"],
     ["inline HTML", "<a href=missing.md>`old/AGENTS.md`</a>"],
-  ])("rejects an obsolete route with %s alongside a valid route", (_form, cell) => {
-    expect(() => routingTable(`${section}${table}| ${cell} | obsolete |\n`)).toThrow(
-      "Use a backticked nested AGENTS.md path",
-    );
-  });
+  ];
+  for (const [, cell] of obsoleteRouteCases) {
+    queueSectionTable(`${section}${table}| ${cell} | obsolete |\n`, "Context tree");
+  }
+  it.each(obsoleteRouteCases)(
+    "rejects an obsolete route with %s alongside a valid route",
+    (_form, cell) => {
+      expect(() => routingTable(`${section}${table}| ${cell} | obsolete |\n`)).toThrow(
+        "Use a backticked nested AGENTS.md path",
+      );
+    },
+  );
 });
 
 // A style rule for the shipped text that omp can give to a model. The check sorts files by kind only. It does not
@@ -712,6 +776,15 @@ describe("omp SoT", () => {
     );
   }
 
+  function hasPath(root: unknown, segments: ReadonlyArray<string>): boolean {
+    let node: unknown = root;
+    for (const segment of segments) {
+      if (typeof node !== "object" || node === null || !Object.hasOwn(node, segment)) return false;
+      node = Reflect.get(node, segment);
+    }
+    return true;
+  }
+
   it("retires every config key that the SoT stops shipping", () => {
     const ledgerFile = "cli/test/fixtures/omp-config-shipped-keys.json";
     const keys: unknown = JSON.parse(read(ledgerFile));
@@ -724,6 +797,10 @@ describe("omp SoT", () => {
       shipped.filter((path) => !ledger.has(path)),
       `add each new SoT/.omp/config.yml key to ${ledgerFile}, the list of every key the kit has shipped`,
     ).toEqual([]);
+    expect(
+      [...retired].filter((path) => hasPath(config, path.split("."))),
+      "SoT/.omp/config.yml must not ship a key that OMP_RETIRED_VALUES still prunes on sync",
+    ).toEqual([]);
     const current = new Set(shipped);
     expect(
       [...ledger].filter((path) => !current.has(path) && !retired.has(path)),
@@ -733,7 +810,6 @@ describe("omp SoT", () => {
 
   /** The status of a configured level that the AA rows lack, in place of an index value. */
   const NOT_CAPTURED = "not captured";
-  const AA_SECTION = "AA rows for each role model";
   const AA_COLUMNS = ["Model", "Level", "Index version", "Capture date", "Index"];
 
   /**
@@ -795,25 +871,26 @@ describe("omp SoT", () => {
     ).toEqual([]);
   });
 
-  it("reads the AA rows per model and level, not the model name anywhere in the topic", () => {
-    const topic = [
-      `## ${AA_SECTION}`,
-      "",
-      "| Model | Level | Index version | Capture date | Index |",
-      "|---|---|---|---|---:|",
-      "| `m` | xhigh | v5.0.1 | 2026-11-18 | 56 |",
-      "| `m` | medium | v5.0.1 | 2026-11-18 | n/a |",
-      "| `n` | xhigh | | 2026-11-18 | 50 |",
-      "| `n` | high | v5.0.1 | | not captured |",
-      "| `n` | low | v5.0.1 | 2026-11-18 | not captured |",
-      "",
-      "## Next",
-      "",
-      "| `p` | high | v5.0.1 | 2026-11-18 | 51 |",
-      "| `p` | xhigh | v5.0.1 | 2026-11-18 | 52 |",
-    ].join("\n");
+  const perModelTopic = [
+    `## ${AA_SECTION}`,
+    "",
+    "| Model | Level | Index version | Capture date | Index |",
+    "|---|---|---|---|---:|",
+    "| `m` | xhigh | v5.0.1 | 2026-11-18 | 56 |",
+    "| `m` | medium | v5.0.1 | 2026-11-18 | n/a |",
+    "| `n` | xhigh | | 2026-11-18 | 50 |",
+    "| `n` | high | v5.0.1 | | not captured |",
+    "| `n` | low | v5.0.1 | 2026-11-18 | not captured |",
+    "",
+    "## Next",
+    "",
+    "| `p` | high | v5.0.1 | 2026-11-18 | 51 |",
+    "| `p` | xhigh | v5.0.1 | 2026-11-18 | 52 |",
+  ].join("\n");
+  queueSectionTable(perModelTopic, AA_SECTION);
 
-    expect(aaRowFaults(topic, ["x/m:medium", "y/n:low", "web/z", "x/p"])).toEqual([
+  it("reads the AA rows per model and level, not the model name anywhere in the topic", () => {
+    expect(aaRowFaults(perModelTopic, ["x/m:medium", "y/n:low", "web/z", "x/p"])).toEqual([
       "m:high: no row",
       'm:medium: no index value or "not captured" status',
       "n:high: no capture date",
@@ -828,7 +905,7 @@ describe("omp SoT", () => {
   const aaSection = `## ${AA_SECTION}\n\nThe rows.\n\n${aaHead}`;
   const high = "| `m` | high | v5.0.1 | 2026-11-18 | 51 |\n";
   const xhigh = "| `m` | xhigh | v5.0.1 | 2026-11-18 | 52 |\n";
-  it.each([
+  const aaTableCases: ReadonlyArray<readonly [string, string, Array<string>]> = [
     ["both rows in the table", `${aaSection}${high}${xhigh}`, []],
     [
       "a section after a standalone HTML comment",
@@ -852,7 +929,9 @@ describe("omp SoT", () => {
       `## ${AA_SECTION}\n\n\`\`\`\n${aaHead}${high}${xhigh}\`\`\`\n`,
       [`no table with the columns ${AA_COLUMNS.join(", ")} in the ${AA_SECTION} section`],
     ],
-  ])("credits only the rendered AA table: %s", (_name, topic, faults) => {
+  ];
+  for (const [, topic] of aaTableCases) queueSectionTable(topic, AA_SECTION);
+  it.each(aaTableCases)("credits only the rendered AA table: %s", (_name, topic, faults) => {
     expect(aaRowFaults(topic, ["x/m"])).toEqual(faults);
   });
 });

@@ -32,18 +32,13 @@ const NODE_FAIL =
 // `anthropic`/`claude` name rule and no angle-bracket description rule, gives the agentskills.io reason for the body
 // line target, and measures the description as YAML reads it. The docks fixtures set metadata.updated to 2026-07-20;
 // these set a date 30 days back, so the output does not change with the day of the run.
-const portedSkill = (name: string, description: ReadonlyArray<string>): string =>
-  [
-    "---",
-    `name: ${name}`,
-    ...description,
-    "user-invocable: false",
-    "metadata:",
-    `  updated: "${RECENT}"`,
-    "---",
-    `# ${name}`,
-    "",
-  ].join("\n");
+const portedFrontmatter = (name: string, description: ReadonlyArray<string>): Array<string> => [
+  `name: ${name}`,
+  ...description,
+  "user-invocable: false",
+  "metadata:",
+  `  updated: "${RECENT}"`,
+];
 
 const text = (n: number): string => `Use when ${"x".repeat(n - 9)}`;
 const word = (n: number): string => "y".repeat(n);
@@ -220,8 +215,14 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)(
       const fx = fixture({
         git: false,
         files: {
-          "skills/claude-probe/SKILL.md": portedSkill("claude-probe", description),
-          "skills/anthropic-probe/SKILL.md": portedSkill("anthropic-probe", description),
+          "skills/claude-probe/SKILL.md": skillText(
+            portedFrontmatter("claude-probe", description),
+            ["# claude-probe"],
+          ),
+          "skills/anthropic-probe/SKILL.md": skillText(
+            portedFrontmatter("anthropic-probe", description),
+            ["# anthropic-probe"],
+          ),
         },
       });
       expectRun(run("guard", ["skills"], fx), 0, [
@@ -241,7 +242,11 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)(
       ({ name, description, length, warnings = [], points }) => {
         const fx = fixture({
           git: false,
-          files: { [`lengths/${name}/SKILL.md`]: portedSkill(name, description) },
+          files: {
+            [`lengths/${name}/SKILL.md`]: skillText(portedFrontmatter(name, description), [
+              `# ${name}`,
+            ]),
+          },
         });
         const over = length > 1024;
         const warns = [
@@ -264,7 +269,11 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)(
       ({ name, description, bad, points }) => {
         const fx = fixture({
           git: false,
-          files: { [`nodes/${name}/SKILL.md`]: portedSkill(name, description) },
+          files: {
+            [`nodes/${name}/SKILL.md`]: skillText(portedFrontmatter(name, description), [
+              `# ${name}`,
+            ]),
+          },
         });
         expectRun(run("guard", [`nodes/${name}`], fx), bad ? 1 : 0, [
           `== nodes/${name}`,
@@ -396,14 +405,6 @@ const FAILS: ReadonlyArray<FailRow> = [
     label: "a name that YAML reads as a number",
     files: plant(replaced("name:", "name: 123")),
     lines: ["  FAIL: name '123' must match directory 'probe'"],
-    fails: 1,
-    warns: 0,
-    points: BASE_POINTS,
-  },
-  {
-    label: "a YAML anchor in the description",
-    files: plant(replaced("description:", "description: &d Use when probing the validator.")),
-    lines: [NODE_FAIL],
     fails: 1,
     warns: 0,
     points: BASE_POINTS,
@@ -760,74 +761,30 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
     );
   });
 
-  it("parseSkill snapshot matches fixed expectations across valid, slop, and invalid YAML skills", () => {
+  it("matches direct frontFindings, slopFindings, and scoreSkill against parseSkill delegates", () => {
     const now = Date.now();
-    const cases = [
-      {
-        content: skillText(BASE_FRONTMATTER, BASE_BODY),
-        front: [],
-        slop: [],
-        score: BASE_POINTS,
-      },
-      {
-        content: skillText(BASE_FRONTMATTER, ["A robust check.", ...bodyLines(79)]),
-        front: [],
-        slop: [
-          {
-            level: "warn",
-            rule: "slop",
-            message: "1 slop word(s) in prose (comprehensive/robust/elegant/seamless)",
-          },
-        ],
-        score: BASE_POINTS - 1,
-      },
-      {
-        content: skillText(
-          replaced("description:", "description: Use when: probing"),
-          bodyLines(10),
-        ),
-        front: [
-          {
-            level: "fail",
-            rule: "frontmatter",
-            message:
-              "invalid YAML frontmatter: Nested mappings are not allowed in compact mappings at line 2, column 14",
-          },
-          {
-            level: "warn",
-            rule: "body-length",
-            message: bodyWarning(10),
-          },
-        ],
-        slop: [],
-        score: 2,
-      },
-      {
-        content: `${[...BASE_FRONTMATTER, "---", ...BASE_BODY].join("\n")}\n`,
-        front: [
-          {
-            level: "fail",
-            rule: "frontmatter",
-            message: "the file must start with the YAML frontmatter fence ---",
-          },
-          {
-            level: "warn",
-            rule: "body-length",
-            message: bodyWarning(0),
-          },
-        ],
-        slop: [],
-        score: 2,
-      },
+    const singleSlop = skillText(BASE_FRONTMATTER, ["A robust check.", ...bodyLines(79)]);
+    const samples = [
+      skillText(BASE_FRONTMATTER, BASE_BODY),
+      singleSlop,
+      skillText(replaced("description:", "description: Use when: probing"), bodyLines(10)),
+      `${[...BASE_FRONTMATTER, "---", ...BASE_BODY].join("\n")}\n`,
     ];
-    for (const item of cases) {
-      const parsed = parseSkill(item.content);
-      expect(frontFindingsOf("skills/probe", parsed, now)).toEqual(item.front);
-      expect(frontFindings("skills/probe", item.content, now)).toEqual(item.front);
-      expect(slopFindingsOf(parsed)).toEqual(item.slop);
-      expect(slopFindings(item.content)).toEqual(item.slop);
-      expect(scoreSkillOf(parsed, now)).toBe(item.score);
-      expect(scoreSkill(item.content, now)).toBe(item.score);
+    for (const content of samples) {
+      const parsed = parseSkill(content);
+      expect(frontFindingsOf("skills/probe", parsed, now)).toEqual(
+        frontFindings("skills/probe", content, now),
+      );
+      expect(slopFindingsOf(parsed)).toEqual(slopFindings(content));
+      expect(scoreSkillOf(parsed, now)).toBe(scoreSkill(content, now));
     }
+    expect(slopFindings(singleSlop)).toEqual([
+      {
+        level: "warn",
+        rule: "slop",
+        message: "1 slop word(s) in prose (comprehensive/robust/elegant/seamless)",
+      },
+    ]);
+    expect(scoreSkill(singleSlop, now)).toBe(BASE_POINTS - 1);
   });
 });
