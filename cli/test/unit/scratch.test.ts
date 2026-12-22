@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import { Deferred, Effect, Fiber, FileSystem, Option } from "effect";
 import { Command } from "effect/cli";
@@ -1209,5 +1209,101 @@ describe("removeTemporaryPaths", () => {
     expect(existsSync(second)).toBe(true);
     expect(existsSync(third)).toBe(false);
     expect(existsSync(outside)).toBe(true);
+  });
+
+  it("preserves short-name paths on win32 when FileSystem.realPath expands them to long names", async () => {
+    const { base } = await sandbox();
+    const shortBase = join(base, "RUNNER~1");
+    const expandedBase = join(base, "runneradmin");
+    const shortScratch = join(shortBase, "scratch");
+    const shortTmp = join(shortBase, "tmp");
+    const shortHome = join(shortBase, "home");
+    for (const dir of [shortBase, shortScratch, shortTmp, shortHome]) {
+      mkdirSync(dir);
+      chmodSync(dir, 0o755);
+    }
+
+    const crossDev = join(shortScratch, "cross-dev");
+    const first = join(shortScratch, "batch-1");
+    const second = join(shortScratch, "batch-2");
+    mkdirSync(crossDev);
+    mkdirSync(first);
+    mkdirSync(second);
+
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+
+    const toShort = (path: string) =>
+      path === expandedBase || path.startsWith(`${expandedBase}${sep}`)
+        ? `${shortBase}${path.slice(expandedBase.length)}`
+        : path;
+    const toExpanded = (path: string) =>
+      path === shortBase || path.startsWith(`${shortBase}${sep}`)
+        ? `${expandedBase}${path.slice(shortBase.length)}`
+        : path;
+
+    const removedPaths: Array<string> = [];
+    const withExpandingRealPath = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
+      run(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          return yield* effect.pipe(
+            Effect.provideService(
+              FileSystem.FileSystem,
+              FileSystem.FileSystem.of({
+                ...fs,
+                realPath: (path) => fs.realPath(toShort(path)).pipe(Effect.map(toExpanded)),
+                lstat: (path) =>
+                  fs
+                    .lstat(toShort(path))
+                    .pipe(
+                      Effect.map((info) =>
+                        path === crossDev ? { ...info, dev: info.dev + 1n } : info,
+                      ),
+                    ),
+                stat: (path) => fs.stat(toShort(path)),
+                remove: (path, options) => {
+                  removedPaths.push(path);
+                  return fs.remove(toShort(path), options);
+                },
+              }),
+            ),
+          );
+        }),
+      );
+
+    const created = await withExpandingRealPath(createScratchDir(shortScratch, "eval"));
+    expect(created.startsWith(join(shortScratch, "eval-"))).toBe(true);
+    expect(existsSync(created)).toBe(true);
+
+    const roots = await withExpandingRealPath(
+      allowedRemovalRoots({
+        home: shortHome,
+        scratch: shortScratch,
+        tmp: shortTmp,
+        platform: "win32",
+      }),
+    );
+    expect(roots).toEqual([shortScratch, shortTmp]);
+
+    const crossDevOutcome = await withExpandingRealPath(
+      removeTemporaryPath(crossDev, roots, shortHome),
+    );
+    expect(crossDevOutcome).toEqual({
+      kind: "refused",
+      path: crossDev,
+      reason: "is on another filesystem",
+    });
+
+    const batchOutcomes = await withExpandingRealPath(
+      removeTemporaryPaths([first, second], roots, shortHome),
+    );
+    expect(batchOutcomes).toEqual([
+      { kind: "removed", path: first },
+      { kind: "removed", path: second },
+    ]);
+    expect([...removedPaths].sort()).toEqual([first, second].sort());
+    expect(existsSync(first)).toBe(false);
+    expect(existsSync(second)).toBe(false);
+    expect(existsSync(crossDev)).toBe(true);
   });
 });

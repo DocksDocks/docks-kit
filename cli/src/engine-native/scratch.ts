@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Effect, FileSystem, Option, Result, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
@@ -27,6 +28,18 @@ class ScratchOperationFailed extends Schema.TaggedError<
   message: Schema.String,
   cause: Schema.Defect(),
 }) {}
+
+const nodeRealPath = (path: string) =>
+  Effect.try({
+    try: () => realpathSync(path),
+    catch: (cause) => new ScratchOperationFailed({ message: errorMessage(cause), cause }),
+  });
+
+const resolveRealPath = Effect.fnUntraced(function* (path: string) {
+  if (rawPlatform() === "win32") return yield* nodeRealPath(path);
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.realPath(path);
+});
 
 const failureMessage = (error: PlatformError | ScratchOperationFailed): string =>
   error._tag === "PlatformError" ? errorMessage(nodeError(error)) : error.message;
@@ -69,7 +82,7 @@ export const createScratchDir = Effect.fnUntraced(function* (
   yield* fs.chmod(root, 0o700);
   const directory = yield* fs.makeTempDirectory({ directory: root, prefix: `${label}-` });
   yield* fs.chmod(directory, 0o700);
-  return yield* fs.realPath(directory);
+  return yield* resolveRealPath(directory);
 });
 
 function escapesParent(rel: string): boolean {
@@ -87,8 +100,7 @@ function isStrictlyInside(parent: string, child: string): boolean {
 }
 
 const realpathOrUndefined = Effect.fnUntraced(function* (path: string) {
-  const fs = yield* FileSystem.FileSystem;
-  return yield* fs.realPath(path).pipe(Effect.orElseSucceed(() => undefined));
+  return yield* resolveRealPath(path).pipe(Effect.orElseSucceed(() => undefined));
 });
 
 const STICKY = 0o1000;
@@ -202,7 +214,7 @@ export const removeTemporaryPath = Effect.fnUntraced(function* (
   }
   if (initial.success.type === "SymbolicLink") return refuse("is a symbolic link");
   return yield* Effect.gen(function* () {
-    const target = yield* fs.realPath(entry);
+    const target = yield* resolveRealPath(entry);
     const rechecked = yield* fs.lstat(entry);
     if (rechecked.type === "SymbolicLink") return refuse("is a symbolic link");
     if (!sameFileIdentity(initial.success, rechecked)) return refuse("changed during check");
