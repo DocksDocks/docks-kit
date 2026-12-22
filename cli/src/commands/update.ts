@@ -172,20 +172,8 @@ const parseGitConfigAll = (stdout: string): ReadonlyArray<string> => {
   return normalized.split(/\r?\n/).map((line) => line.trim());
 };
 
-const parsePorcelainFetchHead = (stdout: string): string | undefined => {
-  const matches: Array<string> = [];
-  for (const line of stdout.split(/\r?\n/)) {
-    if (!line.endsWith(" FETCH_HEAD")) continue;
-    const parsed =
-      /^([ *+=]) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) FETCH_HEAD$/.exec(line);
-    if (parsed === null) return undefined;
-    const [, , oldOid, newOid] = parsed;
-    if (oldOid === undefined || newOid === undefined) return undefined;
-    if (oldOid.length !== newOid.length || /^0+$/.test(newOid)) return undefined;
-    matches.push(newOid);
-  }
-  return matches.length === 1 ? matches[0] : undefined;
-};
+const isCommitOid = (value: string): boolean =>
+  /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(value) && !/^0+$/.test(value);
 
 const fsErrorCode = (error: unknown): unknown =>
   error instanceof Error && "code" in error ? error.code : undefined;
@@ -680,12 +668,24 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
     const entry = join(home, "cli", "src", "main.ts");
     const snapshot = yield* captureBun(() => entry);
     yield* Effect.promise(loadPostUpdateModules);
-    const fetched = yield* git(home, ["fetch", "--porcelain", "--", remote, mergeRef], true);
-    if (!fetched.ok) return yield* bail(`git fetch failed:\n${fetched.out}`);
-    const target = parsePorcelainFetchHead(fetched.stdout);
-    if (target === undefined) {
-      return yield* bail(`git fetch --porcelain did not report FETCH_HEAD:\n${fetched.out}`);
-    }
+    const tempRef = `refs/docks-kit/update-${process.pid}-${randomBytes(6).toString("hex")}`;
+    const fetchedTarget = yield* Effect.gen(function* () {
+      const fetched = yield* git(home, ["fetch", "--", remote, `+${mergeRef}:${tempRef}`], true);
+      if (!fetched.ok) {
+        return { ok: false as const, message: `git fetch failed:\n${fetched.out}` };
+      }
+      const targetRes = yield* git(home, ["rev-parse", "--verify", `${tempRef}^{commit}`]);
+      const resolved = targetRes.stdout.trim();
+      if (!targetRes.ok || !isCommitOid(resolved)) {
+        return {
+          ok: false as const,
+          message: `git rev-parse --verify ${tempRef}^{commit} failed:\n${targetRes.out}`,
+        };
+      }
+      return { ok: true as const, target: resolved };
+    }).pipe(Effect.ensuring(git(home, ["update-ref", "-d", tempRef], true).pipe(Effect.ignore)));
+    if (!fetchedTarget.ok) return yield* bail(fetchedTarget.message);
+    const target = fetchedTarget.target;
 
     let changed = false;
     if (target !== before) {
@@ -729,14 +729,6 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
         const install: UpdatePhase = { kind: "install", home, skipSync };
         const lockFile = join(home, "bun.lock");
         const installStamp = join(home, "node_modules", ".docks-kit-bun.lock");
-        const stampRemoved = needsReinstall;
-        if (needsReinstall) {
-          yield* bunExecutable(snapshot, entry, preInstall);
-          const removeError = removeInstallStamp(installStamp);
-          if (removeError !== undefined) {
-            return yield* phaseFailure(preInstall, `${removeError} - fix the cause`);
-          }
-        }
         const verifyHeadRef = (stage: "before merge" | "after merge") =>
           Effect.gen(function* () {
             const refRes = yield* git(home, ["symbolic-ref", "--quiet", "HEAD"]);
@@ -752,6 +744,15 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
             }
             return undefined;
           });
+        const stampRemoved = needsReinstall;
+        if (needsReinstall) {
+          yield* bunExecutable(snapshot, entry, preInstall);
+          yield* verifyHeadRef("before merge");
+          const removeError = removeInstallStamp(installStamp);
+          if (removeError !== undefined) {
+            return yield* phaseFailure(preInstall, `${removeError} - fix the cause`);
+          }
+        }
         yield* verifyHeadRef("before merge");
         const merged = yield* git(home, ["merge", "--ff-only", target], true);
         if (!merged.ok) return yield* bail(`git merge --ff-only failed:\n${merged.out}`);

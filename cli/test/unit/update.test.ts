@@ -352,7 +352,17 @@ const recordingProcess = (
   );
 
 const ZERO_OID = "0000000000000000000000000000000000000000";
-const porcelainFetchLine = (oid: string): string => `* ${ZERO_OID} ${oid} FETCH_HEAD\n`;
+
+const expectNoPrivateUpdateRefs = (
+  checkout: string,
+  runGit: (cwd: string, args: ReadonlyArray<string>) => string,
+): void => {
+  expect(runGit(checkout, ["for-each-ref", "refs/docks-kit"])).toBe("");
+  const refsDir = join(checkout, ".git", "refs", "docks-kit");
+  if (existsSync(refsDir)) {
+    expect(readdirSync(refsDir).filter((name) => name.startsWith("update-"))).toEqual([]);
+  }
+};
 
 /** A clean checkout on a branch with an upstream, already at the latest commit. */
 const currentCheckoutStdout = (_command: string, args: ReadonlyArray<string>): string => {
@@ -362,8 +372,8 @@ const currentCheckoutStdout = (_command: string, args: ReadonlyArray<string>): s
   if (args.includes("config")) {
     return args.at(-1)?.endsWith(".remote") ? "origin\n" : "refs/heads/main\n";
   }
-  if (args.includes("fetch")) {
-    return porcelainFetchLine("0123456789abcdef0123456789abcdef01234567");
+  if (args.includes("rev-parse") && args.includes("--verify")) {
+    return "0123456789abcdef0123456789abcdef01234567\n";
   }
   if (args.includes("symbolic-ref")) return "refs/heads/main\n";
   return "";
@@ -790,7 +800,7 @@ const movedCheckoutStdout = (touched: ReadonlyArray<string>, separator = "\n") =
     if (args.includes("config")) {
       return args.at(-1)?.endsWith(".remote") ? "origin\n" : "refs/heads/main\n";
     }
-    if (args.includes("fetch")) return porcelainFetchLine(AFTER_HEAD);
+    if (args.includes("rev-parse") && args.includes("--verify")) return `${AFTER_HEAD}\n`;
     if (args.includes("symbolic-ref")) return "refs/heads/main\n";
     if (args.includes("rev-parse") && args.at(-1) === "HEAD") return AFTER_HEAD;
     if (args.includes("--left-right")) return "0\t1";
@@ -1096,6 +1106,12 @@ describe("checkout update", () => {
     );
 
     const gitArgs = calls.filter((call) => call.command === "git").map((call) => call.args);
+    const fetchSpec = gitArgs[4]?.[5] ?? "";
+    const tempRefMatch = /^\+refs\/heads\/main:(refs\/docks-kit\/update-\d+-[0-9a-f]{12})$/.exec(
+      fetchSpec,
+    );
+    expect(tempRefMatch).not.toBeNull();
+    const tempRef = tempRefMatch?.[1] ?? "";
     expect(gitArgs).toEqual([
       ["--version"],
       [
@@ -1110,11 +1126,13 @@ describe("checkout update", () => {
       ],
       ["-C", home, "config", "--get-all", "branch.main.remote"],
       ["-C", home, "config", "--get-all", "branch.main.merge"],
-      ["-C", home, "fetch", "--porcelain", "--", "origin", "refs/heads/main"],
+      ["-C", home, "fetch", "--", "origin", `+refs/heads/main:${tempRef}`],
+      ["-C", home, "rev-parse", "--verify", `${tempRef}^{commit}`],
+      ["-C", home, "update-ref", "-d", tempRef],
     ]);
   });
 
-  it("uses porcelain fetch, rev-list, diff, branch checks, and ff-only merge on a fast-forward update", async () => {
+  it("uses private-ref fetch, rev-list, diff, branch checks, and ff-only merge on a fast-forward update", async () => {
     const home = scratchRoot("ff-sequence");
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     const calls: Array<RecordedSpawn> = [];
@@ -1126,6 +1144,12 @@ describe("checkout update", () => {
     );
 
     const gitArgs = calls.filter((call) => call.command === "git").map((call) => call.args);
+    const fetchSpec = gitArgs[4]?.[5] ?? "";
+    const tempRefMatch = /^\+refs\/heads\/main:(refs\/docks-kit\/update-\d+-[0-9a-f]{12})$/.exec(
+      fetchSpec,
+    );
+    expect(tempRefMatch).not.toBeNull();
+    const tempRef = tempRefMatch?.[1] ?? "";
     expect(gitArgs).toEqual([
       ["--version"],
       [
@@ -1140,7 +1164,9 @@ describe("checkout update", () => {
       ],
       ["-C", home, "config", "--get-all", "branch.main.remote"],
       ["-C", home, "config", "--get-all", "branch.main.merge"],
-      ["-C", home, "fetch", "--porcelain", "--", "origin", "refs/heads/main"],
+      ["-C", home, "fetch", "--", "origin", `+refs/heads/main:${tempRef}`],
+      ["-C", home, "rev-parse", "--verify", `${tempRef}^{commit}`],
+      ["-C", home, "update-ref", "-d", tempRef],
       ["-C", home, "rev-list", "--left-right", "--count", `${BEFORE_HEAD}...${AFTER_HEAD}`],
       [
         "-C",
@@ -1171,7 +1197,7 @@ describe("checkout update", () => {
       if (args.includes("config")) {
         return args.at(-1)?.endsWith(".remote") ? "origin\n" : "refs/heads/main\n";
       }
-      if (args.includes("fetch")) return porcelainFetchLine(AFTER_HEAD);
+      if (args.includes("rev-parse") && args.includes("--verify")) return `${AFTER_HEAD}\n`;
       if (args.includes("--left-right")) return "2\t1";
       return "";
     });
@@ -1198,7 +1224,7 @@ describe("checkout update", () => {
       if (args.includes("config")) {
         return args.at(-1)?.endsWith(".remote") ? "origin\n" : "refs/heads/main\n";
       }
-      if (args.includes("fetch")) return porcelainFetchLine(AFTER_HEAD);
+      if (args.includes("rev-parse") && args.includes("--verify")) return `${AFTER_HEAD}\n`;
       if (args.includes("--left-right")) return "2\t0";
       return "";
     });
@@ -1212,12 +1238,13 @@ describe("checkout update", () => {
     );
   });
 
-  it("bails with context when git fetch, porcelain FETCH_HEAD parsing, merge --ff-only, or rev-parse HEAD fails", async () => {
+  it("bails with context when git fetch, private-ref rev-parse, merge --ff-only, or rev-parse HEAD fails", async () => {
     for (const stage of [
       "fetch",
-      "porcelain-missing-oid",
-      "porcelain-zero-oid",
-      "porcelain-rejected-flag",
+      "rev-parse-verify-fail",
+      "rev-parse-verify-empty",
+      "rev-parse-verify-zero-oid",
+      "rev-parse-verify-bad-oid",
       "merge",
       "rev-parse-head",
     ] as const) {
@@ -1225,25 +1252,19 @@ describe("checkout update", () => {
       const errors = captureFailure();
       const calls: Array<RecordedSpawn> = [];
       const failing = recordingProcess(calls, (command, args) => {
-        if (stage === "porcelain-missing-oid" && args.includes("fetch")) {
+        const isVerify = args.includes("rev-parse") && args.includes("--verify");
+        if (stage === "rev-parse-verify-empty" && isVerify) {
           return { exitCode: 0, stdout: "", stderr: `${stage} boom` };
         }
-        if (stage === "porcelain-zero-oid" && args.includes("fetch")) {
-          return {
-            exitCode: 0,
-            stdout: `* ${ZERO_OID} ${ZERO_OID} FETCH_HEAD\n`,
-            stderr: "",
-          };
+        if (stage === "rev-parse-verify-zero-oid" && isVerify) {
+          return { exitCode: 0, stdout: `${ZERO_OID}\n`, stderr: "" };
         }
-        if (stage === "porcelain-rejected-flag" && args.includes("fetch")) {
-          return {
-            exitCode: 0,
-            stdout: `! ${ZERO_OID} ${AFTER_HEAD} FETCH_HEAD\n`,
-            stderr: "",
-          };
+        if (stage === "rev-parse-verify-bad-oid" && isVerify) {
+          return { exitCode: 0, stdout: "not-a-commit-oid\n", stderr: "" };
         }
         const matched =
           (stage === "fetch" && args.includes("fetch")) ||
+          (stage === "rev-parse-verify-fail" && isVerify) ||
           (stage === "merge" && args.includes("merge")) ||
           (stage === "rev-parse-head" && args.includes("rev-parse") && args.at(-1) === "HEAD");
         if (matched) {
@@ -1258,12 +1279,13 @@ describe("checkout update", () => {
       const expectedPrefix =
         stage === "fetch"
           ? "git fetch failed:"
-          : stage.startsWith("porcelain-")
-            ? "git fetch --porcelain did not report FETCH_HEAD:"
+          : stage.startsWith("rev-parse-verify-")
+            ? "git rev-parse --verify refs/docks-kit/update-"
             : stage === "merge"
               ? "git merge --ff-only failed:"
               : "git rev-parse HEAD failed:";
       expect(errors.join("\n")).toContain(expectedPrefix);
+      expect(calls.some((call) => call.args.includes("update-ref"))).toBe(true);
     }
   });
 
@@ -1372,6 +1394,7 @@ describe("checkout update", () => {
       expect(errors.join("\n")).toContain("git fetch failed:");
       expect(logs.join("\n")).not.toContain("Already at the latest version");
       expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(headBefore);
+      expectNoPrivateUpdateRefs(checkout, runGit);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1425,6 +1448,7 @@ describe("checkout update", () => {
       expect(errors).toEqual([]);
       expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(expectedHead);
       expect(logs.join("\n")).toContain("1 commit(s) from upstream-kit/release/v2");
+      expectNoPrivateUpdateRefs(checkout, runGit);
 
       logs.length = 0;
       await Effect.runPromise(
@@ -1434,6 +1458,7 @@ describe("checkout update", () => {
       expect(logs.join("\n")).toContain(
         `Already at the latest version (${expectedHead.slice(0, 7)}, upstream upstream-kit/release/v2).`,
       );
+      expectNoPrivateUpdateRefs(checkout, runGit);
 
       runGit(remote, ["symbolic-ref", "HEAD", "refs/heads/placeholder"]);
       runGit(remote, ["update-ref", "-d", "refs/heads/release/v2"]);
@@ -1447,6 +1472,7 @@ describe("checkout update", () => {
 
       expect(errors.join("\n")).toContain("git fetch failed:");
       expect(logs.join("\n")).not.toContain("Already at the latest version");
+      expectNoPrivateUpdateRefs(checkout, runGit);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1497,6 +1523,7 @@ describe("checkout update", () => {
       expect(errors).toEqual([]);
       expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(mainHead);
       expect(logs.join("\n")).toContain("1 commit(s) from main");
+      expectNoPrivateUpdateRefs(checkout, runGit);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1679,7 +1706,7 @@ describe("checkout update", () => {
   );
 
   it(
-    "ignores a concurrent git fetch overwriting .git/FETCH_HEAD and merges its own porcelain OID",
+    "ignores a concurrent git fetch overwriting .git/FETCH_HEAD and merges its own private-ref OID",
     async () => {
       const sandbox = scratchRoot("concurrent-fetch-head");
       const remote = join(sandbox, "remote.git");
@@ -1762,6 +1789,181 @@ describe("checkout update", () => {
       expect(logs.join("\n")).toContain(
         `Updated ${headBefore.slice(0, 7)}..${expectedMain.slice(0, 7)} (1 commit(s) from origin/main).`,
       );
+      expectNoPrivateUpdateRefs(checkout, runGit);
+
+      logs.length = 0;
+      await Effect.runPromise(
+        updateCheckout(checkout, true).pipe(Effect.provideService(HostProcess, liveHostProcess)),
+      );
+      expect(errors).toEqual([]);
+      expect(logs.join("\n")).toContain(
+        `Already at the latest version (${expectedMain.slice(0, 7)}, upstream origin/main).`,
+      );
+      expectNoPrivateUpdateRefs(checkout, runGit);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "cleans up created private update refs from .git/refs when rev-parse fails after fetch",
+    async () => {
+      const sandbox = scratchRoot("private-ref-cleanup");
+      const remote = join(sandbox, "remote.git");
+      const checkout = join(sandbox, "checkout");
+      const pusher = join(sandbox, "pusher");
+      mkdirSync(checkout, { recursive: true });
+
+      const runGit = (cwd: string, args: ReadonlyArray<string>): string => {
+        const res = childProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+        expect(res.status, `git ${args.join(" ")}: ${res.stderr}`).toBe(0);
+        return res.stdout.trim();
+      };
+
+      runGit(sandbox, ["init", "--bare", "-b", "main", remote]);
+      runGit(checkout, ["init", "-b", "main"]);
+      writeFileSync(join(checkout, "README.md"), "v1\n");
+      runGit(checkout, ["add", "README.md"]);
+      runGit(checkout, ["commit", "-m", "base"]);
+      runGit(checkout, ["remote", "add", "origin", remote]);
+      runGit(checkout, ["push", "-u", "origin", "main"]);
+
+      runGit(sandbox, ["clone", remote, pusher]);
+      writeFileSync(join(pusher, "README.md"), "v2\n");
+      runGit(pusher, ["add", "README.md"]);
+      runGit(pusher, ["commit", "-m", "upstream"]);
+      runGit(pusher, ["push", "origin", "main"]);
+
+      const errors = captureFailure();
+      let sawCreatedRef = false;
+      const processLayer = Layer.succeed(
+        HostProcess,
+        HostProcess.of({
+          run: (command, args, options) => {
+            if (command === "git" && args.includes("rev-parse") && args.includes("--verify")) {
+              sawCreatedRef = runGit(checkout, ["for-each-ref", "refs/docks-kit"]) !== "";
+              return Effect.succeed({ exitCode: 1, stdout: "", stderr: "verify boom" });
+            }
+            return liveHostProcess.run(command, args, options);
+          },
+        }),
+      );
+
+      await expect(
+        Effect.runPromise(updateCheckout(checkout, true).pipe(Effect.provide(processLayer))),
+      ).rejects.toThrow("process.exit(2)");
+
+      expect(sawCreatedRef).toBe(true);
+      expect(errors.join("\n")).toContain("git rev-parse --verify refs/docks-kit/update-");
+      expectNoPrivateUpdateRefs(checkout, runGit);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses before invalidating the install stamp if checkout switches branches before merge",
+    async () => {
+      const sandbox = scratchRoot("branch-switch-before-stamp");
+      const remote = join(sandbox, "remote.git");
+      const checkout = join(sandbox, "checkout");
+      const pusher = join(sandbox, "pusher");
+      mkdirSync(checkout, { recursive: true });
+
+      const runGit = (cwd: string, args: ReadonlyArray<string>): string => {
+        const res = childProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+        expect(res.status, `git ${args.join(" ")}: ${res.stderr}`).toBe(0);
+        return res.stdout.trim();
+      };
+
+      runGit(sandbox, ["init", "--bare", "-b", "main", remote]);
+      runGit(checkout, ["init", "-b", "main"]);
+      writeFileSync(
+        join(checkout, "package.json"),
+        `${JSON.stringify({ name: "docks-kit", version: "0.1.0" }, null, 2)}\n`,
+      );
+      writeFileSync(join(checkout, "bun.lock"), "lock-v1\n");
+      writeFileSync(join(checkout, ".git", "info", "exclude"), "node_modules\n");
+      runGit(checkout, ["add", "."]);
+      runGit(checkout, ["commit", "-m", "base"]);
+      runGit(checkout, ["branch", "other"]);
+      runGit(checkout, ["remote", "add", "origin", remote]);
+      runGit(checkout, ["push", "-u", "origin", "main"]);
+      const headBefore = runGit(checkout, ["rev-parse", "HEAD"]);
+
+      const nodeModules = join(checkout, "node_modules");
+      const stamp = join(nodeModules, ".docks-kit-bun.lock");
+      mkdirSync(nodeModules, { recursive: true });
+      writeFileSync(stamp, "lock-v1\n");
+
+      runGit(sandbox, ["clone", remote, pusher]);
+      writeFileSync(join(pusher, "bun.lock"), "lock-v2\n");
+      runGit(pusher, ["add", "bun.lock"]);
+      runGit(pusher, ["commit", "-m", "lock bump"]);
+      runGit(pusher, ["push", "origin", "main"]);
+
+      const logs = captureLog();
+      const errors = captureFailure();
+      const nonGitCalls: Array<RecordedSpawn> = [];
+      const gitCalls: Array<ReadonlyArray<string>> = [];
+      let switched = false;
+      const processLayer = Layer.succeed(
+        HostProcess,
+        HostProcess.of({
+          run: (command, args, options) => {
+            if (command !== "git") {
+              nonGitCalls.push({ command, args: [...args] });
+              return Effect.succeed({ exitCode: 0, stdout: "", stderr: "" });
+            }
+            gitCalls.push([...args]);
+            return liveHostProcess.run(command, args, options).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (!switched && args.includes("diff") && args.includes("--name-only")) {
+                    switched = true;
+                    runGit(checkout, ["checkout", "other"]);
+                  }
+                }),
+              ),
+            );
+          },
+        }),
+      );
+
+      await expect(
+        Effect.runPromise(updateCheckout(checkout, false).pipe(Effect.provide(processLayer))),
+      ).rejects.toThrow("process.exit(2)");
+
+      expect(switched).toBe(true);
+      expect(errors.join("\n")).toContain(
+        "HEAD changed from refs/heads/main to refs/heads/other before merge - update aborted",
+      );
+      expect(existsSync(stamp)).toBe(true);
+      expect(readFileSync(stamp, "utf8")).toBe("lock-v1\n");
+      expect(runGit(checkout, ["rev-parse", "refs/heads/other"])).toBe(headBefore);
+      expect(runGit(checkout, ["rev-parse", "refs/heads/main"])).toBe(headBefore);
+      expect(gitCalls.some((args) => args.includes("merge"))).toBe(false);
+      expect(nonGitCalls).toEqual([]);
+      expect(logs.join("\n")).not.toContain("Updated ");
+      expectNoPrivateUpdateRefs(checkout, runGit);
     },
     SPAWN_TIMEOUT_MS,
   );
