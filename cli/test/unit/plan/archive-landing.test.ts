@@ -521,7 +521,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       "assignedActors growing past 100 on final parent read",
       () => ({ botAssignees: extraBots }),
       (number: number) =>
-        `plan #${number} has more than 100 assignees and cannot be verified atomically before write; reduce them to 100 or fewer and retry`,
+        `plan #${number} has more than 100 assignees and cannot be verified in a single GraphQL read before write; reduce them to 100 or fewer and retry`,
       71,
     ],
   ] as const satisfies ReadonlyArray<
@@ -585,6 +585,14 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       73,
     ],
     [
+      "phase label #2 changing to plan:blocked immediately before the final page-2 read",
+      ["plan", "plan:ongoing", ...extraLabels],
+      72,
+      { labels: ["plan", "plan:blocked", ...extraLabels] },
+      () => "plan issue changed remotely; re-read and retry",
+      73,
+    ],
+    [
       "label #101 changing to plan:blocked before the second-to-last read",
       ["plan", ...extraLabels, "plan:ongoing"],
       71,
@@ -614,7 +622,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       34,
       { botAssignees: extraBots },
       (number: number) =>
-        `plan #${number} has more than 100 assignees and cannot be verified atomically before write; reduce them to 100 or fewer and retry`,
+        `plan #${number} has more than 100 assignees and cannot be verified in a single GraphQL read before write; reduce them to 100 or fewer and retry`,
       35,
     ],
   ] as const satisfies ReadonlyArray<

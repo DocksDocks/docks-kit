@@ -1021,6 +1021,9 @@ const decodeClosure = malformed(
 const decodeClosedEvent = malformed(ClosedEvent, "latest closure");
 const decodeCommit = malformed(CommitFields, "closing commit");
 
+const hasNextPage = (connection: unknown): boolean =>
+  field(field(connection, "pageInfo"), "hasNextPage") === true;
+
 const latestCloser = Effect.fn("plan.latestCloser")(function* (latestClosure: unknown) {
   const { nodes } = yield* decodeClosure(latestClosure);
   if (nodes.length > 1)
@@ -1031,9 +1034,21 @@ const latestCloser = Effect.fn("plan.latestCloser")(function* (latestClosure: un
   let closer: Closer | null = null;
   if (event.closer?.__typename === "PullRequest")
     closer = { __typename: "PullRequest", ...(yield* pullRequestNodes([rawCloser]))[0] };
-  else if (event.closer?.__typename === "Commit")
-    closer = { __typename: "Commit", ...(yield* decodeCommit(rawCloser)) };
-  else if (event.closer) closer = { __typename: "Other" };
+  else if (event.closer?.__typename === "Commit") {
+    const commit = yield* decodeCommit(rawCloser);
+    closer = {
+      __typename: "Commit",
+      ...commit,
+      ...(hasNextPage(commit.associatedPullRequests)
+        ? {
+            associatedPullRequests: {
+              nodes: yield* associatedNodes({ __typename: "Commit", ...commit }),
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          }
+        : {}),
+    };
+  } else if (event.closer) closer = { __typename: "Other" };
   return { closer, createdAt: event.createdAt };
 });
 
@@ -1312,24 +1327,63 @@ const decodePreWriteActors = malformed(Schema.Array(PreWriteActor), ownersMessag
 const decodeLabelConnection = malformed(Connection, "labels");
 const decodeActorConnection = malformed(Connection, "assignedActors");
 
-const hasNextPage = (connection: unknown): boolean =>
-  field(field(connection, "pageInfo"), "hasNextPage") === true;
+const decodeFirstLabels = malformed(Schema.Struct({ nodes: Schema.Array(LabelName) }), "labels");
 
 const preWriteActorsRefusal = (number: number): PlanRefusal =>
   new PlanRefusal({
-    message: `plan #${number} has more than 100 assignees and cannot be verified atomically before write; reduce them to 100 or fewer and retry`,
+    message: `plan #${number} has more than 100 assignees and cannot be verified in a single GraphQL read before write; reduce them to 100 or fewer and retry`,
   });
+
+const canonicalValue = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([key, entry]) => [key, canonicalValue(entry)]),
+  );
+};
+
+const pullRequestKey = (closer: PullRequestNode): string =>
+  JSON.stringify([
+    closer.repository.nameWithOwner,
+    closer.number,
+    closer.url,
+    closer.state,
+    closer.mergedAt,
+    closer.baseRefName,
+  ]);
+
+const associatedPullRequestsKey = (value: unknown): string => {
+  if (value === undefined) return "undefined";
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    return JSON.stringify(value);
+  const rawNodes = field(value, "nodes");
+  if (!Array.isArray(rawNodes)) return JSON.stringify(canonicalValue(value));
+  const rawPageInfo = field(value, "pageInfo");
+  const hasNext = field(rawPageInfo, "hasNextPage");
+  const endCursor = hasNext === true ? field(rawPageInfo, "endCursor") : null;
+  const nodes = rawNodes.map((node) => JSON.stringify(canonicalValue(node))).sort();
+  return JSON.stringify({
+    nodes,
+    hasNextPage: hasNext ?? null,
+    endCursor: endCursor ?? null,
+  });
+};
 
 const closerKey = (closer: Closer | null | undefined): string => {
   if (closer === undefined) return "none";
   if (closer === null) return "null";
-  if (closer.__typename === "PullRequest")
-    return `pr:${closer.repository.nameWithOwner}#${closer.number}:${closer.url}:${closer.state}:${closer.mergedAt ?? ""}:${closer.baseRefName}`;
-  if (closer.__typename === "Commit") return `commit:${closer.oid}`;
+  if (closer.__typename === "PullRequest") return `pr:${pullRequestKey(closer)}`;
+  if (closer.__typename === "Commit")
+    return `commit:${JSON.stringify([closer.oid, associatedPullRequestsKey(closer.associatedPullRequests)])}`;
   return "other";
 };
 
-const sameClose = (left: PlanIssue["closeEvent"], right: PlanIssue["closeEvent"]): boolean =>
+export const sameCloseEvent = (
+  left: PlanIssue["closeEvent"],
+  right: PlanIssue["closeEvent"],
+): boolean =>
   left?.createdAt === right?.createdAt && closerKey(left?.closer) === closerKey(right?.closer);
 
 interface ParentFacts {
@@ -1356,21 +1410,30 @@ const sameParentFacts = (left: ParentFacts, right: ParentFacts): boolean =>
   left.state === right.state &&
   left.stateReason === right.stateReason &&
   sameActors(left.assignees, right.assignees) &&
-  sameClose(left.closeEvent, right.closeEvent);
+  sameCloseEvent(left.closeEvent, right.closeEvent);
 
 const readParentPass = Effect.fn("plan.readParentPass")(function* (
   number: number,
   includeClosure: boolean,
 ) {
-  const pageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name", "", true)} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")}${includeClosure ? ` latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${CLOSED_EVENT_FIELDS}}}` : ""}}}}`;
+  const closureSelection = includeClosure
+    ? ` latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${CLOSED_EVENT_FIELDS}}}`
+    : "";
+  const governingFields = `id body state stateReason ${issueConnectionSelection("labels", "name", "", true)} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")}${closureSelection}`;
+  const firstPageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){${governingFields}}}}`;
+  const nextPageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){firstLabels:labels(first:100){nodes{name}} ${governingFields}}}}`;
   const labels: Array<string> = [];
   const seen = new Set<string>();
   let firstFacts: ParentFacts | undefined;
+  let firstPageLabels: ReadonlyArray<string> | undefined;
   let after: string | undefined;
   for (;;) {
     const raw = field(
       field(
-        yield* graphql(pageQuery, after === undefined ? { number } : { number, after }),
+        yield* graphql(
+          after === undefined ? firstPageQuery : nextPageQuery,
+          after === undefined ? { number } : { number, after },
+        ),
         "repository",
       ),
       "issue",
@@ -1394,9 +1457,16 @@ const readParentPass = Effect.fn("plan.readParentPass")(function* (
       assignees,
       closeEvent,
     };
-    if (firstFacts === undefined) firstFacts = facts;
-    else if (!sameParentFacts(firstFacts, facts))
-      return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
+    if (firstFacts === undefined || firstPageLabels === undefined) {
+      firstFacts = facts;
+      firstPageLabels = pageLabels;
+    } else {
+      const firstLabels = (yield* decodeFirstLabels(field(raw, "firstLabels"))).nodes.map(
+        (label) => label.name,
+      );
+      if (!sameParentFacts(firstFacts, facts) || !sameList(firstPageLabels, firstLabels))
+        return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
+    }
     labels.push(...pageLabels);
     if (!labelConnection.pageInfo.hasNextPage) return { ...firstFacts, labels };
     const cursor = labelConnection.pageInfo.endCursor;

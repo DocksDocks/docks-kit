@@ -40,6 +40,7 @@ import {
   readSnapshot,
   readWriteSnapshot,
   runGh,
+  sameCloseEvent,
   unlockFiling,
   withBodyFile,
   writeIssueIfUnchanged,
@@ -293,13 +294,6 @@ function describeCloser(closer: Closer | null | undefined): string {
   if (closer?.__typename === "PullRequest") return closer.url;
   if (closer?.__typename === "Commit") return `commit ${closer.oid}`;
   return "an unknown closer";
-}
-
-function sameCloseEvent(left: PlanIssue["closeEvent"], right: PlanIssue["closeEvent"]): boolean {
-  return (
-    left?.createdAt === right?.createdAt &&
-    describeCloser(left?.closer) === describeCloser(right?.closer)
-  );
 }
 
 const exportPlan = Effect.fn("plan.export")(function* (args: ReadonlyArray<string>) {
