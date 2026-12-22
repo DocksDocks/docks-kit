@@ -13,15 +13,18 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Deferred, Effect, FileSystem, Option } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { Deferred, Effect, Fiber, FileSystem, Option } from "effect";
+import { Command } from "effect/cli";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { scratchCommand } from "../../src/commands/scratch";
 import {
   allowedRemovalRoots,
   createScratchDir,
   removeTemporaryPath,
   removeTemporaryPaths,
   scratchRoot,
+  type RemovalOutcome,
 } from "../../src/engine-native/scratch";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { childEnv } from "../lib/goldenResources";
@@ -62,6 +65,8 @@ async function sandbox() {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   for (const base of sandboxes.splice(0)) rmSync(base, { recursive: true, force: true });
 });
 
@@ -578,6 +583,307 @@ describe("removeTemporaryPaths", () => {
         { kind: "removed", path: existing },
         { kind: "refused", path: missing, reason: "does not exist" },
       ]);
+
+      const dirA = join(scratch, "dir-a");
+      const dirB = join(scratch, "dir-b");
+      mkdirSync(dirA);
+      mkdirSync(dirB);
+      const targetBFile = join(dirB, "file.txt");
+      writeFileSync(targetBFile, "keep\n");
+      symlinkSync(dirB, join(dirA, "link"));
+      const linkedPath = join(dirA, "link", "file.txt");
+      const lexicalSymlinkAlias = await measureMaxInFlight([dirA, linkedPath]);
+      expect(lexicalSymlinkAlias.maxInFlight).toBe(1);
+      expect(lexicalSymlinkAlias.outcomes).toEqual([
+        { kind: "removed", path: dirA },
+        { kind: "refused", path: linkedPath, reason: "does not exist" },
+      ]);
+      expect(existsSync(dirA)).toBe(false);
+      expect(existsSync(targetBFile)).toBe(true);
+
+      const dirA2 = join(scratch, "dir-a2");
+      const dirB2 = join(scratch, "dir-b2");
+      mkdirSync(dirA2);
+      mkdirSync(dirB2);
+      const targetB2File = join(dirB2, "file.txt");
+      writeFileSync(targetB2File, "keep\n");
+      symlinkSync(dirB2, join(dirA2, "link"));
+      const realLinkedPath = join(dirA2, "link", "file.txt");
+      const rootAliasedSymlink = await measureMaxInFlight([
+        join(rootAlias, "dir-a2"),
+        realLinkedPath,
+      ]);
+      expect(rootAliasedSymlink.maxInFlight).toBe(1);
+      expect(rootAliasedSymlink.outcomes).toEqual([
+        { kind: "removed", path: dirA2 },
+        { kind: "refused", path: realLinkedPath, reason: "does not exist" },
+      ]);
+      expect(existsSync(dirA2)).toBe(false);
+      expect(existsSync(targetB2File)).toBe(true);
+
+      const measureConcurrentBatch = async (operands: ReadonlyArray<string>) => {
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const twoInFlight = Deferred.makeUnsafe<void>();
+        const outcomes = await run(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            return yield* removeTemporaryPaths(operands, roots, home).pipe(
+              Effect.provideService(
+                FileSystem.FileSystem,
+                FileSystem.FileSystem.of({
+                  ...fs,
+                  remove: (path, options) =>
+                    Effect.acquireUseRelease(
+                      Effect.sync(() => {
+                        inFlight += 1;
+                        if (inFlight > maxInFlight) maxInFlight = inFlight;
+                        if (inFlight >= 2) Deferred.doneUnsafe(twoInFlight, Effect.void);
+                      }),
+                      () =>
+                        Effect.race(Deferred.await(twoInFlight), Effect.sleep("500 millis")).pipe(
+                          Effect.andThen(fs.remove(path, options)),
+                        ),
+                      () =>
+                        Effect.sync(() => {
+                          inFlight -= 1;
+                        }),
+                    ),
+                }),
+              ),
+            );
+          }),
+        );
+        return { outcomes, maxInFlight };
+      };
+
+      const disjointOne = join(scratch, "disjoint-1");
+      const disjointTwo = join(scratch, "disjoint-2");
+      mkdirSync(disjointOne);
+      mkdirSync(disjointTwo);
+      const disjointDirect = await measureConcurrentBatch([disjointOne, disjointTwo]);
+      expect(disjointDirect.maxInFlight).toBeGreaterThan(1);
+      expect(disjointDirect.outcomes).toEqual([
+        { kind: "removed", path: disjointOne },
+        { kind: "removed", path: disjointTwo },
+      ]);
+
+      const aliasedOne = join(scratch, "aliased-1");
+      const aliasedTwo = join(scratch, "aliased-2");
+      mkdirSync(aliasedOne);
+      mkdirSync(aliasedTwo);
+      const disjointViaRootAlias = await measureConcurrentBatch([
+        join(rootAlias, "aliased-1"),
+        join(rootAlias, "aliased-2"),
+      ]);
+      expect(disjointViaRootAlias.maxInFlight).toBeGreaterThan(1);
+      expect(disjointViaRootAlias.outcomes).toEqual([
+        { kind: "removed", path: aliasedOne },
+        { kind: "removed", path: aliasedTwo },
+      ]);
     },
   );
+
+  it("finishes an active deletion inside mutationRegion on interrupt without starting queued removals", async () => {
+    const { scratch, roots, home } = await sandbox();
+    const dirs = Array.from({ length: 9 }, (_, index) => {
+      const dir = join(scratch, `interrupt-${index}`);
+      mkdirSync(dir);
+      return dir;
+    });
+    const active = dirs[0];
+    const blocked = new Set(dirs.slice(1, 8));
+    const queued = dirs[8];
+    const activeEnteredRemove = Deferred.makeUnsafe<void>();
+    const releaseActiveRemove = Deferred.makeUnsafe<void>();
+    const allBlockedEntered = Deferred.makeUnsafe<void>();
+    const interruptObserved = Deferred.makeUnsafe<void>();
+    const never = Deferred.makeUnsafe<never>();
+    let blockedCount = 0;
+    let queuedLstatCalls = 0;
+    const recorded = new Map<number, RemovalOutcome>();
+
+    const fiber = Effect.runFork(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        return yield* removeTemporaryPaths(dirs, roots, home, {
+          onOutcome: (index, outcome) => {
+            recorded.set(index, outcome);
+          },
+        }).pipe(
+          Effect.provideService(
+            FileSystem.FileSystem,
+            FileSystem.FileSystem.of({
+              ...fs,
+              lstat: (path) => {
+                if (path === queued) {
+                  queuedLstatCalls += 1;
+                  return fs.lstat(path);
+                }
+                if (blocked.has(path)) {
+                  blockedCount += 1;
+                  if (blockedCount === blocked.size) {
+                    Deferred.doneUnsafe(allBlockedEntered, Effect.void);
+                  }
+                  return Deferred.await(never).pipe(
+                    Effect.onInterrupt(() => Deferred.succeed(interruptObserved, undefined)),
+                  );
+                }
+                return fs.lstat(path);
+              },
+              remove: (path, options) =>
+                path === active
+                  ? Deferred.succeed(activeEnteredRemove, undefined).pipe(
+                      Effect.andThen(Deferred.await(releaseActiveRemove)),
+                      Effect.andThen(fs.remove(path, options)),
+                    )
+                  : fs.remove(path, options),
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(BunServices.layer)),
+    );
+
+    try {
+      await Effect.runPromise(
+        Effect.all([Deferred.await(activeEnteredRemove), Deferred.await(allBlockedEntered)], {
+          concurrency: "unbounded",
+        }),
+      );
+      const interrupting = Effect.runPromise(Fiber.interrupt(fiber));
+      await Effect.runPromise(Deferred.await(interruptObserved));
+      expect(existsSync(active)).toBe(true);
+      Deferred.doneUnsafe(releaseActiveRemove, Effect.void);
+      await interrupting;
+    } finally {
+      Deferred.doneUnsafe(releaseActiveRemove, Effect.void);
+      await Effect.runPromise(Fiber.interrupt(fiber));
+    }
+
+    expect(existsSync(active)).toBe(false);
+    expect(recorded.get(0)).toEqual({ kind: "removed", path: active });
+    expect(recorded.size).toBe(1);
+    expect(queuedLstatCalls).toBe(0);
+    for (const remaining of dirs.slice(1)) {
+      expect(existsSync(remaining)).toBe(true);
+    }
+  });
+
+  it("prints completed outcomes once in operand order when scratch remove is interrupted mid-batch", async () => {
+    const { outside, home } = await sandbox();
+    const realScratch = scratchRoot(home);
+    mkdirSync(realScratch, { recursive: true });
+    for (const dir of [join(home, ".cache"), join(home, ".cache", "docks-kit"), realScratch]) {
+      chmodSync(dir, 0o755);
+    }
+    const first = join(realScratch, "order-first");
+    const second = join(realScratch, "order-second");
+    const third = join(realScratch, "order-third");
+    mkdirSync(first);
+    mkdirSync(second);
+    mkdirSync(third);
+
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    const printed: Array<string> = [];
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => {
+      printed.push(String(line));
+    });
+
+    const previousExitCode = process.exitCode;
+    process.exitCode = undefined;
+
+    const firstEnteredRemove = Deferred.makeUnsafe<void>();
+    const releaseFirstRemove = Deferred.makeUnsafe<void>();
+    const outsideChecked = Deferred.makeUnsafe<void>();
+    const secondBlocked = Deferred.makeUnsafe<void>();
+    const thirdRemoved = Deferred.makeUnsafe<void>();
+    const interruptObserved = Deferred.makeUnsafe<void>();
+    const never = Deferred.makeUnsafe<never>();
+    let outsideLstats = 0;
+
+    const runRemove = Command.runWith(scratchCommand, { version: "0.0.0" });
+    const fiber = Effect.runFork(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        return yield* runRemove(["remove", first, outside, second, third]).pipe(
+          Effect.provideService(
+            FileSystem.FileSystem,
+            FileSystem.FileSystem.of({
+              ...fs,
+              lstat: (path) => {
+                if (path === second) {
+                  Deferred.doneUnsafe(secondBlocked, Effect.void);
+                  return Deferred.await(never).pipe(
+                    Effect.onInterrupt(() => Deferred.succeed(interruptObserved, undefined)),
+                  );
+                }
+                if (path === outside) {
+                  outsideLstats += 1;
+                  return fs
+                    .lstat(path)
+                    .pipe(
+                      Effect.tap(() =>
+                        outsideLstats >= 2
+                          ? Deferred.succeed(outsideChecked, undefined)
+                          : Effect.void,
+                      ),
+                    );
+                }
+                return fs.lstat(path);
+              },
+              remove: (path, options) => {
+                if (path === first) {
+                  return Deferred.await(thirdRemoved).pipe(
+                    Effect.andThen(Deferred.succeed(firstEnteredRemove, undefined)),
+                    Effect.andThen(Deferred.await(releaseFirstRemove)),
+                    Effect.andThen(fs.remove(path, options)),
+                  );
+                }
+                if (path === third) {
+                  return Deferred.await(outsideChecked).pipe(
+                    Effect.andThen(fs.remove(path, options)),
+                    Effect.tap(() => Deferred.succeed(thirdRemoved, undefined)),
+                  );
+                }
+                return fs.remove(path, options);
+              },
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(BunServices.layer)),
+    );
+
+    try {
+      await Effect.runPromise(
+        Effect.all(
+          [
+            Deferred.await(firstEnteredRemove),
+            Deferred.await(secondBlocked),
+            Deferred.await(thirdRemoved),
+          ],
+          { concurrency: "unbounded" },
+        ),
+      );
+      const interrupting = Effect.runPromise(Fiber.interrupt(fiber));
+      await Effect.runPromise(Deferred.await(interruptObserved));
+      Deferred.doneUnsafe(releaseFirstRemove, Effect.void);
+      await interrupting;
+      expect(process.exitCode).toBeUndefined();
+    } finally {
+      Deferred.doneUnsafe(releaseFirstRemove, Effect.void);
+      await Effect.runPromise(Fiber.interrupt(fiber));
+      process.exitCode = previousExitCode;
+    }
+
+    expect(printed).toEqual([
+      `removed ${first}`,
+      `refused ${outside}: is outside the scratch root, the system temporary directory, and /var/tmp`,
+      `removed ${third}`,
+    ]);
+    expect(existsSync(first)).toBe(false);
+    expect(existsSync(second)).toBe(true);
+    expect(existsSync(third)).toBe(false);
+    expect(existsSync(outside)).toBe(true);
+  });
 });

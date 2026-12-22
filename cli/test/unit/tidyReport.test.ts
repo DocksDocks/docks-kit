@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { BunServices } from "@effect/platform-bun";
@@ -305,7 +313,7 @@ describe("buildTidyReport", () => {
   );
 
   it.runIf(DARWIN)("reports the macOS .Trash size", async () => {
-    const home = mkdtempSync(join(tmpdir(), "tidy-trash-darwin-"));
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), "tidy-trash-darwin-")));
     try {
       const trash = join(home, ".Trash");
       mkdirSync(trash, { recursive: true });

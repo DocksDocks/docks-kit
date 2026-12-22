@@ -6,6 +6,7 @@ import { errnoCode, errorMessage } from "./errorText";
 import { p } from "./exec";
 import { nodeError } from "./fileText";
 import { rawPlatform } from "./os";
+import { mutationRegion } from "./signalGuard";
 
 const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const REMOVE_CONCURRENCY = 8;
@@ -178,8 +179,14 @@ export const removeTemporaryPath = Effect.fnUntraced(function* (
   operand: string,
   roots: ReadonlyArray<string>,
   home: string,
+  onOutcome?: (outcome: RemovalOutcome) => void,
 ): Effect.fn.Return<RemovalOutcome, never, FileSystem.FileSystem> {
-  const refuse = (reason: string): RemovalOutcome => ({ kind: "refused", path: operand, reason });
+  const record = (outcome: RemovalOutcome): RemovalOutcome => {
+    onOutcome?.(outcome);
+    return outcome;
+  };
+  const refuse = (reason: string): RemovalOutcome =>
+    record({ kind: "refused", path: operand, reason });
   const fs = yield* FileSystem.FileSystem;
 
   const trailing = rawPlatform() === "win32" ? /[\\/]+$/ : /\/+$/;
@@ -216,9 +223,12 @@ export const removeTemporaryPath = Effect.fnUntraced(function* (
     }
     const rootStats = yield* fs.stat(root);
     if (stats.dev !== rootStats.dev) return refuse("is on another filesystem");
-    yield* fs.remove(target, { recursive: true, force: false });
-    const removed: RemovalOutcome = { kind: "removed", path: target };
-    return removed;
+    return yield* mutationRegion(
+      fs.remove(target, { recursive: true, force: false }).pipe(
+        Effect.map((): RemovalOutcome => record({ kind: "removed", path: target })),
+        Effect.catch((error) => Effect.succeed(refuse(failureMessage(error)))),
+      ),
+    );
   }).pipe(Effect.catch((error) => Effect.succeed(refuse(failureMessage(error)))));
 });
 
@@ -232,8 +242,22 @@ function comparePathSegments(a: string, b: string): number {
   return partsA.length - partsB.length;
 }
 
-const hasOverlappingOperands = Effect.fnUntraced(function* (operands: ReadonlyArray<string>) {
+function hasPathOverlap(paths: ReadonlyArray<string>): boolean {
+  const sorted = [...paths].sort(comparePathSegments);
+  for (let index = 1; index < sorted.length; index += 1) {
+    if (isSameOrInside(sorted[index - 1], sorted[index])) return true;
+  }
+  return false;
+}
+
+const hasOverlappingOperands = Effect.fnUntraced(function* (
+  operands: ReadonlyArray<string>,
+  roots: ReadonlyArray<string>,
+) {
   if (operands.length <= 1) return false;
+  const fs = yield* FileSystem.FileSystem;
+  const lexical = operands.map((operand) => resolve(operand));
+  if (hasPathOverlap(lexical)) return true;
   let unresolved = false;
   const canonical = yield* Effect.forEach(
     operands,
@@ -249,10 +273,28 @@ const hasOverlappingOperands = Effect.fnUntraced(function* (operands: ReadonlyAr
       ),
     { concurrency: REMOVE_CONCURRENCY },
   );
-  if (unresolved) return true;
-  const sorted = [...canonical].sort(comparePathSegments);
-  for (let index = 1; index < sorted.length; index += 1) {
-    if (isSameOrInside(sorted[index - 1], sorted[index])) return true;
+  if (unresolved || hasPathOverlap(canonical)) return true;
+  for (let index = 0; index < operands.length; index += 1) {
+    const root = removalRootOf(canonical[index], roots);
+    if (root === undefined) continue;
+    let previous = lexical[index];
+    for (let ancestor = dirname(previous); ancestor !== previous; ancestor = dirname(ancestor)) {
+      previous = ancestor;
+      const ancestorReal = yield* realpathOrUndefined(ancestor);
+      if (ancestorReal === undefined) return true;
+      if (!isStrictlyInside(root, ancestorReal)) break;
+      if (ancestor !== ancestorReal) {
+        const stats = yield* fs.lstat(ancestor).pipe(Effect.orElseSucceed(() => undefined));
+        if (stats === undefined || stats.type === "SymbolicLink") return true;
+      }
+      if (
+        canonical.some(
+          (other, otherIndex) => otherIndex !== index && isSameOrInside(other, ancestorReal),
+        )
+      ) {
+        return true;
+      }
+    }
   }
   return false;
 });
@@ -261,10 +303,20 @@ export const removeTemporaryPaths = Effect.fnUntraced(function* (
   operands: ReadonlyArray<string>,
   roots: ReadonlyArray<string>,
   home: string,
+  options?: { readonly onOutcome?: (index: number, outcome: RemovalOutcome) => void },
 ): Effect.fn.Return<ReadonlyArray<RemovalOutcome>, never, FileSystem.FileSystem> {
   if (operands.length === 0) return [];
-  const concurrency = (yield* hasOverlappingOperands(operands)) ? 1 : REMOVE_CONCURRENCY;
-  return yield* Effect.forEach(operands, (operand) => removeTemporaryPath(operand, roots, home), {
-    concurrency,
-  });
+  const concurrency = (yield* hasOverlappingOperands(operands, roots)) ? 1 : REMOVE_CONCURRENCY;
+  const onOutcome = options?.onOutcome;
+  return yield* Effect.forEach(
+    operands,
+    (operand, index) =>
+      removeTemporaryPath(
+        operand,
+        roots,
+        home,
+        onOutcome === undefined ? undefined : (outcome) => onOutcome(index, outcome),
+      ),
+    { concurrency },
+  );
 });
