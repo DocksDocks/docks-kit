@@ -8,10 +8,10 @@ import { folderLocks, homeLock, lockWaitMs } from "./syncLocks";
 
 export const engineSync = Effect.fn("engineSync")(function* () {
   const ctx = yield* EngineContext;
-  yield* Effect.sync(() => {
-    if (Object.hasOwn(payload, "preloadPayload")) payload.preloadPayload();
-  });
-  if (ctx.dryRun) return yield* runPipeline(yield* ompWriteFolders());
+  if (ctx.dryRun) {
+    yield* Effect.sync(() => payload.preloadPayload());
+    return yield* runPipeline(yield* ompWriteFolders());
+  }
   return yield* Effect.scoped(lockedSync(ctx)).pipe(
     Effect.catchTag("KitLockHeld", (held) => Effect.as(ctx.services.logger.err(held.message), 1)),
   );
@@ -22,6 +22,7 @@ const lockedSync = Effect.fn("lockedSync")(function* (ctx: Ctx) {
   yield* homeLock(ctx.home, waitMs);
   const omp = yield* ompWriteFolders();
   yield* folderLocks([omp.agentDir, omp.dataRoot], waitMs);
+  yield* Effect.sync(() => payload.preloadPayload());
   return yield* runPipeline(omp);
 });
 

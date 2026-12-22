@@ -63,6 +63,30 @@ const spawnCalls: Array<{
   options: Record<string, unknown>;
 }> = [];
 
+const fsWriteHook = vi.hoisted(
+  (): {
+    onFdWrite?: (fd: number, data: unknown, write: typeof writeFileSync) => void;
+  } => ({}),
+);
+vi.mock("node:fs", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...original,
+    writeFileSync: ((
+      file: Parameters<typeof writeFileSync>[0],
+      data: Parameters<typeof writeFileSync>[1],
+      options?: Parameters<typeof writeFileSync>[2],
+    ) => {
+      if (typeof file === "number" && fsWriteHook.onFdWrite !== undefined) {
+        fsWriteHook.onFdWrite(file, data, original.writeFileSync);
+        return;
+      }
+      if (options === undefined) original.writeFileSync(file, data);
+      else original.writeFileSync(file, data, options);
+    }) as typeof writeFileSync,
+  };
+});
+
 /**
  * `spawn` records each call while `recordSpawns` is set, and gives a child
  * that exits 0 at once; else it starts the real child.
@@ -331,13 +355,14 @@ const currentCheckoutStdout = (_command: string, args: ReadonlyArray<string>): s
   if (args.includes("status")) {
     return "# branch.oid 0123456789abcdef0123456789abcdef01234567\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n";
   }
-  if (args.at(-1) === "HEAD") return "0123456789abcdef0123456789abcdef01234567";
+  if (args.at(-1) === "@{u}") return "0123456789abcdef0123456789abcdef01234567";
   return "";
 };
 
 const roots: Array<string> = [];
 
 afterEach(() => {
+  fsWriteHook.onFdWrite = undefined;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -752,8 +777,8 @@ const movedCheckoutStdout = (touched: ReadonlyArray<string>, separator = "\n") =
     if (args.includes("status")) {
       return `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n`;
     }
-    if (args.at(-1) === "HEAD") return AFTER_HEAD;
-    if (args.includes("--count")) return "1";
+    if (args.at(-1) === "@{u}") return AFTER_HEAD;
+    if (args.includes("--left-right")) return "0\t1";
     if (args.includes("--name-only")) return [...touched, "README.md"].join(separator);
     return "";
   };
@@ -1055,9 +1080,122 @@ describe("checkout update", () => {
         "--untracked-files=normal",
         "--ignore-submodules=none",
       ],
-      ["-C", home, "pull", "--ff-only"],
-      ["-C", home, "rev-parse", "HEAD"],
+      ["-C", home, "fetch"],
+      ["-C", home, "rev-parse", "@{u}"],
     ]);
+  });
+
+  it("uses fetch, rev-parse, rev-list, diff, and ff-only merge on a fast-forward update", async () => {
+    const home = scratchRoot("ff-sequence");
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const calls: Array<RecordedSpawn> = [];
+
+    await Effect.runPromise(
+      updateCheckout(home, true).pipe(
+        Effect.provide(recordingProcess(calls, movedCheckoutStdout(["cli/src/a.ts"]))),
+      ),
+    );
+
+    const gitArgs = calls.filter((call) => call.command === "git").map((call) => call.args);
+    expect(gitArgs).toEqual([
+      ["--version"],
+      [
+        "-C",
+        home,
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+      ],
+      ["-C", home, "fetch"],
+      ["-C", home, "rev-parse", "@{u}"],
+      ["-C", home, "rev-list", "--left-right", "--count", `${BEFORE_HEAD}...${AFTER_HEAD}`],
+      [
+        "-C",
+        home,
+        "diff",
+        "--name-only",
+        BEFORE_HEAD,
+        AFTER_HEAD,
+        "--",
+        "bun.lock",
+        "package.json",
+      ],
+      ["-C", home, "merge", "--ff-only", AFTER_HEAD],
+    ]);
+  });
+
+  it("refuses diverged history without running diff or merge", async () => {
+    const home = scratchRoot("diverged");
+    const errors = captureFailure();
+    const calls: Array<RecordedSpawn> = [];
+    const diverged = recordingProcess(calls, (_command, args) => {
+      if (args.includes("status")) {
+        return `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n`;
+      }
+      if (args.at(-1) === "@{u}") return AFTER_HEAD;
+      if (args.includes("--left-right")) return "2\t1";
+      return "";
+    });
+
+    await expect(
+      Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(diverged))),
+    ).rejects.toThrow("process.exit(2)");
+    expect(errors.join("\n")).toContain(
+      "git pull --ff-only failed (diverged history?):\nlocal branch and origin/main have diverged",
+    );
+    expect(calls.some((call) => call.args.includes("diff") || call.args.includes("merge"))).toBe(
+      false,
+    );
+  });
+
+  it("treats a locally ahead checkout as already at the latest version without merging", async () => {
+    const home = scratchRoot("ahead-only");
+    const logs = captureLog();
+    const calls: Array<RecordedSpawn> = [];
+    const aheadOnly = recordingProcess(calls, (_command, args) => {
+      if (args.includes("status")) {
+        return `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -0\n`;
+      }
+      if (args.at(-1) === "@{u}") return AFTER_HEAD;
+      if (args.includes("--left-right")) return "2\t0";
+      return "";
+    });
+
+    await Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(aheadOnly)));
+    expect(logs.join("\n")).toContain(
+      `Already at the latest version (${BEFORE_HEAD.slice(0, 7)}, upstream origin/main).`,
+    );
+    expect(calls.some((call) => call.args.includes("diff") || call.args.includes("merge"))).toBe(
+      false,
+    );
+  });
+
+  it("bails with context when git fetch, rev-parse @{u}, or merge --ff-only fails", async () => {
+    for (const stage of ["fetch", "rev-parse", "merge"] as const) {
+      const home = scratchRoot(`fail-${stage}`);
+      const errors = captureFailure();
+      const calls: Array<RecordedSpawn> = [];
+      const failing = recordingProcess(calls, (command, args) => {
+        if (args.includes(stage)) {
+          return { exitCode: 1, stdout: "", stderr: `${stage} boom` };
+        }
+        return movedCheckoutStdout(["cli/src/a.ts"])(command, args);
+      });
+
+      await expect(
+        Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(failing))),
+      ).rejects.toThrow("process.exit(2)");
+      const expectedPrefix =
+        stage === "fetch"
+          ? "git fetch failed:"
+          : stage === "rev-parse"
+            ? "git rev-parse @{u} failed:"
+            : "git merge --ff-only failed:";
+      expect(errors.join("\n")).toContain(`${expectedPrefix}\n${stage} boom`);
+    }
   });
 
   it("refuses a checkout whose porcelain v2 status reports no upstream", async () => {
@@ -1088,7 +1226,9 @@ describe("checkout update", () => {
       Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(deletedUpstream))),
     ).rejects.toThrow("process.exit(2)");
     expect(errors.join("\n")).toContain("current branch has no upstream");
-    expect(calls.some((call) => call.args.includes("pull"))).toBe(false);
+    expect(calls.some((call) => call.args.includes("fetch") || call.args.includes("merge"))).toBe(
+      false,
+    );
   });
 
   it("refuses a checkout with an unborn HEAD", async () => {
@@ -1103,7 +1243,9 @@ describe("checkout update", () => {
       Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(unbornHead))),
     ).rejects.toThrow("process.exit(2)");
     expect(errors.join("\n")).toContain("unborn HEAD");
-    expect(calls.some((call) => call.args.includes("pull"))).toBe(false);
+    expect(calls.some((call) => call.args.includes("fetch") || call.args.includes("merge"))).toBe(
+      false,
+    );
   });
 
   it(
@@ -1321,7 +1463,28 @@ describe("checkout dependency reinstall", () => {
     expect(calls.some(isInstall)).toBe(false);
   });
 
-  it("fails before bun install when the old install stamp cannot be deleted", async () => {
+  it("advises restoring bun.lock first when bun.lock is missing before install", async () => {
+    const home = scratchRoot("deps-missing-lock");
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const errors = captureFailure();
+    const calls: Array<RecordedCwdSpawn> = [];
+
+    await expect(
+      Effect.runPromise(
+        updateCheckout(home, true).pipe(
+          Effect.provide(cwdRecordingProcess(calls, movedCheckoutStdout(["package.json"]))),
+        ),
+      ),
+    ).rejects.toThrow("process.exit(1)");
+
+    expect(errors.join("\n")).toContain(`could not read ${join(home, "bun.lock")}`);
+    expect(errors.join("\n")).toContain(
+      `restore bun.lock in ${home} first, then run 'bun install --frozen-lockfile'`,
+    );
+    expect(calls.some(isInstall)).toBe(false);
+  });
+
+  it("fails before merge and bun install when the old install stamp cannot be deleted", async () => {
     const home = scratchRoot("deps-undeletable-stamp");
     writeFileSync(join(home, "bun.lock"), "lock\n");
     const stamp = join(home, "node_modules", ".docks-kit-bun.lock");
@@ -1339,8 +1502,153 @@ describe("checkout dependency reinstall", () => {
     ).rejects.toThrow("process.exit(1)");
 
     expect(errors.join("\n")).toContain(`could not remove ${stamp}`);
+    expect(calls.some((call) => call.args.includes("merge"))).toBe(false);
     expect(calls.some(isInstall)).toBe(false);
   });
+
+  it("removes partially written temp stamp files when writing to the temp fd fails", async () => {
+    const home = scratchRoot("deps-stamp-write-fail");
+    const nodeModules = join(home, "node_modules");
+    const stamp = join(nodeModules, ".docks-kit-bun.lock");
+    mkdirSync(nodeModules, { recursive: true });
+    writeFileSync(join(home, "bun.lock"), "lock-new\n");
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const errors = captureFailure();
+    let sawTempFile = false;
+    fsWriteHook.onFdWrite = (fd, _data, write) => {
+      sawTempFile = readdirSync(nodeModules).some((name) => name.endsWith(".tmp"));
+      write(fd, "partial");
+      const err = Object.assign(new Error("EFBIG: file too large, write"), { code: "EFBIG" });
+      throw err;
+    };
+    const calls: Array<RecordedCwdSpawn> = [];
+
+    await expect(
+      Effect.runPromise(
+        updateCheckout(home, true).pipe(
+          Effect.provide(cwdRecordingProcess(calls, movedCheckoutStdout(["bun.lock"]))),
+        ),
+      ),
+    ).rejects.toThrow("process.exit(1)");
+
+    expect(sawTempFile).toBe(true);
+    expect(errors.join("\n")).toContain(`could not write ${stamp}: EFBIG`);
+    expect(readdirSync(nodeModules).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    expect(existsSync(stamp)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps HEAD untouched on stamp-removal failure for a package.json-only update and recovers on retry",
+    async () => {
+      const sandbox = scratchRoot("pkg-stamp-recovery");
+      const remote = join(sandbox, "remote.git");
+      const checkout = join(sandbox, "checkout");
+      const pusher = join(sandbox, "pusher");
+      mkdirSync(checkout, { recursive: true });
+
+      const runGit = (cwd: string, args: ReadonlyArray<string>): string => {
+        const res = childProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+        expect(res.status, `git ${args.join(" ")}: ${res.stderr}`).toBe(0);
+        return res.stdout.trim();
+      };
+
+      runGit(sandbox, ["init", "--bare", "-b", "main", remote]);
+      runGit(checkout, ["init", "-b", "main"]);
+      writeFileSync(
+        join(checkout, "package.json"),
+        `${JSON.stringify({ name: "docks-kit", version: "0.1.0" }, null, 2)}\n`,
+      );
+      writeFileSync(join(checkout, "bun.lock"), "lock-v1\n");
+      writeFileSync(join(checkout, ".git", "info", "exclude"), "node_modules\n");
+      runGit(checkout, ["add", "."]);
+      runGit(checkout, ["commit", "-m", "base"]);
+      runGit(checkout, ["remote", "add", "origin", remote]);
+      runGit(checkout, ["push", "-u", "origin", "main"]);
+      const headBefore = runGit(checkout, ["rev-parse", "HEAD"]);
+
+      const nodeModules = join(checkout, "node_modules");
+      const stamp = join(nodeModules, ".docks-kit-bun.lock");
+      mkdirSync(nodeModules, { recursive: true });
+      writeFileSync(stamp, "lock-v1\n");
+
+      runGit(sandbox, ["clone", remote, pusher]);
+      writeFileSync(
+        join(pusher, "package.json"),
+        `${JSON.stringify({ name: "docks-kit", version: "0.1.1" }, null, 2)}\n`,
+      );
+      runGit(pusher, ["add", "package.json"]);
+      runGit(pusher, ["commit", "-m", "package.json only bump"]);
+      runGit(pusher, ["push", "origin", "main"]);
+      const headAfter = runGit(pusher, ["rev-parse", "HEAD"]);
+
+      vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const errors = captureFailure();
+      const bunInstalls: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly cwd: string | undefined;
+        readonly stampPresent: boolean;
+        readonly head: string;
+      }> = [];
+      const processLayer = Layer.succeed(
+        HostProcess,
+        HostProcess.of({
+          run: (command, args, options) => {
+            if (command === "git") return liveHostProcess.run(command, args, options);
+            return Effect.sync((): ProcessResult => {
+              bunInstalls.push({
+                args: [...args],
+                cwd: options?.cwd,
+                stampPresent: existsSync(stamp),
+                head: runGit(checkout, ["rev-parse", "HEAD"]),
+              });
+              return { exitCode: 0, stdout: "", stderr: "" };
+            });
+          },
+        }),
+      );
+
+      chmodSync(nodeModules, 0o555);
+      try {
+        await expect(
+          Effect.runPromise(updateCheckout(checkout, true).pipe(Effect.provide(processLayer))),
+        ).rejects.toThrow("process.exit(1)");
+      } finally {
+        chmodSync(nodeModules, 0o755);
+      }
+
+      expect(errors.join("\n")).toContain(`could not remove ${stamp}`);
+      expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(headBefore);
+      expect(bunInstalls).toEqual([]);
+      expect(readFileSync(stamp, "utf8")).toBe("lock-v1\n");
+
+      errors.length = 0;
+      await Effect.runPromise(updateCheckout(checkout, true).pipe(Effect.provide(processLayer)));
+
+      expect(errors).toEqual([]);
+      expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(headAfter);
+      expect(bunInstalls).toEqual([
+        {
+          args: ["install", "--frozen-lockfile"],
+          cwd: checkout,
+          stampPresent: false,
+          head: headAfter,
+        },
+      ]);
+      expect(readFileSync(stamp, "utf8")).toBe("lock-v1\n");
+      expect(readdirSync(nodeModules).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
   it("routes stamp publication failures through phaseFailure and cleans up temp files", async () => {
     const home = scratchRoot("deps-stamp-publish-fail");

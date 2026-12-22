@@ -1,7 +1,16 @@
 import { Command, Flag } from "effect/cli";
 import { Console, Effect } from "effect";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
 import { bail } from "../bail";
 import type { ProcessOptions } from "../engine-native/exec";
@@ -65,7 +74,12 @@ interface SyncPhase {
 type UpdatePhase =
   | PackagePhase
   | SyncPhase
-  | { readonly kind: "install"; readonly home: string; readonly skipSync: boolean };
+  | {
+      readonly kind: "install";
+      readonly home: string;
+      readonly skipSync: boolean;
+      readonly restoreLockfile?: boolean;
+    };
 
 const runChild = (
   command: string,
@@ -147,11 +161,15 @@ const readLockSnapshot = (
   path: string,
 ):
   | { readonly ok: true; readonly bytes: Buffer }
-  | { readonly ok: false; readonly message: string } => {
+  | { readonly ok: false; readonly missing: boolean; readonly message: string } => {
   try {
     return { ok: true, bytes: readFileSync(path) };
   } catch (error) {
-    return { ok: false, message: `could not read ${path}: ${fsErrorMessage(error)}` };
+    return {
+      ok: false,
+      missing: fsErrorCode(error) === "ENOENT",
+      message: `could not read ${path}: ${fsErrorMessage(error)}`,
+    };
   }
 };
 
@@ -184,14 +202,20 @@ const writeInstallStamp = (home: string, snapshot: Buffer): string | undefined =
         nodeModules,
         `.docks-kit-bun.lock.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
       );
+      let fd: number;
       try {
-        writeFileSync(candidate, snapshot, { flag: "wx", mode: 0o600 });
-        temp = candidate;
-        break;
+        fd = openSync(candidate, "wx", 0o600);
       } catch (error) {
         if (fsErrorCode(error) === "EEXIST") continue;
         throw error;
       }
+      temp = candidate;
+      try {
+        writeFileSync(fd, snapshot);
+      } finally {
+        closeSync(fd);
+      }
+      break;
     }
     if (temp === undefined) {
       return `could not create a temporary install stamp in ${nodeModules}`;
@@ -297,7 +321,9 @@ const movedSyncAdvice = (home: string) =>
 const phaseFailure = Effect.fnUntraced(function* (phase: UpdatePhase, reason: string, status = 1) {
   if (phase.kind === "install") {
     const sync = !phase.skipSync && (yield* activeTargetHasFullSync()) ? " and docks-kit sync" : "";
-    const recovery = `then run 'bun install --frozen-lockfile' in ${phase.home}${sync}`;
+    const recovery = phase.restoreLockfile
+      ? `restore bun.lock in ${phase.home} first, then run 'bun install --frozen-lockfile'${sync}`
+      : `then run 'bun install --frozen-lockfile' in ${phase.home}${sync}`;
     return yield* bail(`dependencies changed but ${reason}, ${recovery}`, status);
   }
   if (phase.kind === "sync") {
@@ -585,70 +611,112 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
     const entry = join(home, "cli", "src", "main.ts");
     const snapshot = yield* captureBun(() => entry);
     yield* Effect.promise(loadPostUpdateModules);
-    const pull = yield* git(home, ["pull", "--ff-only"], true);
-    if (!pull.ok) return yield* bail(`git pull --ff-only failed (diverged history?):\n${pull.out}`);
-    const after = (yield* git(home, ["rev-parse", "HEAD"])).out;
+    const fetched = yield* git(home, ["fetch"], true);
+    if (!fetched.ok) return yield* bail(`git fetch failed:\n${fetched.out}`);
+    const targetRes = yield* git(home, ["rev-parse", "@{u}"]);
+    if (!targetRes.ok || targetRes.out === "") {
+      return yield* bail(`git rev-parse @{u} failed:\n${targetRes.out}`);
+    }
+    const target = targetRes.out;
 
-    const changed = before !== after;
-    if (changed) {
-      const count = (yield* git(home, ["rev-list", "--count", `${before}..${after}`])).out;
-      yield* Console.log(
-        `Updated ${before.slice(0, 7)}..${after.slice(0, 7)} (${count} commit(s) from ${upstream}).`,
-      );
-
-      const touched = (yield* git(home, [
-        "diff",
-        "--name-only",
-        before,
-        after,
-        "--",
-        "bun.lock",
-        "package.json",
-      ])).out.split(/\r?\n/);
-      if (touched.includes("bun.lock") || touched.includes("package.json")) {
+    let changed = false;
+    if (target !== before) {
+      const countsRes = yield* git(home, [
+        "rev-list",
+        "--left-right",
+        "--count",
+        `${before}...${target}`,
+      ]);
+      if (!countsRes.ok) {
+        return yield* bail(`git rev-list --left-right --count failed:\n${countsRes.out}`);
+      }
+      const countsMatch = /^(\d+)\s+(\d+)$/.exec(countsRes.out);
+      if (countsMatch === null) {
+        return yield* bail(`git rev-list --left-right --count failed:\n${countsRes.out}`);
+      }
+      const ahead = Number(countsMatch[1]);
+      const behind = Number(countsMatch[2]);
+      if (ahead > 0 && behind > 0) {
+        return yield* bail(
+          `git pull --ff-only failed (diverged history?):\nlocal branch and ${upstream} have diverged`,
+        );
+      }
+      if (behind > 0) {
+        changed = true;
+        const diffRes = yield* git(home, [
+          "diff",
+          "--name-only",
+          before,
+          target,
+          "--",
+          "bun.lock",
+          "package.json",
+        ]);
+        if (!diffRes.ok) {
+          return yield* bail(`git diff --name-only failed:\n${diffRes.out}`);
+        }
+        const touched = diffRes.out.split(/\r?\n/);
+        const needsReinstall = touched.includes("bun.lock") || touched.includes("package.json");
         const install: UpdatePhase = { kind: "install", home, skipSync };
-        const bun = yield* bunExecutable(snapshot, entry, install);
         const lockFile = join(home, "bun.lock");
         const installStamp = join(home, "node_modules", ".docks-kit-bun.lock");
-        const lockSnapshot = readLockSnapshot(lockFile);
-        if (!lockSnapshot.ok) {
-          return yield* phaseFailure(install, lockSnapshot.message);
+        let installBun: string | undefined;
+        if (needsReinstall) {
+          installBun = yield* bunExecutable(snapshot, entry, install);
+          const removeError = removeInstallStamp(installStamp);
+          if (removeError !== undefined) {
+            return yield* phaseFailure(install, removeError);
+          }
         }
-        const removeError = removeInstallStamp(installStamp);
-        if (removeError !== undefined) {
-          return yield* phaseFailure(install, removeError);
-        }
-        const res = yield* runChild(
-          bun,
-          ["install", "--frozen-lockfile"],
-          {
-            cwd: home,
-            stdio: "inherit",
-          },
-          install,
+        const merged = yield* git(home, ["merge", "--ff-only", target], true);
+        if (!merged.ok) return yield* bail(`git merge --ff-only failed:\n${merged.out}`);
+        yield* Console.log(
+          `Updated ${before.slice(0, 7)}..${target.slice(0, 7)} (${behind} commit(s) from ${upstream}).`,
         );
-        if (res.error !== undefined || res.exitCode !== 0) {
-          const detail = res.error === undefined ? "" : `: ${res.error.message}`;
-          return yield* phaseFailure(
+        if (needsReinstall && installBun !== undefined) {
+          const lockSnapshot = readLockSnapshot(lockFile);
+          if (!lockSnapshot.ok) {
+            return yield* phaseFailure(
+              lockSnapshot.missing ? { ...install, restoreLockfile: true } : install,
+              lockSnapshot.message,
+            );
+          }
+          const res = yield* runChild(
+            installBun,
+            ["install", "--frozen-lockfile"],
+            {
+              cwd: home,
+              stdio: "inherit",
+            },
             install,
-            `'bun install --frozen-lockfile' failed${detail} - fix the error`,
           );
-        }
-        const currentLock = readLockSnapshot(lockFile);
-        if (!currentLock.ok) {
-          return yield* phaseFailure(install, currentLock.message);
-        }
-        if (!lockSnapshot.bytes.equals(currentLock.bytes)) {
-          return yield* phaseFailure(install, "bun.lock changed during the install");
-        }
-        const writeError = writeInstallStamp(home, lockSnapshot.bytes);
-        if (writeError !== undefined) {
-          return yield* phaseFailure(install, writeError);
+          if (res.error !== undefined || res.exitCode !== 0) {
+            const detail = res.error === undefined ? "" : `: ${res.error.message}`;
+            return yield* phaseFailure(
+              install,
+              `'bun install --frozen-lockfile' failed${detail} - fix the error`,
+            );
+          }
+          const currentLock = readLockSnapshot(lockFile);
+          if (!currentLock.ok) {
+            return yield* phaseFailure(
+              currentLock.missing ? { ...install, restoreLockfile: true } : install,
+              currentLock.message,
+            );
+          }
+          if (!lockSnapshot.bytes.equals(currentLock.bytes)) {
+            return yield* phaseFailure(install, "bun.lock changed during the install");
+          }
+          const writeError = writeInstallStamp(home, lockSnapshot.bytes);
+          if (writeError !== undefined) {
+            return yield* phaseFailure(install, writeError);
+          }
         }
       }
-    } else {
+    }
+    if (!changed) {
       yield* Console.log(
-        `Already at the latest version (${after.slice(0, 7)}, upstream ${upstream}).`,
+        `Already at the latest version (${before.slice(0, 7)}, upstream ${upstream}).`,
       );
     }
 

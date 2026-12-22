@@ -1,9 +1,11 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -11,8 +13,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { payloadTrackingProblems } from "../../scripts/payload-check";
+import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
+import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/scratch";
 import { validVersion } from "../../src/kitVersion";
 import { payloadBytes, payloadDisplayPath, payloadText } from "../../src/payload";
 import {
@@ -133,7 +138,7 @@ describe("SoT payload", () => {
 
 describe("pre-sync checkout payload validation", () => {
   function syncCheckoutFixture() {
-    const dir = mkdtempSync(join(tmpdir(), "docks-payload-sync-"));
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "docks-payload-sync-")));
     const checkout = join(dir, "checkout");
     const home = join(dir, "home");
     const agentDir = join(home, ".omp", "agent");
@@ -244,6 +249,110 @@ describe("pre-sync checkout payload validation", () => {
         expect(readFileSync(agents, "utf8")).toBe("sentinel agents\n");
         expect(readFileSync(config, "utf8")).toBe("sentinel: true\n");
       } finally {
+        rmSync(fixture.dir, { recursive: true, force: true });
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "preloads updated checkout payload bytes after acquiring the sync locks",
+    async () => {
+      const fixture = syncCheckoutFixture();
+      let heldFolderLock = tryAcquireKitLock(folderSyncLockPath(fixture.agentDir), {
+        privateDirectory: false,
+      });
+      let child: ReturnType<typeof spawn> | undefined;
+      let childExited = false;
+      try {
+        expect(heldFolderLock).toBeDefined();
+        const checkoutAgents = join(fixture.checkout, "SoT", ".omp", "AGENTS.md");
+        writeFileSync(checkoutAgents, "sentinel agents v1\n");
+
+        const binDir = join(fixture.dir, "bin");
+        mkdirSync(binDir, { recursive: true });
+        if (process.platform === "win32") {
+          writeFileSync(join(binDir, "bun.cmd"), `@echo off\r\n"${BUN_RUNTIME}" %*\r\n`);
+        } else {
+          symlinkSync(BUN_RUNTIME, join(binDir, "bun"));
+        }
+
+        child = spawn(
+          BUN_RUNTIME,
+          ["--no-env-file", join(fixture.checkout, "cli", "src", "main.ts"), "sync"],
+          {
+            stdio: ["ignore", "pipe", "pipe"],
+            env: {
+              ...process.env,
+              HOME: fixture.home,
+              USERPROFILE: fixture.home,
+              DOCKS_KIT_HOME: fixture.checkout,
+              DOCKS_KIT_SYNC_LOCK_WAIT_MS: "15000",
+              PATH: binDir,
+              BUN_INSTALL: fixture.home,
+              PI_CODING_AGENT_DIR: "",
+              PI_CONFIG_DIR: "",
+              OMP_PROFILE: "",
+              XDG_CONFIG_HOME: "",
+              XDG_DATA_HOME: "",
+            },
+          },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout?.on("data", (chunk: Buffer) => {
+          stdout += chunk.toString("utf8");
+        });
+        child.stderr?.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString("utf8");
+        });
+        const exitPromise = new Promise<number | null>((resolveExit, rejectExit) => {
+          child?.once("error", (error) => {
+            childExited = true;
+            rejectExit(error);
+          });
+          child?.once("exit", (code) => {
+            childExited = true;
+            resolveExit(code);
+          });
+        });
+
+        const homeLockPath = syncLockPath(fixture.home);
+        const deadline = Date.now() + SPAWN_TIMEOUT_MS;
+        let waitingOnFolderLock = false;
+        while (Date.now() < deadline) {
+          if (childExited) break;
+          if (existsSync(homeLockPath)) {
+            const probe = tryAcquireKitLock(homeLockPath, { privateDirectory: false });
+            if (probe === undefined) {
+              waitingOnFolderLock = true;
+              break;
+            }
+            releaseKitLock(probe);
+          }
+          await delay(25);
+        }
+        expect(waitingOnFolderLock, `${stdout}\n${stderr}`).toBe(true);
+
+        writeFileSync(checkoutAgents, "sentinel agents v2\n");
+        if (heldFolderLock !== undefined) {
+          releaseKitLock(heldFolderLock);
+          heldFolderLock = undefined;
+        }
+
+        const status = await exitPromise;
+        expect(status, `${stdout}\n${stderr}`).toBe(0);
+        expect(readFileSync(join(fixture.agentDir, "AGENTS.md"), "utf8")).toBe(
+          "sentinel agents v2\n",
+        );
+      } finally {
+        if (heldFolderLock !== undefined) releaseKitLock(heldFolderLock);
+        if (child !== undefined && !childExited) {
+          child.kill("SIGKILL");
+          await new Promise<void>((resolveDone) => {
+            child?.once("exit", () => resolveDone());
+          });
+        }
         rmSync(fixture.dir, { recursive: true, force: true });
       }
     },
