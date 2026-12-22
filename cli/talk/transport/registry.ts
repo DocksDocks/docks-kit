@@ -30,7 +30,7 @@ import {
 } from "./endpoint";
 import { DARWIN_ENV, DARWIN_PS, runTool } from "./folder";
 import { InstanceId, KEY_BYTES, PROTOCOL_VERSION, SessionId } from "./handshake";
-import { lowercaseHex, newId, strictUtf8, utf8Bytes } from "../shared";
+import { lowercaseHex, newId, utf8Bytes, utf8Fatal } from "../shared";
 import { TalkDpapi, type TalkSealError, sealEntries, unsealEntries } from "./sealWindows";
 import {
   type KeptFileState,
@@ -369,7 +369,7 @@ const makePosixRegistry = Effect.fnUntraced(function* (folder: string) {
 
   const decodeBytes = (fileName: string, bytes: Uint8Array) =>
     Effect.try({
-      try: () => strictUtf8.decode(bytes),
+      try: () => utf8Fatal.decode(bytes),
       catch: () => new TalkEntryRejected({ fileName, reason: "the entry is not UTF-8" }),
     }).pipe(Effect.flatMap((text) => decodeEntry(text, fileName, folder, "unix")));
 

@@ -7,7 +7,7 @@
  */
 import { Context, Effect, Layer, Result, Schema } from "effect";
 
-import { strictUtf8 } from "../shared";
+import { utf8Fatal } from "../shared";
 import { runTool, windowsPowerShellPath } from "./folder";
 
 export const DPAPI_ENTROPY = "docks-kit-talk/v1";
@@ -174,7 +174,7 @@ export const unsealEntries = Effect.fn("unsealEntries")(function* <A, E>(
     if (value === undefined) return rejected("DPAPI could not unseal the blob");
     let plaintext: string;
     try {
-      plaintext = strictUtf8.decode(value);
+      plaintext = utf8Fatal.decode(value);
     } catch {
       return rejected("the unsealed value is not UTF-8");
     }

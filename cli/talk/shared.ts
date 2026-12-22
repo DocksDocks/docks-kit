@@ -47,12 +47,15 @@ export const isRecord = (value: unknown): value is Readonly<Record<string, unkno
 
 export const errorCode = (error: unknown): string | undefined => {
   if (!hasProperty(error, "code")) return undefined;
-  return typeof error.code === "string" ? error.code : undefined;
+  const code = error.code;
+  return typeof code === "string" ? code : undefined;
 };
 
 export const utf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
 
 export const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+export const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
 
 export const evictOldest = <K, V>(
   map: Map<K, V>,
