@@ -1247,9 +1247,19 @@ setInterval(() => {}, 1000);`,
 });
 
 describe("bun-parity async runner and settlement", () => {
-  it("formats timeout, maxBuffer overflow, exit mismatch, and signal death in runParityAsync", async () => {
+  it("returns stdout and stderr on success and formats timeout, maxBuffer overflow, exit mismatch, and signal death in runParityAsync", async () => {
     const cwd = tempFolder();
     const env = { PATH: process.env["PATH"] ?? "" };
+
+    const ok = await runParityAsync(
+      process.execPath,
+      ["-e", 'process.stdout.write("parity-out\\n"); process.stderr.write("parity-err\\n")'],
+      0,
+      { cwd, env },
+      5_000,
+    );
+    expect(ok.stdout).toEqual(Buffer.from("parity-out\n"));
+    expect(ok.stderr).toEqual(Buffer.from("parity-err\n"));
 
     const timeoutErr = await runParityAsync(
       process.execPath,
@@ -2497,9 +2507,19 @@ process.exit(code);
 });
 
 describe("sdk-lock-verify async runner and base file loading", () => {
-  it("formats timeout, maxBuffer overflow, non-zero exit, and signal death in runSdkLockAsync", async () => {
+  it("returns stdout on success and formats timeout, maxBuffer overflow, non-zero exit, and signal death in runSdkLockAsync", async () => {
     const cwd = tempFolder();
     const env = { PATH: process.env["PATH"] ?? "" };
+
+    const ok = await runSdkLockAsync(
+      process.execPath,
+      ["-e", 'process.stdout.write("sdk-out\\n"); process.stderr.write("sdk-err\\n")'],
+      cwd,
+      env,
+      5_000,
+    );
+    expect(ok).toBe("sdk-out\n");
+    expect(ok).not.toBe("sdk-err\n");
 
     const timeoutErr = await runSdkLockAsync(
       process.execPath,
