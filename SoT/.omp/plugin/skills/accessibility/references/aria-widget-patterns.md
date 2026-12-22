@@ -38,8 +38,8 @@ Prefer native `<dialog>.showModal()` — it implements this whole contract. Hand
 `role="menu"` means an ACTION menu (right-click menu, a toolbar's dropdown of commands).
 
 ```html
-<button aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu">File</button>
-<ul id="file-menu" role="menu" hidden>
+<button type="button" id="file-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu">File</button>
+<ul id="file-menu" role="menu" aria-labelledby="file-btn" hidden>
   <li role="menuitem" tabindex="-1">Rename</li>
   <li role="menuitem" tabindex="-1">Delete</li>
 </ul>
@@ -59,10 +59,11 @@ Prefer native `<dialog>.showModal()` — it implements this whole contract. Hand
 The ARIA 1.2 shape — the input itself carries the combobox role:
 
 ```html
-<input role="combobox" aria-expanded="false" aria-controls="city-list"
+<label for="city-input">City</label>
+<input id="city-input" role="combobox" aria-expanded="false" aria-controls="city-list"
        aria-autocomplete="list" />
-<ul id="city-list" role="listbox" hidden>
-  <li id="city-1" role="option">Lisbon</li>
+<ul id="city-list" role="listbox" aria-label="Cities" hidden>
+  <li id="city-1" role="option" aria-selected="false">Lisbon</li>
 </ul>
 ```
 
@@ -79,11 +80,11 @@ The ARIA 1.2 shape — the input itself carries the combobox role:
 
 ```html
 <div role="tablist" aria-label="Settings sections">
-  <button role="tab" id="tab-a" aria-selected="true" aria-controls="panel-a">General</button>
-  <button role="tab" id="tab-b" aria-selected="false" aria-controls="panel-b" tabindex="-1">Billing</button>
+  <button type="button" role="tab" id="tab-a" aria-selected="true" aria-controls="panel-a">General</button>
+  <button type="button" role="tab" id="tab-b" aria-selected="false" aria-controls="panel-b" tabindex="-1">Billing</button>
 </div>
-<div role="tabpanel" id="panel-a" aria-labelledby="tab-a">...</div>
-<div role="tabpanel" id="panel-b" aria-labelledby="tab-b" hidden>...</div>
+<div role="tabpanel" id="panel-a" aria-labelledby="tab-a" tabindex="0">...</div>
+<div role="tabpanel" id="panel-b" aria-labelledby="tab-b" tabindex="0" hidden>...</div>
 ```
 
 - Keys: Left/Right arrows move between tabs (roving tabindex); Tab moves from the active
@@ -99,7 +100,7 @@ The ARIA 1.2 shape — the input itself carries the combobox role:
 The simplest pattern — a button that toggles content visibility:
 
 ```html
-<button aria-expanded="false" aria-controls="details-1">Show details</button>
+<button type="button" aria-expanded="false" aria-controls="details-1">Show details</button>
 <div id="details-1" hidden>...</div>
 ```
 

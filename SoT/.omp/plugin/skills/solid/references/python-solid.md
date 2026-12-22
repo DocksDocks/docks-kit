@@ -9,7 +9,7 @@
 - [D — Dependency Inversion (constructor or argument injection)](#d--dependency-inversion-constructor-or-argument-injection)
 - [See Also](#see-also)
 
-Per-language expansion of the parent SKILL.md. Load when the project is Python. Pairs with the universal Decision Tree and `<constraint>` rules in `../SKILL.md`.
+Per-language expansion of the parent `SKILL.md`. Load when the project is Python. Pairs with the `<constraint>` rules, principle indicators, and depth-and-seams checks in [../SKILL.md](../SKILL.md).
 
 Python's duck typing and `Protocol` (PEP 544) make Interface Segregation cheap; design pressure shifts to SRP (module organization) and DI (constructor injection vs argument passing).
 
@@ -231,7 +231,7 @@ def checkout(amount: int, charge: Callable[[int], str]) -> str:
 
 ## See Also
 
-- `../SKILL.md` — universal Decision Tree + constraints + Common Traps
-- `type-safety-discipline` references/python-typing.md — NewType, tagged unions + assert_never, parse-don't-validate
+- [../SKILL.md](../SKILL.md): constraints, principle indicators, and Before a new abstraction
+- [`skill://type-safety-discipline/references/python-typing.md`](skill://type-safety-discipline/references/python-typing.md): `NewType`, tagged unions with `assert_never`, parse-don't-validate
 - Python `Protocol` (PEP 544): https://peps.python.org/pep-0544/
 - `typing.assert_never` (Python 3.11+): https://docs.python.org/3/library/typing.html#typing.assert_never

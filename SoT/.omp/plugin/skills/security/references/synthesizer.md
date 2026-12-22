@@ -20,9 +20,9 @@ Verify any remediation library API (helmet, cors, csrf-csrf, bcrypt, argon2, pas
 
 ## Report (write under `## Research` → `### Phase 3: Security Audit Report`)
 
-Write each report part as a `####` subheading inside `### Phase 3: Security Audit Report` — never as a `##` heading, because the plan helper rejects any `##` heading outside its fixed sections: `#### Executive Summary` (counts + most-affected areas + action-required) · `#### Critical` · `#### High` · `#### Medium` · `#### Low/Informational` · `#### Logic Flaws & Edge Cases` · `#### OWASP Top 10 Coverage` (per-category verdict table A01–A10) · `#### Recommendations` (immediate / short-term / long-term) · `#### Files Requiring Review` · `#### Dropped (failed reproduction)`.
+Write each report part as a `####` subheading inside `### Phase 3: Security Audit Report` (in a tracked audit, never as a `##` heading because the plan helper rejects any `##` heading outside its fixed sections; in an inline read-only check, return the same structure directly): `#### Executive Summary` (Critical/High/Medium/Low counts + most-affected areas + action-required) · `#### Critical` · `#### High` · `#### Medium` · `#### Low` · `#### Logic Flaws & Edge Cases` · `#### OWASP Top 10 Coverage` (per-category verdict table A01 to A10) · `#### Recommendations` (immediate / short-term / long-term) · `#### Files Requiring Review` · `#### Dropped (failed reproduction)`.
 
-Per finding: Title · Location `file:line` · CWE · Description · Exploitation (concrete) · Remediation (with verified code) · References.
+Per finding: Title · Location `file:line` · Severity (Critical/High/Medium/Low) · CWE · Description · Exploitation (concrete) · Remediation (with verified code) · References.
 
 | | Example |
 |---|---|

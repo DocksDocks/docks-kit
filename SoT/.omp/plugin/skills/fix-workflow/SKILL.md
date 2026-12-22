@@ -2,13 +2,13 @@
 name: fix-workflow
 description: Use when fixing a specific bug, security finding, vulnerable code path behind a CVE advisory, performance regression, or dead-code report — given a path to scan, a bug description, or a list of findings (e.g. from security or code-review). Produces a tiered fix plan with blast-radius analysis, test strategy, and revert triggers per change. Not for full security audits (use security), dependency audits or package upgrades (use dep-vuln-workflow), or refactoring-driven cleanup (use refactor).
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
 ---
 
 # Fix Workflow
 
 <constraint>
-Step 0, before anything else: build a feedback loop that goes red on *this* bug. Bisection, hypothesis tests, and instrumentation all consume that signal; without it, a fix is speculation. Build it with [`references/feedback-loops.md`](references/feedback-loops.md). Step 0 ends only when its exit check passes.
+Step 0 applies whenever you fix a reproducible bug, crash, wrong-output, or performance regression (whenever Step 2 runs): build a tight feedback loop that goes red on *this* bug using [`references/feedback-loops.md`](references/feedback-loops.md), and pass its exit check before Step 2. When the scope is a static scan (lint, type-check, dead code) or an upstream findings list without a reported runtime repro, skip Step 0 and Step 2 and start at Step 1 -> Step 3 -> Step 4 (still defining a deterministic Test strategy in Step 4 for each behavioral or security fix).
 </constraint>
 
 <constraint>
@@ -59,11 +59,11 @@ Establish what runs and what's in scope:
 
 Run `git status --short` and `git log --oneline -5` for context. If the working tree isn't clean, ask the user whether to stash, commit, or proceed — fixing on a dirty tree pollutes the diff.
 
-### Step 2 — Reproduce (only when fixing a specific bug)
+### Step 2: Reproduce (skip only for static scans or upstream findings lists)
 
-Skip this step if scope is "scan a directory" or "fix the findings." Run it when the user gave you a bug description.
+Skip Step 0 and Step 2 only when the scope is a static scan ("scan a directory" for lint, type errors, or dead code) or an upstream findings list without a reported runtime repro. Run both when fixing a reported bug, crash, wrong output, or performance regression.
 
-This step uses the feedback loop of Step 0. If you skipped Step 0 because the loop felt obvious, check the ranked menu in `references/feedback-loops.md`: it often has a sharper, more deterministic option.
+First complete Step 0 using the ranked menu in `references/feedback-loops.md` so you have a fast, red-capable command, then minimise the repro here before Step 3:
 
 - Find or write a failing test that demonstrates the bug (or whichever loop method from the menu fits this bug)
 - If existing test infrastructure exists: try the smallest possible test first (single function, mocked dependencies)
@@ -102,7 +102,7 @@ For each finding, fill in this template before writing any code:
 | Revert trigger | Specific test/lint that, if it flips, triggers `git restore` |
 | Blast radius | What else touches this code path |
 
-Normalize upstream findings into these fields before planning. For a `security` finding, map `location` plus `evidence` to **Files/Before**, `remediation` to **After**, `CWE` plus `exploitation` to **Why/Blast radius**, and derive **Test strategy/Revert trigger** from the exploitation path and its narrowest deterministic signal. For a `code-review` line (`SEVERITY / category / locator / defect / fix`), map `locator` plus `defect` to **Files/Before**, `fix` to **After**, `SEVERITY` plus `category` and `defect` to **Why/Blast radius**, and derive **Test strategy/Revert trigger** from the defect's observable behavior.
+Normalize upstream findings into these fields before planning. For a `security` finding (`Title`, `Location`, `Severity`, `CWE`, `Description`, `Exploitation`, `Remediation`), map `Location` plus `Description` to **Files/Before**, `Remediation` to **After**, `Severity` (`Critical`/`High`/`Medium`/`Low`), `CWE`, and `Exploitation` to **Why/Blast radius**, and derive **Test strategy/Revert trigger** from the exploitation path and its narrowest deterministic signal. For a `code-review` finding (`SEVERITY · CATEGORY · file:line` with `Evidence`, `Why it's a problem`, `Suggested fix`, and `Check`), map `file:line` plus `Evidence` to **Files/Before**, `Suggested fix` to **After**, `SEVERITY` (`Critical`/`High`/`Medium`/`Low`) plus `CATEGORY` and `Why it's a problem` to **Why/Blast radius**, and use `Check` (or the defect's observable behavior when `Check` is `none`) to derive **Test strategy/Revert trigger**.
 
 Route any fix with non-local effects through the `plan-manager` skill (from the docks-kit kit plugin); do not treat the local fix table as approval to bypass that lifecycle.
 Show the user the table grouped by tier. If the plan contains any Tier 2/3 fix, ask for approval with the omp `ask` tool. Put all open questions for this plan in one form; `ask` takes one form per call. Do not call `edit` or `write` until the user approves. An error, cancel, timeout, empty, or default result of `ask` is not approval, and silence is not consent: do not take the step, put the proposal and the open questions in your final message, and end the turn. An ambiguous answer is not approval: show the proposal again and ask again. When `ask` is not available (for example, in a headless subagent or a print-mode run), do the same as after an error. Do not ask in plain reply text when `ask` is available. Do not invent a tool call. An approval covers only the action that the user approved. Here the proposal is the tier table, and "Approve? yes/no" in reply text is the wrong form. A Tier-1-only plan may proceed directly.

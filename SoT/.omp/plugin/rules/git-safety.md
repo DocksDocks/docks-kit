@@ -24,7 +24,8 @@ Do not skip or turn off a repository hook. Do not use `--no-verify`, `git commit
 
 - When a hook fails on a problem that your change did not cause, report the failure.
 - In the main session, ask the user before you continue.
-- With `git rm` or `git push`, do not use `-f`, a flag cluster that holds `f`, or a long option that starts with `--f`, such as `--force` or `--force-with-lease`. `git push --follow-tags` is correct.
+- With `git rm`, do not use `-f`, a flag cluster that holds `f`, or a long option that starts with `--f` such as `--force`.
+- With `git push`, do not use `-f`, a flag cluster that holds `f`, or a long option that starts with `--f` (such as `--force` or `--force-with-lease`). On an already-pushed feature branch of your own, `git push --force-with-lease` requires explicit user confirmation in the main session; never use bare `--force` or `-f`, never force-push to `main` or `master`, and in a subagent never force-push (name the command in your report). On an unpushed feature branch, clean up commits locally with `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash <base>` before pushing. `git push --follow-tags` is correct.
 - Do not put `+` before a ref of `git push`. `git push origin +<ref>` is a force push.
 - Do not use `git push --mirror` or `git push --prune`.
 - Write each ref of a `git push` command as literal text. Do not put `$` or a backtick in it.

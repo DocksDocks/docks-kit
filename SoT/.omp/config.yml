@@ -394,8 +394,6 @@ bash:
     - { match: "* rm *-vrf", approval: deny }
     - { match: "* rm *-vfr *", approval: deny }
     - { match: "* rm *-vfr", approval: deny }
-    - { match: "* rm *-R *", approval: deny }
-    - { match: "* rm *-R", approval: deny }
     - { match: "* rm *-ri *", approval: deny }
     - { match: "* rm *-ri", approval: deny }
     - { match: "* rm *-ir *", approval: deny }
@@ -404,6 +402,8 @@ bash:
     - { match: "* rm *-Ri", approval: deny }
     - { match: "* rm *-iR *", approval: deny }
     - { match: "* rm *-iR", approval: deny }
+    - { match: "* rm *-R *", approval: deny }
+    - { match: "* rm *-R", approval: deny }
     - { match: "* rm *-Rf *", approval: deny }
     - { match: "* rm *-Rf", approval: deny }
     - { match: "* rm *-fR *", approval: deny }

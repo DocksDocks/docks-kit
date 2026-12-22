@@ -393,7 +393,7 @@ Motion is a budget, not a garnish:
 - **No custom animation on high-frequency interactions.** Repeated interactions get instant feedback or a minimal `opacity` or `background-color` transition at ≤150ms.
 - **Motion is never the only feedback channel.** Every animated state change also needs a static cue such as color, icon, or label.
 - **Brief and precise beats prominent.** If a shorter, smaller animation communicates the same thing, use it.
-- **Honor reduced-motion preferences.** Preserve the static cue and remove unnecessary movement.
+- **Honor reduced-motion preferences.** Preserve the static cue and remove unnecessary movement per [`skill://accessibility/SKILL.md#prefers-reduced-motion-the-guard-every-animation-needs`](skill://accessibility/SKILL.md#prefers-reduced-motion-the-guard-every-animation-needs).
 
 ```css
 /* Good: high-frequency hover gets a minimal transition */

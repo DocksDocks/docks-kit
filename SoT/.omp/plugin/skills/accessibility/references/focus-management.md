@@ -16,31 +16,39 @@ hand-rolled overlay can reuse exactly that mechanism — it is simpler and sturd
 intercepting Tab:
 
 ```js
-// GOOD — inert-based trap: nothing outside the overlay is focusable or clickable
+// GOOD: inert-based trap (mount overlay as a direct child of document.body, and track only siblings we inerted)
+const inerted = [];
 function openOverlay(overlay) {
   for (const sibling of document.body.children) {
-    if (!sibling.contains(overlay)) sibling.inert = true;
+    if (!sibling.contains(overlay) && !sibling.inert) {
+      sibling.inert = true;
+      inerted.push(sibling);
+    }
   }
   overlay.querySelector("[autofocus], button, [href], input, select, textarea")?.focus();
 }
 function closeOverlay() {
-  for (const sibling of document.body.children) sibling.inert = false;
+  for (const sibling of inerted.splice(0)) sibling.inert = false;
 }
 ```
 
 Only fall back to a keydown Tab-wrap when you cannot mark siblings inert:
 
 ```js
-// Fallback — wrap Tab/Shift+Tab at the edges of the overlay's tabbables
+// Fallback: wrap Tab/Shift+Tab at the edges of the overlay's tabbables
 overlay.addEventListener("keydown", (e) => {
   if (e.key === "Escape") return close();
   if (e.key !== "Tab") return;
   const items = [...overlay.querySelectorAll(
     'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-  )].filter((el) => !el.disabled && el.offsetParent !== null);
+  )].filter((el) => !el.disabled && el.getClientRects().length > 0);
+  if (items.length === 0) { e.preventDefault(); return; }
   const first = items[0], last = items[items.length - 1];
-  if (e.shiftKey && document.activeElement === first) { last.focus(); e.preventDefault(); }
-  else if (!e.shiftKey && document.activeElement === last) { first.focus(); e.preventDefault(); }
+  if (e.shiftKey && (document.activeElement === first || document.activeElement === overlay)) {
+    last.focus(); e.preventDefault();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    first.focus(); e.preventDefault();
+  }
 });
 ```
 
@@ -64,7 +72,8 @@ function open() {
 }
 function close() {
   hideOverlay();
-  invoker?.isConnected ? invoker.focus() : document.querySelector("main")?.focus();
+  if (invoker instanceof HTMLElement && invoker.isConnected) invoker.focus();
+  else document.querySelector('main[tabindex="-1"]')?.focus();
 }
 ```
 
@@ -97,10 +106,11 @@ function onArrow(items, current, dir) {
 DOM focus stays on the container; assistive tech treats the referenced child as focused:
 
 ```html
-<input role="combobox" aria-expanded="true" aria-controls="opts"
+<label for="person-input">Person</label>
+<input id="person-input" role="combobox" aria-expanded="true" aria-controls="opts"
        aria-activedescendant="opt-2" />
-<ul id="opts" role="listbox">
-  <li id="opt-1" role="option">Ada</li>
+<ul id="opts" role="listbox" aria-label="People">
+  <li id="opt-1" role="option" aria-selected="false">Ada</li>
   <li id="opt-2" role="option" aria-selected="true">Grace</li>
 </ul>
 ```

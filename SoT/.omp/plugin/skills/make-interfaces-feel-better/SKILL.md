@@ -1,8 +1,8 @@
 ---
 name: make-interfaces-feel-better
-description: "Use when building or reviewing UI components; fixing positioning that feels off; placing popovers/dropdowns/tooltips; or polishing animations, hover/press states, shadows, borders, typography, icons, and enter/exit transitions. Triggers on 'make it feel better', 'feels off', 'looks weird', or visual-detail polish. Not for color/token systems (use design-tokenization) or composition APIs (use react-component-patterns). Not for accessibility semantics/keyboard/ARIA (use accessibility)."
+description: "Use when building or reviewing UI components, or polishing animations, hover/press states, shadows, borders, concentric radii, hit areas, typography, icons, and enter/exit transitions. Triggers on 'make it feel better', 'feels off', 'looks weird', or visual-detail polish. Not for color/token systems (use design-tokenization), composition APIs (use react-component-patterns), or accessibility semantics/keyboard/ARIA/reduced motion (use accessibility)."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
   upstream:
     source: https://github.com/jakubkrehel/make-interfaces-feel-better
     license: MIT
@@ -12,9 +12,19 @@ metadata:
 
 # Details that make interfaces feel better
 
-Great interfaces rarely come from a single thing. It's usually a collection of small details that compound into a great experience. Apply these principles when building or reviewing UI code. Before suggesting or writing a fix, identify the project's existing styling system and express the change in that system: Tailwind in a Tailwind project, plain CSS in a CSS project, or the established CSS-in-JS approach. Never introduce a second styling system just to apply a polish fix.
+Apply these principles when building or reviewing UI code. When reviewing, slow the interface down: replay motion at 10% speed in the browser's Animations panel and walk every state (hover, focus, active, loading, empty). What feels off at 10% speed is what is subtly wrong at full speed.
 
-When reviewing, slow the interface down: replay motion at 10% speed in the browser's Animations panel and walk every state: hover, focus, active, loading, empty. What feels off at 10% speed is what's subtly wrong at full speed.
+<constraint>
+Identify the project's existing styling system (Tailwind, plain CSS, or CSS-in-JS) and express every polish fix in that system. Never introduce a second styling system or a motion library just to apply a polish fix.
+</constraint>
+
+<constraint>
+Wrap every animation and transition with a `prefers-reduced-motion` guard per [`skill://accessibility/SKILL.md#prefers-reduced-motion-the-guard-every-animation-needs`](skill://accessibility/SKILL.md#prefers-reduced-motion-the-guard-every-animation-needs). Motion is never the only feedback channel; keep a static cue such as color, icon, or label.
+</constraint>
+
+<constraint>
+Never use `transition: all` or `will-change: all`, never set press scale below `0.95`, and never let extended hit areas of two interactive elements overlap.
+</constraint>
 
 ## Quick Reference
 
@@ -102,7 +112,25 @@ Icons use `currentColor` and get their states (hover, selected, disabled) from C
 
 ### 19. Motion Restraint
 
-No custom animation on high-frequency interactions (every hover or keystroke): the attention cost repeats on every trigger. Give instant feedback or a ≤150ms opacity or color transition. Motion is never the only feedback channel; every animated state change also needs a static cue such as color, icon, or label.
+No custom animation on high-frequency interactions (every hover or keystroke): the attention cost repeats on every trigger. Give instant feedback or a ≤150ms opacity or color transition. Motion is never the only feedback channel; every animated state change also needs a static cue such as color, icon, or label. Gate every motion recipe behind [`prefers-reduced-motion`](skill://accessibility/SKILL.md#prefers-reduced-motion-the-guard-every-animation-needs).
+
+## BAD / GOOD
+
+```css
+/* BAD: matched inner/outer radii look pinched, transition: all watches every property, no reduced-motion guard */
+.card { border-radius: 12px; padding: 8px; }
+.card-button { border-radius: 12px; transition: all 150ms ease-out; }
+.card-button:active { scale: 0.9; }
+
+/* GOOD: concentric radii (outer = inner + padding), explicit transition property, tactile 0.96 scale, reduced-motion guard */
+.card { border-radius: 20px; padding: 8px; }
+.card-button { border-radius: 12px; transition: scale 150ms ease-out; }
+.card-button:active { scale: 0.96; }
+@media (prefers-reduced-motion: reduce) {
+  .card-button { transition: none; }
+  .card-button:active { scale: 1; }
+}
+```
 
 ## Review Output Format
 

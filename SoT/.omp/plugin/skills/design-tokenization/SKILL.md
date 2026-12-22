@@ -2,7 +2,7 @@
 name: design-tokenization
 description: "Use when working with colors, Tailwind classes, CSS variables, dark mode, semantic/brand tokens, or theming shadcn/ui, Base UI, or Radix components. Also audits hex literals, soft tints, paired foreground tokens, and Tailwind v4 @source. Not for accessibility semantics/keyboard/ARIA (use accessibility), React composition/effects/RSC (use react-component-patterns), or spacing/motion/radius polish (use make-interfaces-feel-better)."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
 ---
 
 # Design Tokenization
@@ -81,14 +81,20 @@ Every background token has a paired foreground guaranteed legible against it. Th
 
 ```css
 :root {
-  --primary: 222 80% 50%;
-  --on-primary: 0 0% 100%;        /* white on blue */
+  --primary: hsl(222 80% 50%);     /* direct CSS color value (hsl, oklch, or hex) */
+  --on-primary: hsl(0 0% 100%);    /* white on blue */
 }
 .dark {
-  --primary: 222 70% 60%;
-  --on-primary: 222 50% 10%;      /* dark text now reads */
+  --primary: hsl(222 70% 60%);
+  --on-primary: hsl(222 50% 10%);  /* dark text now reads */
+}
+@theme inline {
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
 }
 ```
+
+In Tailwind v4, store complete CSS color values (`hsl(...)`, `oklch(...)`, or `#hex`) directly in `:root` / `.dark` and reference them as `var(--token)` in `@theme inline`. Do not store bare HSL channel triplets or wrap them in `hsl(var(--token))`: direct values work in both Tailwind utilities (including opacity modifiers like `bg-primary/90`) and plain CSS `var(--primary)`.
 
 In components: **never write `bg-primary` without its paired foreground utility** (`text-on-primary` or `text-primary-foreground`, matching the project), unless the surface has no text on it (decorative bar, divider, progress fill).
 

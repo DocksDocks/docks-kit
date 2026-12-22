@@ -23,7 +23,7 @@ Build chained-attack scenarios only from actual codebase issues, and write full 
 
 ## Output (write under `## Research` → `### Phase 2c: Adversarial Findings`)
 
-**Additional findings** — per finding: `file:line` · Category · Evidence (quoted) · Severity · Suggested fix.
+**Additional findings.** Per finding: `file:line` · Category · Evidence (quoted) · Severity (Critical/High/Medium/Low) · Suggested fix.
 
 **Top 5 attack scenarios** — per scenario: title · Prerequisites · Step-by-step exploitation (numbered, with `file:line`) · Expected impact · Detection difficulty · Chain components (if chained).
 

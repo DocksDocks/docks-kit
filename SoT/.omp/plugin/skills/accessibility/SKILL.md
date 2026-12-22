@@ -2,7 +2,7 @@
 name: accessibility
 description: "Use when making UI accessible: focus trap + restore-on-close in modals, roving tabindex, :focus-visible, skip links, Escape/Enter/Space + arrow-key handling, ARIA roles/states, accessible names, live regions, landmarks, visually-hidden text, prefers-reduced-motion guards; APG dialog/menu/combobox/tabs/disclosure; WCAG 2.2. Not for color contrast (use design-tokenization), touch-target size or visual polish (use make-interfaces-feel-better), or composition APIs (use react-component-patterns)."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
 ---
 
 # Accessibility
@@ -59,8 +59,8 @@ Pick the native element: navigates → `<a href>`; performs an action → `<butt
 ```html
 <dialog id="confirm" aria-labelledby="confirm-title">
   <h2 id="confirm-title">Discard draft?</h2>
-  <button autofocus>Cancel</button>
-  <button data-action="discard">Discard</button>
+  <button type="button" autofocus>Cancel</button>
+  <button type="button" data-action="discard">Discard</button>
 </dialog>
 ```
 

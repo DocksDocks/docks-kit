@@ -2,7 +2,7 @@
 name: commit-discipline
 description: "Use when splitting work into small reviewable/atomic commits, deciding one commit vs several, writing commit messages (imperative subject, why-not-what body, Conventional Commits prefixes), writing a PR description, self-reviewing or splitting an oversized PR, choosing squash vs merge vs rebase, or running a fixup/autosquash cleanup. Not for dependency-vuln commit splits (use dep-vuln-workflow), fix planning or tier grouping (use fix-workflow), or refactoring cadence/reverts (use refactor)."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
 ---
 
 # Commit & PR Discipline
@@ -24,11 +24,7 @@ cannot be separate green commits, they are one commit.
 </constraint>
 
 <constraint>
-Never rewrite history that others can have built on. Never force-push or rewrite
-history without explicit user confirmation, also on your own PR branch. After
-confirmation, amend, autosquash, and rebase only your own unmerged branch. Push
-rewritten history only with `git push --force-with-lease`: a bare `--force`
-discards the newer commits of a collaborator or a CI bot.
+Never rewrite history that others can have built on. On an unpushed feature branch (commits never pushed to a remote), clean up commits locally with `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash <base>` or `git commit --amend` without a force-push. On an already-pushed branch, never rewrite history or run `git push --force-with-lease` without explicit user confirmation in the main session, and never in a subagent (name the command in your report instead). Never use bare `--force` or `-f`, and never force-push to `main` or `master`.
 </constraint>
 
 ## When to use / when NOT
@@ -55,9 +51,10 @@ needs "and" ("add rate limiting AND fix the logger AND format user.ts"), split i
 | Generated files (lockfile, snapshots) + the change that caused them | same commit as their cause — never orphaned |
 | Rename/move + edits to the moved file | rename-only commit first (keeps `git log --follow` and blame usable), edits second |
 
-Slice with `git add -p` (stage hunks, not files); verify each slice is green before
-committing it. `git status --short` + `git diff --cached` before every commit —
-know exactly what is going in.
+Slice with `git add -p` in an interactive shell (in a non-interactive shell, stage
+specific files or apply hunks with `git apply --cached`); verify each slice is green
+before committing it. Run `git status --short` and `git diff --cached` before every
+commit so you know exactly what is going in.
 
 ```text
 # BAD — one commit, three unrelated ideas; reverting the fix reverts the rename
@@ -138,32 +135,39 @@ Verified: bun test src/session; bun run lint
 - Put the trailer in the last paragraph, alone or with other `Token: value` trailers. Git reads no trailers from a paragraph that also holds a `Closes #482` line, so put that line in a paragraph above. A `Verified:` subject line is not a trailer either. `git interpret-trailers --parse` shows the trailers that git reads.
 - A squash merge writes one new message from the pull request, as the repository settings choose. That message can drop the trailers of the branch commits. Put the `Verified:` line in the pull-request description too, and check that the squash message keeps it.
 
-## Fixup / autosquash — clean up before review, not after
+## Fixup / autosquash: clean up before review, not after
 
-Address review feedback and self-caught mistakes as fixups while the PR is open,
-then, after explicit user confirmation, fold them before merge (or let
-squash-merge do it — see the merge table):
+Address self-caught mistakes as fixups before pushing, or address review feedback as
+fixups while the PR is open. On an unpushed feature branch, fold fixups locally
+before the first push. On an already-pushed PR branch, fold fixups only after
+explicit user confirmation in the main session (or let squash-merge fold them, see
+the merge table):
 
 ```bash
-git commit --fixup=<sha>            # fix goes into <sha> on autosquash
-git commit --fixup=amend:<sha>      # also reword <sha>'s message (editor opens)
-git commit --fixup=reword:<sha>     # reword ONLY — no content change
-git rebase -i --autosquash <base>   # explicit user confirmation required first
-git push --force-with-lease         # own PR branch; explicit confirmation required
+git commit --fixup=<sha>                                   # fix goes into <sha> on autosquash
+git commit --fixup=amend:<sha> -m "<new subject>"          # also replace <sha>'s message without opening an editor
+git commit --fixup=reword:<sha> -m "<new subject>"         # reword ONLY, no content change
+GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash <base>    # non-interactive autosquash; works without a TTY
+git push --force-with-lease                                # already-pushed own PR branch only; explicit main-session confirmation required
 ```
 
 - `--autosquash` matches on the `fixup!`/`squash!`/`amend!` subject prefix
-  against earlier subjects or the given hash — always create fixups via
+  against earlier subjects or the given hash. Create fixups via
   `--fixup=<sha>` (or `amend:`/`reword:`), never by hand-typing the prefix (a
-  paraphrased subject won't match).
-- `rebase.autoSquash=true` makes interactive rebases autosquash by default; for a
-  non-interactive rebase, pass `--autosquash` explicitly.
-- After explicit user confirmation, stacked branches may use
-  `git rebase --update-refs` to force-update the other branches pointing at
+  paraphrased subject will not match).
+- Invoke autosquash non-interactively with
+  `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash <base>`. Git versions before
+  2.44 reject `--autosquash` without `-i`, and `-i` without
+  `GIT_SEQUENCE_EDITOR=:` hangs waiting for an editor in an agent shell.
+- Pass `-m` with `--fixup=amend:<sha>` and `--fixup=reword:<sha>` (or set
+  `GIT_EDITOR=:`) so git does not open an interactive editor.
+- On an unpushed stack, or after explicit main-session confirmation on pushed
+  branches, `git rebase --update-refs` updates the other branches pointing at
   rebased commits (checked-out worktrees excluded).
-- During review, PREFER pushing fixup commits over force-pushing rewrites:
-  reviewers see what changed since their last pass; rewriting mid-review destroys
-  their per-commit anchor points.
+- During review, prefer pushing fixup commits over force-pushing rewrites:
+  reviewers see what changed since their last pass, and rewriting mid-review
+  destroys their per-commit anchor points. In a subagent, never force-push:
+  report the command instead (see `rule://git-safety`).
 
 ## PR hygiene
 Plan-lifecycle branches land through `plan-manager` or an `ultra-yolo` run, as
@@ -233,7 +237,7 @@ craft into the PR title/description, which become the squashed message.
 | Conventional-commit type chosen by vibe (`chore` for a bug fix) | release tooling mis-versions or drops the change from the changelog | `fix`/`feat` per actual effect; check what the repo's tooling parses |
 | PR description = pasted commit list | reviewer gets no narrative, reads the diff cold | write the briefing (what/why, review order, verification) |
 | Force-pushing a rewrite mid-review | reviewer's inline comments detach; they re-review from scratch | push fixup commits during review; after explicit confirmation, fold them at merge time |
-| Merging with "fixup!" commits still unfolded | noise commits land on the base branch permanently | after explicit confirmation, `rebase -i --autosquash` before merge, or use squash-merge |
+| Merging with "fixup!" commits still unfolded | noise commits land on the base branch permanently | fold on an unpushed branch or after explicit confirmation with `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash <base>`, or use squash-merge |
 | Splitting so far that a commit is not independently green | bisect lands on red commits; revert takes multiple steps | the green-tree constraint bounds the split |
 
 ## Verification
@@ -242,9 +246,9 @@ Before pushing a commit series, check it stands on its own — no kit tooling
 required (use the project's CI/validators too, if present):
 
 ```bash
-git log --oneline @{upstream}..     # each subject: imperative, one idea, no "and"
-git rebase --exec '<project build+test+lint>' @{upstream}   # after confirmation; green at every commit
-git diff @{upstream}.. --stat       # size sanity: is this one reviewable unit?
+git log --oneline <base>..                                    # each subject: imperative, one idea, no "and"
+git rebase --exec '<project build+test+lint>' <base>          # unpushed branch, or after confirmation; green at every commit
+git diff <base>.. --stat                                      # size sanity: is this one reviewable unit?
 ```
 
 ## Report a problem with this skill

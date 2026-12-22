@@ -66,6 +66,27 @@ describe("omp bash.patterns of the kit", () => {
       KIT_RULES.filter(({ match, approval }) => approval === "allow" && /(^|\/)rm\b/.test(match)),
     ).toEqual([]);
   });
+
+  it("keeps 3x symmetry across bare, path-qualified, and prefixed rm and sudo rm denies", () => {
+    const tailsFor = (prefix: string): Array<string> =>
+      KIT_RULES.filter(
+        ({ match, approval }) => approval === "deny" && match.startsWith(prefix),
+      ).map(({ match }) => match.slice(prefix.length));
+
+    const bareRm = tailsFor("rm ");
+    const slashRm = tailsFor("*/rm ");
+    const prefixedRm = tailsFor("* rm ");
+    expect(bareRm.length).toBeGreaterThan(0);
+    expect(slashRm).toEqual(bareRm);
+    expect(prefixedRm).toEqual(bareRm);
+
+    const bareSudo = tailsFor("sudo ");
+    const slashSudo = tailsFor("*/sudo ");
+    const prefixedSudo = tailsFor("* sudo ");
+    expect(bareSudo.length).toBeGreaterThan(0);
+    expect(slashSudo).toEqual(bareSudo);
+    expect(prefixedSudo).toEqual(bareSudo);
+  });
 });
 
 describe("omp bash.patterns sync merge", () => {
