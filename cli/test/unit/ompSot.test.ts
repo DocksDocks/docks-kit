@@ -76,7 +76,7 @@ describe("SoT omp tree", () => {
     });
   });
 
-  // Every Anthropic role and retry moved to Opus 5.6 at the same levels.
+  // Every Opus role and retry moved to Opus 5.6 at the same levels.
   // A leftover `claude-opus-5:` or `claude-opus-5-5:` selector would keep a
   // role on a retired model.
   it("selects Opus 5.6 for Anthropic roles and retries, never the retired Opus 5 or 5.5 id", () => {

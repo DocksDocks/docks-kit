@@ -78,11 +78,11 @@ The index measures harnesses, not omp roles.
   `task` agents. On AA v5.1, Sonnet `max` scores 59 against Opus `high` at 61,
   while Sonnet `xhigh` scores 57 at $2.83 per task instead of $7.89 for
   Sonnet `max`.
-- `task.capEffortAtParent` is `false`. Since omp 19.8.7, omp caps each
-  subagent's thinking effort at the parent session's level by default.
-  Turning that ceiling off keeps the omp 19.7.1 behavior, so subagents and
-  their retry fallbacks run at their configured levels even when the main
-  session drops to a lower effort.
+- `task.capEffortAtParent` is `false`. Since omp 19.8.5, omp caps each
+  subagent's thinking effort at the parent session's level by default; 19.8.7
+  added this setting. Turning that ceiling off keeps the omp 19.7.1 behavior,
+  so subagents and their retry fallbacks run at their configured levels even
+  when the main session drops to a lower effort.
 - The `astra` and `fable` cycle stops fall back to each other, so each stop
   falls to the other vendor. Chain entries are concrete selectors, not role
   aliases, so the pair cannot recurse.
