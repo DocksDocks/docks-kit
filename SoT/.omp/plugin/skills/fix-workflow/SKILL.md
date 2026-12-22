@@ -8,11 +8,11 @@ metadata:
 # Fix Workflow
 
 <constraint>
-Keep pre-approval phases (investigation, root-cause diagnosis, and fix proposal in Steps 1 through 4) strictly read-only, with no file edits or side effects before user approval. When Step 4 requires approval (or when writes are not yet authorized), reproduce and verify using existing tests or read-only checks only, and defer writing new files or tests until after approval.
+Keep pre-approval phases (Steps 0 through 4: feedback-loop setup, scope, reproduction, discovery, root-cause diagnosis, and fix proposal) strictly read-only, with no file edits, throwaway test files, or side effects before user approval. Before writes are authorized, run only existing tests or read-only checks. If existing safe read-only evidence cannot establish a failing reproduction, stop and request narrowly scoped user approval to add a local reproduction proof before writing any code or test.
 </constraint>
 
 <constraint>
-Step 0 applies whenever you fix a reproducible bug, crash, wrong-output, or performance regression (whenever Step 2 runs): build a tight feedback loop that goes red on *this* bug using [`references/feedback-loops.md`](references/feedback-loops.md), and pass its exit check before Step 2. When the scope is a static scan (lint, type-check, dead code) or an upstream findings list without a reported runtime repro, skip Step 0 and Step 2 and start at Step 1 -> Step 3 -> Step 4 (still defining a deterministic Test strategy in Step 4 for each behavioral or security fix).
+Step 0 applies whenever you fix a reproducible bug, crash, wrong-output, or performance regression (whenever Step 2 runs): establish a tight feedback loop that goes red on *this* bug using [`references/feedback-loops.md`](references/feedback-loops.md), and pass its exit check before Step 2. Before writes are authorized, build Step 0 from existing read-only checks or tests only; if those cannot prove the failure, stop and request narrowly scoped user approval for a local reproduction proof before writing any test or harness. When the scope is a static scan (lint, type-check, dead code) or an upstream findings list without a reported runtime repro, skip Step 0 and Step 2 and start at Step 1 -> Step 3 -> Step 4 (still defining a deterministic Test strategy in Step 4 for each behavioral or security fix).
 </constraint>
 
 <constraint>
@@ -20,7 +20,7 @@ Each fix MUST have a revert trigger declared up front. BAD: "If anything breaks,
 </constraint>
 
 <constraint>
-Reproduce a reported bug BEFORE you fix it. If the user describes a specific failure ("session expires immediately after login"), write or run a test that shows the failure first. A fix without a reproduction can move the bug instead of removing it.
+Reproduce a reported bug BEFORE you fix it. During pre-approval (Steps 0 through 4), run existing read-only checks or tests to confirm the failure. If existing safe read-only evidence cannot reproduce it, stop and request narrowly scoped user approval to add a local reproduction proof before writing any code or test. A fix without a reproduction can move the bug instead of removing it.
 </constraint>
 
 <constraint>
@@ -69,9 +69,10 @@ Skip Step 0 and Step 2 only when the scope is a static scan ("scan a directory" 
 
 First complete Step 0 using the ranked menu in `references/feedback-loops.md` so you have a fast, red-capable command, then minimise the repro here before Step 3:
 
-- Find or run an existing failing test or read-only check that demonstrates the bug (or whichever read-only loop method from the menu fits this bug). Defer writing a new test file until after user approval whenever Step 4 requires approval.
-- If existing test infrastructure exists: try the smallest possible test first (single function, mocked dependencies)
-- If no test infrastructure: STOP and discuss with the user — adding a test framework is a separate task
+- During pre-approval (Steps 0 through 4), run only existing failing tests or read-only checks that demonstrate the bug. Do not write new test files, throwaway harnesses, or edits before approval.
+- If existing safe read-only evidence cannot establish a failing reproduction, stop and request narrowly scoped user approval to add a local reproduction proof before writing any code or test.
+- Once writes are approved and test infrastructure exists: write the smallest possible failing test first (single function, mocked dependencies).
+- If no test infrastructure exists: STOP and discuss with the user. Adding a test framework is a separate task.
 - Confirm the failure before continuing. "I think I see why this happens" is not reproduction.
 - For non-deterministic bugs: raise the reproduction rate before debugging (loop 100×, pin clock/RNG, freeze network). 1%-flake is not debuggable; 50% is. See `references/feedback-loops.md` § Non-deterministic bugs.
 - Once the loop is red, minimise the repro before Step 3 — see `references/feedback-loops.md` § Minimise.
@@ -109,7 +110,7 @@ For each finding, fill in this template before writing any code:
 Normalize upstream findings into these fields before planning. For a `security` finding (`Title`, `Location`, `Severity`, `CWE`, `Description`, `Trigger path and verification`, `Remediation`), map `Location` plus `Description` to **Files/Before**, `Remediation` to **After**, `Severity` (`Critical`/`High`/`Medium`/`Low`), `CWE`, and `Trigger path and verification` to **Why/Blast radius**, and derive **Test strategy/Revert trigger** from the verified trigger path and its narrowest deterministic signal. For a `code-review` finding (`SEVERITY · CATEGORY · file:line` with `Evidence`, `Why it's a problem`, `Suggested fix`, and `Check`), map `file:line` plus `Evidence` to **Files/Before**, `Suggested fix` to **After**, `SEVERITY` (`Critical`/`High`/`Medium`/`Low`) plus `CATEGORY` and `Why it's a problem` to **Why/Blast radius**, and use `Check` (or the defect's observable behavior when `Check` is `none`) to derive **Test strategy/Revert trigger**.
 
 Route any fix with non-local effects through the `plan-manager` skill (from the docks-kit kit plugin); do not treat the local fix table as approval to bypass that lifecycle.
-Show the user the table grouped by tier. Keep investigation, root-cause diagnosis, and fix proposal strictly read-only with no edits or side effects before user approval. If the plan contains any Tier 2/3 fix, ask for approval with the omp `ask` tool. Put all open questions for this plan in one form; `ask` takes one form per call. Do not call `edit` or `write` until the user approves. An error, cancel, timeout, empty, or default result of `ask` is not approval, and silence is not consent: do not take the step, put the proposal and the open questions in your final message, and end the turn. An ambiguous answer is not approval: show the proposal again and ask again. When `ask` is not available (for example, in a headless subagent or a print-mode run), do the same as after an error. Do not ask in plain reply text when `ask` is available. Do not invent a tool call. An approval covers only the action that the user approved. Here the proposal is the tier table, and "Approve? yes/no" in reply text is the wrong form. A Tier-1-only plan may proceed directly.
+Show the user the table grouped by tier. Keep Steps 0 through 4 strictly read-only with no file edits, throwaway test files, or side effects before user approval. If the plan contains any Tier 2/3 fix, ask for approval with the omp `ask` tool. Put all open questions for this plan in one form; `ask` takes one form per call. Do not call `edit` or `write` until the user approves. An error, cancel, timeout, empty, or default result of `ask` is not approval, and silence is not consent: do not take the step, put the proposal and the open questions in your final message, and end the turn. An ambiguous answer is not approval: show the proposal again and ask again. When `ask` is not available (for example, in a headless subagent or a print-mode run), do the same as after an error. Do not ask in plain reply text when `ask` is available. Do not invent a tool call. An approval covers only the action that the user approved. Here the proposal is the tier table, and "Approve? yes/no" in reply text is the wrong form. A Tier-1-only plan may proceed directly.
 
 ### Step 5 — Pre-verify against the codebase
 

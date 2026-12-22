@@ -172,6 +172,12 @@ Apply the variable and add `transition-[box-shadow]` for a smooth hover:
 .card:hover {
   box-shadow: var(--shadow-border-hover);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    transition: none;
+  }
+}
 ```
 
 ### When to Use Shadows vs. Borders

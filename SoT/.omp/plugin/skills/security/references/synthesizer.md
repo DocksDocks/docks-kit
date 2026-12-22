@@ -18,9 +18,9 @@ Verify any remediation library API (helmet, cors, csrf-csrf, bcrypt, argon2, pas
 4. **Priority** — for Critical/High, confirm input reachability; downgrade where mitigations exist. Order by Exploitability > Impact > Ease of fix.
 5. **Consolidate** — accept survivors, group related issues, dedupe across the three phase-2 lenses.
 
-## Report (write under `## Research` → `### Phase 3: Security Audit Report`)
+## Report (deliver privately; tracker anchor `## Research` -> `### Phase 3: Security Audit Report`)
 
-Write each report part as a `####` subheading inside `### Phase 3: Security Audit Report` (in a tracked audit, never as a `##` heading because the plan helper rejects any `##` heading outside its fixed sections; in an inline read-only check, return the same structure directly): `#### Executive Summary` (Critical/High/Medium/Low counts + most-affected areas + action-required) · `#### Critical` · `#### High` · `#### Medium` · `#### Low` · `#### Logic Flaws & Edge Cases` · `#### OWASP Top 10 Coverage` (per-category verdict table A01 to A10) · `#### Recommendations` (immediate / short-term / long-term) · `#### Files Requiring Review` · `#### Dropped (unverified)`.
+Deliver the substantive report privately to its authorized audience using these sections: `#### Executive Summary` (Critical/High/Medium/Low counts + most-affected areas + action-required) · `#### Critical` · `#### High` · `#### Medium` · `#### Low` · `#### Logic Flaws & Edge Cases` · `#### OWASP Top 10 Coverage` (per-category verdict table A01 to A10) · `#### Recommendations` (immediate / short-term / long-term) · `#### Files Requiring Review` · `#### Dropped (unverified)`. In an authorized tracked audit, post only an approved sanitized progress summary under `## Research` -> `### Phase 3: Security Audit Report` (using `####` subheadings if needed, never `##` headings, and never raw evidence or the substantive report).
 
 Per finding: Title · Location `file:line` · Severity (Critical/High/Medium/Low) · CWE · Description · Trigger path and verification (defensive static evidence and benign isolated regression check where applicable) · Remediation (with verified code) · References.
 
@@ -31,7 +31,7 @@ Per finding: Title · Location `file:line` · Severity (Critical/High/Medium/Low
 
 ## Output discipline
 
-Report the false-positive rate (dropped ÷ total phase-2 findings). Every Critical/High has verified static taint and reachability evidence (plus a benign isolated regression check where applicable). Zero findings without `file:line` and verified code-level preconditions. Retain sensitive evidence in authorized private reporting, require approved audience and disclosure preflight before any external report, and post only sanitized progress to shared trackers.
+Report the false-positive rate (dropped ÷ total phase-2 findings). Every Critical/High has verified static taint and reachability evidence (plus a benign isolated regression check where applicable). Zero findings without `file:line` and verified code-level preconditions. Redact raw secret values (tokens, API keys, passwords, credentials) even in private reports: cite the `file:line` location and a sanitized identifier only. Deliver the substantive report privately to its authorized audience, require approved audience and disclosure preflight before any external publication, and post only approved sanitized progress summaries and resume anchors to shared trackers.
 
 ## Gotcha
 

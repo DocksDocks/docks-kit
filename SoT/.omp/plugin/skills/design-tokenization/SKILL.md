@@ -157,7 +157,7 @@ Four steps. Do not skip the audit: token names proposed without a look at actual
 1. **Audit (read-only)** — run the four greps in `references/audit-and-greps.md` against the project root. Categorize matches: hex-in-app, generic-palette-as-semantic, brand colors hidden as hex, alpha-modifier tints, unpaired backgrounds.
 2. **Propose** — list every distinct hex, group near-duplicates (within ~3% HSL), and produce a token table classified as semantic or brand. Preserve the existing foreground naming. An audit-only or proposal-only request stops after this table. For an implementation request, continue without a blanket confirmation pause; ask only if no project evidence resolves a materially different naming or brand-identity choice.
 3. **Apply** — add tokens to BOTH `:root` and `.dark` in the canonical stylesheet (see `references/canonical-stylesheet.md` for the full shape). Update `@theme inline`. Replace hex in app code. Add paired foregrounds. Convert alpha tints to X-tint triples. Reuse existing components and tokens rather than creating a parallel theme surface.
-4. **Lock** — gate greps 1 and 2 in pre-commit / CI. Greps 3 and 4 need manual review, so keep them in the audit only. Script in `references/audit-and-greps.md`.
+4. **Lock**: wire an optional staged-blob or CI check for generic palette utilities (grep 2), and use a parser-backed linter (such as Stylelint `color-no-hex` or an ESLint/Oxlint AST rule) for hard hex gating. Keep regex text heuristics (including hex grep 1, which cannot reliably distinguish CSS ID selectors or `url(#abc)`, plus greps 3 and 4) audit-only. Script in `references/audit-and-greps.md`.
 
 ## References
 

@@ -75,7 +75,7 @@ it("refuses an unknown unit", () => {
 
 ## Guard
 
-Before you report tests as done, run `docks-kit tests guard` on the Vitest and Bun (`bun:test`) test files or folders that you changed. Fix or review each finding as [references/test-purpose.md](references/test-purpose.md#forms-that-the-guard-refuses) says. For Jest and tests in other languages or of other test APIs, apply the test-purpose rule in review. In the guard, only explicit `@jest/globals` or `jest` imports and `fit`/`fdescribe`/`xit`/`xtest`/`xdescribe` globals (without a `bun:test` import) exit 2; a globals-only Jest file using `describe`, `it`, `test`, `expect`, or `jest.fn()` can exit 0 unchecked.
+Before you report tests as done, run `docks-kit tests guard` on the Vitest and Bun (`bun:test`) test files or folders that you changed. Fix or review each finding as [references/test-purpose.md](references/test-purpose.md#forms-that-the-guard-refuses) says. For Jest and tests in other languages or of other test APIs, apply the test-purpose rule in review. The guard exits 2 on unsupported test frameworks (such as `@jest/globals`, `jest`, `node:test`, `mocha`, `chai`, `ava`, `tap`, `uvu`, `@playwright/test`, or `jasmine`), unbound focused or skipped globals (`fit`, `fdescribe`, `xit`, `xtest`, `xdescribe` without a `bun:test` import), and unparsable files or refused inputs. Globals-only Jest files using `describe`, `it`, `test`, `expect`, or `jest.fn()` without Jest imports can exit 0 unchecked, so review them manually.
 
 ## Per-framework references
 

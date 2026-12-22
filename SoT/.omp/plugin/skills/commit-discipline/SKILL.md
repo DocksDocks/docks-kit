@@ -24,7 +24,7 @@ cannot be separate green commits, they are one commit.
 </constraint>
 
 <constraint>
-Never rewrite history that others can have built on. On an unpushed feature branch (commits never pushed to a remote), clean up commits locally with `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash <base>` or `git commit --amend` without a force-push. On an already-pushed branch, never rewrite history or run `git push --force-with-lease` without explicit user confirmation in the main session, and never in a subagent (name the command in your report instead). Never use bare `--force` or `-f`, and never force-push to `main` or `master`.
+Never rewrite history that others can have built on. On an unpushed feature branch (commits never pushed to a remote), clean up commits locally with `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash <base>` or `git commit --amend` without a force-push. On an already-pushed branch, never rewrite history or run `git push --force-with-lease <remote> <branch>` without explicit user confirmation in the main session for that exact remote and branch, and never in a subagent (name the command in your report instead). Never use bare `--force` or `-f`, and never force-push to `main` or `master`.
 </constraint>
 
 ## When to use / when NOT
@@ -145,12 +145,12 @@ the merge table):
 
 ```bash
 git commit --fixup=<sha>                                   # fix goes into <sha> on autosquash
-GIT_EDITOR='sh -c '\''h=$(head -n 1 "$1"); printf "%s\n\n%s\n" "$h" "<new subject>" > "$1"'\'' _' \
-  git commit --fixup=amend:<sha>                           # fix staged changes and replace <sha>'s message non-interactively
-GIT_EDITOR='sh -c '\''h=$(head -n 1 "$1"); printf "%s\n\n%s\n" "$h" "<new subject>" > "$1"'\'' _' \
-  git commit --fixup=reword:<sha>                          # reword <sha> only, no content change
+NEW_SUBJECT='<new subject>' GIT_EDITOR='sh -c '\''awk "NR==3 {\$0=ENVIRON[\"NEW_SUBJECT\"]} {print}" "$1" > "$1.tmp" && mv "$1.tmp" "$1"'\'' _' \
+  git commit --fixup=amend:<sha>                           # fix staged changes and replace <sha>'s subject while keeping body and Verified: trailer
+NEW_SUBJECT='<new subject>' GIT_EDITOR='sh -c '\''awk "NR==3 {\$0=ENVIRON[\"NEW_SUBJECT\"]} {print}" "$1" > "$1.tmp" && mv "$1.tmp" "$1"'\'' _' \
+  git commit --fixup=reword:<sha>                          # reword <sha>'s subject only, keeping original body and Verified: trailer
 GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash <base>    # non-interactive autosquash; works without a TTY
-git push --force-with-lease                                # already-pushed own PR branch only; explicit main-session confirmation required
+git push --force-with-lease <remote> <branch>              # single explicitly approved remote and branch only; main-session confirmation required
 ```
 
 - `--autosquash` matches on the `fixup!`/`squash!`/`amend!` subject prefix
@@ -164,12 +164,18 @@ git push --force-with-lease                                # already-pushed own 
   `GIT_SEQUENCE_EDITOR=:` hangs waiting for an editor in an agent shell.
 - Never pass `-m` or `-F` with `--fixup=amend:<sha>` or `--fixup=reword:<sha>`
   (Git rejects both), and do not use `GIT_EDITOR=:` when replacing the message
-  (it keeps the old message unchanged). Set `GIT_EDITOR` to a command that
-  preserves line 1 (`amend! <target subject>`) and writes the replacement
-  message after a blank line in `"$1"`, as shown above.
-- On an unpushed stack, or after explicit main-session confirmation on pushed
-  branches, `git rebase --update-refs` updates the other branches pointing at
-  rebased commits (checked-out worktrees excluded).
+  (it keeps the old message unchanged). Git pre-populates `"$1"` with
+  `amend! <target subject>` on line 1, a blank line on line 2, the existing
+  subject on line 3, and the original body plus trailers (including `Verified:`)
+  from line 4 onward. Replacing only line 3 preserves the body and `Verified:`
+  trailer. When staged changes also require a new body or updated `Verified:`
+  trailer, write the complete replacement message (subject, blank line, body,
+  and updated `Verified:` trailer) after line 1 and a blank line in `"$1"`.
+- On an unpushed stack, or only when every affected branch ref in the stack has
+  explicit main-session confirmation, `git rebase --update-refs` updates the
+  other local branch refs pointing at rebased commits (checked-out worktrees
+  excluded). Omit `--update-refs` if any stacked ref is unapproved, and push
+  only the explicitly approved `<remote> <branch>` refs.
 - During review, prefer pushing fixup commits over force-pushing rewrites:
   reviewers see what changed since their last pass, and rewriting mid-review
   destroys their per-commit anchor points. In a subagent, never force-push:
@@ -215,7 +221,7 @@ CI runs, but nobody is summoned.
 | Mechanical noise (rename, format, codegen) buries the behavioral diff | mechanical PR first — near-zero review cost — then the real change |
 | Two reviewers needed for two unrelated areas | one PR per area of ownership |
 | A risky core change + safe periphery | land periphery first; keep the risky diff small and alone |
-| Dependent changes stack up | stacked PRs, each targeting the previous branch; retarget as they merge (after explicit user confirmation, `--update-refs` keeps the stack rebased) |
+| Dependent changes stack up | stacked PRs, each targeting the previous branch; retarget as they merge (use `--update-refs` only when every affected local stack ref is unpushed or explicitly approved in the main session) |
 
 ## Squash vs merge vs rebase
 
@@ -239,7 +245,7 @@ craft into the PR title/description, which become the squashed message.
 | Gotcha | Consequence | Right move |
 |---|---|---|
 | `git commit -am` as reflex | stages everything tracked — unrelated edits ride along | `git add -p`, review `git diff --cached`, then commit |
-| Amending or rebasing after pushing to a shared branch | collaborators' pulls diverge; their work needs manual rescue | never rewrite shared history; on your own PR branch, rewrite only after explicit user confirmation and use `--force-with-lease` |
+| Amending or rebasing after pushing to a shared branch | collaborators' pulls diverge; their work needs manual rescue | never rewrite shared history; on your own PR branch, rewrite only after explicit main-session confirmation for that exact remote and branch, and use `git push --force-with-lease <remote> <branch>` |
 | Conventional-commit type chosen by vibe (`chore` for a bug fix) | release tooling mis-versions or drops the change from the changelog | `fix`/`feat` per actual effect; check what the repo's tooling parses |
 | PR description = pasted commit list | reviewer gets no narrative, reads the diff cold | write the briefing (what/why, review order, verification) |
 | Force-pushing a rewrite mid-review | reviewer's inline comments detach; they re-review from scratch | push fixup commits during review; after explicit confirmation, fold them at merge time |
@@ -253,7 +259,7 @@ required (use the project's CI/validators too, if present):
 
 ```bash
 git log --oneline <base>..                                    # each subject: imperative, one idea, no "and"
-git rebase --exec '<project build+test+lint>' <base>          # unpushed branch, or after confirmation; green at every commit
+git rebase --exec '<project build+test+lint>' <base>          # unpushed branch, or after explicit confirmation for this exact branch; green at every commit
 git diff <base>.. --stat                                      # size sanity: is this one reviewable unit?
 ```
 

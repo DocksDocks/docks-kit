@@ -194,15 +194,19 @@ const reduced = useReducedMotion();
     transition: none;
   }
 }
+```
 
-/* Bad — dramatic exit that steals focus */
+```css
+/* Bad: dramatic exit that steals focus */
 .item-exit {
   opacity: 0;
   transform: translateY(-100%) scale(0.5);
   transition: all 400ms ease-out;
 }
+```
 
-/* Sometimes correct — remove immediately when motion adds no context */
+```css
+/* Sometimes correct: remove immediately when motion adds no context */
 .item-exit {
   display: none;
 }

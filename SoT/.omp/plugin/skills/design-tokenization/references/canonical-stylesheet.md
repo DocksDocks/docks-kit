@@ -13,7 +13,7 @@ Reference example of the single canonical stylesheet the design-tokenization ski
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  /* Semantic: intent, not appearance. Direct CSS color values for Tailwind v4 (@theme inline), all >= 4.5:1 WCAG AA normal-text contrast. */
+  /* Semantic: intent, not appearance. Direct CSS color values for Tailwind v4 (@theme inline); every foreground/background text pair meets >= 4.5:1 WCAG AA contrast (tint borders are decorative non-text edges). */
   --background: hsl(0 0% 100%);
   --on-background: hsl(222 47% 11%);
   --primary: hsl(222 80% 50%);
@@ -22,7 +22,7 @@ Reference example of the single canonical stylesheet the design-tokenization ski
   --on-destructive: hsl(0 0% 100%);
   --destructive-tint: hsl(0 84% 95%);
   --on-destructive-tint: hsl(0 84% 30%);
-  --destructive-tint-border: hsl(0 84% 85%);
+  --destructive-tint-border: hsl(0 84% 85%); /* decorative low-contrast tint border, not a text pair */
   --success: hsl(142 76% 28%);
   --on-success: hsl(0 0% 100%);
   /* Brand: vendor-fixed hex directly in the canonical stylesheet, never used for app surfaces */
@@ -33,7 +33,7 @@ Reference example of the single canonical stylesheet the design-tokenization ski
 }
 
 .dark {
-  /* Every :root token has a .dark counterpart: parity is the contract, all >= 4.5:1 WCAG AA normal-text contrast */
+  /* Every :root token has a .dark counterpart: parity is the contract; every foreground/background text pair meets >= 4.5:1 WCAG AA contrast (tint borders are decorative non-text edges). */
   --background: hsl(222 47% 11%);
   --on-background: hsl(0 0% 96%);
   --primary: hsl(222 70% 60%);
@@ -42,7 +42,7 @@ Reference example of the single canonical stylesheet the design-tokenization ski
   --on-destructive: hsl(0 65% 10%);
   --destructive-tint: hsl(0 70% 18%);
   --on-destructive-tint: hsl(0 70% 80%);
-  --destructive-tint-border: hsl(0 70% 30%);
+  --destructive-tint-border: hsl(0 70% 30%); /* decorative low-contrast tint border, not a text pair */
   --success: hsl(142 60% 50%);
   --on-success: hsl(142 70% 10%);
   --whatsapp: #25D366;           /* same: vendor-fixed */

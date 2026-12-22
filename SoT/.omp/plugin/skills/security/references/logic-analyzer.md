@@ -21,9 +21,9 @@ Every finding needs `file:line` and concrete code-level trigger preconditions ve
 
 Trace user input from the Phase 1 entry points through handlers to sinks. For each suspicious path, trace the static data flow and concrete trigger preconditions before writing it up.
 
-## Output (write under `## Research` → `### Phase 2b: Logic Findings`)
+## Output (in-context findings; tracker anchor `## Research` -> `### Phase 2b: Logic Findings`)
 
-Group by category. Per finding: `file:line` · Category · Severity (Critical/High/Medium/Low) · Evidence (quote if short) · Trigger preconditions · Static execution trace (numbered) · Impact · Suggested fix/pattern. Document a full static execution trace for every Critical or High finding. Keep sensitive details in authorized private reporting and post only sanitized progress to shared trackers.
+Group by category. Per finding: `file:line` · Category · Severity (Critical/High/Medium/Low) · Evidence (quote if short) · Trigger preconditions · Static execution trace (numbered) · Impact · Suggested fix/pattern. Document a full static execution trace for every Critical or High finding. Redact raw secret values (tokens, keys, passwords, credentials) even in private reports: cite the `file:line` location and a sanitized identifier only. Post only approved sanitized progress summaries under the tracker anchor.
 
 ## Gotchas
 

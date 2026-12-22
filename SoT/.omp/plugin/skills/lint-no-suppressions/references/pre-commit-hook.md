@@ -15,7 +15,7 @@ Reusable pre-commit hook that scans the **staged diff** (not the whole file) for
 
 Drop the script below at `.githooks/pre-commit`, then wire it once per clone:
 
-Check `git config --get core.hooksPath` before setting it so you do not overwrite an existing hook manager (Husky, Lefthook, pre-commit). If the repo already configures `core.hooksPath`, wire this script into that existing pre-commit hook instead. Never change `core.hooksPath` from an agent session (see `rule://git-safety`); provide the install command for the maintainer to run.
+Check `git config --get core.hooksPath` before setting it so you do not overwrite an existing hook manager (Husky, Lefthook, pre-commit). If the repo already configures `core.hooksPath`, call this check script from that existing pre-commit hook before `exit 0` (for example `.githooks/pre-commit-suppressions || exit $?`, never `exec`, which skips later checks). Never change `core.hooksPath` from an agent session (see `rule://git-safety`); provide the install command for the maintainer to run.
 
 ```bash
 git config core.hooksPath .githooks && chmod +x .githooks/pre-commit
@@ -45,15 +45,19 @@ SUPPRESSION_PATTERNS=(
   '@SuppressWarnings'
 )
 
+staged_list="$(mktemp)"
+trap 'rm -f "$staged_list"' EXIT
+git diff --cached --name-only -z --diff-filter=ACMR > "$staged_list"
+
 SCAN=()
 while IFS= read -r -d '' f; do
   # Exclude hook tooling itself: it legitimately names the patterns it blocks
   case "$f" in .githooks/*|scripts/install-hooks.sh) continue ;; esac
   case "$f" in
     *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.py|*.java|*.kt|*.sh|*.sql|*.go|*.rs)
-      [ -f "$f" ] && SCAN+=("$f") ;;
+      SCAN+=("$f") ;;
   esac
-done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+done < "$staged_list"
 
 if [ "${#SCAN[@]}" -gt 0 ]; then
   diff_output="$(git diff --cached --unified=0 -- "${SCAN[@]}")"
@@ -67,7 +71,7 @@ if [ "${#SCAN[@]}" -gt 0 ]; then
       set -e
       if [ "$status" -eq 0 ]; then
         echo "✗ new suppression: /$pattern/" >&2
-        echo "$hits" | sed 's/^/    /' >&2
+        printf '%s\n' "$hits" | sed 's/^/    /' >&2
         violations=$((violations + 1))
       elif [ "$status" -gt 1 ]; then
         echo "✗ suppression scanner failed (exit $status) for /$pattern/" >&2
@@ -126,7 +130,7 @@ GitLab CI / Circle CI / Bitbucket equivalents follow the same shape: fetch the b
 - The diff-based scanner only flags NEW suppressions. Pre-existing suppressions in legacy code remain untouched (by design — you don't want CI to fail on unchanged code).
 - It can't detect project-level rule-disabling in config files (`eslint.config.js` — or legacy `.eslintrc.*` — `tsconfig.json`, `pyproject.toml`, `Cargo.toml [lints]`). For those, add a separate config-file audit step (manual review on `eslint.config.js`/`.eslintrc.*` and `tsconfig.json` diffs in PR review).
 - `--no-verify` bypasses client-side hooks. The CI mirror exists for this reason.
-- The hook reads NUL-delimited paths (`git diff --cached --name-only -z`) into a bash array (`SCAN+=("$f")`) so spaces and non-ASCII filenames never split or break quoting.
+- The hook writes NUL-delimited staged paths (`git diff --cached --name-only -z`) to a temporary file before reading them into `SCAN+=("$f")`, so `git diff --cached` errors (for example a corrupt index) propagate instead of being masked by process substitution. It never tests `[ -f "$f" ]` on the working tree: `git diff --cached --unified=0` scans the staged index diff directly, catching staged suppressions even if the working-tree file was edited or deleted unstaged. If your repository forbids all suppressions across whole staged files rather than added lines only, pipe `git show ":$f"` into the scanner and propagate both `git show` and scanner (`exit >= 2`) errors.
 
 ## See also
 

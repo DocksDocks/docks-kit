@@ -11,58 +11,83 @@
 
 ## Manual focus trap (when `<dialog>` is not an option)
 
-Native `<dialog>.showModal()` traps by making the rest of the document `inert`. A
-hand-rolled overlay can reuse exactly that mechanism — it is simpler and sturdier than
-intercepting Tab:
+Prefer native `<dialog>` with `showModal()` first: the browser natively handles top-layer stacking (including nested dialogs), multi-overlay inertness, Escape dismissal, and focus containment (still capture the invoker element and restore focus explicitly on close). When native `<dialog>` is not an option, use a supported focus-management utility or headless dialog primitive (Radix Dialog, React Aria `FocusScope` / `useDialog`, or Floating UI `FloatingFocusManager`).
+
+Only hand-roll an `inert` trap when neither native `<dialog>` nor a focus-management utility is available. Mount every overlay as a direct child of `document.body` (portal), track an explicit overlay stack so opening a pre-mounted overlay clears its `inert` state and closing restores background siblings only when the stack empties, prioritize `[autofocus]` before general tabbables, verify that focus actually landed inside the overlay (skipping `display: none` or unfocusable candidates and falling back to `tabindex="-1"` on the overlay itself), and restore focus on close:
 
 ```js
-// GOOD: reference-counted inert trap per overlay (mount overlay as a direct child of document.body)
-const inertCounts = new WeakMap(); // Element -> count of overlays that inerted it
-const overlayInerts = new WeakMap(); // HTMLElement -> Set<Element> incremented by this overlay
+// Manual fallback: stack-managed inert trap (mount each overlay as a direct child of document.body)
+const overlayStack = []; // Array<{ overlay: HTMLElement, invoker: HTMLElement | null }>
+const baseInert = new Map(); // Element -> original inert state before the first overlay opened
 
-function openOverlay(overlay) {
-  if (overlayInerts.has(overlay)) return;
-  const tracked = new Set();
-  for (const sibling of document.body.children) {
-    if (sibling.contains(overlay)) continue;
-    const count = inertCounts.get(sibling) ?? 0;
-    // Skip elements that were already inert before any overlay opened.
-    if (count === 0 && sibling.inert) continue;
-    sibling.inert = true;
-    inertCounts.set(sibling, count + 1);
-    tracked.add(sibling);
+function syncInert() {
+  if (overlayStack.length === 0) {
+    for (const [el, wasInert] of baseInert) {
+      if (el.isConnected) el.inert = wasInert;
+    }
+    baseInert.clear();
+    return;
   }
-  overlayInerts.set(overlay, tracked);
-
-  const initial = overlay.querySelector(
-    '[autofocus], button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-  );
-  if (initial instanceof HTMLElement && !initial.closest("[inert]")) {
-    initial.focus();
-  } else {
-    // Explicit internal fallback target when no child is tabbable.
-    if (!overlay.hasAttribute("tabindex")) overlay.tabIndex = -1;
-    overlay.focus();
+  const top = overlayStack[overlayStack.length - 1].overlay;
+  for (const child of document.body.children) {
+    if (!baseInert.has(child)) baseInert.set(child, Boolean(child.inert));
+    child.inert = !(child === top || child.contains(top));
   }
 }
 
+function focusInitial(overlay) {
+  const general =
+    'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  const candidates = [
+    ...overlay.querySelectorAll("[autofocus]"),
+    ...overlay.querySelectorAll(general),
+  ];
+  for (const el of candidates) {
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.hasAttribute("hidden") || el.closest("[hidden], [inert]")) continue;
+    el.focus();
+    // Skip display:none, visibility:hidden, or otherwise unfocusable candidates.
+    if (document.activeElement === el && overlay.contains(document.activeElement)) return;
+  }
+  // Explicit internal fallback target when no child can receive focus.
+  if (!overlay.hasAttribute("tabindex")) overlay.tabIndex = -1;
+  overlay.focus();
+}
+
+function openOverlay(overlay) {
+  if (overlayStack.some((entry) => entry.overlay === overlay)) return;
+  const invoker = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  overlayStack.push({ overlay, invoker });
+  syncInert();
+  focusInitial(overlay);
+}
+
 function closeOverlay(overlay) {
-  const tracked = overlayInerts.get(overlay);
-  if (!tracked) return;
-  overlayInerts.delete(overlay);
-  for (const sibling of tracked) {
-    const next = (inertCounts.get(sibling) ?? 1) - 1;
-    if (next <= 0) {
-      inertCounts.delete(sibling);
-      sibling.inert = false;
-    } else {
-      inertCounts.set(sibling, next);
+  const index = overlayStack.findIndex((entry) => entry.overlay === overlay);
+  if (index === -1) return;
+  const wasTop = index === overlayStack.length - 1;
+  const [{ invoker }] = overlayStack.splice(index, 1);
+  syncInert();
+  if (!wasTop) {
+    if (overlayStack[index]?.invoker && overlay.contains(overlayStack[index].invoker)) {
+      overlayStack[index].invoker = invoker;
     }
+    return;
+  }
+  if (invoker instanceof HTMLElement && invoker.isConnected && !invoker.closest("[inert]")) {
+    invoker.focus();
+    if (document.activeElement === invoker) return;
+  }
+  const nextTop = overlayStack[overlayStack.length - 1]?.overlay;
+  if (nextTop) {
+    focusInitial(nextTop);
+  } else {
+    document.querySelector('main[tabindex="-1"]')?.focus();
   }
 }
 ```
 
-Reference counting ensures that opening overlay A, opening nested overlay B, and closing B keeps background siblings inert until A closes too.
+Wire an `Escape` keydown listener on the topmost overlay to call `closeOverlay(overlay)`. Because `syncInert()` derives inertness from the topmost stack entry, a pre-mounted sibling overlay B that was inert while overlay A was open becomes interactive when B opens on top, closing B re-enables A and restores focus into A, and closing A restores the page (leaving elements that were already `inert` untouched).
 
 Only fall back to a keydown Tab-wrap when you cannot mark siblings inert:
 
