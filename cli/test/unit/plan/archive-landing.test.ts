@@ -2,8 +2,8 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { ISSUE_SUMMARY_FIELDS, issueConnectionSelection } from "../../../src/plan/github";
 import { MERGED_EVENT_QUERY } from "../../../src/plan/landing";
+import type { StubChange } from "../../fixtures/gh-stub/state";
 import {
   PLAN_CLI_HOST_SUPPORTED,
   type LandedPlan,
@@ -484,95 +484,51 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "archive revalidates governing facts when pre-write labels paginate past page 1",
-    () => {
-      const context = planCliContext();
-      const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
-      const storedIssue = context.issue(plan.number);
-      const preWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} ${issueConnectionSelection("subIssues", ISSUE_SUMMARY_FIELDS)}}}}`;
-      const labelsPageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String!){repository(owner:$owner,name:$name){issue(number:$number){${issueConnectionSelection("labels", "name", "", true)}}}}`;
-      context.schedule(plan.number, { afterReads: 34, assignees: [] });
-      context.updateState((state) => {
-        state.recorded = [
-          {
-            args: [
-              "api",
-              "graphql",
-              "-f",
-              `query=${preWriteQuery}`,
-              "-f",
-              "owner=DocksDocks",
-              "-f",
-              "name=fixture",
-              "-F",
-              `number=${plan.number}`,
-            ],
-            stdout: `${JSON.stringify({
-              data: {
-                viewer: { login: "plan-agent" },
-                repository: {
-                  issue: {
-                    id: `I_${plan.number}`,
-                    body: storedIssue.body,
-                    state: "OPEN",
-                    stateReason: null,
-                    labels: {
-                      nodes: [{ name: "plan" }, { name: "plan:ongoing" }],
-                      pageInfo: { hasNextPage: true, endCursor: "lbl-p1" },
-                    },
-                    assignedActors: {
-                      nodes: [{ id: "U_plan-agent", login: "plan-agent" }],
-                      pageInfo: { hasNextPage: false, endCursor: null },
-                    },
-                    subIssues: {
-                      nodes: [],
-                      pageInfo: { hasNextPage: false, endCursor: null },
-                    },
-                  },
-                },
-              },
-            })}\n`,
-          },
-          {
-            args: [
-              "api",
-              "graphql",
-              "-f",
-              `query=${labelsPageQuery}`,
-              "-f",
-              "owner=DocksDocks",
-              "-f",
-              "name=fixture",
-              "-F",
-              `number=${plan.number}`,
-              "-f",
-              "after=lbl-p1",
-            ],
-            stdout: `${JSON.stringify({
-              data: {
-                repository: {
-                  issue: {
-                    labels: {
-                      nodes: [{ name: "extra" }],
-                      pageInfo: { hasNextPage: false, endCursor: null },
-                    },
-                  },
-                },
-              },
-            })}\n`,
-          },
-        ];
-      });
-      refuse(archive(context, plan), "plan issue changed remotely; re-read and retry");
-      expect(context.issue(plan.number).state).toBe("OPEN");
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "archive refuses when a body edit lands right before the final pre-close read of 101 finished children",
-    () => {
+  const extraLabels = Array.from({ length: 99 }, (_, index) => `topic:${index}`);
+  const extraBots = Array.from({ length: 100 }, (_, index) => `bot-${index}`);
+  it.each([
+    [
+      "body edit",
+      (body: string) => ({ body: `${body}\nMaintainer edit.\n` }),
+      () => "plan issue changed remotely; re-read and retry",
+      71,
+    ],
+    [
+      "phase-label change",
+      () => ({ labels: ["plan", "plan:blocked"] }),
+      () => "plan issue changed remotely; re-read and retry",
+      71,
+    ],
+    [
+      "user-owner change",
+      () => ({ assignees: ["other-agent"] }),
+      (number: number) => `plan #${number} is owned by other-agent`,
+      71,
+    ],
+    [
+      "foreign bot-owner addition",
+      () => ({ botAssignees: ["review-bot"] }),
+      (number: number) => `plan #${number} is owned by review-bot`,
+      71,
+    ],
+    [
+      "labels growing past 100 with phase label #101 changing to plan:blocked",
+      () => ({ labels: ["plan", ...extraLabels, "plan:blocked"] }),
+      () => "plan issue changed remotely; re-read and retry",
+      75,
+    ],
+    [
+      "assignedActors growing past 100 on final parent read",
+      () => ({ botAssignees: extraBots }),
+      (number: number) =>
+        `plan #${number} has more than 100 assignees and cannot be verified atomically before write; reduce them to 100 or fewer and retry`,
+      71,
+    ],
+  ] as const satisfies ReadonlyArray<
+    readonly [string, (body: string) => StubChange, (number: number) => string, number]
+  >)(
+    "archive catches %s before closing 101 finished children",
+    (label, makeChange, expectedMessage, expectedReads) => {
       const context = planCliContext();
       const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
       const childNumbers: Array<number> = [];
@@ -601,37 +557,110 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
         }
       });
       const baseReads = context.issue(plan.number).graphqlReads ?? 0;
-      const editedBody = `${context.issue(plan.number).body}\nMaintainer edit.\n`;
-      context.schedule(plan.number, { afterReads: baseReads + 70, body: editedBody });
-      refuse(archive(context, plan), "plan issue changed remotely; re-read and retry");
-      expect(context.issue(plan.number).state).toBe("OPEN");
-      expect(context.writes()).toStrictEqual([]);
-      expect(context.issue(plan.number).graphqlReads).toBe(baseReads + 71);
+      context.schedule(plan.number, {
+        afterReads: baseReads + 70,
+        ...makeChange(context.issue(plan.number).body),
+      });
+      refuse(archive(context, plan), expectedMessage(plan.number));
+      expect(context.issue(plan.number).state, label).toBe("OPEN");
+      expect(context.writes(), label).toStrictEqual([]);
+      expect(context.issue(plan.number).graphqlReads, label).toBe(baseReads + expectedReads);
+      expect(
+        context
+          .loadState()
+          .calls.some((call) => call[0] === "issue" && (call[1] === "view" || call[1] === "close")),
+        label,
+      ).toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    [
+      "label #101 changing to plan:blocked before the last read",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      72,
+      { labels: ["plan", ...extraLabels, "plan:blocked"] },
+      () => "plan issue changed remotely; re-read and retry",
+      73,
+    ],
+    [
+      "label #101 changing to plan:blocked before the second-to-last read",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      71,
+      { labels: ["plan", ...extraLabels, "plan:blocked"] },
+      () => "plan issue changed remotely; re-read and retry",
+      73,
+    ],
+    [
+      "foreign bot addition before pass 1 of 101-label pagination",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      69,
+      { botAssignees: ["review-bot"] },
+      (number: number) => `plan #${number} is owned by review-bot`,
+      73,
+    ],
+    [
+      "foreign bot addition before the last read of 101-label pagination",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      72,
+      { botAssignees: ["review-bot"] },
+      () => "plan issue changed remotely; re-read and retry",
+      73,
+    ],
+    [
+      "more than 100 assignedActors",
+      ["plan", "plan:ongoing"],
+      34,
+      { botAssignees: extraBots },
+      (number: number) =>
+        `plan #${number} has more than 100 assignees and cannot be verified atomically before write; reduce them to 100 or fewer and retry`,
+      35,
+    ],
+  ] as const satisfies ReadonlyArray<
+    readonly [string, ReadonlyArray<string>, number, StubChange, (number: number) => string, number]
+  >)(
+    "archive refuses before closing on %s",
+    (label, initialLabels, afterOffset, change, expectedMessage, expectedReads) => {
+      const context = planCliContext();
+      const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
+      context.updateIssue(plan.number, (entry) => {
+        entry.labels = [...initialLabels];
+        entry.assignees = ["plan-agent"];
+      });
+      const baseReads = context.issue(plan.number).graphqlReads ?? 0;
+      context.schedule(plan.number, { afterReads: baseReads + afterOffset, ...change });
+      refuse(archive(context, plan), expectedMessage(plan.number));
+      expect(context.issue(plan.number).state, label).toBe("OPEN");
+      expect(context.writes(), label).toStrictEqual([]);
+      expect(context.issue(plan.number).pendingChanges ?? [], label).toStrictEqual([]);
+      expect(context.issue(plan.number).graphqlReads, label).toBe(baseReads + expectedReads);
+      expect(
+        context
+          .loadState()
+          .calls.some((call) => call[0] === "issue" && (call[1] === "view" || call[1] === "close")),
+        label,
+      ).toBe(false);
     },
     SPAWN_TIMEOUT_MS,
   );
 
   it(
-    "archive refuses before closing when ownership changes to another agent during 101-label pagination",
+    "archive succeeds cleanly on an unchanged 101-label plan without gh issue view",
     () => {
       const context = planCliContext();
       const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
-      const extraLabels = Array.from({ length: 99 }, (_, index) => `topic:${index}`);
       context.updateIssue(plan.number, (entry) => {
         entry.labels = ["plan", ...extraLabels, "plan:ongoing"];
         entry.assignees = ["plan-agent"];
       });
-      const baseReads = context.issue(plan.number).graphqlReads ?? 0;
-      context.schedule(plan.number, { afterReads: baseReads + 70, assignees: ["other-agent"] });
-      refuse(archive(context, plan), `plan #${plan.number} is owned by other-agent`);
-      expect(context.issue(plan.number).state).toBe("OPEN");
-      expect(context.writes()).toStrictEqual([]);
-      expect(context.issue(plan.number).graphqlReads).toBe(baseReads + 70);
+      const result = archive(context, plan);
+      expectSuccess(result, "archive unchanged 101-label plan");
+      expect(result.stdout).toBe(`plan #${plan.number} finished (closed by ${plan.closer.url})\n`);
+      expect(context.issue(plan.number).state).toBe("CLOSED");
+      expect(context.issue(plan.number).labels).toStrictEqual(["plan", ...extraLabels]);
       expect(
         context.loadState().calls.some((call) => call[0] === "issue" && call[1] === "view"),
-      ).toBe(true);
-      expect(
-        context.loadState().calls.some((call) => call[0] === "issue" && call[1] === "close"),
       ).toBe(false);
     },
     SPAWN_TIMEOUT_MS,

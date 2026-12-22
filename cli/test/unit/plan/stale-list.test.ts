@@ -562,15 +562,21 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan list and status keep their bytes
             stdout: `${JSON.stringify({
               data: {
                 repository: {
-                  [`i${a1}`]: { ...builtA[0]?.node, labeledEvents: null },
+                  [`i${a1}`]: {
+                    ...builtA[0]?.node,
+                    labeledEvents: {
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                      nodes: [null],
+                    },
+                  },
                   [`i${a2}`]: builtA[1]?.node,
                   [`i${a3}`]: builtA[2]?.node,
                 },
               },
               errors: [
                 {
-                  path: ["repository", `i${a1}`, "labeledEvents"],
-                  message: "Could not read labeledEvents",
+                  path: ["repository", `i${a1}`, "labeledEvents", "nodes", 0, "label"],
+                  message: "Could not resolve label",
                 },
               ],
             })}\n`,

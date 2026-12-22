@@ -1116,150 +1116,113 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "reopen revalidates governing facts when pre-write labels paginate past page 1",
-    () => {
-      const closedEventFields =
-        "... on ClosedEvent{createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid associatedPullRequests(first:100){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}";
-      const preWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
-      const labelsPageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String!){repository(owner:$owner,name:$name){issue(number:$number){${issueConnectionSelection("labels", "name", "", true)}}}}`;
-
-      for (const [label, change, expected] of [
-        [
-          "closer changed during pagination",
-          () => closedBy(null),
-          (number: number) => settleRefusal(number),
-        ],
-        [
-          "foreign owner added during pagination",
-          () => ({ assignees: ["other-agent"] }),
-          (number: number) => `plan #${number} is owned by other-agent`,
-        ],
-      ] as const) {
-        const context = planCliContext();
-        const plan = context.partialMerge(`reopen pagination race: ${label}`, {
-          assignees: ["plan-agent"],
-        });
-        const storedIssue = context.issue(plan.number);
-        context.schedule(
-          plan.number,
-          { afterReads: 0, ...closedBy(plan.closer) },
-          { afterReads: 3, ...change() },
-        );
-        context.updateState((state) => {
-          state.recorded = [
-            {
-              args: [
-                "api",
-                "graphql",
-                "-f",
-                `query=${preWriteQuery}`,
-                "-f",
-                "owner=DocksDocks",
-                "-f",
-                "name=fixture",
-                "-F",
-                `number=${plan.number}`,
-              ],
-              stdout: `${JSON.stringify({
-                data: {
-                  viewer: { login: "plan-agent" },
-                  repository: {
-                    issue: {
-                      id: `I_${plan.number}`,
-                      body: storedIssue.body,
-                      state: "CLOSED",
-                      stateReason: "COMPLETED",
-                      labels: {
-                        nodes: [{ name: "plan" }, { name: "plan:ongoing" }],
-                        pageInfo: { hasNextPage: true, endCursor: "lbl-p1" },
-                      },
-                      assignedActors: {
-                        nodes: [{ id: "U_plan-agent", login: "plan-agent" }],
-                        pageInfo: { hasNextPage: false, endCursor: null },
-                      },
-                      latestClosure: {
-                        nodes: [
-                          {
-                            createdAt: "2026-08-21T00:00:05Z",
-                            closer: {
-                              __typename: "PullRequest",
-                              number: plan.pr,
-                              url: `https://github.com/DocksDocks/fixture/pull/${plan.pr}`,
-                              state: "MERGED",
-                              mergedAt: "2026-08-21T00:00:00Z",
-                              baseRefName: "main",
-                              repository: { nameWithOwner: "DocksDocks/fixture" },
-                            },
-                          },
-                        ],
-                      },
-                    },
-                  },
-                },
-              })}\n`,
-            },
-            {
-              args: [
-                "api",
-                "graphql",
-                "-f",
-                `query=${labelsPageQuery}`,
-                "-f",
-                "owner=DocksDocks",
-                "-f",
-                "name=fixture",
-                "-F",
-                `number=${plan.number}`,
-                "-f",
-                "after=lbl-p1",
-              ],
-              stdout: `${JSON.stringify({
-                data: {
-                  repository: {
-                    issue: {
-                      labels: {
-                        nodes: [{ name: "extra" }],
-                        pageInfo: { hasNextPage: false, endCursor: null },
-                      },
-                    },
-                  },
-                },
-              })}\n`,
-            },
-          ];
-        });
-        refuse(reopen(context, plan), expected(plan.number));
-        expect(context.issue(plan.number).state, label).toBe("CLOSED");
-        expect(context.writes(), label).toStrictEqual([]);
-      }
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "reopen refuses before mutating when ownership changes to another agent during 101-label pagination",
-    () => {
+  const extraLabels = Array.from({ length: 99 }, (_, index) => `topic:${index}`);
+  const extraBots = Array.from({ length: 100 }, (_, index) => `bot-${index}`);
+  it.each([
+    [
+      "label #101 changing to plan:blocked before the last read",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      9,
+      { labels: ["plan", ...extraLabels, "plan:blocked"] },
+      () => "plan issue changed remotely; re-read and retry",
+      10,
+    ],
+    [
+      "label #101 changing to plan:blocked before the second-to-last read",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      8,
+      { labels: ["plan", ...extraLabels, "plan:blocked"] },
+      () => "plan issue changed remotely; re-read and retry",
+      10,
+    ],
+    [
+      "foreign bot addition before pass 1 of 101-label pagination",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      6,
+      { botAssignees: ["review-bot"] },
+      (number: number) => `plan #${number} is owned by review-bot`,
+      10,
+    ],
+    [
+      "foreign bot addition before the last read of 101-label pagination",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      9,
+      { botAssignees: ["review-bot"] },
+      () => "plan issue changed remotely; re-read and retry",
+      10,
+    ],
+    [
+      "user owner change immediately before the last read of 101-label pagination",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      9,
+      { assignees: ["other-agent"] },
+      () => "plan issue changed remotely; re-read and retry",
+      10,
+    ],
+    [
+      "more than 100 assignedActors",
+      ["plan", "plan:ongoing"],
+      3,
+      { botAssignees: extraBots },
+      (number: number) =>
+        `plan #${number} has more than 100 assignees and cannot be verified atomically before write; reduce them to 100 or fewer and retry`,
+      4,
+    ],
+  ] as const satisfies ReadonlyArray<
+    readonly [string, ReadonlyArray<string>, number, StubChange, (number: number) => string, number]
+  >)(
+    "reopen refuses before mutating on %s",
+    (label, initialLabels, afterOffset, change, expectedMessage, expectedReads) => {
       const context = planCliContext();
-      const plan = context.partialMerge("reopen 101-label ownership race", {
+      const plan = context.partialMerge(`reopen pagination guard: ${label}`, {
         assignees: ["plan-agent"],
       });
-      const extraLabels = Array.from({ length: 99 }, (_, index) => `topic:${index}`);
       context.updateIssue(plan.number, (entry) => {
-        entry.labels = ["plan", ...extraLabels, "plan:ongoing"];
+        entry.labels = [...initialLabels];
       });
       const baseReads = context.issue(plan.number).graphqlReads ?? 0;
       context.schedule(
         plan.number,
         { afterReads: baseReads, ...closedBy(plan.closer) },
-        { afterReads: baseReads + 7, assignees: ["other-agent"] },
+        { afterReads: baseReads + afterOffset, ...change },
       );
-      refuse(reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
-      expect(context.issue(plan.number).state).toBe("CLOSED");
-      expect(context.writes()).toStrictEqual([]);
+      refuse(reopen(context, plan), expectedMessage(plan.number));
+      expect(context.issue(plan.number).state, label).toBe("CLOSED");
+      expect(context.writes(), label).toStrictEqual([]);
+      expect(context.issue(plan.number).pendingChanges ?? [], label).toStrictEqual([]);
+      expect(context.issue(plan.number).graphqlReads, label).toBe(baseReads + expectedReads);
       expect(
         context.loadState().calls.some((call) => call[0] === "issue" && call[1] === "view"),
-      ).toBe(true);
+        label,
+      ).toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reopen succeeds cleanly on an unchanged 101-label plan without gh issue view",
+    () => {
+      const context = planCliContext();
+      const plan = context.partialMerge("unchanged 101-label reopen", {
+        assignees: ["plan-agent"],
+      });
+      context.updateIssue(plan.number, (entry) => {
+        entry.labels = ["plan", ...extraLabels, "plan:ongoing"];
+      });
+      context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
+      const result = reopen(context, plan);
+      expectSuccess(result, "reopen unchanged 101-label plan");
+      expect(result.stdout).toBe(`plan #${plan.number} reopened: ongoing\n`);
+      expect(stored(context, plan.number)).toStrictEqual({
+        state: "OPEN",
+        stateReason: "REOPENED",
+        labels: ["plan", ...extraLabels, "plan:ongoing"],
+        assignees: ["plan-agent"],
+        comments: [{ author: "plan-agent", body: reopenComment(plan.pr) }],
+      });
+      expect(
+        context.loadState().calls.some((call) => call[0] === "issue" && call[1] === "view"),
+      ).toBe(false);
     },
     SPAWN_TIMEOUT_MS,
   );
