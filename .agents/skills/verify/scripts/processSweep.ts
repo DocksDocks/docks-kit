@@ -726,14 +726,16 @@ export async function scanRun(
     stop: "leader",
     platform,
   });
+  const concreteFailure: { value?: { readonly failure: string } } = {};
   const timer = Promise.withResolvers<"cutoff">();
   const timeout = setTimeout(() => timer.resolve("cutoff"), Math.max(0, cutoff - Date.now()));
   const result = await Promise.race([
-    scanWork(listed, match, cutoff, linux, readFile),
+    scanWork(listed, match, cutoff, linux, readFile, concreteFailure),
     timer.promise,
   ]);
   clearTimeout(timeout);
   if (result === "cutoff") {
+    if (concreteFailure.value !== undefined) return concreteFailure.value;
     // The runner ends a late `ps` list within its stop reserve; its result is part of the failure.
     const ps = await listed;
     return { failure: ps.ok ? LATE_SCAN : `${LATE_SCAN}; ps ${ps.failure}` };
@@ -749,6 +751,53 @@ function readProcFile(path: string): Promise<Buffer> {
   return readFileAsync(path);
 }
 
+const PROC_SCAN_CONCURRENCY = 32;
+
+type PidScanOutcome = "skip" | "confirmed" | "possible" | { readonly failure: string };
+
+async function inspectLinuxPid(
+  pid: number,
+  match: RunMatch,
+  ownStart: bigint,
+  users: ReadonlyArray<number | undefined>,
+  readFile: ProcReader,
+): Promise<PidScanOutcome> {
+  // A readable environment decides alone. The user ids of `status`, and then `stat` and `cmdline`, count only when
+  // that environment cannot be read.
+  let environ: string;
+  try {
+    environ = (await readFile(`/proc/${String(pid)}/environ`)).toString();
+  } catch (error) {
+    const code = errorCode(error);
+    if (code === "ENOENT" || code === "ESRCH") return "skip";
+    if (code !== "EACCES" && code !== "EPERM")
+      return { failure: `/proc/${String(pid)}/environ cannot be read (${code})` };
+    let ids: number[] | undefined;
+    try {
+      ids = await procUsers(pid, readFile);
+    } catch (statusError) {
+      const statusCode = errorCode(statusError);
+      if (statusCode === "ENOENT" || statusCode === "ESRCH") return "skip";
+      return { failure: `/proc/${String(pid)}/status cannot be read (${statusCode})` };
+    }
+    if (ids?.some((id) => users.includes(id)) !== true) return "skip";
+    const identity = await procIdentity(pid, readFile);
+    if ("failure" in identity) {
+      return identity.code !== "ENOENT" && identity.code !== "ESRCH" ? "possible" : "skip";
+    }
+    // A process that ends while the scan runs has released its memory (`vsize` 0) or is a zombie; its environment
+    // can no longer be read, and it runs no code.
+    if (identity.state === "Z" || identity.state === "X" || identity.vsize === "0") return "skip";
+    if (
+      BigInt(identity.start) >= ownStart &&
+      (await tracedToRun(pid, identity.parent, match, readFile))
+    )
+      return "possible";
+    return "skip";
+  }
+  return environ.split("\0").some((entry) => memberEntry(entry, match)) ? "confirmed" : "skip";
+}
+
 /** The work of `scanRun`: the `ps` list `listing` and the reads of each process, which stop at `cutoff`. */
 async function scanWork(
   listing: Promise<BoundedResult>,
@@ -756,6 +805,7 @@ async function scanWork(
   cutoff: number,
   linux: boolean,
   readFile: ProcReader,
+  concreteFailure: { value?: { readonly failure: string } },
 ): Promise<ScanResult> {
   const late: ScanResult = { failure: LATE_SCAN };
   const listed = await listing;
@@ -773,6 +823,7 @@ async function scanWork(
   const own = linux ? await procIdentity(process.pid, readFile) : undefined;
   if (own !== undefined && "failure" in own) return { failure: own.failure };
   const users = [process.getuid?.(), process.geteuid?.()];
+  const pids: number[] = [];
   for (const line of lines) {
     // The scan stops at its cutoff between processes; `scanRun` also settles it while a read is slow.
     if (Date.now() > cutoff) return late;
@@ -784,43 +835,64 @@ async function scanWork(
       if (namesRun(parsed[3] ?? "", match)) possible.push(pid);
       continue;
     }
-    // A readable environment decides alone. The user ids of `status`, and then `stat` and `cmdline`, count only when
-    // that environment cannot be read.
-    let environ: string;
-    try {
-      environ = (await readFile(`/proc/${String(pid)}/environ`)).toString();
-    } catch (error) {
-      const code = errorCode(error);
-      if (code === "ENOENT" || code === "ESRCH") continue;
-      if (code !== "EACCES" && code !== "EPERM")
-        return { failure: `/proc/${String(pid)}/environ cannot be read (${code})` };
-      let ids: number[] | undefined;
-      try {
-        ids = await procUsers(pid, readFile);
-      } catch (statusError) {
-        const statusCode = errorCode(statusError);
-        if (statusCode === "ENOENT" || statusCode === "ESRCH") continue;
-        return { failure: `/proc/${String(pid)}/status cannot be read (${statusCode})` };
-      }
-      if (ids?.some((id) => users.includes(id)) !== true || own === undefined) continue;
-      const identity = await procIdentity(pid, readFile);
-      if ("failure" in identity) {
-        if (identity.code !== "ENOENT" && identity.code !== "ESRCH") possible.push(pid);
-        continue;
-      }
-      // A process that ends while the scan runs has released its memory (`vsize` 0) or is a zombie; its environment
-      // can no longer be read, and it runs no code.
-      if (identity.state === "Z" || identity.state === "X" || identity.vsize === "0") continue;
-      if (
-        BigInt(identity.start) >= BigInt(own.start) &&
-        (await tracedToRun(pid, identity.parent, match, readFile))
-      )
-        possible.push(pid);
-      continue;
-    }
-    if (environ.split("\0").some((entry) => memberEntry(entry, match))) confirmed.push(pid);
+    pids.push(pid);
   }
-  return Date.now() > cutoff ? late : { confirmed, possible };
+  if (!linux || own === undefined) return Date.now() > cutoff ? late : { confirmed, possible };
+  const ownStart = BigInt(own.start);
+  const outcomes: Array<PidScanOutcome | undefined> = Array.from({ length: pids.length });
+  let next = 0;
+  let stopEarly = false;
+  let earliestFailure = pids.length;
+  let resolvedPrefix = 0;
+  const earlyDone = Promise.withResolvers<ScanResult>();
+  const advancePrefix = (): void => {
+    while (resolvedPrefix < pids.length) {
+      const outcome = outcomes[resolvedPrefix];
+      if (outcome === undefined) return;
+      if (typeof outcome === "object") {
+        earlyDone.resolve(outcome);
+        return;
+      }
+      resolvedPrefix += 1;
+    }
+  };
+  const worker = async (): Promise<void> => {
+    while (!stopEarly && next < pids.length) {
+      if (Date.now() > cutoff) {
+        stopEarly = true;
+        return;
+      }
+      const index = next++;
+      const outcome = await inspectLinuxPid(pids[index], match, ownStart, users, readFile);
+      outcomes[index] = outcome;
+      if (typeof outcome === "object") {
+        if (index < earliestFailure) {
+          earliestFailure = index;
+          concreteFailure.value = outcome;
+        }
+        stopEarly = true;
+      }
+      advancePrefix();
+    }
+  };
+  const allWorkers = Promise.all(
+    Array.from({ length: Math.min(PROC_SCAN_CONCURRENCY, pids.length) }, worker),
+  ).then((): ScanResult => {
+    if (earliestFailure < pids.length) {
+      const failure = outcomes[earliestFailure];
+      if (typeof failure === "object") return failure;
+    }
+    if (Date.now() > cutoff) return late;
+    for (let index = 0; index < pids.length; index += 1) {
+      const outcome = outcomes[index];
+      if (outcome === undefined) return late;
+      if (typeof outcome === "object") return outcome;
+      if (outcome === "confirmed") confirmed.push(pids[index]);
+      else if (outcome === "possible") possible.push(pids[index]);
+    }
+    return Date.now() > cutoff ? late : { confirmed, possible };
+  });
+  return Promise.race([earlyDone.promise, allWorkers]);
 }
 
 /** The problem of the processes of a scan that did not end by the sweep cutoff. */

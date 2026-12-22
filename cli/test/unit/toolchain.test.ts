@@ -12,12 +12,18 @@ import { basename, dirname, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Fiber, Layer } from "effect";
+import { Command } from "effect/cli";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { toolchainCommand } from "../../src/commands/toolchain";
 import type { Ctx } from "../../src/engine-native";
 import type { ProbeResult, ToolId } from "../../src/engine-native/deps";
 import { EngineContext } from "../../src/engine-native/engineCtx";
 import { HostProcess } from "../../src/engine-native/exec";
-import { modeToolchain, type ToolchainOperation } from "../../src/engine-native/modes";
+import {
+  MANAGED_TOOLS,
+  modeToolchain,
+  type ToolchainOperation,
+} from "../../src/engine-native/modes";
 import { makeEngineServices, type DependencyManager } from "../../src/engine-native/services";
 import { report } from "../../src/engine-native/toolchain";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
@@ -105,6 +111,27 @@ describe("toolchain report", () => {
 });
 
 describe("public toolchain operands", () => {
+  it("keeps toolchain help text in sync with MANAGED_TOOLS", async () => {
+    const lines: Array<string> = [];
+    const record = (...values: Array<unknown>) => void lines.push(values.map(String).join(" "));
+    const logSpy = vi.spyOn(console, "log").mockImplementation(record);
+    const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    try {
+      await Effect.runPromise(
+        Command.runWith(toolchainCommand, { version: "x" })(["--help"]).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+    } finally {
+      logSpy.mockRestore();
+      writeSpy.mockRestore();
+    }
+    expect(lines.join("\n")).toContain(`Managed tool for ensure: ${MANAGED_TOOLS.join(", ")}`);
+  });
+
   it.each([
     ["check", ["extra"]],
     ["outdated", ["extra"]],
@@ -279,6 +306,33 @@ describe("engine toolchain version report", () => {
     } finally {
       await Effect.runPromise(Fiber.interrupt(run));
     }
+  });
+
+  it("does not redundantly probe presence when version already answered", async () => {
+    const probe = vi.fn(() => Effect.succeed<ProbeResult>({ state: "present", path: "/stub/bun" }));
+    const stdout: Array<string> = [];
+    const services = makeEngineServices({ sinks: { stdout: (chunk) => void stdout.push(chunk) } });
+    const ctx: Ctx = {
+      repoDir: "/fixture-kit",
+      home: "/fixture-home",
+      dryRun: false,
+      verbose: false,
+      services: {
+        ...services,
+        deps: {
+          ...services.deps,
+          probe,
+          version: (tool) => Effect.succeed(tool === "bun" ? verifiedVersion("bun") : ""),
+        },
+      },
+      nextStepTriggers: { ompRestart: false },
+      failures: [],
+    };
+
+    await Effect.runPromise(report(ctx));
+
+    expect(probe).not.toHaveBeenCalledWith("bun");
+    expect(probe).toHaveBeenCalledWith("git");
   });
 });
 

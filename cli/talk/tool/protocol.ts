@@ -92,11 +92,9 @@ export type DeliverKind = typeof DeliverKind.Type;
 /** The ask part of a deliver body: the origin flag and the reply address (E6). */
 export const AskRoute = Schema.Struct({ origin: Origin, replyTo: RegistrationPair });
 
-const utf8Encoder = new TextEncoder();
-
 /** The size of a value as UTF-8 JSON, as the frame sends it. */
 export const messageBytes = (value: unknown): number =>
-  utf8Encoder.encode(JSON.stringify(value)).byteLength;
+  Buffer.byteLength(JSON.stringify(value), "utf8");
 
 export const MAX_GROUP_MEMBERS = 16;
 const MAX_THREAD_BYTES = 8192;
@@ -293,7 +291,7 @@ const codecFor = <S extends Schema.ConstraintCodec<unknown, unknown>>(
 const limited = <A>(
   codec: JsonCodec<A, TalkBodyInvalid>,
 ): JsonCodec<A, TalkBodyInvalid | TalkMessageTooLarge> => ({
-  encode: (value) => codec.encode(value).pipe(Effect.tap(checkSize)),
+  encode: (value) => codec.encode(value).pipe(Effect.tap((json) => checkSize(json))),
   decode: (json) => checkSize(json).pipe(Effect.andThen(() => codec.decode(json))),
 });
 

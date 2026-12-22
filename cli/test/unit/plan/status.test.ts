@@ -209,4 +209,97 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan status", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "show succeeds with zero nested associatedPullRequests reads when a closing commit has 101+ associated PRs and page 2 fails",
+    () => {
+      const context = planCliContext();
+      const plan = context.createPlan("closed by 101-PR commit", body("in-flight"));
+      const closingOid = "c0ffee0000000000000000000000000000000202";
+      const associatedPage2Query =
+        "query($owner:String!,$name:String!,$oid:String!,$after:String!){repository(owner:$owner,name:$name){commit:object(expression:$oid){... on Commit{associatedPullRequests(first:100,after:$after){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}}";
+      context.updateState((state) => {
+        state.commits = [
+          {
+            oid: closingOid,
+            associatedPullRequests: Array.from({ length: 101 }, (_, index) => ({
+              number: 7000 + index,
+              baseRefName: "main",
+            })),
+          },
+        ];
+        state.recorded = [
+          {
+            args: [
+              "api",
+              "graphql",
+              "-f",
+              `query=${associatedPage2Query}`,
+              "-f",
+              "owner=DocksDocks",
+              "-f",
+              "name=fixture",
+              "-f",
+              `oid=${closingOid}`,
+              "-f",
+              "after=associatedPullRequests:100",
+            ],
+            stderr: "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)\n",
+            status: 1,
+          },
+        ];
+      });
+      context.updateIssue(plan, (entry) => {
+        entry.state = "CLOSED";
+        entry.stateReason = "COMPLETED";
+        entry.labels = ["plan"];
+        entry.timelineItems = [
+          {
+            __typename: "ClosedEvent",
+            closer: { __typename: "Commit", oid: closingOid },
+            createdAt: "2026-08-21T00:00:02Z",
+          },
+        ];
+      });
+      const shown = context.run("show", String(plan));
+      expectSuccess(shown, "show closed plan with 101-PR commit closer");
+      expect(shown.stdout).toContain(`closed by commit ${closingOid}`);
+      const shownBody = context.run("show", String(plan), "--body");
+      expectSuccess(shownBody, "show --body closed plan with 101-PR commit closer");
+      expect(
+        context
+          .loadState()
+          .calls.filter((call) => call.some((arg) => arg.includes("associatedPullRequests"))),
+      ).toStrictEqual([]);
+      expect(context.loadState().recorded).toHaveLength(1);
+
+      const missingCommitCtx = planCliContext();
+      const missingCommitPlan = missingCommitCtx.createPlan(
+        "closed by unindexed commit",
+        body("in-flight"),
+      );
+      const missingOid = "c0ffee0000000000000000000000000000000203";
+      missingCommitCtx.updateIssue(missingCommitPlan, (entry) => {
+        entry.state = "CLOSED";
+        entry.stateReason = "COMPLETED";
+        entry.labels = ["plan"];
+        entry.timelineItems = [
+          {
+            __typename: "ClosedEvent",
+            closer: { __typename: "Commit", oid: missingOid },
+            createdAt: "2026-08-21T00:00:02Z",
+          },
+        ];
+      });
+      const missingShown = missingCommitCtx.run("show", String(missingCommitPlan));
+      expectSuccess(missingShown, "show closed plan without commit association lookup");
+      expect(missingShown.stdout).toContain(`closed by commit ${missingOid}`);
+      expect(
+        missingCommitCtx
+          .loadState()
+          .calls.filter((call) => call.some((arg) => arg.includes("associatedPullRequests"))),
+      ).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

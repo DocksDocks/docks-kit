@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { issueConnectionSelection } from "../../../src/plan/github";
 import type { StubChange } from "../../fixtures/gh-stub/state";
 import {
   PLAN_CLI_HOST_SUPPORTED,
@@ -158,43 +159,73 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan write postconditions", () => {
   );
 
   it(
-    "retire admits a pending claim by the viewer's node id and refuses a confirmed claim without the viewer's login",
+    "retire admits a pending claim by the viewer's node id and refuses an assigned viewer without a login",
     () => {
-      const { run, issue, updateIssue, updateState, loadState, createPlan, schedule } =
-        planCliContext();
-      // The viewer is assigned after the snapshot, and the pre-write read shows it by its node id alone.
+      const { run, issue, updateIssue, updateState, createPlan } = planCliContext();
+      const preWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")}}}}`;
+      const preWriteReply = (number: number) => {
+        const stored = issue(number);
+        return {
+          args: [
+            "api",
+            "graphql",
+            "-f",
+            `query=${preWriteQuery}`,
+            "-f",
+            "owner=DocksDocks",
+            "-f",
+            "name=fixture",
+            "-F",
+            `number=${number}`,
+          ],
+          stdout: `${JSON.stringify({
+            data: {
+              viewer: { login: "plan-agent" },
+              repository: {
+                issue: {
+                  id: `I_${number}`,
+                  body: stored.body,
+                  state: stored.state,
+                  stateReason: stored.stateReason,
+                  labels: {
+                    nodes: stored.labels.map((name) => ({ name })),
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                  assignedActors: {
+                    nodes: [{ id: "U_plan-agent" }],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                },
+              },
+            },
+          })}\n`,
+        };
+      };
       const pending = createPlan("viewer by node id before the claim");
       updateIssue(pending, (entry) => {
         entry.assignees = [];
       });
-      schedule(pending, { afterReads: 1, assignees: ["plan-agent"] });
       updateState((state) => {
-        state.issueViewOmitsViewerLoginOnce = pending;
+        state.recorded = [preWriteReply(pending)];
       });
       const retired = run("retire", String(pending), "--reason", "No longer needed");
       expectSuccess(retired, "retire with the viewer by node id");
-      expect(loadState().issueViewOmitsViewerLoginOnce).toBeUndefined();
       expect(retired.stdout.trim()).toBe(`plan #${pending} retired`);
       expect(issue(pending).state).toBe("CLOSED");
       expect(issue(pending).assignees).toStrictEqual(["plan-agent"]);
 
-      // The claim lands, and the read right before the close shows the viewer by its node id alone.
-      const confirmed = createPlan("viewer by node id after the claim");
-      updateIssue(confirmed, (entry) => {
-        entry.assignees = [];
-      });
+      const assigned = createPlan("viewer by node id while assigned");
       updateState((state) => {
-        state.issueViewOmitsViewerLoginOnce = confirmed;
+        state.recorded = [preWriteReply(assigned)];
       });
       refuse(
-        run("retire", String(confirmed), "--reason", "No longer needed"),
-        `plan #${confirmed} is owned by undefined`,
+        run("retire", String(assigned), "--reason", "No longer needed"),
+        `plan #${assigned} is owned by undefined`,
       );
-      expect(loadState().issueViewOmitsViewerLoginOnce).toBeUndefined();
-      expect(issue(confirmed).state).toBe("OPEN");
-      expect(issue(confirmed).comments ?? []).toStrictEqual([]);
-      expect(issue(confirmed).assignees).toStrictEqual(["plan-agent"]);
-      expect(issue(confirmed).labels).toStrictEqual(["plan"]);
+      expect(issue(assigned).state).toBe("OPEN");
+      expect(issue(assigned).comments ?? []).toStrictEqual([]);
+      expect(issue(assigned).assignees).toStrictEqual(["plan-agent"]);
+      expect(issue(assigned).labels).toStrictEqual(["plan", "plan:drafting"]);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -215,17 +246,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan write postconditions", () => {
   );
 
   it(
-    "retire reads the plan again after its label removal and leaves it open when an owner goes or a phase label lands",
+    "retire reads the plan again after its label removal and leaves it open when an owner goes, a phase label lands, or the body changes",
     () => {
       const { run, issue, updateState, createPlan } = planCliContext();
       for (const [name, change] of [
-        ["the owner goes", { assignees: [] }],
-        ["a phase label lands", { labels: ["plan", "plan:blocked"] }],
-      ] satisfies ReadonlyArray<readonly [string, StubChange]>) {
+        ["the owner goes", () => ({ assignees: [] })],
+        ["a phase label lands", () => ({ labels: ["plan", "plan:blocked"] })],
+        ["the body changes", (plan: number) => ({ body: `${issue(plan).body}\nRemote edit.\n` })],
+      ] satisfies ReadonlyArray<readonly [string, (plan: number) => StubChange]>) {
         const plan = createPlan(`retire when ${name}`);
-        // The change lands right after the label removal, before the read right before the close.
         updateState((state) => {
-          state.afterMutationOnce = { issue: plan, ...change };
+          state.afterMutationOnce = { issue: plan, ...change(plan) };
         });
         refuse(run("retire", String(plan), "--reason", "No longer needed"), CHANGED);
         expect(issue(plan).state, name).toBe("OPEN");

@@ -6,8 +6,6 @@
  * presents the sender's request to go on with the work (#251 G6). With the
  * text comes the range of the sender's text in it, for the message card.
  */
-import { DateTime } from "effect";
-
 import { formatAttachment, literal, oneLine } from "./attachments";
 import type { DeliverBody, ReplyBody, Thread } from "./protocol";
 
@@ -83,7 +81,7 @@ export const heldTime = (heldMs: number): string =>
   ` talk held this message for ${formatDuration(heldMs)} before it gave it to this session.`;
 
 export const sentLine = (sentAt: number, heldMs?: number): string => {
-  const sent = `Sent ${DateTime.formatIso(DateTime.makeUnsafe(sentAt))}.`;
+  const sent = `Sent ${new Date(sentAt).toISOString()}.`;
   return heldMs === undefined ? sent : `${sent}${heldTime(heldMs)}`;
 };
 

@@ -122,3 +122,52 @@ describe.each(TRIGGER_RULE_NAMES)("omp trigger rule %s", (name) => {
     expect(ruleTriggersWhileStreaming(rule, call)).toBe(false);
   });
 });
+
+describe("consolidated stateless trigger conditions", () => {
+  it("keeps literal-paths as one consolidated condition matching all four forms", () => {
+    const rule = kitTriggerRule("literal-paths");
+    expect(rule.conditions).toHaveLength(1);
+    for (const command of ["cd ~/x", "ls $HOME", "ls ${HOME}/x", "export HOME=/tmp/x"]) {
+      expect(ruleTriggers(rule, { tool: "bash", command }), command).toBe(true);
+    }
+  });
+
+  it("consolidates stateless eval deletion APIs in file-removal", () => {
+    const rule = kitTriggerRule("file-removal");
+    expect(rule.conditions).toHaveLength(6);
+    for (const code of [
+      "os.remove(p)",
+      "shutil.rmtree(p)",
+      "Path(p).unlink()",
+      "fs.promises.rm(p)",
+      "rmSync(p)",
+      "rm(p)",
+    ]) {
+      expect(ruleTriggers(rule, { tool: "eval", language: "js", code }), code).toBe(true);
+    }
+  });
+
+  it("consolidates stateless global installs and docker cleanup in temp-and-background", () => {
+    const rule = kitTriggerRule("temp-and-background");
+    expect(rule.conditions).toHaveLength(10);
+    for (const command of [
+      "npm -g i x",
+      "bun -g add x",
+      "pnpm --global install x",
+      "yarn global add x",
+      "pipx install ruff",
+      "cargo install ripgrep",
+      "go install example.com/x@latest",
+      "gem install rails",
+      "uv tool install ruff",
+      "docker system prune",
+      "docker volume rm v",
+      "docker image prune",
+      "docker rmi img",
+      "docker builder prune",
+      "docker buildx prune",
+    ]) {
+      expect(ruleTriggers(rule, { tool: "bash", command }), command).toBe(true);
+    }
+  });
+});

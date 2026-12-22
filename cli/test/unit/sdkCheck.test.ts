@@ -536,4 +536,156 @@ describe("check:sdk", () => {
     expect(countResult("approval", false, "approval: 12 cases, 0 differences\n").ok).toBe(false);
     expect(countResult("catalog", true, "approval: 12 cases, 0 differences\n").ok).toBe(false);
   });
+
+  it("runs all 5 checks concurrently and reports them in deterministic order", async () => {
+    const checkout = lockedCheckout();
+    const tools = '{"scratch_new":{}}';
+    writeFileSync(join(checkout, "cli", "sdk-check", "hygiene-tools.json"), tools);
+    const pending: Array<{
+      readonly call: BunCall;
+      readonly done: (result: BunResult) => void;
+    }> = [];
+    const results: Array<boolean> = [];
+    const runPromise = checkLines(
+      checkout,
+      (call) => {
+        if (call.args[0] === "install") {
+          writeInstall(call.cwd, true);
+          return INSTALLED;
+        }
+        const deferred = Promise.withResolvers<BunResult>();
+        pending.push({ call, done: deferred.resolve });
+        if (pending.length === 5) {
+          for (const entry of [...pending].reverse()) {
+            const script = entry.call.args.at(-1) ?? "";
+            const name = script.endsWith("approval-check.ts") ? "approval" : "catalog";
+            const stdout = script.endsWith("tool-schemas.ts")
+              ? tools
+              : script.endsWith("-check.ts")
+                ? `${name}: 2 cases, 0 differences\n`
+                : "";
+            entry.done({ ok: true, stdout, output: stdout });
+          }
+        }
+        return deferred.promise;
+      },
+      undefined,
+      results,
+    );
+    const lines = await runPromise;
+    expect(pending).toHaveLength(5);
+    expect(results).toEqual([true]);
+    expect(lines).toEqual([
+      "[check:sdk] ok cli/sdk-check/bun.lock exists, so the install is locked",
+      "[check:sdk] ok locked install in a temporary project with an allow-list environment",
+      "[check:sdk] ok @oh-my-pi/omptype and @oh-my-pi/pi-ai are pinned at the versions that @oh-my-pi/pi-coding-agent requires",
+      "[check:sdk] ok type check of the extensions and the witness against @oh-my-pi/pi-coding-agent 19.2.1",
+      "[check:sdk] ok label, description, and wire schema of scratch_new match cli/sdk-check/hygiene-tools.json",
+      "[check:sdk] ok approval: 2 cases, 0 differences",
+      "[check:sdk] ok catalog: 2 cases, 0 differences",
+      "[check:sdk] ok type-aware lint of the repository",
+    ]);
+  });
+
+  it("waits for every in-flight check child to settle before removing the link, temp dir, and lock", async () => {
+    const checkout = lockedCheckout();
+    const linked = join(checkout, "cli", "sdk-check", "node_modules");
+    const lock = join(checkout, RUN_LOCK);
+    let root = "";
+    const slow = Promise.withResolvers<BunResult>();
+    let checksStarted = 0;
+    const allStarted = Promise.withResolvers<void>();
+    const results: Array<boolean> = [];
+    const running = checkLines(
+      checkout,
+      (call) => {
+        if (call.args[0] === "install") {
+          root = dirname(call.cwd);
+          writeInstall(call.cwd, true);
+          return INSTALLED;
+        }
+        checksStarted += 1;
+        if (checksStarted === 5) allStarted.resolve();
+        if (checksStarted === 1) return Promise.reject(new Stopped("SIGINT"));
+        if (checksStarted === 5) return slow.promise;
+        return Promise.resolve(FAILED);
+      },
+      undefined,
+      results,
+    );
+    await allStarted.promise;
+    await new Promise((done) => setTimeout(done, 25));
+    expect(lstatSync(linked, { throwIfNoEntry: false })).not.toBeUndefined();
+    expect(existsSync(root)).toBe(true);
+    expect(existsSync(lock)).toBe(true);
+    slow.resolve(FAILED);
+    const lines = await running;
+    expect(lines.at(-1)).toBe("[check:sdk] FAIL check:sdk stopped by SIGINT");
+    expect(results).toEqual([false]);
+    expect(lstatSync(linked, { throwIfNoEntry: false })).toBeUndefined();
+    expect(existsSync(root)).toBe(false);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it("reports preceding completed checks in deterministic order before failing when a later check rejects on spawn", async () => {
+    const checkout = lockedCheckout();
+    const tools = '{"scratch_new":{}}';
+    writeFileSync(join(checkout, "cli", "sdk-check", "hygiene-tools.json"), tools);
+    const linked = join(checkout, "cli", "sdk-check", "node_modules");
+    const lock = join(checkout, RUN_LOCK);
+    let root = "";
+    const slowLint = Promise.withResolvers<BunResult>();
+    let checksStarted = 0;
+    const allStarted = Promise.withResolvers<void>();
+    const results: Array<boolean> = [];
+    const running = checkLines(
+      checkout,
+      (call) => {
+        if (call.args[0] === "install") {
+          root = dirname(call.cwd);
+          writeInstall(call.cwd, true);
+          return INSTALLED;
+        }
+        checksStarted += 1;
+        if (checksStarted === 5) allStarted.resolve();
+        const script = call.args.at(-1) ?? "";
+        if (script.endsWith("approval-check.ts")) {
+          return Promise.reject(new Error("spawn ENOENT"));
+        }
+        if (call.args.includes("lint")) return slowLint.promise;
+        if (script.endsWith("tool-schemas.ts")) {
+          return Promise.resolve({ ok: true, stdout: tools, output: tools });
+        }
+        if (script.endsWith("catalog-check.ts")) {
+          return Promise.resolve({
+            ok: true,
+            stdout: "catalog: 2 cases, 0 differences\n",
+            output: "catalog: 2 cases, 0 differences\n",
+          });
+        }
+        return Promise.resolve({ ok: true, stdout: "", output: "" });
+      },
+      undefined,
+      results,
+    );
+    await allStarted.promise;
+    await new Promise((done) => setTimeout(done, 25));
+    expect(lstatSync(linked, { throwIfNoEntry: false })).not.toBeUndefined();
+    expect(existsSync(root)).toBe(true);
+    expect(existsSync(lock)).toBe(true);
+    slowLint.resolve({ ok: true, stdout: "", output: "" });
+    const lines = await running;
+    expect(results).toEqual([false]);
+    expect(lines).toEqual([
+      "[check:sdk] ok cli/sdk-check/bun.lock exists, so the install is locked",
+      "[check:sdk] ok locked install in a temporary project with an allow-list environment",
+      "[check:sdk] ok @oh-my-pi/omptype and @oh-my-pi/pi-ai are pinned at the versions that @oh-my-pi/pi-coding-agent requires",
+      "[check:sdk] ok type check of the extensions and the witness against @oh-my-pi/pi-coding-agent 19.2.1",
+      "[check:sdk] ok label, description, and wire schema of scratch_new match cli/sdk-check/hygiene-tools.json",
+      "[check:sdk] FAIL the temporary install failed: spawn ENOENT",
+    ]);
+    expect(lstatSync(linked, { throwIfNoEntry: false })).toBeUndefined();
+    expect(existsSync(root)).toBe(false);
+    expect(existsSync(lock)).toBe(false);
+  });
 });

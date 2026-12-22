@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-import { Effect, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 import { parse as parseYaml } from "yaml";
 
 import {
@@ -18,19 +18,26 @@ import { argumentBytes } from "./bytes";
 import {
   bodyClosures,
   checkPlanReceipt,
-  checkReceipt,
   readBoundedFile,
   replayDispositions,
   reviewedExport,
-  strictPlan,
+  verifiedReceipts,
   type GateArguments,
 } from "./dispositions";
-import { escapeControls, gateReason, refused, requireGit } from "./gateGit";
-import { currentRepository, ghResult, graphql, parseJson, readSnapshot } from "./github";
-import { changedWhileShown, readPlanGrant, SHOWN_READ, shownChangesOf } from "./grant";
+import { escapeControls, gateReason, requireGit } from "./gateGit";
+import {
+  currentRepository,
+  ghResult,
+  ghResultAsync,
+  graphql,
+  graphqlAsync,
+  parseJson,
+  readSnapshot,
+} from "./github";
+import { changedWhileShown, shownChangesOf } from "./grant";
 import { printErrorLine, printLine, refuse } from "./output";
 import { OBJECT_ID } from "./objectId";
-import { contractVersion } from "./records";
+import { contractVersion, parsePlan } from "./records";
 import {
   type Landing,
   landingLines,
@@ -44,7 +51,13 @@ import {
 } from "./landingRecord";
 import { landingDirectory } from "./repository";
 import { isPendingFilingLine, receiptsByPending, type ReceiptCandidate } from "./reviews";
-import { LANDING_READ_DEADLINE_MS, PlanFiles, PlanProcess, PlanRepository } from "./services";
+import {
+  LANDING_READ_DEADLINE_MS,
+  PlanFiles,
+  PlanProcess,
+  PlanRepository,
+  ReadConcurrency,
+} from "./services";
 import { readTimelineTrust } from "./timelineTrust";
 import { at, attempt, field, list, type PlanFailure, sameName, text } from "./types";
 
@@ -114,15 +127,17 @@ const RECORD_ENV: Readonly<Record<string, string>> = {
 
 const LOG_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z /;
 
-const ISSUE_LINKS_QUERY =
-  "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){linkedBranches(first:100){totalCount nodes{ref{name repository{nameWithOwner}}}} closedByPullRequestsReferences(first:100,includeClosedPrs:true){totalCount nodes{number state repository{nameWithOwner}}}}}}";
+export const BRANCH_GATE_QUERY =
+  "query($owner:String!,$name:String!,$number:Int!,$pr:Int!){repository(owner:$owner,name:$name){nameWithOwner visibility defaultBranchRef{name} issue(number:$number){url body linkedBranches(first:100){totalCount nodes{ref{name repository{nameWithOwner}}}} closedByPullRequestsReferences(first:100,includeClosedPrs:true){totalCount nodes{number state repository{nameWithOwner}}}} pullRequest(number:$pr){state headRepositoryOwner{login} headRepository{name} headRefName headRefOid baseRefName baseRefOid body}}}";
 const READY_QUERY =
   "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number timelineItems(itemTypes:[READY_FOR_REVIEW_EVENT],last:1){nodes{... on ReadyForReviewEvent{createdAt actor{login}}}}}}}";
 const LINKED_ISSUES_QUERY =
   "query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){isMergeQueueEnabled closingIssuesReferences(first:100){totalCount nodes{number repository{nameWithOwner}}}}}}";
+export const TARGET_GATE_QUERY =
+  "query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){defaultBranchRef{name} pullRequest(number:$pr){headRefOid baseRefName baseRefOid}}}";
 
-const MERGED_EVENT_QUERY =
-  "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }";
+export const MERGED_EVENT_QUERY =
+  "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { state mergeCommit { oid } timelineItems(itemTypes: MERGED_EVENT, first: 1) { nodes { ... on MergedEvent { mergeRefName commit { oid } } } } } } }";
 
 const CHECKLIST_LIMIT = 65_536;
 
@@ -245,11 +260,30 @@ const ghRead = Effect.fn("plan.landing.ghRead")(function* (
   return result.stdout;
 });
 
+const ghReadAsync = Effect.fn("plan.landing.ghReadAsync")(function* (
+  argv: ReadonlyArray<string>,
+  what: string,
+) {
+  const result = yield* ghResultAsync(argv);
+  if (result.status !== 0)
+    return yield* stop(`cannot read ${what}: ${result.stderr.trim() || `exit ${result.status}`}`);
+  return result.stdout;
+});
+
 const jsonRead = Effect.fn("plan.landing.jsonRead")(function* (
   argv: ReadonlyArray<string>,
   what: string,
 ) {
   return yield* parseJson(yield* ghRead(argv, what), "gh").pipe(
+    Effect.mapError(() => stop(`cannot read ${what}: gh returned invalid JSON`)),
+  );
+});
+
+const jsonReadAsync = Effect.fn("plan.landing.jsonReadAsync")(function* (
+  argv: ReadonlyArray<string>,
+  what: string,
+) {
+  return yield* parseJson(yield* ghReadAsync(argv, what), "gh").pipe(
     Effect.mapError(() => stop(`cannot read ${what}: gh returned invalid JSON`)),
   );
 });
@@ -264,6 +298,12 @@ interface Target {
 const restRead = (target: Target, route: string) =>
   jsonRead(["api", "--hostname", target.host, `repos/${target.nameWithOwner}/${route}`], route);
 
+const restReadAsync = (target: Target, route: string) =>
+  jsonReadAsync(
+    ["api", "--hostname", target.host, `repos/${target.nameWithOwner}/${route}`],
+    route,
+  );
+
 const restPages = (target: Target, route: string) =>
   jsonRead(
     [
@@ -276,6 +316,61 @@ const restPages = (target: Target, route: string) =>
     ],
     route,
   );
+
+const restPagesAsync = (target: Target, route: string) =>
+  jsonReadAsync(
+    [
+      "api",
+      "--hostname",
+      target.host,
+      `repos/${target.nameWithOwner}/${route}`,
+      "--paginate",
+      "--slurp",
+    ],
+    route,
+  );
+
+type CheckEffect<A> = Effect.Effect<A, GateStop | PlanFailure, PlanProcess | PlanRepository>;
+
+const unwrapResult = <A>(outcome: Result.Result<A, GateStop | PlanFailure>): CheckEffect<A> =>
+  outcome._tag === "Success" ? Effect.succeed(outcome.success) : Effect.fail(outcome.failure);
+
+const prefetch3 = <A, B, C>(
+  a: CheckEffect<A>,
+  b: CheckEffect<B>,
+  c: CheckEffect<C>,
+): CheckEffect<readonly [() => CheckEffect<A>, () => CheckEffect<B>, () => CheckEffect<C>]> =>
+  Effect.gen(function* () {
+    const concurrency = yield* ReadConcurrency;
+    if (concurrency <= 1) return [() => a, () => b, () => c] as const;
+    const [ra, rb, rc] = yield* Effect.all([Effect.result(a), Effect.result(b), Effect.result(c)], {
+      concurrency,
+    });
+    return [() => unwrapResult(ra), () => unwrapResult(rb), () => unwrapResult(rc)] as const;
+  });
+
+const prefetch4 = <A, B, C, D>(
+  a: CheckEffect<A>,
+  b: CheckEffect<B>,
+  c: CheckEffect<C>,
+  d: CheckEffect<D>,
+): CheckEffect<
+  readonly [() => CheckEffect<A>, () => CheckEffect<B>, () => CheckEffect<C>, () => CheckEffect<D>]
+> =>
+  Effect.gen(function* () {
+    const concurrency = yield* ReadConcurrency;
+    if (concurrency <= 1) return [() => a, () => b, () => c, () => d] as const;
+    const [ra, rb, rc, rd] = yield* Effect.all(
+      [Effect.result(a), Effect.result(b), Effect.result(c), Effect.result(d)],
+      { concurrency },
+    );
+    return [
+      () => unwrapResult(ra),
+      () => unwrapResult(rb),
+      () => unwrapResult(rc),
+      () => unwrapResult(rd),
+    ] as const;
+  });
 
 const gitCall = Effect.fn("plan.landing.gitCall")(function* (
   args: ReadonlyArray<string>,
@@ -337,13 +432,32 @@ const branchGate = Effect.fn("plan.landing.branchGate")(function* (
     return yield* stop(`git config --get-all remotes.origin exits ${group.status}`);
   const repository = yield* PlanRepository;
   repository.target = { host: target.host, nameWithOwner: target.nameWithOwner };
-  const { plan, repository: read } = yield* readPlanGrant(String(options.number), {
-    defaultBranch: true,
+  const branchData = yield* graphql(BRANCH_GATE_QUERY, {
+    number: options.number,
+    pr: Number(options.pr),
   });
+  const repoNode = field(branchData, "repository");
+  const nameWithOwner = text(field(repoNode, "nameWithOwner")) ?? "";
+  if (nameWithOwner.toLowerCase() !== target.nameWithOwner.toLowerCase())
+    return yield* stop(
+      `${target.host}/${target.nameWithOwner} resolves to ${nameWithOwner || String(field(repoNode, "nameWithOwner"))}`,
+    );
+  const defaultBranchRead = text(at(repoNode, "defaultBranchRef", "name"));
+  repository.current = {
+    nameWithOwner,
+    visibility: text(field(repoNode, "visibility")) ?? "",
+    defaultBranch: defaultBranchRead,
+  };
+  const issueNode = field(repoNode, "issue");
+  const issueBody = text(field(issueNode, "body"));
+  if (issueBody === undefined || !contractVersion(issueBody))
+    return yield* stop(`unreadable plan contract: #${options.number}`);
+  yield* attempt(() => parsePlan(issueBody));
+  const issueUrlRead = text(field(issueNode, "url")) ?? String(field(issueNode, "url"));
   const issueUrl = `https://${target.host}/${target.nameWithOwner}/issues/${options.number}`;
-  if (!sameName(plan.issue.url, issueUrl))
-    return yield* stop(`plan #${options.number} reads as ${plan.issue.url}, not ${issueUrl}`);
-  const defaultBranch = read.defaultBranch ?? "";
+  if (!sameName(issueUrlRead, issueUrl))
+    return yield* stop(`plan #${options.number} reads as ${issueUrlRead}, not ${issueUrl}`);
+  const defaultBranch = defaultBranchRead ?? "";
   if (!BRANCH_NAME.test(defaultBranch))
     return yield* stop(`the default branch ${defaultBranch} is outside [A-Za-z0-9._/-]`, ASK);
 
@@ -353,14 +467,9 @@ const branchGate = Effect.fn("plan.landing.branchGate")(function* (
   if (head.status !== 0 || branch === "") return yield* stop("the checkout is on no branch");
   if (branch === defaultBranch)
     return yield* stop(`the checkout is on the default branch ${defaultBranch}`);
-  const links = at(
-    yield* graphql(ISSUE_LINKS_QUERY, { number: options.number }),
-    "repository",
-    "issue",
-  );
   const connection = (name: string, kind: string) => {
-    const nodes = list(at(links, name, "nodes"));
-    const total = at(links, name, "totalCount");
+    const nodes = list(at(issueNode, name, "nodes"));
+    const total = at(issueNode, name, "totalCount");
     return total === nodes.length
       ? Effect.succeed(nodes)
       : Effect.fail(
@@ -390,16 +499,7 @@ const branchGate = Effect.fn("plan.landing.branchGate")(function* (
   if (branches.length === 1 && branches[0] !== branch)
     return yield* stop(`#${options.number} links branch ${branches[0]}, not ${branch}`);
   const url = `https://${target.host}/${target.nameWithOwner}/pull/${options.pr}`;
-  const pull = yield* jsonRead(
-    [
-      "pr",
-      "view",
-      url,
-      "--json",
-      "state,headRepositoryOwner,headRepository,headRefName,headRefOid,baseRefName,baseRefOid,body",
-    ],
-    `pull request ${options.pr}`,
-  );
+  const pull = field(repoNode, "pullRequest");
   const state = text(at(pull, "state"));
   if (state !== "OPEN") return yield* stop(`pull request ${options.pr} is ${state}, not OPEN`);
   yield* clear;
@@ -435,8 +535,11 @@ interface RequiredCheck {
 const requiredCheck = Effect.fn("plan.landing.requiredCheck")(function* (
   target: Target,
   defaultBranch: string,
+  asyncRead = false,
 ) {
-  const rules = list(yield* restPages(target, `rules/branches/${defaultBranch}`)).flatMap(list);
+  const rules = list(
+    yield* (asyncRead ? restPagesAsync : restPages)(target, `rules/branches/${defaultBranch}`),
+  ).flatMap(list);
   if (rules.some((rule) => at(rule, "type") === "workflows"))
     return yield* stop(`the rules of ${defaultBranch} hold a workflows rule`);
   const required = rules.filter((rule) => at(rule, "type") === "required_status_checks");
@@ -536,6 +639,9 @@ const echoingEach = (entries: ReadonlyArray<unknown>, label: string, echoes: Rea
 const keyedRead = (target: Target, route: string, echoes: ReadonlyArray<Echo>) =>
   Effect.flatMap(restRead(target, route), (response) => echoing(response, route, echoes));
 
+const keyedReadAsync = (target: Target, route: string, echoes: ReadonlyArray<Echo>) =>
+  Effect.flatMap(restReadAsync(target, route), (response) => echoing(response, route, echoes));
+
 function pullRequestMismatch(
   run: unknown,
   pr: number,
@@ -568,9 +674,10 @@ const attemptJobs = Effect.fn("plan.landing.attemptJobs")(function* (
   target: Target,
   run: string,
   attemptNumber: number,
+  asyncRead = false,
 ) {
   const route = `actions/runs/${run}/attempts/${attemptNumber}/jobs`;
-  const pages = list(yield* restPages(target, route));
+  const pages = list(yield* (asyncRead ? restPagesAsync : restPages)(target, route));
   const jobs = pages.flatMap((page) => list(at(page, "jobs")));
   yield* echoingEach(jobs, route, [
     ["run_id", Number(run)],
@@ -617,6 +724,137 @@ const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
   const { options, target, required, workflowId, repository, readyTime } = gate;
   const pr = Number(options.pr);
   const runs = new Map<string, { readonly suite: number; readonly latest: number }>();
+  const concurrency = yield* ReadConcurrency;
+  if (concurrency > 1 && checks.length > 0) {
+    const distinctRunIds = [...new Set(checks.map((entry) => entry.run))];
+    const prefetchedRuns = new Map<string, Result.Result<unknown, GateStop | PlanFailure>>();
+    const prefetchedJobs: Array<Result.Result<unknown, GateStop | PlanFailure> | undefined> =
+      Array.from({ length: checks.length });
+    yield* Effect.forEach(
+      [
+        ...distinctRunIds.map((runId) =>
+          Effect.result(
+            keyedReadAsync(target, `actions/runs/${runId}`, [["id", Number(runId)]]),
+          ).pipe(
+            Effect.tap((outcome) =>
+              Effect.sync(() => {
+                prefetchedRuns.set(runId, outcome);
+              }),
+            ),
+          ),
+        ),
+        ...checks.map(({ id }, index) => {
+          const checkId = String(id);
+          return Effect.result(
+            keyedReadAsync(target, `actions/jobs/${checkId}`, [["id", id]]),
+          ).pipe(
+            Effect.tap((outcome) =>
+              Effect.sync(() => {
+                prefetchedJobs[index] = outcome;
+              }),
+            ),
+          );
+        }),
+      ],
+      (task) => task,
+      { concurrency, discard: true },
+    );
+    const runReads = (runId: string) => {
+      const hit = prefetchedRuns.get(runId);
+      return hit === undefined
+        ? keyedReadAsync(target, `actions/runs/${runId}`, [["id", Number(runId)]])
+        : unwrapResult(hit);
+    };
+    const jobReads = (index: number, checkId: string, id: number) => {
+      const hit = prefetchedJobs[index];
+      return hit === undefined
+        ? keyedReadAsync(target, `actions/jobs/${checkId}`, [["id", id]])
+        : unwrapResult(hit);
+    };
+    for (const [index, { checkRun, id, run: runId, job: jobId }] of checks.entries()) {
+      const checkId = String(id);
+      const notEarlier = (fact: string, action?: Action) =>
+        stop(
+          `check run ${checkId} is no ${required.context} job of an earlier run of pull request ${options.pr}: run ${runId} ${fact}`,
+          action,
+        );
+      if (jobId !== checkId) return yield* notEarlier(`is linked with job ${jobId}`);
+
+      let verified = runs.get(runId);
+      if (verified === undefined) {
+        const run = yield* runReads(runId);
+        if (at(run, "event") !== "pull_request")
+          return yield* notEarlier(
+            `has event ${displayed(at(run, "event"), "pull_request")}, not pull_request`,
+          );
+        if (at(run, "path") !== options.workflow)
+          return yield* notEarlier(
+            `has path ${displayed(at(run, "path"), options.workflow)}, not ${options.workflow}`,
+          );
+        if (idOf(at(run, "workflow_id")) === undefined)
+          return yield* notEarlier("has no valid workflow_id");
+        if (at(run, "workflow_id") !== workflowId)
+          return yield* notEarlier(
+            `has workflow_id ${displayed(at(run, "workflow_id"), workflowId)}, not ${workflowId}`,
+          );
+        if (idOf(at(run, "repository", "id")) !== repository)
+          return yield* notEarlier(
+            `has repository ${displayed(at(run, "repository", "id"), repository)}, not ${repository}`,
+          );
+        const origin = pullRequestMismatch(run, pr, options.head, repository);
+        if (origin !== undefined) return yield* notEarlier(origin);
+        if (at(run, "head_sha") !== options.head)
+          return yield* notEarlier(
+            `has head ${displayed(at(run, "head_sha"), options.head)}, not ${options.head}`,
+          );
+        const suite = idOf(at(run, "check_suite_id"));
+        if (suite === undefined) return yield* notEarlier("has no valid check_suite_id");
+        const created = timeOf(at(run, "created_at"));
+        if (created === undefined || created >= readyTime)
+          return yield* notEarlier("was not created before the latest ready event");
+        const incomplete = completionFact(at(run, "status"));
+        if (incomplete !== undefined) return yield* notEarlier(...incomplete);
+        const latest = idOf(at(run, "run_attempt"));
+        if (latest === undefined) return yield* notEarlier("has no valid run_attempt");
+        const latestAttempt = yield* keyedReadAsync(
+          target,
+          `actions/runs/${runId}/attempts/${latest}`,
+          [
+            ["id", Number(runId)],
+            ["run_attempt", latest],
+          ],
+        );
+        const attemptCreated = timeOf(at(latestAttempt, "created_at"));
+        const attemptStarted = timeOf(at(latestAttempt, "run_started_at"));
+        if (attemptCreated === undefined || attemptStarted === undefined)
+          return yield* notEarlier(`has no readable times for attempt ${latest}`);
+        if (attemptCreated >= readyTime || attemptStarted >= readyTime)
+          return yield* notEarlier(
+            `did not create and start attempt ${latest} before the latest ready event`,
+          );
+        verified = { suite, latest };
+        runs.set(runId, verified);
+      }
+
+      if (at(checkRun, "check_suite", "id") !== verified.suite)
+        return yield* notEarlier(
+          `has check suite ${verified.suite}, not ${displayed(at(checkRun, "check_suite", "id"), verified.suite)}`,
+        );
+      const job = yield* jobReads(index, checkId, id);
+      const jobAttempt = idOf(at(job, "run_attempt"));
+      if (
+        idOf(at(job, "run_id")) !== Number(runId) ||
+        jobAttempt === undefined ||
+        jobAttempt > verified.latest ||
+        at(job, "name") !== required.context ||
+        at(job, "head_sha") !== options.head
+      )
+        return yield* notEarlier(`has no ${required.context} job ${checkId}`);
+      if (!fromRequiredApp(checkRun, required))
+        return yield* stop(`check run ${checkId} comes from another app than the required one`);
+    }
+    return undefined;
+  }
   for (const { checkRun, id, run: runId, job: jobId } of checks) {
     const checkId = String(id);
     const notEarlier = (fact: string, action?: Action) =>
@@ -704,12 +942,28 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   defaultBranch: string,
   url: string,
 ) {
-  const required = yield* requiredCheck(target, defaultBranch);
-  const classic = at(
-    yield* keyedRead(target, `branches/${defaultBranch}`, [["name", defaultBranch]]),
-    "protection",
-    "required_status_checks",
+  const pr = Number(options.pr);
+  const pullLabel = `pull request ${options.pr}`;
+  const [readRequired, readBranchInfo, readPull] = yield* prefetch3(
+    requiredCheck(target, defaultBranch, true),
+    keyedReadAsync(target, `branches/${defaultBranch}`, [["name", defaultBranch]]),
+    Effect.flatMap(
+      jsonReadAsync(
+        [
+          "pr",
+          "view",
+          url,
+          "--json",
+          "number,headRefOid,baseRefOid,isDraft,potentialMergeCommit,mergeStateStatus",
+        ],
+        pullLabel,
+      ),
+      (value) => echoing(value, pullLabel, [["number", pr]]),
+    ),
   );
+  const required = yield* readRequired();
+  const branchInfo = yield* readBranchInfo();
+  const classic = at(branchInfo, "protection", "required_status_checks");
   if (
     classic !== undefined &&
     at(classic, "enforcement_level") !== "off" &&
@@ -717,22 +971,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   )
     return yield* stop(`classic protection of ${defaultBranch} requires checks`);
 
-  const pr = Number(options.pr);
-  const pullLabel = `pull request ${options.pr}`;
-  const pull = yield* echoing(
-    yield* jsonRead(
-      [
-        "pr",
-        "view",
-        url,
-        "--json",
-        "number,headRefOid,baseRefOid,isDraft,potentialMergeCommit,mergeStateStatus",
-      ],
-      pullLabel,
-    ),
-    pullLabel,
-    [["number", pr]],
-  );
+  const pull = yield* readPull();
   if (at(pull, "headRefOid") !== options.head)
     return yield* stop(
       `pull request ${options.pr} has head ${displayed(at(pull, "headRefOid"), options.head)}, not ${options.head}`,
@@ -754,24 +993,27 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   }
   const suiteCount = Effect.fn("plan.landing.suiteCount")(function* (sha: string) {
     const route = `commits/${sha}/check-suites?per_page=1`;
-    const suites = yield* restRead(target, route);
+    const suites = yield* restReadAsync(target, route);
     yield* echoingEach(list(at(suites, "check_suites")), route, [["head_sha", sha]]);
     return at(suites, "total_count");
   });
-  const mergeSuites = yield* suiteCount(merge);
-  const mergeStatuses = at(
-    yield* keyedRead(target, `commits/${merge}/status`, [["sha", merge]]),
-    "total_count",
+  const [readMergeSuites, readMergeStatus, readHeadSuites, readStatusPages] = yield* prefetch4(
+    suiteCount(merge),
+    keyedReadAsync(target, `commits/${merge}/status`, [["sha", merge]]),
+    suiteCount(options.head),
+    restPagesAsync(target, `commits/${options.head}/status?per_page=100`),
   );
+  const mergeSuites = yield* readMergeSuites();
+  const mergeStatuses = at(yield* readMergeStatus(), "total_count");
   if (mergeSuites !== 0 || mergeStatuses !== 0)
     return yield* stop(`test merge ${merge} has its own check suites or statuses`);
 
-  const headSuites = yield* suiteCount(options.head);
+  const headSuites = yield* readHeadSuites();
   if (typeof headSuites !== "number" || headSuites >= 1000)
     return yield* stop(`the head has ${displayed(headSuites, 0)} check suites`);
 
   const statusRoute = `commits/${options.head}/status?per_page=100`;
-  const statusPages = list(yield* restPages(target, statusRoute));
+  const statusPages = list(yield* readStatusPages());
   yield* echoingEach(statusPages, statusRoute, [["sha", options.head]]);
   const statuses = statusPages.flatMap((page) => list(at(page, "statuses")));
   if (statusPages.length === 0 || at(statusPages[0], "total_count") !== statuses.length)
@@ -784,7 +1026,15 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     );
 
   const checkRunsRoute = `commits/${options.head}/check-runs?check_name=${encodeURIComponent(required.context)}&filter=all`;
-  const pages = list(yield* restPages(target, checkRunsRoute));
+  const verifiedAttempt = Number(options.attempt);
+  const workflowFile = path.posix.basename(options.workflow);
+  const [readCheckRuns, readRun, readWorkflow, readJobs] = yield* prefetch4(
+    restPagesAsync(target, checkRunsRoute),
+    keyedReadAsync(target, `actions/runs/${options.run}`, [["id", Number(options.run)]]),
+    keyedReadAsync(target, `actions/workflows/${workflowFile}`, [["path", options.workflow]]),
+    attemptJobs(target, options.run, verifiedAttempt, true),
+  );
+  const pages = list(yield* readCheckRuns());
   const runs = pages.flatMap((page) => list(at(page, "check_runs")));
   yield* echoingEach(runs, checkRunsRoute, [
     ["head_sha", options.head],
@@ -793,11 +1043,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   if (at(pages[0], "total_count") !== runs.length)
     return yield* stop(`the ${required.context} check runs of the head are incomplete`);
   if (runs.length === 0) return yield* stop(`the head has no ${required.context} check run`, BACK);
-
-  const verifiedAttempt = Number(options.attempt);
-  const run = yield* keyedRead(target, `actions/runs/${options.run}`, [
-    ["id", Number(options.run)],
-  ]);
+  const run = yield* readRun();
   if (at(run, "head_sha") !== options.head)
     return yield* stop(
       `run ${options.run} has head ${displayed(at(run, "head_sha"), options.head)}, not ${options.head}`,
@@ -824,10 +1070,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(
       `run ${options.run} has path ${displayed(at(run, "path"), options.workflow)}, not ${options.workflow}`,
     );
-  const workflowFile = path.posix.basename(options.workflow);
-  const workflow = yield* keyedRead(target, `actions/workflows/${workflowFile}`, [
-    ["path", options.workflow],
-  ]);
+  const workflow = yield* readWorkflow();
   if (idOf(at(run, "workflow_id")) === undefined)
     return yield* stop(`run ${options.run} has no valid workflow_id`);
   const workflowId = idOf(at(workflow, "id"));
@@ -837,7 +1080,8 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
       `run ${options.run} has workflow_id ${displayed(at(run, "workflow_id"), workflowId)}, not ${workflowId}`,
     );
 
-  const jobs = yield* attemptJobs(target, options.run, verifiedAttempt);
+  const jobs = yield* readJobs();
+
   const isCheckJob = (checkRun: unknown) => (job: unknown) =>
     idOf(at(job, "id")) !== undefined &&
     at(job, "id") === at(checkRun, "id") &&
@@ -976,7 +1220,16 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(`job ${recordJobId} logs head ${loggedHead}, not ${options.head}`, BACK);
   if (loggedBase !== options.base)
     return yield* stop(`job ${recordJobId} logs base ${loggedBase}, not ${options.base}`, BACK);
-  const testMergeCommit = yield* keyedRead(target, `commits/${testMerge}`, [["sha", testMerge]]);
+  const [readTestMergeCommit, readWorkflowFile, readReady] = yield* prefetch3(
+    keyedReadAsync(target, `commits/${testMerge}`, [["sha", testMerge]]),
+    keyedReadAsync(target, `contents/${options.workflow}?ref=${testMerge}`, [
+      ["path", options.workflow],
+    ]),
+    Effect.flatMap(graphqlAsync(READY_QUERY, { number: pr }), (value) =>
+      echoing(value, "the ready-event read", [["repository.pullRequest.number", pr]]),
+    ),
+  );
+  const testMergeCommit = yield* readTestMergeCommit();
   const parents = list(at(testMergeCommit, "parents")).map((parent) =>
     displayed(at(parent, "sha"), testMerge),
   );
@@ -986,9 +1239,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
       BACK,
     );
 
-  const file = yield* keyedRead(target, `contents/${options.workflow}?ref=${testMerge}`, [
-    ["path", options.workflow],
-  ]);
+  const file = yield* readWorkflowFile();
   const where = `${options.workflow} at ${testMerge}`;
   const content = text(at(file, "content"));
   if (at(file, "type") !== "file" || at(file, "encoding") !== "base64" || content === undefined)
@@ -1008,11 +1259,8 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   )
     return yield* stop(`${where} has another ${RECORD_STEP} step`);
 
-  const readyRead = yield* echoing(
-    yield* graphql(READY_QUERY, { number: pr }),
-    "the ready-event read",
-    [["repository.pullRequest.number", pr]],
-  );
+  const readyRead = yield* readReady();
+
   const ready = list(at(readyRead, "repository", "pullRequest", "timelineItems", "nodes")).at(-1);
   if (ready === undefined) return yield* stop(`pull request ${options.pr} has no ready event`);
   const readyTime = timeOf(at(ready, "createdAt"));
@@ -1149,16 +1397,12 @@ export function boundReceipt(
   receipts: ReadonlyArray<ReceiptCandidate>,
   id: string,
 ): ReceiptCandidate | undefined {
-  for (const receipt of receipts)
-    checkReceipt(
-      receipt,
-      id,
-      `the receipt ${receipt.comment.fullDatabaseId} of the pending response ${id}`,
-    );
-  const urls = new Set(receipts.map((receipt) => receipt.lines[0]));
-  if (urls.size > 1)
-    refused(`the pending response ${id} has receipts for ${urls.size} follow-up issues`);
-  return receipts[0];
+  return verifiedReceipts(
+    receipts,
+    id,
+    (receipt) => `the receipt ${receipt.comment.fullDatabaseId} of the pending response ${id}`,
+    (count) => `the pending response ${id} has receipts for ${count} follow-up issues`,
+  ).first;
 }
 
 const filingCheck = Effect.fn("plan.landing.filingCheck")(function* (
@@ -1200,7 +1444,6 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
     bodyClosures(exported, exportLabel, options.number, nameWithOwner),
   );
   const gated = closures.length > 0;
-  if (gated) yield* attempt(() => strictPlan(exported, exportLabel));
   if (gated && (options.round === undefined || options.results === undefined))
     return yield* stop(
       `the reviewed export closes ${closures.join(", ")}, so the plan needs --round and --results`,
@@ -1209,15 +1452,13 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
     return yield* stop(
       "the reviewed export closes no other issue, so the plan takes no --round or --results",
     );
-  const liveLabel = `plan #${issue.number}`;
   const live = yield* attempt(() =>
-    bodyClosures(issue.body, liveLabel, options.number, nameWithOwner),
+    bodyClosures(issue.body, `plan #${issue.number}`, options.number, nameWithOwner),
   );
   if ([...live].sort().join(" ") !== [...closures].sort().join(" "))
     return yield* stop(
       `the live Goal closes ${live.join(", ") || "no other issue"}, not ${closures.join(", ") || "no other issue"}`,
     );
-  if (gated) yield* attempt(() => strictPlan(issue.body, liveLabel));
   const digest = createHash("sha256").update(issue.body, "utf8").digest("hex");
   let counted = "";
   if (gated) {
@@ -1280,18 +1521,11 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
 
 const targetGate = Effect.fn("plan.landing.targetGate")(function* (
   options: LandCheckArguments,
-  target: Target,
-  url: string,
   defaultBranch: string,
 ) {
-  const pull = yield* jsonRead(
-    ["pr", "view", url, "--json", "headRefOid,baseRefName,baseRefOid"],
-    `pull request ${options.pr}`,
-  );
-  const repository = yield* jsonRead(
-    ["repo", "view", `${target.host}/${target.nameWithOwner}`, "--json", "defaultBranchRef"],
-    `${target.host}/${target.nameWithOwner}`,
-  );
+  const data = yield* graphql(TARGET_GATE_QUERY, { pr: Number(options.pr) });
+  const repository = field(data, "repository");
+  const pull = field(repository, "pullRequest");
   if (at(pull, "headRefOid") !== options.head)
     return yield* stop(
       `pull request ${options.pr} has head ${displayed(at(pull, "headRefOid"), options.head)}, not ${options.head}`,
@@ -1320,7 +1554,7 @@ const grantGate = Effect.fn("plan.landing.grantGate")(function* (
   options: LandCheckArguments,
   digest: string,
 ) {
-  const { issue } = yield* readSnapshot(options.number, SHOWN_READ);
+  const { issue } = yield* readSnapshot(options.number, { comments: true, parent: true });
   if (createHash("sha256").update(issue.body, "utf8").digest("hex") !== digest)
     return yield* stop("the plan body changed after gate 6", NEITHER);
   const shown = yield* shownChangesOf(issue);
@@ -1481,7 +1715,7 @@ export const landCheck = Effect.fn("plan.landCheck")(function* (args: ReadonlyAr
   yield* runGate(
     7,
     ASK,
-    targetGate(options, target, url, defaultBranch),
+    targetGate(options, defaultBranch),
     () => `head ${options.head} base ${options.base} on ${defaultBranch}`,
     discard,
   );
@@ -1598,29 +1832,8 @@ const confirmLanding = Effect.fn("plan.landing.confirmLanding")(function* (
   const { pr, merge, base, head } = landing;
   const record = yield* readRecord(directory, landing);
   const target: Target = record;
-  yield* runCheck(
+  const pull = yield* runCheck(
     1,
-    Effect.gen(function* () {
-      const pull = yield* jsonRead(
-        [
-          "pr",
-          "view",
-          `https://${record.host}/${record.nameWithOwner}/pull/${pr}`,
-          "--json",
-          "state,mergeCommit",
-        ],
-        `pull request ${pr}`,
-      );
-      const state = String(at(pull, "state"));
-      if (state !== "MERGED") return yield* stop(`pull request ${pr} is ${state}, not MERGED`);
-      const oid = String(at(pull, "mergeCommit", "oid"));
-      if (oid !== merge)
-        return yield* stop(`pull request ${pr} has merge commit ${oid}, not ${merge}`);
-      return undefined;
-    }),
-  );
-  yield* runCheck(
-    2,
     Effect.gen(function* () {
       const data = yield* jsonRead(
         [
@@ -1637,11 +1850,21 @@ const confirmLanding = Effect.fn("plan.landing.confirmLanding")(function* (
           "-f",
           `query=${MERGED_EVENT_QUERY}`,
         ],
-        "the MergedEvent",
+        `pull request ${pr}`,
       );
-      const event = list(
-        at(data, "data", "repository", "pullRequest", "timelineItems", "nodes"),
-      )[0];
+      const prNode = at(data, "data", "repository", "pullRequest");
+      const state = String(at(prNode, "state"));
+      if (state !== "MERGED") return yield* stop(`pull request ${pr} is ${state}, not MERGED`);
+      const oid = String(at(prNode, "mergeCommit", "oid"));
+      if (oid !== merge)
+        return yield* stop(`pull request ${pr} has merge commit ${oid}, not ${merge}`);
+      return prNode;
+    }),
+  );
+  yield* runCheck(
+    2,
+    Effect.gen(function* () {
+      const event = list(at(pull, "timelineItems", "nodes"))[0];
       if (event === undefined) return yield* stop(`pull request ${pr} has no MergedEvent`);
       const ref = String(at(event, "mergeRefName"));
       if (ref !== record.defaultBranch)

@@ -7,7 +7,7 @@
  * `syncPlugins` fails with `ProcessStopFailed`. The ledger, the summary, and
  * the cleanup are those of the real pipeline.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Exit } from "effect";
@@ -125,24 +125,20 @@ describe("a failed omp pipeline", () => {
 
   it("reports a terminal release error that follows the failure", async () => {
     const releaseFailure = new Error("progress closed");
+    const agentDir = join(home, ".omp", "agent");
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(join(agentDir, "config.yml"), "[unterminated\n");
     let failErase = false;
-    mocks.syncPlugins.mockImplementation((ctx) =>
-      // Draw a progress line, so the release erases it, then fail the pass.
-      (ctx.terminalLease?.update("Syncing omp plugins...") ?? Effect.void).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            failErase = true;
-          }),
-        ),
-        Effect.andThen(failingPluginPass(ctx)),
-      ),
-    );
 
     const exit = await failedSync({
       sinks: {
         stdout: () => {},
         stderr: () => {},
         progress: (chunk) => {
+          if (chunk.includes("Syncing omp...")) {
+            failErase = true;
+            return;
+          }
           if (failErase && chunk === "\r\x1b[2K") throw releaseFailure;
         },
       },

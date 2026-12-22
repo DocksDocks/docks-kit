@@ -10,7 +10,11 @@ import {
   statusFromIssue,
   token,
 } from "./records";
-import { readTimelineTrust, type TimelineTrust } from "./timelineTrust";
+import {
+  readTimelineTrustBatch,
+  type LabeledEventEntry,
+  type TimelineTrust,
+} from "./timelineTrust";
 import { attempt, fail, type IssueSummary } from "./types";
 
 const DAY_MS = 86_400_000;
@@ -94,20 +98,22 @@ const openQuestionsOf = (body: string): Effect.Effect<OpenQuestions> =>
     Effect.orElseSucceed((): OpenQuestions => ({ kind: "unreadable" })),
   );
 
+const blockStartFromEvents = (events: ReadonlyArray<LabeledEventEntry>): BlockStart => {
+  const event = newest(
+    events.filter((entry) => entry.name !== undefined && token(entry.name) === BLOCKED_LABEL),
+  );
+  return event === undefined
+    ? { kind: "unknown", reason: `no ${BLOCKED_LABEL} label event` }
+    : { kind: "since", at: event.createdAt };
+};
+
 const blockStartOf = Effect.fn("plan.staleBlockStart")(function* (number: number) {
   const read = yield* Effect.result(readLabelEventTimes(number));
   if (read._tag === "Failure") {
     const unread: BlockStart = { kind: "unknown", reason: oneLine(read.failure.message) };
     return unread;
   }
-  const event = newest(
-    read.success.filter((entry) => entry.name !== undefined && token(entry.name) === BLOCKED_LABEL),
-  );
-  const start: BlockStart =
-    event === undefined
-      ? { kind: "unknown", reason: `no ${BLOCKED_LABEL} label event` }
-      : { kind: "since", at: event.createdAt };
-  return start;
+  return blockStartFromEvents(read.success);
 });
 
 function activityCell(activity: Activity, now: number): string {
@@ -221,20 +227,38 @@ export const staleReport = Effect.fn("plan.staleReport")(function* (
   const entries = plans
     .map((plan, index) => ({ plan, summary: summaries[index] }))
     .sort((a, b) => a.plan.number - b.plan.number);
+  const visible = entries
+    .map(({ plan, summary }) => ({
+      plan,
+      summary,
+      status: contractVersion(plan.body) ? statusFromIssue(summary) : "unreadable",
+    }))
+    .filter(({ status }) => selected === undefined || status === token(selected));
+  const batch = yield* readTimelineTrustBatch(
+    location,
+    visible.map(({ plan, status }) => ({
+      number: plan.number,
+      read: `the activity read of plan #${plan.number}`,
+      labeledEvents: status === "blocked",
+    })),
+  );
   const rows: Array<StaleRow> = [];
-  for (const { plan, summary } of entries) {
-    const status = contractVersion(plan.body) ? statusFromIssue(summary) : "unreadable";
-    if (selected !== undefined && status !== token(selected)) continue;
-    const trust = yield* readTimelineTrust(
-      location,
-      plan.number,
-      `the activity read of plan #${plan.number}`,
-    );
+  for (const { plan, summary, status } of visible) {
+    const entry = batch.get(plan.number);
+    const trust: TimelineTrust = entry?.trust ?? {
+      kind: "untrusted",
+      failure: "read-failed",
+      message: `cannot read the activity read of plan #${plan.number}`,
+    };
     const activity = activityOf(trust, plan.assignees);
     const stale = activity.kind !== "commented" || daysSince(activity.at, now) >= days;
     if (!stale) continue;
     const blockStart: BlockStart =
-      status === "blocked" ? yield* blockStartOf(plan.number) : { kind: "not-blocked" };
+      status !== "blocked"
+        ? { kind: "not-blocked" }
+        : entry?.labeledEvents?.complete === true
+          ? blockStartFromEvents(entry.labeledEvents.events)
+          : yield* blockStartOf(plan.number);
     rows.push({
       number: plan.number,
       title: summary.title,

@@ -18,11 +18,13 @@ import { isObject, parseJson } from "../src/engine-native/jq";
 import { hostOs } from "../src/engine-native/os";
 import { banner, labelSelected, parseArgs } from "./lib/goldenCli";
 import {
+  GOLDEN_CONCURRENCY,
   cleanupProblems,
   readArgvLog,
-  runEngine,
-  runEngineSplit,
-  runPublicCli,
+  runBounded,
+  runEngineAsync,
+  runEngineSplitAsync,
+  runPublicCliAsync,
 } from "./lib/goldenExecution";
 import { MATRIX, REPLAYS, type MutationMatrixCase } from "./lib/goldenMutationCatalog";
 import { REPO_DIR, makeStubDir } from "./lib/goldenResources";
@@ -96,12 +98,12 @@ function caseGolden(
   return { golden: { command: [...cmd], ...facts, argvLog, tree: snapshot.tree }, problems: [] };
 }
 
-function runCase(
+async function runCaseAsync(
   row: MutationMatrixCase,
   stubDir: string,
   maskTools: ReadonlyArray<string>,
-): MatrixRun {
-  const run = runEngine(row.cmd, row.fixture, stubDir, {
+): Promise<MatrixRun> {
+  const run = await runEngineAsync(row.cmd, row.fixture, stubDir, {
     maskTools,
     ...(row.env !== undefined ? { env: row.env } : {}),
     ...(row.seed !== undefined ? { seed: row.seed } : {}),
@@ -203,8 +205,8 @@ function deployedBytes(path: string, name: string, problems: Array<string>): Buf
   }
 }
 
-function runReplayCase(fixture: string, cmd: ReadonlyArray<string>): MatrixRun {
-  const first = runEngine(cmd, fixture, defaultStubs);
+async function runReplayCaseAsync(fixture: string, cmd: ReadonlyArray<string>): Promise<MatrixRun> {
+  const first = await runEngineAsync(cmd, fixture, defaultStubs);
   let result: MatrixRun;
   try {
     if (first.exitCode !== 0) {
@@ -215,7 +217,7 @@ function runReplayCase(fixture: string, cmd: ReadonlyArray<string>): MatrixRun {
     if (!first.output.includes("--- Sync complete ---")) {
       throw new Error(`first replay for '${cmd.join(" ")}' produced no sync completion summary`);
     }
-    const second = runEngine(cmd, fixture, defaultStubs, { reuseHome: first.home });
+    const second = await runEngineAsync(cmd, fixture, defaultStubs, { reuseHome: first.home });
     result = caseGolden(cmd, second.home, {
       exitCode: second.exitCode,
       argvLog: readArgvLog(second),
@@ -235,137 +237,195 @@ function runReplayCase(fixture: string, cmd: ReadonlyArray<string>): MatrixRun {
  * goldens above merge channels via 2>&1 and cannot see a violation; these
  * split runs can. Not golden-compared — asserted directly.
  */
-function channelInvariantProblems(): Array<string> {
-  const problems: Array<string> = [];
+async function channelInvariantProblemsAsync(): Promise<Array<string>> {
   const logPrefixes = ["[ok]", "[warn]", "[err]"];
-
-  const syncSplit = runEngineSplit(["sync"], "home-fresh", defaultStubs);
-  if (syncSplit.exitCode !== 0) {
-    problems.push(`  channel: sync exited ${syncSplit.exitCode}; expected 0`);
-  }
-  if (!syncSplit.stdout.includes("--- Sync complete ---")) {
-    problems.push("  channel: summary block missing from stdout (sync)");
-  }
-  for (const prefix of logPrefixes) {
-    if (syncSplit.stdout.includes(prefix)) {
-      problems.push(`  channel: '${prefix}' log prefix leaked to stdout (sync)`);
-    }
-  }
-  if (syncSplit.stderr.includes("--- Sync complete ---")) {
-    problems.push("  channel: summary block leaked to stderr (sync)");
-  }
-
-  // Verbose dry-run: the report must stay a complete stdout
-  // inspection artifact and no log prefix may ride along on stdout.
-  const drySplit = runEngineSplit(["sync", "--dry-run", "--verbose"], "home-drift", defaultStubs);
-  if (!drySplit.stdout.includes("[dry-run]")) {
-    problems.push("  channel: no [dry-run] lines on stdout (sync --dry-run)");
-  }
-  if (drySplit.stderr.includes("[dry-run]")) {
-    problems.push("  channel: [dry-run] lines leaked to stderr (sync --dry-run)");
-  }
-  for (const prefix of logPrefixes) {
-    if (drySplit.stdout.includes(prefix)) {
-      problems.push(`  channel: '${prefix}' log prefix leaked to stdout (verbose sync --dry-run)`);
-    }
-  }
-
-  // A warn-emitting run (masked git): warns must land on stderr, never stdout.
-  // The fully-stubbed cases above emit no warns, so without this leg a
-  // stdout-routed warn would pass every channel check.
-  const warnSplit = runEngineSplit(["sync"], "home-fresh", makeStubDir({ git: null }), {
-    maskTools: ["git"],
-  });
-  if (warnSplit.stdout.includes("[warn]")) {
-    problems.push("  channel: '[warn]' leaked to stdout (git-masked sync)");
-  }
-  if (!warnSplit.stderr.includes("git not installed —")) {
-    problems.push("  channel: expected git warn missing from stderr (git-masked sync)");
-  }
-
-  for (const [args, error, label] of [
-    [
-      ["toolchain", "--no-verbose"],
-      "unknown flag --no-verbose for 'toolchain'",
-      "negated toolchain option --no-verbose",
-    ],
-    [["sync", "-x"], "unknown flag -x for 'sync'", "single-dash unknown flag -x"],
-    [
-      ["sync", "--verbose", "--verbose"],
-      "flag --verbose was given more than once",
-      "duplicate non-repeatable flag --verbose",
-    ],
-  ] as const) {
-    const bare = runPublicCli(args, "home-fresh", defaultStubs);
-    if (bare.exitCode !== 2 || !bare.stderr.includes(error)) {
-      problems.push(`  modifiers: public ${label} lost error/exit-2 behavior`);
-    }
-    if (bare.stdout !== "")
-      problems.push(`  modifiers: public ${label} wrote error data to stdout`);
-    problems.push(...cleanupProblems([bare]));
-  }
-
-  // Before this guard, an invocation that read as a dry run performed a real mutating sync.
-  const booleanWithValue = runPublicCli(["sync", "--dry-run=false"], "home-fresh", defaultStubs);
-  if (
-    booleanWithValue.exitCode !== 2 ||
-    !booleanWithValue.stderr.includes("flag --dry-run does not take a value")
-  ) {
-    problems.push("  modifiers: public --dry-run=false lost error/exit-2 behavior");
-  }
-  if (booleanWithValue.stdout !== "") {
-    problems.push("  modifiers: public --dry-run=false wrote error data to stdout");
-  }
-  problems.push(...cleanupProblems([booleanWithValue]));
-
-  // The kit refuses these flags outright so Effect 4 cannot negate a declared boolean into a real mutating sync.
-  for (const flag of ["--no-dry-run", "--no-verbose"] as const) {
-    const bare = runPublicCli(["sync", flag], "home-fresh", defaultStubs);
-    if (bare.exitCode !== 2 || bare.stderr !== `unknown flag ${flag} for 'sync'\n`) {
-      problems.push(`  modifiers: public negated ${flag} lost unknown-flag/exit-2 behavior`);
-    }
-    if (bare.stdout !== "")
-      problems.push(`  modifiers: public negated ${flag} wrote error data to stdout`);
-    problems.push(...cleanupProblems([bare]));
-  }
-
-  // Verbosity contract: default second run is quiet about the status quo;
-  // --verbose (engine, public flag, and short alias) brings it back.
-  // Exact demoted no-op shapes — NOT a loose /already/ match: change lines
-  // may legitimately embed count phrasing like "(+1 new, 0 already present)".
   const NOOP_RE = /already in sync|up to date|\bpresent \(|left as-is/;
-  const first = runEngineSplit(["sync"], "home-fresh", defaultStubs);
-  const second = runEngineSplit(["sync"], "home-fresh", defaultStubs, { reuseHome: first.home });
-  if (NOOP_RE.test(second.stderr)) {
-    problems.push("  verbosity: no-op confirmation leaked into default second-run stderr");
-  }
-  const secondVerbose = runEngineSplit(["sync", "--verbose"], "home-fresh", defaultStubs, {
-    reuseHome: first.home,
-  });
-  if (!NOOP_RE.test(secondVerbose.stderr)) {
-    problems.push("  verbosity: verbose second run shows no no-op confirmations");
-  }
-  // Public-flag forwarding: each command surface and spelling must reach
-  // EngineNative's verbosity gate — a known verbose-only line must land on
-  // stderr (an exit-0 check alone would pass a forwarding regression).
-  const pubFirst = runPublicCli(["sync"], "home-fresh", defaultStubs);
-  for (const flag of ["--verbose", "-v"]) {
-    const replay = runPublicCli(["sync", flag], "home-fresh", defaultStubs, {
-      reuseHome: pubFirst.home,
-    });
-    if (!NOOP_RE.test(replay.stderr)) {
-      problems.push(
-        `  verbosity: public 'sync ${flag}' replay shows no no-op confirmations on stderr`,
-      );
-    }
-    if (NOOP_RE.test(replay.stdout)) {
-      problems.push(`  verbosity: no-op confirmations leaked to stdout (public 'sync ${flag}')`);
-    }
-  }
 
-  // first/second/secondVerbose share one home, and all public forwarding legs reuse pubFirst's.
-  problems.push(...cleanupProblems([syncSplit, warnSplit, drySplit, second, pubFirst]));
-  return problems;
+  const tasks: Array<() => Promise<Array<string>>> = [
+    async () => {
+      const problems: Array<string> = [];
+      const syncSplit = await runEngineSplitAsync(["sync"], "home-fresh", defaultStubs);
+      if (syncSplit.exitCode !== 0) {
+        problems.push(`  channel: sync exited ${syncSplit.exitCode}; expected 0`);
+      }
+      if (!syncSplit.stdout.includes("--- Sync complete ---")) {
+        problems.push("  channel: summary block missing from stdout (sync)");
+      }
+      for (const prefix of logPrefixes) {
+        if (syncSplit.stdout.includes(prefix)) {
+          problems.push(`  channel: '${prefix}' log prefix leaked to stdout (sync)`);
+        }
+      }
+      if (syncSplit.stderr.includes("--- Sync complete ---")) {
+        problems.push("  channel: summary block leaked to stderr (sync)");
+      }
+      problems.push(...cleanupProblems([syncSplit]));
+      return problems;
+    },
+    async () => {
+      // Verbose dry-run: the report must stay a complete stdout
+      // inspection artifact and no log prefix may ride along on stdout.
+      const problems: Array<string> = [];
+      const drySplit = await runEngineSplitAsync(
+        ["sync", "--dry-run", "--verbose"],
+        "home-drift",
+        defaultStubs,
+      );
+      if (!drySplit.stdout.includes("[dry-run]")) {
+        problems.push("  channel: no [dry-run] lines on stdout (sync --dry-run)");
+      }
+      if (drySplit.stderr.includes("[dry-run]")) {
+        problems.push("  channel: [dry-run] lines leaked to stderr (sync --dry-run)");
+      }
+      for (const prefix of logPrefixes) {
+        if (drySplit.stdout.includes(prefix)) {
+          problems.push(
+            `  channel: '${prefix}' log prefix leaked to stdout (verbose sync --dry-run)`,
+          );
+        }
+      }
+      problems.push(...cleanupProblems([drySplit]));
+      return problems;
+    },
+    async () => {
+      // A warn-emitting run (masked git): warns must land on stderr, never stdout.
+      // The fully-stubbed cases above emit no warns, so without this leg a
+      // stdout-routed warn would pass every channel check.
+      const problems: Array<string> = [];
+      const warnSplit = await runEngineSplitAsync(
+        ["sync"],
+        "home-fresh",
+        makeStubDir({ git: null }),
+        {
+          maskTools: ["git"],
+        },
+      );
+      if (warnSplit.stdout.includes("[warn]")) {
+        problems.push("  channel: '[warn]' leaked to stdout (git-masked sync)");
+      }
+      if (!warnSplit.stderr.includes("git not installed —")) {
+        problems.push("  channel: expected git warn missing from stderr (git-masked sync)");
+      }
+      problems.push(...cleanupProblems([warnSplit]));
+      return problems;
+    },
+    ...(
+      [
+        [
+          ["toolchain", "--no-verbose"],
+          "unknown flag --no-verbose for 'toolchain'",
+          "negated toolchain option --no-verbose",
+        ],
+        [["sync", "-x"], "unknown flag -x for 'sync'", "single-dash unknown flag -x"],
+        [
+          ["sync", "--verbose", "--verbose"],
+          "flag --verbose was given more than once",
+          "duplicate non-repeatable flag --verbose",
+        ],
+      ] as const
+    ).map(([args, error, label]) => async () => {
+      const problems: Array<string> = [];
+      const bare = await runPublicCliAsync(args, "home-fresh", defaultStubs);
+      if (bare.exitCode !== 2 || !bare.stderr.includes(error)) {
+        problems.push(`  modifiers: public ${label} lost error/exit-2 behavior`);
+      }
+      if (bare.stdout !== "")
+        problems.push(`  modifiers: public ${label} wrote error data to stdout`);
+      problems.push(...cleanupProblems([bare]));
+      return problems;
+    }),
+    async () => {
+      // Before this guard, an invocation that read as a dry run performed a real mutating sync.
+      const problems: Array<string> = [];
+      const booleanWithValue = await runPublicCliAsync(
+        ["sync", "--dry-run=false"],
+        "home-fresh",
+        defaultStubs,
+      );
+      if (
+        booleanWithValue.exitCode !== 2 ||
+        !booleanWithValue.stderr.includes("flag --dry-run does not take a value")
+      ) {
+        problems.push("  modifiers: public --dry-run=false lost error/exit-2 behavior");
+      }
+      if (booleanWithValue.stdout !== "") {
+        problems.push("  modifiers: public --dry-run=false wrote error data to stdout");
+      }
+      problems.push(...cleanupProblems([booleanWithValue]));
+      return problems;
+    },
+    // The kit refuses these flags outright so Effect 4 cannot negate a declared boolean into a real mutating sync.
+    ...(["--no-dry-run", "--no-verbose"] as const).map((flag) => async () => {
+      const problems: Array<string> = [];
+      const bare = await runPublicCliAsync(["sync", flag], "home-fresh", defaultStubs);
+      if (bare.exitCode !== 2 || bare.stderr !== `unknown flag ${flag} for 'sync'\n`) {
+        problems.push(`  modifiers: public negated ${flag} lost unknown-flag/exit-2 behavior`);
+      }
+      if (bare.stdout !== "")
+        problems.push(`  modifiers: public negated ${flag} wrote error data to stdout`);
+      problems.push(...cleanupProblems([bare]));
+      return problems;
+    }),
+    async () => {
+      // Verbosity contract: default second run is quiet about the status quo;
+      // --verbose (engine, public flag, and short alias) brings it back.
+      // Exact demoted no-op shapes — NOT a loose /already/ match: change lines
+      // may legitimately embed count phrasing like "(+1 new, 0 already present)".
+      const problems: Array<string> = [];
+      const first = await runEngineSplitAsync(["sync"], "home-fresh", defaultStubs);
+      try {
+        const second = await runEngineSplitAsync(["sync"], "home-fresh", defaultStubs, {
+          reuseHome: first.home,
+        });
+        if (NOOP_RE.test(second.stderr)) {
+          problems.push("  verbosity: no-op confirmation leaked into default second-run stderr");
+        }
+        const secondVerbose = await runEngineSplitAsync(
+          ["sync", "--verbose"],
+          "home-fresh",
+          defaultStubs,
+          { reuseHome: first.home },
+        );
+        if (!NOOP_RE.test(secondVerbose.stderr)) {
+          problems.push("  verbosity: verbose second run shows no no-op confirmations");
+        }
+      } finally {
+        problems.push(...cleanupProblems([first]));
+      }
+      return problems;
+    },
+    async () => {
+      // Public-flag forwarding: each command surface and spelling must reach
+      // EngineNative's verbosity gate — a known verbose-only line must land on
+      // stderr (an exit-0 check alone would pass a forwarding regression).
+      const problems: Array<string> = [];
+      const pubFirst = await runPublicCliAsync(["sync"], "home-fresh", defaultStubs);
+      try {
+        for (const flag of ["--verbose", "-v"]) {
+          const replay = await runPublicCliAsync(["sync", flag], "home-fresh", defaultStubs, {
+            reuseHome: pubFirst.home,
+          });
+          if (!NOOP_RE.test(replay.stderr)) {
+            problems.push(
+              `  verbosity: public 'sync ${flag}' replay shows no no-op confirmations on stderr`,
+            );
+          }
+          if (NOOP_RE.test(replay.stdout)) {
+            problems.push(
+              `  verbosity: no-op confirmations leaked to stdout (public 'sync ${flag}')`,
+            );
+          }
+        }
+      } finally {
+        // first/second/secondVerbose share one home, and all public forwarding legs reuse pubFirst's.
+        problems.push(...cleanupProblems([pubFirst]));
+      }
+      return problems;
+    },
+  ];
+
+  const batches = await runBounded(tasks, GOLDEN_CONCURRENCY, (task) => task());
+  return batches.flat();
 }
 
 function isTreeSnapshot(tree: unknown): tree is TreeSnapshot {
@@ -401,11 +461,11 @@ function compareCase(actual: MutationCaseGolden, expected: unknown): Array<strin
   ];
 }
 
-function collectCases(): {
+async function collectCases(): Promise<{
   cases: Record<string, MutationCaseGolden>;
   invariantFailures: number;
   selectedChecks: number;
-} {
+}> {
   const cases: Record<string, MutationCaseGolden> = {};
   // Labels, also of a case whose snapshot failed and that `cases` lacks.
   const labels = new Set<string>();
@@ -422,6 +482,12 @@ function collectCases(): {
     }
   };
 
+  type ScheduledCase = {
+    readonly label: string;
+    readonly execute: () => Promise<MatrixRun>;
+  };
+  const scheduled: Array<ScheduledCase> = [];
+
   for (const row of MATRIX) {
     const { fixture, cmd, stubs, variant } = row;
     const label = matrixLabel(fixture, cmd, stubs, variant);
@@ -437,7 +503,7 @@ function collectCases(): {
             .filter(([, body]) => body === null)
             .map(([name]) => name)
         : [];
-    record(label, runCase(row, stubDir, maskTools));
+    scheduled.push({ label, execute: () => runCaseAsync(row, stubDir, maskTools) });
   }
 
   for (const { fixture, cmd } of REPLAYS) {
@@ -446,12 +512,16 @@ function collectCases(): {
     labels.add(label);
     if (!labelSelected(label, options.filter)) continue;
     selectedChecks++;
-    record(label, runReplayCase(fixture, cmd));
+    scheduled.push({ label, execute: () => runReplayCaseAsync(fixture, cmd) });
   }
 
-  if (labelSelected("channel-invariants", options.filter)) {
+  await runBounded(scheduled, GOLDEN_CONCURRENCY, (entry) => entry.execute(), {
+    onResult: (run, index) => record(scheduled[index].label, run),
+  });
+
+  if (!options.proveRed && labelSelected("channel-invariants", options.filter)) {
     selectedChecks++;
-    const problems = channelInvariantProblems();
+    const problems = await channelInvariantProblemsAsync();
     if (problems.length > 0) {
       invariantFailures++;
       banner("CHANNEL INVARIANT FAILURE");
@@ -463,7 +533,7 @@ function collectCases(): {
 }
 
 if (options.updateGoldens) {
-  const { cases: selectedCases, invariantFailures, selectedChecks } = collectCases();
+  const { cases: selectedCases, invariantFailures, selectedChecks } = await collectCases();
   if (options.filter !== undefined && selectedChecks === 0) {
     console.error("GOLDEN_FILTER matched no cases");
     process.exit(2);
@@ -498,7 +568,7 @@ if (options.updateGoldens) {
 }
 
 const goldens = readGolden(GOLDEN_PATH);
-const { cases: actualCases, invariantFailures, selectedChecks } = collectCases();
+const { cases: actualCases, invariantFailures, selectedChecks } = await collectCases();
 if (options.filter !== undefined && selectedChecks === 0) {
   console.error("GOLDEN_FILTER matched no cases");
   process.exit(2);

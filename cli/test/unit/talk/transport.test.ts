@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import {
+  Clock,
   Effect,
   Exit,
   Fiber,
@@ -34,7 +35,13 @@ import {
 import { TestClock } from "effect/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { type Client, DIAL_SLOTS, makeClient, processAlive } from "../../../talk/transport/client";
+import {
+  type Client,
+  DIAL_SLOTS,
+  SECONDARY_DIAL_STAGGER_MS,
+  makeClient,
+  processAlive,
+} from "../../../talk/transport/client";
 import {
   type Connection,
   MAX_BUFFERED_BYTES,
@@ -60,6 +67,16 @@ import {
 import { type Target, newRequestTrace } from "../../../talk/transport/request";
 import { TalkDpapi, sealEntries } from "../../../talk/transport/sealWindows";
 import { TRANSPORT_DEFAULTS, TalkTransport } from "../../../talk/transport/transport";
+import { makeAskStore } from "../../../talk/tool/asks";
+import { ANSWER_WAIT_MS, makeDelivery, talkRequestHandlers } from "../../../talk/tool/delivery";
+import { formatDelivery } from "../../../talk/tool/format";
+import type { TalkClock, TalkHost, TalkMessage } from "../../../talk/tool/host";
+import {
+  DELIVER_KIND,
+  type DeliverBody,
+  MAX_MESSAGE_BYTES,
+  messageBytes,
+} from "../../../talk/tool/protocol";
 import { TalkFileError, TalkPosixSystem } from "../../../talk/transport/trustPosix";
 import { BUN_RUNTIME } from "../../lib/cliEntry";
 import { REPO_DIR } from "../../lib/goldenResources";
@@ -585,6 +602,33 @@ describe("frame writes (#260 H5)", () => {
       close();
     }
   });
+
+  it("does not block or leak drain listeners when socket.write returns false, and preserves tracked write transitions", async () => {
+    const { socket, close } = await acceptedSocket();
+    try {
+      const connection = await Effect.runPromise(makeConnection(socket));
+      const originalWrite = socket.write.bind(socket);
+      let callbackRef: ((error?: Error | null) => void) | undefined;
+      Reflect.set(socket, "write", (chunk: Uint8Array, cb?: (error?: Error | null) => void) => {
+        originalWrite(chunk);
+        callbackRef = cb;
+        return false;
+      });
+      const states: Array<string> = [];
+      const drainBefore = socket.listenerCount("drain");
+      await Effect.runPromise(
+        connection.write({ type: "ping" }, (state) => {
+          states.push(state);
+        }),
+      );
+      expect(states).toEqual(["pending"]);
+      expect(socket.listenerCount("drain")).toBe(drainBefore);
+      callbackRef?.(null);
+      expect(states).toEqual(["pending", "done"]);
+    } finally {
+      close();
+    }
+  });
 });
 
 // --- In-process listener with a controlled clock ---------------------------------
@@ -1078,6 +1122,398 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
           ),
       );
     } finally {
+      cleanUp();
+    }
+  });
+
+  it("withdraws promptly without blocking when a connected peer socket is stalled under backpressure", async () => {
+    fresh();
+    const hold = Promise.withResolvers<void>();
+    try {
+      await withListener(
+        folder,
+        (real) => real,
+        (listener, registry) =>
+          Effect.gen(function* () {
+            let fillCount = 0;
+            let heldCount = 0;
+            const filler = "x".repeat(256 * 1024);
+            yield* listener.handle("fill", () =>
+              Effect.sync(() => {
+                fillCount += 1;
+                return filler;
+              }),
+            );
+            yield* listener.handle("hold", () =>
+              Effect.sync(() => {
+                heldCount += 1;
+              }).pipe(Effect.andThen(Effect.promise(() => hold.promise)), Effect.as("late")),
+            );
+            const registration = yield* register(listener, "stalled");
+            const entry = Option.getOrThrow(yield* registry.read(registration.fileName));
+            if (entry.endpoint.kind !== "unix") throw new Error("expected unix endpoint");
+            const socketPath = entry.endpoint.path;
+            const peerSocket = yield* promised(
+              () =>
+                new Promise<Socket>((resolve, reject) => {
+                  const s = connect(socketPath, () => resolve(s));
+                  s.once("error", reject);
+                }),
+            );
+            try {
+              const peerConn = yield* makeConnection(peerSocket);
+              const clientNonce = Nonce.make(hex(32));
+              yield* peerConn.write({
+                type: "hello",
+                version: PROTOCOL_VERSION,
+                instanceId: entry.instanceId,
+                sessionId: entry.sessionId,
+                nonce: clientNonce,
+              });
+              const challenge = yield* peerConn.read;
+              if (
+                !Predicate.hasProperty(challenge, "nonce") ||
+                !Predicate.isString(challenge.nonce)
+              ) {
+                throw new Error("expected challenge nonce");
+              }
+              yield* peerConn.write({
+                type: "proof",
+                hmac: computeHmac(Buffer.from(entry.secret, "hex"), {
+                  role: "client",
+                  clientNonce,
+                  listenerNonce: Nonce.make(challenge.nonce),
+                  instanceId: entry.instanceId,
+                  sessionId: entry.sessionId,
+                }),
+              });
+              yield* peerConn.read;
+              peerSocket.pause();
+              for (let id = 1; id <= 8; id += 1) {
+                yield* peerConn.write({ type: "request", id, kind: "fill", body: null });
+              }
+              yield* promised(() => waitFor(() => fillCount === 8));
+              const pendingCount = 16;
+              for (let id = 9; id < 9 + pendingCount; id += 1) {
+                yield* peerConn.write({ type: "request", id, kind: "hold", body: null });
+              }
+              yield* statusUntil(
+                listener,
+                (status) => heldCount === pendingCount && status.heldRequests === pendingCount,
+              );
+              const started = Date.now();
+              yield* listener.withdraw(registration);
+              expect(Date.now() - started).toBeLessThan(2_000);
+              const status = yield* listener.status;
+              expect(status.heldRequests).toBe(0);
+              expect(status.registrations).toMatchObject([{ live: false }]);
+            } finally {
+              peerSocket.destroy();
+              hold.resolve();
+            }
+          }),
+      );
+    } finally {
+      hold.resolve();
+      cleanUp();
+    }
+  });
+
+  it("accepts eight exact 524,288-byte aside bodies sent with noncanonical JSON whitespace over the wire without early queuing", async () => {
+    fresh();
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const fastClock: TalkClock = {
+      now: () => Date.now(),
+      elapsed: () => performance.now(),
+      schedule: (delayMs, callback) => {
+        const timer = setTimeout(
+          () => {
+            timers.delete(timer);
+            callback();
+          },
+          delayMs === ANSWER_WAIT_MS ? 10 : delayMs,
+        );
+        timer.unref();
+        timers.add(timer);
+        return () => {
+          timers.delete(timer);
+          clearTimeout(timer);
+        };
+      },
+    };
+    const rawWireFrame = (jsonText: string): Buffer => {
+      const body = Buffer.from(jsonText, "utf8");
+      const header = Buffer.alloc(4);
+      header.writeUInt32BE(body.byteLength);
+      return Buffer.concat([header, body]);
+    };
+    try {
+      await withListener(
+        folder,
+        (real) => real,
+        (listener, registry) =>
+          Effect.gen(function* () {
+            const sent: Array<TalkMessage> = [];
+            const registration = yield* register(listener, "wire-sizing");
+            const host: TalkHost = {
+              isActive: () => true,
+              sessionId: () => registration.sessionId,
+              sessionFile: () => "/sessions/wire-sizing.jsonl",
+              entries: () => [],
+              liveEntries: () => true,
+              isIdle: () => false,
+              hasPendingMessages: () => false,
+              mode: () => "tui",
+              sendMessage: (message) => {
+                sent.push(message);
+              },
+              unseenSessionChange: () => undefined,
+            };
+            const delivery = makeDelivery({
+              host,
+              clock: fastClock,
+              retain: async () => true,
+            });
+            delivery.attach(registration);
+            const asks = makeAskStore(fastClock);
+            for (const [kind, handler] of talkRequestHandlers({
+              receiverFor: (target) =>
+                target.instanceId === registration.instanceId ? delivery : undefined,
+              asks,
+            })) {
+              yield* listener.handle(kind, handler);
+            }
+            const entry = Option.getOrThrow(yield* registry.read(registration.fileName));
+            const raw = yield* promised(() => rawConnect(entry.endpoint));
+            try {
+              const clientNonce = Nonce.make(hex(32));
+              raw.socket.write(
+                frame({
+                  type: "hello",
+                  version: PROTOCOL_VERSION,
+                  instanceId: entry.instanceId,
+                  sessionId: entry.sessionId,
+                  nonce: clientNonce,
+                }),
+              );
+              yield* promised(() => waitFor(() => raw.frames.length >= 1));
+              const challenge = raw.frames[0];
+              if (
+                !Predicate.hasProperty(challenge, "nonce") ||
+                !Predicate.isString(challenge.nonce)
+              ) {
+                throw new Error("expected challenge nonce");
+              }
+              raw.socket.write(
+                frame({
+                  type: "proof",
+                  hmac: computeHmac(Buffer.from(entry.secret, "hex"), {
+                    role: "client",
+                    clientNonce,
+                    listenerNonce: Nonce.make(challenge.nonce),
+                    instanceId: entry.instanceId,
+                    sessionId: entry.sessionId,
+                  }),
+                }),
+              );
+              yield* promised(() => waitFor(() => raw.frames.length >= 2));
+              expect(raw.frames[1]).toEqual({ type: "ready" });
+
+              const exactMaxBody = (index: number): DeliverBody => {
+                const candidate: DeliverBody = {
+                  messageId: index.toString(16).padStart(16, "0"),
+                  from: { name: "a", cwd: "/w", sessionId: "sender" },
+                  text: "",
+                  attachments: [],
+                  sentAt: 1_700_000_000_000,
+                  noWake: false,
+                };
+                const pad = MAX_MESSAGE_BYTES - messageBytes(candidate);
+                return { ...candidate, text: "a".repeat(pad) };
+              };
+
+              for (let index = 1; index <= 8; index += 1) {
+                const body = exactMaxBody(index);
+                expect(messageBytes(body)).toBe(MAX_MESSAGE_BYTES);
+                expect(Buffer.byteLength(formatDelivery(body).content, "utf8")).toBeLessThan(
+                  MAX_MESSAGE_BYTES,
+                );
+                const wireJson = `{"type": "request", "id": ${index}, "kind": "${DELIVER_KIND}", "body": ${" ".repeat(64)}${JSON.stringify(body)}}`;
+                expect(Buffer.byteLength(wireJson, "utf8")).toBeGreaterThan(MAX_MESSAGE_BYTES);
+                raw.socket.write(rawWireFrame(wireJson));
+                const expectedCount = 2 + index;
+                yield* promised(() => waitFor(() => raw.frames.length >= expectedCount));
+                expect(raw.frames[expectedCount - 1]).toEqual({
+                  type: "response",
+                  id: index,
+                  result: {
+                    status: "ok",
+                    body: {
+                      outcome: "submitted",
+                      messageId: body.messageId,
+                      instanceId: registration.instanceId,
+                    },
+                  },
+                });
+              }
+              expect(delivery.reservationCount).toBe(8);
+              expect(sent).toHaveLength(8);
+
+              const ninth = exactMaxBody(9);
+              const ninthJson = `{"type": "request", "id": 9, "kind": "${DELIVER_KIND}", "body": ${" ".repeat(64)}${JSON.stringify(ninth)}}`;
+              raw.socket.write(rawWireFrame(ninthJson));
+              yield* promised(() => waitFor(() => raw.frames.length >= 11));
+              expect(raw.frames[10]).toEqual({
+                type: "response",
+                id: 9,
+                result: {
+                  status: "ok",
+                  body: {
+                    outcome: "queued",
+                    messageId: ninth.messageId,
+                    instanceId: registration.instanceId,
+                  },
+                },
+              });
+            } finally {
+              delivery.detach();
+              raw.socket.destroy();
+            }
+          }),
+      );
+    } finally {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      cleanUp();
+    }
+  });
+
+  it("rejects a wire frame whose raw JSON fits MAX_MESSAGE_BYTES but whose decoded body expands past MAX_MESSAGE_BYTES", async () => {
+    fresh();
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const fastClock: TalkClock = {
+      now: () => Date.now(),
+      elapsed: () => performance.now(),
+      schedule: (delayMs, callback) => {
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          callback();
+        }, delayMs);
+        timer.unref();
+        timers.add(timer);
+        return () => {
+          timers.delete(timer);
+          clearTimeout(timer);
+        };
+      },
+    };
+    const rawWireFrame = (jsonText: string): Buffer => {
+      const body = Buffer.from(jsonText, "utf8");
+      const header = Buffer.alloc(4);
+      header.writeUInt32BE(body.byteLength);
+      return Buffer.concat([header, body]);
+    };
+    try {
+      await withListener(
+        folder,
+        (real) => real,
+        (listener, registry) =>
+          Effect.gen(function* () {
+            const sent: Array<TalkMessage> = [];
+            const registration = yield* register(listener, "wire-expand");
+            const host: TalkHost = {
+              isActive: () => true,
+              sessionId: () => registration.sessionId,
+              sessionFile: () => "/sessions/wire-expand.jsonl",
+              entries: () => [],
+              liveEntries: () => true,
+              isIdle: () => true,
+              hasPendingMessages: () => false,
+              mode: () => "tui",
+              sendMessage: (message) => {
+                sent.push(message);
+              },
+              unseenSessionChange: () => undefined,
+            };
+            const delivery = makeDelivery({
+              host,
+              clock: fastClock,
+              retain: async () => true,
+            });
+            delivery.attach(registration);
+            const asks = makeAskStore(fastClock);
+            for (const [kind, handler] of talkRequestHandlers({
+              receiverFor: (target) =>
+                target.instanceId === registration.instanceId ? delivery : undefined,
+              asks,
+            })) {
+              yield* listener.handle(kind, handler);
+            }
+            const entry = Option.getOrThrow(yield* registry.read(registration.fileName));
+            const raw = yield* promised(() => rawConnect(entry.endpoint));
+            try {
+              const clientNonce = Nonce.make(hex(32));
+              raw.socket.write(
+                frame({
+                  type: "hello",
+                  version: PROTOCOL_VERSION,
+                  instanceId: entry.instanceId,
+                  sessionId: entry.sessionId,
+                  nonce: clientNonce,
+                }),
+              );
+              yield* promised(() => waitFor(() => raw.frames.length >= 1));
+              const challenge = raw.frames[0];
+              if (
+                !Predicate.hasProperty(challenge, "nonce") ||
+                !Predicate.isString(challenge.nonce)
+              ) {
+                throw new Error("expected challenge nonce");
+              }
+              raw.socket.write(
+                frame({
+                  type: "proof",
+                  hmac: computeHmac(Buffer.from(entry.secret, "hex"), {
+                    role: "client",
+                    clientNonce,
+                    listenerNonce: Nonce.make(challenge.nonce),
+                    instanceId: entry.instanceId,
+                    sessionId: entry.sessionId,
+                  }),
+                }),
+              );
+              yield* promised(() => waitFor(() => raw.frames.length >= 2));
+              expect(raw.frames[1]).toEqual({ type: "ready" });
+
+              const baseBody: DeliverBody = {
+                messageId: "00000000000000ff",
+                from: { name: "a", cwd: "/w", sessionId: "sender" },
+                text: "",
+                attachments: [],
+                sentAt: 1_700_000_000_000,
+                noWake: false,
+              };
+              const pad = MAX_MESSAGE_BYTES - 256 - messageBytes(baseBody);
+              const paddedJson = JSON.stringify({ ...baseBody, text: "a".repeat(pad) });
+              const compactNumbers = `[${Array.from({ length: 16 }, () => "1e20").join(",")}]`;
+              const rawBodyJson = `${paddedJson.slice(0, -1)},"extra":${compactNumbers}}`;
+              const wireJson = `{"type":"request","id":1,"kind":"${DELIVER_KIND}","body":${rawBodyJson}}`;
+              expect(Buffer.byteLength(wireJson, "utf8")).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+              expect(messageBytes(JSON.parse(rawBodyJson))).toBeGreaterThan(MAX_MESSAGE_BYTES);
+
+              raw.socket.write(rawWireFrame(wireJson));
+              yield* promised(() => waitFor(() => raw.closedAt !== undefined));
+              expect(raw.frames.filter((received) => received.type === "response")).toEqual([]);
+              expect(sent).toHaveLength(0);
+            } finally {
+              delivery.detach();
+              raw.socket.destroy();
+            }
+          }),
+      );
+    } finally {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
       cleanUp();
     }
   });
@@ -2010,6 +2446,8 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
             yield* client.list;
             // The test clock holds the deadlines, so the slots stay taken while the test looks.
             const probes = yield* Effect.forkChild(client.probeAll([target, other]));
+            yield* promised(() => waitFor(() => gauge.open === 2));
+            yield* TestClock.adjust(SECONDARY_DIAL_STAGGER_MS);
             yield* promised(() => waitFor(() => gauge.open === DIAL_SLOTS));
             yield* promised(() => sleep(200));
             expect(gauge.max).toBe(DIAL_SLOTS);
@@ -2096,6 +2534,8 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
           Effect.gen(function* () {
             yield* client.list;
             const requesting = yield* track(client.request(target, "echo", null));
+            yield* promised(() => waitFor(() => winner.fake.hellos() === 1));
+            yield* TestClock.adjust(SECONDARY_DIAL_STAGGER_MS);
             yield* promised(() =>
               waitFor(() => gauge.open === DIAL_SLOTS && winner.fake.hellos() === 1),
             );
@@ -2116,6 +2556,169 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
       expect(probed.map((result) => result._tag)).toEqual(["Success"]);
       expect(answer).toBe("winner");
       expect(winner.fake.requests()).toBe(1);
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it("staggers secondary same-PID sockets when primary connects and dials immediately when primary connect fails", async () => {
+    fresh();
+    try {
+      const primary = await fake({ mode: "answer", label: "primary" });
+      const secondary = await fake({ mode: "answer", label: "secondary" });
+      writePosixEntry(folder, entryAt(primary.path));
+      const fastAnswer = await withClient(
+        folder,
+        (client) =>
+          Effect.gen(function* () {
+            yield* client.list;
+            return yield* client.request(target, "echo", null);
+          }),
+        "test",
+      );
+      expect(fastAnswer).toBe("primary");
+      expect(secondary.fake.accepted()).toBe(0);
+
+      closeFake(primary.fake);
+      const missingPrimary = join(folder, socketName(process.pid));
+      writePosixEntry(folder, entryAt(missingPrimary));
+      const fallbackAnswer = await withClient(
+        folder,
+        (client) =>
+          Effect.gen(function* () {
+            yield* client.list;
+            return yield* client.request(target, "echo", null);
+          }),
+        "test",
+      );
+      expect(fallbackAnswer).toBe("secondary");
+      expect(secondary.fake.accepted()).toBeGreaterThanOrEqual(1);
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it("dials secondary sockets immediately under tight deadlines when primary stalls and keeps stagger under generous deadlines", async () => {
+    fresh();
+    try {
+      const stalled = await fake({ mode: "silent" });
+      const secondary = await fake({ mode: "answer", label: "secondary" });
+      writePosixEntry(folder, entryAt(stalled.path));
+
+      const shortDeadlineAnswer = await runCase(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const client = yield* makeClient({
+              requestTimeoutMs: 5_000,
+              probeTimeoutMs: 500,
+              secondaryDialStaggerMs: 2_000,
+            });
+            yield* client.list;
+            return yield* client.request(target, "echo", null, 1_500);
+          }),
+        ).pipe(
+          Effect.provide(
+            TalkRegistry.layerPosix(folder).pipe(Layer.provide(TalkPosixSystem.layer)),
+          ),
+        ),
+      );
+      expect(shortDeadlineAnswer).toBe("secondary");
+      expect(stalled.fake.accepted()).toBeGreaterThanOrEqual(1);
+      expect(secondary.fake.accepted()).toBe(1);
+
+      const boundaryAnswer = await withClient(
+        folder,
+        (client) =>
+          Effect.gen(function* () {
+            yield* client.list;
+            return yield* client.request(target, "echo", null, SECONDARY_DIAL_STAGGER_MS * 2);
+          }),
+        "test",
+      );
+      expect(boundaryAnswer).toBe("secondary");
+      expect(secondary.fake.accepted()).toBe(2);
+
+      closeFake(stalled.fake);
+      rmSync(stalled.path, { force: true });
+      const fastPrimary = await fake({ mode: "answer", label: "primary" });
+      writePosixEntry(folder, entryAt(fastPrimary.path));
+      const beforeGenerous = secondary.fake.accepted();
+      const generousAnswer = await runCase(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const client = yield* makeClient({
+              requestTimeoutMs: 5_000,
+              probeTimeoutMs: 500,
+              secondaryDialStaggerMs: 2_000,
+            });
+            yield* client.list;
+            return yield* client.request(target, "echo", null, 5_000);
+          }),
+        ).pipe(
+          Effect.provide(
+            TalkRegistry.layerPosix(folder).pipe(Layer.provide(TalkPosixSystem.layer)),
+          ),
+        ),
+      );
+      expect(generousAnswer).toBe("primary");
+      expect(secondary.fake.accepted()).toBe(beforeGenerous);
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it("ignores wall-clock rollback when computing remaining budget for secondary dial stagger", async () => {
+    fresh();
+    try {
+      const stalled = await fake({ mode: "silent" });
+      const secondary = await fake({ mode: "answer", label: "secondary" });
+      writePosixEntry(folder, entryAt(stalled.path));
+      const liveClock = Clock.Clock.defaultValue();
+      let deliverStarted = false;
+      let monotonicReads = 0;
+      const currentWallMillis = (): number => {
+        const now = liveClock.currentTimeMillisUnsafe();
+        return deliverStarted && stalled.fake.accepted() > 0 ? now - 1_000 : now;
+      };
+      const rollbackClock: Clock.Clock = {
+        currentTimeMillis: Effect.sync(currentWallMillis),
+        currentTimeMillisUnsafe: currentWallMillis,
+        currentTimeNanos: Effect.sync(() => BigInt(currentWallMillis()) * 1_000_000n),
+        currentTimeNanosUnsafe: () => BigInt(currentWallMillis()) * 1_000_000n,
+        monotonicTimeNanos: Effect.sync(() => {
+          if (deliverStarted) monotonicReads += 1;
+          return liveClock.monotonicTimeNanosUnsafe();
+        }),
+        monotonicTimeNanosUnsafe: () => {
+          if (deliverStarted) monotonicReads += 1;
+          return liveClock.monotonicTimeNanosUnsafe();
+        },
+        sleep: (duration) => liveClock.sleep(duration),
+      };
+
+      const answer = await runCase(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const client = yield* makeClient({
+              requestTimeoutMs: 5_000,
+              probeTimeoutMs: 500,
+              secondaryDialStaggerMs: 400,
+            });
+            yield* client.list;
+            deliverStarted = true;
+            return yield* client.request(target, "echo", null, 250);
+          }),
+        ).pipe(
+          Effect.provide(
+            TalkRegistry.layerPosix(folder).pipe(Layer.provide(TalkPosixSystem.layer)),
+          ),
+          Effect.provideService(Clock.Clock, rollbackClock),
+        ),
+      );
+      expect(answer).toBe("secondary");
+      expect(stalled.fake.accepted()).toBeGreaterThanOrEqual(1);
+      expect(secondary.fake.accepted()).toBe(1);
+      expect(monotonicReads).toBeGreaterThanOrEqual(2);
     } finally {
       cleanUp();
     }
@@ -3064,7 +3667,10 @@ describe("talk transport between spawned Bun peers", () => {
               expect(silent.accepted()).toBe(accepted);
               expect((yield* promised(() => status(r))).heldRequests).toBe(DIAL_SLOTS);
               yield* Fiber.interrupt(holders);
-              expect((yield* Effect.flip(probeOne(client, target))).outcome).toBe("not-live");
+              const afterFree = yield* Effect.forkChild(Effect.flip(probeOne(client, target)));
+              yield* promised(() => waitFor(() => silent.accepted() > accepted));
+              yield* TestClock.adjust(SECONDARY_DIAL_STAGGER_MS);
+              expect((yield* Fiber.join(afterFree)).outcome).toBe("not-live");
             }),
           "test",
           reads,

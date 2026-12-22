@@ -13,7 +13,17 @@ export function payloadText(path: PayloadPath): string {
   return text;
 }
 
+export function preloadPayload(): void {
+  files().preload?.();
+}
+
 export function payloadBytes(path: PayloadPath): Buffer {
+  const reader = files();
+  if (reader.getBytes !== undefined) {
+    const bytes = reader.getBytes(path);
+    if (bytes === undefined) throw new Error(`the payload holds no ${path}`);
+    return Buffer.from(bytes);
+  }
   return Buffer.from(payloadText(path));
 }
 

@@ -6,7 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { followUpStatesQuery, planFollowUps } from "../../../src/plan/followUps";
 import { PlanServicesLive } from "../../../src/plan/services";
-import { TIMELINE_TRUST_QUERY } from "../../../src/plan/timelineTrust";
+import { timelineBatchQuery } from "../../../src/plan/timelineTrust";
 import {
   body,
   expectSuccess,
@@ -63,7 +63,7 @@ const passWithLine = (phase: "plan" | "code", round: number, url: string): strin
 
 const receipt = (url: string, id: number): string => `Follow-up issue: ${url}\nFor: ${id}\n`;
 
-function timelineReply(number: number, comments: ReadonlyArray<Comment>) {
+function timelineEntry(number: number, comments: ReadonlyArray<Comment>) {
   const nodes = comments.map((entry, index) => ({
     __typename: "IssueComment",
     fullDatabaseId: String(index + 1),
@@ -73,30 +73,33 @@ function timelineReply(number: number, comments: ReadonlyArray<Comment>) {
     body: entry.text,
   }));
   return {
+    number,
+    node: {
+      url: issue(number),
+      assignedActors: { totalCount: 1, nodes: [{ login: AGENT }] },
+      timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes },
+    },
+  };
+}
+
+function timelinesReply(entries: ReadonlyArray<ReturnType<typeof timelineEntry>>) {
+  const ordered = [...entries].sort((a, b) => a.number - b.number);
+  return {
     args: [
       "api",
       "graphql",
-      "--paginate",
       "--hostname",
       HOST,
       "-f",
       `owner=${OWNER}`,
       "-f",
       `repo=${NAME}`,
-      "-F",
-      `n=${number}`,
       "-f",
-      `query=${TIMELINE_TRUST_QUERY}`,
+      `query=${timelineBatchQuery(ordered.map((entry) => ({ number: entry.number })))}`,
     ],
     stdout: `${JSON.stringify({
       data: {
-        repository: {
-          issue: {
-            url: issue(number),
-            assignedActors: { totalCount: 1, nodes: [{ login: AGENT }] },
-            timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes },
-          },
-        },
+        repository: Object.fromEntries(ordered.map((entry) => [`i${entry.number}`, entry.node])),
       },
     })}\n`,
   };
@@ -160,13 +163,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-ups", () => {
       const context = planCliContext();
       const plan = context.stubPlan();
       record(context, [
-        timelineReply(plan, [
-          { text: pending("code", 2) },
-          { text: receipt(issue(901), 1) },
-          { text: receipt(issue(905), 7) },
-          { text: receipt(issue(906), 1), author: "someone-else" },
-          { text: passWithLine("plan", 3, issue(902)) },
-          { text: passWithLine("code", 5, issue(901)) },
+        timelinesReply([
+          timelineEntry(plan, [
+            { text: pending("code", 2) },
+            { text: receipt(issue(901), 1) },
+            { text: receipt(issue(905), 7) },
+            { text: receipt(issue(906), 1), author: "someone-else" },
+            { text: passWithLine("plan", 3, issue(902)) },
+            { text: passWithLine("code", 5, issue(901)) },
+          ]),
         ]),
         statesReply({ 901: "OPEN", 902: "CLOSED" }),
       ]);
@@ -192,13 +197,15 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-ups", () => {
       const closed = context.stubPlan(`${body()}\nCloses #904.\n`);
       closePlan(context, closed);
       record(context, [
-        timelineReply(
-          source,
-          [901, 902, 903, 904, 905].map((number, index) => ({
-            text: passWithLine("code", index + 1, issue(number)),
-          })),
-        ),
-        ...[byUrl, byNumber, fenced, closed].map((number) => timelineReply(number, [])),
+        timelinesReply([
+          timelineEntry(
+            source,
+            [901, 902, 903, 904, 905].map((number, index) => ({
+              text: passWithLine("code", index + 1, issue(number)),
+            })),
+          ),
+          ...[byUrl, byNumber, fenced, closed].map((number) => timelineEntry(number, [])),
+        ]),
         statesReply({ 901: "OPEN", 902: "OPEN", 903: "OPEN", 904: "OPEN", 905: "OPEN" }),
       ]);
       expect(inventory(context)).toStrictEqual([
@@ -221,9 +228,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-ups", () => {
       const untrusted = context.stubPlan(`${body()}\nCloses #901.\n`);
       const trusted = context.stubPlan(`${body()}\nSee #901.\n`);
       record(context, [
-        timelineReply(source, [{ text: passWithLine("code", 1, issue(901)) }]),
-        timelineReply(untrusted, [{ text: "A note.", edited: true }]),
-        timelineReply(trusted, []),
+        timelinesReply([
+          timelineEntry(source, [{ text: passWithLine("code", 1, issue(901)) }]),
+          timelineEntry(untrusted, [{ text: "A note.", edited: true }]),
+          timelineEntry(trusted, []),
+        ]),
         statesReply({ 901: "OPEN" }),
       ]);
       expect(inventory(context)).toStrictEqual([
@@ -241,11 +250,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-ups", () => {
       const untrusted = context.stubPlan();
       const trusted = context.stubPlan(`${body()}\nSee other/${NAME}#7.\n`);
       record(context, [
-        timelineReply(untrusted, [
-          { text: pending("code", 1) },
-          { text: receipt(issue(901), 1), edited: true },
+        timelinesReply([
+          timelineEntry(untrusted, [
+            { text: pending("code", 1) },
+            { text: receipt(issue(901), 1), edited: true },
+          ]),
+          timelineEntry(trusted, [{ text: passWithLine("code", 1, issue(7, `other/${NAME}`)) }]),
         ]),
-        timelineReply(trusted, [{ text: passWithLine("code", 1, issue(7, `other/${NAME}`)) }]),
       ]);
       expect(inventory(context)).toStrictEqual([
         `gap: #${untrusted} untrusted: edited-comment: comment 2 was edited (its lastEditedAt is not null)`,
@@ -264,10 +275,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-ups", () => {
     async () => {
       const context = planCliContext();
       const plans = [context.stubPlan(), context.stubPlan(), context.stubPlan()];
-      record(
-        context,
-        plans.map((number) => timelineReply(number, [])),
-      );
+      record(context, [timelinesReply(plans.slice(1).map((number) => timelineEntry(number, [])))]);
       vi.stubEnv("PATH", `${GH_STUB_DIR}${delimiter}${process.env["PATH"] ?? ""}`);
       vi.stubEnv("GH_STUB_STATE", `${context.scratch}/gh-state.json`);
       const written: Array<string> = [];
@@ -285,6 +293,62 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan follow-ups", () => {
         ),
       );
       expect(written.join("")).toBe("gap: the list stopped at 2 plans; more plans may exist\n");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "isolates a comment-author GraphQL error to only that plan in a multi-plan batch",
+    () => {
+      const context = planCliContext();
+      const first = context.stubPlan();
+      const second = context.stubPlan();
+      const third = context.stubPlan();
+      const entries = [
+        timelineEntry(first, [{ text: "Work continues." }]),
+        timelineEntry(second, []),
+        timelineEntry(third, []),
+      ];
+      context.updateState((state) => {
+        state.recorded = [
+          {
+            args: [
+              "api",
+              "graphql",
+              "--hostname",
+              HOST,
+              "-f",
+              `owner=${OWNER}`,
+              "-f",
+              `repo=${NAME}`,
+              "-f",
+              `query=${timelineBatchQuery(entries.map((entry) => ({ number: entry.number })))}`,
+            ],
+            status: 1,
+            stderr: "gh: author failed",
+            stdout: `${JSON.stringify({
+              data: {
+                repository: Object.fromEntries(
+                  entries.map((entry) => [`i${entry.number}`, entry.node]),
+                ),
+              },
+              errors: [
+                {
+                  path: ["repository", `i${first}`, "timelineItems", "nodes", 0, "author"],
+                  message: "Could not resolve author",
+                },
+              ],
+            })}\n`,
+          },
+        ];
+      });
+      const result = context.run("follow-ups");
+      expectSuccess(result, "follow-ups with field-local author error");
+      expect(result.stdout).toBe(
+        `gap: #${first} untrusted: read-errors: the timeline read of plan #${first} returned errors\n`,
+      );
+      expect(result.stdout).not.toContain(`#${second}`);
+      expect(result.stdout).not.toContain(`#${third}`);
     },
     SPAWN_TIMEOUT_MS,
   );

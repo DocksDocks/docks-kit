@@ -84,19 +84,13 @@ jobs:
     needs: request
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 6
-    steps: &native-install
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun-ci
       - name: Clean-room package install
         run: bun run smoke:package
-
-  native-macos-arm64:
-    needs: request
-    runs-on: macos-15
-    timeout-minutes: 6
-    steps: *native-install
 
   # A matrix result can hide a cancelled shard. Full CI needs each job's result.
   portable-linux-unit-1:
@@ -112,14 +106,13 @@ jobs:
     steps: &linux-unit-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The review-benchmark tests resolve case commits against origin/main.
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - uses: ./.github/actions/setup-bun-ci
 
       - name: Unit tests (vitest shard)
-        run: bun run test:unit --shard=${{ env.SHARD }}
+        run: bun run test:unit --project unit --shard=${{ env.SHARD }}
 
   portable-linux-unit-2:
     needs: request
@@ -165,6 +158,43 @@ jobs:
     timeout-minutes: 25
     steps: *linux-unit-steps
 
+  portable-linux-backstop:
+    needs: request
+    name: portable (ubuntu-24.04) backstop
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun-ci
+
+      - name: Backstop tests
+        run: bun run test:unit --project backstop
+
+  portable-linux-review-benchmark:
+    needs: request
+    name: portable (ubuntu-24.04) review-benchmark
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # The review-benchmark tests resolve case commits against origin/main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun-ci
+
+      - name: Review-benchmark tests
+        run: bun run test:unit --project review-benchmark
+
   # Two parallel shards split the Windows unit tests (median 68 s, p90 76 s over 27 warm runs).
   portable-windows-unit-1:
     needs: request
@@ -180,12 +210,13 @@ jobs:
     steps: &windows-unit-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 1
           persist-credentials: false
 
       - uses: ./.github/actions/setup-bun-ci
 
       - name: Unit tests (vitest shard)
-        run: bun run test:unit --shard=${{ env.SHARD }}
+        run: bun run test:unit --project unit --shard=${{ env.SHARD }}
 
   portable-windows-unit-2:
     needs: request
@@ -197,6 +228,24 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 5
     steps: *windows-unit-steps
+
+  portable-windows-backstop:
+    needs: request
+    name: portable (windows-2025) backstop
+    permissions:
+      contents: read
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun-ci
+
+      - name: Backstop tests
+        run: bun run test:unit --project backstop
 
   # Every Windows step except the unit tests. The checks do not read the
   # unit-test bundle, so they run on their own runner in parallel with the
@@ -263,11 +312,13 @@ jobs:
       - portable-linux-unit-3
       - portable-linux-unit-4
       - portable-linux-unit-5
+      - portable-linux-backstop
+      - portable-linux-review-benchmark
       - portable-windows-unit-1
       - portable-windows-unit-2
+      - portable-windows-backstop
       - portable-windows-checks
       - native-linux-arm64
-      - native-macos-arm64
       - golden-dryrun
       - golden-mutation
     if: always()
@@ -285,8 +336,10 @@ jobs:
             'request', 'lint', 'portable',
             'portable-linux-unit-1', 'portable-linux-unit-2', 'portable-linux-unit-3',
             'portable-linux-unit-4', 'portable-linux-unit-5',
-            'portable-windows-unit-1', 'portable-windows-unit-2', 'portable-windows-checks',
-            'native-linux-arm64', 'native-macos-arm64',
+            'portable-linux-backstop', 'portable-linux-review-benchmark',
+            'portable-windows-unit-1', 'portable-windows-unit-2', 'portable-windows-backstop',
+            'portable-windows-checks',
+            'native-linux-arm64',
             'golden-dryrun', 'golden-mutation',
           ];
           if (!required.every(id => jobs[id]?.result === 'success') ||

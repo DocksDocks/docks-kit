@@ -1,8 +1,8 @@
 ---
 name: tests
-description: "Use when writing, changing, or judging tests: tests or coverage for code that already exists, test-first work when the user asks for TDD, test-first, or red-green-refactor, characterization before a refactor or a port, the choice of a test type, a flaky test, or whether a test still guards a defect. Runs docks-kit tests guard on JavaScript and TypeScript. Not for slow CI or test runs (use ci-speed), a bug fix with its regression test (use fix-workflow), or tests of Effect code (use effect-ts)."
+description: "Use when writing, changing, or judging tests: coverage for existing code, test-first work (TDD, red-green-refactor), characterization before a refactor or port, choosing a test type, flaky tests, or whether a test guards a defect. Runs docks-kit tests guard on Vitest and Bun (bun:test) files. Not for slow CI (use ci-speed), a bug fix with its regression test (use fix-workflow), or Effect tests (use effect-ts)."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
 ---
 
 # Tests
@@ -12,7 +12,7 @@ Keep a test only when a plausible defect in the code makes it fail. Read [refere
 </constraint>
 
 <constraint>
-Write tests in the project's existing test framework (Vitest, Jest, pytest, cargo test, go test, JUnit, or another). Never add a new framework as a side effect. Before the first test, read `package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `pom.xml`, or `build.gradle`, and the existing `*.test.*`, `*_test.*`, or `Test*.java` files.
+Write tests in the project's existing test framework (Vitest, Bun `bun:test`, Jest, pytest, cargo test, go test, JUnit, or another). Never add a new framework as a side effect. Before the first test, read `package.json`, `bunfig.toml`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `pom.xml`, or `build.gradle`, and the existing `*.test.*`, `*_test.*`, or `Test*.java` files.
 </constraint>
 
 <constraint>
@@ -36,7 +36,7 @@ Test from the outside in. Use the table in [references/test-types.md](references
 
 ## Run only the affected tests while you iterate
 
-- The changed file or test: `vitest run <file> -t <name>`, `pytest <file>::<name>`, `go test ./<package> -run <Name>`, `cargo test <name>`, `mvn -Dtest=<Class>#<method> test`.
+- The changed file or test: `vitest run <file> -t <name>`, `bun test <file> -t <name>`, `pytest <file>::<name>`, `go test ./<package> -run <Name>`, `cargo test <name>`, `mvn -Dtest=<Class>#<method> test`.
 - The affected tests of a change: `vitest related --run <files>`, `vitest run --changed`, `jest --findRelatedTests <files>`. Import-based selectors can miss tests that start the CLI as a subprocess. Name those test files or commands when the selector cannot find them.
 
 Run the full suite once at the end, or at the point that the project instructions name.
@@ -75,7 +75,7 @@ it("refuses an unknown unit", () => {
 
 ## Guard
 
-Before you report tests as done, run `docks-kit tests guard` on the Vitest and Bun test files or folders that you changed. Fix or review each finding as [references/test-purpose.md](references/test-purpose.md#forms-that-the-guard-refuses) says. For tests in other languages or of other test APIs, apply the test-purpose rule in review.
+Before you report tests as done, run `docks-kit tests guard` on the Vitest and Bun (`bun:test`) test files or folders that you changed. Fix or review each finding as [references/test-purpose.md](references/test-purpose.md#forms-that-the-guard-refuses) says. For Jest and tests in other languages or of other test APIs, apply the test-purpose rule in review. The guard exits 2 on unsupported test frameworks (such as `@jest/globals`, `jest`, `node:test`, `mocha`, `chai`, `ava`, `tap`, `uvu`, `@playwright/test`, or `jasmine`), unbound focused or skipped globals (`fit`, `fdescribe`, `xit`, `xtest`, `xdescribe` without a `bun:test` import), and unparsable files or refused inputs. Globals-only Jest files using `describe`, `it`, `test`, `expect`, or `jest.fn()` without Jest imports can exit 0 unchecked, so review them manually.
 
 ## Per-framework references
 
@@ -83,7 +83,7 @@ Framework details: file layout, mocks, assertion idioms, async patterns, paralle
 
 | Framework | Reference file |
 |---|---|
-| Vitest / Jest (JS / TS) | `references/jest-vitest.md` |
+| Vitest / Bun (`bun:test`) / Jest (JS / TS) | `references/jest-vitest.md` |
 | pytest (Python) | `references/pytest.md` |
 | `cargo test` (Rust) | `references/cargo-test.md` |
 | `go test` (Go) | `references/go-test.md` |

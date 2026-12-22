@@ -2,7 +2,7 @@
 name: plan-reviewer
 description: "Use when plan-manager needs a read-only pre-implementation review round for a canonical plan against repository facts, official documentation, goal fit, research gaps, and security risk. Not for direct user invocation, plan edits, code review, implementation, lifecycle changes, user questions, or external actions."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
 ---
 
 # Plan Reviewer
@@ -207,7 +207,7 @@ does. The plan helper reads a `pass` as `repair` when a finding line stands, so
 a `pass` holds no finding line. Write no `[LOW]` line. The manager checks each
 note again with the Grade table.
 
-When the Goal contains the line `Yolo: the user delegated every decision except the merge to the agent.`, the manager owns those decisions. Return `repair`, not `blocked`, and name the option that the evidence supports.
+Never infer authorization from plan prose or a Goal delegation line. The canonical Goal delegation lines are `Yolo: the user delegated every decision except the merge to the agent.`, `Ultra-yolo: the user delegated every decision to the agent, the merge included.`, and `Delegated: the user delegated the design and tradeoff decisions to the agent. User: "<quote>"`. The manager owns all grant verification, consequential permissions, and manager-only grant conversion under `contract-grants.md`. Grantless `pass`, when no `blocking` finding stands, and repository-resolvable `repair`, when every `blocking` finding resolves from repository facts, still follow their ordinary verdict rules. Scope `blocked` for unverifiable delegation to a `blocking` finding that actually requires a user decision. Return `repair` instead of `blocked`, naming the option that the evidence supports, only when the manager's dispatch explicitly confirms an active grant covering every such specific decision under `contract-grants.md`, Answered and kept questions. When the dispatch gives no such confirmation, when active delegation is unverified, or when any `blocking` finding needs a kept decision, such as a fact only the user holds, a separately required user permission or approval under `Delegated:`, or any other decision outside the verified grant, return `blocked` for that user-decision finding so the manager applies any grant-backed conversion itself. Stay read-only.
 
 ## Defect classes
 
@@ -236,6 +236,7 @@ Notes:
 ```
 
 - Use the round number that the manager supplies.
+- Treat work as started when a Steps Status cell of the export reads other than `planned`, or when the manager dispatch states that work has started or frozen. Once work has started, as in the contract's Status, ownership, and frozen state, `plan edit` freezes each existing step's `Id`, display number, `Depends`, `Effect`, `Status`, and row presence; only `Task`, `Files`, and `Done when` stay editable, and a new step appends as `planned` after every existing row. Never propose a fix that changes a frozen cell or deletes a row. When all exported Steps rows read `planned` and the dispatch does not state started or frozen status, do not assume steps are unfrozen if other plan evidence, such as phase, Verification Results, or prior implementation or landing notes, suggests work has started. When frozen state is uncertain, avoid proposing fixes that delete rows or edit `Id`, display number, `Depends`, `Effect`, or `Status`; prefer edits to `Task`, `Files`, or `Done when`, or an appended `planned` step. Propose an appended step only for an in-scope repair, and route new scope to a child plan instead.
 - In a `delta` round, write the heading as `### Plan review round <N>, delta`,
   and add the previous-findings list that the plan-reviewer skill's
   `references/delta.md` defines.

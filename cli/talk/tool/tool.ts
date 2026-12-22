@@ -4,7 +4,7 @@
  * `cli/talk/extension.ts` runs; this module runs no effect. The transport
  * reaches it as plain functions that return promises (E12).
  */
-import { DateTime, Effect, type JsonSchema, Predicate, Result, Schema } from "effect";
+import { Effect, type JsonSchema, Predicate, Result, Schema } from "effect";
 
 import { ID_HEX_LENGTH, causeText, newId, present } from "../shared";
 import {
@@ -253,11 +253,11 @@ const shownSchema = (Type: TypeBuilder, node: JsonSchema.JsonSchema): unknown =>
   throw unshownForm(node);
 };
 
-const TALK_PARAMS_JSON_SCHEMA = Schema.toJsonSchemaDocument(TalkParams).schema;
+let talkParamsJsonSchema: JsonSchema.JsonSchema | undefined;
 
 /** The schema that omp shows the model and checks: the JSON Schema of `TalkParams`. */
 export const talkParameters = (Type: TypeBuilder): unknown =>
-  shownSchema(Type, TALK_PARAMS_JSON_SCHEMA);
+  shownSchema(Type, (talkParamsJsonSchema ??= Schema.toJsonSchemaDocument(TalkParams).schema));
 
 /** A listed registration, without its secret. */
 export interface ListedPeer {
@@ -572,6 +572,86 @@ const knowing =
           ...(error.diagnostic === undefined ? {} : { diagnostic: error.diagnostic }),
         });
 
+const checkInstanceProbe = (
+  instanceId: string,
+  target: Target,
+  listed: ListedPeer | undefined,
+  probe: ProbeResult | undefined,
+  host: { readonly diagnostic?: string },
+): Effect.Effect<ResolvedTarget, TalkToolFailed> => {
+  if (probe === "not-live")
+    return fail(`talk: the instance ${instanceId} is not live (not-live). Nothing was sent.`, {
+      instanceId,
+      outcome: "not-live",
+      cleanMessage: true,
+      ...host,
+    });
+  if (probe !== "ok")
+    return fail(
+      `talk: the instance ${instanceId} did not answer a probe (${probe ?? "no result"}). Nothing was sent. Check that session, then run the action list again.`,
+      {
+        instanceId,
+        ...(probe === undefined ? {} : { outcome: probe }),
+        cleanMessage: true,
+        ...host,
+      },
+    );
+  return Effect.succeed({ target, name: listed?.name, cwd: listed?.cwd });
+};
+
+const decideToCandidates = (
+  to: string,
+  candidates: ReadonlyArray<Candidate<ListedPeer>>,
+  sole: string | undefined,
+  host: { readonly diagnostic?: string },
+): Effect.Effect<ResolvedTarget, TalkToolFailed> => {
+  const decision = decideTo(candidates);
+  let result: Effect.Effect<ResolvedTarget, TalkToolFailed>;
+  switch (decision._tag) {
+    case "Target":
+      result = Effect.succeed({
+        target: { instanceId: decision.peer.instanceId, sessionId: decision.peer.sessionId },
+        name: decision.peer.name,
+        cwd: decision.peer.cwd,
+      });
+      break;
+    case "NotFound":
+      result = fail(`talk: no listed session matches ${literal(to)} (not-found).`, {
+        outcome: "not-found",
+      });
+      break;
+    case "NotLive":
+      result = fail(
+        `talk: ${literal(to)} is not live (not-live). Candidates:\n${describeCandidates(candidates)}`,
+        { outcome: "not-live", ...(sole === undefined ? {} : { instanceId: sole }) },
+      );
+      break;
+    case "Ambiguous": {
+      const rows = describeCandidates(candidates);
+      const answered = candidates.filter(({ probe }) => probeState(probe) === "answered");
+      const unended = candidates.filter(({ probe }) => probeState(probe) !== "ended");
+      const [only] = unended;
+      // #260 H3: fewer than two answers leave no choice that resolves the refusal; one session keeps its ids.
+      const classified =
+        answered.length >= 2
+          ? { ambiguous: true as const }
+          : unended.length === 1 && only !== undefined
+            ? { unanswered: rows, instanceId: only.peer.instanceId, outcome: only.probe }
+            : { unanswered: rows };
+      const advice =
+        answered.length === 0
+          ? "None of them answered a probe: check these sessions, then run the action list again:"
+          : "Use instance with one full instance id:";
+      result = fail(
+        `talk: ${literal(to)} does not name exactly one live session. Nothing was sent. ${advice}\n${rows}`,
+        { ...classified, ...host },
+      );
+      break;
+    }
+  }
+  return result;
+};
+
 /**
  * The target resolver of `send`, `ask`, `cancel`, `handover`, and `/talk
  * <target>` (E8, #251 G2). Nothing is sent before it resolves. `signal`
@@ -616,23 +696,8 @@ export const resolveTarget = Effect.fnUntraced(function* (
         }),
       ).pipe(Effect.mapError(knowing(instanceId)));
       const host = hostErrors.length === 0 ? {} : { diagnostic: hostErrors.join("; ") };
-      if (probe === "not-live")
-        return yield* fail(
-          `talk: the instance ${instanceId} is not live (not-live). Nothing was sent.`,
-          { instanceId, outcome: "not-live", cleanMessage: true, ...host },
-        );
-      if (probe !== "ok")
-        return yield* fail(
-          `talk: the instance ${instanceId} did not answer a probe (${probe ?? "no result"}). Nothing was sent. Check that session, then run the action list again.`,
-          {
-            instanceId,
-            ...(probe === undefined ? {} : { outcome: probe }),
-            cleanMessage: true,
-            ...host,
-          },
-        );
       const listed = listing.find((peer) => peer.instanceId === instanceId);
-      resolved = { target: resolution.target, name: listed?.name, cwd: listed?.cwd };
+      resolved = yield* checkInstanceProbe(instanceId, resolution.target, listed, probe, host);
       break;
     }
     case "To": {
@@ -655,46 +720,7 @@ export const resolveTarget = Effect.fnUntraced(function* (
       );
       // #260 H4: a probe that failed in this process, not at the peer, keeps its reason for the caller.
       const host = hostErrors.length === 0 ? {} : { diagnostic: hostErrors.join("; ") };
-      const decision = decideTo(candidates);
-      switch (decision._tag) {
-        case "Target":
-          resolved = {
-            target: { instanceId: decision.peer.instanceId, sessionId: decision.peer.sessionId },
-            name: decision.peer.name,
-            cwd: decision.peer.cwd,
-          };
-          break;
-        case "NotFound":
-          return yield* fail(`talk: no listed session matches ${literal(to)} (not-found).`, {
-            outcome: "not-found",
-          });
-        case "NotLive":
-          return yield* fail(
-            `talk: ${literal(to)} is not live (not-live). Candidates:\n${describeCandidates(candidates)}`,
-            { outcome: "not-live", ...(sole === undefined ? {} : { instanceId: sole }) },
-          );
-        case "Ambiguous": {
-          const rows = describeCandidates(candidates);
-          const answered = candidates.filter(({ probe }) => probeState(probe) === "answered");
-          const unended = candidates.filter(({ probe }) => probeState(probe) !== "ended");
-          const [only] = unended;
-          // #260 H3: fewer than two answers leave no choice that resolves the refusal; one session keeps its ids.
-          const classified =
-            answered.length >= 2
-              ? { ambiguous: true as const }
-              : unended.length === 1 && only !== undefined
-                ? { unanswered: rows, instanceId: only.peer.instanceId, outcome: only.probe }
-                : { unanswered: rows };
-          const advice =
-            answered.length === 0
-              ? "None of them answered a probe: check these sessions, then run the action list again:"
-              : "Use instance with one full instance id:";
-          return yield* fail(
-            `talk: ${literal(to)} does not name exactly one live session. Nothing was sent. ${advice}\n${rows}`,
-            { ...classified, ...host },
-          );
-        }
-      }
+      resolved = yield* decideToCandidates(to, candidates, sole, host);
       break;
     }
   }
@@ -1150,27 +1176,33 @@ const GROUP_ASK_NEEDS_LATER_REPLY =
 
 const isInstanceId = Schema.is(InstanceId);
 
-const resolveEntry = (
-  context: ToolContext,
-  entry: string,
-): Effect.Effect<GroupMember, TalkToolFailed> =>
-  resolveTarget(
-    context,
-    isInstanceId(entry) ? { _tag: "Instance", instanceId: entry } : { _tag: "To", to: entry },
-  ).pipe(
-    Effect.map((resolved) => ({
-      ...resolved,
-      name: resolved.name ?? sessionName(undefined, resolved.target.sessionId),
-    })),
-    Effect.mapError((error) => {
-      const reason = error.message.replace(/^talk: /u, "");
-      const sent = reason.includes(NOTHING_SENT) ? "" : `${NOTHING_SENT} `;
-      return new TalkToolFailed({
-        message: `talk: the group entry ${literal(entry)} does not name one live session. ${sent}${reason}`,
-        ...(error.diagnostic === undefined ? {} : { diagnostic: error.diagnostic }),
-      });
-    }),
-  );
+const entryFailure = (entry: string, error: TalkToolFailed): TalkToolFailed => {
+  const reason = error.message.replace(/^talk: /u, "");
+  const sent = reason.includes(NOTHING_SENT) ? "" : `${NOTHING_SENT} `;
+  return new TalkToolFailed({
+    message: `talk: the group entry ${literal(entry)} does not name one live session. ${sent}${reason}`,
+    ...(error.diagnostic === undefined ? {} : { diagnostic: error.diagnostic }),
+  });
+};
+
+type MatchedGroupEntry =
+  | {
+      readonly kind: "Instance";
+      readonly entry: string;
+      readonly target: Target;
+      readonly listed: ListedPeer | undefined;
+    }
+  | {
+      readonly kind: "To";
+      readonly entry: string;
+      readonly peers: ReadonlyArray<ListedPeer>;
+    }
+  | {
+      readonly kind: "Failed";
+      readonly error: TalkToolFailed;
+    };
+
+const pairKey = (target: Target): string => `${target.instanceId}\u0000${target.sessionId}`;
 
 const memberUnanswered = (
   member: { readonly name: string; readonly instanceId: string },
@@ -1195,17 +1227,152 @@ const groupMembers = Effect.fnUntraced(function* (
     });
   };
   if (selector._tag === "Group") {
-    let listing: Promise<ListAnswer> | undefined;
-    const listedOnce: ToolContext = {
-      ...context,
-      transport: {
-        ...context.transport,
-        list: (signal) => (listing ??= context.transport.list(signal)),
-      },
-    };
-    const members = distinct(
-      yield* Effect.forEach(selector.entries, (entry) => resolveEntry(listedOnce, entry)),
+    const answer = yield* transportCall("the listing", () =>
+      context.transport.list(context.signal),
     );
+    const listing = answer._tag === "Listed" ? answer.peers : [];
+    const matched: Array<MatchedGroupEntry> = [];
+    const probeTargets: Array<Target> = [];
+    const seenTargets = new Set<string>();
+    const queueTarget = (target: Target): void => {
+      const key = pairKey(target);
+      if (seenTargets.has(key)) return;
+      seenTargets.add(key);
+      probeTargets.push(target);
+    };
+    const recordFailure = (entry: string, error: TalkToolFailed): void => {
+      matched.push({ kind: "Failed", error: entryFailure(entry, error) });
+    };
+    for (const entry of selector.entries) {
+      if (isInstanceId(entry)) {
+        const knownResult = yield* Effect.result(
+          transportCall("the instance lookup", () =>
+            context.transport.known(entry, context.signal),
+          ),
+        );
+        if (Result.isFailure(knownResult)) {
+          recordFailure(entry, knowing(entry)(knownResult.failure));
+          break;
+        }
+        const kept = knownResult.success;
+        const resolution = resolveInstance(entry, listing, kept === undefined ? [] : [kept]);
+        if (resolution._tag === "NotFound") {
+          recordFailure(
+            entry,
+            new TalkToolFailed(
+              answer._tag === "ListFailed"
+                ? {
+                    message: `talk: the registry could not be listed (${answer.reason}), and this process kept no entry of the instance ${entry}. Nothing was sent.`,
+                    instanceId: entry,
+                    diagnostic: `the registry could not be listed: ${answer.reason}`,
+                  }
+                : {
+                    message: `talk: this process never saw the instance ${entry} (not-found). Run the action list.`,
+                    instanceId: entry,
+                    outcome: "not-found",
+                  },
+            ),
+          );
+          break;
+        }
+        const listed = listing.find((peer) => peer.instanceId === entry);
+        matched.push({ kind: "Instance", entry, target: resolution.target, listed });
+        queueTarget(resolution.target);
+        continue;
+      }
+      if (answer._tag === "ListFailed") {
+        const diagnostic = `the registry could not be listed: ${answer.reason}`;
+        recordFailure(entry, new TalkToolFailed({ message: `talk: ${diagnostic}`, diagnostic }));
+        break;
+      }
+      const match = matchTo(listing, entry);
+      if (match._tag === "NoMatch") {
+        recordFailure(
+          entry,
+          new TalkToolFailed({
+            message: `talk: no listed session matches ${literal(entry)} (not-found). Run the action list.`,
+            outcome: "not-found",
+          }),
+        );
+        break;
+      }
+      if (match._tag === "AmbiguousPrefix") {
+        recordFailure(
+          entry,
+          new TalkToolFailed({
+            message: `talk: ${literal(entry)} starts more than one session id. Nothing was sent. Candidates:\n${describePeers(match.peers)}`,
+            ambiguous: true,
+          }),
+        );
+        break;
+      }
+      matched.push({ kind: "To", entry, peers: match.peers });
+      for (const peer of match.peers) {
+        queueTarget({ instanceId: peer.instanceId, sessionId: peer.sessionId });
+      }
+    }
+    const hostErrorsByKey = new Map<string, Array<string>>();
+    const probeByKey = new Map<string, ProbeResult>();
+    if (probeTargets.length > 0) {
+      const probeResults = yield* transportCall("the probes", () =>
+        context.transport.probeAll(probeTargets, context.signal, (pair, reason) => {
+          const key = pairKey(pair);
+          const list = hostErrorsByKey.get(key);
+          if (list === undefined) hostErrorsByKey.set(key, [reason]);
+          else list.push(reason);
+        }),
+      );
+      if (probeResults.length !== probeTargets.length) {
+        return yield* fail(
+          `talk: the probes gave ${probeResults.length} results for ${probeTargets.length} sessions.`,
+        );
+      }
+      for (let index = 0; index < probeTargets.length; index += 1) {
+        const target = probeTargets[index];
+        const probe = probeResults[index];
+        if (target !== undefined && probe !== undefined) probeByKey.set(pairKey(target), probe);
+      }
+    }
+    const resolvedMembers: Array<GroupMember> = [];
+    for (const item of matched) {
+      if (item.kind === "Failed") return yield* item.error;
+      if (item.kind === "Instance") {
+        const key = pairKey(item.target);
+        const errors = hostErrorsByKey.get(key);
+        const host = errors === undefined ? {} : { diagnostic: errors.join("; ") };
+        const resolved = yield* checkInstanceProbe(
+          item.entry,
+          item.target,
+          item.listed,
+          probeByKey.get(key),
+          host,
+        ).pipe(Effect.mapError((error) => entryFailure(item.entry, error)));
+        resolvedMembers.push({
+          ...resolved,
+          name: resolved.name ?? sessionName(undefined, resolved.target.sessionId),
+        });
+      } else {
+        const errors: Array<string> = [];
+        const candidates: Array<Candidate<ListedPeer>> = [];
+        for (const peer of item.peers) {
+          const key = pairKey(peer);
+          const peerErrors = hostErrorsByKey.get(key);
+          if (peerErrors !== undefined) errors.push(...peerErrors);
+          const probe = probeByKey.get(key);
+          if (probe !== undefined) candidates.push({ peer, probe });
+        }
+        const sole = item.peers.length === 1 ? item.peers[0]?.instanceId : undefined;
+        const host = errors.length === 0 ? {} : { diagnostic: errors.join("; ") };
+        const resolved = yield* decideToCandidates(item.entry, candidates, sole, host).pipe(
+          Effect.mapError((error) => entryFailure(item.entry, error)),
+        );
+        resolvedMembers.push({
+          ...resolved,
+          name: resolved.name ?? sessionName(undefined, resolved.target.sessionId),
+        });
+      }
+    }
+    const members = distinct(resolvedMembers);
     if (members.length === 0)
       return yield* fail(
         `talk: the group names no session other than this session. ${NOTHING_SENT}`,
@@ -1648,7 +1815,7 @@ const runStatus = Effect.fnUntraced(function* (context: ToolContext) {
     `Queued messages: ${rows.length}`,
     ...rows.map(
       (row) =>
-        `- from ${literal(row.sender)}, sent ${DateTime.formatIso(DateTime.makeUnsafe(row.sentAt))}, held for ${formatDuration(row.heldMs)}`,
+        `- from ${literal(row.sender)}, sent ${new Date(row.sentAt).toISOString()}, held for ${formatDuration(row.heldMs)}`,
     ),
     `Handed to omp and not yet seen in the session: ${self.reservationCount}`,
   ];

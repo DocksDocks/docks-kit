@@ -50,7 +50,7 @@ import {
   type EngineServices,
   type Logger,
 } from "../../src/engine-native/services";
-import { folderLockPaths, homeAndFolderLocks } from "../../src/engine-native/syncDispatch";
+import { folderLockPaths, homeAndFolderLocks } from "../../src/engine-native/syncLocks";
 import { payloadText } from "../../src/payload";
 import { engineLayer, runEngine } from "../lib/engineRun";
 import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";

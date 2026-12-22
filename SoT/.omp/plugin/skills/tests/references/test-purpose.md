@@ -58,12 +58,15 @@ key, and change the code only when it skips or focuses a test. A combination
 that still runs, such as `test.skip.skipIf(false)`, is reported too: drop the
 member. A condition that reads the code or the environment gives no finding.
 
-The guard reports `unsupported test API` and exits 2 for a file that imports
-another test or assert module (for example `node:test`, `@jest/globals`,
-`mocha`, or `chai`), calls a Jest or Jasmine global such as `fit` or `xit`, or
-declares a runner in a form that it cannot read. Restructure that code, or
-check the file in review. It also exits 2 on an input that it refuses or
-cannot parse.
+The guard supports only `vitest`, `bun:test`, and `node:assert` (`assert`,
+`assert/strict`). It reports `unsupported test API` and exits 2 for a file that
+imports or requires another test or assert module (`@jest/globals`, `jest`,
+`node:test`, `mocha`, `chai`, `ava`, `tap`, `uvu`), calls a Jest or Jasmine
+global such as `fit`, `fdescribe`, `xit`, `xtest`, or `xdescribe` without
+importing it from `bun:test`, or declares a runner in a form that it cannot
+read. It also exits 2 on an input that it refuses or cannot parse. For Jest
+suites (including globals-only Jest files) and other unsupported APIs, apply
+the test-purpose rule in review instead of relying on the guard.
 
 A clean result does not cover a runner reached through another module, a
 wrapper function, or a runtime value, a skip call inside a test body, or an

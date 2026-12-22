@@ -2,7 +2,7 @@
 name: zoom-out
 description: "Use when tunneling in code-level detail and you need a system-level map — modules, callers, data flow, seams — in the project's domain vocabulary. Triggers: the user says \"zoom out\", \"give me a map\", \"I'm lost in this code\", \"how does this fit\"; you read one file for 10+ minutes without a model of the system; or an architectural question has no obvious next action. Not for finding one symbol or fixing a single function (stay in direct work), or structural refactoring (use solid or refactor)."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
 ---
 
 # Zoom Out
@@ -14,7 +14,7 @@ The output of a zoom-out is a MAP, not a write-up. Aim for a labelled diagram (f
 </constraint>
 
 <constraint>
-Use the project's domain vocabulary first. If the `solid` skill's depth-and-seams vocabulary is available (its `references/depth-and-seams.md`), the structural vocabulary is locked to Module / Interface / Implementation / Depth / Seam / Adapter — use those terms exactly, don't drift into "component," "service," "API," "wrapper," "boundary." Domain nouns come from the project's `AGENTS.md` / `CLAUDE.md` / `CONTEXT.md` (whichever exists) — use those rather than inventing labels.
+Use the project's domain vocabulary first. Follow the structural vocabulary in [`skill://solid/references/depth-and-seams.md`](skill://solid/references/depth-and-seams.md) (Module, Interface, Implementation, Depth, Seam, Adapter, Leverage, Locality), and do not drift into "component", "service", "API", "wrapper", or "boundary". Take domain nouns from the repository's `AGENTS.md` (root and nested nodes, or `CLAUDE.md` when no `AGENTS.md` exists) rather than inventing labels.
 </constraint>
 
 <constraint>

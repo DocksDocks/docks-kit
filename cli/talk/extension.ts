@@ -782,6 +782,28 @@ interface BindingEnv {
   readonly ui: HostUi;
 }
 
+export const makeFlowTransport = (transport: PeerTransport, life: FlowLife): PeerTransport => {
+  const whileLive = <A>(call: () => Promise<A>): Promise<A> =>
+    life.live() ? call() : Promise.reject(new Error("the /talk flow ended. Nothing was sent."));
+  return {
+    list: () => whileLive(() => transport.list(life.signal)),
+    probeAll: (targets, _signal, hostError) =>
+      whileLive(() => transport.probeAll(targets, life.signal, hostError)),
+    request: (target, kind, body, _signal, beforeBody, trace) =>
+      whileLive(() =>
+        transport.request(
+          target,
+          kind,
+          body,
+          life.signal,
+          beforeBody === undefined ? life.live : () => life.live() && beforeBody(),
+          trace,
+        ),
+      ),
+    known: (instanceId) => whileLive(() => transport.known(instanceId, life.signal)),
+  };
+};
+
 // ── One factory binding (E3, E7, E10) ──
 
 const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
@@ -1223,20 +1245,9 @@ const bindSession = (api: PiApi, talk: TalkProcess, env: BindingEnv): void => {
    * the flow ended or its session changed. The check also runs right before
    * the request of a send, after its lookups.
    */
-  const flowTransport = (life: FlowLife): PeerTransport => {
-    const whileLive = <A>(call: () => Promise<A>): Promise<A> =>
-      life.live() ? call() : Promise.reject(new Error("the /talk flow ended. Nothing was sent."));
-    return {
-      list: () => whileLive(() => talk.transport.list(life.signal)),
-      probeAll: (targets, _signal, hostError) =>
-        whileLive(() => talk.transport.probeAll(targets, life.signal, hostError)),
-      // The client asks `live` again after the handshake, right before the body
-      // goes out: a session id that changed with no event stops the body (R1, R11).
-      request: (target, kind, body, _signal, _beforeBody, trace) =>
-        whileLive(() => talk.transport.request(target, kind, body, life.signal, life.live, trace)),
-      known: (instanceId) => whileLive(() => talk.transport.known(instanceId, life.signal)),
-    };
-  };
+  // The client asks `live` again after the handshake, right before the body
+  // goes out: a session id that changed with no event stops the body (R1, R11).
+  const flowTransport = (life: FlowLife): PeerTransport => makeFlowTransport(talk.transport, life);
 
   /**
    * The listing, the resolver, the pair send, and the side turn of one flow,

@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -95,6 +96,7 @@ fi
 case "\${1:-}" in
   -s) printf '%s\\n' "\${FAKE_UNAME_S}" ;;
   -m) printf '%s\\n' "\${FAKE_UNAME_M}" ;;
+  -sm) printf '%s %s\\n' "\${FAKE_UNAME_S}" "\${FAKE_UNAME_M}" ;;
   *) exit 2 ;;
 esac
 `,
@@ -251,5 +253,123 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
     expect(readFileSync(join(fixture.root, "bun-install.log"), "utf8")).toBe(
       "install --frozen-lockfile\n".repeat(4),
     );
+  });
+
+  it("prints captured bootstrap stderr when Bun download fails", () => {
+    const root = mkdtempSync(join(tmpdir(), "docks-launcher-bootstrap-"));
+    roots.push(root);
+    const binDir = join(root, "test-bin");
+    mkdirSync(binDir, { recursive: true });
+    for (const command of ["bash", "mktemp", "rm"]) {
+      const target = ["/bin", "/usr/bin", "/usr/local/bin"]
+        .map((dir) => join(dir, command))
+        .find((candidate) => existsSync(candidate));
+      if (target === undefined) throw new Error(`required system command not found: ${command}`);
+      symlinkSync(target, join(binDir, command));
+    }
+    cpSync(join(REPO_DIR, "docks-kit"), join(root, "docks-kit"));
+    chmodSync(join(root, "docks-kit"), 0o755);
+    writeFileSync(
+      join(binDir, "uname"),
+      `#!/bin/bash\ncase "\${1:-}" in\n  -sm) printf 'Linux x86_64\\n' ;;\n  *) exit 2 ;;\nesac\n`,
+    );
+    chmodSync(join(binDir, "uname"), 0o755);
+    writeFileSync(
+      join(binDir, "curl"),
+      "#!/bin/bash\necho 'curl: (22) failed download' >&2\nexit 22\n",
+    );
+    chmodSync(join(binDir, "curl"), 0o755);
+
+    const result = spawnSync("/bin/bash", [join(root, "docks-kit"), "--version"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HOME: root,
+        BUN_INSTALL: join(root, ".bun"),
+        PATH: binDir,
+      },
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("curl: (22) failed download");
+    expect(result.stderr).toContain("Bun install failed");
+  });
+
+  it("succeeds when the Bun installer installs Bun and exits nonzero", () => {
+    const root = mkdtempSync(join(tmpdir(), "docks-launcher-bootstrap-ok-"));
+    roots.push(root);
+    const binDir = join(root, "test-bin");
+    const bunDir = join(root, ".bun", "bin");
+    const bun = join(bunDir, "bun");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(join(root, "cli", "src"), { recursive: true });
+    mkdirSync(join(root, "node_modules", "effect"), { recursive: true });
+    writeFileSync(join(root, "bun.lock"), "lock 1\n");
+    cpSync(join(root, "bun.lock"), join(root, INSTALL_STAMP));
+    writeFileSync(join(root, "cli", "src", "main.ts"), "");
+    for (const command of ["bash", "cat", "chmod", "cmp", "cp", "mkdir", "mktemp", "rm"]) {
+      const target = ["/bin", "/usr/bin", "/usr/local/bin"]
+        .map((dir) => join(dir, command))
+        .find((candidate) => existsSync(candidate));
+      if (target === undefined) throw new Error(`required system command not found: ${command}`);
+      symlinkSync(target, join(binDir, command));
+    }
+    cpSync(join(REPO_DIR, "docks-kit"), join(root, "docks-kit"));
+    chmodSync(join(root, "docks-kit"), 0o755);
+    writeFileSync(
+      join(binDir, "uname"),
+      `#!/bin/bash\ncase "\${1:-}" in\n  -sm) printf 'Linux x86_64\\n' ;;\n  *) exit 2 ;;\nesac\n`,
+    );
+    chmodSync(join(binDir, "uname"), 0o755);
+    const downloadedInstaller = join(root, "downloaded-bun-install.sh");
+    writeFileSync(
+      downloadedInstaller,
+      `#!/bin/bash
+mkdir -p '${bunDir}'
+cat > '${bun}' <<'BUN'
+#!/bin/bash
+if [[ "\${1:-}" == "--version" ]]; then
+  printf '%s\\n' '${BUN_FLOOR}'
+else
+  shift
+  printf 'source:%s\\n' "$*"
+fi
+BUN
+chmod +x '${bun}'
+echo 'non-fatal installer warning' >&2
+exit 1
+`,
+    );
+    writeFileSync(
+      join(binDir, "curl"),
+      `#!/bin/bash
+out=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "-o" ]]; then
+    shift
+    out="$1"
+    break
+  fi
+  shift
+done
+[[ -n "$out" ]] || exit 2
+cp '${downloadedInstaller}' "$out"
+`,
+    );
+    chmodSync(join(binDir, "curl"), 0o755);
+
+    const result = spawnSync("/bin/bash", [join(root, "docks-kit"), "probe"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HOME: root,
+        BUN_INSTALL: join(root, ".bun"),
+        PATH: binDir,
+      },
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe("source:probe");
+    expect(result.stderr).not.toContain("non-fatal installer warning");
   });
 });

@@ -92,17 +92,28 @@ const decodeSetting = Schema.decodeUnknownSync(Schema.UndefinedOr(SettingRow));
 const decodeCount = Schema.decodeUnknownSync(CountRow);
 const decodeRounds = Schema.decodeUnknownSync(Schema.Array(RoundRow));
 
-interface TelemetryState {
+export interface TelemetryState {
   readonly enabledSince: number | null;
   readonly rows: number;
 }
 
+type KitDb = Parameters<Parameters<typeof withKitDb>[2]>[0];
+
 const OFF: TelemetryState = { enabledSince: null, rows: 0 };
+
+const readEnabledSince = (db: KitDb): number | null =>
+  decodeSetting(db.prepare(SELECT_SETTING).get())?.enabled_since ?? null;
+
+const readRowCount = (db: KitDb): number =>
+  decodeCount(db.prepare("SELECT count(*) AS rows FROM review_dispatch").get()).rows;
+
+const telemetryEnabledSince = (home: string) =>
+  probeKitDb(home, TELEMETRY_SCHEMA, readEnabledSince).pipe(Effect.map((since) => since ?? null));
 
 export const telemetryState = (home: string) =>
   probeKitDb(home, TELEMETRY_SCHEMA, (db): TelemetryState => ({
-    enabledSince: decodeSetting(db.prepare(SELECT_SETTING).get())?.enabled_since ?? null,
-    rows: decodeCount(db.prepare("SELECT count(*) AS rows FROM review_dispatch").get()).rows,
+    enabledSince: readEnabledSince(db),
+    rows: readRowCount(db),
   })).pipe(Effect.map((state) => state ?? OFF));
 
 export const setTelemetry = Effect.fnUntraced(function* (
@@ -110,18 +121,33 @@ export const setTelemetry = Effect.fnUntraced(function* (
   enabled: boolean,
   now: number,
 ) {
-  if (!enabled && (yield* telemetryState(home)).enabledSince === null) return;
-  yield* withKitDb(home, "write", (db) =>
-    sqlite(() => {
-      db.prepare(
-        `INSERT INTO telemetry_setting (id, enabled_since, changed_at) VALUES (1, ?, ?)
+  if (!enabled) {
+    const existing = yield* probeKitDb(home, TELEMETRY_SCHEMA, (db): TelemetryState | "enabled" => {
+      const enabledSince = readEnabledSince(db);
+      return enabledSince === null ? { enabledSince: null, rows: readRowCount(db) } : "enabled";
+    });
+    if (existing === undefined) return OFF;
+    if (existing !== "enabled") return existing;
+  }
+  const state = yield* withKitDb(home, "write", (db) =>
+    inTransaction(
+      db,
+      sqlite((): TelemetryState => {
+        db.prepare(
+          `INSERT INTO telemetry_setting (id, enabled_since, changed_at) VALUES (1, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   enabled_since = CASE WHEN excluded.enabled_since IS NULL THEN NULL
     ELSE coalesce(telemetry_setting.enabled_since, excluded.enabled_since) END,
   changed_at = excluded.changed_at`,
-      ).run(enabled ? now : null, now);
-    }),
+        ).run(enabled ? now : null, now);
+        return {
+          enabledSince: readEnabledSince(db),
+          rows: readRowCount(db),
+        };
+      }),
+    ),
   );
+  return state ?? OFF;
 });
 
 const consented = (enabledSince: number | null, row: DispatchRow): boolean =>
@@ -145,13 +171,12 @@ export const recordDispatch = Effect.fnUntraced(function* (
   row: DispatchRow,
   now: number,
 ) {
-  if (!consented((yield* telemetryState(home)).enabledSince, row)) return false;
+  if (!consented(yield* telemetryEnabledSince(home), row)) return false;
   return yield* withKitDb(home, "write", (db) =>
     inTransaction(
       db,
       sqlite(() => {
-        const setting = decodeSetting(db.prepare(SELECT_SETTING).get());
-        if (!consented(setting?.enabled_since ?? null, row)) return false;
+        if (!consented(readEnabledSince(db), row)) return false;
         const tokens = row.tokens;
         db.prepare(INSERT_DISPATCH).run(
           row.dispatchKey,

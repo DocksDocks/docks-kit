@@ -657,7 +657,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
   // One entry: check it, and publish it again when it is stale or replaced.
   const repairEntry = Effect.fnUntraced(function* (served: LiveServed, endpoint: Endpoint) {
     const { publication } = served;
-    if (!publication.stale && (yield* registry.check(publication.entry)) === "intact") return;
+    if (!publication.stale && (yield* registry.check(publication.entry, true)) === "intact") return;
     yield* publishServed(served, endpoint);
   });
 

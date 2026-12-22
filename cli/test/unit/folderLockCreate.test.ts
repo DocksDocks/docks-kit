@@ -23,7 +23,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { releaseKitLock, tryAcquireKitLock, type KitLock } from "../../src/engine-native/kitLock";
 import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/scratch";
-import { homeAndFolderLocks } from "../../src/engine-native/syncDispatch";
+import { homeAndFolderLocks } from "../../src/engine-native/syncLocks";
 
 const POSIX = process.platform !== "win32";
 const roots: Array<string> = [];

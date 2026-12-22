@@ -29,6 +29,7 @@ const bundle = join(cli, "dist", BUNDLE_NAME);
 const windows = process.platform === "win32";
 const mode = process.env.DOCKS_KIT_NATIVE;
 const args = process.argv.slice(2);
+const HASH_CHUNK = Buffer.allocUnsafe(256 * 1024);
 
 function canCompile(): boolean {
   if (mode === "0" || args.includes("update") || args.includes("--wizard")) return false;
@@ -41,9 +42,9 @@ function canCompile(): boolean {
   return Bun.semver.satisfies(Bun.version, ">=1.5.0") && (windows || process.execve !== undefined);
 }
 
-function cacheKey(source: Buffer): string {
+function runtimePrefix(): string {
   const bun = statSync(process.execPath, { bigint: true });
-  const runtime = [
+  return `${[
     process.platform,
     process.arch,
     Bun.version,
@@ -53,26 +54,35 @@ function cacheKey(source: Buffer): string {
     bun.size,
     bun.mtimeNs,
     bun.ctimeNs,
-  ];
-  return new Bun.CryptoHasher("sha256")
-    .update(runtime.join(":") + ":")
-    .update(source)
-    .digest("hex");
+  ].join(":")}:`;
 }
 
-function programName(path: string, key: string): string {
-  const hash = new Bun.CryptoHasher("sha256").update(key);
-  const block = Buffer.allocUnsafe(256 * 1024);
+function updateHashFromFile(hash: Bun.CryptoHasher, path: string): void {
   const fd = openSync(path, "r");
   try {
     for (;;) {
-      const size = readSync(fd, block, 0, block.length, null);
+      const size = readSync(fd, HASH_CHUNK, 0, HASH_CHUNK.length, null);
       if (size === 0) break;
-      hash.update(size === block.length ? block : block.subarray(0, size));
+      hash.update(size === HASH_CHUNK.length ? HASH_CHUNK : HASH_CHUNK.subarray(0, size));
     }
   } finally {
     closeSync(fd);
   }
+}
+
+function cacheKeyFromFile(prefix: string, path: string): string {
+  const hash = new Bun.CryptoHasher("sha256").update(prefix);
+  updateHashFromFile(hash, path);
+  return hash.digest("hex");
+}
+
+function cacheKeyFromBytes(prefix: string, source: Buffer): string {
+  return new Bun.CryptoHasher("sha256").update(prefix).update(source).digest("hex");
+}
+
+function programName(path: string, key: string): string {
+  const hash = new Bun.CryptoHasher("sha256").update(key);
+  updateHashFromFile(hash, path);
   return `${hash.digest("hex")}.aot`;
 }
 
@@ -83,8 +93,7 @@ function privateEntry(entry: Stats): boolean {
   );
 }
 
-function checkedProgram(dir: string, key: string): string | undefined {
-  const folder = lstatSync(dir);
+function checkedProgram(dir: string, folder: Stats, key: string): string | undefined {
   if (!folder.isDirectory() || !privateEntry(folder)) return undefined;
   const [name, extra] = readdirSync(dir);
   if (extra !== undefined || !name || !PROGRAM_FILE.test(name)) return undefined;
@@ -135,7 +144,9 @@ function reclaimInterruptedBuilds(): void {
   }
 }
 
-function compile(source: Buffer, dir: string, key: string): string | undefined {
+function compile(prefix: string, dir: string, key: string): string | undefined {
+  const source = readFileSync(bundle);
+  if (cacheKeyFromBytes(prefix, source) !== key) return undefined;
   const stage = mkdtempSync(join(cli, `.compile-${process.pid}-`));
   try {
     const input = join(stage, BUNDLE_NAME);
@@ -171,8 +182,9 @@ function compile(source: Buffer, dir: string, key: string): string | undefined {
     try {
       renameSync(stage, dir);
     } catch (error) {
-      if (!lstatSync(dir, { throwIfNoEntry: false })) throw error;
-      return checkedProgram(dir, key);
+      const existing = lstatSync(dir, { throwIfNoEntry: false });
+      if (!existing) throw error;
+      return checkedProgram(dir, existing, key);
     }
     return join(dir, name);
   } finally {
@@ -187,13 +199,12 @@ function nativeProgram(): string | undefined {
     (!windows && (install.uid !== process.geteuid?.() || (install.mode & 0o022) !== 0))
   )
     return undefined;
-  const source = readFileSync(bundle);
-  const key = cacheKey(source);
+  const prefix = runtimePrefix();
+  const key = cacheKeyFromFile(prefix, bundle);
   const dir = join(cli, `.native-${key}`);
   reclaimInterruptedBuilds();
-  return lstatSync(dir, { throwIfNoEntry: false })
-    ? checkedProgram(dir, key)
-    : compile(source, dir, key);
+  const folder = lstatSync(dir, { throwIfNoEntry: false });
+  return folder ? checkedProgram(dir, folder, key) : compile(prefix, dir, key);
 }
 
 const leaveConsoleInterruptToChild = (): void => undefined;

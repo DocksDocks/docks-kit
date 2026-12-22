@@ -866,6 +866,54 @@ describe.skipIf(!POSIX)("POSIX registry (real)", () => {
     expect(Buffer.from(bytes)).toEqual(Buffer.from("abc"));
     expect(bytes.buffer.byteLength).toBe(4);
   });
+
+  it("checks the registry folder once per list batch while checking it on every single-file read", async () => {
+    const published = [
+      await publish(entryFor(folder, { instanceId: "1111111111111111" })),
+      await publish(entryFor(folder, { instanceId: "2222222222222222" })),
+      await publish(entryFor(folder, { instanceId: "3333333333333333" })),
+    ];
+    try {
+      let folderChecks = 0;
+      const realFolder = realpathSync(folder);
+      const counted = TalkRegistry.layerPosix(folder).pipe(
+        Layer.provide(
+          posixWith((live) => ({
+            ...live,
+            view: {
+              ...live.view,
+              lstat: (path) => {
+                if (path === folder || path === realFolder) folderChecks += 1;
+                return live.view.lstat(path);
+              },
+            },
+          })),
+        ),
+      );
+      const listing = await runIn(
+        counted,
+        TalkRegistry.use((registry) => registry.list),
+      );
+      expect(listing.entries).toHaveLength(3);
+      expect(folderChecks).toBe(1);
+      folderChecks = 0;
+      for (const item of published) {
+        const one = await runIn(
+          counted,
+          TalkRegistry.use((registry) => registry.read(item.fileName)),
+        );
+        expect(Option.isSome(one)).toBe(true);
+      }
+      expect(folderChecks).toBe(6);
+    } finally {
+      for (const item of published) {
+        await runIn(
+          layer,
+          TalkRegistry.use((registry) => registry.release(item)),
+        );
+      }
+    }
+  });
 });
 
 /** A stand-in for DPAPI on every system: it reverses the bytes behind a marker byte. */

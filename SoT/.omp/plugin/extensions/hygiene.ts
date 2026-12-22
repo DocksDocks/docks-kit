@@ -44,17 +44,20 @@ import {
   detectResources,
   type HygieneResource,
   lastAbsoluteLine,
+  matchesTrigger,
   mtimeMs,
+  QUOTED_OR_ESCAPED,
   REPORT_TIMEOUT_MS,
   resourceKey,
   SCRATCH_TIMEOUT_MS,
+  splitShellSegments,
   STAMP_FILE,
   STASH_SNAPSHOT_TIMEOUT_MS,
   stashList,
+  type StashListCache,
   stillExists,
   stopReminder,
   sweepDue,
-  TRIGGER,
 } from "./hygiene-core.ts";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -67,27 +70,33 @@ function installVersion(): string | undefined {
 
 // ---------------------------------------------------------------- ledger ----
 
+const MAX_REMINDED = 1_024;
+
 /**
- * The stop state of one resource key; a key without an entry is absent. A
- * pending entry holds the latest resource recorded under the key, and a stop
- * names it while it exists. A reminded key stays reminded, also when a later
- * call records the same resource again. A stop applies its result only while
- * the key still holds the exact record that it checked.
+ * Module state shared across sessions of one omp process. A pending entry
+ * holds the latest resource recorded under its key, and a stop names it while
+ * it exists, applying its result only while the key still holds that exact
+ * record. Reminded keys stay suppressed until evicted past MAX_REMINDED.
  */
-type LedgerEntry = HygieneResource | "reminded";
-/**
- * One omp process shares module state across its sessions, so the main
- * session also sees the resources that its subagents created.
- */
-const ledger = new Map<string, LedgerEntry>();
+const pendingLedger = new Map<string, HygieneResource>();
+const reminded = new Set<string>();
+
+function markReminded(key: string): void {
+  reminded.add(key);
+  while (reminded.size > MAX_REMINDED) {
+    const oldest = reminded.values().next().value;
+    if (oldest === undefined) break;
+    reminded.delete(oldest);
+  }
+}
 
 /**
  * Resource detection creates a fresh object for each creation. A pending stop
- * checks that object's identity before it applies its result. Reminded keys stay reminded.
+ * checks that object's identity before it applies its result. Reminded keys stay skipped.
  */
 function recordResource(resource: HygieneResource): void {
   const key = resourceKey(resource);
-  if (ledger.get(key) !== "reminded") ledger.set(key, resource);
+  if (!reminded.has(key)) pendingLedger.set(key, resource);
 }
 
 /**
@@ -117,8 +126,21 @@ function bashCall(
 ): { command: string; cwd: string } | undefined {
   if (event.toolName !== "bash") return undefined;
   const command = event.input?.["command"];
-  if (typeof command !== "string" || !TRIGGER.test(command)) return undefined;
+  if (typeof command !== "string" || !matchesTrigger(command)) return undefined;
   return { command, cwd: ctx.cwd };
+}
+
+function commandBaseName(word: string): string {
+  return (word.split(/[\\/]/).pop() ?? word).replace(/\.exe$/i, "");
+}
+
+function mayStash(command: string): boolean {
+  if (!QUOTED_OR_ESCAPED.test(command)) return command.includes("stash");
+  return splitShellSegments(command).some(
+    (segment) =>
+      segment.words.some((word) => commandBaseName(word).toLowerCase() === "git") &&
+      segment.words.includes("stash"),
+  );
 }
 
 /**
@@ -137,9 +159,10 @@ function bashCall(
  * records no stash there.
  */
 async function stashesBefore(event: ToolCallEvent, ctx: ExtensionContext): Promise<void> {
-  const call = bashCall(event, ctx);
-  if (call === undefined || event.toolCallId === undefined) return;
-  const { stashes } = detectResources(call.command, call.cwd, "", homedir());
+  if (event.toolName !== "bash" || event.toolCallId === undefined) return;
+  const command = event.input?.["command"];
+  if (typeof command !== "string" || !mayStash(command)) return;
+  const { stashes } = detectResources(command, ctx.cwd, "", homedir());
   if (stashes.length === 0) return;
   const snapshot = new Map<string, ReadonlySet<string>>();
   await Promise.all(
@@ -168,10 +191,21 @@ async function resourceLines(
   if (failed && snapshot === undefined) return [];
   const call = bashCall(event, ctx);
   if (call === undefined) return [];
-  const output = (event.content ?? [])
-    .map((block) => (block.type === "text" && typeof block.text === "string" ? block.text : ""))
-    .join("\n");
-  const detected = detectResources(call.command, call.cwd, output, homedir());
+  const detected = detectResources(
+    call.command,
+    call.cwd,
+    failed
+      ? ""
+      : () =>
+          (event.content ?? [])
+            .map((block) => {
+              if (block.type !== "text") return "";
+              const { text } = block;
+              return typeof text === "string" ? text : "";
+            })
+            .join("\n"),
+    homedir(),
+  );
   const resources: Array<HygieneResource> = failed ? [] : detected.resources;
   resources.push(...(await createdStashes(detected.stashes, snapshot)));
   for (const resource of resources) recordResource(resource);
@@ -291,17 +325,15 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
   pi.on("session_stop", async (event) => {
     try {
       if (Object.is(event.stop_hook_active, true)) return undefined;
+      if (pendingLedger.size === 0) return undefined;
       // Each check holds the resource as it was when this stop started.
-      const pending: Array<[string, HygieneResource]> = [];
-      for (const [key, entry] of ledger) {
-        if (entry !== "reminded") pending.push([key, entry]);
-      }
-      if (pending.length === 0) return undefined;
+      const pending = [...pendingLedger.entries()];
+      const stashCache: StashListCache = new Map();
       const states = await Promise.all(
         pending.map(async ([key, resource]) => ({
           key,
           resource,
-          exists: await stillExists(resource),
+          exists: await stillExists(resource, stashCache),
         })),
       );
       const verified: Array<HygieneResource> = [];
@@ -309,12 +341,10 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
       for (const { key, resource, exists } of states) {
         // A result says nothing about a record that a call stored after this
         // stop started, and another stop that ended first already reminded.
-        if (ledger.get(key) !== resource) continue;
-        if (!exists) {
-          ledger.delete(key);
-          continue;
-        }
-        ledger.set(key, "reminded");
+        if (pendingLedger.get(key) !== resource) continue;
+        pendingLedger.delete(key);
+        if (!exists) continue;
+        markReminded(key);
         if (resource.kind === "other") unverified.push(resource);
         else verified.push(resource);
       }
@@ -368,10 +398,13 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
     }
     const pending = cliNotice;
     const late = Promise.withResolvers<typeof CHECK_RUNNING>();
-    AbortSignal.timeout(CLI_NOTICE_WAIT_MS).addEventListener("abort", () =>
-      late.resolve(CHECK_RUNNING),
-    );
-    const content = await Promise.race([pending, late.promise]);
+    const timer = setTimeout(() => late.resolve(CHECK_RUNNING), CLI_NOTICE_WAIT_MS);
+    let content: string | undefined | typeof CHECK_RUNNING;
+    try {
+      content = await Promise.race([pending, late.promise]);
+    } finally {
+      clearTimeout(timer);
+    }
     if (content === CHECK_RUNNING) return undefined;
     cliNotice = undefined;
     return content === undefined

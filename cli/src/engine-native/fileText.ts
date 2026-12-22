@@ -5,9 +5,23 @@ import { errnoCode } from "./errorText";
 
 const UTF8_KEEPING_BOM = new TextDecoder("utf-8", { ignoreBOM: true });
 
+export function decodeUtf8KeepingBom(bytes: Uint8Array): string {
+  return UTF8_KEEPING_BOM.decode(bytes);
+}
+
 export const readTextKeepingBom = Effect.fnUntraced(function* (path: string) {
   const fs = yield* FileSystem.FileSystem;
-  return UTF8_KEEPING_BOM.decode(yield* fs.readFile(path));
+  return decodeUtf8KeepingBom(yield* fs.readFile(path));
+});
+
+export const readBytesIfExists = Effect.fnUntraced(function* (path: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.readFile(path).pipe(Effect.catchIf(pathMissing, () => Effect.undefined));
+});
+
+export const readTextIfExists = Effect.fnUntraced(function* (path: string) {
+  const bytes = yield* readBytesIfExists(path);
+  return bytes === undefined ? undefined : decodeUtf8KeepingBom(bytes);
 });
 
 export const pathExists = Effect.fnUntraced(function* (path: string) {

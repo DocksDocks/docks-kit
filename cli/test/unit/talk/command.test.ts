@@ -1277,4 +1277,34 @@ describe("a buffered escape right after a view-changing key (round 8)", () => {
     await flow;
     expect(h.services.sends.map((sent) => sent.text)).toEqual(["hello there"]);
   });
+
+  it("re-truncates confirmView labels on resize and shows only the first line across Unicode line breaks", async () => {
+    const h = await harness();
+    h.services.target = {
+      _tag: "Resolved",
+      destination: {
+        instanceId: ID_B,
+        sessionId: "s-beta",
+        name: "beta-long-session-name",
+        cwd: "/very/long/workspace/folder/path",
+      },
+    };
+    h.services.sideTurn = async () => ({ replyText: "first line\u2028second line\r\nthird line" });
+    const flow = h.run({ _tag: "Handover", target: "beta" });
+    await flush();
+    await flush();
+    const review = h.tui.top.node;
+    expect(review.kind).toBe("editor");
+    expect(h.tui.key("ctrl+s")).toBe(true);
+    await flush();
+    const confirm = h.tui.top.node;
+    expect(linesOf(confirm)).toContain("Text: first line");
+    const wide = linesOf(confirm)[1] ?? "";
+    h.tui.size = { columns: 40, rows: 30 };
+    const narrow = linesOf(confirm)[1] ?? "";
+    expect(narrow.length).toBeLessThan(wide.length);
+    expect(narrow.length).toBeLessThanOrEqual(40);
+    expect(h.tui.key("alt+t")).toBe(true);
+    await flow;
+  });
 });

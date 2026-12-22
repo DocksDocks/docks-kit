@@ -134,29 +134,6 @@ jobs:
             exit 1
           fi
 
-      # The SDK check package has its own lockfile, so it has its own cache,
-      # keyed by that lockfile. This step only installs the package from that
-      # cache; the check:sdk run of test:ci then finds the install complete, so
-      # the SDK check runs once, inside test:ci. A frozen install without its
-      # lockfile resolves a fresh dependency set, so the lockfile must exist.
-      - name: Restore the SDK check cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/bun-sdk-check-cache
-          key: ${{ runner.os }}-bun-${{ steps.bun.outputs.bun-version }}-sdk-check-${{ hashFiles('cli/sdk-check/bun.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-${{ steps.bun.outputs.bun-version }}-sdk-check-
-
-      - name: Install the SDK check package
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-sdk-check-cache
-        run: |
-          if [[ ! -f cli/sdk-check/bun.lock ]]; then
-            echo "::error::cli/sdk-check/bun.lock is missing, so the SDK check install would not be locked"
-            exit 1
-          fi
-          bun install --frozen-lockfile --cwd cli/sdk-check
-
       - name: Full test gate
         run: bun run test:ci
 
@@ -179,9 +156,8 @@ jobs:
           # branch, so `npm publish --provenance` would otherwise attest that
           # branch; a tag push checks out the tag, so only the tree can drift.
           # Both failures publish the wrong bytes under a correct-looking
-          # attestation, so this runs unconditionally. The proof reads the
-          # tag locally, so fetch it first.
-          git fetch --no-tags --depth=1 origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          # attestation, so this runs unconditionally. The tag was already
+          # fetched in the build-inputs proof above.
           bash cli/scripts/tarball-proof.sh "$RELEASE_TAG" "cli/dist/docks-kit-${RELEASE_VERSION}.tgz"
 
       - name: Build the plugin tarball
@@ -194,10 +170,11 @@ jobs:
         with:
           name: release-cli-${{ needs.resolve.outputs.tag }}
           if-no-files-found: error
-          # A re-run of this job is the documented recovery for a failed
-          # release, and it uploads the same artifact name into the same run.
-          # Without this the second attempt fails on the existing artifact.
+          # Re-running this job overwrites the same artifact name in the run.
+          # Rerunning publish after 7 days requires a fresh build.
           overwrite: true
+          compression-level: 0
+          retention-days: 7
           path: |
             cli/dist/docks-kit.js.map
             cli/dist/docks-kit-${{ needs.resolve.outputs.release_version }}.tgz
@@ -220,10 +197,9 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-24.04
-    # 3 x p90 43 s = 129 s, rounded up. Known risk: the artifact download
-    # took 9.5 minutes in the cli-v0.20.1 run, and a cancelled release needs
-    # a manual dispatch.
-    timeout-minutes: 3
+    # Artifact download took 9.5 minutes in cli-v0.20.1, and a cancelled
+    # release needs a manual dispatch.
+    timeout-minutes: 12
     steps:
       - name: Download release artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -264,9 +240,8 @@ jobs:
     permissions:
       id-token: write
     runs-on: ubuntu-24.04
-    # 3 x p90 45 s = 135 s, rounded up. One of the last 30 successful runs
-    # took 241 s, which is more than this limit.
-    timeout-minutes: 3
+    # One successful run took 241 s and artifact download can stall.
+    timeout-minutes: 10
     steps:
       - name: Download release artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -332,7 +307,7 @@ jobs:
       id-token: write
     runs-on: ubuntu-24.04
     # The steps of npm-publish, so the same limit applies.
-    timeout-minutes: 3
+    timeout-minutes: 10
     steps:
       - name: Download release artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

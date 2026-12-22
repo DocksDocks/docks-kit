@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { issueConnectionSelection } from "../../../src/plan/github";
+import { PLAN_LABELS } from "../../../src/plan/records";
 import type { StubChange, StubReference } from "../../fixtures/gh-stub/state";
 import {
   PLAN_CLI_HOST_SUPPORTED,
@@ -72,6 +74,7 @@ function unmergedRead(plan: PartialMerge, replaced: Readonly<Record<string, unkn
   return {
     repository: {
       nameWithOwner: "DocksDocks/fixture",
+      issue: { body: "<!-- plan-contract: v4 -->\n\n## Goal\n\nWork.\n" },
       pullRequest: {
         url: `https://github.com/DocksDocks/fixture/pull/${plan.pr}`,
         merged: false,
@@ -110,7 +113,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       const context = planCliContext();
       const plan = context.partialMerge("reopen after the close");
       // GitHub records the close on the third read, so the helper pauses 250 ms and 500 ms before it sees it.
-      context.schedule(plan.number, { afterReads: 2, ...closedBy(plan.closer) });
+      context.schedule(plan.number, { afterReads: 3, ...closedBy(plan.closer) });
       const result = reopen(context, plan);
       expectSuccess(result, "reopen");
       expect(result.stdout).toBe(`plan #${plan.number} reopened: ongoing\n`);
@@ -346,8 +349,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
           context
             .loadState()
             .calls.filter(([group, command]) => group === "api" && command === "graphql"),
-          "the pull request is not read",
-        ).toStrictEqual([]);
+          "only the combined pull request and issue body read runs",
+        ).toHaveLength(1);
         expect(context.writes()).toStrictEqual([]);
         expect(stored(context, plan.number)).toStrictEqual(ONGOING);
       },
@@ -557,7 +560,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       context.schedule(
         plan.number,
         { afterReads: 0, ...closedBy(plan.closer) },
-        { afterReads: 2, stateReason: "NOT_PLANNED" },
+        { afterReads: 3, stateReason: "NOT_PLANNED" },
       );
       refuse(reopen(context, plan), "plan issue changed remotely; re-read and retry");
       expect(context.issue(plan.number).state).toBe("CLOSED");
@@ -654,7 +657,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       context.schedule(
         plan.number,
         { afterReads: 0, ...closedBy(plan.closer) },
-        { afterReads: 1, state: "OPEN", stateReason: "REOPENED" },
+        { afterReads: 2, state: "OPEN", stateReason: "REOPENED" },
       );
       const result = reopen(context, plan);
       expectSuccess(result, "reopen a plan reopened meanwhile");
@@ -677,7 +680,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       context.schedule(
         plan.number,
         { afterReads: 0, ...closedBy(plan.closer) },
-        { afterReads: 1, ...closedBy(plan.closer, laterClose) },
+        { afterReads: 2, ...closedBy(plan.closer, laterClose) },
       );
       refuse(reopen(context, plan), settleRefusal(plan.number));
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
@@ -702,7 +705,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       context.schedule(
         plan.number,
         { afterReads: 0, ...closedBy(plan.closer) },
-        { afterReads: 1, stateReason: "NOT_PLANNED" },
+        { afterReads: 2, stateReason: "NOT_PLANNED" },
       );
       refuse(reopen(context, plan), settleRefusal(plan.number));
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
@@ -753,7 +756,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         reopen(context, plan),
         `GitHub has not closed plan #${plan.number} for pull request #${plan.pr} yet; run reopen again once it has`,
       );
-      expect(context.issue(plan.number).graphqlReads).toBe(34);
+      expect(context.issue(plan.number).graphqlReads).toBe(35);
       // The pause starts at 250 ms and doubles up to 2 s between reads; no settle wait follows.
       expect(context.waits()).toStrictEqual([
         250,
@@ -790,7 +793,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         reopen(context, plan),
         `plan #${plan.number} was closed by ${earlier.url} before pull request #${plan.pr} merged; reopen it by hand only if that close was a mistake`,
       );
-      expect(context.issue(plan.number).graphqlReads).toBe(34);
+      expect(context.issue(plan.number).graphqlReads).toBe(35);
       expect(context.waits()).toStrictEqual([
         250,
         500,
@@ -815,7 +818,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       context.schedule(
         plan.number,
         { afterReads: 0, ...closedBy(plan.closer) },
-        { afterReads: 1, assignees: ["other-agent"] },
+        { afterReads: 2, assignees: ["other-agent"] },
       );
       refuse(reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
@@ -838,8 +841,65 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         assignees: ["plan-agent"],
       });
       context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
+      const storedIssue = context.issue(plan.number);
+      const closedEventFields =
+        "... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid}}}";
+      const preWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
       context.updateState((state) => {
-        state.issueViewOmitsViewerLoginOnce = plan.number;
+        state.recorded = [
+          {
+            args: [
+              "api",
+              "graphql",
+              "-f",
+              `query=${preWriteQuery}`,
+              "-f",
+              "owner=DocksDocks",
+              "-f",
+              "name=fixture",
+              "-F",
+              `number=${plan.number}`,
+            ],
+            stdout: `${JSON.stringify({
+              data: {
+                viewer: { login: "plan-agent" },
+                repository: {
+                  issue: {
+                    id: `I_${plan.number}`,
+                    body: storedIssue.body,
+                    state: "CLOSED",
+                    stateReason: "COMPLETED",
+                    labels: {
+                      nodes: storedIssue.labels.map((name) => ({ name })),
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                    assignedActors: {
+                      nodes: [{ id: "U_plan-agent" }],
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                    latestClosure: {
+                      nodes: [
+                        {
+                          id: `CE_${plan.number}_1`,
+                          createdAt: "2026-08-21T00:00:02Z",
+                          closer: {
+                            __typename: "PullRequest",
+                            number: plan.pr,
+                            url: `https://github.com/DocksDocks/fixture/pull/${plan.pr}`,
+                            state: "MERGED",
+                            mergedAt: "2026-08-21T00:00:00Z",
+                            baseRefName: "main",
+                            repository: { nameWithOwner: "DocksDocks/fixture" },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            })}\n`,
+          },
+        ];
       });
       refuse(reopen(context, plan), `plan #${plan.number} is owned by undefined`);
       expect(context.issue(plan.number).state).toBe("CLOSED");
@@ -857,7 +917,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       context.schedule(
         plan.number,
         { afterReads: 0, ...closedBy(plan.closer) },
-        { afterReads: 2, assignees: ["other-agent"] },
+        { afterReads: 3, assignees: ["other-agent"] },
       );
       refuse(reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
@@ -872,24 +932,33 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // The poll read and the settle read come before the pre-write read (`gh issue view`); each change lands right after
-  // that read, so only the last GraphQL read before the reopen can see it (#213).
-  for (const [name, change] of [
-    ["a new close time", (plan) => closedBy(plan.closer, LATER_CLOSE)],
-    ["a new closer", () => closedBy(null)],
-    ["a body change", () => ({ body: "<!-- plan-contract: v4 -->\n\nChanged remotely.\n" })],
-    ["a phase label change", () => ({ labels: ["plan", "plan:blocked"] })],
-  ] as const satisfies ReadonlyArray<readonly [string, (plan: PartialMerge) => StubChange]>) {
+  for (const [name, change, message] of [
+    ["a new close time", (plan) => closedBy(plan.closer, LATER_CLOSE), settleRefusal],
+    ["a new closer", () => closedBy(null), settleRefusal],
+    [
+      "a body change",
+      () => ({ body: "<!-- plan-contract: v4 -->\n\nChanged remotely.\n" }),
+      () => "plan issue changed remotely; re-read and retry",
+    ],
+    [
+      "a phase label change",
+      () => ({ labels: ["plan", "plan:blocked"] }),
+      () => "plan issue changed remotely; re-read and retry",
+    ],
+  ] as const satisfies ReadonlyArray<
+    readonly [string, (plan: PartialMerge) => StubChange, (number: number) => string]
+  >) {
     it(
-      `reopen refuses ${name} that lands after its pre-write read and writes nothing`,
+      `reopen refuses ${name} that lands after its settle read and writes nothing`,
       () => {
         const context = planCliContext();
-        const plan = context.partialMerge(`${name} after the pre-write read`);
-        context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
-        context.updateState((state) => {
-          state.afterIssueViewOnce = { issue: plan.number, afterReads: 2, ...change(plan) };
-        });
-        refuse(reopen(context, plan), settleRefusal(plan.number));
+        const plan = context.partialMerge(`${name} after the settle read`);
+        context.schedule(
+          plan.number,
+          { afterReads: 0, ...closedBy(plan.closer) },
+          { afterReads: 3, ...change(plan) },
+        );
+        refuse(reopen(context, plan), message(plan.number));
         expect(context.issue(plan.number).state).toBe("CLOSED");
         expect(context.writes()).toStrictEqual([]);
       },
@@ -901,15 +970,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     "reopen refuses a foreign owner that only its last read before the write shows",
     () => {
       const context = planCliContext();
-      const plan = context.partialMerge("claimed after the pre-write read");
-      context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
-      context.updateState((state) => {
-        state.afterIssueViewOnce = {
-          issue: plan.number,
-          afterReads: 2,
-          assignees: ["other-agent"],
-        };
-      });
+      const plan = context.partialMerge("claimed after the settle read");
+      context.schedule(
+        plan.number,
+        { afterReads: 0, ...closedBy(plan.closer) },
+        { afterReads: 3, assignees: ["other-agent"] },
+      );
       refuse(reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
       expect(stored(context, plan.number)).toStrictEqual({
         ...ONGOING,
@@ -923,25 +989,26 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
   );
 
   it(
-    "reopen refuses an unassigned plan that only its last read before the write shows owned by the acting login",
+    "reopen admits an unassigned plan claimed by the acting login before its single-read pre-write check",
     () => {
       const context = planCliContext();
-      const plan = context.partialMerge("acting login claims after the pre-write read");
-      context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
-      // The pre-write read shows no owner, so the reopen would claim the plan. The acting login is no foreign owner, but
-      // the owners of the last read no longer match the owners that the claim was decided from.
-      context.updateState((state) => {
-        state.afterIssueViewOnce = { issue: plan.number, afterReads: 2, assignees: ["plan-agent"] };
-      });
-      refuse(reopen(context, plan), settleRefusal(plan.number));
+      const plan = context.partialMerge(
+        "acting login claims before the single-read pre-write check",
+      );
+      context.schedule(
+        plan.number,
+        { afterReads: 0, ...closedBy(plan.closer) },
+        { afterReads: 3, assignees: ["plan-agent"] },
+      );
+      const result = reopen(context, plan);
+      expectSuccess(result, "reopen with acting login claim");
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
       expect(stored(context, plan.number)).toStrictEqual({
         ...ONGOING,
-        state: "CLOSED",
-        stateReason: "COMPLETED",
+        stateReason: "REOPENED",
         assignees: ["plan-agent"],
+        comments: [{ author: "plan-agent", body: reopenComment(plan.pr) }],
       });
-      expect(context.writes(), "no reopen, no claim, and no comment").toStrictEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -1049,6 +1116,1780 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         labels: ["plan:ongoing"],
       });
       expect(context.writes()).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  const extraLabels = Array.from({ length: 99 }, (_, index) => `topic:${index}`);
+  const extraBots = Array.from({ length: 100 }, (_, index) => `bot-${index}`);
+  it.each([
+    [
+      "label #101 changing to plan:blocked before the last read",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      9,
+      { labels: ["plan", ...extraLabels, "plan:blocked"] },
+      () => "plan issue changed remotely; re-read and retry",
+      10,
+    ],
+    [
+      "phase label #2 changing to plan:blocked immediately before the final page-2 read",
+      ["plan", "plan:ongoing", ...extraLabels],
+      9,
+      { labels: ["plan", "plan:blocked", ...extraLabels] },
+      () => "plan issue changed remotely; re-read and retry",
+      10,
+    ],
+    [
+      "label #101 changing to plan:blocked before the second-to-last read",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      8,
+      { labels: ["plan", ...extraLabels, "plan:blocked"] },
+      () => "plan issue changed remotely; re-read and retry",
+      10,
+    ],
+    [
+      "foreign bot addition before pass 1 of 101-label pagination",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      6,
+      { botAssignees: ["review-bot"] },
+      (number: number) => `plan #${number} is owned by review-bot`,
+      10,
+    ],
+    [
+      "foreign bot addition before the last read of 101-label pagination",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      9,
+      { botAssignees: ["review-bot"] },
+      () => "plan issue changed remotely; re-read and retry",
+      10,
+    ],
+    [
+      "user owner change immediately before the last read of 101-label pagination",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      9,
+      { assignees: ["other-agent"] },
+      () => "plan issue changed remotely; re-read and retry",
+      10,
+    ],
+    [
+      "more than 100 assignedActors",
+      ["plan", "plan:ongoing"],
+      3,
+      { botAssignees: extraBots },
+      (number: number) =>
+        `plan #${number} has more than 100 assignees and cannot be verified in a single GraphQL read before write; reduce them to 100 or fewer and retry`,
+      4,
+    ],
+  ] as const satisfies ReadonlyArray<
+    readonly [string, ReadonlyArray<string>, number, StubChange, (number: number) => string, number]
+  >)(
+    "reopen refuses before mutating on %s",
+    (label, initialLabels, afterOffset, change, expectedMessage, expectedReads) => {
+      const context = planCliContext();
+      const plan = context.partialMerge(`reopen pagination guard: ${label}`, {
+        assignees: ["plan-agent"],
+      });
+      context.updateIssue(plan.number, (entry) => {
+        entry.labels = [...initialLabels];
+      });
+      const baseReads = context.issue(plan.number).graphqlReads ?? 0;
+      context.schedule(
+        plan.number,
+        { afterReads: baseReads, ...closedBy(plan.closer) },
+        { afterReads: baseReads + afterOffset, ...change },
+      );
+      refuse(reopen(context, plan), expectedMessage(plan.number));
+      expect(context.issue(plan.number).state, label).toBe("CLOSED");
+      expect(context.writes(), label).toStrictEqual([]);
+      expect(context.issue(plan.number).pendingChanges ?? [], label).toStrictEqual([]);
+      expect(context.issue(plan.number).graphqlReads, label).toBe(baseReads + expectedReads);
+      expect(
+        context.loadState().calls.some((call) => call[0] === "issue" && call[1] === "view"),
+        label,
+      ).toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reopen succeeds cleanly on an unchanged 101-label plan without gh issue view",
+    () => {
+      const context = planCliContext();
+      const plan = context.partialMerge("unchanged 101-label reopen", {
+        assignees: ["plan-agent"],
+      });
+      context.updateIssue(plan.number, (entry) => {
+        entry.labels = ["plan", ...extraLabels, "plan:ongoing"];
+      });
+      context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
+      const result = reopen(context, plan);
+      expectSuccess(result, "reopen unchanged 101-label plan");
+      expect(result.stdout).toBe(`plan #${plan.number} reopened: ongoing\n`);
+      expect(stored(context, plan.number)).toStrictEqual({
+        state: "OPEN",
+        stateReason: "REOPENED",
+        labels: ["plan", ...extraLabels, "plan:ongoing"],
+        assignees: ["plan-agent"],
+        comments: [{ author: "plan-agent", body: reopenComment(plan.pr) }],
+      });
+      expect(
+        context.loadState().calls.some((call) => call[0] === "issue" && call[1] === "view"),
+      ).toBe(false);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reopen refuses when the closing commit loses its qualifying associatedPullRequests entry immediately before the final read",
+    () => {
+      const closedEventFields =
+        "... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid associatedPullRequests(first:100){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}";
+      const commitReply = (
+        planNumber: number,
+        body: string,
+        oid: string,
+        associatedPullRequests: ReadonlyArray<Record<string, unknown>>,
+        labelNodes: ReadonlyArray<{ readonly name: string }>,
+        firstLabelNodes?: ReadonlyArray<{ readonly name: string }>,
+      ): string =>
+        `${JSON.stringify({
+          data: {
+            viewer: { login: "plan-agent" },
+            repository: {
+              issue: {
+                ...(firstLabelNodes ? { firstLabels: { nodes: firstLabelNodes } } : {}),
+                id: `I_${planNumber}`,
+                body,
+                state: "CLOSED",
+                stateReason: "COMPLETED",
+                labels: {
+                  nodes: labelNodes,
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                assignedActors: {
+                  nodes: [{ id: "U_plan-agent", login: "plan-agent" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                latestClosure: {
+                  nodes: [
+                    {
+                      id: `CE_${planNumber}_1`,
+                      createdAt: "2026-08-21T00:00:02Z",
+                      closer: {
+                        __typename: "Commit",
+                        oid,
+                        associatedPullRequests: {
+                          nodes: associatedPullRequests,
+                          pageInfo: { hasNextPage: false, endCursor: null },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        })}\n`;
+
+      const singlePage = planCliContext();
+      const singlePlan = singlePage.partialMerge(
+        "commit closer drops qualifying PR before single-page final read",
+        { assignees: ["plan-agent"] },
+      );
+      const singleOid = "c0ffee0000000000000000000000000000000098";
+      const singleStored = singlePage.issue(singlePlan.number);
+      const singlePreWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
+      singlePage.updateState((state) => {
+        state.commits = [{ oid: singleOid, associatedPullRequests: [{ number: singlePlan.pr }] }];
+        state.recorded = [
+          {
+            args: [
+              "api",
+              "graphql",
+              "-f",
+              `query=${singlePreWriteQuery}`,
+              "-f",
+              "owner=DocksDocks",
+              "-f",
+              "name=fixture",
+              "-F",
+              `number=${singlePlan.number}`,
+            ],
+            stdout: commitReply(
+              singlePlan.number,
+              singleStored.body,
+              singleOid,
+              [],
+              singleStored.labels.map((name) => ({ name })),
+            ),
+          },
+        ];
+      });
+      singlePage.schedule(singlePlan.number, {
+        afterReads: 0,
+        ...closedBy({ __typename: "Commit", oid: singleOid }),
+      });
+      refuse(reopen(singlePage, singlePlan), settleRefusal(singlePlan.number));
+      expect(singlePage.issue(singlePlan.number).state).toBe("CLOSED");
+      expect(singlePage.writes()).toStrictEqual([]);
+      expect(singlePage.loadState().recorded).toStrictEqual([]);
+
+      const multiPage = planCliContext();
+      const multiPlan = multiPage.partialMerge(
+        "commit closer drops qualifying PR before multi-page final read",
+        { assignees: ["plan-agent"] },
+      );
+      const multiOid = "c0ffee0000000000000000000000000000000099";
+      const multiLabels = ["plan", ...extraLabels, "plan:ongoing"];
+      multiPage.updateIssue(multiPlan.number, (entry) => {
+        entry.labels = [...multiLabels];
+      });
+      const multiStored = multiPage.issue(multiPlan.number);
+      const nextPageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){firstLabels:labels(first:100){nodes{name}} id body state stateReason ${issueConnectionSelection("labels", "name", "", true)} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
+      const page2Args = [
+        "api",
+        "graphql",
+        "-f",
+        `query=${nextPageQuery}`,
+        "-f",
+        "owner=DocksDocks",
+        "-f",
+        "name=fixture",
+        "-F",
+        `number=${multiPlan.number}`,
+        "-f",
+        "after=labels:100",
+      ];
+      const page1LabelNodes = multiLabels.slice(0, 100).map((name) => ({ name }));
+      const page2LabelNodes = multiLabels.slice(100).map((name) => ({ name }));
+      const qualifyingPr = {
+        number: multiPlan.pr,
+        url: `https://github.com/DocksDocks/fixture/pull/${multiPlan.pr}`,
+        state: "MERGED",
+        mergedAt: "2026-08-21T00:00:00Z",
+        baseRefName: "main",
+        repository: { nameWithOwner: "DocksDocks/fixture" },
+      };
+      multiPage.updateState((state) => {
+        state.commits = [{ oid: multiOid, associatedPullRequests: [{ number: multiPlan.pr }] }];
+        state.recorded = [
+          {
+            args: page2Args,
+            stdout: commitReply(
+              multiPlan.number,
+              multiStored.body,
+              multiOid,
+              [qualifyingPr],
+              page2LabelNodes,
+              page1LabelNodes,
+            ),
+          },
+          {
+            args: page2Args,
+            stdout: commitReply(
+              multiPlan.number,
+              multiStored.body,
+              multiOid,
+              [],
+              page2LabelNodes,
+              page1LabelNodes,
+            ),
+          },
+        ];
+      });
+      multiPage.schedule(multiPlan.number, {
+        afterReads: 0,
+        ...closedBy({ __typename: "Commit", oid: multiOid }),
+      });
+      refuse(reopen(multiPage, multiPlan), "plan issue changed remotely; re-read and retry");
+      expect(multiPage.issue(multiPlan.number).state).toBe("CLOSED");
+      expect(multiPage.writes()).toStrictEqual([]);
+      expect(multiPage.loadState().recorded).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  const extraAssociatedPrs: ReadonlyArray<StubReference> = Array.from(
+    { length: 100 },
+    (_, index) => ({
+      number: 5000 + index,
+      baseRefName: "main",
+    }),
+  );
+
+  it.each([
+    [
+      "single-page labels with late body edit",
+      ["plan", "plan:ongoing"],
+      4,
+      (body: string) => ({ body: `${body}\nLate edit.\n` }),
+      5,
+    ],
+    [
+      "single-page labels with late foreign owner",
+      ["plan", "plan:ongoing"],
+      4,
+      () => ({ assignees: ["other-agent"] }),
+      5,
+    ],
+    [
+      "single-page labels with late plan:blocked phase label",
+      ["plan", "plan:ongoing"],
+      4,
+      () => ({ labels: ["plan", "plan:blocked"] }),
+      5,
+    ],
+    [
+      "101 labels with late body edit",
+      ["plan", "plan:ongoing", ...extraLabels],
+      9,
+      (body: string) => ({ body: `${body}\nLate edit.\n` }),
+      10,
+    ],
+    [
+      "101 labels with late foreign owner",
+      ["plan", "plan:ongoing", ...extraLabels],
+      9,
+      () => ({ assignees: ["other-agent"] }),
+      10,
+    ],
+    [
+      "101 labels with late page-1 plan:blocked phase label",
+      ["plan", "plan:ongoing", ...extraLabels],
+      9,
+      () => ({ labels: ["plan", "plan:blocked", ...extraLabels] }),
+      10,
+    ],
+    [
+      "101 labels with late page-2 plan:blocked phase label",
+      ["plan", ...extraLabels, "plan:ongoing"],
+      9,
+      () => ({ labels: ["plan", ...extraLabels, "plan:blocked"] }),
+      10,
+    ],
+  ] as const satisfies ReadonlyArray<
+    readonly [string, ReadonlyArray<string>, number, (body: string) => StubChange, number]
+  >)(
+    "reopen on 101-associated-PR closing commit refuses before mutating on %s",
+    (label, initialLabels, afterOffset, makeChange, expectedReads) => {
+      const context = planCliContext();
+      const plan = context.partialMerge(`101-PR commit closer: ${label}`, {
+        assignees: ["plan-agent"],
+      });
+      const oid = "c0ffee0000000000000000000000000000000101";
+      context.updateState((state) => {
+        state.commits = [
+          {
+            oid,
+            associatedPullRequests: [...extraAssociatedPrs, { number: plan.pr }],
+          },
+        ];
+      });
+      context.updateIssue(plan.number, (entry) => {
+        entry.labels = [...initialLabels];
+      });
+      const baseReads = context.issue(plan.number).graphqlReads ?? 0;
+      context.schedule(
+        plan.number,
+        { afterReads: baseReads, ...closedBy({ __typename: "Commit", oid }) },
+        { afterReads: baseReads + afterOffset, ...makeChange(context.issue(plan.number).body) },
+      );
+      refuse(reopen(context, plan), "plan issue changed remotely; re-read and retry");
+      expect(context.issue(plan.number).state, label).toBe("CLOSED");
+      expect(context.writes(), label).toStrictEqual([]);
+      expect(context.issue(plan.number).pendingChanges ?? [], label).toStrictEqual([]);
+      expect(context.issue(plan.number).graphqlReads, label).toBe(baseReads + expectedReads);
+      const calls = context.loadState().calls;
+      const lastIndex = (needle: string): number =>
+        calls.reduce(
+          (last, call, index) => (call.some((arg) => arg.includes(needle)) ? index : last),
+          -1,
+        );
+      const lastCommitPrCall = lastIndex("commit:object(expression:$oid)");
+      const lastParentReadCall = lastIndex("issue(number:$number)");
+      expect(lastCommitPrCall, label).toBeGreaterThan(-1);
+      expect(lastParentReadCall, label).toBeGreaterThan(lastCommitPrCall);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reopen succeeds on an unchanged 101-associated-PR closing commit with final parent read strictly last before reopenIssue",
+    () => {
+      for (const [name, initialLabels] of [
+        ["single-page labels", ["plan", "plan:ongoing"]],
+        ["101 labels", ["plan", ...extraLabels, "plan:ongoing"]],
+      ] as const) {
+        const context = planCliContext();
+        const plan = context.partialMerge(`unchanged 101-PR commit closer: ${name}`, {
+          assignees: ["plan-agent"],
+        });
+        const oid = "c0ffee0000000000000000000000000000000102";
+        context.updateState((state) => {
+          state.commits = [
+            {
+              oid,
+              associatedPullRequests: [...extraAssociatedPrs, { number: plan.pr }],
+            },
+          ];
+        });
+        context.updateIssue(plan.number, (entry) => {
+          entry.labels = [...initialLabels];
+        });
+        context.schedule(plan.number, {
+          afterReads: 0,
+          ...closedBy({ __typename: "Commit", oid }),
+        });
+        const result = reopen(context, plan);
+        expectSuccess(result, `reopen unchanged 101-PR commit (${name})`);
+        expect(result.stdout, name).toBe(`plan #${plan.number} reopened: ongoing\n`);
+        const calls = context.loadState().calls;
+        const reopenMutationIndex = calls.findIndex((call) =>
+          call.some((arg) => arg.includes("reopenIssue(")),
+        );
+        const beforeMutation = calls.slice(0, reopenMutationIndex);
+        const lastIndexBefore = (needle: string): number =>
+          beforeMutation.reduce(
+            (last, call, index) => (call.some((arg) => arg.includes(needle)) ? index : last),
+            -1,
+          );
+        const lastCommitPrCall = lastIndexBefore("commit:object(expression:$oid)");
+        const lastParentReadCall = lastIndexBefore("issue(number:$number)");
+        expect(reopenMutationIndex, name).toBeGreaterThan(0);
+        expect(lastCommitPrCall, name).toBeGreaterThan(-1);
+        expect(lastParentReadCall, name).toBe(reopenMutationIndex - 1);
+        expect(lastParentReadCall, name).toBeGreaterThan(lastCommitPrCall);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reopen refuses when page 2 of 101+ associatedPullRequests changes before the final read and writes nothing",
+    () => {
+      const context = planCliContext();
+      const plan = context.partialMerge("101-PR commit drops page-2 qualifying PR", {
+        assignees: ["plan-agent"],
+      });
+      const oid = "c0ffee0000000000000000000000000000000103";
+      const page2Query =
+        "query($owner:String!,$name:String!,$oid:String!,$after:String!){repository(owner:$owner,name:$name){commit:object(expression:$oid){... on Commit{associatedPullRequests(first:100,after:$after){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}}";
+      const page2Args = [
+        "api",
+        "graphql",
+        "-f",
+        `query=${page2Query}`,
+        "-f",
+        "owner=DocksDocks",
+        "-f",
+        "name=fixture",
+        "-f",
+        `oid=${oid}`,
+        "-f",
+        "after=associatedPullRequests:100",
+      ];
+      const page2Reply = (nodes: ReadonlyArray<Record<string, unknown>>): string =>
+        `${JSON.stringify({
+          data: {
+            repository: {
+              commit: {
+                associatedPullRequests: {
+                  nodes,
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        })}\n`;
+      const qualifyingPr = {
+        number: plan.pr,
+        url: `https://github.com/DocksDocks/fixture/pull/${plan.pr}`,
+        state: "MERGED",
+        mergedAt: "2026-08-21T00:00:00Z",
+        baseRefName: "main",
+        repository: { nameWithOwner: "DocksDocks/fixture" },
+      };
+      context.updateState((state) => {
+        state.commits = [
+          {
+            oid,
+            associatedPullRequests: [...extraAssociatedPrs, { number: plan.pr }],
+          },
+        ];
+        state.recorded = [
+          { args: page2Args, stdout: page2Reply([qualifyingPr]) },
+          { args: page2Args, stdout: page2Reply([qualifyingPr]) },
+          { args: page2Args, stdout: page2Reply([]) },
+        ];
+      });
+      context.schedule(plan.number, {
+        afterReads: 0,
+        ...closedBy({ __typename: "Commit", oid }),
+      });
+      refuse(reopen(context, plan), settleRefusal(plan.number));
+      expect(context.issue(plan.number).state).toBe("CLOSED");
+      expect(context.writes()).toStrictEqual([]);
+      expect(context.loadState().recorded).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "reopen refuses a distinct ClosedEvent.id with identical createdAt and closer and writes nothing",
+    () => {
+      for (const [name, afterReads] of [
+        ["during the settle wait", 2],
+        ["immediately before the pre-write read", 3],
+      ] as const) {
+        const context = planCliContext();
+        const plan = context.partialMerge(`distinct ClosedEvent.id ${name}`, {
+          assignees: ["plan-agent"],
+        });
+        context.schedule(
+          plan.number,
+          { afterReads: 0, ...closedBy(plan.closer) },
+          { afterReads, ...closedBy(plan.closer) },
+        );
+        refuse(reopen(context, plan), settleRefusal(plan.number));
+        expect(context.issue(plan.number).state, name).toBe("CLOSED");
+        expect(context.writes(), name).toStrictEqual([]);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    "before the settle read",
+    "before the pre-write read",
+    "before the final pre-write read on a 101-associated-PR commit",
+  ] as const)(
+    "reopen succeeds cleanly when unrelated commit PR metadata changes %s",
+    (timing) => {
+      const closedEventFields =
+        "... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid associatedPullRequests(first:100){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}";
+      const repositoryLabels = PLAN_LABELS.map(
+        (name) => `${name.split(":").at(-1)}:label(name:"${name}"){name id}`,
+      ).join(" ");
+      const reopenIssueFields = [
+        "number title body state stateReason url createdAt updatedAt",
+        issueConnectionSelection("labels", "name id"),
+        issueConnectionSelection("assignedActors", "... on Actor{login}"),
+        "",
+        "",
+        `latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}`,
+        "",
+        "",
+      ].join(" ");
+      const reopenSnapshotQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login id} repository(owner:$owner,name:$name){nameWithOwner visibility  ${repositoryLabels} issue(number:$number){${reopenIssueFields}}}}`;
+      const preWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
+      const parentQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
+      const labelNode = (name: string) => ({
+        name,
+        id: `LA_${Buffer.from(name.toLowerCase(), "utf8").toString("base64url")}`,
+      });
+      const context = planCliContext();
+      const plan = context.partialMerge(`unrelated commit PR metadata ${timing}`, {
+        assignees: ["plan-agent"],
+      });
+      const oid = "c0ffee0000000000000000000000000000000104";
+      const storedIssue = context.issue(plan.number);
+      const qualifyingPr = {
+        number: plan.pr,
+        url: `https://github.com/DocksDocks/fixture/pull/${plan.pr}`,
+        state: "MERGED",
+        mergedAt: "2026-08-21T00:00:00Z",
+        baseRefName: "main",
+        repository: { nameWithOwner: "DocksDocks/fixture" },
+      };
+      const unrelatedOpenPr = {
+        number: 6200,
+        url: "https://github.com/DocksDocks/fixture/pull/6200",
+        state: "OPEN",
+        mergedAt: null,
+        baseRefName: "main",
+        repository: { nameWithOwner: "DocksDocks/fixture" },
+      };
+      const unrelatedClosedRetargetedPr = {
+        ...unrelatedOpenPr,
+        state: "CLOSED",
+        baseRefName: "release",
+      };
+      const addedUnrelatedPr = {
+        number: 6201,
+        url: "https://github.com/DocksDocks/fixture/pull/6201",
+        state: "OPEN",
+        mergedAt: null,
+        baseRefName: "feature",
+        repository: { nameWithOwner: "DocksDocks/fixture" },
+      };
+      const snapshotReply = (associatedPrs: ReadonlyArray<Record<string, unknown>>): string =>
+        `${JSON.stringify({
+          data: {
+            viewer: { login: "plan-agent", id: "U_plan-agent" },
+            repository: {
+              nameWithOwner: "DocksDocks/fixture",
+              visibility: "PUBLIC",
+              ...Object.fromEntries(
+                PLAN_LABELS.map((name) => [name.split(":").at(-1) ?? name, labelNode(name)]),
+              ),
+              issue: {
+                number: plan.number,
+                title: storedIssue.title,
+                body: storedIssue.body,
+                state: "CLOSED",
+                stateReason: "COMPLETED",
+                url: `https://github.com/DocksDocks/fixture/issues/${plan.number}`,
+                createdAt: storedIssue.createdAt,
+                updatedAt: storedIssue.updatedAt,
+                labels: {
+                  nodes: storedIssue.labels.map(labelNode),
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                assignedActors: {
+                  nodes: [{ login: "plan-agent" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                latestClosure: {
+                  nodes: [
+                    {
+                      id: `CE_${plan.number}_1`,
+                      createdAt: "2026-08-21T00:00:02Z",
+                      closer: {
+                        __typename: "Commit",
+                        oid,
+                        associatedPullRequests: {
+                          nodes: associatedPrs,
+                          pageInfo: { hasNextPage: false, endCursor: null },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        })}\n`;
+      const preWriteReply = (
+        associatedPrs: ReadonlyArray<Record<string, unknown>>,
+        hasNextPage: boolean,
+        endCursor: string | null,
+        includeViewer: boolean,
+      ): string =>
+        `${JSON.stringify({
+          data: {
+            ...(includeViewer ? { viewer: { login: "plan-agent" } } : {}),
+            repository: {
+              issue: {
+                id: `I_${plan.number}`,
+                body: storedIssue.body,
+                state: "CLOSED",
+                stateReason: "COMPLETED",
+                labels: {
+                  nodes: storedIssue.labels.map((name) => ({ name })),
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                assignedActors: {
+                  nodes: [{ id: "U_plan-agent", login: "plan-agent" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                latestClosure: {
+                  nodes: [
+                    {
+                      id: `CE_${plan.number}_1`,
+                      createdAt: "2026-08-21T00:00:02Z",
+                      closer: {
+                        __typename: "Commit",
+                        oid,
+                        associatedPullRequests: {
+                          nodes: associatedPrs,
+                          pageInfo: { hasNextPage, endCursor },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        })}\n`;
+      const preWriteArgs = [
+        "api",
+        "graphql",
+        "-f",
+        `query=${preWriteQuery}`,
+        "-f",
+        "owner=DocksDocks",
+        "-f",
+        "name=fixture",
+        "-F",
+        `number=${plan.number}`,
+      ];
+      const parentArgs = [
+        "api",
+        "graphql",
+        "-f",
+        `query=${parentQuery}`,
+        "-f",
+        "owner=DocksDocks",
+        "-f",
+        "name=fixture",
+        "-F",
+        `number=${plan.number}`,
+      ];
+      if (timing === "before the final pre-write read on a 101-associated-PR commit") {
+        const page1Mutated = extraAssociatedPrs.map((entry, index) => ({
+          number: entry.number,
+          url: `https://github.com/DocksDocks/fixture/pull/${entry.number}`,
+          state: index === 0 ? "CLOSED" : "MERGED",
+          mergedAt: index === 0 ? null : "2026-08-21T00:00:00Z",
+          baseRefName: index === 0 ? "release" : "main",
+          repository: { nameWithOwner: "DocksDocks/fixture" },
+        }));
+        context.updateState((state) => {
+          state.commits = [
+            {
+              oid,
+              associatedPullRequests: [
+                { number: 5000, state: "OPEN", mergedAt: null, baseRefName: "main" },
+                ...extraAssociatedPrs.slice(1),
+                { number: plan.pr },
+              ],
+            },
+          ];
+          state.recorded = [
+            {
+              args: parentArgs,
+              stdout: preWriteReply(page1Mutated, true, "associatedPullRequests:100", false),
+            },
+          ];
+        });
+      } else {
+        const mutatedNodes = [unrelatedClosedRetargetedPr, qualifyingPr, addedUnrelatedPr];
+        context.updateState((state) => {
+          state.commits = [
+            {
+              oid,
+              associatedPullRequests: [
+                { number: 6200, state: "OPEN", mergedAt: null, baseRefName: "main" },
+                { number: plan.pr },
+              ],
+            },
+          ];
+          state.recorded =
+            timing === "before the settle read"
+              ? [
+                  {
+                    args: [
+                      "api",
+                      "graphql",
+                      "-f",
+                      `query=${reopenSnapshotQuery}`,
+                      "-f",
+                      "owner=DocksDocks",
+                      "-f",
+                      "name=fixture",
+                      "-F",
+                      `number=${plan.number}`,
+                    ],
+                    stdout: snapshotReply(mutatedNodes),
+                  },
+                  {
+                    args: preWriteArgs,
+                    stdout: preWriteReply(mutatedNodes, false, null, true),
+                  },
+                ]
+              : [
+                  {
+                    args: preWriteArgs,
+                    stdout: preWriteReply(mutatedNodes, false, null, true),
+                  },
+                ];
+        });
+      }
+      context.schedule(plan.number, {
+        afterReads: 0,
+        ...closedBy({ __typename: "Commit", oid }),
+      });
+      const result = reopen(context, plan);
+      expectSuccess(result, `reopen unrelated PR metadata (${timing})`);
+      expect(result.stdout, timing).toBe(`plan #${plan.number} reopened: ongoing\n`);
+      expect(stored(context, plan.number), timing).toStrictEqual({
+        ...ONGOING,
+        stateReason: "REOPENED",
+        assignees: ["plan-agent"],
+        comments: [{ author: "plan-agent", body: reopenComment(plan.pr) }],
+      });
+      expect(context.loadState().recorded, timing).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    [
+      "initial read omitting associatedPullRequests",
+      false,
+      false,
+      "initial-omit",
+      "gh api graphql returned malformed associated pull requests",
+    ],
+    [
+      "single-page-label pre-write read omitting associatedPullRequests",
+      false,
+      false,
+      "single-first-omit",
+      "gh api graphql returned malformed associated pull requests",
+    ],
+    [
+      "single-page-label final parent read omitting associatedPullRequests after 101-PR hydration",
+      false,
+      true,
+      "single-final-omit",
+      "gh api graphql returned malformed associated pull requests",
+    ],
+    [
+      "101-label final parent read omitting associatedPullRequests",
+      true,
+      false,
+      "multi-final-omit",
+      "gh api graphql returned malformed associated pull requests",
+    ],
+    [
+      "single-page-label final parent read flipping pagination true to false without qualifying PR",
+      false,
+      true,
+      "single-flip-drop",
+      "plan issue changed remotely; re-read and retry",
+    ],
+    [
+      "single-page-label final parent read shifting pagination endCursor",
+      false,
+      true,
+      "single-cursor-shift",
+      "plan issue changed remotely; re-read and retry",
+    ],
+    [
+      "101-label final parent read flipping pagination false to true leaving qualifying PR unverified",
+      true,
+      false,
+      "multi-flip-unverified",
+      "plan issue changed remotely; re-read and retry",
+    ],
+    [
+      "101-label final parent read flipping pagination true to false without qualifying PR",
+      true,
+      true,
+      "multi-flip-drop",
+      "plan issue changed remotely; re-read and retry",
+    ],
+    [
+      "101-label final parent read shifting pagination endCursor",
+      true,
+      true,
+      "multi-cursor-shift",
+      "plan issue changed remotely; re-read and retry",
+    ],
+  ] as const)(
+    "reopen refuses before mutating on %s",
+    (label, paginatedLabels, paginatedPrs, mode, expectedMessage) => {
+      const closedEventFields =
+        "... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid associatedPullRequests(first:100){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}";
+      const repositoryLabels = PLAN_LABELS.map(
+        (name) => `${name.split(":").at(-1)}:label(name:"${name}"){name id}`,
+      ).join(" ");
+      const reopenIssueFields = [
+        "number title body state stateReason url createdAt updatedAt",
+        issueConnectionSelection("labels", "name id"),
+        issueConnectionSelection("assignedActors", "... on Actor{login}"),
+        "",
+        "",
+        `latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}`,
+        "",
+        "",
+      ].join(" ");
+      const reopenSnapshotQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login id} repository(owner:$owner,name:$name){nameWithOwner visibility  ${repositoryLabels} issue(number:$number){${reopenIssueFields}}}}`;
+      const preWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
+      const parentQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
+      const nextPageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){firstLabels:labels(first:100){nodes{name}} id body state stateReason ${issueConnectionSelection("labels", "name", "", true)} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
+      const labelNode = (name: string) => ({
+        name,
+        id: `LA_${Buffer.from(name.toLowerCase(), "utf8").toString("base64url")}`,
+      });
+      const context = planCliContext();
+      const plan = context.partialMerge(`inconsistent association evidence: ${label}`, {
+        assignees: ["plan-agent"],
+      });
+      const oid = "c0ffee0000000000000000000000000000000105";
+      const allLabels = paginatedLabels
+        ? ["plan", ...extraLabels, "plan:ongoing"]
+        : ["plan", "plan:ongoing"];
+      context.updateIssue(plan.number, (entry) => {
+        entry.labels = [...allLabels];
+      });
+      const storedIssue = context.issue(plan.number);
+      const qualifyingPr = {
+        number: plan.pr,
+        url: `https://github.com/DocksDocks/fixture/pull/${plan.pr}`,
+        state: "MERGED",
+        mergedAt: "2026-08-21T00:00:00Z",
+        baseRefName: "main",
+        repository: { nameWithOwner: "DocksDocks/fixture" },
+      };
+      const unrelatedPage1 = extraAssociatedPrs.map((entry) => ({
+        number: entry.number,
+        url: `https://github.com/DocksDocks/fixture/pull/${entry.number}`,
+        state: "MERGED",
+        mergedAt: "2026-08-21T00:00:00Z",
+        baseRefName: "main",
+        repository: { nameWithOwner: "DocksDocks/fixture" },
+      }));
+      const page1LabelNodes = allLabels.slice(0, 100).map((name) => ({ name }));
+      const page2LabelNodes = allLabels.slice(100).map((name) => ({ name }));
+      const issueReply = (
+        closer: Record<string, unknown>,
+        options: {
+          readonly includeViewer?: boolean;
+          readonly labelNodes?: ReadonlyArray<{ readonly name: string }>;
+          readonly firstLabelNodes?: ReadonlyArray<{ readonly name: string }>;
+        } = {},
+      ): string =>
+        `${JSON.stringify({
+          data: {
+            ...(options.includeViewer ? { viewer: { login: "plan-agent" } } : {}),
+            repository: {
+              issue: {
+                ...(options.firstLabelNodes
+                  ? { firstLabels: { nodes: options.firstLabelNodes } }
+                  : {}),
+                id: `I_${plan.number}`,
+                body: storedIssue.body,
+                state: "CLOSED",
+                stateReason: "COMPLETED",
+                labels: {
+                  nodes: options.labelNodes ?? page1LabelNodes,
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                assignedActors: {
+                  nodes: [{ id: "U_plan-agent", login: "plan-agent" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                latestClosure: {
+                  nodes: [
+                    {
+                      id: `CE_${plan.number}_1`,
+                      createdAt: "2026-08-21T00:00:02Z",
+                      closer,
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        })}\n`;
+      const page2Args = [
+        "api",
+        "graphql",
+        "-f",
+        `query=${nextPageQuery}`,
+        "-f",
+        "owner=DocksDocks",
+        "-f",
+        "name=fixture",
+        "-F",
+        `number=${plan.number}`,
+        "-f",
+        "after=labels:100",
+      ];
+      const parentArgs = [
+        "api",
+        "graphql",
+        "-f",
+        `query=${parentQuery}`,
+        "-f",
+        "owner=DocksDocks",
+        "-f",
+        "name=fixture",
+        "-F",
+        `number=${plan.number}`,
+      ];
+      const preWriteArgs = [
+        "api",
+        "graphql",
+        "-f",
+        `query=${preWriteQuery}`,
+        "-f",
+        "owner=DocksDocks",
+        "-f",
+        "name=fixture",
+        "-F",
+        `number=${plan.number}`,
+      ];
+      const goodSinglePrCloser = {
+        __typename: "Commit",
+        oid,
+        associatedPullRequests: {
+          nodes: [qualifyingPr],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      };
+      const goodPaginatedCloser = {
+        __typename: "Commit",
+        oid,
+        associatedPullRequests: {
+          nodes: unrelatedPage1,
+          pageInfo: { hasNextPage: true, endCursor: "associatedPullRequests:100" },
+        },
+      };
+      const omittedCloser = { __typename: "Commit", oid };
+      const flippedDropCloser = {
+        __typename: "Commit",
+        oid,
+        associatedPullRequests: {
+          nodes: unrelatedPage1,
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      };
+      const shiftedCursorCloser = {
+        __typename: "Commit",
+        oid,
+        associatedPullRequests: {
+          nodes: unrelatedPage1,
+          pageInfo: { hasNextPage: true, endCursor: "associatedPullRequests:101" },
+        },
+      };
+      const recordedByMode = {
+        "initial-omit": [
+          {
+            args: [
+              "api",
+              "graphql",
+              "-f",
+              `query=${reopenSnapshotQuery}`,
+              "-F",
+              "owner={owner}",
+              "-F",
+              "name={repo}",
+              "-F",
+              `number=${plan.number}`,
+            ],
+            stdout: `${JSON.stringify({
+              data: {
+                viewer: { login: "plan-agent", id: "U_plan-agent" },
+                repository: {
+                  nameWithOwner: "DocksDocks/fixture",
+                  visibility: "PUBLIC",
+                  ...Object.fromEntries(
+                    PLAN_LABELS.map((name) => [name.split(":").at(-1) ?? name, labelNode(name)]),
+                  ),
+                  issue: {
+                    number: plan.number,
+                    title: storedIssue.title,
+                    body: storedIssue.body,
+                    state: "CLOSED",
+                    stateReason: "COMPLETED",
+                    url: `https://github.com/DocksDocks/fixture/issues/${plan.number}`,
+                    createdAt: storedIssue.createdAt,
+                    updatedAt: storedIssue.updatedAt,
+                    labels: {
+                      nodes: allLabels.map(labelNode),
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                    assignedActors: {
+                      nodes: [{ login: "plan-agent" }],
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                    latestClosure: {
+                      nodes: [
+                        {
+                          id: `CE_${plan.number}_1`,
+                          createdAt: "2026-08-21T00:00:02Z",
+                          closer: omittedCloser,
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            })}\n`,
+          },
+        ],
+        "single-first-omit": [
+          { args: preWriteArgs, stdout: issueReply(omittedCloser, { includeViewer: true }) },
+        ],
+        "single-final-omit": [{ args: parentArgs, stdout: issueReply(omittedCloser) }],
+        "multi-final-omit": [
+          {
+            args: page2Args,
+            stdout: issueReply(goodSinglePrCloser, {
+              labelNodes: page2LabelNodes,
+              firstLabelNodes: page1LabelNodes,
+            }),
+          },
+          {
+            args: page2Args,
+            stdout: issueReply(omittedCloser, {
+              labelNodes: page2LabelNodes,
+              firstLabelNodes: page1LabelNodes,
+            }),
+          },
+        ],
+        "single-flip-drop": [{ args: parentArgs, stdout: issueReply(flippedDropCloser) }],
+        "single-cursor-shift": [{ args: parentArgs, stdout: issueReply(shiftedCursorCloser) }],
+        "multi-flip-unverified": [
+          {
+            args: page2Args,
+            stdout: issueReply(goodSinglePrCloser, {
+              labelNodes: page2LabelNodes,
+              firstLabelNodes: page1LabelNodes,
+            }),
+          },
+          {
+            args: page2Args,
+            stdout: issueReply(goodPaginatedCloser, {
+              labelNodes: page2LabelNodes,
+              firstLabelNodes: page1LabelNodes,
+            }),
+          },
+        ],
+        "multi-flip-drop": [
+          {
+            args: page2Args,
+            stdout: issueReply(goodPaginatedCloser, {
+              labelNodes: page2LabelNodes,
+              firstLabelNodes: page1LabelNodes,
+            }),
+          },
+          {
+            args: page2Args,
+            stdout: issueReply(flippedDropCloser, {
+              labelNodes: page2LabelNodes,
+              firstLabelNodes: page1LabelNodes,
+            }),
+          },
+        ],
+        "multi-cursor-shift": [
+          {
+            args: page2Args,
+            stdout: issueReply(goodPaginatedCloser, {
+              labelNodes: page2LabelNodes,
+              firstLabelNodes: page1LabelNodes,
+            }),
+          },
+          {
+            args: page2Args,
+            stdout: issueReply(shiftedCursorCloser, {
+              labelNodes: page2LabelNodes,
+              firstLabelNodes: page1LabelNodes,
+            }),
+          },
+        ],
+      } as const;
+      context.updateState((state) => {
+        state.commits = [
+          {
+            oid,
+            associatedPullRequests: paginatedPrs
+              ? [...extraAssociatedPrs, { number: plan.pr }]
+              : [{ number: plan.pr }],
+          },
+        ];
+        state.recorded = recordedByMode[mode].map((entry) => ({
+          args: [...entry.args],
+          stdout: entry.stdout,
+        }));
+      });
+      context.schedule(plan.number, {
+        afterReads: 0,
+        ...closedBy({ __typename: "Commit", oid }),
+      });
+      refuse(reopen(context, plan), expectedMessage);
+      expect(context.issue(plan.number).state, label).toBe("CLOSED");
+      expect(context.writes(), label).toStrictEqual([]);
+      expect(context.loadState().recorded, label).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each([
+    [
+      "PullRequest closer state before initial verification",
+      "pullRequest",
+      "initial",
+      "state",
+      false,
+    ],
+    ["PullRequest closer state before settle read", "pullRequest", "settle", "state", false],
+    ["PullRequest closer mergedAt before settle read", "pullRequest", "settle", "mergedAt", false],
+    [
+      "PullRequest closer baseRefName before settle read",
+      "pullRequest",
+      "settle",
+      "baseRefName",
+      false,
+    ],
+    ["PullRequest closer url before settle read", "pullRequest", "settle", "url", false],
+    [
+      "PullRequest closer repository before settle read",
+      "pullRequest",
+      "settle",
+      "repository",
+      false,
+    ],
+    [
+      "PullRequest closer state before single-page pre-write read",
+      "pullRequest",
+      "prewrite-single",
+      "state",
+      false,
+    ],
+    [
+      "PullRequest closer mergedAt before single-page pre-write read",
+      "pullRequest",
+      "prewrite-single",
+      "mergedAt",
+      false,
+    ],
+    [
+      "PullRequest closer baseRefName before single-page pre-write read",
+      "pullRequest",
+      "prewrite-single",
+      "baseRefName",
+      false,
+    ],
+    [
+      "PullRequest closer url before single-page pre-write read",
+      "pullRequest",
+      "prewrite-single",
+      "url",
+      false,
+    ],
+    [
+      "PullRequest closer repository before single-page pre-write read",
+      "pullRequest",
+      "prewrite-single",
+      "repository",
+      false,
+    ],
+    [
+      "PullRequest closer baseRefName before 101-label final read",
+      "pullRequest",
+      "prewrite-multi",
+      "baseRefName",
+      true,
+    ],
+    [
+      "Commit closer qualifying PR state before initial verification",
+      "commit",
+      "initial",
+      "state",
+      false,
+    ],
+    ["Commit closer qualifying PR state before settle read", "commit", "settle", "state", false],
+    [
+      "Commit closer qualifying PR mergedAt before settle read",
+      "commit",
+      "settle",
+      "mergedAt",
+      false,
+    ],
+    [
+      "Commit closer qualifying PR baseRefName before settle read",
+      "commit",
+      "settle",
+      "baseRefName",
+      false,
+    ],
+    ["Commit closer qualifying PR url before settle read", "commit", "settle", "url", false],
+    [
+      "Commit closer qualifying PR repository before settle read",
+      "commit",
+      "settle",
+      "repository",
+      false,
+    ],
+    [
+      "Commit closer qualifying PR association before settle read",
+      "commit",
+      "settle",
+      "association",
+      false,
+    ],
+    [
+      "Commit closer qualifying PR state before single-page pre-write read",
+      "commit",
+      "prewrite-single",
+      "state",
+      false,
+    ],
+    [
+      "Commit closer qualifying PR mergedAt before single-page pre-write read",
+      "commit",
+      "prewrite-single",
+      "mergedAt",
+      false,
+    ],
+    [
+      "Commit closer qualifying PR baseRefName before single-page pre-write read",
+      "commit",
+      "prewrite-single",
+      "baseRefName",
+      false,
+    ],
+    [
+      "Commit closer qualifying PR url before single-page pre-write read",
+      "commit",
+      "prewrite-single",
+      "url",
+      false,
+    ],
+    [
+      "Commit closer qualifying PR repository before single-page pre-write read",
+      "commit",
+      "prewrite-single",
+      "repository",
+      false,
+    ],
+    [
+      "Commit closer qualifying PR association before single-page pre-write read",
+      "commit",
+      "prewrite-single",
+      "association",
+      false,
+    ],
+    [
+      "Commit closer qualifying PR baseRefName before 101-label final read",
+      "commit",
+      "prewrite-multi",
+      "baseRefName",
+      true,
+    ],
+  ] as const)(
+    "reopen refuses before mutating when qualifying metadata changes: %s",
+    (label, closerKind, stage, fieldName, paginatedLabels) => {
+      const closedEventIdentityFields =
+        "... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid}}}";
+      const closedEventCommitFields =
+        "... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid associatedPullRequests(first:100){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}";
+      const preWriteClosureFields =
+        closerKind === "commit" ? closedEventCommitFields : closedEventIdentityFields;
+      const repositoryLabels = PLAN_LABELS.map(
+        (name) => `${name.split(":").at(-1)}:label(name:"${name}"){name id}`,
+      ).join(" ");
+      const reopenIssueFields = [
+        "number title body state stateReason url createdAt updatedAt",
+        issueConnectionSelection("labels", "name id"),
+        issueConnectionSelection("assignedActors", "... on Actor{login}"),
+        "",
+        "",
+        `latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventCommitFields}}}`,
+        "",
+        "",
+      ].join(" ");
+      const reopenSnapshotQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login id} repository(owner:$owner,name:$name){nameWithOwner visibility  ${repositoryLabels} issue(number:$number){${reopenIssueFields}}}}`;
+      const preWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${preWriteClosureFields}}}}}}`;
+      const nextPageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){firstLabels:labels(first:100){nodes{name}} id body state stateReason ${issueConnectionSelection("labels", "name", "", true)} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${preWriteClosureFields}}}}}}`;
+      const labelNode = (name: string) => ({
+        name,
+        id: `LA_${Buffer.from(name.toLowerCase(), "utf8").toString("base64url")}`,
+      });
+      const context = planCliContext();
+      const plan = context.partialMerge(`qualifying metadata regression: ${label}`, {
+        assignees: ["plan-agent"],
+      });
+      const oid = "c0ffee0000000000000000000000000000000106";
+      const allLabels = paginatedLabels
+        ? ["plan", ...extraLabels, "plan:ongoing"]
+        : ["plan", "plan:ongoing"];
+      context.updateIssue(plan.number, (entry) => {
+        entry.labels = [...allLabels];
+      });
+      const storedIssue = context.issue(plan.number);
+      const basePr = {
+        number: plan.pr,
+        url: `https://github.com/DocksDocks/fixture/pull/${plan.pr}`,
+        state: "MERGED",
+        mergedAt: "2026-08-21T00:00:00Z",
+        baseRefName: "main",
+        repository: { nameWithOwner: "DocksDocks/fixture" },
+      };
+      const mutatedPr =
+        fieldName === "state"
+          ? { ...basePr, state: "CLOSED" }
+          : fieldName === "mergedAt"
+            ? { ...basePr, mergedAt: "2026-08-21T00:00:01Z" }
+            : fieldName === "baseRefName"
+              ? { ...basePr, baseRefName: "release" }
+              : fieldName === "url"
+                ? { ...basePr, url: `https://github.com/DocksDocks/fixture/pull/${plan.pr}?alt=1` }
+                : fieldName === "repository"
+                  ? { ...basePr, repository: { nameWithOwner: "Other/repo" } }
+                  : {
+                      ...basePr,
+                      number: plan.pr + 50,
+                      url: `https://github.com/DocksDocks/fixture/pull/${plan.pr + 50}`,
+                    };
+      const makeCloser = (prNode: Record<string, unknown>, dropAssociation = false) =>
+        closerKind === "pullRequest"
+          ? { __typename: "PullRequest", ...prNode }
+          : {
+              __typename: "Commit",
+              oid,
+              associatedPullRequests: {
+                nodes: dropAssociation ? [] : [prNode],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            };
+      const goodCloser = makeCloser(basePr);
+      const badCloser = makeCloser(mutatedPr, fieldName === "association");
+      const page1LabelNodes = allLabels.slice(0, 100).map((name) => ({ name }));
+      const page2LabelNodes = allLabels.slice(100).map((name) => ({ name }));
+      const snapshotReply = (closer: Record<string, unknown>): string =>
+        `${JSON.stringify({
+          data: {
+            viewer: { login: "plan-agent", id: "U_plan-agent" },
+            repository: {
+              nameWithOwner: "DocksDocks/fixture",
+              visibility: "PUBLIC",
+              ...Object.fromEntries(
+                PLAN_LABELS.map((name) => [name.split(":").at(-1) ?? name, labelNode(name)]),
+              ),
+              issue: {
+                number: plan.number,
+                title: storedIssue.title,
+                body: storedIssue.body,
+                state: "CLOSED",
+                stateReason: "COMPLETED",
+                url: `https://github.com/DocksDocks/fixture/issues/${plan.number}`,
+                createdAt: storedIssue.createdAt,
+                updatedAt: storedIssue.updatedAt,
+                labels: {
+                  nodes: allLabels.map(labelNode),
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                assignedActors: {
+                  nodes: [{ login: "plan-agent" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                latestClosure: {
+                  nodes: [
+                    {
+                      id: `CE_${plan.number}_1`,
+                      createdAt: "2026-08-21T00:00:02Z",
+                      closer,
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        })}\n`;
+      const preWriteReply = (
+        closer: Record<string, unknown>,
+        options: {
+          readonly includeViewer?: boolean;
+          readonly labelNodes?: ReadonlyArray<{ readonly name: string }>;
+          readonly firstLabelNodes?: ReadonlyArray<{ readonly name: string }>;
+        } = {},
+      ): string =>
+        `${JSON.stringify({
+          data: {
+            ...(options.includeViewer ? { viewer: { login: "plan-agent" } } : {}),
+            repository: {
+              issue: {
+                ...(options.firstLabelNodes
+                  ? { firstLabels: { nodes: options.firstLabelNodes } }
+                  : {}),
+                id: `I_${plan.number}`,
+                body: storedIssue.body,
+                state: "CLOSED",
+                stateReason: "COMPLETED",
+                labels: {
+                  nodes: options.labelNodes ?? page1LabelNodes,
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                assignedActors: {
+                  nodes: [{ id: "U_plan-agent", login: "plan-agent" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                latestClosure: {
+                  nodes: [
+                    {
+                      id: `CE_${plan.number}_1`,
+                      createdAt: "2026-08-21T00:00:02Z",
+                      closer,
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        })}\n`;
+      const snapshotArgs = (firstRead: boolean) => [
+        "api",
+        "graphql",
+        "-f",
+        `query=${reopenSnapshotQuery}`,
+        ...(firstRead
+          ? ["-F", "owner={owner}", "-F", "name={repo}"]
+          : ["-f", "owner=DocksDocks", "-f", "name=fixture"]),
+        "-F",
+        `number=${plan.number}`,
+      ];
+      const preWriteArgs = [
+        "api",
+        "graphql",
+        "-f",
+        `query=${preWriteQuery}`,
+        "-f",
+        "owner=DocksDocks",
+        "-f",
+        "name=fixture",
+        "-F",
+        `number=${plan.number}`,
+      ];
+      const page2Args = [
+        "api",
+        "graphql",
+        "-f",
+        `query=${nextPageQuery}`,
+        "-f",
+        "owner=DocksDocks",
+        "-f",
+        "name=fixture",
+        "-F",
+        `number=${plan.number}`,
+        "-f",
+        "after=labels:100",
+      ];
+      context.updateState((state) => {
+        if (closerKind === "commit")
+          state.commits = [{ oid, associatedPullRequests: [{ number: plan.pr }] }];
+        if (stage === "initial") {
+          state.recorded = [{ args: snapshotArgs(true), stdout: snapshotReply(badCloser) }];
+        } else if (stage === "settle") {
+          state.recorded = [{ args: snapshotArgs(false), stdout: snapshotReply(badCloser) }];
+        } else if (stage === "prewrite-single") {
+          state.recorded = [
+            { args: preWriteArgs, stdout: preWriteReply(badCloser, { includeViewer: true }) },
+          ];
+        } else {
+          state.recorded = [
+            {
+              args: page2Args,
+              stdout: preWriteReply(goodCloser, {
+                labelNodes: page2LabelNodes,
+                firstLabelNodes: page1LabelNodes,
+              }),
+            },
+            {
+              args: page2Args,
+              stdout: preWriteReply(badCloser, {
+                labelNodes: page2LabelNodes,
+                firstLabelNodes: page1LabelNodes,
+              }),
+            },
+          ];
+        }
+      });
+      context.schedule(plan.number, {
+        afterReads: 0,
+        ...closedBy(closerKind === "commit" ? { __typename: "Commit", oid } : plan.closer),
+      });
+      const expectedMessage =
+        stage === "initial"
+          ? `plan #${plan.number} changed while verifying pull request #${plan.pr}; run reopen again`
+          : stage === "prewrite-multi"
+            ? "plan issue changed remotely; re-read and retry"
+            : stage === "settle" && (fieldName === "repository" || fieldName === "association")
+              ? `plan #${plan.number} was closed by ${closerKind === "commit" ? `commit ${oid}` : basePr.url} after pull request #${plan.pr} merged; reopen it by hand only if that close was a mistake`
+              : settleRefusal(plan.number);
+      refuse(reopen(context, plan), expectedMessage);
+      expect(context.issue(plan.number).state, label).toBe("CLOSED");
+      expect(context.writes(), label).toStrictEqual([]);
+      expect(context.loadState().recorded, label).toStrictEqual([]);
+      if (closerKind === "pullRequest" && stage === "prewrite-single") {
+        expect(
+          context
+            .loadState()
+            .calls.filter((call) =>
+              call.some(
+                (arg) =>
+                  arg.includes(
+                    "assignedActors(first:100){nodes{... on Actor{login} ... on Node{id}}",
+                  ) && arg.includes("associatedPullRequests"),
+              ),
+            ),
+          label,
+        ).toStrictEqual([]);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each(["within pass 1", "across pass 1 and pass 2"] as const)(
+    "reopen retires a superseded hydrated cursor observation when qualifying PR appears on page 1 with unchanged cursor then disappears %s",
+    (mode) => {
+      const closedEventFields =
+        "... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid associatedPullRequests(first:100){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}";
+      const firstPageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name", "", true)} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
+      const nextPageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){firstLabels:labels(first:100){nodes{name}} id body state stateReason ${issueConnectionSelection("labels", "name", "", true)} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
+      const context = planCliContext();
+      const plan = context.partialMerge(`superseded cursor observation ${mode}`, {
+        assignees: ["plan-agent"],
+      });
+      const oid = "c0ffee0000000000000000000000000000000107";
+      const allLabels = ["plan", ...extraLabels, "plan:ongoing"];
+      context.updateIssue(plan.number, (entry) => {
+        entry.labels = [...allLabels];
+      });
+      const storedIssue = context.issue(plan.number);
+      const qualifyingPr = {
+        number: plan.pr,
+        url: `https://github.com/DocksDocks/fixture/pull/${plan.pr}`,
+        state: "MERGED",
+        mergedAt: "2026-08-21T00:00:00Z",
+        baseRefName: "main",
+        repository: { nameWithOwner: "DocksDocks/fixture" },
+      };
+      const unrelatedPage1 = extraAssociatedPrs.map((entry) => ({
+        number: entry.number,
+        url: `https://github.com/DocksDocks/fixture/pull/${entry.number}`,
+        state: "MERGED",
+        mergedAt: "2026-08-21T00:00:00Z",
+        baseRefName: "main",
+        repository: { nameWithOwner: "DocksDocks/fixture" },
+      }));
+      const verifiedSameCursorCloser = {
+        __typename: "Commit",
+        oid,
+        associatedPullRequests: {
+          nodes: [qualifyingPr, ...unrelatedPage1.slice(1)],
+          pageInfo: { hasNextPage: true, endCursor: "associatedPullRequests:100" },
+        },
+      };
+      const paginatedSameCursorCloser = {
+        __typename: "Commit",
+        oid,
+        associatedPullRequests: {
+          nodes: unrelatedPage1,
+          pageInfo: { hasNextPage: true, endCursor: "associatedPullRequests:100" },
+        },
+      };
+      const page1LabelNodes = allLabels.slice(0, 100).map((name) => ({ name }));
+      const page2LabelNodes = allLabels.slice(100).map((name) => ({ name }));
+      const page1Reply = (closer: Record<string, unknown>): string =>
+        `${JSON.stringify({
+          data: {
+            repository: {
+              issue: {
+                id: `I_${plan.number}`,
+                body: storedIssue.body,
+                state: "CLOSED",
+                stateReason: "COMPLETED",
+                labels: {
+                  nodes: page1LabelNodes,
+                  pageInfo: { hasNextPage: true, endCursor: "labels:100" },
+                },
+                assignedActors: {
+                  nodes: [{ id: "U_plan-agent", login: "plan-agent" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                latestClosure: {
+                  nodes: [
+                    {
+                      id: `CE_${plan.number}_1`,
+                      createdAt: "2026-08-21T00:00:02Z",
+                      closer,
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        })}\n`;
+      const page2Reply = (closer: Record<string, unknown>): string =>
+        `${JSON.stringify({
+          data: {
+            repository: {
+              issue: {
+                firstLabels: { nodes: page1LabelNodes },
+                id: `I_${plan.number}`,
+                body: storedIssue.body,
+                state: "CLOSED",
+                stateReason: "COMPLETED",
+                labels: {
+                  nodes: page2LabelNodes,
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                assignedActors: {
+                  nodes: [{ id: "U_plan-agent", login: "plan-agent" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                latestClosure: {
+                  nodes: [
+                    {
+                      id: `CE_${plan.number}_1`,
+                      createdAt: "2026-08-21T00:00:02Z",
+                      closer,
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        })}\n`;
+      const page1Args = [
+        "api",
+        "graphql",
+        "-f",
+        `query=${firstPageQuery}`,
+        "-f",
+        "owner=DocksDocks",
+        "-f",
+        "name=fixture",
+        "-F",
+        `number=${plan.number}`,
+      ];
+      const page2Args = [
+        "api",
+        "graphql",
+        "-f",
+        `query=${nextPageQuery}`,
+        "-f",
+        "owner=DocksDocks",
+        "-f",
+        "name=fixture",
+        "-F",
+        `number=${plan.number}`,
+        "-f",
+        "after=labels:100",
+      ];
+      context.updateState((state) => {
+        state.commits = [
+          {
+            oid,
+            associatedPullRequests: [...extraAssociatedPrs, { number: plan.pr }],
+          },
+        ];
+        state.recorded =
+          mode === "within pass 1"
+            ? [
+                { args: page1Args, stdout: page1Reply(verifiedSameCursorCloser) },
+                { args: page2Args, stdout: page2Reply(paginatedSameCursorCloser) },
+              ]
+            : [
+                { args: page1Args, stdout: page1Reply(verifiedSameCursorCloser) },
+                { args: page2Args, stdout: page2Reply(verifiedSameCursorCloser) },
+                { args: page1Args, stdout: page1Reply(paginatedSameCursorCloser) },
+              ];
+      });
+      context.schedule(plan.number, {
+        afterReads: 0,
+        ...closedBy({ __typename: "Commit", oid }),
+      });
+      refuse(reopen(context, plan), "plan issue changed remotely; re-read and retry");
+      expect(context.issue(plan.number).state, mode).toBe("CLOSED");
+      expect(context.writes(), mode).toStrictEqual([]);
+      expect(context.loadState().recorded, mode).toStrictEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );

@@ -1,4 +1,13 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import type * as FsModule from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, win32 } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -6,6 +15,8 @@ import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import {
   DEPENDENCIES,
+  hostProbeExecutor,
+  resolveDependency,
   resolvePath,
   resolveVersion,
   VERSION_PROBE_LIMIT_MS,
@@ -14,16 +25,27 @@ import {
 import {
   capture,
   HostProcess,
+  liveHostProcess,
   which,
   windowsSearchDirectory,
   type CaptureOutcome,
 } from "../../src/engine-native/exec";
+import { hostOs } from "../../src/engine-native/os";
 import {
   makeDependencyManager,
   makeEngineServices,
   makePlatform,
 } from "../../src/engine-native/services";
 import { verifiedVersion } from "../lib/toolchainManifest";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const original = await importOriginal<typeof FsModule>();
+  return {
+    ...original,
+    accessSync: vi.fn(original.accessSync),
+    statSync: vi.fn(original.statSync),
+  };
+});
 
 /** `capture` through the live process service. */
 const captured = (cmd: string, args: ReadonlyArray<string>) =>
@@ -425,5 +447,72 @@ describe("DependencyManager registry", () => {
     expect(
       await Effect.runPromise(resolveVersion(DEPENDENCIES.git, answering({ kind: "failed" }))),
     ).toBe("");
+  });
+
+  it("reuses the resolved Bun probe without a second findBun walk", async () => {
+    const whichSpy = vi.fn((name: string) => (name === "bun" ? "/usr/local/bin/bun" : ""));
+    const captureSpy = vi.fn(() => Effect.succeed("1.5.0"));
+    const exec: ProbeExecutor = {
+      commandExists: () => false,
+      capture: captureSpy,
+      which: whichSpy,
+    };
+
+    expect(await Effect.runPromise(resolveVersion(DEPENDENCIES.bun, exec, "linux"))).toBe("1.5.0");
+    expect(whichSpy).toHaveBeenCalledTimes(1);
+    expect(captureSpy).toHaveBeenCalledWith("bun", ["--version"]);
+
+    vi.stubEnv("HOME", "/fixture-home");
+    vi.stubEnv("BUN_INSTALL", "/custom-bun");
+    try {
+      const fallbackPath = "/custom-bun/bin/bun";
+      const fallbackWhich = vi.fn((name: string) => (name === fallbackPath ? fallbackPath : ""));
+      const fallbackCapture = vi.fn(() => Effect.succeed("1.5.1"));
+      const fallbackExec: ProbeExecutor = {
+        commandExists: () => false,
+        capture: fallbackCapture,
+        which: fallbackWhich,
+      };
+      expect(await Effect.runPromise(resolveVersion(DEPENDENCIES.bun, fallbackExec, "linux"))).toBe(
+        "1.5.1",
+      );
+      expect(fallbackWhich.mock.calls.map(([name]) => name)).toEqual(["bun", fallbackPath]);
+      expect(fallbackCapture).toHaveBeenCalledWith(fallbackPath, ["--version"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("walks PATH once in pathProbe for the default hostProbeExecutor", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "docks-deps-probe-"));
+    const previousPath = process.env["PATH"];
+    const suffix = hostOs().executableSuffixes[0] ?? "";
+    const tool = join(directory, `git${suffix}`);
+    try {
+      writeFileSync(tool, "#!/bin/sh\nexit 0\n");
+      chmodSync(tool, 0o755);
+      process.env["PATH"] = directory;
+      vi.mocked(statSync).mockClear();
+      vi.mocked(accessSync).mockClear();
+
+      const result = await Effect.runPromise(
+        resolveDependency(DEPENDENCIES.git, hostProbeExecutor(liveHostProcess)),
+      );
+      expect(result).toEqual({ state: "present", path: tool });
+      const statCalls = vi
+        .mocked(statSync)
+        .mock.calls.filter(([candidate]) => String(candidate) === tool);
+      expect(statCalls).toHaveLength(1);
+      if (process.platform !== "win32") {
+        const accessCalls = vi
+          .mocked(accessSync)
+          .mock.calls.filter(([candidate]) => String(candidate) === tool);
+        expect(accessCalls).toHaveLength(1);
+      }
+    } finally {
+      if (previousPath === undefined) delete process.env["PATH"];
+      else process.env["PATH"] = previousPath;
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

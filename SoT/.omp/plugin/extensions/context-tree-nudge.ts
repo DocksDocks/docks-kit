@@ -17,7 +17,7 @@
 // package install.
 import path from "node:path";
 import type { ExtensionAPI, ToolResultEvent } from "@oh-my-pi/pi-coding-agent";
-import { nudgeText } from "./context-tree-core.ts";
+import { createRootCache, nudgeText } from "./context-tree-core.ts";
 
 // A tool path with a scheme, such as `local://notes.md` or `xd://bash`, names no file in a repository.
 const URL_TARGET = /^[a-z][a-z0-9+.-]*:\/\//iu;
@@ -59,11 +59,16 @@ function editedPaths(event: ToolResultEvent): string[] {
 }
 
 export default function contextTreeNudge(pi: ExtensionAPI): void {
+  const rootCache = createRootCache();
   pi.on("tool_result", async (event, ctx) => {
-    if (event.isError) return undefined;
+    if (event.isError || (event.toolName !== "edit" && event.toolName !== "write")) {
+      return undefined;
+    }
     try {
-      const files = editedPaths(event).map((file) => path.resolve(ctx.cwd, file));
-      const text = await nudgeText(files, ctx.cwd);
+      const paths = editedPaths(event);
+      if (paths.length === 0) return undefined;
+      const files = paths.map((file) => path.resolve(ctx.cwd, file));
+      const text = await nudgeText(files, ctx.cwd, rootCache);
       return text === null ? undefined : { additionalContext: text };
     } catch {
       return undefined;

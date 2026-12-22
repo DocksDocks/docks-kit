@@ -1,8 +1,7 @@
-import { readFileSync } from "node:fs";
 import { basename, dirname, relative, sep } from "node:path";
 import { readFrontmatter } from "../../src/skills/frontmatter.ts";
 import { textField } from "../../src/skills/rubric.ts";
-import { findSkillFiles, skillsDir } from "./pluginTree.ts";
+import { loadPluginContent, type PluginContent } from "./load.ts";
 
 /**
  * The trigger collision check of DocksDocks/docks (`tests/skill-trigger-collision.mjs`),
@@ -157,10 +156,12 @@ const routes = (a: TriggerSkill, b: TriggerSkill): boolean =>
   b.description.toLowerCase().includes(a.name.toLowerCase());
 
 /** Each unrouted pair of skills that shares OVERLAP_FAIL or more trigger tokens. */
-export function checkTriggerCollisions(repoRoot: string): Array<string> {
+export function checkTriggerCollisions(repoRoot: string, content?: PluginContent): Array<string> {
+  const loaded = content ?? loadPluginContent(repoRoot);
   const skills: Array<TriggerSkill> = [];
-  for (const file of findSkillFiles(skillsDir(repoRoot))) {
-    const front = readFrontmatter(readFileSync(file, "utf8"));
+  for (const file of loaded.skillFiles) {
+    const front = readFrontmatter(loaded.text(file));
+    if (front.ok && front.value["disable-model-invocation"] === true) continue;
     const description = front.ok ? textField(front.value, "description") : "";
     if (description === "") continue;
     skills.push({

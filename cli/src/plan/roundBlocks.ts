@@ -4,6 +4,7 @@ import { checkCodeRoundComment, planRoundReceipt } from "./dispositions";
 import { refusal } from "./gateGit";
 import {
   blockHiddenExample,
+  commentDocument,
   isField,
   isManagerResponseHeading,
   filingOrArchiveLine,
@@ -45,7 +46,8 @@ export function checkBlock(text: string, index: number, kind: ReviewKind, round:
   const breaks = lineBreakCharacter(text);
   if (breaks !== undefined)
     fail(`${label} holds a line break other than LF or CRLF: line ${breaks}`);
-  const hidden = blockHiddenExample(text);
+  const doc = commentDocument(text);
+  const hidden = blockHiddenExample(doc);
   switch (hidden?.kind) {
     case "markup":
       fail(`${label} holds markup that can hide an example: line ${hidden.line}`);
@@ -56,10 +58,10 @@ export function checkBlock(text: string, index: number, kind: ReviewKind, round:
     case undefined:
       break;
   }
-  if (parseReviewComment(text)?.kind !== kind) fail(`${label} is no ${kind} review block`);
+  if (parseReviewComment(doc)?.kind !== kind) fail(`${label} is no ${kind} review block`);
   const named = reviewRound(text, kind);
   if (named?.round !== round) return fail(`${label} names no ${kind} review round ${round}`);
-  const owned = managerOwnedLine(text);
+  const owned = managerOwnedLine(doc);
   if (owned !== undefined)
     fail(`${label} holds a line that only the manager writes: line ${owned}`);
   const record = filingOrArchiveLine(text);
@@ -71,10 +73,11 @@ export function checkResponse(text: string, round: number): void {
   const breaks = lineBreakCharacter(text);
   if (breaks !== undefined)
     fail(`the response holds a line break other than LF or CRLF: line ${breaks}`);
-  const markup = unsafeMarkup(text);
+  const doc = commentDocument(text);
+  const markup = unsafeMarkup(doc);
   if (markup !== undefined)
     fail(`the response holds markup that can hide an example: line ${markup}`);
-  const lines = text.split(/\r?\n/);
+  const lines = doc.lines;
   const heading = `#### Manager response to round ${round - 1}`;
   if (lines[0] !== heading) fail(`the response does not start with the line ${heading}`);
   lines.forEach((line, index) => {
@@ -133,7 +136,8 @@ export const roundCommentBody = Effect.fn("plan.roundBlocks.roundCommentBody")(f
       : `Reviewed head: ${evidence.head} base tip ${evidence.tip} plan copy ${evidence.planCopy}`,
     response,
   );
-  const parsed = parseReviewComment(body);
+  const doc = commentDocument(body);
+  const parsed = parseReviewComment(doc);
   const verdict = blocks
     .map((block): Verdict => parseReviewComment(block)?.verdict ?? "blocked")
     .reduce((worst, next) => (VERDICT_SEVERITY[next] > VERDICT_SEVERITY[worst] ? next : worst));
@@ -141,21 +145,21 @@ export const roundCommentBody = Effect.fn("plan.roundBlocks.roundCommentBody")(f
     return yield* misread(
       `it reads ${parsed === undefined ? "as no review" : `${parsed.kind} ${parsed.verdict}`}, not ${kind} ${verdict}`,
     );
-  if (reviewPart(body).length !== reviewLength)
+  if (reviewPart(doc).length !== reviewLength)
     return yield* misread("the response heading is not the inserted one");
   const asMisread = (error: PlanRefusal): PlanRefusal =>
     misread(error.message.replace(/^[a-z-]+: refused: /, ""));
   if (evidence.kind === "plan") {
-    yield* attempt(() => planRoundReceipt(body, round, evidence.blob)).pipe(
+    yield* attempt(() => planRoundReceipt(doc, round, evidence.blob)).pipe(
       Effect.mapError(asMisread),
     );
-    if (receiptIndex(body, round) !== evidenceLine)
+    if (receiptIndex(doc, round) !== evidenceLine)
       return yield* misread("the Reviewed export line is not the inserted one");
   } else {
-    yield* attempt(() => checkCodeRoundComment(body, round, evidence.head)).pipe(
+    yield* attempt(() => checkCodeRoundComment(doc, round, evidence.head)).pipe(
       Effect.mapError(asMisread),
     );
-    const record = reviewedHead(body);
+    const record = reviewedHead(doc);
     if (
       record?.index !== evidenceLine ||
       record.baseTip !== evidence.tip ||

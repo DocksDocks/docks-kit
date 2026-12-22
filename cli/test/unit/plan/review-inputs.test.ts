@@ -36,6 +36,7 @@ import {
   body,
   codeCandidate,
   commitFiles,
+  expectSuccess,
   inputsFolder,
   planCliContext,
   refuse,
@@ -1409,6 +1410,51 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan review-inputs", () => {
         `${REFUSED}gh api graphql did not finish within its deadline`,
       );
       expect(inputsFolders(context)).toEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "persists the round-1 export blob on code review-inputs in a fresh clone so a later body edit produces plan.diff",
+    () => {
+      const context = planCliContext();
+      const number = context.stubPlan();
+      const { base, head } = codeCandidate(
+        context,
+        { "src/parser.ts": "one\n" },
+        { "src/parser.ts": "two\n" },
+      );
+      const exportBlob = storedPlanPass(context, number, body(), false);
+      const before = spawnSync("git", ["cat-file", "-e", exportBlob], {
+        cwd: context.scratch,
+        env: context.env,
+      });
+      expect(before.status).not.toBe(0);
+      const instructions = baseInstructions(context, number, 1);
+      const first = codeInputs(context, number, 1, { head, base }, instructions);
+      expectSuccess(first, "first code review-inputs in fresh clone");
+      expect(first.stdout).toContain(
+        "plan diff: none (the plan copy is the export of plan-review round 1)\n",
+      );
+      const stored = spawnSync("git", ["cat-file", "-t", exportBlob], {
+        cwd: context.scratch,
+        env: context.env,
+        encoding: "utf8",
+      });
+      expect(stored.status, stored.stderr).toBe(0);
+      expect(stored.stdout.trim()).toBe("blob");
+      context.updateIssue(number, (entry) => {
+        entry.body = resultsEdit(entry.body);
+      });
+      const second = codeInputs(context, number, 1, { head, base }, instructions);
+      expectSuccess(second, "second code review-inputs after plan body edit");
+      const folder = inputsFolder(second);
+      expect(second.stdout).toContain(
+        `plan diff ${folder}/plan.diff (2 lines, from plan-review round 1 blob ${exportBlob})\n`,
+      );
+      const diff = readFileSync(join(folder, "plan.diff"), "utf8");
+      expect(diff).toContain("-Not run.");
+      expect(diff).toContain("+Rows pass.");
     },
     SPAWN_TIMEOUT_MS,
   );

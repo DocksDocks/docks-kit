@@ -41,10 +41,11 @@ import {
   type ParsedPlan,
 } from "./records";
 import {
+  commentDoc,
   completionResponse,
   decidingRecord,
   decisionLines,
-  evidenceLines,
+  documentOf,
   filingReceipts,
   FOLLOW_UP_FIELD,
   followUpUrl,
@@ -52,6 +53,7 @@ import {
   isField,
   LANDING_FIELD,
   lineBreakCharacter,
+  parseReceipt,
   pendingResponseMismatch,
   PLAN_PASS_FIELD,
   RECEIPT_FIELD,
@@ -62,6 +64,7 @@ import {
   REVIEWED_PLAN_FIELD,
   trustedComments,
   unsafeMarkup,
+  type CommentDocument,
   type CommentSource,
   type Decision,
   type DecidingRecord,
@@ -427,9 +430,10 @@ function oneField(lines: ReadonlyArray<string>, pattern: RegExp, name: string): 
   return matches[0];
 }
 
-function checkMarkup(body: string, label: string, round: number): void {
-  checkBreaks(body, `${label} round ${round}`);
-  const markup = unsafeMarkup(body);
+function checkMarkup(body: string | CommentDocument, label: string, round: number): void {
+  const doc = documentOf(body);
+  checkBreaks(doc.body, `${label} round ${round}`);
+  const markup = unsafeMarkup(doc);
   if (markup !== undefined)
     refused(`${label} round ${round} holds markup that can hide an example: line ${markup}`);
 }
@@ -447,11 +451,12 @@ function checkResponse(
   const response = completionResponse(deciding, record.comment, round);
   if (typeof response === "string")
     return refused(`${label} round ${round} has no single completion response before its record`);
+  const responseDoc = commentDoc(response);
   checkBreaks(response.body, `the pass response to ${phase} round ${round}`);
   const disagree = `the pass response to ${phase} round ${round} does not agree with its record`;
-  if (unsafeMarkup(response.body) !== undefined) refused(disagree);
+  if (unsafeMarkup(responseDoc) !== undefined) refused(disagree);
 
-  const lines = decisionLines(response.body);
+  const lines = decisionLines(responseDoc);
   if (lines.length !== 1 || lines[0] !== line) refused(disagree);
 
   const receipts = filingReceipts(deciding, response, record.comment);
@@ -495,6 +500,21 @@ const issueUrl = (candidate: string, where: string): string => {
   return candidate;
 };
 
+export function verifiedReceipts(
+  receipts: ReadonlyArray<ReceiptCandidate>,
+  id: string,
+  whereOf: (receipt: ReceiptCandidate) => string,
+  multipleMessage: (count: number) => string,
+): { readonly first: ReceiptCandidate | undefined; readonly lines: Set<string> } {
+  const lines = new Set<string>();
+  for (const receipt of receipts) {
+    checkReceipt(receipt, id, whereOf(receipt));
+    lines.add(receipt.lines[0]);
+  }
+  if (lines.size > 1) refused(multipleMessage(lines.size));
+  return { first: receipts[0], lines };
+}
+
 function filingEvidence(
   response: IssueComment,
   receipts: ReadonlyArray<ReceiptCandidate>,
@@ -502,12 +522,15 @@ function filingEvidence(
   round: string,
   label: string,
 ): string | undefined {
-  for (const receipt of receipts)
+  const urls = new Set<string>();
+  for (const receipt of receipts) {
     checkReceipt(
       receipt,
       response.fullDatabaseId,
       `the receipt ${receipt.comment.fullDatabaseId} after ${label}`,
     );
+    urls.add(receipt.lines[0]);
+  }
 
   if (receipts.length > 0) {
     const mismatch = pendingResponseMismatch(response.body, phase, round);
@@ -516,7 +539,6 @@ function filingEvidence(
     if (mismatch?.kind === "extra")
       refused(`${label} holds another pass or pending line (line ${mismatch.line})`);
   }
-  const urls = new Set(receipts.map((receipt) => receipt.lines[0]));
   const inline = inlineFollowUps(response);
   for (const candidate of inline) urls.add(issueUrl(candidate, label));
   if (inline.length > 1) refused(`${label} holds ${inline.length} Follow-up issue lines`);
@@ -525,12 +547,23 @@ function filingEvidence(
   return url;
 }
 
-export function checkReceipt(receipt: ReceiptCandidate, id: string, where: string): void {
-  const bound = receiptBinding(id);
-  checkBreaks(receipt.comment.body, where);
-  if (receipt.lines.length !== 2 || receipt.lines[1] !== bound)
-    refused(`${where} is not exactly its Follow-up issue line and the line ${bound}`);
-  issueUrl(receipt.lines[0], where);
+function checkReceipt(receipt: ReceiptCandidate, id: string, where: string): void {
+  const parsed = parseReceipt(receipt, id);
+  switch (parsed.kind) {
+    case "line-break":
+      refused(`${where} holds a line break other than LF or CRLF: line ${parsed.line}`);
+      break;
+    case "malformed-shape":
+      refused(
+        `${where} is not exactly its Follow-up issue line and the line ${receiptBinding(id)}`,
+      );
+      break;
+    case "malformed-url":
+      refused(`${where} holds ${escapeControls(parsed.candidate)}, which names no issue URL`);
+      break;
+    case "valid":
+      break;
+  }
 }
 
 export function checkPlanReceipt(
@@ -541,20 +574,25 @@ export function checkPlanReceipt(
   if (deciding?.verdict !== "pass")
     return refused(`plan review reads ${deciding?.verdict ?? "none"}, not pass`);
   const round = deciding.round ?? refused("the latest plan review names no round");
-  planRoundReceipt(deciding.review.body, round, blob);
+  planRoundReceipt(commentDoc(deciding.review), round, blob);
   return { deciding, round };
 }
 
-export function planRoundReceipt(body: string, round: number, blob?: string): string {
-  checkMarkup(body, "plan review", round);
+export function planRoundReceipt(
+  body: string | CommentDocument,
+  round: number,
+  blob?: string,
+): string {
+  const doc = documentOf(body);
+  checkMarkup(doc, "plan review", round);
 
-  const receipts = evidenceLines(body).filter((entry) => entry.line.startsWith("Reviewed export:"));
+  const receipts = doc.evidence.filter((entry) => entry.line.startsWith("Reviewed export:"));
   if (receipts.length !== 1)
     refused(`plan review round ${round} holds ${receipts.length} Reviewed export lines`);
-  if (receiptIndex(body, round) !== receipts[0].index)
+  if (receiptIndex(doc, round) !== receipts[0].index)
     refused(`plan review round ${round} holds its Reviewed export line at another position`);
 
-  if (!isBlank(body.split(/\r\n|\r|\n/)[receipts[0].index - 1] ?? "x"))
+  if (!isBlank(doc.lines[receipts[0].index - 1] ?? "x"))
     refused(
       `plan review round ${round} holds its Reviewed export line without a blank line before it`,
     );
@@ -597,11 +635,16 @@ function checkPlanRecord(issue: CommentSource, blob: string): void {
   );
 }
 
-export function checkCodeRoundComment(body: string, round: number, head: string): ReviewedHead {
-  checkMarkup(body, "code review", round);
+export function checkCodeRoundComment(
+  body: string | CommentDocument,
+  round: number,
+  head: string,
+): ReviewedHead {
+  const doc = documentOf(body);
+  checkMarkup(doc, "code review", round);
 
   const reviewed =
-    reviewedHead(body) ?? refused(`code review round ${round} holds no Reviewed head record`);
+    reviewedHead(doc) ?? refused(`code review round ${round} holds no Reviewed head record`);
   if (reviewed.head !== head)
     refused(`code review round ${round} reviewed head ${reviewed.head}, not ${head}`);
   return reviewed;
@@ -618,7 +661,7 @@ function checkCodeRecord(
     return refused(`code review reads ${deciding?.verdict ?? "none"}, not pass`);
   const latest = deciding.round ?? refused("the latest code review names no round");
   if (latest !== round) refused(`the latest code review is round ${latest}, not ${round}`);
-  checkCodeRoundComment(deciding.review.body, round, head);
+  checkCodeRoundComment(commentDoc(deciding.review), round, head);
   const record = singleRecord(
     deciding,
     `code review round ${round} has no single record comment with a Landing line`,
@@ -837,7 +880,7 @@ export function passRecord(
   const response = completionResponse(deciding, posted?.comment, round);
   if (typeof response === "string")
     return refused(`${label} round ${round} has no single completion response`);
-  const decisions = decisionLines(response.body);
+  const decisions = decisionLines(commentDoc(response));
   if (decisions.length !== 1)
     refused(`the pass response to ${phase} round ${round} holds ${decisions.length} pass lines`);
   const [decision] = decisions;
@@ -956,11 +999,14 @@ export function readBoundedFile(file: string, bytes: string, limit: number): Buf
   }
 }
 
-const isKitCheckout = Effect.fn("plan.dispositions.isKitCheckout")(function* () {
-  const root = Buffer.from(
+const checkoutRoot = Effect.fn("plan.dispositions.checkoutRoot")(function* () {
+  return Buffer.from(
     (yield* runGit(["rev-parse", "--show-toplevel"], "latin1")).replace(/\n$/, ""),
     "latin1",
   );
+});
+
+const isKitCheckout = Effect.fn("plan.dispositions.isKitCheckout")(function* (root: Buffer) {
   const inRoot = (name: string): Buffer => Buffer.concat([root, Buffer.from(`/${name}`)]);
   return yield* Effect.sync(() => {
     try {
@@ -1042,10 +1088,14 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
   const { closures, launcher } = yield* attempt(() =>
     gateClosures(exported, acceptance, issue.number, nameWithOwner),
   );
-  if (launcher === CHECKOUT_LAUNCHER && !(yield* isKitCheckout()))
-    return yield* refusal(
-      `the gate row calls ${CHECKOUT_LAUNCHER}, which only the checkout of docks-kit holds; call the installed docks-kit`,
-    );
+  let sharedTop: Buffer | undefined;
+  if (launcher === CHECKOUT_LAUNCHER) {
+    sharedTop = yield* checkoutRoot();
+    if (!(yield* isKitCheckout(sharedTop)))
+      return yield* refusal(
+        `the gate row calls ${CHECKOUT_LAUNCHER}, which only the checkout of docks-kit holds; call the installed docks-kit`,
+      );
+  }
 
   let changes = reviewedWorkChanges(exported, live, false);
   if (changes.includes("Goal") && delegationLinesRemovedOnly(exported, live)) {
@@ -1063,7 +1113,7 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
   yield* attempt(() => checkPlanRecord(issue, gate.blob));
   const codeRecord = yield* attempt(() => checkCodeRecord(issue, gate.round, gate.head, gate.blob));
 
-  yield* checkCheckout(gate.head);
+  yield* checkCheckout(gate.head, sharedTop);
 
   const { entries, rows } = yield* attempt(() => {
     const research = exported.sections.get("Research") ?? "";

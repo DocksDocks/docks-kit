@@ -8,6 +8,7 @@ export const BASE_REF = "origin/main";
 interface GitOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly input?: string;
+  readonly readOnly?: boolean;
 }
 
 interface GitResult {
@@ -35,7 +36,8 @@ export interface DiffScope {
 }
 
 function git(root: string, args: ReadonlyArray<string>, options: GitOptions = {}): GitResult {
-  const result = spawnSync("git", args, {
+  const fullArgs = options.readOnly === false ? args : ["--no-optional-locks", ...args];
+  const result = spawnSync("git", fullArgs, {
     cwd: root,
     env: options.env ?? process.env,
     input: options.input,
@@ -53,6 +55,8 @@ function gitOutput(root: string, args: ReadonlyArray<string>, options?: GitOptio
 }
 
 export function mergeBaseWithMain(root: string, checkName: string): MergeBase {
+  const mergeBase = git(root, ["merge-base", "HEAD", BASE_REF]);
+  if (mergeBase.ok) return { ok: true, commit: mergeBase.stdout.toString("utf8").trim() };
   if (!git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).ok) {
     return {
       ok: false,
@@ -65,14 +69,10 @@ export function mergeBaseWithMain(root: string, checkName: string): MergeBase {
       problem: `${BASE_REF} does not exist, so the ${checkName} has no base. Run: git fetch origin main:refs/remotes/origin/main`,
     };
   }
-  const mergeBase = git(root, ["merge-base", "HEAD", BASE_REF]);
-  if (!mergeBase.ok) {
-    return {
-      ok: false,
-      problem: `HEAD and ${BASE_REF} have no merge base in this clone, so the ${checkName} has no base. Run: git fetch --unshallow`,
-    };
-  }
-  return { ok: true, commit: mergeBase.stdout.toString("utf8").trim() };
+  return {
+    ok: false,
+    problem: `HEAD and ${BASE_REF} have no merge base in this clone, so the ${checkName} has no base. Run: git fetch --unshallow`,
+  };
 }
 
 export function commitUtcDate(root: string, commit: string): string {
@@ -82,7 +82,6 @@ export function commitUtcDate(root: string, commit: string): string {
 
 export function uncommittedPaths(root: string, pathspec: string): ReadonlyArray<string> {
   const fields = gitOutput(root, [
-    "--no-optional-locks",
     "status",
     "--porcelain=v1",
     "-z",
@@ -128,7 +127,7 @@ function rawDiff(root: string, base: string, scope: DiffScope): string {
         "--pathspec-from-file=-",
         "--pathspec-file-nul",
       ],
-      { env, input: untracked.join("\0") },
+      { env, input: untracked.join("\0"), readOnly: false },
     );
     return gitOutput(root, diff, { env }).toString("utf8");
   } finally {
@@ -162,7 +161,9 @@ export function objectTexts(
 ): ReadonlyMap<string, string> {
   const texts = new Map<string, string>();
   if (objects.length === 0) return texts;
-  const output = gitOutput(root, ["cat-file", "--batch"], { input: `${objects.join("\n")}\n` });
+  const output = gitOutput(root, ["cat-file", "--batch"], {
+    input: `${objects.join("\n")}\n`,
+  });
   let offset = 0;
   for (const object of objects) {
     const headerEnd = output.indexOf(0x0a, offset);

@@ -23,7 +23,7 @@ import {
   type Segment,
 } from "./reviewLoops";
 import { isManagerResponseHeading, type ReviewKind } from "./reviews";
-import { readTimelineTrust, type TimelineTrust } from "./timelineTrust";
+import { readTimelineTrustBatch, type TimelineTrust } from "./timelineTrust";
 import { attempt, fail, type IssueComment } from "./types";
 
 export const STATS_FLAGS: FlagRules = {
@@ -487,23 +487,27 @@ export const planStats = Effect.fn("plan.stats")(function* (args: ReadonlyArray<
     ),
   );
   const dispatches = telemetry.kind === "read" ? telemetry.index : new Map();
-  const results: Array<PlanResult> = [];
-  for (const plan of candidates) {
-    const trust = yield* readTimelineTrust(
-      selection.repository,
-      plan.number,
-      `the timeline read of plan #${plan.number}`,
-    );
-    results.push(
-      trust.kind === "untrusted"
-        ? { kind: "untrusted", issue: plan.number, trust }
-        : {
-            kind: "trusted",
-            issue: plan.number,
-            loops: planLoops(plan, trust.trusted, selection.repository.nameWithOwner, dispatches),
-          },
-    );
-  }
+  const batch = yield* readTimelineTrustBatch(
+    selection.repository,
+    candidates.map((plan) => ({
+      number: plan.number,
+      read: `the timeline read of plan #${plan.number}`,
+    })),
+  );
+  const results: Array<PlanResult> = candidates.map((plan) => {
+    const trust: TimelineTrust = batch.get(plan.number)?.trust ?? {
+      kind: "untrusted",
+      failure: "read-failed",
+      message: `cannot read the timeline read of plan #${plan.number}`,
+    };
+    return trust.kind === "untrusted"
+      ? { kind: "untrusted", issue: plan.number, trust }
+      : {
+          kind: "trusted",
+          issue: plan.number,
+          loops: planLoops(plan, trust.trusted, selection.repository.nameWithOwner, dispatches),
+        };
+  });
   for (const line of report(
     selection,
     options,
