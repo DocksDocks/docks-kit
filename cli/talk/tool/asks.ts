@@ -13,7 +13,7 @@ import {
   type Sender as SenderSchema,
   acceptsDelivery,
 } from "./protocol";
-import { holdsUnlessThrows } from "../shared";
+import { holdsUnlessThrows, sameTarget, utf8Bytes } from "../shared";
 import type { Target } from "../transport/request";
 
 type AskRoute = typeof AskRouteSchema.Type;
@@ -373,12 +373,7 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
 
   const complete = (reply: ReplyBody): boolean => {
     const waiter = waitersByAsk.get(reply.askId);
-    if (
-      waiter === undefined ||
-      waiter.expected.instanceId !== reply.replier.instanceId ||
-      waiter.expected.sessionId !== reply.replier.sessionId
-    )
-      return false;
+    if (waiter === undefined || !sameTarget(waiter.expected, reply.replier)) return false;
     return waiter.settle({ _tag: "Replied", reply });
   };
 
@@ -421,8 +416,7 @@ export const makeAskStore = (clock: TalkClock): AskStore => {
     },
     clearRegistration: (agentId, registration) => {
       const kept = registrations.get(agentId)?.registration;
-      if (kept?.instanceId === registration.instanceId && kept.sessionId === registration.sessionId)
-        registrations.delete(agentId);
+      if (sameTarget(kept, registration)) registrations.delete(agentId);
     },
     replyAddress,
     ask,
@@ -495,8 +489,6 @@ export interface PendingLimits {
   readonly bytes: number;
 }
 
-const utf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
-
 const keptBytes = (stored: StoredAsk): number =>
   utf8Bytes(stored.from.name) +
   utf8Bytes(stored.from.cwd) +
@@ -554,11 +546,7 @@ export const makePendingAsks = (
     const now = clock.elapsed();
     const live: Array<PendingAsk> = [];
     for (const { receivedAt, deadline, ...stored } of asks.values()) {
-      if (
-        now < deadline &&
-        stored.receivedBy.instanceId === receivedBy.instanceId &&
-        stored.receivedBy.sessionId === receivedBy.sessionId
-      )
+      if (now < deadline && sameTarget(stored.receivedBy, receivedBy))
         live.push({ ...stored, ageMs: now - receivedAt });
     }
     return live;

@@ -11,10 +11,9 @@
  * `literal`, and each body line goes through `oneLine`, so no peer text can
  * add a line to the header or send a control character to the terminal.
  */
-import { Predicate } from "effect";
-
 import type { JSXNode } from "@oh-my-pi/pi-tui";
 
+import { hasProperty, isRecord } from "../shared";
 import { ANY_LINE_BREAK, literal, oneLine } from "../tool/attachments";
 import { formatDuration, replyHint, replyNote } from "../tool/format";
 import { type TalkDetails, decodeTalkMessage } from "../tool/host";
@@ -107,9 +106,6 @@ interface CardSnapshot {
   readonly threadMemberNames: ReadonlyArray<unknown>;
   readonly data: CardData;
 }
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const snapshotOf = (
   message: Readonly<Record<string, unknown>>,
@@ -296,7 +292,7 @@ export const makeTalkCardRenderer = (ui: HostUi): TalkCardRenderer => {
   };
 
   return (message, options) => {
-    const expanded = Predicate.hasProperty(options, "expanded") && options.expanded === true;
+    const expanded = hasProperty(options, "expanded") && options.expanded === true;
     if (!isRecord(message)) {
       const data = compute(message, expanded);
       return data === undefined ? undefined : buildNode(data);

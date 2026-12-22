@@ -27,7 +27,7 @@ import {
 } from "../../lib/talkFlowHost";
 import { ID_HEX_LENGTH } from "../../../talk/shared";
 import { literal } from "../../../talk/tool/attachments";
-import type { FlowEnd } from "../../../talk/tool/tool";
+import type { FlowEnd } from "../../../talk/tool/contracts";
 import {
   type FlowUi,
   type ListingAnswer,

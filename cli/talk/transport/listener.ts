@@ -21,7 +21,6 @@ import {
   closeEndpoint,
   endpointState,
 } from "./endpoint";
-import { evictOldest } from "./evict";
 import {
   InstanceId,
   KEY_BYTES,
@@ -43,7 +42,7 @@ import {
   entryFileName,
 } from "./registry";
 import { PING_KIND, type RequestHandler, type ResponseResult, type Target } from "./request";
-import { newId } from "../shared";
+import { evictOldest, newId, targetKey } from "../shared";
 
 const KEPT_ENDED_REGISTRATIONS = 1_024;
 
@@ -266,9 +265,6 @@ type HandshakeEnd =
   | { readonly _tag: "Ready"; readonly served: Served }
   | { readonly _tag: "Ended" };
 
-const targetKey = (instanceId: string, sessionId: string): string =>
-  `${instanceId}\u0000${sessionId}`;
-
 /**
  * The first candidate of `draw` that `reserved` does not hold. The listener draws
  * each generated instance id with it from the served ids under the registration
@@ -343,7 +339,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
       (ended) => !pendingRemovals.has(ended.fileName),
     );
     for (const { instanceId, sessionId } of forgotten) {
-      registrations.delete(targetKey(instanceId, sessionId));
+      registrations.delete(targetKey({ instanceId, sessionId }));
       servedIds.delete(instanceId);
     }
   };
@@ -352,7 +348,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
 
   const handshake = Effect.fnUntraced(function* (connection: Connection) {
     const hello = yield* Effect.flatMap(connection.read, decodeHello);
-    const served = registrations.get(targetKey(hello.instanceId, hello.sessionId));
+    const served = registrations.get(targetKey(hello));
     if (served === undefined) {
       return yield* new TalkHandshakeFailed({ reason: "no registration of this listener matches" });
     }
@@ -548,7 +544,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
         // A failed first publication leaves no registration, no descriptor and no reserved id.
         const entry = yield* registry.publish(entryOf(identity, bound.endpoint, { name, cwd }));
         const fileName = entryFileName(instanceId, sessionId);
-        registrations.set(targetKey(instanceId, sessionId), {
+        registrations.set(targetKey(identity), {
           ...identity,
           name,
           cwd,
@@ -576,7 +572,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     const { instanceId } = registration;
     yield* locked(
       Effect.gen(function* () {
-        const served = registrations.get(targetKey(instanceId, registration.sessionId));
+        const served = registrations.get(targetKey(registration));
         if (served === undefined || !isLive(served) || bound === undefined) {
           return yield* new TalkUpdateError({
             instanceId,
@@ -637,9 +633,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
   const withdraw = Effect.fn("TalkListener.withdraw")(function* (registration: Target) {
     yield* locked(
       Effect.suspend(() => {
-        const served = registrations.get(
-          targetKey(registration.instanceId, registration.sessionId),
-        );
+        const served = registrations.get(targetKey(registration));
         return served === undefined ? Effect.void : endServed(served);
       }),
     );

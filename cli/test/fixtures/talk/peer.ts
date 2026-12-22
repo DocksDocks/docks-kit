@@ -20,6 +20,7 @@ import { pathToFileURL } from "node:url";
 import { Effect, ManagedRuntime, Predicate, Schema } from "effect";
 
 import type * as Talk from "../../../talk/index";
+import type { Target } from "../../../talk/transport/request";
 
 function isTransport(value: unknown): value is Pick<typeof Talk.TalkTransport, "layer" | "use"> {
   return (
@@ -42,7 +43,7 @@ const repairIntervalMs = Number(process.env["TALK_PEER_REPAIR_MS"] ?? "1000");
 const handshake = process.env["TALK_PEER_HANDSHAKE_MS"];
 // The targets that the admission hook refuses, by `<instance id>/<session id>`.
 const refused = new Set<string>();
-const pairKey = (pair: Talk.Target): string => `${pair.instanceId}/${pair.sessionId}`;
+const pairKey = (pair: Target): string => `${pair.instanceId}/${pair.sessionId}`;
 const runtime = ManagedRuntime.make(
   TalkTransport.layer({
     repairIntervalMs,
@@ -65,7 +66,7 @@ const isTarget = Schema.is(Schema.Struct({ instanceId: Schema.String, sessionId:
 const run = <A, E>(effect: Effect.Effect<A, E, Talk.TalkTransport>): Promise<A> =>
   runtime.runPromise(effect);
 
-const target = (command: unknown): Talk.Target => {
+const target = (command: unknown): Target => {
   const pair = field(command, "target");
   if (!isTarget(pair)) throw new Error(`${String(field(command, "op"))} needs a target`);
   return pair;

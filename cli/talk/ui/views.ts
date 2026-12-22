@@ -18,14 +18,12 @@
  */
 import { randomInt } from "node:crypto";
 
-import { Predicate } from "effect";
-
 import type { JSXNode, Signal } from "@oh-my-pi/pi-tui";
 
-import { ID_HEX_LENGTH } from "../shared";
+import { ID_HEX_LENGTH, hasProperty, isFunction } from "../shared";
 import { ANY_LINE_BREAK, literal, oneLine, safeMultiline } from "../tool/attachments";
+import { NO_LIVE_SESSIONS } from "../tool/contracts";
 import { type ProbeResult, SHORT_SESSION_ID_LENGTH } from "../tool/targets";
-import { NO_LIVE_SESSIONS } from "../tool/tool";
 import type { Target } from "../transport/request";
 import type { HostUi } from "./host";
 
@@ -67,12 +65,12 @@ export interface ViewEdit {
 export const sizeReader =
   (host: unknown): SizeReader =>
   () => {
-    if (!Predicate.hasProperty(host, "size") || !Predicate.isFunction(host.size)) return undefined;
+    if (!hasProperty(host, "size") || !isFunction(host.size)) return undefined;
     const size: unknown = Reflect.apply(host.size, host, []);
-    return Predicate.hasProperty(size, "columns") &&
-      Predicate.isNumber(size.columns) &&
-      Predicate.hasProperty(size, "rows") &&
-      Predicate.isNumber(size.rows)
+    return hasProperty(size, "columns") &&
+      typeof size.columns === "number" &&
+      hasProperty(size, "rows") &&
+      typeof size.rows === "number"
       ? { columns: size.columns, rows: size.rows }
       : undefined;
   };
@@ -87,8 +85,8 @@ export type SymbolPreset = "unicode" | "nerd" | "ascii";
  * default of omp (pi-tui `src/theme/theme.ts` v19.2.1:194).
  */
 export const symbolPreset = (theme: unknown): SymbolPreset => {
-  const symbols = Predicate.hasProperty(theme, "symbols") ? theme.symbols : undefined;
-  const preset = Predicate.hasProperty(symbols, "preset") ? symbols.preset : undefined;
+  const symbols = hasProperty(theme, "symbols") ? theme.symbols : undefined;
+  const preset = hasProperty(symbols, "preset") ? symbols.preset : undefined;
   return preset === "ascii" || preset === "nerd" ? preset : "unicode";
 };
 

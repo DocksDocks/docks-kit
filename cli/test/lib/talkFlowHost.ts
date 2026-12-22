@@ -5,8 +5,8 @@
 import { Predicate } from "effect";
 import { expect } from "vitest";
 
+import type { DispatchRecord, FlowEnd } from "../../talk/tool/contracts";
 import type { DeliverKind } from "../../talk/tool/protocol";
-import type { DispatchRecord, FlowEnd } from "../../talk/tool/tool";
 import type { Target } from "../../talk/transport/request";
 import {
   type FlowLife,

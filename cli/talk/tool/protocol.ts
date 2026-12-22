@@ -3,11 +3,9 @@
  * to E6), plus the message limit of E9. Each body and result crosses the
  * transport as JSON; every encode and decode checks it with a Schema.
  */
-import { createHmac } from "node:crypto";
-
 import { Effect, Schema } from "effect";
 
-import { ID_BYTES, lowercaseHex } from "../shared";
+import { ID_BYTES, lengthPrefixedHmac, lowercaseHex, utf8Bytes } from "../shared";
 import { MAX_FRAME_BYTES } from "../transport/frame";
 import { InstanceId, KEY_BYTES, SessionId } from "../transport/handshake";
 import { Attachment } from "./attachments";
@@ -35,21 +33,13 @@ export const cancelKeyFor = (
   sessionId: string,
   receiver: string,
   messageId: string,
-): string => {
-  const mac = createHmac("sha256", secret);
-  const length = Buffer.alloc(4);
-  for (const field of [
+): string =>
+  lengthPrefixedHmac(secret, [
     Buffer.from(CANCEL_KEY_LABEL, "utf8"),
     Buffer.from(sessionId, "utf16le"),
     Buffer.from(receiver, "utf8"),
     Buffer.from(messageId, "utf8"),
-  ]) {
-    length.writeUInt32BE(field.byteLength);
-    mac.update(length);
-    mac.update(field);
-  }
-  return mac.digest("hex");
-};
+  ]).toString("hex");
 
 /** Where an ask started: in a main session or in a subagent session (E6). */
 const Origin = Schema.Literals(["main", "sub"]);
@@ -93,8 +83,7 @@ export type DeliverKind = typeof DeliverKind.Type;
 export const AskRoute = Schema.Struct({ origin: Origin, replyTo: RegistrationPair });
 
 /** The size of a value as UTF-8 JSON, as the frame sends it. */
-export const messageBytes = (value: unknown): number =>
-  Buffer.byteLength(JSON.stringify(value), "utf8");
+export const messageBytes = (value: unknown): number => utf8Bytes(JSON.stringify(value));
 
 export const MAX_GROUP_MEMBERS = 16;
 const MAX_THREAD_BYTES = 8192;

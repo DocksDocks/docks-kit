@@ -30,7 +30,7 @@ import {
 } from "./endpoint";
 import { DARWIN_ENV, DARWIN_PS, runTool } from "./folder";
 import { InstanceId, KEY_BYTES, PROTOCOL_VERSION, SessionId } from "./handshake";
-import { lowercaseHex, newId } from "../shared";
+import { lowercaseHex, newId, strictUtf8, utf8Bytes } from "../shared";
 import { TalkDpapi, type TalkSealError, sealEntries, unsealEntries } from "./sealWindows";
 import {
   type KeptFileState,
@@ -209,7 +209,6 @@ export type RegistryError = TalkTrustError | TalkFolderMissingError | TalkFileEr
 
 const EMPTY_LISTING: Listing = { entries: [], rejected: [] };
 const utf8 = new TextEncoder();
-const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 
 /** A file of the talk socket pattern in the registry folder. */
 export interface SocketFile {
@@ -605,7 +604,7 @@ const makeWindowsRegistry = Effect.fnUntraced(function* (folder: string, seams: 
     const fileName = entryFileName(entry.instanceId, entry.sessionId);
     const path = join(folder, fileName);
     const text = encodeEntry(entry);
-    const plainBytes = utf8.encode(text).byteLength;
+    const plainBytes = utf8Bytes(text);
     if (plainBytes > MAX_SECRET_FILE_BYTES) {
       return yield* new TalkFileError({ path, reason: sizeFault(plainBytes) });
     }

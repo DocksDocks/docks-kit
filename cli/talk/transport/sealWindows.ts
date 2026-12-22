@@ -7,6 +7,7 @@
  */
 import { Context, Effect, Layer, Result, Schema } from "effect";
 
+import { strictUtf8 } from "../shared";
 import { runTool, windowsPowerShellPath } from "./folder";
 
 export const DPAPI_ENTROPY = "docks-kit-talk/v1";
@@ -167,14 +168,13 @@ export const unsealEntries = Effect.fn("unsealEntries")(function* <A, E>(
 ) {
   const dpapi = yield* TalkDpapi;
   const values = yield* dpapi.unprotect(blobs);
-  const decoder = new TextDecoder("utf-8", { fatal: true });
   return yield* Effect.forEach(values, (value, index) => {
     const rejected = (reason: string): Effect.Effect<Result.Result<A, E | TalkUnsealRejected>> =>
       Effect.succeed(Result.fail(new TalkUnsealRejected({ index, reason })));
     if (value === undefined) return rejected("DPAPI could not unseal the blob");
     let plaintext: string;
     try {
-      plaintext = decoder.decode(value);
+      plaintext = strictUtf8.decode(value);
     } catch {
       return rejected("the unsealed value is not UTF-8");
     }
