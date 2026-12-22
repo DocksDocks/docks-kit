@@ -77,28 +77,28 @@ describe("SoT omp tree", () => {
   });
 
   // Every Anthropic role and every Anthropic retry entry moved from Opus 5 to
-  // Opus 5.5 at the same levels. A leftover `claude-opus-5:` selector would
+  // Opus 5.6 at the same levels. A leftover `claude-opus-5:` selector would
   // silently keep one role on the retired model.
-  it("selects Opus 5.5 for Anthropic roles and retries, never the retired Opus 5 id", () => {
+  it("selects Opus 5.6 for Anthropic roles and retries, never the retired Opus 5 or 5.5 id", () => {
     const config = ompConfig();
     const roles = configField(config, "modelRoles", isModelRoles);
     expect(roles).toMatchObject({
-      default: "anthropic/claude-opus-5-5:high",
-      slow: "anthropic/claude-opus-5-5:xhigh",
-      plan: "anthropic/claude-opus-5-5:xhigh",
-      designer: "anthropic/claude-opus-5-5:high",
-      vision: "anthropic/claude-opus-5-5:medium",
-      task: "anthropic/claude-opus-5-5:high",
+      default: "anthropic/claude-opus-5-6:high",
+      slow: "anthropic/claude-opus-5-6:xhigh",
+      plan: "anthropic/claude-opus-5-6:xhigh",
+      designer: "anthropic/claude-opus-5-6:high",
+      vision: "anthropic/claude-opus-5-6:medium",
+      task: "anthropic/claude-opus-5-6:high",
     });
     const chains = fallbackChains(config);
     expect(chains).toMatchObject({
-      smol: ["anthropic/claude-opus-5-5:low"],
-      tiny: ["anthropic/claude-opus-5-5:low"],
-      commit: ["anthropic/claude-opus-5-5:medium"],
+      smol: ["anthropic/claude-opus-5-6:low"],
+      tiny: ["anthropic/claude-opus-5-6:low"],
+      commit: ["anthropic/claude-opus-5-6:medium"],
     });
     expect(
       [...Object.values(roles), ...Object.values(chains).flat()].filter((selector) =>
-        /claude-opus-5(?::|$)/.test(selector),
+        /claude-opus-5(?:-5)?(?::|$)/.test(selector),
       ),
     ).toEqual([]);
   });
@@ -138,7 +138,7 @@ describe("SoT omp tree", () => {
     const config = ompConfig();
     const roles = configField(config, "modelRoles", isModelRoles);
     expect(roles).toMatchObject({
-      task: "anthropic/claude-opus-5-5:high",
+      task: "anthropic/claude-opus-5-6:high",
       smol: "openai-codex/gpt-6-luna:medium",
       commit: "openai-codex/gpt-6-luna:medium",
       tiny: "openai-codex/gpt-6-luna:low",
@@ -156,9 +156,9 @@ describe("SoT omp tree", () => {
     expect(config["modelTags"]).toHaveProperty(["code_reviewer", "hidden"], true);
     expect(config["modelTags"]).toHaveProperty(["plan_reviewer", "hidden"], true);
     const chains = fallbackChains(config);
-    expect(chains).toHaveProperty("reviewer", ["anthropic/claude-sonnet-5-5:xhigh"]);
-    expect(chains).toHaveProperty("code_reviewer", ["anthropic/claude-sonnet-5-5:xhigh"]);
-    expect(chains).toHaveProperty("plan_reviewer", ["anthropic/claude-sonnet-5-5:xhigh"]);
+    expect(chains).toHaveProperty("reviewer", ["anthropic/claude-sonnet-5-6:xhigh"]);
+    expect(chains).toHaveProperty("code_reviewer", ["anthropic/claude-sonnet-5-6:xhigh"]);
+    expect(chains).toHaveProperty("plan_reviewer", ["anthropic/claude-sonnet-5-6:xhigh"]);
     const task = configField(config, "task", isMapping);
     expect(task["agentModelOverrides"]).toEqual({
       reviewer: "@reviewer",

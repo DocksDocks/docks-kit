@@ -16,12 +16,12 @@ composition between versions.
 
 | Model | Level | Index version | Capture date | Index | Cost/task | Speed t/s | TTFT s |
 |---|---|---|---|---:|---:|---:|---:|
-| `claude-opus-5-5` | xhigh | v4.3.2 | 2026-09-29 | 56 | $3.46 | 80 | 136.30 |
-| `claude-opus-5-5` | high | v4.3.2 | 2026-09-29 | 54 | $1.82 | 74 | 52.85 |
-| `claude-opus-5-5` | medium | v4.3.2 | 2026-09-29 | 51 | $1.34 | 74 | 21.87 |
-| `claude-opus-5-5` | low | v4.3.2 | 2026-09-29 | 42 | $0.55 | 74 | 12.49 |
-| `claude-sonnet-5-5` | xhigh | v5.0.2 | 2026-12-07 | 50 | $4.09 | 140 | 26.92 |
-| `claude-sonnet-5-5` | high | v5.0.2 | 2026-12-07 | 41 | $1.64 | 139 | 9.24 |
+| `claude-opus-5-6` | xhigh | v5.1 | 2026-12-22 | 62 | $3.48 | 130 | 23.88 |
+| `claude-opus-5-6` | high | v5.1 | 2026-12-22 | 61 | $2.20 | 129 | 14.77 |
+| `claude-opus-5-6` | medium | v5.1 | 2026-12-22 | 59 | $1.62 | 125 | 9.40 |
+| `claude-opus-5-6` | low | v5.1 | 2026-12-22 | 59 | $1.44 | 122 | 8.21 |
+| `claude-sonnet-5-6` | xhigh | v5.1 | 2026-12-22 | 57 | $2.83 | 162 | 39.05 |
+| `claude-sonnet-5-6` | high | v5.1 | 2026-12-22 | 54 | $1.42 | 161 | 16.50 |
 | `claude-fable-5-2` | xhigh | v5.0.1 | 2026-11-12 | 62 | $14.83 | 102 | 85.87 |
 | `claude-fable-5-2` | high | v5.0.1 | 2026-11-12 | 62 | $9.08 | 97 | 27.98 |
 | `claude-fable-5-2` | medium | v5.0.1 | 2026-11-12 | 56 | $3.80 | 93 | 11.23 |
@@ -73,7 +73,7 @@ The index measures harnesses, not omp roles.
 - The user chose GPT-6.3 Astra `medium` for the three reviewer roles,
   without a run of the review benchmark
   (`.agents/skills/review-benchmark/results.md`).
-- The reviewer fallback is Sonnet 5.5 `xhigh`, not Opus 5.5, so a failed
+- The reviewer fallback is Sonnet 5.6 `xhigh`, not Opus 5.6, so a failed
   review round does not draw on the Opus capacity of the main session and its
   `task` agents. Sonnet `xhigh` is the Sonnet level closest to Opus `high`.
 - The `astra` and `fable` cycle stops fall back to each other, so each stop
@@ -114,13 +114,13 @@ through `/fast`.
 
 The four review agents inherit the live tier of the main session. In a new
 session after a toggle, they request the tier of `tier.openai`. GPT-6.3 Astra
-serves Fast but not Ultrafast, so under `ultrafast` omp 19.7.1 sends their
+serves Fast but not Ultrafast, so under `ultrafast` omp 19.8.9 sends their
 GPT-6.3 Astra requests at `priority`. A running session keeps the tier that it
 started with.
 
 The flags never change the Anthropic tier. In a session whose current model
 is Anthropic, `/fast on` sets the Anthropic tier to `priority` for that
-session, and the reviewers inherit it. Their review fallback, Sonnet 5.5
+session, and the reviewers inherit it. Their review fallback, Sonnet 5.6
 `xhigh`, then runs fast too. To keep Anthropic models on normal processing,
 use `docks-kit --fast` or `--ultrafast` and a new session, not `/fast` in an
 Opus session.

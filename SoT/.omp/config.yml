@@ -25,14 +25,14 @@ task:
 
 modelRoles:
   smol: openai-codex/gpt-6-luna:medium
-  designer: anthropic/claude-opus-5-5:high
-  plan: anthropic/claude-opus-5-5:xhigh
+  designer: anthropic/claude-opus-5-6:high
+  plan: anthropic/claude-opus-5-6:xhigh
   commit: openai-codex/gpt-6-luna:medium
-  task: anthropic/claude-opus-5-5:high
-  vision: anthropic/claude-opus-5-5:medium
+  task: anthropic/claude-opus-5-6:high
+  vision: anthropic/claude-opus-5-6:medium
   tiny: openai-codex/gpt-6-luna:low
-  default: anthropic/claude-opus-5-5:high
-  slow: anthropic/claude-opus-5-5:xhigh
+  default: anthropic/claude-opus-5-6:high
+  slow: anthropic/claude-opus-5-6:xhigh
   fable: anthropic/claude-fable-5-2:medium
   astra: openai-codex/gpt-6.3-astra:xhigh
   reviewer: openai-codex/gpt-6.3-astra:medium
@@ -76,21 +76,21 @@ retry:
     vision:
       - openai-codex/gpt-6.2-sol:medium
     smol:
-      - anthropic/claude-opus-5-5:low
+      - anthropic/claude-opus-5-6:low
     tiny:
-      - anthropic/claude-opus-5-5:low
+      - anthropic/claude-opus-5-6:low
     commit:
-      - anthropic/claude-opus-5-5:medium
+      - anthropic/claude-opus-5-6:medium
     fable:
       - openai-codex/gpt-6.3-astra:xhigh
     astra:
       - anthropic/claude-fable-5-2:medium
     reviewer:
-      - anthropic/claude-sonnet-5-5:xhigh
+      - anthropic/claude-sonnet-5-6:xhigh
     code_reviewer:
-      - anthropic/claude-sonnet-5-5:xhigh
+      - anthropic/claude-sonnet-5-6:xhigh
     plan_reviewer:
-      - anthropic/claude-sonnet-5-5:xhigh
+      - anthropic/claude-sonnet-5-6:xhigh
     web:
       - web/exa
       - web/perplexity
