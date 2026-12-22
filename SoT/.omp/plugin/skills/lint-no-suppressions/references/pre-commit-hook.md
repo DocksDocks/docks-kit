@@ -47,7 +47,7 @@ SUPPRESSION_PATTERNS=(
 
 staged_list="$(mktemp)"
 trap 'rm -f "$staged_list"' EXIT
-git diff --cached --name-only -z --diff-filter=ACMR > "$staged_list"
+git diff --cached --no-color --name-only -z --diff-filter=ACMR > "$staged_list"
 
 SCAN=()
 while IFS= read -r -d '' f; do
@@ -60,8 +60,8 @@ while IFS= read -r -d '' f; do
 done < "$staged_list"
 
 if [ "${#SCAN[@]}" -gt 0 ]; then
-  diff_output="$(git diff --cached --unified=0 -- "${SCAN[@]}")"
-  added_lines="$(printf '%s\n' "$diff_output" | awk '/^\+/ && !/^\+\+\+/')"
+  diff_output="$(git diff --cached --no-ext-diff --no-textconv --no-color --unified=0 -- "${SCAN[@]}")"
+  added_lines="$(printf '%s\n' "$diff_output" | awk '/^\+/ && !/^\+\+\+ /')"
   violations=0
   if [ -n "$added_lines" ]; then
     for pattern in "${SUPPRESSION_PATTERNS[@]}"; do
@@ -93,12 +93,14 @@ GitHub Actions step:
 
 ```yaml
 - name: Block new suppressions
+  env:
+    BASE_SHA: ${{ github.event.pull_request.base.sha }}
   run: |
     set -euo pipefail
-    git fetch origin "${{ github.base_ref }}" --depth 1
-    diff_output="$(git diff --unified=0 "origin/${{ github.base_ref }}..HEAD" -- \
+    git fetch --no-tags --depth=1 origin "$BASE_SHA"
+    diff_output="$(git diff --no-ext-diff --no-textconv --no-color --unified=0 "$BASE_SHA" HEAD -- \
       '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.py' '*.go' '*.rs' '*.kt' '*.java' '*.sh' '*.sql')"
-    added_lines="$(printf '%s\n' "$diff_output" | awk '/^\+/ && !/^\+\+\+/')"
+    added_lines="$(printf '%s\n' "$diff_output" | awk '/^\+/ && !/^\+\+\+ /')"
     pattern='(eslint-disable|oxlint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck|# *(ruff: *)?noqa|# *type: *ignore|# *pylint: *disable|@SuppressWarnings)'
     if [ -n "$added_lines" ]; then
       set +e
@@ -117,7 +119,9 @@ GitHub Actions step:
     echo "✓ no new suppressions"
 ```
 
-GitLab CI / Circle CI / Bitbucket equivalents follow the same shape: fetch the base ref, diff against it, filter added lines (`^\+` excluding `^+++`), and distinguish match (`exit 0`, fail), clean no-match (`exit 1`, pass), and scanner or git failure (`exit >= 2`, fail).
+Pass `${{ github.event.pull_request.base.sha }}` through `env:` instead of interpolating `${{ ... }}` into `run:` shell source. On the default GitHub Actions `pull_request` merge-ref checkout (`refs/pull/<n>/merge`), diffing `"$BASE_SHA"` against `HEAD` scans only the PR's added lines. If your workflow checks out the PR head commit instead of the merge ref, pass `HEAD_SHA: ${{ github.event.pull_request.head.sha }}` via `env:`, fetch enough history to resolve the merge base, and diff `"$BASE_SHA...$HEAD_SHA"`.
+
+GitLab CI / Circle CI / Bitbucket equivalents follow the same shape: pass the base SHA via an environment variable, fetch it, run `git diff --no-ext-diff --no-textconv --no-color --unified=0`, filter added lines (`^\+` excluding `^+++ `), and distinguish match (`exit 0`, fail), clean no-match (`exit 1`, pass), and scanner or git failure (`exit >= 2`, fail).
 
 ## Tuning
 
@@ -130,7 +134,7 @@ GitLab CI / Circle CI / Bitbucket equivalents follow the same shape: fetch the b
 - The diff-based scanner only flags NEW suppressions. Pre-existing suppressions in legacy code remain untouched (by design — you don't want CI to fail on unchanged code).
 - It can't detect project-level rule-disabling in config files (`eslint.config.js` — or legacy `.eslintrc.*` — `tsconfig.json`, `pyproject.toml`, `Cargo.toml [lints]`). For those, add a separate config-file audit step (manual review on `eslint.config.js`/`.eslintrc.*` and `tsconfig.json` diffs in PR review).
 - `--no-verify` bypasses client-side hooks. The CI mirror exists for this reason.
-- The hook writes NUL-delimited staged paths (`git diff --cached --name-only -z`) to a temporary file before reading them into `SCAN+=("$f")`, so `git diff --cached` errors (for example a corrupt index) propagate instead of being masked by process substitution. It never tests `[ -f "$f" ]` on the working tree: `git diff --cached --unified=0` scans the staged index diff directly, catching staged suppressions even if the working-tree file was edited or deleted unstaged. If your repository forbids all suppressions across whole staged files rather than added lines only, pipe `git show ":$f"` into the scanner and propagate both `git show` and scanner (`exit >= 2`) errors.
+- The hook writes NUL-delimited staged paths (`git diff --cached --no-color --name-only -z`) to a temporary file before reading them into `SCAN+=("$f")`, so `git diff --cached` errors (for example a corrupt index) propagate instead of being masked by process substitution. It passes `--no-ext-diff --no-textconv --no-color` so user Git diff and color config cannot alter machine-readable output, excludes `^+++ ` file headers while keeping added lines starting with `++n`, and never tests `[ -f "$f" ]` on the working tree: `git diff --cached` scans the staged index diff directly, catching staged suppressions even if the working-tree file was edited or deleted unstaged. If your repository forbids all suppressions across whole staged files rather than added lines only, pipe `git show ":$f"` into the scanner and propagate both `git show` and scanner (`exit >= 2`) errors.
 
 ## See also
 
