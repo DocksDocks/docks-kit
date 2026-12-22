@@ -99,8 +99,11 @@ metadata:
    on the complete `SKILL.md` (frontmatter included) and on every reference. If
    the skill writes docs, its own write step must run the claim gate on its
    generated output (separate from step 3 gating the skill itself), and
-   durable-doc checks A-C must hold for emitted docs (plus check D if it
-   writes into a user repo).
+   durable-doc checks A-C in
+   [`references/checks-and-patterns.md`](references/checks-and-patterns.md#durable-docs-and-agent-first-output)
+   must hold for emitted docs. For any skill that writes or changes files in a
+   user repo, check D (Agent-first) must hold regardless of whether it writes
+   docs.
 6. **Targeted checks while iterating and full CI once.** In docks-kit, run
    `bun run test:unit cli/test/unit/plugin` after each meaningful change, then
    run `bun run check` once at the pre-commit gate (it must be green before
