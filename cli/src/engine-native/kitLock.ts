@@ -1,13 +1,14 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Clock, Effect, FileSystem, Schema, type Scope } from "effect";
+import { Clock, Effect, Exit, FileSystem, Schema, type Scope } from "effect";
 
 import { errorMessage } from "./errorText";
 
 const KIT_LOCK_POLL_MS = 50;
 
 const SQLITE_BUSY = 5;
+const SQLITE_IOERR_FSTAT = 1802;
 
 export interface KitLockOptions {
   readonly privateDirectory?: boolean;
@@ -25,6 +26,20 @@ function isBusy(cause: unknown): boolean {
   return typeof cause.errcode === "number" && (cause.errcode & 0xff) === SQLITE_BUSY;
 }
 
+function isStaleLockFile(cause: unknown): boolean {
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    "errcode" in cause &&
+    cause.errcode === SQLITE_IOERR_FSTAT
+  );
+}
+
+type BeginOutcome =
+  | { readonly kind: "acquired" }
+  | { readonly kind: "busy" }
+  | { readonly kind: "stale"; readonly cause: unknown };
+
 function tryBegin(connection: DatabaseSync): boolean {
   try {
     connection.exec("BEGIN IMMEDIATE");
@@ -33,6 +48,23 @@ function tryBegin(connection: DatabaseSync): boolean {
     if (isBusy(cause)) return false;
     throw cause;
   }
+}
+
+function tryBeginForWait(connection: DatabaseSync): BeginOutcome {
+  try {
+    connection.exec("BEGIN IMMEDIATE");
+    return { kind: "acquired" };
+  } catch (cause) {
+    if (isBusy(cause)) return { kind: "busy" };
+    if (isStaleLockFile(cause)) return { kind: "stale", cause };
+    throw cause;
+  }
+}
+
+function closeQuietly(connection: DatabaseSync): void {
+  try {
+    connection.close();
+  } catch {}
 }
 
 function preparePrivateLockDirectory(path: string): void {
@@ -123,23 +155,65 @@ export const scopedKitLock = (
   Effect.acquireRelease(
     Effect.gen(function* () {
       yield* prepareLockFolder(path, privateDirectory);
-      const deadline = (yield* Clock.monotonicTimeNanos) + BigInt(waitMs) * NANOS_PER_MS;
-      for (;;) {
-        const lock = yield* Effect.try({
-          try: () => tryAcquireKitLock(path, { privateDirectory: false }),
-          catch: lockFailure(path),
-        });
-        if (lock !== undefined) return lock;
-        const remaining = deadline - (yield* Clock.monotonicTimeNanos);
-        if (remaining <= 0n) {
-          return yield* new KitLockHeld({
-            path,
-            message: `another docks-kit sync holds ${path}; run sync again after it ends`,
+      let connection: DatabaseSync | undefined;
+      let acquired = false;
+      return yield* Effect.gen(function* () {
+        const deadline = (yield* Clock.monotonicTimeNanos) + BigInt(waitMs) * NANOS_PER_MS;
+        let reopened = false;
+        let needPrepare = false;
+        for (;;) {
+          if (connection === undefined) {
+            if (needPrepare) yield* prepareLockFolder(path, privateDirectory);
+            needPrepare = true;
+            connection = yield* Effect.try({
+              try: () => openLockConnection(path, false),
+              catch: lockFailure(path),
+            });
+          }
+          const current = connection;
+          const outcome = yield* Effect.try({
+            try: () => tryBeginForWait(current),
+            catch: lockFailure(path),
           });
+          if (outcome.kind === "acquired") {
+            heldConnections.add(current);
+            acquired = true;
+            return { path, connection: current };
+          }
+          closeQuietly(current);
+          connection = undefined;
+          if (outcome.kind === "stale") {
+            const remaining = deadline - (yield* Clock.monotonicTimeNanos);
+            if (remaining <= 0n) return yield* lockFailure(path)(outcome.cause);
+            if (reopened) {
+              const sleepMs = Math.min(KIT_LOCK_POLL_MS, Math.ceil(Number(remaining) / 1e6));
+              yield* Effect.interruptible(Effect.sleep(sleepMs));
+            }
+            reopened = true;
+            continue;
+          }
+          reopened = false;
+          const remaining = deadline - (yield* Clock.monotonicTimeNanos);
+          if (remaining <= 0n) {
+            return yield* new KitLockHeld({
+              path,
+              message: `another docks-kit sync holds ${path}; run sync again after it ends`,
+            });
+          }
+          const sleepMs = Math.min(KIT_LOCK_POLL_MS, Math.ceil(Number(remaining) / 1e6));
+          yield* Effect.interruptible(Effect.sleep(sleepMs));
         }
-        const sleepMs = Math.min(KIT_LOCK_POLL_MS, Math.ceil(Number(remaining) / 1e6));
-        yield* Effect.interruptible(Effect.sleep(sleepMs));
-      }
+      }).pipe(
+        Effect.onExit((exit) =>
+          Exit.isSuccess(exit) && acquired
+            ? Effect.void
+            : Effect.sync(() => {
+                if (connection === undefined) return;
+                heldConnections.delete(connection);
+                closeQuietly(connection);
+              }),
+        ),
+      );
     }),
     (lock) => Effect.sync(() => releaseKitLock(lock)),
   );

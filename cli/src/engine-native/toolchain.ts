@@ -4,7 +4,7 @@ import { DEPENDENCIES, type ToolId } from "./deps";
 import type { Ctx } from "./index";
 import { compareCodepoints, isObject, parseJson } from "./jq";
 import { payloadText } from "../payload";
-import { readCache, writeCache } from "./kitDb";
+import { readCache, readCacheEntries, writeCache, writeCacheEntries } from "./kitDb";
 import type { FetchLike, JsonObject } from "./sharedTypes";
 
 let loadedTools: JsonObject | undefined;
@@ -103,25 +103,28 @@ function firstLineField(out: string, index: number): string {
   return fields[index === -1 ? fields.length - 1 : index] ?? "";
 }
 
-export const installedVersion = Effect.fn("installedVersion")(function* (ctx: Ctx, tool: ToolId) {
-  const version = () => ctx.services.deps.version(tool);
+function parseInstalledVersion(tool: ToolId, raw: string): string {
   switch (tool) {
     case "git":
-      return firstLineField(yield* version(), 2);
+      return firstLineField(raw, 2);
     case "jq":
-      return (yield* version()).replace(/^jq-/, "");
+      return raw.replace(/^jq-/, "");
     case "curl":
-      return firstLineField(yield* version(), 1);
+      return firstLineField(raw, 1);
     case "bun":
     case "omp": {
-      const installed = (yield* version()).trim();
+      const installed = raw.trim();
       return versionParts(installed) === null ? "" : installed;
     }
     case "npm":
-      return yield* version();
+      return raw;
     default:
       return "";
   }
+}
+
+export const installedVersion = Effect.fn("installedVersion")(function* (ctx: Ctx, tool: ToolId) {
+  return parseInstalledVersion(tool, yield* ctx.services.deps.version(tool));
 });
 
 function row(cells: [string, string, string, string, string, string]): string {
@@ -133,8 +136,9 @@ const localRow = Effect.fnUntraced(function* (ctx: Ctx, tool: ToolId) {
   const kind = field(tool, "kind");
   const floor = field(tool, "floor");
   const verified = field(tool, "verified");
-  const found = yield* present(ctx, tool);
-  const installed = found ? yield* installedVersion(ctx, tool) : "";
+  const raw = yield* ctx.services.deps.version(tool);
+  const found = raw !== "" || (yield* present(ctx, tool));
+  const installed = found ? parseInstalledVersion(tool, raw) : "";
   let status: string;
   if (!found) status = "missing";
   else if (installed === "") status = "unknown";
@@ -252,6 +256,20 @@ function lookupUpstream(
   );
 }
 
+function fetchUpstreamTool(
+  tool: string,
+  fetchImpl: FetchLike,
+  env: NodeJS.ProcessEnv,
+): Effect.Effect<UpstreamResult> {
+  const spec = upstreamSpec(tool);
+  if (spec === undefined) return Effect.succeed(lookupFailed("no upstream in SoT/toolchain.json"));
+  return lookupUpstream(spec, fetchImpl, env).pipe(
+    Effect.catchTag("UpstreamLookupFailed", (failed) =>
+      Effect.succeed(lookupFailed(failed.reason)),
+    ),
+  );
+}
+
 export const latestUpstream = Effect.fn("latestUpstream")(function* (
   tool: string,
   inputs: UpstreamInputs,
@@ -265,13 +283,7 @@ export const latestUpstream = Effect.fn("latestUpstream")(function* (
       return hit;
     }
   }
-  const spec = upstreamSpec(tool);
-  if (spec === undefined) return lookupFailed("no upstream in SoT/toolchain.json");
-  const result = yield* lookupUpstream(spec, fetchImpl, env).pipe(
-    Effect.catchTag("UpstreamLookupFailed", (failed) =>
-      Effect.succeed(lookupFailed(failed.reason)),
-    ),
-  );
+  const result = yield* fetchUpstreamTool(tool, fetchImpl, env);
   if (result.ok) yield* writeCache(home, key, result.version, now);
   return result;
 });
@@ -284,22 +296,49 @@ export const outdatedReport = Effect.fn("outdatedReport")(function* (
   const tools = Object.keys(manifest()).filter(
     (tool) => field(tool, "verified") !== "" && upstreamSpec(tool) !== undefined,
   );
-  const now = yield* Clock.currentTimeMillis;
-  const results = yield* Effect.all(
-    tools.map((tool) =>
-      latestUpstream(tool, {
-        home: ctx.home,
-        refresh: options.refresh,
-        now,
-        ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
-      }),
-    ),
+  const startedAt = yield* Clock.currentTimeMillis;
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const cached = options.refresh
+    ? new Map<string, string>()
+    : yield* readCacheEntries(
+        ctx.home,
+        tools.map((tool) => `upstream:${tool}`),
+        UPSTREAM_CACHE_MS,
+        startedAt,
+      );
+  const outcomes = yield* Effect.forEach(
+    tools,
+    (tool) => {
+      const key = `upstream:${tool}`;
+      const hit = cached.get(key);
+      if (hit !== undefined) {
+        const result: UpstreamResult = { ok: true, version: hit };
+        return Effect.succeed({
+          key,
+          fromCache: true,
+          result,
+        });
+      }
+      return fetchUpstreamTool(tool, fetchImpl, process.env).pipe(
+        Effect.map((result) => ({ key, fromCache: false, result })),
+      );
+    },
     { concurrency: "unbounded" },
   );
+  const toWrite: Array<readonly [string, string]> = [];
+  for (const outcome of outcomes) {
+    if (!outcome.fromCache && outcome.result.ok) {
+      toWrite.push([outcome.key, outcome.result.version]);
+    }
+  }
+  if (toWrite.length > 0) {
+    const writtenAt = yield* Clock.currentTimeMillis;
+    yield* writeCacheEntries(ctx.home, toWrite, Math.min(startedAt, writtenAt));
+  }
   const lines = [row(["TOOL", "KIND", "VERIFIED", "LATEST", "STATUS", "UPSTREAM"])];
   tools.forEach((tool, index) => {
     const verified = field(tool, "verified");
-    const result = results[index];
+    const result = outcomes[index].result;
     let latest = "-";
     let status: string;
     if (result.ok) {
