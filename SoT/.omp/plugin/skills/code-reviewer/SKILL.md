@@ -274,7 +274,7 @@ None.
 ```
 
 - Use the round number from the dispatch.
-- Treat work as started when a Steps Status cell of the export reads other than `planned`, or when the dispatch says that work has started (the contract's Status, ownership, and frozen state). Then `plan edit` freezes each existing step's Id, display number, Depends, Effect, Status, and presence; only Task, Files, and Done when stay editable, and a new step appends as `planned` after every existing row. Never propose a fix that changes a frozen cell; propose an appended step instead.
+- Treat work as started when a Steps Status cell of the export reads other than `planned`, or when the manager dispatch says that work has started or frozen. The dispatch conveys authoritative started and frozen state even when exported Steps rows alone do not show it, as in the contract's Status, ownership, and frozen state. Once work has started, `plan edit` freezes each existing step's Id, display number, Depends, Effect, Status, and presence; only Task, Files, and Done when stay editable, and a new step appends as `planned` after every existing row. Never propose a fix that changes a frozen cell. Propose an appended step only for an in-scope repair, and route new scope to a child plan instead.
 - Write the verdict line once, as plain text on its own line under the heading.
   Do not add bold, a list marker, a code span, or other words.
 - Start no other line with `Code-review:`, also not to quote an earlier

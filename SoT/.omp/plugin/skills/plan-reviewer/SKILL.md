@@ -207,12 +207,22 @@ does. The plan helper reads a `pass` as `repair` when a finding line stands, so
 a `pass` holds no finding line. Write no `[LOW]` line. The manager checks each
 note again with the Grade table.
 
-When Goal contains a live delegation line, the manager owns those decisions.
-Return `repair`, not `blocked`, and name the option that the evidence supports.
-The live delegation lines are
+A Goal delegation line names the grant form in the plan text and is not
+independently sufficient authorization. The manager verifies active grant
+authority under `contract-grants.md`. The canonical Goal delegation lines are
 `Yolo: the user delegated every decision except the merge to the agent.`,
 `Ultra-yolo: the user delegated every decision to the agent, the merge included.`,
-and `Delegated: the user delegated the design and tradeoff decisions to the agent. User: "<quote>"`.
+and
+`Delegated: the user delegated the design and tradeoff decisions to the agent. User: "<quote>"`.
+Return `repair`, not `blocked`, and name the option that the evidence supports
+only when the manager confirms active delegation and every `blocking` finding
+that requires a user decision falls within that verified grant's answered
+decisions in `contract-grants.md`, Answered and kept questions. Return
+`blocked` when active delegation is unverified, or when any `blocking` finding
+needs a kept decision, such as a fact only the user holds, a separately
+required user permission or approval under `Delegated:`, or any other decision
+outside the verified grant. Stay read-only. The manager owns every grant check,
+decision, and edit.
 
 ## Defect classes
 
@@ -242,12 +252,15 @@ Notes:
 
 - Use the round number that the manager supplies.
 - Treat work as started when a Steps Status cell of the export reads other than
-  `planned`, or when the dispatch says that work has started (the contract's
-  Status, ownership, and frozen state). Then `plan edit` freezes each existing
-  step's Id, display number, Depends, Effect, Status, and presence; only Task,
-  Files, and Done when stay editable, and a new step appends as `planned` after
-  every existing row. Never propose a fix that changes a frozen cell; propose an
-  appended step instead.
+  `planned`, or when the manager dispatch says that work has started or frozen.
+  The dispatch conveys authoritative started and frozen state even when exported
+  Steps rows alone do not show it, as in the contract's Status, ownership, and
+  frozen state. Once work has started, `plan edit` freezes each existing step's
+  Id, display number, Depends, Effect, Status, and presence; only Task, Files,
+  and Done when stay editable, and a new step appends as `planned` after every
+  existing row. Never propose a fix that changes a frozen cell. Propose an
+  appended step only for an in-scope repair, and route new scope to a child plan
+  instead.
 - In a `delta` round, write the heading as `### Plan review round <N>, delta`,
   and add the previous-findings list that the plan-reviewer skill's
   `references/delta.md` defines.
