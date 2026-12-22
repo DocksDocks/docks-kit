@@ -285,4 +285,21 @@ describe("omp YAML merge", () => {
       },
     });
   });
+
+  it("rejects invalid merged YAML from tagged values, nested sequence items, and tagged collections", () => {
+    for (const deployed of [
+      "user: !!foo%25bar text\n",
+      "items:\n  - [!!foo%25bar text]\n",
+      "user: !!foo%25bar\n  a: 1\n",
+      "items: !!foo%25bar\n  - 1\n",
+    ]) {
+      expect(prepareConfig("managed: true\n", deployed)).toMatchObject({
+        _tag: "Failure",
+        failure: {
+          _tag: "OmpYamlInvalid",
+          message: expect.stringMatching(/^Invalid merged omp config\.yml YAML:/),
+        },
+      });
+    }
+  });
 });

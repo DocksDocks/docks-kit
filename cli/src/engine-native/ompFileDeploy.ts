@@ -4,13 +4,7 @@ import { Effect, FileSystem, Option, Schema, type Result } from "effect";
 import { payloadDisplayPath, payloadText } from "../payload";
 import { CONFIG_IS_STABLE, CONFIG_PATH, type PayloadPath } from "../payloadSource";
 import { replaceFile, replaceFileKeepingOwner } from "./atomicWrite";
-import {
-  decodeUtf8KeepingBom,
-  pathExists,
-  pathMissing,
-  readTextIfExists,
-  readTextKeepingBom,
-} from "./fileText";
+import { decodeUtf8KeepingBom, pathExists, pathMissing, readBytesIfExists } from "./fileText";
 import type { Ctx } from "./index";
 import { prepareConfig, type OmpYamlInvalid } from "./ompYaml";
 import { mutationRegion } from "./signalGuard";
@@ -119,7 +113,15 @@ export const syncWholeFile = Effect.fn("syncWholeFile")(function* (
   ctx.nextStepTriggers.ompRestart = true;
 });
 
-const readYaml = Effect.fnUntraced(function* (target: string) {
+function sameBytes(left: Uint8Array | undefined, right: Uint8Array | undefined): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  if (left.byteLength !== right.byteLength) return false;
+  return Buffer.from(left.buffer, left.byteOffset, left.byteLength).equals(
+    Buffer.from(right.buffer, right.byteOffset, right.byteLength),
+  );
+}
+
+const readYamlBytes = Effect.fnUntraced(function* (target: string) {
   const fs = yield* FileSystem.FileSystem;
   const exists = yield* fs.stat(target).pipe(
     Effect.as(true),
@@ -128,13 +130,21 @@ const readYaml = Effect.fnUntraced(function* (target: string) {
       () => Effect.succeed(false),
     ),
   );
-  return exists ? yield* readTextKeepingBom(target) : undefined;
+  return exists
+    ? yield* fs.readFile(target).pipe(
+        Effect.catchIf(
+          (error) => error.reason._tag === "NotFound",
+          () => Effect.undefined,
+        ),
+      )
+    : undefined;
 });
 
 interface YamlDeployment {
   readonly sourcePath: OmpTextPayloadPath;
   readonly target: string;
   readonly deployed: string | undefined;
+  readonly deployedBytes: Uint8Array | undefined;
   readonly text: string;
   readonly mergeChanged: boolean;
   readonly removals?: {
@@ -144,7 +154,8 @@ interface YamlDeployment {
 }
 
 export const prepareOmpConfig = Effect.fn("prepareOmpConfig")(function* (target: string) {
-  const deployed = yield* readYaml(target);
+  const deployedBytes = yield* readYamlBytes(target);
+  const deployed = deployedBytes === undefined ? undefined : decodeUtf8KeepingBom(deployedBytes);
   const shipped = payloadText(CONFIG_PATH);
   const install = deployed === undefined;
   const { text, mergeChanged, ...removals } =
@@ -155,6 +166,7 @@ export const prepareOmpConfig = Effect.fn("prepareOmpConfig")(function* (target:
     sourcePath: CONFIG_PATH,
     target,
     deployed,
+    deployedBytes,
     text,
     mergeChanged,
     removals,
@@ -168,27 +180,38 @@ const changedDuringSync = (target: string) =>
 
 export const deployYaml = Effect.fn("deployYaml")(function* (ctx: Ctx, plan: YamlDeployment) {
   const { change, echo, verbose } = ctx.services.logger;
-  const { sourcePath, target, deployed, text, mergeChanged, removals } = plan;
+  const { sourcePath, target, deployed, deployedBytes, text, mergeChanged, removals } = plan;
   const name = basename(sourcePath);
   const source = payloadDisplayPath(sourcePath);
-  const install = deployed === undefined;
+  const install = deployedBytes === undefined;
   const changed = text !== deployed;
 
   if (!ctx.dryRun) {
-    if ((yield* readYaml(target)) !== deployed) {
+    if (!sameBytes(yield* readYamlBytes(target), deployedBytes)) {
       return yield* changedDuringSync(target);
     }
     if (changed) {
       const createOnly = install;
       yield* mutationRegion(
         Effect.gen(function* () {
-          if (!install) yield* backupPrivateFile(target);
+          if (!install) {
+            const live = yield* readYamlBytes(target);
+            if (live === undefined || !sameBytes(live, deployedBytes)) {
+              return yield* changedDuringSync(target);
+            }
+            yield* replaceFile(`${target}.bak`, live, { mode: 0o600 });
+            const beforePublish = yield* readYamlBytes(target);
+            if (!sameBytes(beforePublish, deployedBytes)) {
+              return yield* changedDuringSync(target);
+            }
+          }
           yield* replaceFile(target, text, { mode: 0o600, createOnly }).pipe(
             Effect.catchIf(
               (error) => error.reason._tag === "AlreadyExists" && error.reason.method === "link",
               () => Effect.fail(changedDuringSync(target)),
             ),
           );
+          return undefined;
         }),
       );
     }
@@ -227,13 +250,15 @@ export const prepareMergedYaml = Effect.fn("prepareMergedYaml")(function* (
   target: string,
   merge: (sotText: string, deployedText: string) => Result.Result<string, OmpYamlInvalid>,
 ) {
-  const deployed = yield* readTextIfExists(target);
+  const deployedBytes = yield* readBytesIfExists(target);
+  const deployed = deployedBytes === undefined ? undefined : decodeUtf8KeepingBom(deployedBytes);
   const sot = payloadText(sourcePath);
   const text = deployed === undefined ? sot : yield* Effect.fromResult(merge(sot, deployed));
   return {
     sourcePath,
     target,
     deployed,
+    deployedBytes,
     text,
     mergeChanged: text !== deployed,
   } satisfies YamlDeployment;

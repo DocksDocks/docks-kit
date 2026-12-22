@@ -123,10 +123,24 @@ function directoriesTopDown(
   return [...byDepth.keys()].sort((a, b) => a - b).map((depth) => [...(byDepth.get(depth) ?? [])]);
 }
 
-const inspectManagedDirectory = Effect.fnUntraced(function* (dir: string) {
+const refuseManagedSymlink = (dir: string) =>
+  new OmpTargetRefused({
+    message: `${dir} is a symbolic link; sync does not manage plugin directories through symbolic links. Remove the link, then run docks-kit sync again`,
+  });
+
+const statManagedDirectory = Effect.fnUntraced(function* (dir: string) {
   const fs = yield* FileSystem.FileSystem;
-  const info = yield* fs.lstat(dir).pipe(Effect.catchIf(pathMissing, () => Effect.undefined));
-  return { dir, info };
+  return yield* fs.lstat(dir).pipe(Effect.catchIf(pathMissing, () => Effect.undefined));
+});
+
+const inspectManagedDirectory = Effect.fnUntraced(function* (dir: string) {
+  return yield* statManagedDirectory(dir).pipe(
+    Effect.map((info) => ({ dir, deferred: false as const, info })),
+    Effect.catchIf(
+      (error) => error.reason._tag === "PermissionDenied",
+      () => Effect.succeed({ dir, deferred: true as const, info: undefined }),
+    ),
+  );
 });
 
 const ensureManagedDirectories = Effect.fnUntraced(function* (
@@ -137,11 +151,9 @@ const ensureManagedDirectories = Effect.fnUntraced(function* (
     Effect.forEach(level, inspectManagedDirectory, { concurrency: PLUGIN_CONCURRENCY }).pipe(
       Effect.tap((entries) =>
         Effect.gen(function* () {
-          for (const { dir, info } of entries) {
-            if (info?.type === "SymbolicLink") {
-              return yield* new OmpTargetRefused({
-                message: `${dir} is a symbolic link; sync does not manage plugin directories through symbolic links. Remove the link, then run docks-kit sync again`,
-              });
+          for (const entry of entries) {
+            if (!entry.deferred && entry.info?.type === "SymbolicLink") {
+              return yield* refuseManagedSymlink(entry.dir);
             }
           }
           return undefined;
@@ -150,8 +162,21 @@ const ensureManagedDirectories = Effect.fnUntraced(function* (
     ),
   );
   for (const level of inspected) {
-    yield* Effect.forEach(
+    const resolved = yield* Effect.forEach(
       level,
+      (entry) =>
+        entry.deferred
+          ? Effect.map(statManagedDirectory(entry.dir), (info) => ({ dir: entry.dir, info }))
+          : Effect.succeed({ dir: entry.dir, info: entry.info }),
+      { concurrency: PLUGIN_CONCURRENCY },
+    );
+    for (const { dir, info } of resolved) {
+      if (info?.type === "SymbolicLink") {
+        return yield* refuseManagedSymlink(dir);
+      }
+    }
+    yield* Effect.forEach(
+      resolved,
       ({ dir, info }) => {
         if (info !== undefined && info.type === "Directory") {
           return (info.mode & 0o777) === 0o700 ? Effect.void : mutationRegion(fs.chmod(dir, 0o700));
@@ -166,6 +191,7 @@ const ensureManagedDirectories = Effect.fnUntraced(function* (
       { concurrency: PLUGIN_CONCURRENCY, discard: true },
     );
   }
+  return undefined;
 });
 
 export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {

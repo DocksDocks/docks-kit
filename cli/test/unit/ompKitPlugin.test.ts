@@ -312,6 +312,51 @@ describe("omp kit plugin files", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "repairs a 0600 managed plugin directory and syncs nested files",
+    async () => {
+      const ctx = testCtx();
+      await syncPluginFiles(ctx);
+
+      const planManager = join(kitPluginDir(ctx.home), "skills", "plan-manager");
+      chmodSync(planManager, 0o600);
+      try {
+        await syncPluginFiles(ctx);
+
+        expect(statSync(planManager).mode & 0o777).toBe(0o700);
+        expect(existsSync(join(planManager, "references", "plan-contract.md"))).toBe(true);
+      } finally {
+        chmodSync(planManager, 0o700);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "refuses a symlink inside a 0600 managed plugin directory without changing the external directory mode",
+    async () => {
+      const ctx = testCtx();
+      const pluginDir = kitPluginDir(ctx.home);
+      const external = join(ctx.home, "external-references");
+      const planManager = join(pluginDir, "skills", "plan-manager");
+      mkdirSync(external, { recursive: true });
+      chmodSync(external, 0o755);
+      mkdirSync(planManager, { recursive: true });
+      symlinkSync(external, join(planManager, "references"));
+      chmodSync(planManager, 0o600);
+      try {
+        const failure = await Effect.runPromise(
+          Effect.flip(syncKitPlugin(ctx).pipe(Effect.provide(BunServices.layer))),
+        );
+
+        expect(failure._tag).toBe("OmpTargetRefused");
+        expect(statSync(external).mode & 0o777).toBe(0o755);
+        expect(readdirSync(external)).toEqual([]);
+      } finally {
+        chmodSync(planManager, 0o700);
+      }
+    },
+  );
+
   it("keeps the prior package.json version when an earlier payload file write fails", async () => {
     const ctx = testCtx();
     const pluginDir = kitPluginDir(ctx.home);

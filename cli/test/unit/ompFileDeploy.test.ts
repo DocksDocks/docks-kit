@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/payload", () => ({
@@ -28,6 +28,7 @@ import type { Ctx } from "../../src/engine-native";
 import { readBytesIfExists, readTextIfExists } from "../../src/engine-native/fileText";
 import {
   deployYaml,
+  prepareMergedYaml,
   prepareOmpConfig,
   syncMergedYaml,
   syncWholeFile,
@@ -478,6 +479,94 @@ describe("omp deploy under a failed write", () => {
       await Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)));
 
       expect(readFileSync(`${target}.bak`).equals(raw)).toBe(true);
+    },
+  );
+
+  it.each(["config.yml", "models.yml"] as const)(
+    "refuses %s deployment and preserves a concurrent edit made immediately after the backup rename",
+    async (file) => {
+      const root = makeRoot();
+      const target = join(root, file);
+      writeFileSync(target, "user: 1\n");
+
+      let edited = false;
+      const editorAfterBackupRename = Layer.unwrap(
+        Effect.map(FileSystem.FileSystem, (real) =>
+          FileSystem.layerNoop({
+            ...real,
+            rename: (from, to) =>
+              real.rename(from, to).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    if (!edited && resolve(to) === resolve(`${target}.bak`)) {
+                      edited = true;
+                      writeFileSync(target, "user: EDITED\n");
+                    }
+                  }),
+                ),
+              ),
+          }),
+        ),
+      ).pipe(Layer.provide(BunServices.layer));
+
+      const effect =
+        file === "config.yml"
+          ? syncConfig(target)
+          : syncMergedYaml(ctx, "SoT/.omp/models.yml", target, (sotText) =>
+              Result.succeed(sotText),
+            );
+      const result = await Effect.runPromise(
+        Effect.result(effect.pipe(Effect.provide(editorAfterBackupRename))),
+      );
+
+      expect(edited).toBe(true);
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: {
+          _tag: "OmpTargetRefused",
+          message: expect.stringContaining(`${target} changed during sync`),
+        },
+      });
+      expect(readFileSync(target, "utf8")).toBe("user: EDITED\n");
+      expect(readFileSync(`${target}.bak`, "utf8")).toBe("user: 1\n");
+    },
+  );
+
+  it.each(["config.yml", "models.yml"] as const)(
+    "refuses %s deployment when raw non-UTF-8 bytes change between preflight and deploy",
+    async (file) => {
+      const root = makeRoot();
+      const target = join(root, file);
+      const original = Buffer.from([
+        0x23, 0x20, 0x63, 0x61, 0x66, 0xe9, 0x0a, 0x75, 0x73, 0x65, 0x72, 0x3a, 0x20, 0x31, 0x0a,
+      ]);
+      const edited = Buffer.from([
+        0x23, 0x20, 0x63, 0x61, 0x66, 0xe8, 0x0a, 0x75, 0x73, 0x65, 0x72, 0x3a, 0x20, 0x31, 0x0a,
+      ]);
+      writeFileSync(target, original);
+      writeFileSync(`${target}.bak`, "earlier: backup\n");
+
+      const plan = await Effect.runPromise(
+        (file === "config.yml"
+          ? prepareOmpConfig(target)
+          : prepareMergedYaml("SoT/.omp/models.yml", target, (sotText) => Result.succeed(sotText))
+        ).pipe(Effect.provide(BunServices.layer)),
+      );
+      writeFileSync(target, edited);
+
+      const result = await Effect.runPromise(
+        Effect.result(deployYaml(ctx, plan).pipe(Effect.provide(BunServices.layer))),
+      );
+
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: {
+          _tag: "OmpTargetRefused",
+          message: expect.stringContaining(`${target} changed during sync`),
+        },
+      });
+      expect(readFileSync(target).equals(edited)).toBe(true);
+      expect(readFileSync(`${target}.bak`, "utf8")).toBe("earlier: backup\n");
     },
   );
 });

@@ -261,21 +261,26 @@ function isPlainStringKey(key: unknown): boolean {
   return isScalar(key) && typeof key.value === "string" && key.tag === undefined;
 }
 
-function allPlainStringKeys(node: unknown): boolean {
+function allPlainUntagged(node: unknown): boolean {
   if (isMap(node)) {
+    if (node.tag !== undefined) return false;
     for (const pair of node.items) {
-      if (!isPlainStringKey(pair.key) || !allPlainStringKeys(pair.value)) return false;
+      if (!isPlainStringKey(pair.key) || !allPlainUntagged(pair.value)) return false;
     }
     return true;
   }
   if (isSeq(node)) {
+    if (node.tag !== undefined) return false;
     for (const item of node.items) {
-      if (!allPlainStringKeys(item)) return false;
+      if (!allPlainUntagged(item)) return false;
     }
     return true;
   }
   if (isPair(node)) {
-    return isPlainStringKey(node.key) && allPlainStringKeys(node.value);
+    return isPlainStringKey(node.key) && allPlainUntagged(node.value);
+  }
+  if (isScalar(node)) {
+    return node.tag === undefined;
   }
   return true;
 }
@@ -340,7 +345,7 @@ export function prepareConfig(sotText: string, deployedText: string | undefined)
     const { merged, hadMapping } = config;
     const mergeChanged = merged !== deployedText;
     const retired = hasRetiredPath(config.root);
-    if (!retired && allPlainStringKeys(config.root)) {
+    if (!retired && allPlainUntagged(config.root)) {
       return { text: merged, mergeChanged, pruned: [], hadMapping };
     }
     const { doc, root } =
@@ -360,7 +365,7 @@ export function mergeOmpModels(sotText: string, deployedText: string) {
     if (deployedText === sotText) {
       const parsed = yield* parseDeployedDocument(deployedText, "models.yml");
       if (parsed === undefined) return sotText;
-      if (allPlainStringKeys(parsed.root)) return yield* yamlText(parsed.doc);
+      if (allPlainUntagged(parsed.root)) return yield* yamlText(parsed.doc);
       const { doc, aliases } = yield* mergeMappingDocument(
         sotText,
         parsed.root,
