@@ -76,9 +76,9 @@ describe("SoT omp tree", () => {
     });
   });
 
-  // Every Anthropic role and every Anthropic retry entry moved from Opus 5 to
-  // Opus 5.6 at the same levels. A leftover `claude-opus-5:` selector would
-  // silently keep one role on the retired model.
+  // Every Anthropic role and retry moved to Opus 5.6 at the same levels.
+  // A leftover `claude-opus-5:` or `claude-opus-5-5:` selector would keep a
+  // role on a retired model.
   it("selects Opus 5.6 for Anthropic roles and retries, never the retired Opus 5 or 5.5 id", () => {
     const config = ompConfig();
     const roles = configField(config, "modelRoles", isModelRoles);
@@ -160,6 +160,7 @@ describe("SoT omp tree", () => {
     expect(chains).toHaveProperty("code_reviewer", ["anthropic/claude-sonnet-5-6:xhigh"]);
     expect(chains).toHaveProperty("plan_reviewer", ["anthropic/claude-sonnet-5-6:xhigh"]);
     const task = configField(config, "task", isMapping);
+    expect(task["capEffortAtParent"]).toBe(false);
     expect(task["agentModelOverrides"]).toEqual({
       reviewer: "@reviewer",
       "security-reviewer": "@reviewer",
