@@ -33,7 +33,7 @@ import {
   type Scope,
 } from "effect";
 import { TestClock } from "effect/testing";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
   type Client,
@@ -80,10 +80,10 @@ import {
 import { TalkFileError, TalkPosixSystem } from "../../../talk/transport/trustPosix";
 import { BUN_RUNTIME } from "../../lib/cliEntry";
 import { REPO_DIR } from "../../lib/goldenResources";
-import { runTalkBuildFunction } from "../../lib/talkBuild";
-import { TALK_ENTRY } from "../../../scripts/build-talk";
 import { endedWhileWaiting, pollUntil } from "../../lib/pollUntil";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
+import { sharedTalkBuild } from "../../lib/talk/sharedBuild";
+import { authenticateRawConnection, exactMaxBody, rawWireFrame } from "../../lib/talk/wire";
 
 // The transport tests of #249 E9 and a2. In-process cases drive the listener
 // with a controlled clock, so they prove the exact deadline and repair
@@ -758,31 +758,6 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
   const register = (listener: Listener, sessionId: string) =>
     listener.register({ sessionId, name: sessionId, cwd: base });
 
-  it("closes an unauthenticated connection at exactly the handshake deadline", async () => {
-    fresh();
-    try {
-      await withListener(
-        folder,
-        (real) => real,
-        (listener) =>
-          Effect.gen(function* () {
-            yield* register(listener, "deadline");
-            const { endpoint } = yield* listener.status;
-            const raw = yield* promised(() => rawConnect(endpoint!));
-            yield* statusUntil(listener, (s) => s.unauthenticated === 1);
-            yield* TestClock.adjust(HANDSHAKE_DEADLINE_MS - 1);
-            yield* promised(() => sleep(200));
-            expect(raw.closedAt).toBeUndefined();
-            yield* TestClock.adjust(1);
-            yield* promised(() => waitFor(() => raw.closedAt !== undefined));
-            expect(raw.frames).toEqual([]);
-          }),
-      );
-    } finally {
-      cleanUp();
-    }
-  });
-
   it("re-creates a deleted entry at exactly the repair interval", async () => {
     fresh();
     try {
@@ -1241,12 +1216,6 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
         };
       },
     };
-    const rawWireFrame = (jsonText: string): Buffer => {
-      const body = Buffer.from(jsonText, "utf8");
-      const header = Buffer.alloc(4);
-      header.writeUInt32BE(body.byteLength);
-      return Buffer.concat([header, body]);
-    };
     try {
       await withListener(
         folder,
@@ -1286,54 +1255,20 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             const entry = Option.getOrThrow(yield* registry.read(registration.fileName));
             const raw = yield* promised(() => rawConnect(entry.endpoint));
             try {
-              const clientNonce = Nonce.make(hex(32));
-              raw.socket.write(
-                frame({
-                  type: "hello",
-                  version: PROTOCOL_VERSION,
-                  instanceId: entry.instanceId,
-                  sessionId: entry.sessionId,
-                  nonce: clientNonce,
-                }),
-              );
-              yield* promised(() => waitFor(() => raw.frames.length >= 1));
-              const challenge = raw.frames[0];
-              if (
-                !Predicate.hasProperty(challenge, "nonce") ||
-                !Predicate.isString(challenge.nonce)
-              ) {
-                throw new Error("expected challenge nonce");
-              }
-              raw.socket.write(
-                frame({
-                  type: "proof",
-                  hmac: computeHmac(Buffer.from(entry.secret, "hex"), {
-                    role: "client",
-                    clientNonce,
-                    listenerNonce: Nonce.make(challenge.nonce),
-                    instanceId: entry.instanceId,
-                    sessionId: entry.sessionId,
-                  }),
-                }),
-              );
-              yield* promised(() => waitFor(() => raw.frames.length >= 2));
-              expect(raw.frames[1]).toEqual({ type: "ready" });
+              yield* promised(() => authenticateRawConnection(raw, entry, waitFor));
 
-              const exactMaxBody = (index: number): DeliverBody => {
-                const candidate: DeliverBody = {
+              const bodyFor = (index: number): DeliverBody =>
+                exactMaxBody({
                   messageId: index.toString(16).padStart(16, "0"),
                   from: { name: "a", cwd: "/w", sessionId: "sender" },
                   text: "",
                   attachments: [],
                   sentAt: 1_700_000_000_000,
                   noWake: false,
-                };
-                const pad = MAX_MESSAGE_BYTES - messageBytes(candidate);
-                return { ...candidate, text: "a".repeat(pad) };
-              };
+                });
 
               for (let index = 1; index <= 8; index += 1) {
-                const body = exactMaxBody(index);
+                const body = bodyFor(index);
                 expect(messageBytes(body)).toBe(MAX_MESSAGE_BYTES);
                 expect(Buffer.byteLength(formatDelivery(body).content, "utf8")).toBeLessThan(
                   MAX_MESSAGE_BYTES,
@@ -1359,7 +1294,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
               expect(delivery.reservationCount).toBe(8);
               expect(sent).toHaveLength(8);
 
-              const ninth = exactMaxBody(9);
+              const ninth = bodyFor(9);
               const ninthJson = `{"type": "request", "id": 9, "kind": "${DELIVER_KIND}", "body": ${" ".repeat(64)}${JSON.stringify(ninth)}}`;
               raw.socket.write(rawWireFrame(ninthJson));
               yield* promised(() => waitFor(() => raw.frames.length >= 11));
@@ -1407,12 +1342,6 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
         };
       },
     };
-    const rawWireFrame = (jsonText: string): Buffer => {
-      const body = Buffer.from(jsonText, "utf8");
-      const header = Buffer.alloc(4);
-      header.writeUInt32BE(body.byteLength);
-      return Buffer.concat([header, body]);
-    };
     try {
       await withListener(
         folder,
@@ -1452,38 +1381,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
             const entry = Option.getOrThrow(yield* registry.read(registration.fileName));
             const raw = yield* promised(() => rawConnect(entry.endpoint));
             try {
-              const clientNonce = Nonce.make(hex(32));
-              raw.socket.write(
-                frame({
-                  type: "hello",
-                  version: PROTOCOL_VERSION,
-                  instanceId: entry.instanceId,
-                  sessionId: entry.sessionId,
-                  nonce: clientNonce,
-                }),
-              );
-              yield* promised(() => waitFor(() => raw.frames.length >= 1));
-              const challenge = raw.frames[0];
-              if (
-                !Predicate.hasProperty(challenge, "nonce") ||
-                !Predicate.isString(challenge.nonce)
-              ) {
-                throw new Error("expected challenge nonce");
-              }
-              raw.socket.write(
-                frame({
-                  type: "proof",
-                  hmac: computeHmac(Buffer.from(entry.secret, "hex"), {
-                    role: "client",
-                    clientNonce,
-                    listenerNonce: Nonce.make(challenge.nonce),
-                    instanceId: entry.instanceId,
-                    sessionId: entry.sessionId,
-                  }),
-                }),
-              );
-              yield* promised(() => waitFor(() => raw.frames.length >= 2));
-              expect(raw.frames[1]).toEqual({ type: "ready" });
+              yield* promised(() => authenticateRawConnection(raw, entry, waitFor));
 
               const baseBody: DeliverBody = {
                 messageId: "00000000000000ff",
@@ -1849,6 +1747,7 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
           expect(raw.closedAt).toBeUndefined();
           yield* TestClock.adjust(1);
           yield* promised(() => waitFor(() => raw.closedAt !== undefined));
+          expect(raw.frames).toEqual([]);
         }).pipe(
           // No handshake option: the layer uses its default.
           Effect.provide(
@@ -2894,7 +2793,6 @@ class Peer {
 }
 
 describe("talk transport between spawned Bun peers", () => {
-  let outDir = "";
   let base = "";
   let folder = "";
   let bundle = "";
@@ -2934,17 +2832,12 @@ describe("talk transport between spawned Bun peers", () => {
     return path;
   };
 
-  beforeAll(async () => {
-    outDir = mkdtempSync(join(tmpdir(), "tb-"));
-    const build = runTalkBuildFunction("buildTalk", [{ entry: TALK_ENTRY, outDir }]);
-    expect(build.stderr).toBe("");
-    expect(build.status).toBe(0);
-    bundle = join(outDir, "talk.js");
+  beforeAll(() => {
+    const built = sharedTalkBuild();
+    expect(built.result.stderr).toBe("");
+    expect(built.result.status).toBe(0);
+    bundle = built.bundlePath;
   }, SPAWN_TIMEOUT_MS);
-
-  afterAll(() => {
-    rmSync(outDir, { recursive: true, force: true });
-  });
 
   beforeEach(async () => {
     removesFolder = false;
@@ -3861,16 +3754,15 @@ describe.runIf(process.env["CI"] !== undefined && process.env["CI"] !== "")(
     it(
       "uses the folder of the system and carries a request between two peers",
       async () => {
-        const outDir = mkdtempSync(join(tmpdir(), "tb-"));
         const env: NodeJS.ProcessEnv = { ...process.env, TALK_PEER_REPAIR_MS: String(REPAIR_MS) };
         delete env["DOCKS_KIT_TALK_DIR"];
         const peers: Array<Peer> = [];
         // The case leaves the system as it found it: it removes the default folder only when it made it.
         const folderExisted = existsSync(defaultFolder());
         try {
-          const build = runTalkBuildFunction("buildTalk", [{ entry: TALK_ENTRY, outDir }]);
-          expect(build.status).toBe(0);
-          const bundle = join(outDir, "talk.js");
+          const built = sharedTalkBuild();
+          expect(built.result.status).toBe(0);
+          const bundle = built.bundlePath;
           const x = Peer.start(bundle, env);
           const y = Peer.start(bundle, env);
           peers.push(x, y);
@@ -3884,7 +3776,6 @@ describe.runIf(process.env["CI"] !== undefined && process.env["CI"] !== "")(
           ).toEqual({ echo: "ci", by: session });
         } finally {
           await Promise.all(peers.map((peer) => peer.stop()));
-          rmSync(outDir, { recursive: true, force: true });
           // `rmdir` fails on a folder that is not empty, so a folder in use stays.
           if (!folderExisted) {
             try {
