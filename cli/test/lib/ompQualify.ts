@@ -151,6 +151,9 @@ export function copyCheckoutTree(
   replace: Readonly<Record<string, string | null>> = {},
 ): string {
   const normalized = normalizeReplacements(replace);
+  if (destinationRoot.length === 0) {
+    throw new Error("checkoutCopy requires a non-empty destination");
+  }
   const destination = resolve(destinationRoot);
   if (lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new Error(`checkoutCopy refuses symlink in destination: ${destinationRoot}`);

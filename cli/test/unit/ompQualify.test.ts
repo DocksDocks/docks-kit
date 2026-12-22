@@ -1788,6 +1788,39 @@ describe.skipIf(WINDOWS)(
       expect(readFileSync(outsideKeep, "utf8")).toBe("external-sentinel\n");
     });
 
+    it("rejects an empty destinationRoot and leaves the working directory untouched", () => {
+      const sandbox = mkdtempSync(join(root, "dest-root-empty-"));
+      const workDir = join(sandbox, "cwd");
+      mkdirSync(workDir, { recursive: true });
+      const sentinel = join(workDir, "keep.txt");
+      writeFileSync(sentinel, "cwd-sentinel\n");
+
+      const repo = join(sandbox, "repo");
+      mkdirSync(repo, { recursive: true });
+      const runGit = (...args: ReadonlyArray<string>): void => {
+        const res = spawnSync("git", [...args], { cwd: repo, env: gitEnv(), encoding: "utf8" });
+        expect(res.status, res.stderr).toBe(0);
+      };
+      runGit("init", "-q");
+      writeFileSync(join(repo, "tracked.txt"), "repo-tracked\n");
+      runGit("add", "tracked.txt");
+      runGit("commit", "-q", "-m", "tracked file");
+
+      const savedCwd = process.cwd();
+      process.chdir(workDir);
+      try {
+        expect(() => copyCheckoutTree(repo, "")).toThrow(/requires a non-empty destination/);
+        expect(() => copyCheckoutTree(repo, "", { "replaced.txt": "pwn\n" })).toThrow(
+          /requires a non-empty destination/,
+        );
+      } finally {
+        process.chdir(savedCwd);
+      }
+
+      expect(readdirSync(workDir)).toEqual(["keep.txt"]);
+      expect(readFileSync(sentinel, "utf8")).toBe("cwd-sentinel\n");
+    });
+
     it("ignores ambient GIT_DIR, GIT_WORK_TREE, and GIT_INDEX_FILE when setting up and copying a repo", () => {
       const sandbox = mkdtempSync(join(root, "ambient-git-"));
       const ambientRepo = join(sandbox, "ambient");
