@@ -7,8 +7,8 @@
  *   tryAcquireKitLock(path: string, options: KitLockOptions): KitLock | undefined; // one try, no wait
  *   releaseKitLock(lock: KitLock): void;
  *
- * A caller that waits polls `tryAcquireKitLock` on its own loop
- * (`scopedKitLock`; the `RACER` fixture below).
+ * `scopedKitLock` reuses one connection across its wait loop (covered by
+ * `RACER` below).
  * The lock is an SQLite `BEGIN IMMEDIATE` transaction on `path`. Another
  * connection, in this process or in another process, cannot take it while the
  * holder keeps it. The OS releases it when the holder process ends.
@@ -17,11 +17,13 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,6 +39,8 @@ import { BUN_RUNTIME } from "../lib/cliEntry";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const LOCK_MODULE = resolve(import.meta.dirname, "../../src/engine-native/kitLock.ts");
+const EFFECT_MODULE = import.meta.resolve("effect");
+const BUN_SERVICES_MODULE = import.meta.resolve("@effect/platform-bun");
 const RACERS = 8;
 const POSIX = process.platform !== "win32";
 
@@ -206,35 +210,108 @@ describe("tryAcquireKitLock in one process", () => {
       } catch {}
     }
   });
+
+  it("reopens the lock connection within the deadline on SQLITE_IOERR_FSTAT", async () => {
+    const path = join(sandbox(), "deleted.lock");
+    const origExec: (this: DatabaseSync, sql: string) => void = Reflect.get(
+      DatabaseSync.prototype,
+      "exec",
+    );
+    const origClose: (this: DatabaseSync) => void = Reflect.get(DatabaseSync.prototype, "close");
+    let busyTimeoutCalls = 0;
+    let closeCalls = 0;
+    let injectedOnce = false;
+    const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (sql === "PRAGMA busy_timeout = 0") busyTimeoutCalls += 1;
+      if (sql === "BEGIN IMMEDIATE" && !injectedOnce) {
+        injectedOnce = true;
+        if (existsSync(path)) unlinkSync(path);
+        throw Object.assign(new Error("disk I/O error"), { errcode: 1802 });
+      }
+      return origExec.call(this, sql);
+    });
+    const closeSpy = vi.spyOn(DatabaseSync.prototype, "close").mockImplementation(function (
+      this: DatabaseSync,
+    ) {
+      closeCalls += 1;
+      return origClose.call(this);
+    });
+    try {
+      await Effect.runPromise(
+        Effect.scoped(scopedKitLock(path, { waitMs: 500, privateDirectory: true })).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+      expect(busyTimeoutCalls).toBe(2);
+      expect(closeCalls).toBe(2);
+      expect(existsSync(path)).toBe(true);
+
+      busyTimeoutCalls = 0;
+      closeCalls = 0;
+      execSpy.mockImplementation(function (this: DatabaseSync, sql: string) {
+        if (sql === "PRAGMA busy_timeout = 0") busyTimeoutCalls += 1;
+        if (sql === "BEGIN IMMEDIATE") {
+          throw Object.assign(new Error("disk I/O error"), { errcode: 1802 });
+        }
+        return origExec.call(this, sql);
+      });
+      const failExit = await Effect.runPromiseExit(
+        Effect.scoped(scopedKitLock(path, { waitMs: 120, privateDirectory: true })).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+      expect(Exit.isFailure(failExit) && failExit.cause.reasons[0]).toMatchObject({
+        error: { _tag: "LockAcquireError" },
+      });
+      expect(busyTimeoutCalls).toBeGreaterThanOrEqual(2);
+      expect(closeCalls).toBe(busyTimeoutCalls);
+    } finally {
+      execSpy.mockRestore();
+      closeSpy.mockRestore();
+    }
+  });
 });
 
 /**
  * Each racer loads the lock module, prints `ready`, and waits for `go <ms>` on
  * stdin. It spins until the clock reaches `<ms>`, so that all racers start at
- * the same moment. It then tries the lock, and tries again on its own 50 ms
- * loop until the wait from argv ends, prints the result kind, and holds a lock
- * that it took until `release`. So no late racer can find the lock free. The
- * module path comes from argv, so the child loads it with `import()`.
+ * the same moment. It then takes the lock through `scopedKitLock` for the wait
+ * from argv, prints the result kind, and holds it until `release`. So no late
+ * racer can find the lock free. The module path comes from argv, so the child
+ * loads it with `import()`.
  */
 const RACER = `
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-const [modulePath, lockPath, waitMs] = process.argv.slice(2);
-const { releaseKitLock, tryAcquireKitLock } = await import(pathToFileURL(modulePath).href);
+const [modulePath, lockPath, waitMs, effectUrl, bunServicesUrl] = process.argv.slice(2);
+const { scopedKitLock } = await import(pathToFileURL(modulePath).href);
+const { Effect, Exit } = await import(effectUrl);
+const { BunServices } = await import(bunServicesUrl);
 const commands = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 process.stdout.write("ready\\n");
 const go = await commands.next();
 const startAt = Number(String(go.value).split(" ")[1]);
 while (Date.now() < startAt) {}
-const deadline = Date.now() + Number(waitMs);
-let lock = tryAcquireKitLock(lockPath, {});
-while (lock === undefined && Date.now() < deadline) {
-  await Bun.sleep(50);
-  lock = tryAcquireKitLock(lockPath, {});
+const exit = await Effect.runPromiseExit(
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* scopedKitLock(lockPath, { waitMs: Number(waitMs), privateDirectory: true });
+      process.stdout.write("acquired\\n");
+      yield* Effect.promise(() => commands.next());
+    }),
+  ).pipe(Effect.provide(BunServices.layer)),
+);
+if (Exit.isFailure(exit)) {
+  const held = exit.cause.reasons.some(
+    (reason) => reason._tag === "Fail" && reason.error?._tag === "KitLockHeld",
+  );
+  if (!held) throw new Error(String(exit.cause));
+  process.stdout.write("held\\n");
+  await commands.next();
 }
-process.stdout.write((lock === undefined ? "held" : "acquired") + "\\n");
-await commands.next();
-if (lock !== undefined) releaseKitLock(lock);
 process.exit(0);
 `;
 
@@ -344,7 +421,9 @@ async function raceOnce(
   count: number,
   waitMs: number,
 ): Promise<Array<string>> {
-  const racers = Array.from({ length: count }, () => startChild(script, lock, [String(waitMs)]));
+  const racers = Array.from({ length: count }, () =>
+    startChild(script, lock, [String(waitMs), EFFECT_MODULE, BUN_SERVICES_MODULE]),
+  );
 
   await expectLines(racers, await Promise.all(racers.map(nextLine)), { ready: true });
   send(racers, `go ${Date.now() + START_DELAY_MS}`);

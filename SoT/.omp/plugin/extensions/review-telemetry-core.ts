@@ -52,10 +52,10 @@ interface TelemetrySnapshot {
   readonly close: () => void;
 }
 
-function beginRead(file: string): DatabaseSync {
+function beginRead(file: string, busyTimeoutMs = READ_BUSY_TIMEOUT_MS): DatabaseSync {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
-    db.exec(`PRAGMA busy_timeout = ${READ_BUSY_TIMEOUT_MS}`);
+    db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
     db.exec("BEGIN");
     return db;
   } catch (error) {
@@ -128,7 +128,7 @@ type ClosedWalAttempt =
   | { readonly kind: "snapshot"; readonly snapshot: TelemetrySnapshot }
   | { readonly kind: "retry"; readonly error: unknown };
 
-function tryReadClosedWal(file: string, cause: unknown): ClosedWalAttempt {
+function tryReadClosedWal(file: string, cause: unknown, busyTimeoutMs: number): ClosedWalAttempt {
   const path = realpathSync(file);
   const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | DARWIN_O_EXLOCK;
   let fd: number;
@@ -150,7 +150,7 @@ function tryReadClosedWal(file: string, cause: unknown): ClosedWalAttempt {
       SIDECARS.every((suffix) => lstatSync(path + suffix, { throwIfNoEntry: false }) === undefined)
     ) {
       if (!isWalImage(file, fd)) throw cause;
-      locked = pinSnapshot(beginRead(`file:/dev/fd/${fd}?immutable=1`), fd);
+      locked = pinSnapshot(beginRead(`file:/dev/fd/${fd}?immutable=1`, busyTimeoutMs), fd);
     }
   } finally {
     if (locked === undefined) closeSync(fd);
@@ -160,14 +160,14 @@ function tryReadClosedWal(file: string, cause: unknown): ClosedWalAttempt {
     : { kind: "snapshot", snapshot: locked };
 }
 
-function tryOpenSnapshotOnce(file: string): ClosedWalAttempt {
+function tryOpenSnapshotOnce(file: string, busyTimeoutMs = READ_BUSY_TIMEOUT_MS): ClosedWalAttempt {
   try {
-    const db = beginRead(file);
+    const db = beginRead(file, busyTimeoutMs);
     try {
       return { kind: "snapshot", snapshot: pinSnapshot(db) };
     } catch (error) {
       if (!isCantOpenError(error)) throw error;
-      return tryReadClosedWal(file, error);
+      return tryReadClosedWal(file, error, busyTimeoutMs);
     }
   } catch (error) {
     if (!isBusyError(error)) throw error;
@@ -193,7 +193,7 @@ async function openTelemetrySnapshotAsync(file: string): Promise<TelemetrySnapsh
 
   const deadline = performance.now() + SNAPSHOT_TIMEOUT_MS;
   for (;;) {
-    const attempt = tryOpenSnapshotOnce(file);
+    const attempt = tryOpenSnapshotOnce(file, 0);
     if (attempt.kind === "snapshot") return attempt.snapshot;
     await waitForLockAsync(deadline, attempt.error);
   }

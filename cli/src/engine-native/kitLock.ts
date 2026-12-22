@@ -8,6 +8,7 @@ import { errorMessage } from "./errorText";
 const KIT_LOCK_POLL_MS = 50;
 
 const SQLITE_BUSY = 5;
+const SQLITE_IOERR_FSTAT = 1802;
 
 export interface KitLockOptions {
   readonly privateDirectory?: boolean;
@@ -25,6 +26,20 @@ function isBusy(cause: unknown): boolean {
   return typeof cause.errcode === "number" && (cause.errcode & 0xff) === SQLITE_BUSY;
 }
 
+function isStaleLockFile(cause: unknown): boolean {
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    "errcode" in cause &&
+    cause.errcode === SQLITE_IOERR_FSTAT
+  );
+}
+
+type BeginOutcome =
+  | { readonly kind: "acquired" }
+  | { readonly kind: "busy" }
+  | { readonly kind: "stale"; readonly cause: unknown };
+
 function tryBegin(connection: DatabaseSync): boolean {
   try {
     connection.exec("BEGIN IMMEDIATE");
@@ -33,6 +48,23 @@ function tryBegin(connection: DatabaseSync): boolean {
     if (isBusy(cause)) return false;
     throw cause;
   }
+}
+
+function tryBeginForWait(connection: DatabaseSync): BeginOutcome {
+  try {
+    connection.exec("BEGIN IMMEDIATE");
+    return { kind: "acquired" };
+  } catch (cause) {
+    if (isBusy(cause)) return { kind: "busy" };
+    if (isStaleLockFile(cause)) return { kind: "stale", cause };
+    throw cause;
+  }
+}
+
+function closeQuietly(connection: DatabaseSync): void {
+  try {
+    connection.close();
+  } catch {}
 }
 
 function preparePrivateLockDirectory(path: string): void {
@@ -123,23 +155,46 @@ export const scopedKitLock = (
   Effect.acquireRelease(
     Effect.gen(function* () {
       yield* prepareLockFolder(path, privateDirectory);
-      const connection = yield* Effect.try({
+      let connection: DatabaseSync | undefined = yield* Effect.try({
         try: () => openLockConnection(path, false),
         catch: lockFailure(path),
       });
       let acquired = false;
       return yield* Effect.gen(function* () {
         const deadline = (yield* Clock.monotonicTimeNanos) + BigInt(waitMs) * NANOS_PER_MS;
+        let reopened = false;
         for (;;) {
-          const got = yield* Effect.try({
-            try: () => tryBegin(connection),
+          const current = connection;
+          if (current === undefined) {
+            yield* prepareLockFolder(path, privateDirectory);
+            connection = yield* Effect.try({
+              try: () => openLockConnection(path, false),
+              catch: lockFailure(path),
+            });
+            continue;
+          }
+          const outcome = yield* Effect.try({
+            try: () => tryBeginForWait(current),
             catch: lockFailure(path),
           });
-          if (got) {
-            heldConnections.add(connection);
+          if (outcome.kind === "acquired") {
+            heldConnections.add(current);
             acquired = true;
-            return { path, connection };
+            return { path, connection: current };
           }
+          if (outcome.kind === "stale") {
+            closeQuietly(current);
+            connection = undefined;
+            const remaining = deadline - (yield* Clock.monotonicTimeNanos);
+            if (remaining <= 0n) return yield* lockFailure(path)(outcome.cause);
+            if (reopened) {
+              const sleepMs = Math.min(KIT_LOCK_POLL_MS, Math.ceil(Number(remaining) / 1e6));
+              yield* Effect.interruptible(Effect.sleep(sleepMs));
+            }
+            reopened = true;
+            continue;
+          }
+          reopened = false;
           const remaining = deadline - (yield* Clock.monotonicTimeNanos);
           if (remaining <= 0n) {
             return yield* new KitLockHeld({
@@ -155,10 +210,9 @@ export const scopedKitLock = (
           Exit.isSuccess(exit) && acquired
             ? Effect.void
             : Effect.sync(() => {
+                if (connection === undefined) return;
                 heldConnections.delete(connection);
-                try {
-                  connection.close();
-                } catch {}
+                closeQuietly(connection);
               }),
         ),
       );

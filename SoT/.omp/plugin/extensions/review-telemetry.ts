@@ -12,6 +12,15 @@ import {
 const MAX_SPAWN_ROUTES = 256;
 const spawnRoutes = new Map<string, ReadonlyArray<string>>();
 
+function getSpawnRoutes(key: string): ReadonlyArray<string> | undefined {
+  const routes = spawnRoutes.get(key);
+  if (routes !== undefined) {
+    spawnRoutes.delete(key);
+    spawnRoutes.set(key, routes);
+  }
+  return routes;
+}
+
 function record(row: Readonly<Record<string, unknown>>): void {
   const child = spawn(resolveDocksKit(), ["telemetry", "record"], {
     detached: true,
@@ -68,7 +77,7 @@ export default function reviewTelemetry(pi: ExtensionAPI): void {
           startedAt: tracked.startedAt,
           endedAt: Date.now(),
           messages: event.messages,
-          routes: spawnRoutes.get(`${ctx.agent.parentId}\n${ctx.agent.name.toLowerCase()}`),
+          routes: getSpawnRoutes(`${ctx.agent.parentId}\n${ctx.agent.name.toLowerCase()}`),
           ompVersion: pi.pi.VERSION,
         }),
       );

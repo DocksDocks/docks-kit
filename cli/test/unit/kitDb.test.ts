@@ -467,6 +467,17 @@ describe("kit store", () => {
       );
       expect(walOpens).toBe(1);
       expect([...hits.entries()]).toEqual([["fresh", "1.0.0"]]);
+
+      await run(writeCacheEntries(home, [["guarded", "2.0.0"]], NOW + 10, NOW + 20));
+      await run(writeCacheEntries(home, [["guarded", "1.0.0"]], NOW, NOW + 20));
+      expect(await run(readCache(home, "guarded", DAY_MS, NOW + 20))).toBe("2.0.0");
+
+      await run(writeCacheEntries(home, [["guarded", "3.0.0"]], NOW + 20, NOW + 20));
+      expect(await run(readCache(home, "guarded", DAY_MS, NOW + 20))).toBe("3.0.0");
+
+      await run(writeCacheEntries(home, [["future-recovery", "clock-skew"]], NOW + 50, NOW + 50));
+      await run(writeCacheEntries(home, [["future-recovery", "recovered"]], NOW, NOW + 20));
+      expect(await run(readCache(home, "future-recovery", DAY_MS, NOW + 20))).toBe("recovered");
     } finally {
       spy.mockRestore();
     }

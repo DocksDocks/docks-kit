@@ -184,10 +184,8 @@ export const DEPENDENCIES: Record<ToolId, DependencySpec> = {
     () =>
       "install omp from https://github.com/can1357/oh-my-pi (an existing install updates with `omp update`, or through the tool that manages it, such as Tern)",
     {
-      version: (exec, _platform, resolved) =>
-        captureVersion(exec, resolved?.state === "present" ? (resolved.path ?? "omp") : "omp").pipe(
-          Effect.map((out) => out.trim().replace(/^omp[/v]/, "")),
-        ),
+      version: (exec) =>
+        captureVersion(exec, "omp").pipe(Effect.map((out) => out.trim().replace(/^omp[/v]/, ""))),
     },
   ),
   bun: spec("bun", bunInstallHint, {
@@ -195,7 +193,7 @@ export const DEPENDENCIES: Record<ToolId, DependencySpec> = {
     version: (exec, platform, resolved) => {
       if (resolved !== undefined) {
         if (resolved.state !== "present") return Effect.succeed("");
-        const command = resolvedCommand.get(resolved) ?? resolved.path;
+        const command = resolvedCommand.get(resolved);
         if (command !== undefined) return captureVersion(exec, command);
       }
       return findBun(exec, hostOs(platformName(platform))).pipe(
@@ -219,19 +217,17 @@ export const resolveVersion = Effect.fn("resolveVersion")(function* (
   specification: DependencySpec,
   exec: ProbeExecutor,
   platform: NodeJS.Platform = rawPlatform(),
-  resolved?: ProbeResult,
 ) {
   const { id, resolve, version, versionArgs } = specification;
   const probe =
-    resolved ??
-    (resolve === undefined
+    resolve === undefined
       ? exec.commandExists(id)
         ? ({ state: "present" } as const)
         : MISSING
-      : yield* resolve(exec, platform));
+      : yield* resolve(exec, platform);
   if (probe.state !== "present") return "";
   return yield* version === undefined
-    ? captureVersion(exec, probe.path ?? id, versionArgs)
+    ? captureVersion(exec, resolvedCommand.get(probe) ?? id, versionArgs)
     : version(exec, platform, probe);
 });
 

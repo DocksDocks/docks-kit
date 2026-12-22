@@ -256,6 +256,20 @@ function lookupUpstream(
   );
 }
 
+function fetchUpstreamTool(
+  tool: string,
+  fetchImpl: FetchLike,
+  env: NodeJS.ProcessEnv,
+): Effect.Effect<UpstreamResult> {
+  const spec = upstreamSpec(tool);
+  if (spec === undefined) return Effect.succeed(lookupFailed("no upstream in SoT/toolchain.json"));
+  return lookupUpstream(spec, fetchImpl, env).pipe(
+    Effect.catchTag("UpstreamLookupFailed", (failed) =>
+      Effect.succeed(lookupFailed(failed.reason)),
+    ),
+  );
+}
+
 export const latestUpstream = Effect.fn("latestUpstream")(function* (
   tool: string,
   inputs: UpstreamInputs,
@@ -269,14 +283,12 @@ export const latestUpstream = Effect.fn("latestUpstream")(function* (
       return hit;
     }
   }
-  const spec = upstreamSpec(tool);
-  if (spec === undefined) return lookupFailed("no upstream in SoT/toolchain.json");
-  const result = yield* lookupUpstream(spec, fetchImpl, env).pipe(
-    Effect.catchTag("UpstreamLookupFailed", (failed) =>
-      Effect.succeed(lookupFailed(failed.reason)),
-    ),
-  );
-  if (result.ok) yield* writeCache(home, key, result.version, now);
+  const startedClock = yield* Clock.currentTimeMillis;
+  const result = yield* fetchUpstreamTool(tool, fetchImpl, env);
+  if (result.ok) {
+    const elapsed = Math.max(0, (yield* Clock.currentTimeMillis) - startedClock);
+    yield* writeCache(home, key, result.version, now, now + elapsed);
+  }
   return result;
 });
 
@@ -288,7 +300,7 @@ export const outdatedReport = Effect.fn("outdatedReport")(function* (
   const tools = Object.keys(manifest()).filter(
     (tool) => field(tool, "verified") !== "" && upstreamSpec(tool) !== undefined,
   );
-  const now = yield* Clock.currentTimeMillis;
+  const startedAt = yield* Clock.currentTimeMillis;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const cached = options.refresh
     ? new Map<string, string>()
@@ -296,7 +308,7 @@ export const outdatedReport = Effect.fn("outdatedReport")(function* (
         ctx.home,
         tools.map((tool) => `upstream:${tool}`),
         UPSTREAM_CACHE_MS,
-        now,
+        startedAt,
       );
   const outcomes = yield* Effect.forEach(
     tools,
@@ -311,18 +323,7 @@ export const outdatedReport = Effect.fn("outdatedReport")(function* (
           result,
         });
       }
-      const spec = upstreamSpec(tool);
-      if (spec === undefined) {
-        return Effect.succeed({
-          key,
-          fromCache: false,
-          result: lookupFailed("no upstream in SoT/toolchain.json"),
-        });
-      }
-      return lookupUpstream(spec, fetchImpl, process.env).pipe(
-        Effect.catchTag("UpstreamLookupFailed", (failed) =>
-          Effect.succeed(lookupFailed(failed.reason)),
-        ),
+      return fetchUpstreamTool(tool, fetchImpl, process.env).pipe(
         Effect.map((result) => ({ key, fromCache: false, result })),
       );
     },
@@ -334,7 +335,10 @@ export const outdatedReport = Effect.fn("outdatedReport")(function* (
       toWrite.push([outcome.key, outcome.result.version]);
     }
   }
-  if (toWrite.length > 0) yield* writeCacheEntries(ctx.home, toWrite, now);
+  if (toWrite.length > 0) {
+    const writtenAt = yield* Clock.currentTimeMillis;
+    yield* writeCacheEntries(ctx.home, toWrite, Math.min(startedAt, writtenAt), writtenAt);
+  }
   const lines = [row(["TOOL", "KIND", "VERIFIED", "LATEST", "STATUS", "UPSTREAM"])];
   tools.forEach((tool, index) => {
     const verified = field(tool, "verified");

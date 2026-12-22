@@ -447,6 +447,43 @@ describe("toolchain outdated", () => {
     }
   });
 
+  it("does not let an older overlapping report overwrite a newer refresh in cache", async () => {
+    const slowGate = Promise.withResolvers<void>();
+    let slowStarted = 0;
+    const toolsCount = upstreamTools().length;
+    const slowFetch: FetchLike = async (url) => {
+      slowStarted += 1;
+      await slowGate.promise;
+      return jsonResponse({
+        tag_name: url.includes("/repos/oven-sh/bun/") ? "bun-v1.0.0" : "v1.0.0",
+      });
+    };
+    const fastFetch: FetchLike = async (url) =>
+      jsonResponse({
+        tag_name: url.includes("/repos/oven-sh/bun/") ? "bun-v2.0.0" : "v2.0.0",
+      });
+
+    const slowReport = runReport(makeCtx([]), { refresh: false, fetchImpl: slowFetch });
+    try {
+      await vi.waitFor(() => expect(slowStarted).toBe(toolsCount));
+      const beforeRefresh = Date.now();
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(beforeRefresh));
+      expect(await runReport(makeCtx([]), { refresh: true, fetchImpl: fastFetch })).toBe(0);
+    } finally {
+      slowGate.resolve();
+    }
+    expect(await slowReport).toBe(0);
+
+    const cachedOut: Array<string> = [];
+    const neverFetch = vi.fn<FetchLike>(async () => {
+      throw new Error("expected cache hit");
+    });
+    expect(await runReport(makeCtx(cachedOut), { refresh: false, fetchImpl: neverFetch })).toBe(0);
+    expect(neverFetch).not.toHaveBeenCalled();
+    expect(cachedOut.join("")).toMatch(/^bun\s+managed\s+\S+\s+2\.0\.0\s/m);
+    expect(cachedOut.join("")).toMatch(/^omp\s+check\s+\S+\s+2\.0\.0\s/m);
+  });
+
   describe("spawned CLI", () => {
     it(
       "prints the seeded upstream versions from a fresh cache without a network request",

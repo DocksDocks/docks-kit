@@ -553,12 +553,12 @@ function findExecutable(
     return "";
   };
 
-  if (isAbsolute(name) || name.includes("/") || name.includes("\\")) {
+  const windowsRules = suffixes.some((suffix) => suffix !== "");
+  if (isAbsolute(name) || name.includes("/") || (windowsRules && name.includes("\\"))) {
     return runnableCandidate(name);
   }
   const path = process.env["PATH"] ?? "";
 
-  const windowsRules = suffixes.some((suffix) => suffix !== "");
   for (const dir of windowsRules ? windowsPathEntries(path) : path.split(delimiter)) {
     if (dir === "") continue;
     const candidate = runnableCandidate(join(dir, name));

@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { Effect, Exit, FileSystem, Schema } from "effect";
+import { Clock, Effect, Exit, FileSystem, Schema } from "effect";
 
 import { openTelemetrySnapshot } from "../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
 import { KIT_VERSION } from "../kitVersion";
@@ -247,25 +247,36 @@ export const readCache = (home: string, key: string, maxAgeMs: number, now: numb
 export const writeCacheEntries = (
   home: string,
   entries: ReadonlyArray<readonly [key: string, payload: string]>,
-  now: number,
+  fetchedAt: number,
+  now?: number,
 ) =>
   entries.length === 0
     ? Effect.void
-    : withKitDb(home, "write", (db) =>
-        inTransaction(
-          db,
-          sqlite(() => {
-            db.prepare("DELETE FROM cache_entry WHERE fingerprint <> ?").run(CACHE_FINGERPRINT);
-            const upsert = db.prepare(
-              `INSERT INTO cache_entry (key, fingerprint, fetched_at, payload) VALUES (?, ?, ?, ?)
-ON CONFLICT(key) DO UPDATE SET fingerprint = excluded.fingerprint, fetched_at = excluded.fetched_at, payload = excluded.payload`,
-            );
-            for (const [key, payload] of entries) {
-              upsert.run(key, CACHE_FINGERPRINT, now, payload);
-            }
-          }),
-        ),
+    : Effect.flatMap(
+        now === undefined ? Clock.currentTimeMillis : Effect.succeed(now),
+        (currentNow) =>
+          withKitDb(home, "write", (db) =>
+            inTransaction(
+              db,
+              sqlite(() => {
+                db.prepare("DELETE FROM cache_entry WHERE fingerprint <> ?").run(CACHE_FINGERPRINT);
+                const upsert = db.prepare(
+                  `INSERT INTO cache_entry (key, fingerprint, fetched_at, payload) VALUES (?, ?, ?, ?)
+ON CONFLICT(key) DO UPDATE SET fingerprint = excluded.fingerprint, fetched_at = excluded.fetched_at, payload = excluded.payload
+WHERE cache_entry.fetched_at <= excluded.fetched_at OR cache_entry.fetched_at > ?`,
+                );
+                for (const [key, payload] of entries) {
+                  upsert.run(key, CACHE_FINGERPRINT, fetchedAt, payload, currentNow);
+                }
+              }),
+            ),
+          ),
       ).pipe(Effect.ignore);
 
-export const writeCache = (home: string, key: string, payload: string, now: number) =>
-  writeCacheEntries(home, [[key, payload]], now);
+export const writeCache = (
+  home: string,
+  key: string,
+  payload: string,
+  fetchedAt: number,
+  now?: number,
+) => writeCacheEntries(home, [[key, payload]], fetchedAt, now);
