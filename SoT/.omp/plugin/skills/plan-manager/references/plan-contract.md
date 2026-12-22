@@ -66,8 +66,8 @@ duplicate. Before skipping a row, transfer each Goal outcome it owns to a new
 or unfinished child (taking it into that child's Goal), or remove it from the
 Goal: parent archive needs only one finished child. A `done` row takes no
 outcome. Archive the parent only when `done` rows own every Goal outcome.
-Before the first parent write on any child path, run the filing check of
-Follow-up issues on the parent; when it stops, stop.
+Before the first parent write of a run on any child path, run the filing check
+of Follow-up issues on the parent; when it stops, stop.
 
 Settle Mode with the user before implementation: `plan-and-implement` authorizes
 the full lifecycle; `plan-only` stops after plan review. A defaulted Mode never
@@ -700,8 +700,8 @@ issue or receipt: after the pass line and blank line it carries that filing's
 `Follow-up issue: <url>` (no pending line). List open findings absent from the
 issue under Open findings in the run summary.
 
-Filing check: run before the first write whenever named, deciding only from one
-paginated read on the Plan target verified host:
+Filing check: each reader that names it runs it before its first write. Decide
+only from one paginated read on the Plan target verified host:
 
 ```sh
 gh api graphql --paginate --hostname <host> -f owner=<owner> -f repo=<repo> -F n=<n> -f query='query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){issue(number:$n){url assignedActors(first:100){totalCount nodes{... on Actor{login}}}timelineItems(itemTypes:[ISSUE_COMMENT,COMMENT_DELETED_EVENT,ASSIGNED_EVENT,UNASSIGNED_EVENT],first:100,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{__typename ... on IssueComment{fullDatabaseId author{login}createdAt lastEditedAt body}... on CommentDeletedEvent{createdAt}... on AssignedEvent{createdAt}... on UnassignedEvent{createdAt}}}}}}'
@@ -754,10 +754,11 @@ final report.
 ## Helper commands and output
 
 Run `docks-kit plan <command>`. Every run needs docks-kit 0.39.0+ and Git
-2.45+. Before the first write, run `docks-kit --version` and `git --version`
-once for all plans; if either is older, stop and name the tool to upgrade
-(`docks-kit update` or Git). In a docks-kit checkout, run every helper command
-and version check through `./docks-kit`; elsewhere, use installed `docks-kit`.
+2.45+. Before the first write of a run, run `docks-kit --version` and
+`git --version` once for all plans; if either is older, stop and name the tool
+to upgrade (`docks-kit update` or Git). In a docks-kit checkout, run every
+helper command and version check through `./docks-kit` for the whole run;
+elsewhere, use installed `docks-kit`.
 
 The header strip is `#<n> · <status> · <title> · <url>`.
 

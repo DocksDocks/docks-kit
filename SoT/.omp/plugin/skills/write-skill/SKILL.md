@@ -96,8 +96,11 @@ metadata:
    `docks-kit skill guard <skill-dir>` (`--strict` outside docks-kit),
    `bun run test:unit cli/test/unit/plugin/skills.test.ts` (in docks-kit), and
    the self-check in [`references/durable-anchors.md`](references/durable-anchors.md)
-   on the complete `SKILL.md` (frontmatter included) and on every reference,
-   plus durable-doc checks A-D.
+   on the complete `SKILL.md` (frontmatter included) and on every reference. If
+   the skill writes docs, its own write step must run the claim gate on its
+   generated output (separate from step 3 gating the skill itself), and
+   durable-doc checks A-C must hold for emitted docs (plus check D if it
+   writes into a user repo).
 6. **Targeted checks while iterating and full CI once.** In docks-kit, run
    `bun run test:unit cli/test/unit/plugin` after each meaningful change, then
    run `bun run check` once at the pre-commit gate (it must be green before

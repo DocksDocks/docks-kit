@@ -60,9 +60,9 @@ drafts no gated plan and holds no grant, read neither `contract-landing.md` nor
 ## Resolve the helper
 
 Run `docks-kit plan <command>` from the target repo root. Before the first
-write, run the version checks and pick one launcher (the contract's Helper
-commands and output). Never vendor or recreate the helper; take arguments from
-the contract's command table and follow each refusal's recovery.
+write of a run, run the version checks and pick one launcher (the contract's
+Helper commands and output). Never vendor or recreate the helper; take
+arguments from the contract's command table and follow each refusal's recovery.
 
 ## Six phases
 
