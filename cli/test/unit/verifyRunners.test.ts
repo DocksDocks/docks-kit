@@ -35,6 +35,58 @@ const REPO = resolve(import.meta.dirname, "../../..");
 const BUN_PARITY_SCRIPT = join(REPO, ".agents/skills/verify/scripts/bun-parity.ts");
 const SDK_LOCK_SCRIPT = join(REPO, ".agents/skills/verify/scripts/sdk-lock-verify.ts");
 
+interface LivenessReport {
+  readonly elapsedMs: number;
+  readonly errorMessage: string;
+  readonly confirmed: boolean;
+  readonly activeCount: number;
+  readonly shutdown: {
+    readonly outcome: string;
+    readonly confirmed: boolean;
+    readonly terminated: boolean;
+  };
+}
+
+function readLivenessReport(file: string): LivenessReport {
+  const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new Error(`expected object report in ${file}`);
+  }
+  const elapsedMs: unknown = Reflect.get(parsed, "elapsedMs");
+  const errorMessage: unknown = Reflect.get(parsed, "errorMessage");
+  const confirmed: unknown = Reflect.get(parsed, "confirmed");
+  const activeCount: unknown = Reflect.get(parsed, "activeCount");
+  const shutdown: unknown = Reflect.get(parsed, "shutdown");
+  if (typeof shutdown !== "object" || shutdown === null) {
+    throw new Error(`expected shutdown object in ${file}`);
+  }
+  const outcome: unknown = Reflect.get(shutdown, "outcome");
+  const shutdownConfirmed: unknown = Reflect.get(shutdown, "confirmed");
+  const terminated: unknown = Reflect.get(shutdown, "terminated");
+  if (
+    typeof elapsedMs !== "number" ||
+    typeof errorMessage !== "string" ||
+    typeof confirmed !== "boolean" ||
+    typeof activeCount !== "number" ||
+    typeof outcome !== "string" ||
+    typeof shutdownConfirmed !== "boolean" ||
+    typeof terminated !== "boolean"
+  ) {
+    throw new Error(`invalid report shape in ${file}`);
+  }
+  return {
+    elapsedMs,
+    errorMessage,
+    confirmed,
+    activeCount,
+    shutdown: {
+      outcome,
+      confirmed: shutdownConfirmed,
+      terminated,
+    },
+  };
+}
+
 const folders: Array<string> = [];
 
 afterEach(() => {
@@ -349,11 +401,37 @@ describe("bun-parity async runner and settlement", () => {
     },
   );
 
-  it("maps SIGTERM to 143 and blocks subsequent spawns via ParityController", async () => {
+  it("maps SIGTERM to 143, distinguishes completion from termination, and blocks subsequent spawns via ParityController", async () => {
     const tmpRoot = tempFolder();
+    const completedController = new ParityController();
+    await runParityAsync(
+      process.execPath,
+      ["-e", "process.exit(0)"],
+      0,
+      { cwd: tmpRoot, env: process.env },
+      5_000,
+      undefined,
+      completedController,
+    );
+    const completedShutdown = await completedController.shutdown();
+    expect(completedShutdown).toEqual({
+      outcome: "completed",
+      confirmed: true,
+      terminated: false,
+      stoppedCount: 0,
+      unconfirmed: [],
+    });
+
     const controller = new ParityController();
     const shutdown = await controller.cancel("SIGTERM");
-    expect(shutdown).toEqual({ confirmed: true, unconfirmed: [] });
+    expect(shutdown).toEqual({
+      outcome: "terminated",
+      confirmed: true,
+      terminated: true,
+      stoppedCount: 0,
+      unconfirmed: [],
+    });
+    expect(controller.interrupted).toBe(true);
     expect(controller.exitCode).toBe(143);
     expect(controller.reason).toBeInstanceOf(ParityStopped);
     expect(controller.activeCount).toBe(0);
@@ -363,12 +441,388 @@ describe("bun-parity async runner and settlement", () => {
         process.execPath,
         ["-e", "process.exit(0)"],
         0,
-        { cwd: tmpRoot, env: { PATH: process.env["PATH"] ?? "" } },
+        { cwd: tmpRoot, env: process.env },
         5_000,
         undefined,
         controller,
       ),
     ).rejects.toBeInstanceOf(ParityStopped);
+  });
+
+  it("preserves earlier genuine case failures over later internal pool stops while keeping external interruption authoritative", async () => {
+    const cwd = tempFolder();
+    const internalController = new ParityController({ termGraceMs: 30, killConfirmMs: 40 });
+    const case0Done = Promise.withResolvers<void>();
+
+    const poolErr = await runPool(
+      [0, 1],
+      async (index) => {
+        if (index === 0) {
+          case0Done.resolve();
+          throw new Error("case 0: bundle --version: stdout differs from source");
+        }
+        await case0Done.promise;
+        await runParityAsync(
+          process.execPath,
+          ["-e", "setInterval(() => {}, 1000)"],
+          0,
+          { cwd, env: process.env },
+          80,
+          undefined,
+          internalController,
+        );
+      },
+      internalController,
+    ).catch((error: unknown) => error);
+
+    expect(poolErr).toBeInstanceOf(Error);
+    if (poolErr instanceof Error) {
+      expect(poolErr.message).toBe("case 0: bundle --version: stdout differs from source");
+    }
+    expect(internalController.aborted).toBe(true);
+    expect(internalController.interrupted).toBe(false);
+    const internalShutdown = await internalController.shutdown();
+    expect(internalShutdown.outcome).toBe("terminated");
+    expect(internalShutdown.confirmed).toBe(true);
+    expect(internalShutdown.terminated).toBe(true);
+    expect(internalShutdown.unconfirmed).toEqual([]);
+
+    const collateralController = new ParityController({ termGraceMs: 30, killConfirmMs: 40 });
+    const case0Started = Promise.withResolvers<void>();
+    const collateralErr = await runPool(
+      [0, 1],
+      async (index) => {
+        if (index === 0) {
+          const running = runParityAsync(
+            process.execPath,
+            ["-e", "setInterval(() => {}, 1000)"],
+            0,
+            { cwd, env: process.env },
+            5_000,
+            undefined,
+            collateralController,
+          );
+          case0Started.resolve();
+          await running;
+          return;
+        }
+        await case0Started.promise;
+        collateralController.abort(new Error("later internal timeout"));
+        throw new Error("case 1: genuine failure beats collateral stop");
+      },
+      collateralController,
+    ).catch((error: unknown) => error);
+    expect(collateralErr).toBeInstanceOf(Error);
+    if (collateralErr instanceof Error) {
+      expect(collateralErr.message).toBe("case 1: genuine failure beats collateral stop");
+    }
+    const collateralShutdown = await collateralController.shutdown();
+    expect(collateralShutdown.outcome).toBe("terminated");
+    expect(collateralShutdown.confirmed).toBe(true);
+
+    const syntheticStopController = new ParityController();
+    const syntheticErr = await runPool(
+      [0, 1],
+      async (index) => {
+        if (index === 0) {
+          throw new Error("case 0: source --version mismatch");
+        }
+        syntheticStopController.abort(new ParityStopped("SIGTERM", 143));
+        throw new ParityStopped("SIGTERM", 143);
+      },
+      syntheticStopController,
+    ).catch((error: unknown) => error);
+    expect(syntheticErr).toBeInstanceOf(Error);
+    if (syntheticErr instanceof Error) {
+      expect(syntheticErr.message).toBe("case 0: source --version mismatch");
+    }
+
+    const externalController = new ParityController();
+    const case0Failed = Promise.withResolvers<void>();
+    const case1Gate = Promise.withResolvers<void>();
+    const interruptedPool = runPool(
+      [0, 1],
+      async (index) => {
+        if (index === 0) {
+          case0Failed.resolve();
+          throw new Error("case 0: genuine failure before SIGINT");
+        }
+        await case1Gate.promise;
+      },
+      externalController,
+    );
+
+    await case0Failed.promise;
+    const cancelPromise = externalController.cancel("SIGINT");
+    case1Gate.resolve();
+    const [cancelShutdown, interruptedErr] = await Promise.all([
+      cancelPromise,
+      interruptedPool.catch((error: unknown) => error),
+    ]);
+    expect(interruptedErr).toBeInstanceOf(ParityStopped);
+    if (interruptedErr instanceof ParityStopped) {
+      expect(interruptedErr.signal).toBe("SIGINT");
+      expect(interruptedErr.exitCode).toBe(130);
+    }
+    expect(cancelShutdown).toEqual({
+      outcome: "terminated",
+      confirmed: true,
+      terminated: true,
+      stoppedCount: 0,
+      unconfirmed: [],
+    });
+
+    const termController = new ParityController();
+    const termCase0Failed = Promise.withResolvers<void>();
+    const termCase1Gate = Promise.withResolvers<void>();
+    const termPool = runPool(
+      [0, 1],
+      async (index) => {
+        if (index === 0) {
+          termCase0Failed.resolve();
+          throw new Error("case 0: genuine failure before SIGTERM");
+        }
+        await termCase1Gate.promise;
+      },
+      termController,
+    );
+    await termCase0Failed.promise;
+    const termCancel = termController.cancel("SIGTERM");
+    termCase1Gate.resolve();
+    const [, termErr] = await Promise.all([termCancel, termPool.catch((error: unknown) => error)]);
+    expect(termErr).toBeInstanceOf(ParityStopped);
+    if (termErr instanceof ParityStopped) {
+      expect(termErr.signal).toBe("SIGTERM");
+      expect(termErr.exitCode).toBe(143);
+    }
+  });
+
+  it("bounds failed stops and hung settlements as unconfirmed and clears shutdown timers on early settle", async () => {
+    const cwd = tempFolder();
+    const controller = new ParityController({ stopTimeoutMs: 60, settleTimeoutMs: 60 });
+    const neverSettled = new Promise<void>(() => {});
+    const neverStop = new Promise<boolean>(() => {});
+
+    controller.register({
+      pid: 1001,
+      label: "sync-throw-stop",
+      settled: neverSettled,
+      stop: () => {
+        throw new Error("sync stop explosion");
+      },
+    });
+    controller.register({
+      pid: 1002,
+      label: "rejected-stop",
+      settled: neverSettled,
+      stop: () => Promise.reject(new Error("async stop rejection")),
+    });
+    controller.register({
+      pid: 1003,
+      label: "hung-stop",
+      settled: neverSettled,
+      stop: () => neverStop,
+    });
+    controller.register({
+      pid: 1004,
+      label: "hung-settlement",
+      settled: neverSettled,
+      stop: async () => true,
+    });
+
+    const started = Date.now();
+    const shutdown = await controller.shutdown();
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(shutdown.outcome).toBe("unconfirmed");
+    expect(shutdown.confirmed).toBe(false);
+    expect(shutdown.terminated).toBe(false);
+    expect(shutdown.stoppedCount).toBe(4);
+    expect(shutdown.unconfirmed).toHaveLength(4);
+    expect(shutdown.unconfirmed.some((msg) => msg.includes("sync stop explosion"))).toBe(true);
+    expect(shutdown.unconfirmed.some((msg) => msg.includes("async stop rejection"))).toBe(true);
+    expect(
+      shutdown.unconfirmed.some(
+        (msg) => msg.includes("hung-stop") && msg.includes("stop timed out"),
+      ),
+    ).toBe(true);
+    expect(
+      shutdown.unconfirmed.some(
+        (msg) => msg.includes("hung-settlement") && msg.includes("settlement timed out"),
+      ),
+    ).toBe(true);
+    expect(controller.activeCount).toBe(4);
+    expect(controller.confirmed).toBe(false);
+
+    let capturedChild: ChildProcess | undefined;
+    const probeThrowController = new ParityController({
+      termGraceMs: 30,
+      killConfirmMs: 40,
+      signalOps: {
+        isGroupAlive: () => {
+          throw new Error("group probe failed");
+        },
+        killChild: (child) => {
+          capturedChild = child;
+          return false;
+        },
+      },
+    });
+    try {
+      const probeErr = await runParityAsync(
+        process.execPath,
+        ["-e", "setInterval(() => {}, 1000)"],
+        0,
+        { cwd, env: process.env },
+        50,
+        undefined,
+        probeThrowController,
+      ).catch((error: unknown) => error);
+      expect(probeErr).toBeInstanceOf(ParityUnconfirmedTerminationError);
+      if (probeErr instanceof Error) {
+        expect(probeErr.message).toContain("stop failed: group probe failed");
+      }
+      expect(probeThrowController.confirmed).toBe(false);
+    } finally {
+      await reapChild(capturedChild);
+    }
+
+    const cleanController = new ParityController({
+      stopTimeoutMs: 10_000,
+      settleTimeoutMs: 10_000,
+    });
+    const settledGate = Promise.withResolvers<void>();
+    const unregisterClean = cleanController.register({
+      pid: 2001,
+      label: "fast-stop",
+      settled: settledGate.promise,
+      stop: async () => {
+        unregisterClean();
+        settledGate.resolve();
+        return true;
+      },
+    });
+    const setSpy = vi.spyOn(globalThis, "setTimeout");
+    const clearSpy = vi.spyOn(globalThis, "clearTimeout");
+    const fastStarted = Date.now();
+    try {
+      const cleanShutdown = await cleanController.shutdown();
+      expect(Date.now() - fastStarted).toBeLessThan(1_000);
+      expect(cleanShutdown).toEqual({
+        outcome: "terminated",
+        confirmed: true,
+        terminated: true,
+        stoppedCount: 1,
+        unconfirmed: [],
+      });
+      expect(clearSpy.mock.calls.length).toBeGreaterThanOrEqual(setSpy.mock.calls.length);
+    } finally {
+      setSpy.mockRestore();
+      clearSpy.mockRestore();
+    }
+  });
+
+  it("keeps the event loop alive during active confirmation polling until settled or bounded deadline expires", async () => {
+    const dir = tempFolder();
+    const settledOut = join(dir, "settled.json");
+    const timeoutOut = join(dir, "timeout.json");
+    const driver = join(dir, "confirm-liveness.ts");
+
+    writeFileSync(
+      driver,
+      `import { writeFileSync } from "node:fs";
+import { performance } from "node:perf_hooks";
+import { runAsync, VerifierController } from ${JSON.stringify(BUN_PARITY_SCRIPT)};
+
+const mode = process.argv[2];
+const outFile = process.argv[3];
+const cwd = process.argv[4];
+const started = performance.now();
+let stopStartedAt = 0;
+
+const controller = new VerifierController({
+  termGraceMs: 25,
+  killConfirmMs: mode === "settle" ? 500 : 90,
+  signalOps: {
+    isGroupAlive: () => {
+      if (stopStartedAt === 0) stopStartedAt = performance.now();
+      if (mode === "settle") {
+        return performance.now() - stopStartedAt < 120;
+      }
+      return true;
+    },
+  },
+});
+
+const err = await runAsync(
+  process.execPath,
+  ["-e", "setInterval(() => {}, 1000)"],
+  0,
+  { cwd, env: process.env },
+  40,
+  undefined,
+  controller,
+).catch((caught: unknown) => caught);
+
+const elapsedMs = performance.now() - started;
+const shutdown = await controller.shutdown();
+writeFileSync(
+  outFile,
+  JSON.stringify({
+    elapsedMs,
+    errorName: err instanceof Error ? err.name : typeof err,
+    errorMessage: err instanceof Error ? err.message : String(err),
+    confirmed: controller.confirmed,
+    activeCount: controller.activeCount,
+    shutdown,
+  }),
+);
+`,
+    );
+
+    const runDriver = async (mode: "settle" | "timeout", outFile: string) => {
+      const proc = spawn(
+        BUN_RUNTIME,
+        ["--no-env-file", "--no-install", driver, mode, outFile, dir],
+        {
+          cwd: dir,
+          env: process.env,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let stderr = "";
+      proc.stdout.resume();
+      proc.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      onTestFinished(() => {
+        void reapChild(proc);
+      });
+      const started = Date.now();
+      const exited = await waitForExit(proc);
+      expect(exited, stderr).toEqual({ code: 0, signal: null });
+      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(existsSync(outFile)).toBe(true);
+      return readLivenessReport(outFile);
+    };
+
+    const settledResult = await runDriver("settle", settledOut);
+    expect(settledResult.elapsedMs).toBeGreaterThanOrEqual(110);
+    expect(settledResult.confirmed).toBe(true);
+    expect(settledResult.activeCount).toBe(0);
+    expect(settledResult.errorMessage).toContain("timed out after 40 ms");
+    expect(settledResult.errorMessage).not.toContain("child termination unconfirmed");
+    expect(settledResult.shutdown.outcome).toBe("terminated");
+    expect(settledResult.shutdown.confirmed).toBe(true);
+    expect(settledResult.shutdown.terminated).toBe(true);
+
+    const timeoutResult = await runDriver("timeout", timeoutOut);
+    expect(timeoutResult.elapsedMs).toBeGreaterThanOrEqual(90);
+    expect(timeoutResult.confirmed).toBe(false);
+    expect(timeoutResult.activeCount).toBe(1);
+    expect(timeoutResult.errorMessage).toContain("child termination unconfirmed");
+    expect(timeoutResult.shutdown.outcome).toBe("unconfirmed");
+    expect(timeoutResult.shutdown.confirmed).toBe(false);
+    expect(timeoutResult.shutdown.terminated).toBe(false);
   });
 
   it.skipIf(process.platform === "win32")(
@@ -554,19 +1008,81 @@ describe("bun-parity async runner and settlement", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "retains the parity fixture directory within a bounded deadline when handle stop throws or settlement hangs",
+    async () => {
+      const tmpRoot = tempFolder();
+      let capturedRoot: string | undefined;
+      const beforeInt = process.listenerCount("SIGINT");
+      const beforeTerm = process.listenerCount("SIGTERM");
+      const controller = new ParityController({ stopTimeoutMs: 60, settleTimeoutMs: 60 });
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const started = Date.now();
+      try {
+        const caught = await runParityMain(
+          async (root, ctrl) => {
+            capturedRoot = root;
+            ctrl.register({
+              pid: 4242,
+              label: "throwing-stop-handle",
+              settled: new Promise<void>(() => {}),
+              stop: () => {
+                throw new Error("cannot stop child");
+              },
+            });
+            ctrl.register({
+              pid: 4243,
+              label: "hanging-stop-handle",
+              settled: new Promise<void>(() => {}),
+              stop: () => new Promise<boolean>(() => {}),
+            });
+            throw new Error("work failed before shutdown");
+          },
+          { tmpRoot, controller },
+        ).catch((error: unknown) => error);
+
+        expect(Date.now() - started).toBeLessThan(1_500);
+        expect(caught).toBeInstanceOf(ParityUnconfirmedTerminationError);
+        expect(capturedRoot).toBeDefined();
+        expect(existsSync(capturedRoot!)).toBe(true);
+        if (caught instanceof Error) {
+          expect(caught.message).toContain("cannot stop child");
+          expect(caught.message).toContain("stop timed out");
+          expect(caught.message).toContain(capturedRoot!);
+          expect(caught.cause).toBeInstanceOf(Error);
+        }
+        expect(controller.activeCount).toBe(2);
+        expect(controller.confirmed).toBe(false);
+        expect(
+          errorSpy.mock.calls.some(
+            ([line]) =>
+              typeof line === "string" &&
+              line.includes("retaining temporary fixture directory") &&
+              line.includes(capturedRoot!),
+          ),
+        ).toBe(true);
+        expect(process.listenerCount("SIGINT")).toBe(beforeInt);
+        expect(process.listenerCount("SIGTERM")).toBe(beforeTerm);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "drains child output during graceful SIGTERM stop without blocking on full pipes",
     async () => {
       const cwd = tempFolder();
+      const readyDir = join(cwd, "ready");
+      mkdirSync(readyDir, { recursive: true });
+      const readyFile = join(readyDir, "ready");
       const doneFile = join(cwd, "graceful-done");
       const env = { PATH: process.env["PATH"] ?? "" };
-      const controller = new ParityController({ termGraceMs: 1_500, killConfirmMs: 500 });
-      const started = Date.now();
-      await expect(
-        runParityAsync(
-          process.execPath,
-          [
-            "-e",
-            `const fs = require("node:fs");
+      const controller = new ParityController({ termGraceMs: 2_500, killConfirmMs: 500 });
+      const running = runParityAsync(
+        process.execPath,
+        [
+          "-e",
+          `const fs = require("node:fs");
 process.on("SIGTERM", () => {
   const chunk = "a".repeat(256 * 1024);
   process.stdout.write(chunk, () => {
@@ -576,16 +1092,23 @@ process.on("SIGTERM", () => {
     });
   });
 });
+fs.writeFileSync(${JSON.stringify(readyFile)}, "ready");
 setInterval(() => {}, 1000);`,
-          ],
-          0,
-          { cwd, env },
-          100,
-          undefined,
-          controller,
-        ),
-      ).rejects.toThrow("timed out after 100 ms");
-      expect(Date.now() - started).toBeLessThan(1_200);
+        ],
+        0,
+        { cwd, env },
+        10_000,
+        undefined,
+        controller,
+      );
+      await waitForFiles(readyDir, 1);
+      const started = Date.now();
+      const cancelPromise = controller.cancel("SIGTERM");
+      await expect(running).rejects.toBeInstanceOf(ParityStopped);
+      const shutdown = await cancelPromise;
+      expect(Date.now() - started).toBeLessThan(2_200);
+      expect(shutdown.outcome).toBe("terminated");
+      expect(shutdown.confirmed).toBe(true);
       expect(existsSync(doneFile)).toBe(true);
       expect(readFileSync(doneFile, "utf8")).toBe("drained");
       expect(controller.activeCount).toBe(0);
@@ -875,39 +1398,64 @@ describe("sdk-lock-verify async runner and base file loading", () => {
   it("removes signal listeners on completion and maps SIGTERM to 143", async () => {
     const dir = tempFolder();
     const out = join(dir, "out");
-    const bin = join(dir, "bin");
-    mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
 
     const beforeInt = process.listenerCount("SIGINT");
     const beforeTerm = process.listenerCount("SIGTERM");
-    const code = await runSdkLockMain(
-      [
-        "--base",
-        "HEAD",
-        "--version",
-        "1.0.0",
-        "--scope",
-        "@test/",
-        "--repo",
-        "o/r",
-        "--workflow",
-        "w.yml",
-        "--source-ref",
-        "refs/heads/main",
-        "--commit",
-        "deadbeef",
-        "--out",
-        out,
-      ],
-      { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env["PATH"] ?? ""}` } },
-    );
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const completedController = new SdkLockController();
+    let code: number;
+    try {
+      code = await runSdkLockMain(
+        [
+          "--base",
+          "HEAD",
+          "--version",
+          "1.0.0",
+          "--scope",
+          "@test/",
+          "--repo",
+          "o/r",
+          "--workflow",
+          "w.yml",
+          "--source-ref",
+          "refs/heads/main",
+          "--commit",
+          "deadbeef",
+          "--out",
+          out,
+        ],
+        {
+          cwd: dir,
+          controller: completedController,
+          run: async (command, args) => {
+            throw new Error(`${command} ${args.join(" ")} exited 1`);
+          },
+        },
+      );
+    } finally {
+      logSpy.mockRestore();
+    }
     expect(code).toBe(1);
     expect(process.listenerCount("SIGINT")).toBe(beforeInt);
     expect(process.listenerCount("SIGTERM")).toBe(beforeTerm);
+    const completedShutdown = await completedController.shutdown();
+    expect(completedShutdown).toEqual({
+      outcome: "completed",
+      confirmed: true,
+      terminated: false,
+      stoppedCount: 0,
+      unconfirmed: [],
+    });
 
     const controller = new SdkLockController();
-    await controller.cancel("SIGTERM");
+    const shutdown = await controller.cancel("SIGTERM");
+    expect(shutdown).toEqual({
+      outcome: "terminated",
+      confirmed: true,
+      terminated: true,
+      stoppedCount: 0,
+      unconfirmed: [],
+    });
     expect(controller.exitCode).toBe(143);
     expect(controller.reason).toBeInstanceOf(SdkLockStopped);
     expect(controller.activeCount).toBe(0);
@@ -916,12 +1464,58 @@ describe("sdk-lock-verify async runner and base file loading", () => {
         process.execPath,
         ["-e", "process.exit(0)"],
         dir,
-        { PATH: process.env["PATH"] ?? "" },
+        process.env,
         5_000,
         undefined,
         controller,
       ),
     ).rejects.toBeInstanceOf(SdkLockStopped);
+  });
+
+  it("cancels non-success and aborted HTTP response bodies in fetchAttestationJson", async () => {
+    for (const status of [404, 500]) {
+      const controller = new SdkLockController();
+      let cancelled = false;
+      const body = new ReadableStream<Uint8Array>({
+        start(streamController) {
+          streamController.enqueue(new TextEncoder().encode("error body"));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const result = await fetchAttestationJson(
+        "https://registry.npmjs.org/-/npm/v1/attestations/@test/pkg@1.0.0",
+        5_000,
+        controller,
+        async () => new Response(body, { status }),
+      );
+      expect(result).toEqual({ ok: false, status, body: undefined });
+      expect(cancelled).toBe(true);
+    }
+
+    const abortController = new SdkLockController();
+    let abortedBodyCancelled = false;
+    const abortedBody = new ReadableStream<Uint8Array>({
+      start(streamController) {
+        streamController.enqueue(new TextEncoder().encode("{}"));
+      },
+      cancel() {
+        abortedBodyCancelled = true;
+      },
+    });
+    await expect(
+      fetchAttestationJson(
+        "https://registry.npmjs.org/-/npm/v1/attestations/@test/pkg@1.0.0",
+        5_000,
+        abortController,
+        async () => {
+          void abortController.cancel("SIGINT");
+          return new Response(abortedBody, { status: 200 });
+        },
+      ),
+    ).rejects.toBeInstanceOf(SdkLockStopped);
+    expect(abortedBodyCancelled).toBe(true);
   });
 
   it.skipIf(process.platform === "win32")(
@@ -1354,5 +1948,152 @@ esac
     } finally {
       errorSpy.mockRestore();
     }
+
+    const hungOut = join(cwd, "hung-main-out");
+    const hungController = new SdkLockController({ stopTimeoutMs: 60, settleTimeoutMs: 60 });
+    hungController.register({
+      pid: 999_998,
+      label: "throwing-sdk-handle",
+      settled: new Promise<void>(() => {}),
+      stop: () => {
+        throw new Error("sdk stop threw");
+      },
+    });
+    hungController.register({
+      pid: 999_997,
+      label: "hanging-sdk-handle",
+      settled: new Promise<void>(() => {}),
+      stop: () => new Promise<boolean>(() => {}),
+    });
+    const hungErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const hungLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const hungStarted = Date.now();
+    try {
+      const hungCode = await runSdkLockMain(
+        [
+          "--base",
+          "HEAD",
+          "--version",
+          "1.0.0",
+          "--scope",
+          "@test/",
+          "--repo",
+          "o/r",
+          "--workflow",
+          "w.yml",
+          "--source-ref",
+          "refs/heads/main",
+          "--commit",
+          "deadbeef",
+          "--out",
+          hungOut,
+        ],
+        {
+          cwd,
+          controller: hungController,
+          run: async () => {
+            throw new Error("simulated lock failure");
+          },
+        },
+      );
+      expect(Date.now() - hungStarted).toBeLessThan(1_500);
+      expect(hungCode).toBe(1);
+      expect(hungController.activeCount).toBe(2);
+      expect(hungController.confirmed).toBe(false);
+      expect(
+        hungErrorSpy.mock.calls.some(
+          ([line]) =>
+            typeof line === "string" &&
+            line.includes("sdk stop threw") &&
+            line.includes("stop timed out"),
+        ),
+      ).toBe(true);
+      expect(process.listenerCount("SIGINT")).toBe(beforeInt);
+      expect(process.listenerCount("SIGTERM")).toBe(beforeTerm);
+    } finally {
+      hungErrorSpy.mockRestore();
+      hungLogSpy.mockRestore();
+    }
+  });
+
+  it("keeps the event loop alive during sdk-lock-verify confirmation polling until settled or bounded deadline expires", async () => {
+    const dir = tempFolder();
+    const outFile = join(dir, "sdk-confirm.json");
+    const driver = join(dir, "sdk-confirm-liveness.ts");
+
+    writeFileSync(
+      driver,
+      `import { writeFileSync } from "node:fs";
+import { performance } from "node:perf_hooks";
+import { runAsync, VerifierController } from ${JSON.stringify(SDK_LOCK_SCRIPT)};
+
+const outFile = process.argv[2];
+const cwd = process.argv[3];
+const started = performance.now();
+let stopStartedAt = 0;
+
+const controller = new VerifierController({
+  termGraceMs: 25,
+  killConfirmMs: 500,
+  signalOps: {
+    isGroupAlive: () => {
+      if (stopStartedAt === 0) stopStartedAt = performance.now();
+      return performance.now() - stopStartedAt < 120;
+    },
+  },
+});
+
+const err = await runAsync(
+  process.execPath,
+  ["-e", "setInterval(() => {}, 1000)"],
+  cwd,
+  process.env,
+  40,
+  undefined,
+  controller,
+).catch((caught: unknown) => caught);
+
+const elapsedMs = performance.now() - started;
+const shutdown = await controller.shutdown();
+writeFileSync(
+  outFile,
+  JSON.stringify({
+    elapsedMs,
+    errorMessage: err instanceof Error ? err.message : String(err),
+    confirmed: controller.confirmed,
+    activeCount: controller.activeCount,
+    shutdown,
+  }),
+);
+`,
+    );
+
+    const proc = spawn(BUN_RUNTIME, ["--no-env-file", "--no-install", driver, outFile, dir], {
+      cwd: dir,
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    proc.stdout.resume();
+    proc.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    onTestFinished(() => {
+      void reapChild(proc);
+    });
+    const started = Date.now();
+    const exited = await waitForExit(proc);
+    expect(exited, stderr).toEqual({ code: 0, signal: null });
+    expect(Date.now() - started).toBeLessThan(4_000);
+    expect(existsSync(outFile)).toBe(true);
+
+    const result = readLivenessReport(outFile);
+    expect(result.elapsedMs).toBeGreaterThanOrEqual(110);
+    expect(result.confirmed).toBe(true);
+    expect(result.activeCount).toBe(0);
+    expect(result.errorMessage).toContain("did not end within 0.04 s");
+    expect(result.shutdown.outcome).toBe("terminated");
+    expect(result.shutdown.confirmed).toBe(true);
+    expect(result.shutdown.terminated).toBe(true);
   });
 });

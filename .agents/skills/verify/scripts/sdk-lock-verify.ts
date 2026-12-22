@@ -14,6 +14,9 @@ const VERIFY_CONCURRENCY = 6;
 const DEFAULT_MAX_BUFFER = 1024 * 1024;
 const DEFAULT_TERM_GRACE_MS = 200;
 const DEFAULT_KILL_CONFIRM_MS = 1_000;
+const DEFAULT_CLOSE_CONFIRM_MS = 100;
+const DEFAULT_STOP_OVERHEAD_MS = 200;
+const DEFAULT_SETTLE_TIMEOUT_MS = 200;
 const POLL_INTERVAL_MS = 15;
 
 type VerifierSignal = "SIGINT" | "SIGTERM";
@@ -32,14 +35,55 @@ export interface ActiveChildHandle {
 }
 
 export interface ShutdownResult {
+  readonly outcome: "completed" | "terminated" | "unconfirmed";
   readonly confirmed: boolean;
+  readonly terminated: boolean;
+  readonly stoppedCount: number;
   readonly unconfirmed: ReadonlyArray<string>;
 }
 
 interface VerifierControllerOptions {
   readonly termGraceMs?: number;
   readonly killConfirmMs?: number;
+  readonly closeConfirmMs?: number;
+  readonly stopTimeoutMs?: number;
+  readonly settleTimeoutMs?: number;
   readonly signalOps?: ProcessSignalOps;
+}
+
+function formatErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function raceWithDeadline<T>(
+  work: () => Promise<T>,
+  timeoutMs: number,
+): Promise<
+  | { readonly status: "resolved"; readonly value: T }
+  | { readonly status: "rejected"; readonly reason: unknown }
+  | { readonly status: "timeout" }
+> {
+  let promise: Promise<T>;
+  try {
+    promise = Promise.resolve(work());
+  } catch (reason) {
+    return { status: "rejected", reason };
+  }
+  const outcome = promise.then(
+    (value) => ({ status: "resolved" as const, value }),
+    (reason: unknown) => ({ status: "rejected" as const, reason }),
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      outcome,
+      new Promise<{ readonly status: "timeout" }>((done) => {
+        timer = setTimeout(() => done({ status: "timeout" }), Math.max(0, timeoutMs));
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -62,18 +106,36 @@ export class UnconfirmedTerminationError extends Error {
 export class VerifierController {
   readonly termGraceMs: number;
   readonly killConfirmMs: number;
+  readonly closeConfirmMs: number;
+  readonly stopTimeoutMs: number;
+  readonly settleTimeoutMs: number;
   readonly signalOps: ProcessSignalOps | undefined;
   private readonly abortController = new AbortController();
   private readonly children = new Set<ActiveChildHandle>();
+  private readonly stopTracked = new Set<ActiveChildHandle>();
+  private readonly stopAttempts = new WeakMap<ActiveChildHandle, Promise<boolean>>();
   private readonly unconfirmedDetails = new Map<ActiveChildHandle, string>();
   private stoppedError: VerifierStopped | undefined;
   private abortReason: unknown;
   private hasAbortReason = false;
+  private stoppedCountValue = 0;
   private drainPromise: Promise<void> | undefined;
 
   constructor(options: VerifierControllerOptions = {}) {
     this.termGraceMs = options.termGraceMs ?? DEFAULT_TERM_GRACE_MS;
     this.killConfirmMs = options.killConfirmMs ?? DEFAULT_KILL_CONFIRM_MS;
+    this.closeConfirmMs =
+      options.closeConfirmMs ??
+      Math.min(DEFAULT_CLOSE_CONFIRM_MS, Math.max(20, this.killConfirmMs));
+    this.stopTimeoutMs =
+      options.stopTimeoutMs ??
+      this.termGraceMs +
+        this.killConfirmMs +
+        this.closeConfirmMs +
+        Math.min(DEFAULT_STOP_OVERHEAD_MS, Math.max(50, this.killConfirmMs));
+    this.settleTimeoutMs =
+      options.settleTimeoutMs ??
+      Math.min(DEFAULT_SETTLE_TIMEOUT_MS, Math.max(50, this.killConfirmMs));
     this.signalOps = options.signalOps;
   }
 
@@ -110,10 +172,26 @@ export class VerifierController {
     if (this.hasAbortReason) throw this.abortReason;
   }
 
+  private startStop(handle: ActiveChildHandle): Promise<boolean> {
+    const existing = this.stopAttempts.get(handle);
+    if (existing !== undefined) return existing;
+    this.stoppedCountValue += 1;
+    this.stopTracked.add(handle);
+    let attempt: Promise<boolean>;
+    try {
+      attempt = Promise.resolve(handle.stop());
+    } catch (error) {
+      attempt = Promise.reject(error);
+    }
+    attempt.catch(() => {});
+    this.stopAttempts.set(handle, attempt);
+    return attempt;
+  }
+
   register(handle: ActiveChildHandle): () => void {
     this.children.add(handle);
     if (this.aborted) {
-      void handle.stop();
+      void this.startStop(handle);
     }
     return () => {
       this.children.delete(handle);
@@ -137,7 +215,7 @@ export class VerifierController {
     }
     for (const handle of Array.from(this.children)) {
       if (!this.unconfirmedDetails.has(handle)) {
-        void handle.stop();
+        void this.startStop(handle);
       }
     }
   }
@@ -160,24 +238,54 @@ export class VerifierController {
     const run = (async () => {
       const attempted = new Set<ActiveChildHandle>();
       while (true) {
-        const snapshot = [...this.children].filter(
-          (handle) => !this.unconfirmedDetails.has(handle) && !attempted.has(handle),
-        );
-        if (snapshot.length === 0) break;
+        const snapshot = new Set<ActiveChildHandle>();
+        for (const handle of this.children) {
+          if (!this.unconfirmedDetails.has(handle) && !attempted.has(handle)) {
+            snapshot.add(handle);
+          }
+        }
+        for (const handle of this.stopTracked) {
+          if (!this.unconfirmedDetails.has(handle) && !attempted.has(handle)) {
+            snapshot.add(handle);
+          }
+        }
+        if (snapshot.size === 0) break;
         for (const handle of snapshot) attempted.add(handle);
         await Promise.allSettled(
-          snapshot.map(async (handle) => {
-            let confirmed = false;
-            try {
-              confirmed = await handle.stop();
-            } catch {
-              confirmed = false;
+          [...snapshot].map(async (handle) => {
+            const stopOutcome = await raceWithDeadline(
+              () => this.startStop(handle),
+              this.stopTimeoutMs,
+            );
+            const settledOutcome = await raceWithDeadline(
+              () => handle.settled,
+              this.settleTimeoutMs,
+            );
+            const confirmed =
+              stopOutcome.status === "resolved" &&
+              stopOutcome.value &&
+              settledOutcome.status === "resolved" &&
+              !this.children.has(handle);
+            this.stopTracked.delete(handle);
+            if (confirmed) return;
+            const reasons: Array<string> = [];
+            if (stopOutcome.status === "rejected") {
+              reasons.push(`stop failed: ${formatErrorMessage(stopOutcome.reason)}`);
+            } else if (stopOutcome.status === "timeout") {
+              reasons.push(`stop timed out after ${this.stopTimeoutMs} ms`);
+            } else if (!stopOutcome.value) {
+              reasons.push("stop did not confirm termination");
             }
-            await handle.settled.catch(() => {});
-            if (!confirmed || this.children.has(handle)) {
-              const fallback = `child termination unconfirmed${handle.label ? ` for ${handle.label}` : ""}${handle.pid !== undefined ? ` (pid ${handle.pid})` : ""}`;
-              this.markUnconfirmed(handle, this.unconfirmedDetails.get(handle) ?? fallback);
+            if (settledOutcome.status === "rejected") {
+              reasons.push(`settlement failed: ${formatErrorMessage(settledOutcome.reason)}`);
+            } else if (settledOutcome.status === "timeout") {
+              reasons.push(`settlement timed out after ${this.settleTimeoutMs} ms`);
+            } else if (this.children.has(handle)) {
+              reasons.push("handle remained registered after settlement");
             }
+            const suffix = reasons.length > 0 ? ` (${reasons.join("; ")})` : "";
+            const fallback = `child termination unconfirmed${handle.label ? ` for ${handle.label}` : ""}${handle.pid !== undefined ? ` (pid ${handle.pid})` : ""}${suffix}`;
+            this.markUnconfirmed(handle, this.unconfirmedDetails.get(handle) ?? fallback);
           }),
         );
       }
@@ -191,8 +299,14 @@ export class VerifierController {
       }
     }
     const unconfirmed = [...this.unconfirmedDetails.values()];
+    const confirmed = unconfirmed.length === 0 && this.children.size === 0;
+    const terminated = confirmed && (this.aborted || this.stoppedCountValue > 0);
+    const outcome = !confirmed ? "unconfirmed" : terminated ? "terminated" : "completed";
     return {
-      confirmed: unconfirmed.length === 0 && this.children.size === 0,
+      outcome,
+      confirmed,
+      terminated,
+      stoppedCount: this.stoppedCountValue,
       unconfirmed,
     };
   }
@@ -273,29 +387,37 @@ async function waitUntil(
   const deadline = performance.now() + timeoutMs;
   let eventPending = waitEvent !== undefined;
   if (waitEvent !== undefined) {
-    void waitEvent.then(() => {
-      eventPending = false;
-    });
+    void waitEvent.then(
+      () => {
+        eventPending = false;
+      },
+      () => {
+        eventPending = false;
+      },
+    );
   }
   while (true) {
     if (check()) return true;
     const remaining = deadline - performance.now();
     if (remaining <= 0) return check();
     const step = Math.min(POLL_INTERVAL_MS, remaining);
-    await new Promise<void>((done) => {
-      let finished = false;
-      const onDone = (): void => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(t);
-        done();
-      };
-      const t = setTimeout(onDone, step);
-      t.unref?.();
-      if (eventPending && waitEvent !== undefined) {
-        void waitEvent.then(onDone);
-      }
-    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await new Promise<void>((done) => {
+        let finished = false;
+        const onDone = (): void => {
+          if (finished) return;
+          finished = true;
+          done();
+        };
+        timer = setTimeout(onDone, step);
+        if (eventPending && waitEvent !== undefined) {
+          void waitEvent.then(onDone, onDone);
+        }
+      });
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 }
 
@@ -310,8 +432,14 @@ export async function fetchAttestationJson(
   const signal = AbortSignal.any([controller.signal, timeoutSignal]);
   try {
     const response = await fetchImpl(url, { signal });
-    controller.throwIfAborted();
-    if (!response.ok) return { ok: false, status: response.status, body: undefined };
+    if (controller.aborted) {
+      await response.body?.cancel().catch(() => {});
+      controller.throwIfAborted();
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return { ok: false, status: response.status, body: undefined };
+    }
     return { ok: true, status: response.status, body: await response.json() };
   } catch (error) {
     if (controller.aborted) {
@@ -359,6 +487,8 @@ export function runAsync(
   let terminating = false;
   let terminationReason: unknown;
   let terminationConfirmed = true;
+  let stopFailure: unknown;
+  let hasStopFailure = false;
   let exited = false;
   let closed = false;
   const exitGate = Promise.withResolvers<void>();
@@ -375,30 +505,41 @@ export function runAsync(
     stopPromise = (async () => {
       const termGraceMs = controller?.termGraceMs ?? DEFAULT_TERM_GRACE_MS;
       const killConfirmMs = controller?.killConfirmMs ?? DEFAULT_KILL_CONFIRM_MS;
-      if (!isGone()) {
-        sendGroupSignal(child, "SIGTERM", signalOps);
-        await waitUntil(isGone, exitGate.promise, termGraceMs);
-      }
-      let confirmed = isGone();
-      if (!confirmed) {
-        sendGroupSignal(child, "SIGKILL", signalOps);
+      const closeConfirmMs = controller?.closeConfirmMs ?? DEFAULT_CLOSE_CONFIRM_MS;
+      try {
+        if (!isGone()) {
+          sendGroupSignal(child, "SIGTERM", signalOps);
+          await waitUntil(isGone, exitGate.promise, termGraceMs);
+        }
+        let confirmed = isGone();
+        if (!confirmed) {
+          sendGroupSignal(child, "SIGKILL", signalOps);
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          confirmed = await waitUntil(isGone, exitGate.promise, killConfirmMs);
+        }
         child.stdout?.destroy();
         child.stderr?.destroy();
-        confirmed = await waitUntil(isGone, exitGate.promise, killConfirmMs);
+        if (confirmed && !closed) {
+          await waitUntil(() => closed, closeGate.promise, closeConfirmMs);
+        }
+        terminationConfirmed = confirmed;
+        return confirmed;
+      } catch (error) {
+        stopFailure = error;
+        hasStopFailure = true;
+        terminationConfirmed = false;
+        return false;
+      } finally {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.unref();
       }
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-      child.unref();
-      if (confirmed && !closed) {
-        await waitUntil(() => closed, closeGate.promise, 100);
-      }
-      terminationConfirmed = confirmed;
-      return confirmed;
     })();
     return stopPromise;
   };
 
-  const finishReject = (reason: unknown, confirmed = true): void => {
+  const finishReject = (reason: unknown, confirmed = true, unconfirmedDetail?: string): void => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
@@ -406,9 +547,11 @@ export function runAsync(
     if (confirmed) {
       unregister?.();
     } else {
-      const detail = `child termination unconfirmed for ${call}${child.pid !== undefined ? ` (pid ${child.pid})` : ""}`;
+      const baseDetail = `child termination unconfirmed for ${call}${child.pid !== undefined ? ` (pid ${child.pid})` : ""}`;
+      const detail =
+        unconfirmedDetail !== undefined ? `${baseDetail} (${unconfirmedDetail})` : baseDetail;
       controller?.markUnconfirmed(handle, detail);
-      const baseMessage = reason instanceof Error ? reason.message : String(reason);
+      const baseMessage = formatErrorMessage(reason);
       finalReason = new UnconfirmedTerminationError(`${baseMessage}; ${detail}`, reason);
     }
     settledGate.resolve();
@@ -432,8 +575,26 @@ export function runAsync(
       if (abortOnTrigger) {
         controller?.abort(reason);
       }
-      void stopping.then((confirmed) => {
-        finishReject(terminationReason, confirmed);
+      const stopBudgetMs =
+        controller?.stopTimeoutMs ??
+        DEFAULT_TERM_GRACE_MS +
+          DEFAULT_KILL_CONFIRM_MS +
+          DEFAULT_CLOSE_CONFIRM_MS +
+          DEFAULT_STOP_OVERHEAD_MS;
+      void raceWithDeadline(() => stopping, stopBudgetMs).then((outcome) => {
+        if (outcome.status === "resolved") {
+          const detail =
+            !outcome.value && hasStopFailure
+              ? `stop failed: ${formatErrorMessage(stopFailure)}`
+              : undefined;
+          finishReject(terminationReason, outcome.value, detail);
+          return;
+        }
+        const detail =
+          outcome.status === "rejected"
+            ? `stop failed: ${formatErrorMessage(outcome.reason)}`
+            : `stop timed out after ${stopBudgetMs} ms`;
+        finishReject(terminationReason, false, detail);
       });
     }
     return stopping;
