@@ -23,7 +23,11 @@ import {
 import { BUN_RUNTIME } from "../../lib/cliEntry";
 import { REPO_DIR } from "../../lib/goldenResources";
 import { BUILD_TALK_SCRIPT, runTalkBuildFunction } from "../../lib/talkBuild";
-import { type SharedTalkBuild, sharedTalkBuild } from "../../lib/talk/sharedBuild";
+import {
+  type SharedTalkBuild,
+  ensureSharedBuildMeta,
+  sharedTalkBuild,
+} from "../../lib/talk/sharedBuild";
 
 const FIXTURE_ENTRY = join(REPO_DIR, "cli", "test", "fixtures", "talk", "host-import.fixture.js");
 const PI_INTERCOM_LICENSE = readFileSync(
@@ -496,6 +500,11 @@ describe("talk build host imports", () => {
       "require at offset",
     ],
     [
+      "an import.meta.require call",
+      'export const load = () => import.meta.require("@oh-my-pi/pi-tui");\n',
+      "require at offset",
+    ],
+    [
       "a dynamic import of a variable",
       "export const load = (name) => import(name);\n",
       "dynamic import without one string literal",
@@ -702,5 +711,88 @@ describe("talk build command line", () => {
     expect(result.stderr).toContain("--outdir");
     expect(result.stderr).toContain("usage: bun cli/scripts/build-talk.ts [--check]");
     expect(readdirSync(outDir)).toEqual([]);
+  });
+});
+
+describe("shared talk build lock", () => {
+  const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
+
+  it.each(["EEXIST", "EPERM", "EACCES"] as const)(
+    "retries %s on lock-dir creation until metadata appears or lock is acquired",
+    (code) => {
+      let clock = 0;
+      let attempts = 0;
+      let metaReady = false;
+      let built = 0;
+      let removed = 0;
+      const waits: Array<number> = [];
+      ensureSharedBuildMeta("/tmp/talk-build", {
+        hasMeta: () => metaReady,
+        mkdirLock: () => {
+          attempts += 1;
+          if (attempts < 3) throw errno(code);
+        },
+        removeLock: () => {
+          removed += 1;
+        },
+        build: () => {
+          built += 1;
+          metaReady = true;
+        },
+        now: () => clock,
+        waitMs: (ms) => {
+          waits.push(ms);
+          clock += ms;
+        },
+        timeoutMs: 100,
+        stepMs: 20,
+      });
+      expect(attempts).toBe(3);
+      expect(built).toBe(1);
+      expect(removed).toBe(1);
+      expect(waits).toEqual([20, 20]);
+    },
+  );
+
+  it("throws after deadline on persistent retryable lock errors and rethrows non-retryable errors immediately", () => {
+    let clock = 0;
+    const waits: Array<number> = [];
+    expect(() =>
+      ensureSharedBuildMeta("/tmp/talk-build", {
+        hasMeta: () => false,
+        mkdirLock: () => {
+          throw errno("EPERM");
+        },
+        removeLock: () => {},
+        build: () => {},
+        now: () => clock,
+        waitMs: (ms) => {
+          waits.push(ms);
+          clock += ms;
+        },
+        timeoutMs: 40,
+        stepMs: 20,
+      }),
+    ).toThrow(/timed out waiting for shared talk build/);
+    expect(waits).toEqual([20, 20]);
+
+    const otherWaits: Array<number> = [];
+    expect(() =>
+      ensureSharedBuildMeta("/tmp/talk-build", {
+        hasMeta: () => false,
+        mkdirLock: () => {
+          throw errno("ENOSPC");
+        },
+        removeLock: () => {},
+        build: () => {},
+        now: () => 0,
+        waitMs: (ms) => {
+          otherWaits.push(ms);
+        },
+        timeoutMs: 100,
+        stepMs: 20,
+      }),
+    ).toThrow("ENOSPC");
+    expect(otherWaits).toEqual([]);
   });
 });

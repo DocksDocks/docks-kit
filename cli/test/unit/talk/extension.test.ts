@@ -4693,10 +4693,7 @@ describe("handover action of the talk tool (#260)", () => {
     return { call, settled: () => state.settled };
   };
 
-  /**
-   * `ctrl+s` in the review, then the code in the confirm view. The first line
-   * of that view names the agent as the starter exactly when `byAgent` holds.
-   */
+  /** `ctrl+s` in the review, then the code in the agent-started confirm view. */
   const approve = async (session: FakeSession): Promise<void> => {
     await until(() => openKind(session) === "editor");
     press(session.top.node, "ctrl+s");
@@ -4845,6 +4842,36 @@ describe("handover action of the talk tool (#260)", () => {
     await settle();
     expect(beta.talkTexts()).toEqual([]);
   });
+
+  it.each(["side turn", "review", "confirm view"] as const)(
+    "reports cancelled when the tool call is aborted during the %s, closes the view, and sends nothing",
+    async (stage) => {
+      const { alpha, beta } = await sessions();
+      const reply = Promise.withResolvers<unknown>();
+      const signals: Array<unknown> = [];
+      alpha.sideTurn = async (options) => {
+        signals.push(Predicate.hasProperty(options, "signal") ? options.signal : undefined);
+        return stage === "side turn" ? reply.promise : { replyText: SUMMARY };
+      };
+      const controller = new AbortController();
+      const { call } = startHandover(alpha, { to: "beta" }, controller.signal);
+      if (stage === "side turn") await until(() => openKind(alpha) === "text");
+      else await until(() => openKind(alpha) === "editor");
+      if (stage === "confirm view") {
+        press(alpha.top.node, "ctrl+s");
+        await until(() => openKind(alpha) === "col");
+      }
+      controller.abort();
+      expect(await call).toEqual(CANCELLED);
+      const [signal] = signals;
+      expect(signal instanceof AbortSignal && signal.aborted).toBe(true);
+      expect(openKind(alpha)).toBeUndefined();
+      reply.resolve({ replyText: SUMMARY });
+      await settle();
+      expect(openKind(alpha)).toBeUndefined();
+      expect(beta.sent).toEqual([]);
+    },
+  );
 
   it.each([
     ["an empty reply", () => Promise.resolve({ replyText: "  " })],

@@ -32,6 +32,7 @@ const HARNESS_TEMP_PREFIXES = [
   "golden-stubs-",
   "golden-mask-",
   "golden-fixture-",
+  "docks-kit-talk-build-",
 ] as const;
 const STALE_TEMP_DIR_AGE_MS = 60 * 60 * 1000;
 const OWNER_PID_SUFFIX = ".owner-pid";

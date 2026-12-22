@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { git } from "../../lib/gitFixture";
 import {
   createRootCache,
@@ -91,13 +91,13 @@ interface NudgeCall {
 // Run the extension factory with a fake `pi` that records each handler, and return the one `tool_result` handler.
 const toolResultHandler = () => extensionHandler<NudgeResult>(EXTENSION, "tool_result");
 
-let sharedHandler: Handler<NudgeResult>;
+let caseHandler: Handler<NudgeResult>;
 
 // Drive the tool_result handler once, with the session folder `cwd`.
 async function runNudge(
   dirs: Fixture,
   { cwd = dirs.main, toolName, input = {}, details, isError = false }: NudgeCall,
-  handler: Handler<NudgeResult> = sharedHandler,
+  handler: Handler<NudgeResult> = caseHandler,
 ): Promise<NudgeResult> {
   const event = {
     type: "tool_result",
@@ -151,17 +151,22 @@ const resolveWrite = (inner: Readonly<Record<string, string>>): NudgeCall => ({
 });
 
 describe("context-tree-nudge extension", () => {
+  let sharedRoot: string | undefined;
   let shared: Fixture;
 
-  beforeAll(async () => {
-    shared = buildFixture(
-      fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "context-tree-nudge-"))),
-    );
-    sharedHandler = await toolResultHandler();
+  beforeAll(() => {
+    const rawRoot = fs.mkdtempSync(path.join(os.tmpdir(), "context-tree-nudge-"));
+    sharedRoot = rawRoot;
+    sharedRoot = fs.realpathSync.native(rawRoot);
+    shared = buildFixture(sharedRoot);
+  });
+
+  beforeEach(async () => {
+    caseHandler = await toolResultHandler();
   });
 
   afterAll(() => {
-    removeFolder(shared.root);
+    if (sharedRoot !== undefined) removeFolder(sharedRoot);
   });
 
   it("an edit with details.path inside a node names the nearest node", async () => {
@@ -463,7 +468,7 @@ describe("context-tree-nudge extension", () => {
       details,
     };
     const ctx = { cwd: dirs.main, sessionManager: { getSessionId: () => "s1" } };
-    const { result, printed } = await captureOutput(() => sharedHandler(event, ctx));
+    const { result, printed } = await captureOutput(() => caseHandler(event, ctx));
     expect(result).toBe(undefined);
     expect(printed).toStrictEqual([]);
   });
@@ -477,7 +482,7 @@ describe("context-tree-nudge extension", () => {
         return path.join(dirs.main, "sub/a.txt");
       },
     };
-    const result = await sharedHandler(
+    const result = await caseHandler(
       {
         type: "tool_result",
         toolName: "read",

@@ -45,6 +45,7 @@ import {
   retainExitFile,
   retainTemporaryDir,
   runBeforeTemporaryDirRemoval,
+  sweepStaleTemporaryDirs,
   temporaryDir,
   type RemoveTreeOptions,
 } from "../lib/goldenResources";
@@ -101,6 +102,39 @@ describe("run home cleanup", () => {
     expect(cleanupProblems([{ home: join(tmpdir(), "golden\0cleanup") }])).toEqual([
       expect.stringMatching(/^ {2}the run home .* cannot be removed: /),
     ]);
+  });
+
+  it("sweeps stale docks-kit-talk-build- temp dirs and sibling .owner-pid markers after owner exit", async () => {
+    const exited = spawn(BUN_RUNTIME, ["-e", "0"], { stdio: "ignore" });
+    const deadPid = exited.pid;
+    await new Promise<void>((resolveExit, rejectExit) => {
+      exited.once("error", rejectExit);
+      exited.once("close", () => resolveExit());
+    });
+    expect(deadPid).toBeTypeOf("number");
+    if (deadPid === undefined) throw new Error("expected exited child pid");
+    expect(processIsAlive(deadPid)).toBe(false);
+
+    const staleDir = mkdtempSync(join(tmpdir(), "docks-kit-talk-build-"));
+    const staleMarker = `${staleDir}.owner-pid`;
+    const liveDir = temporaryDir("docks-kit-talk-build-");
+    const liveMarker = `${liveDir}.owner-pid`;
+    try {
+      writeFileSync(staleMarker, `${deadPid}\n`);
+      expect(readFileSync(liveMarker, "utf8")).toBe(`${process.pid}\n`);
+
+      sweepStaleTemporaryDirs();
+
+      expect(existsSync(staleDir)).toBe(false);
+      expect(existsSync(staleMarker)).toBe(false);
+      expect(existsSync(liveDir)).toBe(true);
+      expect(existsSync(liveMarker)).toBe(true);
+    } finally {
+      rmSync(staleDir, { recursive: true, force: true });
+      rmSync(staleMarker, { force: true });
+      rmSync(liveDir, { recursive: true, force: true });
+      rmSync(liveMarker, { force: true });
+    }
   });
 });
 

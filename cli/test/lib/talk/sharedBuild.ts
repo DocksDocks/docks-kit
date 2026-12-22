@@ -44,8 +44,57 @@ function readResult(metaPath: string): SharedTalkBuildResult {
   return { status: parsed.status, stdout: parsed.stdout, stderr: parsed.stderr };
 }
 
-function isExistError(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "EEXIST";
+const RETRYABLE_LOCK_CODES = new Set(["EEXIST", "EPERM", "EACCES"]);
+
+function isRetryableLockError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    RETRYABLE_LOCK_CODES.has(error.code)
+  );
+}
+
+export interface SharedBuildLockDeps {
+  readonly hasMeta: () => boolean;
+  readonly mkdirLock: () => void;
+  readonly removeLock: () => void;
+  readonly build: () => void;
+  readonly now: () => number;
+  readonly waitMs: (ms: number) => void;
+  readonly timeoutMs: number;
+  readonly stepMs: number;
+}
+
+export function ensureSharedBuildMeta(outDir: string, deps: SharedBuildLockDeps): void {
+  const deadline = deps.now() + deps.timeoutMs;
+  for (;;) {
+    if (deps.hasMeta()) return;
+    let locked = false;
+    let lockError: unknown;
+    try {
+      deps.mkdirLock();
+      locked = true;
+    } catch (error) {
+      if (!isRetryableLockError(error)) throw error;
+      lockError = error;
+    }
+    if (locked) {
+      try {
+        if (!deps.hasMeta()) deps.build();
+      } finally {
+        deps.removeLock();
+      }
+      continue;
+    }
+    if (deps.now() >= deadline) {
+      throw new Error(`timed out waiting for shared talk build in ${outDir}`, {
+        cause: lockError,
+      });
+    }
+    deps.waitMs(deps.stepMs);
+  }
 }
 
 export function sharedTalkBuild(): SharedTalkBuild {
@@ -58,45 +107,33 @@ export function sharedTalkBuild(): SharedTalkBuild {
   mkdirSync(outDir, { recursive: true });
   const metaPath = join(outDir, META_FILE);
   const lockPath = join(outDir, LOCK_DIR);
-  const deadline = Date.now() + WAIT_TIMEOUT_MS;
 
-  for (;;) {
-    if (existsSync(metaPath)) {
-      cached = {
-        outDir,
-        bundlePath: join(outDir, "talk.js"),
-        result: readResult(metaPath),
+  ensureSharedBuildMeta(outDir, {
+    hasMeta: () => existsSync(metaPath),
+    mkdirLock: () => mkdirSync(lockPath),
+    removeLock: () => rmSync(lockPath, { recursive: true, force: true }),
+    build: () => {
+      const built = runTalkBuildFunction("buildTalk", [{ entry: TALK_ENTRY, outDir }]);
+      const payload: SharedTalkBuildResult = {
+        status: built.status,
+        stdout: built.stdout,
+        stderr: built.stderr,
       };
-      return cached;
-    }
-    let locked = false;
-    try {
-      mkdirSync(lockPath);
-      locked = true;
-    } catch (error) {
-      if (!isExistError(error)) throw error;
-    }
-    if (locked) {
-      try {
-        if (!existsSync(metaPath)) {
-          const built = runTalkBuildFunction("buildTalk", [{ entry: TALK_ENTRY, outDir }]);
-          const payload: SharedTalkBuildResult = {
-            status: built.status,
-            stdout: built.stdout,
-            stderr: built.stderr,
-          };
-          const tmpMeta = join(outDir, `.${META_FILE}.${process.pid}.tmp`);
-          writeFileSync(tmpMeta, JSON.stringify(payload));
-          renameSync(tmpMeta, metaPath);
-        }
-      } finally {
-        rmSync(lockPath, { recursive: true, force: true });
-      }
-      continue;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(`timed out waiting for shared talk build in ${outDir}`);
-    }
-    Atomics.wait(SLEEP_VIEW, 0, 0, WAIT_STEP_MS);
-  }
+      const tmpMeta = join(outDir, `.${META_FILE}.${process.pid}.tmp`);
+      writeFileSync(tmpMeta, JSON.stringify(payload));
+      renameSync(tmpMeta, metaPath);
+    },
+    now: () => Date.now(),
+    waitMs: (ms) => {
+      Atomics.wait(SLEEP_VIEW, 0, 0, ms);
+    },
+    timeoutMs: WAIT_TIMEOUT_MS,
+    stepMs: WAIT_STEP_MS,
+  });
+  cached = {
+    outDir,
+    bundlePath: join(outDir, "talk.js"),
+    result: readResult(metaPath),
+  };
+  return cached;
 }
