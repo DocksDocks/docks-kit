@@ -286,19 +286,19 @@ const capturePipe = (
   budget: number | undefined,
 ): void => {
   if (stream === null) return;
-  const onData = (chunk: Buffer) => {
+  let overflowed = false;
+  stream.on("data", (chunk: Buffer) => {
+    if (overflowed) return;
     if (budget !== undefined && pipe.bytes + chunk.length > budget) {
       if (pipe.bytes < budget) pipe.chunks.push(chunk.subarray(0, budget - pipe.bytes));
       pipe.bytes = budget;
-      stream.off("data", onData);
-      stream.pause();
+      overflowed = true;
       overflow(running);
       return;
     }
     pipe.bytes += chunk.length;
     pipe.chunks.push(chunk);
-  };
-  stream.on("data", onData);
+  });
   stream.on("error", (cause) => {
     running.error ??= cause;
   });

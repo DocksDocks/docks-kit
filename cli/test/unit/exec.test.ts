@@ -534,24 +534,59 @@ describe("HostProcess time limit", () => {
 
 describe("HostProcess output budget", () => {
   it("gives ENOBUFS and the output so far past the budget of one pipe", async () => {
-    vi.mocked(childProcess.spawn).mockClear();
-    const resultPromise = Effect.runPromise(
+    const result = await Effect.runPromise(
       run(process.execPath, ["-e", "process.stdout.write('x'.repeat(1_153_434))"], {
         stdio: ["ignore", "pipe", "pipe"],
         group: "shared",
         maxOutputBytes: 1024 * 1024,
       }),
     );
-    const call = vi.mocked(childProcess.spawn).mock.results[0];
-    if (call?.type !== "return" || call.value.stdout === null) {
-      throw new Error("test child did not start with stdout pipe");
-    }
-    const pauseSpy = vi.spyOn(call.value.stdout, "pause");
-    const result = await resultPromise;
     expect(result.error).toMatchObject({ code: "ENOBUFS" });
     expect(result.stdout.length).toBe(1024 * 1024);
-    expect(pauseSpy).toHaveBeenCalled();
   });
+
+  it.skipIf(!POSIX)(
+    "drains excess output without stalling graceful SIGTERM shutdown on overflow",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "docks-exec-overflow-grace-"));
+      const lifeline = fixtureLifeline(dir);
+      const marker = join(dir, "drained");
+      const lifetime = TEST_TIMEOUT_MS * 2;
+      const script = [
+        lifeline.guard,
+        `process.on('SIGTERM', () => { process.stdout.write('y'.repeat(4 * 1024 * 1024), () => { require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'done'); process.exit(0); }); });`,
+        "process.stdout.write('overflow');",
+        `setTimeout(() => {}, ${lifetime});`,
+      ].join(" ");
+      let watched: FixtureChild | undefined;
+      try {
+        vi.mocked(childProcess.spawn).mockClear();
+        const resultPromise = Effect.runPromise(
+          run(process.execPath, ["-e", script], {
+            stdio: ["ignore", "pipe", "pipe"],
+            maxOutputBytes: 4,
+          }),
+        );
+        const call = vi.mocked(childProcess.spawn).mock.results[0];
+        if (call?.type !== "return") throw new Error("test child did not start");
+        const child = call.value;
+        watched = watchFixtureChild(child);
+
+        const result = await resultPromise;
+        expect(child.signalCode).toBeNull();
+        expect(result.exitCode).toBe(0);
+        expect(existsSync(marker)).toBe(true);
+        expect(result.stdout).toBe("over");
+        expect(result.error).toMatchObject({ code: "ENOBUFS" });
+      } finally {
+        await endFixture({
+          folder: dir,
+          lifeline,
+          children: watched === undefined ? [] : [watched],
+        });
+      }
+    },
+  );
 
   it("gives ENOBUFS past the budget with no wait for a descendant that holds the pipe", async () => {
     const dir = mkdtempSync(join(tmpdir(), "docks-exec-budget-"));
@@ -845,12 +880,13 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
     const held: Array<() => void> = [];
     const exitCaptured = Promise.withResolvers<void>();
     const enteredWaitLoop = Promise.withResolvers<void>();
+    let passThrough = false;
     vi.mocked(childProcess.spawn).mockImplementationOnce((...args) => {
       const child = realSpawn(...args);
       launchers.push(watchFixtureChild(child));
       const emit = child.emit.bind(child);
       child.emit = ((event: string, ...rest: Array<unknown>) => {
-        if (event !== "exit" && event !== "close") return emit(event, ...rest);
+        if (passThrough || (event !== "exit" && event !== "close")) return emit(event, ...rest);
         held.push(() => emit(event, ...rest));
         if (event === "exit") exitCaptured.resolve();
         return true;
@@ -897,6 +933,7 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
       expect(settled).toBe(false);
 
       exitReleased = true;
+      passThrough = true;
       for (const release of held.splice(0)) release();
       const timedOut = Symbol("timedOut");
       const outcome = await Promise.race([
@@ -907,6 +944,7 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
       expect(zeroProbes).toBe(3);
       expect(groupRuns(leader)).toBe(false);
     } finally {
+      passThrough = true;
       vi.useRealTimers();
       killSpy.mockRestore();
       for (const release of held.splice(0)) release();

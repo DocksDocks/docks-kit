@@ -252,25 +252,25 @@ export const writeCacheEntries = (
 ) =>
   entries.length === 0
     ? Effect.void
-    : Effect.flatMap(
-        now === undefined ? Clock.currentTimeMillis : Effect.succeed(now),
-        (currentNow) =>
-          withKitDb(home, "write", (db) =>
-            inTransaction(
-              db,
+    : withKitDb(home, "write", (db) =>
+        inTransaction(
+          db,
+          Effect.flatMap(
+            now === undefined ? Clock.currentTimeMillis : Effect.succeed(now),
+            (currentNow) =>
               sqlite(() => {
                 db.prepare("DELETE FROM cache_entry WHERE fingerprint <> ?").run(CACHE_FINGERPRINT);
                 const upsert = db.prepare(
                   `INSERT INTO cache_entry (key, fingerprint, fetched_at, payload) VALUES (?, ?, ?, ?)
 ON CONFLICT(key) DO UPDATE SET fingerprint = excluded.fingerprint, fetched_at = excluded.fetched_at, payload = excluded.payload
-WHERE cache_entry.fetched_at <= excluded.fetched_at OR cache_entry.fetched_at > ?`,
+WHERE cache_entry.fetched_at < excluded.fetched_at OR cache_entry.fetched_at > ?`,
                 );
                 for (const [key, payload] of entries) {
                   upsert.run(key, CACHE_FINGERPRINT, fetchedAt, payload, currentNow);
                 }
               }),
-            ),
           ),
+        ),
       ).pipe(Effect.ignore);
 
 export const writeCache = (

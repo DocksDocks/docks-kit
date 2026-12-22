@@ -155,24 +155,22 @@ export const scopedKitLock = (
   Effect.acquireRelease(
     Effect.gen(function* () {
       yield* prepareLockFolder(path, privateDirectory);
-      let connection: DatabaseSync | undefined = yield* Effect.try({
-        try: () => openLockConnection(path, false),
-        catch: lockFailure(path),
-      });
+      let connection: DatabaseSync | undefined;
       let acquired = false;
       return yield* Effect.gen(function* () {
         const deadline = (yield* Clock.monotonicTimeNanos) + BigInt(waitMs) * NANOS_PER_MS;
         let reopened = false;
+        let needPrepare = false;
         for (;;) {
-          const current = connection;
-          if (current === undefined) {
-            yield* prepareLockFolder(path, privateDirectory);
+          if (connection === undefined) {
+            if (needPrepare) yield* prepareLockFolder(path, privateDirectory);
+            needPrepare = true;
             connection = yield* Effect.try({
               try: () => openLockConnection(path, false),
               catch: lockFailure(path),
             });
-            continue;
           }
+          const current = connection;
           const outcome = yield* Effect.try({
             try: () => tryBeginForWait(current),
             catch: lockFailure(path),
@@ -182,9 +180,9 @@ export const scopedKitLock = (
             acquired = true;
             return { path, connection: current };
           }
+          closeQuietly(current);
+          connection = undefined;
           if (outcome.kind === "stale") {
-            closeQuietly(current);
-            connection = undefined;
             const remaining = deadline - (yield* Clock.monotonicTimeNanos);
             if (remaining <= 0n) return yield* lockFailure(path)(outcome.cause);
             if (reopened) {

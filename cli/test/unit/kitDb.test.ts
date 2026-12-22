@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { BunServices } from "@effect/platform-bun";
-import { Deferred, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
+import { Clock, Deferred, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
 import { systemError } from "effect/PlatformError";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -43,6 +43,17 @@ const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>): Promise<
 
 const NOW = 1_700_000_000_000;
 const DAY_MS = 86_400_000;
+const liveClock = Clock.Clock.defaultValue();
+
+const fixedClock = (read: () => number): Clock.Clock => ({
+  currentTimeMillis: Effect.sync(read),
+  currentTimeMillisUnsafe: read,
+  currentTimeNanos: Effect.sync(() => BigInt(read()) * 1_000_000n),
+  currentTimeNanosUnsafe: () => BigInt(read()) * 1_000_000n,
+  monotonicTimeNanos: liveClock.monotonicTimeNanos,
+  monotonicTimeNanosUnsafe: () => liveClock.monotonicTimeNanosUnsafe(),
+  sleep: (duration) => liveClock.sleep(duration),
+});
 
 let home = "";
 
@@ -478,6 +489,10 @@ describe("kit store", () => {
       await run(writeCacheEntries(home, [["future-recovery", "clock-skew"]], NOW + 50, NOW + 50));
       await run(writeCacheEntries(home, [["future-recovery", "recovered"]], NOW, NOW + 20));
       expect(await run(readCache(home, "future-recovery", DAY_MS, NOW + 20))).toBe("recovered");
+
+      await run(writeCacheEntries(home, [["equal-tie", "2.0.0"]], 100, 100));
+      await run(writeCacheEntries(home, [["equal-tie", "1.0.0"]], 100, 100));
+      expect(await run(readCache(home, "equal-tie", DAY_MS, 100))).toBe("2.0.0");
     } finally {
       spy.mockRestore();
     }
@@ -500,6 +515,61 @@ describe("kit store", () => {
     } finally {
       rmSync(v0Home, { recursive: true, force: true });
     }
+  });
+
+  it("evaluates txNow inside the write transaction for paused writes and future-row recovery", async () => {
+    let clockMs = 100;
+    const clock = fixedClock(() => clockMs);
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    let gatedOnce = false;
+    const gatedFiles = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          makeDirectory: (path, options) => {
+            if (!gatedOnce && path.endsWith(".docks-kit")) {
+              gatedOnce = true;
+              return Deferred.succeed(reached, undefined).pipe(
+                Effect.andThen(Deferred.await(gate)),
+                Effect.andThen(real.makeDirectory(path, options)),
+              );
+            }
+            return real.makeDirectory(path, options);
+          },
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    const olderFiber = Effect.runFork(
+      writeCacheEntries(home, [["paused-key", "1.0.0"]], 100).pipe(
+        Effect.provide(gatedFiles),
+        Effect.provideService(Clock.Clock, clock),
+      ),
+    );
+    await Effect.runPromise(Deferred.await(reached));
+
+    clockMs = 110;
+    await Effect.runPromise(
+      writeCacheEntries(home, [["paused-key", "2.0.0"]], 110).pipe(
+        Effect.provide(BunServices.layer),
+        Effect.provideService(Clock.Clock, clock),
+      ),
+    );
+
+    clockMs = 120;
+    await Effect.runPromise(Deferred.succeed(gate, undefined));
+    await Effect.runPromise(Fiber.join(olderFiber));
+    expect(await run(readCache(home, "paused-key", DAY_MS, 120))).toBe("2.0.0");
+
+    await run(writeCacheEntries(home, [["future-tx", "9.9.9"]], 200, 200));
+    await Effect.runPromise(
+      writeCacheEntries(home, [["future-tx", "recovered"]], 100).pipe(
+        Effect.provide(BunServices.layer),
+        Effect.provideService(Clock.Clock, clock),
+      ),
+    );
+    expect(await run(readCache(home, "future-tx", DAY_MS, 120))).toBe("recovered");
   });
 
   it("fails with the checkpoint error and still closes the handle when the use leaves a transaction open", async () => {

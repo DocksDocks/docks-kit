@@ -337,7 +337,7 @@ export const outdatedReport = Effect.fn("outdatedReport")(function* (
   }
   if (toWrite.length > 0) {
     const writtenAt = yield* Clock.currentTimeMillis;
-    yield* writeCacheEntries(ctx.home, toWrite, Math.min(startedAt, writtenAt), writtenAt);
+    yield* writeCacheEntries(ctx.home, toWrite, Math.min(startedAt, writtenAt));
   }
   const lines = [row(["TOOL", "KIND", "VERIFIED", "LATEST", "STATUS", "UPSTREAM"])];
   tools.forEach((tool, index) => {
