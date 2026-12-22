@@ -10,6 +10,7 @@ import {
   recordDispatch,
   setTelemetry,
   telemetryState,
+  type TelemetryState,
 } from "../engine-native/reviewTelemetry";
 
 const action = Argument.String("action").pipe(
@@ -18,8 +19,7 @@ const action = Argument.String("action").pipe(
   ),
 );
 
-const printState = Effect.fnUntraced(function* (home: string) {
-  const state = yield* telemetryState(home);
+const printState = Effect.fnUntraced(function* (home: string, state: TelemetryState) {
   yield* Console.log(
     state.enabledSince === null
       ? "telemetry: off"
@@ -33,10 +33,12 @@ const runAction = Effect.fnUntraced(function* (name: string, home: string) {
   switch (name) {
     case "on":
     case "off":
-      yield* setTelemetry(home, name === "on", yield* Clock.currentTimeMillis);
-      return yield* printState(home);
+      return yield* printState(
+        home,
+        yield* setTelemetry(home, name === "on", yield* Clock.currentTimeMillis),
+      );
     case "status":
-      return yield* printState(home);
+      return yield* printState(home, yield* telemetryState(home));
     case "record": {
       const row = parseDispatchRow(yield* Effect.promise(() => Bun.stdin.text()));
       if (typeof row === "string") return yield* bail(`telemetry record refused the row: ${row}`);

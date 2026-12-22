@@ -32,7 +32,6 @@ import {
   ownerIssuesSince,
   preWriteIssue,
   refuseChangedIssue,
-  parseJson,
   pullRequestNodes,
   readPullRequest,
   readRepositorySnapshot,
@@ -41,10 +40,13 @@ import {
   readSnapshot,
   readWriteSnapshot,
   runGh,
+  sameCloseEvent,
+  sameQualifyingPullRequest,
   unlockFiling,
   withBodyFile,
   writeIssueIfUnchanged,
   type MergedPullRequest,
+  type QualifyingClosureCheck,
   type SnapshotConnections,
 } from "./github";
 import {
@@ -182,6 +184,7 @@ import {
   type IssueSummary,
   type PlanFailure,
   type PlanIssue,
+  type PullRequestNode,
   type WritablePlanIssue,
 } from "./types";
 
@@ -294,13 +297,6 @@ function describeCloser(closer: Closer | null | undefined): string {
   if (closer?.__typename === "PullRequest") return closer.url;
   if (closer?.__typename === "Commit") return `commit ${closer.oid}`;
   return "an unknown closer";
-}
-
-function sameCloseEvent(left: PlanIssue["closeEvent"], right: PlanIssue["closeEvent"]): boolean {
-  return (
-    left?.createdAt === right?.createdAt &&
-    describeCloser(left?.closer) === describeCloser(right?.closer)
-  );
 }
 
 const exportPlan = Effect.fn("plan.export")(function* (args: ReadonlyArray<string>) {
@@ -812,23 +808,17 @@ interface ChildWork {
   readonly status: string;
 }
 
-const changedChild = Effect.fn("plan.changedChild")(function* (issue: PlanIssue) {
-  const before = childStatuses(issue.children);
-  const now = childStatuses((yield* readSnapshot(issue.number, { children: true })).issue.children);
-  const number = [...now.keys(), ...before.keys()].find(
-    (child) => before.get(child) !== now.get(child),
-  );
-  const work: ChildWork | undefined =
-    number === undefined ? undefined : { number, status: now.get(number) ?? "unlinked" };
-  return work;
-});
-
 const refuseChangedBeforeClose = Effect.fn("plan.refuseChangedBeforeClose")(function* (
   plan: WritablePlanRead,
 ) {
-  if (yield* changedChild(plan.issue))
-    return yield* refuse("plan issue changed remotely; re-read and retry");
-  yield* refuseChangedIssue(plan.issue, yield* preWriteIssue(plan.issue.number));
+  const current = yield* preWriteIssue(plan.issue.number, { children: true });
+  const before = childStatuses(plan.issue.children);
+  const now = childStatuses(current.children);
+  const changed = [...now.keys(), ...before.keys()].some(
+    (child) => before.get(child) !== now.get(child),
+  );
+  if (changed) return yield* refuse("plan issue changed remotely; re-read and retry");
+  yield* refuseChangedIssue(plan.issue, current);
   return undefined;
 });
 
@@ -874,7 +864,10 @@ const reopenForOpenWork = Effect.fn("plan.reopenForOpenWork")(function* (
       stillReopenable: (plan) =>
         attempt(() => {
           refuseStuck(plan.issue);
-          return openWork(plan, snapshot) !== undefined;
+          return {
+            matched: openWork(plan, snapshot) !== undefined,
+            qualifyingPullRequest: undefined,
+          } satisfies ClosureVerification;
         }),
       comment: `Reopened: child #${work.number} changed while plan #${number} closed; work continues.`,
     });
@@ -1065,7 +1058,6 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
   const remove = labelsToRemove(issue.labels);
   const wrote = remove.length > 0 || issue.claim === "pending";
   yield* writeIssueIfUnchanged(issue, { remove, verify: true });
-
   if (wrote) yield* writeIssueIfUnchanged(issue, { verify: true, phases: [] });
   const { nameWithOwner } = yield* currentRepository();
   yield* closeIssue(nameWithOwner, issue.number, "not planned", scrubDashes(reason));
@@ -1317,6 +1309,13 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   );
 });
 
+type ClosureVerification =
+  | { readonly matched: false }
+  | {
+      readonly matched: true;
+      readonly qualifyingPullRequest: PullRequestNode | undefined;
+    };
+
 const closedByPullRequest = Effect.fn("plan.closedByPullRequest")(function* (
   issue: PlanIssue,
   pullRequest: MergedPullRequest,
@@ -1324,7 +1323,7 @@ const closedByPullRequest = Effect.fn("plan.closedByPullRequest")(function* (
   yield* attempt(() => refuseStuck(issue));
   const { closeEvent } = issue;
   if (!closeEvent || Date.parse(closeEvent.createdAt) < Date.parse(pullRequest.mergedAt))
-    return false;
+    return { matched: false } satisfies ClosureVerification;
   const { closer } = closeEvent;
   const { nameWithOwner } = yield* currentRepository();
   const isPullRequest = (candidate: {
@@ -1332,16 +1331,26 @@ const closedByPullRequest = Effect.fn("plan.closedByPullRequest")(function* (
     readonly repository: { readonly nameWithOwner: string };
   }): boolean =>
     candidate.number === pullRequest.number && candidate.repository.nameWithOwner === nameWithOwner;
-  const fromPullRequest =
-    closer?.__typename === "PullRequest"
-      ? isPullRequest(closer)
-      : closer?.__typename === "Commit" &&
-        (yield* pullRequestNodes(yield* associatedNodes(closer))).some(isPullRequest);
+  let qualifyingPullRequest: PullRequestNode | undefined;
+  let fromPullRequest = false;
+  if (closer?.__typename === "PullRequest") {
+    fromPullRequest = isPullRequest(closer);
+    if (fromPullRequest) qualifyingPullRequest = closer;
+  } else if (closer?.__typename === "Commit") {
+    const commitPullRequests = yield* pullRequestNodes(yield* associatedNodes(closer));
+    const matches = commitPullRequests.filter(isPullRequest);
+    if (matches.length > 0) {
+      qualifyingPullRequest = matches[0];
+      fromPullRequest = matches.every((candidate) =>
+        sameQualifyingPullRequest(candidate, matches[0]),
+      );
+    }
+  }
   if (!fromPullRequest)
     return yield* refuse(
       `plan #${issue.number} was closed by ${describeCloser(closer)} after pull request #${pullRequest.number} merged; reopen it by hand only if that close was a mistake`,
     );
-  return true;
+  return { matched: true, qualifyingPullRequest } satisfies ClosureVerification;
 });
 
 interface MutationCall {
@@ -1354,6 +1363,7 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
   plan: WritablePlanRead,
   comment: string,
   command: string,
+  expectedQualifyingPullRequest?: PullRequestNode,
 ) {
   const { issue, labelIds } = plan;
   const { login } = issue.viewer;
@@ -1367,36 +1377,40 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
     ? (labelIds?.get("plan:ongoing") ?? (yield* createdLabelId("plan:ongoing")))
     : undefined;
 
-  const before = yield* preWriteIssue(issue.number);
+  const settleRefusal = `plan #${issue.number} changed during the settle wait; run ${command} again`;
+  const closer = issue.closeEvent?.closer;
+  let verifyQualifyingClosure: QualifyingClosureCheck | undefined;
+  if (expectedQualifyingPullRequest !== undefined) {
+    if (closer?.__typename === "PullRequest") {
+      verifyQualifyingClosure = {
+        kind: "pullRequest",
+        expected: expectedQualifyingPullRequest,
+        onMismatch: settleRefusal,
+      };
+    } else if (closer?.__typename === "Commit") {
+      verifyQualifyingClosure = {
+        kind: "commit",
+        oid: closer.oid,
+        expected: expectedQualifyingPullRequest,
+        onMismatch: settleRefusal,
+      };
+    } else {
+      return yield* refuse(settleRefusal);
+    }
+  }
+  const before = yield* preWriteIssue(issue.number, {
+    closure: true,
+    ...(verifyQualifyingClosure === undefined ? {} : { verifyQualifyingClosure }),
+  });
   yield* attempt(() =>
     refuseStuck({
       number: issue.number,
       state: before.state,
-      stateReason: before.stateReason ?? null,
+      stateReason: before.stateReason,
     }),
   );
   const { id, assignees } = yield* refuseChangedIssue(issue, before, { phases, base: true });
-
-  const settled = (yield* readSnapshot(issue.number, { closure: true })).issue;
-  yield* attempt(() => refuseStuck(settled));
-  const known = new Set([...assignees.map((owner) => String(owner.login)), login]);
-  const foreign = settled.assignees.find((owner) => !known.has(owner.login));
-  if (foreign) return yield* refuse(`plan #${issue.number} is owned by ${foreign.login}`);
-  if (
-    !sameCloseEvent(settled.closeEvent, issue.closeEvent) ||
-    settled.state !== before.state ||
-    settled.stateReason !== (before.stateReason ?? null) ||
-    settled.body !== before.body ||
-    !sameSet(settled.labels.map((label) => token(label.name)).filter(isPhaseLabel), phases) ||
-    !hasPlanLabel(settled) ||
-    !sameSet(
-      settled.assignees.map((owner) => owner.login),
-      assignees.map((owner) => String(owner.login)),
-    )
-  )
-    return yield* refuse(
-      `plan #${issue.number} changed during the settle wait; run ${command} again`,
-    );
+  if (!sameCloseEvent(before.closeEvent, issue.closeEvent)) return yield* refuse(settleRefusal);
   const claims = assignees.length === 0;
   const stored = `{... on Issue{state stateReason assignees(first:100){nodes{id}}}}`;
   const write: ReadonlyArray<MutationCall> = [
@@ -1563,14 +1577,18 @@ const postReopenComment = Effect.fn("plan.postReopenComment")(function* (
 
 interface SettleOptions {
   readonly observed: PlanRead;
+  readonly observedQualifyingPullRequest?: PullRequestNode;
   readonly read: () => Effect.Effect<WritablePlanRead, PlanFailure, PlanServices>;
   readonly command: string;
-  readonly stillReopenable: (plan: PlanRead) => Effect.Effect<boolean, PlanFailure, PlanServices>;
+  readonly stillReopenable: (
+    plan: PlanRead,
+  ) => Effect.Effect<ClosureVerification, PlanFailure, PlanServices>;
   readonly comment: string;
 }
 
 const settleAndReopen = Effect.fn("plan.settleAndReopen")(function* ({
   observed,
+  observedQualifyingPullRequest,
   read,
   command,
   stillReopenable,
@@ -1578,30 +1596,32 @@ const settleAndReopen = Effect.fn("plan.settleAndReopen")(function* ({
 }: SettleOptions) {
   yield* (yield* PlanWaits).sleep(REOPEN_SETTLE_MS);
   const current = yield* read();
+  const verification = yield* stillReopenable(current);
+  const sameQualifying =
+    observedQualifyingPullRequest === undefined && verification.matched
+      ? verification.qualifyingPullRequest === undefined
+      : observedQualifyingPullRequest !== undefined &&
+        verification.matched &&
+        verification.qualifyingPullRequest !== undefined &&
+        sameQualifyingPullRequest(
+          observedQualifyingPullRequest,
+          verification.qualifyingPullRequest,
+        );
   const sameClose =
-    (yield* stillReopenable(current)) &&
+    verification.matched &&
+    sameQualifying &&
     sameCloseEvent(current.issue.closeEvent, observed.issue.closeEvent);
   if (isClosed(current.issue) && (current.status !== "finished" || !sameClose))
     return yield* refuse(
       `plan #${current.issue.number} changed during the settle wait; run ${command} again`,
     );
   if (!isClosed(current.issue)) return current;
-  yield* writeReopen(current, comment, command);
-  return undefined;
-});
-
-const refuseChildPlanReopen = Effect.fn("plan.refuseChildPlanReopen")(function* (number: number) {
-  const viewed = yield* parseJson(
-    yield* runGh(["issue", "view", String(number), "--json", "body"]),
-    "gh issue view",
+  yield* writeReopen(
+    current,
+    comment,
+    command,
+    verification.matched ? verification.qualifyingPullRequest : undefined,
   );
-  const body = field(viewed, "body");
-  if (typeof body !== "string")
-    return yield* new GhError({ message: "gh issue view returned malformed plan issue" });
-  if (contractVersion(body) === 5)
-    return yield* refuse(
-      `plan #${number} uses child plans; a partial pull request is not allowed (open a child plan with new --parent ${number})`,
-    );
   return undefined;
 });
 
@@ -1611,8 +1631,14 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
   if (!value || !pr) return yield* refuse("reopen requires an issue and --pr");
   const number = yield* attempt(() => parseIssueNumber(value));
   const prNumber = yield* attempt(() => parseIssueNumber(pr, "pull request"));
-  yield* refuseChildPlanReopen(number);
-  const pullRequest = yield* readPullRequest(prNumber, number);
+  const pullRequest = yield* readPullRequest(prNumber, number, {
+    checkIssueBody: (body) =>
+      contractVersion(body) === 5
+        ? refuse(
+            `plan #${number} uses child plans; a partial pull request is not allowed (open a child plan with new --parent ${number})`,
+          )
+        : Effect.void,
+  });
   if (!pullRequest.merged)
     return yield* refuse(`pull request #${pullRequest.number} is not merged`);
   if (!pullRequest.closesPlan) {
@@ -1622,10 +1648,12 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
     return undefined;
   }
 
-  const read = () => readWritablePlan(String(number), { closure: true, labelLookup: true });
+  const read = () =>
+    readWritablePlan(String(number), { closure: "associations", labelLookup: true });
   const waits = yield* PlanWaits;
   let observed = yield* read();
-  for (let reads = 1; !(yield* closedByPullRequest(observed.issue, pullRequest)); reads += 1) {
+  let observedClosure = yield* closedByPullRequest(observed.issue, pullRequest);
+  for (let reads = 1; !observedClosure.matched; reads += 1) {
     if (reads === CLOSE_WAIT_READS) {
       if (isClosed(observed.issue))
         return yield* refuse(
@@ -1637,14 +1665,32 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
     }
     yield* waits.sleep(CLOSE_WAIT_PAUSES_MS[Math.min(reads, CLOSE_WAIT_PAUSES_MS.length) - 1]);
     observed = yield* read();
+    observedClosure = yield* closedByPullRequest(observed.issue, pullRequest);
   }
 
   if (!isClosed(observed.issue)) {
     yield* printLine(`plan #${number} is open: ${observed.status}`);
     return undefined;
   }
+  const { nameWithOwner } = yield* currentRepository();
+  const expectedPullRequest: PullRequestNode = {
+    number: pullRequest.number,
+    url: pullRequest.url,
+    state: "MERGED",
+    mergedAt: pullRequest.mergedAt,
+    baseRefName: pullRequest.baseRefName,
+    repository: { nameWithOwner },
+  };
+  if (
+    observedClosure.qualifyingPullRequest === undefined ||
+    !sameQualifyingPullRequest(observedClosure.qualifyingPullRequest, expectedPullRequest)
+  )
+    return yield* refuse(
+      `plan #${number} changed while verifying pull request #${pullRequest.number}; run reopen again`,
+    );
   const current = yield* settleAndReopen({
     observed,
+    observedQualifyingPullRequest: observedClosure.qualifyingPullRequest,
     read,
     command: "reopen",
     stillReopenable: (plan) => closedByPullRequest(plan.issue, pullRequest),

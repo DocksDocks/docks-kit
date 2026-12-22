@@ -280,6 +280,33 @@ describe("engine toolchain version report", () => {
       await Effect.runPromise(Fiber.interrupt(run));
     }
   });
+
+  it("does not redundantly probe presence when version already answered", async () => {
+    const probe = vi.fn(() => Effect.succeed<ProbeResult>({ state: "present", path: "/stub/bun" }));
+    const stdout: Array<string> = [];
+    const services = makeEngineServices({ sinks: { stdout: (chunk) => void stdout.push(chunk) } });
+    const ctx: Ctx = {
+      repoDir: "/fixture-kit",
+      home: "/fixture-home",
+      dryRun: false,
+      verbose: false,
+      services: {
+        ...services,
+        deps: {
+          ...services.deps,
+          probe,
+          version: (tool) => Effect.succeed(tool === "bun" ? verifiedVersion("bun") : ""),
+        },
+      },
+      nextStepTriggers: { ompRestart: false },
+      failures: [],
+    };
+
+    await Effect.runPromise(report(ctx));
+
+    expect(probe).not.toHaveBeenCalledWith("bun");
+    expect(probe).toHaveBeenCalledWith("git");
+  });
 });
 
 describe("public toolchain ensure", () => {

@@ -48,7 +48,13 @@ const COMMAND_TEXT_LIMIT = 120;
  * resource. Each detection rule below has a word in this pattern.
  */
 export const TRIGGER =
-  /worktree\s+add|compose|docker|scratch\s+new|mktemp|nohup|setsid|disown|&|tmux|screen|ngrok|cloudflared|port-forward|ssh|cluster|minikube|multipass|limactl|machine|colima|crontab|\bat\b|systemctl|systemd-run|launchctl|install|(?:^|\s)-g(?:\s|$)|global|branches|branch\s+create|vercel|netlify|wrangler|fly\s|fork|codespace|stash/;
+  /worktree|compose|docker|scratch|mktemp|nohup|setsid|disown|(?:(?<![&<>])|(?<!\\)(?:\\\\)*\\&)&(?![&>])|tmux|screen|ngrok|cloudflared|port-forward|ssh|cluster|minikube|multipass|limactl|machine|colima|crontab|\bat\b|systemctl|systemd-run|launchctl|install|(?:^|[\s'"])-g(?![\w-])|global|branches|branch|vercel|netlify|wrangler|fly|fork|codespace|stash/;
+
+export const QUOTED_OR_ESCAPED = /['"\\]/;
+
+export function matchesTrigger(command: string): boolean {
+  return TRIGGER.test(command) || QUOTED_OR_ESCAPED.test(command);
+}
 
 /** The scope of the top-level command; a subshell scope extends it with `/<n>`. */
 const ROOT_SCOPE = "0";
@@ -929,7 +935,7 @@ interface CommandContext {
 export function detectResources(
   command: string,
   cwd: string,
-  output: string,
+  output: string | (() => string),
   home: string,
   platform: NodeJS.Platform = process.platform,
 ): { resources: Array<HygieneResource>; notes: Array<string>; stashes: Array<string> } {
@@ -1049,17 +1055,26 @@ export function detectResources(
  *
  * The callers then give the generic note.
  */
-function ownedOutput(segments: ReadonlyArray<ScopedSegment>, output: string): string | undefined {
+function ownedOutput(
+  segments: ReadonlyArray<ScopedSegment>,
+  output: string | (() => string),
+): (() => string) | undefined {
   const sole = segments.length === 1 ? segments[0] : undefined;
-  return sole !== undefined && printsToOutput(sole.words) && runsWithoutWrapper(sole.words)
-    ? output
-    : undefined;
+  if (sole === undefined || !printsToOutput(sole.words) || !runsWithoutWrapper(sole.words)) {
+    return undefined;
+  }
+  if (typeof output === "string") return () => output;
+  let cached: string | undefined;
+  return () => {
+    cached ??= output();
+    return cached;
+  };
 }
 
 function detectCreation(
   context: CommandContext,
   home: string,
-  owned: string | undefined,
+  owned: (() => string) | undefined,
   platform: NodeJS.Platform,
   findings: Findings,
 ): void {
@@ -1083,8 +1098,8 @@ function detectCreation(
     return;
   }
 
-  const ownPath = owned === undefined ? undefined : lastAbsoluteLine(owned);
   if (name === "docks-kit" && words[1] === "scratch" && words[2] === "new") {
+    const ownPath = owned === undefined ? undefined : lastAbsoluteLine(owned());
     if (ownPath === undefined) {
       findings.note(unresolvedNote("scratch directory", "docks-kit scratch remove <path>"));
     } else {
@@ -1093,18 +1108,19 @@ function detectCreation(
     return;
   }
 
-  if (name === "mktemp") detectMktemp(words.slice(1), ownPath, platform, findings);
+  if (name === "mktemp") detectMktemp(words.slice(1), owned, platform, findings);
 }
 
 /** mktemp creates a file, or a directory with `-d`; a dry run (`-u`) creates nothing. */
 function detectMktemp(
   args: ReadonlyArray<string>,
-  path: string | undefined,
+  owned: (() => string) | undefined,
   platform: NodeJS.Platform,
   findings: Findings,
 ): void {
   const effect = mktempEffect(args, platform);
   if (effect === "nothing") return;
+  const path = owned === undefined ? undefined : lastAbsoluteLine(owned());
   const directory = effect === "directory";
   if (path === undefined) {
     const noun = directory ? "temporary directory" : "temporary file";
@@ -1286,7 +1302,7 @@ function detectCompose(
 function detectContainer(
   args: ReadonlyArray<string>,
   target: DockerTarget | undefined,
-  owned: string | undefined,
+  owned: (() => string) | undefined,
   findings: Findings,
 ): void {
   const detached = args.some(
@@ -1294,7 +1310,8 @@ function detectContainer(
   );
   const removesItself = args.some((word) => word === "--rm" || word === "--rm=true");
   if (detached) {
-    const fullId = owned === undefined ? undefined : lastContainerIdLine(owned);
+    const fullId =
+      target !== undefined && owned !== undefined ? lastContainerIdLine(owned()) : undefined;
     if (target !== undefined && fullId !== undefined) {
       const id = fullId.slice(0, 12);
       const prefix = dockerPrefix(target);
@@ -1803,7 +1820,12 @@ async function commonGitDir(directory: string): Promise<string | undefined> {
   }
 }
 
-export async function stillExists(resource: HygieneResource): Promise<boolean> {
+export type StashListCache = Map<string, Promise<Array<StashEntry> | undefined>>;
+
+export async function stillExists(
+  resource: HygieneResource,
+  stashCache?: StashListCache,
+): Promise<boolean> {
   let exists: boolean | Promise<boolean>;
   switch (resource.kind) {
     case "worktree":
@@ -1829,7 +1851,12 @@ export async function stillExists(resource: HygieneResource): Promise<boolean> {
       // no reminder, the same as dockerListsAny. The read fails mainly when
       // the repository is gone, and its stash list is then gone too. A
       // reminder that the extension cannot check is a possible false reminder.
-      const entries = await stashList([`--git-dir=${resource.gitDir}`], GIT_CHECK_TIMEOUT_MS);
+      let pending = stashCache?.get(resource.gitDir);
+      if (pending === undefined) {
+        pending = stashList([`--git-dir=${resource.gitDir}`], GIT_CHECK_TIMEOUT_MS);
+        stashCache?.set(resource.gitDir, pending);
+      }
+      const entries = await pending;
       exists = entries?.some((entry) => entry.id === resource.id) === true;
       break;
     }
@@ -1856,21 +1883,20 @@ export async function createdStashes(
     directories.map(async (directory): Promise<Array<HygieneResource>> => {
       const before = snapshot.get(directory);
       if (before === undefined) return [];
-      const [entries, gitDir] = await Promise.all([
-        stashList(["-C", directory], GIT_CHECK_TIMEOUT_MS),
-        commonGitDir(directory),
-      ]);
-      if (entries === undefined || gitDir === undefined) return [];
-      return entries
-        .filter((entry) => !before.has(entry.id))
-        .map((entry) => ({
-          kind: "stash",
-          directory,
-          gitDir,
-          id: entry.id,
-          shortId: entry.shortId,
-          message: entry.message.slice(0, COMMAND_TEXT_LIMIT),
-        }));
+      const entries = await stashList(["-C", directory], GIT_CHECK_TIMEOUT_MS);
+      if (entries === undefined) return [];
+      const added = entries.filter((entry) => !before.has(entry.id));
+      if (added.length === 0) return [];
+      const gitDir = await commonGitDir(directory);
+      if (gitDir === undefined) return [];
+      return added.map((entry) => ({
+        kind: "stash",
+        directory,
+        gitDir,
+        id: entry.id,
+        shortId: entry.shortId,
+        message: entry.message.slice(0, COMMAND_TEXT_LIMIT),
+      }));
     }),
   );
   return created.flat();

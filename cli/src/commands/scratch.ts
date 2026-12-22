@@ -10,8 +10,9 @@ import { engineHome } from "../engine-native/home";
 import {
   allowedRemovalRoots,
   createScratchDir,
-  removeTemporaryPath,
+  removeTemporaryPaths,
   scratchRoot,
+  type RemovalOutcome,
 } from "../engine-native/scratch";
 
 const action = Argument.String("action").pipe(
@@ -48,17 +49,28 @@ export const scratchCommand = Command.make("scratch", { action, operands }, (con
           tmp: tmpdir(),
           platform: process.platform,
         }).pipe(Effect.catchTag("PlatformError", (error) => Effect.die(nodeError(error))));
-        let refused = false;
-        for (const operand of config.operands) {
-          const outcome = yield* removeTemporaryPath(operand, roots, home);
-          if (outcome.kind === "removed") {
-            yield* Console.log(`removed ${outcome.path}`);
-          } else {
-            refused = true;
-            yield* Console.log(`refused ${outcome.path}: ${outcome.reason}`);
+        const completed = Array.from<RemovalOutcome | undefined>({
+          length: config.operands.length,
+        });
+        let flushed = false;
+        const flushOutcomes = Effect.gen(function* () {
+          if (flushed) return;
+          flushed = true;
+          for (const outcome of completed) {
+            if (outcome === undefined) continue;
+            if (outcome.kind === "removed") {
+              yield* Console.log(`removed ${outcome.path}`);
+            } else {
+              yield* Console.log(`refused ${outcome.path}: ${outcome.reason}`);
+            }
           }
-        }
-        if (refused) {
+        });
+        const outcomes = yield* removeTemporaryPaths(config.operands, roots, home, {
+          onOutcome: (index, outcome) => {
+            completed[index] = outcome;
+          },
+        }).pipe(Effect.ensuring(flushOutcomes));
+        if (outcomes.some((outcome) => outcome.kind === "refused")) {
           yield* Effect.sync(() => {
             process.exitCode = 1;
           });

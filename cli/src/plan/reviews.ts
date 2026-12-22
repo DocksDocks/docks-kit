@@ -152,16 +152,92 @@ export const isManagerResponseHeading = (line: string): boolean =>
 
 const RAW_HTML_START = /^ {0,3}<[A-Za-z/!?]/;
 
+const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
+
+const textLines = (text: string): Array<string> => text.split(/\r\n|\r|\n/);
+
 const fencedLines = (rawLines: ReadonlyArray<string>): Array<boolean> =>
   scanFences(rawLines, "comment").fenced;
 
-export function parseReviewComment(
-  body: unknown,
-): { kind: ReviewKind; verdict: Verdict } | undefined {
-  if (typeof body !== "string") return undefined;
-  const commentLines = body.trim().split(/\r\n|\r|\n/);
+export interface EvidenceLine {
+  readonly index: number;
+  readonly line: string;
+}
 
-  const fencedComment = fencedLines(commentLines);
+export interface CommentDocument {
+  readonly body: string;
+  readonly lines: ReadonlyArray<string>;
+  readonly fenced: ReadonlyArray<boolean>;
+  readonly open: { readonly line: number } | undefined;
+  readonly evidence: ReadonlyArray<EvidenceLine>;
+}
+
+const commentDocuments = new WeakMap<IssueComment, CommentDocument>();
+
+export function commentDocument(body: string): CommentDocument {
+  const lines = textLines(body);
+  const { fenced, open } = scanFences(lines, "comment");
+  const evidence: Array<EvidenceLine> = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (fenced[index] || /^[ \t]/.test(line)) continue;
+    const before = lines[index - 1];
+    if (before === undefined || isBlank(before) || (!fenced[index - 1] && ATX_HEADING.test(before)))
+      evidence.push({ index, line });
+  }
+  return { body, lines, fenced, open, evidence };
+}
+
+export function commentDoc(comment: IssueComment): CommentDocument {
+  let doc = commentDocuments.get(comment);
+  if (doc === undefined || doc.body !== comment.body) {
+    doc = commentDocument(comment.body);
+    commentDocuments.set(comment, doc);
+  }
+  return doc;
+}
+
+export const documentOf = (input: string | CommentDocument): CommentDocument =>
+  typeof input === "string" ? commentDocument(input) : input;
+
+function isCommentDocument(value: unknown): value is CommentDocument {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "body" in value &&
+    "lines" in value &&
+    "fenced" in value &&
+    "evidence" in value
+  );
+}
+
+export function parseReviewComment(
+  input: unknown,
+): { kind: ReviewKind; verdict: Verdict } | undefined {
+  let body: string;
+  let doc: CommentDocument | undefined;
+  if (typeof input === "string") body = input;
+  else if (isCommentDocument(input)) {
+    body = input.body;
+    doc = input;
+  } else return undefined;
+
+  let commentLines: ReadonlyArray<string>;
+  let fencedComment: ReadonlyArray<boolean>;
+  if (doc !== undefined && !/^\s/.test(body)) {
+    let end = doc.lines.length;
+    while (end > 1 && doc.lines[end - 1] === "") end -= 1;
+    if (!/\s$/.test(doc.lines[end - 1] ?? "")) {
+      commentLines = end === doc.lines.length ? doc.lines : doc.lines.slice(0, end);
+      fencedComment = end === doc.fenced.length ? doc.fenced : doc.fenced.slice(0, end);
+    } else {
+      commentLines = body.trim().split(/\r\n|\r|\n/);
+      fencedComment = fencedLines(commentLines);
+    }
+  } else {
+    commentLines = body.trim().split(/\r\n|\r|\n/);
+    fencedComment = fencedLines(commentLines);
+  }
   const response = commentLines.findIndex(
     (line, index) => index > 0 && !fencedComment[index] && isManagerResponseHeading(line),
   );
@@ -239,7 +315,7 @@ export function trustedComments(issue: CommentSource): Array<IssueComment> {
 export function reviewVerdicts(issue: CommentSource): Partial<Record<ReviewKind, Verdict>> {
   const verdicts: Partial<Record<ReviewKind, Verdict>> = {};
   for (const comment of trustedComments(issue)) {
-    const review = parseReviewComment(comment.body);
+    const review = parseReviewComment(commentDoc(comment));
     if (review) verdicts[review.kind] = review.verdict;
   }
   return verdicts;
@@ -293,10 +369,6 @@ export const isField = (line: string): boolean => FIELDS.some((pattern) => patte
 
 export type Decision = "Plan pass" | "Landing";
 
-const textLines = (text: string): Array<string> => text.split(/\r\n|\r|\n/);
-
-const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
-
 const RECORD_DISCOVERY = /(?:^|[\n\r\u2028\u2029\u0085])(?:Plan pass:|Landing:)/;
 
 const RESPONSE_HEADING = /^#### Manager response to round ([1-9][0-9]*)(?:\r?\n|$)/;
@@ -314,18 +386,8 @@ function recordCandidate(body: string): Array<string> | undefined {
     : undefined;
 }
 
-export function evidenceLines(
-  text: string,
-): Array<{ readonly index: number; readonly line: string }> {
-  const lines = textLines(text);
-  const fenced = fencedLines(lines);
-  return lines.flatMap((line, index) => {
-    if (fenced[index] || /^[ \t]/.test(line)) return [];
-    const before = lines[index - 1];
-    const starts =
-      before === undefined || isBlank(before) || (!fenced[index - 1] && ATX_HEADING.test(before));
-    return starts ? [{ index, line }] : [];
-  });
+export function evidenceLines(text: string | CommentDocument): ReadonlyArray<EvidenceLine> {
+  return documentOf(text).evidence;
 }
 
 function markupLine(
@@ -340,26 +402,25 @@ function markupLine(
   return index < 0 ? undefined : index + 1;
 }
 
-export function unsafeMarkup(text: string): number | undefined {
-  const lines = textLines(text);
-  return markupLine(lines, fencedLines(lines));
+export function unsafeMarkup(text: string | CommentDocument): number | undefined {
+  const doc = documentOf(text);
+  return markupLine(doc.lines, doc.fenced);
 }
 
 export type HiddenExample =
   | { readonly kind: "markup"; readonly line: number }
   | { readonly kind: "open fence"; readonly line: number };
 
-export function blockHiddenExample(text: string): HiddenExample | undefined {
-  const lines = textLines(text);
-  const { fenced, open } = scanFences(lines, "comment");
-  const markup = markupLine(lines, fenced);
+export function blockHiddenExample(text: string | CommentDocument): HiddenExample | undefined {
+  const doc = documentOf(text);
+  const markup = markupLine(doc.lines, doc.fenced);
   if (markup !== undefined) return { kind: "markup", line: markup };
-  return open === undefined ? undefined : { kind: "open fence", line: open.line };
+  return doc.open === undefined ? undefined : { kind: "open fence", line: doc.open.line };
 }
 
-export function receiptIndex(text: string, round: number): number | undefined {
-  const lines = textLines(text);
-  const fenced = fencedLines(lines);
+export function receiptIndex(text: string | CommentDocument, round: number): number | undefined {
+  const doc = documentOf(text);
+  const { lines, fenced, evidence } = doc;
   const heading =
     round >= 2
       ? lines.findIndex(
@@ -370,7 +431,7 @@ export function receiptIndex(text: string, round: number): number | undefined {
   let last = end - 1;
   while (last >= 0 && isBlank(lines[last])) last -= 1;
   if (last < 0) return undefined;
-  return evidenceLines(text).some((entry) => entry.index === last) ? last : undefined;
+  return evidence.some((entry) => entry.index === last) ? last : undefined;
 }
 
 export interface DecidingRecord {
@@ -405,7 +466,7 @@ export function priorReview(
   return trustedComments(issue)
     .filter(
       (comment) =>
-        parseReviewComment(comment.body)?.kind === kind &&
+        parseReviewComment(commentDoc(comment))?.kind === kind &&
         reviewRound(comment.body, kind)?.round === round,
     )
     .at(-1);
@@ -413,7 +474,7 @@ export function priorReview(
 
 export function decidingRecord(issue: CommentSource, kind: ReviewKind): DecidingRecord | undefined {
   const trusted = trustedComments(issue);
-  const reviews = trusted.map((comment) => parseReviewComment(comment.body));
+  const reviews = trusted.map((comment) => parseReviewComment(commentDoc(comment)));
   const at = reviews.reduce(
     (latest, review, index) => (review?.kind === kind ? index : latest),
     -1,
@@ -447,7 +508,8 @@ export function completionResponse(
     .slice(0, end < 0 ? undefined : end)
     .filter(
       (comment) =>
-        responseRound(comment.body) === String(round) && decisionLines(comment.body).length > 0,
+        responseRound(comment.body) === String(round) &&
+        decisionLines(commentDoc(comment)).length > 0,
     );
   if (responses.length === 0) return "none";
   return responses.length === 1 ? responses[0] : "ambiguous";
@@ -456,7 +518,7 @@ export function completionResponse(
 const isDecisionLine = (line: string): boolean =>
   PLAN_PASS_FIELD.test(line) || LANDING_FIELD.test(line);
 
-export const decisionLines = (text: string): Array<string> =>
+export const decisionLines = (text: string | CommentDocument): Array<string> =>
   evidenceLines(text)
     .map((entry) => entry.line)
     .filter(isDecisionLine);
@@ -473,9 +535,8 @@ export interface ReviewedHead {
   readonly index: number;
 }
 
-export function reviewedHead(body: string): ReviewedHead | undefined {
-  const lines = textLines(body);
-  const fenced = fencedLines(lines);
+export function reviewedHead(body: string | CommentDocument): ReviewedHead | undefined {
+  const { lines, fenced } = documentOf(body);
   const candidates = lines.flatMap((line, index) => {
     const match = fenced[index] ? null : REVIEWED_HEAD_LINE.exec(line);
     const before = lines[index - 1];
@@ -498,26 +559,25 @@ export function reviewedHead(body: string): ReviewedHead | undefined {
 const responseBoundary = (lines: ReadonlyArray<string>, fenced: ReadonlyArray<boolean>): number =>
   lines.findIndex((line, index) => index > 0 && !fenced[index] && isManagerResponseHeading(line));
 
-export function reviewPart(body: string): string {
-  const lines = textLines(body);
-  const boundary = responseBoundary(lines, fencedLines(lines));
-  if (boundary < 0) return body;
+export function reviewPart(input: string | CommentDocument): string {
+  const doc = documentOf(input);
+  const boundary = responseBoundary(doc.lines, doc.fenced);
+  if (boundary < 0) return doc.body;
   const breaks = /\r\n|\r|\n/g;
   let offset = 0;
   for (let line = 0; line < boundary; line += 1) {
-    const found = breaks.exec(body);
-    if (found === null) return body;
+    const found = breaks.exec(doc.body);
+    if (found === null) return doc.body;
     offset = found.index + found[0].length;
   }
-  return body.slice(0, offset);
+  return doc.body.slice(0, offset);
 }
 
-export function managerOwnedLine(body: string): number | undefined {
-  const lines = textLines(body);
-  const fenced = fencedLines(lines);
+export function managerOwnedLine(input: string | CommentDocument): number | undefined {
+  const { lines, fenced, evidence: evidenceList } = documentOf(input);
   const first = lines.findIndex((line) => line.trim() !== "");
   const evidence = new Set(
-    evidenceLines(body)
+    evidenceList
       .filter(
         (entry) =>
           entry.line.startsWith("Reviewed export:") || entry.line.startsWith("Reviewed head:"),
@@ -554,6 +614,48 @@ export const receiptCandidate = (comment: IssueComment): ReceiptCandidate | unde
 export const receiptBinding = (id: string): string => `For: ${id}`;
 
 const receiptBoundId = (line: string): string | undefined => /^For: (.+)$/.exec(line)?.[1];
+
+export type ParsedReceipt =
+  | {
+      readonly kind: "valid";
+      readonly comment: IssueComment;
+      readonly line: string;
+      readonly url: string;
+      readonly pendingId: string;
+    }
+  | {
+      readonly kind: "line-break";
+      readonly comment: IssueComment;
+      readonly line: number;
+    }
+  | {
+      readonly kind: "malformed-shape";
+      readonly comment: IssueComment;
+    }
+  | {
+      readonly kind: "malformed-url";
+      readonly comment: IssueComment;
+      readonly candidate: string;
+    };
+
+export function parseReceipt(receipt: ReceiptCandidate, expectedId?: string): ParsedReceipt {
+  const breaks = lineBreakCharacter(receipt.comment.body);
+  if (breaks !== undefined) return { kind: "line-break", comment: receipt.comment, line: breaks };
+  if (receipt.lines.length !== 2) return { kind: "malformed-shape", comment: receipt.comment };
+  const boundId = receiptBoundId(receipt.lines[1]);
+  if (boundId === undefined || (expectedId !== undefined && boundId !== expectedId))
+    return { kind: "malformed-shape", comment: receipt.comment };
+  const url = followUpUrl(receipt.lines[0]);
+  if (url === undefined)
+    return { kind: "malformed-url", comment: receipt.comment, candidate: receipt.lines[0] };
+  return {
+    kind: "valid",
+    comment: receipt.comment,
+    line: receipt.lines[0],
+    url,
+    pendingId: boundId,
+  };
+}
 
 const receiptCandidates = (comments: ReadonlyArray<IssueComment>): Array<ReceiptCandidate> =>
   comments.flatMap((comment) => receiptCandidate(comment) ?? []);
@@ -638,10 +740,9 @@ export function pendingResponseMismatch(
 }
 
 export function inlineFollowUps(response: IssueComment): Array<string> {
-  if (textLines(response.body).some(isPendingFilingLine)) return [];
-  return evidenceLines(response.body)
-    .map((entry) => entry.line)
-    .filter((line) => FOLLOW_UP_FIELD.test(line));
+  const doc = commentDoc(response);
+  if (doc.lines.some(isPendingFilingLine)) return [];
+  return doc.evidence.map((entry) => entry.line).filter((line) => FOLLOW_UP_FIELD.test(line));
 }
 
 export const parentRecord = (children: ReadonlyArray<{ readonly number: number }>): string =>

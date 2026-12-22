@@ -43,7 +43,7 @@ const markdownAsText: Plugin = {
 export default defineConfig({
   test: {
     // The root global setups run once per run; the projects do not inherit them.
-    globalSetup: ["cli/test/lib/sharedCliEntry.ts", "cli/test/lib/rootGuard.ts"],
+    globalSetup: ["cli/test/lib/rootGuard.ts"],
     // Ceilings and their rationale live in cli/test/lib/spawnTimeout.ts.
     testTimeout: TEST_TIMEOUT_MS,
     projects: [
@@ -51,6 +51,7 @@ export default defineConfig({
         plugins: [markdownAsText],
         test: {
           name: "unit",
+          globalSetup: ["cli/test/lib/sharedCliEntry.ts"],
           include: ["cli/test/unit/**/*.test.ts"],
           exclude: [...configDefaults.exclude, BACKSTOP_TEST],
         },

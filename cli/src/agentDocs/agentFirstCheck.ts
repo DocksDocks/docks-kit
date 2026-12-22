@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { Effect, Schema } from "effect";
+import { type Context, Effect, Schema } from "effect";
 
 import type { SpawnError } from "../plan/types";
 import { prTemplateLines } from "./prTemplate";
@@ -9,6 +9,7 @@ import {
   type AgentDocsGit,
   errorDetail,
   printLines,
+  type StatKind,
   writeStderr,
   writeStdout,
 } from "./services";
@@ -24,8 +25,11 @@ import {
   eachGuarded,
   type FileListing,
   findEntries,
+  fromRoot,
   guarded,
+  inNodeModules,
   isAgentsLink,
+  isAgentsMd,
   isFile,
   isFolder,
   legacyClaudeEntries,
@@ -73,10 +77,75 @@ const EAGER_IMPORT = new RegExp(
 const anyLine = (text: string, pattern: RegExp): boolean =>
   textLines(text).some((line) => pattern.test(line));
 
-const lineCount = Effect.fn("agentFirst.lineCount")(function* (file: string) {
+type DocsFiles = Context.Service.Shape<typeof AgentDocsFiles>;
+
+function countNewlines(text: string): number {
+  let count = 0;
+  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
+    count += 1;
+  }
+  return count;
+}
+
+const lineCount = Effect.fnUntraced(function* (file: string) {
   const text = yield* readText(file, "latin1");
-  return text === null ? null : text.split("\n").length - 1;
+  return text === null ? null : countNewlines(text);
 });
+
+const isSkillMd = (file: string): boolean => file === "SKILL.md" || file.endsWith("/SKILL.md");
+
+const cacheKey = (root: string, file: string): string => (file === "" ? "" : fromRoot(root, file));
+
+function withReadCache<A, E, R>(
+  root: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R | AgentDocsFiles> {
+  return Effect.gen(function* () {
+    const files = yield* AgentDocsFiles;
+    const readCache = new Map<string, string>();
+    const statCache = new Map<string, StatKind | undefined>();
+    const existsCache = new Map<string, boolean>();
+    const cached: DocsFiles = {
+      ...files,
+      readFile: (file, encoding) => {
+        const key = `${encoding}\0${cacheKey(root, file)}`;
+        const hit = readCache.get(key);
+        if (hit !== undefined) return Effect.succeed(hit);
+        return files.readFile(file, encoding).pipe(
+          Effect.tap((content) =>
+            Effect.sync(() => {
+              readCache.set(key, content);
+            }),
+          ),
+        );
+      },
+      stat: (file) => {
+        const key = cacheKey(root, file);
+        if (statCache.has(key)) return Effect.succeed(statCache.get(key));
+        return files.stat(file).pipe(
+          Effect.tap((kind) =>
+            Effect.sync(() => {
+              statCache.set(key, kind);
+            }),
+          ),
+        );
+      },
+      exists: (file) => {
+        const key = cacheKey(root, file);
+        const hit = existsCache.get(key);
+        if (hit !== undefined) return Effect.succeed(hit);
+        return files.exists(file).pipe(
+          Effect.tap((present) =>
+            Effect.sync(() => {
+              existsCache.set(key, present);
+            }),
+          ),
+        );
+      },
+    };
+    return yield* Effect.provideService(effect, AgentDocsFiles, cached);
+  });
+}
 
 interface Repository {
   readonly root: string;
@@ -84,7 +153,8 @@ interface Repository {
 }
 
 interface Listings {
-  readonly tracked: (...pathspecs: ReadonlyArray<string>) => FileListing;
+  readonly durableDocs: FileListing;
+  readonly skillDocs: FileListing;
   readonly agentsDocs: FileListing;
   readonly nodes: FileListing;
   readonly routingGaps: Effect.Effect<
@@ -94,12 +164,24 @@ interface Listings {
   >;
 }
 
-function repositoryListings(repo: Repository): Listings {
+export function repositoryListings(repo: Repository): Listings {
   const listing: Listing = { root: repo.root, prune: AGENT_FIRST_PRUNE, inGit: repo.inGit };
-  const docs = agentsDocs(listing);
+  const allTracked = listFiles({
+    ...listing,
+    pathspecs: [
+      `:(glob)**/${ROOT_AGENTS}`,
+      ":(glob)**/SKILL.md",
+      ":(glob)**/skills/**/references/*.md",
+    ],
+    excludeStandard: true,
+  });
+  const docs = agentsDocs(repo.root, allTracked);
   const nodes = nestedNodes(docs);
   return {
-    tracked: (...pathspecs) => listFiles({ ...listing, pathspecs, excludeStandard: true }),
+    durableDocs: Effect.map(allTracked, (files) =>
+      files.filter((file) => !(inNodeModules(file) && isAgentsMd(file))),
+    ),
+    skillDocs: Effect.map(allTracked, (files) => files.filter(isSkillMd)),
     agentsDocs: docs,
     nodes,
     routingGaps: routingGaps(repo.root, nodes),
@@ -117,41 +199,47 @@ const scannedContext = (repo: Repository) =>
 const presence = (label: string, present: boolean): string =>
   `${label}: ${present ? "present" : "missing"}`;
 
-const detectLines = Effect.fn("agentFirst.detectLines")(function* (repo: Repository) {
-  const context = yield* scannedContext(repo);
-  if (context === null) return [SCAN_FAILED];
-  const { sources, links, personal } = context;
-  const legacy = [
-    ...sources.map((file) => `legacy: ${recordField(file)}`),
-    ...links.map((link) => `legacy link: ${recordField(link.path)} -> ${recordField(link.target)}`),
-    ...personal.map((file) => `personal: ${recordField(file)}`),
-  ];
+const detectLines = (repo: Repository) =>
+  withReadCache(
+    repo.root,
+    Effect.gen(function* () {
+      const context = yield* scannedContext(repo);
+      if (context === null) return [SCAN_FAILED];
+      const { sources, links, personal } = context;
+      const legacy = [
+        ...sources.map((file) => `legacy: ${recordField(file)}`),
+        ...links.map(
+          (link) => `legacy link: ${recordField(link.path)} -> ${recordField(link.target)}`,
+        ),
+        ...personal.map((file) => `personal: ${recordField(file)}`),
+      ];
 
-  if (links.length > 0) return legacy;
-  const list = repositoryListings(repo);
-  const pr = yield* prTemplateLines(repo.inGit ? repo.root : null);
-  return [
-    presence("root AGENTS.md", yield* isFile(ROOT_AGENTS)),
-    presence(".agents/skills", yield* isFolder(".agents/skills")),
-    ...(yield* guarded("legacy entries:", legacyClaudeLines())),
-    ...legacy,
-    ...(yield* guarded(
-      "node:",
-      Effect.map(list.nodes, (nodes) => nodes.map((node) => `node: ${recordField(node)}`)),
-    )),
-    ...(yield* guarded(
-      "not-a-symlink:",
-      Effect.map(findEntries(CLAUDE_SKILLS), (entries) =>
-        entries
-          .filter((entry) => entry.kind !== "symlink")
-          .map((entry) => `not-a-symlink: ${recordField(`${CLAUDE_SKILLS}/${entry.name}`)}`),
-      ),
-    )),
+      if (links.length > 0) return legacy;
+      const list = repositoryListings(repo);
+      const pr = yield* prTemplateLines(repo.inGit ? repo.root : null);
+      return [
+        presence("root AGENTS.md", yield* isFile(ROOT_AGENTS)),
+        presence(".agents/skills", yield* isFolder(".agents/skills")),
+        ...(yield* guarded("legacy entries:", legacyClaudeLines())),
+        ...legacy,
+        ...(yield* guarded(
+          "node:",
+          Effect.map(list.nodes, (nodes) => nodes.map((node) => `node: ${recordField(node)}`)),
+        )),
+        ...(yield* guarded(
+          "not-a-symlink:",
+          Effect.map(findEntries(CLAUDE_SKILLS), (entries) =>
+            entries
+              .filter((entry) => entry.kind !== "symlink")
+              .map((entry) => `not-a-symlink: ${recordField(`${CLAUDE_SKILLS}/${entry.name}`)}`),
+          ),
+        )),
 
-    ...(pr.ok ? pr.lines : [PR_ERROR_LINE]),
-    ...(yield* verifySkillLines()).lines,
-  ];
-});
+        ...(pr.ok ? pr.lines : [PR_ERROR_LINE]),
+        ...(yield* verifySkillLines()).lines,
+      ];
+    }),
+  );
 
 const rootCommandLines = Effect.fn("agentFirst.rootCommandLines")(function* () {
   if (!(yield* isFile(ROOT_AGENTS))) return ["FAIL C1 root AGENTS.md missing"];
@@ -269,13 +357,8 @@ const legacyEntryLines = Effect.fn("agentFirst.legacyEntryLines")(function* () {
   ];
 });
 
-const durableDocLines = Effect.fn("agentFirst.durableDocLines")(function* (list: Listings) {
-  const docs = yield* list.tracked(
-    ":(glob)**/AGENTS.md",
-    ":(glob)**/SKILL.md",
-    ":(glob)**/skills/**/references/*.md",
-    ":(exclude,glob)**/node_modules/**/AGENTS.md",
-  );
+const durableDocLines = Effect.fnUntraced(function* (list: Listings) {
+  const docs = yield* list.durableDocs;
   return yield* durableDocScan(docs, { findingLabel: "FINDING C5", errorLabel: "C5" });
 });
 
@@ -289,8 +372,8 @@ function descriptionStart(text: string): string | null {
   return null;
 }
 
-const descriptionLines = Effect.fn("agentFirst.descriptionLines")(function* (list: Listings) {
-  return yield* eachGuarded("C6", yield* list.tracked(":(glob)**/SKILL.md"), (skill) =>
+const descriptionLines = Effect.fnUntraced(function* (list: Listings) {
+  return yield* eachGuarded("C6", yield* list.skillDocs, (skill) =>
     Effect.map(readText(skill), (text) =>
       text === null || descriptionStart(text)?.startsWith("Use when")
         ? []
@@ -300,6 +383,7 @@ const descriptionLines = Effect.fn("agentFirst.descriptionLines")(function* (lis
 });
 
 function eagerImports(line: string): Array<string> {
+  if (!line.includes("@")) return [];
   const imports: Array<string> = [];
   let rest = line.replace(CODE_SPAN, "");
   for (let match = EAGER_IMPORT.exec(rest); match !== null; match = EAGER_IMPORT.exec(rest)) {
@@ -309,45 +393,58 @@ function eagerImports(line: string): Array<string> {
   return imports;
 }
 
-const importTarget = Effect.fn("agentFirst.importTarget")(function* (
+const importTarget = Effect.fnUntraced(function* (
+  files: DocsFiles,
   importPath: string,
-  file: string,
+  folder: string,
 ) {
   if (importPath.startsWith("/")) return importPath;
-  if (importPath.startsWith("~/")) {
-    const files = yield* AgentDocsFiles;
-    return `${(yield* files.home) ?? ""}/${importPath.slice(2)}`;
-  }
-  return `${path.posix.dirname(file)}/${importPath}`;
+  if (importPath.startsWith("~/")) return `${(yield* files.home) ?? ""}/${importPath.slice(2)}`;
+  return `${folder}/${importPath}`;
 });
 
-const eagerImportLine = Effect.fn("agentFirst.eagerImportLine")(function* (
-  file: string,
+const eagerImportLine = Effect.fnUntraced(function* (
+  files: DocsFiles,
+  shownFile: string,
+  folder: string,
   number: number,
   importPath: string,
 ) {
-  const target = yield* importTarget(importPath, file);
-  const at = `FINDING C7 eager import ${recordField(file)}:${number}: @${importPath}`;
-  if (!(yield* isFile(target))) return `${at} (no file at ${recordField(target)})`;
+  const target = yield* importTarget(files, importPath, folder);
+  const at = `FINDING C7 eager import ${shownFile}:${number}: @${importPath}`;
+  if ((yield* files.stat(target)) !== "file") return `${at} (no file at ${recordField(target)})`;
   return `${at} (${recordField(target)}, ${(yield* lineCount(target)) ?? ""} lines, omp expands it when this file loads)`;
 });
 
-const eagerImportLines = Effect.fn("agentFirst.eagerImportLines")(function* (list: Listings) {
+const eagerImportLines = Effect.fnUntraced(function* (list: Listings) {
+  const files = yield* AgentDocsFiles;
   return yield* eachGuarded("C7", yield* list.agentsDocs, (file) =>
     Effect.gen(function* () {
+      const text = yield* readText(file);
+      if (text === null) return [];
+      const shownFile = recordField(file);
+      const folder = path.posix.dirname(file);
       const lines: Array<string> = [];
-      for (const [number, line] of proseLines((yield* readText(file)) ?? ""))
-        lines.push(
-          ...(yield* eachGuarded("C7", eagerImports(line), (importPath) =>
-            Effect.map(eagerImportLine(file, number, importPath), (found) => [found]),
-          )),
-        );
+      for (const [number, line] of proseLines(text)) {
+        const imports = eagerImports(line);
+        if (imports.length === 0) continue;
+        for (const importPath of imports) {
+          lines.push(
+            ...(yield* guarded(
+              "C7",
+              Effect.map(eagerImportLine(files, shownFile, folder, number, importPath), (found) => [
+                found,
+              ]),
+            )),
+          );
+        }
+      }
       return lines;
     }),
   );
 });
 
-const nodeSizeLines = Effect.fn("agentFirst.nodeSizeLines")(function* (list: Listings) {
+const nodeSizeLines = Effect.fnUntraced(function* (list: Listings) {
   return yield* eachGuarded("C8", yield* list.agentsDocs, (file) =>
     Effect.map(lineCount(file), (lines) =>
       lines === null || lines <= NODE_LINE_LIMIT
@@ -396,24 +493,28 @@ const prTemplateCheckLines = Effect.fn("agentFirst.prTemplateCheckLines")(functi
   return lines;
 });
 
-const checkLines = Effect.fn("agentFirst.checkLines")(function* (repo: Repository) {
-  const context = yield* scannedContext(repo);
-  if (context === null) return [SCAN_FAILED];
-  if (context.links.length > 0) return legacyLinkLines(context.links);
-  const list = repositoryListings(repo);
-  return [
-    ...(yield* guarded("C1", rootCommandLines())),
-    ...(yield* guarded("C2", routingLines(list))),
-    ...(yield* claudeFileLines(context)),
-    ...(yield* guarded("C4", legacyEntryLines())),
-    ...(yield* guarded("C5", durableDocLines(list))),
-    ...(yield* guarded("C6", descriptionLines(list))),
-    ...(yield* guarded("C7", eagerImportLines(list))),
-    ...(yield* guarded("C8", nodeSizeLines(list))),
-    ...(yield* verifySkillCheckLines()),
-    ...(yield* prTemplateCheckLines(repo)),
-  ];
-});
+const checkLines = (repo: Repository) =>
+  withReadCache(
+    repo.root,
+    Effect.gen(function* () {
+      const context = yield* scannedContext(repo);
+      if (context === null) return [SCAN_FAILED];
+      if (context.links.length > 0) return legacyLinkLines(context.links);
+      const list = repositoryListings(repo);
+      return [
+        ...(yield* guarded("C1", rootCommandLines())),
+        ...(yield* guarded("C2", routingLines(list))),
+        ...(yield* claudeFileLines(context)),
+        ...(yield* guarded("C4", legacyEntryLines())),
+        ...(yield* guarded("C5", durableDocLines(list))),
+        ...(yield* guarded("C6", descriptionLines(list))),
+        ...(yield* guarded("C7", eagerImportLines(list))),
+        ...(yield* guarded("C8", nodeSizeLines(list))),
+        ...(yield* verifySkillCheckLines()),
+        ...(yield* prTemplateCheckLines(repo)),
+      ];
+    }),
+  );
 
 const FRONTMATTER_FENCE = "---";
 const AGENT_FIELD = /^([A-Za-z_][A-Za-z0-9_-]*):(.*)$/u;

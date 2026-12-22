@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+import { extname, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
-import { which } from "../../src/engine-native/exec.ts";
 
 export interface MarkdownScan {
   readonly count: number;
@@ -185,27 +186,120 @@ function isMarkdownScan(value: unknown): value is MarkdownScan {
   );
 }
 
+const WINDOWS_SUFFIXES = [".exe", ".cmd", ".bat", ""];
+const scanCache = new Map<string, Map<string, MarkdownScan>>();
+
+function isRunnable(path: string, windows: boolean): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    if (windows) {
+      const lower = path.toLowerCase();
+      return WINDOWS_SUFFIXES.some((suffix) =>
+        suffix === "" ? extname(path) === "" : lower.endsWith(suffix),
+      );
+    }
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function windowsSearchDirectory(directory: string): string {
+  return /^[A-Za-z]:$/.test(directory) ? `${directory}.` : directory;
+}
+
+function windowsPathEntries(path: string): Array<string> {
+  const entries: Array<string> = [];
+  let entry = "";
+  let quoted = false;
+  for (const char of path) {
+    if (char === '"') quoted = !quoted;
+    if (char === ";" && !quoted) {
+      entries.push(entry);
+      entry = "";
+    } else {
+      entry += char;
+    }
+  }
+  entries.push(entry);
+  return entries.map((value) =>
+    windowsSearchDirectory(/^".*"$/.test(value) ? value.slice(1, -1) : value),
+  );
+}
+
+export function bunPathCandidates(
+  pathEnv: string,
+  windows: boolean = process.platform === "win32",
+): Array<string> {
+  const suffixes = windows ? WINDOWS_SUFFIXES : [""];
+  const dirs = windows ? windowsPathEntries(pathEnv) : pathEnv.split(posix.delimiter);
+  const joinPath = windows ? win32.join : posix.join;
+  const candidates: Array<string> = [];
+  for (const dir of dirs) {
+    if (dir === "") continue;
+    for (const suffix of suffixes) {
+      candidates.push(joinPath(dir, `bun${suffix}`));
+    }
+  }
+  return candidates;
+}
+
+export function findBun(
+  pathEnv: string = process.env["PATH"] ?? "",
+  options?: {
+    readonly windows?: boolean;
+    readonly isRunnable?: (path: string, windows: boolean) => boolean;
+  },
+): string {
+  const windows = options?.windows ?? process.platform === "win32";
+  const check = options?.isRunnable ?? isRunnable;
+  for (const candidate of bunPathCandidates(pathEnv, windows)) {
+    if (check(candidate, windows)) return candidate;
+  }
+  return "";
+}
+
 export function markdownScans(texts: ReadonlyArray<string>, title = ""): Array<MarkdownScan> {
   if (process.versions["bun"] !== undefined) return scanMarkdown(texts, title);
-  const bun = which("bun");
+  const bun = findBun();
   if (bun === "") throw new Error("the bun executable is not on PATH");
-  const script = fileURLToPath(import.meta.url);
-  const child = spawnSync(bun, [script], {
-    input: JSON.stringify({ texts, title }),
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  if (child.error !== undefined) throw child.error;
-  if (child.status !== 0) {
-    throw new Error(
-      `${bun} ${script} ended with ${String(child.status ?? child.signal)}: ${child.stderr.trim()}`,
-    );
+  const bucketKey = `${bun}\0${title}`;
+  let bucket = scanCache.get(bucketKey);
+  if (bucket === undefined) {
+    bucket = new Map<string, MarkdownScan>();
+    scanCache.set(bucketKey, bucket);
   }
-  const scans: unknown = JSON.parse(child.stdout);
-  if (!Array.isArray(scans) || scans.length !== texts.length || !scans.every(isMarkdownScan)) {
-    throw new Error(`${bun} ${script} did not write one valid Markdown scan per text`);
+  const missing: Array<string> = [];
+  const missingSet = new Set<string>();
+  for (const text of texts) {
+    if (!bucket.has(text) && !missingSet.has(text)) {
+      missingSet.add(text);
+      missing.push(text);
+    }
   }
-  return scans;
+  if (missing.length > 0) {
+    const script = fileURLToPath(import.meta.url);
+    const child = spawnSync(bun, [script], {
+      input: JSON.stringify({ texts: missing, title }),
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (child.error !== undefined) throw child.error;
+    if (child.status !== 0) {
+      throw new Error(
+        `${bun} ${script} ended with ${String(child.status ?? child.signal)}: ${child.stderr.trim()}`,
+      );
+    }
+    const scans: unknown = JSON.parse(child.stdout);
+    if (!Array.isArray(scans) || scans.length !== missing.length || !scans.every(isMarkdownScan)) {
+      throw new Error(`${bun} ${script} did not write one valid Markdown scan per text`);
+    }
+    for (let index = 0; index < missing.length; index += 1) {
+      bucket.set(missing[index], scans[index]);
+    }
+  }
+  return texts.map((text) => bucket.get(text)!);
 }
 
 if (import.meta.main) {

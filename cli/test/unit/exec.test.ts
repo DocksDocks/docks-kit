@@ -157,6 +157,39 @@ describe("HostProcess host resolution", () => {
     }
   });
 
+  it("tests the bare name first when it already ends with a Windows suffix and treats backslash paths as explicit", () => {
+    const dir = mkdtempSync(join(tmpdir(), "docks-exec-suffix-"));
+    const tool = join(dir, "bun.exe");
+    const savedPath = process.env["PATH"];
+    try {
+      writeFileSync(tool, "");
+      process.env["PATH"] = dir;
+      vi.mocked(statSync).mockClear();
+
+      expect(which(tool, [".exe", ".cmd", ".bat", ""])).toBe(tool);
+      const checked = vi.mocked(statSync).mock.calls.map(([candidate]) => String(candidate));
+      expect(checked).toEqual([tool]);
+
+      vi.mocked(statSync).mockClear();
+      expect(which("sub\\bun.exe", [".exe", ".cmd", ".bat", ""])).toBe("");
+      const backslashChecked = vi
+        .mocked(statSync)
+        .mock.calls.map(([candidate]) => String(candidate));
+      expect(backslashChecked.every((candidate) => !candidate.startsWith(dir))).toBe(true);
+
+      if (POSIX) {
+        const posixBackslash = join(dir, "tool\\name");
+        writeFileSync(posixBackslash, "#!/bin/sh\nexit 0\n");
+        chmodSync(posixBackslash, 0o755);
+        expect(which("tool\\name", [""])).toBe(posixBackslash);
+      }
+    } finally {
+      if (savedPath === undefined) delete process.env["PATH"];
+      else process.env["PATH"] = savedPath;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a name a suffix host cannot resolve instead of spawning it", async () => {
     // An empty PATH, so a runner that happens to hold this name cannot answer.
     const result = await withPath([], () =>
@@ -512,6 +545,49 @@ describe("HostProcess output budget", () => {
     expect(result.stdout.length).toBe(1024 * 1024);
   });
 
+  it.skipIf(!POSIX)(
+    "drains excess output without stalling graceful SIGTERM shutdown on overflow",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "docks-exec-overflow-grace-"));
+      const lifeline = fixtureLifeline(dir);
+      const marker = join(dir, "drained");
+      const lifetime = TEST_TIMEOUT_MS * 2;
+      const script = [
+        lifeline.guard,
+        `process.on('SIGTERM', () => { process.stdout.write('y'.repeat(4 * 1024 * 1024), () => { require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'done'); process.exit(0); }); });`,
+        "process.stdout.write('overflow');",
+        `setTimeout(() => {}, ${lifetime});`,
+      ].join(" ");
+      let watched: FixtureChild | undefined;
+      try {
+        vi.mocked(childProcess.spawn).mockClear();
+        const resultPromise = Effect.runPromise(
+          run(process.execPath, ["-e", script], {
+            stdio: ["ignore", "pipe", "pipe"],
+            maxOutputBytes: 4,
+          }),
+        );
+        const call = vi.mocked(childProcess.spawn).mock.results[0];
+        if (call?.type !== "return") throw new Error("test child did not start");
+        const child = call.value;
+        watched = watchFixtureChild(child);
+
+        const result = await resultPromise;
+        expect(child.signalCode).toBeNull();
+        expect(result.exitCode).toBe(0);
+        expect(existsSync(marker)).toBe(true);
+        expect(result.stdout).toBe("over");
+        expect(result.error).toMatchObject({ code: "ENOBUFS" });
+      } finally {
+        await endFixture({
+          folder: dir,
+          lifeline,
+          children: watched === undefined ? [] : [watched],
+        });
+      }
+    },
+  );
+
   it("gives ENOBUFS past the budget with no wait for a descendant that holds the pipe", async () => {
     const dir = mkdtempSync(join(tmpdir(), "docks-exec-budget-"));
     const lifeline = fixtureLifeline(dir);
@@ -797,6 +873,82 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
 
     expect(performance.now() - started).toBeGreaterThanOrEqual(PROCESS_STOP_GRACE_MS - 100);
     expect(groupRuns(leader)).toBe(false);
+  });
+
+  it("wakes on leader exit instead of sleeping the full poll interval when no descendant remains", async () => {
+    const ready = join(dir, "ready");
+    const held: Array<() => void> = [];
+    const exitCaptured = Promise.withResolvers<void>();
+    const enteredWaitLoop = Promise.withResolvers<void>();
+    let passThrough = false;
+    vi.mocked(childProcess.spawn).mockImplementationOnce((...args) => {
+      const child = realSpawn(...args);
+      launchers.push(watchFixtureChild(child));
+      const emit = child.emit.bind(child);
+      child.emit = ((event: string, ...rest: Array<unknown>) => {
+        if (passThrough || (event !== "exit" && event !== "close")) return emit(event, ...rest);
+        held.push(() => emit(event, ...rest));
+        if (event === "exit") exitCaptured.resolve();
+        return true;
+      }) as typeof child.emit;
+      return child;
+    });
+    const fiber = Effect.runFork(
+      run(
+        process.execPath,
+        [
+          "-e",
+          `${lifeline.guard} ${publishPids(ready)} setTimeout(() => {}, ${TEST_TIMEOUT_MS * 2});`,
+        ],
+        { stdio: ["ignore", "pipe", "ignore"] },
+      ),
+    );
+    await vi.waitFor(() => expect(existsSync(ready)).toBe(true), { timeout: TEST_TIMEOUT_MS / 2 });
+    const leader = Number(readFileSync(ready, "utf8"));
+    const realKill = process.kill.bind(process);
+    const realSetTimeout = globalThis.setTimeout;
+    let zeroProbes = 0;
+    let exitReleased = false;
+    const killSpy = vi
+      .spyOn(process, "kill")
+      .mockImplementation((pid: number, signal?: string | number): true => {
+        if (pid === -leader && signal === 0) {
+          zeroProbes += 1;
+          if (!exitReleased) {
+            if (zeroProbes === 2) enteredWaitLoop.resolve();
+            return true;
+          }
+        }
+        return realKill(pid, signal);
+      });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let settled = false;
+      const interrupted = Effect.runPromise(Fiber.interrupt(fiber)).then(() => {
+        settled = true;
+      });
+      await Promise.all([enteredWaitLoop.promise, exitCaptured.promise]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(zeroProbes).toBe(2);
+      expect(settled).toBe(false);
+
+      exitReleased = true;
+      passThrough = true;
+      for (const release of held.splice(0)) release();
+      const timedOut = Symbol("timedOut");
+      const outcome = await Promise.race([
+        interrupted,
+        new Promise<typeof timedOut>((resolve) => realSetTimeout(() => resolve(timedOut), 2_000)),
+      ]);
+      expect(outcome).not.toBe(timedOut);
+      expect(zeroProbes).toBe(3);
+      expect(groupRuns(leader)).toBe(false);
+    } finally {
+      passThrough = true;
+      vi.useRealTimers();
+      killSpy.mockRestore();
+      for (const release of held.splice(0)) release();
+    }
   });
 });
 

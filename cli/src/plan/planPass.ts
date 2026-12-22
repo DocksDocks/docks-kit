@@ -30,18 +30,28 @@ export const blobStored = Effect.fn("plan.planPass.blobStored")(function* (
   prefix: string,
   oid: string,
 ) {
-  const git = roundGit(prefix);
-  if ((yield* git(["cat-file", "-e", oid], { accepted: [0, 1] })).status !== 0) return false;
-  return (yield* git(["cat-file", "-t", oid])).stdout.trim() === "blob";
+  const checked = yield* roundGit(prefix)(["cat-file", "--batch-check=%(objecttype)"], {
+    input: Buffer.from(`${oid}\n`, "utf8"),
+  });
+  return checked.stdout.trim() === "blob";
 });
 
 export const storedBlob = Effect.fn("plan.planPass.storedBlob")(function* (
   prefix: string,
   oid: string,
 ) {
-  if (!(yield* blobStored(prefix, oid))) return undefined;
-  const bytes = yield* roundGit(prefix)(["cat-file", "blob", oid], { encoding: "latin1" });
-  return Buffer.from(bytes.stdout, "latin1");
+  const output = (yield* roundGit(prefix)(["cat-file", "--batch"], {
+    encoding: "latin1",
+    input: Buffer.from(`${oid}\n`, "utf8"),
+  })).stdout;
+  const newline = output.indexOf("\n");
+  if (newline < 0) return undefined;
+  const parts = output.slice(0, newline).split(" ");
+  if (parts.length !== 3 || parts[1] !== "blob") return undefined;
+  const size = Number(parts[2]);
+  if (!Number.isSafeInteger(size) || size < 0 || output.length < newline + 1 + size)
+    return undefined;
+  return Buffer.from(output.slice(newline + 1, newline + 1 + size), "latin1");
 });
 
 const STATUS_ONLY = "Steps (Status cells only)";
@@ -87,26 +97,47 @@ export type PlanDiff =
       readonly sections: ReadonlyArray<string>;
     };
 
+export interface CodePlanDiffOptions {
+  readonly storedOid?: string;
+  readonly includeSections?: boolean;
+}
+
 export const codePlanDiff = Effect.fn("plan.planPass.codePlanDiff")(function* (
   prefix: string,
   pass: PlanPass | undefined,
   copy: Buffer,
+  options: CodePlanDiffOptions = {},
 ) {
-  const stored = yield* roundGit(prefix)(["hash-object", "--no-filters", "-w", "--stdin"], {
-    input: copy,
-  });
+  const copyOid =
+    options.storedOid ??
+    (yield* roundGit(prefix)(["hash-object", "--no-filters", "-w", "--stdin"], {
+      input: copy,
+    })).stdout.trim();
   if (pass === undefined) {
     const noPass: PlanDiff = { kind: "noPass" };
     return noPass;
   }
-  const exported = yield* storedBlob(prefix, pass.blob);
-  if (exported === undefined) return yield* refusal(missingExport(pass), prefix);
-  const patch = yield* blobPatch(prefix, pass.blob, stored.stdout.trim());
+  if (copyOid === pass.blob) {
+    const same: PlanDiff = { kind: "same", pass };
+    return same;
+  }
+  const includeSections = options.includeSections !== false;
+  let exported: Buffer | undefined;
+  if (includeSections) {
+    exported = yield* storedBlob(prefix, pass.blob);
+    if (exported === undefined) return yield* refusal(missingExport(pass), prefix);
+  } else {
+    if (!(yield* blobStored(prefix, pass.blob))) return yield* refusal(missingExport(pass), prefix);
+  }
+  const patch = yield* blobPatch(prefix, pass.blob, copyOid);
   if (patch === undefined) {
     const same: PlanDiff = { kind: "same", pass };
     return same;
   }
-  const sections = yield* planDiffSections(exported.toString("utf8"), copy.toString("utf8"));
+  const sections =
+    exported === undefined
+      ? []
+      : yield* planDiffSections(exported.toString("utf8"), copy.toString("utf8"));
   const changed: PlanDiff = {
     kind: "patch",
     pass,
