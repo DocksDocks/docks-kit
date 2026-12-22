@@ -255,6 +255,7 @@ const hasOverlappingOperands = Effect.fnUntraced(function* (
   roots: ReadonlyArray<string>,
 ) {
   if (operands.length <= 1) return false;
+  if (operands.some((operand) => operand.split(/[\\/]/).includes(".."))) return true;
   const fs = yield* FileSystem.FileSystem;
   const lexical = operands.map((operand) => resolve(operand));
   if (hasPathOverlap(lexical)) return true;
@@ -275,17 +276,35 @@ const hasOverlappingOperands = Effect.fnUntraced(function* (
   );
   if (unresolved || hasPathOverlap(canonical)) return true;
   for (let index = 0; index < operands.length; index += 1) {
-    const root = removalRootOf(canonical[index], roots);
-    if (root === undefined) continue;
+    if (lexical[index] === canonical[index]) continue;
     let previous = lexical[index];
     for (let ancestor = dirname(previous); ancestor !== previous; ancestor = dirname(ancestor)) {
       previous = ancestor;
       const ancestorReal = yield* realpathOrUndefined(ancestor);
       if (ancestorReal === undefined) return true;
-      if (!isStrictlyInside(root, ancestorReal)) break;
-      if (ancestor !== ancestorReal) {
-        const stats = yield* fs.lstat(ancestor).pipe(Effect.orElseSucceed(() => undefined));
-        if (stats === undefined || stats.type === "SymbolicLink") return true;
+      if (ancestor === ancestorReal) break;
+      const stats = yield* fs.lstat(ancestor).pipe(Effect.orElseSucceed(() => undefined));
+      if (stats === undefined) return true;
+      if (stats.type === "SymbolicLink") {
+        const parentReal = yield* realpathOrUndefined(dirname(ancestor));
+        if (
+          parentReal === undefined ||
+          roots.some((allowedRoot) => isSameOrInside(allowedRoot, parentReal))
+        ) {
+          return true;
+        }
+        const rawTarget = yield* fs.readLink(ancestor).pipe(Effect.orElseSucceed(() => undefined));
+        if (rawTarget === undefined || rawTarget.split(/[\\/]/).includes("..")) return true;
+        const hop = resolve(dirname(ancestor), rawTarget);
+        const hopStats = yield* fs.lstat(hop).pipe(Effect.orElseSucceed(() => undefined));
+        if (hopStats === undefined || hopStats.type !== "Directory") return true;
+        const hopReal = yield* realpathOrUndefined(hop);
+        if (
+          hopReal === undefined ||
+          !roots.some((allowedRoot) => isSameOrInside(hopReal, allowedRoot))
+        ) {
+          return true;
+        }
       }
       if (
         canonical.some(

@@ -684,6 +684,153 @@ describe("removeTemporaryPaths", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "serializes parent-segment traversals and multi-hop or cross-root symlink ancestor chains",
+    async () => {
+      const { base, scratch, tmp, outside, roots, home } = await sandbox();
+      const rootAlias = join(base, "scratch-alias");
+      symlinkSync(scratch, rootAlias);
+
+      const measureMaxInFlight = async (operands: ReadonlyArray<string>) => {
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const outcomes = await run(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            return yield* removeTemporaryPaths(operands, roots, home).pipe(
+              Effect.provideService(
+                FileSystem.FileSystem,
+                FileSystem.FileSystem.of({
+                  ...fs,
+                  remove: (path, options) =>
+                    Effect.acquireUseRelease(
+                      Effect.sync(() => {
+                        inFlight += 1;
+                        if (inFlight > maxInFlight) maxInFlight = inFlight;
+                      }),
+                      () => Effect.yieldNow.pipe(Effect.andThen(fs.remove(path, options))),
+                      () =>
+                        Effect.sync(() => {
+                          inFlight -= 1;
+                        }),
+                    ),
+                }),
+              ),
+            );
+          }),
+        );
+        return { outcomes, maxInFlight };
+      };
+
+      const dotDotA = join(scratch, "dotdot-a");
+      const dotDotB = join(scratch, "dotdot-b");
+      const dotDotFile = join(dotDotB, "file");
+      mkdirSync(dotDotA);
+      mkdirSync(dotDotB);
+      writeFileSync(dotDotFile, "keep\n");
+      const dotDotOperand = `${dotDotA}/../dotdot-b/file`;
+      const dotDotResult = await measureMaxInFlight([dotDotA, dotDotOperand]);
+      expect(dotDotResult.maxInFlight).toBe(1);
+      expect(dotDotResult.outcomes).toEqual([
+        { kind: "removed", path: dotDotA },
+        { kind: "refused", path: dotDotOperand, reason: "does not exist" },
+      ]);
+      expect(existsSync(dotDotA)).toBe(false);
+      expect(existsSync(dotDotFile)).toBe(true);
+
+      const upA = join(scratch, "up-a");
+      const upB = join(scratch, "up-b");
+      mkdirSync(upA);
+      mkdirSync(upB);
+      symlinkSync(scratch, join(upA, "up"));
+      const upOperand = join(upA, "up", "up-b");
+      const upResult = await measureMaxInFlight([join(rootAlias, "up-a"), upOperand]);
+      expect(upResult.maxInFlight).toBe(1);
+      expect(upResult.outcomes).toEqual([
+        { kind: "removed", path: upA },
+        { kind: "refused", path: upOperand, reason: "does not exist" },
+      ]);
+      expect(existsSync(upA)).toBe(false);
+      expect(existsSync(upB)).toBe(true);
+
+      const indirectA = join(scratch, "indirect-a");
+      const indirectB = join(scratch, "indirect-b");
+      const indirectD = join(scratch, "indirect-d");
+      mkdirSync(indirectA);
+      mkdirSync(indirectB);
+      mkdirSync(indirectD);
+      symlinkSync(indirectA, join(indirectD, "toA"));
+      symlinkSync(scratch, join(indirectA, "up"));
+      const indirectOperand = join(indirectD, "toA", "up", "indirect-b");
+      const indirectResult = await measureMaxInFlight([indirectA, indirectOperand]);
+      expect(indirectResult.maxInFlight).toBe(1);
+      expect(indirectResult.outcomes).toEqual([
+        { kind: "removed", path: indirectA },
+        { kind: "refused", path: indirectOperand, reason: "does not exist" },
+      ]);
+      expect(existsSync(indirectA)).toBe(false);
+      expect(existsSync(indirectB)).toBe(true);
+
+      const crossRootA = join(scratch, "cross-root-a");
+      const crossRootB = join(tmp, "cross-root-b");
+      mkdirSync(crossRootA);
+      mkdirSync(crossRootB);
+      symlinkSync(tmp, join(crossRootA, "x"));
+      const crossRootOperand = join(crossRootA, "x", "cross-root-b");
+      const crossRootResult = await measureMaxInFlight([
+        join(rootAlias, "cross-root-a"),
+        crossRootOperand,
+      ]);
+      expect(crossRootResult.maxInFlight).toBe(1);
+      expect(crossRootResult.outcomes).toEqual([
+        { kind: "removed", path: crossRootA },
+        { kind: "refused", path: crossRootOperand, reason: "does not exist" },
+      ]);
+      expect(existsSync(crossRootA)).toBe(false);
+      expect(existsSync(crossRootB)).toBe(true);
+
+      const rootHopA = join(scratch, "root-hop-a");
+      const rootHopB = join(scratch, "root-hop-b");
+      const rootHopFile = join(rootHopB, "file");
+      mkdirSync(rootHopA);
+      mkdirSync(rootHopB);
+      writeFileSync(rootHopFile, "keep\n");
+      const rootHopInner = join(rootHopA, "link");
+      symlinkSync(scratch, rootHopInner);
+      const rootHopX = join(scratch, "root-hop-x");
+      symlinkSync(rootHopInner, rootHopX);
+      const rootHopOperand = join(rootHopX, "root-hop-b", "file");
+      const rootHopResult = await measureMaxInFlight([rootHopA, rootHopOperand]);
+      expect(rootHopResult.maxInFlight).toBe(1);
+      expect(rootHopResult.outcomes).toEqual([
+        { kind: "removed", path: rootHopA },
+        { kind: "refused", path: rootHopOperand, reason: "does not exist" },
+      ]);
+      expect(existsSync(rootHopA)).toBe(false);
+      expect(existsSync(rootHopFile)).toBe(true);
+
+      const outsideHopA = join(scratch, "outside-hop-a");
+      const outsideHopB = join(scratch, "outside-hop-b");
+      const outsideHopFile = join(outsideHopB, "file");
+      mkdirSync(outsideHopA);
+      mkdirSync(outsideHopB);
+      writeFileSync(outsideHopFile, "keep\n");
+      const outsideHopInner = join(outsideHopA, "link");
+      symlinkSync(scratch, outsideHopInner);
+      const outsideHopLink = join(outside, "outside-hop-link");
+      symlinkSync(outsideHopInner, outsideHopLink);
+      const outsideHopOperand = join(outsideHopLink, "outside-hop-b", "file");
+      const outsideHopResult = await measureMaxInFlight([outsideHopA, outsideHopOperand]);
+      expect(outsideHopResult.maxInFlight).toBe(1);
+      expect(outsideHopResult.outcomes).toEqual([
+        { kind: "removed", path: outsideHopA },
+        { kind: "refused", path: outsideHopOperand, reason: "does not exist" },
+      ]);
+      expect(existsSync(outsideHopA)).toBe(false);
+      expect(existsSync(outsideHopFile)).toBe(true);
+    },
+  );
+
   it("finishes an active deletion inside mutationRegion on interrupt without starting queued removals", async () => {
     const { scratch, roots, home } = await sandbox();
     const dirs = Array.from({ length: 9 }, (_, index) => {
