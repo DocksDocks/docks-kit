@@ -130,6 +130,10 @@ function bashCall(
   return { command, cwd: ctx.cwd };
 }
 
+function hasCommandSubstitution(command: string): boolean {
+  return command.includes("$(") || command.includes("`");
+}
+
 function readsOutputText(command: string): boolean {
   return (
     command.includes("mktemp") ||
@@ -140,12 +144,17 @@ function readsOutputText(command: string): boolean {
 
 function mayReadOutput(command: string): boolean {
   if (readsOutputText(command)) return true;
-  return QUOTED_OR_ESCAPED.test(command) && readsOutputText(stripShellQuotes(command));
+  if (!QUOTED_OR_ESCAPED.test(command)) return false;
+  return hasCommandSubstitution(command) || readsOutputText(stripShellQuotes(command));
 }
 
 function mayStash(command: string): boolean {
   if (command.includes("stash")) return true;
-  return QUOTED_OR_ESCAPED.test(command) && stripShellQuotes(command).includes("stash");
+  if (!QUOTED_OR_ESCAPED.test(command)) return false;
+  if (stripShellQuotes(command).includes("stash")) return true;
+  if (!hasCommandSubstitution(command)) return false;
+  const stripped = command.replace(/\\(?:\r?\n)?|['"]/g, "");
+  return stripped.includes("git") && stripped.includes("stash");
 }
 
 /**

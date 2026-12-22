@@ -51,19 +51,48 @@ export const TRIGGER =
   /worktree|compose|docker|scratch|mktemp|nohup|setsid|disown|(?:(?<![&<>])|(?<!\\)(?:\\\\)*\\&)&(?![&>])|tmux|screen|ngrok|cloudflared|port-forward|ssh|cluster|minikube|multipass|limactl|machine|colima|crontab|\bat\b|systemctl|systemd-run|launchctl|install|(?:^|[\s'"])-g(?![\w-])|global|branches|branch|vercel|netlify|wrangler|fly|fork|codespace|stash/;
 
 export const QUOTED_OR_ESCAPED = /['"\\]/;
-const STRIP_QUOTES_ONLY = /['"]|\\\r?\n/g;
-const STRIP_QUOTES_AND_ESCAPES = /\\(?:\r?\n)?|['"]/g;
 
 export function stripShellQuotes(command: string): string {
-  return command.replace(STRIP_QUOTES_AND_ESCAPES, "");
+  let out = "";
+  let index = 0;
+  while (index < command.length) {
+    const char = command[index] ?? "";
+    const next = command[index + 1];
+    if (char === "'") {
+      const close = command.indexOf("'", index + 1);
+      const end = close === -1 ? command.length : close;
+      out += command.slice(index + 1, end);
+      index = end + 1;
+    } else if (char === '"') {
+      index++;
+      while (index < command.length && command[index] !== '"') {
+        const inner = command[index] ?? "";
+        const innerNext = command[index + 1];
+        if (inner === "\\" && innerNext !== undefined && '"\\$`\n'.includes(innerNext)) {
+          if (innerNext !== "\n") out += innerNext;
+          index += 2;
+        } else {
+          out += inner;
+          index++;
+        }
+      }
+      index++;
+    } else if (char === "\\") {
+      if (next !== undefined && next !== "\n") out += next;
+      index += 2;
+    } else {
+      out += char;
+      index++;
+    }
+  }
+  return out;
 }
 
 export function matchesTrigger(command: string): boolean {
   if (TRIGGER.test(command)) return true;
   if (!QUOTED_OR_ESCAPED.test(command)) return false;
-  return (
-    TRIGGER.test(command.replace(STRIP_QUOTES_ONLY, "")) || TRIGGER.test(stripShellQuotes(command))
-  );
+  if (command.includes("$(") || command.includes("`")) return true;
+  return TRIGGER.test(stripShellQuotes(command));
 }
 
 /** The scope of the top-level command; a subshell scope extends it with `/<n>`. */

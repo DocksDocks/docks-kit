@@ -325,6 +325,10 @@ describe("splitShellSegments", () => {
       "docks-kit scratch 2>&1 new demo",
       "pscale branch 2>&1 create db br",
       '"C:\\bin\\a"t now && true',
+      '"C:\\bin\\a"\\t now && true',
+      '"C:\\bin\\a"\\t now 2>&1',
+      `"$(d'ocker' run -d alpine)"`,
+      `"$(gi't' st'ash' push)"`,
     ];
     const ruleSamples = [
       "git worktree add ../wt",
@@ -1750,6 +1754,13 @@ describe("extension handlers", () => {
         await pushAgentStash(handlers, repo);
 
         writeFileSync(callsLog, "");
+        await handlers.get("tool_call")?.(
+          { toolName: "bash", toolCallId: "echo-date-sub", input: { command: 'echo "$(date)"' } },
+          { cwd: repo.main },
+        );
+        expect(readFileSync(callsLog, "utf8").trim()).toBe("");
+
+        writeFileSync(callsLog, "");
         const text = await stopText(handlers);
         expect(text.split("\n").filter((line) => line.includes("git stash entry"))).toHaveLength(2);
         const stopCalls = readFileSync(callsLog, "utf8").trim().split("\n").filter(Boolean);
@@ -1890,6 +1901,42 @@ describe("extension handlers", () => {
       );
       expect(additionalContext(quotedGitStashResult)).toContain("git stash entry");
 
+      writeFileSync(join(repo.main, "README"), "substituted quoted git stash\n");
+      const subStashCallId = "sub-quoted-git-stash";
+      const subStashCommand = `"$(gi't' st'ash' push)"`;
+      await handlers.get("tool_call")?.(
+        {
+          toolName: "bash",
+          toolCallId: subStashCallId,
+          input: { command: subStashCommand },
+        },
+        { cwd: repo.main },
+      );
+      repo.git(repo.main, "stash", "push", "-q", "-m", "agent sub quoted");
+      const subStashResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: subStashCallId,
+          input: { command: subStashCommand },
+          content: [],
+          isError: false,
+        },
+        { cwd: repo.main },
+      );
+      expect(additionalContext(subStashResult)).toContain("git stash entry");
+
+      const subDockerResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "sub-quoted-docker",
+          input: { command: `"$(d'ocker' run -d alpine)"` },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(subDockerResult)).toContain("detached container");
+
       dockerChecks.answer = (respond) => respond("");
       await stopText(handlers);
     });
@@ -1959,6 +2006,30 @@ describe("extension handlers", () => {
         { cwd: "/w" },
       );
       expect(additionalContext(atResult)).toContain("scheduled job or service");
+
+      const escapedAtResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "quoted-backslash-escaped-at",
+          input: { command: '"C:\\bin\\a"\\t now && true' },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(escapedAtResult)).toContain("scheduled job or service");
+
+      const escapedAtStderrResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "quoted-backslash-escaped-at-stderr",
+          input: { command: '"C:\\bin\\a"\\t now 2>&1' },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(escapedAtStderrResult)).toContain("scheduled job or service");
 
       const dockerRedirectResult = await handlers.get("tool_result")?.(
         {
