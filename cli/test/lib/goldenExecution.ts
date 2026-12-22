@@ -1,7 +1,7 @@
 /**
  * Deterministic subprocess execution for golden regressions.
  */
-import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
 import {
   closeSync,
   copyFileSync,
@@ -11,11 +11,13 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 
+import { errnoCode } from "../../src/engine-native/errorText";
 import { hostOs } from "../../src/engine-native/os";
 
 import { BUN_RUNTIME, GOLDEN_ENGINE_SOURCE, cliEntry, testEntry } from "./cliEntry";
@@ -24,10 +26,71 @@ import {
   REPO_DIR,
   childHostId,
   readStubHost,
+  registerBeforeTemporaryDirRemoval,
   removeTree,
   temporaryDir,
 } from "./goldenResources";
 import { normalizeOutput, writeSeededTree, type SeededTree } from "./goldenSnapshot";
+
+const GOLDEN_TIMEOUT_MS = 120_000;
+const GOLDEN_STOP_GRACE_MS = 2_000;
+const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
+export const GOLDEN_CONCURRENCY = 4;
+
+const activeChildren = new Set<ChildProcess>();
+
+function stopChildGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const pid = child.pid;
+  if (pid === undefined) return;
+  if (process.platform !== "win32") {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch (error) {
+      if (errnoCode(error) === "ESRCH") return;
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch (error) {
+    if (errnoCode(error) !== "ESRCH") throw error;
+  }
+}
+
+registerBeforeTemporaryDirRemoval(async () => {
+  for (const child of activeChildren) stopChildGroup(child, "SIGKILL");
+});
+
+export async function runBounded<T, R>(
+  items: ReadonlyArray<T>,
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<Array<R>> {
+  const results: Array<PromiseSettledResult<R> | undefined> = Array.from({ length: items.length });
+  let next = 0;
+  const count = Math.min(Math.max(1, concurrency), items.length);
+  const lanes = Array.from({ length: count }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      try {
+        const value = await worker(items[index], index);
+        results[index] = { status: "fulfilled", value };
+      } catch (reason) {
+        results[index] = { status: "rejected", reason };
+      }
+    }
+  });
+  await Promise.all(lanes);
+  const values: Array<R> = [];
+  for (const settled of results) {
+    if (settled === undefined) throw new Error("bounded worker exited without settling a slot");
+    if (settled.status === "rejected") throw settled.reason;
+    values.push(settled.value);
+  }
+  return values;
+}
 
 const BUN_INSTALL_CACHE_DIR = temporaryDir("golden-bun-cache-");
 const BUN_RUNTIME_TRANSPILER_CACHE_PATH = temporaryDir("golden-bun-transpiler-");
@@ -207,11 +270,6 @@ export function runEngine(
   };
 }
 
-/**
- * Channel-aware variant of runEngine: stdout and stderr stay on separate
- * pipes. Cross-channel interleaving order is NOT guaranteed here — use for
- * channel-purity invariants, not ordered goldens.
- */
 export function runEngineSplit(
   args: ReadonlyArray<string>,
   fixture: string,
@@ -266,6 +324,247 @@ export function runPublicCli(
     exitCode: checkedSpawnExitCode(command, result),
     stdout: normalizeOutput(result.stdout ?? "", home, stubDir),
     stderr: normalizeOutput(result.stderr ?? "", home, stubDir),
+    home,
+  };
+}
+
+function spawnAsyncMerged(
+  argv: ReadonlyArray<string>,
+  cwd: string,
+  env: Record<string, string>,
+  command: string,
+  mergedOutputPath: string,
+): Promise<{ readonly exitCode: number; readonly output: string }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const mergedOutputFd = openSync(mergedOutputPath, "w");
+    let child: ChildProcess;
+    try {
+      child = spawn(BUN_RUNTIME, [...argv], {
+        cwd,
+        env,
+        stdio: ["ignore", mergedOutputFd, mergedOutputFd],
+        detached: process.platform !== "win32",
+      });
+    } finally {
+      closeSync(mergedOutputFd);
+    }
+    activeChildren.add(child);
+    let timedOut = false;
+    let graceTimer: NodeJS.Timeout | undefined;
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      stopChildGroup(child, "SIGTERM");
+      graceTimer = setTimeout(() => stopChildGroup(child, "SIGKILL"), GOLDEN_STOP_GRACE_MS);
+    }, GOLDEN_TIMEOUT_MS);
+
+    const clearTimers = (): void => {
+      clearTimeout(timeoutTimer);
+      if (graceTimer !== undefined) clearTimeout(graceTimer);
+      activeChildren.delete(child);
+    };
+
+    child.once("error", (error) => {
+      clearTimers();
+      rmSync(mergedOutputPath, { force: true });
+      rejectPromise(new Error(`${command} failed to spawn: ${String(error)}`));
+    });
+
+    child.once("close", (code, signal) => {
+      clearTimers();
+      try {
+        if (timedOut) {
+          rejectPromise(new Error(`${command} timed out after ${GOLDEN_TIMEOUT_MS}ms`));
+          return;
+        }
+        const exitCode = checkedSpawnExitCode(command, {
+          status: code,
+          signal,
+          error: undefined,
+        });
+        const size = statSync(mergedOutputPath).size;
+        if (size > MAX_OUTPUT_BYTES) {
+          rejectPromise(
+            new Error(`${command} exceeded maxBuffer (${size} > ${MAX_OUTPUT_BYTES} bytes)`),
+          );
+          return;
+        }
+        const output = readFileSync(mergedOutputPath, "utf8");
+        resolvePromise({ exitCode, output });
+      } catch (error) {
+        rejectPromise(error);
+      } finally {
+        rmSync(mergedOutputPath, { force: true });
+      }
+    });
+  });
+}
+
+function spawnAsyncSplit(
+  argv: ReadonlyArray<string>,
+  cwd: string,
+  env: Record<string, string>,
+  command: string,
+): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(BUN_RUNTIME, [...argv], {
+      cwd,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
+    activeChildren.add(child);
+    const stdoutChunks: Array<Buffer> = [];
+    const stderrChunks: Array<Buffer> = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let overflow = false;
+    let timedOut = false;
+    let graceTimer: NodeJS.Timeout | undefined;
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      stopChildGroup(child, "SIGTERM");
+      graceTimer = setTimeout(() => stopChildGroup(child, "SIGKILL"), GOLDEN_STOP_GRACE_MS);
+    }, GOLDEN_TIMEOUT_MS);
+
+    const clearTimers = (): void => {
+      clearTimeout(timeoutTimer);
+      if (graceTimer !== undefined) clearTimeout(graceTimer);
+      activeChildren.delete(child);
+    };
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > MAX_OUTPUT_BYTES) {
+        overflow = true;
+        stopChildGroup(child, "SIGKILL");
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderrBytes += chunk.length;
+      if (stderrBytes > MAX_OUTPUT_BYTES) {
+        overflow = true;
+        stopChildGroup(child, "SIGKILL");
+        return;
+      }
+      stderrChunks.push(chunk);
+    });
+
+    child.once("error", (error) => {
+      clearTimers();
+      rejectPromise(new Error(`${command} failed to spawn: ${String(error)}`));
+    });
+
+    child.once("close", (code, signal) => {
+      clearTimers();
+      if (overflow) {
+        rejectPromise(new Error(`${command} exceeded maxBuffer (${MAX_OUTPUT_BYTES} bytes)`));
+        return;
+      }
+      if (timedOut) {
+        rejectPromise(new Error(`${command} timed out after ${GOLDEN_TIMEOUT_MS}ms`));
+        return;
+      }
+      try {
+        const exitCode = checkedSpawnExitCode(command, {
+          status: code,
+          signal,
+          error: undefined,
+        });
+        resolvePromise({
+          exitCode,
+          stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+          stderr: Buffer.concat(stderrChunks).toString("utf8"),
+        });
+      } catch (error) {
+        rejectPromise(error);
+      }
+    });
+  });
+}
+
+export async function runEngineAsync(
+  args: ReadonlyArray<string>,
+  fixture: string,
+  stubDir: string,
+  opts: RunOpts = {},
+): Promise<EngineRun> {
+  requirePairedStubHost(stubDir, opts);
+  const home = materializeHome("native", fixture, opts.reuseHome);
+  if (opts.seed !== undefined) writeSeededTree(home, opts.seed);
+  const argvLog = join(home, ".golden-argv.log");
+  writeFileSync(argvLog, "");
+
+  const argv = childArgv(testEntry(GOLDEN_ENGINE_SOURCE), args, opts);
+  const command = [BUN_RUNTIME, ...argv].join(" ");
+  const mergedOutputPath = join(home, ".golden-merged-output");
+  const result = await spawnAsyncMerged(
+    argv,
+    opts.cwd ?? REPO_DIR,
+    runEnv(home, stubDir, argvLog, opts),
+    command,
+    mergedOutputPath,
+  );
+  const output = normalizeOutput(result.output, home, stubDir);
+  return {
+    exitCode: result.exitCode,
+    output,
+    stdout: output,
+    home,
+    argvLog,
+  };
+}
+
+export async function runEngineSplitAsync(
+  args: ReadonlyArray<string>,
+  fixture: string,
+  stubDir: string,
+  opts: RunOpts = {},
+): Promise<SplitRun> {
+  requirePairedStubHost(stubDir, opts);
+  const home = materializeHome("native", fixture, opts.reuseHome);
+  const argvLog = join(home, ".golden-argv.log");
+  writeFileSync(argvLog, "");
+  const argv = childArgv(testEntry(GOLDEN_ENGINE_SOURCE), args, opts);
+  const command = [BUN_RUNTIME, ...argv].join(" ");
+  const result = await spawnAsyncSplit(
+    argv,
+    opts.cwd ?? REPO_DIR,
+    runEnv(home, stubDir, argvLog, opts),
+    command,
+  );
+  return {
+    exitCode: result.exitCode,
+    stdout: normalizeOutput(result.stdout, home, stubDir),
+    stderr: normalizeOutput(result.stderr, home, stubDir),
+    home,
+  };
+}
+
+export async function runPublicCliAsync(
+  args: ReadonlyArray<string>,
+  fixture: string,
+  stubDir: string,
+  opts: RunOpts = {},
+): Promise<SplitRun> {
+  requirePairedStubHost(stubDir, opts);
+  const home = materializeHome("cli", fixture, opts.reuseHome);
+  const argvLog = join(home, ".golden-argv.log");
+  writeFileSync(argvLog, "");
+  const argv = childArgv(cliEntry(), args, opts);
+  const command = [BUN_RUNTIME, ...argv].join(" ");
+  const result = await spawnAsyncSplit(
+    argv,
+    opts.cwd ?? REPO_DIR,
+    runEnv(home, stubDir, argvLog, opts),
+    command,
+  );
+  return {
+    exitCode: result.exitCode,
+    stdout: normalizeOutput(result.stdout, home, stubDir),
+    stderr: normalizeOutput(result.stderr, home, stubDir),
     home,
   };
 }

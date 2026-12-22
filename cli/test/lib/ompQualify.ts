@@ -28,6 +28,52 @@ export const WINDOWS = process.platform === "win32";
 export const SCRIPT = join(REPO_DIR, "cli", "scripts", "omp-qualify.ts");
 export const PLATFORM_LINE = "omp-qualify.ts runs on Linux and macOS only";
 
+interface RepoTreeNode {
+  readonly dirs: Map<string, RepoTreeNode>;
+  readonly files: Set<string>;
+}
+
+const OVERLAY_COPY_TREES = new Set(["SoT", "cli/src", ".agents/skills/verify/scripts"]);
+const OVERLAY_COPY_FILES = new Set(["docks-kit", "cli/scripts/omp-qualify.ts"]);
+
+let cachedRepoFiles: ReadonlyArray<string> | undefined;
+let cachedRepoTree: RepoTreeNode | undefined;
+
+function repoFiles(): ReadonlyArray<string> {
+  if (cachedRepoFiles !== undefined) return cachedRepoFiles;
+  const listed = spawnSync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    { cwd: REPO_DIR, encoding: "utf8" },
+  );
+  if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
+  cachedRepoFiles = [...new Set(listed.stdout.split("\0").filter(Boolean))];
+  return cachedRepoFiles;
+}
+
+function repoTree(): RepoTreeNode {
+  if (cachedRepoTree !== undefined) return cachedRepoTree;
+  const rootNode: RepoTreeNode = { dirs: new Map(), files: new Set() };
+  for (const file of repoFiles()) {
+    const parts = file.split("/");
+    let node = rootNode;
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      const part = parts[index];
+      if (part === undefined) continue;
+      let child = node.dirs.get(part);
+      if (child === undefined) {
+        child = { dirs: new Map(), files: new Set() };
+        node.dirs.set(part, child);
+      }
+      node = child;
+    }
+    const leaf = parts[parts.length - 1];
+    if (leaf !== undefined) node.files.add(leaf);
+  }
+  cachedRepoTree = rootNode;
+  return rootNode;
+}
+
 export const CASE_TIMEOUT_MS = 120_000;
 
 export interface Run {
@@ -368,21 +414,79 @@ export function createQualifyFixture() {
   function checkoutCopy(replace: Readonly<Record<string, string | null>>): string {
     stubCount += 1;
     const copy = join(root, `${String(stubCount)}-checkout`);
-    const listed = spawnSync(
-      "git",
-      ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-      { cwd: REPO_DIR, encoding: "utf8" },
-    );
-    if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
-    for (const file of new Set(listed.stdout.split("\0").filter(Boolean))) {
-      const source = join(REPO_DIR, file);
-      const target = join(copy, file);
-      if (replace[file] === null || !existsSync(source) || !statSync(source).isFile()) continue;
+    mkdirSync(copy, { recursive: true });
+    if (WINDOWS) {
+      for (const file of repoFiles()) {
+        const source = join(REPO_DIR, file);
+        const target = join(copy, file);
+        if (replace[file] === null || !existsSync(source) || !statSync(source).isFile()) continue;
+        mkdirSync(dirname(target), { recursive: true });
+        const text = replace[file];
+        if (text === undefined) copyFileSync(source, target);
+        else writeFileSync(target, text);
+        chmodSync(target, statSync(source).mode & 0o777);
+      }
+      symlinkSync(join(REPO_DIR, "node_modules"), join(copy, "node_modules"), "junction");
+      return copy;
+    }
+
+    const dirtyDirs = new Set<string>([""]);
+    const markAncestors = (relPath: string): void => {
+      const parts = relPath.split("/");
+      let current = "";
+      for (let index = 0; index < parts.length - 1; index += 1) {
+        const part = parts[index];
+        if (part === undefined) continue;
+        current = current === "" ? part : `${current}/${part}`;
+        dirtyDirs.add(current);
+      }
+    };
+    for (const dir of OVERLAY_COPY_TREES) {
+      markAncestors(dir);
+      dirtyDirs.add(dir);
+    }
+    for (const file of OVERLAY_COPY_FILES) markAncestors(file);
+    for (const file of Object.keys(replace)) markAncestors(file);
+
+    const written = new Set<string>();
+    const walk = (node: RepoTreeNode, relDir: string, mustCopy: boolean): void => {
+      for (const [name, child] of node.dirs) {
+        const childRel = relDir === "" ? name : `${relDir}/${name}`;
+        const childMustCopy = mustCopy || OVERLAY_COPY_TREES.has(childRel);
+        if (childMustCopy || dirtyDirs.has(childRel)) {
+          mkdirSync(join(copy, childRel), { recursive: true });
+          walk(child, childRel, childMustCopy);
+        } else {
+          symlinkSync(join(REPO_DIR, childRel), join(copy, childRel));
+        }
+      }
+      for (const name of node.files) {
+        const relFile = relDir === "" ? name : `${relDir}/${name}`;
+        const source = join(REPO_DIR, relFile);
+        const target = join(copy, relFile);
+        if (replace[relFile] === null || !existsSync(source) || !statSync(source).isFile()) {
+          written.add(relFile);
+          continue;
+        }
+        const text = replace[relFile];
+        if (text !== undefined) {
+          writeFileSync(target, text);
+          chmodSync(target, statSync(source).mode & 0o777);
+          written.add(relFile);
+        } else if (mustCopy || OVERLAY_COPY_FILES.has(relFile)) {
+          copyFileSync(source, target);
+          chmodSync(target, statSync(source).mode & 0o777);
+        } else {
+          symlinkSync(source, target);
+        }
+      }
+    };
+    walk(repoTree(), "", false);
+    for (const [relFile, text] of Object.entries(replace)) {
+      if (text === null || written.has(relFile)) continue;
+      const target = join(copy, relFile);
       mkdirSync(dirname(target), { recursive: true });
-      const text = replace[file];
-      if (text === undefined) copyFileSync(source, target);
-      else writeFileSync(target, text);
-      chmodSync(target, statSync(source).mode & 0o777);
+      writeFileSync(target, text);
     }
     symlinkSync(join(REPO_DIR, "node_modules"), join(copy, "node_modules"));
     return copy;

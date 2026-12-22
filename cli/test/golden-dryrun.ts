@@ -14,7 +14,13 @@ import { dirname, join } from "node:path";
 
 import { hostOs } from "../src/engine-native/os";
 import { banner, labelSelected, parseArgs } from "./lib/goldenCli";
-import { cleanup, runEngine, runPublicCli } from "./lib/goldenExecution";
+import {
+  GOLDEN_CONCURRENCY,
+  cleanup,
+  runBounded,
+  runEngineAsync,
+  runPublicCliAsync,
+} from "./lib/goldenExecution";
 import { REPO_DIR, makeStubDir } from "./lib/goldenResources";
 import { diffText, stableStringify } from "./lib/goldenSnapshot";
 import { readGolden, selectProveRedMismatch } from "./lib/goldenProveRed";
@@ -75,9 +81,13 @@ function labelFor(fixture: string, cmd: ReadonlyArray<string>, usePublic: boolea
   return `cli=${channel} fixture=${fixture} cmd=${cmd.join(" ")}`;
 }
 
-function runCase(fixture: string, cmd: ReadonlyArray<string>, usePublic = false): DryRunCaseGolden {
+async function runCaseAsync(
+  fixture: string,
+  cmd: ReadonlyArray<string>,
+  usePublic = false,
+): Promise<DryRunCaseGolden> {
   if (usePublic) {
-    const run = runPublicCli(cmd, fixture, stubs);
+    const run = await runPublicCliAsync(cmd, fixture, stubs);
     try {
       return {
         fixture,
@@ -90,7 +100,7 @@ function runCase(fixture: string, cmd: ReadonlyArray<string>, usePublic = false)
     }
   }
 
-  const run = runEngine(cmd, fixture, stubs);
+  const run = await runEngineAsync(cmd, fixture, stubs);
   try {
     return { fixture, command: [...cmd], exitCode: run.exitCode, output: run.output };
   } finally {
@@ -106,18 +116,25 @@ for (const { fixture, cmd, public: usePublic = false } of MATRIX) {
 }
 const stubs = makeStubDir();
 
+const selectedRows = MATRIX.flatMap((row) => {
+  const usePublic = row.public ?? false;
+  const label = labelFor(row.fixture, row.cmd, usePublic);
+  return labelSelected(label, options.filter) ? [{ ...row, usePublic, label }] : [];
+});
+
 if (options.updateGoldens) {
-  const selectedCases: Record<string, DryRunCaseGolden> = {};
-  let selectedChecks = 0;
-  for (const { fixture, cmd, public: usePublic = false } of MATRIX) {
-    const label = labelFor(fixture, cmd, usePublic);
-    if (!labelSelected(label, options.filter)) continue;
-    selectedChecks++;
-    selectedCases[label] = runCase(fixture, cmd, usePublic);
-  }
-  if (options.filter !== undefined && selectedChecks === 0) {
+  if (options.filter !== undefined && selectedRows.length === 0) {
     console.error("GOLDEN_FILTER matched no cases");
     process.exit(2);
+  }
+  const executed = await runBounded(
+    selectedRows,
+    GOLDEN_CONCURRENCY,
+    ({ fixture, cmd, usePublic }) => runCaseAsync(fixture, cmd, usePublic),
+  );
+  const selectedCases: Record<string, DryRunCaseGolden> = {};
+  for (let index = 0; index < selectedRows.length; index += 1) {
+    selectedCases[selectedRows[index].label] = executed[index];
   }
 
   const cases =
@@ -141,21 +158,33 @@ if (options.updateGoldens) {
 const goldens = readGolden(GOLDEN_PATH);
 let failures = 0;
 let checked = 0;
-let selectedChecks = 0;
 const proveRed = options.proveRed ? selectProveRedMismatch(goldens.cases) : undefined;
 
-for (const { fixture, cmd, public: usePublic = false } of MATRIX) {
-  const label = labelFor(fixture, cmd, usePublic);
-  if (!labelSelected(label, options.filter)) continue;
-  selectedChecks++;
-  const expected = proveRed?.expectedFor(label) ?? goldens.cases[label];
+const planned = selectedRows.map((row) => ({
+  row,
+  expected: proveRed?.expectedFor(row.label) ?? goldens.cases[row.label],
+}));
+const runnable = planned.filter(
+  (entry): entry is { row: (typeof selectedRows)[number]; expected: unknown } =>
+    entry.expected !== undefined,
+);
+const actuals = await runBounded(runnable, GOLDEN_CONCURRENCY, ({ row }) =>
+  runCaseAsync(row.fixture, row.cmd, row.usePublic),
+);
+const actualByLabel = new Map<string, DryRunCaseGolden>();
+for (let index = 0; index < runnable.length; index += 1) {
+  actualByLabel.set(runnable[index].row.label, actuals[index]);
+}
+
+for (const { row, expected } of planned) {
+  const { label } = row;
   if (expected === undefined) {
     failures++;
     banner(`MISSING GOLDEN ${label}`);
     console.log("  run with --update-goldens to record this case");
     continue;
   }
-  const actual = runCase(fixture, cmd, usePublic);
+  const actual = actualByLabel.get(label)!;
   checked++;
   if (
     typeof expected !== "object" ||
@@ -180,7 +209,7 @@ for (const { fixture, cmd, public: usePublic = false } of MATRIX) {
   }
 }
 
-if (options.filter !== undefined && selectedChecks === 0) {
+if (options.filter !== undefined && selectedRows.length === 0) {
   console.error("GOLDEN_FILTER matched no cases");
   process.exit(2);
 }

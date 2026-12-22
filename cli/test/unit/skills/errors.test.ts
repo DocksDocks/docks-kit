@@ -11,6 +11,8 @@ import {
   failed,
   passed,
   run,
+  runCliSkill,
+  runCliWords,
   runWords,
   runtimeStderr,
   scoreLine,
@@ -165,8 +167,13 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)(
         files: { "package.json": "{ no json\n", "skills/probe/SKILL.md": CLEAN },
       });
       const runtime = runtimeStderr(fx);
-      expectRuntimeRun(run("score", ["--per-file", "skills"], fx), 0, ["probe 9"], runtime);
-      expectRuntimeRun(run("guard", ["skills"], fx), 0, [...CLEAN_LINES, passed(1, 0)], runtime);
+      expectRuntimeRun(runCliSkill("score", ["--per-file", "skills"], fx), 0, ["probe 9"], runtime);
+      expectRuntimeRun(
+        runCliSkill("guard", ["skills"], fx),
+        0,
+        [...CLEAN_LINES, passed(1, 0)],
+        runtime,
+      );
     });
 
     it("an invalid package.json in a parent folder", () => {
@@ -175,14 +182,31 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)(
         files: { "package.json": "{ no json\n", "work/skills/probe/SKILL.md": CLEAN },
       });
       const runtime = runtimeStderr(fx, "work");
-      expectRuntimeRun(run("score", ["skills"], fx, "work"), 0, ["9"], runtime);
+      expectRuntimeRun(runCliSkill("score", ["skills"], fx, "work"), 0, ["9"], runtime);
       expectRuntimeRun(
-        run("guard", ["skills/missing"], fx, "work"),
+        runCliSkill("guard", ["skills/missing"], fx, "work"),
         1,
         [failed(1, 0, 0)],
         runtime,
         "FAIL: not a directory: skills/missing\n",
       );
+    });
+  },
+);
+
+describe.skipIf(!SKILLS_HOST_SUPPORTED)(
+  "skill CLI subprocess smoke",
+  { timeout: SPAWN_TIMEOUT_MS },
+  () => {
+    it("parses argv, stdout, stderr, and exit codes through the real CLI", () => {
+      const fx = fixture({
+        git: false,
+        files: { "skills/probe/SKILL.md": CLEAN },
+      });
+      expectRun(runCliSkill("score", ["--per-file", "skills"], fx), 0, ["probe 9"]);
+      expectRun(runCliSkill("guard", ["skills"], fx), 0, [...CLEAN_LINES, passed(1, 0)]);
+      expectRun(runCliSkill("guard", [], fx), 2, [], `${GUARD_USAGE}\n`);
+      expectRun(runCliWords(["unknown"], fx), 2, [], `${SKILL_USAGE}\n`);
     });
   },
 );

@@ -117,6 +117,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         files: { "verify/SKILL.md": skill("verify", "Does things.") },
       });
       const fx = fixture({
+        git: true,
         files: { ...BASE_FILES, ".agents/skills/verify/SKILL.md": undefined },
         links: {
           ".claude": outside.dir,
@@ -534,7 +535,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         },
       ];
       for (const { files, links, legacy, c3 } of cases) {
-        const fx = fixture({ files, links });
+        const fx = fixture({ git: true, files, links });
         expectRun(run("agent-first", ["detect"], fx), 0, baseDetect(fx, `legacy: ${legacy}`));
         expectRun(run("agent-first", ["check"], fx), 0, [c3(legacy)]);
       }

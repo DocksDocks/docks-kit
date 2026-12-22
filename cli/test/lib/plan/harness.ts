@@ -16,6 +16,8 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
@@ -30,8 +32,10 @@ import {
   type StubState,
   parseStubState,
 } from "../../fixtures/gh-stub/state.ts";
-import { BUN_RUNTIME, cliEntry } from "../cliEntry";
+import { BUN_RUNTIME, GH_STUB_ENTRY_ENV, GH_STUB_SOURCE, cliEntry } from "../cliEntry";
 import { gitEnv as fixtureGitEnv, git as runGit } from "../gitFixture";
+import { createCachedGitTemplate } from "../gitSandbox";
+import { temporaryDir } from "../goldenResources";
 
 /**
  * `docks-kit plan` skips its waits when this variable is `1`, and appends each
@@ -39,8 +43,7 @@ import { gitEnv as fixtureGitEnv, git as runGit } from "../gitFixture";
  */
 const SKIP_WAITS_ENV = "PLAN_CLI_SKIP_WAITS";
 
-export const GH_STUB_DIR = resolve(import.meta.dirname, "..", "..", "fixtures", "gh-stub");
-export const GH_STUB = join(GH_STUB_DIR, "gh");
+const FIXTURE_GH_STUB_DIR = resolve(import.meta.dirname, "..", "..", "fixtures", "gh-stub");
 
 /**
  * The fake gh is a script with a `#!/usr/bin/env bun` line, and
@@ -48,6 +51,33 @@ export const GH_STUB = join(GH_STUB_DIR, "gh");
  * script, so the suites that spawn a plan command run on Linux and macOS only.
  */
 export const PLAN_CLI_HOST_SUPPORTED = process.platform !== "win32";
+
+function resolveGhStubDir(): string {
+  const named = process.env[GH_STUB_ENTRY_ENV];
+  if (!PLAN_CLI_HOST_SUPPORTED || named === undefined || named === "") return FIXTURE_GH_STUB_DIR;
+  const resolved = resolve(named);
+  if (!existsSync(resolved)) {
+    throw new Error(`${GH_STUB_ENTRY_ENV} names '${named}', which does not exist`);
+  }
+  if (resolved === GH_STUB_SOURCE) return FIXTURE_GH_STUB_DIR;
+  const dir = temporaryDir("golden-fixture-");
+  const shim = join(dir, "gh");
+  const executable =
+    (statSync(resolved).mode & 0o111) !== 0 && readFileSync(resolved, "utf8").startsWith("#!");
+  if (executable) {
+    symlinkSync(resolved, shim);
+  } else {
+    writeFileSync(
+      shim,
+      `#!/bin/sh\nexec ${shellQuote(BUN_RUNTIME)} ${shellQuote(resolved)} "$@"\n`,
+    );
+    chmodSync(shim, 0o755);
+  }
+  return dir;
+}
+
+export const GH_STUB_DIR = resolveGhStubDir();
+export const GH_STUB = join(GH_STUB_DIR, "gh");
 
 /**
  * Whether a path of this host is bytes that need not be UTF-8, which the runtime decodes with U+FFFD in place of a
@@ -284,7 +314,7 @@ export type PlanCliContext = {
    * A plan issue that the fake gh stores directly, without a `new` run: open, labelled `plan` and `plan:planned`, and
    * assigned to the viewer, with the body `text`.
    */
-  readonly stubPlan: (text?: string) => number;
+  readonly stubPlan: (text?: string, title?: string) => number;
   readonly createChild: (
     name: string,
     parent: number,
@@ -295,6 +325,20 @@ export type PlanCliContext = {
   readonly closedPlan: (name: string, options?: LandedPlanOptions) => LandedPlan;
   readonly partialMerge: (name: string, options?: PartialMergeOptions) => PartialMerge;
 };
+
+const copyPlanScratchRepo = createCachedGitTemplate((dir) => {
+  const gitHome = join(dir, ".plan-git-home");
+  mkdirSync(gitHome);
+  writeFileSync(join(gitHome, ".gitconfig"), "");
+  const env = isolatedGitEnv(process.env, gitHome);
+  git(dir, ["init", "--quiet"], env);
+  git(dir, ["commit", "--quiet", "--allow-empty", "-m", "fixture"], env);
+  rmSync(gitHome, { recursive: true, force: true });
+  mkdirSync(join(dir, ".git", "info"), { recursive: true });
+  writeFileSync(join(dir, ".git", "info", "exclude"), "gh-state.json\nwaits.log\n", {
+    flag: "a",
+  });
+});
 
 /**
  * A scratch repository, fake gh state, and state home for one case. Call it
@@ -313,8 +357,7 @@ export function planCliContext(): PlanCliContext {
   mkdirSync(gitHome);
   writeFileSync(join(gitHome, ".gitconfig"), "");
   const gitEnv = isolatedGitEnv(process.env, gitHome);
-  git(scratch, ["init", "--quiet"], gitEnv);
-  git(scratch, ["commit", "--quiet", "--allow-empty", "-m", "fixture"], gitEnv);
+  copyPlanScratchRepo(scratch);
   const initial: StubState = {
     repo: {
       nameWithOwner: "DocksDocks/fixture",
@@ -333,10 +376,6 @@ export function planCliContext(): PlanCliContext {
   };
   writeFileSync(statePath, `${JSON.stringify(initial, null, 2)}\n`);
   // The files of the fake gh are no changes of the checkout.
-  mkdirSync(join(scratch, ".git", "info"), { recursive: true });
-  writeFileSync(join(scratch, ".git", "info", "exclude"), "gh-state.json\nwaits.log\n", {
-    flag: "a",
-  });
   const childEnv = {
     ...process.env,
     PATH: `${GH_STUB_DIR}${delimiter}${process.env["PATH"] ?? ""}`,
@@ -465,14 +504,14 @@ export function planCliContext(): PlanCliContext {
     return number;
   }
 
-  function stubPlan(text = body()): number {
+  function stubPlan(text = body(), title?: string): number {
     let number = 0;
     updateState((state) => {
       number = state.nextIssue++;
       const now = "2026-08-20T20:00:00.000Z";
       state.issues.push({
         number,
-        title: `plan ${number}`,
+        title: title ?? `plan ${number}`,
         body: text,
         state: "OPEN",
         stateReason: null,
@@ -515,7 +554,7 @@ export function planCliContext(): PlanCliContext {
       merged = true,
     }: LandedPlanOptions = {},
   ): LandedPlan {
-    const number = createPlan(name, body(status));
+    const number = stubPlan(body(status), name);
     const description = prBody?.replaceAll("ISSUE", String(number)) ?? null;
     const pullRequest = pullRequestEntry(number, { merged, base, description });
     addIssueComment(number, "### Code review (round 2)\n\ncode-review: pass");
@@ -546,7 +585,7 @@ export function planCliContext(): PlanCliContext {
     name: string,
     { assignees = [], merged = true, closes = true, version = 4 }: PartialMergeOptions = {},
   ): PartialMerge {
-    const number = createPlan(name, body("in-flight", version));
+    const number = stubPlan(body("in-flight", version), name);
     const pr = 100 + number;
     updateState((state) => {
       const entry = findIssue(state, number);

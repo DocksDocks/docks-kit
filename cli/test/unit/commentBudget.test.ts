@@ -1,9 +1,14 @@
-import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { budgetFindings, commentBytes } from "../../scripts/commentBudget";
-import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
+import {
+  copyBareGitRepo,
+  copyEmptyGitRepo,
+  createMinimalGitSandbox,
+  type MinimalGitSandbox,
+} from "../lib/gitSandbox";
 
 const CODE = "export const value = 1;\nexport const other = 2;\nexport const third = 3;\n";
 const ONE = `// one\n${CODE}`;
@@ -31,18 +36,31 @@ describe("comment budget", () => {
 });
 
 describe("comment budget against the merge base with origin/main", () => {
-  let sandbox: GitSandbox;
+  let sandbox: MinimalGitSandbox;
+  let remote: string;
+  let template: string;
   let cases = 0;
 
   beforeAll(() => {
-    sandbox = createGitSandbox();
+    sandbox = createMinimalGitSandbox("comment-budget-");
+    remote = join(sandbox.base, "remote.git");
+    const seed = join(sandbox.base, "seed");
+    template = join(sandbox.base, "template");
+    copyBareGitRepo(remote, "main");
+    copyEmptyGitRepo(seed, { initialBranch: "main" });
+    writeFileSync(join(seed, "README"), "init\n");
+    sandbox.git(seed, "add", "--", "README");
+    sandbox.git(seed, "commit", "-q", "-m", "init");
+    sandbox.git(seed, "remote", "add", "origin", remote);
+    sandbox.git(seed, "push", "-q", "origin", "main");
+    sandbox.git(sandbox.base, "clone", "-q", remote, template);
   });
   afterAll(() => sandbox.dispose());
 
   function clone(): string {
     cases += 1;
     const dir = join(sandbox.base, `case-${cases}`);
-    sandbox.git(sandbox.base, "clone", "-q", sandbox.remote, dir);
+    cpSync(template, dir, { recursive: true });
     return dir;
   }
 
@@ -181,7 +199,7 @@ describe("comment budget against the merge base with origin/main", () => {
     commit(dir, { "a.ts": ONE });
     sandbox.git(dir, "push", "-q", "origin", "feature:shallow-case");
     const shallow = join(sandbox.base, "shallow");
-    const url = pathToFileURL(sandbox.remote).href;
+    const url = pathToFileURL(remote).href;
     sandbox.git(
       sandbox.base,
       "clone",

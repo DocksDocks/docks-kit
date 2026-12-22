@@ -99,6 +99,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         // git ignores the folder, so only the legacy scan lists it.
         const listed = { ...BASE_FILES, ".gitignore": "locked/\n" };
         const source = fixture({
+          git: true,
           files: { ...listed, "locked/CLAUDE.md": "rules\n" },
           modes: { locked: 0o444 },
         });
@@ -115,6 +116,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           C3_NO_FILE("CLAUDE.md", "locked/CLAUDE.md"),
         ]);
         const link = fixture({
+          git: true,
           files: listed,
           links: { "locked/.claude": "../elsewhere" },
           modes: { locked: 0o444 },

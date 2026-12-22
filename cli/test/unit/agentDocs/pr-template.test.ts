@@ -25,6 +25,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
   () => {
     it("names each usable and unusable entry, by folder and then by byte order of the name", () => {
       const fx = fixture({
+        git: true,
         files: {
           "pull_request_template.md": "## Checklist\n",
           "docs/PULL_REQUEST_TEMPLATE/a.md": "## A\n",
@@ -55,6 +56,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
     it("orders names that differ only in letter case by byte order", (context) => {
       context.skip(!CASE_SENSITIVE_NAMES, CASE_INSENSITIVE_SKIP);
       const fx = fixture({
+        git: true,
         links: { ".github/pull_request_template": "missing.md" },
         dirs: [".github/PULL_REQUEST_TEMPLATE"],
       });
@@ -66,12 +68,17 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
     });
 
     it("prints none when no usable entry exists, also after an unusable one", () => {
-      const broken = fixture({ links: { ".github/pull_request_template.md": "missing.md" } });
+      const broken = fixture({
+        git: true,
+        links: { ".github/pull_request_template.md": "missing.md" },
+      });
       expectRun(run("pr-template", ["detect"], broken), 0, [
         "pull-request template: unusable .github/pull_request_template.md (broken symlink)",
         "pull-request template: none",
       ]);
-      expectRun(run("pr-template", ["detect"], fixture()), 0, ["pull-request template: none"]);
+      expectRun(run("pr-template", ["detect"], fixture({ git: true })), 0, [
+        "pull-request template: none",
+      ]);
     });
 
     it("outside git prints the ERROR line", () => {
@@ -86,6 +93,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
 
     it("a symlinked docs or .github folder lists no entry", () => {
       const fx = fixture({
+        git: true,
         files: {
           "real/pull_request_template.md": "## Checklist\n",
           "gh/pull_request_template.md": "## Checklist\n",
@@ -97,14 +105,22 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
 
     it.skipIf(IS_ROOT)("a folder that cannot be listed prints the ERROR line", () => {
       expectRun(
-        run("pr-template", ["detect"], fixture({ dirs: ["docs"], modes: { docs: 0o000 } })),
+        run(
+          "pr-template",
+          ["detect"],
+          fixture({ git: true, dirs: ["docs"], modes: { docs: 0o000 } }),
+        ),
         2,
         [PR_ERROR],
         cannotList("docs"),
       );
       const folder = ".github/PULL_REQUEST_TEMPLATE";
       expectRun(
-        run("pr-template", ["detect"], fixture({ dirs: [folder], modes: { [folder]: 0o000 } })),
+        run(
+          "pr-template",
+          ["detect"],
+          fixture({ git: true, dirs: [folder], modes: { [folder]: 0o000 } }),
+        ),
         2,
         [PR_ERROR],
         cannotList(`${folder}/`),
@@ -112,7 +128,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
     });
 
     it("an entry that is no file, folder, or symlink is not a regular file", () => {
-      const fx = fixture({ dirs: [".github"] });
+      const fx = fixture({ git: true, dirs: [".github"] });
       const fifo = spawnSync("mkfifo", [join(fx.dir, ".github/pull_request_template.md")], {
         encoding: "utf8",
       });
@@ -130,16 +146,22 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
   { timeout: SPAWN_TIMEOUT_MS },
   () => {
     it("refuses an entry with a supported name at .github/pull_request_template.md in any letter case", () => {
-      const broken = fixture({ links: { ".github/pull_request_template.md": "missing.md" } });
+      const broken = fixture({
+        git: true,
+        links: { ".github/pull_request_template.md": "missing.md" },
+      });
       expectRun(run("pr-template", ["gate"], broken), 0, ["target occupied: write nothing"]);
-      const upper = fixture({ files: { ".github/PULL_REQUEST_TEMPLATE.md": "## Checklist\n" } });
+      const upper = fixture({
+        git: true,
+        files: { ".github/PULL_REQUEST_TEMPLATE.md": "## Checklist\n" },
+      });
       expectRun(run("pr-template", ["gate"], upper), 0, ["target occupied: write nothing"]);
     });
 
     it("frees the target when no usable template exists and .github is no symlink", () => {
-      expectRun(run("pr-template", ["gate"], fixture()), 0, ["target free"]);
+      expectRun(run("pr-template", ["gate"], fixture({ git: true })), 0, ["target free"]);
       expectRun(
-        run("pr-template", ["gate"], fixture({ dirs: ["docs/PULL_REQUEST_TEMPLATE"] })),
+        run("pr-template", ["gate"], fixture({ git: true, dirs: ["docs/PULL_REQUEST_TEMPLATE"] })),
         0,
         ["target free"],
       );
@@ -151,7 +173,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         run(
           "pr-template",
           ["gate"],
-          fixture({ files: { "pull_request_template.md": "## Checklist\n" } }),
+          fixture({ git: true, files: { "pull_request_template.md": "## Checklist\n" } }),
         ),
         0,
         [line],
@@ -160,7 +182,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         run(
           "pr-template",
           ["gate"],
-          fixture({ files: { "gh/.keep": "" }, links: { ".github": "gh" } }),
+          fixture({ git: true, files: { "gh/.keep": "" }, links: { ".github": "gh" } }),
         ),
         0,
         [line],

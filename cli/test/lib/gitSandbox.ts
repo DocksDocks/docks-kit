@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,8 +14,102 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { gitEnv, git as runGit, isGitVariable } from "./gitFixture";
+import { temporaryDir } from "./goldenResources";
 
 const HOUR_MS = 3_600_000;
+
+const emptyRepoTemplates = new Map<string, string>();
+const bareRepoTemplates = new Map<string, string>();
+
+export function copyEmptyGitRepo(
+  dest: string,
+  options?: {
+    readonly initialBranch?: string;
+    readonly config?: Readonly<Record<string, string>>;
+  },
+): void {
+  const key = JSON.stringify({
+    initialBranch: options?.initialBranch ?? "",
+    config: options?.config ?? {},
+  });
+  let template = emptyRepoTemplates.get(key);
+  if (template === undefined) {
+    template = temporaryDir("golden-fixture-");
+    const env = gitEnv();
+    const args = [
+      "init",
+      "-q",
+      ...(options?.initialBranch === undefined
+        ? []
+        : [`--initial-branch=${options.initialBranch}`]),
+    ];
+    runGit(template, args, env);
+    for (const [name, value] of Object.entries(options?.config ?? {})) {
+      runGit(template, ["config", name, value], env);
+    }
+    emptyRepoTemplates.set(key, template);
+  }
+  cpSync(template, dest, { recursive: true });
+}
+
+export function copyBareGitRepo(dest: string, initialBranch = "main"): void {
+  let template = bareRepoTemplates.get(initialBranch);
+  if (template === undefined) {
+    template = temporaryDir("golden-fixture-");
+    runGit(template, ["init", "-q", "--bare", `--initial-branch=${initialBranch}`], gitEnv());
+    bareRepoTemplates.set(initialBranch, template);
+  }
+  cpSync(template, dest, { recursive: true });
+}
+
+export function createCachedGitTemplate(
+  setup: (dir: string, git: (cwd: string, ...args: ReadonlyArray<string>) => string) => void,
+): (dest: string) => void {
+  let template: string | undefined;
+  return (dest: string): void => {
+    if (template === undefined) {
+      template = temporaryDir("golden-fixture-");
+      const env = gitEnv();
+      setup(template, (cwd, ...args) => runGit(cwd, args, env));
+    }
+    cpSync(template, dest, { recursive: true });
+  };
+}
+
+export interface MinimalGitSandbox {
+  readonly base: string;
+  readonly git: (cwd: string, ...args: ReadonlyArray<string>) => string;
+  readonly dispose: () => void;
+}
+
+export function createMinimalGitSandbox(prefix = "git-sandbox-"): MinimalGitSandbox {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
+  const saved = Object.entries(process.env).flatMap(([key, value]) =>
+    isGitVariable(key) && value !== undefined ? [[key, value] as const] : [],
+  );
+  const globalConfig = join(base, "gitconfig");
+  writeFileSync(globalConfig, "");
+  removeGitVariables();
+  process.env["GIT_CONFIG_GLOBAL"] = globalConfig;
+  process.env["GIT_CONFIG_NOSYSTEM"] = "1";
+
+  const git = (cwd: string, ...args: ReadonlyArray<string>): string =>
+    runGit(
+      cwd,
+      args,
+      gitEnv(Object.fromEntries(Object.entries(process.env).filter(([key]) => isGitVariable(key)))),
+    );
+
+  return {
+    base,
+    git,
+    dispose: () => {
+      removeGitVariables();
+      for (const [key, value] of saved) process.env[key] = value;
+      rmSync(base, { recursive: true, force: true });
+    },
+  };
+}
 
 function removeGitVariables(): void {
   for (const key of Object.keys(process.env)) if (isGitVariable(key)) delete process.env[key];
@@ -108,8 +203,8 @@ export function createGitSandbox(): GitSandbox {
 
   const remote = join(base, "remote.git");
   const main = join(base, "main");
-  git(base, "init", "-q", "--bare", "--initial-branch=main", remote);
-  git(base, "init", "-q", "--initial-branch=main", main);
+  copyBareGitRepo(remote, "main");
+  copyEmptyGitRepo(main, { initialBranch: "main" });
   commit(main, "README", "init");
   git(main, "remote", "add", "origin", remote);
   git(main, "push", "-q", "origin", "main");

@@ -1457,5 +1457,47 @@ describe.skipIf(WINDOWS)(
       expect(stdout).toMatch(/^ok registry-removed(?::|$)/m);
       expect(fileLines(`${records}.lookups`)).toEqual([recorded.registry]);
     });
+
+    it("isolates checkoutCopy mutations and chmod calls from the real workspace checkout", () => {
+      const realConfig = join(REPO_DIR, "SoT", ".omp", "config.yml");
+      const realExtensions = join(REPO_DIR, "SoT", ".omp", "plugin", "extensions");
+      const realLauncher = join(REPO_DIR, "docks-kit");
+      const realQualifier = join(REPO_DIR, "cli", "scripts", "omp-qualify.ts");
+      const beforeConfig = readFileSync(realConfig, "utf8");
+      const beforeExtensionsMode = statSync(realExtensions).mode & 0o777;
+      const beforeLauncher = readFileSync(realLauncher, "utf8");
+      const beforeLauncherMode = statSync(realLauncher).mode & 0o777;
+      const beforeQualifier = readFileSync(realQualifier, "utf8");
+
+      const copy = checkoutCopy({ "cli/scripts/omp-qualify.ts": "export {};\n" });
+      const copyConfig = join(copy, "SoT", ".omp", "config.yml");
+      const copyExtensions = join(copy, "SoT", ".omp", "plugin", "extensions");
+      const copyLauncher = join(copy, "docks-kit");
+      const copyQualifier = join(copy, "cli", "scripts", "omp-qualify.ts");
+
+      expect(lstatSync(copyConfig).isSymbolicLink()).toBe(false);
+      expect(lstatSync(copyExtensions).isSymbolicLink()).toBe(false);
+      expect(lstatSync(copyLauncher).isSymbolicLink()).toBe(false);
+      expect(lstatSync(copyQualifier).isSymbolicLink()).toBe(false);
+      expect(lstatSync(join(copy, "cli", "test")).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(copy, "node_modules")).isSymbolicLink()).toBe(true);
+
+      const copyExtensionsMode = statSync(copyExtensions).mode & 0o777;
+      chmodSync(copyExtensions, 0o555);
+      try {
+        writeFileSync(copyConfig, `${beforeConfig}\nzzOverlayMutation: 1\n`);
+        wrapLauncher(copy, ["echo overlay-test"]);
+        chmodSync(copyLauncher, 0o700);
+
+        expect(readFileSync(realConfig, "utf8")).toBe(beforeConfig);
+        expect(statSync(realExtensions).mode & 0o777).toBe(beforeExtensionsMode);
+        expect(readFileSync(realLauncher, "utf8")).toBe(beforeLauncher);
+        expect(statSync(realLauncher).mode & 0o777).toBe(beforeLauncherMode);
+        expect(readFileSync(realQualifier, "utf8")).toBe(beforeQualifier);
+        expect(existsSync(`${realLauncher}.real`)).toBe(false);
+      } finally {
+        chmodSync(copyExtensions, copyExtensionsMode);
+      }
+    });
   },
 );
