@@ -1,4 +1,5 @@
 import {
+  commentDoc,
   decisionLines,
   evidenceLines,
   LANDING_FIELD,
@@ -8,6 +9,7 @@ import {
   reviewedHead,
   reviewPart,
   reviewRound,
+  type CommentDocument,
   type ReviewedHead,
   type ReviewKind,
 } from "./reviews";
@@ -65,10 +67,10 @@ function roundMode(suffix: string): RoundMode {
   return "full";
 }
 
-function responseText(body: string, review: boolean): string | undefined {
-  if (responseRound(body) !== undefined) return body;
+function responseText(doc: CommentDocument, review: boolean): string | undefined {
+  if (responseRound(doc.body) !== undefined) return doc.body;
   if (!review) return undefined;
-  const rest = body.slice(reviewPart(body).length);
+  const rest = doc.body.slice(reviewPart(doc).length);
   return responseRound(rest) === undefined ? undefined : rest;
 }
 
@@ -80,7 +82,8 @@ export function planRecords(comments: ReadonlyArray<IssueComment>): Records {
   const latestOfKind = new Map<string, Round>();
   let latestCode: Round | undefined;
   comments.forEach((comment, position) => {
-    const review = parseReviewComment(comment.body);
+    const doc = commentDoc(comment);
+    const review = parseReviewComment(doc);
     const numbered = review === undefined ? undefined : reviewRound(comment.body, review.kind);
     if (review !== undefined && numbered !== undefined) {
       const round: Round = {
@@ -89,14 +92,14 @@ export function planRecords(comments: ReadonlyArray<IssueComment>): Records {
         mode: roundMode(numbered.suffix),
         position,
         createdAt: comment.createdAt,
-        head: reviewedHead(comment.body),
+        head: reviewedHead(doc),
       };
       rounds.push(round);
       latestByNumber.set(round.number, round);
       latestOfKind.set(`${round.kind} ${round.number}`, round);
       if (round.kind === "code") latestCode = round;
     }
-    const text = responseText(comment.body, review !== undefined);
+    const text = responseText(doc, review !== undefined);
     const heading = text === undefined ? undefined : responseRound(text);
     const owner =
       heading === undefined
@@ -109,8 +112,9 @@ export function planRecords(comments: ReadonlyArray<IssueComment>): Records {
       response = { kind: owner.kind, round: owner.number, position, lines: text.split(/\r?\n/) };
       responses.push(response);
     }
-    const decisionText = text ?? (review === undefined ? comment.body : "");
-    for (const line of decisionLines(decisionText)) {
+    const decisionSource: string | CommentDocument =
+      text === undefined ? (review === undefined ? doc : "") : text === doc.body ? doc : text;
+    for (const line of decisionLines(decisionSource)) {
       const pass = PLAN_PASS_FIELD.exec(line);
       if (pass !== null) decisions.push({ kind: "plan", round: Number(pass[2]), position });
       else if (LANDING_FIELD.test(line)) {

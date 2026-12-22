@@ -101,7 +101,7 @@ describe("plan records", () => {
       expect(
         editCalls.map((call) => call.slice(0, 2).join(" ")),
         "an edit sends the snapshot, the pre-write read, and one mutation request",
-      ).toStrictEqual(["api graphql", "issue view", "api graphql"]);
+      ).toStrictEqual(["api graphql", "api graphql", "api graphql"]);
       expect(issue(quoting).body, "the stored body keeps every token").toBe(
         body().replace("Not run.", quoted),
       );

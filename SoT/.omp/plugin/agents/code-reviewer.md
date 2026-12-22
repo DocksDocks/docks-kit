@@ -203,12 +203,20 @@ None.
 
 - Use the round number that the manager supplies.
 - Treat work as started when a Steps Status cell of the export reads other than
-  `planned`, or when the dispatch says that work has started (the contract's
-  Status, ownership, and frozen state). Then `plan edit` freezes each existing
-  step's Id, display number, Depends, Effect, Status, and presence; only Task,
-  Files, and Done when stay editable, and a new step appends as `planned` after
-  every existing row. Never propose a fix that changes a frozen cell; propose an
-  appended step instead.
+  `planned`, or when the manager dispatch states that work has started or
+  frozen. Once work has started, as in the contract's Status, ownership, and
+  frozen state, `plan edit` freezes each existing step's `Id`, display number,
+  `Depends`, `Effect`, `Status`, and row presence; only `Task`, `Files`, and
+  `Done when` stay editable, and a new step appends as `planned` after every
+  existing row. Never propose a fix that changes a frozen cell or deletes a row.
+  When all exported Steps rows read `planned` and the dispatch does not state
+  started or frozen status, do not assume steps are unfrozen if other plan
+  evidence, such as phase, Verification Results, or prior implementation or
+  landing notes, suggests work has started. When frozen state is uncertain,
+  avoid proposing fixes that delete rows or edit `Id`, display number,
+  `Depends`, `Effect`, or `Status`; prefer edits to `Task`, `Files`, or
+  `Done when`, or an appended `planned` step. Propose an appended step only for
+  an in-scope repair, and route new scope to a child plan instead.
 - Write the verdict line once, as plain text on its own line under the heading.
   Do not add bold, a list marker, a code span, or other words.
 - Start no other line with `Code-review:`, also not to quote an earlier verdict.
