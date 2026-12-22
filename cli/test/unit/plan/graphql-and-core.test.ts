@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { join, resolve } from "node:path";
 
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
@@ -240,6 +241,10 @@ describe("GraphQL batch-alias classification", () => {
 });
 
 describe("confirmLanding check 1 GraphQL error handling", () => {
+  const repoGitDir = resolve("/tmp/repo/.git");
+  const landingFile = (kind: "deviation" | "confirmed") =>
+    join(repoGitDir, "docks-review", `land-${PR}.${kind}`);
+
   function runLandConfirmWithGraphql(graphqlReply: ProcessResult) {
     const calls: Array<readonly [string, ReadonlyArray<string>]> = [];
     const written = new Map<string, string>();
@@ -262,7 +267,7 @@ describe("confirmLanding check 1 GraphQL error handling", () => {
       calls.push([command, args]);
       if (command === "git" && args.includes("--version")) return okProcess("git version 2.45.0\n");
       if (command === "git" && args.includes("--git-common-dir"))
-        return okProcess("/tmp/repo/.git\n");
+        return okProcess(`${repoGitDir}\n`);
       if (command === "gh" && args[0] === "api" && args[1] === "graphql") return graphqlReply;
       if (command === "gh" && args.some((arg) => arg.includes(`compare/${MERGE}...main`)))
         return okProcess(JSON.stringify({ status: "identical" }));
@@ -361,8 +366,8 @@ describe("confirmLanding check 1 GraphQL error handling", () => {
       "-f",
       `query=${MERGED_EVENT_QUERY}`,
     ]);
-    expect(result.written.has(`/tmp/repo/.git/docks-review/land-${PR}.deviation`)).toBe(true);
-    expect(result.written.has(`/tmp/repo/.git/docks-review/land-${PR}.confirmed`)).toBe(false);
+    expect(result.written.has(landingFile("deviation"))).toBe(true);
+    expect(result.written.has(landingFile("confirmed"))).toBe(false);
   });
 
   it("fails check 1 when GraphQL returns malformed errors alongside MERGED data", async () => {
@@ -377,13 +382,62 @@ describe("confirmLanding check 1 GraphQL error handling", () => {
     }
   });
 
+  it("preserves check 1 gh exit, timeout, invalid JSON, and missing-data diagnostics", async () => {
+    const failed = await runLandConfirmWithGraphql(okProcess("", "gh: HTTP 502\n", 1));
+    expect(failed.outcome._tag).toBe("Failure");
+    if (failed.outcome._tag === "Failure") {
+      expect(failed.outcome.failure.message).toBe(
+        `land-confirm: check 1 merged failed: cannot read pull request ${PR}: gh: HTTP 502; report a landing deviation and run no later step`,
+      );
+    }
+    expect(failed.written.has(landingFile("deviation"))).toBe(true);
+    expect(failed.written.has(landingFile("confirmed"))).toBe(false);
+
+    const exitOnly = await runLandConfirmWithGraphql(okProcess("", "", 1));
+    expect(exitOnly.outcome._tag).toBe("Failure");
+    if (exitOnly.outcome._tag === "Failure") {
+      expect(exitOnly.outcome.failure.message).toBe(
+        `land-confirm: check 1 merged failed: cannot read pull request ${PR}: exit 1; report a landing deviation and run no later step`,
+      );
+    }
+
+    const timedOut = await runLandConfirmWithGraphql({
+      status: null,
+      stdout: "",
+      stderr: "",
+      error: Object.assign(new Error("spawnSync gh ETIMEDOUT"), { code: "ETIMEDOUT" }),
+    });
+    expect(timedOut.outcome._tag).toBe("Failure");
+    if (timedOut.outcome._tag === "Failure") {
+      expect(timedOut.outcome.failure.message).toBe(
+        "land-confirm: check 1 merged failed: gh api graphql did not finish within its deadline; report a landing deviation and run no later step",
+      );
+    }
+
+    const invalidJson = await runLandConfirmWithGraphql(okProcess("{not json"));
+    expect(invalidJson.outcome._tag).toBe("Failure");
+    if (invalidJson.outcome._tag === "Failure") {
+      expect(invalidJson.outcome.failure.message).toBe(
+        `land-confirm: check 1 merged failed: cannot read pull request ${PR}: gh returned invalid JSON; report a landing deviation and run no later step`,
+      );
+    }
+
+    const missingData = await runLandConfirmWithGraphql(okProcess(JSON.stringify({})));
+    expect(missingData.outcome._tag).toBe("Failure");
+    if (missingData.outcome._tag === "Failure") {
+      expect(missingData.outcome.failure.message).toBe(
+        `land-confirm: check 1 merged failed: pull request ${PR} is undefined, not MERGED; report a landing deviation and run no later step`,
+      );
+    }
+  });
+
   it("passes check 1 when GraphQL returns empty errors: [] with valid MERGED data", async () => {
     const result = await runLandConfirmWithGraphql(
       okProcess(JSON.stringify({ data: mergedPayload, errors: [] })),
     );
     expect(result.outcome._tag).toBe("Success");
     expect(result.stdout).toContain("land-confirm: the landing holds (unattended path)\n");
-    expect(result.written.has(`/tmp/repo/.git/docks-review/land-${PR}.confirmed`)).toBe(true);
+    expect(result.written.has(landingFile("confirmed"))).toBe(true);
   });
 });
 
@@ -416,10 +470,12 @@ describe("shared git wrapper, cat-file batch framing, and PlanOutput", () => {
   });
 
   it("parses cat-file --batch blobs while skipping missing and non-blob entries", () => {
+    const spoofed = "e5".repeat(20);
+    const commitPayload = `${spoofed} blob 5\nspoof`;
     const output = [
       `${HEAD} missing`,
-      `${BASE} commit 6`,
-      "abcdef",
+      `${BASE} commit ${commitPayload.length}`,
+      commitPayload,
       `${MERGE} blob 5`,
       "hello",
       `${"c3".repeat(20)} blob 0`,
@@ -432,6 +488,7 @@ describe("shared git wrapper, cat-file batch framing, and PlanOutput", () => {
     expect(parsed.get("c3".repeat(20))).toBe("");
     expect(parsed.has(HEAD)).toBe(false);
     expect(parsed.has(BASE)).toBe(false);
+    expect(parsed.has(spoofed)).toBe(false);
   });
 
   it("routes checkout and output helpers through PlanOutput", async () => {

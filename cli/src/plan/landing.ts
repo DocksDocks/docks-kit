@@ -28,7 +28,6 @@ import {
   ghJsonRead,
   ghJsonReadAsync,
   ghRead,
-  graphqlData,
   restPages,
   restPagesAsync,
   restRead,
@@ -36,6 +35,7 @@ import {
 } from "./ghClient";
 import { escapeControls, gitCommand, requireGit } from "./git";
 import { currentRepository, graphql, graphqlAsync, readSnapshot } from "./github";
+import { graphqlErrorMessage } from "./graphqlBatch";
 import { changedWhileShown, shownChangesOf } from "./grant";
 import { printErrorLine, printLine, refuse } from "./output";
 import { OBJECT_ID } from "./objectId";
@@ -1739,19 +1739,29 @@ const confirmLanding = Effect.fn("plan.landing.confirmLanding")(function* (
   const pull = yield* runCheck(
     1,
     Effect.gen(function* () {
-      const data = yield* graphqlData([
-        "--hostname",
-        record.host,
-        "-f",
-        `owner=${record.owner}`,
-        "-f",
-        `repo=${record.name}`,
-        "-F",
-        `number=${pr}`,
-        "-f",
-        `query=${MERGED_EVENT_QUERY}`,
-      ]);
-      const prNode = at(data, "repository", "pullRequest");
+      const response = yield* ghJsonRead(
+        [
+          "api",
+          "graphql",
+          "--hostname",
+          record.host,
+          "-f",
+          `owner=${record.owner}`,
+          "-f",
+          `repo=${record.name}`,
+          "-F",
+          `number=${pr}`,
+          "-f",
+          `query=${MERGED_EVENT_QUERY}`,
+        ],
+        `pull request ${pr}`,
+      );
+      const errors = field(response, "errors");
+      if (errors !== undefined && (!Array.isArray(errors) || errors.length > 0))
+        return yield* stop(
+          `gh api graphql returned errors: ${graphqlErrorMessage(field(errors, "0"))}`,
+        );
+      const prNode = at(response, "data", "repository", "pullRequest");
       const state = String(at(prNode, "state"));
       if (state !== "MERGED") return yield* stop(`pull request ${pr} is ${state}, not MERGED`);
       const oid = String(at(prNode, "mergeCommit", "oid"));
