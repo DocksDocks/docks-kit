@@ -267,7 +267,9 @@ describe("splitShellSegments", () => {
     ];
     for (const command of nonTriggering) {
       expect(TRIGGER.test(command), command).toBe(false);
-      expect(matchesTrigger(command), command).toBe(false);
+      if (!QUOTED_OR_ESCAPED.test(command)) {
+        expect(matchesTrigger(command), command).toBe(false);
+      }
       expect(detectResources(command, resolve("/w"), "", HOME)).toEqual({
         resources: [],
         notes: [],
@@ -329,6 +331,10 @@ describe("splitShellSegments", () => {
       '"C:\\bin\\a"\\t now 2>&1',
       `"$(d'ocker' run -d alpine)"`,
       `"$(gi't' st'ash' push)"`,
+      `# don't forget\nd"ocker" run -d alpine 2>&1`,
+      `# don't forget\ndocker r"un" -d alpine`,
+      `# don't forget\ngit st"ash" push && git branch`,
+      `cat <<EOF\ndon't\nEOF\nd"ocker" run -d alpine 2>&1`,
     ];
     const ruleSamples = [
       "git worktree add ../wt",
@@ -1758,6 +1764,34 @@ describe("extension handlers", () => {
           { toolName: "bash", toolCallId: "echo-date-sub", input: { command: 'echo "$(date)"' } },
           { cwd: repo.main },
         );
+        await handlers.get("tool_result")?.(
+          {
+            toolName: "bash",
+            toolCallId: "echo-date-sub",
+            input: { command: 'echo "$(date)"' },
+            content: [],
+            isError: false,
+          },
+          { cwd: repo.main },
+        );
+        await handlers.get("tool_call")?.(
+          {
+            toolName: "bash",
+            toolCallId: "echo-dont-stash",
+            input: { command: `echo "don't stash"` },
+          },
+          { cwd: repo.main },
+        );
+        await handlers.get("tool_result")?.(
+          {
+            toolName: "bash",
+            toolCallId: "echo-dont-stash",
+            input: { command: `echo "don't stash"` },
+            content: [],
+            isError: false,
+          },
+          { cwd: repo.main },
+        );
         expect(readFileSync(callsLog, "utf8").trim()).toBe("");
 
         writeFileSync(callsLog, "");
@@ -1791,6 +1825,19 @@ describe("extension handlers", () => {
         { cwd: "/w" },
       );
       expect(additionalContext(result)).toContain("worktree");
+      expect(contentRead).toBe(false);
+
+      const quotedEchoResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "no-stdout-read-quoted",
+          input: { command: 'echo "hello"' },
+          content,
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(quotedEchoResult).toBeUndefined();
       expect(contentRead).toBe(false);
     });
 
@@ -1936,6 +1983,66 @@ describe("extension handlers", () => {
         { cwd: "/w" },
       );
       expect(additionalContext(subDockerResult)).toContain("detached container");
+
+      const commentQuotedDockerNameResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "comment-quoted-docker-name",
+          input: { command: `# don't forget\nd"ocker" run -d alpine 2>&1` },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(commentQuotedDockerNameResult)).toContain(CONTAINER_ID.slice(0, 12));
+
+      const commentQuotedDockerRunResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "comment-quoted-docker-run",
+          input: { command: `# don't forget\ndocker r"un" -d alpine` },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(commentQuotedDockerRunResult)).toContain(CONTAINER_ID.slice(0, 12));
+
+      writeFileSync(join(repo.main, "README"), "comment quoted git stash\n");
+      const commentStashCallId = "comment-quoted-git-stash";
+      const commentStashCommand = `# don't forget\ngit st"ash" push && git branch`;
+      await handlers.get("tool_call")?.(
+        {
+          toolName: "bash",
+          toolCallId: commentStashCallId,
+          input: { command: commentStashCommand },
+        },
+        { cwd: repo.main },
+      );
+      repo.git(repo.main, "stash", "push", "-q", "-m", "agent comment quoted");
+      const commentStashResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: commentStashCallId,
+          input: { command: commentStashCommand },
+          content: [],
+          isError: false,
+        },
+        { cwd: repo.main },
+      );
+      expect(additionalContext(commentStashResult)).toContain("git stash entry");
+
+      const heredocQuotedDockerResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "heredoc-quoted-docker",
+          input: { command: `cat <<EOF\ndon't\nEOF\nd"ocker" run -d alpine 2>&1` },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(heredocQuotedDockerResult)).toContain("detached container");
 
       dockerChecks.answer = (respond) => respond("");
       await stopText(handlers);

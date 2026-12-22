@@ -52,47 +52,8 @@ export const TRIGGER =
 
 export const QUOTED_OR_ESCAPED = /['"\\]/;
 
-export function stripShellQuotes(command: string): string {
-  let out = "";
-  let index = 0;
-  while (index < command.length) {
-    const char = command[index] ?? "";
-    const next = command[index + 1];
-    if (char === "'") {
-      const close = command.indexOf("'", index + 1);
-      const end = close === -1 ? command.length : close;
-      out += command.slice(index + 1, end);
-      index = end + 1;
-    } else if (char === '"') {
-      index++;
-      while (index < command.length && command[index] !== '"') {
-        const inner = command[index] ?? "";
-        const innerNext = command[index + 1];
-        if (inner === "\\" && innerNext !== undefined && '"\\$`\n'.includes(innerNext)) {
-          if (innerNext !== "\n") out += innerNext;
-          index += 2;
-        } else {
-          out += inner;
-          index++;
-        }
-      }
-      index++;
-    } else if (char === "\\") {
-      if (next !== undefined && next !== "\n") out += next;
-      index += 2;
-    } else {
-      out += char;
-      index++;
-    }
-  }
-  return out;
-}
-
 export function matchesTrigger(command: string): boolean {
-  if (TRIGGER.test(command)) return true;
-  if (!QUOTED_OR_ESCAPED.test(command)) return false;
-  if (command.includes("$(") || command.includes("`")) return true;
-  return TRIGGER.test(stripShellQuotes(command));
+  return TRIGGER.test(command) || QUOTED_OR_ESCAPED.test(command);
 }
 
 /** The scope of the top-level command; a subshell scope extends it with `/<n>`. */

@@ -50,13 +50,13 @@ import {
   REPORT_TIMEOUT_MS,
   resourceKey,
   SCRATCH_TIMEOUT_MS,
+  splitShellSegments,
   STAMP_FILE,
   STASH_SNAPSHOT_TIMEOUT_MS,
   stashList,
   type StashListCache,
   stillExists,
   stopReminder,
-  stripShellQuotes,
   sweepDue,
 } from "./hygiene-core.ts";
 
@@ -130,10 +130,6 @@ function bashCall(
   return { command, cwd: ctx.cwd };
 }
 
-function hasCommandSubstitution(command: string): boolean {
-  return command.includes("$(") || command.includes("`");
-}
-
 function readsOutputText(command: string): boolean {
   return (
     command.includes("mktemp") ||
@@ -142,19 +138,27 @@ function readsOutputText(command: string): boolean {
   );
 }
 
+function commandBaseName(word: string): string {
+  return (word.split(/[\\/]/).pop() ?? word).replace(/\.exe$/i, "");
+}
+
 function mayReadOutput(command: string): boolean {
-  if (readsOutputText(command)) return true;
-  if (!QUOTED_OR_ESCAPED.test(command)) return false;
-  return hasCommandSubstitution(command) || readsOutputText(stripShellQuotes(command));
+  if (!QUOTED_OR_ESCAPED.test(command)) return readsOutputText(command);
+  return splitShellSegments(command).some((segment) =>
+    segment.words.some((word) => {
+      const base = commandBaseName(word);
+      return base === "mktemp" || base === "scratch" || base === "docker";
+    }),
+  );
 }
 
 function mayStash(command: string): boolean {
-  if (command.includes("stash")) return true;
-  if (!QUOTED_OR_ESCAPED.test(command)) return false;
-  if (stripShellQuotes(command).includes("stash")) return true;
-  if (!hasCommandSubstitution(command)) return false;
-  const stripped = command.replace(/\\(?:\r?\n)?|['"]/g, "");
-  return stripped.includes("git") && stripped.includes("stash");
+  if (!QUOTED_OR_ESCAPED.test(command)) return command.includes("stash");
+  return splitShellSegments(command).some(
+    (segment) =>
+      segment.words.some((word) => commandBaseName(word).toLowerCase() === "git") &&
+      segment.words.includes("stash"),
+  );
 }
 
 /**
