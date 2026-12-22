@@ -30,43 +30,125 @@ import { AgentDocsServicesLive } from "../../../src/agentDocs/services";
 import { BUN_RUNTIME, type CliResult, runCli } from "../cliEntry";
 import { gitEnv } from "../gitFixture";
 import { copyEmptyGitRepo } from "../gitSandbox";
-import { REPO_DIR } from "../goldenResources";
 import { type Helper, usageLine } from "./entry";
 
-const SECTION_TABLE_STDIN = join(REPO_DIR, "cli", "test", "lib", "sectionTableStdin.ts");
-const markdownCache = new Map<string, string>();
+const MARKDOWN_AST_SCRIPT = `
+const tags = [
+  "heading","paragraph","blockquote","code","list","listItem","hr",
+  "table","thead","tbody","tr","th","td",
+  "strong","emphasis","link","image","codespan","strikethrough","html","text",
+];
+const text = await Bun.stdin.text();
+const rawOptions = process.argv[1];
+const options = rawOptions ? JSON.parse(rawOptions) : undefined;
+let nonce = 0;
+let open = "\\u0002M0:";
+let close = ":0\\u0003";
+while (text.includes(open) || text.includes(close)) {
+  nonce += 1;
+  open = "\\u0002M" + String(nonce) + ":";
+  close = ":" + String(nonce) + "\\u0003";
+}
+const nodes = [];
+const callbacks = {};
+for (const tag of tags) {
+  callbacks[tag] = (children = "", meta) => {
+    const id = nodes.length;
+    nodes.push(meta === undefined ? { tag, children } : { tag, children, meta });
+    return open + String(id) + close;
+  };
+}
+const root = Bun.markdown.render(text, callbacks, options);
+process.stdout.write(JSON.stringify({ open, close, root, nodes }));
+`;
 
-function renderContextTreeRecords(text: string): string {
-  const cached = markdownCache.get(text);
+interface MarkdownAstNode {
+  readonly tag: string;
+  readonly children: string;
+  readonly meta?: unknown;
+}
+
+interface MarkdownAst {
+  readonly open: string;
+  readonly close: string;
+  readonly root: string;
+  readonly nodes: ReadonlyArray<MarkdownAstNode>;
+}
+
+const markdownAstCache = new Map<string, MarkdownAst>();
+
+function parseMarkdownAst(text: string, options?: Record<string, unknown>): MarkdownAst {
+  const key = options === undefined ? text : `${JSON.stringify(options)}\0${text}`;
+  const cached = markdownAstCache.get(key);
   if (cached !== undefined) return cached;
-  const result = spawnSync(BUN_RUNTIME, [SECTION_TABLE_STDIN, "Context tree"], {
+  const args =
+    options === undefined
+      ? ["-e", MARKDOWN_AST_SCRIPT]
+      : ["-e", MARKDOWN_AST_SCRIPT, JSON.stringify(options)];
+  const result = spawnSync(BUN_RUNTIME, args, {
     input: text,
     encoding: "utf8",
   });
   if (result.error !== undefined) throw result.error;
   if (result.status !== 0) {
-    throw new Error(`sectionTableStdin failed (exit ${String(result.status)}): ${result.stderr}`);
+    throw new Error(`markdownAst bridge failed (exit ${String(result.status)}): ${result.stderr}`);
   }
-  const parsed: unknown = JSON.parse(result.stdout);
-  let rendered = "";
-  if (
-    typeof parsed === "object" &&
-    parsed !== null &&
-    "header" in parsed &&
-    "rows" in parsed &&
-    Array.isArray(parsed.header) &&
-    Array.isArray(parsed.rows)
-  ) {
-    rendered = `\x1esection\n\x1etable ${JSON.stringify([parsed.header, ...parsed.rows])}\n`;
-  }
-  markdownCache.set(text, rendered);
-  return rendered;
+  const ast: MarkdownAst = JSON.parse(result.stdout);
+  markdownAstCache.set(key, ast);
+  return ast;
 }
 
-function withBunMarkdown<T>(fn: () => T): T {
+function renderMarkdownAst(
+  ast: MarkdownAst,
+  callbacks: Readonly<Record<string, ((children: string, meta?: unknown) => unknown) | undefined>>,
+): string {
+  const evaluate = (segment: string): string => {
+    let out = "";
+    let cursor = 0;
+    while (cursor < segment.length) {
+      const start = segment.indexOf(ast.open, cursor);
+      if (start === -1) {
+        out += segment.slice(cursor);
+        break;
+      }
+      out += segment.slice(cursor, start);
+      const idStart = start + ast.open.length;
+      const end = segment.indexOf(ast.close, idStart);
+      if (end === -1) {
+        out += segment.slice(start);
+        break;
+      }
+      const id = Number(segment.slice(idStart, end));
+      const node = ast.nodes[id];
+      if (node !== undefined) {
+        const renderedChildren = evaluate(node.children);
+        const callback = callbacks[node.tag];
+        if (typeof callback === "function") {
+          const produced = callback(renderedChildren, node.meta);
+          if (typeof produced === "string") out += produced;
+        } else if (node.tag !== "hr") {
+          out += renderedChildren;
+        }
+      }
+      cursor = end + ast.close.length;
+    }
+    return out;
+  };
+  return evaluate(ast.root);
+}
+
+export function withBunMarkdown<T>(fn: () => T): T {
   if (Reflect.get(globalThis, "Bun") !== undefined) return fn();
   Reflect.set(globalThis, "Bun", {
-    markdown: { render: (text: string) => renderContextTreeRecords(text) },
+    markdown: {
+      render: (
+        text: string,
+        callbacks: Readonly<
+          Record<string, ((children: string, meta?: unknown) => unknown) | undefined>
+        > = {},
+        options?: Record<string, unknown>,
+      ): string => renderMarkdownAst(parseMarkdownAst(text, options), callbacks),
+    },
   });
   try {
     return fn();
@@ -169,8 +251,8 @@ export function captureInProcess(
   }
   let stdout = "";
   let stderr = "";
-  const origStdout = process.stdout.write.bind(process.stdout);
-  const origStderr = process.stderr.write.bind(process.stderr);
+  const origStdoutDesc = Object.getOwnPropertyDescriptor(process.stdout, "write");
+  const origStderrDesc = Object.getOwnPropertyDescriptor(process.stderr, "write");
   const intercept =
     (target: "stdout" | "stderr"): typeof process.stdout.write =>
     (chunk: string | Uint8Array): boolean => {
@@ -201,8 +283,10 @@ export function captureInProcess(
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    process.stdout.write = origStdout;
-    process.stderr.write = origStderr;
+    if (origStdoutDesc === undefined) Reflect.deleteProperty(process.stdout, "write");
+    else Object.defineProperty(process.stdout, "write", origStdoutDesc);
+    if (origStderrDesc === undefined) Reflect.deleteProperty(process.stderr, "write");
+    else Object.defineProperty(process.stderr, "write", origStderrDesc);
   }
 }
 

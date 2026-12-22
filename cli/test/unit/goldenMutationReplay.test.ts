@@ -16,27 +16,37 @@ vi.mock("../../src/engine-native/os", () => ({
   hostOs: vi.fn(() => ({ executableSuffixes: [""] })),
 }));
 
-vi.mock("../lib/goldenExecution", () => ({
-  cleanupProblems: vi.fn(() => []),
-  readArgvLog: vi.fn(() => "argv"),
-  runEngine: vi.fn(() => {
-    harness.runCount++;
-    if (harness.runCount === 1) {
+vi.mock("../lib/goldenExecution", async () => {
+  const actual =
+    await vi.importActual<typeof import("../lib/goldenExecution")>("../lib/goldenExecution");
+  return {
+    GOLDEN_CONCURRENCY: actual.GOLDEN_CONCURRENCY,
+    runBounded: actual.runBounded,
+    cleanupProblems: vi.fn(() => []),
+    readArgvLog: vi.fn(() => "argv"),
+    runEngineAsync: vi.fn(async () => {
+      harness.runCount++;
+      if (harness.runCount === 1) {
+        return {
+          exitCode: harness.firstExitCode,
+          output: harness.firstOutput,
+          stdout: harness.firstOutput,
+          home: harness.root,
+          argvLog: "",
+        };
+      }
       return {
-        exitCode: harness.firstExitCode,
-        output: harness.firstOutput,
+        exitCode: 0,
+        output: harness.secondOutput,
+        stdout: harness.secondOutput,
         home: harness.root,
+        argvLog: "",
       };
-    }
-    return {
-      exitCode: 0,
-      output: harness.secondOutput,
-      home: harness.root,
-    };
-  }),
-  runEngineSplit: vi.fn(),
-  runPublicCli: vi.fn(),
-}));
+    }),
+    runEngineSplitAsync: vi.fn(),
+    runPublicCliAsync: vi.fn(),
+  };
+});
 
 vi.mock("../lib/goldenMutationCatalog", () => ({
   MATRIX: [],
@@ -45,7 +55,18 @@ vi.mock("../lib/goldenMutationCatalog", () => ({
 
 vi.mock("../lib/goldenResources", () => ({
   REPO_DIR: harness.root,
+  FIXTURES_DIR: harness.root,
   makeStubDir: vi.fn(() => harness.root),
+  childHostId: vi.fn(() => "linux"),
+  isTemporaryDirRetained: vi.fn(() => false),
+  processIsAlive: vi.fn(() => false),
+  readStubHost: vi.fn(() => "linux"),
+  registerBeforeTemporaryDirRemoval: vi.fn(),
+  releaseRetainedTemporaryDir: vi.fn(),
+  removeTree: vi.fn(() => undefined),
+  retainTemporaryDir: vi.fn(),
+  retainedTemporaryDirReason: vi.fn(() => undefined),
+  temporaryDir: vi.fn(() => harness.root),
 }));
 
 vi.mock("../lib/goldenSnapshot", () => ({

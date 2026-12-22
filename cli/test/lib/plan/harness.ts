@@ -9,7 +9,9 @@
  */
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import {
+  accessSync,
   chmodSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -35,7 +37,7 @@ import {
 import { BUN_RUNTIME, GH_STUB_ENTRY_ENV, GH_STUB_SOURCE, cliEntry } from "../cliEntry";
 import { gitEnv as fixtureGitEnv, git as runGit } from "../gitFixture";
 import { createCachedGitTemplate } from "../gitSandbox";
-import { temporaryDir } from "../goldenResources";
+import { temporaryDirIn } from "../goldenResources";
 
 /**
  * `docks-kit plan` skips its waits when this variable is `1`, and appends each
@@ -52,15 +54,44 @@ const FIXTURE_GH_STUB_DIR = resolve(import.meta.dirname, "..", "..", "fixtures",
  */
 export const PLAN_CLI_HOST_SUPPORTED = process.platform !== "win32";
 
-function resolveGhStubDir(): string {
-  const named = process.env[GH_STUB_ENTRY_ENV];
-  if (!PLAN_CLI_HOST_SUPPORTED || named === undefined || named === "") return FIXTURE_GH_STUB_DIR;
-  const resolved = resolve(named);
-  if (!existsSync(resolved)) {
-    throw new Error(`${GH_STUB_ENTRY_ENV} names '${named}', which does not exist`);
+/** `word` as one shell word in single quotes, for a fixture's shell text such as a git command option. */
+export function shellQuote(word: string): string {
+  return `'${word.replaceAll("'", `'\\''`)}'`;
+}
+
+function safeStubTempBase(preferredBase: string): string {
+  const candidates =
+    process.platform === "win32" ? [preferredBase] : [preferredBase, "/var/tmp", "/tmp"];
+  for (const candidate of candidates) {
+    if (candidate === "" || candidate.includes(delimiter)) continue;
+    try {
+      if (statSync(candidate).isDirectory()) return candidate;
+    } catch {
+      continue;
+    }
   }
-  if (resolved === GH_STUB_SOURCE) return FIXTURE_GH_STUB_DIR;
-  const dir = temporaryDir("golden-fixture-");
+  throw new Error(
+    `cannot place gh stub directory without PATH delimiter "${delimiter}" (checked ${candidates.join(", ")})`,
+  );
+}
+
+export function resolveGhStubDir(
+  named: string | undefined = process.env[GH_STUB_ENTRY_ENV],
+  preferredTempBase = tmpdir(),
+): string {
+  if (!PLAN_CLI_HOST_SUPPORTED) return FIXTURE_GH_STUB_DIR;
+  const resolved = named === undefined || named === "" ? GH_STUB_SOURCE : resolve(named);
+  if (!existsSync(resolved)) {
+    throw new Error(`${GH_STUB_ENTRY_ENV} names '${String(named)}', which does not exist`);
+  }
+  if (resolved === GH_STUB_SOURCE && !FIXTURE_GH_STUB_DIR.includes(delimiter)) {
+    return FIXTURE_GH_STUB_DIR;
+  }
+  const base = safeStubTempBase(preferredTempBase);
+  const dir = temporaryDirIn(base, "golden-fixture-");
+  if (dir.includes(delimiter)) {
+    throw new Error(`gh stub directory '${dir}' contains PATH delimiter '${delimiter}'`);
+  }
   const shim = join(dir, "gh");
   const executable =
     (statSync(resolved).mode & 0o111) !== 0 && readFileSync(resolved, "utf8").startsWith("#!");
@@ -74,6 +105,25 @@ function resolveGhStubDir(): string {
     chmodSync(shim, 0o755);
   }
   return dir;
+}
+
+export function assertGhResolvesToStub(pathEnv: string, expectedStub: string): void {
+  const expectedReal = realpathSync(expectedStub);
+  for (const segment of pathEnv.split(delimiter)) {
+    if (segment === "") continue;
+    const candidate = join(segment, "gh");
+    try {
+      if (!statSync(candidate).isFile()) continue;
+      accessSync(candidate, constants.X_OK);
+    } catch {
+      continue;
+    }
+    if (realpathSync(candidate) !== expectedReal) {
+      throw new Error(`PATH resolves gh to '${candidate}' instead of stub '${expectedStub}'`);
+    }
+    return;
+  }
+  throw new Error(`PATH does not resolve gh to stub '${expectedStub}'`);
 }
 
 export const GH_STUB_DIR = resolveGhStubDir();
@@ -108,9 +158,6 @@ export function runPlanCommand(
     ...(deadlineMs === undefined ? {} : { timeout: deadlineMs, killSignal: "SIGKILL" as const }),
   });
 }
-
-/** `word` as one shell word in single quotes, for a fixture's shell text such as a git command option. */
-export const shellQuote = (word: string): string => `'${word.replaceAll("'", `'\\''`)}'`;
 
 /**
  * PATH with a folder that holds a `docks-kit` shim first, for the shell
@@ -383,6 +430,7 @@ export function planCliContext(): PlanCliContext {
     XDG_STATE_HOME: stateHome,
     PLAN_CLI_WAIT_LOG: waitLog,
   };
+  if (PLAN_CLI_HOST_SUPPORTED) assertGhResolvesToStub(childEnv.PATH, GH_STUB);
   const isolatedEnv = isolatedGitEnv(childEnv, gitHome);
 
   function spawnPlan(args: ReadonlyArray<string>, skipWaits: boolean): PlanResult {

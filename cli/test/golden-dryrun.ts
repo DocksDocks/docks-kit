@@ -164,50 +164,47 @@ const planned = selectedRows.map((row) => ({
   row,
   expected: proveRed?.expectedFor(row.label) ?? goldens.cases[row.label],
 }));
-const runnable = planned.filter(
-  (entry): entry is { row: (typeof selectedRows)[number]; expected: unknown } =>
-    entry.expected !== undefined,
-);
-const actuals = await runBounded(runnable, GOLDEN_CONCURRENCY, ({ row }) =>
-  runCaseAsync(row.fixture, row.cmd, row.usePublic),
-);
-const actualByLabel = new Map<string, DryRunCaseGolden>();
-for (let index = 0; index < runnable.length; index += 1) {
-  actualByLabel.set(runnable[index].row.label, actuals[index]);
-}
 
-for (const { row, expected } of planned) {
-  const { label } = row;
-  if (expected === undefined) {
-    failures++;
-    banner(`MISSING GOLDEN ${label}`);
-    console.log("  run with --update-goldens to record this case");
-    continue;
-  }
-  const actual = actualByLabel.get(label)!;
-  checked++;
-  if (
-    typeof expected !== "object" ||
-    expected === null ||
-    !("output" in expected) ||
-    typeof expected.output !== "string"
-  ) {
-    throw new TypeError(`${GOLDEN_PATH}: expected text output for ${label}`);
-  }
-  const exitCode = "exitCode" in expected ? expected.exitCode : undefined;
-  const problems = [
-    ...(actual.exitCode === exitCode
-      ? []
-      : [`  exit codes differ: actual=${actual.exitCode} expected=${String(exitCode)}`]),
-    ...diffText("dry-run output", actual.output, expected.output),
-  ];
-  proveRed?.recordComparison(problems.length > 0);
-  if (problems.length > 0) {
-    failures++;
-    banner(`GOLDEN MISMATCH ${label}`);
-    for (const p of problems) console.log(p);
-  }
-}
+await runBounded(
+  planned,
+  GOLDEN_CONCURRENCY,
+  async ({ row, expected }) =>
+    expected === undefined ? undefined : runCaseAsync(row.fixture, row.cmd, row.usePublic),
+  {
+    onResult: (actual, index) => {
+      const { row, expected } = planned[index];
+      const { label } = row;
+      if (expected === undefined || actual === undefined) {
+        failures++;
+        banner(`MISSING GOLDEN ${label}`);
+        console.log("  run with --update-goldens to record this case");
+        return;
+      }
+      checked++;
+      if (
+        typeof expected !== "object" ||
+        expected === null ||
+        !("output" in expected) ||
+        typeof expected.output !== "string"
+      ) {
+        throw new TypeError(`${GOLDEN_PATH}: expected text output for ${label}`);
+      }
+      const exitCode = "exitCode" in expected ? expected.exitCode : undefined;
+      const problems = [
+        ...(actual.exitCode === exitCode
+          ? []
+          : [`  exit codes differ: actual=${actual.exitCode} expected=${String(exitCode)}`]),
+        ...diffText("dry-run output", actual.output, expected.output),
+      ];
+      proveRed?.recordComparison(problems.length > 0);
+      if (problems.length > 0) {
+        failures++;
+        banner(`GOLDEN MISMATCH ${label}`);
+        for (const p of problems) console.log(p);
+      }
+    },
+  },
+);
 
 if (options.filter !== undefined && selectedRows.length === 0) {
   console.error("GOLDEN_FILTER matched no cases");

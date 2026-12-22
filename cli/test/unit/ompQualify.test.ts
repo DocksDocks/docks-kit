@@ -1458,34 +1458,59 @@ describe.skipIf(WINDOWS)(
       expect(fileLines(`${records}.lookups`)).toEqual([recorded.registry]);
     });
 
-    it("isolates checkoutCopy mutations and chmod calls from the real workspace checkout", () => {
+    it("isolates checkoutCopy mutations, chmod calls, and normalized replacement keys from the real workspace checkout", () => {
       const realConfig = join(REPO_DIR, "SoT", ".omp", "config.yml");
       const realExtensions = join(REPO_DIR, "SoT", ".omp", "plugin", "extensions");
       const realLauncher = join(REPO_DIR, "docks-kit");
       const realQualifier = join(REPO_DIR, "cli", "scripts", "omp-qualify.ts");
+      const realPackage = join(REPO_DIR, "package.json");
+      const realPrivate = join(REPO_DIR, "review-private.txt");
       const beforeConfig = readFileSync(realConfig, "utf8");
       const beforeExtensionsMode = statSync(realExtensions).mode & 0o777;
       const beforeLauncher = readFileSync(realLauncher, "utf8");
       const beforeLauncherMode = statSync(realLauncher).mode & 0o777;
       const beforeQualifier = readFileSync(realQualifier, "utf8");
+      const beforePackage = readFileSync(realPackage, "utf8");
+      const beforePackageMode = statSync(realPackage).mode & 0o777;
+      const beforePrivateExists = existsSync(realPrivate);
+      const beforePrivate = beforePrivateExists ? readFileSync(realPrivate, "utf8") : undefined;
 
-      const copy = checkoutCopy({ "cli/scripts/omp-qualify.ts": "export {};\n" });
+      expect(() => checkoutCopy({ "../escape.txt": "x" })).toThrow(/must not contain "\.\."/);
+      expect(() => checkoutCopy({ "a/../escape.txt": "x" })).toThrow(/must not contain "\.\."/);
+      expect(() => checkoutCopy({ "/tmp/abs.txt": "x" })).toThrow(/must be relative/);
+      expect(() => checkoutCopy({ "node_modules/pkg/index.js": "x" })).toThrow(/node_modules/);
+      expect(() => checkoutCopy({ "package.json": "a", "./package.json": "b" })).toThrow(
+        /duplicate replacement key/,
+      );
+
+      const copy = checkoutCopy({
+        "./review-private.txt": "changed",
+        "cli/scripts/omp-qualify.ts": "export {};\n",
+      });
       const copyConfig = join(copy, "SoT", ".omp", "config.yml");
       const copyExtensions = join(copy, "SoT", ".omp", "plugin", "extensions");
       const copyLauncher = join(copy, "docks-kit");
       const copyQualifier = join(copy, "cli", "scripts", "omp-qualify.ts");
+      const copyPackage = join(copy, "package.json");
+      const copyPrivate = join(copy, "review-private.txt");
 
       expect(lstatSync(copyConfig).isSymbolicLink()).toBe(false);
       expect(lstatSync(copyExtensions).isSymbolicLink()).toBe(false);
       expect(lstatSync(copyLauncher).isSymbolicLink()).toBe(false);
       expect(lstatSync(copyQualifier).isSymbolicLink()).toBe(false);
-      expect(lstatSync(join(copy, "cli", "test")).isSymbolicLink()).toBe(true);
+      expect(lstatSync(copyPackage).isSymbolicLink()).toBe(false);
+      expect(lstatSync(copyPrivate).isSymbolicLink()).toBe(false);
+      expect(lstatSync(join(copy, "cli", "test")).isSymbolicLink()).toBe(false);
       expect(lstatSync(join(copy, "node_modules")).isSymbolicLink()).toBe(true);
+      expect(readFileSync(copyPrivate, "utf8")).toBe("changed");
 
       const copyExtensionsMode = statSync(copyExtensions).mode & 0o777;
+      const copyPackageMode = statSync(copyPackage).mode & 0o777;
       chmodSync(copyExtensions, 0o555);
+      chmodSync(copyPackage, 0o600);
       try {
         writeFileSync(copyConfig, `${beforeConfig}\nzzOverlayMutation: 1\n`);
+        writeFileSync(copyPackage, '{"name":"mutated-copy"}\n');
         wrapLauncher(copy, ["echo overlay-test"]);
         chmodSync(copyLauncher, 0o700);
 
@@ -1494,10 +1519,23 @@ describe.skipIf(WINDOWS)(
         expect(readFileSync(realLauncher, "utf8")).toBe(beforeLauncher);
         expect(statSync(realLauncher).mode & 0o777).toBe(beforeLauncherMode);
         expect(readFileSync(realQualifier, "utf8")).toBe(beforeQualifier);
+        expect(readFileSync(realPackage, "utf8")).toBe(beforePackage);
+        expect(statSync(realPackage).mode & 0o777).toBe(beforePackageMode);
+        expect(existsSync(realPrivate)).toBe(beforePrivateExists);
+        if (beforePrivate !== undefined) {
+          expect(readFileSync(realPrivate, "utf8")).toBe(beforePrivate);
+        }
         expect(existsSync(`${realLauncher}.real`)).toBe(false);
       } finally {
         chmodSync(copyExtensions, copyExtensionsMode);
+        chmodSync(copyPackage, copyPackageMode);
       }
+
+      const normalizedExistingCopy = checkoutCopy({ "./package.json": '{"name":"normalized"}\n' });
+      expect(readFileSync(join(normalizedExistingCopy, "package.json"), "utf8")).toBe(
+        '{"name":"normalized"}\n',
+      );
+      expect(readFileSync(realPackage, "utf8")).toBe(beforePackage);
     });
   },
 );

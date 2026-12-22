@@ -9,7 +9,6 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
-  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -22,6 +21,7 @@ import manifest from "../../../package.json" with { type: "json" };
 import { BUNDLE_PATH } from "../../scripts/build-bundle";
 import { nativeTestEnv } from "../../scripts/native-smoke";
 import { BUN_RUNTIME } from "../lib/cliEntry";
+import { removeFolder } from "../lib/extensions/harness";
 import { SPAWN_TIMEOUT_MS, TEST_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 function command(revision: string): string {
@@ -48,7 +48,7 @@ const output = (revision: string, native: boolean, ...args: string[]): string =>
 
 function fixtureDir(context: TestContext, prefix: string): string {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
-  context.onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  context.onTestFinished(() => removeFolder(dir));
   return dir;
 }
 
@@ -98,7 +98,7 @@ function createLaunchFixture(context: TestContext) {
 
 describe("native launch", () => {
   it.concurrent(
-    "compiles once under concurrent launch, honors DOCKS_KIT_HOME, and never replays a failing mutation",
+    "publishes one artifact under concurrent launch, honors DOCKS_KIT_HOME, and never replays a failing mutation",
     async (context) => {
       const { root, kit, entry, options, programs, launch } = createLaunchFixture(context);
       const starts = await Promise.all(
@@ -131,9 +131,12 @@ describe("native launch", () => {
   );
 
   it.concurrent(
-    "falls back to JavaScript for update, opt-out, runtime options, wizard, and preload",
+    "falls back to JavaScript from a warm cache for update, opt-out, runtime options, wizard, and preload",
     async (context) => {
-      const { root, launch } = createLaunchFixture(context);
+      const { root, programs, launch } = createLaunchFixture(context);
+      context.expect((await launch(["warm"])).stdout).toBe(output("one", true, "warm"));
+      const first = programs();
+      context.expect(first).toHaveLength(1);
       context
         .expect((await launch(["update", "--no-sync"])).stdout)
         .toBe(output("one", false, "update", "--no-sync"));
@@ -275,7 +278,10 @@ describe("native launch", () => {
       context.expect(readFileSync(join(redirected, "docks-kit.js"), "utf8")).toBe("keep");
       context.expect(existsSync(malformed)).toBe(true);
       context.expect(existsSync(shared)).toBe(process.platform !== "win32");
-      const replacement = programs().filter((p) => p !== first[0]);
+      const allPrograms = programs();
+      context.expect(allPrograms).toHaveLength(2);
+      context.expect(allPrograms).toContain(first[0]);
+      const replacement = allPrograms.filter((p) => p !== first[0]);
       context.expect(replacement).toHaveLength(1);
       const next = join(kit, replacement[0]);
       const moved = join(root, "outside");

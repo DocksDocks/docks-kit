@@ -17,7 +17,15 @@ import { dirname, join } from "node:path";
 import { isObject, parseJson } from "../src/engine-native/jq";
 import { hostOs } from "../src/engine-native/os";
 import { banner, labelSelected, parseArgs } from "./lib/goldenCli";
-import * as goldenExecution from "./lib/goldenExecution";
+import {
+  GOLDEN_CONCURRENCY,
+  cleanupProblems,
+  readArgvLog,
+  runBounded,
+  runEngineAsync,
+  runEngineSplitAsync,
+  runPublicCliAsync,
+} from "./lib/goldenExecution";
 import { MATRIX, REPLAYS, type MutationMatrixCase } from "./lib/goldenMutationCatalog";
 import { REPO_DIR, makeStubDir } from "./lib/goldenResources";
 import {
@@ -48,36 +56,6 @@ if (hostExecutableSuffixes.length !== 1 || !hostExecutableSuffixes.includes(""))
   process.exit(2);
 }
 const defaultStubs = makeStubDir();
-
-const executionKeys = new Set(Object.keys(goldenExecution));
-const { cleanupProblems, readArgvLog } = goldenExecution;
-const goldenConcurrency = executionKeys.has("GOLDEN_CONCURRENCY")
-  ? goldenExecution.GOLDEN_CONCURRENCY
-  : 4;
-const executeBounded: typeof goldenExecution.runBounded = executionKeys.has("runBounded")
-  ? goldenExecution.runBounded
-  : async (items, _concurrency, worker) => {
-      const results = [];
-      for (let index = 0; index < items.length; index += 1) {
-        results.push(await worker(items[index], index));
-      }
-      return results;
-    };
-const executeEngine: typeof goldenExecution.runEngineAsync = executionKeys.has("runEngineAsync")
-  ? goldenExecution.runEngineAsync
-  : async (args, fixture, stubDir, opts) => goldenExecution.runEngine(args, fixture, stubDir, opts);
-const executeEngineSplit: typeof goldenExecution.runEngineSplitAsync = executionKeys.has(
-  "runEngineSplitAsync",
-)
-  ? goldenExecution.runEngineSplitAsync
-  : async (args, fixture, stubDir, opts) =>
-      goldenExecution.runEngineSplit(args, fixture, stubDir, opts);
-const executePublicCli: typeof goldenExecution.runPublicCliAsync = executionKeys.has(
-  "runPublicCliAsync",
-)
-  ? goldenExecution.runPublicCliAsync
-  : async (args, fixture, stubDir, opts) =>
-      goldenExecution.runPublicCli(args, fixture, stubDir, opts);
 
 function matrixLabel(
   fixture: string,
@@ -125,7 +103,7 @@ async function runCaseAsync(
   stubDir: string,
   maskTools: ReadonlyArray<string>,
 ): Promise<MatrixRun> {
-  const run = await executeEngine(row.cmd, row.fixture, stubDir, {
+  const run = await runEngineAsync(row.cmd, row.fixture, stubDir, {
     maskTools,
     ...(row.env !== undefined ? { env: row.env } : {}),
     ...(row.seed !== undefined ? { seed: row.seed } : {}),
@@ -228,7 +206,7 @@ function deployedBytes(path: string, name: string, problems: Array<string>): Buf
 }
 
 async function runReplayCaseAsync(fixture: string, cmd: ReadonlyArray<string>): Promise<MatrixRun> {
-  const first = await executeEngine(cmd, fixture, defaultStubs);
+  const first = await runEngineAsync(cmd, fixture, defaultStubs);
   let result: MatrixRun;
   try {
     if (first.exitCode !== 0) {
@@ -239,7 +217,7 @@ async function runReplayCaseAsync(fixture: string, cmd: ReadonlyArray<string>): 
     if (!first.output.includes("--- Sync complete ---")) {
       throw new Error(`first replay for '${cmd.join(" ")}' produced no sync completion summary`);
     }
-    const second = await executeEngine(cmd, fixture, defaultStubs, { reuseHome: first.home });
+    const second = await runEngineAsync(cmd, fixture, defaultStubs, { reuseHome: first.home });
     result = caseGolden(cmd, second.home, {
       exitCode: second.exitCode,
       argvLog: readArgvLog(second),
@@ -266,7 +244,7 @@ async function channelInvariantProblemsAsync(): Promise<Array<string>> {
   const tasks: Array<() => Promise<Array<string>>> = [
     async () => {
       const problems: Array<string> = [];
-      const syncSplit = await executeEngineSplit(["sync"], "home-fresh", defaultStubs);
+      const syncSplit = await runEngineSplitAsync(["sync"], "home-fresh", defaultStubs);
       if (syncSplit.exitCode !== 0) {
         problems.push(`  channel: sync exited ${syncSplit.exitCode}; expected 0`);
       }
@@ -288,7 +266,7 @@ async function channelInvariantProblemsAsync(): Promise<Array<string>> {
       // Verbose dry-run: the report must stay a complete stdout
       // inspection artifact and no log prefix may ride along on stdout.
       const problems: Array<string> = [];
-      const drySplit = await executeEngineSplit(
+      const drySplit = await runEngineSplitAsync(
         ["sync", "--dry-run", "--verbose"],
         "home-drift",
         defaultStubs,
@@ -314,7 +292,7 @@ async function channelInvariantProblemsAsync(): Promise<Array<string>> {
       // The fully-stubbed cases above emit no warns, so without this leg a
       // stdout-routed warn would pass every channel check.
       const problems: Array<string> = [];
-      const warnSplit = await executeEngineSplit(
+      const warnSplit = await runEngineSplitAsync(
         ["sync"],
         "home-fresh",
         makeStubDir({ git: null }),
@@ -347,7 +325,7 @@ async function channelInvariantProblemsAsync(): Promise<Array<string>> {
       ] as const
     ).map(([args, error, label]) => async () => {
       const problems: Array<string> = [];
-      const bare = await executePublicCli(args, "home-fresh", defaultStubs);
+      const bare = await runPublicCliAsync(args, "home-fresh", defaultStubs);
       if (bare.exitCode !== 2 || !bare.stderr.includes(error)) {
         problems.push(`  modifiers: public ${label} lost error/exit-2 behavior`);
       }
@@ -359,7 +337,7 @@ async function channelInvariantProblemsAsync(): Promise<Array<string>> {
     async () => {
       // Before this guard, an invocation that read as a dry run performed a real mutating sync.
       const problems: Array<string> = [];
-      const booleanWithValue = await executePublicCli(
+      const booleanWithValue = await runPublicCliAsync(
         ["sync", "--dry-run=false"],
         "home-fresh",
         defaultStubs,
@@ -379,7 +357,7 @@ async function channelInvariantProblemsAsync(): Promise<Array<string>> {
     // The kit refuses these flags outright so Effect 4 cannot negate a declared boolean into a real mutating sync.
     ...(["--no-dry-run", "--no-verbose"] as const).map((flag) => async () => {
       const problems: Array<string> = [];
-      const bare = await executePublicCli(["sync", flag], "home-fresh", defaultStubs);
+      const bare = await runPublicCliAsync(["sync", flag], "home-fresh", defaultStubs);
       if (bare.exitCode !== 2 || bare.stderr !== `unknown flag ${flag} for 'sync'\n`) {
         problems.push(`  modifiers: public negated ${flag} lost unknown-flag/exit-2 behavior`);
       }
@@ -394,15 +372,15 @@ async function channelInvariantProblemsAsync(): Promise<Array<string>> {
       // Exact demoted no-op shapes — NOT a loose /already/ match: change lines
       // may legitimately embed count phrasing like "(+1 new, 0 already present)".
       const problems: Array<string> = [];
-      const first = await executeEngineSplit(["sync"], "home-fresh", defaultStubs);
+      const first = await runEngineSplitAsync(["sync"], "home-fresh", defaultStubs);
       try {
-        const second = await executeEngineSplit(["sync"], "home-fresh", defaultStubs, {
+        const second = await runEngineSplitAsync(["sync"], "home-fresh", defaultStubs, {
           reuseHome: first.home,
         });
         if (NOOP_RE.test(second.stderr)) {
           problems.push("  verbosity: no-op confirmation leaked into default second-run stderr");
         }
-        const secondVerbose = await executeEngineSplit(
+        const secondVerbose = await runEngineSplitAsync(
           ["sync", "--verbose"],
           "home-fresh",
           defaultStubs,
@@ -421,10 +399,10 @@ async function channelInvariantProblemsAsync(): Promise<Array<string>> {
       // EngineNative's verbosity gate — a known verbose-only line must land on
       // stderr (an exit-0 check alone would pass a forwarding regression).
       const problems: Array<string> = [];
-      const pubFirst = await executePublicCli(["sync"], "home-fresh", defaultStubs);
+      const pubFirst = await runPublicCliAsync(["sync"], "home-fresh", defaultStubs);
       try {
         for (const flag of ["--verbose", "-v"]) {
-          const replay = await executePublicCli(["sync", flag], "home-fresh", defaultStubs, {
+          const replay = await runPublicCliAsync(["sync", flag], "home-fresh", defaultStubs, {
             reuseHome: pubFirst.home,
           });
           if (!NOOP_RE.test(replay.stderr)) {
@@ -446,7 +424,7 @@ async function channelInvariantProblemsAsync(): Promise<Array<string>> {
     },
   ];
 
-  const batches = await executeBounded(tasks, goldenConcurrency, (task) => task());
+  const batches = await runBounded(tasks, GOLDEN_CONCURRENCY, (task) => task());
   return batches.flat();
 }
 
@@ -537,10 +515,9 @@ async function collectCases(): Promise<{
     scheduled.push({ label, execute: () => runReplayCaseAsync(fixture, cmd) });
   }
 
-  const runs = await executeBounded(scheduled, goldenConcurrency, (entry) => entry.execute());
-  for (let index = 0; index < scheduled.length; index += 1) {
-    record(scheduled[index].label, runs[index]);
-  }
+  await runBounded(scheduled, GOLDEN_CONCURRENCY, (entry) => entry.execute(), {
+    onResult: (run, index) => record(scheduled[index].label, run),
+  });
 
   if (!options.proveRed && labelSelected("channel-invariants", options.filter)) {
     selectedChecks++;

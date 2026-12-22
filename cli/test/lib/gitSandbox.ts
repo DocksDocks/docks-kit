@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -21,6 +22,21 @@ const HOUR_MS = 3_600_000;
 const emptyRepoTemplates = new Map<string, string>();
 const bareRepoTemplates = new Map<string, string>();
 
+function populateAtomicTemplate(setup: (dir: string) => void): string {
+  const container = temporaryDir("golden-fixture-");
+  const staging = join(container, "staging");
+  const published = join(container, "template");
+  mkdirSync(staging);
+  try {
+    setup(staging);
+    renameSync(staging, published);
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true });
+    throw error;
+  }
+  return published;
+}
+
 export function copyEmptyGitRepo(
   dest: string,
   options?: {
@@ -34,19 +50,20 @@ export function copyEmptyGitRepo(
   });
   let template = emptyRepoTemplates.get(key);
   if (template === undefined) {
-    template = temporaryDir("golden-fixture-");
-    const env = gitEnv();
-    const args = [
-      "init",
-      "-q",
-      ...(options?.initialBranch === undefined
-        ? []
-        : [`--initial-branch=${options.initialBranch}`]),
-    ];
-    runGit(template, args, env);
-    for (const [name, value] of Object.entries(options?.config ?? {})) {
-      runGit(template, ["config", name, value], env);
-    }
+    template = populateAtomicTemplate((dir) => {
+      const env = gitEnv();
+      const args = [
+        "init",
+        "-q",
+        ...(options?.initialBranch === undefined
+          ? []
+          : [`--initial-branch=${options.initialBranch}`]),
+      ];
+      runGit(dir, args, env);
+      for (const [name, value] of Object.entries(options?.config ?? {})) {
+        runGit(dir, ["config", name, value], env);
+      }
+    });
     emptyRepoTemplates.set(key, template);
   }
   cpSync(template, dest, { recursive: true });
@@ -55,8 +72,9 @@ export function copyEmptyGitRepo(
 export function copyBareGitRepo(dest: string, initialBranch = "main"): void {
   let template = bareRepoTemplates.get(initialBranch);
   if (template === undefined) {
-    template = temporaryDir("golden-fixture-");
-    runGit(template, ["init", "-q", "--bare", `--initial-branch=${initialBranch}`], gitEnv());
+    template = populateAtomicTemplate((dir) => {
+      runGit(dir, ["init", "-q", "--bare", `--initial-branch=${initialBranch}`], gitEnv());
+    });
     bareRepoTemplates.set(initialBranch, template);
   }
   cpSync(template, dest, { recursive: true });
@@ -68,9 +86,10 @@ export function createCachedGitTemplate(
   let template: string | undefined;
   return (dest: string): void => {
     if (template === undefined) {
-      template = temporaryDir("golden-fixture-");
       const env = gitEnv();
-      setup(template, (cwd, ...args) => runGit(cwd, args, env));
+      template = populateAtomicTemplate((dir) => {
+        setup(dir, (cwd, ...args) => runGit(cwd, args, env));
+      });
     }
     cpSync(template, dest, { recursive: true });
   };

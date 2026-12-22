@@ -36,10 +36,27 @@ const HARNESS_TEMP_PREFIXES = [
 const STALE_TEMP_DIR_AGE_MS = 60 * 60 * 1000;
 const OWNER_PID_SUFFIX = ".owner-pid";
 const TEMP_DIRS = new Set<string>();
+const RETAINED_TEMP_DIRS = new Map<string, string>();
 const FILES_REMOVED_AT_EXIT = new Set<string>();
 
 export function removeAtExit(file: string): void {
   FILES_REMOVED_AT_EXIT.add(file);
+}
+
+export function retainTemporaryDir(dir: string, reason: string): void {
+  RETAINED_TEMP_DIRS.set(dir, reason);
+}
+
+export function releaseRetainedTemporaryDir(dir: string): void {
+  RETAINED_TEMP_DIRS.delete(dir);
+}
+
+export function isTemporaryDirRetained(dir: string): boolean {
+  return RETAINED_TEMP_DIRS.has(dir);
+}
+
+export function retainedTemporaryDirReason(dir: string): string | undefined {
+  return RETAINED_TEMP_DIRS.get(dir);
 }
 
 /**
@@ -384,11 +401,15 @@ export async function endFixture(teardown: FixtureTeardown, caseError?: unknown)
   }
 }
 
-export function temporaryDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+export function temporaryDirIn(base: string, prefix: string): string {
+  const dir = mkdtempSync(join(base, prefix));
   TEMP_DIRS.add(dir);
   writeFileSync(`${dir}${OWNER_PID_SUFFIX}`, `${process.pid}\n`);
   return dir;
+}
+
+export function temporaryDir(prefix: string): string {
+  return temporaryDirIn(tmpdir(), prefix);
 }
 
 export function registeredTemporaryDirs(): ReadonlyArray<string> {
@@ -462,6 +483,11 @@ function errorMessage(error: unknown): string {
 export function removeTemporaryDirs(): Array<string> {
   const problems: Array<string> = [];
   for (const dir of TEMP_DIRS) {
+    const retainedReason = RETAINED_TEMP_DIRS.get(dir);
+    if (retainedReason !== undefined) {
+      problems.push(`golden: retained temporary folder ${dir}: ${retainedReason}`);
+      continue;
+    }
     const problem = removeTree(dir);
     if (problem === undefined) {
       problems.push(...removeOwnerMarker(dir));
@@ -506,7 +532,7 @@ function reportTemporaryDirCleanup(): void {
  * Work that a test file registers to run on the signal path before the
  * temporary folders go, such as stopping the processes that still use them.
  */
-const BEFORE_REMOVAL = new Set<() => Promise<void>>();
+const BEFORE_REMOVAL = new Set<(signal: "SIGINT" | "SIGTERM") => Promise<void>>();
 
 /** How long the signal path waits for the registered work before it removes the folders. */
 const BEFORE_REMOVAL_BOUND_MS = 2_000;
@@ -515,7 +541,9 @@ const BEFORE_REMOVAL_BOUND_MS = 2_000;
  * Register `stop` to run, and be awaited for up to two seconds, when a
  * SIGINT or SIGTERM ends the worker, before its temporary folders are removed.
  */
-export function registerBeforeTemporaryDirRemoval(stop: () => Promise<void>): void {
+export function registerBeforeTemporaryDirRemoval(
+  stop: (signal: "SIGINT" | "SIGTERM") => Promise<void>,
+): void {
   BEFORE_REMOVAL.add(stop);
 }
 
@@ -536,7 +564,7 @@ function endOnSignal(signal: "SIGINT" | "SIGTERM", handler: () => void): void {
   const { promise: bound, resolve: endWait } = Promise.withResolvers<void>();
   const timer = setTimeout(endWait, BEFORE_REMOVAL_BOUND_MS);
   // Each call starts inside the promise, so a synchronous throw cannot skip the removal.
-  const stopping = [...BEFORE_REMOVAL].map((stop) => Promise.resolve().then(stop));
+  const stopping = [...BEFORE_REMOVAL].map((stop) => Promise.resolve().then(() => stop(signal)));
   void Promise.race([Promise.allSettled(stopping), bound]).then(() => {
     clearTimeout(timer);
     finish();
