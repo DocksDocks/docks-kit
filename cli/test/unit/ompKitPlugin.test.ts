@@ -469,4 +469,151 @@ describe("omp kit plugin files", () => {
     expect(existsSync(selfTemp)).toBe(true);
     expect(existsSync(deadTemp)).toBe(false);
   });
+
+  it("keeps a directory that receives a concurrent file after listing during pruneStale", async () => {
+    const ctx = testCtx();
+    const nested = p(kitPluginDir(ctx.home), "retired", "nested");
+    mkdirSync(nested, { recursive: true });
+    const raced = join(nested, "new.md");
+    let injected = false;
+    const racing = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          readDirectory: (path, options) =>
+            real.readDirectory(path, options).pipe(
+              Effect.tap((entries) =>
+                Effect.sync(() => {
+                  if (!injected && resolve(path) === resolve(nested) && entries.length === 0) {
+                    injected = true;
+                    writeFileSync(raced, "concurrent\n");
+                  }
+                }),
+              ),
+            ),
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    await Effect.runPromise(syncKitPlugin(ctx).pipe(Effect.provide(racing)));
+
+    expect(injected).toBe(true);
+    expect(existsSync(raced)).toBe(true);
+    expect(readFileSync(raced, "utf8")).toBe("concurrent\n");
+    expect(ctx.nextStepTriggers.ompRestart).toBe(true);
+  });
+
+  it("does not mark a no-op sync changed when a directory receives a concurrent file during pruneStale", async () => {
+    const ctx = testCtx();
+    await syncPluginFiles(ctx);
+    ctx.nextStepTriggers.ompRestart = false;
+
+    const nested = p(kitPluginDir(ctx.home), "retired", "nested");
+    mkdirSync(nested, { recursive: true });
+    const raced = join(nested, "new.md");
+    let injected = false;
+    const racing = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          readDirectory: (path, options) =>
+            real.readDirectory(path, options).pipe(
+              Effect.tap((entries) =>
+                Effect.sync(() => {
+                  if (!injected && resolve(path) === resolve(nested) && entries.length === 0) {
+                    injected = true;
+                    writeFileSync(raced, "concurrent\n");
+                  }
+                }),
+              ),
+            ),
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    await Effect.runPromise(syncKitPlugin(ctx).pipe(Effect.provide(racing)));
+
+    expect(injected).toBe(true);
+    expect(existsSync(raced)).toBe(true);
+    expect(ctx.nextStepTriggers.ompRestart).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "fails with PluginFolderRemoveFailed on unrelated folder removal errors",
+    async () => {
+      const ctx = testCtx();
+      const retired = join(kitPluginDir(ctx.home), "retired");
+      const nested = join(retired, "nested");
+      mkdirSync(nested, { recursive: true });
+      chmodSync(retired, 0o500);
+      try {
+        const exit = await Effect.runPromiseExit(
+          syncKitPlugin(ctx).pipe(Effect.provide(BunServices.layer)),
+        );
+
+        expect(exit).toMatchObject({
+          _tag: "Failure",
+          cause: {
+            reasons: [
+              {
+                _tag: "Fail",
+                error: {
+                  _tag: "PluginFolderRemoveFailed",
+                  path: nested,
+                  message: `EACCES: permission denied, rmdir '${nested}'`,
+                },
+              },
+            ],
+          },
+        });
+        expect(existsSync(nested)).toBe(true);
+      } finally {
+        chmodSync(retired, 0o700);
+      }
+    },
+  );
+
+  it("fails with PluginFolderRemoveFailed if an empty directory disappears before rmdir", async () => {
+    const ctx = testCtx();
+    const nested = p(kitPluginDir(ctx.home), "retired", "nested");
+    mkdirSync(nested, { recursive: true });
+    let removed = false;
+    const racing = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          readDirectory: (path, options) =>
+            real.readDirectory(path, options).pipe(
+              Effect.tap((entries) =>
+                Effect.sync(() => {
+                  if (!removed && resolve(path) === resolve(nested) && entries.length === 0) {
+                    removed = true;
+                    rmSync(nested, { recursive: true });
+                  }
+                }),
+              ),
+            ),
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    const exit = await Effect.runPromiseExit(syncKitPlugin(ctx).pipe(Effect.provide(racing)));
+
+    expect(removed).toBe(true);
+    expect(exit).toMatchObject({
+      _tag: "Failure",
+      cause: {
+        reasons: [
+          {
+            _tag: "Fail",
+            error: {
+              _tag: "PluginFolderRemoveFailed",
+              path: nested,
+              message: expect.stringContaining("ENOENT"),
+            },
+          },
+        ],
+      },
+    });
+  });
 });

@@ -9,7 +9,7 @@ import {
   replaceFileTarget,
   sweepStaleTemporariesForFiles,
 } from "./atomicWrite";
-import { failureText } from "./errorText";
+import { errnoCode, failureText } from "./errorText";
 import { p } from "./exec";
 import { pathExists, pathMissing, readBytesIfExists, readTextIfExists } from "./fileText";
 import type { Ctx } from "./index";
@@ -45,6 +45,17 @@ export function kitPluginDir(home: string): string {
   return p(home, ".docks-kit", "omp-plugin");
 }
 
+function tryRemoveEmptyDirectory(entry: string): boolean {
+  try {
+    rmdirSync(entry);
+    return true;
+  } catch (cause) {
+    const code = errnoCode(cause);
+    if (code === "ENOTEMPTY" || code === "EEXIST") return false;
+    throw cause;
+  }
+}
+
 const pruneStale = (
   directory: string,
   targets: ReadonlySet<string>,
@@ -66,15 +77,17 @@ const pruneStale = (
         const sub = yield* pruneStale(entry, targets, exitedPids);
         changed = sub.changed || changed;
         if (sub.remaining === 0) {
-          yield* mutationRegion(
+          const removed = yield* mutationRegion(
             Effect.try({
-              try: () => rmdirSync(entry),
+              try: () => tryRemoveEmptyDirectory(entry),
               catch: (cause) =>
                 new PluginFolderRemoveFailed({ path: entry, message: failureText(cause), cause }),
             }),
           );
-          remaining -= 1;
-          changed = true;
+          if (removed) {
+            remaining -= 1;
+            changed = true;
+          }
         }
       } else if (!targets.has(entry)) {
         if (info.type === "File" && (yield* isLiveTemporaryFile(name, exitedPids))) continue;
