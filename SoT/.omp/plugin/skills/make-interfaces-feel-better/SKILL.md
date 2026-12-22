@@ -1,6 +1,6 @@
 ---
 name: make-interfaces-feel-better
-description: "Use when building or reviewing UI components, or polishing animations, hover/press states, shadows, borders, concentric radii, hit areas, typography, icons, and enter/exit transitions. Triggers on 'make it feel better', 'feels off', 'looks weird', or visual-detail polish. Not for color/token systems (use design-tokenization), composition APIs (use react-component-patterns), or accessibility semantics/keyboard/ARIA/reduced motion (use accessibility)."
+description: "Use when building or reviewing UI components or polishing UI that feels off or looks weird: hit areas, concentric radii, animations, hover/press states, shadows, borders, typography, icons, and transitions. Not for color tokens (use design-tokenization), React APIs (use react-component-patterns), or keyboard/ARIA/reduced motion (use accessibility)."
 metadata:
   updated: "2026-12-22"
   upstream:

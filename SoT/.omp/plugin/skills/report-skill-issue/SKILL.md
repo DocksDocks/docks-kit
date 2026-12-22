@@ -1,6 +1,6 @@
 ---
 name: report-skill-issue
-description: "Use when reporting a problem with a skill, reviewer agent, omp extension, or script of the docks-kit kit plugin: a wrong, outdated, or unsafe instruction, or a shipped script that fails. Drafts a redacted, reproducible issue for DocksDocks/docks-kit and files it with gh only after the user approves the exact text. Not for fixing the skill in place (use write-skill or skill-maintenance) or bugs in the user's own code (use fix-workflow). A security problem never becomes a public issue."
+description: "Use when reporting a wrong, outdated, unsafe, or failing docks-kit skill, agent, extension, or script. Drafts a redacted DocksDocks/docks-kit issue and files only after the user approves the exact text (never public for security bugs). Not for editing skills locally (use write-skill or skill-maintenance) or user code bugs (use fix-workflow)."
 metadata:
   updated: "2026-12-22"
 ---

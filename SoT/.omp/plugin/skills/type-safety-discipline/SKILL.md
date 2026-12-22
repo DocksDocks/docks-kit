@@ -1,6 +1,6 @@
 ---
 name: type-safety-discipline
-description: "Use when designing identifier types that could be mixed up across entities (UserId vs OrderId), validating external input (form/API/env), switching over tagged unions for exhaustiveness, choosing between `any`/`unknown`/generics or `interface`/`type` alias, or deciding whether a TypeScript `class` is justified (Error subtype, stateful object, framework-mandated shape), also in Rust, Kotlin, or Python. Not for readability-only naming (use code-clarity) or structural SOLID patterns (use solid)."
+description: "Use when designing branded IDs (UserId vs OrderId), validating external input, exhaustive tagged-union switches, choosing any/unknown/generics/interface/type, or justifying a class (TS/Rust/Kotlin/Python). Not for readability naming (use code-clarity) or SOLID structure (use solid)."
 metadata:
   updated: "2026-12-22"
 ---

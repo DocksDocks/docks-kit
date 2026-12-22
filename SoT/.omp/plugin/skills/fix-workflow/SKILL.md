@@ -1,6 +1,6 @@
 ---
 name: fix-workflow
-description: Use when fixing a specific bug, security finding, vulnerable code path behind a CVE advisory, performance regression, or dead-code report — given a path to scan, a bug description, or a list of findings (e.g. from security or code-review). Produces a tiered fix plan with blast-radius analysis, test strategy, and revert triggers per change. Not for full security audits (use security), dependency audits or package upgrades (use dep-vuln-workflow), or refactoring-driven cleanup (use refactor).
+description: "Use when fixing a known bug, review/security finding, CVE code path, perf regression, or dead-code report, given a path to scan, bug description, or findings list, with a tiered fix and test plan. Not for reviewing diffs (use code-review), security audits (use security), dependency audits or package upgrades (use dep-vuln-workflow), or refactoring sweeps (use refactor)."
 metadata:
   updated: "2026-12-22"
 ---

@@ -1,6 +1,7 @@
 ---
 name: plan-reviewer
 description: "Use when plan-manager needs a read-only pre-implementation review round for a canonical plan against repository facts, official documentation, goal fit, research gaps, and security risk. Not for direct user invocation, plan edits, code review, implementation, lifecycle changes, user questions, or external actions."
+disable-model-invocation: true
 metadata:
   updated: "2026-12-22"
 ---

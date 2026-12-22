@@ -1,8 +1,8 @@
 ---
 name: setup
-description: "Use when setting up or auditing a repository so that agents maintain it with the least context: inventory the agent-facing text, turn enforceable claims into checks, delete restated and historical prose, keep only judgment rules, fix stale pointers, and measure the kept text with a blinded ablation. Not for one step alone: use the skill that the step names."
+description: "Use when running a complete setup or audit pass for minimal agent context: inventory agent text, convert rules to checks, cut restated prose, fix pointers, and run a blinded ablation. Not for an individual setup step alone: layout (use agent-first-setup), nested nodes (use context-tree), or one skill refresh (use skill-maintenance)."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
 ---
 
 # Setup

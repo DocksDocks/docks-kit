@@ -1,6 +1,6 @@
 ---
 name: zoom-out
-description: "Use when tunneling in code-level detail and you need a system-level map — modules, callers, data flow, seams — in the project's domain vocabulary. Triggers: the user says \"zoom out\", \"give me a map\", \"I'm lost in this code\", \"how does this fit\"; you read one file for 10+ minutes without a model of the system; or an architectural question has no obvious next action. Not for finding one symbol or fixing a single function (stay in direct work), or structural refactoring (use solid or refactor)."
+description: "Use when stuck in code details and needing a system map (modules, callers, data flow, seams) in domain terms, or when the user says \"zoom out\", \"give me a map\", \"I'm lost in this code\", or asks how pieces fit. Not for single-symbol lookup or small fixes, or structural refactoring (use solid or refactor)."
 metadata:
   updated: "2026-12-22"
 ---

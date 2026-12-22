@@ -222,7 +222,7 @@ function taskToolAgents(request: JsonObject): string[] | null {
  * are left out, outside handover side turns. Auxiliary requests of omp with the same model id, also one with a
  * whitespace-padded copy of the prompt, do not count, and the tools of a request never select it.
  */
-function loadOpening(
+export function loadOpening(
   requests: readonly JsonObject[],
   model: string,
   prompt: string,
@@ -232,6 +232,111 @@ function loadOpening(
     const event = latestEvent(request);
     return event?.role === "user" && event.text === prompt;
   });
+}
+
+const SKILLS_TAG = /<skills>|<\/skills>/g;
+const SKILL_BULLET = /^- ([^:\s]+): /gm;
+
+export interface CatalogBlocks {
+  readonly blockCount: number;
+  readonly unclosedCount: number;
+  readonly unmatchedCloseCount: number;
+  readonly names: readonly string[];
+}
+
+export function catalogSkillBlocks(request: JsonObject): CatalogBlocks {
+  let blockCount = 0;
+  let unclosedCount = 0;
+  let unmatchedCloseCount = 0;
+  const names: string[] = [];
+  const collect = (slice: string): void => {
+    for (const hit of slice.matchAll(SKILL_BULLET)) {
+      names.push(hit[1] ?? "");
+    }
+  };
+  for (const message of objects(request["messages"])) {
+    if (message["role"] !== "system") continue;
+    const content = textOf(message["content"]);
+    let openEnd: number | null = null;
+    for (const match of content.matchAll(SKILLS_TAG)) {
+      const index = match.index;
+      if (match[0] === "<skills>") {
+        if (openEnd !== null) {
+          unclosedCount += 1;
+          collect(content.slice(openEnd, index));
+        }
+        openEnd = index + match[0].length;
+      } else if (openEnd !== null) {
+        blockCount += 1;
+        collect(content.slice(openEnd, index));
+        openEnd = null;
+      } else {
+        unmatchedCloseCount += 1;
+      }
+    }
+    if (openEnd !== null) {
+      unclosedCount += 1;
+      collect(content.slice(openEnd));
+    }
+  }
+  return { blockCount, unclosedCount, unmatchedCloseCount, names };
+}
+
+export function hiddenCatalogProblems(
+  request: JsonObject | undefined,
+  shipped: readonly string[],
+  hidden: readonly string[],
+): string[] {
+  if (request === undefined) return ["no opening fixture request to inspect the skill catalog"];
+  const { blockCount, unclosedCount, unmatchedCloseCount, names } = catalogSkillBlocks(request);
+  const problems: string[] = [];
+  if (unclosedCount > 0) {
+    problems.push(`the opening system prompt has ${unclosedCount} unclosed <skills> tag(s)`);
+  }
+  if (unmatchedCloseCount > 0) {
+    problems.push(
+      `the opening system prompt has ${unmatchedCloseCount} unmatched </skills> tag(s)`,
+    );
+  }
+  if (blockCount === 0 && unclosedCount === 0) {
+    problems.unshift("the opening system prompt has no <skills> catalog");
+    return problems;
+  }
+  if (blockCount > 1) {
+    problems.push(`the opening system prompt has ${blockCount} <skills> catalogs, expected 1`);
+  }
+  const actual = [...names].sort();
+  const expected = shipped.filter((name) => !hidden.includes(name)).sort();
+  const duplicates: string[] = [];
+  for (let index = 1; index < actual.length; index++) {
+    const current = actual[index] ?? "";
+    if (current === actual[index - 1] && duplicates.at(-1) !== current) {
+      duplicates.push(current);
+    }
+  }
+  if (duplicates.length > 0) {
+    problems.push(`duplicate skills in the model catalog: ${duplicates.join(",")}`);
+  }
+  const leaked = hidden.filter((name) => actual.includes(name));
+  if (leaked.length > 0) {
+    problems.push(`hidden skills leaked into the model catalog: ${leaked.join(",")}`);
+  }
+  const missing = expected.filter((name) => !actual.includes(name));
+  if (missing.length > 0) {
+    problems.push(`visible skills missing from the model catalog: ${missing.join(",")}`);
+  }
+  const unexpected = actual.filter((name) => !expected.includes(name) && !hidden.includes(name));
+  if (unexpected.length > 0) {
+    problems.push(`unexpected skills in the model catalog: ${unexpected.join(",")}`);
+  }
+  const exactMatch =
+    actual.length === expected.length && actual.every((name, index) => name === expected[index]);
+  if (!exactMatch && problems.length === 0) {
+    problems.push(
+      `model catalog mismatch: got ${actual.join(",")}, expected ${expected.join(",")}`,
+    );
+  }
+  return problems;
 }
 
 /** The load fixture: its model id and prompt, the agents that the plugin ships, and the required ones. */

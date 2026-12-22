@@ -137,13 +137,16 @@ import {
   writePrintedPathLauncher,
 } from "./smokeScratchTools.ts";
 import {
+  catalogSkillBlocks,
   type Deferred,
   expectTalkOffered,
   HANDOVER_PROMPT_TEXT,
+  hiddenCatalogProblems,
   holdsHandoverPrompt,
   isObject,
   type Json,
   type JsonObject,
+  loadOpening,
   loadVerdict,
   newUserText,
   objects,
@@ -1531,6 +1534,22 @@ function pluginSkillNames(root: string): string[] {
     .sort();
 }
 
+function pluginHiddenSkillNames(root: string): string[] {
+  const skillsDir = join(root, "skills");
+  if (!existsSync(skillsDir)) return [];
+  const hidden: string[] = [];
+  for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const file = join(skillsDir, entry.name, "SKILL.md");
+    if (!existsSync(file)) continue;
+    const front = readFrontmatter(readFileSync(file, "utf8"));
+    if (front.ok && front.value["disable-model-invocation"] === true) {
+      hidden.push(frontmatterName(file) ?? entry.name);
+    }
+  }
+  return hidden.sort();
+}
+
 function stateLogLines(stateDir: string): string[] {
   const logsDir = join(stateDir, "logs");
   if (!existsSync(logsDir)) return [];
@@ -1861,21 +1880,40 @@ async function loadChecks(
   const inPlugin = (path: Json | undefined): boolean =>
     typeof path === "string" && roots.some((root) => path.startsWith(root));
   const shipped = pluginSkillNames(pluginDir);
+  const hidden = pluginHiddenSkillNames(pluginDir);
   const allSkills = objects(skillList?.["skills"]);
   const skills = allSkills
     .filter((skill) => inPlugin(skill["filePath"]))
     .map((skill) => text(skill["name"]) ?? "(no name)")
     .sort();
-  const lines = [`skills: ${skills.length}`, `skill names: ${skills.join(",")}`];
+  const hiddenListed = allSkills
+    .filter((skill) => inPlugin(skill["filePath"]) && skill["hide"] === true)
+    .map((skill) => text(skill["name"]) ?? "(no name)")
+    .sort();
+  const lines = [
+    `skills: ${skills.length}`,
+    `skill names: ${skills.join(",")}`,
+    `hidden skills: ${hiddenListed.join(",")}`,
+  ];
   // The loaded skills are the skill folders of the plugin.
   if (skills.join(",") !== shipped.join(","))
     failures.push(
       `skills: ${skills.length}, expected the ${shipped.length} skill folders of ${pluginDir}: ${shipped.join(",")}`,
     );
+  if (hiddenListed.join(",") !== hidden.join(","))
+    failures.push(`hidden skills: ${hiddenListed.join(",")}, expected ${hidden.join(",")}`);
   const skillTwice = repeated(
     allSkills.map((skill) => text(skill["name"]) ?? "").filter((name) => shipped.includes(name)),
   );
   if (skillTwice.length > 0) failures.push(`skills loaded more than once: ${skillTwice.join(",")}`);
+
+  const sessionRequests = run.requests.slice(start);
+  const openingRequest = loadOpening(sessionRequests, MODEL_ID, SESSION_PROMPT);
+  const catalog = openingRequest === undefined ? null : catalogSkillBlocks(openingRequest);
+  lines.push(
+    `catalog skills: ${catalog === null || catalog.blockCount !== 1 || catalog.unclosedCount > 0 || catalog.unmatchedCloseCount > 0 ? "missing" : String(catalog.names.length)}`,
+  );
+  failures.push(...hiddenCatalogProblems(openingRequest, shipped, hidden));
 
   const shippedRules = pluginRuleNames(pluginDir);
   const allRules = objects(ruleList);
@@ -2922,6 +2960,7 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
     mainRequest(request) &&
     assistantCount(request) >= dispatched.length &&
     firstRequests.size === dispatched.length;
+  const start = run.requests.length;
   const registry = printSessionRegistry(run, "agents", run.workDir);
   const result = await run.omp(
     [
@@ -2938,6 +2977,7 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
   );
   run.script.respond = undefined;
   run.script.final = undefined;
+  const mainOpening = loadOpening(run.requests.slice(start), MODEL_ID, SCRIPTED_PROMPT);
   const registryProblem = await registry.problem();
 
   const expected = {
@@ -2964,6 +3004,17 @@ async function agentsMode(): Promise<{ lines: string[]; registry: string | null 
       status.stdout.includes(`review dispatch rows: ${rows.length}\n`)
       ? ""
       : `telemetry status did not report ${rows.length} row(s): ${callFailure(status)}`,
+  );
+
+  const shippedSkills = pluginSkillNames(pluginDir);
+  const hiddenSkills = pluginHiddenSkillNames(pluginDir);
+  const unhiddenAgents = requiredAgents.filter((agent) => !hiddenSkills.includes(agent));
+  check(
+    "main-hidden-skills",
+    [
+      ...unhiddenAgents.map((agent) => `${agent} does not set disable-model-invocation: true`),
+      ...hiddenCatalogProblems(mainOpening, shippedSkills, hiddenSkills),
+    ].join("; "),
   );
 
   for (const { agent, skill, problem } of expectations) {

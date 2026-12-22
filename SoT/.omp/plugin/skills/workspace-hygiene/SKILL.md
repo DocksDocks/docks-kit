@@ -1,6 +1,6 @@
 ---
 name: workspace-hygiene
-description: Use when a task creates or ends with worktrees, temporary files or directories, servers, watchers, test runners, containers, clusters, tunnels, scheduled jobs, global installs, or remote test resources, or when disk or memory fills up. Says where to create each resource and how to remove it. Not for git history cleanup or dead-code removal.
+description: "Use when creating or cleaning up worktrees, temp files/dirs, servers, watchers, test runners, containers, clusters, tunnels, scheduled jobs, global installs, or remote test resources, or when disk/memory fills up. Not for git history cleanup or dead-code removal."
 metadata:
   updated: "2026-12-22"
 ---

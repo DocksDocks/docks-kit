@@ -1,6 +1,6 @@
 ---
 name: commit-discipline
-description: "Use when splitting work into small reviewable/atomic commits, deciding one commit vs several, writing commit messages (imperative subject, why-not-what body, Conventional Commits prefixes), writing a PR description, self-reviewing or splitting an oversized PR, choosing squash vs merge vs rebase, or running a fixup/autosquash cleanup. Not for dependency-vuln commit splits (use dep-vuln-workflow), fix planning or tier grouping (use fix-workflow), or refactoring cadence/reverts (use refactor)."
+description: "Use when splitting work into atomic commits, writing commit messages (Conventional Commits) or PR descriptions, self-reviewing or splitting oversized PRs, choosing squash/merge/rebase, or fixup/autosquash cleanup. Not for dep-vuln splits (use dep-vuln-workflow), fix tiers (use fix-workflow), or refactor cadence (use refactor)."
 metadata:
   updated: "2026-12-22"
 ---

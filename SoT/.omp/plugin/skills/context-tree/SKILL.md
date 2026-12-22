@@ -1,8 +1,8 @@
 ---
 name: context-tree
-description: "Use when a repo's root AGENTS.md grew too large and per-area conventions should load per folder — scaffolding, auditing, or refreshing nested AGENTS.md nodes per major folder (skills/, scripts/, .github/). Ops: init / audit / refresh folder / refresh all. Not for single-root-context repos, legacy CLAUDE.md files (use agent-first-setup), generic doc generation, plan workspace setup/refresh (use plan-workspace), or the full agent-text pass with checks and an ablation (use setup)."
+description: "Use when root AGENTS.md is too large and per-folder conventions belong in nested AGENTS.md nodes (init, audit, refresh). Not for single-root repos, legacy CLAUDE.md cleanup (use agent-first-setup), generic docs, plan workspaces (use plan-workspace), or a complete setup pass (use setup)."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
 ---
 
 # Context Tree — per-folder AGENTS.md

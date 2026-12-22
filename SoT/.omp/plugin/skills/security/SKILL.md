@@ -1,6 +1,6 @@
 ---
 name: security
-description: "Use when running a security audit on a codebase — OWASP Top 10, injection (SQLi/XSS/command/path), auth & authz weaknesses, IDOR, SSRF, crypto misuse, race conditions, mass assignment, dependency CVEs. Runs discovery → vulnerability scan → logic analysis → adversarial hunt → synthesis sequentially in one context. Read-only; pipe findings to fix-workflow. Not for dependency-only triage (use dep-vuln-workflow)."
+description: "Use when running a read-only security audit: OWASP Top 10, SQLi/XSS/command/path injection, auth/authz, IDOR, SSRF, crypto misuse, race conditions, and mass assignment; pipes findings to fix-workflow. Not for dependency-only triage (use dep-vuln-workflow) or general review (use code-review)."
 metadata:
   updated: "2026-12-22"
 ---

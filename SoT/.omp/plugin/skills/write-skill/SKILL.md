@@ -1,6 +1,6 @@
 ---
 name: write-skill
-description: "Use when authoring a new skill for the docks-kit kit plugin skill tree or a kit that follows docks conventions. Guides the `Use when…` description, body size and `references/` split, constraint blocks, BAD/GOOD pairs, baseline and trigger checks, and the `docks-kit skill` scorer and validator. Not for refreshing an existing skill after source changes (use skill-maintenance) or measured benchmarks and description optimization (follow the agentskills.io guides)."
+description: "Use when authoring a new skill for docks-kit or a docks-convention kit: Use-when descriptions, body/references split, constraint blocks, BAD/GOOD pairs, trigger checks, and docks-kit skill scoring. Not for refreshing existing skills (use skill-maintenance) or benchmark optimization."
 metadata:
   updated: "2026-12-22"
 ---

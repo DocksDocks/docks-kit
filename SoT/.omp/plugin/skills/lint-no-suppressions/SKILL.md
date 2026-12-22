@@ -1,6 +1,6 @@
 ---
 name: lint-no-suppressions
-description: "Use when a linter or type-checker flags an error; when tempted to add eslint-disable / oxlint-disable / @ts-ignore / @ts-expect-error / @ts-nocheck / # noqa / # type: ignore / # pylint: disable / @SuppressWarnings; when setting up a new repo's pre-commit hook; when reviewing a PR that adds a suppression comment; or when a rule like react-hooks/set-state-in-effect or @typescript-eslint/no-explicit-any seems \"wrong\" for the current line."
+description: "Use when a linter or type-checker flags an error, a rule seems wrong for the current line, tempted to add eslint-disable, oxlint-disable, @ts-ignore, @ts-expect-error, @ts-nocheck, # noqa, # type: ignore, # pylint: disable, or @SuppressWarnings, reviewing PR suppressions, or setting up initial project tooling with pre-commit hooks that block suppressions. Not for lint config (use code-guardrails)."
 metadata:
   updated: "2026-12-22"
 ---

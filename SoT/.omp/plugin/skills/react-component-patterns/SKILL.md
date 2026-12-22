@@ -1,8 +1,8 @@
 ---
 name: react-component-patterns
-description: "Use when designing or reviewing React components — `useEffect`/`react-hooks` errors, composition APIs, Next.js RSC boundaries, or reusable shadcn/ui, Base UI, and Radix primitives. Inventory and reuse existing components first; React 19 uses ref-as-prop. Not for accessibility semantics/keyboard/ARIA (use accessibility), Tailwind/color/theme token work (use design-tokenization), visual polish (use make-interfaces-feel-better), or speculative one-caller abstractions."
+description: "Use when designing or reviewing React components: useEffect/hooks, composition APIs, React 19 ref-as-prop, Next.js RSC boundaries, or shadcn/Base UI/Radix primitives. Not for ARIA/keyboard (use accessibility), color tokens (use design-tokenization), polish (use make-interfaces-feel-better), or speculative single-caller abstractions."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
 ---
 
 # React Component Patterns

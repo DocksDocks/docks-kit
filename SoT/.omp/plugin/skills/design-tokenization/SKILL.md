@@ -1,6 +1,6 @@
 ---
 name: design-tokenization
-description: "Use when working with colors, Tailwind classes, CSS variables, dark mode, semantic/brand tokens, or theming shadcn/ui, Base UI, or Radix components. Also audits hex literals, soft tints, paired foreground tokens, and Tailwind v4 @source. Not for accessibility semantics/keyboard/ARIA (use accessibility), React composition/effects/RSC (use react-component-patterns), or spacing/motion/radius polish (use make-interfaces-feel-better)."
+description: "Use when working with colors, Tailwind classes/@source, CSS variables, dark mode, semantic/brand tokens, hex audits, or theming shadcn/Base UI/Radix. Not for ARIA/keyboard (use accessibility), React patterns/RSC (use react-component-patterns), or visual polish (use make-interfaces-feel-better)."
 metadata:
   updated: "2026-12-22"
 ---

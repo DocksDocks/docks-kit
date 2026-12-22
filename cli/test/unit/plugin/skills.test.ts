@@ -38,6 +38,7 @@ import {
   scoreSkills,
 } from "../../../scripts/pluginContent/kitGate.ts";
 import { checkTriggerCollisions } from "../../../scripts/pluginContent/triggers.ts";
+import { readFrontmatter } from "../../../src/skills/frontmatter.ts";
 
 /**
  * The docks skill content checks, ported from DocksDocks/docks, on the kit
@@ -136,6 +137,79 @@ describe("kit plugin skills: live tree", () => {
 
   it("holds no symbolic link at or below either skill root or in the path to it", () => {
     expect(skillRootLinks(REPO_ROOT)).toEqual([]);
+  });
+
+  it("hides internal reviewer and yolo skills and keeps routing cues in visible descriptions", () => {
+    const skills = skillCandidateDirs(join(REPO_ROOT, SKILLS)).map(({ name, dir }) => {
+      const parsed = readFrontmatter(readFileSync(join(dir, "SKILL.md"), "utf8"));
+      expect(parsed.ok, name).toBe(true);
+      if (!parsed.ok) throw new Error(name);
+      const rawDescription = parsed.value["description"];
+      return {
+        name,
+        description: typeof rawDescription === "string" ? rawDescription : "",
+        hidden: parsed.value["disable-model-invocation"] === true,
+      };
+    });
+    const hidden = skills
+      .filter((skill) => skill.hidden)
+      .map((skill) => skill.name)
+      .sort();
+    expect(hidden).toEqual(["code-reviewer", "plan-reviewer", "ultra-yolo", "yolo"]);
+    const visible = skills.filter((skill) => !skill.hidden);
+    expect(visible).toHaveLength(30);
+    for (const skill of visible) {
+      expect(skill.description, skill.name).not.toMatch(/\b(plan-reviewer|code-reviewer)\b/);
+    }
+    const byName = new Map(skills.map((skill) => [skill.name, skill.description]));
+    expect(byName.get("plan-manager")).toMatch(/lifecycle-only plan handling/);
+    expect(byName.get("plan-manager")).toMatch(/manager-owned agent dispatch/);
+    expect(byName.get("plan-manager")).toMatch(/plan review/);
+    expect(byName.get("plan-manager")).toMatch(/standalone plan-review agent work/);
+    expect(byName.get("plan-manager")).toMatch(/code-review agent work/);
+    expect(byName.get("plan-workspace")).toMatch(/explicitly refreshing/);
+    expect(byName.get("plan-workspace")).toMatch(/reviewing.*plan-manager/);
+    expect(byName.get("lint-no-suppressions")).toMatch(/linter or type-checker flags an error/);
+    expect(byName.get("lint-no-suppressions")).toMatch(/oxlint-disable/);
+    expect(byName.get("lint-no-suppressions")).toMatch(/rule seems wrong for the current line/);
+    expect(byName.get("lint-no-suppressions")).toMatch(/# pylint: disable/);
+    expect(byName.get("lint-no-suppressions")).toMatch(/pre-commit hooks that block suppressions/);
+    expect(byName.get("solid")).toMatch(/SOLID/);
+    expect(byName.get("solid")).toMatch(/designing a module\/service\/class/);
+    expect(byName.get("solid")).toMatch(/file > 300 LOC with mixed change axes/);
+    expect(byName.get("tests")).toMatch(/Vitest and Bun \(bun:test\) files/);
+    expect(byName.get("accessibility")).toMatch(/focus restoration/);
+    expect(byName.get("accessibility")).toMatch(/visually hidden text/);
+    expect(byName.get("accessibility")).toMatch(
+      /touch-target\/hit-area.*make-interfaces-feel-better/,
+    );
+    expect(byName.get("make-interfaces-feel-better")).toMatch(
+      /building or reviewing UI components/,
+    );
+    expect(byName.get("make-interfaces-feel-better")).toMatch(/hit areas/);
+    expect(byName.get("make-interfaces-feel-better")).toMatch(/concentric radii/);
+    expect(byName.get("make-interfaces-feel-better")).toMatch(/reduced motion/);
+    expect(byName.get("make-interfaces-feel-better")).not.toMatch(/popover|tooltip/);
+    expect(byName.get("fix-workflow")).toMatch(/path to scan/);
+    expect(byName.get("fix-workflow")).toMatch(/dependency audits.*dep-vuln-workflow/);
+    expect(byName.get("dep-vuln-workflow")).toMatch(/version-resolution conflicts/);
+    expect(byName.get("dep-vuln-workflow")).toMatch(/patch-versus-hold/);
+    expect(byName.get("code-clarity")).toMatch(/what belongs in code versus documentation/);
+    expect(byName.get("code-clarity")).toMatch(/duplication sweeps.*refactor/);
+    expect(byName.get("refactor")).toMatch(/missing abstractions/);
+    expect(byName.get("react-component-patterns")).toMatch(
+      /speculative single-caller abstractions/,
+    );
+    expect(byName.get("zoom-out")).toMatch(/I'm lost in this code/);
+    expect(byName.get("report-skill-issue")).toMatch(
+      /files only after the user approves the exact text/,
+    );
+    expect(byName.get("self-improvement")).toMatch(/drafts an issue or comment for user approval/);
+    expect(byName.get("talk")).toMatch(/handover only when the user asks/);
+    expect(byName.get("workspace-hygiene")).toMatch(/test runners/);
+    expect(byName.get("commit-discipline")).toMatch(/self-reviewing/);
+    expect(byName.get("yolo")).toMatch(/production deploys, publishing, and releases/);
+    expect(byName.get("ultra-yolo")).toMatch(/production deploys, publishing, and releases/);
   });
 
   it("matches single-walk loadPluginContent against individual tree walks", () => {

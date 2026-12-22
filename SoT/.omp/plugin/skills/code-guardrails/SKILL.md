@@ -1,6 +1,6 @@
 ---
 name: code-guardrails
-description: "Use when setting up strict linter rules for TypeScript (oxlint, anti-slop), Rust (clippy), Swift (SwiftLint), Python (Ruff), or Bash (ShellCheck), or when code repeats raw numbers, strings, or test data instead of one named constant. Adds missing rules to the existing lint config, maps derived constants to one owner, and reports each change. Not for a lint error that tempts a suppression (use lint-no-suppressions), naming or comments (use code-clarity), or repo-wide sweeps (use refactor)."
+description: "Use when adding strict linter rules (oxlint, clippy, SwiftLint, Ruff, ShellCheck) or replacing repeated raw numbers, strings, or test data with one named constant. Not for lint/type errors or suppressions (use lint-no-suppressions), naming/comments (use code-clarity), or repo-wide sweeps (use refactor)."
 metadata:
   updated: "2026-12-22"
 ---

@@ -1,6 +1,6 @@
 ---
 name: tests
-description: "Use when writing, changing, or judging tests: coverage for existing code, test-first work (TDD, red-green-refactor), characterization before a refactor or port, choosing a test type, flaky tests, or whether a test guards a defect. Runs docks-kit tests guard on Vitest and Bun (bun:test) files. Not for slow CI (use ci-speed), a bug fix with its regression test (use fix-workflow), or Effect tests (use effect-ts)."
+description: "Use when writing, changing, or judging tests: coverage, TDD/test-first, characterization before a refactor/port, test-type choice, flaky tests, defect guards, or running docks-kit tests guard on Vitest and Bun (bun:test) files. Not for slow CI/test runs (use ci-speed), bug fixes (use fix-workflow), or Effect tests (use effect-ts)."
 metadata:
   updated: "2026-12-22"
 ---

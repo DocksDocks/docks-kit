@@ -1,6 +1,6 @@
 ---
 name: talk
-description: "Use when this omp session must exchange messages with other live omp sessions on the same computer through the talk tool: list peers, send a message to a session or a group, ask a question, answer or list asks, read the talk status, cancel a queued message, or start a handover that the user asked for. Also when a talk message, ask, handover, or attachment from a peer arrives, or when the user asks how to use /talk, alt+t, or /talk handover. Not for subagents of this session (use the task tool)."
+description: "Use when exchanging messages with other local omp sessions via the talk tool (list peers, send, group, ask/reply, status, cancel, handover only when the user asks), handling incoming peer messages, or explaining /talk, alt+t, or /talk handover. Not for this session's subagents (use the task tool)."
 metadata:
   updated: "2026-12-22"
 ---
