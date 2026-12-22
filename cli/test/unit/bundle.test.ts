@@ -74,8 +74,14 @@ describe("embedded payload proof", () => {
           const entries = paths.map(path => [path, files.get(path)]);
           for (const path of paths) {
             const bytes = files.getBytes(path);
+            const expectedText = files.get(path);
             assert.ok(Buffer.isBuffer(bytes));
-            assert.equal(bytes.equals(Buffer.from(files.get(path))), true);
+            assert.equal(bytes.equals(Buffer.from(expectedText)), true);
+            if (bytes.length > 0) {
+              bytes[0] ^= 0xff;
+              assert.equal(files.getBytes(path).equals(Buffer.from(expectedText)), true);
+              assert.equal(files.get(path), expectedText);
+            }
           }
           assert.equal(decoded, required, "repeated reads");
           process.stdout.write(JSON.stringify(entries));
@@ -85,6 +91,35 @@ describe("embedded payload proof", () => {
           timeout: SPAWN_TIMEOUT_MS,
         });
         expect(output.equals(expected)).toBe(true);
+      } finally {
+        removeCliEntry(bundle);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "returns defensive Buffer copies from payloadBytes in bundled mode",
+    () => {
+      const source = join(REPO_DIR, "cli", "src", "payload.ts");
+      const bundle = processCliEntryPath(source);
+      try {
+        buildCliEntry(bundle, source);
+        const moduleUrl = JSON.stringify(pathToFileURL(bundle).href);
+        const script = `
+          import assert from "node:assert/strict";
+          const { payloadBytes, payloadText } = await import(${moduleUrl});
+          const beforeText = payloadText("SoT/toolchain.json");
+          const bytes = payloadBytes("SoT/toolchain.json");
+          const expected = Buffer.from(beforeText);
+          assert.equal(bytes.equals(expected), true);
+          bytes[0] ^= 0xff;
+          assert.equal(payloadBytes("SoT/toolchain.json").equals(expected), true);
+          assert.equal(payloadText("SoT/toolchain.json"), beforeText);
+        `;
+        execFileSync(BUN_RUNTIME, ["--no-env-file", "--no-install", "-e", script], {
+          timeout: SPAWN_TIMEOUT_MS,
+        });
       } finally {
         removeCliEntry(bundle);
       }

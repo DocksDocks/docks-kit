@@ -107,11 +107,8 @@ if ! find_bun; then
     err "Could not create a temporary file for the Bun installer log."
     exit 1
   fi
-  bootstrap_ok=0
-  if curl -fsSL https://bun.sh/install -o "$tmp_installer" 2>"$tmp_log" && bash "$tmp_installer" "bun-v$BUN_PIN" >/dev/null 2>>"$tmp_log"; then
-    bootstrap_ok=1
-  fi
-  if [[ "$bootstrap_ok" -eq 0 ]] || ! find_bun; then
+  curl -fsSL https://bun.sh/install -o "$tmp_installer" 2>"$tmp_log" && bash "$tmp_installer" "bun-v$BUN_PIN" >/dev/null 2>>"$tmp_log" || true
+  if ! find_bun; then
     if [[ -s "$tmp_log" ]]; then
       while IFS= read -r line || [[ -n "$line" ]]; do
         printf '%s\n' "$line" >&2
@@ -150,7 +147,13 @@ if [[ -z "$gbin" || ! -x "$gbin/docks-kit" ]]; then
   err "The installed docks-kit binary was not found under '${gbin:-<unknown>}'."
   exit 1
 fi
-if ! "$gbin/docks-kit" --version >/dev/null 2>&1; then
+bun_dir="${BUN%/*}"
+[[ -n "$bun_dir" ]] || bun_dir="/"
+kit_probe_err=""
+if ! kit_probe_err="$(PATH="$bun_dir${PATH:+:$PATH}" "$gbin/docks-kit" --version 2>&1 >/dev/null)"; then
+  if [[ -n "$kit_probe_err" ]]; then
+    printf '%s\n' "$kit_probe_err" >&2
+  fi
   err "The installed docks-kit command '$gbin/docks-kit' did not run."
   exit 1
 fi

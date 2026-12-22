@@ -22,6 +22,7 @@ export type PayloadFiles = ReadonlyMap<PayloadPath, string>;
 
 export interface PayloadReader extends Pick<PayloadFiles, "keys" | "get"> {
   readonly getBytes?: (path: PayloadPath) => Buffer | undefined;
+  readonly preload?: () => void;
 }
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -143,7 +144,6 @@ export function readPayloadFiles(root: string): PayloadFiles {
 }
 
 export function lazyPayloadFiles(root: string): PayloadReader {
-  const realFolders = new Set<string>();
   let paths: ReadonlyArray<PayloadPath> | undefined;
   let pathSet: ReadonlySet<PayloadPath> | undefined;
   const cache = new Map<PayloadPath, DecodedPayloadEntry>();
@@ -161,15 +161,34 @@ export function lazyPayloadFiles(root: string): PayloadReader {
     if (cached !== undefined) return cached;
     ensurePaths();
     if (!pathSet?.has(path)) return undefined;
-    const entry = readPayloadEntry(root, path, realFolders);
+    const entry = readPayloadEntry(root, path, new Set());
     cache.set(path, entry);
     return entry;
+  };
+
+  const preload = (): void => {
+    const freshRealFolders = new Set<string>();
+    const freshPaths = payloadSourcePaths(root);
+    const freshEntries = new Map<PayloadPath, DecodedPayloadEntry>();
+    for (const path of freshPaths) {
+      freshEntries.set(path, readPayloadEntry(root, path, freshRealFolders));
+    }
+    paths = freshPaths;
+    pathSet = new Set(freshPaths);
+    cache.clear();
+    for (const [path, entry] of freshEntries) {
+      cache.set(path, entry);
+    }
   };
 
   return {
     keys: () => ensurePaths().values(),
     get: (path) => load(path)?.text,
-    getBytes: (path) => load(path)?.bytes,
+    getBytes: (path) => {
+      const entry = load(path);
+      return entry === undefined ? undefined : Buffer.from(entry.bytes);
+    },
+    preload,
   };
 }
 

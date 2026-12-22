@@ -33,18 +33,23 @@ import {
 } from "../../src/engine-native/services";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { join, resolve, win32 } from "node:path";
 import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
+import { BUN_RUNTIME } from "../lib/cliEntry";
+import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const updateCheckout = (home: string, skipSync: boolean) =>
   checkoutUpdate(home, skipSync).pipe(Effect.provide(BunServices.layer));
@@ -324,7 +329,7 @@ const recordingProcess = (
 /** A clean checkout on a branch with an upstream, already at the latest commit. */
 const currentCheckoutStdout = (_command: string, args: ReadonlyArray<string>): string => {
   if (args.includes("status")) {
-    return "# branch.oid 0123456789abcdef0123456789abcdef01234567\n# branch.head main\n# branch.upstream origin/main\n";
+    return "# branch.oid 0123456789abcdef0123456789abcdef01234567\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n";
   }
   if (args.at(-1) === "HEAD") return "0123456789abcdef0123456789abcdef01234567";
   return "";
@@ -745,7 +750,7 @@ const AFTER_HEAD = "89abcdef0123456789abcdef0123456789abcdef";
 const movedCheckoutStdout = (touched: ReadonlyArray<string>, separator = "\n") => {
   return (_command: string, args: ReadonlyArray<string>): string => {
     if (args.includes("status")) {
-      return `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n`;
+      return `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n`;
     }
     if (args.at(-1) === "HEAD") return AFTER_HEAD;
     if (args.includes("--count")) return "1";
@@ -841,6 +846,7 @@ it.runIf(process.platform === "win32").each(["bun.cmd", "bun.exe"])(
     vi.stubEnv("PATH", tools.slice(2));
     vi.stubEnv("BUN_INSTALL", undefined);
     const home = scratchRoot("checkout");
+    writeFileSync(join(home, "bun.lock"), "lock\n");
     const calls: Array<RecordedCwdSpawn> = [];
     await Effect.runPromise(
       updateCheckout(home, true).pipe(
@@ -900,6 +906,7 @@ it.each(["current folder", "extra suffix", "fallback suffix"] as const)(
   "starts the selected Windows Bun for a frozen install despite a competing %s",
   async (conflict) => {
     const current = scratchRoot("current");
+    writeFileSync(join(current, "bun.lock"), "lock\n");
     const install = scratchRoot("tools");
     const tools = join(install, "bin");
     mkdirSync(tools);
@@ -1038,7 +1045,16 @@ describe("checkout update", () => {
     const gitArgs = calls.filter((call) => call.command === "git").map((call) => call.args);
     expect(gitArgs).toEqual([
       ["--version"],
-      ["-C", home, "--no-optional-locks", "status", "--porcelain=v2", "--branch"],
+      [
+        "-C",
+        home,
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+      ],
       ["-C", home, "pull", "--ff-only"],
       ["-C", home, "rev-parse", "HEAD"],
     ]);
@@ -1057,6 +1073,119 @@ describe("checkout update", () => {
     ).rejects.toThrow("process.exit(2)");
     expect(errors.join("\n")).toContain("current branch has no upstream");
   });
+
+  it("refuses a checkout whose upstream tracking ref was deleted", async () => {
+    const home = scratchRoot("deleted-upstream");
+    const errors = captureFailure();
+    const calls: Array<RecordedSpawn> = [];
+    const deletedUpstream = recordingProcess(calls, (_command, args) =>
+      args.includes("status")
+        ? `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n`
+        : "",
+    );
+
+    await expect(
+      Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(deletedUpstream))),
+    ).rejects.toThrow("process.exit(2)");
+    expect(errors.join("\n")).toContain("current branch has no upstream");
+    expect(calls.some((call) => call.args.includes("pull"))).toBe(false);
+  });
+
+  it("refuses a checkout with an unborn HEAD", async () => {
+    const home = scratchRoot("unborn-head");
+    const errors = captureFailure();
+    const calls: Array<RecordedSpawn> = [];
+    const unbornHead = recordingProcess(calls, (_command, args) =>
+      args.includes("status") ? "# branch.oid (initial)\n# branch.head main\n" : "",
+    );
+
+    await expect(
+      Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(unbornHead))),
+    ).rejects.toThrow("process.exit(2)");
+    expect(errors.join("\n")).toContain("unborn HEAD");
+    expect(calls.some((call) => call.args.includes("pull"))).toBe(false);
+  });
+
+  it(
+    "completes cleanly when the pulled commit removes lazy updater modules",
+    () => {
+      const repoRoot = resolve(import.meta.dirname, "..", "..", "..");
+      const sandbox = scratchRoot("prepull-imports");
+      const remote = join(sandbox, "remote.git");
+      const checkout = join(sandbox, "checkout");
+      const pusher = join(sandbox, "pusher");
+      const userHome = join(sandbox, "home");
+      mkdirSync(checkout, { recursive: true });
+      mkdirSync(userHome, { recursive: true });
+
+      const runGit = (cwd: string, args: ReadonlyArray<string>) => {
+        const res = childProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+        expect(res.status, `git ${args.join(" ")}: ${res.stderr}`).toBe(0);
+      };
+
+      runGit(sandbox, ["init", "--bare", "-b", "main", remote]);
+      runGit(checkout, ["init", "-b", "main"]);
+      cpSync(join(repoRoot, "package.json"), join(checkout, "package.json"));
+      cpSync(join(repoRoot, "cli", "src"), join(checkout, "cli", "src"), { recursive: true });
+      cpSync(join(repoRoot, "cli", "docs"), join(checkout, "cli", "docs"), { recursive: true });
+      cpSync(join(repoRoot, "SoT"), join(checkout, "SoT"), { recursive: true });
+      writeFileSync(join(checkout, ".git", "info", "exclude"), "node_modules\n");
+      runGit(checkout, ["add", "."]);
+      runGit(checkout, ["commit", "-m", "base"]);
+      runGit(checkout, ["remote", "add", "origin", remote]);
+      runGit(checkout, ["push", "-u", "origin", "main"]);
+
+      runGit(sandbox, ["clone", remote, pusher]);
+      rmSync(join(pusher, "cli", "src", "engine-native", "ompFullSync.ts"));
+      rmSync(join(pusher, "cli", "src", "engine-native", "ompKitPlugin.ts"));
+      runGit(pusher, ["add", "-A"]);
+      runGit(pusher, ["commit", "-m", "remove lazy updater modules"]);
+      runGit(pusher, ["push", "origin", "main"]);
+
+      symlinkSync(
+        join(repoRoot, "node_modules"),
+        join(checkout, "node_modules"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+
+      const result = childProcess.spawnSync(
+        BUN_RUNTIME,
+        ["--no-env-file", join(checkout, "cli", "src", "main.ts"), "update", "--no-sync"],
+        {
+          encoding: "utf8",
+          timeout: SPAWN_TIMEOUT_MS,
+          env: {
+            ...process.env,
+            HOME: userHome,
+            USERPROFILE: userHome,
+            DOCKS_KIT_HOME: checkout,
+            PI_CODING_AGENT_DIR: "",
+            PI_CONFIG_DIR: "",
+            OMP_PROFILE: "",
+            XDG_CONFIG_HOME: "",
+            XDG_DATA_HOME: "",
+          },
+        },
+      );
+
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      expect(result.stdout).toContain("omp plugin upgrade docks-kit-omp");
+      expect(existsSync(join(checkout, "cli", "src", "engine-native", "ompFullSync.ts"))).toBe(
+        false,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });
 
 describe("checkout dependency reinstall", () => {
@@ -1064,6 +1193,7 @@ describe("checkout dependency reinstall", () => {
     "reinstalls in the checkout before the chained sync when the pull changes %s",
     async (file) => {
       const home = scratchRoot("deps");
+      writeFileSync(join(home, "bun.lock"), "lock\n");
       vi.spyOn(console, "log").mockImplementation(() => undefined);
       const calls: Array<RecordedCwdSpawn> = [];
       await Effect.runPromise(
@@ -1172,6 +1302,77 @@ describe("checkout dependency reinstall", () => {
     expect(existsSync(stamp)).toBe(false);
   });
 
+  it("fails before bun install when bun.lock cannot be read", async () => {
+    const home = scratchRoot("deps-unreadable-lock");
+    mkdirSync(join(home, "bun.lock"));
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const errors = captureFailure();
+    const calls: Array<RecordedCwdSpawn> = [];
+
+    await expect(
+      Effect.runPromise(
+        updateCheckout(home, true).pipe(
+          Effect.provide(cwdRecordingProcess(calls, movedCheckoutStdout(["bun.lock"]))),
+        ),
+      ),
+    ).rejects.toThrow("process.exit(1)");
+
+    expect(errors.join("\n")).toContain(`could not read ${join(home, "bun.lock")}`);
+    expect(calls.some(isInstall)).toBe(false);
+  });
+
+  it("fails before bun install when the old install stamp cannot be deleted", async () => {
+    const home = scratchRoot("deps-undeletable-stamp");
+    writeFileSync(join(home, "bun.lock"), "lock\n");
+    const stamp = join(home, "node_modules", ".docks-kit-bun.lock");
+    mkdirSync(stamp, { recursive: true });
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const errors = captureFailure();
+    const calls: Array<RecordedCwdSpawn> = [];
+
+    await expect(
+      Effect.runPromise(
+        updateCheckout(home, true).pipe(
+          Effect.provide(cwdRecordingProcess(calls, movedCheckoutStdout(["bun.lock"]))),
+        ),
+      ),
+    ).rejects.toThrow("process.exit(1)");
+
+    expect(errors.join("\n")).toContain(`could not remove ${stamp}`);
+    expect(calls.some(isInstall)).toBe(false);
+  });
+
+  it("routes stamp publication failures through phaseFailure and cleans up temp files", async () => {
+    const home = scratchRoot("deps-stamp-publish-fail");
+    const nodeModules = join(home, "node_modules");
+    const stamp = join(nodeModules, ".docks-kit-bun.lock");
+    mkdirSync(nodeModules, { recursive: true });
+    writeFileSync(join(home, "bun.lock"), "lock-new\n");
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const errors = captureFailure();
+    const gitOut = movedCheckoutStdout(["bun.lock"]);
+    const processLayer = Layer.succeed(
+      HostProcess,
+      HostProcess.of({
+        run: (command, args) =>
+          Effect.sync((): ProcessResult => {
+            if (isInstall({ command, args })) {
+              mkdirSync(stamp, { recursive: true });
+              return { exitCode: 0, stdout: "", stderr: "" };
+            }
+            return { exitCode: 0, stdout: gitOut(command, args), stderr: "" };
+          }),
+      }),
+    );
+
+    await expect(
+      Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(processLayer))),
+    ).rejects.toThrow("process.exit(1)");
+
+    expect(errors.join("\n")).toContain(`could not write ${stamp}`);
+    expect(readdirSync(nodeModules).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
   it("chains the sync without a reinstall when the pull changes no dependency file", async () => {
     const home = scratchRoot("nodeps");
     vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -1206,6 +1407,7 @@ describe("checkout dependency reinstall", () => {
       }
 
       const home = scratchRoot("depsfail");
+      writeFileSync(join(home, "bun.lock"), "lock\n");
       const logs = captureLog();
       const errors = captureFailure();
       const calls: Array<RecordedCwdSpawn> = [];
@@ -1224,6 +1426,7 @@ describe("checkout dependency reinstall", () => {
 
   it("fails without a chained sync when the reinstall fails", async () => {
     const home = scratchRoot("depsfail");
+    writeFileSync(join(home, "bun.lock"), "lock\n");
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     const errors = captureFailure();
     const calls: Array<RecordedCwdSpawn> = [];
@@ -1393,6 +1596,7 @@ describe("update children through the process service", () => {
     async ({ profile, skipSync, adviseSync }) => {
       vi.stubEnv("OMP_PROFILE", profile);
       const home = scratchRoot("refused-install");
+      writeFileSync(join(home, "bun.lock"), "lock\n");
       const git = movedCheckoutStdout(["bun.lock"]);
       const errors = captureFailure();
       const logs = captureLog();

@@ -25,7 +25,7 @@ class LockWaitInvalid extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-const lockWaitMs: Effect.Effect<number, LockWaitInvalid> = Effect.suspend(() => {
+export const lockWaitMs: Effect.Effect<number, LockWaitInvalid> = Effect.suspend(() => {
   const waitMs = configuredLockWaitMs();
   return waitMs === undefined
     ? Effect.fail(new LockWaitInvalid({ message: SYNC_LOCK_WAIT_ERROR }))
@@ -47,16 +47,18 @@ const canonicalFolder = Effect.fn("canonicalFolder")(function* (folder: string, 
   return join(real, ...missing);
 });
 
-const folderLockPaths = Effect.fn("folderLockPaths")(function* (folders: ReadonlyArray<string>) {
+export const folderLockPaths = Effect.fn("folderLockPaths")(function* (
+  folders: ReadonlyArray<string>,
+) {
   const canonical = new Set<string>();
   for (const folder of folders) canonical.add(yield* canonicalFolder(folder, folders.join(", ")));
   return [...canonical].sort(compareCodepoints).map(folderSyncLockPath);
 });
 
-const homeLock = (home: string, waitMs: number) =>
+export const homeLock = (home: string, waitMs: number) =>
   scopedKitLock(syncLockPath(home), { waitMs, privateDirectory: true });
 
-const folderLocks = Effect.fn("folderLocks")(function* (
+export const folderLocks = Effect.fn("folderLocks")(function* (
   folders: ReadonlyArray<string>,
   waitMs: number,
 ) {

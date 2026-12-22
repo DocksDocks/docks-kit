@@ -112,7 +112,7 @@ export const payloadFiles = () => {
       const span = index.get(path);
       if (span === undefined) return undefined;
       const [block, start, end] = span;
-      return decodeBlock(block).subarray(start, end);
+      return Buffer.from(decodeBlock(block).subarray(start, end));
     },
   };
 };

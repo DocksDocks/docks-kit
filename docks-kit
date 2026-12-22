@@ -98,11 +98,8 @@ if ! find_bun; then
     echo "[docks-kit] Could not create a temporary file for the Bun installer log." >&2
     exit 1
   fi
-  bootstrap_ok=0
-  if curl -fsSL https://bun.sh/install -o "$tmp_installer" 2>"$tmp_log" && bash "$tmp_installer" ${BUN_PIN:+"bun-v$BUN_PIN"} >/dev/null 2>>"$tmp_log"; then
-    bootstrap_ok=1
-  fi
-  if [[ "$bootstrap_ok" -eq 0 ]] || ! find_bun; then
+  curl -fsSL https://bun.sh/install -o "$tmp_installer" 2>"$tmp_log" && bash "$tmp_installer" ${BUN_PIN:+"bun-v$BUN_PIN"} >/dev/null 2>>"$tmp_log" || true
+  if ! find_bun; then
     if [[ -s "$tmp_log" ]]; then
       while IFS= read -r line || [[ -n "$line" ]]; do
         printf '%s\n' "$line" >&2

@@ -1,4 +1,4 @@
-import { Context, Effect, FileSystem, Layer, Option, Predicate, Schema } from "effect";
+import { Context, Effect, FileSystem, Option, Predicate, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { isAlias, isMap, isScalar, parseDocument, type Document } from "yaml";
 
@@ -81,18 +81,7 @@ export class YamlReadFailure extends Schema.TaggedError<
 export class OmpYamlReader extends Context.Service<
   OmpYamlReader,
   { readonly read: (text: string) => Effect.Effect<unknown, YamlReadFailure> }
->()("docks-kit/engine-native/OmpYamlReader") {
-  static readonly layer = Layer.succeed(
-    OmpYamlReader,
-    OmpYamlReader.of({
-      read: (text) =>
-        Effect.try({
-          try: () => Bun.YAML.parse(text),
-          catch: (cause) => new YamlReadFailure({ message: errorMessage(cause) }),
-        }),
-    }),
-  );
-}
+>()("docks-kit/engine-native/OmpYamlReader") {}
 
 const LEGACY_OPENAI_SERVICE_TIERS: Readonly<Record<string, true>> = {
   priority: true,

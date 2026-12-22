@@ -1,12 +1,49 @@
 import { Command, Flag } from "effect/cli";
 import { Console, Effect } from "effect";
-import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
 import { bail } from "../bail";
 import type { ProcessOptions } from "../engine-native/exec";
 import type { HostOs } from "../engine-native/os";
 
 const joinSlash = (...parts: ReadonlyArray<string>): string => parts.join("/");
+
+let execModulePromise: Promise<typeof import("../engine-native/exec")> | undefined;
+const loadExecModule = () => {
+  execModulePromise ??= import("../engine-native/exec");
+  return execModulePromise;
+};
+
+let osModulePromise: Promise<typeof import("../engine-native/os")> | undefined;
+const loadOsModule = () => {
+  osModulePromise ??= import("../engine-native/os");
+  return osModulePromise;
+};
+
+let depsModulePromise: Promise<typeof import("../engine-native/deps")> | undefined;
+const loadDepsModule = () => {
+  depsModulePromise ??= import("../engine-native/deps");
+  return depsModulePromise;
+};
+
+type PostUpdateModules = readonly [
+  typeof import("../engine-native/home"),
+  typeof import("../engine-native/ompFullSync"),
+  typeof import("../engine-native/ompPaths"),
+  typeof import("../engine-native/ompKitPlugin"),
+];
+
+let postUpdateModulesPromise: Promise<PostUpdateModules> | undefined;
+const loadPostUpdateModules = (): Promise<PostUpdateModules> => {
+  postUpdateModulesPromise ??= Promise.all([
+    import("../engine-native/home"),
+    import("../engine-native/ompFullSync"),
+    import("../engine-native/ompPaths"),
+    import("../engine-native/ompKitPlugin"),
+  ]);
+  return postUpdateModulesPromise;
+};
 
 const noSync = Flag.Boolean("no-sync").pipe(
   Flag.withDescription("Update the kit only; skip the chained flag-less sync"),
@@ -38,7 +75,7 @@ const runChild = (
 ) =>
   Effect.gen(function* () {
     const [{ HostProcess, SPAWN_SYNC_MAX_OUTPUT }, { hostOs }] = yield* Effect.promise(() =>
-      Promise.all([import("../engine-native/exec"), import("../engine-native/os")]),
+      Promise.all([loadExecModule(), loadOsModule()]),
     );
     const hostProcess = yield* HostProcess;
     return yield* hostProcess
@@ -73,18 +110,22 @@ const git = (home: string, args: Array<string>, writer = false) =>
 interface PorcelainV2Status {
   readonly hasLocalChanges: boolean;
   readonly upstream: string | undefined;
+  readonly hasAheadBehind: boolean;
   readonly headOid: string | undefined;
 }
 
 const parsePorcelainV2Status = (stdout: string): PorcelainV2Status => {
   let hasLocalChanges = false;
   let upstream: string | undefined;
+  let hasAheadBehind = false;
   let headOid: string | undefined;
   for (const line of stdout.split(/\r?\n/)) {
     if (line === "") continue;
     if (line.startsWith("# ")) {
       if (line.startsWith("# branch.upstream ")) {
         upstream = line.slice("# branch.upstream ".length).trim();
+      } else if (line.startsWith("# branch.ab ")) {
+        hasAheadBehind = true;
       } else if (line.startsWith("# branch.oid ")) {
         const oid = line.slice("# branch.oid ".length).trim();
         if (oid !== "" && oid !== "(initial)") headOid = oid;
@@ -93,35 +134,75 @@ const parsePorcelainV2Status = (stdout: string): PorcelainV2Status => {
       hasLocalChanges = true;
     }
   }
-  return { hasLocalChanges, upstream, headOid };
+  return { hasLocalChanges, upstream, hasAheadBehind, headOid };
 };
 
-const readFileBytesIfPresent = (path: string): Buffer | undefined => {
+const fsErrorCode = (error: unknown): unknown =>
+  error instanceof Error && "code" in error ? error.code : undefined;
+
+const fsErrorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+const readLockSnapshot = (
+  path: string,
+):
+  | { readonly ok: true; readonly bytes: Buffer }
+  | { readonly ok: false; readonly message: string } => {
   try {
-    return readFileSync(path);
-  } catch {
-    return undefined;
+    return { ok: true, bytes: readFileSync(path) };
+  } catch (error) {
+    return { ok: false, message: `could not read ${path}: ${fsErrorMessage(error)}` };
   }
 };
 
-const removeFileIfPresent = (path: string): void => {
+const removeInstallStamp = (path: string): string | undefined => {
   try {
-    rmSync(path, { force: true });
+    unlinkSync(path);
+    return undefined;
+  } catch (error) {
+    if (fsErrorCode(error) === "ENOENT") return undefined;
+    return `could not remove ${path}: ${fsErrorMessage(error)}`;
+  }
+};
+
+const tryUnlink = (path: string): void => {
+  try {
+    unlinkSync(path);
   } catch {
     return;
   }
 };
 
-const writeInstallStamp = (home: string, snapshot: Buffer): void => {
+const writeInstallStamp = (home: string, snapshot: Buffer): string | undefined => {
   const nodeModules = join(home, "node_modules");
-  if (!existsSync(nodeModules)) return;
+  if (!existsSync(nodeModules)) return undefined;
   const stamp = join(nodeModules, ".docks-kit-bun.lock");
-  const temp = join(nodeModules, `.docks-kit-bun.lock.${process.pid}.tmp`);
+  let temp: string | undefined;
   try {
-    writeFileSync(temp, snapshot);
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const candidate = join(
+        nodeModules,
+        `.docks-kit-bun.lock.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+      );
+      try {
+        writeFileSync(candidate, snapshot, { flag: "wx", mode: 0o600 });
+        temp = candidate;
+        break;
+      } catch (error) {
+        if (fsErrorCode(error) === "EEXIST") continue;
+        throw error;
+      }
+    }
+    if (temp === undefined) {
+      return `could not create a temporary install stamp in ${nodeModules}`;
+    }
     renameSync(temp, stamp);
+    temp = undefined;
+    return undefined;
+  } catch (error) {
+    return `could not write ${stamp}: ${fsErrorMessage(error)}`;
   } finally {
-    removeFileIfPresent(temp);
+    if (temp !== undefined) tryUnlink(temp);
   }
 };
 
@@ -158,9 +239,7 @@ export const windowsBunPath = (candidate: string, cwd: string): string =>
 const captureBun = Effect.fnUntraced(function* (originalEntry: () => string | undefined) {
   if (typeof Bun === "undefined" || !Bun.isStandaloneExecutable) return "script" as const;
   const [{ DEPENDENCIES, hostProbeExecutor, resolvePath }, { HostProcess, resolveForSpawn }] =
-    yield* Effect.promise(() =>
-      Promise.all([import("../engine-native/deps"), import("../engine-native/exec")]),
-    );
+    yield* Effect.promise(() => Promise.all([loadDepsModule(), loadExecModule()]));
   const hostProcess = yield* HostProcess;
   const candidate = yield* resolvePath(DEPENDENCIES.bun, {
     ...hostProbeExecutor(hostProcess),
@@ -192,13 +271,8 @@ const bunUnchanged = (snapshot: NativeBun): boolean => {
 
 const activeTargetHasFullSync = () =>
   Effect.gen(function* () {
-    const [{ engineHome }, { hasOmpFullSync }, { ompPaths }] = yield* Effect.promise(() =>
-      Promise.all([
-        import("../engine-native/home"),
-        import("../engine-native/ompFullSync"),
-        import("../engine-native/ompPaths"),
-      ]),
-    );
+    const [{ engineHome }, { hasOmpFullSync }, { ompPaths }] =
+      yield* Effect.promise(loadPostUpdateModules);
     return yield* ompPaths({
       home: engineHome(),
       env: process.env,
@@ -243,7 +317,7 @@ const bunExecutable = Effect.fnUntraced(function* (
   phase: UpdatePhase,
 ) {
   if (snapshot === "script") return process.execPath;
-  const { hostOs } = yield* Effect.promise(() => import("../engine-native/os"));
+  const { hostOs } = yield* Effect.promise(loadOsModule);
   let reason: string;
   if (snapshot === undefined) {
     reason = "Bun not found";
@@ -273,7 +347,7 @@ const bunExecutable = Effect.fnUntraced(function* (
 });
 
 const chainSync = Effect.fnUntraced(function* (bun: string, entry: string, phase: SyncPhase) {
-  const { hostOs } = yield* Effect.promise(() => import("../engine-native/os"));
+  const { hostOs } = yield* Effect.promise(loadOsModule);
   const { newHome } = phase;
   const res = yield* runChild(
     bun,
@@ -296,9 +370,7 @@ const chainSync = Effect.fnUntraced(function* (bun: string, entry: string, phase
 
 const printPluginOnlySteps = (newHome?: string) =>
   Effect.gen(function* () {
-    const { KIT_PLUGIN_NAME } = yield* Effect.promise(
-      () => import("../engine-native/ompKitPlugin"),
-    );
+    const [, , , { KIT_PLUGIN_NAME }] = yield* Effect.promise(loadPostUpdateModules);
     yield* Console.log(
       [
         "Sync did not run: the active omp target has no full-sync record.",
@@ -467,7 +539,7 @@ export const packageUpdateResult = (
 
 export const updateCheckout = (home: string, skipSync: boolean) =>
   Effect.gen(function* () {
-    const { VERSION_PROBE_LIMIT_MS } = yield* Effect.promise(() => import("../engine-native/deps"));
+    const { VERSION_PROBE_LIMIT_MS } = yield* Effect.promise(loadDepsModule);
     const version = yield* runChild(
       "git",
       ["--version"],
@@ -490,6 +562,8 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       "status",
       "--porcelain=v2",
       "--branch",
+      "--untracked-files=normal",
+      "--ignore-submodules=none",
     ]);
     if (!status.ok) return yield* bail(`git status failed in ${home}: ${status.out}`);
     const parsed = parsePorcelainV2Status(status.stdout);
@@ -498,15 +572,19 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
         `kit checkout ${home} has local changes - commit or stash them, then re-run ${updateRetry(skipSync)}`,
       );
     }
-    if (parsed.upstream === undefined || parsed.upstream === "") {
+    if (parsed.headOid === undefined) {
+      return yield* bail(`kit checkout ${home} has no commits (unborn HEAD) - cannot update`);
+    }
+    if (parsed.upstream === undefined || parsed.upstream === "" || !parsed.hasAheadBehind) {
       return yield* bail(
         "current branch has no upstream - set one (git branch --set-upstream-to) or update manually",
       );
     }
     const upstream = parsed.upstream;
-    const before = parsed.headOid ?? (yield* git(home, ["rev-parse", "HEAD"])).out;
+    const before = parsed.headOid;
     const entry = join(home, "cli", "src", "main.ts");
     const snapshot = yield* captureBun(() => entry);
+    yield* Effect.promise(loadPostUpdateModules);
     const pull = yield* git(home, ["pull", "--ff-only"], true);
     if (!pull.ok) return yield* bail(`git pull --ff-only failed (diverged history?):\n${pull.out}`);
     const after = (yield* git(home, ["rev-parse", "HEAD"])).out;
@@ -532,8 +610,14 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
         const bun = yield* bunExecutable(snapshot, entry, install);
         const lockFile = join(home, "bun.lock");
         const installStamp = join(home, "node_modules", ".docks-kit-bun.lock");
-        const lockSnapshot = readFileBytesIfPresent(lockFile);
-        removeFileIfPresent(installStamp);
+        const lockSnapshot = readLockSnapshot(lockFile);
+        if (!lockSnapshot.ok) {
+          return yield* phaseFailure(install, lockSnapshot.message);
+        }
+        const removeError = removeInstallStamp(installStamp);
+        if (removeError !== undefined) {
+          return yield* phaseFailure(install, removeError);
+        }
         const res = yield* runChild(
           bun,
           ["install", "--frozen-lockfile"],
@@ -550,12 +634,16 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
             `'bun install --frozen-lockfile' failed${detail} - fix the error`,
           );
         }
-        if (lockSnapshot !== undefined) {
-          const currentLock = readFileBytesIfPresent(lockFile);
-          if (currentLock === undefined || !lockSnapshot.equals(currentLock)) {
-            return yield* phaseFailure(install, "bun.lock changed during the install");
-          }
-          writeInstallStamp(home, lockSnapshot);
+        const currentLock = readLockSnapshot(lockFile);
+        if (!currentLock.ok) {
+          return yield* phaseFailure(install, currentLock.message);
+        }
+        if (!lockSnapshot.bytes.equals(currentLock.bytes)) {
+          return yield* phaseFailure(install, "bun.lock changed during the install");
+        }
+        const writeError = writeInstallStamp(home, lockSnapshot.bytes);
+        if (writeError !== undefined) {
+          return yield* phaseFailure(install, writeError);
         }
       }
     } else {
@@ -582,7 +670,7 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
 
 export const updatePackage = (home: string, skipSync: boolean) =>
   Effect.gen(function* () {
-    const { hostOs } = yield* Effect.promise(() => import("../engine-native/os"));
+    const { hostOs } = yield* Effect.promise(loadOsModule);
     const host = hostOs();
     const manager = packageManagerForHome(home, process.env, host);
     const beforeVersion = readPackageVersion(home);
@@ -603,6 +691,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
         : bunExecutable(snapshot, phase.kind === "root" ? currentEntry() : undefined, phase);
     const add: PackagePhase = { kind: "add", retry };
     const executable = yield* managerExecutable(add);
+    yield* Effect.promise(loadPostUpdateModules);
     const res = yield* runChild(executable, updateArgs, { stdio: "inherit" }, add);
     if (res.error !== undefined || res.exitCode !== 0) {
       const failure = `global package update failed (${manager} ${updateArgs.join(" ")})`;
