@@ -1127,6 +1127,23 @@ describe("plan reviews", () => {
           transform: verificationEdit,
           expected: [planRoundAdvice("Research")],
         },
+        {
+          label: "a Research edit beside an indented fenced heading after a pass",
+          text: body().replace(
+            "The parser loses mixed-case records.",
+            "The parser loses mixed-case records.\n\n   ```md\n## Example\n   ```",
+          ),
+          response: passResponse(1),
+          transform: researchCorrection,
+          expected: [scopeKeptAdvice("Research")],
+        },
+        {
+          label: "a removed fence that the strict reader refuses after a pass",
+          text: body().replace("Not run.", "Not run.\n\n   ```md\n### Example\n   ```"),
+          response: passResponse(1),
+          transform: (text: string) => text.replace("\n\n   ```md\n### Example\n   ```", ""),
+          expected: [planRoundAdvice("Research")],
+        },
       ])(
         "$label",
         ({ label, text, response, transform, expected }) => {

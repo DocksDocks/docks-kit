@@ -573,7 +573,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
       const result = await Effect.runPromise(
         Effect.gen(function* () {
           const processes = yield* PlanProcess;
-          yield* processes.setDeadline(1_500);
+          yield* processes.setDeadline(5_000);
           return yield* processes.run("sh", ["-c", "trap '' TERM; echo ready; exec sleep 60"], {
             env: { PATH: process.env["PATH"] },
           });
