@@ -10,12 +10,12 @@ import {
   replaceFileTarget,
   sweepStaleTemporariesForFiles,
 } from "./atomicWrite";
+import type { Ctx } from "./engineCtx";
 import { errnoCode, failureText } from "./errorText";
-import { p } from "./exec";
 import { pathExists, pathMissing, readBytesIfExists, readTextIfExists } from "./fileText";
-import type { Ctx } from "./index";
 import { isObject, parseJson } from "./jq";
 import { OmpTargetRefused } from "./ompFileDeploy";
+import { p } from "./pathJoin";
 import { mutationRegion } from "./signalGuard";
 
 export const KIT_PLUGIN_NAME = "docks-kit-omp";

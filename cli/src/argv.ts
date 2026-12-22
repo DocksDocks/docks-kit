@@ -1,6 +1,7 @@
 import { GlobalFlag } from "effect/cli";
 import { COMMANDS } from "./commands/registry";
-import { rootCommand, TIER_CONFLICT, TIER_FLAGS, TIER_WITH_WIZARD } from "./commands/root";
+import { rootCommand } from "./commands/root";
+import { TIER_CONFLICT, TIER_FLAGS, TIER_WITH_WIZARD } from "./summary";
 import {
   buildSurfaces,
   normalizeArgv,

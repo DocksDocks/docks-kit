@@ -1,28 +1,26 @@
 import { mkdtemp, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { Deferred, Effect, Schema } from "effect";
+import { Deferred, Effect } from "effect";
 
+import {
+  BunInstallFolderFailed,
+  type BunBootstrapFailure,
+  type BunRuntimeState,
+  type Ctx,
+} from "./engineCtx";
 import { failureText } from "./errorText";
 import {
   HostProcess,
-  p,
   refusalAsResult,
   type ProcessOptions,
   type ProcessResult,
   type ProcessStopFailed,
 } from "./exec";
-import type { Ctx } from "./index";
-import type { LoggerWriteFailed } from "./logger";
-import type { EngineServices } from "./services";
+import { bunRoot } from "./home";
 import { hostOs, type HostOs } from "./os";
-import { field } from "./toolchain";
-
-export type BunRuntimeState =
-  | { readonly kind: "ready"; readonly executable: string }
-  | {
-      readonly kind: "deferred";
-      readonly reason: "missing-curl" | "download-failed" | "installer-failed" | "install-failed";
-    };
+import { p } from "./pathJoin";
+import type { EngineServices } from "./services";
+import { field } from "./toolchainManifest";
 
 const ready = (executable: string): BunRuntimeState => ({ kind: "ready", executable });
 
@@ -30,26 +28,10 @@ const deferred = (
   reason: Extract<BunRuntimeState, { readonly kind: "deferred" }>["reason"],
 ): BunRuntimeState => ({ kind: "deferred", reason });
 
-export class BunInstallFolderFailed extends Schema.TaggedError<
-  BunInstallFolderFailed,
-  { readonly brand: unique symbol }
->()("BunInstallFolderFailed", {
-  path: Schema.String,
-  message: Schema.String,
-  cause: Schema.Defect(),
-}) {}
-
-export type BunBootstrapFailure = LoggerWriteFailed | ProcessStopFailed | BunInstallFolderFailed;
-
 const INSTALL_FOLDER_PREFIX = "docks-kit-bun-";
 
 const installFolderFailed = (path: string, cause: unknown): BunInstallFolderFailed =>
   new BunInstallFolderFailed({ path, message: failureText(cause), cause });
-
-export function bunRoot(home: string, env: NodeJS.ProcessEnv): string {
-  const configured = env["BUN_INSTALL"];
-  return configured !== undefined && configured !== "" ? configured : p(home, ".bun");
-}
 
 function predictedExecutable(ctx: Ctx, host: HostOs = hostOs()): string {
   return p(bunRoot(ctx.home, process.env), "bin", host.bunExecutableName);

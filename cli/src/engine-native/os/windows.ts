@@ -1,7 +1,7 @@
 import { win32 } from "node:path";
 import { Result } from "effect";
 
-import { p } from "../exec";
+import { p } from "../pathJoin";
 import { HostArgumentRefused, type HostOs, type Invocation } from "./types";
 
 const metaCharsRegExp = /([()\][%!^"`<>&|;, *?])/g;

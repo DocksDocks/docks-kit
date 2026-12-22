@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
 import { bail } from "../bail";
+import { errnoCode, errorMessage } from "../engine-native/errorText";
 import type { ProcessOptions } from "../engine-native/exec";
 import type { HostOs } from "../engine-native/os";
 
@@ -219,12 +220,6 @@ const parseGitConfigAll = (stdout: string): ReadonlyArray<string> => {
 const isCommitOid = (value: string): boolean =>
   /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(value) && !/^0+$/.test(value);
 
-const fsErrorCode = (error: unknown): unknown =>
-  error instanceof Error && "code" in error ? error.code : undefined;
-
-const fsErrorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 const readLockSnapshot = (
   path: string,
 ):
@@ -235,8 +230,8 @@ const readLockSnapshot = (
   } catch (error) {
     return {
       ok: false,
-      missing: fsErrorCode(error) === "ENOENT",
-      message: `could not read ${path}: ${fsErrorMessage(error)}`,
+      missing: errnoCode(error) === "ENOENT",
+      message: `could not read ${path}: ${errorMessage(error)}`,
     };
   }
 };
@@ -246,8 +241,8 @@ const removeInstallStamp = (path: string): string | undefined => {
     unlinkSync(path);
     return undefined;
   } catch (error) {
-    if (fsErrorCode(error) === "ENOENT") return undefined;
-    return `could not remove ${path}: ${fsErrorMessage(error)}`;
+    if (errnoCode(error) === "ENOENT") return undefined;
+    return `could not remove ${path}: ${errorMessage(error)}`;
   }
 };
 
@@ -274,7 +269,7 @@ const writeInstallStamp = (home: string, snapshot: Buffer): string | undefined =
       try {
         fd = openSync(candidate, "wx", 0o600);
       } catch (error) {
-        if (fsErrorCode(error) === "EEXIST") continue;
+        if (errnoCode(error) === "EEXIST") continue;
         throw error;
       }
       temp = candidate;
@@ -292,7 +287,7 @@ const writeInstallStamp = (home: string, snapshot: Buffer): string | undefined =
     temp = undefined;
     return undefined;
   } catch (error) {
-    return `could not write ${stamp}: ${fsErrorMessage(error)}`;
+    return `could not write ${stamp}: ${errorMessage(error)}`;
   } finally {
     if (temp !== undefined) tryUnlink(temp);
   }

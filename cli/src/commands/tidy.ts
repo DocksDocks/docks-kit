@@ -57,7 +57,7 @@ export const runTidy = Effect.fn("runTidy")(function* (
   ] = yield* Effect.promise(() =>
     Promise.all([
       import("../engine-native/kitLock"),
-      import("../engine-native/scratch"),
+      import("../engine-native/cachePaths"),
       import("../engine-native/tidy"),
       import("../engine-native/tidyReport"),
     ]),

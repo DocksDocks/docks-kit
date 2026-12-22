@@ -7,12 +7,22 @@
  * `syncPlugins` fails with `ProcessStopFailed`. The ledger, the summary, and
  * the cleanup are those of the real pipeline.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Exit } from "effect";
+import { Cause, Effect, Exit } from "effect";
+import { PlatformError } from "effect/PlatformError";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Ctx } from "../../src/engine-native";
+import type { Ctx, EngineFailure } from "../../src/engine-native";
 import { ProcessStopFailed } from "../../src/engine-native/exec";
 import type { LoggerWriteFailed } from "../../src/engine-native/logger";
 import type * as OmpPluginsModule from "../../src/engine-native/ompPlugins";
@@ -34,7 +44,9 @@ vi.mock("../../src/engine-native/bun", async () => {
 
 import { engineFailureDetail } from "../../src/engine";
 import { runEngineNative } from "../../src/engine-native";
-import { recordFailure } from "../../src/engine-native/failures";
+import { recordFailure } from "../../src/engine-native/engineCtx";
+import { errnoCode } from "../../src/engine-native/errorText";
+import { nodeError } from "../../src/engine-native/fileText";
 import { makeEngineServices } from "../../src/engine-native/services";
 import { engineLayer } from "../lib/engineRun";
 import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";
@@ -165,4 +177,115 @@ describe("a failed omp pipeline", () => {
     });
     expect(Exit.isFailure(exit) && engineFailureDetail(exit.cause)).toBe("ledger write EIO");
   });
+});
+
+function runSync(dryRun: boolean, options: Parameters<typeof makeEngineServices>[0]) {
+  return Effect.runPromiseExit(
+    runEngineNative({ command: "sync", dryRun, verbose: false }).pipe(
+      Effect.provide(engineLayer(makeEngineServices(options))),
+    ),
+  );
+}
+
+function expectSyncFailure(
+  exit: Exit.Exit<number, EngineFailure>,
+  stdout: ReadonlyArray<string>,
+  kind: "enotdir" | "lock-eexist",
+) {
+  expect(Exit.isFailure(exit)).toBe(true);
+  if (!Exit.isFailure(exit)) return;
+  const failure = exit.cause.reasons.find(Cause.isFailReason);
+  if (kind === "enotdir") {
+    expect(failure?.error).toBeInstanceOf(PlatformError);
+    if (failure?.error instanceof PlatformError) {
+      expect(failure.error.reason._tag).toBe("BadResource");
+      expect(errnoCode(nodeError(failure.error))).toBe("ENOTDIR");
+    }
+    expect(engineFailureDetail(exit.cause)).toContain("ENOTDIR");
+  } else {
+    expect(failure?.error).toMatchObject({ _tag: "LockAcquireError" });
+    expect(engineFailureDetail(exit.cause)).toContain("EEXIST");
+  }
+  expect(stdout.join("")).not.toContain("Sync complete");
+  expect(mocks.syncPlugins).not.toHaveBeenCalled();
+}
+
+describe.skipIf(process.platform === "win32")("sync ENOTDIR failures", () => {
+  it.each([
+    ["dry-run", true, "enotdir"],
+    ["apply", false, "lock-eexist"],
+  ] as const)(
+    "fails during %s when ~/.omp/agent is a regular file",
+    async (_mode, dryRun, kind) => {
+      const ompRoot = join(home, ".omp");
+      mkdirSync(ompRoot, { recursive: true });
+      const agentFile = join(ompRoot, "agent");
+      writeFileSync(agentFile, "not a directory\n");
+      const stdout: Array<string> = [];
+
+      const exit = await runSync(dryRun, {
+        sinks: { stdout: (chunk) => void stdout.push(chunk), stderr: () => {} },
+      });
+
+      expectSyncFailure(exit, stdout, kind);
+      expect(readFileSync(agentFile, "utf8")).toBe("not a directory\n");
+      const entries = readdirSync(ompRoot);
+      expect(
+        dryRun ? entries : entries.filter((name) => name !== ".docks-kit-sync-lock.db"),
+      ).toEqual(["agent"]);
+    },
+  );
+
+  it.each([
+    ["dry-run", true, "enotdir"],
+    ["apply", false, "lock-eexist"],
+  ] as const)(
+    "fails during %s when PI_CODING_AGENT_DIR is a regular file",
+    async (_mode, dryRun, kind) => {
+      const agentFile = join(home, "agent-file");
+      writeFileSync(agentFile, "not a directory\n");
+      process.env["PI_CODING_AGENT_DIR"] = agentFile;
+      const stdout: Array<string> = [];
+
+      const exit = await runSync(dryRun, {
+        sinks: { stdout: (chunk) => void stdout.push(chunk), stderr: () => {} },
+      });
+
+      expectSyncFailure(exit, stdout, kind);
+      expect(readFileSync(agentFile, "utf8")).toBe("not a directory\n");
+      expect(existsSync(join(home, ".omp", "agent"))).toBe(false);
+    },
+  );
+
+  it.each([
+    ["dry-run", true],
+    ["apply", false],
+  ] as const)(
+    "fails with ENOTDIR during %s when config.yml symlinks through a regular file",
+    async (_mode, dryRun) => {
+      const agentDir = join(home, ".omp", "agent");
+      mkdirSync(agentDir, { recursive: true });
+      const blocker = join(home, "blocker");
+      writeFileSync(blocker, "not a directory\n");
+      symlinkSync(join(blocker, "config.yml"), join(agentDir, "config.yml"));
+      const stdout: Array<string> = [];
+
+      const exit = await runSync(dryRun, {
+        sinks: { stdout: (chunk) => void stdout.push(chunk), stderr: () => {} },
+      });
+
+      expectSyncFailure(exit, stdout, "enotdir");
+      const entries = readdirSync(agentDir);
+      if (dryRun) {
+        expect(entries).toEqual(["config.yml"]);
+      } else {
+        expect(entries.filter((name) => name !== ".docks-kit-sync-lock.db")).toEqual([
+          "config.yml",
+        ]);
+      }
+      for (const sibling of ["AGENTS.md", "mcp.json", "models.yml", "config.yml.bak"]) {
+        expect(existsSync(join(agentDir, sibling))).toBe(false);
+      }
+    },
+  );
 });

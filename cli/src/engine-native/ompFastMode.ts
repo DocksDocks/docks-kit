@@ -1,10 +1,11 @@
-import { Context, Effect, FileSystem, Option, Predicate, Schema } from "effect";
+import { Effect, FileSystem, Option, Predicate, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { isAlias, isMap, isScalar, parseDocument, type Document } from "yaml";
 
 import { replaceFile } from "./atomicWrite";
 import { errorMessage } from "./errorText";
-import { nodeError, pathMissing } from "./fileText";
+import { nodeError, pathMissing, sameBytes } from "./fileText";
+import { OmpYamlReader } from "./ompYamlReader";
 
 export const FAST_ON_TIER = "priority";
 export const ULTRAFAST_ON_TIER = "ultrafast";
@@ -72,16 +73,6 @@ class ConfigWriteError extends Schema.TaggedError<
   ConfigWriteError,
   { readonly brand: unique symbol }
 >()("ConfigWriteError", { message: Schema.String }) {}
-
-export class YamlReadFailure extends Schema.TaggedError<
-  YamlReadFailure,
-  { readonly brand: unique symbol }
->()("YamlReadFailure", { message: Schema.String }) {}
-
-export class OmpYamlReader extends Context.Service<
-  OmpYamlReader,
-  { readonly read: (text: string) => Effect.Effect<unknown, YamlReadFailure> }
->()("docks-kit/engine-native/OmpYamlReader") {}
 
 const LEGACY_OPENAI_SERVICE_TIERS: Readonly<Record<string, true>> = {
   priority: true,
@@ -268,10 +259,6 @@ function sameIdentity(before: ConfigIdentity, now: ConfigIdentity): boolean {
     before.ino === now.ino &&
     before.mtimeMs === now.mtimeMs
   );
-}
-
-function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
-  return a.length === b.length && a.every((byte, index) => byte === b[index]);
 }
 
 export const toggleDeployedOpenAiTier = Effect.fn("toggleDeployedOpenAiTier")(function* (

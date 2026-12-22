@@ -21,7 +21,7 @@ import { systemError } from "effect/PlatformError";
 
 import type { Ctx } from "../../src/engine-native";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
-import { p } from "../../src/engine-native/exec";
+import { p } from "../../src/engine-native/pathJoin";
 import { makeLogger } from "../../src/engine-native/logger";
 import { KIT_PLUGIN_NAME, kitPluginDir, syncKitPlugin } from "../../src/engine-native/ompKitPlugin";
 import { makePlatform, type EngineServices } from "../../src/engine-native/services";

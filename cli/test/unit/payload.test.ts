@@ -17,7 +17,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { payloadTrackingProblems } from "../../scripts/payload-check";
 import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
-import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/scratch";
+import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/cachePaths";
 import { validVersion } from "../../src/kitVersion";
 import { payloadBytes, payloadDisplayPath, payloadText } from "../../src/payload";
 import {

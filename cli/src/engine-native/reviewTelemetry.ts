@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 
 import { KIT_VERSION } from "../kitVersion";
+import { errorMessage } from "./errorText";
 import { inTransaction, probeKitDb, sqlite, withKitDb } from "./kitDb";
 
 const TELEMETRY_SCHEMA = 2;
@@ -63,7 +64,7 @@ export function parseDispatchRow(text: string): DispatchRow | string {
   try {
     row = decodeRow(JSON.parse(text));
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    return errorMessage(error);
   }
   if (row.endedAt < row.startedAt) return "endedAt is before startedAt";
   if (row.phase === "plan" && !PLAN_LENSES.includes(row.lens))

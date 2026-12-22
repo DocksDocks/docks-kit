@@ -25,19 +25,18 @@ import { setTimeout as sleepMs } from "node:timers/promises";
 import { parse } from "yaml";
 
 import { rootCommand } from "../../src/commands/root";
+import { syncLockPath } from "../../src/engine-native/cachePaths";
+import { errorMessage } from "../../src/engine-native/errorText";
 import { releaseKitLock, tryAcquireKitLock, type KitLock } from "../../src/engine-native/kitLock";
 import {
   FAST_ON_TIER,
-  OmpYamlReader,
   requireDeployedConfig,
   toggleDeployedOpenAiTier,
   toggleOpenAiTier,
-  YamlReadFailure,
   type OpenAiOnTier,
 } from "../../src/engine-native/ompFastMode";
-import { errorMessage } from "../../src/engine-native/errorText";
 import { mergeOmpConfig } from "../../src/engine-native/ompYaml";
-import { syncLockPath } from "../../src/engine-native/scratch";
+import { OmpYamlReader, YamlReadFailure } from "../../src/engine-native/ompYamlReader";
 import { payloadText } from "../../src/payload";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { isolatedHomeEnv } from "../lib/goldenResources";

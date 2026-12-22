@@ -2,6 +2,7 @@ import path from "node:path";
 
 import { type Context, Effect, Schema } from "effect";
 
+import { errorMessage } from "../engine-native/errorText";
 import type { SpawnError } from "../plan/types";
 import { prTemplateLines } from "./prTemplate";
 import {
@@ -769,8 +770,7 @@ const convertAgent = Effect.fn("agentFirst.convertAgent")(function* (file: strin
     );
   const result = yield* Effect.try({
     try: () => ompAgent(text),
-    catch: (error) =>
-      new AgentRefusal({ file, reason: error instanceof Error ? error.message : String(error) }),
+    catch: (error) => new AgentRefusal({ file, reason: errorMessage(error) }),
   });
   if (result.dropped.length > 0) {
     yield* writeStderr(
