@@ -206,9 +206,12 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
   const head = options.head ?? "";
   const base = options.base ?? "";
   const defaultBranch = yield* checkDefaultBranch(PREFIX, read.facts.defaultBranch);
-  for (const commit of [head, base, ...(prev === undefined ? [] : [prev])]) {
-    const exists = yield* git(["cat-file", "-e", commit], { accepted: [0, 1] });
-    if (exists.status !== 0 || (yield* git(["cat-file", "-t", commit])).stdout.trim() !== "commit")
+  const commitsToCheck = [head, base, ...(prev === undefined ? [] : [prev])];
+  const commitTypes = (yield* git(["cat-file", "--batch-check=%(objecttype)"], {
+    input: Buffer.from(commitsToCheck.map((commit) => `${commit}\n`).join(""), "utf8"),
+  })).stdout.split("\n");
+  for (const [index, commit] of commitsToCheck.entries()) {
+    if (commitTypes[index]?.trim() !== "commit")
       return yield* refusal(`commit ${commit} is not readable`, PREFIX);
   }
   const commits = yield* checkRoundCommits(PREFIX, { head, base }, defaultBranch);

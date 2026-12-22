@@ -421,6 +421,172 @@ describe("message card (#251 G5)", () => {
       await render({ ...message, content: [{ type: "text", text: "x" }] }, false),
     ).toBeUndefined();
   });
+
+  it("memoizes decoded card data while creating fresh nodes per render and invalidating on in-place mutation", async () => {
+    const disposed = new WeakSet<FakeNode>();
+    const ui = await loadUi();
+    const renderer = makeTalkCardRenderer(ui);
+    const message = talkMessage("message", FIVE_LINES);
+    vi.mocked(oneLine).mockClear();
+
+    const firstCollapsed = renderer(message, { expanded: false }, {});
+    if (!isFakeNode(firstCollapsed)) throw new Error("expected node");
+    const callsAfterFirst = vi.mocked(oneLine).mock.calls.length;
+    expect(callsAfterFirst).toBeGreaterThan(0);
+
+    disposed.add(firstCollapsed);
+    const secondCollapsed = renderer(message, { expanded: false }, {});
+    if (!isFakeNode(secondCollapsed)) throw new Error("expected node");
+    expect(secondCollapsed).not.toBe(firstCollapsed);
+    expect(disposed.has(secondCollapsed)).toBe(false);
+    expect(cardOf(secondCollapsed)).toEqual(cardOf(firstCollapsed));
+    expect(vi.mocked(oneLine)).toHaveBeenCalledTimes(callsAfterFirst);
+
+    disposed.add(secondCollapsed);
+    const firstExpanded = renderer(message, { expanded: true }, {});
+    if (!isFakeNode(firstExpanded)) throw new Error("expected node");
+    expect(firstExpanded).not.toBe(secondCollapsed);
+    expect(disposed.has(firstExpanded)).toBe(false);
+    expect(cardOf(firstExpanded).rows).toEqual(["one", "two", "three", "four", "five"]);
+    const callsAfterExpanded = vi.mocked(oneLine).mock.calls.length;
+
+    disposed.add(firstExpanded);
+    const thirdCollapsed = renderer(message, { expanded: false }, {});
+    if (!isFakeNode(thirdCollapsed)) throw new Error("expected node");
+    expect(thirdCollapsed).not.toBe(firstCollapsed);
+    expect(thirdCollapsed).not.toBe(secondCollapsed);
+    expect(disposed.has(thirdCollapsed)).toBe(false);
+    expect(vi.mocked(oneLine)).toHaveBeenCalledTimes(callsAfterExpanded);
+
+    const updatedBody = deliverBody({ text: "alpha\nbeta", from: { ...FROM } });
+    const updatedFormatted = formatDelivery(updatedBody);
+    message["content"] = updatedFormatted.content;
+    const rawDetails = message["details"];
+    if (!Predicate.isObject(rawDetails)) throw new Error("expected details");
+    Reflect.set(rawDetails, "body", updatedFormatted.body);
+    Reflect.set(rawDetails, "from", { ...FROM });
+    const afterContentMutation = renderer(message, { expanded: false }, {});
+    expect(cardOf(afterContentMutation).rows).toEqual(["alpha", "beta"]);
+
+    const rawFrom = Reflect.get(rawDetails, "from");
+    if (!Predicate.isObject(rawFrom)) throw new Error("expected from");
+    Reflect.set(rawFrom, "name", "bob");
+    const afterFromMutation = renderer(message, { expanded: false }, {});
+    expect(cardOf(afterFromMutation).head).toBe(header("message", "bob"));
+
+    const legacy = messageOf("text", { messageId: MESSAGE_ID });
+    expect(renderer(legacy, { expanded: false }, {})).toBeUndefined();
+    expect(renderer(legacy, { expanded: false }, {})).toBeUndefined();
+    legacy["content"] = updatedFormatted.content;
+    legacy["details"] = detailsFor("message", updatedBody, updatedFormatted, undefined);
+    expect(cardOf(renderer(legacy, { expanded: false }, {})).rows).toEqual(["alpha", "beta"]);
+  });
+
+  it("invalidates cached cards when non-rendered schema fields are mutated or deleted in place", async () => {
+    const renderer = makeTalkCardRenderer(await loadUi());
+    const thread = {
+      id: "0011223344556677",
+      members: [
+        { instanceId: "aaaaaaaaaaaaaaaa", name: "alice" },
+        { instanceId: "bbbbbbbbbbbbbbbb", name: "bob" },
+      ],
+    };
+    const body = deliverBody({ text: "hello", from: { ...FROM } });
+    const formatted = formatDelivery(body);
+    const details: Record<string, unknown> = {
+      ...detailsFor("message", body, formatted, undefined),
+      from: { ...FROM },
+      thread,
+    };
+    const message = messageOf(formatted.content, details);
+
+    expect(cardOf(renderer(message, { expanded: false }, {})).rows).toEqual([
+      "Group thread 0011223344556677: `alice`, `bob`",
+      "hello",
+    ]);
+
+    details["messageId"] = "not-hex";
+    expect(renderer(message, { expanded: false }, {})).toBeUndefined();
+    details["messageId"] = MESSAGE_ID;
+    expect(cardOf(renderer(message, { expanded: false }, {})).rows).toHaveLength(2);
+    Reflect.deleteProperty(details, "messageId");
+    expect(renderer(message, { expanded: false }, {})).toBeUndefined();
+    details["messageId"] = MESSAGE_ID;
+    expect(cardOf(renderer(message, { expanded: false }, {})).rows).toHaveLength(2);
+
+    details["handoffId"] = undefined;
+    expect(renderer(message, { expanded: false }, {})).toBeUndefined();
+    details["handoffId"] = "0123456789abcdef";
+    expect(cardOf(renderer(message, { expanded: false }, {})).rows).toHaveLength(2);
+    details["handoffId"] = "bad";
+    expect(renderer(message, { expanded: false }, {})).toBeUndefined();
+    details["handoffId"] = "0123456789abcdef";
+    expect(cardOf(renderer(message, { expanded: false }, {})).rows).toHaveLength(2);
+    vi.mocked(oneLine).mockClear();
+    Reflect.deleteProperty(details, "handoffId");
+    expect(cardOf(renderer(message, { expanded: false }, {})).rows).toHaveLength(2);
+    expect(vi.mocked(oneLine)).toHaveBeenCalled();
+
+    const rawFrom = details["from"];
+    if (!Predicate.isObject(rawFrom)) throw new Error("expected from");
+    Reflect.set(rawFrom, "sessionId", "s".repeat(257));
+    expect(renderer(message, { expanded: false }, {})).toBeUndefined();
+    Reflect.set(rawFrom, "sessionId", FROM.sessionId);
+    expect(cardOf(renderer(message, { expanded: false }, {})).rows).toHaveLength(2);
+    Reflect.deleteProperty(rawFrom, "sessionId");
+    expect(renderer(message, { expanded: false }, {})).toBeUndefined();
+    Reflect.set(rawFrom, "sessionId", FROM.sessionId);
+    expect(cardOf(renderer(message, { expanded: false }, {})).rows).toHaveLength(2);
+
+    const firstMember = thread.members[0];
+    if (firstMember === undefined) throw new Error("expected member");
+    Reflect.set(firstMember, "instanceId", "short");
+    expect(renderer(message, { expanded: false }, {})).toBeUndefined();
+    Reflect.set(firstMember, "instanceId", "aaaaaaaaaaaaaaaa");
+    expect(cardOf(renderer(message, { expanded: false }, {})).rows).toHaveLength(2);
+    Reflect.deleteProperty(firstMember, "instanceId");
+    expect(renderer(message, { expanded: false }, {})).toBeUndefined();
+  });
+
+  it("invalidates cached cards when attachment or thread member records are replaced with arrays", async () => {
+    const renderer = makeTalkCardRenderer(await loadUi());
+    const attachments: ReadonlyArray<Attachment> = [
+      { type: "snippet", name: "fix.ts", content: "const a = 1;", language: "ts" },
+    ];
+    const body = deliverBody({ text: "hello", attachments, from: { ...FROM } });
+    const formatted = formatDelivery(body);
+    const originalAttachment = { kind: "snippet", name: "fix.ts" };
+    const originalMember = { instanceId: "aaaaaaaaaaaaaaaa", name: "alice" };
+    const detailAttachments: Array<unknown> = [originalAttachment];
+    const threadMembers: Array<unknown> = [
+      originalMember,
+      { instanceId: "bbbbbbbbbbbbbbbb", name: "bob" },
+    ];
+    const details: Record<string, unknown> = {
+      ...detailsFor("message", body, formatted, undefined),
+      attachments: detailAttachments,
+      thread: {
+        id: "0011223344556677",
+        members: threadMembers,
+      },
+    };
+    const message = messageOf(formatted.content, details);
+
+    expect(cardOf(renderer(message, { expanded: false }, {})).rows).toEqual([
+      "Group thread 0011223344556677: `alice`, `bob`",
+      `Attachment (snippet): ${literal("fix.ts")}`,
+      "hello",
+    ]);
+
+    detailAttachments[0] = Object.assign([], originalAttachment);
+    expect(renderer(message, { expanded: false }, {})).toBeUndefined();
+
+    detailAttachments[0] = originalAttachment;
+    expect(cardOf(renderer(message, { expanded: false }, {})).rows).toHaveLength(3);
+
+    threadMembers[0] = Object.assign([], originalMember);
+    expect(renderer(message, { expanded: false }, {})).toBeUndefined();
+  });
 });
 
 describe("renderer registration (#251 G5)", () => {

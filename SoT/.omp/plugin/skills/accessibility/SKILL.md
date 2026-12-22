@@ -59,8 +59,8 @@ Pick the native element: navigates → `<a href>`; performs an action → `<butt
 ```html
 <dialog id="confirm" aria-labelledby="confirm-title">
   <h2 id="confirm-title">Discard draft?</h2>
-  <button autofocus>Cancel</button>
-  <button data-action="discard">Discard</button>
+  <button type="button" autofocus>Cancel</button>
+  <button type="button" data-action="discard">Discard</button>
 </dialog>
 ```
 

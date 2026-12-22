@@ -62,9 +62,8 @@ directory. When the command cannot run here, report that verification did not ru
 When the project has the raw-number lint rule, keep it on in test files. In tests,
 import production constants for inputs and configuration. When a test checks a
 constant or a value computed from constants, put the expected result in a named
-literal constant.
-An assertion such as `expect(MIB).toBe(BINARY_STEP * KIB)` repeats the code under test,
-so it passes even when the definition is wrong.
+literal constant. An assertion such as `expect(MIB).toBe(BINARY_STEP * KIB)` repeats
+the code under test, so it passes even when the definition is wrong.
 </constraint>
 
 ## When to use
@@ -75,83 +74,76 @@ so it passes even when the definition is wrong.
 - A derived value is written as its computed result (`86400`, `1048576`).
 - Tests repeat magic values, or assert a constant against itself.
 
-Not for these tasks:
-
-| Task | Use |
-|---|---|
-| A lint error tempts you to add a suppression comment | `lint-no-suppressions` |
-| Unclear names, comments, or function boundaries | `code-clarity` |
-| A closed set of states needs a union, enum, or newtype | `type-safety-discipline` |
-| A repo-wide pass over dead code and duplicated blocks | `refactor` |
-| A review of a diff for bugs and security | `code-review` |
+Not for: lint suppressions (`lint-no-suppressions`), naming or comments (`code-clarity`), closed state unions or newtypes (`type-safety-discipline`), repo-wide dead-code sweeps (`refactor`), or diff bug/security review (`code-review`).
 
 ## Workflow
 
 Do only the jobs that the request asks for:
 
-- **Lint setup** (the request asks for linter rules): do steps 1, 2, 3, and 6.
-- **Value mapping** (the request is about repeated, copied, or derived values):
-  do steps 4, 5, and 6. Do not change a lint config. When the request names
-  one value, map that value only, and list the other candidates in the report.
-- **Both jobs**: do all steps.
+- **Lint setup**: steps 1, 2, 3, and 6.
+- **Value mapping**: steps 4, 5, and 6. Do not change a lint config. When the
+  request names one value, map that value only, and list the other candidates in
+  the report.
+- **Both jobs**: all steps.
 
-1. **Detect.** List the languages in the project and the lint config for each one.
-   Read the matching reference in the table below.
-2. **Add missing rules.** Compare the existing config with the reference config.
-   Add the missing rules. Keep every existing rule that is stricter.
-3. **Run the linter.** Follow the verify rule above. Fix each finding in
-   the code. If a fix seems impossible, follow `lint-no-suppressions`.
-4. **Find scattered values.** Run the check in "Find scattered values". Linters miss
-   repeated strings and most repeated numbers.
-5. **Map the values.** Move each repeated or copied value to its owner. Replace every
-   use with an import.
-6. **Report.** Use the report format below.
+1. **Detect.** List project languages and lint configs, then load the matching
+   reference below. Formatters (oxfmt, Prettier, rustfmt, swift-format,
+   `ruff format`, shfmt) change layout only and do not catch raw values.
+2. **Add missing rules.** Compare the existing config with the reference config,
+   add missing rules, and keep every stricter existing rule.
+3. **Run the linter.** Follow the verify rule above. Fix each finding in code;
+   if a fix seems impossible, follow `lint-no-suppressions`.
+4. **Find scattered values.** Run the scan under [Find scattered values](#find-scattered-values)
+   (full flags, caveats, and triage table in
+   [`references/value-mapping.md`](references/value-mapping.md#find-scattered-values)).
+   Linters miss repeated strings and most repeated numbers.
+5. **Map the values.** Move each repeated or copied value to its domain owner
+   and replace every use with an import, following the constant-map, data-owner,
+   and test-data rules in [`references/value-mapping.md`](references/value-mapping.md).
+6. **Report.** End with one table row per change (`| Change | File | Reason |`,
+   see the sample report in
+   [`references/value-mapping.md`](references/value-mapping.md#report)), then
+   list uninstalled tools and open questions.
 
-| Language | Linter | Reference |
-|---|---|---|
-| TypeScript, JavaScript | oxlint, plus the upstream anti-slop ruleset | [`references/typescript.md`](references/typescript.md) |
-| Rust | clippy (`[lints.clippy]` or `[workspace.lints.clippy]`) | [`references/rust.md`](references/rust.md) |
-| Swift | SwiftLint | [`references/swift.md`](references/swift.md) |
-| Python | Ruff | [`references/python.md`](references/python.md) |
-| Bash, sh | ShellCheck | [`references/bash.md`](references/bash.md) |
+## Find scattered values
 
-Formatters such as oxfmt, Prettier, rustfmt, swift-format, `ruff format`, and shfmt
-change layout only. They do not find raw values or copied data.
+Run from the repository root (outside the omp bash tool, replace
+`skill://code-guardrails` with the skill folder path; see
+[`references/value-mapping.md`](references/value-mapping.md#find-scattered-values)
+for pathspec options, caveats, environment rules, and candidate triage).
+Before you run the command, remove any shell function named `command`, and turn
+on a `command` builtin that `enable -n command` turned off: each one changes
+the start line:
 
-## The constant map
+```bash
+\command /usr/bin/env -u POSIXLY_CORRECT -u BASH_COMPAT -u BASH_XTRACEFD -u TMOUT \
+  -u FUNCNEST -u EXECIGNORE bash --noprofile --norc -p -s -- \
+  < skill://code-guardrails/scripts/find-scattered-values.sh
+```
 
-A constant map is the set of modules that own the project's named values. Each
-domain has one module, and every other file imports from it.
+A line starting with `scan failed` or a nonzero exit means the scan failed, not
+"no repeated values".
 
-| Value kind | Examples | Owner |
-|---|---|---|
-| Sizes and units | `KIB`, `MIB`, `MAX_UPLOAD_BYTES` | A units or limits module |
-| Durations | `REQUEST_TIMEOUT_MS`, `CACHE_TTL` | The module that uses the timer, or a shared limits module |
-| Closed sets of states | `"pending"`, `"active"`, `"cancelled"` | A union or enum (`type-safety-discipline`) |
-| External names | env var names, header names, API paths, queue names | The boundary module that reads or sends them |
-| Runtime settings | ports, URLs, feature flags | One config module that parses the environment once |
-| Messages and codes | error codes, user-facing text keys | The error module or the text catalog |
-| Generated contracts | API schemas, database types | The generated file; never copy its values by hand |
+## References
 
-Rules for the map:
+| Reference | Load when |
+|---|---|
+| [`references/value-mapping.md`](references/value-mapping.md) | On value-mapping jobs (steps 4-6) for the constant map, data owners, scattered-value scan options and triage, test data, gotchas, and sample report |
+| [`references/typescript.md`](references/typescript.md) | At steps 1-3 when the project uses TypeScript or JavaScript (oxlint, upstream anti-slop ruleset) |
+| [`references/rust.md`](references/rust.md) | At steps 1-3 when the project uses Rust (clippy `[lints.clippy]` or `[workspace.lints.clippy]`) |
+| [`references/swift.md`](references/swift.md) | At steps 1-3 when the project uses Swift (SwiftLint) |
+| [`references/python.md`](references/python.md) | At steps 1-3 when the project uses Python (Ruff) |
+| [`references/bash.md`](references/bash.md) | At steps 1-3 when the project uses Bash or sh (ShellCheck) |
 
-- Put the unit in the name: `TIMEOUT_MS`, `MAX_BODY_BYTES`, `RETRY_DELAY_S`. A bare
-  `TIMEOUT = 30` makes the reader guess seconds or milliseconds.
-- Build derived values from base values. A reader can check `BINARY_STEP * KIB` in one look.
-- Use a name that states the meaning, not the value. `MAX_RETRIES = 3` is useful;
-  `THREE = 3` is not.
-- Group by domain. A single `constants` file for the whole project becomes a second
-  place that every change must touch. Use it only in a small project.
-- Do not name values that have no meaning beyond themselves: `0`, `1`, `-1` as
-  loop bounds or indexes, and `2` in `x / 2` for a midpoint.
+## BAD / GOOD
 
 ```ts
-// BAD — raw results, no units, and a second copy of the limit in another file
+// BAD: raw results, no units, and a second copy of the limit in another file
 if (file.size > 10485760) throw new Error("File too large");
 setTimeout(retry, 30000);
 // src/api/upload.ts repeats: const limit = 10485760;
 
-// GOOD — one owner, derived values, units in the names, imports elsewhere
+// GOOD: one owner, derived values, units in the names, imports elsewhere
 // src/limits.ts
 export const BINARY_STEP = 1024;
 export const KIB = BINARY_STEP;
@@ -168,125 +160,11 @@ if (file.size > MAX_UPLOAD_BYTES) throw new Error("File too large");
 setTimeout(retry, RETRY_DELAY_MS);
 ```
 
-Each reference shows the same model in the idiom of its language.
-
-## Read data from its owner
-
-Copied data is the same defect as a copied constant. Check these cases:
-
-- **Configuration:** parse the environment once in the config module. Other code
-  imports the parsed value. It does not call `process.env`, `std::env::var`,
-  `os.environ`, or `ProcessInfo` again with its own default.
-- **Defaults:** a default lives next to the setting it belongs to. Do not repeat it
-  in the caller, the command-line parser, and the documentation.
-- **API and database data:** use the generated or declared type. Do not write a
-  second hand-made copy of a schema, a column list, or a status list.
-- **Values that the system computes:** read them from the source, such as a version
-  from the package manifest, not from a copied string.
-
-## Find scattered values
-
-Run this command from the repository root. The scan reads the files that git tracks
-and the new files that `.gitignore` does not exclude. It lists each value that appears
-in 2 or more files, with the file count, the value, and each `file:line` location.
-
-```bash
-\command /usr/bin/env -u POSIXLY_CORRECT -u BASH_COMPAT -u BASH_XTRACEFD -u TMOUT \
-  -u FUNCNEST -u EXECIGNORE bash --noprofile --norc -p -s -- \
-  < skill://code-guardrails/scripts/find-scattered-values.sh
-```
-
-- Scope: `*.ts *.rs *.swift *.py *.sh` by default. Add git pathspecs at the end of the
-  command: a positive pathspec such as `'*.go'` replaces the default list, and an
-  exclusion such as `':!vendor/'` narrows it. A file name that holds a newline gives
-  wrong results; leave such a file out with an exclusion.
-- Outside the omp bash tool, replace `skill://code-guardrails` with the path of this
-  skill folder.
-
-The checks match candidates on one line only. They count `'cache.key'` and
-`"cache.key"` as one string. They count `1_024` and the Rust literal `1024u64` as
-`1024`. A value that repeats in one file only is not listed. A lone quote can pair
-with a later quote and hide a string, for example a Rust lifetime (`&'static`) or
-an apostrophe in a comment.
-
-A failed scan prints a line that starts with `scan failed` and returns a nonzero
-status. Do not read the empty output of a failed scan as "no repeated values".
-
-Before you run the command, remove a shell function named `command`, and turn on a
-`command` builtin that `enable -n command` turned off: each one changes the start
-line. The commands of the scan get only these environment variables: `PATH`, `HOME`,
-`TMPDIR`, `XDG_CONFIG_HOME`, `LANG`, `LC_*`, and `GIT_*`. When a Git setting of the
-project lives in another environment variable, run a copy of the script with that name
-added to its `case` list. The command needs
-`/usr/bin/env` with the `-u` option, and an `env` on `PATH` with the `-0` and `-u`
-options (GNU coreutils and macOS have both).
-
-The output is a list of candidates, not a list of defects. The checks include test
-files, so they also find a production value copied into a test constant. Short
-values such as `10`, `30`, or `60` produce many candidates; check each one that
-could be a limit, timeout, or size. Read each location in the output and decide:
-
-| Finding | Action |
-|---|---|
-| Same meaning in 2 or more places | Define one constant in the owning module and import it |
-| A computed result such as `86400` or `1048576` | Replace it with a derived constant |
-| Different meanings that share a value | Keep them apart, with two names |
-| Log text, test names, or one-time messages | Leave them |
-
-## Test data
-
-- Import production constants for inputs, limits, and configuration. If the limit
-  changes, the test follows it.
-- Put each expected result in a named constant when the test checks a constant or
-  a calculation, such as `EXPECTED_MAX_UPLOAD_BYTES = 10_485_760`. This is the only
-  place a copied raw value is the correct choice, and the name says why it is there.
-- Linters skip a literal that initializes a named constant, so the raw-number rule
-  still rejects inline values such as `10485761`. SwiftLint always skips test code;
-  for Swift tests, rely on the scan above.
-- Put shared fixtures and builders in one test-support module. Do not copy the same
-  sample object into every test file.
-- Name a test value by its role: `validEmail`, `expiredToken`, not `data1`.
-
-```ts
-// BAD — tautology: the expected value repeats the definition
-expect(MAX_UPLOAD_BYTES).toBe(10 * MIB);
-// BAD — a copy of the production limit that drifts when the limit changes
-expect(() => upload(fileOfSize(10485761))).toThrow();
-
-// GOOD — named literal for the definition check, import for the behavior check
-const EXPECTED_MAX_UPLOAD_BYTES = 10_485_760;
-expect(MAX_UPLOAD_BYTES).toBe(EXPECTED_MAX_UPLOAD_BYTES);
-expect(() => upload(fileOfSize(MAX_UPLOAD_BYTES + 1))).toThrow();
-```
-
-## Gotchas
-
-| Mistake | Correction |
-|---|---|
-| Add a new `constants` file while one already exists | Search first; extend the existing owner |
-| Turn off a lint rule for the whole project to fix one file | Fix the code, or follow `lint-no-suppressions` |
-| Replace ESLint or Prettier with oxlint or oxfmt without a request | Add the rule to the tool the project uses; ask before a migration |
-| Name every literal, including `0` and `1` in loops | Name values that carry a meaning only |
-| Assume Rust and Bash linters catch raw values | They have no such rule; run "Find scattered values" |
-
-## Report
-
-End with this report, one row per change:
-
-```markdown
-| Change | File | Reason |
-|---|---|---|
-| Added `eslint/no-magic-numbers` | `.oxlintrc.json` | No rule caught raw numbers |
-| Moved `MAX_UPLOAD_BYTES` to `src/limits.ts` | `src/api/upload.ts`, `src/ui/drop.ts` | Two copies of one limit |
-```
-
-Then list the tools you did not install and the questions for the user.
-
 ## Verification
 
-- After lint setup, the lint command passes with the new rules (see the verify rule).
-- After value mapping, run the two checks in "Find scattered values" again. Each
-  remaining repeated value must have a reason in the report.
+- After lint setup, the project's lint command passes with the new rules (see the verify rule).
+- After value mapping, rerun the scattered-value scan; every remaining repeated
+  value must have a reason in the report.
 - Run the project tests. A moved constant must not change behavior.
 
 ## Report a problem with this skill

@@ -19,7 +19,11 @@ import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option } from 
 import { PlatformError, systemError } from "effect/PlatformError";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { replaceFile, type ReplaceFileOptions } from "../../src/engine-native/atomicWrite";
+import {
+  replaceFile,
+  sweepStaleTemporariesForFiles,
+  type ReplaceFileOptions,
+} from "../../src/engine-native/atomicWrite";
 import { errorMessage } from "../../src/engine-native/errorText";
 import { nodeError } from "../../src/engine-native/fileText";
 
@@ -565,6 +569,52 @@ describe("replaceFile temporary files of a killed write", () => {
     await replace(file, '{"a":1}');
 
     expect(readdirSync(sandbox).sort()).toEqual(["settings.json", ...kept].sort());
+  });
+
+  it("defers stale temporary cleanup when sweepStaleTemporaries is false and sweeps once per folder", async () => {
+    const first = join(sandbox, "a.json");
+    const second = join(sandbox, "b.json");
+    writeFileSync(first, "{}");
+    writeFileSync(second, "{}");
+    const dead = exitedPid();
+    const alive = livePid();
+    const staleA = leftover(`a.json.${dead}.${unique()}.tmp`);
+    const staleB = leftover(`b.json.${dead}.${unique()}.tmp`);
+    const staleShortA = leftover(`.${nameTag("a.json")}.${dead}.${unique()}.tmp`);
+    const keptOther = leftover(`other.json.${dead}.${unique()}.tmp`);
+    const keptLive = leftover(`a.json.${alive}.${unique()}.tmp`);
+    const keptSelf = leftover(`a.json.${process.pid}.${unique()}.tmp`);
+    const keptDir = `a.json.${dead}.${unique()}.tmp`;
+    mkdirSync(join(sandbox, keptDir));
+
+    await replace(first, '{"a":1}', { sweepStaleTemporaries: false });
+    await replace(second, '{"b":2}', { sweepStaleTemporaries: false });
+
+    expect(readdirSync(sandbox)).toContain(staleA);
+    expect(readdirSync(sandbox)).toContain(staleB);
+    expect(readdirSync(sandbox)).toContain(staleShortA);
+
+    let readDirCalls = 0;
+    const counting = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          readDirectory: (path, options) => {
+            if (path === sandbox) readDirCalls += 1;
+            return real.readDirectory(path, options);
+          },
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    await Effect.runPromise(
+      sweepStaleTemporariesForFiles([first, second]).pipe(Effect.provide(counting)),
+    );
+
+    expect(readDirCalls).toBe(1);
+    expect(readdirSync(sandbox).sort()).toEqual(
+      ["a.json", "b.json", keptDir, keptLive, keptOther, keptSelf].sort(),
+    );
   });
 });
 

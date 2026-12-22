@@ -6,10 +6,20 @@ import {
   type Dispatch,
   dispatchRow,
   parseDispatch,
-  telemetryEnabledSince,
+  telemetryEnabledSinceAsync,
 } from "./review-telemetry-core.ts";
 
+const MAX_SPAWN_ROUTES = 256;
 const spawnRoutes = new Map<string, ReadonlyArray<string>>();
+
+function getSpawnRoutes(key: string): ReadonlyArray<string> | undefined {
+  const routes = spawnRoutes.get(key);
+  if (routes !== undefined) {
+    spawnRoutes.delete(key);
+    spawnRoutes.set(key, routes);
+  }
+  return routes;
+}
 
 function record(row: Readonly<Record<string, unknown>>): void {
   const child = spawn(resolveDocksKit(), ["telemetry", "record"], {
@@ -28,7 +38,14 @@ export default function reviewTelemetry(pi: ExtensionAPI): void {
   let tracked: { readonly dispatch: Dispatch; readonly startedAt: number } | "skip" | undefined;
 
   pi.on("before_subagent_spawn", async (event, ctx) => {
-    spawnRoutes.set(`${ctx.agent.id}\n${event.agent.toLowerCase()}`, event.patterns);
+    const key = `${ctx.agent.id}\n${event.agent.toLowerCase()}`;
+    spawnRoutes.delete(key);
+    spawnRoutes.set(key, event.patterns);
+    while (spawnRoutes.size > MAX_SPAWN_ROUTES) {
+      const oldest = spawnRoutes.keys().next().value;
+      if (oldest === undefined) break;
+      spawnRoutes.delete(oldest);
+    }
     return undefined;
   });
 
@@ -40,7 +57,7 @@ export default function reviewTelemetry(pi: ExtensionAPI): void {
     const startedAt = Date.now();
     let enabledSince: number | undefined;
     try {
-      enabledSince = telemetryEnabledSince(homedir());
+      enabledSince = await telemetryEnabledSinceAsync(homedir());
     } catch {
       enabledSince = undefined;
     }
@@ -60,7 +77,7 @@ export default function reviewTelemetry(pi: ExtensionAPI): void {
           startedAt: tracked.startedAt,
           endedAt: Date.now(),
           messages: event.messages,
-          routes: spawnRoutes.get(`${ctx.agent.parentId}\n${ctx.agent.name}`),
+          routes: getSpawnRoutes(`${ctx.agent.parentId}\n${ctx.agent.name.toLowerCase()}`),
           ompVersion: pi.pi.VERSION,
         }),
       );

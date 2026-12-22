@@ -612,17 +612,23 @@ export const confirmView = (
   };
   const textLine = (text: string): JSXNode => ui.jsx("text", { text });
   const dimLine = (text: string): JSXNode => ui.jsx("text", { spans: [{ t: text, s: "dim" }] });
-  const firstTextLine = content.text.split(ANY_LINE_BREAK)[0] ?? "";
+  const lineBreak = content.text.search(ANY_LINE_BREAK);
+  const firstTextLine = lineBreak === -1 ? content.text : content.text.slice(0, lineBreak);
+  const firstNode = textLine(first);
+  const tooSmallNodes = [textLine(CONFIRM_TOO_SMALL)];
+  const destinationLabel = `${shownName(destination)} · ${shownFolder(destination)}`;
+  const kindLabel = `Kind: ${content.kind}`;
+  const textLabel = `Text: ${oneLine(firstTextLine)}`;
   return ui.jsx("col", {
     children: () => {
       const shown = space();
-      if (shown === undefined) return [textLine(CONFIRM_TOO_SMALL)];
+      if (shown === undefined) return tooSmallNodes;
       const cut = (text: string): string => ui.truncate(text, shown.columns);
       return [
-        textLine(first),
-        textLine(cut(`${shownName(destination)} · ${shownFolder(destination)}`)),
-        textLine(cut(`Kind: ${content.kind}`)),
-        textLine(cut(`Text: ${oneLine(firstTextLine)}`)),
+        firstNode,
+        textLine(cut(destinationLabel)),
+        textLine(cut(kindLabel)),
+        textLine(cut(textLabel)),
         dimLine(
           cut(
             `Typed: ${typed().padEnd(CODE_LENGTH, "_")} · type the two letters as two key presses · ⎋ back`,

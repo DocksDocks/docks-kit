@@ -240,12 +240,14 @@ const SKILL_BULLET = /^- ([^:\s]+): /gm;
 export interface CatalogBlocks {
   readonly blockCount: number;
   readonly unclosedCount: number;
+  readonly unmatchedCloseCount: number;
   readonly names: readonly string[];
 }
 
 export function catalogSkillBlocks(request: JsonObject): CatalogBlocks {
   let blockCount = 0;
   let unclosedCount = 0;
+  let unmatchedCloseCount = 0;
   const names: string[] = [];
   const collect = (slice: string): void => {
     for (const hit of slice.matchAll(SKILL_BULLET)) {
@@ -268,6 +270,8 @@ export function catalogSkillBlocks(request: JsonObject): CatalogBlocks {
         blockCount += 1;
         collect(content.slice(openEnd, index));
         openEnd = null;
+      } else {
+        unmatchedCloseCount += 1;
       }
     }
     if (openEnd !== null) {
@@ -275,7 +279,7 @@ export function catalogSkillBlocks(request: JsonObject): CatalogBlocks {
       collect(content.slice(openEnd));
     }
   }
-  return { blockCount, unclosedCount, names };
+  return { blockCount, unclosedCount, unmatchedCloseCount, names };
 }
 
 export function hiddenCatalogProblems(
@@ -284,12 +288,19 @@ export function hiddenCatalogProblems(
   hidden: readonly string[],
 ): string[] {
   if (request === undefined) return ["no opening fixture request to inspect the skill catalog"];
-  const { blockCount, unclosedCount, names } = catalogSkillBlocks(request);
-  if (blockCount === 0 && unclosedCount === 0)
-    return ["the opening system prompt has no <skills> catalog"];
+  const { blockCount, unclosedCount, unmatchedCloseCount, names } = catalogSkillBlocks(request);
   const problems: string[] = [];
   if (unclosedCount > 0) {
     problems.push(`the opening system prompt has ${unclosedCount} unclosed <skills> tag(s)`);
+  }
+  if (unmatchedCloseCount > 0) {
+    problems.push(
+      `the opening system prompt has ${unmatchedCloseCount} unmatched </skills> tag(s)`,
+    );
+  }
+  if (blockCount === 0 && unclosedCount === 0) {
+    problems.unshift("the opening system prompt has no <skills> catalog");
+    return problems;
   }
   if (blockCount > 1) {
     problems.push(`the opening system prompt has ${blockCount} <skills> catalogs, expected 1`);

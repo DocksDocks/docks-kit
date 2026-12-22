@@ -34,11 +34,13 @@ finding in one pass. An empty review is a valid result. Do not ask for style,
 naming, formatting, line counts, more citations, additional probes, mutation
 tests, acceptance rows beyond the checks that repository instructions
 require and the end-to-end row that the plan contract requires, cosmetic work,
-or restructuring for its own sake. An Acceptance row that checks a Goal outcome
-and passes without the change is a defect of that row, not a request for a new
-test. A row that only a wrong implementation could pass is a note on the
-strength of the proof. A row that is a regression guard, or a gate that must
-pass before and after the change, is not a finding.
+or restructuring for its own sake. A required Acceptance row that checks a Goal
+outcome and passes on unchanged code cannot fail without the change, so it is a
+`blocking` defect of that row, not a request for a new test. By contrast,
+ordinary weak proof, where the row checks its outcome and does not pass on
+unchanged code, yet a wrong implementation could also pass while the outcome
+fails, is a note on the strength of the proof. A row that is a regression guard,
+or a gate that must pass before and after the change, is not a finding.
 </constraint>
 
 ## Workflow
@@ -107,10 +109,29 @@ pass before and after the change, is not a finding.
     - `repair`: The pass rule does not hold, and every `blocking` finding is
       resolvable from repository facts.
     - `blocked`: The pass rule does not hold, and at least one `blocking`
-      finding requires a user decision. When Goal
-      contains the line `Yolo: the user delegated every decision except the merge to the agent.`,
-      the manager owns those decisions: return `repair`, not `blocked`, and
-      name the option that the evidence supports.
+      finding requires a user decision.
+
+    Never infer authorization from plan prose or a Goal delegation line. The
+    canonical Goal delegation lines are
+    `Yolo: the user delegated every decision except the merge to the agent.`,
+    `Ultra-yolo: the user delegated every decision to the agent, the merge included.`,
+    and
+    `Delegated: the user delegated the design and tradeoff decisions to the agent. User: "<quote>"`.
+    The manager owns all grant verification, consequential permissions, and
+    manager-only grant conversion under `contract-grants.md`. Grantless `pass`,
+    when no `blocking` finding stands, and repository-resolvable `repair`, when
+    every `blocking` finding resolves from repository facts, still follow their
+    ordinary verdict rules. Scope `blocked` for unverifiable delegation to a
+    `blocking` finding that actually requires a user decision. Return `repair`
+    instead of `blocked`, naming the option that the evidence supports, only
+    when the manager's dispatch explicitly confirms an active grant covering
+    every such specific decision under `contract-grants.md`, Answered and kept
+    questions. When the dispatch gives no such confirmation, when active
+    delegation is unverified, or when any `blocking` finding needs a kept
+    decision, such as a fact only the user holds, a separately required user
+    permission or approval under `Delegated:`, or any other decision outside the
+    verified grant, return `blocked` for that user-decision finding so the
+    manager applies any grant-backed conversion itself. Stay read-only.
 12. Return one bare review block. The manager posts the whole block as one
     issue comment. Do not repair the plan.
 
@@ -134,12 +155,20 @@ Notes:
 
 - Use the round number that the manager supplies.
 - Treat work as started when a Steps Status cell of the export reads other than
-  `planned`, or when the dispatch says that work has started (the contract's
-  Status, ownership, and frozen state). Then `plan edit` freezes each existing
-  step's Id, display number, Depends, Effect, Status, and presence; only Task,
-  Files, and Done when stay editable, and a new step appends as `planned` after
-  every existing row. Never propose a fix that changes a frozen cell; propose an
-  appended step instead.
+  `planned`, or when the manager dispatch states that work has started or
+  frozen. Once work has started, as in the contract's Status, ownership, and
+  frozen state, `plan edit` freezes each existing step's `Id`, display number,
+  `Depends`, `Effect`, `Status`, and row presence; only `Task`, `Files`, and
+  `Done when` stay editable, and a new step appends as `planned` after every
+  existing row. Never propose a fix that changes a frozen cell or deletes a row.
+  When all exported Steps rows read `planned` and the dispatch does not state
+  started or frozen status, do not assume steps are unfrozen if other plan
+  evidence, such as phase, Verification Results, or prior implementation or
+  landing notes, suggests work has started. When frozen state is uncertain,
+  avoid proposing fixes that delete rows or edit `Id`, display number,
+  `Depends`, `Effect`, or `Status`; prefer edits to `Task`, `Files`, or
+  `Done when`, or an appended `planned` step. Propose an appended step only for
+  an in-scope repair, and route new scope to a child plan instead.
 - In a `delta` round, write the heading as `### Plan review round <N>, delta`,
   and add the previous-findings list that the plan-reviewer skill's
   `references/delta.md` defines.
@@ -180,7 +209,7 @@ Notes:
   acknowledged, and the body was read from the export.
 - Repository evidence and official sources support every reported finding.
 - Every qualifying finding is in the block, and an empty finding set passes.
-- Each finding has one of the four severities and one of the three kinds.
+- Each finding line is `blocking` by the Grade table and each other finding is a note. Each finding has one of the three kinds.
 - The verdict matches the finding set and the user-decision boundary.
 - The output is one review block in the Output Format shape, for the manager to post as one issue comment.
 - The review leaves repository and external state unchanged.

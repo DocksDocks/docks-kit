@@ -26,7 +26,7 @@ Users change intent mid-interaction. If animations aren't interruptible, the int
 | **Duration** | Fixed; retargets the value mid-flight, not the timeline | Fixed timeline, restarts from the beginning |
 
 ```css
-/* Good — interruptible transition for a toggle */
+/* Good: interruptible transition for a toggle */
 .drawer {
   transform: translateX(-100%);
   transition: transform 200ms ease-out;
@@ -34,8 +34,13 @@ Users change intent mid-interaction. If animations aren't interruptible, the int
 .drawer.open {
   transform: translateX(0);
 }
+@media (prefers-reduced-motion: reduce) {
+  .drawer {
+    transition: none;
+  }
+}
 
-/* Clicking again mid-animation smoothly reverses — no jank */
+/* Clicking again mid-animation smoothly reverses without jank */
 ```
 
 ```css
@@ -63,40 +68,29 @@ Use this pattern for infrequent staged entrances where sequence helps communicat
 ### Code Example
 
 ```tsx
-// Motion (Framer Motion) — staggered enter
+// Motion (Framer Motion): staggered enter with reduced-motion guard
+import { motion, useReducedMotion } from "motion/react";
+
 function PageHeader() {
+  const reduced = useReducedMotion();
+  const itemVariants = {
+    hidden: { opacity: 0, y: 12, filter: "blur(4px)" },
+    visible: { opacity: 1, y: 0, filter: "blur(0px)" },
+  };
+
   return (
     <motion.div
-      initial="hidden"
+      initial={reduced ? false : "hidden"}
       animate="visible"
       variants={{
-        visible: { transition: { staggerChildren: 0.1 } },
+        visible: { transition: { staggerChildren: reduced ? 0 : 0.1 } },
       }}
     >
-      <motion.h1
-        variants={{
-          hidden: { opacity: 0, y: 12, filter: "blur(4px)" },
-          visible: { opacity: 1, y: 0, filter: "blur(0px)" },
-        }}
-      >
-        Welcome
-      </motion.h1>
+      <motion.h1 variants={itemVariants}>Welcome</motion.h1>
 
-      <motion.p
-        variants={{
-          hidden: { opacity: 0, y: 12, filter: "blur(4px)" },
-          visible: { opacity: 1, y: 0, filter: "blur(0px)" },
-        }}
-      >
-        A description of the page.
-      </motion.p>
+      <motion.p variants={itemVariants}>A description of the page.</motion.p>
 
-      <motion.div
-        variants={{
-          hidden: { opacity: 0, y: 12, filter: "blur(4px)" },
-          visible: { opacity: 1, y: 0, filter: "blur(0px)" },
-        }}
-      >
+      <motion.div variants={itemVariants}>
         <Button>Get started</Button>
       </motion.div>
     </motion.div>
@@ -125,7 +119,18 @@ function PageHeader() {
     filter: blur(0);
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .stagger-item {
+    opacity: 1;
+    transform: none;
+    filter: none;
+    animation: none;
+  }
+}
 ```
+
+Reset `opacity: 1` (along with `transform: none` and `filter: none`) inside `@media (prefers-reduced-motion: reduce)` whenever an entrance starts at `opacity: 0`: stopping the keyframe without resetting `opacity` leaves the content invisible.
 
 ## Exit Animations
 
@@ -134,14 +139,20 @@ Exit animations should be softer and less attention-grabbing than enter animatio
 ### Subtle Exit (Recommended)
 
 ```tsx
-// Small fixed translateY — indicates direction without drama
+// Small fixed translateY indicates direction without drama; honor reduced motion
+const reduced = useReducedMotion();
+
 <motion.div
-  exit={{
-    opacity: 0,
-    y: -12,
-    filter: "blur(4px)",
-    transition: { duration: 0.15, ease: "easeOut" },
-  }}
+  exit={
+    reduced
+      ? { opacity: 0, transition: { duration: 0 } }
+      : {
+          opacity: 0,
+          y: -12,
+          filter: "blur(4px)",
+          transition: { duration: 0.15, ease: "easeOut" },
+        }
+  }
 >
   {content}
 </motion.div>
@@ -150,14 +161,19 @@ Exit animations should be softer and less attention-grabbing than enter animatio
 ### Full Exit (When Context Matters)
 
 ```tsx
-// Slide fully out — use when spatial context is important
-// (e.g., a card returning to a list, a drawer closing)
+// Slide fully out when spatial context matters (card returning to a list, drawer closing)
+const reduced = useReducedMotion();
+
 <motion.div
-  exit={{
-    opacity: 0,
-    x: "-100%",
-    transition: { duration: 0.2, ease: "easeOut" },
-  }}
+  exit={
+    reduced
+      ? { opacity: 0, transition: { duration: 0 } }
+      : {
+          opacity: 0,
+          x: "-100%",
+          transition: { duration: 0.2, ease: "easeOut" },
+        }
+  }
 >
   {content}
 </motion.div>
@@ -166,21 +182,31 @@ Exit animations should be softer and less attention-grabbing than enter animatio
 ### Good vs. Bad
 
 ```css
-/* Good — subtle exit */
+/* Good: subtle exit with reduced-motion guard */
 .item-exit {
   opacity: 0;
   transform: translateY(-12px);
   transition: opacity 150ms ease-out, transform 150ms ease-out;
 }
+@media (prefers-reduced-motion: reduce) {
+  .item-exit {
+    transform: none;
+    transition: none;
+  }
+}
+```
 
-/* Bad — dramatic exit that steals focus */
+```css
+/* Bad: dramatic exit that steals focus */
 .item-exit {
   opacity: 0;
   transform: translateY(-100%) scale(0.5);
   transition: all 400ms ease-out;
 }
+```
 
-/* Sometimes correct — remove immediately when motion adds no context */
+```css
+/* Sometimes correct: remove immediately when motion adds no context */
 .item-exit {
   display: none;
 }
@@ -201,18 +227,22 @@ When icons appear or disappear contextually (on hover, on state change), animate
 This example uses the `motion` package. If the project instead has `framer-motion`, import the same APIs from `"framer-motion"`; never mix an installed package with the other package's import path.
 
 ```tsx
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 function IconButton({ isActive, icon: Icon }) {
+  const reduced = useReducedMotion();
+
   return (
-    <button>
+    <button type="button">
       <AnimatePresence mode="popLayout">
         <motion.span
           key={isActive ? "active" : "inactive"}
-          initial={{ opacity: 0, scale: 0.25, filter: "blur(4px)" }}
+          initial={reduced ? { opacity: 1 } : { opacity: 0, scale: 0.25, filter: "blur(4px)" }}
           animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
-          exit={{ opacity: 0, scale: 0.25, filter: "blur(4px)" }}
-          transition={{ type: "spring", duration: 0.3, bounce: 0 }}
+          exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.25, filter: "blur(4px)" }}
+          transition={
+            reduced ? { duration: 0 } : { type: "spring", duration: 0.3, bounce: 0 }
+          }
         >
           <Icon />
         </motion.span>
@@ -226,31 +256,31 @@ function IconButton({ isActive, icon: Icon }) {
 
 If the project doesn't use Motion (Framer Motion), keep both icons in the DOM and cross-fade them with CSS transitions. Because neither icon unmounts, both enter and exit animate smoothly.
 
-The trick: one icon is absolutely positioned on top of the other. Toggling state cross-fades them — the entering icon scales up from `0.25` while the exiting icon scales down to `0.25`, both with opacity and blur.
+The trick: one icon is absolutely positioned on top of the other. Toggling state cross-fades them: the entering icon scales up from `0.25` while the exiting icon scales down to `0.25`, both with opacity and blur.
 
 ```tsx
 function IconButton({ isActive, ActiveIcon, InactiveIcon }) {
   return (
-    <button>
+    <button type="button">
       <div className="relative">
         <div
           className={cn(
             "absolute inset-0 flex items-center justify-center",
-            "transition-[opacity,filter,scale] duration-300",
-            "ease-[cubic-bezier(0.2,0,0,1)]",
+            "motion-safe:transition-[opacity,filter,scale] motion-safe:duration-300",
+            "motion-safe:ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
             isActive
               ? "scale-100 opacity-100 blur-0"
-              : "scale-[0.25] opacity-0 blur-[4px]"
+              : "scale-[0.25] opacity-0 blur-[4px] motion-reduce:scale-100 motion-reduce:blur-none"
           )}
         >
           <ActiveIcon />
         </div>
         <div
           className={cn(
-            "transition-[opacity,filter,scale] duration-300",
-            "ease-[cubic-bezier(0.2,0,0,1)]",
+            "motion-safe:transition-[opacity,filter,scale] motion-safe:duration-300",
+            "motion-safe:ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
             isActive
-              ? "scale-[0.25] opacity-0 blur-[4px]"
+              ? "scale-[0.25] opacity-0 blur-[4px] motion-reduce:scale-100 motion-reduce:blur-none"
               : "scale-100 opacity-100 blur-0"
           )}
         >
@@ -304,12 +334,24 @@ Not every button needs this. Add a `static` prop to your button component that d
 .button:active {
   scale: 0.96;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .button {
+    transition: none;
+  }
+  .button:active {
+    scale: 1;
+  }
+}
 ```
 
 ### Tailwind Example
 
 ```tsx
-<button className="transition-transform duration-150 ease-out active:scale-[0.96]">
+<button
+  type="button"
+  className="motion-safe:transition-transform motion-safe:duration-150 motion-safe:ease-out motion-safe:active:scale-[0.96] motion-reduce:transition-none"
+>
   Click me
 </button>
 ```
@@ -317,7 +359,9 @@ Not every button needs this. Add a `static` prop to your button component that d
 ### Motion Example
 
 ```tsx
-<motion.button whileTap={{ scale: 0.96 }}>
+const reduced = useReducedMotion();
+
+<motion.button type="button" whileTap={reduced ? undefined : { scale: 0.96 }}>
   Click me
 </motion.button>
 ```
@@ -327,13 +371,14 @@ Not every button needs this. Add a `static` prop to your button component that d
 Extract the scale class into a variable and conditionally apply it based on a `static` prop:
 
 ```tsx
-const tapScale = "active:not-disabled:scale-[0.96]";
+const tapScale = "motion-safe:active:not-disabled:scale-[0.96]";
 
 function Button({ static: isStatic, className, children, ...props }) {
   return (
     <button
+      type="button"
       className={cn(
-        "transition-transform duration-150 ease-out",
+        "motion-safe:transition-transform motion-safe:duration-150 motion-safe:ease-out motion-reduce:transition-none",
         !isStatic && tapScale,
         className,
       )}
@@ -351,18 +396,21 @@ function Button({ static: isStatic, className, children, ...props }) {
 
 ## Skip Animation on Page Load
 
-Use `initial={false}` on `AnimatePresence` to prevent enter animations from firing on first render. Elements that are already in their default state shouldn't animate in on page load — only on subsequent state changes.
+Use `initial={false}` on `AnimatePresence` to prevent enter animations from firing on first render. Elements that are already in their default state shouldn't animate in on page load, only on subsequent state changes.
 
 ### When It Works
 
 ```tsx
-// Good — icon doesn't animate in on mount, only on state change
+// Good: icon skips mount animation, animates on state change, and honors reduced motion
+const reduced = useReducedMotion();
+
 <AnimatePresence initial={false} mode="popLayout">
   <motion.span
     key={isActive ? "active" : "inactive"}
-    initial={{ opacity: 0, scale: 0.25, filter: "blur(4px)" }}
+    initial={reduced ? { opacity: 1 } : { opacity: 0, scale: 0.25, filter: "blur(4px)" }}
     animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
-    exit={{ opacity: 0, scale: 0.25, filter: "blur(4px)" }}
+    exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.25, filter: "blur(4px)" }}
+    transition={reduced ? { duration: 0 } : { type: "spring", duration: 0.3, bounce: 0 }}
   >
     <Icon />
   </motion.span>
@@ -393,13 +441,18 @@ Motion is a budget, not a garnish:
 - **No custom animation on high-frequency interactions.** Repeated interactions get instant feedback or a minimal `opacity` or `background-color` transition at ≤150ms.
 - **Motion is never the only feedback channel.** Every animated state change also needs a static cue such as color, icon, or label.
 - **Brief and precise beats prominent.** If a shorter, smaller animation communicates the same thing, use it.
-- **Honor reduced-motion preferences.** Preserve the static cue and remove unnecessary movement.
+- **Honor reduced-motion preferences.** Preserve the static cue and remove unnecessary movement per [`skill://accessibility/SKILL.md#prefers-reduced-motion-the-guard-every-animation-needs`](skill://accessibility/SKILL.md#prefers-reduced-motion-the-guard-every-animation-needs).
 
 ```css
-/* Good: high-frequency hover gets a minimal transition */
+/* Good: high-frequency hover gets a minimal transition with reduced-motion guard */
 .row:hover {
   background-color: var(--surface-hover);
   transition: background-color 100ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .row:hover {
+    transition: none;
+  }
 }
 
 /* Bad: every hover replays a full entrance */

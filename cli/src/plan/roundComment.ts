@@ -179,7 +179,9 @@ const checkCodeInputs = Effect.fn("plan.roundComment.checkCodeInputs")(function*
   });
   const recorded = new Set(record.files);
   if (!rebuilt.every((line) => recorded.has(line))) return yield* refused(CHANGED);
-  const planDiff = yield* codePlanDiff(PREFIX, planPass, copy);
+  const planDiff = yield* codePlanDiff(PREFIX, planPass, copy, {
+    includeSections: false,
+  });
   const planDiffKept =
     planDiff.kind === "patch"
       ? recorded.has(fileLine(planDiff.file))

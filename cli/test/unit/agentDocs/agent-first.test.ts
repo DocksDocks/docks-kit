@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { rmSync, writeFileSync, renameSync } from "node:fs";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { repositoryListings } from "../../../src/agentDocs/agentFirstCheck";
 import { AgentDocsServicesLive } from "../../../src/agentDocs/services";
-import { agentsDocs, nestedNodes } from "../../../src/agentDocs/shared";
+import { byteOrder } from "../../../src/agentDocs/shared";
 
 import {
   AGENT_DOCS_HOST_SUPPORTED,
@@ -46,6 +47,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
   () => {
     it("prints the Step 0 lines with the legacy skills, agents, and settings lines, an ignored nested CLAUDE.md, and no .claude/skills or verify link line, from the root and from a subfolder", () => {
       const fx = fixture({
+        git: true,
         files: {
           "AGENTS.md": ROOT_AGENTS,
           ".gitignore": "CLAUDE.local.md\ngen/\n",
@@ -91,7 +93,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
     });
 
     it("an empty repository", () => {
-      const fx = fixture();
+      const fx = fixture({ git: true });
       expectRun(run("agent-first", ["detect"], fx), 0, [
         fx.dir,
         "root AGENTS.md: missing",
@@ -155,7 +157,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
 
     it("shares plain-tree paths but rechecks files before each use", async () => {
       const fx = fixture({ git: false, files: { "old/AGENTS.md": STALE } });
-      const discover = () => nestedNodes(agentsDocs({ root: fx.dir, prune: [], inGit: false }));
+      const discover = () => repositoryListings({ root: fx.dir, inGit: false }).nodes;
       const current = discover();
       const paths = await Effect.runPromise(
         Effect.gen(function* () {
@@ -169,6 +171,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
 
     it.skipIf(IS_ROOT)("keeps Git warnings from each successful listing", () => {
       const fx = fixture({
+        git: true,
         files: { ...BASE_FILES, ".gitignore": "" },
         modes: { ".gitignore": 0o000 },
       });
@@ -183,7 +186,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
     });
 
     it("C1 a missing root AGENTS.md, and one that names no test or lint command", () => {
-      expectRun(run("agent-first", ["check"], fixture()), 0, [
+      expectRun(run("agent-first", ["check"], fixture({ git: true })), 0, [
         "FAIL C1 root AGENTS.md missing",
         C9_NO_SKILL,
         C10_NONE,
@@ -202,6 +205,72 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       });
       // `grep -w`: a kind inside a longer word names no command.
       expectRun(run("agent-first", ["check"], parts), 0, [C1("build"), C1("test"), C1("lint")]);
+    });
+
+    it("does not collapse .. across missing directories or symlinks in the read cache", () => {
+      const deadParentRoute = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "AGENTS.md": routed("missing/../AGENTS.md"),
+        },
+      });
+      expectRun(run("agent-first", ["check"], deadParentRoute), 0, [
+        "FAIL C2 dead route in root table: missing/../AGENTS.md",
+      ]);
+
+      const c5RealFirst = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "README.md": "hello\n",
+          "AGENTS.md": `${ROOT_AGENTS}\nSee README.md:3 first.\nSee old/../README.md:3 second.\n`,
+        },
+      });
+      expectRun(run("agent-first", ["check"], c5RealFirst), 0, [
+        "FINDING C5 line-anchor AGENTS.md:7 (README.md exists)",
+      ]);
+
+      const c5MissingFirst = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "README.md": "hello\n",
+          "AGENTS.md": `${ROOT_AGENTS}\nSee old/../README.md:3 first.\nSee README.md:3 second.\n`,
+        },
+      });
+      expectRun(run("agent-first", ["check"], c5MissingFirst), 0, [
+        "FINDING C5 line-anchor AGENTS.md:8 (README.md exists)",
+      ]);
+
+      const c7Symlink = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "t.md": "one\n",
+          "sub/t.md": "a\nb\nc\n",
+          "AGENTS.md": `${ROOT_AGENTS}\nRead @t.md first.\nRead @link/../t.md second.\nRead @absent/../t.md third.\n`,
+        },
+        dirs: ["sub/dir", "empty/dir"],
+        links: { link: "sub/dir", absent: "empty/dir" },
+      });
+      expectRun(run("agent-first", ["check"], c7Symlink), 0, [
+        "FINDING C7 eager import AGENTS.md:7: @t.md (./t.md, 1 lines, omp expands it when this file loads)",
+        "FINDING C7 eager import AGENTS.md:8: @link/../t.md (./link/../t.md, 3 lines, omp expands it when this file loads)",
+        "FINDING C7 eager import AGENTS.md:9: @absent/../t.md (no file at ./absent/../t.md)",
+      ]);
+    });
+
+    it("byteOrder matches UTF-8 byte order across ASCII, BMP, and supplementary code points", () => {
+      const samples = ["", "a", "Z", "é", "\uE000", "\uFFFF", "\u{1F600}", "a\u{1F600}", "a\uE000"];
+      for (const a of samples) {
+        for (const b of samples) {
+          expect(Math.sign(byteOrder(a, b))).toBe(
+            Math.sign(Buffer.compare(Buffer.from(a), Buffer.from(b))),
+          );
+        }
+      }
+      expect(byteOrder("\u{1F600}", "\uE000")).toBeGreaterThan(0);
     });
 
     it("C2 an unrouted node and a dead route; @ and ./ prefixes of a row are stripped", () => {
@@ -309,6 +378,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
 
     it("C3 a CLAUDE.md next to an AGENTS.md and each .claude/CLAUDE.md fail, a lone CLAUDE.md and a CLAUDE.local.md are findings, an ignored one counts, and no node is hidden", () => {
       const fx = fixture({
+        git: true,
         files: {
           ...BASE_FILES,
           "AGENTS.md": routed(
@@ -350,6 +420,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
 
     it("C4 a finding for each .claude/skills entry (link or folder, broken or not), each .claude/agents/*.md file, and each settings file; dot names are skipped", () => {
       const fx = fixture({
+        git: true,
         files: {
           ...BASE_FILES,
           ".claude/skills/local/SKILL.md": skill("local", '"Use when testing."'),
@@ -461,10 +532,11 @@ The row \`@docs/guide.md\` is a code span.
 
     it("C9 a missing skill and unverified commands; a skill without a .claude/skills/verify link passes", () => {
       const noSkill = fixture({
+        git: true,
         files: { ...BASE_FILES, ".agents/skills/verify/SKILL.md": undefined },
       });
       expectRun(run("agent-first", ["check"], noSkill), 0, [C9_NO_SKILL]);
-      expectRun(run("agent-first", ["check"], fixture({ files: BASE_FILES })), 0, []);
+      expectRun(run("agent-first", ["check"], fixture({ git: true, files: BASE_FILES })), 0, []);
       const marked = fixture({
         ...BASE,
         files: { ...BASE_FILES, ".agents/skills/verify/SKILL.md": MARKED_SKILL },
@@ -505,6 +577,7 @@ The row \`@docs/guide.md\` is a code span.
 
     it("C10 each unusable entry, and no usable template", () => {
       const broken = fixture({
+        git: true,
         files: { ...BASE_FILES, ".github/pull_request_template.md": undefined },
         links: { ".github/pull_request_template.md": "missing.md" },
       });

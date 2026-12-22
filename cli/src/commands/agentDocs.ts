@@ -1,9 +1,6 @@
 import { Argument, Command } from "effect/cli";
 import { Effect } from "effect";
 
-import { runAgentDocs } from "../agentDocs/commands";
-import { AgentDocsServicesLive } from "../agentDocs/services";
-
 const args: Argument.Argument<ReadonlyArray<string>> = Argument.String("args").pipe(
   Argument.withDescription(
     "pr-template detect|gate, verify-skill detect|write-gate <path>...|entry-gate, agent-first detect|check|convert-agent <path>",
@@ -12,13 +9,19 @@ const args: Argument.Argument<ReadonlyArray<string>> = Argument.String("args").p
 );
 
 export const agentDocsCommand = Command.make("agent-docs", { args }, (config) =>
-  runAgentDocs(config.args).pipe(
-    Effect.flatMap((code) =>
-      Effect.sync(() => {
-        process.exitCode = code;
-      }),
+  Effect.promise(() =>
+    Promise.all([import("../agentDocs/commands"), import("../agentDocs/services")]),
+  ).pipe(
+    Effect.flatMap(([{ runAgentDocs }, { AgentDocsServicesLive }]) =>
+      runAgentDocs(config.args).pipe(
+        Effect.flatMap((code) =>
+          Effect.sync(() => {
+            process.exitCode = code;
+          }),
+        ),
+        Effect.provide(AgentDocsServicesLive),
+      ),
     ),
-    Effect.provide(AgentDocsServicesLive),
   ),
 ).pipe(
   Command.withDescription(

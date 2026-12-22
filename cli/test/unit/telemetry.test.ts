@@ -11,11 +11,18 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { BunServices } from "@effect/platform-bun";
+import { Effect, type FileSystem } from "effect";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { openTelemetrySnapshot } from "../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
 import { kitDbFile, MIGRATIONS } from "../../src/engine-native/kitDb";
+import {
+  parseDispatchRow,
+  recordDispatch,
+  setTelemetry,
+} from "../../src/engine-native/reviewTelemetry";
 import { KIT_VERSION } from "../../src/kitVersion";
 import config from "../../scripts/pluginContent/config.json" with { type: "json" };
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
@@ -451,4 +458,50 @@ describe("docks-kit telemetry", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it("returns TelemetryState from setTelemetry and avoids count(*) in recordDispatch", async () => {
+    const home = newHome();
+    const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
+      Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)));
+    const parsed = parseDispatchRow(rowText());
+    if (typeof parsed === "string") throw new Error(parsed);
+
+    expect(await run(setTelemetry(home, false, 1_000))).toEqual({ enabledSince: null, rows: 0 });
+    expect(existsSync(kitDbFile(home))).toBe(false);
+
+    const onState = await run(setTelemetry(home, true, 1_000));
+    expect(onState).toEqual({ enabledSince: 1_000, rows: 0 });
+
+    const origPrepare: (this: DatabaseSync, sql: string) => StatementSync = Reflect.get(
+      DatabaseSync.prototype,
+      "prepare",
+    );
+    let countQueries = 0;
+    const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (sql.includes("count(*)")) countQueries += 1;
+      return origPrepare.call(this, sql);
+    });
+    try {
+      expect(await run(recordDispatch(home, parsed, 2_000))).toBe(true);
+      expect(countQueries).toBe(0);
+
+      expect(await run(setTelemetry(home, false, 3_000))).toEqual({
+        enabledSince: null,
+        rows: 1,
+      });
+      expect(countQueries).toBe(1);
+
+      countQueries = 0;
+      expect(await run(setTelemetry(home, false, 4_000))).toEqual({
+        enabledSince: null,
+        rows: 1,
+      });
+      expect(countQueries).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

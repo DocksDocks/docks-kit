@@ -6,6 +6,7 @@ import { prepareArgv, subcommandName } from "../../src/argv";
 import { buildSurfaces } from "../../src/argvSurface";
 import { COMMANDS } from "../../src/commands/registry";
 import { rootCommand } from "../../src/commands/root";
+import { SUMMARY_ENTRIES, SUMMARY_TEXT } from "../../src/summary";
 
 /** The subcommands in registration order, which is also the `--help` order. */
 const REGISTERED_SUBCOMMANDS = [
@@ -307,5 +308,13 @@ describe("raw argument commands", () => {
     const surfaces = buildSurfaces(rootCommand, commands, GlobalFlag.BuiltIns);
 
     expect([...surfaces.rawArgumentCommands]).toEqual(["raw"]);
+  });
+});
+
+describe("static summary alignment", () => {
+  it("lists every registered subcommand in exact registration order", () => {
+    const names = SUMMARY_ENTRIES.flatMap((entry) => ("name" in entry ? [entry.name] : []));
+    expect(names).toEqual(COMMANDS.map((command) => command.name));
+    expect(SUMMARY_TEXT.endsWith("\n")).toBe(true);
   });
 });

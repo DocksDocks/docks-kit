@@ -7,6 +7,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { git } from "../../lib/gitFixture";
+import {
+  createRootCache,
+  nudgeText,
+} from "../../../../SoT/.omp/plugin/extensions/context-tree-core.ts";
 
 import {
   EXTENSIONS_DIR,
@@ -436,5 +440,98 @@ describe("context-tree-nudge extension", () => {
     const { result, printed } = await captureOutput(() => handler(event, ctx));
     expect(result).toBe(undefined);
     expect(printed).toStrictEqual([]);
+  });
+
+  it("returns undefined immediately for non-edit and non-write tools without reading details", async () => {
+    const dirs = fixture();
+    const handler = await toolResultHandler();
+    let touched = false;
+    const details = {
+      get path(): string {
+        touched = true;
+        return path.join(dirs.main, "sub/a.txt");
+      },
+    };
+    const result = await handler(
+      {
+        type: "tool_result",
+        toolName: "read",
+        toolCallId: "call_read",
+        input: {},
+        content: [],
+        details,
+      },
+      { cwd: dirs.main, sessionManager: { getSessionId: () => "s1" } },
+    );
+    expect(result).toBe(undefined);
+    expect(touched).toBe(false);
+  });
+
+  it("caches repository roots per extension instance and invalidates when GIT env changes", async () => {
+    const dirs = fixture();
+    const calls = path.join(dirs.root, "git-cache-calls.txt");
+    const stubEnv = gitStub(
+      path.join(dirs.root, "git-stub"),
+      `require("node:fs").appendFileSync(${JSON.stringify(calls)}, process.cwd() + "\\n");\nrunGit();`,
+    );
+    const handler = await toolResultHandler();
+    const event = {
+      type: "tool_result",
+      toolName: "edit",
+      toolCallId: "call_1",
+      input: {},
+      content: [],
+      details: { path: path.join(dirs.main, "sub/a.txt") },
+      isError: false,
+    };
+    const ctx = { cwd: dirs.main, sessionManager: { getSessionId: () => "s1" } };
+    const envBase = { ...stubEnv, GIT_CEILING_DIRECTORIES: path.dirname(dirs.root) };
+    await withEnv(envBase, async () => {
+      expect(nudgeNodes(await handler(event, ctx))).toStrictEqual(["sub"]);
+      const afterFirst = fs.readFileSync(calls, "utf8").split("\n").filter(Boolean);
+      expect(afterFirst).toHaveLength(2);
+      expect(nudgeNodes(await handler(event, ctx))).toStrictEqual(["sub"]);
+      const afterSecond = fs.readFileSync(calls, "utf8").split("\n").filter(Boolean);
+      expect(afterSecond).toHaveLength(2);
+    });
+    await withEnv({ ...stubEnv, GIT_CEILING_DIRECTORIES: dirs.root }, async () => {
+      expect(nudgeNodes(await handler(event, ctx))).toStrictEqual(["sub"]);
+      const afterEnvChange = fs.readFileSync(calls, "utf8").split("\n").filter(Boolean);
+      expect(afterEnvChange).toHaveLength(4);
+    });
+    await withEnv({ ...envBase, GIT_COMMON_DIR: path.join(dirs.main, ".git") }, async () => {
+      expect(nudgeNodes(await handler(event, ctx))).toStrictEqual(["sub"]);
+      const afterCommonDirChange = fs.readFileSync(calls, "utf8").split("\n").filter(Boolean);
+      expect(afterCommonDirChange).toHaveLength(6);
+    });
+    await withEnv(envBase, async () => {
+      const beforeStateless = fs.readFileSync(calls, "utf8").split("\n").filter(Boolean).length;
+      const text = await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main);
+      expect(text).toContain("sub");
+      const afterStateless = fs.readFileSync(calls, "utf8").split("\n").filter(Boolean).length;
+      expect(afterStateless).toBe(beforeStateless + 2);
+      const expired = createRootCache(0);
+      await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main, expired);
+      const afterExpired = fs.readFileSync(calls, "utf8").split("\n").filter(Boolean).length;
+      expect(afterExpired).toBe(afterStateless + 2);
+    });
+  });
+
+  it("does not cache failed git root lookups so later edits recover once git succeeds", async () => {
+    const dirs = fixture();
+    const flag = path.join(dirs.root, "fail-once.flag");
+    fs.writeFileSync(flag, "fail");
+    const stubEnv = gitStub(
+      path.join(dirs.root, "git-flaky-stub"),
+      `const fs = require("node:fs");\nif (fs.existsSync(${JSON.stringify(flag)})) process.exit(1);\nrunGit();`,
+    );
+    const cache = createRootCache(60_000);
+    await withEnv({ ...stubEnv, GIT_CEILING_DIRECTORIES: path.dirname(dirs.root) }, async () => {
+      expect(await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main, cache)).toBe(null);
+      fs.unlinkSync(flag);
+      expect(await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main, cache)).toContain(
+        "sub",
+      );
+    });
   });
 });

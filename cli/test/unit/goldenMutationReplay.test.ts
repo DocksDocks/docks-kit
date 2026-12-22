@@ -17,25 +17,44 @@ vi.mock("../../src/engine-native/os", () => ({
 }));
 
 vi.mock("../lib/goldenExecution", () => ({
+  GOLDEN_CONCURRENCY: 4,
+  runBounded: async <T, R>(
+    items: ReadonlyArray<T>,
+    _concurrency: number,
+    worker: (item: T, index: number) => Promise<R>,
+    options?: { readonly onResult?: (value: R, index: number) => void },
+  ): Promise<Array<R>> => {
+    const values: Array<R> = [];
+    for (const [index, item] of items.entries()) {
+      const value = await worker(item, index);
+      options?.onResult?.(value, index);
+      values.push(value);
+    }
+    return values;
+  },
   cleanupProblems: vi.fn(() => []),
   readArgvLog: vi.fn(() => "argv"),
-  runEngine: vi.fn(() => {
+  runEngineAsync: vi.fn(async () => {
     harness.runCount++;
     if (harness.runCount === 1) {
       return {
         exitCode: harness.firstExitCode,
         output: harness.firstOutput,
+        stdout: harness.firstOutput,
         home: harness.root,
+        argvLog: "",
       };
     }
     return {
       exitCode: 0,
       output: harness.secondOutput,
+      stdout: harness.secondOutput,
       home: harness.root,
+      argvLog: "",
     };
   }),
-  runEngineSplit: vi.fn(),
-  runPublicCli: vi.fn(),
+  runEngineSplitAsync: vi.fn(),
+  runPublicCliAsync: vi.fn(),
 }));
 
 vi.mock("../lib/goldenMutationCatalog", () => ({

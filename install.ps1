@@ -12,6 +12,10 @@ $ErrorActionPreference = 'Stop'
 $BunPin = "1.5.0"
 # END GENERATED BUN PIN
 
+# BEGIN GENERATED BUN FLOOR
+$BunFloor = "1.5.0"
+# END GENERATED BUN FLOOR
+
 function Write-Ok([string]$Message) {
   [Console]::Error.WriteLine("[ok] $Message")
 }
@@ -43,6 +47,22 @@ function Find-Bun {
     }
   }
   return $null
+}
+
+function Get-BunVersion([string]$BunPath) {
+  $PreviousPreference = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $BunOutput = & $BunPath --version 2>$null
+    if ($LASTEXITCODE -eq 0) {
+      return ([string]($BunOutput -join "`n")).TrimEnd("`r")
+    }
+  } catch {
+    return ''
+  } finally {
+    $ErrorActionPreference = $PreviousPreference
+  }
+  return ''
 }
 
 function Test-SameFile([string]$First, [string]$Second) {
@@ -91,6 +111,7 @@ if ($ProcessorArchitecture -ne 'AMD64') {
 # END GENERATED HOSTS
 
 $Bun = Find-Bun
+$InstalledBunNow = $false
 if ($null -eq $Bun) {
   Write-Warn 'Bun not found - installing (download-then-run)...'
   $TempInstaller = Join-Path ([IO.Path]::GetTempPath()) "bun-install-$([Guid]::NewGuid().ToString('N')).ps1"
@@ -110,11 +131,30 @@ if ($null -eq $Bun) {
     Write-ErrorMessage 'Bun install failed. Install manually: https://bun.sh'
     exit 1
   }
-  $BunVersion = & $Bun --version 2>$null
-  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$BunVersion)) {
-    $BunVersion = 'version unknown'
+  $InstalledBunNow = $true
+}
+
+$DetectedBunVersion = Get-BunVersion $Bun
+if ($InstalledBunNow) {
+  $DisplayVersion = if ([string]::IsNullOrWhiteSpace($DetectedBunVersion)) { 'version unknown' } else { $DetectedBunVersion }
+  Write-Ok "Bun installed ($DisplayVersion)"
+}
+
+$NormalizedBunVersion = $DetectedBunVersion -replace '[-+].*$', ''
+$InstalledBunVersion = $null
+$RequiredBunVersion = $null
+if ($NormalizedBunVersion -match '^\d+\.\d+\.\d+$' -and $BunFloor -match '^\d+\.\d+\.\d+$') {
+  try {
+    $InstalledBunVersion = [version]::Parse($NormalizedBunVersion)
+    $RequiredBunVersion = [version]::Parse($BunFloor)
+  } catch {
+    $InstalledBunVersion = $null
+    $RequiredBunVersion = $null
   }
-  Write-Ok "Bun installed ($([string]($BunVersion -join "`n")))"
+}
+if ($null -ne $InstalledBunVersion -and $null -ne $RequiredBunVersion -and $InstalledBunVersion -lt $RequiredBunVersion) {
+  Write-ErrorMessage "Bun $DetectedBunVersion is below the required floor $BunFloor. If bun is not on PATH, add its directory first. Run: bun upgrade"
+  exit 1
 }
 
 Write-Ok 'Installing docks-kit via bun...'

@@ -1,6 +1,6 @@
 ---
 name: solid
-description: "Use when applying SOLID while designing a module/service/class with mixed concerns, replacing switches with strategy maps, instanceof with unions, fat interfaces, or hard-coded SDK deps (TS/Rust/Python/Go). Not for repo-wide sweeps (use refactor), React APIs (use react-component-patterns), or type design (use type-safety-discipline)."
+description: "Use when applying SOLID while designing a module/service/class with mixed concerns, refactoring a file > 300 LOC with mixed change axes, replacing switches with strategy maps, instanceof with unions, fat interfaces, or hard-coded SDK deps (TS/Rust/Python/Go). Not for repo-wide sweeps (use refactor), React APIs (use react-component-patterns), or type design (use type-safety-discipline)."
 metadata:
   updated: "2026-12-22"
 ---
@@ -27,7 +27,7 @@ Before proposing any structural split, run the three tests from [`references/dep
 
 ## When to Use
 
-- A module or file has crossed ~300 LOC and two change axes share the file.
+- A module or file is `> 300 LOC` and two change axes share the file.
 - A switch / if-else chain has 5+ arms and is about to grow another.
 - An interface or class has 10+ methods, with subsets only relevant in specific modes.
 - Business logic instantiates a concrete SDK (`new StripeClient(...)`) directly.
@@ -56,7 +56,7 @@ The principles below are universal. For idiomatic BAD/GOOD code per language, lo
 
 The word "and" in a function or module name is an SRP red flag.
 
-**Indicators:** file > 300 LOC with two unrelated concerns; two pull requests touching the same file for unrelated reasons; tests for one concern fail when the other is changed.
+**Indicators:** file `> 300 LOC` with two unrelated change axes (LOC count alone is not a violation; split only when the deletion test in `references/depth-and-seams.md` concentrates complexity); two pull requests touching the same file for unrelated reasons; tests for one concern fail when the other is changed.
 
 ## O — Open/Closed (Strategy Map)
 

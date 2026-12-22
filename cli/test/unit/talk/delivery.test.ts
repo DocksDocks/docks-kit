@@ -1759,6 +1759,50 @@ describe("delivery to a working session (#571)", () => {
     expect(delivery.reservationCount).toBe(fit);
   });
 
+  it("fits eight exact 524,288-byte aside bodies in 4 MiB using decoded-body JSON sizing and queues the ninth", async () => {
+    const { fake, delivery } = setup();
+    fake.idle = false;
+    fake.refuseTurns = true;
+    const asks = makeAskStore(clock);
+    const deliverHandler = new Map(
+      talkRequestHandlers({
+        receiverFor: (registration) =>
+          registration.instanceId === delivery.registration?.instanceId ? delivery : undefined,
+        asks,
+      }),
+    ).get(DELIVER_KIND);
+    if (deliverHandler === undefined) throw new Error("missing deliver handler");
+    const exactMaxBody = (): DeliverBody => {
+      const candidate = controlNamed();
+      const pad = MAX_MESSAGE_BYTES - messageBytes(candidate);
+      return { ...candidate, text: `${candidate.text}${"a".repeat(pad)}` };
+    };
+    const bodies = Array.from({ length: 8 }, () => exactMaxBody());
+    for (const body of bodies) {
+      expect(messageBytes(body)).toBe(MAX_MESSAGE_BYTES);
+      expect(Buffer.byteLength(formatDelivery(body).content, "utf8")).toBeLessThan(
+        MAX_MESSAGE_BYTES,
+      );
+    }
+    const callDeliver = async (body: DeliverBody) => {
+      const json = await Effect.runPromise(encodeDeliverBody(body));
+      return Effect.runPromise(deliverHandler(json, { registration: REG_A, kind: DELIVER_KIND }));
+    };
+    const answers = bodies.map(callDeliver);
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
+    expect(await Promise.all(answers)).toEqual(
+      bodies.map((body) => ({
+        outcome: "submitted",
+        messageId: body.messageId,
+        instanceId: REG_A.instanceId,
+      })),
+    );
+    expect(delivery.reservationCount).toBe(8);
+    const ninth = callDeliver(exactMaxBody());
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
+    expect(await ninth).toMatchObject({ outcome: "queued" });
+  });
+
   it("admits a second message with the id of an aside whose reservation ended, and confirms each aside only by its own entry", async () => {
     const { fake, delivery } = setup();
     fake.idle = false;

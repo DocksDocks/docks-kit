@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 import { Cause, Effect, FileSystem, Option, Schema } from "effect";
 
-import { errorMessage } from "./errorText";
+import { errnoCode, errorMessage } from "./errorText";
 import { nodeError, readTextKeepingBom } from "./fileText";
 import { parseJson } from "./jq";
 import { rawPlatform } from "./os";
@@ -12,6 +12,7 @@ import {
   agentRoots,
   causeMessage,
   commandName,
+  createTidyCache,
   DAY_MS,
   defaultBranchRef,
   firstLine,
@@ -22,6 +23,7 @@ import {
   localDocker,
   mainRepository,
   normalizePath,
+  normalizeUniquePaths,
   notLocalMessage,
   orphanParents,
   PROCESS_LIST_UNAVAILABLE,
@@ -32,6 +34,7 @@ import {
   worktreeRepository,
   type DockerAccess,
   type ProcessRow,
+  type TidyCache,
   type TidyFailure,
   type TidyHost,
   type TidyInputs,
@@ -60,6 +63,7 @@ const REPORT_PROCESS_AGE_MS = 12 * HOUR_MS;
 const RECENT_MS = 30 * DAY_MS;
 const TEMP_ENTRY_COUNT = 5;
 const TEMP_ROOTS = ["/tmp", "/var/tmp"] as const;
+const FS_CONCURRENCY = 16;
 
 const DEV_PROCESS =
   /\b(node|bun|deno|npm|pnpm|yarn|npx|bunx|python[0-9.]*|php|ruby|java|cargo|vite|next|webpack|esbuild|tsc|vitest|jest|playwright|chrome|chromium|mysqld|postgres|redis-server|mongod|ssh|kubectl|cloudflared|ngrok|tail|watch)(?![-\w])/;
@@ -113,16 +117,57 @@ const sizeKb = Effect.fnUntraced(function* (path: string, host: TidyHost) {
   });
 });
 
+const isMissingPath = Effect.fnUntraced(function* (path: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.lstat(path).pipe(
+    Effect.as(false),
+    Effect.catchTag("PlatformError", (error) =>
+      Effect.succeed(error.reason._tag === "NotFound" || errnoCode(nodeError(error)) === "ENOENT"),
+    ),
+  );
+});
+
+const optionalTempSizeKb = Effect.fnUntraced(function* (path: string, host: TidyHost) {
+  const result = yield* host.run("du", ["-sk", "--", path]);
+  if (result.missing) {
+    return yield* new ReportSectionFailed({ message: "du is not on PATH" });
+  }
+  const kb = Number.parseInt(result.stdout.trim().split(/\s+/)[0] ?? "", 10);
+  if (Number.isFinite(kb)) return kb;
+  if (yield* isMissingPath(path)) return undefined;
+  return yield* new ReportSectionFailed({ message: `du ${path}: ${firstLine(result)}` });
+});
+
+export const measureTempDirectorySizes = Effect.fnUntraced(function* (
+  groups: ReadonlyArray<ReadonlyArray<string>>,
+  host: TidyHost,
+): Effect.fn.Return<Map<string, number>, TidyFailure | ReportSectionFailed, FileSystem.FileSystem> {
+  const paths = groups.flat();
+  const sizes = yield* runBounded(
+    paths.map((path) => optionalTempSizeKb(path, host)),
+    3,
+  );
+  const combined = new Map<string, number>();
+  paths.forEach((path, index) => {
+    const kb = sizes[index];
+    if (kb !== undefined) combined.set(path, kb);
+  });
+  return combined;
+});
+
 const sizeLines = Effect.fnUntraced(function* (
   entries: ReadonlyArray<{ readonly path: string; readonly hint?: string }>,
   home: string,
   host: TidyHost,
 ) {
-  const present: Array<{ readonly path: string; readonly hint?: string }> = [];
-  for (const entry of entries) {
-    const path = entry.path.startsWith("/") ? entry.path : join(home, entry.path);
-    if ((yield* lstatOrUndefined(path))?.type === "Directory") present.push({ ...entry, path });
-  }
+  const resolved = entries.map((entry) => ({
+    ...entry,
+    path: entry.path.startsWith("/") ? entry.path : join(home, entry.path),
+  }));
+  const stats = yield* Effect.forEach(resolved, (entry) => lstatOrUndefined(entry.path), {
+    concurrency: FS_CONCURRENCY,
+  });
+  const present = resolved.filter((_, index) => stats[index]?.type === "Directory");
   const sizes = yield* runBounded(
     present.map((entry) => sizeKb(entry.path, host)),
     3,
@@ -143,14 +188,28 @@ const memorySection = Effect.fnUntraced(function* (
   const lines: Array<string> = [];
   if (rawPlatform() === "linux") {
     const fs = yield* FileSystem.FileSystem;
-    const meminfo = yield* fs.readFileString("/proc/meminfo").pipe(
-      Effect.mapError((error) => {
-        const cause = nodeError(error);
-        return new ReportSectionFailed({
-          message: errorMessage(cause),
-          cause,
-        });
-      }),
+    const [meminfo, dfProbe] = yield* Effect.all(
+      [
+        fs.readFileString("/proc/meminfo").pipe(
+          Effect.mapError((error) => {
+            const cause = nodeError(error);
+            return new ReportSectionFailed({
+              message: errorMessage(cause),
+              cause,
+            });
+          }),
+        ),
+        Effect.gen(function* () {
+          const mountCandidates = ["/tmp", "/dev/shm"] as const;
+          const stats = yield* Effect.forEach(mountCandidates, (path) => lstatOrUndefined(path), {
+            concurrency: 2,
+          });
+          const mounts = mountCandidates.filter((_, index) => stats[index] !== undefined);
+          const df = yield* host.run("df", ["-kP", ...mounts]);
+          return { mounts, df };
+        }),
+      ],
+      { concurrency: "unbounded" },
     );
     const field = (name: string): number | undefined => {
       const match = new RegExp(`^${name}:\\s+(\\d+) kB`, "m").exec(meminfo);
@@ -161,11 +220,7 @@ const memorySection = Effect.fnUntraced(function* (
     if (total !== undefined && free !== undefined) {
       lines.push(`swap: ${formatKb(total - free)} used of ${formatKb(total)}`);
     }
-    const mounts: Array<string> = [];
-    for (const path of ["/tmp", "/dev/shm"]) {
-      if ((yield* lstatOrUndefined(path)) !== undefined) mounts.push(path);
-    }
-    const df = yield* host.run("df", ["-kP", ...mounts]);
+    const { mounts, df } = dfProbe;
     if (df.code !== 0) lines.push(`unavailable: df: ${firstLine(df)}`);
     else {
       const dfRows = df.stdout
@@ -196,41 +251,72 @@ const memorySection = Effect.fnUntraced(function* (
   return lines;
 });
 
-const temporarySection = Effect.fnUntraced(function* (host: TidyHost, now: number) {
+const temporarySection = Effect.fnUntraced(function* (
+  host: TidyHost,
+  now: number,
+  cache: TidyCache,
+  tempRoots: ReadonlyArray<string> = TEMP_ROOTS,
+) {
   const uid = process.getuid?.();
-  const roots = [...new Set(yield* Effect.forEach(TEMP_ROOTS, (root) => normalizePath(root)))];
-  const entries: Array<{
-    readonly path: string;
-    readonly ageMs: number;
-    readonly directory: boolean;
-    readonly kb: number;
-  }> = [];
-  for (const root of roots) {
-    for (const name of yield* sortedEntries(root)) {
-      const path = join(root, name);
-      const stats = yield* lstatOrUndefined(path);
-      if (stats === undefined) continue;
-      const owner = Option.getOrUndefined(stats.uid);
-      if (uid !== undefined && owner !== uid) continue;
-      const mtime = mtimeMs(stats);
-      if (mtime === undefined) continue;
-      const blocks = Option.getOrElse(stats.blocks, () => 0n);
-      entries.push({
-        path,
-        ageMs: now - mtime,
-        directory: stats.type === "Directory",
-        kb: Math.ceil((Number(blocks) * 512) / 1024),
-      });
-    }
-  }
-  const directories = entries.filter((entry) => entry.directory);
-  const sizes = yield* runBounded(
-    directories.map((entry) => sizeKb(entry.path, host)),
-    3,
+  const roots = [
+    ...new Set(
+      yield* Effect.forEach(tempRoots, (root) => normalizePath(root, cache), {
+        concurrency: FS_CONCURRENCY,
+      }),
+    ),
+  ];
+  const perRootEntries = yield* Effect.forEach(
+    roots,
+    (root) =>
+      Effect.gen(function* () {
+        const names = yield* sortedEntries(root);
+        const statsList = yield* Effect.forEach(
+          names,
+          (name) => lstatOrUndefined(join(root, name)),
+          { concurrency: FS_CONCURRENCY },
+        );
+        const entries: Array<{
+          readonly path: string;
+          readonly ageMs: number;
+          readonly directory: boolean;
+          readonly kb: number;
+        }> = [];
+        names.forEach((name, index) => {
+          const stats = statsList[index];
+          if (stats === undefined) return;
+          const owner = Option.getOrUndefined(stats.uid);
+          if (uid !== undefined && owner !== uid) return;
+          const mtime = mtimeMs(stats);
+          if (mtime === undefined) return;
+          const blocks = Option.getOrElse(stats.blocks, () => 0n);
+          entries.push({
+            path: join(root, name),
+            ageMs: now - mtime,
+            directory: stats.type === "Directory",
+            kb: Math.ceil((Number(blocks) * 512) / 1024),
+          });
+        });
+        return entries;
+      }),
+    { concurrency: FS_CONCURRENCY },
   );
+
+  const entries = perRootEntries.flat();
+  const directoryGroups = perRootEntries
+    .map((group) => group.filter((entry) => entry.directory).map((entry) => entry.path))
+    .filter((group) => group.length > 0);
+  const directorySizes =
+    directoryGroups.length === 0
+      ? new Map<string, number>()
+      : yield* measureTempDirectorySizes(directoryGroups, host);
+
   const measured = [
     ...entries.filter((entry) => !entry.directory),
-    ...directories.map((entry, index) => ({ ...entry, kb: sizes[index] })),
+    ...entries.flatMap((entry) => {
+      if (!entry.directory) return [];
+      const kb = directorySizes.get(entry.path);
+      return kb === undefined ? [] : [{ ...entry, kb }];
+    }),
   ];
   const largest = measured.sort((a, b) => b.kb - a.kb).slice(0, TEMP_ENTRY_COUNT);
   if (largest.length === 0) return [];
@@ -262,10 +348,12 @@ const processSection = Effect.fnUntraced(function* (
   rows: ReadonlyArray<ProcessRow> | undefined,
   territory: ReadonlyArray<string>,
   host: TidyHost,
+  cache: TidyCache,
 ) {
   if (rows === undefined) return [`unavailable: ${PROCESS_LIST_UNAVAILABLE}`];
   const parents = orphanParents(rows);
-  const selected: Array<ProcessRow> = [];
+  const candidates: Array<{ readonly row: ProcessRow; readonly devOrphan: boolean }> = [];
+  const cwdsToNormalize: Array<string> = [];
   for (const row of rows) {
     if (row.ageMs < REPORT_PROCESS_AGE_MS || isProtectedProcess(row)) continue;
     const names = row.args
@@ -274,11 +362,24 @@ const processSection = Effect.fnUntraced(function* (
       .join(" ");
     const devOrphan = parents.has(row.ppid) && DEV_PROCESS.test(names);
     if (devOrphan) {
+      candidates.push({ row, devOrphan: true });
+      continue;
+    }
+    if (row.cwd === undefined) continue;
+    candidates.push({ row, devOrphan: false });
+    cwdsToNormalize.push(row.cwd);
+  }
+  if (cwdsToNormalize.length > 0) {
+    yield* normalizeUniquePaths(cwdsToNormalize, cache);
+  }
+  const selected: Array<ProcessRow> = [];
+  for (const { row, devOrphan } of candidates) {
+    if (devOrphan) {
       selected.push(row);
       continue;
     }
     if (row.cwd === undefined) continue;
-    const cwd = yield* normalizePath(row.cwd);
+    const cwd = yield* normalizePath(row.cwd, cache);
     if (territory.some((root) => isSameOrInside(root, cwd))) selected.push(row);
   }
   if (selected.length === 0) return [];
@@ -327,24 +428,34 @@ const dockerSection = Effect.fnUntraced(function* (host: TidyHost, docker: Docke
 const trashSection = Effect.fnUntraced(function* (home: string, host: TidyHost) {
   if (rawPlatform() === "darwin") return yield* sizeLines([{ path: ".Trash" }], home, host);
   const files = join(home, ".local", "share", "Trash", "files");
-  const lines = yield* sizeLines([{ path: files }], home, host);
-  if (lines.length === 0) return [];
+  if ((yield* lstatOrUndefined(files))?.type !== "Directory") return [];
   const info = join(home, ".local", "share", "Trash", "info");
-  let oldest: string | undefined;
-  for (const name of yield* sortedEntries(info)) {
-    if (!name.endsWith(".trashinfo")) continue;
-
-    const text = yield* readTextKeepingBom(join(info, name)).pipe(Effect.option);
-    if (Option.isNone(text)) continue;
-    const date = /^DeletionDate=(.+)$/m.exec(text.value)?.[1]?.trim();
-    if (date !== undefined && (oldest === undefined || date < oldest)) oldest = date;
-  }
+  const [kb, oldest, setting] = yield* Effect.all(
+    [
+      sizeKb(files, host),
+      Effect.gen(function* () {
+        const infoNames = (yield* sortedEntries(info)).filter((name) =>
+          name.endsWith(".trashinfo"),
+        );
+        const texts = yield* Effect.forEach(
+          infoNames,
+          (name) => readTextKeepingBom(join(info, name)).pipe(Effect.option),
+          { concurrency: FS_CONCURRENCY },
+        );
+        let earliest: string | undefined;
+        for (const text of texts) {
+          if (Option.isNone(text)) continue;
+          const date = /^DeletionDate=(.+)$/m.exec(text.value)?.[1]?.trim();
+          if (date !== undefined && (earliest === undefined || date < earliest)) earliest = date;
+        }
+        return earliest;
+      }),
+      host.run("gsettings", ["get", "org.gnome.desktop.privacy", "remove-old-trash-files"]),
+    ],
+    { concurrency: "unbounded" },
+  );
+  const lines = [`${formatKb(kb)}  ${files}`];
   if (oldest !== undefined) lines.push(`oldest item deleted ${oldest}`);
-  const setting = yield* host.run("gsettings", [
-    "get",
-    "org.gnome.desktop.privacy",
-    "remove-old-trash-files",
-  ]);
   if (setting.code === 0 && setting.stdout.trim() === "false") {
     lines.push("hint: gsettings set org.gnome.desktop.privacy remove-old-trash-files true");
   }
@@ -355,36 +466,54 @@ const gitSection = Effect.fnUntraced(function* (
   inputs: TidyInputs,
   worktreeRoot: string | undefined,
   host: TidyHost,
+  cache: TidyCache,
 ) {
   const repos = new Set<string>();
   if (inputs.repo !== undefined) {
-    const repo = yield* mainRepository(inputs.repo, host);
+    const repo = yield* mainRepository(inputs.repo, host, cache);
     if (repo !== undefined) repos.add(repo);
   } else {
-    const listing = yield* listWorktreeCandidates(inputs, host);
-    for (const candidate of listing.candidates) {
-      if (candidate.admin === undefined) continue;
-      const repo = yield* worktreeRepository(candidate.path, candidate.admin, host);
+    const listing = yield* listWorktreeCandidates(inputs, host, cache);
+    const withAdmin = listing.candidates.filter(
+      (candidate): candidate is { readonly path: string; readonly admin: string } =>
+        candidate.admin !== undefined,
+    );
+    const resolved = yield* runBounded(
+      withAdmin.map((candidate) =>
+        worktreeRepository(candidate.path, candidate.admin, host, cache),
+      ),
+      3,
+    );
+    for (const repo of resolved) {
       if (repo !== undefined) repos.add(repo);
     }
   }
-  const lines: Array<string> = [];
-  for (const repo of [...repos].sort()) {
-    const worktrees = (yield* repositoryWorktrees(repo, host)) ?? [];
-    const ref = yield* defaultBranchRef(repo, host);
-    if (ref !== undefined) {
+  const sortedRepos = [...repos].sort();
+  const inspectRepo = Effect.fnUntraced(function* (repo: string) {
+    const [worktreesResult, mergedResult, stash] = yield* Effect.all(
+      [
+        repositoryWorktrees(repo, host, cache),
+        defaultBranchRef(repo, host, cache).pipe(
+          Effect.flatMap((ref) =>
+            ref === undefined
+              ? Effect.undefined
+              : host
+                  .git(["-C", repo, "branch", "--merged", ref, "--format=%(refname)"])
+                  .pipe(Effect.map((merged) => ({ ref, merged }))),
+          ),
+        ),
+        host.git(["-C", repo, "stash", "list"]),
+      ],
+      { concurrency: "unbounded" },
+    );
+    const lines: Array<string> = [];
+    const worktrees = worktreesResult ?? [];
+    if (worktreesResult !== undefined && mergedResult !== undefined) {
+      const { ref, merged } = mergedResult;
       const defaultBranch = ref.replace(/^refs\/remotes\/[^/]+\//, "refs/heads/");
       const checkedOut = new Set(
         worktrees.flatMap((entry) => (entry.branch === undefined ? [] : [entry.branch])),
       );
-      const merged = yield* host.git([
-        "-C",
-        repo,
-        "branch",
-        "--merged",
-        ref,
-        "--format=%(refname)",
-      ]);
       const branches = merged.stdout
         .split(/\r?\n/u)
         .filter(
@@ -399,7 +528,6 @@ const gitSection = Effect.fnUntraced(function* (
         lines.push("hint: git branch -d <branch>");
       }
     }
-    const stash = yield* host.git(["-C", repo, "stash", "list"]);
     const stashes = stash.stdout.split("\n").filter((line) => line.trim() !== "").length;
     if (stash.code === 0 && stashes > 0) lines.push(`${repo}: stash entries: ${stashes}`);
     const outside = worktrees
@@ -413,8 +541,13 @@ const gitSection = Effect.fnUntraced(function* (
       );
       lines.push(`hint: docks-kit tidy --repo ${repo}`);
     }
-  }
-  return lines;
+    return lines;
+  });
+  const perRepo = yield* runBounded(
+    sortedRepos.map((repo) => inspectRepo(repo)),
+    3,
+  );
+  return perRepo.flat();
 });
 
 const recentNames = Effect.fnUntraced(function* (
@@ -422,21 +555,36 @@ const recentNames = Effect.fnUntraced(function* (
   now: number,
   keep: (name: string) => boolean,
 ) {
+  const candidates = (yield* sortedEntries(directory)).filter(keep);
+  const statsList = yield* Effect.forEach(
+    candidates,
+    (name) => lstatOrUndefined(join(directory, name)),
+    { concurrency: FS_CONCURRENCY },
+  );
   const names: Array<string> = [];
-  for (const name of yield* sortedEntries(directory)) {
-    if (!keep(name)) continue;
-    const stats = yield* lstatOrUndefined(join(directory, name));
+  candidates.forEach((name, index) => {
+    const stats = statsList[index];
     const mtime = stats === undefined ? undefined : mtimeMs(stats);
     if (mtime !== undefined && now - mtime <= RECENT_MS) names.push(name);
-  }
+  });
   return names;
 });
 
 const CRON_SETTING = /^(?:"[^"=]+"|'[^'=]+'|[^\s=]+)\s*=/u;
 
 const scheduledSection = Effect.fnUntraced(function* (home: string, host: TidyHost, now: number) {
+  const [crontab, units] = yield* Effect.all(
+    [
+      host.run("crontab", ["-l"]),
+      rawPlatform() === "darwin"
+        ? recentNames(join(home, "Library", "LaunchAgents"), now, (name) => name.endsWith(".plist"))
+        : recentNames(join(home, ".config", "systemd", "user"), now, (name) =>
+            /\.(service|timer|path)$/.test(name),
+          ),
+    ],
+    { concurrency: "unbounded" },
+  );
   const lines: Array<string> = [];
-  const crontab = yield* host.run("crontab", ["-l"]);
   if (crontab.code === 0) {
     const entries = crontab.stdout
       .split("\n")
@@ -444,14 +592,6 @@ const scheduledSection = Effect.fnUntraced(function* (home: string, host: TidyHo
       .filter((line) => line !== "" && !line.startsWith("#") && !CRON_SETTING.test(line)).length;
     if (entries > 0) lines.push(`crontab: ${entries} entries`);
   }
-  const units =
-    rawPlatform() === "darwin"
-      ? yield* recentNames(join(home, "Library", "LaunchAgents"), now, (name) =>
-          name.endsWith(".plist"),
-        )
-      : yield* recentNames(join(home, ".config", "systemd", "user"), now, (name) =>
-          /\.(service|timer|path)$/.test(name),
-        );
   if (units.length > 0) {
     const label = rawPlatform() === "darwin" ? "launch agents" : "systemd user units";
     lines.push(`${label} changed in the last 30 days: ${units.join(", ")}`);
@@ -475,23 +615,37 @@ const bunGlobalPackages = Effect.fnUntraced(function* (home: string) {
 
 const globalSection = Effect.fnUntraced(function* (home: string, host: TidyHost, now: number) {
   const keep = (name: string): boolean => name !== ".bin" && name !== ".cache";
-  const lines: Array<string> = [];
   const bunModules = join(home, ".bun", "install", "global", "node_modules");
-  const bun: Array<string> = [];
-  for (const name of yield* bunGlobalPackages(home)) {
-    const stats = yield* lstatOrUndefined(join(bunModules, name));
-    const mtime = stats === undefined ? undefined : mtimeMs(stats);
-    if (mtime !== undefined && now - mtime <= RECENT_MS) bun.push(name);
-  }
+  const [bun, npm] = yield* Effect.all(
+    [
+      Effect.gen(function* () {
+        const packages = yield* bunGlobalPackages(home);
+        const statsList = yield* Effect.forEach(
+          packages,
+          (name) => lstatOrUndefined(join(bunModules, name)),
+          { concurrency: FS_CONCURRENCY },
+        );
+        const recent: Array<string> = [];
+        packages.forEach((name, index) => {
+          const stats = statsList[index];
+          const mtime = stats === undefined ? undefined : mtimeMs(stats);
+          if (mtime !== undefined && now - mtime <= RECENT_MS) recent.push(name);
+        });
+        return recent;
+      }),
+      Effect.gen(function* () {
+        const npmRoot = yield* host.run("npm", ["root", "-g"]);
+        const root = npmRoot.code === 0 ? npmRoot.stdout.trim() : "";
+        return root === "" ? [] : yield* recentNames(root, now, keep);
+      }),
+    ],
+    { concurrency: "unbounded" },
+  );
+  const lines: Array<string> = [];
   if (bun.length > 0)
     lines.push(`bun global installs changed in the last 30 days: ${bun.join(", ")}`);
-  const npmRoot = yield* host.run("npm", ["root", "-g"]);
-  const root = npmRoot.code === 0 ? npmRoot.stdout.trim() : "";
-  if (root !== "") {
-    const npm = yield* recentNames(root, now, keep);
-    if (npm.length > 0)
-      lines.push(`npm global installs changed in the last 30 days: ${npm.join(", ")}`);
-  }
+  if (npm.length > 0)
+    lines.push(`npm global installs changed in the last 30 days: ${npm.join(", ")}`);
   return lines;
 });
 
@@ -513,36 +667,47 @@ export const buildTidyReport = Effect.fn("buildTidyReport")(function* (
   inputs: TidyInputs,
   host: TidyHost,
   docker: DockerAccess,
+  sharedCache?: TidyCache,
 ): Effect.fn.Return<ReadonlyArray<TidyReportSection>, never, FileSystem.FileSystem> {
   if (rawPlatform() === "win32") {
     return [{ title: "Report", lines: ["docks-kit tidy --report supports Linux and macOS"] }];
   }
+  const cache = sharedCache ?? createTidyCache();
   const now = host.now();
-  const home = yield* normalizePath(inputs.home);
-  const roots = yield* agentRoots(inputs);
-
-  const rows = yield* host
-    .processes()
-    .pipe(
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.undefined,
-      ),
-    );
+  const [roots, rows, normalizedTempRoots] = yield* Effect.all(
+    [
+      agentRoots(inputs, cache),
+      host
+        .processes()
+        .pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.undefined,
+          ),
+        ),
+      Effect.forEach(TEMP_ROOTS, (root) => normalizePath(root, cache), {
+        concurrency: FS_CONCURRENCY,
+      }),
+    ],
+    { concurrency: "unbounded" },
+  );
+  const home = roots.home;
 
   const territory: Array<string> = [];
   for (const root of [roots.worktreeRoot, roots.scratchRoot]) {
     if (root !== undefined) territory.push(root);
   }
-  for (const root of TEMP_ROOTS) territory.push(root, yield* normalizePath(root));
+  TEMP_ROOTS.forEach((root, index) => {
+    territory.push(root, normalizedTempRoots[index]);
+  });
   const sections = yield* Effect.all(
     [
       section("Memory", memorySection(rows, host)),
-      section("Temporary directories", temporarySection(host, now)),
-      section("Processes", processSection(rows, territory, host)),
+      section("Temporary directories", temporarySection(host, now, cache)),
+      section("Processes", processSection(rows, territory, host, cache)),
       section("Docker", dockerSection(host, docker)),
       section("Package and tool caches", sizeLines(CACHES, home, host)),
       section("Trash", trashSection(home, host)),
-      section("Git", gitSection(inputs, roots.worktreeRoot, host)),
+      section("Git", gitSection(inputs, roots.worktreeRoot, host, cache)),
       section("Agent histories", sizeLines(HISTORIES, home, host)),
       section("Scheduled jobs and services", scheduledSection(home, host, now)),
       section("Global installs", globalSection(home, host, now)),

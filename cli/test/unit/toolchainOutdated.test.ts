@@ -5,8 +5,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Exit, Fiber, Option, Predicate } from "effect";
+import { Clock, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, Predicate } from "effect";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
 import type { Ctx } from "../../src/engine-native";
@@ -25,6 +26,17 @@ import { verifiedVersion } from "../lib/toolchainManifest";
 
 let home = "";
 const NOW = 1_800_000_000_000;
+const liveClock = Clock.Clock.defaultValue();
+
+const fixedClock = (read: () => number): Clock.Clock => ({
+  currentTimeMillis: Effect.sync(read),
+  currentTimeMillisUnsafe: read,
+  currentTimeNanos: Effect.sync(() => BigInt(read()) * 1_000_000n),
+  currentTimeNanosUnsafe: () => BigInt(read()) * 1_000_000n,
+  monotonicTimeNanos: liveClock.monotonicTimeNanos,
+  monotonicTimeNanosUnsafe: () => liveClock.monotonicTimeNanosUnsafe(),
+  sleep: (duration) => liveClock.sleep(duration),
+});
 /** The deadline of a spawned CLI child: it ends before the case deadline, so the case can still report and clean up. */
 const CHILD_DEADLINE_MS = SPAWN_TIMEOUT_MS - 15_000;
 
@@ -409,6 +421,265 @@ describe("toolchain outdated", () => {
         await Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.timeoutOption("2 seconds")));
       }
     }
+  });
+
+  it("batches cache reads and writes in outdatedReport into one store open each", async () => {
+    const origExec: (this: DatabaseSync, sql: string) => void = Reflect.get(
+      DatabaseSync.prototype,
+      "exec",
+    );
+    let walOpens = 0;
+    const spy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (sql.includes("PRAGMA journal_mode = WAL")) walOpens += 1;
+      return origExec.call(this, sql);
+    });
+    const fetchImpl: FetchLike = async (url) =>
+      jsonResponse({
+        tag_name: url.includes("/repos/oven-sh/bun/")
+          ? `bun-v${verifiedVersion("bun")}`
+          : `v${verifiedVersion("omp")}`,
+      });
+    try {
+      expect(await runReport(makeCtx([]), { refresh: true, fetchImpl })).toBe(0);
+      expect(walOpens).toBe(1);
+
+      walOpens = 0;
+      const cachedFetch = vi.fn<FetchLike>(async () => {
+        throw new Error("expected cache hit");
+      });
+      expect(await runReport(makeCtx([]), { refresh: false, fetchImpl: cachedFetch })).toBe(0);
+      expect(walOpens).toBe(1);
+      expect(cachedFetch).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("does not let an older overlapping report overwrite a newer refresh in cache", async () => {
+    const slowGate = Promise.withResolvers<void>();
+    let slowStarted = 0;
+    const toolsCount = upstreamTools().length;
+    const slowFetch: FetchLike = async (url) => {
+      slowStarted += 1;
+      await slowGate.promise;
+      return jsonResponse({
+        tag_name: url.includes("/repos/oven-sh/bun/") ? "bun-v1.0.0" : "v1.0.0",
+      });
+    };
+    const fastFetch: FetchLike = async (url) =>
+      jsonResponse({
+        tag_name: url.includes("/repos/oven-sh/bun/") ? "bun-v2.0.0" : "v2.0.0",
+      });
+
+    const slowReport = runReport(makeCtx([]), { refresh: false, fetchImpl: slowFetch });
+    try {
+      await vi.waitFor(() => expect(slowStarted).toBe(toolsCount));
+      const beforeRefresh = Date.now();
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(beforeRefresh));
+      expect(await runReport(makeCtx([]), { refresh: true, fetchImpl: fastFetch })).toBe(0);
+    } finally {
+      slowGate.resolve();
+    }
+    expect(await slowReport).toBe(0);
+
+    const cachedOut: Array<string> = [];
+    const neverFetch = vi.fn<FetchLike>(async () => {
+      throw new Error("expected cache hit");
+    });
+    expect(await runReport(makeCtx(cachedOut), { refresh: false, fetchImpl: neverFetch })).toBe(0);
+    expect(neverFetch).not.toHaveBeenCalled();
+    expect(cachedOut.join("")).toMatch(/^bun\s+managed\s+\S+\s+2\.0\.0\s/m);
+    expect(cachedOut.join("")).toMatch(/^omp\s+check\s+\S+\s+2\.0\.0\s/m);
+  });
+
+  it("preserves a committed refresh on equal timestamps, paused pre-DB writes, and recovers future-dated rows", async () => {
+    const versionFetch =
+      (version: string): FetchLike =>
+      async (url) =>
+        jsonResponse({
+          tag_name: url.includes("/repos/oven-sh/bun/") ? `bun-v${version}` : `v${version}`,
+        });
+    const neverFetch = vi.fn<FetchLike>(async () => {
+      throw new Error("expected cache hit");
+    });
+
+    let clockMs = 100;
+    const clock = fixedClock(() => clockMs);
+    const runAtClock = (
+      ctx: Ctx,
+      options: { readonly refresh: boolean; readonly fetchImpl?: FetchLike },
+    ) =>
+      Effect.runPromise(
+        outdatedReport(ctx, options).pipe(
+          Effect.provide(BunServices.layer),
+          Effect.provideService(Clock.Clock, clock),
+        ),
+      );
+
+    const tieGate = Promise.withResolvers<void>();
+    let tieStarted = 0;
+    const toolsCount = upstreamTools().length;
+    const tieSlowFetch: FetchLike = async (url) => {
+      tieStarted += 1;
+      await tieGate.promise;
+      return versionFetch("1.0.0")(url);
+    };
+    const tieSlow = runAtClock(makeCtx([]), { refresh: false, fetchImpl: tieSlowFetch });
+    try {
+      await vi.waitFor(() => expect(tieStarted).toBe(toolsCount));
+      expect(
+        await runAtClock(makeCtx([]), { refresh: true, fetchImpl: versionFetch("2.0.0") }),
+      ).toBe(0);
+    } finally {
+      tieGate.resolve();
+    }
+    expect(await tieSlow).toBe(0);
+
+    const tieOut: Array<string> = [];
+    expect(await runAtClock(makeCtx(tieOut), { refresh: false, fetchImpl: neverFetch })).toBe(0);
+    expect(tieOut.join("")).toMatch(/^bun\s+managed\s+\S+\s+2\.0\.0\s/m);
+    expect(tieOut.join("")).toMatch(/^omp\s+check\s+\S+\s+2\.0\.0\s/m);
+
+    rmSync(home, { recursive: true, force: true });
+    home = mkdtempSync(join(tmpdir(), "docks-outdated-paused-"));
+    clockMs = 100;
+    const reached = Deferred.makeUnsafe<void>();
+    const dbGate = Deferred.makeUnsafe<void>();
+    let gatedOnce = false;
+    const gatedFiles = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          makeDirectory: (path, options) => {
+            if (!gatedOnce && path.endsWith(".docks-kit")) {
+              gatedOnce = true;
+              return Deferred.succeed(reached, undefined).pipe(
+                Effect.andThen(Deferred.await(dbGate)),
+                Effect.andThen(real.makeDirectory(path, options)),
+              );
+            }
+            return real.makeDirectory(path, options);
+          },
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    const pausedFiber = Effect.runFork(
+      outdatedReport(makeCtx([]), { refresh: false, fetchImpl: versionFetch("1.0.0") }).pipe(
+        Effect.provide(gatedFiles),
+        Effect.provideService(Clock.Clock, clock),
+      ),
+    );
+    await Effect.runPromise(Deferred.await(reached));
+
+    clockMs = 110;
+    expect(await runAtClock(makeCtx([]), { refresh: true, fetchImpl: versionFetch("2.0.0") })).toBe(
+      0,
+    );
+
+    clockMs = 120;
+    await Effect.runPromise(Deferred.succeed(dbGate, undefined));
+    expect(await Effect.runPromise(Fiber.join(pausedFiber))).toBe(0);
+
+    const pausedOut: Array<string> = [];
+    expect(await runAtClock(makeCtx(pausedOut), { refresh: false, fetchImpl: neverFetch })).toBe(0);
+    expect(pausedOut.join("")).toMatch(/^bun\s+managed\s+\S+\s+2\.0\.0\s/m);
+    expect(pausedOut.join("")).toMatch(/^omp\s+check\s+\S+\s+2\.0\.0\s/m);
+
+    for (const { tool } of upstreamTools()) {
+      await Effect.runPromise(
+        writeCache(home, `upstream:${tool}`, "9.9.9", 500, 500).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+    }
+    clockMs = 120;
+    expect(
+      await runAtClock(makeCtx([]), { refresh: false, fetchImpl: versionFetch("3.0.0") }),
+    ).toBe(0);
+
+    const recoveredOut: Array<string> = [];
+    expect(await runAtClock(makeCtx(recoveredOut), { refresh: false, fetchImpl: neverFetch })).toBe(
+      0,
+    );
+    expect(neverFetch).not.toHaveBeenCalled();
+    expect(recoveredOut.join("")).toMatch(/^bun\s+managed\s+\S+\s+3\.0\.0\s/m);
+    expect(recoveredOut.join("")).toMatch(/^omp\s+check\s+\S+\s+3\.0\.0\s/m);
+  });
+
+  it("does not let a paused latestUpstream overwrite a newer refresh committed before its DB transaction", async () => {
+    let clockMs = 100;
+    const clock = fixedClock(() => clockMs);
+    const reached = Deferred.makeUnsafe<void>();
+    const dbGate = Deferred.makeUnsafe<void>();
+    let gatedOnce = false;
+    const gatedFiles = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          makeDirectory: (path, options) => {
+            if (!gatedOnce && path.endsWith(".docks-kit")) {
+              gatedOnce = true;
+              return Deferred.succeed(reached, undefined).pipe(
+                Effect.andThen(Deferred.await(dbGate)),
+                Effect.andThen(real.makeDirectory(path, options)),
+              );
+            }
+            return real.makeDirectory(path, options);
+          },
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    const pausedFiber = Effect.runFork(
+      latestUpstream("omp", {
+        home,
+        refresh: false,
+        now: clockMs,
+        fetchImpl: async () => jsonResponse({ tag_name: "v1.0.0" }),
+      }).pipe(Effect.provide(gatedFiles), Effect.provideService(Clock.Clock, clock)),
+    );
+    try {
+      await Effect.runPromise(Deferred.await(reached));
+
+      clockMs = 110;
+      expect(
+        await Effect.runPromise(
+          latestUpstream("omp", {
+            home,
+            refresh: true,
+            now: clockMs,
+            fetchImpl: async () => jsonResponse({ tag_name: "v2.0.0" }),
+          }).pipe(Effect.provide(BunServices.layer), Effect.provideService(Clock.Clock, clock)),
+        ),
+      ).toEqual({ ok: true, version: "2.0.0" });
+
+      clockMs = 120;
+    } finally {
+      await Effect.runPromise(Deferred.succeed(dbGate, undefined));
+    }
+    expect(await Effect.runPromise(Fiber.join(pausedFiber))).toEqual({
+      ok: true,
+      version: "1.0.0",
+    });
+
+    const neverFetch = vi.fn<FetchLike>(async () => {
+      throw new Error("expected cache hit");
+    });
+    expect(
+      await Effect.runPromise(
+        latestUpstream("omp", {
+          home,
+          refresh: false,
+          now: clockMs,
+          fetchImpl: neverFetch,
+        }).pipe(Effect.provide(BunServices.layer), Effect.provideService(Clock.Clock, clock)),
+      ),
+    ).toEqual({ ok: true, version: "2.0.0" });
+    expect(neverFetch).not.toHaveBeenCalled();
   });
 
   describe("spawned CLI", () => {

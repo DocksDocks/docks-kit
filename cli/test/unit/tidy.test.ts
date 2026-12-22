@@ -32,12 +32,14 @@ import { kitCacheDir, scratchRoot, tidyApplyLockPath } from "../../src/engine-na
 import {
   actionSubject,
   applyTidy,
+  createTidyCache,
   defaultTidyHost,
   isLocalDockerEndpoint,
   orphanParents,
   planTidy,
   resolveProcessCwds,
   tidyLogPath,
+  worktreeRepository,
   type CwdProbe,
   type ListedProcess,
   type ProcessRow,
@@ -1024,6 +1026,168 @@ describe("runTidy", () => {
 
     expect(lockStates).toEqual(["held", "acquired"]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "reuses git default branch and per-candidate location cache from planTidy during preview report",
+    async () => {
+      const gitCalls: Array<string> = [];
+      const base = stubHost({ ps: ok(""), processes: () => Effect.succeed([]) });
+      const host: TidyHost = {
+        ...base,
+        git: (args) =>
+          Effect.suspend(() => {
+            gitCalls.push(args.join(" "));
+            return base.git(args);
+          }),
+      };
+
+      const result = await run({ apply: false, report: true }, inputs, host);
+
+      expect(result.lines).toContain("== Git");
+      const symbolicCalls = gitCalls.filter((call) => call.includes("symbolic-ref"));
+      const commonDirCalls = gitCalls.filter((call) => call.includes("--git-common-dir"));
+      expect(symbolicCalls).toHaveLength(1);
+      expect(commonDirCalls.filter((call) => call.includes(sandbox.worktrees.merged))).toHaveLength(
+        1,
+      );
+      expect(new Set(commonDirCalls).size).toBe(commonDirCalls.length);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "validates gitLocation per candidate even when two candidates share an admin parent",
+    async () => {
+      const quiet = quietInputs("shared-admin-parent");
+      const adminParent = join(quiet.home, "repo", ".git", "worktrees");
+      const adminA = join(adminParent, "a");
+      const adminB = join(adminParent, "b");
+      const adminC = join(adminParent, "c");
+      const candA = join(quiet.worktreeRoot, "a");
+      const candB = join(quiet.worktreeRoot, "b");
+      const candC = join(quiet.worktreeRoot, "c");
+      const repoCommon = join(quiet.home, "repo", ".git");
+      const otherCommon = join(quiet.home, "other", ".git");
+      for (const dir of [adminA, adminB, adminC, candA, candB, candC, repoCommon, otherCommon]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      const probed: Array<string> = [];
+      const base = stubHost();
+      const host: TidyHost = {
+        ...base,
+        git: (args) =>
+          Effect.sync(() => {
+            const dir = args[1] ?? "";
+            probed.push(dir);
+            if (dir === candA) return { code: 128, stdout: "", stderr: "broken", missing: false };
+            if (dir === candB) return ok(`${repoCommon}\n`);
+            if (dir === candC) return ok(`${otherCommon}\n`);
+            return { code: 1, stdout: "", stderr: "unexpected", missing: false };
+          }),
+      };
+
+      const cache = createTidyCache();
+      const repoA = await runWithServices(worktreeRepository(candA, adminA, host, cache));
+      const repoB = await runWithServices(worktreeRepository(candB, adminB, host, cache));
+      const repoC = await runWithServices(worktreeRepository(candC, adminC, host, cache));
+
+      expect(repoA).toBeUndefined();
+      expect(repoB).toBe(realpathSync(join(quiet.home, "repo")));
+      expect(repoC).toBeUndefined();
+      expect(probed).toEqual([candA, candB, candC]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not share defaultBranchRef across --separate-git-dir repos under a common parent",
+    async () => {
+      const quiet = quietInputs("separate-git-dir");
+      const gitDirs = join(quiet.home, "gitdirs");
+      const remoteBare = join(quiet.home, "remote.git");
+      const repoA = join(quiet.worktreeRoot, "a-with-remote");
+      const repoB = join(quiet.worktreeRoot, "b-no-remote");
+      const gitDirA = join(gitDirs, "a");
+      const gitDirB = join(gitDirs, "b");
+      mkdirSync(gitDirs, { recursive: true });
+      mkdirSync(remoteBare, { recursive: true });
+      mkdirSync(repoA, { recursive: true });
+      mkdirSync(repoB, { recursive: true });
+
+      runGit(remoteBare, ["init", "--bare", "--initial-branch=main"]);
+      runGit(repoA, ["init", "--initial-branch=main", `--separate-git-dir=${gitDirA}`]);
+      runGit(repoA, ["config", "user.email", "test@example.com"]);
+      runGit(repoA, ["config", "user.name", "Test"]);
+      writeFileSync(join(repoA, "a.txt"), "a\n");
+      runGit(repoA, ["add", "a.txt"]);
+      runGit(repoA, ["commit", "-m", "init a"]);
+      runGit(repoA, ["remote", "add", "origin", remoteBare]);
+      runGit(repoA, ["push", "-u", "origin", "main"]);
+      ageAdminFiles(repoA, 48 * HOUR_MS);
+
+      runGit(repoB, ["init", "--initial-branch=main", `--separate-git-dir=${gitDirB}`]);
+      runGit(repoB, ["config", "user.email", "test@example.com"]);
+      runGit(repoB, ["config", "user.name", "Test"]);
+      writeFileSync(join(repoB, "b.txt"), "b\n");
+      runGit(repoB, ["add", "b.txt"]);
+      runGit(repoB, ["commit", "-m", "init b"]);
+      ageAdminFiles(repoB, 48 * HOUR_MS);
+
+      const remoteMaster = join(quiet.home, "remote-master.git");
+      const repoC = join(quiet.worktreeRoot, "c-master-remote");
+      const gitDirC = join(gitDirs, "c");
+      mkdirSync(remoteMaster, { recursive: true });
+      mkdirSync(repoC, { recursive: true });
+      runGit(remoteMaster, ["init", "--bare", "--initial-branch=master"]);
+      runGit(repoC, ["init", "--initial-branch=master", `--separate-git-dir=${gitDirC}`]);
+      runGit(repoC, ["config", "user.email", "test@example.com"]);
+      runGit(repoC, ["config", "user.name", "Test"]);
+      writeFileSync(join(repoC, "c.txt"), "c\n");
+      runGit(repoC, ["add", "c.txt"]);
+      runGit(repoC, ["commit", "-m", "init c"]);
+      runGit(repoC, ["remote", "add", "origin", remoteMaster]);
+      runGit(repoC, ["push", "-u", "origin", "master"]);
+      runGit(repoC, ["checkout", "-b", "topic"]);
+      writeFileSync(join(repoC, "topic.txt"), "topic\n");
+      runGit(repoC, ["add", "topic.txt"]);
+      runGit(repoC, ["commit", "-m", "topic"]);
+      ageAdminFiles(repoC, 48 * HOUR_MS);
+
+      const tidyPlan = await plan(
+        quiet,
+        stubHost({ ps: ok(""), processes: () => Effect.succeed([]) }),
+      );
+
+      expect(keptReason(tidyPlan, `worktree ${realpathSync(repoA)}`)).toBe("not a linked worktree");
+      expect(keptReason(tidyPlan, `worktree ${realpathSync(repoB)}`)).toBe(
+        "no remote default branch",
+      );
+      expect(keptReason(tidyPlan, `worktree ${realpathSync(repoC)}`)).toBe(
+        "not merged into origin/master",
+      );
+      expect(kinds(tidyPlan, "remove-worktree")).toEqual([]);
+    },
+  );
+
+  it("runs planTidy processes and docker probes concurrently", async () => {
+    const quiet = quietInputs("concurrent-probes");
+    const bothStarted = Deferred.makeUnsafe<void>();
+    let started = 0;
+    const markStarted = Effect.gen(function* () {
+      started += 1;
+      if (started === 2) yield* Deferred.succeed(bothStarted, undefined);
+      yield* Deferred.await(bothStarted);
+    });
+    const base = stubHost({ ps: ok(""), processes: () => Effect.succeed([]) });
+    const host: TidyHost = {
+      ...base,
+      processes: () => markStarted.pipe(Effect.andThen(Effect.succeed([]))),
+      dockerEndpoint: () => markStarted.pipe(Effect.andThen(base.dockerEndpoint())),
+    };
+
+    const tidyPlan = await plan(quiet, host);
+
+    expect(started).toBe(2);
+    expect(tidyPlan.actions).toEqual([]);
+  });
 });
 
 describe("applyTidy", () => {
@@ -1257,6 +1421,383 @@ describe("applyTidy", () => {
     const log = readFileSync(tidyLogPath(sandbox.home), "utf8");
     expect(log).toContain(`removed worktree ${sandbox.worktrees.merged} with 1 container`);
     expect(log).toMatch(/^\d{4}-\d{2}-\d{2}T\S+ stopped process /m);
+  });
+
+  it("runs stop-containers and remove-containers concurrently in deterministic order and cleans networks per project", async () => {
+    const quiet = quietInputs("batch-containers");
+    const bothStopped = Deferred.makeUnsafe<void>();
+    const bothRemoved = Deferred.makeUnsafe<void>();
+    let stopStarted = 0;
+    let rmStarted = 0;
+    const recorded: Array<string> = [];
+    const base = stubHost();
+    const host: TidyHost = {
+      ...base,
+      docker: (args) =>
+        Effect.gen(function* () {
+          const line = `docker ${args.join(" ")}`;
+          recorded.push(line);
+          if (args[2] === "stop") {
+            stopStarted += 1;
+            if (stopStarted === 2) yield* Deferred.succeed(bothStopped, undefined);
+            yield* Deferred.await(bothStopped);
+            if (args[3] === "c-stop-1") {
+              yield* Effect.yieldNow;
+              yield* Effect.yieldNow;
+            }
+            return ok();
+          }
+          if (args[2] === "rm") {
+            rmStarted += 1;
+            if (rmStarted === 2) yield* Deferred.succeed(bothRemoved, undefined);
+            yield* Deferred.await(bothRemoved);
+            if (args[5] === "c-rm-1") {
+              yield* Effect.yieldNow;
+              yield* Effect.yieldNow;
+            }
+            return ok();
+          }
+          if (args[2] === "network" && args[3] === "ls") {
+            const filter = args[6] ?? "";
+            if (filter.endsWith("=proj-a")) return ok("net-1\n");
+            if (filter.endsWith("=proj-b")) return ok("net-2\n");
+            return ok("");
+          }
+          return ok();
+        }),
+    };
+
+    const outcome = await apply(
+      planOf([
+        {
+          kind: "stop-containers",
+          project: "proj-s1",
+          workingDir: join(quiet.worktreeRoot, "s1"),
+          ids: ["c-stop-1"],
+          reason: "idle 30 h",
+        },
+        {
+          kind: "stop-containers",
+          project: "proj-s2",
+          workingDir: join(quiet.worktreeRoot, "s2"),
+          ids: ["c-stop-2"],
+          reason: "idle 30 h",
+        },
+        {
+          kind: "remove-containers",
+          project: "proj-a",
+          workingDir: join(quiet.worktreeRoot, "r1"),
+          ids: ["c-rm-1"],
+          reason: "directory is gone",
+        },
+        {
+          kind: "remove-containers",
+          project: "proj-b",
+          workingDir: join(quiet.worktreeRoot, "r2"),
+          ids: ["c-rm-2"],
+          reason: "directory is gone",
+        },
+      ]),
+      quiet,
+      host,
+    );
+
+    expect(outcome.failures).toBe(0);
+    expect(outcome.lines).toEqual([
+      `stopped 1 container of proj-s1 in ${join(quiet.worktreeRoot, "s1")}`,
+      `stopped 1 container of proj-s2 in ${join(quiet.worktreeRoot, "s2")}`,
+      `removed 1 container of proj-a in ${join(quiet.worktreeRoot, "r1")}`,
+      `removed 1 container of proj-b in ${join(quiet.worktreeRoot, "r2")}`,
+    ]);
+    const networkLsCalls = recorded.filter((call) => call.includes(" network ls "));
+    const networkRmCalls = recorded.filter((call) => call.includes(" network rm "));
+    expect(networkLsCalls.sort()).toEqual([
+      `docker --host ${LOCAL_ENDPOINT} network ls -q --filter label=com.docker.compose.project=proj-a`,
+      `docker --host ${LOCAL_ENDPOINT} network ls -q --filter label=com.docker.compose.project=proj-b`,
+    ]);
+    expect(networkRmCalls.sort()).toEqual([
+      `docker --host ${LOCAL_ENDPOINT} network rm net-1`,
+      `docker --host ${LOCAL_ENDPOINT} network rm net-2`,
+    ]);
+  });
+
+  it("removes the first project's networks before an interrupt during the second container removal", async () => {
+    const quiet = quietInputs("interrupt-remove-containers");
+    const firstNetworksRemoved = Deferred.makeUnsafe<void>();
+    const secondRmStarted = Deferred.makeUnsafe<void>();
+    const released = Deferred.makeUnsafe<void>();
+    const recorded: Array<string> = [];
+    const base = stubHost();
+    const host: TidyHost = {
+      ...base,
+      docker: (args) =>
+        Effect.gen(function* () {
+          const line = `docker ${args.join(" ")}`;
+          recorded.push(line);
+          if (args[2] === "rm" && args[5] === "c-rm-2") {
+            yield* Deferred.succeed(secondRmStarted, undefined);
+            yield* Deferred.await(released);
+            return ok();
+          }
+          if (args[2] === "network" && args[3] === "ls") {
+            return ok("net-1\n");
+          }
+          if (args[2] === "network" && args[3] === "rm") {
+            yield* Deferred.succeed(firstNetworksRemoved, undefined);
+            return ok();
+          }
+          return ok();
+        }),
+    };
+    const tidyPlan = planOf([
+      {
+        kind: "remove-containers",
+        project: "proj-a",
+        workingDir: join(quiet.worktreeRoot, "r1"),
+        ids: ["c-rm-1"],
+        reason: "directory is gone",
+      },
+      {
+        kind: "remove-containers",
+        project: "proj-b",
+        workingDir: join(quiet.worktreeRoot, "r2"),
+        ids: ["c-rm-2"],
+        reason: "directory is gone",
+      },
+    ]);
+    const printed: Array<string> = [];
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => void printed.push(String(line)));
+    const fiber = Effect.runFork(
+      applyTidy(tidyPlan, quiet, host).pipe(Effect.provide(BunServices.layer)),
+    );
+    const bound = Symbol("bound");
+    try {
+      const ready = await Promise.race([
+        Effect.runPromise(
+          Effect.all([Deferred.await(firstNetworksRemoved), Deferred.await(secondRmStarted)], {
+            concurrency: "unbounded",
+          }),
+        ).then(() => "ready" as const),
+        Effect.runPromise(Fiber.await(fiber)).then(() => "ended" as const),
+        sleep(3_000, bound),
+      ]);
+      expect(ready).toBe("ready");
+      expect(
+        await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(3_000, bound)]),
+      ).not.toBe(bound);
+    } finally {
+      Deferred.doneUnsafe(released, Effect.void);
+      await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(3_000)]);
+      vi.mocked(console.log).mockRestore();
+    }
+
+    expect(recorded).toContain(`docker --host ${LOCAL_ENDPOINT} network rm net-1`);
+    expect(printed).toEqual([`removed 1 container of proj-a in ${join(quiet.worktreeRoot, "r1")}`]);
+  });
+
+  it("still cleans other projects' networks when one project's network ls fails", async () => {
+    const quiet = quietInputs("network-ls-partial-fail");
+    const recorded: Array<string> = [];
+    const base = stubHost();
+    const host: TidyHost = {
+      ...base,
+      docker: (args) =>
+        Effect.sync(() => {
+          recorded.push(`docker ${args.join(" ")}`);
+          if (args[2] === "network" && args[3] === "ls") {
+            const filter = args[6] ?? "";
+            if (filter.endsWith("=proj-a")) {
+              return { code: 1, stdout: "", stderr: "network ls failed", missing: false };
+            }
+            if (filter.endsWith("=proj-b")) return ok("net-b\n");
+          }
+          return ok();
+        }),
+    };
+
+    const outcome = await apply(
+      planOf([
+        {
+          kind: "remove-containers",
+          project: "proj-a",
+          workingDir: join(quiet.worktreeRoot, "r1"),
+          ids: ["c-rm-1"],
+          reason: "directory is gone",
+        },
+        {
+          kind: "remove-containers",
+          project: "proj-b",
+          workingDir: join(quiet.worktreeRoot, "r2"),
+          ids: ["c-rm-2"],
+          reason: "directory is gone",
+        },
+      ]),
+      quiet,
+      host,
+    );
+
+    expect(outcome.failures).toBe(0);
+    expect(recorded).toContain(`docker --host ${LOCAL_ENDPOINT} network rm net-b`);
+  });
+
+  it("preserves original action order for interleaved multi-repo worktrees and runs per-repo prune after its removals", async () => {
+    const quiet = quietInputs("interleaved-worktrees");
+    const repoA = join(quiet.home, "repo-a");
+    const repoB = join(quiet.home, "repo-b");
+    const a1 = join(quiet.worktreeRoot, "a1");
+    const b1 = join(quiet.worktreeRoot, "b1");
+    const a2 = join(quiet.worktreeRoot, "a2");
+    const bDone = Deferred.makeUnsafe<void>();
+    const gitCalls: Array<string> = [];
+    const base = stubHost();
+    const host: TidyHost = {
+      ...base,
+      git: (args) =>
+        Effect.gen(function* () {
+          if (args[2] === "worktree" && args[3] === "remove" && args[5] === a1) {
+            yield* Deferred.await(bDone);
+          }
+          gitCalls.push(`git ${args.join(" ")}`);
+          if (args[2] === "worktree" && args[3] === "prune" && args[1] === repoB) {
+            yield* Deferred.succeed(bDone, undefined);
+          }
+          return ok();
+        }),
+    };
+
+    const outcome = await apply(
+      planOf([
+        {
+          kind: "remove-worktree",
+          path: a1,
+          repo: repoA,
+          containerIds: [],
+          projects: [],
+          reason: "merged into origin/main, idle 48 h",
+        },
+        {
+          kind: "remove-worktree",
+          path: b1,
+          repo: repoB,
+          containerIds: [],
+          projects: [],
+          reason: "merged into origin/main, idle 48 h",
+        },
+        {
+          kind: "remove-worktree",
+          path: a2,
+          repo: repoA,
+          containerIds: [],
+          projects: [],
+          reason: "merged into origin/main, idle 48 h",
+        },
+      ]),
+      quiet,
+      host,
+    );
+
+    expect(outcome.failures).toBe(0);
+    expect(outcome.lines).toEqual([
+      `removed worktree ${a1}`,
+      `removed worktree ${b1}`,
+      `removed worktree ${a2}`,
+    ]);
+    const idxA1 = gitCalls.indexOf(`git -C ${repoA} worktree remove -- ${a1}`);
+    const idxA2 = gitCalls.indexOf(`git -C ${repoA} worktree remove -- ${a2}`);
+    const idxPruneA = gitCalls.indexOf(`git -C ${repoA} worktree prune`);
+    const idxB1 = gitCalls.indexOf(`git -C ${repoB} worktree remove -- ${b1}`);
+    const idxPruneB = gitCalls.indexOf(`git -C ${repoB} worktree prune`);
+    expect(idxA1).toBeGreaterThanOrEqual(0);
+    expect(idxA2).toBeGreaterThan(idxA1);
+    expect(idxPruneA).toBeGreaterThan(idxA2);
+    expect(idxB1).toBeGreaterThanOrEqual(0);
+    expect(idxPruneB).toBeGreaterThan(idxB1);
+  });
+
+  it("prints unfinished worktree container lines in deterministic original action order on interrupt", async () => {
+    const quiet = quietInputs("unfinished-order");
+    const repoA = join(quiet.home, "repo-a");
+    const repoB = join(quiet.home, "repo-b");
+    const a1 = join(quiet.worktreeRoot, "a1");
+    const b1 = join(quiet.worktreeRoot, "b1");
+    const bEnteredCleanup = Deferred.makeUnsafe<void>();
+    const aEnteredCleanup = Deferred.makeUnsafe<void>();
+    const released = Deferred.makeUnsafe<void>();
+    const base = stubHost();
+    const host: TidyHost = {
+      ...base,
+      docker: (args) =>
+        Effect.gen(function* () {
+          if (args[2] === "rm" && args[5] === "c-a1") {
+            yield* Deferred.await(bEnteredCleanup);
+            return ok();
+          }
+          if (args[2] === "network" && args[3] === "ls") {
+            const filter = args[6] ?? "";
+            if (filter.endsWith("=proj-b")) {
+              yield* Deferred.succeed(bEnteredCleanup, undefined);
+              yield* Deferred.await(released);
+              return ok("");
+            }
+            if (filter.endsWith("=proj-a")) {
+              yield* Deferred.succeed(aEnteredCleanup, undefined);
+              yield* Deferred.await(released);
+              return ok("");
+            }
+          }
+          return ok();
+        }),
+    };
+    const tidyPlan = planOf([
+      {
+        kind: "remove-worktree",
+        path: a1,
+        repo: repoA,
+        containerIds: ["c-a1"],
+        projects: ["proj-a"],
+        reason: "merged into origin/main, idle 48 h",
+      },
+      {
+        kind: "remove-worktree",
+        path: b1,
+        repo: repoB,
+        containerIds: ["c-b1"],
+        projects: ["proj-b"],
+        reason: "merged into origin/main, idle 48 h",
+      },
+    ]);
+    const printed: Array<string> = [];
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => void printed.push(String(line)));
+    const fiber = Effect.runFork(
+      applyTidy(tidyPlan, quiet, host).pipe(Effect.provide(BunServices.layer)),
+    );
+    const bound = Symbol("bound");
+    try {
+      const ready = await Promise.race([
+        Effect.runPromise(
+          Effect.all([Deferred.await(aEnteredCleanup), Deferred.await(bEnteredCleanup)], {
+            concurrency: "unbounded",
+          }),
+        ).then(() => "ready" as const),
+        Effect.runPromise(Fiber.await(fiber)).then(() => "ended" as const),
+        sleep(3_000, bound),
+      ]);
+      expect(ready).toBe("ready");
+      expect(
+        await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(3_000, bound)]),
+      ).not.toBe(bound);
+    } finally {
+      Deferred.doneUnsafe(released, Effect.void);
+      await Promise.race([Effect.runPromise(Fiber.interrupt(fiber)), sleep(3_000)]);
+      vi.mocked(console.log).mockRestore();
+    }
+
+    const lineA = `removed 1 container of worktree ${a1}`;
+    const lineB = `removed 1 container of worktree ${b1}`;
+    expect(printed).toEqual([lineA, lineB]);
+    const log = readFileSync(tidyLogPath(quiet.home), "utf8");
+    expect(log.indexOf(lineA)).toBeGreaterThanOrEqual(0);
+    expect(log.indexOf(lineB)).toBeGreaterThan(log.indexOf(lineA));
   });
 });
 
@@ -1498,11 +2039,17 @@ function writeMeasuringDu(fixture: Fixture, measured: string): void {
   writeShStub(
     fixture,
     "du",
-    `if [ "$2" = ${shQuote(measured)} ]; then
-  ${shQuote(realTool("du"))} "$@"
-  exit $?
-fi
-printf '${STUB_DU_KB}\\t%s\\n' "$2"`,
+    `for arg in "$@"; do
+  if [ "$arg" = ${shQuote(measured)} ]; then
+    ${shQuote(realTool("du"))} "$@"
+    exit $?
+  fi
+done
+shift
+if [ "$1" = "--" ]; then shift; fi
+for arg in "$@"; do
+  printf '${STUB_DU_KB}\\t%s\\n' "$arg"
+done`,
   );
 }
 
@@ -1512,8 +2059,12 @@ function writeWaitingDu(fixture: Fixture, waitPath: string): void {
   writeShStub(
     fixture,
     "du",
-    `printf '${STUB_DU_KB}\\t%s\\n' "$2"`,
-    `if [ "$2" = ${shQuote(waitPath)} ]; then exec ${shQuote(process.execPath)} ${shQuote(runner)} du-wait "$@"; fi`,
+    `shift
+if [ "$1" = "--" ]; then shift; fi
+for arg in "$@"; do
+  printf '${STUB_DU_KB}\\t%s\\n' "$arg"
+done`,
+    `for arg in "$@"; do if [ "$arg" = ${shQuote(waitPath)} ]; then exec ${shQuote(process.execPath)} ${shQuote(runner)} du-wait "$@"; fi; done`,
   );
 }
 

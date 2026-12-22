@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { Effect } from "effect";
 import { SkillFiles } from "../../src/skills/files.ts";
@@ -17,15 +17,9 @@ import {
 } from "../../src/skills/guard.ts";
 import { metadataUpstream } from "../../src/skills/rubric.ts";
 import config from "./config.json" with { type: "json" };
+import { loadPluginContent, type PluginContent } from "./load.ts";
 import { type MarkdownScan, markdownScans } from "./markdownScan.ts";
-import {
-  findSkillByName,
-  findSkillFiles,
-  pluginDir,
-  skillCandidateDirs,
-  skillsDir,
-} from "./pluginTree.ts";
-import { markdownFiles } from "./references.ts";
+import { skillCandidateDirs, skillsDir } from "./pluginTree.ts";
 
 export interface ScoreResult {
   readonly rows: ReadonlyArray<ScoreRow>;
@@ -41,9 +35,10 @@ const METADATA_KEYS = ["updated", "upstream"];
 const shown = (repoRoot: string, file: string): string =>
   relative(repoRoot, file).split(sep).join("/") || file;
 
-export function checkSkillLayout(repoRoot: string): Array<string> {
-  const root = skillsDir(repoRoot);
-  return findSkillFiles(root)
+export function checkSkillLayout(repoRoot: string, content?: PluginContent): Array<string> {
+  const loaded = content ?? loadPluginContent(repoRoot);
+  const root = loaded.skillsDir;
+  return loaded.skillFiles
     .filter((file) => relative(root, file).split(sep).length !== 2)
     .map((file) => `${shown(repoRoot, file)} is not at skills/<name>/SKILL.md`);
 }
@@ -91,31 +86,22 @@ function bodyBudgetErrors(body: string): Array<string> {
     : [];
 }
 
-function hasNestedReferences(skillDir: string): boolean {
-  const referencesDir = join(skillDir, "references");
-  try {
-    if (!statSync(referencesDir).isDirectory()) return false;
-  } catch {
-    return false;
-  }
-  return readdirSync(referencesDir, { withFileTypes: true }).some((entry) => entry.isDirectory());
-}
-
-export function checkSkillFrontmatter(repoRoot: string): Array<string> {
-  const root = skillsDir(repoRoot);
-  const files = findSkillFiles(root);
+export function checkSkillFrontmatter(repoRoot: string, content?: PluginContent): Array<string> {
+  const loaded = content ?? loadPluginContent(repoRoot);
+  const root = loaded.skillsDir;
+  const files = loaded.skillFiles;
   if (files.length === 0) return [`${shown(repoRoot, root)}: no SKILL.md files found`];
   const failures: Array<string> = [];
   for (const file of files) {
-    const content = readFileSync(file, "utf8");
-    const front = readFrontmatter(content);
+    const text = loaded.text(file);
+    const front = readFrontmatter(text);
     const vendored = front.ok && metadataUpstream(front.value) !== undefined;
-    const errors = frontFindings(dirname(file), content, Date.now())
+    const errors = frontFindings(dirname(file), text, Date.now())
       .filter((finding) => kitFails(finding, vendored))
       .map((finding) => finding.message);
     if (front.ok)
       errors.push(...docksErrors(front.value, vendored), ...bodyBudgetErrors(front.body));
-    if (hasNestedReferences(dirname(file))) errors.push(NESTED_REFERENCES.message);
+    if (loaded.hasNestedReferences(dirname(file))) errors.push(NESTED_REFERENCES.message);
     for (const error of errors) failures.push(`${shown(repoRoot, file)}: ${error}`);
   }
   return failures;
@@ -129,7 +115,9 @@ function markdownBody(text: string): string {
 export function checkReportSection(
   repoRoot: string,
   section: string = config.reportSection,
+  content?: PluginContent,
 ): Array<string> {
+  const loaded = content ?? loadPluginContent(repoRoot);
   const canonical = Buffer.from(section, "utf8");
   const heading = section.split("\n", 1)[0] ?? "";
   if (!heading.startsWith("## ")) {
@@ -138,8 +126,8 @@ export function checkReportSection(
   const failures: Array<string> = [];
   const ended: Array<{ readonly file: string; readonly text: string; readonly before: string }> =
     [];
-  for (const file of findSkillFiles(skillsDir(repoRoot))) {
-    const bytes = readFileSync(file);
+  for (const file of loaded.skillFiles) {
+    const bytes = loaded.bytes(file);
     const start = bytes.length - canonical.length;
     if (
       start >= 0 &&
@@ -148,7 +136,7 @@ export function checkReportSection(
     ) {
       ended.push({
         file,
-        text: markdownBody(bytes.toString("utf8")),
+        text: loaded.body(file),
         before: markdownBody(bytes.subarray(0, start).toString("utf8")),
       });
     } else {
@@ -214,23 +202,26 @@ const flowText = (text: string): string => spaced(text.replace(CONTAINER_MARKERS
 export function checkSharedTexts(
   repoRoot: string,
   texts: ReadonlyArray<SharedText> = config.sharedTexts,
+  content?: PluginContent,
 ): Array<string> {
+  const loaded = content ?? loadPluginContent(repoRoot);
+  loaded.assertPluginDir();
   const failures: Array<string> = [];
-  const skills = skillsDir(repoRoot);
-  const paths = markdownFiles(pluginDir(repoRoot), new Set()).sort();
-  const sources = paths.map((file) => readFileSync(file, "utf8"));
-  const scans = markdownScans([...sources, ...texts.map((entry) => entry.text)]);
+  const skills = loaded.skillsDir;
+  const paths = loaded.markdownFiles;
+  const fileScans = loaded.rawScans();
+  const textScans = markdownScans(texts.map((entry) => entry.text));
   const shared = texts.map((entry, index) => ({
     name: entry.name,
     canonical: flowText(entry.text),
-    rendered: spaced(scans[paths.length + index].prose).trim(),
+    rendered: spaced(textScans[index].prose).trim(),
     variant: new RegExp(entry.variant, "i"),
     files: new Set(entry.files.map((file) => join(skills, file))),
     templates: new Set(entry.templates.map((file) => join(skills, file))),
   }));
   paths.forEach((file, index) => {
-    const text = flowText(sources[index]);
-    const prose = spaced(scans[index].prose);
+    const text = flowText(loaded.text(file));
+    const prose = spaced(fileScans[index].prose);
     for (const { name, canonical, rendered, variant, files, templates } of shared) {
       if (files.has(file) && !prose.includes(rendered) && !prose.includes(canonical)) {
         failures.push(
@@ -269,18 +260,20 @@ const VERIFY_HEADING_PATTERN = /^#{2,3}[^\n]*\bverif(y|ication)\b/im;
 export function checkTransformGuard(
   repoRoot: string,
   names: ReadonlyArray<string> = config.transformingSkills,
+  content?: PluginContent,
 ): Array<string> {
-  const root = skillsDir(repoRoot);
+  const loaded = content ?? loadPluginContent(repoRoot);
+  const root = loaded.skillsDir;
   const failures: Array<string> = [];
   for (const name of names) {
-    const file = findSkillByName(root, name);
+    const file = loaded.skillByName.get(name) ?? null;
     if (file === null) {
       failures.push(
         `listed transforming skill '${name}' has no SKILL.md under ${shown(repoRoot, root)}`,
       );
       continue;
     }
-    const extracted = extractFrontmatter(readFileSync(file, "utf8"));
+    const extracted = extractFrontmatter(loaded.text(file));
     const body = extracted.ok ? extracted.body : "";
     let missing = "";
     if (!PRESERVATION_PATTERN.test(body)) missing += "preservation <constraint>; ";

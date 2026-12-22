@@ -549,6 +549,66 @@ export const publishSecretFile = Effect.fn("publishSecretFile")(function* (write
   }).pipe(Effect.tapError(() => discardTemporary(fd, temporaryPath)));
 });
 
+export const readSecretFileInVerifiedFolder = Effect.fn("readSecretFileInVerifiedFolder")(
+  function* (path: string) {
+    const system = yield* TalkPosixSystem;
+    const named = system.view.lstat(path);
+    if (named._tag === "Failed")
+      return yield* new TalkFileError({ path, reason: `lstat failed: ${named.reason}` });
+    if (named._tag === "Missing" || named.stat.kind !== "file") return Option.none<Uint8Array>();
+    const expected = named.stat;
+    const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+    const opened = yield* Effect.try({
+      try: () => openSync(path, flags),
+      catch: (error) => fileError(path, "open", error),
+    }).pipe(
+      Effect.asSome,
+      Effect.catchTag(
+        "TalkFileError",
+        (failure): Effect.Effect<Option.Option<number>, TalkFileError | TalkTrustError> => {
+          // ENOENT: the name went away after the `lstat`, so no entry is there.
+          if (failure.code === "ENOENT") return Effect.succeed(Option.none<number>());
+          // ELOOP: a symbolic link replaced the regular file after the `lstat`. That is a detected
+          // change at the name, not an absent entry.
+          if (failure.code === "ELOOP") {
+            return Effect.fail(
+              new TalkTrustError({
+                path,
+                reason: "a symbolic link replaced the file during the read",
+              }),
+            );
+          }
+          return Effect.fail(failure);
+        },
+      ),
+    );
+    if (Option.isNone(opened)) return Option.none<Uint8Array>();
+    return yield* Effect.acquireUseRelease(
+      Effect.succeed(opened.value),
+      (fd) =>
+        Effect.gen(function* () {
+          const stats = yield* fileCall(path, "fstat", () => system.fstat(fd));
+          const held = entryStat(stats);
+          if (!isSameFile(held, expected)) {
+            return yield* new TalkTrustError({
+              path,
+              reason: "another file replaced the name during the read",
+            });
+          }
+          const fault = secretFileFault(held, system.user);
+          if (fault !== undefined) return yield* new TalkTrustError({ path, reason: fault });
+          // The size check comes before the read, and the read stops one byte past the limit,
+          // so a file that grows after the `fstat` is never read whole.
+          if (stats.size > BigInt(MAX_SECRET_FILE_BYTES)) {
+            return yield* new TalkFileTooLarge({ path, reason: sizeFault(Number(stats.size)) });
+          }
+          return Option.some(yield* readSecretBytes(path, fd, Number(stats.size), system.read));
+        }),
+      (fd) => Effect.sync(() => closeSync(fd)),
+    );
+  },
+);
+
 /**
  * Reads a secret file as a client (E5 Secret files): after the folder check,
  * `lstat` must show a regular file, else the name is skipped without an open,
@@ -557,62 +617,8 @@ export const publishSecretFile = Effect.fn("publishSecretFile")(function* (write
  * exactly 0600; the read uses that descriptor. Returns `None` for a skipped name.
  */
 export const readSecretFile = Effect.fn("readSecretFile")(function* (path: string) {
-  const system = yield* TalkPosixSystem;
   yield* checkRegistryFolder(posix.dirname(path));
-  const named = system.view.lstat(path);
-  if (named._tag === "Failed")
-    return yield* new TalkFileError({ path, reason: `lstat failed: ${named.reason}` });
-  if (named._tag === "Missing" || named.stat.kind !== "file") return Option.none<Uint8Array>();
-  const expected = named.stat;
-  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-  const opened = yield* Effect.try({
-    try: () => openSync(path, flags),
-    catch: (error) => fileError(path, "open", error),
-  }).pipe(
-    Effect.asSome,
-    Effect.catchTag(
-      "TalkFileError",
-      (failure): Effect.Effect<Option.Option<number>, TalkFileError | TalkTrustError> => {
-        // ENOENT: the name went away after the `lstat`, so no entry is there.
-        if (failure.code === "ENOENT") return Effect.succeed(Option.none<number>());
-        // ELOOP: a symbolic link replaced the regular file after the `lstat`. That is a detected
-        // change at the name, not an absent entry.
-        if (failure.code === "ELOOP") {
-          return Effect.fail(
-            new TalkTrustError({
-              path,
-              reason: "a symbolic link replaced the file during the read",
-            }),
-          );
-        }
-        return Effect.fail(failure);
-      },
-    ),
-  );
-  if (Option.isNone(opened)) return Option.none<Uint8Array>();
-  return yield* Effect.acquireUseRelease(
-    Effect.succeed(opened.value),
-    (fd) =>
-      Effect.gen(function* () {
-        const stats = yield* fileCall(path, "fstat", () => system.fstat(fd));
-        const held = entryStat(stats);
-        if (!isSameFile(held, expected)) {
-          return yield* new TalkTrustError({
-            path,
-            reason: "another file replaced the name during the read",
-          });
-        }
-        const fault = secretFileFault(held, system.user);
-        if (fault !== undefined) return yield* new TalkTrustError({ path, reason: fault });
-        // The size check comes before the read, and the read stops one byte past the limit,
-        // so a file that grows after the `fstat` is never read whole.
-        if (stats.size > BigInt(MAX_SECRET_FILE_BYTES)) {
-          return yield* new TalkFileTooLarge({ path, reason: sizeFault(Number(stats.size)) });
-        }
-        return Option.some(yield* readSecretBytes(path, fd, Number(stats.size), system.read));
-      }),
-    (fd) => Effect.sync(() => closeSync(fd)),
-  );
+  return yield* readSecretFileInVerifiedFolder(path);
 });
 
 // --- Kept descriptors (E8 Lifetime) ---------------------------------------------

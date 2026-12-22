@@ -114,6 +114,7 @@ the plan rejected. Report a false fact that the decision relies on, and an
 effect that breaks an instruction file, the plan contract, or code outside the
 recorded scope. Report a conflict between the code and a recorded decision as a
 Spec finding that cites the plan line and the code line.
+Report a Spec finding when the change uses a temporary workaround instead of the root-cause fix, leaves a caller on a replaced path, or keeps an obsolete path, unless the plan's Open questions record user approval.
 An `Accepted limit:` line of the plan's Open questions settles the behavior
 that it accepts inside its scope: report no finding whose only claim is that
 behavior. Still report a false fact in the line, behavior outside its scope,
@@ -135,7 +136,7 @@ A style, naming, or formatting preference without a concrete effect does not qua
 - Re-read each locator before you report it.
 - Check that each proposed fix resolves the defect without breaking another
   plan step or invariant.
-- Mark a step that you inferred and did not read with the word `inference`.
+- Mark a step that you inferred and did not read with `Hypothesis:` (Severity and verdict).
 - Drop a claim that has no evidence.
 
 ## Round modes
@@ -274,6 +275,7 @@ None.
 ```
 
 - Use the round number from the dispatch.
+- Treat work as started when a Steps Status cell of the export reads other than `planned`, or when the manager dispatch states that work has started or frozen. Once work has started, as in the contract's Status, ownership, and frozen state, `plan edit` freezes each existing step's `Id`, display number, `Depends`, `Effect`, `Status`, and row presence; only `Task`, `Files`, and `Done when` stay editable, and a new step appends as `planned` after every existing row. Never propose a fix that changes a frozen cell or deletes a row. When all exported Steps rows read `planned` and the dispatch does not state started or frozen status, do not assume steps are unfrozen if other plan evidence, such as phase, Verification Results, or prior implementation or landing notes, suggests work has started. When frozen state is uncertain, avoid proposing fixes that delete rows or edit `Id`, display number, `Depends`, `Effect`, or `Status`; prefer edits to `Task`, `Files`, or `Done when`, or an appended `planned` step. Propose an appended step only for an in-scope repair, and route new scope to a child plan instead.
 - Write the verdict line once, as plain text on its own line under the heading.
   Do not add bold, a list marker, a code span, or other words.
 - Start no other line with `Code-review:`, also not to quote an earlier

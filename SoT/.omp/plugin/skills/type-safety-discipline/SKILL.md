@@ -8,281 +8,117 @@ metadata:
 # Type-Safety Discipline
 
 <constraint>
-Type systems exist to make invalid states unrepresentable. Escape hatches — `any` (TS), `Box<dyn Any>` / `unsafe` casts (Rust), `Any` / unchecked `as` (Kotlin), `Any` / `cast()` (Python) — undo that work. Reach for them only when an irreducible reason exists, and document it on the same line.
+Type systems exist to make invalid states unrepresentable. Escape hatches,
+including `any` (TS), `Box<dyn Any>` or `unsafe` casts (Rust), `Any` or
+unchecked `as` (Kotlin), and `Any` or `cast()` (Python), undo that work. Reach
+for them only when an irreducible reason exists, and document it on the same
+line.
 </constraint>
 
-Primary examples below are in TypeScript. Each concept has a brief equivalency callout for Rust, Kotlin, and Python; deep examples live in `references/rust-newtype.md`, `references/kotlin-value-class.md`, `references/python-typing.md`.
+<constraint>
+`as Foo` (TS), unchecked `as` (Kotlin), `unsafe` cast (Rust), and `cast(T, x)`
+(Python) are forbidden except: (1) literal narrowing via `as const` or
+equivalent, (2) double-assertion through `unknown`/`Any` when interfacing with
+a known-broken third-party type, only with a same-line comment naming the
+library and issue link. Everything else has a parser, a type guard, or a
+`satisfies` clause that does the job without lying.
+</constraint>
 
-## When to Use
+<constraint>
+Boundaries get parsers, not casts. Inside the typed core, never use `as` (or
+equivalents) to widen or silence the compiler; narrow with type guards or
+refactor the type.
+</constraint>
 
-- Defining a function signature, struct/class, or exported API.
-- Choosing between object-shape vs sum-type representations: `interface`/`type` (TS), `struct`/`enum` (Rust), `data class`/`sealed interface` (Kotlin), `@dataclass`/tagged union (Python).
-- About to write `class Foo` in TypeScript — verify against § 9 below; the default is a function/closure unless one of three exceptions applies.
-- Tempted to widen with `any` / `Any` / `object`, leave a parameter untyped, or use an unchecked cast (`as Foo`, `unsafe`, `cast()`).
-- A closed set of states, modes, or kinds needs a type, enum, or `Literal`.
-- Designing variant component props or an API response with multiple shapes.
-- Two ID-shaped values flow through the same code path (`UserId`, `OrgId`, `InvoiceId`).
-- Parsing external data: form input, API response, environment variables, JSON file.
-- Writing a `switch` / `match` / `when` over a tagged union and wanting compile-time exhaustiveness.
+## When to use
 
-## Quick Reference
+- Defining function signatures, structs/classes, or exported APIs.
+- Choosing object-shape vs sum-type representations (`interface`/`type`, `struct`/`enum`, `data class`/`sealed interface`, `@dataclass`/tagged union).
+- About to write `class Foo` in TypeScript (verify against section 9 below and [`references/typescript-class-vs-function.md`](references/typescript-class-vs-function.md)).
+- Tempted to widen with `any`/`Any`/`object`, leave a parameter untyped, or use an unchecked cast.
+- Modeling closed state sets, multi-shape API responses, cross-entity IDs (`UserId`, `OrgId`, `InvoiceId`), external I/O parsing, or exhaustive `switch`/`match`/`when`.
+
+## Quick reference
 
 | Smell | Replace with | Why |
 |---|---|---|
-| `any` (TS), `Any?` (Kotlin), `Any` (Python) | typed-but-opaque (`unknown` / sealed type / `object`) + narrowing | Opacity preserves type-checker work; widening kills it |
-| Raw string from a closed set of states, modes, or kinds | TS `type X = "a" \| "b"`; Rust `enum`; Kotlin `enum class`; Python `Literal["a", "b"]` | Compiler checks valid states and catches typos |
+| `any` (TS), `Any?` (Kotlin), `Any` (Python) | Typed-but-opaque (`unknown` / sealed type / `object`) + narrowing | Opacity preserves type-checker work; widening kills it |
+| Raw string from a closed set of states, modes, or kinds | TS `"a" \| "b"` (`as const`); Rust `enum`; Kotlin `enum class`; Python `Literal` / `StrEnum` | Compiler catches typos and invalid states |
 | Plain object shape via `type` (TS) | `interface` (TS); `struct` (Rust); `data class` (Kotlin); `@dataclass` (Python) | Idiomatic shape declaration per language |
-| Optional-flag bag | Discriminated union (TS) / `enum` (Rust) / `sealed interface` (Kotlin) / tagged dataclasses + `match` (Python) | Invalid states unrepresentable |
+| Optional-flag bag | Discriminated union (TS) / `enum` (Rust) / `sealed interface` (Kotlin) / tagged dataclasses + `match` (Python) | Makes invalid states unrepresentable |
 | `string` for both `userId` and `orgId` | Branded type (TS); newtype (Rust); `@JvmInline value class` (Kotlin); `NewType` (Python) | Compiler catches cross-entity mix-ups |
-| `JSON.parse(raw) as Foo` (TS) and equivalents | zod (TS) / serde (Rust) / kotlinx.serialization (Kotlin) / Pydantic (Python) | Casts lie; parsers prove |
-| `switch` / `match` / `when` with no exhaustive arm | `never` arm (TS); native `match` (Rust); `sealed when` (Kotlin); `assert_never` (Python) | Compiler flags every new variant |
-| `class FooService { constructor(deps) {} doIt() {} }` in TS | Top-level function (or factory closure if state is genuinely shared) | Class instances don't serialize across RSC/JSON/`structuredClone`, are harder to tree-shake, and tempt inheritance hierarchies |
+| `JSON.parse(raw) as Foo` and equivalents | zod (TS) / serde (Rust) / kotlinx.serialization (Kotlin) / Pydantic (Python) | Casts lie; parsers prove |
+| `switch` / `match` / `when` without exhaustive arm | `never` arm (TS); native `match` (Rust); `sealed when` (Kotlin); `assert_never` (Python) | Compiler flags every new variant |
+| `class FooService { constructor(deps) {} }` in TS | Top-level function or factory closure | Class instances fail RSC/JSON/`structuredClone` serialization, tree-shake poorly, and tempt inheritance |
 
-## 1. `any` is poison — use the typed-but-opaque equivalent
+## Core rules
 
-`any` removes the type from a value AND from every consumer. `unknown` keeps the value opaque until you narrow it.
-
-```ts
-// BAD — `data.user.id` is `any`, propagates through every consumer
-function fromJson(raw: string) {
-  const data: any = JSON.parse(raw)
-  return data.user.id
-}
-
-// GOOD — `unknown` forces a parser/check at the boundary
-import { z } from "zod"
-const Payload = z.object({ user: z.object({ id: z.string() }) })
-
-function fromJson(raw: string) {
-  const data: unknown = JSON.parse(raw)
-  return Payload.parse(data).user.id
-}
-```
-
-When you don't have a parser handy, narrow with `typeof` / `in` / `instanceof` / type predicates — never with `as`.
-
-**Equivalency:**
-- **Rust:** `serde_json::Value` is the typed-but-unstructured opaque; downcast to a concrete struct via `serde::Deserialize`. `Box<dyn Any>` is the closest analog to `any` and requires explicit downcasting.
-- **Kotlin:** `Any?` requires explicit cast or smart-cast via `is`. Never widen to `Any` to escape type errors.
-- **Python:** prefer `object` over `Any`. `Any` is a no-op for `mypy`/`pyright`; `object` forces `isinstance()` narrowing.
-
-### Indicators
-
-- `: any` (TS), unbounded `Any` (Python), unconstrained `Any?` (Kotlin) in production code
-- `as any` (TS) / `as Any` (Kotlin) / `cast(Any, x)` (Python) — silent widening
-- Property chains like `obj.maybe?.deeply.nested` without a check
-
-## 2. Object shapes vs unions
-
-```ts
-// GOOD — interface for an object you'll likely extend
-interface User { id: string; email: string }
-interface AdminUser extends User { permissions: Permission[] }
-
-// GOOD — type for a union (interfaces can't express unions)
-type Result<T> = { ok: true; value: T } | { ok: false; error: string }
-
-// GOOD — type for a function alias
-type Handler = (req: Request) => Promise<Response>
-```
-
-Interfaces support declaration merging and give clearer error messages on extension chains. For unions/intersections/mapped types, `type` is the only option.
-
-**Equivalency:**
-- **Rust:** `struct` for shapes, `enum` for sum types — separate language constructs, no idiom tension.
-- **Kotlin:** `data class` for shapes (gets `equals`/`hashCode`/`copy` for free), `sealed interface` for sum types.
-- **Python:** `@dataclass` for shapes, `X | Y` (3.10+) for unions, tagged dataclasses + `match` for sum types.
-
-## 3. Closed sets of states — name them with a type
-
-```ts
-// BAD — "pending" / "active" / "cancelled" sprinkled across the codebase
-function setStatus(s: string) { /* ... */ }
-setStatus("activ")  // typo compiles
-
-// GOOD — single source of truth, compiler-enforced
-type SubscriptionStatus = "pending" | "active" | "cancelled"
-function setStatus(s: SubscriptionStatus) { /* ... */ }
-setStatus("activ")  // ✗ compile error
-
-// GOOD — when values come from a runtime list, derive the union with `as const`
-const STATUSES = ["pending", "active", "cancelled"] as const
-type SubscriptionStatus = typeof STATUSES[number]
-```
-
-**Equivalency:**
-- **Rust:** `enum SubscriptionStatus { Pending, Active, Cancelled }` is the idiomatic form.
-- **Kotlin:** `enum class SubscriptionStatus { PENDING, ACTIVE, CANCELLED }`.
-- **Python:** `from typing import Literal; SubscriptionStatus = Literal["pending", "active", "cancelled"]` or `class SubscriptionStatus(StrEnum): PENDING = "pending"; ...` (3.11+).
-
-For other repeated values and numeric constants, use `code-guardrails`.
-
-## 4. Discriminated unions over optional-flag bags
-
-```ts
-// BAD — invalid states are representable
-type Invite = {
-  mode: "user" | "guest"
-  userId?: string       // required when mode === "user"
-  guestEmail?: string   // required when mode === "guest"
-}
-
-// GOOD — invalid states are unrepresentable
-type Invite =
-  | { mode: "user"; userId: string }
-  | { mode: "guest"; guestEmail: string; guestName: string }
-
-function send(invite: Invite) {
-  if (invite.mode === "user") return inviteUser(invite.userId)
-  return inviteGuest(invite.guestEmail, invite.guestName)
-}
-```
-
-This is the type-level version of the Liskov rule from `solid`: every variant satisfies the contract on its own terms.
-
-**Equivalency:**
-- **Rust:** `enum Invite { User { id: UserId }, Guest { email: String, name: String } }` — canonical idiom. `match` narrows automatically and is exhaustive by default.
-- **Kotlin:** `sealed interface Invite { class User(val id: UserId): Invite; class Guest(val email: String, val name: String): Invite }`. `when (invite) { is User -> ...; is Guest -> ... }` narrows and is exhaustiveness-checked in expression and statement form (see § 7).
-- **Python:** tagged dataclasses + `match` — `Invite = UserInvite | GuestInvite`; `match invite: case UserInvite(id): ...; case GuestInvite(email, name): ...`.
-
-## 5. Branded types for IDs
-
-```ts
-// BAD — caller can pass an OrgId where UserId is expected
-function loadUser(id: string) { /* ... */ }
-
-// GOOD — branded types catch the mix-up at compile time
-type Brand<T, B> = T & { readonly __brand: B }
-type UserId = Brand<string, "UserId">
-type OrgId  = Brand<string, "OrgId">
-
-function loadUser(id: UserId) { /* ... */ }
-
-const orgId = "..." as OrgId
-loadUser(orgId)  // ✗ Argument of type 'OrgId' is not assignable to parameter of type 'UserId'
-```
-
-Construct branded values at the boundary (DB query, parser, login flow) — once. From then on the type carries the proof.
-
-**Equivalency:**
-- **Rust:** newtype — `pub struct UserId(String);`. Zero-cost; compiler treats `UserId` and `String` as distinct.
-- **Kotlin:** `@JvmInline value class UserId(val value: String)` — inline at JVM bytecode, distinct at the type level.
-- **Python:** `from typing import NewType; UserId = NewType('UserId', str)`. Static checker enforces; runtime is plain `str`.
-
-Deep examples in `references/rust-newtype.md`, `references/kotlin-value-class.md`, `references/python-typing.md`.
-
-## 6. Don't assert — narrow, parse, or design
-
-`as const` is the one TS assertion that's almost always safe — it narrows literal types and freezes structures. `as Foo` (and unchecked casts in other languages) is a smell: it tells the compiler to trust you in a place where narrowing or parsing would prove the claim.
-
-<constraint>
-`as Foo` (TS) / `as` unchecked cast (Kotlin) / `unsafe` cast (Rust) / `cast(T, x)` (Python) is forbidden except: (1) literal narrowing via `as const` or equivalent, (2) double-assertion through `unknown`/`Any` when interfacing with a known-broken third-party type — and only with a same-line comment naming the library + issue link. Everything else has a parser, a type guard, or a `satisfies` clause that does the job without lying.
-</constraint>
-
-```ts
-// BAD — compiler now told to trust the JSON.parse result
-const config = JSON.parse(raw) as Config  // wrong shape? you find out at runtime
-
-// GOOD — schema parser proves the shape
-const config = ConfigSchema.parse(JSON.parse(raw))
-
-// GOOD — `satisfies` (TS 4.9+) checks conformance without widening literals
-const palette = {
-  primary: "#2b6cb0",
-  danger:  "#c53030",
-} satisfies Record<string, `#${string}`>
-```
-
-**Equivalency:**
-- **Rust:** `unsafe` and `mem::transmute` are not type-assertion escape hatches. FFI and layout-compatible coercions are legitimate `unsafe` uses, but they do not replace a type check; document the safety invariant on a `// SAFETY:` comment. For primitive numeric coercion, `as` is fine; for type widening, refactor or use `From`/`TryFrom`.
-- **Kotlin:** `as` is an unchecked cast (raises `ClassCastException` at runtime). `as?` is safer (null on failure). Prefer smart-casts via `is` or sealed `when`.
-- **Python:** `cast(T, x)` is a checker hint, not a runtime check. Use `isinstance()` for narrowing; Pydantic for parsing.
-
-## 7. Exhaustive matching
-
-```ts
-type Event =
-  | { kind: "click"; x: number; y: number }
-  | { kind: "key"; code: string }
-  | { kind: "scroll"; delta: number }
-
-function handle(e: Event) {
-  switch (e.kind) {
-    case "click":  return onClick(e.x, e.y)
-    case "key":    return onKey(e.code)
-    case "scroll": return onScroll(e.delta)
-    default: {
-      const _exhaustive: never = e
-      throw new Error(`unhandled event: ${JSON.stringify(_exhaustive)}`)
-    }
-  }
-}
-// Add `{ kind: "drag"; ... }` to Event → compile error in `handle()`. Fix forced.
-```
-
-The runtime `throw` covers the off-chance the compiler is bypassed (data crossing a JSON boundary, `as` cast upstream).
-
-**Equivalency:**
-- **Rust:** `match` is exhaustive by default — the compiler errors on missing arms. No special idiom needed.
-- **Kotlin:** Kotlin 1.7+ checks `when` exhaustiveness for sealed, enum, and Boolean subjects in both expression and statement form. Open-ended subjects such as `String` are not exhaustiveness-checked as statements; use expression form with `else` when every path must produce a value.
-- **Python:** `match` + `typing.assert_never(x)` in a wildcard arm (3.11+) forces `mypy --strict` to error on unhandled variants.
-
-## 8. Parse, don't assert, at I/O boundaries
-
-```ts
-// BAD — env access typed as `string | undefined`, casted away
-const apiKey = process.env.API_KEY as string  // crashes silently if unset
-
-// GOOD — schema validates at startup
-import { z } from "zod"
-
-const Env = z.object({
-  API_KEY: z.string().min(1),
-  PORT: z.coerce.number().int().min(1).max(65535),
-})
-
-export const env = Env.parse(process.env)  // throws on boot if misconfigured
-```
-
-Same pattern for: API request bodies (Server Actions, route handlers), `JSON.parse` results, database row reads if your driver doesn't already type them, message payloads.
-
-**Equivalency:**
-- **Rust:** `serde_json::from_str::<T>(raw)?` returns `Result<T, Error>`. For env, the `envy` or `figment` crates parse env vars into a typed struct.
-- **Kotlin:** `kotlinx.serialization`: `Json.decodeFromString<Config>(raw)` — throws on shape mismatch. Jackson is the JVM-only alternative.
-- **Python:** Pydantic v2 (`Model.model_validate(...)` for objects, `Model.model_validate_json(raw)` for JSON strings, `pydantic_settings.BaseSettings` (separate `pydantic-settings` package) for env vars).
-
-<constraint>
-Boundaries get parsers, not casts. Inside the typed core, never use `as` (or equivalents) to widen or to "tell the compiler this is fine" — narrow with type guards or refactor the type. The type system is only as honest as the boundary.
-</constraint>
+1. **Opaque types over `any`.** Use `unknown` (TS), `serde_json::Value` (Rust), `Any?` narrowed with `is` (Kotlin), or `object` (Python), then parse or narrow.
+2. **Shapes vs unions.** Use `interface` for extensible TS object shapes and `type` for unions, intersections, mapped types, and function aliases.
+3. **Closed sets of states.** Name closed sets with literal unions, `as const` arrays, `enum` (Rust/Kotlin), or `Literal`/`StrEnum` (Python). Route numeric and repeated non-state constants to `code-guardrails`.
+4. **Discriminated unions.** Replace optional-flag bags with tagged variants so every variant satisfies its own contract (type-level Liskov, `solid`).
+5. **Branded IDs.** Brand IDs and security-critical strings once at the boundary; do not brand ordinary fields like `name` or `title`.
+6. **Parse, narrow, or `satisfies`.** Validate all external I/O (env, API bodies, JSON, untyped DB rows, messages) with schema parsers at startup or boundary; use `satisfies` for conformance without widening; keep explicit return types on exported APIs.
+7. **Exhaustive matching.** Terminate TS `switch` with `const _exhaustive: never = e; throw ...`, use Kotlin sealed/enum `when`, or Python `assert_never`.
 
 ## 9. Classes — narrow sweet spot in TypeScript
 
-<constraint>
-TypeScript `class` is justified in exactly three cases: (a) `Error` subtypes (`class NotFoundError extends Error` — preserves stack + `instanceof`), (b) long-lived stateful objects with invariants + a lifecycle (connection pool, parser, FSM, cache with eviction, `Subject`-like event bus), (c) framework-mandated shapes (NestJS `@Injectable`, TypeORM/Mikro-ORM entities, `class-validator` DTOs, Angular components, subclasses of an RxJS `Subject`). Default to a top-level function or factory closure for everything else — class instances don't tree-shake well, don't serialize across RSC/JSON/`structuredClone`, and tempt the inheritance hierarchies the `solid` skill flags. Full BAD/GOOD + anti-pattern table in [`references/typescript-class-vs-function.md`](references/typescript-class-vs-function.md).
-</constraint>
+TypeScript `class` is justified in exactly three cases: (a) `Error` subtypes
+(`class NotFoundError extends Error`, preserving stack and `instanceof`),
+(b) long-lived stateful objects with invariants and a lifecycle (connection
+pool, parser, FSM, evicting cache, `Subject`-like event bus), and
+(c) framework-mandated shapes (NestJS `@Injectable`, TypeORM/Mikro-ORM
+entities, `class-validator` DTOs, Angular components, RxJS `Subject`
+subclasses). Default to top-level functions or factory closures for everything
+else, and never pass class instances across `postMessage`, `localStorage`, RSC
+props, or `IndexedDB`. Full BAD/GOOD and anti-pattern table in
+[`references/typescript-class-vs-function.md`](references/typescript-class-vs-function.md).
 
-## Gotchas
+## BAD / GOOD
 
-- **TS:** Don't type `useState<string>("")` if only a few values are valid. Use the union: `useState<Status>("pending")`.
-- **TS:** `enum` is mostly avoided in modern TS — it generates runtime objects and has narrowing quirks. Prefer `as const` arrays + `typeof X[number]` unions, or string literal unions.
-- **TS:** `Record<string, X>` widens to "any string is a valid key". Prefer `Record<KnownKey, X>` or `Map<string, X>`.
-- **Universal:** Don't over-brand. Brand IDs and security-critical strings. Branding every `email`/`name`/`title` is noise.
-- **TS:** `satisfies` is not a replacement for explicit return types on exported functions — keep `export function fn(): ReturnType { ... }` for public APIs.
-- **Rust:** Don't reach for `Box<dyn Any>` to escape type errors — it requires runtime downcasting and is rarely the right answer. Use traits or `enum` for polymorphism.
-- **Kotlin:** `lateinit var` is an escape hatch with runtime cost (throws on access if unset). Prefer constructor injection or a nullable that you narrow.
-- **Python:** Don't suppress type errors with `# type: ignore` without a same-line reason. The `lint-no-suppressions` skill applies.
-- **TS:** a value that travels across `postMessage`, `localStorage`, RSC props, or an `IndexedDB` write must NOT be a class instance. See `react-component-patterns/references/rsc-boundary.md`.
-- **TS:** "Strategy pattern with a class per strategy" is almost never the right call — a `Record<Key, (input) => Output>` dispatch map gives the same Open/Closed property with less code. The `solid` skill flags this.
-- **TS:** Don't reach for a class because you want private fields. `#private` is class-only syntax — but a factory closure's captured variables are truly private at runtime, and `readonly` enforces immutability on `interface`/`type` shapes.
+```ts
+// BAD: `any` and unchecked casts propagate unvalidated data, mix up IDs, and allow invalid states
+const config = JSON.parse(raw) as Config;
+function loadUser(id: string) { /* accepts OrgId without error */ }
+type Invite = { mode: "user" | "guest"; userId?: string; guestEmail?: string };
+
+// GOOD: parse at the boundary, brand IDs, discriminate variants, and match exhaustively
+type Brand<T, B> = T & { readonly __brand: B };
+type UserId = Brand<string, "UserId">;
+const config = ConfigSchema.parse(JSON.parse(raw));
+function loadUser(id: UserId) { /* OrgId fails at compile time */ }
+
+type Invite =
+  | { mode: "user"; userId: UserId }
+  | { mode: "guest"; guestEmail: string; guestName: string };
+
+function send(invite: Invite) {
+  switch (invite.mode) {
+    case "user": return inviteUser(invite.userId);
+    case "guest": return inviteGuest(invite.guestEmail, invite.guestName);
+    default: {
+      const _exhaustive: never = invite;
+      throw new Error(`unhandled invite: ${JSON.stringify(_exhaustive)}`);
+    }
+  }
+}
+```
+
+Key gotchas (all 11 in [`references/patterns-and-gotchas.md`](references/patterns-and-gotchas.md#gotchas)):
+avoid TS `enum` (prefer literal unions or `as const`), avoid `Record<string, X>`
+when keys are known, keep explicit return types on exported functions alongside
+`satisfies`, do not over-brand ordinary fields, and avoid `#private` classes
+when a factory closure or `readonly` interface suffices.
 
 ## References
 
-- TypeScript handbook — `unknown` vs `any`: https://www.typescriptlang.org/docs/handbook/2/everyday-types.html#unknown
-- TypeScript handbook — discriminated unions + `never`: https://www.typescriptlang.org/docs/handbook/2/narrowing.html#discriminated-unions
-- TypeScript 4.9 — `satisfies` operator: https://www.typescriptlang.org/docs/handbook/release-notes/typescript-4-9.html#the-satisfies-operator
-- Rust Book — newtype pattern: https://doc.rust-lang.org/book/ch20-03-advanced-types.html
-- Kotlin value classes: https://kotlinlang.org/docs/inline-classes.html
-- Python `typing.NewType`: https://docs.python.org/3/library/typing.html#newtype
+| Reference | Load when |
+|---|---|
+| [`references/patterns-and-gotchas.md`](references/patterns-and-gotchas.md) | When you need full TS examples, Rust/Kotlin/Python equivalents for rules 1 to 8, all 11 gotchas, or external handbook links |
+| [`references/typescript-class-vs-function.md`](references/typescript-class-vs-function.md) | Before writing a TypeScript `class` to check BAD/GOOD alternatives and the anti-pattern table |
+| [`references/rust-newtype.md`](references/rust-newtype.md) | When writing Rust newtypes, `From`/`TryFrom`, or `serde` boundary patterns |
+| [`references/kotlin-value-class.md`](references/kotlin-value-class.md) | When writing Kotlin `@JvmInline value class` or sealed `when` patterns |
+| [`references/python-typing.md`](references/python-typing.md) | When writing Python `NewType`, `Literal`, `assert_never`, or Pydantic v2 parsers |
 
 ## Report a problem with this skill
 

@@ -385,6 +385,7 @@ describe("hiddenCatalogProblems", () => {
     expect(catalogSkillBlocks(opening)).toEqual({
       blockCount: 1,
       unclosedCount: 0,
+      unmatchedCloseCount: 0,
       names: VISIBLE,
     });
     expect(hiddenCatalogProblems(opening, SHIPPED, HIDDEN)).toEqual([]);
@@ -458,6 +459,7 @@ describe("hiddenCatalogProblems", () => {
     expect(catalogSkillBlocks(trailingWithLeak)).toEqual({
       blockCount: 1,
       unclosedCount: 1,
+      unmatchedCloseCount: 0,
       names: [...VISIBLE, "plan-reviewer"],
     });
     expect(hiddenCatalogProblems(trailingWithLeak, SHIPPED, HIDDEN)).toEqual([
@@ -482,6 +484,53 @@ describe("hiddenCatalogProblems", () => {
     );
     expect(hiddenCatalogProblems(onlyUnclosed, SHIPPED, HIDDEN)).toEqual([
       "the opening system prompt has 1 unclosed <skills> tag(s)",
+    ]);
+  });
+
+  it("rejects stray and duplicate unmatched closing skills tags", () => {
+    const closeBeforeOpen = systemRequest([`</skills>\n${skillBlock(VISIBLE)}`], PEER_PROMPT);
+    expect(catalogSkillBlocks(closeBeforeOpen)).toEqual({
+      blockCount: 1,
+      unclosedCount: 0,
+      unmatchedCloseCount: 1,
+      names: VISIBLE,
+    });
+    expect(hiddenCatalogProblems(closeBeforeOpen, SHIPPED, HIDDEN)).toEqual([
+      "the opening system prompt has 1 unmatched </skills> tag(s)",
+    ]);
+    const trailingClose = systemRequest([`${skillBlock(VISIBLE)}\n</skills>`], PEER_PROMPT);
+    expect(catalogSkillBlocks(trailingClose)).toEqual({
+      blockCount: 1,
+      unclosedCount: 0,
+      unmatchedCloseCount: 1,
+      names: VISIBLE,
+    });
+    expect(hiddenCatalogProblems(trailingClose, SHIPPED, HIDDEN)).toEqual([
+      "the opening system prompt has 1 unmatched </skills> tag(s)",
+    ]);
+    const duplicateCloses = systemRequest(
+      [`${skillBlock(VISIBLE)}</skills></skills>`],
+      PEER_PROMPT,
+    );
+    expect(catalogSkillBlocks(duplicateCloses)).toEqual({
+      blockCount: 1,
+      unclosedCount: 0,
+      unmatchedCloseCount: 2,
+      names: VISIBLE,
+    });
+    expect(hiddenCatalogProblems(duplicateCloses, SHIPPED, HIDDEN)).toEqual([
+      "the opening system prompt has 2 unmatched </skills> tag(s)",
+    ]);
+    const strayCloseOnly = systemRequest(["Intro\n</skills>"], PEER_PROMPT);
+    expect(catalogSkillBlocks(strayCloseOnly)).toEqual({
+      blockCount: 0,
+      unclosedCount: 0,
+      unmatchedCloseCount: 1,
+      names: [],
+    });
+    expect(hiddenCatalogProblems(strayCloseOnly, SHIPPED, HIDDEN)).toEqual([
+      "the opening system prompt has no <skills> catalog",
+      "the opening system prompt has 1 unmatched </skills> tag(s)",
     ]);
   });
 });

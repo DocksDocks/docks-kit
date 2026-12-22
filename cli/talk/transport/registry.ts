@@ -48,6 +48,7 @@ import {
   publishSecretFile,
   readFromStart,
   readSecretFile,
+  readSecretFileInVerifiedFolder,
   refreshSecretFile,
   sizeFault,
 } from "./trustPosix";
@@ -273,7 +274,10 @@ export class TalkRegistry extends Context.Service<
     readonly folderPresent: Effect.Effect<boolean, RegistryError>;
     readonly publish: (entry: RegistryEntry) => Effect.Effect<PublishedEntry, RegistryError>;
     /** Compares the name with what this process published (E8 Lifetime). */
-    readonly check: (published: PublishedEntry) => Effect.Effect<KeptFileState, RegistryError>;
+    readonly check: (
+      published: PublishedEntry,
+      folderVerified?: boolean,
+    ) => Effect.Effect<KeptFileState, RegistryError>;
     /** POSIX: `futimes` on the kept descriptor. Windows: nothing. */
     readonly refresh: (published: PublishedEntry) => Effect.Effect<void, RegistryError>;
     /** Closes the kept descriptor. */
@@ -370,6 +374,16 @@ const makePosixRegistry = Effect.fnUntraced(function* (folder: string) {
       catch: () => new TalkEntryRejected({ fileName, reason: "the entry is not UTF-8" }),
     }).pipe(Effect.flatMap((text) => decodeEntry(text, fileName, folder, "unix")));
 
+  const readOneInVerifiedFolder = (fileName: string) =>
+    withSystem(readSecretFileInVerifiedFolder(join(folder, fileName))).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.succeedNone,
+          onSome: (bytes) => Effect.asSome(decodeBytes(fileName, bytes)),
+        }),
+      ),
+    );
+
   // One entry through the client read path; `None` for a name that holds no regular file.
   const readOne = (fileName: string) =>
     withSystem(readSecretFile(join(folder, fileName))).pipe(
@@ -386,14 +400,10 @@ const makePosixRegistry = Effect.fnUntraced(function* (folder: string) {
     const entries: Array<ListedEntry> = [];
     const rejected: Array<RejectedEntry> = [];
     for (const fileName of yield* entryNames(folder)) {
-      const result = yield* Effect.result(readOne(fileName));
+      const result = yield* Effect.result(readOneInVerifiedFolder(fileName));
       if (Result.isFailure(result)) {
         const failure = result.failure;
-        const reason =
-          failure._tag === "TalkFolderMissingError"
-            ? "the registry folder went away"
-            : failure.reason;
-        rejected.push({ fileName, reason });
+        rejected.push({ fileName, reason: failure.reason });
       } else if (Option.isSome(result.success))
         entries.push({ fileName, entry: result.success.value });
     }
@@ -429,8 +439,11 @@ const makePosixRegistry = Effect.fnUntraced(function* (folder: string) {
     return published;
   });
 
-  const check = Effect.fn("TalkRegistry.check")(function* (published: PublishedEntry) {
-    yield* withSystem(checkRegistryFolder(folder));
+  const check = Effect.fn("TalkRegistry.check")(function* (
+    published: PublishedEntry,
+    folderVerified = false,
+  ) {
+    if (!folderVerified) yield* withSystem(checkRegistryFolder(folder));
     if (published.fd === undefined) return "replaced" satisfies KeptFileState;
     return yield* withSystem(
       keptSecretFileState({ path: published.path, fd: published.fd }, published.bytes),

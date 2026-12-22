@@ -93,6 +93,8 @@ import {
   cleanupCommand,
   creationReminder,
   detectResources,
+  matchesTrigger,
+  QUOTED_OR_ESCAPED,
   splitShellSegments,
   stopReminder,
   sweepDue,
@@ -100,7 +102,12 @@ import {
   type DockerTarget,
   type HygieneResource,
 } from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
-import { resolveDocksKit, run } from "../../../SoT/.omp/plugin/extensions/docks-kit-cli-core.ts";
+import {
+  npmInstallVersion,
+  resolveDocksKit,
+  run,
+  runDocksKit,
+} from "../../../SoT/.omp/plugin/extensions/docks-kit-cli-core.ts";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import {
   EXTENSIONS_DIR,
@@ -165,7 +172,14 @@ function detect(command: string, cwd = "/w", output = "", platform = process.pla
   const detectedAny =
     found.resources.length > 0 || found.notes.length > 0 || found.stashes.length > 0;
   if (detectedAny) {
-    expect(TRIGGER.test(command), "add the command word to TRIGGER in hygiene-core.ts").toBe(true);
+    expect(matchesTrigger(command), "add the command word to TRIGGER in hygiene-core.ts").toBe(
+      true,
+    );
+    if (!QUOTED_OR_ESCAPED.test(command)) {
+      expect(TRIGGER.test(command), "add the command word to TRIGGER in hygiene-core.ts").toBe(
+        true,
+      );
+    }
   }
   return found;
 }
@@ -239,6 +253,177 @@ describe("splitShellSegments", () => {
       { words: ["cat", "<<", ""], background: false },
       { words: ["echo", "done"], background: false },
     ]);
+  });
+  it("excludes && and redirections from TRIGGER while matching every background command", () => {
+    const nonTriggering = [
+      "git status && git diff",
+      "bun test 2>&1",
+      "make &>log",
+      "make &>>log",
+      "cat <&3",
+      "echo hi 2>&& echo ok",
+      "echo hi && ls && pwd",
+      "git commit -m 'hello'",
+    ];
+    for (const command of nonTriggering) {
+      expect(TRIGGER.test(command), command).toBe(false);
+      if (!QUOTED_OR_ESCAPED.test(command)) {
+        expect(matchesTrigger(command), command).toBe(false);
+      }
+      expect(detectResources(command, resolve("/w"), "", HOME)).toEqual({
+        resources: [],
+        notes: [],
+        stashes: [],
+      });
+    }
+    const differential = [
+      "cmd &",
+      "cmd&",
+      "make >log 2>&1 &",
+      "make > &",
+      "make & >log",
+      "cmd 'a&b'",
+      'cmd "a&b"',
+      "cmd a\\&b",
+      "cmd \\\n&",
+      "echo a >\\\n&",
+      "echo a &\\\n>",
+      "echo '>'&",
+      "cmd && other &",
+      "cmd &&&",
+      "a&&&b",
+      "echo a\\&& echo ok",
+      "curl http://h/?a=1\\&& ",
+      "echo a\\\\&& echo ok",
+      "echo a\\\\\\&& echo ok",
+      "npm i typescript -g&&tsc -v",
+      "cd app && npm i typescript -g; tsc -v",
+      "(cd x && npm i typescript -g)",
+      "cd a && bun add foo -g|tail",
+      "cd a && pnpm add foo -g 2>&1",
+      "cd r && git worktree \\\n add ../wt",
+      "git worktree 'add' ../wt && true",
+      "git st'ash' push && true",
+      "docker r'un' -d alpine",
+      "pscale branch \\\n create dev && true",
+      "docks-kit scratch \\\n new tmp && true",
+      "docks-kit scratch 'new' tmp; echo ok",
+      "fly \\\n deploy && true",
+      "fly 'deploy' | cat",
+      "(cd app && at now)",
+      "kubectl 'port'-forward pod/a 8080:80 && true",
+      "gh repo 'fork' org/repo && true",
+      "npm i typescript '-g'; echo ok",
+      "bun add foo -'g' | tail",
+      "yarn glo'bal' add foo && true",
+      "cargo in'stall' ripgrep; true",
+      "fly.exe deploy && echo ok",
+      "d'ocker' run -d alpine 2>&1",
+      "d\\ocker run -d alpine && true",
+      "d'ocker' run -d --name=global alpine 2>&1",
+      "gi't' st'ash' push && echo global",
+      "git worktree 2>&1 add --detach ../wt HEAD",
+      "git worktree 2>&1 'add' --detach ../wt HEAD",
+      "docks-kit scratch 2>&1 new demo",
+      "pscale branch 2>&1 create db br",
+      '"C:\\bin\\a"t now && true',
+      '"C:\\bin\\a"\\t now && true',
+      '"C:\\bin\\a"\\t now 2>&1',
+      `"$(d'ocker' run -d alpine)"`,
+      `"$(gi't' st'ash' push)"`,
+      `# don't forget\nd"ocker" run -d alpine 2>&1`,
+      `# don't forget\ndocker r"un" -d alpine`,
+      `# don't forget\ngit st"ash" push && git branch`,
+      `cat <<EOF\ndon't\nEOF\nd"ocker" run -d alpine 2>&1`,
+    ];
+    const ruleSamples = [
+      "git worktree add ../wt",
+      "docker compose up -d",
+      "docker run -d alpine",
+      "docks-kit scratch new tmp",
+      "mktemp -d",
+      "nohup sleep 1",
+      "setsid sleep 1",
+      "tmux new -d",
+      "screen -dm sleep 1",
+      "ngrok http 3000",
+      "cloudflared tunnel --url http://localhost:3000",
+      "kubectl port-forward pod/a 8080:80",
+      "ssh -Nf -L 8080:localhost:80 host",
+      "kind create cluster",
+      "k3d cluster create",
+      "minikube start",
+      "multipass launch",
+      "limactl start",
+      "podman machine start",
+      "colima start",
+      "docker volume create v1",
+      "crontab jobs.txt",
+      "at now",
+      "systemctl --user start svc",
+      "systemd-run --user sleep 1",
+      "launchctl load job.plist",
+      "npm i typescript -g",
+      "bun add foo -g",
+      "pnpm add foo -g",
+      "yarn global add foo",
+      "pip install --user pkg",
+      "cargo install ripgrep",
+      "go install example.com/cmd@latest",
+      "vercel",
+      "supabase branches create dev",
+      "neonctl branches create dev",
+      "pscale branch create dev",
+      "netlify deploy",
+      "wrangler deploy",
+      "fly deploy",
+      "gh repo fork org/repo",
+      "gh codespace create",
+      "git stash push",
+    ];
+    const wrappers = [
+      (cmd: string) => `${cmd}&&echo ok`,
+      (cmd: string) => `cd app && ${cmd}; echo ok`,
+      (cmd: string) => `${cmd}|cat`,
+      (cmd: string) => `(cd app && ${cmd})`,
+      (cmd: string) => `${cmd} 2>&1`,
+      (cmd: string) => `${cmd.replace(" ", " \\\n ")} && true`,
+    ];
+    for (const command of [
+      ...differential,
+      ...ruleSamples.flatMap((sample) => wrappers.map((wrap) => wrap(sample))),
+    ]) {
+      const found = detectResources(command, resolve("/w"), "", HOME);
+      const detectedAny =
+        found.resources.length > 0 || found.notes.length > 0 || found.stashes.length > 0;
+      if (detectedAny) {
+        expect(matchesTrigger(command), command).toBe(true);
+        if (!QUOTED_OR_ESCAPED.test(command)) expect(TRIGGER.test(command), command).toBe(true);
+      }
+    }
+    expect(detect("cmd &").resources).toHaveLength(1);
+    expect(detect("cmd&").resources).toHaveLength(1);
+    expect(detect("make >log 2>&1 &").resources).toHaveLength(1);
+    expect(detect("echo a\\&& echo ok").resources).toHaveLength(1);
+    expect(detect("curl http://h/?a=1\\&& ").resources).toHaveLength(1);
+    expect(detect("npm i typescript -g&&tsc -v").resources).toHaveLength(1);
+    expect(detect("cd app && npm i typescript -g; tsc -v").resources).toHaveLength(1);
+    expect(detect("(cd x && npm i typescript -g)").resources).toHaveLength(1);
+    expect(detect("cd a && bun add foo -g|tail").resources).toHaveLength(1);
+    expect(detect("cd r && git worktree \\\n add ../wt").resources).toHaveLength(1);
+    expect(detect("git worktree 'add' ../wt && true").resources).toHaveLength(1);
+    expect(detect("git st'ash' push && true").stashes).toHaveLength(1);
+    expect(detect("docker r'un' -d alpine", "/w", `${CONTAINER_ID}\n`).resources).toHaveLength(1);
+    expect(TRIGGER.test("fly.exe deploy && echo ok")).toBe(true);
+    expect(detect("fly.exe deploy && echo ok").resources).toHaveLength(1);
+    expect(detect("d'ocker' run -d alpine 2>&1", "/w", `${CONTAINER_ID}\n`).resources).toHaveLength(
+      1,
+    );
+    expect(detect("d\\ocker run -d alpine && true").notes.length).toBeGreaterThan(0);
+    expect(
+      detect("d'ocker' run -d --name=global alpine 2>&1", "/w", `${CONTAINER_ID}\n`).resources,
+    ).toHaveLength(1);
+    expect(detect("gi't' st'ash' push && echo global").stashes).toHaveLength(1);
   });
 });
 
@@ -1548,7 +1733,546 @@ describe("extension handlers", () => {
       expect(result).toBeUndefined();
       expect(await stopText(handlers)).not.toContain("git stash");
     });
+
+    it.skipIf(process.platform === "win32")(
+      "deduplicates stashList per gitDir in session_stop and skips commonGitDir when no stash was added",
+      async () => {
+        const { handlers } = await load();
+        const repo = repository();
+        const callsLog = join(repo.base, "git.log");
+        const bin = sandbox();
+        const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+        const gitShim = join(bin, "git");
+        writeFileSync(
+          gitShim,
+          `#!/bin/sh\nprintf '%s\\n' "$*" >> '${callsLog}'\nexec '${realGit}' "$@"\n`,
+        );
+        chmodSync(gitShim, 0o755);
+        vi.stubEnv("PATH", `${bin}:${process.env["PATH"] ?? ""}`);
+
+        await pushAgentStash(handlers, repo);
+        const afterNoop = readFileSync(callsLog, "utf8").trim().split("\n");
+        expect(afterNoop.filter((line) => line.includes("--git-common-dir"))).toHaveLength(0);
+
+        writeFileSync(join(repo.main, "README"), "first\n");
+        await pushAgentStash(handlers, repo);
+        writeFileSync(join(repo.main, "README"), "second\n");
+        await pushAgentStash(handlers, repo);
+
+        writeFileSync(callsLog, "");
+        await handlers.get("tool_call")?.(
+          { toolName: "bash", toolCallId: "echo-date-sub", input: { command: 'echo "$(date)"' } },
+          { cwd: repo.main },
+        );
+        await handlers.get("tool_result")?.(
+          {
+            toolName: "bash",
+            toolCallId: "echo-date-sub",
+            input: { command: 'echo "$(date)"' },
+            content: [],
+            isError: false,
+          },
+          { cwd: repo.main },
+        );
+        await handlers.get("tool_call")?.(
+          {
+            toolName: "bash",
+            toolCallId: "echo-dont-stash",
+            input: { command: `echo "don't stash"` },
+          },
+          { cwd: repo.main },
+        );
+        await handlers.get("tool_result")?.(
+          {
+            toolName: "bash",
+            toolCallId: "echo-dont-stash",
+            input: { command: `echo "don't stash"` },
+            content: [],
+            isError: false,
+          },
+          { cwd: repo.main },
+        );
+        expect(readFileSync(callsLog, "utf8").trim()).toBe("");
+
+        writeFileSync(callsLog, "");
+        const text = await stopText(handlers);
+        expect(text.split("\n").filter((line) => line.includes("git stash entry"))).toHaveLength(2);
+        const stopCalls = readFileSync(callsLog, "utf8").trim().split("\n").filter(Boolean);
+        expect(stopCalls.filter((line) => line.includes("stash list"))).toHaveLength(1);
+      },
+    );
+
+    it("skips joining event.content when the command cannot read stdout", async () => {
+      const { handlers } = await load();
+      let contentRead = false;
+      const content = [
+        {
+          type: "text",
+          get text(): string {
+            contentRead = true;
+            return "/tmp/unused";
+          },
+        },
+      ];
+      const result = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "no-stdout-read",
+          input: { command: "git worktree add ../wt" },
+          content,
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(result)).toContain("worktree");
+      expect(contentRead).toBe(false);
+
+      const quotedEchoResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "no-stdout-read-quoted",
+          input: { command: 'echo "hello"' },
+          content,
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(quotedEchoResult).toBeUndefined();
+      expect(contentRead).toBe(false);
+    });
+
+    it("reads event.content lazily only when a detector branch needs stdout", async () => {
+      const { handlers } = await load();
+      const scratchPath = resolve("/h/.cache/docks-kit/scratch/demo-ab12");
+      const tempDirPath = resolve("/tmp/demo-dir");
+      const runWithCountingContent = async (
+        toolCallId: string,
+        command: string,
+        text: string,
+      ): Promise<{ reads: number; context: string | undefined }> => {
+        let reads = 0;
+        const result = await handlers.get("tool_result")?.(
+          {
+            toolName: "bash",
+            toolCallId,
+            input: { command },
+            content: [
+              {
+                type: "text",
+                get text(): string {
+                  reads += 1;
+                  return text;
+                },
+              },
+            ],
+            isError: false,
+          },
+          { cwd: "/w" },
+        );
+        return { reads, context: additionalContext(result) };
+      };
+
+      const noReadCases: ReadonlyArray<string> = [
+        'd"ocker" ps',
+        'docker logs "api"',
+        'echo "docker"',
+        "docker run alpine",
+        "mktemp -u",
+        "true && docker run -d alpine",
+        "DOCKER_HOST=$X docker run -d alpine",
+      ];
+      for (const [index, command] of noReadCases.entries()) {
+        const outcome = await runWithCountingContent(
+          `lazy-zero-${index}`,
+          command,
+          `${CONTAINER_ID}\n`,
+        );
+        expect(outcome.reads, command).toBe(0);
+      }
+
+      const readCases: ReadonlyArray<{ command: string; text: string; expected: string }> = [
+        {
+          command: 'docker r"un" -d alpine',
+          text: `${CONTAINER_ID}\n`,
+          expected: CONTAINER_ID.slice(0, 12),
+        },
+        {
+          command: `# don't forget\ndocker r"un" -d alpine`,
+          text: `${CONTAINER_ID}\n`,
+          expected: CONTAINER_ID.slice(0, 12),
+        },
+        {
+          command: "# don't\nmktem\\p -d",
+          text: `${tempDirPath}\n`,
+          expected: tempDirPath,
+        },
+        {
+          command: "docks-kit scratch 2>&1 new demo",
+          text: `${scratchPath}\n`,
+          expected: scratchPath,
+        },
+      ];
+      for (const [index, entry] of readCases.entries()) {
+        const outcome = await runWithCountingContent(
+          `lazy-one-${index}`,
+          entry.command,
+          entry.text,
+        );
+        expect(outcome.reads, entry.command).toBe(1);
+        expect(outcome.context, entry.command).toContain(entry.expected);
+      }
+
+      dockerChecks.answer = (respond) => respond("");
+      await stopText(handlers);
+    });
+
+    it("snapshots stashes for quoted git stash commands and reads stdout for quoted docker run commands", async () => {
+      const { handlers } = await load();
+      const repo = repository();
+      writeFileSync(join(repo.main, "README"), "quoted stash\n");
+      const stashCallId = "quoted-stash";
+      const stashCommand = "git st'ash' push -m 'agent quoted' && true";
+      await handlers.get("tool_call")?.(
+        { toolName: "bash", toolCallId: stashCallId, input: { command: stashCommand } },
+        { cwd: repo.main },
+      );
+      repo.git(repo.main, "stash", "push", "-q", "-m", "agent quoted");
+      const stashResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: stashCallId,
+          input: { command: stashCommand },
+          content: [],
+          isError: false,
+        },
+        { cwd: repo.main },
+      );
+      expect(additionalContext(stashResult)).toContain("git stash entry");
+
+      const dockerResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "quoted-docker",
+          input: { command: "docker r'un' -d alpine" },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(dockerResult)).toContain(CONTAINER_ID.slice(0, 12));
+
+      const flyExeResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "fly-exe",
+          input: { command: "fly.exe deploy && echo ok" },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(flyExeResult)).toContain("remote resource");
+
+      const quotedNameDockerResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "quoted-name-docker",
+          input: { command: "d'ocker' run -d alpine 2>&1" },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(quotedNameDockerResult)).toContain(CONTAINER_ID.slice(0, 12));
+
+      const escapedDockerResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "escaped-docker",
+          input: { command: "d\\ocker run -d alpine && true" },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(escapedDockerResult)).toContain("detached container");
+
+      const quotedGlobalDockerResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "quoted-global-docker",
+          input: { command: "d'ocker' run -d --name=global alpine 2>&1" },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(quotedGlobalDockerResult)).toContain(CONTAINER_ID.slice(0, 12));
+
+      writeFileSync(join(repo.main, "README"), "quoted git stash global\n");
+      const quotedGitStashCallId = "quoted-git-stash-global";
+      const quotedGitStashCommand = "gi't' st'ash' push && echo global";
+      await handlers.get("tool_call")?.(
+        {
+          toolName: "bash",
+          toolCallId: quotedGitStashCallId,
+          input: { command: quotedGitStashCommand },
+        },
+        { cwd: repo.main },
+      );
+      repo.git(repo.main, "stash", "push", "-q", "-m", "agent quoted global");
+      const quotedGitStashResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: quotedGitStashCallId,
+          input: { command: quotedGitStashCommand },
+          content: [],
+          isError: false,
+        },
+        { cwd: repo.main },
+      );
+      expect(additionalContext(quotedGitStashResult)).toContain("git stash entry");
+
+      writeFileSync(join(repo.main, "README"), "substituted quoted git stash\n");
+      const subStashCallId = "sub-quoted-git-stash";
+      const subStashCommand = `"$(gi't' st'ash' push)"`;
+      await handlers.get("tool_call")?.(
+        {
+          toolName: "bash",
+          toolCallId: subStashCallId,
+          input: { command: subStashCommand },
+        },
+        { cwd: repo.main },
+      );
+      repo.git(repo.main, "stash", "push", "-q", "-m", "agent sub quoted");
+      const subStashResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: subStashCallId,
+          input: { command: subStashCommand },
+          content: [],
+          isError: false,
+        },
+        { cwd: repo.main },
+      );
+      expect(additionalContext(subStashResult)).toContain("git stash entry");
+
+      const subDockerResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "sub-quoted-docker",
+          input: { command: `"$(d'ocker' run -d alpine)"` },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(subDockerResult)).toContain("detached container");
+
+      const commentQuotedDockerNameResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "comment-quoted-docker-name",
+          input: { command: `# don't forget\nd"ocker" run -d alpine 2>&1` },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(commentQuotedDockerNameResult)).toContain(CONTAINER_ID.slice(0, 12));
+
+      const commentQuotedDockerRunResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "comment-quoted-docker-run",
+          input: { command: `# don't forget\ndocker r"un" -d alpine` },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(commentQuotedDockerRunResult)).toContain(CONTAINER_ID.slice(0, 12));
+
+      writeFileSync(join(repo.main, "README"), "comment quoted git stash\n");
+      const commentStashCallId = "comment-quoted-git-stash";
+      const commentStashCommand = `# don't forget\ngit st"ash" push && git branch`;
+      await handlers.get("tool_call")?.(
+        {
+          toolName: "bash",
+          toolCallId: commentStashCallId,
+          input: { command: commentStashCommand },
+        },
+        { cwd: repo.main },
+      );
+      repo.git(repo.main, "stash", "push", "-q", "-m", "agent comment quoted");
+      const commentStashResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: commentStashCallId,
+          input: { command: commentStashCommand },
+          content: [],
+          isError: false,
+        },
+        { cwd: repo.main },
+      );
+      expect(additionalContext(commentStashResult)).toContain("git stash entry");
+
+      const heredocQuotedDockerResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "heredoc-quoted-docker",
+          input: { command: `cat <<EOF\ndon't\nEOF\nd"ocker" run -d alpine 2>&1` },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(heredocQuotedDockerResult)).toContain("detached container");
+
+      dockerChecks.answer = (respond) => respond("");
+      await stopText(handlers);
+    });
+
+    it("detects resources when redirections or quoted backslash paths appear in bash commands", async () => {
+      const { handlers } = await load();
+      const scratchPath = resolve("/h/.cache/docks-kit/scratch/demo-ab12");
+
+      const worktreeResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "worktree-redirect",
+          input: { command: "git worktree 2>&1 add --detach ../wt HEAD" },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(worktreeResult)).toContain("worktree");
+      expect(additionalContext(worktreeResult)).toContain(resolve("/w", "../wt"));
+
+      const quotedWorktreeResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "worktree-redirect-quoted",
+          input: { command: "git worktree 2>&1 'add' --detach ../wt HEAD" },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(quotedWorktreeResult)).toContain("worktree");
+      expect(additionalContext(quotedWorktreeResult)).toContain(resolve("/w", "../wt"));
+
+      const scratchResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "scratch-redirect",
+          input: { command: "docks-kit scratch 2>&1 new demo" },
+          content: [{ type: "text", text: `${scratchPath}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(scratchResult)).toContain(scratchPath);
+
+      const branchResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "pscale-redirect",
+          input: { command: "pscale branch 2>&1 create db br" },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(branchResult)).toContain("remote resource");
+
+      const atResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "quoted-backslash-at",
+          input: { command: '"C:\\bin\\a"t now && true' },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(atResult)).toContain("scheduled job or service");
+
+      const escapedAtResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "quoted-backslash-escaped-at",
+          input: { command: '"C:\\bin\\a"\\t now && true' },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(escapedAtResult)).toContain("scheduled job or service");
+
+      const escapedAtStderrResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "quoted-backslash-escaped-at-stderr",
+          input: { command: '"C:\\bin\\a"\\t now 2>&1' },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(escapedAtStderrResult)).toContain("scheduled job or service");
+
+      const dockerRedirectResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "docker-redirect-run",
+          input: { command: "docker 2>&1 run -d alpine" },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(dockerRedirectResult)).toContain(CONTAINER_ID.slice(0, 12));
+
+      dockerChecks.answer = (respond) => respond("");
+      await stopText(handlers);
+    });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "picks up higher-priority docks-kit installs immediately and reflects in-place npmInstallVersion changes",
+    async () => {
+      const firstBin = sandbox();
+      const secondBin = sandbox();
+      const firstLauncher = join(firstBin, "docks-kit");
+      const secondLauncher = join(secondBin, "docks-kit");
+      writeFileSync(secondLauncher, "#!/bin/sh\necho second\n");
+      chmodSync(secondLauncher, 0o755);
+      vi.stubEnv("PATH", `${firstBin}:${secondBin}`);
+      expect(resolveDocksKit()).toBe(secondLauncher);
+      expect(await runDocksKit(["--version"], undefined, 5_000)).toBe("second\n");
+      writeFileSync(firstLauncher, "#!/bin/sh\necho first\n");
+      chmodSync(firstLauncher, 0o755);
+      expect(resolveDocksKit()).toBe(firstLauncher);
+      expect(await runDocksKit(["--version"], undefined, 5_000)).toBe("first\n");
+      rmSync(firstLauncher);
+      expect(resolveDocksKit()).toBe(secondLauncher);
+      chmodSync(secondLauncher, 0o644);
+      expect(() => resolveDocksKit()).toThrow(/docks-kit is not on PATH/);
+      chmodSync(secondLauncher, 0o755);
+      expect(resolveDocksKit()).toBe(secondLauncher);
+      expect(await runDocksKit(["--version"], undefined, 5_000)).toBe("second\n");
+
+      const pkgRoot = sandbox();
+      const fakeHome = sandbox();
+      expect(npmInstallVersion(pkgRoot, fakeHome)).toBeUndefined();
+      writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ version: "0.43.0" }));
+      expect(npmInstallVersion(pkgRoot, fakeHome)).toBe("0.43.0");
+      writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ version: "0.44.0" }));
+      expect(npmInstallVersion(pkgRoot, fakeHome)).toBe("0.44.0");
+    },
+  );
 
   it.each([
     ["npm i -g x", "global install"],

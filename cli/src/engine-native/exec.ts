@@ -2,7 +2,7 @@ import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process"
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { delimiter, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
-import { Context, Deferred, Effect, Exit, Layer, Option, Result, Schedule, Schema } from "effect";
+import { Clock, Context, Deferred, Effect, Exit, Layer, Option, Result, Schema } from "effect";
 
 import { errnoCode, errorMessage } from "./errorText";
 import { hostOs, rawPlatform, type HostArgumentRefused, type HostOs, type Invocation } from "./os";
@@ -168,27 +168,38 @@ const signalGroup = (running: RunningChild, pid: number, signal: NodeJS.Signals 
 
 const groupRuns = (running: RunningChild, pid: number) => signalGroup(running, pid, 0);
 
-const pollGroupGone = (running: RunningChild, pid: number, times?: number) =>
-  groupRuns(running, pid).pipe(
-    Effect.repeat({
-      schedule: Schedule.spaced(PROCESS_GONE_POLL_MS),
-      until: (runs) => !runs,
-      ...(times !== undefined ? { times } : {}),
-    }),
-  );
+const waitGroupGone = (running: RunningChild, pid: number, graceMs?: number) =>
+  Effect.gen(function* () {
+    if (!(yield* groupRuns(running, pid))) return false;
+    const deadline =
+      graceMs === undefined
+        ? undefined
+        : (yield* Clock.monotonicTimeNanos) + BigInt(graceMs) * 1_000_000n;
+    let racedExit = yield* Deferred.isDone(running.exited);
+    for (;;) {
+      let waitMs = PROCESS_GONE_POLL_MS;
+      if (deadline !== undefined) {
+        const remaining = deadline - (yield* Clock.monotonicTimeNanos);
+        if (remaining <= 0n) return true;
+        waitMs = Math.min(PROCESS_GONE_POLL_MS, Math.ceil(Number(remaining) / 1e6));
+      }
+      if (!racedExit) {
+        const exited = yield* Deferred.await(running.exited).pipe(Effect.timeoutOption(waitMs));
+        if (Option.isSome(exited)) racedExit = true;
+      } else {
+        yield* Effect.sleep(waitMs);
+      }
+      if (!(yield* groupRuns(running, pid))) return false;
+    }
+  });
 
 const stopGroup = (running: RunningChild, pid: number) =>
   Effect.gen(function* () {
     if (!(yield* groupRuns(running, pid))) return;
     if (!(yield* signalGroup(running, pid, "SIGTERM"))) return;
-    const runs = yield* pollGroupGone(
-      running,
-      pid,
-      Math.ceil(PROCESS_STOP_GRACE_MS / PROCESS_GONE_POLL_MS),
-    );
-    if (!runs) return;
+    if (!(yield* waitGroupGone(running, pid, PROCESS_STOP_GRACE_MS))) return;
     if (!(yield* signalGroup(running, pid, "SIGKILL"))) return;
-    yield* pollGroupGone(running, pid);
+    yield* waitGroupGone(running, pid);
   });
 
 const stopOnWindows = (running: RunningChild, wait: boolean) =>
@@ -275,10 +286,13 @@ const capturePipe = (
   budget: number | undefined,
 ): void => {
   if (stream === null) return;
+  let overflowed = false;
   stream.on("data", (chunk: Buffer) => {
+    if (overflowed) return;
     if (budget !== undefined && pipe.bytes + chunk.length > budget) {
       if (pipe.bytes < budget) pipe.chunks.push(chunk.subarray(0, budget - pipe.bytes));
       pipe.bytes = budget;
+      overflowed = true;
       overflow(running);
       return;
     }
@@ -524,18 +538,27 @@ function findExecutable(
   suffixes: ReadonlyArray<string>,
   accepts: (candidate: string) => boolean,
 ): string {
+  const lowerName = name.toLowerCase();
+  const hasKnownSuffix = suffixes.some(
+    (suffix) => suffix !== "" && lowerName.endsWith(suffix.toLowerCase()),
+  );
+  const orderedSuffixes = hasKnownSuffix
+    ? ["", ...suffixes.filter((suffix) => suffix !== "")]
+    : suffixes;
   const runnableCandidate = (base: string): string => {
-    for (const suffix of suffixes) {
+    for (const suffix of orderedSuffixes) {
       const candidate = `${base}${suffix}`;
       if (isExecutable(candidate, suffixes) && accepts(candidate)) return candidate;
     }
     return "";
   };
 
-  if (isAbsolute(name) || name.includes("/")) return runnableCandidate(name);
+  const windowsRules = suffixes.some((suffix) => suffix !== "");
+  if (isAbsolute(name) || name.includes("/") || (windowsRules && name.includes("\\"))) {
+    return runnableCandidate(name);
+  }
   const path = process.env["PATH"] ?? "";
 
-  const windowsRules = suffixes.some((suffix) => suffix !== "");
   for (const dir of windowsRules ? windowsPathEntries(path) : path.split(delimiter)) {
     if (dir === "") continue;
     const candidate = runnableCandidate(join(dir, name));

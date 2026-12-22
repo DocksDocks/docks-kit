@@ -22,8 +22,8 @@ For each resource, write its path, id, port, or remote name.
 |---|---|---|---|
 | Git worktree | `<data>/agent-worktrees/<repo>/<name>`; reuse a worktree of the same branch | for a worktree that you created: run `git -C <path> status --porcelain --ignored --untracked-files=all` first, then `git worktree remove -- <path>`, then `git worktree prune`; one `--force` only after the commits are on the remote and that status command lists only generated files of the task | its pull request is open; you did not create it; the status command fails, or it lists a file that the task did not produce, such as a `.env` |
 | ovnfs checkout | `ovnfs new --name <name>` in the folder, without `--state` and without `OVNFS_STATE`; pick a new name for the task that ovnfs accepts, for example a short form of the branch name; work in the path that it prints | `ovnfs rm <name>` when its work is landed, applied, or not needed; never `-f` or `--force` | its pull request is open; `ovnfs rm` refuses, for any reason (name the reason in your final answer); the name may no longer belong to the checkout that you opened; you opened it with `--state` or `OVNFS_STATE` |
-| Temporary file or directory | prefer a directory from `scratch_new` or `docks-kit scratch new <label>`, which the kit sweep deletes when idle (`docks-kit tidy --report` lists them); put each temporary file inside it | `scratch_remove`, or `docks-kit scratch remove <path>`; `gio trash` does not work on a `tmpfs` `/tmp` | a later step reads it |
-| Test artifacts (coverage, test results, traces, screenshots, videos) | inside the worktree, git-ignored | removed with the worktree; in the user's checkout, `gio trash -- <path>` | the user asked for them |
+| Temporary file or directory | prefer a directory from `scratch_new` or `docks-kit scratch new <label>`, which the kit sweep deletes when idle (`docks-kit tidy --report` lists them); put each temporary file inside it | `scratch_remove`, or `docks-kit scratch remove <path>`; on Linux, `gio trash` does not work on a `tmpfs` `/tmp` | a later step reads it |
+| Test artifacts (coverage, test results, traces, screenshots, videos) | inside the worktree, git-ignored | removed with the worktree; in the user's checkout, `gio trash -- <path>` on Linux or `trash <path>` on macOS | the user asked for them |
 | Server, watcher, test runner, browser | named bash service or async job; single-run tests | `write proc://<id>/kill`; outside omp, `kill <pid>` | the user asked for it |
 | Container or compose stack | `docker run --rm`; `docker compose up` in the worktree; no restart policy | `docker compose down`; `docker stop <id>`; on a remote Docker host, only for a development target; ask first for production. Do not force-remove a container that runs with `--rm` (`docker rm -f`, `docker rm --force`, or `docker container rm -f`). A forced removal skips the auto-remove, and without `--volumes` it keeps the anonymous volumes of the container | its worktree is kept |
 | Docker volume, network, or buildx builder that the task created | only for the task | `docker volume rm`, `docker network rm`, `docker buildx rm` | never |
@@ -65,7 +65,7 @@ Report the other items to the user.
 
 ## Plan runs
 
-- For a plan run, follow the Teardown rule in the plan contract of the docks-kit kit plugin (`plan-manager/references/contract-landing.md`). That rule decides when the run stops stacks and processes, removes the linked worktree, deletes the branch, and keeps a resource.
+- For a plan run, follow the Teardown rule in the plan contract of the docks-kit kit plugin ([`skill://plan-manager/references/contract-landing.md`](skill://plan-manager/references/contract-landing.md)). That rule decides when the run stops stacks and processes, removes the linked worktree, deletes the branch, and keeps a resource.
 
 ## Automatic sweep
 

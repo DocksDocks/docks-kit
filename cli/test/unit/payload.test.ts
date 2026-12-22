@@ -1,9 +1,11 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -11,16 +13,22 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { payloadTrackingProblems } from "../../scripts/payload-check";
+import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
+import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/scratch";
 import { validVersion } from "../../src/kitVersion";
-import { payloadDisplayPath } from "../../src/payload";
+import { payloadBytes, payloadDisplayPath, payloadText } from "../../src/payload";
 import {
   fileKindProblem,
+  lazyPayloadFiles,
   payloadSourcePaths,
   readPayloadFile,
   readPayloadFiles,
 } from "../../src/payloadSource";
+import { BUN_RUNTIME } from "../lib/cliEntry";
+import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 
@@ -72,6 +80,284 @@ describe("SoT payload", () => {
   it("labels payload sources as embedded", () => {
     expect(payloadDisplayPath("SoT/toolchain.json")).toBe("embedded:SoT/toolchain.json");
   });
+
+  it("loads checkout files lazily per path and exposes exact bytes via getBytes", () => {
+    const bytes = Buffer.from("\uFEFF# probe\r\n");
+    write(PLUGIN_FILE, bytes);
+    write("SoT/.omp/plugin/rules/binary.md", Buffer.from([0x23, 0x20, 0xff, 0x0a]));
+
+    const files = lazyPayloadFiles(root);
+
+    expect([...files.keys()]).toContain(PLUGIN_FILE);
+    expect(files.getBytes?.(PLUGIN_FILE)?.equals(bytes)).toBe(true);
+    expect(files.get(PLUGIN_FILE)).toBe("\uFEFF# probe\r\n");
+    expect(() => files.get("SoT/.omp/plugin/rules/binary.md")).toThrow(
+      "SoT/.omp/plugin/rules/binary.md is not valid UTF-8",
+    );
+  });
+
+  it("returns defensive Buffer copies from getBytes and payloadBytes in checkout mode", () => {
+    const original = Buffer.from("\uFEFF# probe\r\n");
+    write(PLUGIN_FILE, original);
+
+    const files = lazyPayloadFiles(root);
+    const lazyCopy = files.getBytes?.(PLUGIN_FILE);
+    expect(lazyCopy?.equals(original)).toBe(true);
+    lazyCopy![0] ^= 0xff;
+    expect(files.getBytes?.(PLUGIN_FILE)?.equals(original)).toBe(true);
+    expect(files.get(PLUGIN_FILE)).toBe("\uFEFF# probe\r\n");
+
+    const liveFirst = payloadBytes("SoT/toolchain.json");
+    const liveOriginal = Buffer.from(liveFirst);
+    const liveText = payloadText("SoT/toolchain.json");
+    liveFirst[0] ^= 0xff;
+    expect(payloadBytes("SoT/toolchain.json").equals(liveOriginal)).toBe(true);
+    expect(payloadText("SoT/toolchain.json")).toBe(liveText);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "revalidates ancestor folders on preload after an earlier lazy read",
+    () => {
+      const outside = mkdtempSync(join(tmpdir(), "docks-payload-swap-"));
+      try {
+        const files = lazyPayloadFiles(root);
+        expect(files.get("SoT/.omp/config.yml")).toBe("SoT/.omp/config.yml\n");
+        const pluginDir = join(root, "SoT", ".omp", "plugin");
+        const moved = join(outside, "plugin");
+        cpSync(pluginDir, moved, { recursive: true });
+        rmSync(pluginDir, { recursive: true, force: true });
+        symlinkSync(moved, pluginDir, "dir");
+
+        expect(() => files.preload?.()).toThrow("SoT/.omp/plugin is a symbolic link, not a folder");
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("pre-sync checkout payload validation", () => {
+  function syncCheckoutFixture() {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "docks-payload-sync-")));
+    const checkout = join(dir, "checkout");
+    const home = join(dir, "home");
+    const agentDir = join(home, ".omp", "agent");
+    mkdirSync(checkout, { recursive: true });
+    mkdirSync(agentDir, { recursive: true });
+    cpSync(join(REPO_DIR, "package.json"), join(checkout, "package.json"));
+    cpSync(join(REPO_DIR, "cli", "src"), join(checkout, "cli", "src"), { recursive: true });
+    cpSync(join(REPO_DIR, "SoT"), join(checkout, "SoT"), { recursive: true });
+    symlinkSync(
+      join(REPO_DIR, "node_modules"),
+      join(checkout, "node_modules"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    return { dir, checkout, home, agentDir };
+  }
+
+  function runCheckoutSync(checkout: string, home: string, args: ReadonlyArray<string>) {
+    return spawnSync(
+      BUN_RUNTIME,
+      ["--no-env-file", join(checkout, "cli", "src", "main.ts"), ...args],
+      {
+        encoding: "utf8",
+        timeout: SPAWN_TIMEOUT_MS,
+        env: {
+          ...process.env,
+          HOME: home,
+          USERPROFILE: home,
+          DOCKS_KIT_HOME: checkout,
+          PI_CODING_AGENT_DIR: "",
+          PI_CONFIG_DIR: "",
+          OMP_PROFILE: "",
+          XDG_CONFIG_HOME: "",
+          XDG_DATA_HOME: "",
+        },
+      },
+    );
+  }
+
+  it(
+    "rejects a non-UTF-8 plugin file during sync --dry-run",
+    () => {
+      const fixture = syncCheckoutFixture();
+      try {
+        const badFile = join(fixture.checkout, "SoT", ".omp", "plugin", "rules", "bad-utf8.md");
+        writeFileSync(badFile, Buffer.from([0x23, 0x20, 0xff, 0x0a]));
+
+        const result = runCheckoutSync(fixture.checkout, fixture.home, ["sync", "--dry-run"]);
+
+        expect(result.status).not.toBe(0);
+        expect(`${result.stdout}\n${result.stderr}`).toContain(
+          "SoT/.omp/plugin/rules/bad-utf8.md is not valid UTF-8",
+        );
+      } finally {
+        rmSync(fixture.dir, { recursive: true, force: true });
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses real sync before mutating AGENTS.md or config.yml when a plugin file is invalid UTF-8",
+    () => {
+      const fixture = syncCheckoutFixture();
+      try {
+        const agents = join(fixture.agentDir, "AGENTS.md");
+        const config = join(fixture.agentDir, "config.yml");
+        writeFileSync(agents, "sentinel agents\n");
+        writeFileSync(config, "sentinel: true\n");
+        writeFileSync(
+          join(fixture.checkout, "SoT", ".omp", "plugin", "rules", "bad-utf8.md"),
+          Buffer.from([0x23, 0x20, 0xff, 0x0a]),
+        );
+
+        const result = runCheckoutSync(fixture.checkout, fixture.home, ["sync"]);
+
+        expect(result.status).not.toBe(0);
+        expect(`${result.stdout}\n${result.stderr}`).toContain(
+          "SoT/.omp/plugin/rules/bad-utf8.md is not valid UTF-8",
+        );
+        expect(readFileSync(agents, "utf8")).toBe("sentinel agents\n");
+        expect(readFileSync(config, "utf8")).toBe("sentinel: true\n");
+      } finally {
+        rmSync(fixture.dir, { recursive: true, force: true });
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses real sync before mutating AGENTS.md or config.yml when a plugin file is a symlink",
+    () => {
+      const fixture = syncCheckoutFixture();
+      try {
+        const agents = join(fixture.agentDir, "AGENTS.md");
+        const config = join(fixture.agentDir, "config.yml");
+        const outside = join(fixture.dir, "outside.md");
+        writeFileSync(agents, "sentinel agents\n");
+        writeFileSync(config, "sentinel: true\n");
+        writeFileSync(outside, "# outside\n");
+        symlinkSync(outside, join(fixture.checkout, "SoT", ".omp", "plugin", "rules", "linked.md"));
+
+        const result = runCheckoutSync(fixture.checkout, fixture.home, ["sync"]);
+
+        expect(result.status).not.toBe(0);
+        expect(`${result.stdout}\n${result.stderr}`).toContain(
+          "SoT/.omp/plugin/rules/linked.md is a symbolic link",
+        );
+        expect(readFileSync(agents, "utf8")).toBe("sentinel agents\n");
+        expect(readFileSync(config, "utf8")).toBe("sentinel: true\n");
+      } finally {
+        rmSync(fixture.dir, { recursive: true, force: true });
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "preloads updated checkout payload bytes after acquiring the sync locks",
+    async () => {
+      const fixture = syncCheckoutFixture();
+      let heldFolderLock = tryAcquireKitLock(folderSyncLockPath(fixture.agentDir), {
+        privateDirectory: false,
+      });
+      let child: ReturnType<typeof spawn> | undefined;
+      let childExited = false;
+      try {
+        expect(heldFolderLock).toBeDefined();
+        const checkoutAgents = join(fixture.checkout, "SoT", ".omp", "AGENTS.md");
+        writeFileSync(checkoutAgents, "sentinel agents v1\n");
+
+        const binDir = join(fixture.dir, "bin");
+        mkdirSync(binDir, { recursive: true });
+        if (process.platform === "win32") {
+          writeFileSync(join(binDir, "bun.cmd"), `@echo off\r\n"${BUN_RUNTIME}" %*\r\n`);
+        } else {
+          symlinkSync(BUN_RUNTIME, join(binDir, "bun"));
+        }
+
+        child = spawn(
+          BUN_RUNTIME,
+          ["--no-env-file", join(fixture.checkout, "cli", "src", "main.ts"), "sync"],
+          {
+            stdio: ["ignore", "pipe", "pipe"],
+            env: {
+              ...process.env,
+              HOME: fixture.home,
+              USERPROFILE: fixture.home,
+              DOCKS_KIT_HOME: fixture.checkout,
+              DOCKS_KIT_SYNC_LOCK_WAIT_MS: "15000",
+              PATH: binDir,
+              BUN_INSTALL: fixture.home,
+              PI_CODING_AGENT_DIR: "",
+              PI_CONFIG_DIR: "",
+              OMP_PROFILE: "",
+              XDG_CONFIG_HOME: "",
+              XDG_DATA_HOME: "",
+            },
+          },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout?.on("data", (chunk: Buffer) => {
+          stdout += chunk.toString("utf8");
+        });
+        child.stderr?.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString("utf8");
+        });
+        const exitPromise = new Promise<number | null>((resolveExit, rejectExit) => {
+          child?.once("error", (error) => {
+            childExited = true;
+            rejectExit(error);
+          });
+          child?.once("exit", (code) => {
+            childExited = true;
+            resolveExit(code);
+          });
+        });
+
+        const homeLockPath = syncLockPath(fixture.home);
+        const deadline = Date.now() + SPAWN_TIMEOUT_MS;
+        let waitingOnFolderLock = false;
+        while (Date.now() < deadline) {
+          if (childExited) break;
+          if (existsSync(homeLockPath)) {
+            const probe = tryAcquireKitLock(homeLockPath, { privateDirectory: false });
+            if (probe === undefined) {
+              waitingOnFolderLock = true;
+              break;
+            }
+            releaseKitLock(probe);
+          }
+          await delay(25);
+        }
+        expect(waitingOnFolderLock, `${stdout}\n${stderr}`).toBe(true);
+
+        writeFileSync(checkoutAgents, "sentinel agents v2\n");
+        if (heldFolderLock !== undefined) {
+          releaseKitLock(heldFolderLock);
+          heldFolderLock = undefined;
+        }
+
+        const status = await exitPromise;
+        expect(status, `${stdout}\n${stderr}`).toBe(0);
+        expect(readFileSync(join(fixture.agentDir, "AGENTS.md"), "utf8")).toBe(
+          "sentinel agents v2\n",
+        );
+      } finally {
+        if (heldFolderLock !== undefined) releaseKitLock(heldFolderLock);
+        if (child !== undefined && !childExited) {
+          child.kill("SIGKILL");
+          await new Promise<void>((resolveDone) => {
+            child?.once("exit", () => resolveDone());
+          });
+        }
+        rmSync(fixture.dir, { recursive: true, force: true });
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });
 
 describe("payload tracking check", () => {

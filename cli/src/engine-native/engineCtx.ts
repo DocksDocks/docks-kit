@@ -3,7 +3,6 @@ import { Context, type Deferred, Effect } from "effect";
 import { kitHome } from "../kitHome";
 import type { BunBootstrapFailure, BunRuntimeState } from "./bun";
 import { engineHome } from "./home";
-import type { TerminalLease } from "./logger";
 import type { EngineServices } from "./services";
 
 export interface Ctx {
@@ -13,7 +12,6 @@ export interface Ctx {
   readonly verbose: boolean;
 
   readonly services: EngineServices;
-  terminalLease?: TerminalLease;
 
   bunRuntime?: Deferred.Deferred<BunRuntimeState, BunBootstrapFailure>;
 

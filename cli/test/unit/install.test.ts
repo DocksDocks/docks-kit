@@ -16,7 +16,8 @@ import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { hostOs } from "../../src/engine-native/os/index";
 import { childEnv, stubFolderProblem } from "../lib/goldenResources";
-import { verifiedVersion } from "../lib/toolchainManifest";
+import { BUN_RUNTIME } from "../lib/cliEntry";
+import { floorVersion, verifiedVersion } from "../lib/toolchainManifest";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 const roots: Array<string> = [];
@@ -54,18 +55,23 @@ function systemCommand(name: string): string {
 }
 
 const VERIFIED_BUN = verifiedVersion("bun");
+const BUN_FLOOR = floorVersion("bun");
 
 type GlobalBinMode = "ok" | "missing" | "failure";
 
 function installerFixture(options: {
   readonly bunInLocalBin?: boolean;
   readonly globalBinMode?: GlobalBinMode;
+  readonly bunVersion?: string;
+  readonly kitVersionExit?: number;
+  readonly shadowKit?: boolean;
 }) {
   const root = mkdtempSync(join(tmpdir(), "docks-install-"));
   roots.push(root);
   const fakeBin = join(root, "test-bin");
   const localBin = join(root, ".local", "bin");
   const globalBin = join(root, "global-bin");
+  const bunLog = join(root, "bun-argv.log");
   mkdirSync(fakeBin, { recursive: true });
   mkdirSync(localBin, { recursive: true });
   mkdirSync(globalBin, { recursive: true });
@@ -74,6 +80,7 @@ function installerFixture(options: {
   writeFileSync(
     bun,
     `#!/bin/bash
+printf '%s\\n' "$*" >> '${bunLog}'
 case "\${1:-}" in
   add) exit 0 ;;
   pm)
@@ -82,7 +89,7 @@ case "\${1:-}" in
       *) printf '%s\\n' '${globalBin}' ;;
     esac
     ;;
-  --version) printf '%s\\n' '1.4.0' ;;
+  --version) printf '%s\\n' '${options.bunVersion ?? BUN_FLOOR}' ;;
   *) exit 2 ;;
 esac
 `,
@@ -91,8 +98,17 @@ esac
 
   if ((options.globalBinMode ?? "ok") === "ok") {
     const cli = join(globalBin, "docks-kit");
-    writeFileSync(cli, "#!/bin/bash\nprintf '%s\\n' docks-kit\n");
+    const exitCode = options.kitVersionExit ?? 0;
+    const failureStderr = exitCode === 0 ? "" : "echo 'launcher probe boom' >&2\n";
+    writeFileSync(cli, `#!/bin/bash\n${failureStderr}printf '%s\\n' docks-kit\nexit ${exitCode}\n`);
     chmodSync(cli, 0o755);
+  }
+
+  let shadowPath: string | undefined;
+  if (options.shadowKit) {
+    shadowPath = join(fakeBin, "docks-kit");
+    writeFileSync(shadowPath, "#!/bin/bash\necho shadow\n");
+    chmodSync(shadowPath, 0o755);
   }
 
   const installer = join(root, "install.sh");
@@ -115,7 +131,7 @@ esac
       FAKE_GLOBAL_BIN_MODE: options.globalBinMode ?? "ok",
     },
   });
-  return { root, localBin, result };
+  return { root, localBin, bunLog, shadowPath, result };
 }
 
 /**
@@ -148,6 +164,7 @@ function bootstrapInstallerRun(host: { readonly system: string; readonly machine
 case "\${1:-}" in
   -s) printf '%s\\n' '${host.system}' ;;
   -m) printf '%s\\n' '${host.machine}' ;;
+  -sm) printf '%s %s\\n' '${host.system}' '${host.machine}' ;;
   *) exit 2 ;;
 esac
 `,
@@ -335,6 +352,137 @@ describe("global installer completion", () => {
       expect(result.status).not.toBe(0);
       expect(result.stderr).not.toContain("docks-kit ready");
       expect(result.stderr).not.toContain("Next:");
+    });
+
+    it("rejects Bun below the floor before running bun add", () => {
+      const { bunLog, result } = installerFixture({ bunVersion: "1.3.14" });
+
+      expect(result.status).toBe(1);
+      expect(stripVTControlCharacters(result.stderr)).toContain(
+        `Bun 1.3.14 is below the required floor ${BUN_FLOOR}`,
+      );
+      expect(readFileSync(bunLog, "utf8")).not.toContain("add -g");
+    });
+
+    it("exits nonzero when the installed docks-kit --version probe fails", () => {
+      const { result } = installerFixture({ kitVersionExit: 9 });
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("launcher probe boom");
+      expect(stripVTControlCharacters(result.stderr)).toContain("did not run");
+      expect(result.stderr).not.toContain("docks-kit ready");
+    });
+
+    it("verifies a #!/usr/bin/env bun launcher when Bun is installed off PATH", () => {
+      const root = mkdtempSync(join(tmpdir(), "docks-install-env-bun-"));
+      roots.push(root);
+      const fakeBin = join(root, "test-bin");
+      const globalBin = join(root, "global-bin");
+      const bunDir = join(root, ".bun", "bin");
+      const bun = join(bunDir, "bun");
+      const downloadedInstaller = join(root, "downloaded-bun-install.sh");
+      mkdirSync(fakeBin, { recursive: true });
+      mkdirSync(globalBin, { recursive: true });
+      for (const command of ["bash", "cat", "chmod", "cp", "ln", "mkdir", "mktemp", "rm"]) {
+        symlinkSync(systemCommand(command), join(fakeBin, command));
+      }
+      writeFileSync(
+        join(fakeBin, "uname"),
+        "#!/bin/bash\ncase \"${1:-}\" in\n  -sm) printf 'Linux x86_64\\n' ;;\n  *) exit 2 ;;\nesac\n",
+      );
+      chmodSync(join(fakeBin, "uname"), 0o755);
+      writeFileSync(join(globalBin, "docks-kit"), "#!/usr/bin/env bun\nconsole.log('0.0.0');\n");
+      chmodSync(join(globalBin, "docks-kit"), 0o755);
+      writeFileSync(
+        downloadedInstaller,
+        `#!/bin/bash
+mkdir -p '${bunDir}'
+cat > '${bun}' <<'BUN'
+#!/bin/bash
+case "\${1:-}" in
+  add) exit 0 ;;
+  pm) printf '%s\\n' '${globalBin}' ;;
+  --version) printf '%s\\n' '${VERIFIED_BUN}' ;;
+  *) exec '${BUN_RUNTIME}' "$@" ;;
+esac
+BUN
+chmod +x '${bun}'
+echo 'non-fatal installer warning' >&2
+exit 1
+`,
+      );
+      writeFileSync(
+        join(fakeBin, "curl"),
+        `#!/bin/bash
+out=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "-o" ]]; then
+    shift
+    out="$1"
+    break
+  fi
+  shift
+done
+[[ -n "$out" ]] || exit 2
+cp '${downloadedInstaller}' "$out"
+`,
+      );
+      chmodSync(join(fakeBin, "curl"), 0o755);
+      const installer = join(root, "install.sh");
+      writeFileSync(installer, readFileSync(join(REPO_DIR, "install.sh")));
+
+      const result = spawnSync("/bin/bash", [installer], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: root,
+          PATH: fakeBin,
+          BUN_INSTALL: join(root, ".bun"),
+        },
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).not.toContain("non-fatal installer warning");
+      expect(result.stderr).toContain("docks-kit installed");
+    });
+
+    it("detects and refuses a shadowing docks-kit earlier on PATH", () => {
+      const { shadowPath, result } = installerFixture({ shadowKit: true });
+
+      expect(result.status).toBe(1);
+      expect(stripVTControlCharacters(result.stderr)).toContain(
+        `The docks-kit command on PATH runs '${shadowPath}'`,
+      );
+      expect(result.stderr).not.toContain("docks-kit ready");
+    });
+
+    it("prints captured bootstrap stderr when curl fails", () => {
+      const root = mkdtempSync(join(tmpdir(), "docks-install-bootstrap-fail-"));
+      roots.push(root);
+      const fakeBin = join(root, "test-bin");
+      mkdirSync(fakeBin, { recursive: true });
+      for (const command of ["bash", "mktemp", "rm", "uname"]) {
+        symlinkSync(systemCommand(command), join(fakeBin, command));
+      }
+      const curl = join(fakeBin, "curl");
+      writeFileSync(curl, "#!/bin/bash\necho 'curl: (6) could not resolve host' >&2\nexit 6\n");
+      chmodSync(curl, 0o755);
+      const installer = join(root, "install.sh");
+      writeFileSync(installer, readFileSync(join(REPO_DIR, "install.sh")));
+
+      const result = spawnSync("/bin/bash", [installer], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: root,
+          PATH: fakeBin,
+          BUN_INSTALL: join(root, ".bun"),
+        },
+      });
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("curl: (6) could not resolve host");
+      expect(stripVTControlCharacters(result.stderr)).toContain("Bun install failed");
     });
   });
 

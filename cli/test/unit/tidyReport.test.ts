@@ -1,21 +1,41 @@
-import { resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Effect } from "effect";
+import { Effect, FileSystem } from "effect";
+import { systemError } from "effect/PlatformError";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  createTidyCache,
   defaultTidyHost,
+  planTidy,
   type DockerAccess,
   type ProcessRow,
   type TidyHost,
   type TidyInputs,
 } from "../../src/engine-native/tidy";
 import { HostProcess } from "../../src/engine-native/exec";
-import { buildTidyReport, type TidyReportSection } from "../../src/engine-native/tidyReport";
+import {
+  buildTidyReport,
+  measureTempDirectorySizes,
+  type TidyReportSection,
+} from "../../src/engine-native/tidyReport";
 import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 
 const HOUR_MS = 3_600_000;
 const WINDOWS = process.platform === "win32";
+const LINUX = process.platform === "linux";
+const DARWIN = process.platform === "darwin";
 const NO_DOCKER: DockerAccess = { kind: "missing", reason: "command not found" };
 const LOCAL_ENDPOINT = "unix:///run/stub/docker.sock";
 
@@ -158,6 +178,107 @@ describe("buildTidyReport", () => {
   );
 
   it.skipIf(WINDOWS)(
+    "retries repositoryWorktrees on a shared cache after a failed planTidy lookup so checked-out branches are not suggested for deletion",
+    async () => {
+      const cache = createTidyCache();
+      const scope: TidyInputs = { ...inputs, repo: sandbox.main };
+      const base = stubHost([]);
+      let worktreeListCalls = 0;
+      const host: TidyHost = {
+        ...base,
+        git: (args) => {
+          if (args[2] === "worktree" && args[3] === "list") {
+            worktreeListCalls += 1;
+            if (worktreeListCalls === 1) {
+              return Effect.succeed({
+                code: 128,
+                stdout: "",
+                stderr: "transient git worktree list failure",
+                missing: false,
+              });
+            }
+          }
+          return base.git(args);
+        },
+      };
+
+      const tidyPlan = await Effect.runPromise(
+        planTidy(scope, host, cache).pipe(Effect.provide(BunServices.layer)),
+      );
+      expect(tidyPlan.notes).toContain(`git worktree list failed in ${sandbox.main}`);
+      expect(worktreeListCalls).toBe(1);
+
+      const sections = await Effect.runPromise(
+        buildTidyReport(scope, host, NO_DOCKER, cache).pipe(Effect.provide(BunServices.layer)),
+      );
+      const gitLines = sectionLines(sections, "Git");
+      expect(worktreeListCalls).toBe(2);
+      expect(gitLines.find((line) => line.includes("local branches merged into"))).toBe(
+        `${sandbox.main}: local branches merged into origin/main (1): ${sandbox.doneBranch}`,
+      );
+    },
+  );
+
+  it.skipIf(WINDOWS)(
+    "omits merged-branch deletion hints while still reporting stashes when git worktree list persistently fails",
+    async () => {
+      const cache = createTidyCache();
+      const scope: TidyInputs = { ...inputs, repo: sandbox.main };
+      const base = stubHost([]);
+      let worktreeListCalls = 0;
+      let mergedBranchStdout = "";
+      const host: TidyHost = {
+        ...base,
+        git: (args) => {
+          if (args[2] === "worktree" && args[3] === "list") {
+            worktreeListCalls += 1;
+            return Effect.succeed({
+              code: 128,
+              stdout: "",
+              stderr: "persistent git worktree list failure",
+              missing: false,
+            });
+          }
+          if (args[2] === "stash" && args[3] === "list") {
+            return Effect.succeed({
+              code: 0,
+              stdout: "stash@{0}: WIP on main: 1234567 work\nstash@{1}: On main: 89abcdef more\n",
+              stderr: "",
+              missing: false,
+            });
+          }
+          if (args[2] === "branch" && args[3] === "--merged") {
+            return base.git(args).pipe(
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  mergedBranchStdout = result.stdout;
+                }),
+              ),
+            );
+          }
+          return base.git(args);
+        },
+      };
+
+      const tidyPlan = await Effect.runPromise(
+        planTidy(scope, host, cache).pipe(Effect.provide(BunServices.layer)),
+      );
+      expect(tidyPlan.notes).toContain(`git worktree list failed in ${sandbox.main}`);
+      expect(worktreeListCalls).toBe(1);
+
+      const sections = await Effect.runPromise(
+        buildTidyReport(scope, host, NO_DOCKER, cache).pipe(Effect.provide(BunServices.layer)),
+      );
+      const gitLines = sectionLines(sections, "Git");
+      expect(worktreeListCalls).toBe(2);
+      expect(mergedBranchStdout).toContain(`refs/heads/${sandbox.doneBranch}`);
+      expect(gitLines.some((line) => line.includes("local branches merged into"))).toBe(false);
+      expect(gitLines).not.toContain("hint: git branch -d <branch>");
+      expect(gitLines).toContain(`${sandbox.main}: stash entries: 2`);
+    },
+  );
+
+  it.skipIf(WINDOWS)(
     "counts merged branches without a detached head or checked-out refs",
     async () => {
       const detached = createGitSandbox();
@@ -246,4 +367,274 @@ describe("buildTidyReport", () => {
       );
     },
   );
+
+  it.runIf(LINUX)(
+    "reads trash info entries concurrently and reports the earliest deletion date",
+    async () => {
+      const home = mkdtempSync(join(tmpdir(), "tidy-trash-"));
+      try {
+        const files = join(home, ".local", "share", "Trash", "files");
+        const info = join(home, ".local", "share", "Trash", "info");
+        mkdirSync(files, { recursive: true });
+        mkdirSync(info, { recursive: true });
+        writeFileSync(
+          join(info, "newer.trashinfo"),
+          "[Trash Info]\nDeletionDate=2026-05-10T12:00:00\n",
+        );
+        writeFileSync(
+          join(info, "older.trashinfo"),
+          "[Trash Info]\nDeletionDate=2025-11-01T08:30:00\n",
+        );
+        const base = stubHost([]);
+        const host: TidyHost = {
+          ...base,
+          run: (command, args) => {
+            if (command === "du" && args.at(-1) === files) {
+              return Effect.succeed({
+                code: 0,
+                stdout: `2048\t${files}\n`,
+                stderr: "",
+                missing: false,
+              });
+            }
+            if (command === "gsettings") {
+              return Effect.succeed({ code: 0, stdout: "false\n", stderr: "", missing: false });
+            }
+            return base.run(command, args);
+          },
+        };
+        const sections = await report(host, NO_DOCKER, { ...inputs, home });
+        expect(sectionLines(sections, "Trash")).toEqual([
+          `2.0 MB  ${files}`,
+          "oldest item deleted 2025-11-01T08:30:00",
+          "hint: gsettings set org.gnome.desktop.privacy remove-old-trash-files true",
+        ]);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(DARWIN)("reports the macOS .Trash size", async () => {
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), "tidy-trash-darwin-")));
+    try {
+      const trash = join(home, ".Trash");
+      mkdirSync(trash, { recursive: true });
+      const base = stubHost([]);
+      const host: TidyHost = {
+        ...base,
+        run: (command, args) =>
+          command === "du" && args.at(-1) === trash
+            ? Effect.succeed({
+                code: 0,
+                stdout: `2048\t${trash}\n`,
+                stderr: "",
+                missing: false,
+              })
+            : base.run(command, args),
+      };
+      const sections = await report(host, NO_DOCKER, { ...inputs, home });
+      expect(sectionLines(sections, "Trash")).toEqual([`2.0 MB  ${trash}`]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("measureTempDirectorySizes", () => {
+  it.skipIf(WINDOWS)(
+    "matches single-path du -sk for disjoint sibling directories and skips vanished entries",
+    async () => {
+      const real = Effect.runSync(defaultTidyHost.pipe(Effect.provide(HostProcess.layer)));
+      const base = mkdtempSync(join(tmpdir(), "tidy-du-single-"));
+      try {
+        const dirA = join(base, "alpha");
+        const dirB = join(base, "beta");
+        const vanished = join(base, "vanished");
+        mkdirSync(dirA);
+        mkdirSync(dirB);
+        writeFileSync(join(dirA, "a.bin"), Buffer.alloc(64 * 1024, 0x61));
+        writeFileSync(join(dirB, "b.bin"), Buffer.alloc(128 * 1024, 0x62));
+
+        const singleA = Number.parseInt(
+          spawnSync("du", ["-sk", "--", dirA], { encoding: "utf8" }).stdout,
+          10,
+        );
+        const singleB = Number.parseInt(
+          spawnSync("du", ["-sk", "--", dirB], { encoding: "utf8" }).stdout,
+          10,
+        );
+        const duCalls: Array<ReadonlyArray<string>> = [];
+        const host: TidyHost = {
+          ...real,
+          run: (command, args) => {
+            if (command === "du") duCalls.push(args);
+            return real.run(command, args);
+          },
+        };
+
+        const sizes = await Effect.runPromise(
+          measureTempDirectorySizes([[dirA, vanished, dirB]], host).pipe(
+            Effect.provide(BunServices.layer),
+          ),
+        );
+
+        expect(duCalls).toEqual([
+          ["-sk", "--", dirA],
+          ["-sk", "--", vanished],
+          ["-sk", "--", dirB],
+        ]);
+        expect(sizes.get(dirA)).toBe(singleA);
+        expect(sizes.get(dirB)).toBe(singleB);
+        expect(sizes.has(vanished)).toBe(false);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS)(
+    "measures newline paths and inaccessible subdirectories identically to single-path du",
+    async () => {
+      const real = Effect.runSync(defaultTidyHost.pipe(Effect.provide(HostProcess.layer)));
+      const base = mkdtempSync(join(tmpdir(), "tidy-du-edge-"));
+      const lockedSub = join(base, "locked", "sub");
+      try {
+        const plain = join(base, "plain");
+        const newline = join(base, "line1\nline2");
+        const locked = join(base, "locked");
+        mkdirSync(plain);
+        mkdirSync(newline);
+        mkdirSync(lockedSub, { recursive: true });
+        writeFileSync(join(plain, "p.txt"), "hello\n");
+        writeFileSync(join(newline, "n.txt"), "world\n");
+        writeFileSync(join(lockedSub, "s.txt"), "secret\n");
+        if (process.getuid?.() !== 0) chmodSync(lockedSub, 0o000);
+
+        const singlePlain = Number.parseInt(
+          spawnSync("du", ["-sk", "--", plain], { encoding: "utf8" }).stdout,
+          10,
+        );
+        const singleNewline = Number.parseInt(
+          spawnSync("du", ["-sk", "--", newline], { encoding: "utf8" }).stdout,
+          10,
+        );
+        const singleLocked = Number.parseInt(
+          spawnSync("du", ["-sk", "--", locked], { encoding: "utf8" }).stdout,
+          10,
+        );
+
+        const sizes = await Effect.runPromise(
+          measureTempDirectorySizes([[plain, newline, locked]], real).pipe(
+            Effect.provide(BunServices.layer),
+          ),
+        );
+
+        expect(sizes.get(plain)).toBe(singlePlain);
+        expect(sizes.get(newline)).toBe(singleNewline);
+        expect(sizes.get(locked)).toBe(singleLocked);
+      } finally {
+        chmodSync(lockedSub, 0o700);
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS)(
+    "does not undercount sibling directories sharing a hard link or nested paths",
+    async () => {
+      const real = Effect.runSync(defaultTidyHost.pipe(Effect.provide(HostProcess.layer)));
+      const base = mkdtempSync(join(tmpdir(), "tidy-du-hardlink-"));
+      try {
+        const dirA = join(base, "hardlink-a");
+        const dirB = join(base, "hardlink-b");
+        const parent = join(base, "parent");
+        const child = join(parent, "child");
+        mkdirSync(dirA);
+        mkdirSync(dirB);
+        mkdirSync(child, { recursive: true });
+        writeFileSync(join(dirA, "shared.bin"), Buffer.alloc(128 * 1024, 0x61));
+        linkSync(join(dirA, "shared.bin"), join(dirB, "shared.bin"));
+        writeFileSync(join(child, "nested.bin"), Buffer.alloc(128 * 1024, 0x62));
+
+        const single = (path: string) =>
+          Number.parseInt(spawnSync("du", ["-sk", "--", path], { encoding: "utf8" }).stdout, 10);
+
+        const sizes = await Effect.runPromise(
+          measureTempDirectorySizes([[dirA, dirB, parent, child]], real).pipe(
+            Effect.provide(BunServices.layer),
+          ),
+        );
+
+        expect(sizes.get(dirA)).toBe(single(dirA));
+        expect(sizes.get(dirB)).toBe(single(dirB));
+        expect(sizes.get(dirB)).toBeGreaterThanOrEqual(128);
+        expect(sizes.get(parent)).toBe(single(parent));
+        expect(sizes.get(child)).toBe(single(child));
+        expect(sizes.get(child)).toBeGreaterThanOrEqual(128);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS)(
+    "fails instead of skipping when lstat returns EACCES or EIO after du failure",
+    async () => {
+      const failedDu = { code: 1, stdout: "", stderr: "cannot access entry", missing: false };
+      const host: TidyHost = {
+        ...stubHost([]),
+        run: () => Effect.succeed(failedDu),
+      };
+
+      for (const [tag, code] of [
+        ["PermissionDenied", "EACCES"],
+        ["Unknown", "EIO"],
+      ] as const) {
+        const target = `/tmp/du-${code.toLowerCase()}`;
+        const failure = await Effect.runPromise(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            return yield* Effect.flip(measureTempDirectorySizes([[target]], host)).pipe(
+              Effect.provideService(
+                FileSystem.FileSystem,
+                FileSystem.FileSystem.of({
+                  ...fs,
+                  lstat: (path) =>
+                    path === target
+                      ? Effect.fail(
+                          systemError({
+                            _tag: tag,
+                            module: "FileSystem",
+                            method: "lstat",
+                            pathOrDescriptor: path,
+                            cause: Object.assign(new Error(code), { code }),
+                          }),
+                        )
+                      : fs.lstat(path),
+                }),
+              ),
+            );
+          }).pipe(Effect.provide(BunServices.layer)),
+        );
+        expect(failure.message).toBe(`du ${target}: cannot access entry`);
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS)("fails when du is missing from PATH", async () => {
+    const missing = { code: null, stdout: "", stderr: "ENOENT", missing: true };
+    const host: TidyHost = {
+      ...stubHost([]),
+      run: () => Effect.succeed(missing),
+    };
+
+    const failure = await Effect.runPromise(
+      Effect.flip(measureTempDirectorySizes([["/tmp/a"]], host)).pipe(
+        Effect.provide(BunServices.layer),
+      ),
+    );
+
+    expect(failure.message).toBe("du is not on PATH");
+  });
 });

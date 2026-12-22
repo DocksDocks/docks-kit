@@ -73,18 +73,19 @@ function configIsStable(text: string | undefined): boolean {
 }
 
 export function embeddedPayloadModule(files: PayloadFiles): string {
-  const blocks: [fixed: string[], plugin: string[]] = [[], []];
+  const blocks: [fixed: Buffer[], plugin: Buffer[]] = [[], []];
   const ends: [number, number] = [0, 0];
   const index: Array<[path: string, span: [block: number, start: number, end: number]]> = [];
   for (const [path, text] of files) {
     const block = path.startsWith(`${PLUGIN_PAYLOAD_DIR}/`) ? 1 : 0;
+    const bytes = Buffer.from(text, "utf8");
     const start = ends[block];
-    blocks[block].push(text);
-    ends[block] += text.length;
+    blocks[block].push(bytes);
+    ends[block] += bytes.byteLength;
     index.push([path, [block, start, ends[block]]]);
   }
   const encoded = blocks.map((parts) =>
-    Bun.zstdCompressSync(Buffer.from(parts.join("")), { level: 12 }).toString("base64"),
+    Bun.zstdCompressSync(Buffer.concat(parts), { level: 19 }).toString("base64"),
   );
   return `export const CONFIG_PATH = ${JSON.stringify(CONFIG_PATH)};
 export const CONFIG_IS_STABLE = ${configIsStable(files.get(CONFIG_PATH))};
@@ -92,18 +93,86 @@ export const payloadFiles = () => {
   const index = new Map(${JSON.stringify(index)});
   const encoded = ${JSON.stringify(encoded)};
   const decoded = [];
+  const decodeBlock = (block) => {
+    if (decoded[block] === undefined) {
+      const raw = Bun.zstdDecompressSync(Buffer.from(encoded[block], "base64"));
+      decoded[block] = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+    }
+    return decoded[block];
+  };
   return {
     keys: () => index.keys(),
     get(path) {
       const span = index.get(path);
       if (span === undefined) return undefined;
       const [block, start, end] = span;
-      decoded[block] ??= Bun.zstdDecompressSync(Buffer.from(encoded[block], "base64")).toString("utf8");
-      return decoded[block].slice(start, end);
+      return decodeBlock(block).toString("utf8", start, end);
+    },
+    getBytes(path) {
+      const span = index.get(path);
+      if (span === undefined) return undefined;
+      const [block, start, end] = span;
+      return Buffer.from(decodeBlock(block).subarray(start, end));
     },
   };
 };
 `;
+}
+
+const DOCS_DIR = join(REPO_DIR, "cli", "docs");
+const DOCS_FILE = /[/\\]cli[/\\]docs[/\\][^/\\]+\.md$/;
+
+function embeddedDocsPlugin(docsDir: string): Bun.BunPlugin {
+  const names = readdirSync(docsDir)
+    .filter((name) => name.endsWith(".md"))
+    .sort();
+  const parts: Array<Buffer> = [];
+  const index: Array<[name: string, span: [start: number, end: number]]> = [];
+  let end = 0;
+  for (const name of names) {
+    const bytes = readFileSync(join(docsDir, name));
+    const start = end;
+    parts.push(bytes);
+    end += bytes.byteLength;
+    index.push([name, [start, end]]);
+  }
+  const encoded = Bun.zstdCompressSync(Buffer.concat(parts), { level: 19 }).toString("base64");
+  const modulePath = join(dirname(CLI_ENTRY), "bundledDocs.js");
+  const contents = `const index = new Map(${JSON.stringify(index)});
+const encoded = ${JSON.stringify(encoded)};
+let decoded;
+export function docText(name) {
+  const span = index.get(name);
+  if (span === undefined) throw new Error(\`unknown doc \${name}\`);
+  if (decoded === undefined) {
+    const raw = Bun.zstdDecompressSync(Buffer.from(encoded, "base64"));
+    decoded = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  }
+  return decoded.toString("utf8", span[0], span[1]);
+}
+`;
+  return {
+    name: "compress-docs",
+    setup(builder) {
+      builder.onResolve({ filter: /[/\\]bundledDocs\.js$/ }, ({ path }) =>
+        path === modulePath ? { path } : undefined,
+      );
+      builder.onResolve({ filter: /[/\\]cli[/\\]docs[/\\][^/\\]+\.md$/ }, ({ path, importer }) => ({
+        path: resolve(dirname(importer), path),
+      }));
+      builder.onLoad({ filter: /[/\\]bundledDocs\.js$/ }, ({ path }) =>
+        path === modulePath ? { contents, loader: "js" } : undefined,
+      );
+      builder.onLoad({ filter: DOCS_FILE }, ({ path }) => {
+        if (dirname(resolve(path)) !== docsDir) return undefined;
+        const name = basename(path);
+        return {
+          contents: `import { docText } from ${JSON.stringify(modulePath)};\nexport default docText(${JSON.stringify(name)});\n`,
+          loader: "js",
+        };
+      });
+    },
+  };
 }
 
 const lazyYaml: Bun.BunPlugin = {
@@ -142,7 +211,7 @@ function cliBuild(entry: string): CliBuild {
       target: "bun",
       optimizeImports: ["effect"],
       sourcemap: "external",
-      plugins: [embedPayload, lazyYaml],
+      plugins: [embedPayload, embeddedDocsPlugin(DOCS_DIR), lazyYaml],
     },
     payloadModule,
   };

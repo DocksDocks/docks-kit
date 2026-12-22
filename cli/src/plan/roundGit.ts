@@ -5,6 +5,7 @@ import { Effect } from "effect";
 import { utf8Text } from "./bytes";
 import { GIT_ENV, gateReason, gitResult, refusal } from "./gateGit";
 import { BRANCH_NAME } from "./landing";
+import { OBJECT_ID } from "./objectId";
 import type { PlanFailure } from "./types";
 
 export const LENS_ORDER = ["correctness", "spec-and-tests", "text-and-safety"] as const;
@@ -37,28 +38,23 @@ export const roundGit =
       input: options.input,
     });
 
-const headCommit = Effect.fn("plan.roundGit.headCommit")(function* (prefix: string) {
-  const head = yield* roundGit(prefix)(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], {
-    accepted: [0, 1],
-  });
-  return head.status === 0 ? head.stdout.trim() : undefined;
-});
-
-const trackingTip = Effect.fn("plan.roundGit.trackingTip")(function* (
+const resolveHeadAndTip = Effect.fn("plan.roundGit.resolveHeadAndTip")(function* (
   prefix: string,
   defaultBranch: string,
 ) {
-  const tip = yield* roundGit(prefix)(
-    [
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      "--end-of-options",
-      `refs/remotes/origin/${defaultBranch}^{commit}`,
-    ],
-    { accepted: [0, 1] },
+  const input = Buffer.from(
+    `HEAD^{commit}\nrefs/remotes/origin/${defaultBranch}^{commit}\n`,
+    "utf8",
   );
-  return tip.status === 0 ? tip.stdout.trim() : undefined;
+  const lines = (yield* roundGit(prefix)(["cat-file", "--batch-check=%(objectname)"], {
+    input,
+  })).stdout.split("\n");
+  const head = (lines[0] ?? "").trim();
+  const tip = (lines[1] ?? "").trim();
+  return {
+    head: OBJECT_ID.test(head) ? head : undefined,
+    tip: OBJECT_ID.test(tip) ? tip : undefined,
+  };
 });
 
 export type LocalMismatch =
@@ -86,13 +82,12 @@ export const checkRoundCommits = Effect.fn("plan.roundGit.checkRoundCommits")(fu
   defaultBranch: string,
 ) {
   const git = roundGit(prefix);
-  const current = yield* headCommit(prefix);
+  const { head: current, tip } = yield* resolveHeadAndTip(prefix, defaultBranch);
   if (current === undefined) return failed("HEAD names no commit", headMismatch(undefined));
   if (current !== commits.head)
     return failed(`HEAD is ${current}, not ${commits.head}`, headMismatch(current));
   const remote = `origin/${defaultBranch}`;
   const ref = `refs/remotes/${remote}`;
-  const tip = yield* trackingTip(prefix, defaultBranch);
   if (tip === undefined) return failed(`${ref} names no commit`, missingTip(defaultBranch));
   if (commits.tip !== undefined && tip !== commits.tip) {
     const moved = movedTip(ref, tip, commits.tip);
@@ -104,10 +99,7 @@ export const checkRoundCommits = Effect.fn("plan.roundGit.checkRoundCommits")(fu
     const reason = `the merge base of HEAD and ${remote} is ${base}, not ${commits.base}`;
     return failed(reason, tipMismatch(reason));
   }
-  const ancestor = yield* git(["merge-base", "--is-ancestor", tip, current], {
-    accepted: [0, 1],
-  });
-  if (ancestor.status !== 0) {
+  if (base !== tip) {
     const reason = `${remote} ${tip} is not an ancestor of HEAD`;
     return failed(reason, tipMismatch(reason));
   }
@@ -145,10 +137,9 @@ export const localStateMismatch = Effect.fn("plan.roundGit.localStateMismatch")(
 export const publicationStateMismatch = Effect.fn("plan.roundGit.publicationStateMismatch")(
   function* (prefix: string, round: CodeRound) {
     if (!(yield* checkoutClean(prefix))) return DIRTY;
-    const head = yield* headCommit(prefix);
+    const { head, tip } = yield* resolveHeadAndTip(prefix, round.defaultBranch);
     if (head !== round.head) return headMismatch(head);
     const ref = `refs/remotes/origin/${round.defaultBranch}`;
-    const tip = yield* trackingTip(prefix, round.defaultBranch);
     if (tip === undefined) return missingTip(round.defaultBranch);
     return tip === round.tip ? undefined : tipMismatch(movedTip(ref, tip, round.tip));
   },
@@ -211,6 +202,20 @@ const BLOB_DIFF = [
   "--exit-code",
 ];
 
+function unifiedDiffLines(patch: string): number {
+  let inHunk = false;
+  let lines = 0;
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("@@ ")) {
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk) continue;
+    if (line.startsWith("+") || line.startsWith("-")) lines += 1;
+  }
+  return lines;
+}
+
 export const blobPatch = Effect.fn("plan.roundGit.blobPatch")(function* (
   prefix: string,
   old: string,
@@ -224,11 +229,17 @@ export const blobPatch = Effect.fn("plan.roundGit.blobPatch")(function* (
       `git diff of blobs ${old} and ${now} reported a change with an empty patch`,
       prefix,
     );
-  const numstat = (yield* git([...BLOB_DIFF, "--numstat", old, now], { accepted: [1] })).stdout;
-  const counts = /^(\d+)\t(\d+)\t/.exec(numstat);
+  let lines: number;
+  if (changed.stdout.includes("\u001b")) {
+    const numstat = (yield* git([...BLOB_DIFF, "--numstat", old, now], { accepted: [1] })).stdout;
+    const counts = /^(\d+)\t(\d+)\t/.exec(numstat);
+    lines = counts ? Number(counts[1]) + Number(counts[2]) : 0;
+  } else {
+    lines = unifiedDiffLines(changed.stdout);
+  }
   return {
     bytes: Buffer.from(changed.stdout, "latin1"),
-    lines: counts ? Number(counts[1]) + Number(counts[2]) : 0,
+    lines,
   };
 });
 

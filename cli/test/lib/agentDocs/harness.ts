@@ -6,6 +6,7 @@
  * runs a helper there through `runCli`, and compares the whole stdout, the
  * whole stderr, and the exit status. The folders go away when the case ends.
  */
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -21,11 +22,148 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
+import { Effect } from "effect";
 import { expect, onTestFinished } from "vitest";
 
-import { type CliResult, runCli } from "../cliEntry";
-import { gitEnv, git as runGit } from "../gitFixture";
+import { runAgentDocs } from "../../../src/agentDocs/commands";
+import { AgentDocsServicesLive } from "../../../src/agentDocs/services";
+import { BUN_RUNTIME, type CliResult, runCli } from "../cliEntry";
+import { gitEnv } from "../gitFixture";
+import { copyEmptyGitRepo } from "../gitSandbox";
+import { TEST_TIMEOUT_MS } from "../spawnTimeout";
 import { type Helper, usageLine } from "./entry";
+
+const MARKDOWN_BRIDGE_TIMEOUT_MS = TEST_TIMEOUT_MS;
+const MARKDOWN_BRIDGE_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
+
+const MARKDOWN_AST_SCRIPT = `
+const tags = [
+  "heading","paragraph","blockquote","code","list","listItem","hr",
+  "table","thead","tbody","tr","th","td",
+  "strong","emphasis","link","image","codespan","strikethrough","html","text",
+];
+const text = await Bun.stdin.text();
+const rawOptions = process.argv[1];
+const options = rawOptions ? JSON.parse(rawOptions) : undefined;
+let nonce = 0;
+let open = "\\u0002M0:";
+let close = ":0\\u0003";
+while (text.includes(open) || text.includes(close)) {
+  nonce += 1;
+  open = "\\u0002M" + String(nonce) + ":";
+  close = ":" + String(nonce) + "\\u0003";
+}
+const nodes = [];
+const callbacks = {};
+for (const tag of tags) {
+  callbacks[tag] = (children = "", meta) => {
+    const id = nodes.length;
+    nodes.push(meta === undefined ? { tag, children } : { tag, children, meta });
+    return open + String(id) + close;
+  };
+}
+const root = Bun.markdown.render(text, callbacks, options);
+process.stdout.write(JSON.stringify({ open, close, root, nodes }));
+`;
+
+interface MarkdownAstNode {
+  readonly tag: string;
+  readonly children: string;
+  readonly meta?: unknown;
+}
+
+interface MarkdownAst {
+  readonly open: string;
+  readonly close: string;
+  readonly root: string;
+  readonly nodes: ReadonlyArray<MarkdownAstNode>;
+}
+
+const markdownAstCache = new Map<string, MarkdownAst>();
+
+function parseMarkdownAst(text: string, options?: Record<string, unknown>): MarkdownAst {
+  const key = options === undefined ? text : `${JSON.stringify(options)}\0${text}`;
+  const cached = markdownAstCache.get(key);
+  if (cached !== undefined) return cached;
+  const args =
+    options === undefined
+      ? ["-e", MARKDOWN_AST_SCRIPT]
+      : ["-e", MARKDOWN_AST_SCRIPT, JSON.stringify(options)];
+  const result = spawnSync(BUN_RUNTIME, args, {
+    input: text,
+    encoding: "utf8",
+    timeout: MARKDOWN_BRIDGE_TIMEOUT_MS,
+    maxBuffer: MARKDOWN_BRIDGE_MAX_BUFFER_BYTES,
+  });
+  if (result.error !== undefined) throw result.error;
+  if (result.status !== 0) {
+    const termination =
+      result.status === null ? `signal ${String(result.signal)}` : `exit ${String(result.status)}`;
+    throw new Error(`markdownAst bridge failed (${termination}): ${result.stderr}`);
+  }
+  const ast: MarkdownAst = JSON.parse(result.stdout);
+  markdownAstCache.set(key, ast);
+  return ast;
+}
+
+function renderMarkdownAst(
+  ast: MarkdownAst,
+  callbacks: Readonly<Record<string, ((children: string, meta?: unknown) => unknown) | undefined>>,
+): string {
+  const evaluate = (segment: string): string => {
+    let out = "";
+    let cursor = 0;
+    while (cursor < segment.length) {
+      const start = segment.indexOf(ast.open, cursor);
+      if (start === -1) {
+        out += segment.slice(cursor);
+        break;
+      }
+      out += segment.slice(cursor, start);
+      const idStart = start + ast.open.length;
+      const end = segment.indexOf(ast.close, idStart);
+      if (end === -1) {
+        out += segment.slice(start);
+        break;
+      }
+      const id = Number(segment.slice(idStart, end));
+      const node = ast.nodes[id];
+      if (node !== undefined) {
+        const renderedChildren = evaluate(node.children);
+        const callback = callbacks[node.tag];
+        if (typeof callback === "function") {
+          const produced = callback(renderedChildren, node.meta);
+          if (typeof produced === "string") out += produced;
+        } else if (node.tag !== "hr") {
+          out += renderedChildren;
+        }
+      }
+      cursor = end + ast.close.length;
+    }
+    return out;
+  };
+  return evaluate(ast.root);
+}
+
+export function withBunMarkdown<T>(fn: () => T): T {
+  if (Reflect.get(globalThis, "Bun") !== undefined) return fn();
+  Reflect.set(globalThis, "Bun", {
+    markdown: {
+      render: (
+        text: string,
+        callbacks: Readonly<
+          Record<string, ((children: string, meta?: unknown) => unknown) | undefined>
+        > = {},
+        options?: Record<string, unknown>,
+      ): string => renderMarkdownAst(parseMarkdownAst(text, options), callbacks),
+    },
+  });
+  try {
+    return fn();
+  } finally {
+    Reflect.deleteProperty(globalThis, "Bun");
+  }
+}
 
 /**
  * The fixtures need symlinks, a FIFO, and POSIX modes, and the helpers report
@@ -71,7 +209,7 @@ export type Fixture = {
 
 /** Build one fixture folder; it goes away, locked entries included, when the case ends. */
 export function fixture({
-  git = true,
+  git = false,
   files = {},
   links = {},
   dirs = [],
@@ -91,7 +229,7 @@ export function fixture({
     // Outside git, no repository above the fixture may answer `git rev-parse`.
     GIT_CEILING_DIRECTORIES: dirname(dir),
   });
-  if (git) runGit(dir, ["init", "-q"], env);
+  if (git) copyEmptyGitRepo(dir);
   const at = (path: string): string => {
     const abs = join(dir, path);
     mkdirSync(dirname(abs), { recursive: true });
@@ -109,8 +247,72 @@ export function fixture({
   return { dir, env };
 }
 
+export function captureInProcess(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  execute: () => number,
+): CliResult {
+  const savedCwd = process.cwd();
+  const savedEnv = new Map<string, string | undefined>();
+  for (const key of new Set([...Object.keys(process.env), ...Object.keys(env)])) {
+    savedEnv.set(key, process.env[key]);
+  }
+  let stdout = "";
+  let stderr = "";
+  const origStdoutDesc = Object.getOwnPropertyDescriptor(process.stdout, "write");
+  const origStderrDesc = Object.getOwnPropertyDescriptor(process.stderr, "write");
+  const intercept =
+    (target: "stdout" | "stderr"): typeof process.stdout.write =>
+    (chunk: string | Uint8Array): boolean => {
+      const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+      if (target === "stdout") stdout += text;
+      else stderr += text;
+      return true;
+    };
+  process.stdout.write = intercept("stdout");
+  process.stderr.write = intercept("stderr");
+  try {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in env)) delete process.env[key];
+    }
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    process.chdir(cwd);
+    const status = execute();
+    return { status, stdout, stderr };
+  } finally {
+    process.chdir(savedCwd);
+    for (const key of Object.keys(process.env)) {
+      if (!savedEnv.has(key)) delete process.env[key];
+    }
+    for (const [key, value] of savedEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    if (origStdoutDesc === undefined) Reflect.deleteProperty(process.stdout, "write");
+    else Object.defineProperty(process.stdout, "write", origStdoutDesc);
+    if (origStderrDesc === undefined) Reflect.deleteProperty(process.stderr, "write");
+    else Object.defineProperty(process.stderr, "write", origStderrDesc);
+  }
+}
+
 /** Run `<helper> <args>` in the fixture folder, or in its subfolder `sub`. */
 export function run(helper: Helper, args: ReadonlyArray<string>, fx: Fixture, sub = ""): CliResult {
+  return captureInProcess(join(fx.dir, sub), fx.env, () =>
+    withBunMarkdown(() =>
+      Effect.runSync(runAgentDocs([helper, ...args]).pipe(Effect.provide(AgentDocsServicesLive))),
+    ),
+  );
+}
+
+export function runCliHelper(
+  helper: Helper,
+  args: ReadonlyArray<string>,
+  fx: Fixture,
+  sub = "",
+): CliResult {
   return runCli(["agent-docs", helper, ...args], { cwd: join(fx.dir, sub), env: fx.env });
 }
 
@@ -188,7 +390,7 @@ export const BASE_FILES: Readonly<Record<string, string | undefined>> = {
   ".agents/skills/verify/SKILL.md": VERIFY_SKILL,
   ".github/pull_request_template.md": "## Checklist\n",
 };
-export const BASE: FixtureOptions = { files: BASE_FILES };
+export const BASE: FixtureOptions = { git: true, files: BASE_FILES };
 
 /** One non-git folder: the node walk prunes vendor/ and node_modules/, the legacy context walk only node_modules/. */
 export const NON_GIT: FixtureOptions = {

@@ -1,9 +1,11 @@
 import * as Iterable from "effect/Iterable";
 
 import {
+  type Extracted,
   extractFrontmatter,
   type FrontmatterMapping,
   mappingField,
+  type Parsed,
   parseFrontmatter,
 } from "./frontmatter";
 
@@ -33,15 +35,17 @@ const SLOP_PATTERN = /\b(comprehensive|robust|elegant|seamless)\b/i;
 
 export function slopCount(lines: ReadonlyArray<string>): number {
   let inFence = false;
-  const prose: Array<string> = [];
+  let count = 0;
   for (const line of lines) {
     if (line.startsWith("```")) {
       inFence = !inFence;
       continue;
     }
-    if (!inFence) prose.push(line.replace(/`[^`]*`/g, ""));
+    if (!inFence && SLOP_PATTERN.test(line.includes("`") ? line.replace(/`[^`]*`/g, "") : line)) {
+      count += 1;
+    }
   }
-  return countLines(prose, SLOP_PATTERN);
+  return count;
 }
 
 export function dateSeconds(date: string): number {
@@ -65,10 +69,25 @@ export function metadataUpstream(front: FrontmatterMapping): FrontmatterMapping 
   return metadata === undefined ? undefined : mappingField(metadata, "upstream");
 }
 
-export function scoreSkill(content: string, nowMillis: number): number {
+export interface ParsedSkill {
+  readonly lines: ReadonlyArray<string>;
+  readonly extracted: Extracted;
+  readonly parsed: Parsed | undefined;
+  readonly bodyLineCount: number;
+  readonly slop: number;
+}
+
+export function parseSkill(content: string): ParsedSkill {
   const lines = splitLines(content);
   const extracted = extractFrontmatter(content);
   const parsed = extracted.ok ? parseFrontmatter(extracted.text) : undefined;
+  const bodyLineCount = extracted.ok ? bodyLines(extracted.body).length : 0;
+  const slop = slopCount(lines);
+  return { lines, extracted, parsed, bodyLineCount, slop };
+}
+
+export function scoreSkillOf(skill: ParsedSkill, nowMillis: number): number {
+  const { lines, parsed, bodyLineCount, slop } = skill;
   const front = parsed?.ok === true ? parsed.value : {};
   const nowSeconds = Math.floor(nowMillis / 1000);
   let points = 0;
@@ -89,10 +108,13 @@ export function scoreSkill(content: string, nowMillis: number): number {
   const bad = anyLine(lines, /\bBAD\b|\/\/\s*BAD|#\s*BAD/);
   const good = anyLine(lines, /\bGOOD\b|\/\/\s*GOOD|#\s*GOOD/);
   if ((bad && good) || (anyLine(lines, /wrong fix/i) && anyLine(lines, /right fix/i))) points += 2;
-  points += Math.max(0, MAX_SLOP_POINTS - slopCount(lines));
+  points += Math.max(0, MAX_SLOP_POINTS - slop);
   if (anyLine(lines, /^\|.*\|/)) points += 1;
   if (anyLine(lines, /^```[a-z]+/)) points += 1;
-  const body = extracted.ok ? bodyLines(extracted.body).length : 0;
-  if (body >= MIN_TARGET_BODY_LINES && body <= MAX_TARGET_BODY_LINES) points += 2;
+  if (bodyLineCount >= MIN_TARGET_BODY_LINES && bodyLineCount <= MAX_TARGET_BODY_LINES) points += 2;
   return points;
+}
+
+export function scoreSkill(content: string, nowMillis: number): number {
+  return scoreSkillOf(parseSkill(content), nowMillis);
 }

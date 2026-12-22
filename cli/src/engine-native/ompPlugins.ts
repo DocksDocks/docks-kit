@@ -154,10 +154,17 @@ export const syncPlugins = Effect.fn("syncPlugins")(function* (ctx: Ctx, paths: 
   const operations: Array<PluginOperation> = [];
   const kitDir = kitPluginDir(ctx.home);
   const kitPluginPath = installed?.npm.get(KIT_PLUGIN_NAME)?.path;
-  const linkedTarget = kitPluginPath === undefined ? undefined : yield* realPath(kitPluginPath);
-  const linkedHere = linkedTarget !== undefined && linkedTarget === (yield* realPath(kitDir));
+  const [linkedTarget, kitDirReal, recordedByNpm] = yield* Effect.all(
+    [
+      kitPluginPath === undefined ? Effect.undefined : realPath(kitPluginPath),
+      kitPluginPath === undefined ? Effect.undefined : realPath(kitDir),
+      kitPluginRecordedByNpm(paths),
+    ],
+    { concurrency: "unbounded" },
+  );
+  const linkedHere = linkedTarget !== undefined && linkedTarget === kitDirReal;
   const listedElsewhere = installed?.npm.has(KIT_PLUGIN_NAME) === true && !linkedHere;
-  const removeFirst = listedElsewhere || (yield* kitPluginRecordedByNpm(paths));
+  const removeFirst = listedElsewhere || recordedByNpm;
   if (linkedHere && !removeFirst) {
     yield* verbose(`omp kit plugin ${KIT_PLUGIN_NAME} already linked`);
   } else {

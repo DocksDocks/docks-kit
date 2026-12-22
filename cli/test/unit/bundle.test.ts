@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -72,6 +72,17 @@ describe("embedded payload proof", () => {
             assert.equal(decoded, required, plugin ? "all files" : "fixed files");
           }
           const entries = paths.map(path => [path, files.get(path)]);
+          for (const path of paths) {
+            const bytes = files.getBytes(path);
+            const expectedText = files.get(path);
+            assert.ok(Buffer.isBuffer(bytes));
+            assert.equal(bytes.equals(Buffer.from(expectedText)), true);
+            if (bytes.length > 0) {
+              bytes[0] ^= 0xff;
+              assert.equal(files.getBytes(path).equals(Buffer.from(expectedText)), true);
+              assert.equal(files.get(path), expectedText);
+            }
+          }
           assert.equal(decoded, required, "repeated reads");
           process.stdout.write(JSON.stringify(entries));
         `;
@@ -80,6 +91,35 @@ describe("embedded payload proof", () => {
           timeout: SPAWN_TIMEOUT_MS,
         });
         expect(output.equals(expected)).toBe(true);
+      } finally {
+        removeCliEntry(bundle);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "returns defensive Buffer copies from payloadBytes in bundled mode",
+    () => {
+      const source = join(REPO_DIR, "cli", "src", "payload.ts");
+      const bundle = processCliEntryPath(source);
+      try {
+        buildCliEntry(bundle, source);
+        const moduleUrl = JSON.stringify(pathToFileURL(bundle).href);
+        const script = `
+          import assert from "node:assert/strict";
+          const { payloadBytes, payloadText } = await import(${moduleUrl});
+          const beforeText = payloadText("SoT/toolchain.json");
+          const bytes = payloadBytes("SoT/toolchain.json");
+          const expected = Buffer.from(beforeText);
+          assert.equal(bytes.equals(expected), true);
+          bytes[0] ^= 0xff;
+          assert.equal(payloadBytes("SoT/toolchain.json").equals(expected), true);
+          assert.equal(payloadText("SoT/toolchain.json"), beforeText);
+        `;
+        execFileSync(BUN_RUNTIME, ["--no-env-file", "--no-install", "-e", script], {
+          timeout: SPAWN_TIMEOUT_MS,
+        });
       } finally {
         removeCliEntry(bundle);
       }
@@ -109,6 +149,56 @@ describe("embedded payload proof", () => {
     });
     expect(output).toBe(JSON.stringify([stable, config]));
   });
+
+  it(
+    "compresses cli/docs/*.md and decompresses them only when a doc topic is read",
+    () => {
+      const source = join(REPO_DIR, "cli", "src", "main.ts");
+      const bundle = processCliEntryPath(source);
+      const expectedOverview = readFileSync(join(REPO_DIR, "cli", "docs", "overview.md"), "utf8");
+      try {
+        buildCliEntry(bundle, source);
+        const bundledText = readFileSync(bundle, "utf8");
+        expect(bundledText).not.toContain(expectedOverview.slice(0, 80));
+        const moduleUrl = JSON.stringify(pathToFileURL(bundle).href);
+        const runSpawn = (cliArgs: ReadonlyArray<string>) => {
+          const script = `
+            const decompress = Bun.zstdDecompressSync;
+            let calls = 0;
+            Bun.zstdDecompressSync = (...args) => {
+              calls += 1;
+              return decompress(...args);
+            };
+            process.on("beforeExit", () => {
+              process.stderr.write("DECOMPRESS_CALLS=" + calls + "\\n");
+            });
+            process.argv = ["bun", "docks-kit", ...${JSON.stringify(cliArgs)}];
+            await import(${moduleUrl});
+          `;
+          const result = spawnSync(BUN_RUNTIME, ["--no-env-file", "--no-install", "-e", script], {
+            encoding: "utf8",
+            timeout: SPAWN_TIMEOUT_MS,
+          });
+          const match = /DECOMPRESS_CALLS=(\d+)/.exec(result.stderr);
+          return {
+            status: result.status,
+            calls: match ? Number(match[1]) : -1,
+            stdout: result.stdout,
+          };
+        };
+        const listed = runSpawn(["docs"]);
+        expect(listed.status).toBe(0);
+        expect(listed.calls).toBe(0);
+        const shown = runSpawn(["docs", "overview"]);
+        expect(shown.status).toBe(0);
+        expect(shown.calls).toBe(1);
+        expect(shown.stdout).toBe(`${expectedOverview}\n`);
+      } finally {
+        removeCliEntry(bundle);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
   it("accepts a map whose payload source is the module that the build passed in", () => {
     expect(embeddedPayloadProblem(mapWith(payloadModule), mapDir, REPO_DIR, payloadModule)).toBe(

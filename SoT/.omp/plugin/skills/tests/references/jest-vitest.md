@@ -1,4 +1,4 @@
-# Jest / Vitest Conventions
+# Vitest / Bun (`bun:test`) / Jest Conventions
 
 ## Contents
 
@@ -13,20 +13,22 @@
 - [Coverage Scope — What NOT to Test](#coverage-scope--what-not-to-test)
 - [See Also](#see-also)
 
-Read this file when the project runs its tests with Jest or Vitest.
+Read this file when the project runs its tests with Vitest, Bun (`bun:test`), or Jest.
 
 ## Detection
 
 | Signal | Framework |
 |---|---|
 | `vitest.config.ts` / `vite.config.*` with a `test:` block | Vitest |
+| `bunfig.toml` `[test]` block or `"test": "bun test"` in `package.json` `scripts` | Bun (`bun:test`) |
 | `jest.config.js` / `jest.config.ts` / `"jest": {}` in package.json | Jest |
 | `"test": "vitest run"` in `package.json` `scripts` | Vitest |
 | `"test": "jest"` | Jest |
 | Imports use `from "vitest"` (`vi.mock`, `vi.fn`) | Vitest |
-| Imports use globals (`jest.fn()`, no `from "jest"`) | Jest |
+| Imports use `from "bun:test"` (`mock`, `spyOn`) | Bun (`bun:test`) |
+| Imports use `from "@jest/globals"` or globals (`jest.fn()`, no `from "jest"`) | Jest |
 
-The APIs are similar but not identical — Vitest uses `vi.*`, Jest uses `jest.*` and globals.
+The APIs are similar but not identical: Vitest uses `vi.*`, Bun uses `mock` / `spyOn` from `"bun:test"`, and Jest uses `jest.*` and globals. `docks-kit tests guard` checks Vitest and `bun:test` files only; Jest files using `@jest/globals` or `fit`/`xit` exit 2 and are reviewed by hand.
 
 ## File Naming Conventions
 
@@ -118,6 +120,9 @@ pnpm vitest run --coverage                       # CLI
 # or in vitest.config.ts:
 # test: { coverage: { provider: 'v8', thresholds: { lines: 80 } } }
 
+# Bun (bun:test)
+bun test --coverage                              # thresholds live in bunfig.toml [test]
+
 # Jest
 pnpm jest --coverage --coverageThreshold='{"global":{"lines":80}}'
 ```
@@ -187,5 +192,6 @@ Jest equivalent: `coveragePathIgnorePatterns: [...]` in `jest.config.js`. Per-fi
 ## See Also
 
 - Vitest docs: https://vitest.dev/
+- Bun test docs: https://bun.com/docs/cli/test
 - Jest docs: https://jestjs.io/
 - React Testing Library: https://testing-library.com/docs/react-testing-library/intro

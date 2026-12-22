@@ -1,15 +1,26 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { BRANCH_GATE_QUERY, TARGET_GATE_QUERY } from "../../../src/plan/landing";
 import type { StubState } from "../../fixtures/gh-stub/state.ts";
 import { ULTRA_LINE, post, postUltra } from "../../lib/plan/grantFixtures";
 import {
+  GH_STUB,
   PLAN_CLI_HOST_SUPPORTED,
   type PlanCliContext,
   type PlanResult,
   planCliContext,
+  shellQuote,
 } from "../../lib/plan/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
@@ -98,8 +109,6 @@ const FILING_READ = [
 ];
 
 // The pinned GraphQL reads of gate 1 (the E4 fields of the plan issue) and gate 2 (the latest ready event).
-const ISSUE_LINKS_QUERY =
-  "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){linkedBranches(first:100){totalCount nodes{ref{name repository{nameWithOwner}}}} closedByPullRequestsReferences(first:100,includeClosedPrs:true){totalCount nodes{number state repository{nameWithOwner}}}}}}";
 const READY_QUERY =
   "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number timelineItems(itemTypes:[READY_FOR_REVIEW_EVENT],last:1){nodes{... on ReadyForReviewEvent{createdAt actor{login}}}}}}}";
 // The linked-issue read of the Disposition gate, as the contract writes it.
@@ -746,15 +755,83 @@ function passingEvidence(): Evidence {
 
 // The recorded reads in call order. The plan reads of gates 1, 6, and 8 and the reads of the disposition replay come
 // from the fake gh's own state; the filing read of gate 6 answers with `filing`.
-function recordedReplies(evidence: Evidence, filing: Reply): NonNullable<StubState["recorded"]> {
+function toJsonRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  return Object.fromEntries(new Map<string, unknown>(Object.entries(value)));
+}
+
+function parseJsonRecord(raw: string | undefined): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(raw ?? "{}");
+  return toJsonRecord(parsed);
+}
+
+function combinedBranchReply(land: Landing): Reply {
+  const { issueLinks: linksReply, prBranch: prReply } = land.evidence;
+  if ((linksReply.status ?? 0) !== 0) return linksReply;
+  if ((prReply.status ?? 0) !== 0) return prReply;
+  const parsedLinks = parseJsonRecord(linksReply.stdout);
+  if (parsedLinks["errors"] !== undefined) return linksReply;
+  const parsedPr = parseJsonRecord(prReply.stdout);
+  const linksIssue = toJsonRecord(
+    toJsonRecord(toJsonRecord(parsedLinks["data"])["repository"])["issue"],
+  );
+  const state = land.context.loadState();
+  const issue = land.context.issue(PLAN);
+  const defaultBranch =
+    state.repositoryDefaults?.[state.repo.nameWithOwner] ?? state.repo.defaultBranchRef?.name;
+  return json({
+    data: {
+      repository: {
+        nameWithOwner: state.repo.nameWithOwner,
+        visibility: state.repo.visibility,
+        defaultBranchRef: defaultBranch ? { name: defaultBranch } : null,
+        issue: {
+          url: issue.url,
+          body: issue.body,
+          ...linksIssue,
+        },
+        pullRequest: parsedPr,
+      },
+    },
+  });
+}
+
+function combinedTargetReply(evidence: Evidence): Reply {
+  if ((evidence.prTarget.status ?? 0) !== 0) return evidence.prTarget;
+  if ((evidence.repoView.status ?? 0) !== 0) return evidence.repoView;
+  const pullRequest = parseJsonRecord(evidence.prTarget.stdout);
+  const repo = parseJsonRecord(evidence.repoView.stdout);
+  return json({
+    data: {
+      repository: {
+        defaultBranchRef: repo["defaultBranchRef"] ?? null,
+        pullRequest,
+      },
+    },
+  });
+}
+
+const BRANCH_GATE_READ = [
+  "api",
+  "graphql",
+  "--hostname",
+  HOST,
+  "-f",
+  `query=${BRANCH_GATE_QUERY}`,
+  "-f",
+  `owner=${OWNER}`,
+  "-f",
+  `name=${NAME}`,
+  "-F",
+  `number=${PLAN}`,
+  "-F",
+  `pr=${PR}`,
+];
+
+function recordedReplies(land: Landing, filing: Reply): NonNullable<StubState["recorded"]> {
+  const { evidence } = land;
   const reads: ReadonlyArray<readonly [Array<string>, Reply]> = [
-    [graphqlRead(ISSUE_LINKS_QUERY, PLAN), evidence.issueLinks],
-    [
-      prView(
-        "state,headRepositoryOwner,headRepository,headRefName,headRefOid,baseRefName,baseRefOid,body",
-      ),
-      evidence.prBranch,
-    ],
+    [BRANCH_GATE_READ, combinedBranchReply(land)],
     [restList(`rules/branches/${DEFAULT}`), evidence.rules],
     [rest(`branches/${DEFAULT}`), evidence.protection],
     [
@@ -789,15 +866,26 @@ function recordedReplies(evidence: Evidence, filing: Reply): NonNullable<StubSta
     [RULESET_READ, evidence.ruleset],
     [FILING_READ, filing],
     [LINKED_ISSUES_READ, evidence.links],
-    [TARGET_READ, evidence.prTarget],
-    [DEFAULT_READ, evidence.repoView],
+    [TARGET_READ, combinedTargetReply(evidence)],
   ];
   return reads.map(([args, reply]) => ({ args, ...reply }));
 }
 
 const RULESET_READ = rest(`rulesets/${RULESET}`);
-const TARGET_READ = prView("headRefOid,baseRefName,baseRefOid");
-const DEFAULT_READ = ["repo", "view", `${HOST}/${NWO}`, "--json", "defaultBranchRef"];
+const TARGET_READ = [
+  "api",
+  "graphql",
+  "--hostname",
+  HOST,
+  "-f",
+  `query=${TARGET_GATE_QUERY}`,
+  "-f",
+  `owner=${OWNER}`,
+  "-f",
+  `name=${NAME}`,
+  "-F",
+  `pr=${PR}`,
+];
 const GOAL = "Fix the parser, and close #2.";
 const UNGATED_GOAL = "Fix the parser.";
 const EDITED_AT = "2026-08-21T00:00:00Z";
@@ -1042,7 +1130,7 @@ function landCheck(
   writeFileSync(land.checklistFile, land.checklist);
   const filing = filingReply(land);
   land.context.updateState((state) => {
-    state.recorded = recordedReplies(land.evidence, filing);
+    state.recorded = recordedReplies(land, filing);
   });
   const values: Record<string, string | null> = {
     "--pr": String(PR),
@@ -1059,8 +1147,34 @@ function landCheck(
     "--results": land.resultsFile,
     ...flags,
   };
+  const lockBin = join(land.context.scratch, ".git", "gh-lock-bin");
+  mkdirSync(lockBin, { recursive: true });
+  const lockedGh = join(lockBin, "gh");
+  const lockFile = join(lockBin, "gh.flock");
+  const lockDir = join(lockBin, "gh.lock");
+  writeFileSync(
+    lockedGh,
+    [
+      "#!/bin/sh",
+      `if command -v flock >/dev/null 2>&1; then exec flock ${shellQuote(lockFile)} ${shellQuote(GH_STUB)} "$@"; fi`,
+      `lock=${shellQuote(lockDir)}`,
+      'while ! mkdir "$lock" 2>/dev/null; do sleep 0.005; done',
+      "trap 'rmdir \"$lock\" 2>/dev/null' EXIT INT TERM",
+      "status=0",
+      `${shellQuote(GH_STUB)} "$@" || status=$?`,
+      'rmdir "$lock" 2>/dev/null',
+      "trap - EXIT INT TERM",
+      'exit "$status"',
+      "",
+    ].join("\n"),
+  );
+  chmodSync(lockedGh, 0o755);
   return land.context.runWithEnv(
-    { cwd },
+    {
+      cwd,
+      expectedGh: lockedGh,
+      env: { PATH: `${lockBin}${delimiter}${land.context.env["PATH"] ?? ""}` },
+    },
     "land-check",
     String(PLAN),
     ...Object.entries(values).flatMap(([flag, value]) => (value === null ? [] : [flag, value])),
@@ -1261,11 +1375,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       const links = index(LINKED_ISSUES_READ);
       expect(index(RULESET_READ)).toBeGreaterThanOrEqual(0);
       expect(index(RULESET_READ)).toBeLessThan(filing);
+      expect(graphqlBetween(index(RULESET_READ), filing), "the gate 6 snapshot").toBe(true);
       expect(graphqlBetween(filing, links), "the replay reads").toBe(true);
       expect(links).toBeLessThan(index(TARGET_READ));
-      expect(index(TARGET_READ)).toBeLessThan(index(DEFAULT_READ));
       expect(
-        graphqlBetween(index(DEFAULT_READ), state.calls.length),
+        graphqlBetween(index(TARGET_READ), state.calls.length),
         "the gate 8 reads follow the target read",
       ).toBe(true);
       expectNoMerge(land.context);
@@ -2678,7 +2792,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     const body = land.context.issue(PLAN).body;
     land.context.updateState((state) => {
       state.bodyAfterCall = {
-        args: [...DEFAULT_READ],
+        args: [...TARGET_READ],
         issue: PLAN,
         body: body.replace("## Open questions\n\nNone.\n", "## Open questions\n\nOne more.\n"),
       };
@@ -2942,8 +3056,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     const body = land.context.issue(PLAN).body;
     land.context.updateState((state) => {
       state.bodyAfterCall = {
-        contains: "latestClosure:timelineItems",
-        next: "parent{number",
+        contains: "pageInfo{hasNextPage endCursor}}     parent{number",
         issue: PLAN,
         body: body.replace("## Open questions\n\nNone.\n", "## Open questions\n\nOne more.\n"),
       };
@@ -2956,7 +3069,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     const body = land.context.issue(PLAN).body;
     land.context.updateState((state) => {
       state.bodyAfterCall = {
-        contains: "latestClosure:timelineItems",
+        args: [...TARGET_READ],
         issue: PLAN,
         body: body.replace("<!-- plan-contract: v5 -->\n", ""),
       };
@@ -3069,4 +3182,129 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     ];
     return "the pending response 9102 has no receipt";
   });
+
+  stopCase(
+    "stops at gate 6 when a newer blocked code review lands after the initial gate 6 snapshot",
+    6,
+    NEITHER,
+    (land) => {
+      const existing = land.context.issue(PLAN).comments ?? [];
+      land.context.schedule(PLAN, {
+        afterReads: 1,
+        comments: [
+          ...existing,
+          {
+            id: 9999,
+            author: ACTOR,
+            createdAt: "2026-12-03T16:00:00Z",
+            lastEditedAt: null,
+            body: "### Code review round 2\n\nCode-review: blocked\n\nNone.",
+          },
+        ],
+      });
+      return "code review reads blocked, not pass";
+    },
+  );
+
+  it(
+    "preserves gate 2 first-failure order when workflow, attempt, or check runs fail ahead of later 404 reads",
+    () => {
+      const typoLand = landing();
+      typoLand.evidence.reads.push([
+        "actions/workflows/typo.yml",
+        { status: 1, stderr: "gh: Not Found (HTTP 404)" },
+      ]);
+      expectStop(
+        typoLand,
+        landCheck(typoLand, { "--workflow": ".github/workflows/typo.yml" }),
+        2,
+        `run ${RUN} has path ${WORKFLOW}, not .github/workflows/typo.yml`,
+        ASK,
+      );
+
+      const attemptLand = landing();
+      attemptLand.evidence.reads.push([
+        `actions/runs/${RUN}/attempts/3/jobs?per_page=100`,
+        { status: 1, stderr: "gh: Not Found (HTTP 404)" },
+      ]);
+      expectStop(
+        attemptLand,
+        landCheck(attemptLand, { "--attempt": "3" }),
+        2,
+        `run ${RUN} has attempt 1, not 3`,
+        ASK,
+      );
+
+      const emptyChecksLand = landing();
+      emptyChecksLand.evidence.checkRuns = json([{ total_count: 0, check_runs: [] }]);
+      emptyChecksLand.evidence.run = { status: 1, stderr: "gh: Not Found (HTTP 404)" };
+      emptyChecksLand.evidence.workflow = { status: 1, stderr: "gh: Not Found (HTTP 404)" };
+      emptyChecksLand.evidence.jobs = { status: 1, stderr: "gh: Not Found (HTTP 404)" };
+      expectStop(
+        emptyChecksLand,
+        landCheck(emptyChecksLand),
+        2,
+        `the head has no ${CHECK} check run`,
+        BACK,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "preserves an earlier-job read failure when two earlier check runs share the same job id",
+    () => {
+      for (const failFirst of [true, false]) {
+        const land = landing();
+        const dupId = 299;
+        const dupRun = 100;
+        const dupSuite = 8999;
+        const dupCheck = {
+          ...checkRun({ id: dupId, conclusion: "failure" }),
+          details_url: jobUrl(dupRun, dupId),
+          check_suite: { id: dupSuite },
+        };
+        land.evidence.checkRuns = json(checkRuns(checkRun(), dupCheck, dupCheck));
+        const okJob = {
+          id: dupId,
+          run_id: dupRun,
+          run_attempt: 1,
+          name: CHECK,
+          head_sha: HEAD,
+        };
+        const failedJob: Reply = { status: 1, stderr: "job read failed" };
+        land.evidence.reads.push(
+          [
+            `actions/runs/${dupRun}`,
+            json({
+              ...workflowRun(),
+              id: dupRun,
+              conclusion: "failure",
+              check_suite_id: dupSuite,
+              created_at: EARLIER_AT,
+            }),
+          ],
+          [
+            `actions/runs/${dupRun}/attempts/1`,
+            json({
+              id: dupRun,
+              run_attempt: 1,
+              created_at: EARLIER_AT,
+              run_started_at: EARLIER_AT,
+            }),
+          ],
+          [`actions/jobs/${dupId}`, failFirst ? failedJob : json(okJob)],
+          [`actions/jobs/${dupId}`, failFirst ? json(okJob) : failedJob],
+        );
+        expectStop(
+          land,
+          landCheck(land),
+          2,
+          `cannot read actions/jobs/${dupId}: job read failed`,
+          ASK,
+        );
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

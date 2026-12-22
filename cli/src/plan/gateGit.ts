@@ -47,7 +47,7 @@ export const refused = (reason: string): never => {
 export const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-const NO_PROGRAMS = [
+export const NO_PROGRAMS = [
   "-c",
   "core.fsmonitor=false",
   "-c",

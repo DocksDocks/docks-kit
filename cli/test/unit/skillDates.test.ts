@@ -1,8 +1,13 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { commitUtcDate } from "../../scripts/baseDiff";
 import { skillDateFindings, stampSkillDates } from "../../scripts/skillDates";
-import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
+import {
+  copyEmptyGitRepo,
+  createMinimalGitSandbox,
+  type MinimalGitSandbox,
+} from "../lib/gitSandbox";
 
 const DAY_MS = 86_400_000;
 const D = "2026-06-15";
@@ -16,11 +21,11 @@ const datedMetadata = (date: string): string => `metadata:\n  updated: "${date}"
 const CHANGED = "# Changed\n";
 
 describe("skill dates against the merge base with origin/main", () => {
-  let sandbox: GitSandbox;
+  let sandbox: MinimalGitSandbox;
   let cases = 0;
 
   beforeAll(() => {
-    sandbox = createGitSandbox();
+    sandbox = createMinimalGitSandbox("skill-dates-");
   });
   afterAll(() => sandbox.dispose());
   afterEach(() => {
@@ -53,12 +58,10 @@ describe("skill dates against the merge base with origin/main", () => {
   function branchFrom(files: Readonly<Record<string, string>>, baseDate = D): string {
     cases += 1;
     const dir = join(sandbox.base, `case-${cases}`);
-    sandbox.git(sandbox.base, "clone", "-q", sandbox.remote, dir);
-    sandbox.git(dir, "config", "core.autocrlf", "false");
+    copyEmptyGitRepo(dir, { initialBranch: "feature", config: { "core.autocrlf": "false" } });
     write(dir, files);
     commitOn(dir, baseDate, "base");
     sandbox.git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
-    sandbox.git(dir, "checkout", "-q", "-b", "feature");
     return dir;
   }
 
@@ -189,7 +192,7 @@ describe("skill dates against the merge base with origin/main", () => {
   it("fails when HEAD names no commit", () => {
     cases += 1;
     const dir = join(sandbox.base, `case-${cases}`);
-    sandbox.git(sandbox.base, "init", "-q", dir);
+    copyEmptyGitRepo(dir);
     expect(skillDateFindings(dir)).toEqual([
       "HEAD names no commit, so the skill date check has no base. Commit first.",
     ]);
@@ -218,5 +221,14 @@ describe("skill dates against the merge base with origin/main", () => {
       ],
     });
     expect(read(dir, skillFile("flow"))).toBe(`${flow}${CHANGED}`);
+  });
+
+  it("formats read-only git failure messages without --no-optional-locks", () => {
+    const dir = branchFrom({ README: "base\n" });
+    expect(() => commitUtcDate(dir, "not-a-commit")).toThrow(
+      new RegExp(
+        `^git show -s --format=%ct not-a-commit failed in ${dir.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}: `,
+      ),
+    );
   });
 });

@@ -62,7 +62,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Option, Result } from "effect";
+import { Effect, Result } from "effect";
 import { parse as parseYaml } from "yaml";
 import { ompPaths } from "../../../../cli/src/engine-native/ompPaths.ts";
 import { readFrontmatter } from "../../../../cli/src/skills/frontmatter.ts";
@@ -94,26 +94,17 @@ import { isMessageId } from "../../../../cli/talk/tool/protocol.ts";
 import { SHORT_SESSION_ID_LENGTH } from "../../../../cli/talk/tool/targets.ts";
 import { HANDOVER_CANCELLED, OUTCOME_TEXT } from "../../../../cli/talk/tool/tool.ts";
 import { LIST_TITLE } from "../../../../cli/talk/ui/views.ts";
-import { endpointKindFor } from "../../../../cli/talk/transport/endpoint.ts";
 import {
   DARWIN_GETCONF,
   registryFolderFor,
   TALK_DIR_OVERRIDE,
 } from "../../../../cli/talk/transport/folder.ts";
 import {
-  decodeEntry,
-  describeFailure,
-  ENTRY_NAME,
-  type RegistryEntry,
-} from "../../../../cli/talk/transport/registry.ts";
-import {
-  checkRegistryFolder,
-  fileCall,
-  liveView,
-  readSecretFile,
-  TalkPosixSystem,
-  TalkTrustError,
-} from "../../../../cli/talk/transport/trustPosix.ts";
+  type Attributed,
+  describeRegistration,
+  type Registration,
+  registrationJson,
+} from "./smokeRegistryScan.ts";
 import {
   PEER_CLOSE_MS,
   peerSessionFailure,
@@ -232,11 +223,6 @@ const REAL_REGISTRY_FILES = [
   "plugins/package.json",
 ];
 const COMMANDS = ["hooks", "agents", "talk", "talk-ui", "plugin-only", "upgrade"];
-/**
- * The internal command of the registry scan child: `omp-smoke.ts registry-scan <JSON request>`. The smoke starts
- * it for each registry scan (`scanInChild`); a user does not run it.
- */
-const SCAN_COMMAND = "registry-scan";
 
 // ---------- JSON narrowing ----------
 
@@ -275,10 +261,10 @@ const { values: args, positionals } = parseArgs({
   strict: true,
 });
 const command = positionals[0] ?? null;
-const scanChild = command === SCAN_COMMAND && positionals.length === 2;
 if (
   args.help === true ||
-  (!scanChild && (positionals.length > 1 || (command !== null && !COMMANDS.includes(command)))) ||
+  positionals.length > 1 ||
+  (command !== null && !COMMANDS.includes(command)) ||
   (args.scratch === undefined) !== (args.registry === undefined) ||
   (command === "upgrade") !== (args.seed !== undefined)
 ) {
@@ -746,7 +732,6 @@ for (const [signal, code] of [
   ["SIGTERM", 143],
 ] as const) {
   process.on(signal, () => {
-    if (scanChild) process.exit(code);
     stopped ??= reportCleanup().then(() => process.exit(code));
   });
 }
@@ -1226,7 +1211,6 @@ function realStateChanges(before: RealState): string[] {
 const TALK_DIR_PREFIX = "dkt-";
 const PRIVATE_FOLDER_MODE = 0o700;
 const PERMISSION_BITS = 0o777;
-/** talk registers at session start, and its repair timer tries again each second. */
 const REGISTRY_TIMEOUT_MS = 10_000;
 /** The check line of the registry attribution, in each command. */
 const REGISTRY_CHECK = "registry";
@@ -1274,306 +1258,6 @@ async function defaultTalkFolder(): Promise<string> {
   throw new Error(`the default talk registry folder is unknown: ${choice.failure.reason}`);
 }
 
-/** The real path of `path`, or `path` when it does not resolve. */
-function realOrSame(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-}
-
-/**
- * What identifies the registration of one omp session: the process id and the work folder of the omp child.
- * After a session change, also the session id of the new registration.
- */
-interface Registration {
-  readonly processId: number;
-  readonly cwd: string;
-  readonly sessionId?: string | undefined;
-}
-
-/** The registration in the words of a problem. */
-function describeRegistration(registration: Registration): string {
-  const session =
-    registration.sessionId === undefined ? "" : ` and the session ${registration.sessionId}`;
-  return `process ${registration.processId} with the folder ${registration.cwd}${session}`;
-}
-
-/** One entry file of a talk registry folder and its text. */
-interface RegistryFile {
-  readonly fileName: string;
-  readonly text: string;
-}
-
-const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
-
-/**
- * The entry files of a talk registry folder, read by the trust rules of talk (`cli/talk/transport/trustPosix.ts`).
- * The folder and its ancestors must pass `checkRegistryFolder`: the folder is a real folder of the user with
- * mode 0700. `readSecretFile` reads each entry with `O_NOFOLLOW` and `O_NONBLOCK`, up to a size limit, and only
- * when it is a regular file of the user with mode 0600. A missing folder has no entry files. An entry name that
- * holds no regular file, for example a named pipe, is a failure, because talk never makes one. The function only
- * reads the folder.
- */
-const registryFiles = Effect.fn("registryFiles")(function* (folder: string) {
-  const present = yield* checkRegistryFolder(folder).pipe(
-    Effect.as(true),
-    Effect.catchTag("TalkFolderMissingError", () => Effect.succeed(false)),
-  );
-  if (!present) return [];
-  const names = yield* fileCall(folder, "readdir", () =>
-    readdirSync(folder)
-      .filter((name) => ENTRY_NAME.test(name))
-      .sort(),
-  );
-  const files: RegistryFile[] = [];
-  for (const fileName of names) {
-    const path = join(folder, fileName);
-    const named = liveView.lstat(path);
-    if (named._tag === "Found" && named.stat.kind !== "file")
-      return yield* new TalkTrustError({
-        path,
-        reason: `the entry name holds a ${named.stat.kind}, not a regular file`,
-      });
-    const bytes = yield* readSecretFile(path);
-    // talk withdrew the entry after the folder read.
-    if (Option.isNone(bytes)) continue;
-    const decoded = yield* Effect.try({
-      try: () => strictUtf8.decode(bytes.value),
-      catch: () => new TalkTrustError({ path, reason: "the entry is not UTF-8" }),
-    });
-    files.push({ fileName, text: decoded });
-  }
-  return files;
-});
-
-/** `registryFiles`, with a failure as a problem that names the folder. */
-const readRegistry = (folder: string) =>
-  registryFiles(folder).pipe(
-    Effect.mapError(
-      (failure) =>
-        `the talk registry folder ${folder} is unsafe or unreadable: ${describeFailure(failure)}`,
-    ),
-  );
-
-/**
- * The valid private entry of the registration, or undefined. Each entry must pass `decodeEntry`: the schema,
- * and the rules for the file name, the endpoint, and the socket path that talk peers apply. Then the entry
- * must have the process id, the work folder after `realpath`, and the session id when the registration names
- * one. An entry that talk peers reject fails, also beside a valid entry of the registration: only the omp
- * children of the run write to this folder.
- */
-const privateEntry = Effect.fn("privateEntry")(function* (
-  folder: string,
-  registration: Registration,
-  realCwd: string,
-) {
-  const kind = endpointKindFor(process.platform);
-  const entries: RegistryEntry[] = [];
-  for (const file of yield* readRegistry(folder)) {
-    const entry = yield* decodeEntry(file.text, file.fileName, folder, kind).pipe(
-      Effect.mapError(
-        (rejected) =>
-          `the private registry folder ${folder} holds the entry ${file.fileName}, which talk peers reject: ${rejected.reason.replace(/\s*\n\s*/g, " ")}`,
-      ),
-    );
-    entries.push(entry);
-  }
-  return entries.find(
-    (entry) =>
-      entry.processId === registration.processId &&
-      realOrSame(entry.cwd) === realCwd &&
-      (registration.sessionId === undefined || entry.sessionId === registration.sessionId),
-  );
-});
-
-/**
- * The names of the entry files whose JSON has the process id and, after `realpath`, the work folder of the
- * registration. Any entry of the omp child counts, also an entry that is not valid or that has other ids.
- */
-function entriesOfProcess(files: readonly RegistryFile[], registration: Registration): string[] {
-  const realCwd = realOrSame(registration.cwd);
-  return files
-    .filter((file) => {
-      const entry = parseJsonText(file.text);
-      if (!isObject(entry) || entry["processId"] !== registration.processId) return false;
-      const cwd = entry["cwd"];
-      return typeof cwd === "string" && realOrSame(cwd) === realCwd;
-    })
-    .map((file) => file.fileName);
-}
-
-/** The diagnostic of entries of the registration in the default folder; it names the default folder. */
-function leakProblem(
-  defaultFolder: string,
-  names: readonly string[],
-  registration: Registration,
-): string {
-  return `the default talk registry folder ${defaultFolder} holds the entry ${names.join(", ")} of process ${registration.processId} with the folder ${registration.cwd}`;
-}
-
-/**
- * The polls of one attribution, in the scan child. Each poll scans the private folder and then the default
- * folder; the default scan runs also when the private scan failed, so its diagnostic is not lost. No poll starts
- * after the cutoff `stopAt`. A poll that started before it sees a registration that appears before the poll lists
- * the folder, and it can end after the cutoff. Gives the attribution, or undefined when no poll that started
- * before the cutoff found a valid private entry or a problem.
- */
-const attributionPolls = Effect.fn("attributionPolls")(function* (
-  privateFolder: string,
-  defaultFolder: string,
-  registration: Registration,
-  stopAt: number,
-) {
-  const realCwd = realOrSame(registration.cwd);
-  for (;;) {
-    if (Date.now() >= stopAt) return undefined;
-    const found = yield* Effect.result(privateEntry(privateFolder, registration, realCwd));
-    const leaked = yield* Effect.result(readRegistry(defaultFolder));
-    const problems: string[] = [];
-    if (Result.isFailure(leaked)) problems.push(leaked.failure);
-    else {
-      const names = entriesOfProcess(leaked.success, registration);
-      if (names.length > 0) problems.push(leakProblem(defaultFolder, names, registration));
-    }
-    if (Result.isFailure(found)) problems.push(found.failure);
-    if (problems.length > 0) {
-      const failed: Attribution = { problem: problems.join("; "), instanceId: undefined };
-      return failed;
-    }
-    if (Result.isSuccess(found) && found.success !== undefined) {
-      const passed: Attribution = { problem: "", instanceId: found.success.instanceId };
-      return passed;
-    }
-    yield* Effect.sleep(POLL_MS);
-  }
-});
-
-/** A registration that a mode attributed, and the label of its omp session. */
-interface Attributed {
-  readonly label: string;
-  readonly registration: Registration;
-}
-
-/**
- * The final scan, in the scan child: one read of the default folder, and the match of each registration by its
- * process id and folder. The registrations of one process after a session change match the same entries, so
- * each process counts once. Gives the problem, or an empty text.
- */
-const finalScanProblem = Effect.fn("finalScanProblem")(function* (
-  defaultFolder: string,
-  attributed: readonly Attributed[],
-) {
-  const files = yield* Effect.result(readRegistry(defaultFolder));
-  if (Result.isFailure(files)) return files.failure;
-  const reported = new Set<string>();
-  return attributed
-    .map(({ label, registration }) => {
-      const names = entriesOfProcess(files.success, registration);
-      const key = `${registration.processId} ${realOrSame(registration.cwd)}`;
-      if (names.length === 0 || reported.has(key)) return "";
-      reported.add(key);
-      return `${label} before it ended: ${leakProblem(defaultFolder, names, registration)}`;
-    })
-    .filter(Boolean)
-    .join("; ");
-});
-
-/** A registration as JSON, for a request to the scan child; a registration without a session id omits it. */
-function registrationJson(registration: Registration): JsonObject {
-  const json: JsonObject = { processId: registration.processId, cwd: registration.cwd };
-  if (registration.sessionId !== undefined) json["sessionId"] = registration.sessionId;
-  return json;
-}
-
-/**
- * The registration of a request to the scan child, or undefined when the JSON has no such shape: a positive
- * integer process id, a folder, and a session id that is a string or absent.
- */
-function registrationOf(value: unknown): Registration | undefined {
-  if (!isObject(value)) return undefined;
-  const processId = value["processId"];
-  const cwd = text(value["cwd"]);
-  const sessionId = value["sessionId"];
-  if (typeof processId !== "number" || !Number.isInteger(processId) || processId <= 0)
-    return undefined;
-  if (cwd === undefined || cwd === "") return undefined;
-  if (sessionId !== undefined && typeof sessionId !== "string") return undefined;
-  return { processId, cwd, sessionId };
-}
-
-/**
- * The scan of a request to the scan child, with its JSON result: `{ kind: "attribution", status: "done", problem,
- * instanceId }` or `{ kind: "attribution", status: "none" }` for an attribution, and `{ kind: "final", status:
- * "done", problem }` for a final scan. Undefined for a malformed request: for example a cutoff `stopAt` that is
- * not a finite time within the deadline from now, a final scan without registrations, or a registration that has
- * no valid shape.
- */
-function scanProgram(
-  request: JsonObject,
-): Effect.Effect<JsonObject, never, TalkPosixSystem> | undefined {
-  const defaultFolder = text(request["defaultFolder"]);
-  const stopAt = request["stopAt"];
-  if (defaultFolder === undefined || typeof stopAt !== "number" || !Number.isFinite(stopAt))
-    return undefined;
-  if (stopAt > Date.now() + REGISTRY_TIMEOUT_MS) return undefined;
-  if (request["kind"] === "attribution") {
-    const privateFolder = text(request["privateFolder"]);
-    const registration = registrationOf(request["registration"]);
-    if (privateFolder === undefined || registration === undefined) return undefined;
-    return attributionPolls(privateFolder, defaultFolder, registration, stopAt).pipe(
-      Effect.map((attribution): JsonObject =>
-        attribution === undefined
-          ? { kind: "attribution", status: "none" }
-          : {
-              kind: "attribution",
-              status: "done",
-              problem: attribution.problem,
-              instanceId: attribution.instanceId ?? null,
-            },
-      ),
-    );
-  }
-  const items = request["attributed"];
-  if (request["kind"] !== "final" || !Array.isArray(items) || items.length === 0) return undefined;
-  const attributed: Attributed[] = [];
-  for (const item of items) {
-    const label = isObject(item) ? text(item["label"]) : undefined;
-    const registration = isObject(item) ? registrationOf(item["registration"]) : undefined;
-    if (label === undefined || registration === undefined) return undefined;
-    attributed.push({ label, registration });
-  }
-  return finalScanProblem(defaultFolder, attributed).pipe(
-    Effect.map((problem): JsonObject => ({ kind: "final", status: "done", problem })),
-  );
-}
-
-/**
- * The scan child (`SCAN_COMMAND`): runs the scan of the JSON request `source` with the trust checks of talk and
- * prints one JSON result line with the kind of the request. It only reads the registry folders. Gives the exit
- * code.
- */
-async function runScanChild(source: string): Promise<number> {
-  const request = parseJsonText(source);
-  if (!isObject(request)) return 2;
-  const program = scanProgram(request);
-  if (program === undefined) return 2;
-  const result = await Effect.runPromise(
-    program.pipe(Effect.provide(TalkPosixSystem.layer), Effect.result),
-  );
-  const answer: JsonObject = Result.isSuccess(result)
-    ? result.success
-    : {
-        kind: request["kind"] ?? null,
-        status: "done",
-        problem: `the talk registry folders could not be read: ${describeFailure(result.failure)}`,
-        instanceId: null,
-      };
-  process.stdout.write(`${JSON.stringify(answer)}\n`);
-  return 0;
-}
-
 /** The scan child starts no poll this long before the deadline, so its result reaches the smoke in time. */
 const SCAN_REPORT_MARGIN_MS = 1_000;
 
@@ -1606,7 +1290,7 @@ function scanInChild<T>(
   // The child leads its own process group (`detached`), so the smoke can wait for each process that it started.
   // The smoke refuses to run on Windows, so it needs no Windows process tree.
   assertRunning();
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), SCAN_COMMAND, payload], {
+  const child = spawn(process.execPath, [join(scriptDir, "smokeRegistryScan.ts"), payload], {
     detached: true,
     stdio: ["ignore", "pipe", "ignore"],
   });
@@ -2227,7 +1911,7 @@ async function loadChecks(
   const openingRequest = loadOpening(sessionRequests, MODEL_ID, SESSION_PROMPT);
   const catalog = openingRequest === undefined ? null : catalogSkillBlocks(openingRequest);
   lines.push(
-    `catalog skills: ${catalog === null || catalog.blockCount !== 1 || catalog.unclosedCount > 0 ? "missing" : String(catalog.names.length)}`,
+    `catalog skills: ${catalog === null || catalog.blockCount !== 1 || catalog.unclosedCount > 0 || catalog.unmatchedCloseCount > 0 ? "missing" : String(catalog.names.length)}`,
   );
   failures.push(...hiddenCatalogProblems(openingRequest, shipped, hidden));
 
@@ -5482,9 +5166,6 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
   results.set("real-state", realStateChanges(realBefore).join("; "));
   return { lines: lines(), registry };
 }
-
-// The registry scan child runs one scan, prints its result, and exits; it makes no scratch folder.
-if (scanChild) process.exit(await runScanChild(positionals[1] ?? ""));
 
 let exitCode = 1;
 try {

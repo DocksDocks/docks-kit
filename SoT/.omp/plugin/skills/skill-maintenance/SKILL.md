@@ -7,15 +7,17 @@ metadata:
 
 # Skill Maintenance
 
-Maintain project-local skills as living, loadable artifacts. The job is not to
-invent new skills; it is to keep existing `SKILL.md` files accurate, loadable
-by omp, valid against the agentskills.io spec, and idempotent when re-run on
-unchanged content.
+Maintain project-local skills as living, loadable artifacts: keep existing
+`SKILL.md` files accurate, loadable by omp, valid against the agentskills.io
+spec, and idempotent when re-run on unchanged content.
 
 <constraint>
 Do not rewrite a skill just because it exists. First identify the source change,
 frontmatter failure, broken reference, or loader warning that makes maintenance
 necessary. A no-op scan must report "no changes" and leave files untouched.
+When a refresh would rewrite a prose section (not just fix a path, count, or
+typo), show the before/after diff and get explicit confirmation before writing.
+Relocate verbatim; reword only on approval so authored intent is never dropped.
 </constraint>
 
 <constraint>
@@ -28,72 +30,40 @@ brackets, quotes, or code-like punctuation.
 
 1. **Locate skill roots.** Prefer `.agents/skills/`; also inspect
    `.claude/skills/` for symlinks or legacy copies. In a plugin repository,
-   inspect the skill folder of each plugin when the user asks about shipped
-   skills.
+   inspect each plugin's skill folder when asked about shipped skills.
 2. **Read the warning or diff.** Capture exact loader errors, changed source
-   paths, or user-reported drift. If there is no trigger, run a read-only audit.
-3. **Parse frontmatter.** Validate YAML before judging content. A line like
-   `description: Use when editing routes: checkout` is invalid YAML because of
-   the unquoted colon-space.
-4. **Map changes to skills.** Use each skill's `metadata.source_files` when
-   present. If absent, search the skill body and `references/` for paths,
-   exported names, CLI commands, env vars, routes, table names, and error names.
-5. **Update only affected skills.** Run the claim gate in
-   [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md) on each claim that
-   the source change touches: delete a claim that restates code or records
-   history instead of refreshing it, and turn an enforceable claim into a
-   check. Refresh the judgment claims, references, examples, and trigger
-   descriptions that changed. Leave unrelated skills alone. When a
-   refresh would **rewrite a prose section** (not just fix a path, count, or
-   typo), show the before/after as a diff and get explicit confirmation before
-   writing — silently auto-rewriting prose can drop authored intent. Relocate
-   verbatim; reword only on approval.
-6. **Refresh metadata only on meaning change.** When the project provides
-   content-hash tooling, use it to re-sync `metadata.content_hash` and
-   `metadata.updated` after normalized body or reference content changes.
-   In the docks-kit repository, run `bun run regen`: it sets
-   `metadata.updated` of each changed kit skill. Otherwise, bump
-   `metadata.updated` manually. Do not update metadata for a pure formatting
-   no-op.
-7. **Verify loading.** Re-run the narrow validator or startup command available
-   in the project, then list any residual risk.
+   paths, or user-reported drift. Without a trigger, run a read-only audit.
+3. **Parse frontmatter.** Validate YAML before judging content (unquoted `: `
+   or `#` breaks YAML).
+4. **Map changes to skills.** Use `metadata.source_files` when present;
+   otherwise search the body and `references/` for paths, exported names, CLI
+   commands, env vars, routes, tables, and errors.
+5. **Update only affected skills.** Run the
+   [`claim-gate.md` of the `setup` skill](skill://setup/references/claim-gate.md)
+   on touched claims: delete claims restating code or history, turn enforceable
+   claims into checks, and refresh changed judgment claims, references,
+   examples, and triggers. Leave unrelated skills alone. Relocate verbatim;
+   reword prose only on approval.
+6. **Refresh metadata only on meaning change.** Ignore pure formatting no-ops
+   (see idempotency rules in [`references/drift-and-pruning.md`](references/drift-and-pruning.md#idempotency-rules)).
+   Treat `references/` edits as meaning changes. In docks-kit, run
+   `bun run regen`; elsewhere use project hash tooling or bump
+   `metadata.updated` manually.
+7. **Verify loading.** Run the narrowest validator below and report residual
+   risk.
 
-## Is the Rewrite Better? (optional)
-
-Use this step when a refresh rewrote instructions and the user asks whether
-the new version works better. A diff shows what changed; only agent runs show
-whether the change helps.
-
-1. Snapshot the old skill folder as the baseline, outside every skill root.
-2. Run the same 2-3 realistic prompts with the old and the new version, each
-   in a fresh agent or session (the write-skill "baseline check").
-3. Label the outputs A and B at random. A fresh judge agent that sees only the
-   prompt and the two outputs scores content and structure against a short
-   rubric and picks a winner. Ties are rare, because a tie gives no signal.
-4. An analyzer agent then sees both skills, both transcripts, and the mapping.
-   It explains why the winner won and lists ranked suggestions.
-5. Keep, revert, or revise from the result. Do not tune the skill to the test
-   prompts only.
-
-Judge and analyzer prompts, the rubric, and the decision table are in
-`references/blind-comparison.md`.
-
-## Compatibility Matrix
+## Compatibility matrix
 
 | Check | omp / agentskills.io rule | Fix |
 |---|---|---|
-| `name` is lowercase hyphen-case | required, max 64 chars, equal to the folder name | Rename folder or frontmatter so they match |
+| `name` | Lowercase hyphen-case, max 64 chars, matches folder | Rename folder or frontmatter |
 | Description length | 1-1024 chars | Move detail to body or `references/` |
-| Description trigger quality | omp puts every name and description in the system prompt | Start with concrete "Use when..." triggers |
-| `user-invocable` | omp does not read it | Delete it; to keep a skill out of the model's listing, set `disable-model-invocation: true` |
-| `metadata.source_files` | optional | List repository paths only, with no line range; use it for maintenance targeting |
-| Body length | under 500 lines and 5000 tokens | Split detailed material into `references/` |
+| Trigger quality | Every name and description loads in system prompt | Start with concrete "Use when..." triggers |
+| `user-invocable` | omp ignores it | Delete it; use `disable-model-invocation: true` to hide from model listing |
+| `metadata.source_files` | Optional | List repo paths only (no line ranges) |
+| Body length | Under 500 lines and 5000 tokens | Split detail into `references/` |
 
-## Frontmatter Rules
-
-Use quoted descriptions by default. This avoids the two most common YAML
-failures: invalid YAML from colon-space and accidental comment truncation from
-`#`.
+## Frontmatter rules
 
 ```yaml
 # BAD - invalid YAML because "routes:" starts a mapping value
@@ -102,130 +72,55 @@ description: Use when editing routes: checkout, account, webhook.
 # BAD - YAML treats everything after # as a comment
 description: Use when fixing eslint-disable / # noqa / # type: ignore.
 
-# GOOD - same text is one string
+# GOOD - same text is one quoted string
 description: "Use when editing routes: checkout, account, webhook, or fixing eslint-disable / # noqa / # type: ignore."
 ```
 
-## Drift Detection
+## Drift, review-rule pruning, and local cleanup
 
-| Signal | Read/search step | Maintenance action |
-|---|---|---|
-| Loader says invalid YAML | Read `SKILL.md` frontmatter | Quote/fix frontmatter, then re-validate |
-| Description over 1024 chars | Count parsed description chars | Move enumerations to body or references |
-| Source path changed | Compare `metadata.source_files` with filesystem | Update paths; run the claim gate on the claims that cite them |
-| Line-number citation: a `lines` range in `metadata.source_files`, a `path:NN` anchor that the line-anchor rule of `skill://write-skill/references/durable-anchors.md` reports, or a line range of a cited file in the text | Search the frontmatter, the body, and `references/` for a line number next to a cited path | Cite the path and a named anchor (module, function, heading) instead, as the durable-anchor rules of the write-skill skill say (its `references/durable-anchors.md`); never cite such an anchor or another value that changes with ordinary edits |
-| Reference file missing | List `references/` and links from body | Restore file or remove pointer |
-| Skill no longer triggers | Inspect first 150 chars of description | Put concrete trigger words first |
-| Wrong sibling skill fires for a task | Compare both descriptions with near-miss prompts that share keywords | Sharpen triggers; route the near-miss via a "Not ..." clause |
-| Two body rules contradict each other | Read the full body (and its references) once end-to-end; list rule pairs giving incompatible instructions for the same case | Reconcile: keep the stricter or newer rule, scope or delete the other — never leave both |
-| Claim superseded by a newer source | Re-open each cited source/URL/doc; compare the claim against current behavior, not the version remembered at writing time | Run the claim gate on the claim; update it only when it stays a judgment claim; drop citations that no longer support it |
-| Pressure language without a reason (caps MUST/NEVER, "CRITICAL") | Search the body for caps-lock imperatives; check each has a stated reason | State the rule once, plainly, with its reason |
-| History narrative (incident, PR, or session story) | Search for incident IDs, PR numbers, dates, "this caught" stories | Keep the rule, move the story to the changelog. Keep the source references of a review rule, because Review-Rule Pruning reads them |
-| Enumerated trigger list in the description | Check whether the description grew one missed query at a time | Name categories of intent; confirm with the write-skill trigger check |
-| One-incident rule (a single stumble made permanent) | Ask whether the rule still prevents a repeat failure in current use | Generalize it or delete it; removal is a hypothesis, so re-run a baseline check. For a review rule, use Review-Rule Pruning |
-| A local `skill-maintenance` copy exists | Compare it to the plugin skill | Follow Local Skill-Maintenance Cleanup |
-
-The four prompt-style rows above are spot checks for a skill already being
-maintained. For an audit of all agent text in the repository, use the `setup`
-skill. These rows adapt Anthropic's claude-api prompt-audit guide
-(Apache-2.0); see `THIRD_PARTY_NOTICES`.
-
-## Idempotency Rules
-
-- Normalize before deciding a skill changed: ignore trailing spaces, repeated
-  blank lines, and bookkeeping-only timestamp edits.
-- If a project uses `metadata.content_hash`, recompute it from the same content
-  surface the project documents. Do not invent a hash contract without telling
-  the user.
-- If there is no hash contract, use a plain diff: no semantic diff means no
-  write.
-- If a skill's `references/` changed, treat that as a skill meaning change even
-  when `SKILL.md` itself is unchanged.
-
-## Review-Rule Pruning
-
-A review rule is a check that a reviewer applies to a diff. It is a row of
-the `## Triggered checks` table in a `REVIEW.md`, or a rule in the text of a
-reviewer skill or agent. Each rule costs reviewer attention on every diff, so
-remove a rule that no longer finds defects.
-
-1. **List the rules.** Record each rule or triggered check with its id, its
-   trigger, and its source (the issues or pull requests that it cites).
-2. **Flag candidates.** Flag a rule when one of these conditions is true:
-   - Its trigger matched no diff in the recent reviews that the project keeps,
-     such as plan-issue review comments or pull-request reviews.
-   - Its source is a single change. This is the one-incident row of Drift
-     Detection, applied to review rules.
-   - A validator, linter, type check, or test now enforces the same check.
-3. **Measure the removal.** A removal is a hypothesis. When the project has a
-   reviewer benchmark, run an ablation: remove the rule or rule group, run the
-   benchmark, and compare the result with the baseline run. Propose the
-   removal only when the result is not worse.
-4. **Keep unmeasured rules.** When no benchmark exists, keep the flagged rule,
-   and say in the report that the removal is unmeasured.
-5. **Ask for approval.** Print the flagged rules as your final message, and
-   stop. For each rule, give the evidence and the proposed action: remove, or
-   keep unmeasured. Remove only the rules that the user approves, one
-   decision for each rule.
-
-## Local Skill-Maintenance Cleanup
-
-When `.agents/skills/skill-maintenance/` or `.claude/skills/skill-maintenance/`
-already exists:
-
-1. Read its `SKILL.md` and references. Fix invalid YAML or an overlong
-   description first.
-2. Classify each rule as generic maintenance, project-specific, or stale.
-3. If every rule is generic or stale and the `skill-maintenance` of the docks-kit kit plugin is available,
-   propose deleting the local copy, and name each stale rule. Without the
-   plugin skill, keep it.
-4. If project-specific rules exist, either keep the local skill or move those
-   rules into a project-specific skill such as `project-skill-maintenance`.
-5. Never delete the local copy without explicit approval.
-
-## BAD / GOOD
-
-| BAD | GOOD |
-|---|---|
-| Rewrite all skills after touching one source file | Update only skills whose `source_files` or references mention the changed area |
-| Shorten a long description by deleting trigger words | Move secondary detail to `references/`, keep the first trigger concrete |
-| Fix the YAML by removing `# noqa` from the trigger list | Quote the YAML string so the trigger remains visible |
-| Cite `src/orders.ts` with `lines: "1-400"`, or `src/orders.ts:212` in the body | Cite `src/orders.ts` and a named anchor such as `orders.ts createOrder`; a line number moves with every edit above it |
+- **Drift detection.** Check invalid YAML, >1024-char descriptions, changed
+  `source_files` paths, banned `path:NN` or `lines:` citations
+  (`skill://write-skill/references/durable-anchors.md`), missing references,
+  trigger collisions, contradictory body rules, and superseded claims.
+- **Review-rule pruning.** List triggered checks (`REVIEW.md` / reviewer
+  skills), flag unmatched, one-incident, or now-enforced rules, measure
+  removals with a benchmark when one exists (keep unmeasured rules), and ask
+  for explicit approval per rule.
+- **Local cleanup & blind comparison.** Propose deleting generic/stale local
+  `skill-maintenance` copies only with approval; run optional blind old-vs-new
+  comparisons when a rewrite needs measurement. Full tables and steps live in
+  [`references/drift-and-pruning.md`](references/drift-and-pruning.md).
 
 ## Verification
 
-Use the narrowest available command:
+Use the narrowest available command (never depend on `docks-kit skill`; fall
+back to generic checks and the Compatibility matrix if absent). Run explicit
+YAML validity and 1024-char description length checks in addition to the omp
+loader check, because `omp skill list --json` reads past invalid YAML and
+overlong descriptions without warning:
 
 ```bash
-# if the project ships a skill validator/loader-check, run it
-
-# the `docks-kit skill guard` command of the kit CLI is a portable validator
-# that needs no project tooling (--strict for kit conventions):
+# project validator/loader-check if shipped, or portable kit validator (--strict for kit conventions):
 docks-kit skill guard .agents/skills
 
-# full YAML check: the parser command in references/REFERENCES.md
-# (Validation Without Project Scripts)
+# full YAML and length check without project tooling: see references/REFERENCES.md (Validation Without Project Scripts)
 
 # omp loader check: lists each skill and its "warnings"; a missing skill is not
 # in "skills". It does not check YAML validity or the 1024 cap of a project
 # skill (it reads past both without a warning), so run the checks above too.
 omp skill list --json
 
-# Generic filesystem check
+# generic filesystem check
 find .agents/skills .claude/skills -name SKILL.md -maxdepth 3 -print 2>/dev/null
 ```
 
-If the `docks-kit skill` command is absent, fall back to the generic checks and
-the Compatibility Matrix. Never depend on the command.
-
 ## References
 
-Read `references/REFERENCES.md` when a maintenance run involves several
-skill roots, source-file targeting, a full YAML check without project tooling,
-or a loader warning that is not fixed by quoting the description.
-
-Read `references/blind-comparison.md` when running the optional old-vs-new
-comparison.
+| Reference | Load when |
+|---|---|
+| [`references/drift-and-pruning.md`](references/drift-and-pruning.md) | For the 14-signal drift catalog, idempotency rules, review-rule pruning steps, local cleanup rules, and BAD/GOOD table |
+| [`references/REFERENCES.md`](references/REFERENCES.md) | When maintaining multiple skill roots, targeting via `source_files`, running full YAML validation without project scripts, or debugging non-quoting loader warnings |
+| [`references/blind-comparison.md`](references/blind-comparison.md) | When running a blind old-vs-new rewrite comparison (judge/analyzer prompts, rubric, decision table) |
 
 ## Report a problem with this skill
 

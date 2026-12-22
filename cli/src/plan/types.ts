@@ -162,7 +162,9 @@ export interface PlanIssue {
   readonly comments: ReadonlyArray<IssueComment>;
   readonly history: ReadonlyArray<NamedLabel>;
 
-  readonly closeEvent: { readonly createdAt: string; readonly closer: Closer | null } | undefined;
+  readonly closeEvent:
+    | { readonly id: string; readonly createdAt: string; readonly closer: Closer | null }
+    | undefined;
   readonly children: ReadonlyArray<IssueSummary>;
   readonly parent: ParentLink | null | undefined;
 }

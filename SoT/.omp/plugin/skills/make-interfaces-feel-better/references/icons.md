@@ -23,9 +23,10 @@ Use one SVG drawn with `currentColor`; let CSS drive hover, selected, and disabl
 ```
 
 ```css
-.icon-button { color: oklch(0.552 0.016 285.938); }
-.icon-button:hover { color: oklch(0.21 0.006 285.885); }
-.icon-button[aria-pressed="true"] { color: oklch(0.623 0.188 259.815); }
+/* Define semantic color tokens in :root and .dark per skill://design-tokenization/SKILL.md */
+.icon-button { color: var(--muted-foreground); }
+.icon-button:hover { color: var(--foreground); }
+.icon-button[aria-pressed="true"] { color: var(--primary); }
 .icon-button:disabled { opacity: 0.4; }
 ```
 

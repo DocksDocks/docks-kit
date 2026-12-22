@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 
+import * as payload from "../payload";
 import { bunBootstrap } from "./bun";
 import { EngineContext, type Ctx } from "./engineCtx";
 import { p } from "./exec";
@@ -9,8 +10,8 @@ import { mergeOmpModels } from "./ompYaml";
 import {
   deployYaml,
   ensureDirectory,
+  prepareMergedYaml,
   prepareOmpConfig,
-  syncMergedYaml,
   syncWholeFile,
 } from "./ompFileDeploy";
 import { recordOmpFullSync } from "./ompFullSync";
@@ -30,10 +31,23 @@ export const ompWriteFolders = Effect.fn("ompWriteFolders")(function* () {
   return yield* currentOmpPaths(yield* EngineContext);
 });
 
-export const ompSync = Effect.fn("ompSync")(function* (paths: OmpPaths) {
+export const ompSync = Effect.fn("ompSync")(function* (
+  paths: OmpPaths,
+  options?: { readonly payloadPreloaded?: boolean },
+) {
   const ctx = yield* EngineContext;
+  if (!options?.payloadPreloaded) {
+    yield* Effect.sync(() => {
+      if (Object.hasOwn(payload, "preloadPayload")) payload.preloadPayload();
+    });
+  }
   const agentDir = paths.agentDir;
   const config = yield* prepareOmpConfig(p(agentDir, "config.yml"));
+  const models = yield* prepareMergedYaml(
+    "SoT/.omp/models.yml",
+    p(agentDir, "models.yml"),
+    mergeOmpModels,
+  );
   yield* bunBootstrap(ctx, ctx.services);
   if (!ctx.dryRun) yield* ensureDirectory(agentDir);
 
@@ -52,7 +66,7 @@ export const ompSync = Effect.fn("ompSync")(function* (paths: OmpPaths) {
     "omp mcp.json synced",
   );
   yield* deployYaml(ctx, config);
-  yield* syncMergedYaml(ctx, "SoT/.omp/models.yml", p(agentDir, "models.yml"), mergeOmpModels);
+  yield* deployYaml(ctx, models);
 
   yield* syncKitPlugin(ctx);
 

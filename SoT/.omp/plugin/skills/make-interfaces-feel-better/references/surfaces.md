@@ -150,10 +150,11 @@ The shadow is comprised of three layers. The first acts as a 1px border ring, th
 In dark mode, simplify to a single white ring — layered depth shadows aren't visible on dark backgrounds:
 
 ```css
-/* Dark mode — adapt to whatever setup the project uses
-   (prefers-color-scheme, class, data attribute, etc.) */
---shadow-border: 0 0 0 1px oklch(1 0 0 / 0.08);
---shadow-border-hover: 0 0 0 1px oklch(1 0 0 / 0.13);
+/* Dark mode: define under .dark (matching @custom-variant dark in Tailwind v4) or prefers-color-scheme */
+.dark {
+  --shadow-border: 0 0 0 1px oklch(1 0 0 / 0.08);
+  --shadow-border-hover: 0 0 0 1px oklch(1 0 0 / 0.13);
+}
 ```
 
 ### Usage with Hover Transition
@@ -170,6 +171,12 @@ Apply the variable and add `transition-[box-shadow]` for a smooth hover:
 
 .card:hover {
   box-shadow: var(--shadow-border-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    transition: none;
+  }
 }
 ```
 
@@ -212,17 +219,17 @@ img {
 }
 ```
 
-### Tailwind with Dark Mode
+### Tailwind v4 with Dark Mode
 
 ```tsx
 <img
-  className="outline outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
+  className="outline -outline-offset-1 outline-black/10 dark:outline-white/10"
   src={src}
   alt={alt}
 />
 ```
 
-Use `outline-black/10` and `outline-white/10` specifically — not `outline-slate-*`, `outline-zinc-*`, `outline-neutral-*`, or any tinted scale.
+In Tailwind v4, `outline` sets both `outline-style: solid` and `outline-width: 1px` (no separate `outline-1` needed). Use `outline-black/10` and `outline-white/10` specifically, not `outline-slate-*`, `outline-zinc-*`, `outline-neutral-*`, or any tinted scale.
 
 **Why outline instead of border?** `outline` doesn't affect layout (no added width/height), and `outline-offset: -1px` keeps it inset so images stay their intended size.
 

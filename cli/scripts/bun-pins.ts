@@ -141,12 +141,15 @@ const powerShellBunFloor = bunBlock(
 
 const GENERATED_SCRIPTS: ReadonlyArray<GeneratedScript> = [
   { path: "docks-kit", blocks: [bashBunPin, bashBunFloor, hostBlock(launcherHosts)] },
-  { path: "install.sh", blocks: [bashBunPin, hostBlock(installerHosts)] },
+  { path: "install.sh", blocks: [bashBunPin, bashBunFloor, hostBlock(installerHosts)] },
   {
     path: "docks-kit.ps1",
     blocks: [powerShellBunPin, powerShellBunFloor, hostBlock(powerShellLauncherHosts)],
   },
-  { path: "install.ps1", blocks: [powerShellBunPin, hostBlock(powerShellInstallerHosts)] },
+  {
+    path: "install.ps1",
+    blocks: [powerShellBunPin, powerShellBunFloor, hostBlock(powerShellInstallerHosts)],
+  },
 ];
 
 function bunVersions(root: string): BunVersions {

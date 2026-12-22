@@ -3,6 +3,7 @@ import path from "node:path";
 import { Effect } from "effect";
 
 import { argumentBytes, asBytes, utf8Text, workingFolderBytes } from "./bytes";
+import { GIT_ENV, NO_PROGRAMS } from "./gateGit";
 import { OBJECT_ID } from "./objectId";
 import { PlanFiles, PlanProcess, type ProcessOptions, type ProcessResult } from "./services";
 import type { FileError } from "../fileOperation";
@@ -12,6 +13,10 @@ const BASE_BLOB_USAGE = "usage: docks-kit plan base-blob <commit> <path>";
 const CHECKOUT_STATE_USAGE = "usage: docks-kit plan checkout-state <checkout>";
 
 const MAX_LINKS = 40;
+const SYMLINK_BATCH_LIMIT = 64;
+
+export const BLOB_ABSENT = 1 as const;
+export const BLOB_FAILED = 2 as const;
 
 const substituted = (result: ProcessResult): string => result.stdout.replace(/\n+$/, "");
 
@@ -20,13 +25,18 @@ const printError = (line: string): Effect.Effect<void> =>
     process.stderr.write(`${line}\n`);
   });
 
+const CHECKOUT_GIT_ENV: NodeJS.ProcessEnv = Object.fromEntries(
+  Object.entries(GIT_ENV).filter(([name]) => name !== "GIT_NO_LAZY_FETCH"),
+);
+
 const runGit = Effect.fn("plan.runGit")(function* (
   args: ReadonlyArray<string>,
   options: ProcessOptions = {},
 ) {
   const processes = yield* PlanProcess;
-  const result = yield* processes.run("git", args, {
+  const result = yield* processes.run("git", [...NO_PROGRAMS, ...args], {
     ...options,
+    env: options.env === undefined ? CHECKOUT_GIT_ENV : { ...CHECKOUT_GIT_ENV, ...options.env },
     encoding: "latin1",
     inheritStderr: true,
   });
@@ -56,81 +66,160 @@ interface TreeEntry {
   readonly oid: string;
 }
 
-const treeEntry = Effect.fn("plan.treeEntry")(function* (
-  tree: string,
-  name: string,
-  cwd: string | undefined,
-) {
-  const listed = yield* runGit(["ls-tree", "-z", "--full-tree", tree], { cwd });
-  if (!listed.ok) return 2 as const;
+export type BlobLookup = string | typeof BLOB_ABSENT | typeof BLOB_FAILED;
 
-  for (const record of listed.result.stdout.split("\0")) {
+function parseTreeListing(stdout: string): Map<string, TreeEntry> {
+  const entries = new Map<string, TreeEntry>();
+  for (const record of stdout.split("\0")) {
     const tab = record.indexOf("\t");
-    if (tab < 0 || record.slice(tab + 1) !== name) continue;
+    if (tab < 0) continue;
     const [mode = "", , oid = ""] = record.slice(0, tab).split(" ");
-    const entry: TreeEntry = { mode, oid };
-    return entry;
+    entries.set(record.slice(tab + 1), { mode, oid });
   }
-  return undefined;
-});
+  return entries;
+}
 
-type BlobLookup = string | 1 | 2;
+function parseBatchBlobs(output: string, target: Map<string, string>): void {
+  let offset = 0;
+  while (offset < output.length) {
+    const newline = output.indexOf("\n", offset);
+    if (newline < 0) break;
+    const header = output.slice(offset, newline);
+    offset = newline + 1;
+    const parts = header.split(" ");
+    if (parts.length !== 3 || parts[1] !== "blob") continue;
+    const size = Number(parts[2]);
+    if (!Number.isSafeInteger(size) || size < 0 || offset + size > output.length) break;
+    target.set(parts[0], output.slice(offset, offset + size));
+    offset += size + 1;
+  }
+}
+
+export interface CommitTreeResolver {
+  readonly resolve: (target: string) => Effect.Effect<BlobLookup, SpawnError, PlanProcess>;
+}
+
+export function createCommitTreeResolver(commit: string, cwd?: string): CommitTreeResolver {
+  let root: string | undefined;
+  let rootFailed = false;
+  const treeCache = new Map<string, ReadonlyMap<string, TreeEntry>>();
+  const linkCache = new Map<string, string>();
+
+  const loadTree = Effect.fn("plan.checkout.loadTree")(function* (tree: string) {
+    const cached = treeCache.get(tree);
+    if (cached !== undefined) return cached;
+    const listed = yield* runGit(["ls-tree", "-z", "--full-tree", tree], { cwd });
+    if (!listed.ok) return BLOB_FAILED;
+    const parsed = parseTreeListing(listed.result.stdout);
+    treeCache.set(tree, parsed);
+    return parsed;
+  });
+
+  const loadLink = Effect.fn("plan.checkout.loadLink")(function* (
+    oid: string,
+    treeEntries: ReadonlyMap<string, TreeEntry>,
+  ) {
+    const cached = linkCache.get(oid);
+    if (cached !== undefined) return cached;
+    const uncached: Array<string> = [];
+    for (const entry of treeEntries.values()) {
+      if (entry.mode === "120000" && !linkCache.has(entry.oid)) uncached.push(entry.oid);
+    }
+    const unique = [...new Set(uncached)];
+    if (unique.length > 1 && unique.length <= SYMLINK_BATCH_LIMIT) {
+      const batch = yield* runGit(["cat-file", "--batch"], {
+        cwd,
+        input: Buffer.from(`${unique.join("\n")}\n`, "utf8"),
+      });
+      if (batch.ok) {
+        parseBatchBlobs(batch.result.stdout, linkCache);
+        const found = linkCache.get(oid);
+        if (found !== undefined) return found;
+      }
+    }
+    const blob = yield* runGit(["cat-file", "blob", oid], { cwd });
+    if (!blob.ok) return BLOB_FAILED;
+    linkCache.set(oid, blob.result.stdout);
+    return blob.result.stdout;
+  });
+
+  const resolve = Effect.fn("plan.checkout.resolve")(function* (target: string) {
+    const trees: Array<string> = [];
+    let rest = target;
+    let links = 0;
+    while (rest !== "") {
+      let part: string;
+      const slash = rest.indexOf("/");
+
+      if (slash >= 0) {
+        part = rest.slice(0, slash);
+        rest = rest.slice(slash + 1) || ".";
+      } else {
+        part = rest;
+        rest = "";
+      }
+      if (part === "" || part === ".") continue;
+      if (part === "..") {
+        if (trees.length === 0) return BLOB_ABSENT;
+        trees.pop();
+        continue;
+      }
+      if (root === undefined) {
+        if (rootFailed) return BLOB_FAILED;
+        root = yield* rootTree(commit, cwd);
+        if (root === undefined) {
+          rootFailed = true;
+          return BLOB_FAILED;
+        }
+      }
+      const entries = yield* loadTree(trees.at(-1) ?? root);
+      if (entries === BLOB_FAILED) return BLOB_FAILED;
+      const entry = entries.get(part);
+      if (entry === undefined) return BLOB_ABSENT;
+      switch (entry.mode) {
+        case "040000":
+          trees.push(entry.oid);
+          break;
+        case "120000": {
+          links += 1;
+          if (links > MAX_LINKS) return BLOB_ABSENT;
+          const linkTarget = yield* loadLink(entry.oid, entries);
+          if (linkTarget === BLOB_FAILED) return BLOB_FAILED;
+          if (linkTarget === "" || linkTarget.startsWith("/")) return BLOB_ABSENT;
+          rest = rest ? `${linkTarget}/${rest}` : linkTarget;
+          break;
+        }
+        case "100644":
+        case "100755":
+          if (rest) return BLOB_ABSENT;
+          return entry.oid;
+        default:
+          return BLOB_ABSENT;
+      }
+    }
+    return BLOB_ABSENT;
+  });
+
+  return { resolve };
+}
+
+export const resolveBaseBlobs = Effect.fn("plan.resolveBaseBlobs")(function* (
+  commit: string,
+  targets: ReadonlyArray<string>,
+  cwd?: string,
+) {
+  const resolver = createCommitTreeResolver(commit, cwd);
+  const results = new Map<string, BlobLookup>();
+  for (const target of targets) results.set(target, yield* resolver.resolve(target));
+  return results;
+});
 
 const resolveBaseBlob = Effect.fn("plan.resolveBaseBlob")(function* (
   commit: string,
   target: string,
   cwd?: string,
 ) {
-  let root: string | undefined;
-  const trees: Array<string> = [];
-  let rest = target;
-  let links = 0;
-  while (rest !== "") {
-    let part: string;
-    const slash = rest.indexOf("/");
-
-    if (slash >= 0) {
-      part = rest.slice(0, slash);
-      rest = rest.slice(slash + 1) || ".";
-    } else {
-      part = rest;
-      rest = "";
-    }
-    if (part === "" || part === ".") continue;
-    if (part === "..") {
-      if (trees.length === 0) return 1;
-      trees.pop();
-      continue;
-    }
-    root ??= yield* rootTree(commit, cwd);
-    if (root === undefined) return 2;
-    const entry = yield* treeEntry(trees.at(-1) ?? root, part, cwd);
-    if (entry === 2) return 2;
-    if (entry === undefined) return 1;
-    switch (entry.mode) {
-      case "040000":
-        trees.push(entry.oid);
-        break;
-      case "120000": {
-        links += 1;
-        if (links > MAX_LINKS) return 1;
-        const blob = yield* runGit(["cat-file", "blob", entry.oid], { cwd });
-        if (!blob.ok) return 2;
-
-        const linkTarget = blob.result.stdout;
-        if (linkTarget === "" || linkTarget.startsWith("/")) return 1;
-        rest = rest ? `${linkTarget}/${rest}` : linkTarget;
-        break;
-      }
-      case "100644":
-      case "100755":
-        if (rest) return 1;
-        return entry.oid;
-      default:
-        return 1;
-    }
-  }
-  return 1;
+  return yield* createCommitTreeResolver(commit, cwd).resolve(target);
 });
 
 export const baseBlob = Effect.fn("plan.baseBlob")(function* (args: ReadonlyArray<string>) {
