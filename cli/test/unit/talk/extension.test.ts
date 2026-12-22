@@ -32,6 +32,7 @@ import {
   type TalkProcess,
   type TransportFacade,
   type TransportHooks,
+  makeFlowTransport,
   makeTalkExtension,
   makeTalkTransport,
 } from "../../../talk/extension";
@@ -223,6 +224,7 @@ class FakeNetwork {
   readonly requests: Array<{ readonly target: Target; readonly kind: string }> = [];
   readonly answerOutcomes = new Map<string, RequestOutcome>();
   listReads = 0;
+  probeBatches = 0;
   /** Set: each `register` waits for it before it creates the entry. */
   registerGate: Promise<void> | undefined;
   /** Set: each `register` creates and publishes its entry, then waits for it before it answers. */
@@ -438,6 +440,7 @@ class FakeNetwork {
         return { _tag: "Listed", peers };
       },
       probeAll: async (targets, signal, hostError) => {
+        this.probeBatches += 1;
         this.signals.push(signal);
         const gate = this.probeGate;
         this.probeGate = undefined;
@@ -3347,12 +3350,14 @@ describe("group messages (#505)", () => {
     const gamma = await named(bind, "s-gamma", "gamma");
     const sender = await start(bind, "s-sender");
     const before = network.listReads;
+    const probesBefore = network.probeBatches;
     const call = await sender.tool({
       action: "send",
       group: [network.only("s-alpha").instanceId, network.only("s-beta").instanceId, "gamma"],
       message: "x",
     });
     expect(network.listReads - before).toBe(1);
+    expect(network.probeBatches - probesBefore).toBe(2);
     expect(call.ok).toBe(true);
     expect([alpha.sent.length, beta.sent.length, gamma.sent.length]).toEqual([1, 1, 1]);
   });
@@ -3488,6 +3493,89 @@ describe("group messages (#505)", () => {
       `talk: the group entry \`${gone.instanceId}\` does not name one live session. the instance ${gone.instanceId} is not live (not-live). Nothing was sent.`,
     );
     expect(alpha.sent).toEqual([]);
+    expect(network.bodies).toEqual([]);
+  });
+
+  it("preserves input-order group resolution errors and distinguishes batch transport failures from member failures", async () => {
+    const bind = factory();
+    await named(bind, "s-alpha", "alpha");
+    const sender = await start(bind, "s-sender");
+    const alphaEntry = network.only("s-alpha");
+    alphaEntry.live = false;
+    const unansweredFirst = await sender.tool({
+      action: "send",
+      group: ["alpha", "missing"],
+      message: "x",
+    });
+    expect(unansweredFirst.ok).toBe(false);
+    expect(unansweredFirst.text).toMatch(
+      /^talk: the group entry `alpha` does not name one live session\./u,
+    );
+
+    const probesBefore = network.probeBatches;
+    const missingFirst = await sender.tool({
+      action: "send",
+      group: ["missing", "alpha"],
+      message: "x",
+    });
+    expect(missingFirst.ok).toBe(false);
+    expect(missingFirst.text).toMatch(
+      /^talk: the group entry `missing` does not name one live session\./u,
+    );
+    expect(network.probeBatches).toBe(probesBefore);
+
+    alphaEntry.live = true;
+    network.probeError = new Error("batch probe boom");
+    const probeFailed = await sender.tool({
+      action: "send",
+      group: ["alpha"],
+      message: "x",
+    });
+    network.probeError = undefined;
+    expect(probeFailed.ok).toBe(false);
+    expect(probeFailed.text).not.toContain(
+      "the group entry `alpha` does not name one live session",
+    );
+    expect(probeFailed.text).toContain("batch probe boom");
+
+    network.listError = new Error("batch list boom");
+    const listFailed = await sender.tool({
+      action: "send",
+      group: ["alpha"],
+      message: "x",
+    });
+    network.listError = undefined;
+    expect(listFailed.ok).toBe(false);
+    expect(listFailed.text).not.toContain("the group entry `alpha` does not name one live session");
+    expect(listFailed.text).toContain("batch list boom");
+  });
+
+  it("refuses a group send with no partial delivery when a member disappears between initial probe and final recheck", async () => {
+    const bind = factory();
+    const alpha = await named(bind, "s-alpha", "alpha");
+    const beta = await named(bind, "s-beta", "beta");
+    const sender = await start(bind, "s-sender");
+    const betaEntry = network.only("s-beta");
+    const probesBefore = network.probeBatches;
+    const firstProbe = Promise.withResolvers<void>();
+    const secondProbe = Promise.withResolvers<void>();
+    network.probeGate = firstProbe.promise;
+    const call = sender.tool({ action: "send", group: ["alpha", "beta"], message: "x" });
+    await settle();
+    expect(network.probeBatches - probesBefore).toBe(1);
+    network.probeGate = secondProbe.promise;
+    firstProbe.resolve();
+    await settle();
+    expect(network.probeBatches - probesBefore).toBe(2);
+    betaEntry.live = false;
+    secondProbe.resolve();
+    const result = await call;
+    expect(result.ok).toBe(false);
+    expect(result.text).toBe(
+      `talk: the session \`beta\` (instance ${betaEntry.instanceId}) of the group did not answer its probe (not-live). Nothing was sent.`,
+    );
+    expect(alpha.sent).toEqual([]);
+    expect(beta.sent).toEqual([]);
     expect(network.bodies).toEqual([]);
   });
 
@@ -5605,5 +5693,45 @@ describe("handover action of the talk tool (#260)", () => {
       expect(await alpha.tool(params)).toEqual({ ok: false, text: old });
     await alpha.command("handover slow");
     expect(alpha.notices.at(-1)).toBe(old);
+  });
+
+  it("composes flowTransport.request beforeBody with life.live", async () => {
+    let seenBeforeBody: (() => boolean) | undefined;
+    const transport: Pick<TransportFacade, "list" | "probeAll" | "request" | "known"> = {
+      list: async () => ({ _tag: "Listed", peers: [] }),
+      probeAll: async () => [],
+      known: async () => undefined,
+      request: async (_target, _kind, _body, _signal, beforeBody) => {
+        seenBeforeBody = beforeBody;
+        return { _tag: "Answered", body: null };
+      },
+    };
+    const controller = new AbortController();
+    let live = true;
+    const flow = makeFlowTransport(transport, {
+      signal: controller.signal,
+      live: () => live,
+    });
+    let callerCalls = 0;
+    let callerAllows = true;
+    await flow.request(
+      { instanceId: "0123456789abcdef", sessionId: "s" },
+      "deliver",
+      null,
+      undefined,
+      () => {
+        callerCalls += 1;
+        return callerAllows;
+      },
+    );
+    expect(seenBeforeBody?.()).toBe(true);
+    expect(callerCalls).toBe(1);
+    callerAllows = false;
+    expect(seenBeforeBody?.()).toBe(false);
+    expect(callerCalls).toBe(2);
+    callerAllows = true;
+    live = false;
+    expect(seenBeforeBody?.()).toBe(false);
+    expect(callerCalls).toBe(2);
   });
 });
