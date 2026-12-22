@@ -2227,7 +2227,7 @@ async function loadChecks(
   const openingRequest = loadOpening(sessionRequests, MODEL_ID, SESSION_PROMPT);
   const catalog = openingRequest === undefined ? null : catalogSkillBlocks(openingRequest);
   lines.push(
-    `catalog skills: ${catalog === null || catalog.blockCount !== 1 ? "missing" : String(catalog.names.length)}`,
+    `catalog skills: ${catalog === null || catalog.blockCount !== 1 || catalog.unclosedCount > 0 ? "missing" : String(catalog.names.length)}`,
   );
   failures.push(...hiddenCatalogProblems(openingRequest, shipped, hidden));
 

@@ -234,28 +234,48 @@ export function loadOpening(
   });
 }
 
-const SKILLS_CATALOG = /<skills>([\s\S]*?)<\/skills>/g;
+const SKILLS_TAG = /<skills>|<\/skills>/g;
 const SKILL_BULLET = /^- ([^:\s]+): /gm;
 
 export interface CatalogBlocks {
   readonly blockCount: number;
+  readonly unclosedCount: number;
   readonly names: readonly string[];
 }
 
 export function catalogSkillBlocks(request: JsonObject): CatalogBlocks {
   let blockCount = 0;
+  let unclosedCount = 0;
   const names: string[] = [];
+  const collect = (slice: string): void => {
+    for (const hit of slice.matchAll(SKILL_BULLET)) {
+      names.push(hit[1] ?? "");
+    }
+  };
   for (const message of objects(request["messages"])) {
     if (message["role"] !== "system") continue;
     const content = textOf(message["content"]);
-    for (const match of content.matchAll(SKILLS_CATALOG)) {
-      blockCount += 1;
-      for (const hit of (match[1] ?? "").matchAll(SKILL_BULLET)) {
-        names.push(hit[1] ?? "");
+    let openEnd: number | null = null;
+    for (const match of content.matchAll(SKILLS_TAG)) {
+      const index = match.index;
+      if (match[0] === "<skills>") {
+        if (openEnd !== null) {
+          unclosedCount += 1;
+          collect(content.slice(openEnd, index));
+        }
+        openEnd = index + match[0].length;
+      } else if (openEnd !== null) {
+        blockCount += 1;
+        collect(content.slice(openEnd, index));
+        openEnd = null;
       }
     }
+    if (openEnd !== null) {
+      unclosedCount += 1;
+      collect(content.slice(openEnd));
+    }
   }
-  return { blockCount, names };
+  return { blockCount, unclosedCount, names };
 }
 
 export function hiddenCatalogProblems(
@@ -264,10 +284,14 @@ export function hiddenCatalogProblems(
   hidden: readonly string[],
 ): string[] {
   if (request === undefined) return ["no opening fixture request to inspect the skill catalog"];
-  const { blockCount, names } = catalogSkillBlocks(request);
-  if (blockCount === 0) return ["the opening system prompt has no <skills> catalog"];
+  const { blockCount, unclosedCount, names } = catalogSkillBlocks(request);
+  if (blockCount === 0 && unclosedCount === 0)
+    return ["the opening system prompt has no <skills> catalog"];
   const problems: string[] = [];
-  if (blockCount !== 1) {
+  if (unclosedCount > 0) {
+    problems.push(`the opening system prompt has ${unclosedCount} unclosed <skills> tag(s)`);
+  }
+  if (blockCount > 1) {
     problems.push(`the opening system prompt has ${blockCount} <skills> catalogs, expected 1`);
   }
   const actual = [...names].sort();

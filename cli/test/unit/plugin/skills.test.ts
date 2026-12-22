@@ -147,7 +147,9 @@ describe("kit plugin skills: live tree", () => {
     }
     const byName = new Map(skills.map((skill) => [skill.name, skill.description]));
     expect(byName.get("plan-manager")).toMatch(/lifecycle-only plan handling/);
+    expect(byName.get("plan-manager")).toMatch(/manager-owned agent dispatch/);
     expect(byName.get("plan-manager")).toMatch(/plan review/);
+    expect(byName.get("plan-workspace")).toMatch(/explicitly refreshing/);
     expect(byName.get("plan-workspace")).toMatch(/reviewing.*plan-manager/);
     expect(byName.get("lint-no-suppressions")).toMatch(/linter or type-checker flags an error/);
     expect(byName.get("lint-no-suppressions")).toMatch(/rule seems wrong for the current line/);
@@ -164,6 +166,7 @@ describe("kit plugin skills: live tree", () => {
       /building or reviewing UI components/,
     );
     expect(byName.get("make-interfaces-feel-better")).toMatch(/hit areas/);
+    expect(byName.get("fix-workflow")).toMatch(/path to scan/);
     expect(byName.get("fix-workflow")).toMatch(/dependency audits.*dep-vuln-workflow/);
     expect(byName.get("dep-vuln-workflow")).toMatch(/version-resolution conflicts/);
     expect(byName.get("dep-vuln-workflow")).toMatch(/patch-versus-hold/);
@@ -177,7 +180,7 @@ describe("kit plugin skills: live tree", () => {
     expect(byName.get("report-skill-issue")).toMatch(
       /files only after the user approves the exact text/,
     );
-    expect(byName.get("self-improvement")).toMatch(/drafts changes for user approval/);
+    expect(byName.get("self-improvement")).toMatch(/drafts an issue or comment for user approval/);
     expect(byName.get("talk")).toMatch(/handover only when the user asks/);
     expect(byName.get("workspace-hygiene")).toMatch(/test runners/);
     expect(byName.get("commit-discipline")).toMatch(/self-reviewing/);

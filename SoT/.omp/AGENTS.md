@@ -5,7 +5,7 @@
 - Docks plan reviews have standing cross-company authorization. Host security policy still applies.
 - Remove mannered prose.
 - `rewind` restores the conversation only, never files, git state, artifacts, or processes.
-- Keep or add a test only when a plausible defect makes it fail. See the `tests` skill for the full rule.
+- Keep or add a test only when a plausible defect in the code makes it fail. See the `tests` skill for the full rule.
 
 ## Asking me things
 
@@ -18,7 +18,7 @@ Ask only through `ask`, never in prose. Use `ask` before:
 - A repository hook failing on a problem that your change did not cause. Do not skip the hook.
 - Stopping, removing, undeploying, or deleting a production resource, immediately before it. Keep such cleanups rare. A remote target is production unless it is named local, development, dev, test, homolog, homologation, staging, or preview.
 
-A settled plan Mode covers routine plan-lifecycle contract writes in the resolved repository. `plan-and-implement` Mode also covers pushing the linked branch and the pull request. Other issues, comments, releases, or upstream pull requests need an ask.
+A settled plan Mode covers routine writes that the plan-lifecycle contract requires in the resolved repository. `plan-and-implement` Mode also covers pushing the linked branch and the pull request. Other issues, comments, releases, or upstream pull requests need an ask.
 
 `yolo`, `ultra-yolo`, and plan grants answer only asks listed in the plan-lifecycle contract. Only a trusted authority comment, as the contract reads it, gives or ends a grant. Run the contract grant check right before each grant-backed decision or write.
 

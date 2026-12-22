@@ -382,7 +382,11 @@ describe("hiddenCatalogProblems", () => {
 
   it("passes when one skills block matches the exact visible skills", () => {
     const opening = systemRequest([`Intro\n${skillBlock(VISIBLE)}`], PEER_PROMPT);
-    expect(catalogSkillBlocks(opening)).toEqual({ blockCount: 1, names: VISIBLE });
+    expect(catalogSkillBlocks(opening)).toEqual({
+      blockCount: 1,
+      unclosedCount: 0,
+      names: VISIBLE,
+    });
     expect(hiddenCatalogProblems(opening, SHIPPED, HIDDEN)).toEqual([]);
   });
 
@@ -443,6 +447,41 @@ describe("hiddenCatalogProblems", () => {
     expect(hiddenCatalogProblems(opening, SHIPPED, HIDDEN)).toEqual([
       "visible skills missing from the model catalog: tests",
       "unexpected skills in the model catalog: extra-skill",
+    ]);
+  });
+
+  it("rejects an unclosed skills tag, including a trailing or nested second opener", () => {
+    const trailingWithLeak = systemRequest(
+      [`${skillBlock(VISIBLE)}\n<skills>\n- plan-reviewer: Reviews plans.`],
+      PEER_PROMPT,
+    );
+    expect(catalogSkillBlocks(trailingWithLeak)).toEqual({
+      blockCount: 1,
+      unclosedCount: 1,
+      names: [...VISIBLE, "plan-reviewer"],
+    });
+    expect(hiddenCatalogProblems(trailingWithLeak, SHIPPED, HIDDEN)).toEqual([
+      "the opening system prompt has 1 unclosed <skills> tag(s)",
+      "hidden skills leaked into the model catalog: plan-reviewer",
+    ]);
+    const trailingEmpty = systemRequest([`${skillBlock(VISIBLE)}\n<skills>\n`], PEER_PROMPT);
+    expect(hiddenCatalogProblems(trailingEmpty, SHIPPED, HIDDEN)).toEqual([
+      "the opening system prompt has 1 unclosed <skills> tag(s)",
+    ]);
+    const nested = systemRequest(
+      [`<skills>\n- code-reviewer: Reviews diffs.\n${skillBlock(VISIBLE)}`],
+      PEER_PROMPT,
+    );
+    expect(hiddenCatalogProblems(nested, SHIPPED, HIDDEN)).toEqual([
+      "the opening system prompt has 1 unclosed <skills> tag(s)",
+      "hidden skills leaked into the model catalog: code-reviewer",
+    ]);
+    const onlyUnclosed = systemRequest(
+      [`<skills>\n${VISIBLE.map((name) => `- ${name}: Use when ${name}.`).join("\n")}`],
+      PEER_PROMPT,
+    );
+    expect(hiddenCatalogProblems(onlyUnclosed, SHIPPED, HIDDEN)).toEqual([
+      "the opening system prompt has 1 unclosed <skills> tag(s)",
     ]);
   });
 });
