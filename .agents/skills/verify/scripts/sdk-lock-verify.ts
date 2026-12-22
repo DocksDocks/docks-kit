@@ -134,6 +134,7 @@ export class VerifierController {
   private readonly children = new Set<ActiveChildHandle>();
   private readonly stopTracked = new Set<ActiveChildHandle>();
   private readonly stopAttempts = new WeakMap<ActiveChildHandle, Promise<boolean>>();
+  private readonly stopInitiated = new WeakSet<ActiveChildHandle>();
   private readonly unconfirmedDetails = new Map<ActiveChildHandle, string>();
   private stoppedError: VerifierStopped | undefined;
   private abortReason: unknown;
@@ -203,7 +204,10 @@ export class VerifierController {
   private startStop(handle: ActiveChildHandle): Promise<boolean> {
     const existing = this.stopAttempts.get(handle);
     if (existing !== undefined) return existing;
-    this.stoppedCountValue += 1;
+    if (!this.stopInitiated.has(handle)) {
+      this.stopInitiated.add(handle);
+      this.stoppedCountValue += 1;
+    }
     this.stopTracked.add(handle);
     let attempt: Promise<boolean>;
     try {
@@ -214,6 +218,16 @@ export class VerifierController {
     attempt.catch(() => {});
     this.stopAttempts.set(handle, attempt);
     return attempt;
+  }
+
+  recordStop(handle: ActiveChildHandle, attempt: Promise<boolean>): void {
+    if (this.stopInitiated.has(handle)) return;
+    this.stopInitiated.add(handle);
+    this.stoppedCountValue += 1;
+    this.stopTracked.add(handle);
+    const tracked = Promise.resolve(attempt);
+    tracked.catch(() => {});
+    this.stopAttempts.set(handle, tracked);
   }
 
   register(handle: ActiveChildHandle): () => void {
@@ -376,7 +390,7 @@ function isProcessGroupAlive(pid: number, ops?: ProcessSignalOps): boolean {
     }
     return true;
   } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "EPERM";
+    return !(error instanceof Error && "code" in error && error.code === "ESRCH");
   }
 }
 
@@ -451,6 +465,21 @@ export async function waitUntil(
   }
 }
 
+function isControllerAbortError(
+  error: unknown,
+  controller: VerifierController,
+  signal: AbortSignal,
+): boolean {
+  if (error === controller.signal.reason || error === controller.reason) return true;
+  if (error instanceof VerifierStopped || error instanceof InternalStopError) return true;
+  if (signal.reason === controller.signal.reason && error === signal.reason) return true;
+  if (error instanceof Error) {
+    if (error.name === "AbortError") return true;
+    if ("code" in error && error.code === "ABORT_ERR") return true;
+  }
+  return false;
+}
+
 async function cancelBodyBounded(
   response: Response,
   budgetMs: number,
@@ -465,18 +494,27 @@ async function cancelBodyBounded(
     );
     return;
   }
-  await raceWithDeadline(() => {
-    const cancelling = body.cancel().catch(() => {});
-    if (abortSignal === undefined) return cancelling;
-    return new Promise<void>((done) => {
-      const onAbort = () => done();
-      abortSignal.addEventListener("abort", onAbort, { once: true });
-      void cancelling.finally(() => {
-        abortSignal.removeEventListener("abort", onAbort);
-        done();
+  if (abortSignal === undefined) {
+    await raceWithDeadline(() => body.cancel().catch(() => {}), budgetMs);
+    return;
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    await raceWithDeadline(() => {
+      const cancelling = Promise.resolve()
+        .then(() => body.cancel())
+        .catch(() => {});
+      return new Promise<void>((done) => {
+        onAbort = () => done();
+        abortSignal.addEventListener("abort", onAbort, { once: true });
+        void cancelling.finally(() => done());
       });
-    });
-  }, budgetMs);
+    }, budgetMs);
+  } finally {
+    if (onAbort !== undefined) {
+      abortSignal.removeEventListener("abort", onAbort);
+    }
+  }
 }
 
 export async function fetchAttestationJson(
@@ -495,24 +533,33 @@ export async function fetchAttestationJson(
   const signal = AbortSignal.any([controller.signal, timeoutSignal]);
   try {
     const response = await fetchImpl(url, { signal });
+    if (!response.ok) {
+      await cancelBodyBounded(
+        response,
+        controller.aborted ? Math.min(remainingMs(), controller.closeConfirmMs) : remainingMs(),
+        controller.signal,
+      );
+      return { ok: false, status: response.status, body: undefined };
+    }
     if (controller.aborted) {
       await cancelBodyBounded(response, Math.min(remainingMs(), controller.closeConfirmMs));
       controller.throwIfInterrupted();
       throw new InternalStopError(controller.reason ?? "verifier aborted");
     }
-    if (!response.ok) {
-      await cancelBodyBounded(response, remainingMs(), controller.signal);
-      return { ok: false, status: response.status, body: undefined };
-    }
     return { ok: true, status: response.status, body: await response.json() };
   } catch (error) {
-    if (controller.interrupted) {
+    if (controller.interrupted && isControllerAbortError(error, controller, signal)) {
       throw controller.reason ?? new VerifierStopped("SIGTERM", 143);
     }
-    if (controller.aborted) {
+    if (controller.aborted && isControllerAbortError(error, controller, signal)) {
       throw new InternalStopError(controller.reason ?? "verifier aborted");
     }
-    if (timeoutSignal.aborted) {
+    if (
+      timeoutSignal.aborted &&
+      (error === timeoutSignal.reason ||
+        error === signal.reason ||
+        (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")))
+    ) {
       throw new Error(`${url} did not answer within ${timeoutMs / 1000} s`, { cause: error });
     }
     throw error;
@@ -647,6 +694,7 @@ export function runAsync(
     child.stdout?.resume();
     child.stderr?.resume();
     const stopping = stopChild();
+    controller?.recordStop(handle, stopping);
     if (firstTrigger) {
       if (abortOnTrigger) {
         controller?.abort(reason);
@@ -797,13 +845,15 @@ export function runAsync(
       return;
     }
     postCloseStopping = true;
+    const stopping = stopChild();
+    controller?.recordStop(handle, stopping);
     const stopBudgetMs =
       controller?.stopTimeoutMs ??
       DEFAULT_TERM_GRACE_MS +
         DEFAULT_KILL_CONFIRM_MS +
         DEFAULT_CLOSE_CONFIRM_MS +
         DEFAULT_STOP_OVERHEAD_MS;
-    void raceWithDeadline(() => stopChild(), stopBudgetMs).then((outcome) => {
+    void raceWithDeadline(() => stopping, stopBudgetMs).then((outcome) => {
       if (settled) return;
       if (outcome.status === "resolved" && outcome.value) {
         if (controller?.interrupted) {
@@ -1016,6 +1066,28 @@ export async function runSdkLockMain(
       );
     }
 
+    function inspectAttestationResponse(response: {
+      readonly ok: boolean;
+      readonly status: number;
+      readonly body: unknown;
+    }): { readonly problem?: string; readonly bundle?: unknown } {
+      if (!response.ok) return { problem: `attestations HTTP ${response.status}` };
+      if (response.body === null || response.body === undefined)
+        throw new TypeError("the npm registry returned no attestations response body");
+      const attestations = isObject(response.body) ? response.body["attestations"] : undefined;
+      if (attestations === undefined || attestations === null)
+        return { problem: "no SLSA v1 provenance" };
+      if (!Array.isArray(attestations))
+        throw new TypeError("the npm registry returned a non-array attestations field");
+      const slsa: unknown = attestations.find((item: unknown) => {
+        if (item === null) throw new TypeError("the npm registry returned a null attestation");
+        return isObject(item) && item["predicateType"] === SLSA_V1;
+      });
+      if (!isObject(slsa) || slsa["bundle"] === undefined)
+        return { problem: "no SLSA v1 provenance" };
+      return { bundle: slsa["bundle"] };
+    }
+
     async function verify(entry: LockEntry): Promise<string | undefined> {
       controller.throwIfInterrupted();
       if (controller.aborted) {
@@ -1033,8 +1105,16 @@ export async function runSdkLockMain(
           fetchImpl,
         ),
       ]);
-      controller.throwIfInterrupted();
-      if (packSettled.status === "rejected") throw packSettled.reason;
+      if (packSettled.status === "rejected") {
+        if (!isCollateralStopError(packSettled.reason)) throw packSettled.reason;
+        if (attestSettled.status === "rejected") {
+          if (!isCollateralStopError(attestSettled.reason)) throw attestSettled.reason;
+          throw packSettled.reason;
+        }
+        const inspected = inspectAttestationResponse(attestSettled.value);
+        if (inspected.problem !== undefined) return inspected.problem;
+        throw packSettled.reason;
+      }
       const packed: unknown = JSON.parse(packSettled.value);
       if (packed === null) throw new TypeError("npm pack returned null");
       const first = isObjectOrArray(packed) ? packed[0] : undefined;
@@ -1046,25 +1126,14 @@ export async function runSdkLockMain(
       const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
       if (integrity !== entry.integrity) return `tarball ${integrity}, lock ${entry.integrity}`;
       if (attestSettled.status === "rejected") throw attestSettled.reason;
-      const response = attestSettled.value;
-      if (!response.ok) return `attestations HTTP ${response.status}`;
-      if (response.body === null || response.body === undefined)
-        throw new TypeError("the npm registry returned no attestations response body");
-      const attestations = isObject(response.body) ? response.body["attestations"] : undefined;
-      if (attestations === undefined || attestations === null) return "no SLSA v1 provenance";
-      if (!Array.isArray(attestations))
-        throw new TypeError("the npm registry returned a non-array attestations field");
-      const slsa: unknown = attestations.find((item: unknown) => {
-        if (item === null) throw new TypeError("the npm registry returned a null attestation");
-        return isObject(item) && item["predicateType"] === SLSA_V1;
-      });
-      if (!isObject(slsa) || slsa["bundle"] === undefined) return "no SLSA v1 provenance";
-      const bundle = `${file}.sigstore.json`;
-      writeFileSync(bundle, JSON.stringify(slsa["bundle"]));
+      const inspected = inspectAttestationResponse(attestSettled.value);
+      if (inspected.problem !== undefined) return inspected.problem;
       controller.throwIfInterrupted();
       if (controller.aborted) {
         throw new InternalStopError(controller.reason ?? "verifier aborted");
       }
+      const bundle = `${file}.sigstore.json`;
+      writeFileSync(bundle, JSON.stringify(inspected.bundle));
       const verified: unknown = JSON.parse(
         await run(
           "gh",
@@ -1130,9 +1199,13 @@ export async function runSdkLockMain(
         changed = await changedEntries();
       } catch (error) {
         if (controller.exitCode !== undefined || error instanceof VerifierStopped) {
-          exitCode = controller.exitCode ?? 130;
+          if (!isCollateralStopError(error)) {
+            console.log(`FAIL lock: ${formatErrorMessage(error)}`);
+          }
+          exitCode =
+            controller.exitCode ?? (error instanceof VerifierStopped ? error.exitCode : 130);
         } else {
-          console.log(`FAIL lock: ${error instanceof Error ? error.message : String(error)}`);
+          console.log(`FAIL lock: ${formatErrorMessage(error)}`);
           exitCode = 1;
         }
       }
@@ -1157,66 +1230,66 @@ export async function runSdkLockMain(
                 outcomes[index] =
                   problem === undefined ? { status: "ok" } : { status: "failed", message: problem };
               } catch (error) {
-                if (controller.interrupted || error instanceof VerifierStopped) break;
                 if (isCollateralStopError(error)) {
                   outcomes[index] = {
                     status: "incomplete",
                     reason: formatErrorMessage(error),
                   };
+                  if (controller.interrupted || error instanceof VerifierStopped) break;
                   continue;
                 }
                 outcomes[index] = {
                   status: "failed",
                   message: formatErrorMessage(error),
                 };
+                if (controller.interrupted) break;
               }
             }
           }),
         );
 
-        if (controller.exitCode === undefined) {
-          let failed = 0;
-          let verifiedCount = 0;
-          let incomplete = 0;
-          let unattempted = 0;
-          for (let index = 0; index < changed.length; index += 1) {
-            const entry = changed[index];
-            const outcome = outcomes[index];
-            if (outcome.status === "ok") {
-              verifiedCount += 1;
-              console.log(`ok entry ${entry.name}@${entry.version}`);
-            } else if (outcome.status === "failed") {
-              failed += 1;
-              console.log(`FAIL entry ${entry.name}@${entry.version}: ${outcome.message}`);
-            } else if (outcome.status === "incomplete") {
-              incomplete += 1;
-              console.log(
-                `incomplete entry ${entry.name}@${entry.version}: stopped before completion`,
-              );
-            } else {
-              unattempted += 1;
-            }
-          }
-          if (controller.aborted) {
-            const detail =
-              controller.reason instanceof Error
-                ? controller.reason.message
-                : typeof controller.reason === "string"
-                  ? controller.reason
-                  : "aborted";
-            const summaryParts: Array<string> = [];
-            if (failed > 0) summaryParts.push(`${failed} failed`);
-            if (incomplete > 0) summaryParts.push(`${incomplete} incomplete`);
-            if (unattempted > 0) summaryParts.push(`${unattempted} unattempted`);
-            const counts = summaryParts.length > 0 ? `; ${summaryParts.join(", ")}` : "";
-            console.log(`sdk lock: aborted (${detail}${counts})`);
-            exitCode = 1;
-          } else if (failed > 0 || verifiedCount === 0) {
-            console.log(`sdk lock: ${failed} of ${changed.length} changed entries failed`);
-            exitCode = 1;
+        let failed = 0;
+        let verifiedCount = 0;
+        let incomplete = 0;
+        let unattempted = 0;
+        for (let index = 0; index < changed.length; index += 1) {
+          const entry = changed[index];
+          const outcome = outcomes[index];
+          if (outcome.status === "ok") {
+            verifiedCount += 1;
+            console.log(`ok entry ${entry.name}@${entry.version}`);
+          } else if (outcome.status === "failed") {
+            failed += 1;
+            console.log(`FAIL entry ${entry.name}@${entry.version}: ${outcome.message}`);
+          } else if (outcome.status === "incomplete") {
+            incomplete += 1;
+            console.log(
+              `incomplete entry ${entry.name}@${entry.version}: stopped before completion`,
+            );
           } else {
-            console.log(`sdk lock: ${changed.length} changed entries verified`);
+            unattempted += 1;
           }
+        }
+        if (controller.aborted) {
+          const detail =
+            controller.reason instanceof Error
+              ? controller.reason.message
+              : typeof controller.reason === "string"
+                ? controller.reason
+                : "aborted";
+          const summaryParts: Array<string> = [];
+          if (verifiedCount > 0) summaryParts.push(`${verifiedCount} ok`);
+          if (failed > 0) summaryParts.push(`${failed} failed`);
+          if (incomplete > 0) summaryParts.push(`${incomplete} incomplete`);
+          if (unattempted > 0) summaryParts.push(`${unattempted} unattempted`);
+          const counts = summaryParts.length > 0 ? `; ${summaryParts.join(", ")}` : "";
+          console.log(`sdk lock: aborted (${detail}${counts})`);
+          exitCode = 1;
+        } else if (failed > 0 || verifiedCount === 0) {
+          console.log(`sdk lock: ${failed} of ${changed.length} changed entries failed`);
+          exitCode = 1;
+        } else {
+          console.log(`sdk lock: ${changed.length} changed entries verified`);
         }
       }
     } finally {

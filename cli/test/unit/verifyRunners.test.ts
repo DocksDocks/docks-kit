@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -106,7 +107,18 @@ function pidExists(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "EPERM";
+    return !(error instanceof Error && "code" in error && error.code === "ESRCH");
+  }
+}
+
+function isLinuxZombie(pid: number): boolean {
+  if (process.platform !== "linux") return false;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const closeParen = stat.lastIndexOf(")");
+    return closeParen !== -1 && stat.slice(closeParen + 2, closeParen + 3) === "Z";
+  } catch {
+    return false;
   }
 }
 
@@ -862,6 +874,7 @@ void waitUntil(() => false, undefined, 90).then((done) => {
       const shutdown = await winParityController.shutdown();
       expect(shutdown.confirmed).toBe(false);
       expect(shutdown.outcome).toBe("unconfirmed");
+      expect(shutdown.stoppedCount).toBe(1);
     } finally {
       await reapChild(winParityChild);
     }
@@ -1005,48 +1018,101 @@ void waitUntil(() => false, undefined, 90).then((done) => {
       const pidFile = join(tmpRoot, "descendant.pid");
       const markerFile = join(tmpRoot, "descendant.marker");
       let cleanedRoot: string | undefined;
-      const code = await runParityMain(
-        async (root, ctrl) => {
-          cleanedRoot = root;
-          await runParityAsync(
-            "sh",
-            [
-              "-c",
-              `(trap '' TERM; sleep 5; echo leaked > "${markerFile}") </dev/null >/dev/null 2>&1 & echo $! > "${pidFile}"; exit 0`,
-            ],
-            0,
-            { cwd: root, env: { PATH: process.env["PATH"] ?? "" } },
-            5_000,
-            undefined,
-            ctrl,
-          );
-        },
-        { tmpRoot },
-      );
-      expect(code).toBe(0);
+      const parityDescendantController = new ParityController();
+      const liveParityErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      let liveParityCode: number | undefined;
+      let liveParityError: unknown;
+      try {
+        liveParityCode = await runParityMain(
+          async (root, ctrl) => {
+            cleanedRoot = root;
+            await runParityAsync(
+              "sh",
+              [
+                "-c",
+                `(trap '' TERM; sleep 10; echo leaked > "${markerFile}") </dev/null >/dev/null 2>&1 & echo $! > "${pidFile}"; exit 0`,
+              ],
+              0,
+              { cwd: root, env: { PATH: process.env["PATH"] ?? "" } },
+              5_000,
+              undefined,
+              ctrl,
+            );
+          },
+          { tmpRoot, controller: parityDescendantController },
+        );
+      } catch (error) {
+        liveParityError = error;
+      } finally {
+        liveParityErrorSpy.mockRestore();
+      }
       expect(cleanedRoot).toBeDefined();
-      expect(existsSync(cleanedRoot!)).toBe(false);
       const descendantPid = Number(readFileSync(pidFile, "utf8").trim());
       expect(Number.isInteger(descendantPid) && descendantPid > 0).toBe(true);
-      expect(pidExists(descendantPid)).toBe(false);
+      const parityShutdown = await parityDescendantController.shutdown();
+      expect(parityShutdown.stoppedCount).toBe(1);
+      if (isLinuxZombie(descendantPid)) {
+        expect(liveParityError).toBeInstanceOf(ParityUnconfirmedTerminationError);
+        expect(existsSync(cleanedRoot!)).toBe(true);
+        expect(parityShutdown.outcome).toBe("unconfirmed");
+        expect(parityShutdown.confirmed).toBe(false);
+      } else {
+        expect(liveParityError).toBeUndefined();
+        expect(liveParityCode).toBe(0);
+        expect(existsSync(cleanedRoot!)).toBe(false);
+        expect(pidExists(descendantPid)).toBe(false);
+        expect(parityShutdown).toEqual({
+          outcome: "terminated",
+          confirmed: true,
+          terminated: true,
+          stoppedCount: 1,
+          unconfirmed: [],
+        });
+      }
       await new Promise((done) => setTimeout(done, 150));
       expect(existsSync(markerFile)).toBe(false);
 
       const sdkPidFile = join(tmpRoot, "sdk-descendant.pid");
       const sdkMarkerFile = join(tmpRoot, "sdk-descendant.marker");
-      await runSdkLockAsync(
-        "sh",
-        [
-          "-c",
-          `(trap '' TERM; sleep 5; echo leaked > "${sdkMarkerFile}") </dev/null >/dev/null 2>&1 & echo $! > "${sdkPidFile}"; exit 0`,
-        ],
-        tmpRoot,
-        { PATH: process.env["PATH"] ?? "" },
-        5_000,
-      );
+      const sdkDescendantController = new SdkLockController();
+      let liveSdkError: unknown;
+      try {
+        await runSdkLockAsync(
+          "sh",
+          [
+            "-c",
+            `(trap '' TERM; sleep 10; echo leaked > "${sdkMarkerFile}") </dev/null >/dev/null 2>&1 & echo $! > "${sdkPidFile}"; exit 0`,
+          ],
+          tmpRoot,
+          { PATH: process.env["PATH"] ?? "" },
+          5_000,
+          undefined,
+          sdkDescendantController,
+        );
+      } catch (error) {
+        liveSdkError = error;
+      }
       const sdkDescendantPid = Number(readFileSync(sdkPidFile, "utf8").trim());
       expect(Number.isInteger(sdkDescendantPid) && sdkDescendantPid > 0).toBe(true);
-      expect(pidExists(sdkDescendantPid)).toBe(false);
+      const sdkShutdown = await sdkDescendantController.shutdown();
+      expect(sdkShutdown.stoppedCount).toBe(1);
+      if (isLinuxZombie(sdkDescendantPid)) {
+        expect(liveSdkError).toBeInstanceOf(SdkLockUnconfirmedTerminationError);
+        expect(sdkShutdown.outcome).toBe("unconfirmed");
+        expect(sdkShutdown.confirmed).toBe(false);
+      } else {
+        expect(liveSdkError).toBeUndefined();
+        expect(pidExists(sdkDescendantPid)).toBe(false);
+        expect(sdkShutdown).toEqual({
+          outcome: "terminated",
+          confirmed: true,
+          terminated: true,
+          stoppedCount: 1,
+          unconfirmed: [],
+        });
+      }
+      await new Promise((done) => setTimeout(done, 150));
+      expect(existsSync(sdkMarkerFile)).toBe(false);
 
       const stuckPidFile = join(tmpRoot, "stuck-descendant.pid");
       let retainedRoot: string | undefined;
@@ -1877,6 +1943,422 @@ process.exit(code);
       expect(readdirSync(markersDir)).toEqual([]);
     },
   );
+
+  it("treats non-ESRCH group probe errors such as EIO conservatively as unconfirmed and retains parity fixture", async () => {
+    const cwd = tempFolder();
+    const eio = () => Object.assign(new Error("kill EIO"), { code: "EIO" });
+
+    const parityNormalController = new ParityController({
+      termGraceMs: 25,
+      killConfirmMs: 35,
+      signalOps: {
+        platform: "linux",
+        killProcessGroup: (_pid, signal) => {
+          if (signal === 0) throw eio();
+        },
+      },
+    });
+    const parityNormalErr = await runParityAsync(
+      process.execPath,
+      ["-e", "process.exit(0)"],
+      0,
+      { cwd, env: process.env },
+      5_000,
+      undefined,
+      parityNormalController,
+    ).catch((caught: unknown) => caught);
+    expect(parityNormalErr).toBeInstanceOf(ParityUnconfirmedTerminationError);
+    expect(parityNormalController.confirmed).toBe(false);
+    const parityNormalShutdown = await parityNormalController.shutdown();
+    expect(parityNormalShutdown.outcome).toBe("unconfirmed");
+    expect(parityNormalShutdown.confirmed).toBe(false);
+    expect(parityNormalShutdown.stoppedCount).toBe(1);
+
+    const sdkNormalController = new SdkLockController({
+      termGraceMs: 25,
+      killConfirmMs: 35,
+      signalOps: {
+        platform: "linux",
+        killProcessGroup: (_pid, signal) => {
+          if (signal === 0) throw eio();
+        },
+      },
+    });
+    const sdkNormalErr = await runSdkLockAsync(
+      process.execPath,
+      ["-e", "process.exit(0)"],
+      cwd,
+      process.env,
+      5_000,
+      undefined,
+      sdkNormalController,
+    ).catch((caught: unknown) => caught);
+    expect(sdkNormalErr).toBeInstanceOf(SdkLockUnconfirmedTerminationError);
+    expect(sdkNormalController.confirmed).toBe(false);
+    const sdkNormalShutdown = await sdkNormalController.shutdown();
+    expect(sdkNormalShutdown.outcome).toBe("unconfirmed");
+    expect(sdkNormalShutdown.confirmed).toBe(false);
+    expect(sdkNormalShutdown.stoppedCount).toBe(1);
+
+    let capturedSdkStopChild: ChildProcess | undefined;
+    const sdkStopController = new SdkLockController({
+      termGraceMs: 25,
+      killConfirmMs: 35,
+      signalOps: {
+        platform: "linux",
+        onSpawn: (child) => {
+          capturedSdkStopChild = child;
+        },
+        killProcessGroup: (_pid, signal) => {
+          if (signal === 0) throw eio();
+          capturedSdkStopChild?.kill(signal);
+        },
+      },
+    });
+    try {
+      const sdkStopErr = await runSdkLockAsync(
+        process.execPath,
+        ["-e", "setInterval(() => {}, 1000)"],
+        cwd,
+        process.env,
+        50,
+        undefined,
+        sdkStopController,
+      ).catch((caught: unknown) => caught);
+      expect(sdkStopErr).toBeInstanceOf(SdkLockUnconfirmedTerminationError);
+      expect(sdkStopController.confirmed).toBe(false);
+      const sdkStopShutdown = await sdkStopController.shutdown();
+      expect(sdkStopShutdown.outcome).toBe("unconfirmed");
+      expect(sdkStopShutdown.confirmed).toBe(false);
+      expect(sdkStopShutdown.stoppedCount).toBe(1);
+    } finally {
+      await reapChild(capturedSdkStopChild);
+    }
+
+    if (process.platform !== "win32") {
+      const tmpRoot = tempFolder();
+      let capturedRoot: string | undefined;
+      const parityMainController = new ParityController({
+        termGraceMs: 25,
+        killConfirmMs: 35,
+        signalOps: {
+          platform: "linux",
+          killProcessGroup: (_pid, signal) => {
+            if (signal === 0) throw eio();
+          },
+        },
+      });
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const caught = await runParityMain(
+          async (root, ctrl) => {
+            capturedRoot = root;
+            await runParityAsync(
+              process.execPath,
+              ["-e", "process.exit(0)"],
+              0,
+              { cwd: root, env: process.env },
+              5_000,
+              undefined,
+              ctrl,
+            );
+          },
+          { tmpRoot, controller: parityMainController },
+        ).catch((error: unknown) => error);
+        expect(caught).toBeInstanceOf(ParityUnconfirmedTerminationError);
+        expect(capturedRoot).toBeDefined();
+        expect(existsSync(capturedRoot!)).toBe(true);
+        expect(parityMainController.confirmed).toBe(false);
+        const mainShutdown = await parityMainController.shutdown();
+        expect(mainShutdown.outcome).toBe("unconfirmed");
+        expect(mainShutdown.confirmed).toBe(false);
+        expect(mainShutdown.stoppedCount).toBe(1);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    }
+  });
+
+  it("accounts for runner-initiated normal-close descendant kills and post-spawn error kills in both runners", async () => {
+    const cwd = tempFolder();
+
+    let parityAlive = true;
+    const parityCloseController = new ParityController({
+      termGraceMs: 25,
+      killConfirmMs: 60,
+      signalOps: {
+        platform: "linux",
+        isGroupAlive: () => parityAlive,
+        killProcessGroup: (_pid, signal) => {
+          if (signal === "SIGKILL") parityAlive = false;
+        },
+      },
+    });
+    const parityOut = await runParityAsync(
+      process.execPath,
+      ["-e", 'process.stdout.write("ok\\n")'],
+      0,
+      { cwd, env: process.env },
+      5_000,
+      undefined,
+      parityCloseController,
+    );
+    expect(parityOut.stdout.toString()).toBe("ok\n");
+    expect(await parityCloseController.shutdown()).toEqual({
+      outcome: "terminated",
+      confirmed: true,
+      terminated: true,
+      stoppedCount: 1,
+      unconfirmed: [],
+    });
+
+    let sdkAlive = true;
+    const sdkCloseController = new SdkLockController({
+      termGraceMs: 25,
+      killConfirmMs: 60,
+      signalOps: {
+        platform: "linux",
+        isGroupAlive: () => sdkAlive,
+        killProcessGroup: (_pid, signal) => {
+          if (signal === "SIGKILL") sdkAlive = false;
+        },
+      },
+    });
+    const sdkOut = await runSdkLockAsync(
+      process.execPath,
+      ["-e", 'process.stdout.write("sdk-ok")'],
+      cwd,
+      process.env,
+      5_000,
+      undefined,
+      sdkCloseController,
+    );
+    expect(sdkOut).toBe("sdk-ok");
+    expect(await sdkCloseController.shutdown()).toEqual({
+      outcome: "terminated",
+      confirmed: true,
+      terminated: true,
+      stoppedCount: 1,
+      unconfirmed: [],
+    });
+
+    const parityZombieController = new ParityController({
+      termGraceMs: 20,
+      killConfirmMs: 30,
+      signalOps: {
+        platform: "linux",
+        isGroupAlive: () => true,
+        killProcessGroup: () => {},
+      },
+    });
+    const parityZombieErr = await runParityAsync(
+      process.execPath,
+      ["-e", "process.exit(0)"],
+      0,
+      { cwd, env: process.env },
+      5_000,
+      undefined,
+      parityZombieController,
+    ).catch((caught: unknown) => caught);
+    expect(parityZombieErr).toBeInstanceOf(ParityUnconfirmedTerminationError);
+    const parityZombieShutdown = await parityZombieController.shutdown();
+    expect(parityZombieShutdown.outcome).toBe("unconfirmed");
+    expect(parityZombieShutdown.confirmed).toBe(false);
+    expect(parityZombieShutdown.stoppedCount).toBe(1);
+
+    let parityPostSpawnChild: ChildProcess | undefined;
+    const parityErrorController = new ParityController({
+      termGraceMs: 30,
+      killConfirmMs: 200,
+      signalOps: {
+        onSpawn: (child) => {
+          parityPostSpawnChild = child;
+          child.emit("error", Object.assign(new Error("post-spawn EPIPE"), { code: "EPIPE" }));
+        },
+      },
+    });
+    try {
+      const parityPostSpawnErr = await runParityAsync(
+        process.execPath,
+        ["-e", "setInterval(() => {}, 1000)"],
+        0,
+        { cwd, env: process.env },
+        5_000,
+        undefined,
+        parityErrorController,
+      ).catch((caught: unknown) => caught);
+      expect(parityPostSpawnErr).toBeInstanceOf(Error);
+      expect(parityPostSpawnErr).not.toBeInstanceOf(ParityUnconfirmedTerminationError);
+      if (parityPostSpawnErr instanceof Error) {
+        expect(parityPostSpawnErr.message).toContain("post-spawn EPIPE");
+      }
+      expect(parityErrorController.confirmed).toBe(true);
+      expect(parityErrorController.activeCount).toBe(0);
+      expect(await parityErrorController.shutdown()).toEqual({
+        outcome: "terminated",
+        confirmed: true,
+        terminated: true,
+        stoppedCount: 1,
+        unconfirmed: [],
+      });
+    } finally {
+      await reapChild(parityPostSpawnChild);
+    }
+
+    let sdkPostSpawnChild: ChildProcess | undefined;
+    const sdkErrorController = new SdkLockController({
+      termGraceMs: 30,
+      killConfirmMs: 200,
+      signalOps: {
+        onSpawn: (child) => {
+          sdkPostSpawnChild = child;
+          child.emit("error", Object.assign(new Error("sdk post-spawn EPIPE"), { code: "EPIPE" }));
+        },
+      },
+    });
+    try {
+      const sdkPostSpawnErr = await runSdkLockAsync(
+        process.execPath,
+        ["-e", "setInterval(() => {}, 1000)"],
+        cwd,
+        process.env,
+        5_000,
+        undefined,
+        sdkErrorController,
+      ).catch((caught: unknown) => caught);
+      expect(sdkPostSpawnErr).toBeInstanceOf(Error);
+      expect(sdkPostSpawnErr).not.toBeInstanceOf(SdkLockUnconfirmedTerminationError);
+      if (sdkPostSpawnErr instanceof Error) {
+        expect(sdkPostSpawnErr.message).toContain("sdk post-spawn EPIPE");
+      }
+      expect(sdkErrorController.confirmed).toBe(true);
+      expect(sdkErrorController.activeCount).toBe(0);
+      expect(await sdkErrorController.shutdown()).toEqual({
+        outcome: "terminated",
+        confirmed: true,
+        terminated: true,
+        stoppedCount: 1,
+        unconfirmed: [],
+      });
+    } finally {
+      await reapChild(sdkPostSpawnChild);
+    }
+  });
+
+  it("preserves case A genuine native failure inside compareCase when source is collaterally stopped by case B timeout", async () => {
+    const cwd = tempFolder();
+    const controller = new ParityController({ termGraceMs: 30, killConfirmMs: 200 });
+    const sourceSpawned = Promise.withResolvers<void>();
+    const nativeFailed = Promise.withResolvers<void>();
+
+    const candidates = [
+      ["source", process.execPath, ["-e", "setInterval(() => {}, 1000)"]],
+      ["native", process.execPath, ["-e", "process.exit(7)"]],
+    ] as const;
+
+    const cases = [
+      [["--case-a"], 0, "1.2.3"],
+      [["--case-b"], 0, "1.2.3"],
+    ] as const;
+
+    const poolErr = await runPool(
+      cases,
+      async (parityCase) => {
+        if (parityCase[0][0] === "--case-a") {
+          await compareCase(
+            parityCase,
+            candidates,
+            ([name, command, prefix], _args, expected) => {
+              if (name === "source") {
+                const running = runParityAsync(
+                  command,
+                  prefix,
+                  expected,
+                  { cwd, env: process.env },
+                  5_000,
+                  undefined,
+                  controller,
+                );
+                sourceSpawned.resolve();
+                return running;
+              }
+              return runParityAsync(
+                command,
+                prefix,
+                expected,
+                { cwd, env: process.env },
+                5_000,
+                undefined,
+                controller,
+              ).finally(() => {
+                nativeFailed.resolve();
+              });
+            },
+            "1.2.3",
+          );
+          return;
+        }
+        await Promise.all([sourceSpawned.promise, nativeFailed.promise]);
+        await runParityAsync(
+          process.execPath,
+          ["-e", "setInterval(() => {}, 1000)"],
+          0,
+          { cwd, env: process.env },
+          60,
+          undefined,
+          controller,
+        );
+      },
+      controller,
+    ).catch((caught: unknown) => caught);
+
+    expect(poolErr).toBeInstanceOf(Error);
+    if (poolErr instanceof Error) {
+      expect(poolErr.message).toContain("exit 7, expected exit 0");
+      expect(poolErr.message).not.toContain("timed out");
+    }
+    const shutdown = await controller.shutdown();
+    expect(shutdown.outcome).toBe("terminated");
+    expect(shutdown.confirmed).toBe(true);
+    expect(shutdown.stoppedCount).toBeGreaterThanOrEqual(2);
+
+    const diffController = new ParityController();
+    diffController.abort(new Error("other case timeout"));
+    await expect(
+      compareCase(
+        [["--help"], 0, "docks-kit <subcommand> [flags]"],
+        [
+          ["source", "bun", ["src"]],
+          ["bundle", "bun", ["dist"]],
+          ["native", "native", []],
+        ],
+        ([name]) => {
+          if (name === "source") {
+            return Promise.resolve({
+              stdout: Buffer.from("docks-kit <subcommand> [flags]\n"),
+              stderr: Buffer.alloc(0),
+            });
+          }
+          if (name === "bundle") {
+            return runParityAsync(
+              process.execPath,
+              ["-e", "process.exit(0)"],
+              0,
+              { cwd, env: process.env },
+              5_000,
+              undefined,
+              diffController,
+            );
+          }
+          return Promise.resolve({
+            stdout: Buffer.from("docks-kit <subcommand> [flags] mismatch\n"),
+            stderr: Buffer.alloc(0),
+          });
+        },
+        "1.2.3",
+      ),
+    ).rejects.toThrow("native --help: stdout differs from source");
+  });
 });
 
 describe("sdk-lock-verify async runner and base file loading", () => {
@@ -2139,23 +2621,82 @@ describe("sdk-lock-verify async runner and base file loading", () => {
     expect(abortedBodyCancelled).toBe(true);
 
     const hungStatusController = new SdkLockController();
-    const hungStatusBody = new ReadableStream<Uint8Array>({
-      start(streamController) {
-        streamController.enqueue(new TextEncoder().encode("hung"));
-      },
-      cancel() {
-        return new Promise<void>(() => {});
-      },
-    });
-    const statusStarted = Date.now();
-    const hungStatusResult = await fetchAttestationJson(
-      "https://registry.npmjs.org/-/npm/v1/attestations/@test/pkg@1.0.0",
-      80,
-      hungStatusController,
-      async () => new Response(hungStatusBody, { status: 404 }),
+    const activeAbortListeners = new Set<EventListenerOrEventListenerObject>();
+    const origAdd = hungStatusController.signal.addEventListener.bind(hungStatusController.signal);
+    const origRemove = hungStatusController.signal.removeEventListener.bind(
+      hungStatusController.signal,
     );
-    expect(Date.now() - statusStarted).toBeLessThan(1_000);
-    expect(hungStatusResult).toEqual({ ok: false, status: 404, body: undefined });
+    const addSpy = vi
+      .spyOn(hungStatusController.signal, "addEventListener")
+      .mockImplementation((type, listener, options) => {
+        if (type === "abort" && listener !== null) activeAbortListeners.add(listener);
+        origAdd(type, listener, options);
+      });
+    const removeSpy = vi
+      .spyOn(hungStatusController.signal, "removeEventListener")
+      .mockImplementation((type, listener, options) => {
+        if (type === "abort" && listener !== null) activeAbortListeners.delete(listener);
+        origRemove(type, listener, options);
+      });
+    try {
+      const hungStatusBody = new ReadableStream<Uint8Array>({
+        start(streamController) {
+          streamController.enqueue(new TextEncoder().encode("hung"));
+        },
+        cancel() {
+          return new Promise<void>(() => {});
+        },
+      });
+      const statusStarted = Date.now();
+      const hungStatusResult = await fetchAttestationJson(
+        "https://registry.npmjs.org/-/npm/v1/attestations/@test/pkg@1.0.0",
+        80,
+        hungStatusController,
+        async () => new Response(hungStatusBody, { status: 404 }),
+      );
+      expect(Date.now() - statusStarted).toBeLessThan(1_000);
+      expect(hungStatusResult).toEqual({ ok: false, status: 404, body: undefined });
+      expect(addSpy.mock.calls.some(([type]) => type === "abort")).toBe(true);
+      expect(activeAbortListeners.size).toBe(0);
+
+      const resolvingBody = new ReadableStream<Uint8Array>({
+        start(streamController) {
+          streamController.enqueue(new TextEncoder().encode("done"));
+        },
+        cancel() {
+          return Promise.resolve();
+        },
+      });
+      const resolvedResult = await fetchAttestationJson(
+        "https://registry.npmjs.org/-/npm/v1/attestations/@test/pkg@1.0.0",
+        5_000,
+        hungStatusController,
+        async () => new Response(resolvingBody, { status: 500 }),
+      );
+      expect(resolvedResult).toEqual({ ok: false, status: 500, body: undefined });
+      expect(activeAbortListeners.size).toBe(0);
+
+      const abortMidCancelBody = new ReadableStream<Uint8Array>({
+        start(streamController) {
+          streamController.enqueue(new TextEncoder().encode("hung"));
+        },
+        cancel() {
+          void hungStatusController.cancel("SIGINT");
+          return new Promise<void>(() => {});
+        },
+      });
+      const midAbortResult = await fetchAttestationJson(
+        "https://registry.npmjs.org/-/npm/v1/attestations/@test/pkg@1.0.0",
+        5_000,
+        hungStatusController,
+        async () => new Response(abortMidCancelBody, { status: 404 }),
+      );
+      expect(midAbortResult).toEqual({ ok: false, status: 404, body: undefined });
+      expect(activeAbortListeners.size).toBe(0);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
 
     const hungAbortController = new SdkLockController({ closeConfirmMs: 40 });
     const hungAbortBody = new ReadableStream<Uint8Array>({
@@ -2905,5 +3446,367 @@ writeFileSync(
     expect(result.shutdown.outcome).toBe("terminated");
     expect(result.shutdown.confirmed).toBe(true);
     expect(result.shutdown.terminated).toBe(true);
+  });
+
+  it("flushes completed SDK ok, FAIL, incomplete, and unattempted diagnostics on external SIGINT and SIGTERM while exiting 130 and 143", async () => {
+    for (const [signal, expectedCode] of [
+      ["SIGINT", 130],
+      ["SIGTERM", 143],
+    ] as const) {
+      const dir = tempFolder();
+      const out = join(dir, "out");
+      const controller = new SdkLockController({ termGraceMs: 30, killConfirmMs: 100 });
+      const okBytes = Buffer.from("verified-tarball-bytes");
+      const okIntegrity = `sha512-${createHash("sha512").update(okBytes).digest("base64")}`;
+      const okHex = createHash("sha512").update(okBytes).digest("hex");
+
+      const baseManifest = JSON.stringify({
+        name: "sdk-check",
+        dependencies: {
+          "@test/ok": "0.9.0",
+          "@test/a": "0.9.0",
+          "@test/b": "0.9.0",
+          "@test/c": "0.9.0",
+          "@test/d": "0.9.0",
+          "@test/e": "0.9.0",
+          "@test/f": "0.9.0",
+          "@test/g": "0.9.0",
+          "@test/h": "0.9.0",
+        },
+      });
+      const baseLock = JSON.stringify({
+        lockfileVersion: 1,
+        packages: {
+          "@test/ok": ["@test/ok@0.9.0", "", {}, "sha512-old"],
+          "@test/a": ["@test/a@0.9.0", "", {}, "sha512-old"],
+          "@test/b": ["@test/b@0.9.0", "", {}, "sha512-old"],
+          "@test/c": ["@test/c@0.9.0", "", {}, "sha512-old"],
+          "@test/d": ["@test/d@0.9.0", "", {}, "sha512-old"],
+          "@test/e": ["@test/e@0.9.0", "", {}, "sha512-old"],
+          "@test/f": ["@test/f@0.9.0", "", {}, "sha512-old"],
+          "@test/g": ["@test/g@0.9.0", "", {}, "sha512-old"],
+          "@test/h": ["@test/h@0.9.0", "", {}, "sha512-old"],
+        },
+      });
+      const updatedLock = JSON.stringify({
+        lockfileVersion: 1,
+        packages: {
+          "@test/ok": ["@test/ok@1.0.0", "", {}, okIntegrity],
+          "@test/a": ["@test/a@1.0.0", "", {}, "sha512-new"],
+          "@test/b": ["@test/b@1.0.0", "", {}, "sha512-new"],
+          "@test/c": ["@test/c@1.0.0", "", {}, "sha512-new"],
+          "@test/d": ["@test/d@1.0.0", "", {}, "sha512-new"],
+          "@test/e": ["@test/e@1.0.0", "", {}, "sha512-new"],
+          "@test/f": ["@test/f@1.0.0", "", {}, "sha512-new"],
+          "@test/g": ["@test/g@1.0.0", "", {}, "sha512-new"],
+          "@test/h": ["@test/h@1.0.0", "", {}, "sha512-new"],
+        },
+      });
+
+      const okFinished = Promise.withResolvers<void>();
+      const aFailed = Promise.withResolvers<void>();
+      const inflightStarted = Promise.withResolvers<void>();
+      let startedInflight = 0;
+
+      const logs: Array<string> = [];
+      const logSpy = vi.spyOn(console, "log").mockImplementation((...args: Array<unknown>) => {
+        logs.push(args.map((arg) => String(arg)).join(" "));
+      });
+
+      const mockRun = async (
+        command: string,
+        args: ReadonlyArray<string>,
+        cwd: string,
+      ): Promise<string> => {
+        if (command === "git" && args[1]?.endsWith("package.json")) return baseManifest;
+        if (command === "git" && args[1]?.endsWith("bun.lock")) return baseLock;
+        if (args[0] === "install") {
+          writeFileSync(join(cwd, "bun.lock"), updatedLock);
+          return "";
+        }
+        if (command === "npm" && args[0] === "pack") {
+          const spec = args[1] ?? "";
+          if (spec === "@test/ok@1.0.0") {
+            const tgzDir = args[args.indexOf("--pack-destination") + 1] ?? cwd;
+            writeFileSync(join(tgzDir, "ok.tgz"), okBytes);
+            return JSON.stringify([{ filename: "ok.tgz" }]);
+          }
+          if (spec === "@test/a@1.0.0") {
+            aFailed.resolve();
+            throw new Error("npm pack @test/a@1.0.0 exited 1: npm error code E404");
+          }
+          startedInflight += 1;
+          if (startedInflight >= 6) inflightStarted.resolve();
+          return runSdkLockAsync(
+            process.execPath,
+            ["-e", "setInterval(() => {}, 1000)"],
+            cwd,
+            process.env,
+            5_000,
+            undefined,
+            controller,
+          );
+        }
+        if (command === "gh" && args[0] === "attestation") {
+          okFinished.resolve();
+          return JSON.stringify([
+            {
+              verificationResult: {
+                statement: {
+                  subject: [{ name: "pkg:npm/%40test/ok@1.0.0", digest: { sha512: okHex } }],
+                },
+              },
+            },
+          ]);
+        }
+        throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
+      };
+
+      const mockFetch = async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ): Promise<Response> => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("/@test/ok@1.0.0")) {
+          return new Response(
+            JSON.stringify({
+              attestations: [
+                { predicateType: "https://slsa.dev/provenance/v1", bundle: { mock: true } },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/@test/a@1.0.0")) {
+          return new Response("not found", { status: 404 });
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          const abortSignal = init?.signal;
+          if (abortSignal === undefined || abortSignal === null) return;
+          if (abortSignal.aborted) {
+            reject(abortSignal.reason);
+            return;
+          }
+          abortSignal.addEventListener("abort", () => reject(abortSignal.reason), { once: true });
+        });
+      };
+
+      let code: number;
+      try {
+        const running = runSdkLockMain(
+          [
+            "--base",
+            "HEAD",
+            "--version",
+            "1.0.0",
+            "--scope",
+            "@test/",
+            "--repo",
+            "o/r",
+            "--workflow",
+            "w.yml",
+            "--source-ref",
+            "refs/heads/main",
+            "--commit",
+            "deadbeef",
+            "--out",
+            out,
+          ],
+          { cwd: dir, controller, run: mockRun, fetch: mockFetch },
+        );
+        await Promise.all([okFinished.promise, aFailed.promise, inflightStarted.promise]);
+        await new Promise((done) => setTimeout(done, 25));
+        void controller.cancel(signal);
+        code = await running;
+      } finally {
+        logSpy.mockRestore();
+      }
+
+      expect(code).toBe(expectedCode);
+      expect(controller.confirmed).toBe(true);
+      expect(controller.activeCount).toBe(0);
+      expect(logs).toContain("ok entry @test/ok@1.0.0");
+      expect(logs).toContain(
+        "FAIL entry @test/a@1.0.0: npm pack @test/a@1.0.0 exited 1: npm error code E404",
+      );
+      expect(
+        logs.some((line) => line.startsWith("incomplete entry @test/") && line.includes("stopped")),
+      ).toBe(true);
+      expect(logs.find((line) => line.includes("@test/h@1.0.0"))).toBeUndefined();
+      const summary = logs.find((line) =>
+        line.startsWith(`sdk lock: aborted (stopped by ${signal}`),
+      );
+      expect(summary).toBeDefined();
+      expect(summary).toContain("1 ok");
+      expect(summary).toContain("1 failed");
+      expect(summary).toContain("6 incomplete");
+      expect(summary).toContain("1 unattempted");
+    }
+  });
+
+  it("classifies an SDK entry as failed when HTTP fetch fails genuinely and its paired pack is collaterally stopped", async () => {
+    const dir = tempFolder();
+    const out = join(dir, "out");
+    const controller = new SdkLockController({ termGraceMs: 30, killConfirmMs: 100 });
+    const baseManifest = JSON.stringify({
+      name: "sdk-check",
+      dependencies: {
+        "@test/a": "0.9.0",
+        "@test/b": "0.9.0",
+        "@test/c": "0.9.0",
+      },
+    });
+    const baseLock = JSON.stringify({
+      lockfileVersion: 1,
+      packages: {
+        "@test/a": ["@test/a@0.9.0", "", {}, "sha512-old"],
+        "@test/b": ["@test/b@0.9.0", "", {}, "sha512-old"],
+        "@test/c": ["@test/c@0.9.0", "", {}, "sha512-old"],
+      },
+    });
+    const updatedLock = JSON.stringify({
+      lockfileVersion: 1,
+      packages: {
+        "@test/a": ["@test/a@1.0.0", "", {}, "sha512-new"],
+        "@test/b": ["@test/b@1.0.0", "", {}, "sha512-new"],
+        "@test/c": ["@test/c@1.0.0", "", {}, "sha512-new"],
+      },
+    });
+
+    const packAStarted = Promise.withResolvers<void>();
+    const packBStarted = Promise.withResolvers<void>();
+    const fetchADone = Promise.withResolvers<void>();
+    const fetchBDone = Promise.withResolvers<void>();
+    const logs: Array<string> = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((...args: Array<unknown>) => {
+      logs.push(args.map((arg) => String(arg)).join(" "));
+    });
+
+    const mockRun = async (
+      command: string,
+      args: ReadonlyArray<string>,
+      cwd: string,
+    ): Promise<string> => {
+      if (command === "git" && args[1]?.endsWith("package.json")) return baseManifest;
+      if (command === "git" && args[1]?.endsWith("bun.lock")) return baseLock;
+      if (args[0] === "install") {
+        writeFileSync(join(cwd, "bun.lock"), updatedLock);
+        return "";
+      }
+      if (command === "npm" && args[0] === "pack") {
+        const spec = args[1] ?? "";
+        if (spec === "@test/a@1.0.0") {
+          const running = runSdkLockAsync(
+            process.execPath,
+            ["-e", "setInterval(() => {}, 1000)"],
+            cwd,
+            process.env,
+            5_000,
+            undefined,
+            controller,
+          );
+          packAStarted.resolve();
+          return running;
+        }
+        if (spec === "@test/b@1.0.0") {
+          const running = runSdkLockAsync(
+            process.execPath,
+            ["-e", "setInterval(() => {}, 1000)"],
+            cwd,
+            process.env,
+            5_000,
+            undefined,
+            controller,
+          );
+          packBStarted.resolve();
+          return running;
+        }
+        if (spec === "@test/c@1.0.0") {
+          await Promise.all([
+            packAStarted.promise,
+            packBStarted.promise,
+            fetchADone.promise,
+            fetchBDone.promise,
+          ]);
+          return runSdkLockAsync(
+            process.execPath,
+            ["-e", "setInterval(() => {}, 1000)"],
+            cwd,
+            process.env,
+            60,
+            undefined,
+            controller,
+          );
+        }
+      }
+      throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
+    };
+
+    const mockFetch = async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/@test/a@1.0.0")) {
+        fetchADone.resolve();
+        throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:443"), {
+          code: "ECONNREFUSED",
+        });
+      }
+      if (url.endsWith("/@test/b@1.0.0")) {
+        fetchBDone.resolve();
+        return new Response("not found", { status: 404 });
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        const abortSignal = init?.signal;
+        if (abortSignal === undefined || abortSignal === null) return;
+        if (abortSignal.aborted) {
+          reject(abortSignal.reason);
+          return;
+        }
+        abortSignal.addEventListener("abort", () => reject(abortSignal.reason), { once: true });
+      });
+    };
+
+    let code: number;
+    try {
+      code = await runSdkLockMain(
+        [
+          "--base",
+          "HEAD",
+          "--version",
+          "1.0.0",
+          "--scope",
+          "@test/",
+          "--repo",
+          "o/r",
+          "--workflow",
+          "w.yml",
+          "--source-ref",
+          "refs/heads/main",
+          "--commit",
+          "deadbeef",
+          "--out",
+          out,
+        ],
+        { cwd: dir, controller, run: mockRun, fetch: mockFetch },
+      );
+    } finally {
+      logSpy.mockRestore();
+    }
+
+    expect(code).toBe(1);
+    expect(controller.confirmed).toBe(true);
+    expect(controller.activeCount).toBe(0);
+    expect(logs).toContain("FAIL entry @test/a@1.0.0: connect ECONNREFUSED 127.0.0.1:443");
+    expect(logs).toContain("FAIL entry @test/b@1.0.0: attestations HTTP 404");
+    const lineC = logs.find((line) => line.includes("@test/c@1.0.0"));
+    expect(lineC).toContain("FAIL entry @test/c@1.0.0:");
+    expect(lineC).toContain("did not end within");
+    const summary = logs.find((line) => line.startsWith("sdk lock: aborted ("));
+    expect(summary).toBeDefined();
+    expect(summary).toContain("3 failed");
+    expect(summary).not.toContain("incomplete");
   });
 });

@@ -173,6 +173,7 @@ export class VerifierController {
   private readonly children = new Set<ActiveChildHandle>();
   private readonly stopTracked = new Set<ActiveChildHandle>();
   private readonly stopAttempts = new WeakMap<ActiveChildHandle, Promise<boolean>>();
+  private readonly stopInitiated = new WeakSet<ActiveChildHandle>();
   private readonly unconfirmedDetails = new Map<ActiveChildHandle, string>();
   private stoppedError: VerifierStopped | undefined;
   private abortReason: unknown;
@@ -242,7 +243,10 @@ export class VerifierController {
   private startStop(handle: ActiveChildHandle): Promise<boolean> {
     const existing = this.stopAttempts.get(handle);
     if (existing !== undefined) return existing;
-    this.stoppedCountValue += 1;
+    if (!this.stopInitiated.has(handle)) {
+      this.stopInitiated.add(handle);
+      this.stoppedCountValue += 1;
+    }
     this.stopTracked.add(handle);
     let attempt: Promise<boolean>;
     try {
@@ -253,6 +257,16 @@ export class VerifierController {
     attempt.catch(() => {});
     this.stopAttempts.set(handle, attempt);
     return attempt;
+  }
+
+  recordStop(handle: ActiveChildHandle, attempt: Promise<boolean>): void {
+    if (this.stopInitiated.has(handle)) return;
+    this.stopInitiated.add(handle);
+    this.stoppedCountValue += 1;
+    this.stopTracked.add(handle);
+    const tracked = Promise.resolve(attempt);
+    tracked.catch(() => {});
+    this.stopAttempts.set(handle, tracked);
   }
 
   register(handle: ActiveChildHandle): () => void {
@@ -415,7 +429,7 @@ function isProcessGroupAlive(pid: number, ops?: ProcessSignalOps): boolean {
     }
     return true;
   } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "EPERM";
+    return !(error instanceof Error && "code" in error && error.code === "ESRCH");
   }
 }
 
@@ -611,6 +625,7 @@ export function runAsync(
     child.stdout?.resume();
     child.stderr?.resume();
     const stopping = stopChild();
+    controller?.recordStop(handle, stopping);
     if (firstTrigger) {
       if (abortOnTrigger) {
         controller?.abort(reason);
@@ -763,13 +778,15 @@ export function runAsync(
       return;
     }
     postCloseStopping = true;
+    const stopping = stopChild();
+    controller?.recordStop(handle, stopping);
     const stopBudgetMs =
       controller?.stopTimeoutMs ??
       DEFAULT_TERM_GRACE_MS +
         DEFAULT_KILL_CONFIRM_MS +
         DEFAULT_CLOSE_CONFIRM_MS +
         DEFAULT_STOP_OVERHEAD_MS;
-    void raceWithDeadline(() => stopChild(), stopBudgetMs).then((outcome) => {
+    void raceWithDeadline(() => stopping, stopBudgetMs).then((outcome) => {
       if (settled) return;
       if (outcome.status === "resolved" && outcome.value) {
         if (controller?.interrupted) {
@@ -795,11 +812,6 @@ export function runAsync(
   return promise;
 }
 
-function unwrapSettled<T>(entry: PromiseSettledResult<T>): T {
-  if (entry.status === "rejected") throw entry.reason;
-  return entry.value;
-}
-
 export async function compareCase(
   [args, status, marker, help]:
     | readonly [readonly string[], number, string]
@@ -816,7 +828,22 @@ export async function compareCase(
     }
   };
   const [sourceSettled, ...otherSettled] = await Promise.allSettled(candidates.map(start));
-  const source = unwrapSettled(sourceSettled);
+  if (sourceSettled.status === "rejected") {
+    if (!isCollateralStopError(sourceSettled.reason)) throw sourceSettled.reason;
+    let firstUnconfirmed: UnconfirmedTerminationError | undefined =
+      sourceSettled.reason instanceof UnconfirmedTerminationError
+        ? sourceSettled.reason
+        : undefined;
+    for (const entry of otherSettled) {
+      if (entry.status !== "rejected") continue;
+      if (!isCollateralStopError(entry.reason)) throw entry.reason;
+      if (firstUnconfirmed === undefined && entry.reason instanceof UnconfirmedTerminationError) {
+        firstUnconfirmed = entry.reason;
+      }
+    }
+    throw firstUnconfirmed ?? sourceSettled.reason;
+  }
+  const source = sourceSettled.value;
   const output = status === 0 ? "stdout" : "stderr";
   const label = `${candidates[0][0]} ${args.join(" ")}`;
   if (marker === expectedVersion) {
@@ -826,15 +853,35 @@ export async function compareCase(
     throw new Error(`${label}: missing ${JSON.stringify(marker)} on ${output}`);
   }
   if (help !== undefined) assert.ok(source.stdout.includes(help), label);
+  let firstCollateral: unknown;
+  let hasCollateral = false;
+  let firstUnconfirmedCollateral: UnconfirmedTerminationError | undefined;
   for (let index = 0; index < otherSettled.length; index += 1) {
     const [name] = candidates[index + 1];
-    const result = unwrapSettled(otherSettled[index]);
+    const entry = otherSettled[index];
+    if (entry.status === "rejected") {
+      if (!isCollateralStopError(entry.reason)) throw entry.reason;
+      if (!hasCollateral) {
+        firstCollateral = entry.reason;
+        hasCollateral = true;
+      }
+      if (
+        firstUnconfirmedCollateral === undefined &&
+        entry.reason instanceof UnconfirmedTerminationError
+      ) {
+        firstUnconfirmedCollateral = entry.reason;
+      }
+      continue;
+    }
+    const result = entry.value;
     for (const stream of ["stdout", "stderr"] as const) {
       if (!source[stream].equals(result[stream])) {
         throw new Error(`${name} ${args.join(" ")}: ${stream} differs from source`);
       }
     }
   }
+  if (firstUnconfirmedCollateral !== undefined) throw firstUnconfirmedCollateral;
+  if (hasCollateral) throw firstCollateral;
 }
 
 export async function runPool<T>(
