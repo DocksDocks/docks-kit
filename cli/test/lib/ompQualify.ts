@@ -15,7 +15,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, posix, relative, sep, win32 } from "node:path";
+import {
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+  win32,
+} from "node:path";
 import { expect, onTestFinished } from "vitest";
 
 import { isObject, type Json, parseJson } from "../../src/engine-native/jq";
@@ -141,16 +151,17 @@ export function copyCheckoutTree(
   replace: Readonly<Record<string, string | null>> = {},
 ): string {
   const normalized = normalizeReplacements(replace);
-  if (lstatSync(destinationRoot, { throwIfNoEntry: false })?.isSymbolicLink()) {
+  const destination = resolve(destinationRoot);
+  if (lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new Error(`checkoutCopy refuses symlink in destination: ${destinationRoot}`);
   }
-  mkdirSync(destinationRoot, { recursive: true });
+  mkdirSync(destination, { recursive: true });
   const sourceRootReal = realpathSync(sourceRoot);
-  const destinationRootReal = realpathSync(destinationRoot);
+  const destinationRootReal = realpathSync(destination);
   for (const [rel] of normalized) {
     const segments = rel.split("/");
     assertContainedSegments(sourceRoot, sourceRootReal, rel, "source", segments);
-    assertContainedSegments(destinationRoot, destinationRootReal, rel, "destination", segments);
+    assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
   }
   const listed = spawnSync(
     "git",
@@ -166,7 +177,7 @@ export function copyCheckoutTree(
     const segments = rel.split("/");
     const parentSegments = segments.slice(0, -1);
     const source = join(sourceRoot, rel);
-    const target = join(destinationRoot, rel);
+    const target = join(destination, rel);
     const replacement = normalized.get(rel);
     if (replacement === null) {
       written.add(rel);
@@ -182,7 +193,7 @@ export function copyCheckoutTree(
         true,
       );
       const stat = parentExists ? lstatSync(source, { throwIfNoEntry: false }) : undefined;
-      assertContainedSegments(destinationRoot, destinationRootReal, rel, "destination", segments);
+      assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
       mkdirSync(dirname(target), { recursive: true });
       assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
       writeFileSync(target, replacement);
@@ -210,7 +221,7 @@ export function copyCheckoutTree(
       if (!isStrictlyInside(sourceRootReal, resolved)) continue;
       const resolvedStat = lstatSync(resolved, { throwIfNoEntry: false });
       if (resolvedStat === undefined || !resolvedStat.isFile()) continue;
-      assertContainedSegments(destinationRoot, destinationRootReal, rel, "destination", segments);
+      assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
       mkdirSync(dirname(target), { recursive: true });
       assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
       try {
@@ -233,7 +244,7 @@ export function copyCheckoutTree(
     if (!isStrictlyInside(sourceRootReal, sourceReal)) {
       throw new Error(`checkoutCopy refuses path outside source: ${rel}`);
     }
-    assertContainedSegments(destinationRoot, destinationRootReal, rel, "destination", segments);
+    assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
     mkdirSync(dirname(target), { recursive: true });
     assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
     try {
@@ -247,21 +258,17 @@ export function copyCheckoutTree(
   for (const [rel, text] of normalized) {
     if (text === null || written.has(rel)) continue;
     const segments = rel.split("/");
-    assertContainedSegments(destinationRoot, destinationRootReal, rel, "destination", segments);
-    const target = join(destinationRoot, rel);
+    assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
+    const target = join(destination, rel);
     mkdirSync(dirname(target), { recursive: true });
     assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
     writeFileSync(target, text);
   }
   const sourceModules = join(sourceRoot, "node_modules");
   if (existsSync(sourceModules)) {
-    symlinkSync(
-      sourceModules,
-      join(destinationRoot, "node_modules"),
-      WINDOWS ? "junction" : undefined,
-    );
+    symlinkSync(sourceModules, join(destination, "node_modules"), WINDOWS ? "junction" : undefined);
   }
-  return destinationRoot;
+  return destination;
 }
 
 export const CASE_TIMEOUT_MS = 120_000;

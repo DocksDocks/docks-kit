@@ -1745,6 +1745,49 @@ describe.skipIf(WINDOWS)(
       expect(readFileSync(outsideNote, "utf8")).toBe("external-secret-note\n");
     });
 
+    it("rejects a symlinked destinationRoot with or without a trailing slash", () => {
+      const sandbox = mkdtempSync(join(root, "dest-root-symlink-"));
+      const outsideDir = join(sandbox, "outside-target");
+      mkdirSync(outsideDir, { recursive: true });
+      const outsideKeep = join(outsideDir, "keep.txt");
+      writeFileSync(outsideKeep, "external-sentinel\n");
+
+      const repo = join(sandbox, "repo");
+      mkdirSync(repo, { recursive: true });
+      const runGit = (...args: ReadonlyArray<string>): void => {
+        const res = spawnSync("git", [...args], { cwd: repo, env: gitEnv(), encoding: "utf8" });
+        expect(res.status, res.stderr).toBe(0);
+      };
+      runGit("init", "-q");
+      writeFileSync(join(repo, "tracked.txt"), "repo-tracked\n");
+      runGit("add", "tracked.txt");
+      runGit("commit", "-q", "-m", "tracked file");
+
+      const destLink = join(sandbox, "link");
+      symlinkSync(outsideDir, destLink);
+
+      expect(() => copyCheckoutTree(repo, destLink)).toThrow(/refuses symlink in destination/);
+      expect(() => copyCheckoutTree(repo, destLink, { "replaced.txt": "pwn\n" })).toThrow(
+        /refuses symlink in destination/,
+      );
+      expect(() => copyCheckoutTree(repo, `${destLink}/`)).toThrow(
+        /refuses symlink in destination/,
+      );
+      expect(() => copyCheckoutTree(repo, `${destLink}/`, { "replaced.txt": "pwn\n" })).toThrow(
+        /refuses symlink in destination/,
+      );
+      expect(() => copyCheckoutTree(repo, `${destLink}///`)).toThrow(
+        /refuses symlink in destination/,
+      );
+      expect(() => copyCheckoutTree(repo, `${destLink}/.`)).toThrow(
+        /refuses symlink in destination/,
+      );
+
+      expect(lstatSync(destLink).isSymbolicLink()).toBe(true);
+      expect(readdirSync(outsideDir)).toEqual(["keep.txt"]);
+      expect(readFileSync(outsideKeep, "utf8")).toBe("external-sentinel\n");
+    });
+
     it("ignores ambient GIT_DIR, GIT_WORK_TREE, and GIT_INDEX_FILE when setting up and copying a repo", () => {
       const sandbox = mkdtempSync(join(root, "ambient-git-"));
       const ambientRepo = join(sandbox, "ambient");
