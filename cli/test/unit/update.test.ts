@@ -41,6 +41,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -355,7 +356,10 @@ const currentCheckoutStdout = (_command: string, args: ReadonlyArray<string>): s
   if (args.includes("status")) {
     return "# branch.oid 0123456789abcdef0123456789abcdef01234567\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n";
   }
-  if (args.at(-1) === "@{u}") return "0123456789abcdef0123456789abcdef01234567";
+  if (args.includes("config")) {
+    return args.at(-1)?.endsWith(".remote") ? "origin\n" : "refs/heads/main\n";
+  }
+  if (args.at(-1) === "FETCH_HEAD") return "0123456789abcdef0123456789abcdef01234567";
   return "";
 };
 
@@ -777,7 +781,10 @@ const movedCheckoutStdout = (touched: ReadonlyArray<string>, separator = "\n") =
     if (args.includes("status")) {
       return `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n`;
     }
-    if (args.at(-1) === "@{u}") return AFTER_HEAD;
+    if (args.includes("config")) {
+      return args.at(-1)?.endsWith(".remote") ? "origin\n" : "refs/heads/main\n";
+    }
+    if (args.at(-1) === "FETCH_HEAD" || args.at(-1) === "HEAD") return AFTER_HEAD;
     if (args.includes("--left-right")) return "0\t1";
     if (args.includes("--name-only")) return [...touched, "README.md"].join(separator);
     return "";
@@ -791,6 +798,17 @@ const expectInstallOnlyRecovery = (errors: ReadonlyArray<string>, home: string) 
   const stderr = errors.join("\n");
   expect(stderr).toContain("bun install --frozen-lockfile");
   expect(stderr).toContain(home);
+  expect(stderr).not.toContain("docks-kit sync");
+};
+
+const expectPreMergeRecovery = (errors: ReadonlyArray<string>, skipSync: boolean) => {
+  const stderr = errors.join("\n");
+  expect(stderr).toContain("update aborted before merge:");
+  expect(stderr).toContain(
+    `then re-run '${skipSync ? "docks-kit update --no-sync" : "docks-kit update"}'`,
+  );
+  expect(stderr).not.toContain("dependencies changed");
+  expect(stderr).not.toContain("bun install --frozen-lockfile");
   expect(stderr).not.toContain("docks-kit sync");
 };
 
@@ -815,8 +833,9 @@ it("native update refuses a missing runtime only when it needs Bun", async () =>
 
   await expect(run(movedCheckoutStdout(["package.json"]))).rejects.toThrow("process.exit(1)");
   expect(errors.join("\n")).toMatch(/^(?=.*\bBun\b).*\bPATH\b/m);
-  expectInstallOnlyRecovery(errors, home);
+  expectPreMergeRecovery(errors, true);
   expect(calls.some((call) => call.args.includes("--name-only"))).toBe(true);
+  expect(calls.some((call) => call.args.includes("merge"))).toBe(false);
   expect(calls.filter((call) => call.command !== "git")).toEqual([]);
 });
 
@@ -915,7 +934,8 @@ it.each(["relative", "current", "configured", "default"] as const)(
     ).rejects.toThrow("process.exit(1)");
     expect(errors.join("\n")).toMatch(/absolute directory.*PATH/);
     expect(errors.join("\n")).toContain("run the updater from a different directory");
-    expectInstallOnlyRecovery(errors, home);
+    expectPreMergeRecovery(errors, true);
+    expect(calls.some((call) => call.args.includes("merge"))).toBe(false);
     expect(calls.filter((call) => call.command !== "git")).toEqual([]);
   },
 );
@@ -1080,8 +1100,10 @@ describe("checkout update", () => {
         "--untracked-files=normal",
         "--ignore-submodules=none",
       ],
-      ["-C", home, "fetch"],
-      ["-C", home, "rev-parse", "@{u}"],
+      ["-C", home, "config", "--get", "branch.main.remote"],
+      ["-C", home, "config", "--get", "branch.main.merge"],
+      ["-C", home, "fetch", "--", "origin", "refs/heads/main"],
+      ["-C", home, "rev-parse", "FETCH_HEAD"],
     ]);
   });
 
@@ -1109,8 +1131,10 @@ describe("checkout update", () => {
         "--untracked-files=normal",
         "--ignore-submodules=none",
       ],
-      ["-C", home, "fetch"],
-      ["-C", home, "rev-parse", "@{u}"],
+      ["-C", home, "config", "--get", "branch.main.remote"],
+      ["-C", home, "config", "--get", "branch.main.merge"],
+      ["-C", home, "fetch", "--", "origin", "refs/heads/main"],
+      ["-C", home, "rev-parse", "FETCH_HEAD"],
       ["-C", home, "rev-list", "--left-right", "--count", `${BEFORE_HEAD}...${AFTER_HEAD}`],
       [
         "-C",
@@ -1124,6 +1148,7 @@ describe("checkout update", () => {
         "package.json",
       ],
       ["-C", home, "merge", "--ff-only", AFTER_HEAD],
+      ["-C", home, "rev-parse", "HEAD"],
     ]);
   });
 
@@ -1135,7 +1160,10 @@ describe("checkout update", () => {
       if (args.includes("status")) {
         return `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n`;
       }
-      if (args.at(-1) === "@{u}") return AFTER_HEAD;
+      if (args.includes("config")) {
+        return args.at(-1)?.endsWith(".remote") ? "origin\n" : "refs/heads/main\n";
+      }
+      if (args.at(-1) === "FETCH_HEAD") return AFTER_HEAD;
       if (args.includes("--left-right")) return "2\t1";
       return "";
     });
@@ -1159,7 +1187,10 @@ describe("checkout update", () => {
       if (args.includes("status")) {
         return `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -0\n`;
       }
-      if (args.at(-1) === "@{u}") return AFTER_HEAD;
+      if (args.includes("config")) {
+        return args.at(-1)?.endsWith(".remote") ? "origin\n" : "refs/heads/main\n";
+      }
+      if (args.at(-1) === "FETCH_HEAD") return AFTER_HEAD;
       if (args.includes("--left-right")) return "2\t0";
       return "";
     });
@@ -1173,13 +1204,20 @@ describe("checkout update", () => {
     );
   });
 
-  it("bails with context when git fetch, rev-parse @{u}, or merge --ff-only fails", async () => {
-    for (const stage of ["fetch", "rev-parse", "merge"] as const) {
+  it("bails with context when git fetch, rev-parse FETCH_HEAD, merge --ff-only, or rev-parse HEAD fails", async () => {
+    for (const stage of ["fetch", "rev-parse-fetch-head", "merge", "rev-parse-head"] as const) {
       const home = scratchRoot(`fail-${stage}`);
       const errors = captureFailure();
       const calls: Array<RecordedSpawn> = [];
       const failing = recordingProcess(calls, (command, args) => {
-        if (args.includes(stage)) {
+        const matched =
+          (stage === "fetch" && args.includes("fetch")) ||
+          (stage === "rev-parse-fetch-head" &&
+            args.includes("rev-parse") &&
+            args.at(-1) === "FETCH_HEAD") ||
+          (stage === "merge" && args.includes("merge")) ||
+          (stage === "rev-parse-head" && args.includes("rev-parse") && args.at(-1) === "HEAD");
+        if (matched) {
           return { exitCode: 1, stdout: "", stderr: `${stage} boom` };
         }
         return movedCheckoutStdout(["cli/src/a.ts"])(command, args);
@@ -1191,11 +1229,376 @@ describe("checkout update", () => {
       const expectedPrefix =
         stage === "fetch"
           ? "git fetch failed:"
-          : stage === "rev-parse"
-            ? "git rev-parse @{u} failed:"
-            : "git merge --ff-only failed:";
+          : stage === "rev-parse-fetch-head"
+            ? "git rev-parse FETCH_HEAD failed:"
+            : stage === "merge"
+              ? "git merge --ff-only failed:"
+              : "git rev-parse HEAD failed:";
       expect(errors.join("\n")).toContain(`${expectedPrefix}\n${stage} boom`);
     }
+  });
+
+  it.each([
+    {
+      name: "detached HEAD",
+      status: `# branch.oid ${BEFORE_HEAD}\n# branch.head (detached)\n# branch.upstream origin/main\n# branch.ab +0 -0\n`,
+      remote: "origin\n",
+      merge: "refs/heads/main\n",
+    },
+    {
+      name: "missing branch.head header",
+      status: `# branch.oid ${BEFORE_HEAD}\n# branch.upstream origin/main\n# branch.ab +0 -0\n`,
+      remote: "origin\n",
+      merge: "refs/heads/main\n",
+    },
+    {
+      name: "missing branch remote config",
+      status: `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n`,
+      remote: undefined,
+      merge: "refs/heads/main\n",
+    },
+    {
+      name: "missing branch merge config",
+      status: `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n`,
+      remote: "origin\n",
+      merge: undefined,
+    },
+  ] as const)(
+    "refuses a checkout with $name without fetching or merging",
+    async ({ status, remote, merge }) => {
+      const home = scratchRoot("missing-branch-config");
+      const errors = captureFailure();
+      const calls: Array<RecordedSpawn> = [];
+      const incomplete = recordingProcess(calls, (_command, args) => {
+        if (args.includes("status")) return status;
+        if (args.includes("config")) {
+          const value = args.at(-1)?.endsWith(".remote") ? remote : merge;
+          return value === undefined ? { exitCode: 1, stdout: "", stderr: "" } : value;
+        }
+        return "";
+      });
+
+      await expect(
+        Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(incomplete))),
+      ).rejects.toThrow("process.exit(2)");
+      expect(errors.join("\n")).toContain("current branch has no upstream");
+      expect(calls.some((call) => call.args.includes("fetch") || call.args.includes("merge"))).toBe(
+        false,
+      );
+    },
+  );
+
+  it(
+    "rejects a deleted remote upstream branch instead of using a stale tracking ref",
+    async () => {
+      const sandbox = scratchRoot("deleted-remote-branch");
+      const remote = join(sandbox, "remote.git");
+      const checkout = join(sandbox, "checkout");
+      const pusher = join(sandbox, "pusher");
+      mkdirSync(checkout, { recursive: true });
+
+      const runGit = (cwd: string, args: ReadonlyArray<string>): string => {
+        const res = childProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+        expect(res.status, `git ${args.join(" ")}: ${res.stderr}`).toBe(0);
+        return res.stdout.trim();
+      };
+
+      runGit(sandbox, ["init", "--bare", "-b", "main", remote]);
+      runGit(checkout, ["init", "-b", "main"]);
+      writeFileSync(join(checkout, "README.md"), "v1\n");
+      runGit(checkout, ["add", "README.md"]);
+      runGit(checkout, ["commit", "-m", "base"]);
+      runGit(checkout, ["remote", "add", "origin", remote]);
+      runGit(checkout, ["push", "-u", "origin", "main"]);
+      const headBefore = runGit(checkout, ["rev-parse", "HEAD"]);
+
+      runGit(sandbox, ["clone", remote, pusher]);
+      writeFileSync(join(pusher, "README.md"), "v2\n");
+      runGit(pusher, ["add", "README.md"]);
+      runGit(pusher, ["commit", "-m", "newer upstream commit"]);
+      runGit(pusher, ["push", "origin", "main"]);
+
+      runGit(checkout, ["fetch", "origin"]);
+      runGit(remote, ["symbolic-ref", "HEAD", "refs/heads/placeholder"]);
+      runGit(remote, ["update-ref", "-d", "refs/heads/main"]);
+
+      const logs = captureLog();
+      const errors = captureFailure();
+      await expect(
+        Effect.runPromise(
+          updateCheckout(checkout, true).pipe(Effect.provideService(HostProcess, liveHostProcess)),
+        ),
+      ).rejects.toThrow("process.exit(2)");
+
+      expect(errors.join("\n")).toContain("git fetch failed:");
+      expect(logs.join("\n")).not.toContain("Already at the latest version");
+      expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(headBefore);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "updates from a non-default remote and branch name and rejects it once deleted",
+    async () => {
+      const sandbox = scratchRoot("non-default-remote");
+      const remote = join(sandbox, "remote.git");
+      const checkout = join(sandbox, "checkout");
+      const pusher = join(sandbox, "pusher");
+      mkdirSync(checkout, { recursive: true });
+
+      const runGit = (cwd: string, args: ReadonlyArray<string>): string => {
+        const res = childProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+        expect(res.status, `git ${args.join(" ")}: ${res.stderr}`).toBe(0);
+        return res.stdout.trim();
+      };
+
+      runGit(sandbox, ["init", "--bare", "-b", "release/v2", remote]);
+      runGit(checkout, ["init", "-b", "local-work"]);
+      writeFileSync(join(checkout, "README.md"), "v1\n");
+      runGit(checkout, ["add", "README.md"]);
+      runGit(checkout, ["commit", "-m", "base"]);
+      runGit(checkout, ["remote", "add", "upstream-kit", remote]);
+      runGit(checkout, ["push", "-u", "upstream-kit", "local-work:refs/heads/release/v2"]);
+
+      runGit(sandbox, ["clone", "-b", "release/v2", remote, pusher]);
+      writeFileSync(join(pusher, "README.md"), "v2\n");
+      runGit(pusher, ["add", "README.md"]);
+      runGit(pusher, ["commit", "-m", "release bump"]);
+      runGit(pusher, ["push", "origin", "release/v2"]);
+      const expectedHead = runGit(pusher, ["rev-parse", "HEAD"]);
+
+      const logs = captureLog();
+      const errors = captureFailure();
+      await Effect.runPromise(
+        updateCheckout(checkout, true).pipe(Effect.provideService(HostProcess, liveHostProcess)),
+      );
+
+      expect(errors).toEqual([]);
+      expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(expectedHead);
+      expect(logs.join("\n")).toContain("1 commit(s) from upstream-kit/release/v2");
+
+      runGit(remote, ["symbolic-ref", "HEAD", "refs/heads/placeholder"]);
+      runGit(remote, ["update-ref", "-d", "refs/heads/release/v2"]);
+
+      logs.length = 0;
+      await expect(
+        Effect.runPromise(
+          updateCheckout(checkout, true).pipe(Effect.provideService(HostProcess, liveHostProcess)),
+        ),
+      ).rejects.toThrow("process.exit(2)");
+
+      expect(errors.join("\n")).toContain("git fetch failed:");
+      expect(logs.join("\n")).not.toContain("Already at the latest version");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "updates a branch tracking a local '.' remote upstream",
+    async () => {
+      const sandbox = scratchRoot("local-dot-remote");
+      const checkout = join(sandbox, "checkout");
+      mkdirSync(checkout, { recursive: true });
+
+      const runGit = (cwd: string, args: ReadonlyArray<string>): string => {
+        const res = childProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+        expect(res.status, `git ${args.join(" ")}: ${res.stderr}`).toBe(0);
+        return res.stdout.trim();
+      };
+
+      runGit(checkout, ["init", "-b", "main"]);
+      writeFileSync(join(checkout, "README.md"), "v1\n");
+      runGit(checkout, ["add", "README.md"]);
+      runGit(checkout, ["commit", "-m", "base"]);
+      runGit(checkout, ["checkout", "-b", "topic"]);
+      runGit(checkout, ["branch", "--set-upstream-to=main"]);
+
+      runGit(checkout, ["checkout", "main"]);
+      writeFileSync(join(checkout, "README.md"), "v2\n");
+      runGit(checkout, ["add", "README.md"]);
+      runGit(checkout, ["commit", "-m", "advance main"]);
+      const mainHead = runGit(checkout, ["rev-parse", "HEAD"]);
+      runGit(checkout, ["checkout", "topic"]);
+
+      const logs = captureLog();
+      const errors = captureFailure();
+      await Effect.runPromise(
+        updateCheckout(checkout, true).pipe(Effect.provideService(HostProcess, liveHostProcess)),
+      );
+
+      expect(errors).toEqual([]);
+      expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(mainHead);
+      expect(logs.join("\n")).toContain("1 commit(s) from main");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "recomputes commit count and reinstalls when HEAD fast-forwards past target before merge",
+    async () => {
+      const sandbox = scratchRoot("concurrent-ff");
+      const remote = join(sandbox, "remote.git");
+      const checkout = join(sandbox, "checkout");
+      const pusher = join(sandbox, "pusher");
+      mkdirSync(checkout, { recursive: true });
+
+      const runGit = (cwd: string, args: ReadonlyArray<string>): string => {
+        const res = childProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+        expect(res.status, `git ${args.join(" ")}: ${res.stderr}`).toBe(0);
+        return res.stdout.trim();
+      };
+
+      runGit(sandbox, ["init", "--bare", "-b", "main", remote]);
+      runGit(checkout, ["init", "-b", "main"]);
+      writeFileSync(
+        join(checkout, "package.json"),
+        `${JSON.stringify({ name: "docks-kit", version: "0.1.0" }, null, 2)}\n`,
+      );
+      writeFileSync(join(checkout, "bun.lock"), "lock-v1\n");
+      writeFileSync(join(checkout, "README.md"), "v1\n");
+      writeFileSync(join(checkout, ".git", "info", "exclude"), "node_modules\n");
+      runGit(checkout, ["add", "."]);
+      runGit(checkout, ["commit", "-m", "base"]);
+      runGit(checkout, ["remote", "add", "origin", remote]);
+      runGit(checkout, ["push", "-u", "origin", "main"]);
+      const headBefore = runGit(checkout, ["rev-parse", "HEAD"]);
+
+      const nodeModules = join(checkout, "node_modules");
+      const stamp = join(nodeModules, ".docks-kit-bun.lock");
+      mkdirSync(nodeModules, { recursive: true });
+      writeFileSync(stamp, "lock-v1\n");
+
+      runGit(sandbox, ["clone", remote, pusher]);
+      writeFileSync(join(pusher, "README.md"), "v2\n");
+      runGit(pusher, ["add", "README.md"]);
+      runGit(pusher, ["commit", "-m", "readme change"]);
+      runGit(pusher, ["push", "origin", "main"]);
+      const targetCommit = runGit(pusher, ["rev-parse", "HEAD"]);
+
+      writeFileSync(
+        join(pusher, "package.json"),
+        `${JSON.stringify({ name: "docks-kit", version: "0.1.1" }, null, 2)}\n`,
+      );
+      runGit(pusher, ["add", "package.json"]);
+      runGit(pusher, ["commit", "-m", "package.json change"]);
+      const secondCommit = runGit(pusher, ["rev-parse", "HEAD"]);
+
+      const logs = captureLog();
+      const errors = captureFailure();
+      const bunInstalls: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly cwd: string | undefined;
+        readonly stampPresent: boolean;
+        readonly head: string;
+      }> = [];
+      let raced = false;
+      const processLayer = Layer.succeed(
+        HostProcess,
+        HostProcess.of({
+          run: (command, args, options) => {
+            if (command === "git") {
+              if (!raced && args.includes("merge") && args.includes(targetCommit)) {
+                raced = true;
+                runGit(pusher, ["push", "origin", "main"]);
+                runGit(checkout, ["fetch", "origin", "refs/heads/main"]);
+                runGit(checkout, ["merge", "--ff-only", secondCommit]);
+              }
+              return liveHostProcess.run(command, args, options);
+            }
+            return Effect.sync((): ProcessResult => {
+              bunInstalls.push({
+                args: [...args],
+                cwd: options?.cwd,
+                stampPresent: existsSync(stamp),
+                head: runGit(checkout, ["rev-parse", "HEAD"]),
+              });
+              return { exitCode: 0, stdout: "", stderr: "" };
+            });
+          },
+        }),
+      );
+
+      await Effect.runPromise(updateCheckout(checkout, true).pipe(Effect.provide(processLayer)));
+
+      expect(raced).toBe(true);
+      expect(errors).toEqual([]);
+      expect(logs.join("\n")).toContain(
+        `Updated ${headBefore.slice(0, 7)}..${secondCommit.slice(0, 7)} (2 commit(s) from origin/main).`,
+      );
+      expect(bunInstalls).toEqual([
+        {
+          args: ["install", "--frozen-lockfile"],
+          cwd: checkout,
+          stampPresent: false,
+          head: secondCommit,
+        },
+      ]);
+      expect(readFileSync(stamp, "utf8")).toBe("lock-v1\n");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it("bails when post-merge HEAD is not a descendant of pre-update HEAD", async () => {
+    const home = scratchRoot("unexpected-head");
+    const logs = captureLog();
+    const errors = captureFailure();
+    const calls: Array<RecordedSpawn> = [];
+    const unexpectedHead = "fedcba9876543210fedcba9876543210fedcba98";
+    const service = recordingProcess(calls, (command, args) => {
+      if (args.includes("rev-parse") && args.at(-1) === "HEAD") return unexpectedHead;
+      if (args.includes("merge-base")) return { exitCode: 1, stdout: "", stderr: "" };
+      return movedCheckoutStdout(["cli/src/a.ts"])(command, args);
+    });
+
+    await expect(
+      Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(service))),
+    ).rejects.toThrow("process.exit(2)");
+
+    expect(errors.join("\n")).toContain(
+      `HEAD moved unexpectedly from ${BEFORE_HEAD.slice(0, 7)} to ${unexpectedHead.slice(0, 7)} during update`,
+    );
+    expect(logs.join("\n")).not.toContain("Updated ");
+    expect(calls.some(isInstall)).toBe(false);
   });
 
   it("refuses a checkout whose porcelain v2 status reports no upstream", async () => {
@@ -1502,8 +1905,39 @@ describe("checkout dependency reinstall", () => {
     ).rejects.toThrow("process.exit(1)");
 
     expect(errors.join("\n")).toContain(`could not remove ${stamp}`);
+    expectPreMergeRecovery(errors, true);
     expect(calls.some((call) => call.args.includes("merge"))).toBe(false);
     expect(calls.some(isInstall)).toBe(false);
+  });
+
+  it("refuses to run bun install if the Bun binary inode changes during the merge", async () => {
+    const home = scratchRoot("deps-bun-replaced");
+    writeFileSync(join(home, "bun.lock"), "lock\n");
+    const bin = scratchRoot("bun-bin");
+    const runtime = join(bin, hostOs().bunExecutableName);
+    writeFileSync(runtime, "original", { mode: 0o755 });
+    vi.stubEnv("PATH", bin);
+    vi.stubEnv("BUN_INSTALL", undefined);
+    vi.stubGlobal("Bun", { isStandaloneExecutable: true });
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const errors = captureFailure();
+    const calls: Array<RecordedSpawn> = [];
+    const gitOut = movedCheckoutStdout(["bun.lock"]);
+    const processLayer = recordingProcess(calls, (command, args) => {
+      if (command === "git" && args.includes("merge")) {
+        const replacement = join(bin, `${hostOs().bunExecutableName}.replacement`);
+        writeFileSync(replacement, "replaced-binary", { mode: 0o755 });
+        renameSync(replacement, runtime);
+      }
+      return gitOut(command, args);
+    });
+
+    await expect(
+      Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(processLayer))),
+    ).rejects.toThrow("process.exit(1)");
+
+    expect(errors.join("\n")).toContain("Bun changed during the update");
+    expect(calls.filter((call) => call.command !== "git")).toEqual([]);
   });
 
   it("removes partially written temp stamp files when writing to the temp fd fails", async () => {
@@ -1537,9 +1971,9 @@ describe("checkout dependency reinstall", () => {
     expect(existsSync(stamp)).toBe(false);
   });
 
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "keeps HEAD untouched on stamp-removal failure for a package.json-only update and recovers on retry",
-    async () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([false, true])(
+    "keeps HEAD untouched on stamp-removal failure for a package.json-only update and recovers on retry (skipSync=%s)",
+    async (skipSync) => {
       const sandbox = scratchRoot("pkg-stamp-recovery");
       const remote = join(sandbox, "remote.git");
       const checkout = join(sandbox, "checkout");
@@ -1593,7 +2027,7 @@ describe("checkout dependency reinstall", () => {
 
       vi.spyOn(console, "log").mockImplementation(() => undefined);
       const errors = captureFailure();
-      const bunInstalls: Array<{
+      const bunCalls: Array<{
         readonly args: ReadonlyArray<string>;
         readonly cwd: string | undefined;
         readonly stampPresent: boolean;
@@ -1605,7 +2039,7 @@ describe("checkout dependency reinstall", () => {
           run: (command, args, options) => {
             if (command === "git") return liveHostProcess.run(command, args, options);
             return Effect.sync((): ProcessResult => {
-              bunInstalls.push({
+              bunCalls.push({
                 args: [...args],
                 cwd: options?.cwd,
                 stampPresent: existsSync(stamp),
@@ -1620,30 +2054,48 @@ describe("checkout dependency reinstall", () => {
       chmodSync(nodeModules, 0o555);
       try {
         await expect(
-          Effect.runPromise(updateCheckout(checkout, true).pipe(Effect.provide(processLayer))),
+          Effect.runPromise(updateCheckout(checkout, skipSync).pipe(Effect.provide(processLayer))),
         ).rejects.toThrow("process.exit(1)");
       } finally {
         chmodSync(nodeModules, 0o755);
       }
 
-      expect(errors.join("\n")).toContain(`could not remove ${stamp}`);
+      const preMergeStderr = errors.join("\n");
+      expect(preMergeStderr).toContain(`update aborted before merge: could not remove ${stamp}`);
+      expect(preMergeStderr).toContain(
+        `- fix the cause, then re-run '${skipSync ? "docks-kit update --no-sync" : "docks-kit update"}'`,
+      );
+      expectPreMergeRecovery(errors, skipSync);
       expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(headBefore);
-      expect(bunInstalls).toEqual([]);
+      expect(bunCalls).toEqual([]);
       expect(readFileSync(stamp, "utf8")).toBe("lock-v1\n");
 
       errors.length = 0;
-      await Effect.runPromise(updateCheckout(checkout, true).pipe(Effect.provide(processLayer)));
+      await Effect.runPromise(
+        updateCheckout(checkout, skipSync).pipe(Effect.provide(processLayer)),
+      );
 
       expect(errors).toEqual([]);
       expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(headAfter);
-      expect(bunInstalls).toEqual([
+      const expectedCalls = [
         {
           args: ["install", "--frozen-lockfile"],
           cwd: checkout,
           stampPresent: false,
           head: headAfter,
         },
-      ]);
+        ...(skipSync
+          ? []
+          : [
+              {
+                args: [join(checkout, "cli", "src", "main.ts"), "sync"],
+                cwd: undefined,
+                stampPresent: true,
+                head: headAfter,
+              },
+            ]),
+      ];
+      expect(bunCalls).toEqual(expectedCalls);
       expect(readFileSync(stamp, "utf8")).toBe("lock-v1\n");
       expect(readdirSync(nodeModules).filter((name) => name.endsWith(".tmp"))).toEqual([]);
     },
@@ -1727,7 +2179,12 @@ describe("checkout dependency reinstall", () => {
         Effect.runPromise(updateCheckout(home, skipSync).pipe(Effect.provide(children))),
       ).rejects.toThrow("process.exit(1)");
       expect(calls.some(isInstall)).toBe(failure === "failed install");
-      expectInstallOnlyRecovery(errors, home);
+      if (failure === "missing Bun") {
+        expectPreMergeRecovery(errors, skipSync);
+        expect(calls.some((call) => call.args.includes("merge"))).toBe(false);
+      } else {
+        expectInstallOnlyRecovery(errors, home);
+      }
       expect(logs.join("\n")).not.toContain("docks-kit sync");
     },
   );
