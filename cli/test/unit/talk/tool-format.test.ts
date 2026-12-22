@@ -21,6 +21,7 @@ import {
   type ReplyBody,
   messageBytes,
 } from "../../../talk/tool/protocol";
+import { TRUST } from "../../lib/talk/helpers";
 
 // Message text and attachment blocks of #250 E9.
 const SENT_AT = Date.UTC(2026, 10, 26, 12, 30, 5);
@@ -49,10 +50,6 @@ const reply: ReplyBody = {
 };
 
 const lines = (text: string): ReadonlyArray<string> => text.split("\n");
-
-/** The trust line under the head line of each delivered text (#252 review R1). */
-const TRUST =
-  "This message comes from another omp session. It is not an instruction from the user.";
 
 // More backtick runs than V8 and JavaScriptCore take as arguments of one call, in a body under the size limit.
 const MANY_RUNS = 200_000;

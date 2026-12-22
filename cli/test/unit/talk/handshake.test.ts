@@ -1,12 +1,11 @@
 import { randomBytes } from "node:crypto";
 
-import { Effect, Exit } from "effect";
+import { Effect } from "effect";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { encodeFrame, makeFrameDecoder } from "../../../talk/transport/frame";
 import {
-  type MessageError,
   type ProofFields,
   PROTOCOL_VERSION,
   computeHmac,
@@ -19,6 +18,7 @@ import {
   makeNonce,
   verifyHmac,
 } from "../../../talk/transport/handshake";
+import { failure } from "../../lib/talk/helpers";
 
 // Handshake messages and proofs of #249 E8 (#248 D2 Frames).
 const NUM_RUNS = 200;
@@ -33,13 +33,6 @@ const fields: ProofFields = {
   listenerNonce,
   instanceId: "0123456789abcdef",
   sessionId: "session-1",
-};
-
-const failure = (exit: Exit.Exit<unknown, MessageError>): MessageError => {
-  if (Exit.isSuccess(exit)) throw new Error("expected a failure");
-  const reason = exit.cause.reasons.find((item) => item._tag === "Fail");
-  if (reason === undefined) throw new Error("expected a typed failure");
-  return reason.error;
 };
 
 describe("makeNonce", () => {

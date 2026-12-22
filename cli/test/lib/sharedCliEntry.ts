@@ -17,10 +17,12 @@ import {
   processCliEntryPath,
   removeCliEntry,
 } from "./cliEntry";
-import { removeAtExit } from "./goldenResources";
+import { cleanupTemporaryDirs, removeAtExit, temporaryDir } from "./goldenResources";
+import { TALK_BUILD_DIR_ENV } from "./talk/sharedBuild";
 
 let owned: string | undefined;
 let ownedGhStub: string | undefined;
+let ownedTalkBuildDir: string | undefined;
 
 export function setup(): void {
   const existing = process.env[CLI_ENTRY_ENV];
@@ -36,6 +38,11 @@ export function setup(): void {
     removeAtExit(ownedGhStub);
     process.env[GH_STUB_ENTRY_ENV] = ownedGhStub;
   }
+  const existingTalkBuild = process.env[TALK_BUILD_DIR_ENV];
+  if (existingTalkBuild === undefined || existingTalkBuild === "") {
+    ownedTalkBuildDir = temporaryDir("docks-kit-talk-build-");
+    process.env[TALK_BUILD_DIR_ENV] = ownedTalkBuildDir;
+  }
 }
 
 export function teardown(): void {
@@ -48,5 +55,10 @@ export function teardown(): void {
     removeCliEntry(ownedGhStub);
     delete process.env[GH_STUB_ENTRY_ENV];
     ownedGhStub = undefined;
+  }
+  if (ownedTalkBuildDir !== undefined) {
+    cleanupTemporaryDirs();
+    delete process.env[TALK_BUILD_DIR_ENV];
+    ownedTalkBuildDir = undefined;
   }
 }

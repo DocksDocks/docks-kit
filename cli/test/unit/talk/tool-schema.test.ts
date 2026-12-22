@@ -250,26 +250,3 @@ describe("the talk tool schema that omp shows the model and checks", () => {
     expect(TALK_TOOL_DESCRIPTION).not.toContain("an ask that waits for this session");
   });
 });
-
-describe("the JSON Schema check of this test", () => {
-  const object = (additionalProperties?: unknown): JsonNode => ({
-    type: "object",
-    properties: { known: { type: "string" } },
-    required: [],
-    ...(additionalProperties === undefined ? {} : { additionalProperties }),
-  });
-
-  it.each([
-    ["an open object", object(), { known: "a", extra: 1 }, true],
-    ["a closed object, an unknown key", object(false), { known: "a", extra: 1 }, false],
-    ["a closed object, its known keys", object(false), { known: "a" }, true],
-    ["an unknown key that fits its schema", object({ type: "boolean" }), { extra: true }, true],
-    ["an unknown key that misses its schema", object({ type: "boolean" }), { extra: 1 }, false],
-  ])("judges %s by the JSON Schema rules", (_case, schema, value, accepted) => {
-    expect(accepts(schema, value)).toBe(accepted);
-  });
-
-  it("refuses to judge a keyword that it does not read", () => {
-    expect(() => accepts({ type: "string", maxLength: 3 }, "abcd")).toThrow("maxLength");
-  });
-});

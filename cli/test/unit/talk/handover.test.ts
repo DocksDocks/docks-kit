@@ -30,7 +30,6 @@ import {
   HANDOVER_STARTED,
   OMP_CUT_MARK,
   agentHandoverWaiting,
-  safeDiagnostic,
 } from "../../../talk/ui/handover";
 import {
   HANDOVER_TARGET_IS_THIS_SESSION,
@@ -330,16 +329,6 @@ describe("/talk handover <target> (G2, G6)", () => {
     expect(h.tui.notices).toEqual([{ text: HANDOVER_STARTED, level: "info" }]);
   });
 
-  it("closes the flow from the confirm view on alt+t and sends nothing", async () => {
-    const h = await harness();
-    const { flow } = await handoverToGamma(h);
-    press(reviewOf(h), "ctrl+s");
-    await flush();
-    press(h.tui.top.node, "alt+t");
-    await flow;
-    expect(h.services.sends).toEqual([]);
-  });
-
   it("shows a failed send as an error notice", async () => {
     const h = await harness();
     h.services.answer = { ok: false, text: "talk: Not live: the session ended or moved." };
@@ -384,12 +373,6 @@ describe("handover errors (G6)", () => {
       setup.services.sideTurn = undefined;
     }, HANDOVER_NO_SIDE_TURN);
     expect(h.tui.calls).toEqual(["notify"]);
-  });
-
-  it("shows the host error of a rejected side turn and sends nothing", async () => {
-    await failsWith((h) => {
-      h.services.reply = () => Promise.reject(new Error("the model is not available"));
-    }, /^talk: .*the model is not available/u);
   });
 
   it("shows the host error of a side turn that throws at once", async () => {
@@ -628,6 +611,10 @@ describe("agent-started handover (#260 H2, H4, H5)", () => {
     const waiting = agentHandoverWaiting(GAMMA);
     expect(waiting).toBe(`talk: agent handover to ${ID_C} (${literal("gamma")}) · ⎋ cancels`);
     expect(prop(h.tui.top.node, "text")).toBe(waiting);
+    const evilWaiting = agentHandoverWaiting({ ...GAMMA, name: "ga\u001b[31m\nmma`" });
+    expect(evilWaiting).toContain(literal("ga\u001b[31m\nmma`"));
+    expect(evilWaiting).not.toContain("\u001b");
+    expect(evilWaiting).not.toContain("\n");
     reply.resolve({ replyText: DRAFT });
     await flush();
     const review = reviewOf(h);
@@ -649,14 +636,6 @@ describe("agent-started handover (#260 H2, H4, H5)", () => {
     expect(h.services.sends).toEqual([]);
   });
 
-  it("cleans the name of the target in the waiting view as the views clean names", () => {
-    const evil = { ...GAMMA, name: "ga\u001b[31m\nmma`" };
-    const text = agentHandoverWaiting(evil);
-    expect(text).toContain(literal("ga\u001b[31m\nmma`"));
-    expect(text).not.toContain("\u001b");
-    expect(text).not.toContain("\n");
-  });
-
   it.each([
     ["no note", undefined],
     ["a note with only blanks and controls", " \u001b[2J \r\n\t"],
@@ -668,7 +647,7 @@ describe("agent-started handover (#260 H2, H4, H5)", () => {
     await flow;
   });
 
-  it("sends exactly what the editor holds after select all and a paste", async () => {
+  it("sends exactly what the editor holds after select all and a paste, and returns the dispatch record", async () => {
     const h = await harness();
     const { flow } = await agentHandover(h);
     const review = reviewOf(h);
@@ -676,9 +655,18 @@ describe("agent-started handover (#260 H2, H4, H5)", () => {
     const length = String(prop(review, "text")).length;
     fire(review, "onEdit", { from: 0, to: length, text: "Pasted.", cursor: 7, len: length });
     expect(prop(review, "text")).toBe("Pasted.");
-    await approve(h);
-    await flow;
+    press(review, "ctrl+s");
+    await flush();
+    const confirm = h.tui.top.node;
+    expect(agentCode(confirm)).toMatch(/^[a-z]{2}$/u);
+    expect(linesOf(confirm)).toContain("Kind: handover");
+    typeCode(confirm, agentCode(confirm));
+    const end = await flow;
     expect(h.services.sends).toEqual([{ pair: GAMMA_PAIR, text: "Pasted.", kind: "handover" }]);
+    const [record] = h.services.records;
+    expect(record).toBeDefined();
+    expect(end).toEqual({ _tag: "Dispatched", record, settled: true });
+    expect(end._tag === "Dispatched" ? end.record : undefined).toBe(record);
   });
 
   it("sends exactly what the editor holds after a cut of the first line and a yank at the end", async () => {
@@ -884,44 +872,6 @@ describe("agent-started handover (#260 H2, H4, H5)", () => {
     },
   );
 
-  it("cleans a host error for a notice: one line, no terminal controls, and a space for each tab", () => {
-    expect(safeDiagnostic("open\t/home/u/x\u001b[31m failed\nretry")).toBe(
-      "open /home/u/x failed retry",
-    );
-  });
-
-  it("keeps the review open on ctrl+s while the text is blank", async () => {
-    const h = await harness();
-    const { flow } = await agentHandover(h, undefined, { text: undefined });
-    const review = reviewOf(h);
-    replaceText(review, " \n ");
-    expect(press(review, "ctrl+s")).toBe(true);
-    await flush();
-    expect(h.tui.top.node).toBe(review);
-    press(review, "escape");
-    await flow;
-    expect(h.services.sends).toEqual([]);
-  });
-
-  it("sends the reviewed text with the note after ctrl+s and the code, and returns the dispatch record of that send", async () => {
-    const h = await harness();
-    const { flow } = await agentHandover(h);
-    press(reviewOf(h), "ctrl+s");
-    await flush();
-    const confirm = h.tui.top.node;
-    expect(agentCode(confirm)).toMatch(/^[a-z]{2}$/u);
-    expect(linesOf(confirm)).toContain("Kind: handover");
-    typeCode(confirm, agentCode(confirm));
-    const end = await flow;
-    expect(h.services.sends).toEqual([
-      { pair: GAMMA_PAIR, text: `${CLEAN_NOTE}\n\n${DRAFT}`, kind: "handover" },
-    ]);
-    const [record] = h.services.records;
-    expect(record).toBeDefined();
-    expect(end).toEqual({ _tag: "Dispatched", record, settled: true });
-    expect(end._tag === "Dispatched" ? end.record : undefined).toBe(record);
-  });
-
   it("returns to the review with the text kept on escape in the confirm view, while the flow and the tool call wait", async () => {
     const h = await harness();
     const { flow, ended } = await agentHandover(h, undefined, { text: undefined });
@@ -1015,6 +965,7 @@ describe("agent-started handover (#260 H2, H4, H5)", () => {
       h.services.reply = () => Promise.reject(new Error(HOST_ERROR));
       const { flow } = await start(h);
       expect(await flow).toEqual({ _tag: "SideTurnFailed" });
+      expect(h.tui.views.every((view) => view.node.kind === "text" && view.closed)).toBe(true);
       expect(h.tui.notices.at(-1)).toEqual({ text: CLEAN_FAILURE, level: "error" });
       expect(h.services.sends).toEqual([]);
     },

@@ -45,6 +45,8 @@ import {
 } from "../../../talk/tool/protocol";
 import { MAX_SESSION_ID_LENGTH } from "../../../talk/transport/handshake";
 import type { Target } from "../../../talk/transport/request";
+import { flushMicrotasks, peek } from "../../lib/talk/helpers";
+import { exactMaxBody } from "../../lib/talk/wire";
 
 // The receiver of #250 E2 to E6: gate, guard, confirmation, results, queue, and cancel.
 const SESSION_A = "session-a";
@@ -180,20 +182,6 @@ afterEach(() => {
  * fake clock runs such a timer 1 ms later, after the task that planned it.
  */
 const freshTask = (): Promise<void> => vi.advanceTimersByTimeAsync(1).then(() => undefined);
-
-const flushMicrotasks = async (): Promise<void> => {
-  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
-};
-
-/** The value of a promise once it settled, read without waiting. */
-const peek = <A>(promise: Promise<A>): { done: boolean; value: A | undefined } => {
-  const state: { done: boolean; value: A | undefined } = { done: false, value: undefined };
-  void promise.then((value) => {
-    state.done = true;
-    state.value = value;
-  });
-  return state;
-};
 
 let messageCounter = 0;
 const nextMessageId = (): string => {
@@ -1772,12 +1760,7 @@ describe("delivery to a working session (#571)", () => {
       }),
     ).get(DELIVER_KIND);
     if (deliverHandler === undefined) throw new Error("missing deliver handler");
-    const exactMaxBody = (): DeliverBody => {
-      const candidate = controlNamed();
-      const pad = MAX_MESSAGE_BYTES - messageBytes(candidate);
-      return { ...candidate, text: `${candidate.text}${"a".repeat(pad)}` };
-    };
-    const bodies = Array.from({ length: 8 }, () => exactMaxBody());
+    const bodies = Array.from({ length: 8 }, () => exactMaxBody(controlNamed()));
     for (const body of bodies) {
       expect(messageBytes(body)).toBe(MAX_MESSAGE_BYTES);
       expect(Buffer.byteLength(formatDelivery(body).content, "utf8")).toBeLessThan(
@@ -1798,7 +1781,7 @@ describe("delivery to a working session (#571)", () => {
       })),
     );
     expect(delivery.reservationCount).toBe(8);
-    const ninth = callDeliver(exactMaxBody());
+    const ninth = callDeliver(exactMaxBody(controlNamed()));
     await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
     expect(await ninth).toMatchObject({ outcome: "queued" });
   });

@@ -31,7 +31,7 @@ export interface FakeNode {
   readonly props: Readonly<Record<string, unknown>>;
 }
 
-const isFakeNode = (value: unknown): value is FakeNode =>
+export const isFakeNode = (value: unknown): value is FakeNode =>
   Predicate.hasProperty(value, "kind") &&
   Predicate.isString(value.kind) &&
   Predicate.hasProperty(value, "props") &&
@@ -51,21 +51,27 @@ const fakeSignal = (initial: unknown): unknown => {
   });
 };
 
-const fakeModules: HostModuleLoader = {
-  tui: async () => ({
-    jsx: (kind: unknown, props: Readonly<Record<string, unknown>>): FakeNode => ({
-      kind: String(kind),
-      props,
-    }),
-    signal: fakeSignal,
-    isUiNode: isFakeNode,
+export const fakeTuiModule = (): Record<string, unknown> => ({
+  jsx: (kind: unknown, props: Readonly<Record<string, unknown>>): FakeNode => ({
+    kind: String(kind),
+    props,
   }),
-  width: async () => ({
-    visibleWidth: (text: string) => Array.from(text).length,
-    truncate: (text: string, width: number) => Array.from(text).slice(0, width).join(""),
-    wrap: (text: string) => [text],
-  }),
-};
+  signal: fakeSignal,
+  isUiNode: isFakeNode,
+});
+
+export const fakeWidthModule = (): Record<string, unknown> => ({
+  visibleWidth: (text: string) => Array.from(text).length,
+  truncate: (text: string, width: number) => Array.from(text).slice(0, width).join(""),
+  wrap: (text: string) => [text],
+});
+
+export const fullHost = (): HostModuleLoader => ({
+  tui: async () => fakeTuiModule(),
+  width: async () => fakeWidthModule(),
+});
+
+const fakeModules: HostModuleLoader = fullHost();
 
 export const loadUi = async (): Promise<HostUi> => {
   const probe = await probeHost(fakeModules);
@@ -150,7 +156,7 @@ export const termOf = (node: FakeNode): Readonly<Record<string, unknown>> => {
 };
 
 /** The text of a `text` node: its `text` prop, or its spans joined. */
-const textOf = (node: unknown): string => {
+export const textOf = (node: unknown): string => {
   if (!isFakeNode(node)) throw new Error("not a node");
   const text = prop(node, "text");
   if (Predicate.isString(text)) return text;
@@ -171,6 +177,8 @@ export const linesOf = (node: FakeNode): ReadonlyArray<string> => {
 };
 
 const CODE_LINE = /^Send to ([0-9a-f]{16}): type ([a-z])([a-z])$/u;
+const CONFIRM_LINE =
+  /^Send to ([0-9a-f]{16})( \(a handover that the agent started\))?: type ([a-z]{2})$/u;
 
 /** The instance id and the code of a confirm view's first line. */
 export const codeOf = (node: FakeNode): { readonly instanceId: string; readonly code: string } => {
@@ -178,6 +186,15 @@ export const codeOf = (node: FakeNode): { readonly instanceId: string; readonly 
   if (match === null) throw new Error(`no code line in ${JSON.stringify(linesOf(node))}`);
   const [, instanceId = "", first = "", second = ""] = match;
   return { instanceId, code: `${first}${second}` };
+};
+
+export const confirmCode = (
+  node: FakeNode,
+): { readonly instanceId: string; readonly code: string; readonly byAgent: boolean } => {
+  const line = linesOf(node)[0] ?? "";
+  const match = CONFIRM_LINE.exec(line);
+  if (match === null) throw new Error(`no confirm line: ${line}`);
+  return { instanceId: match[1] ?? "", code: match[3] ?? "", byAgent: match[2] !== undefined };
 };
 
 // ── Fake ctx.ui ──
