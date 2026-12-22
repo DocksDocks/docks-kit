@@ -4,8 +4,9 @@
  * repositories.
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { git } from "../../lib/gitFixture";
 import {
   createRootCache,
@@ -14,9 +15,11 @@ import {
 
 import {
   EXTENSIONS_DIR,
+  type Handler,
   captureOutput,
   extensionHandler,
   gitStub,
+  removeFolder,
   tempDir,
   withEnv,
 } from "../../lib/extensions/harness";
@@ -40,8 +43,7 @@ interface Fixture {
 // The fixture folders: `main` and `second` are git repositories with nested AGENTS.md nodes, `plain` is no
 // repository. GIT_CEILING_DIRECTORIES stops git above the fixture, so a repository around the temporary
 // folder cannot make `plain` part of a repository.
-function fixture(): Fixture {
-  const root = tempDir("context-tree-nudge-");
+function buildFixture(root: string): Fixture {
   const files = {
     "main/AGENTS.md": "# root\n",
     "main/README.md": "readme\n",
@@ -74,6 +76,10 @@ function fixture(): Fixture {
   };
 }
 
+function fixture(): Fixture {
+  return buildFixture(tempDir("context-tree-nudge-"));
+}
+
 interface NudgeCall {
   readonly cwd?: string;
   readonly toolName: string;
@@ -85,12 +91,14 @@ interface NudgeCall {
 // Run the extension factory with a fake `pi` that records each handler, and return the one `tool_result` handler.
 const toolResultHandler = () => extensionHandler<NudgeResult>(EXTENSION, "tool_result");
 
+let sharedHandler: Handler<NudgeResult>;
+
 // Drive the tool_result handler once, with the session folder `cwd`.
 async function runNudge(
   dirs: Fixture,
   { cwd = dirs.main, toolName, input = {}, details, isError = false }: NudgeCall,
+  handler: Handler<NudgeResult> = sharedHandler,
 ): Promise<NudgeResult> {
-  const handler = await toolResultHandler();
   const event = {
     type: "tool_result",
     toolName,
@@ -143,8 +151,21 @@ const resolveWrite = (inner: Readonly<Record<string, string>>): NudgeCall => ({
 });
 
 describe("context-tree-nudge extension", () => {
+  let shared: Fixture;
+
+  beforeAll(async () => {
+    shared = buildFixture(
+      fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "context-tree-nudge-"))),
+    );
+    sharedHandler = await toolResultHandler();
+  });
+
+  afterAll(() => {
+    removeFolder(shared.root);
+  });
+
   it("an edit with details.path inside a node names the nearest node", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     const edit = (file: string): Promise<NudgeResult> =>
       runNudge(dirs, { toolName: "edit", details: { path: path.join(dirs.main, file) } });
     expect(nudgeNodes(await edit("sub/a.txt"))).toStrictEqual(["sub"]);
@@ -160,7 +181,7 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("an edit with details.perFileResults names the node of each path and of each move source", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     const result = await runNudge(dirs, {
       toolName: "edit",
       details: {
@@ -181,7 +202,7 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("a write with details.resolvedPath names its node", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     const result = await runNudge(dirs, {
       toolName: "write",
       input: { path: "other/w.txt", content: "w\n" },
@@ -191,7 +212,7 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("a write to a URL target gets no nudge", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     for (const target of ["local://notes.md", "agent://Main", "xd://bash"]) {
       const result = await runNudge(dirs, {
         toolName: "write",
@@ -203,7 +224,7 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("an ast_edit preview gets no nudge", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     const result = await runNudge(dirs, {
       toolName: "ast_edit",
       input: { ops: [], paths: ["sub/a.txt"] },
@@ -213,7 +234,7 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("a write to xd://resolve after an ast_edit names the nodes of its files, relative to ctx.cwd", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     const result = await runNudge(dirs, {
       toolName: "write",
       input: { path: "xd://resolve", content: "" },
@@ -235,7 +256,7 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("a failed call gets no nudge", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     const result = await runNudge(dirs, {
       toolName: "edit",
       details: { path: path.join(dirs.main, "sub/a.txt") },
@@ -245,7 +266,7 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("a file whose nearest AGENTS.md is the repository root gets no nudge", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     for (const file of ["README.md", "lib/c.txt"]) {
       const result = await runNudge(dirs, {
         toolName: "edit",
@@ -256,7 +277,7 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("a path in another repository than ctx.cwd names the node of that repository by its absolute path", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     const result = await runNudge(dirs, {
       cwd: dirs.main,
       toolName: "edit",
@@ -266,7 +287,7 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("an edit in two repositories gives one line for each repository, in the order of the paths", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     const result = await runNudge(dirs, {
       cwd: dirs.main,
       toolName: "edit",
@@ -325,8 +346,8 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("a session folder that was removed still gives the nudge, with the node named by its absolute path", async () => {
-    const dirs = fixture();
-    const removed = path.join(dirs.root, "removed-session");
+    const dirs = shared;
+    const removed = path.join(tempDir("context-tree-removed-"), "removed-session");
     fs.mkdirSync(removed);
     fs.rmdirSync(removed);
     const result = await runNudge(dirs, {
@@ -338,30 +359,36 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("the files of one folder start one git call for that folder in one event", async () => {
-    const dirs = fixture();
-    const calls = path.join(dirs.root, "git-calls.txt");
+    const dirs = shared;
+    const work = tempDir("context-tree-stub-");
+    const calls = path.join(work, "git-calls.txt");
     // Each git call writes the folder that it runs in.
     const stubEnv = gitStub(
-      path.join(dirs.root, "git-stub"),
+      path.join(work, "git-stub"),
       `require("node:fs").appendFileSync(${JSON.stringify(calls)}, process.cwd() + "\\n");\nrunGit();`,
     );
+    const handler = await toolResultHandler();
     const result = await withEnv(stubEnv, () =>
-      runNudge(dirs, {
-        cwd: dirs.main,
-        toolName: "edit",
-        details: {
-          perFileResults: [
-            {
-              path: path.join(dirs.main, "sub/a.txt"),
-              sourcePath: path.join(dirs.main, "sub/a.txt"),
-              op: "update",
-            },
-            { path: path.join(dirs.main, "sub/new.txt"), op: "create" },
-            { path: path.join(dirs.main, "sub/deep/b.txt"), op: "update" },
-            { path: path.join(dirs.main, "sub/deep/c.txt"), op: "create" },
-          ],
+      runNudge(
+        dirs,
+        {
+          cwd: dirs.main,
+          toolName: "edit",
+          details: {
+            perFileResults: [
+              {
+                path: path.join(dirs.main, "sub/a.txt"),
+                sourcePath: path.join(dirs.main, "sub/a.txt"),
+                op: "update",
+              },
+              { path: path.join(dirs.main, "sub/new.txt"), op: "create" },
+              { path: path.join(dirs.main, "sub/deep/b.txt"), op: "update" },
+              { path: path.join(dirs.main, "sub/deep/c.txt"), op: "create" },
+            ],
+          },
         },
-      }),
+        handler,
+      ),
     );
     expect(nudgeNodes(result)).toStrictEqual(["sub"]);
     // One call for each folder of a file, and one for the session folder.
@@ -374,7 +401,7 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("a path outside any git repository gets no nudge", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     const result = await runNudge(dirs, {
       cwd: dirs.plain,
       toolName: "edit",
@@ -384,7 +411,7 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("a write to xd://resolve that discards an ast_edit gets no nudge", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     const result = await runNudge(
       dirs,
       resolveWrite({ action: "discard", sourceToolName: "ast_edit" }),
@@ -393,13 +420,13 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("a write to xd://resolve that applies another tool than ast_edit gets no nudge", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     const result = await runNudge(dirs, resolveWrite({ action: "apply", sourceToolName: "edit" }));
     expect(result).toBe(undefined);
   });
 
   it("a path in a folder that no longer exists names the node of the nearest existing folder", async () => {
-    const dirs = fixture();
+    const dirs = shared;
     const result = await runNudge(dirs, {
       toolName: "edit",
       details: { path: path.join(dirs.main, "sub/gone/x.txt") },
@@ -408,8 +435,8 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("a path through a symbolic link names the node of the real folder", async () => {
-    const dirs = fixture();
-    const link = path.join(dirs.root, "link");
+    const dirs = shared;
+    const link = path.join(tempDir("context-tree-link-"), "link");
     // A junction is the folder link that Windows makes without admin rights; other platforms ignore the type.
     fs.symlinkSync(dirs.main, link, "junction");
     const result = await runNudge(dirs, {
@@ -420,8 +447,7 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("an internal error adds no nudge and prints nothing", async () => {
-    const dirs = fixture();
-    const handler = await toolResultHandler();
+    const dirs = shared;
     // A details field that throws when the handler reads it stands for any internal error.
     const details = {
       get perFileResults(): never {
@@ -437,14 +463,13 @@ describe("context-tree-nudge extension", () => {
       details,
     };
     const ctx = { cwd: dirs.main, sessionManager: { getSessionId: () => "s1" } };
-    const { result, printed } = await captureOutput(() => handler(event, ctx));
+    const { result, printed } = await captureOutput(() => sharedHandler(event, ctx));
     expect(result).toBe(undefined);
     expect(printed).toStrictEqual([]);
   });
 
   it("returns undefined immediately for non-edit and non-write tools without reading details", async () => {
-    const dirs = fixture();
-    const handler = await toolResultHandler();
+    const dirs = shared;
     let touched = false;
     const details = {
       get path(): string {
@@ -452,7 +477,7 @@ describe("context-tree-nudge extension", () => {
         return path.join(dirs.main, "sub/a.txt");
       },
     };
-    const result = await handler(
+    const result = await sharedHandler(
       {
         type: "tool_result",
         toolName: "read",
@@ -468,10 +493,11 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("caches repository roots per extension instance and invalidates when GIT env changes", async () => {
-    const dirs = fixture();
-    const calls = path.join(dirs.root, "git-cache-calls.txt");
+    const dirs = shared;
+    const work = tempDir("context-tree-cache-");
+    const calls = path.join(work, "git-cache-calls.txt");
     const stubEnv = gitStub(
-      path.join(dirs.root, "git-stub"),
+      path.join(work, "git-stub"),
       `require("node:fs").appendFileSync(${JSON.stringify(calls)}, process.cwd() + "\\n");\nrunGit();`,
     );
     const handler = await toolResultHandler();
@@ -518,11 +544,12 @@ describe("context-tree-nudge extension", () => {
   });
 
   it("does not cache failed git root lookups so later edits recover once git succeeds", async () => {
-    const dirs = fixture();
-    const flag = path.join(dirs.root, "fail-once.flag");
+    const dirs = shared;
+    const work = tempDir("context-tree-flaky-");
+    const flag = path.join(work, "fail-once.flag");
     fs.writeFileSync(flag, "fail");
     const stubEnv = gitStub(
-      path.join(dirs.root, "git-flaky-stub"),
+      path.join(work, "git-flaky-stub"),
       `const fs = require("node:fs");\nif (fs.existsSync(${JSON.stringify(flag)})) process.exit(1);\nrunGit();`,
     );
     const cache = createRootCache(60_000);

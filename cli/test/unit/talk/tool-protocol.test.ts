@@ -1,5 +1,6 @@
 import { Effect, Exit, type Schema } from "effect";
 import { describe, expect, it } from "vitest";
+import { failure } from "../../lib/talk/helpers";
 
 import {
   type CancelBody,
@@ -72,13 +73,6 @@ const overTheWire = (json: Schema.Json | Partial<Schema.JsonObject>): unknown =>
   JSON.parse(JSON.stringify(json));
 
 const run = <A, E>(effect: Effect.Effect<A, E>): A => Effect.runSync(effect);
-
-const failure = <E>(exit: Exit.Exit<unknown, E>): E => {
-  if (Exit.isSuccess(exit)) throw new Error("expected a failure");
-  const reason = exit.cause.reasons.find((item) => item._tag === "Fail");
-  if (reason === undefined) throw new Error("expected a typed failure");
-  return reason.error;
-};
 
 const invalid = (effect: Effect.Effect<unknown, TalkBodyInvalid | TalkMessageTooLarge>) =>
   failure(Effect.runSyncExit(effect));

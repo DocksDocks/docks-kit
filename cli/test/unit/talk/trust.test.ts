@@ -20,6 +20,8 @@ import { join } from "node:path";
 import { Effect, Layer, Option, Predicate, Result } from "effect";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { withUmask } from "../../lib/talk/helpers";
+import { fakeDpapi } from "../../lib/talk/wire";
 
 import {
   type FolderChoice,
@@ -479,15 +481,6 @@ const run = <A, E>(effect: Effect.Effect<A, E, TalkPosixSystem>): Promise<A> =>
 const fail = <A, E>(effect: Effect.Effect<A, E, TalkPosixSystem>): Promise<E> =>
   Effect.runPromise(Effect.provide(Effect.flip(effect), TalkPosixSystem.layer));
 
-const withUmask = async <A>(mask: number, body: () => Promise<A>): Promise<A> => {
-  const previous = process.umask(mask);
-  try {
-    return await body();
-  } finally {
-    process.umask(previous);
-  }
-};
-
 describe.skipIf(!POSIX)("POSIX registry folder (real)", () => {
   let base = "";
 
@@ -774,21 +767,6 @@ describe("DPAPI batch protocol", () => {
     expect(DPAPI_ENTROPY).toBe("docks-kit-talk/v1");
   });
 });
-
-/** A stand-in for DPAPI on every system: it reverses the bytes behind a marker byte. */
-const fakeDpapi = Layer.succeed(
-  TalkDpapi,
-  TalkDpapi.of({
-    protect: (items) => Effect.succeed(items.map((item) => new Uint8Array([7, ...item].reverse()))),
-    unprotect: (items) =>
-      Effect.succeed(
-        items.map((item) => {
-          const plain = [...item].reverse();
-          return plain[0] === 7 ? new Uint8Array(plain.slice(1)) : undefined;
-        }),
-      ),
-  }),
-);
 
 interface Ids {
   readonly instanceId: string;

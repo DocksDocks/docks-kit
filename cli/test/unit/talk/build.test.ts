@@ -16,7 +16,6 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   GENERATED_HEADER,
-  TALK_ENTRY,
   lexCode,
   loaderCallProblems,
   packageOfInput,
@@ -24,6 +23,7 @@ import {
 import { BUN_RUNTIME } from "../../lib/cliEntry";
 import { REPO_DIR } from "../../lib/goldenResources";
 import { BUILD_TALK_SCRIPT, runTalkBuildFunction } from "../../lib/talkBuild";
+import { type SharedTalkBuild, sharedTalkBuild } from "../../lib/talk/sharedBuild";
 
 const FIXTURE_ENTRY = join(REPO_DIR, "cli", "test", "fixtures", "talk", "host-import.fixture.js");
 const PI_INTERCOM_LICENSE = readFileSync(
@@ -76,22 +76,19 @@ afterAll(() => {
 });
 
 describe("talk build of cli/talk/index.ts", () => {
-  let outDir = "";
-  let result: SpawnSyncReturns<string>;
+  let built: SharedTalkBuild;
   let bundle = "";
 
   beforeAll(() => {
-    outDir = tempDir("entry");
-    result = buildOf(TALK_ENTRY, outDir);
-    const outFile = join(outDir, "talk.js");
-    if (existsSync(outFile)) bundle = readFileSync(outFile, "utf8");
+    built = sharedTalkBuild();
+    if (existsSync(built.bundlePath)) bundle = readFileSync(built.bundlePath, "utf8");
   });
 
   it("exits 0 and gives the output path and its size", () => {
-    expect(result.stderr).toBe("");
-    expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({
-      path: join(outDir, "talk.js"),
+    expect(built.result.stderr).toBe("");
+    expect(built.result.status).toBe(0);
+    expect(JSON.parse(built.result.stdout)).toEqual({
+      path: built.bundlePath,
       bytes: Buffer.byteLength(bundle),
     });
   });
@@ -322,19 +319,19 @@ describe("talk build output file", () => {
 });
 
 describe("talk build --check", () => {
-  let builtDir = "";
+  let builtBundle = "";
 
   beforeAll(() => {
-    builtDir = tempDir("check-built");
-    const result = buildOf(TALK_ENTRY, builtDir);
-    expect(result.stderr).toBe("");
-    expect(result.status).toBe(0);
+    const built = sharedTalkBuild();
+    expect(built.result.stderr).toBe("");
+    expect(built.result.status).toBe(0);
+    builtBundle = built.bundlePath;
   });
 
   /** A copy of the built folder, so that one case cannot change the file of another. */
   function copiedBuild(label: string): string {
     const dir = tempDir(label);
-    copyFileSync(join(builtDir, "talk.js"), join(dir, "talk.js"));
+    copyFileSync(builtBundle, join(dir, "talk.js"));
     return dir;
   }
 
@@ -402,12 +399,12 @@ describe("talk build host imports", () => {
     expect(readFileSync(join(outDir, "talk.js"), "utf8")).toContain(HOST_LITERAL);
   });
 
-  it("accepts import-like text in strings, templates, comments, and regular expressions", () => {
+  it("accepts import-like text, methods, private members, and Bun-escaped Unicode members", () => {
     const legalComment =
       '/*! legal import(name) import x from "@oh-my-pi/a" require("@oh-my-pi/a") */';
     const pattern = String.raw`/import(name)|require\("@oh-my-pi\/a"\)|"/`;
     const entry = tempProject(
-      "import-like-text",
+      "accepted-forms",
       [
         "export const texts = [",
         '  "import(name)",',
@@ -417,11 +414,41 @@ describe("talk build host imports", () => {
         "];",
         legalComment,
         `export const pattern = ${pattern};`,
+        "export class Loader {",
+        "  import(name) {",
+        '    return "load " + name + Math.random();',
+        "  }",
+        "  #import(name) {",
+        '    return "load " + name + Math.random();',
+        "  }",
+        "  #require(x) {",
+        '    return "need " + x + Math.random();',
+        "  }",
+        "  #αimport(name) {",
+        '    return "load " + name + Math.random();',
+        "  }",
+        "  #αrequire(x) {",
+        '    return "need " + x + Math.random();',
+        "  }",
+        "  run(n) {",
+        '    return [this.#import(n), this.#require("@oh-my-pi/a"), this.#αimport(n), this.#αrequire("@oh-my-pi/a")];',
+        "  }",
+        "}",
+        "export const tools = {",
+        "  require(x) {",
+        '    return "tool " + x + Math.random();',
+        "  },",
+        "};",
+        'const labels = { require: (name) => "label " + name + Math.random() };',
+        'export const label = labels.require("@oh-my-pi/a");',
+        'export const optional = labels?.require("@oh-my-pi/b");',
+        'const obj = { αimport: (n) => "obj " + n + Math.random() };',
+        "export const viaObject = (n) => obj.αimport(n);",
         "",
       ].join("\n"),
       {},
     );
-    const outDir = tempDir("import-like-text-out");
+    const outDir = tempDir("accepted-forms-out");
     const result = buildOf(entry, outDir);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
@@ -433,96 +460,14 @@ describe("talk build host imports", () => {
     expect(bundle).toContain("`import(name) ${");
     expect(bundle).toContain(legalComment);
     expect(bundle).toContain(pattern);
-  });
-
-  it("accepts methods named import or require and property calls named require", () => {
-    const entry = tempProject(
-      "methods",
-      [
-        "export class Loader {",
-        "  import(name) {",
-        '    return "load " + name + Math.random();',
-        "  }",
-        "}",
-        "export const tools = {",
-        "  require(x) {",
-        '    return "tool " + x + Math.random();',
-        "  },",
-        "};",
-        'const labels = { require: (name) => "label " + name + Math.random() };',
-        'export const label = labels.require("@oh-my-pi/a");',
-        'export const optional = labels?.require("@oh-my-pi/b");',
-        "",
-      ].join("\n"),
-      {},
-    );
-    const outDir = tempDir("methods-out");
-    const result = buildOf(entry, outDir);
-    expect(result.stderr).toBe("");
-    expect(result.status).toBe(0);
-    const bundle = readFileSync(join(outDir, "talk.js"), "utf8");
     // The methods and calls reach the emitted code, so the check saw them.
     expect(bundle).toContain("import(name){");
     expect(bundle).toContain("require(x){");
     expect(bundle).toContain('labels.require("@oh-my-pi/a")');
     expect(bundle).toContain('labels?.require("@oh-my-pi/b")');
-  });
-
-  it("accepts calls of private methods named #import and #require", () => {
-    const entry = tempProject(
-      "private-methods",
-      [
-        "export class Loader {",
-        "  #import(name) {",
-        '    return "load " + name + Math.random();',
-        "  }",
-        "  #require(x) {",
-        '    return "need " + x + Math.random();',
-        "  }",
-        "  run(n) {",
-        '    return [this.#import(n), this.#require("@oh-my-pi/a")];',
-        "  }",
-        "}",
-        "",
-      ].join("\n"),
-      {},
-    );
-    const outDir = tempDir("private-methods-out");
-    const result = buildOf(entry, outDir);
-    expect(result.stderr).toBe("");
-    expect(result.status).toBe(0);
-    const bundle = readFileSync(join(outDir, "talk.js"), "utf8");
     // The calls reach the emitted code, so the check saw them.
     expect(bundle).toContain("this.#import(n)");
     expect(bundle).toContain('this.#require("@oh-my-pi/a")');
-  });
-
-  it("accepts calls of Unicode member names that end in import or require", () => {
-    const entry = tempProject(
-      "unicode-members",
-      [
-        "export class Loader {",
-        "  #αimport(name) {",
-        '    return "load " + name + Math.random();',
-        "  }",
-        "  #αrequire(x) {",
-        '    return "need " + x + Math.random();',
-        "  }",
-        "  run(n) {",
-        '    return [this.#αimport(n), this.#αrequire("@oh-my-pi/a")];',
-        "  }",
-        "}",
-        'const obj = { αimport: (n) => "obj " + n + Math.random() };',
-        "export const viaObject = (n) => obj.αimport(n);",
-        "",
-      ].join("\n"),
-      {},
-    );
-    const outDir = tempDir("unicode-members-out");
-    const result = buildOf(entry, outDir);
-    expect(result.stderr).toBe("");
-    expect(result.status).toBe(0);
-    const bundle = readFileSync(join(outDir, "talk.js"), "utf8");
     // Bun writes α as the escape \u{3b1}; the calls reach the emitted code.
     expect(bundle).toContain(String.raw`this.#\u{3b1}import(n)`);
     expect(bundle).toContain(String.raw`this.#\u{3b1}require("@oh-my-pi/a")`);
@@ -551,36 +496,8 @@ describe("talk build host imports", () => {
       "require at offset",
     ],
     [
-      "an import.meta.require call",
-      'export const load = () => import.meta.require("@oh-my-pi/pi-tui");\n',
-      "require at offset",
-    ],
-    [
       "a dynamic import of a variable",
       "export const load = (name) => import(name);\n",
-      "dynamic import without one string literal",
-    ],
-    [
-      "a dynamic import of a concatenation",
-      'export const load = (name) => import("@oh-my-pi/" + name);\n',
-      "dynamic import without one string literal",
-    ],
-    [
-      "a dynamic import between divisions after a property named return",
-      "export const f = (obj, name, divisor) => obj.return / import(name) / divisor;\n",
-      "dynamic import without one string literal",
-    ],
-    [
-      "a dynamic import between divisions after a private member named #return",
-      [
-        "export class Ratio {",
-        "  #return = 2;",
-        "  of(name, divisor) {",
-        "    return this.#return / import(name) / divisor;",
-        "  }",
-        "}",
-        "",
-      ].join("\n"),
       "dynamic import without one string literal",
     ],
   ];
@@ -726,7 +643,39 @@ describe("talk build loader calls", () => {
   });
 
   it.each([
+    [
+      "a dynamic import of a concatenation",
+      'export const load = (name) => import("@oh-my-pi/" + name);',
+      "dynamic import without one string literal",
+    ],
+    [
+      "a dynamic import between divisions after a property named return",
+      "export const f = (obj, name, divisor) => obj.return / import(name) / divisor;",
+      "dynamic import without one string literal",
+    ],
+    [
+      "a dynamic import between divisions after a private member named #return",
+      "class Ratio { #return = 2; of(name, divisor) { return this.#return / import(name) / divisor; } }",
+      "dynamic import without one string literal",
+    ],
+  ])("reports %s", (_label, code, problem) => {
+    const problems = loaderCallProblems(code);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain(problem);
+  });
+
+  it.each([
     ["a literal dynamic import", 'import("@oh-my-pi/a")'],
+    [
+      "import-like text in strings, templates, comments, and regular expressions",
+      [
+        '"import(name)"',
+        `'require("@oh-my-pi/a")'`,
+        '`import(name) ${x} require("@oh-my-pi/a")`',
+        '/*! legal import(name) require("@oh-my-pi/a") */',
+        String.raw`/import(name)|require\("@oh-my-pi\/a"\)|"/`,
+      ].join(";"),
+    ],
     ["a method named import", "class A{import(n){return n}}"],
     ["private member calls", 'this.#import(n);this.#require("@oh-my-pi/a")'],
     ["property calls", 'x.import(n);x?.require("@oh-my-pi/a")'],
