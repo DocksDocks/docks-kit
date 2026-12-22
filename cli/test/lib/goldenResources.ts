@@ -498,6 +498,21 @@ function restoreFolderPermissions(folder: string): void {
   }
 }
 
+const REMOVE_TREE_BOUND_MS = 5_000;
+
+export interface RemoveTreeOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly boundMs?: number;
+  readonly retryMs?: number;
+  readonly now?: () => number;
+  readonly waitMs?: (ms: number) => void;
+  readonly remove?: (path: string) => void;
+}
+
+function waitSynchronously(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 /**
  * Remove `path` and everything below it. A sync can leave a nonempty folder
  * at mode 000: after a removal error that a missing folder permission can
@@ -505,12 +520,33 @@ function restoreFolderPermissions(folder: string): void {
  * and tries once more. Returns the message of the last failed removal when
  * `path` stays, else undefined; it never throws.
  */
-export function removeTree(path: string): string | undefined {
+export function removeTree(path: string, options?: RemoveTreeOptions): string | undefined {
+  const platform = options?.platform ?? process.platform;
+  const remove =
+    options?.remove ?? ((target: string) => rmSync(target, { recursive: true, force: true }));
+  if (platform === "win32") {
+    const boundMs = options?.boundMs ?? REMOVE_TREE_BOUND_MS;
+    const retryMs = options?.retryMs ?? BUSY_RETRY_MS;
+    const now = options?.now ?? (() => performance.now());
+    const waitMs = options?.waitMs ?? waitSynchronously;
+    const deadline = now() + boundMs;
+    for (;;) {
+      try {
+        remove(path);
+        return undefined;
+      } catch (error) {
+        const code = errnoCode(error);
+        if (code === undefined || !BUSY_REMOVAL_CODES.has(code)) return errorMessage(error);
+        if (now() + retryMs > deadline) return errorMessage(error);
+        waitMs(retryMs);
+      }
+    }
+  }
   try {
-    rmSync(path, { recursive: true, force: true });
+    remove(path);
     return undefined;
   } catch (error) {
-    if (process.platform === "win32" || !mayNeedPermissionRepair(error)) return errorMessage(error);
+    if (!mayNeedPermissionRepair(error)) return errorMessage(error);
   }
   try {
     restoreFolderPermissions(path);
@@ -518,7 +554,7 @@ export function removeTree(path: string): string | undefined {
     // The second removal reports what still blocks it.
   }
   try {
-    rmSync(path, { recursive: true, force: true });
+    remove(path);
     return undefined;
   } catch (error) {
     return errorMessage(error);

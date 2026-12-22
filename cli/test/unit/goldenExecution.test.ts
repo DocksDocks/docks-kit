@@ -41,10 +41,12 @@ import {
   removeAtExit,
   removeExitFiles,
   removeTemporaryDirs,
+  removeTree,
   retainExitFile,
   retainTemporaryDir,
   runBeforeTemporaryDirRemoval,
   temporaryDir,
+  type RemoveTreeOptions,
 } from "../lib/goldenResources";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
@@ -99,6 +101,126 @@ describe("run home cleanup", () => {
     expect(cleanupProblems([{ home: join(tmpdir(), "golden\0cleanup") }])).toEqual([
       expect.stringMatching(/^ {2}the run home .* cannot be removed: /),
     ]);
+  });
+});
+
+describe("removeTree", () => {
+  const errnoError = (code: string, message: string): NodeJS.ErrnoException =>
+    Object.assign(new Error(message), { code });
+
+  it.each(["EBUSY", "EPERM", "ENOTEMPTY"] as const)(
+    "retries %s on win32 and succeeds when a later attempt succeeds",
+    (code) => {
+      let clock = 1_000;
+      let attempts = 0;
+      const waits: Array<number> = [];
+      const options: RemoveTreeOptions = {
+        platform: "win32",
+        boundMs: 500,
+        retryMs: 100,
+        now: () => clock,
+        waitMs: (ms) => {
+          waits.push(ms);
+          clock += ms;
+        },
+        remove: () => {
+          attempts += 1;
+          if (attempts < 3) throw errnoError(code, `${code}: resource busy`);
+        },
+      };
+
+      expect(removeTree("C:\\temp\\fixture", options)).toBeUndefined();
+      expect(attempts).toBe(3);
+      expect(waits).toEqual([100, 100]);
+    },
+  );
+
+  it("stops retrying on win32 once boundMs expires and returns the last error message", () => {
+    let clock = 500;
+    let attempts = 0;
+    const waits: Array<number> = [];
+    const options: RemoveTreeOptions = {
+      platform: "win32",
+      boundMs: 250,
+      retryMs: 100,
+      now: () => clock,
+      waitMs: (ms) => {
+        waits.push(ms);
+        clock += ms;
+      },
+      remove: () => {
+        attempts += 1;
+        throw errnoError("EBUSY", `EBUSY attempt ${attempts}`);
+      },
+    };
+
+    expect(removeTree("C:\\temp\\stuck", options)).toBe("EBUSY attempt 3");
+    expect(attempts).toBe(3);
+    expect(waits).toEqual([100, 100]);
+  });
+
+  it("does not retry a non-busy error on win32", () => {
+    let attempts = 0;
+    const waits: Array<number> = [];
+    const options: RemoveTreeOptions = {
+      platform: "win32",
+      boundMs: 500,
+      retryMs: 100,
+      now: () => 0,
+      waitMs: (ms) => {
+        waits.push(ms);
+      },
+      remove: () => {
+        attempts += 1;
+        throw errnoError("EACCES", "EACCES: permission denied");
+      },
+    };
+
+    expect(removeTree("C:\\temp\\denied", options)).toBe("EACCES: permission denied");
+    expect(attempts).toBe(1);
+    expect(waits).toEqual([]);
+  });
+
+  it("does not run the Windows busy-retry loop on POSIX", () => {
+    let ebusyAttempts = 0;
+    const ebusyWaits: Array<number> = [];
+    expect(
+      removeTree(join(tmpdir(), "remove-tree-posix\0ebusy"), {
+        platform: "linux",
+        boundMs: 500,
+        retryMs: 100,
+        now: () => 0,
+        waitMs: (ms) => {
+          ebusyWaits.push(ms);
+        },
+        remove: () => {
+          ebusyAttempts += 1;
+          throw errnoError("EBUSY", "EBUSY: resource busy");
+        },
+      }),
+    ).toBe("EBUSY: resource busy");
+    expect(ebusyAttempts).toBe(1);
+    expect(ebusyWaits).toEqual([]);
+
+    let epermAttempts = 0;
+    const epermWaits: Array<number> = [];
+    expect(
+      removeTree(join(tmpdir(), "remove-tree-posix\0eperm"), {
+        platform: "linux",
+        boundMs: 500,
+        retryMs: 100,
+        now: () => 0,
+        waitMs: (ms) => {
+          epermWaits.push(ms);
+        },
+        remove: () => {
+          epermAttempts += 1;
+          throw errnoError("EPERM", `EPERM attempt ${epermAttempts}`);
+        },
+      }),
+    ).toBe("EPERM attempt 2");
+    expect(epermAttempts).toBe(2);
+    expect(epermWaits).toEqual([]);
   });
 });
 
