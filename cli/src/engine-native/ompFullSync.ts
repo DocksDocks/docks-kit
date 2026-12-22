@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 
 import { replaceFile } from "./atomicWrite";
-import { p } from "./exec";
+import { p } from "./pathJoin";
 import { readTextKeepingBom } from "./fileText";
 import type { OmpPaths } from "./ompPaths";
 

@@ -1,22 +1,21 @@
 import { isAbsolute } from "node:path";
 import { Effect } from "effect";
 
-import { bunRoot } from "./bun";
 import {
   capture,
   captureWithin,
   commandExists,
   HostProcess,
-  p,
   which,
   windowsSearchDirectory,
   type CaptureOutcome,
   type ProcessStopFailed,
 } from "./exec";
-import { engineHome } from "./home";
+import { bunRoot, engineHome } from "./home";
 import { hostOs, platformName, rawPlatform } from "./os";
 import type { HostOs, Invocation } from "./os/types";
-import { field } from "./toolchain";
+import { p } from "./pathJoin";
+import { field } from "./toolchainManifest";
 
 export type ToolId = "git" | "jq" | "curl" | "npm" | "omp" | "bun";
 

@@ -28,7 +28,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { runTidy } from "../../src/commands/tidy";
 import { errnoCode } from "../../src/engine-native/errorText";
 import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
-import { kitCacheDir, scratchRoot, tidyApplyLockPath } from "../../src/engine-native/scratch";
+import { kitCacheDir, tidyApplyLockPath } from "../../src/engine-native/cachePaths";
+import { scratchRoot } from "../../src/engine-native/scratch";
 import {
   actionSubject,
   applyTidy,

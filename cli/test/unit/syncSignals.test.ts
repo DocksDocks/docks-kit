@@ -52,7 +52,7 @@ import { Predicate, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
-import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/scratch";
+import { folderSyncLockPath, syncLockPath } from "../../src/engine-native/cachePaths";
 import { payloadText } from "../../src/payload";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import { escapeRegExp } from "../lib/goldenSnapshot";

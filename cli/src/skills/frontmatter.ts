@@ -1,5 +1,7 @@
 import { type Document, isMap, isScalar, parseDocument, type YAMLError } from "yaml";
 
+import { errorMessage } from "../engine-native/errorText";
+
 export type FrontmatterMapping = { readonly [key: string]: unknown };
 
 export type Extracted =
@@ -57,7 +59,7 @@ export function parseFrontmatter(text: string): Parsed {
   try {
     value = document.toJS();
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    return { ok: false, error: errorMessage(error) };
   }
   if (value === null) return { ok: true, value: {}, document, duplicateKeys };
   if (!isMapping(value)) return { ok: false, error: "frontmatter must be a YAML mapping/object" };

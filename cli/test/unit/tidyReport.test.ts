@@ -622,6 +622,33 @@ describe("measureTempDirectorySizes", () => {
     },
   );
 
+  it.skipIf(WINDOWS)(
+    "fails instead of skipping when lstat returns ENOTDIR after du failure",
+    async () => {
+      const base = mkdtempSync(join(tmpdir(), "tidy-du-enotdir-"));
+      try {
+        const blocker = join(base, "blocker");
+        writeFileSync(blocker, "x\n");
+        const target = join(blocker, "child");
+        const failedDu = { code: 1, stdout: "", stderr: "not a directory", missing: false };
+        const host: TidyHost = {
+          ...stubHost([]),
+          run: () => Effect.succeed(failedDu),
+        };
+
+        const failure = await Effect.runPromise(
+          Effect.flip(measureTempDirectorySizes([[target]], host)).pipe(
+            Effect.provide(BunServices.layer),
+          ),
+        );
+
+        expect(failure.message).toBe(`du ${target}: not a directory`);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.skipIf(WINDOWS)("fails when du is missing from PATH", async () => {
     const missing = { code: null, stdout: "", stderr: "ENOENT", missing: true };
     const host: TidyHost = {

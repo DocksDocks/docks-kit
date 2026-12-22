@@ -1,6 +1,4 @@
-import type { JsonObject } from "./sharedTypes";
-
-export type Json = null | boolean | number | string | Array<Json> | { [key: string]: Json };
+import type { Json, JsonObject } from "./sharedTypes";
 
 export function isObject(v: Json): v is JsonObject {
   return typeof v === "object" && v !== null && !Array.isArray(v);

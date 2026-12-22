@@ -3,10 +3,11 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { Effect, FileSystem, Option, Result, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
+import { kitCacheDir } from "./cachePaths";
 import { errnoCode, errorMessage } from "./errorText";
-import { p } from "./exec";
 import { nodeError } from "./fileText";
 import { rawPlatform } from "./os";
+import { p } from "./pathJoin";
 import { mutationRegion } from "./signalGuard";
 
 const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -43,22 +44,6 @@ const resolveRealPath = Effect.fnUntraced(function* (path: string) {
 
 const failureMessage = (error: PlatformError | ScratchOperationFailed): string =>
   error._tag === "PlatformError" ? errorMessage(nodeError(error)) : error.message;
-
-export function kitCacheDir(home: string): string {
-  return p(home, ".cache", "docks-kit");
-}
-
-export function tidyApplyLockPath(home: string): string {
-  return join(kitCacheDir(home), "tidy-lock.db");
-}
-
-export function syncLockPath(home: string): string {
-  return join(kitCacheDir(home), "sync-lock.db");
-}
-
-export function folderSyncLockPath(folder: string): string {
-  return join(folder, ".docks-kit-sync-lock.db");
-}
 
 export function scratchRoot(home: string): string {
   return p(kitCacheDir(home), "scratch");
