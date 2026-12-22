@@ -14,10 +14,12 @@ import {
   actionVerb,
   agentWorktreeRoot,
   applyTidy,
+  createTidyCache,
   defaultTidyHost,
   mainRepository,
   planTidy,
   type ProcessRow,
+  type TidyCache,
   type TidyHost,
   type TidyInputs,
   type TidyPlan,
@@ -46,8 +48,9 @@ const planAndApply = Effect.fnUntraced(function* (
   perform: boolean,
   inputs: TidyInputs,
   host: TidyHost,
+  cache?: TidyCache,
 ): Effect.fn.Return<TidyPlan, ProcessStopFailed | PlatformError, FileSystem.FileSystem> {
-  const plan = yield* planTidy(inputs, host);
+  const plan = yield* planTidy(inputs, host, cache);
   for (const action of plan.actions) {
     yield* Console.log(`${actionVerb(action)} ${actionSubject(action)}: ${action.reason}`);
   }
@@ -119,12 +122,14 @@ export const runTidy = Effect.fn("runTidy")(function* (
   ProcessStopFailed | PlatformError | LockAcquireError,
   FileSystem.FileSystem
 > {
-  const probes = options.report && !options.apply ? previewHost(host) : host;
+  const preview = options.report && !options.apply;
+  const cache = preview ? createTidyCache() : undefined;
+  const probes = preview ? previewHost(host) : host;
   const plan = options.apply
     ? yield* planAndApplyUnderLock(inputs, host)
-    : yield* planAndApply(false, inputs, probes);
+    : yield* planAndApply(false, inputs, probes, cache);
   if (plan === undefined || !options.report) return;
-  const sections = yield* buildTidyReport(inputs, probes, plan.docker);
+  const sections = yield* buildTidyReport(inputs, probes, plan.docker, cache);
   for (const section of sections) {
     yield* Console.log(`== ${section.title}`);
     for (const line of section.lines) yield* Console.log(line);
