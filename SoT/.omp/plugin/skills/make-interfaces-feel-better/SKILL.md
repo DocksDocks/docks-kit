@@ -1,8 +1,8 @@
 ---
 name: make-interfaces-feel-better
-description: "Use when building or reviewing UI components; fixing positioning that feels off; placing popovers/dropdowns/tooltips; or polishing animations, hover/press states, shadows, borders, typography, icons, and enter/exit transitions. Triggers on 'make it feel better', 'feels off', 'looks weird', or visual-detail polish. Not for color/token systems (use design-tokenization) or composition APIs (use react-component-patterns). Not for accessibility semantics/keyboard/ARIA (use accessibility)."
+description: "Use when polishing UI components that feel off or look weird: popover/tooltip placement, animations, hover/press states, shadows, borders, typography, icons, and transitions. Not for color tokens (use design-tokenization), React APIs (use react-component-patterns), or keyboard/ARIA (use accessibility)."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
   upstream:
     source: https://github.com/jakubkrehel/make-interfaces-feel-better
     license: MIT

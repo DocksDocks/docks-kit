@@ -1,8 +1,8 @@
 ---
 name: plan-workspace
-description: "Use when bootstrapping, migrating, auditing, or explicitly refreshing a GitHub-issue plan workspace, its labels, docs/PLAN.md standard, or root routing. Not for deciding, drafting, reviewing, or implementing an individual goal (use plan-manager or plan-reviewer)."
+description: "Use when bootstrapping, migrating, auditing, or refreshing a GitHub-issue plan workspace, its labels, docs/PLAN.md, or root routing. Not for planning or implementing one goal (use plan-manager or plan-reviewer)."
 metadata:
-  updated: "2026-12-20"
+  updated: "2026-12-22"
 ---
 
 # Plans Workspace

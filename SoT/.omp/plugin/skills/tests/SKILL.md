@@ -1,8 +1,8 @@
 ---
 name: tests
-description: "Use when writing, changing, or judging tests: tests or coverage for code that already exists, test-first work when the user asks for TDD, test-first, or red-green-refactor, characterization before a refactor or a port, the choice of a test type, a flaky test, or whether a test still guards a defect. Runs docks-kit tests guard on JavaScript and TypeScript. Not for slow CI or test runs (use ci-speed), a bug fix with its regression test (use fix-workflow), or tests of Effect code (use effect-ts)."
+description: "Use when writing, changing, or judging tests: coverage, TDD/test-first, characterization before a refactor/port, test-type choice, flaky tests, or running docks-kit tests guard (JS/TS). Not for slow CI/test runs (use ci-speed), bug fixes (use fix-workflow), or Effect tests (use effect-ts)."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
 ---
 
 # Tests
