@@ -1,22 +1,25 @@
 import { Effect } from "effect";
 
 import { parseOptions } from "./args";
-import { ghResult, parseJson } from "./github";
+import { ghResultAsync, parseJson } from "./github";
 import { printLine } from "./output";
 import { listedPlans, PLAN_LIST_LIMIT } from "./planListing";
 import { blankFencedRegions, closingReferences, REPOSITORY_NAME } from "./records";
 import {
+  commentDoc,
   decisionLines,
   followUpUrl,
   inlineFollowUps,
+  parseReceipt,
   pendingResponseMismatch,
   PLAN_PASS_FIELD,
-  receiptBinding,
   receiptCandidate,
   responseRound,
+  type CommentDocument,
   type ReviewKind,
 } from "./reviews";
-import { readTimelineTrust } from "./timelineTrust";
+import { ReadConcurrency } from "./services";
+import { readTimelineTrustBatch, type TimelineTrust } from "./timelineTrust";
 import { at, attempt, field, type IssueComment, list, sameName, text } from "./types";
 
 interface Location {
@@ -59,8 +62,8 @@ const sourceCell = (source: Source): string =>
 export const followUpStatesQuery = (numbers: ReadonlyArray<number>): string =>
   `query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){${numbers.map((number) => `i${number}:issue(number:${number}){state}`).join(" ")}}}`;
 
-function passPhase(body: string): ReviewKind | undefined {
-  const [decision] = decisionLines(body);
+function passPhase(doc: CommentDocument): ReviewKind | undefined {
+  const [decision] = decisionLines(doc);
   if (decision === undefined) return undefined;
   return PLAN_PASS_FIELD.test(decision) ? "plan" : "code";
 }
@@ -70,7 +73,7 @@ function planFilings(plan: number, comments: ReadonlyArray<IssueComment>): Array
   const filings: Array<Filing> = [];
   for (const comment of comments) {
     const round = responseRound(comment.body);
-    const phase = passPhase(comment.body);
+    const phase = round === undefined ? undefined : passPhase(commentDoc(comment));
     if (round !== undefined && phase !== undefined) {
       const source: Source = { plan, phase, round: Number(round) };
       if (pendingResponseMismatch(comment.body, phase, round) === undefined)
@@ -82,10 +85,11 @@ function planFilings(plan: number, comments: ReadonlyArray<IssueComment>): Array
       continue;
     }
     const receipt = receiptCandidate(comment);
-    if (receipt?.lines.length !== 2) continue;
-    const url = followUpUrl(receipt.lines[0]);
-    const bound = [...pending].find(([id]) => receipt.lines[1] === receiptBinding(id));
-    if (url !== undefined && bound !== undefined) filings.push({ ...bound[1], url });
+    if (receipt === undefined) continue;
+    const parsed = parseReceipt(receipt);
+    if (parsed.kind !== "valid") continue;
+    const bound = pending.get(parsed.pendingId);
+    if (bound !== undefined) filings.push({ ...bound, url: parsed.url });
   }
   return filings;
 }
@@ -109,41 +113,56 @@ function planLinks(body: string, location: Location): Map<string, Link> {
   return links;
 }
 
+const STATE_BATCH_SIZE = 20;
+
 const readStates = Effect.fn("plan.followUps.readStates")(function* (
   repository: { readonly host: string; readonly owner: string; readonly name: string },
   numbers: ReadonlyArray<number>,
 ) {
   const states = new Map<number, StateRead>();
   if (numbers.length === 0) return states;
-  const result = yield* ghResult([
-    "api",
-    "graphql",
-    "--hostname",
-    repository.host,
-    "-f",
-    `owner=${repository.owner}`,
-    "-f",
-    `repo=${repository.name}`,
-    "-f",
-    `query=${followUpStatesQuery(numbers)}`,
-  ]);
-  const response = yield* parseJson(result.stdout, "gh api graphql").pipe(
-    Effect.orElseSucceed(() => undefined),
+  const chunks: Array<ReadonlyArray<number>> = [];
+  for (let index = 0; index < numbers.length; index += STATE_BATCH_SIZE)
+    chunks.push(numbers.slice(index, index + STATE_BATCH_SIZE));
+  const concurrency = yield* ReadConcurrency;
+  const replies = yield* Effect.forEach(
+    chunks,
+    (chunk) =>
+      ghResultAsync([
+        "api",
+        "graphql",
+        "--hostname",
+        repository.host,
+        "-f",
+        `owner=${repository.owner}`,
+        "-f",
+        `repo=${repository.name}`,
+        "-f",
+        `query=${followUpStatesQuery(chunk)}`,
+      ]).pipe(Effect.map((result) => ({ chunk, result }))),
+    { concurrency },
   );
-  const failure = result.stderr.trim() || `the state read exited ${result.status}`;
-  for (const number of numbers) {
-    const alias = `i${number}`;
-    const state = text(at(response, "data", "repository", alias, "state"));
-    const error = list(field(response, "errors")).find((entry) => at(entry, "path", "1") === alias);
-    states.set(
-      number,
-      state === undefined
-        ? {
-            kind: "unread",
-            reason: (text(field(error, "message")) ?? failure).replace(/\s+/g, " ").trim(),
-          }
-        : { kind: "read", state: state.toLowerCase() },
+  for (const { chunk, result } of replies) {
+    const response = yield* parseJson(result.stdout, "gh api graphql").pipe(
+      Effect.orElseSucceed(() => undefined),
     );
+    const failure = result.stderr.trim() || `the state read exited ${result.status}`;
+    for (const number of chunk) {
+      const alias = `i${number}`;
+      const state = text(at(response, "data", "repository", alias, "state"));
+      const error = list(field(response, "errors")).find(
+        (entry) => at(entry, "path", "1") === alias,
+      );
+      states.set(
+        number,
+        state === undefined
+          ? {
+              kind: "unread",
+              reason: (text(field(error, "message")) ?? failure).replace(/\s+/g, " ").trim(),
+            }
+          : { kind: "read", state: state.toLowerCase() },
+      );
+    }
   }
   return states;
 });
@@ -160,12 +179,19 @@ export const planFollowUps = Effect.fn("plan.followUps")(function* (
   if (selection.limited) gaps.push(`the list stopped at ${limit} plans; more plans may exist`);
   const filings: Array<Filing> = [];
   const trusted = new Set<number>();
+  const batch = yield* readTimelineTrustBatch(
+    repository,
+    plans.map((plan) => ({
+      number: plan.number,
+      read: `the timeline read of plan #${plan.number}`,
+    })),
+  );
   for (const plan of plans) {
-    const trust = yield* readTimelineTrust(
-      repository,
-      plan.number,
-      `the timeline read of plan #${plan.number}`,
-    );
+    const trust: TimelineTrust = batch.get(plan.number)?.trust ?? {
+      kind: "untrusted",
+      failure: "read-failed",
+      message: `cannot read the timeline read of plan #${plan.number}`,
+    };
     if (trust.kind === "untrusted")
       gaps.push(`#${plan.number} untrusted: ${trust.failure}: ${trust.message}`);
     else {

@@ -9,52 +9,64 @@ export interface ContextTreeTable {
   readonly firstCells: ReadonlyArray<string>;
 }
 
-const RECORD = "\x1e";
-const SECTION = "section\n";
-const TABLE = "table ";
+const SECTION = "\x02";
+const HEADING = "\x03";
+const TABLE_START = "\x04";
+const TABLE_END = "\x05";
 
 const omit = (): string => "";
 const markup = (): string => "\x01";
-const cell = (value: string): string => `${JSON.stringify(value)},`;
-const isTableRow = (row: unknown): row is Array<string> =>
-  Array.isArray(row) && row.every((value: unknown) => typeof value === "string");
 
 export function sectionTable(text: string, title: string): SectionTable | null {
-  const records = Bun.markdown
-    .render(text, {
-      heading: (children, { level }) =>
-        `${RECORD}${level === 2 && children === title ? SECTION : "heading\n"}`,
-      table: (rows) =>
-        `${RECORD}${TABLE}${JSON.stringify(
-          rows
-            .trimEnd()
-            .split("\n")
-            .map((row): unknown => JSON.parse(row)),
-        )}\n`,
-      th: cell,
-      td: cell,
-      tr: (cells) => `[${cells.slice(0, -1)}]\n`,
-      codespan: (value) => `\0${value}\0`,
-      paragraph: omit,
-      html: markup,
-      link: markup,
-      image: markup,
-      strong: markup,
-      emphasis: markup,
-      strikethrough: markup,
-      code: omit,
-      blockquote: omit,
-      list: omit,
-      hr: omit,
-    })
-    .split(RECORD);
-  const section = records.findIndex((record) => record.startsWith(SECTION));
-  const first = section === -1 ? undefined : records[section + 1];
-  if (first === undefined || !first.startsWith(TABLE)) return null;
-  const table: unknown = JSON.parse(first.slice(TABLE.length, first.indexOf("\n")));
-  if (!Array.isArray(table) || !table.every(isTableRow)) return null;
-  const [header = [], ...rows] = table;
-  return { header, rows };
+  const tables: Array<SectionTable> = [];
+  let rowCells: Array<string> = [];
+  let tableRows: Array<Array<string>> = [];
+  const rendered = Bun.markdown.render(text, {
+    heading: (children, { level }) => (level === 2 && children === title ? SECTION : HEADING),
+    table: () => {
+      const [header = [], ...rows] = tableRows;
+      tableRows = [];
+      const index = tables.length;
+      tables.push({ header, rows });
+      return `${TABLE_START}${index}${TABLE_END}`;
+    },
+    th: (value) => {
+      rowCells.push(value);
+      return "";
+    },
+    td: (value) => {
+      rowCells.push(value);
+      return "";
+    },
+    tr: () => {
+      tableRows.push(rowCells);
+      rowCells = [];
+      return "";
+    },
+    codespan: (value) => `\0${value}\0`,
+    paragraph: omit,
+    html: markup,
+    link: markup,
+    image: markup,
+    strong: markup,
+    emphasis: markup,
+    strikethrough: markup,
+    code: omit,
+    blockquote: omit,
+    list: omit,
+    hr: omit,
+  });
+  const section = rendered.indexOf(SECTION);
+  if (section === -1) return null;
+  for (let i = section + 1; i < rendered.length; i += 1) {
+    const ch = rendered[i];
+    if (ch === HEADING || ch === SECTION) return null;
+    if (ch === TABLE_START) {
+      const end = rendered.indexOf(TABLE_END, i + 1);
+      return end === -1 ? null : (tables[Number(rendered.slice(i + 1, end))] ?? null);
+    }
+  }
+  return null;
 }
 
 export function contextTreeTable(text: string): ContextTreeTable | null {

@@ -1,9 +1,9 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { extractFrontmatter } from "../../src/skills/frontmatter.ts";
 import config from "./config.json" with { type: "json" };
+import { loadPluginContent, type PluginContent } from "./load.ts";
 import { type MarkdownScan, markdownScans } from "./markdownScan.ts";
-import { findSkillFiles, pluginDir, skillsDir } from "./pluginTree.ts";
+import { pluginDir, skillsDir } from "./pluginTree.ts";
 
 /**
  * The reference checks of the DocksDocks/docks gate, ported to the kit plugin:
@@ -20,12 +20,6 @@ const shown = (repoRoot: string, file: string): string =>
 
 const TOC_LINES = 30;
 const URL_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
-
-const markdownText = (file: string): string => {
-  const text = readFileSync(file, "utf8");
-  const extracted = extractFrontmatter(text);
-  return extracted.ok ? extracted.body : text;
-};
 
 const insideFolder = (folder: string, path: string): boolean => {
   const rest = relative(folder, path);
@@ -77,11 +71,13 @@ function htmlTargetFailure(target: string): string | undefined {
     : `raw HTML link -> ${target}; write it as a Markdown link, which the link check reads`;
 }
 
-export function checkReferences(repoRoot: string): Array<string> {
+export function checkReferences(repoRoot: string, content?: PluginContent): Array<string> {
+  const loaded = content ?? loadPluginContent(repoRoot);
+  loaded.assertPluginDir();
   const failures: Array<string> = [];
-  const plugin = pluginDir(repoRoot);
-  const files = markdownFiles(plugin, new Set()).sort();
-  const linkScans = markdownScans(files.map(markdownText));
+  const plugin = loaded.pluginDir;
+  const files = loaded.markdownFiles;
+  const linkScans = loaded.bodyScans();
   const anchors = anchorIndex(files, linkScans);
   linkScans.forEach((scan, index) => {
     const file = files[index];
@@ -93,38 +89,47 @@ export function checkReferences(repoRoot: string): Array<string> {
       if (problem !== undefined) failures.push(`${shown(repoRoot, file)}: ${problem}`);
     }
   });
-  const longReferences: Array<{ readonly file: string; readonly text: string }> = [];
-  for (const file of findSkillFiles(skillsDir(repoRoot))) {
+  const longReferences: Array<{
+    readonly file: string;
+    readonly text: string;
+    readonly reusedScan: MarkdownScan | undefined;
+  }> = [];
+  for (const file of loaded.skillFiles) {
     const dir = dirname(file);
     const name = shown(repoRoot, file);
-    const content = readFileSync(file, "utf8");
-    const referencesDir = join(dir, "references");
-    if (!existsSync(referencesDir) || !statSync(referencesDir).isDirectory()) continue;
-    for (const entry of readdirSync(referencesDir)) {
-      const reference = join(referencesDir, entry);
-      if (!statSync(reference).isFile()) continue;
-      if (!content.includes(entry)) {
+    const skillText = loaded.text(file);
+    for (const entry of loaded.referencesEntries(dir)) {
+      if (!entry.isFile && !(entry.isSymbolicLink && statSync(entry.path).isFile())) continue;
+      if (!skillText.includes(entry.name)) {
         failures.push(
-          `${name}: orphan reference references/${entry} (never mentioned in SKILL.md)`,
+          `${name}: orphan reference references/${entry.name} (never mentioned in SKILL.md)`,
         );
       }
-      if (!entry.endsWith(".md")) continue;
-      const text = readFileSync(reference, "utf8");
+      if (!entry.name.endsWith(".md")) continue;
+      const text = loaded.text(entry.path);
       const lines = text.split(/\r?\n/);
       if ((text.endsWith("\n") ? lines.length - 1 : lines.length) > TOC_LINE_THRESHOLD) {
-        longReferences.push({ file: reference, text });
+        const mdIndex = loaded.markdownIndex.get(entry.path);
+        const reusedScan =
+          mdIndex !== undefined && loaded.body(entry.path) === text
+            ? linkScans[mdIndex]
+            : undefined;
+        longReferences.push({ file: entry.path, text, reusedScan });
       }
     }
   }
-  const scans = markdownScans(
-    longReferences.flatMap(({ text }) => [
-      text,
-      text.split(/\r?\n/).slice(0, TOC_LINES).join("\n"),
-    ]),
-  );
-  longReferences.forEach(({ file, text }, index) => {
-    const headings = scans[2 * index].headings.filter(({ level }) => level === 2 || level === 3);
-    const hasToc = scans[2 * index + 1].headings.some(
+  const scanInputs: Array<string> = [];
+  const scanIndices = longReferences.map(({ text, reusedScan }) => {
+    const fullIndex = reusedScan === undefined ? scanInputs.push(text) - 1 : -1;
+    const headIndex = scanInputs.push(text.split(/\r?\n/).slice(0, TOC_LINES).join("\n")) - 1;
+    return { fullIndex, headIndex };
+  });
+  const scans = scanInputs.length === 0 ? [] : markdownScans(scanInputs);
+  longReferences.forEach(({ file, text, reusedScan }, index) => {
+    const { fullIndex, headIndex } = scanIndices[index];
+    const fullScan = reusedScan ?? scans[fullIndex];
+    const headings = fullScan.headings.filter(({ level }) => level === 2 || level === 3);
+    const hasToc = scans[headIndex].headings.some(
       ({ level, text: title }) => level === 2 && /^(?:Contents|Table of contents)\b/i.test(title),
     );
     if (headings.length >= TOC_HEADING_MIN && !hasToc) {
@@ -142,11 +147,14 @@ const SKILL_MENTION = /`([a-z0-9][a-z0-9-]*)` skill\b/g;
 export function checkSkillNames(
   repoRoot: string,
   external: ReadonlyArray<string> = config.externalSkills,
+  content?: PluginContent,
 ): Array<string> {
-  const known = new Set([...external, ...kitSkillNames(repoRoot)]);
+  const loaded = content ?? loadPluginContent(repoRoot);
+  loaded.assertPluginDir();
+  const known = new Set([...external, ...loaded.skillNames]);
   const failures: Array<string> = [];
-  const files = markdownFiles(pluginDir(repoRoot), new Set()).sort();
-  markdownScans(files.map((file) => readFileSync(file, "utf8"))).forEach(({ prose }, index) => {
+  const files = loaded.markdownFiles;
+  loaded.rawScans().forEach(({ prose }, index) => {
     const unknown = new Set(
       [...prose.matchAll(SKILL_MENTION)]
         .map((match) => match[1])
@@ -160,9 +168,6 @@ export function checkSkillNames(
   });
   return failures;
 }
-
-const kitSkillNames = (repoRoot: string): Array<string> =>
-  findSkillFiles(skillsDir(repoRoot)).map((file) => basename(dirname(file)));
 
 const SKILL_URL =
   /skill:\/\/([a-z0-9][a-z0-9-]*)((?:\/[A-Za-z0-9_.-]+)*)(?:#([^\s`()<>[\]"']*[^\s`()<>[\]"'.,;:!?]))?/g;
@@ -251,23 +256,25 @@ function codeSpanPointerProblem(plugin: string, file: string, span: string): str
     : `\`${span}\` leaves its folder; write ${openableReferenceForm(plugin, path, fragment)}`;
 }
 
-export function checkPointers(repoRoot: string): Array<string> {
-  const plugin = pluginDir(repoRoot);
-  const skills = skillsDir(repoRoot);
-  const names = new Set(kitSkillNames(repoRoot));
-  const files = markdownFiles(plugin, new Set()).sort();
-  const texts = files.map((file) => readFileSync(file, "utf8"));
-  const scans = markdownScans(texts);
+export function checkPointers(repoRoot: string, content?: PluginContent): Array<string> {
+  const loaded = content ?? loadPluginContent(repoRoot);
+  loaded.assertPluginDir();
+  const plugin = loaded.pluginDir;
+  const skills = loaded.skillsDir;
+  const names = new Set(loaded.skillNames);
+  const files = loaded.markdownFiles;
+  const scans = loaded.rawScans();
   const anchors = anchorIndex(files, scans);
   const failures: Array<string> = [];
   files.forEach((file, index) => {
+    const source = loaded.text(file);
     const problems = new Set<string>();
     const report = (problem: string): void => {
       if (problems.has(problem)) return;
       problems.add(problem);
       failures.push(`${shown(repoRoot, file)}: ${problem}`);
     };
-    for (const [, name, rawPath, fragment] of texts[index].matchAll(SKILL_URL)) {
+    for (const [, name, rawPath, fragment] of source.matchAll(SKILL_URL)) {
       const path = rawPath.replace(/\.+$/, "");
       const problem = skillUrlProblem(skills, names, anchors, [name, path, fragment]);
       if (problem !== undefined) report(`skill://${name}${path} ${problem}`);
@@ -282,7 +289,7 @@ export function checkPointers(repoRoot: string): Array<string> {
       if (problem !== undefined)
         report(name === undefined ? problem : `skill://${name}${path} ${problem}`);
     }
-    for (const [, name] of texts[index].matchAll(RULE_URL)) {
+    for (const [, name] of source.matchAll(RULE_URL)) {
       if (!existsSync(join(plugin, "rules", `${name}.md`))) {
         report(`rule://${name} names no rule file under rules/`);
       }
