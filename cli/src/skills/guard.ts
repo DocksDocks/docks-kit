@@ -5,15 +5,9 @@ import * as Iterable from "effect/Iterable";
 import { type Document, isAlias, isMap, isScalar } from "yaml";
 
 import { SkillFiles } from "./files";
-import {
-  extractFrontmatter,
-  fieldNode,
-  type FrontmatterMapping,
-  parseFrontmatter,
-} from "./frontmatter";
+import { fieldNode, type FrontmatterMapping } from "./frontmatter";
 import {
   ageDays,
-  bodyLines,
   dateSeconds,
   FRESH_DAYS,
   LISTING_DESCRIPTION_LENGTH,
@@ -21,6 +15,8 @@ import {
   metadataUpdated,
   metadataUpstream,
   MIN_TARGET_BODY_LINES,
+  type ParsedSkill,
+  parseSkill,
   scoreSkill,
   slopCount,
   splitLines,
@@ -175,12 +171,15 @@ function bodyFindings(lines: number): Array<Finding> {
   return findings;
 }
 
-export function frontFindings(dir: string, content: string, nowMillis: number): Array<Finding> {
-  const extracted = extractFrontmatter(content);
-  if (!extracted.ok) return [fail("frontmatter", extracted.error), ...bodyFindings(0)];
+export function frontFindingsOf(
+  dir: string,
+  skill: ParsedSkill,
+  nowMillis: number,
+): Array<Finding> {
+  if (!skill.extracted.ok) return [fail("frontmatter", skill.extracted.error), ...bodyFindings(0)];
   const findings: Array<Finding> = [];
-  const parsed = parseFrontmatter(extracted.text);
-  if (parsed.ok) {
+  const { parsed } = skill;
+  if (parsed?.ok === true) {
     const vendored = metadataUpstream(parsed.value) !== undefined;
     findings.push(
       ...parsed.duplicateKeys.map((duplicate) =>
@@ -193,17 +192,27 @@ export function frontFindings(dir: string, content: string, nowMillis: number): 
       ...descriptionFindings(parsed.value, parsed.document, vendored),
       ...updatedFindings(parsed.value, vendored, nowMillis),
     );
-  } else {
+  } else if (parsed !== undefined) {
     findings.push(fail("frontmatter", `invalid YAML frontmatter: ${parsed.error}`));
   }
-  findings.push(...bodyFindings(bodyLines(extracted.body).length));
+  findings.push(...bodyFindings(skill.bodyLineCount));
   return findings;
+}
+
+export function frontFindings(dir: string, content: string, nowMillis: number): Array<Finding> {
+  return frontFindingsOf(dir, parseSkill(content), nowMillis);
 }
 
 export const NESTED_REFERENCES: Finding = fail(
   "references",
   "references/ must stay one level deep (agentskills.io: avoid deep reference chains)",
 );
+
+export function slopFindingsOf(skill: ParsedSkill): Array<Finding> {
+  return skill.slop > 0
+    ? [warn("slop", `${skill.slop} slop word(s) in prose (comprehensive/robust/elegant/seamless)`)]
+    : [];
+}
 
 export function slopFindings(content: string): Array<Finding> {
   const slop = slopCount(splitLines(content));

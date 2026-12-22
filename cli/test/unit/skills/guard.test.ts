@@ -1,4 +1,12 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
+
+import {
+  frontFindings,
+  frontFindingsOf,
+  slopFindings,
+  slopFindingsOf,
+} from "../../../src/skills/guard";
+import { parseSkill, scoreSkill, scoreSkillOf } from "../../../src/skills/rubric";
 
 import { expectRun, fixture } from "../../lib/agentDocs/harness";
 import {
@@ -750,5 +758,31 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
       [failed(1, 0, 0)],
       "FAIL: not a directory: --per-file\n",
     );
+  });
+
+  it("parseSkill snapshot matches string helpers across valid, slop, and invalid YAML skills", () => {
+    const now = Date.now();
+    const cases = [
+      skillText(BASE_FRONTMATTER, BASE_BODY),
+      skillText(BASE_FRONTMATTER, ["A robust check.", ...bodyLines(79)]),
+      skillText(replaced("description:", "description: Use when: probing"), bodyLines(10)),
+      `${[...BASE_FRONTMATTER, "---", ...BASE_BODY].join("\n")}\n`,
+    ];
+    for (const content of cases) {
+      const parsed = parseSkill(content);
+      expect(frontFindingsOf("skills/probe", parsed, now)).toEqual(
+        frontFindings("skills/probe", content, now),
+      );
+      expect(slopFindingsOf(parsed)).toEqual(slopFindings(content));
+      expect(scoreSkillOf(parsed, now)).toEqual(scoreSkill(content, now));
+    }
+    const invalidYamlShortBody = skillText(
+      replaced("description:", "description: Use when: probing"),
+      bodyLines(10),
+    );
+    expect(frontFindingsOf("skills/probe", parseSkill(invalidYamlShortBody), now)).toEqual([
+      expect.objectContaining({ level: "fail", rule: "frontmatter" }),
+      expect.objectContaining({ level: "warn", rule: "body-length" }),
+    ]);
   });
 });

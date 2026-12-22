@@ -5,7 +5,7 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { AgentDocsServicesLive } from "../../../src/agentDocs/services";
-import { agentsDocs, nestedNodes } from "../../../src/agentDocs/shared";
+import { agentsDocs, byteOrder, nestedNodes } from "../../../src/agentDocs/shared";
 
 import {
   AGENT_DOCS_HOST_SUPPORTED,
@@ -182,7 +182,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       expectRun(run("agent-first", ["check"], fx), 0, [], listing.stderr.repeat(5));
     });
 
-    it("C1 a missing root AGENTS.md, and one that names no test or lint command", () => {
+    it("C1 a missing root AGENTS.md, one that names no test or lint command, and a single verification gate", () => {
       expectRun(run("agent-first", ["check"], fixture()), 0, [
         "FAIL C1 root AGENTS.md missing",
         C9_NO_SKILL,
@@ -197,11 +197,33 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         ...BASE,
         files: {
           ...BASE_FILES,
-          "AGENTS.md": `# Repo\n\nThe builder tests each linter.\n\n${STALE}`,
+          "AGENTS.md": "# Repo\n\nThe builder tests each linter; the checker verifies it.\n",
         },
       });
       // `grep -w`: a kind inside a longer word names no command.
       expectRun(run("agent-first", ["check"], parts), 0, [C1("build"), C1("test"), C1("lint")]);
+      const checkGate = fixture({
+        ...BASE,
+        files: { ...BASE_FILES, "AGENTS.md": "# Repo\n\nRun `bun run check` before committing.\n" },
+      });
+      expectRun(run("agent-first", ["check"], checkGate), 0, []);
+      const verifyGate = fixture({
+        ...BASE,
+        files: { ...BASE_FILES, "AGENTS.md": "# Repo\n\nRun `make verify` before committing.\n" },
+      });
+      expectRun(run("agent-first", ["check"], verifyGate), 0, []);
+    });
+
+    it("byteOrder matches UTF-8 byte order across ASCII, BMP, and supplementary code points", () => {
+      const samples = ["", "a", "Z", "é", "\uE000", "\uFFFF", "\u{1F600}", "a\u{1F600}", "a\uE000"];
+      for (const a of samples) {
+        for (const b of samples) {
+          expect(Math.sign(byteOrder(a, b))).toBe(
+            Math.sign(Buffer.compare(Buffer.from(a), Buffer.from(b))),
+          );
+        }
+      }
+      expect(byteOrder("\u{1F600}", "\uE000")).toBeGreaterThan(0);
     });
 
     it("C2 an unrouted node and a dead route; @ and ./ prefixes of a row are stripped", () => {

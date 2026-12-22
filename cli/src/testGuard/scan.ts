@@ -77,6 +77,14 @@ const JASMINE_GLOBALS: ReadonlySet<string> = new Set([
   "fit",
   "fdescribe",
 ]);
+const GLOBAL_CHAIN_ROOTS: ReadonlySet<string> = new Set([
+  ...RUNNER_NAMES,
+  ...JASMINE_GLOBALS,
+  "expect",
+  "assert",
+  "require",
+  "globalThis",
+]);
 const MODIFIER_KEYS: ReadonlySet<string> = new Set(["skip", "only", "todo"]);
 
 const VALUE_MEMBERS: ReadonlySet<string> = new Set(["name", "length", "toString"]);
@@ -343,7 +351,29 @@ type FunctionExpressionNode = Extract<
 const isNode = (value: unknown): value is Node =>
   typeof value === "object" && value !== null && "type" in value && typeof value.type === "string";
 
+const LEAF_TYPES: ReadonlySet<string> = new Set([
+  "Identifier",
+  "StringLiteral",
+  "NumericLiteral",
+  "BooleanLiteral",
+  "NullLiteral",
+  "BigIntLiteral",
+  "RegExpLiteral",
+  "TemplateElement",
+  "ThisExpression",
+  "Super",
+  "PrivateName",
+  "JSXText",
+  "JSXEmptyExpression",
+  "DebuggerStatement",
+  "EmptyStatement",
+  "Import",
+]);
+
 const SKIPPED_KEYS: ReadonlySet<string> = new Set([
+  "type",
+  "start",
+  "end",
   "loc",
   "extra",
   "leadingComments",
@@ -358,15 +388,25 @@ const SKIPPED_KEYS: ReadonlySet<string> = new Set([
   "implements",
 ]);
 
-function childNodes(node: Node): ReadonlyArray<Node> {
-  const children: Array<Node> = [];
-  for (const [key, value] of Object.entries(node)) {
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+function forEachChild(node: Node, visit: (child: Node) => void): void {
+  if (LEAF_TYPES.has(node.type)) return;
+  const raw: unknown = node;
+  if (!isRecord(raw)) return;
+  for (const key in raw) {
     if (SKIPPED_KEYS.has(key)) continue;
+    const value = raw[key];
     if (Array.isArray(value)) {
-      for (const item of value) if (isNode(item)) children.push(item);
-    } else if (isNode(value)) children.push(value);
+      for (let i = 0; i < value.length; i += 1) {
+        const item: unknown = value[i];
+        if (isNode(item)) visit(item);
+      }
+    } else if (isNode(value)) {
+      visit(value);
+    }
   }
-  return children;
 }
 
 const isFunctionNode = (node: Node): node is FunctionNode =>
@@ -516,7 +556,7 @@ function varNames(node: Node): ReadonlyArray<string> {
     ) {
       for (const declarator of current.declarations) names.push(...patternNames(declarator.id));
     }
-    for (const child of childNodes(current)) {
+    forEachChild(current, (child) => {
       if (
         !isFunctionNode(child) &&
         child.type !== "StaticBlock" &&
@@ -524,7 +564,7 @@ function varNames(node: Node): ReadonlyArray<string> {
       ) {
         collect(child);
       }
-    }
+    });
   };
   collect(node);
   return names;
@@ -551,6 +591,11 @@ class TestScan {
   private readonly roles = new Map<Node, ParameterRole>();
 
   private readonly scopeVars = new Set<VariableDeclaration>();
+  private readonly hasVar: boolean;
+
+  constructor(hasVar: boolean) {
+    this.hasVar = hasVar;
+  }
 
   result(): ReadonlyArray<TestGuardFinding> {
     return this.findings
@@ -674,23 +719,43 @@ class TestScan {
     );
   }
 
-  private static chainOf(node: Node): { readonly root: Node; readonly links: ReadonlyArray<Link> } {
+  private static chainRoot(node: Node): Node {
+    let current: Node = node;
+    for (;;) {
+      if (current.type === "MemberExpression" || current.type === "OptionalMemberExpression") {
+        current = current.object;
+      } else if (current.type === "CallExpression" || current.type === "OptionalCallExpression") {
+        current = current.callee;
+      } else if (current.type === "TaggedTemplateExpression") {
+        current = current.tag;
+      } else {
+        const unwrapped = unwrapType(current);
+        if (unwrapped === current) return current;
+        current = unwrapped;
+      }
+    }
+  }
+
+  private static chainLinks(node: Node): ReadonlyArray<Link> {
     const links: Array<Link> = [];
     let current: Node = node;
     for (;;) {
       if (current.type === "MemberExpression" || current.type === "OptionalMemberExpression") {
-        links.unshift({ kind: "member", name: memberName(current) });
+        links.push({ kind: "member", name: memberName(current) });
         current = current.object;
       } else if (current.type === "CallExpression" || current.type === "OptionalCallExpression") {
-        links.unshift({ kind: "call", args: current.arguments });
+        links.push({ kind: "call", args: current.arguments });
         current = current.callee;
       } else if (current.type === "TaggedTemplateExpression") {
-        links.unshift({ kind: "call", args: [] });
+        links.push({ kind: "call", args: [] });
         current = current.tag;
-      } else if (unwrapType(current) !== current) {
-        current = unwrapType(current);
       } else {
-        return { root: current, links };
+        const unwrapped = unwrapType(current);
+        if (unwrapped === current) {
+          links.reverse();
+          return links;
+        }
+        current = unwrapped;
       }
     }
   }
@@ -897,9 +962,17 @@ class TestScan {
   }
 
   private chain(node: Node): void {
-    const { root, links } = TestScan.chainOf(node);
+    const root = TestScan.chainRoot(node);
+    if (root.type !== "Identifier") return;
+    const binding = this.bindings.get(root.name);
+    if (binding === undefined) {
+      if (!GLOBAL_CHAIN_ROOTS.has(root.name)) return;
+    } else if (binding.kind === "local" && root.name !== "require") {
+      return;
+    }
+    const links = TestScan.chainLinks(node);
     const [first] = links;
-    if (root.type === "Identifier" && root.name === "require" && first?.kind === "call") {
+    if (root.name === "require" && first?.kind === "call") {
       const module = literalText(first.args[0]);
       if (module !== undefined && NAMED_MODULES.has(module)) {
         this.report(root, `unsupported test API: require ${module}`);
@@ -937,7 +1010,17 @@ class TestScan {
   }
 
   private runnerBinding(init: Node): RunnerBinding | undefined {
-    const { root, links } = TestScan.chainOf(init);
+    const root = TestScan.chainRoot(init);
+    if (root.type !== "Identifier") return undefined;
+    const binding = this.bindings.get(root.name);
+    if (
+      binding === undefined
+        ? !RUNNER_NAMES.has(root.name) && root.name !== "globalThis"
+        : binding.kind !== "runner" && binding.kind !== "namespace"
+    ) {
+      return undefined;
+    }
+    const links = TestScan.chainLinks(init);
     const chain = this.resolve(root, links);
     if (chain?.kind !== "runner") return undefined;
     let state: ChainState = chain.at;
@@ -1055,7 +1138,8 @@ class TestScan {
       for (const param of fn.params) this.walk(param);
       const body = fn.body;
       if (body.type === "BlockStatement") {
-        this.declare([...varNames(body), ...blockNames(body.body)]);
+        if (this.hasVar) this.declare(varNames(body));
+        this.declare(blockNames(body.body));
         this.bindRunnerConstants(body.body, true);
         for (const statement of body.body) this.walk(statement);
       } else {
@@ -1073,7 +1157,8 @@ class TestScan {
       case "Program":
         this.inScope([], () => {
           this.imports(node.body);
-          this.declare([...blockNames(node.body), ...varNames(node)]);
+          this.declare(blockNames(node.body));
+          if (this.hasVar) this.declare(varNames(node));
           this.bindRunnerConstants(node.body, true);
           for (const statement of node.body) this.walk(statement);
         });
@@ -1083,7 +1168,8 @@ class TestScan {
       case "TSModuleBlock": {
         const names = blockNames(node.body);
 
-        const own = node.type === "BlockStatement" ? names : [...names, ...varNames(node)];
+        const own =
+          node.type === "BlockStatement" || !this.hasVar ? names : [...names, ...varNames(node)];
         this.inScope(own, () => {
           this.bindRunnerConstants(node.body, node.type !== "BlockStatement");
           for (const statement of node.body) this.walk(statement);
@@ -1172,11 +1258,12 @@ class TestScan {
   }
 
   private walkChildren(node: Node): void {
-    for (const child of childNodes(node)) this.walk(child);
+    forEachChild(node, (child) => this.walk(child));
   }
 }
 
 const PARSER_POSITION_SUFFIX = / \(\d+:\d+\)$/;
+const HAS_VAR_KEYWORD = /\bvar\b/;
 
 const parserPlugins = (fileName: string): Array<ParserPlugin> => {
   if (/\.[mc]?ts$/.test(fileName)) return ["typescript"];
@@ -1191,6 +1278,7 @@ export function scanTestSource(text: string, fileName: string): TestScanResult {
       sourceType: fileName.endsWith(".cjs") ? "commonjs" : "module",
       plugins: parserPlugins(fileName),
       errorRecovery: false,
+      attachComment: false,
     }).program;
   } catch (error) {
     const position = parserPosition(error);
@@ -1203,7 +1291,7 @@ export function scanTestSource(text: string, fileName: string): TestScanResult {
       },
     };
   }
-  const scan = new TestScan();
+  const scan = new TestScan(HAS_VAR_KEYWORD.test(text));
   scan.walk(program);
   return { findings: scan.result() };
 }
