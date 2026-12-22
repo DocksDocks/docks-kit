@@ -2,6 +2,7 @@ import { Argument, Command } from "effect/cli";
 import { Clock, Console, Effect } from "effect";
 
 import { bail } from "../bail";
+import type { TelemetryState } from "../engine-native/reviewTelemetry";
 
 const action = Argument.String("action").pipe(
   Argument.withDescription(
@@ -25,8 +26,7 @@ export const telemetryCommand = Command.make("telemetry", { action }, (config) =
       ]),
     );
 
-    const printState = Effect.fnUntraced(function* (home: string) {
-      const state = yield* telemetryState(home);
+    const printState = Effect.fnUntraced(function* (home: string, state: TelemetryState) {
       yield* Console.log(
         state.enabledSince === null
           ? "telemetry: off"
@@ -40,10 +40,12 @@ export const telemetryCommand = Command.make("telemetry", { action }, (config) =
       switch (name) {
         case "on":
         case "off":
-          yield* setTelemetry(home, name === "on", yield* Clock.currentTimeMillis);
-          return yield* printState(home);
+          return yield* printState(
+            home,
+            yield* setTelemetry(home, name === "on", yield* Clock.currentTimeMillis),
+          );
         case "status":
-          return yield* printState(home);
+          return yield* printState(home, yield* telemetryState(home));
         case "record": {
           const row = parseDispatchRow(yield* Effect.promise(() => Bun.stdin.text()));
           if (typeof row === "string")

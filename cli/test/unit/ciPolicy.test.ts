@@ -48,7 +48,6 @@ const OTHER_PRODUCERS = [
   "portable",
   "portable-windows-checks",
   "native-linux-arm64",
-  "native-macos-arm64",
   "golden-dryrun",
   "golden-mutation",
 ];
@@ -66,7 +65,34 @@ const UNIT_SHARDS = [
   })),
 );
 const SHARD_IDS = UNIT_SHARDS.map(({ id }) => id);
-const REQUIRED_PRODUCERS = [...OTHER_PRODUCERS, ...SHARD_IDS].sort();
+const DEDICATED_PROJECT_JOBS = [
+  {
+    id: "portable-linux-backstop",
+    name: "portable (ubuntu-24.04) backstop",
+    runner: "ubuntu-24.04",
+    timeout: 10,
+    fullHistory: false,
+    project: "backstop",
+  },
+  {
+    id: "portable-linux-review-benchmark",
+    name: "portable (ubuntu-24.04) review-benchmark",
+    runner: "ubuntu-24.04",
+    timeout: 25,
+    fullHistory: true,
+    project: "review-benchmark",
+  },
+  {
+    id: "portable-windows-backstop",
+    name: "portable (windows-2025) backstop",
+    runner: "windows-2025",
+    timeout: 10,
+    fullHistory: false,
+    project: "backstop",
+  },
+] as const;
+const DEDICATED_PROJECT_IDS = DEDICATED_PROJECT_JOBS.map(({ id }) => id);
+const REQUIRED_PRODUCERS = [...OTHER_PRODUCERS, ...SHARD_IDS, ...DEDICATED_PROJECT_IDS].sort();
 const successes = (ids: ReadonlyArray<string>) =>
   Object.fromEntries(ids.map((id) => [id, { result: "success" }]));
 const complete = successes(REQUIRED_PRODUCERS);
@@ -290,19 +316,23 @@ describe("on-demand CI", () => {
     expect(needs.items.map(String).sort()).toEqual(REQUIRED_PRODUCERS);
   });
 
-  it("passes any attempt only when every required job passed", () => {
-    expectRequiredStep(ci.getIn(fullCiStep, true));
-    expect(ci.getIn([...fullCiStep, "shell"])).toBe("node {0}");
-    expect(ci.getIn([...fullCiStep, "env", "RESULTS"])).toBe("${{ toJSON(needs) }}");
-    for (const attempt of ["1", "2", "3"]) expect(decide(complete, attempt)).toBe(0);
-    for (const id of REQUIRED_PRODUCERS) {
-      const { [id]: _omitted, ...incomplete } = complete;
-      expect(decide(incomplete, "2"), `without ${id}`).toBe(1);
-      expectUnsuccessfulResultsRejected(id, "2");
-    }
-    expect(decide({ ...complete, portable: {} }, "2")).toBe(1);
-    expect(decide({ ...complete, extra: { result: "failure" } }, "2")).toBe(1);
-  });
+  it(
+    "passes any attempt only when every required job passed",
+    () => {
+      expectRequiredStep(ci.getIn(fullCiStep, true));
+      expect(ci.getIn([...fullCiStep, "shell"])).toBe("node {0}");
+      expect(ci.getIn([...fullCiStep, "env", "RESULTS"])).toBe("${{ toJSON(needs) }}");
+      for (const attempt of ["1", "2", "3"]) expect(decide(complete, attempt)).toBe(0);
+      for (const id of REQUIRED_PRODUCERS) {
+        const { [id]: _omitted, ...incomplete } = complete;
+        expect(decide(incomplete, "2"), `without ${id}`).toBe(1);
+        expectUnsuccessfulResultsRejected(id, "2");
+      }
+      expect(decide({ ...complete, portable: {} }, "2")).toBe(1);
+      expect(decide({ ...complete, extra: { result: "failure" } }, "2")).toBe(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
   it("rejects empty and option-like probe filters before installing dependencies", () => {
     const validation = ["jobs", "probe", "steps", 0];
@@ -491,7 +521,7 @@ it("Full CI requires each Linux and Windows shard on the first attempt and on re
   const units = producers.flatMap(({ job, steps }) =>
     steps.filter((step) => /\btest:unit\b/.test(stepField(step, ["run"]))).map(() => job),
   );
-  expect(units.sort()).toEqual(SHARD_IDS);
+  expect(units.sort()).toEqual([...SHARD_IDS, ...DEDICATED_PROJECT_IDS].sort());
   expect(ci.get("defaults")).toBeUndefined();
   for (const { id, fraction, first, os, runner, timeout } of UNIT_SHARDS) {
     const job = ["jobs", id];
@@ -507,16 +537,38 @@ it("Full CI requires each Linux and Windows shard on the first attempt and on re
       const shared = producers.find((producer) => producer.job === `portable-${os}-unit-1`);
       expect(steps, id).toBe(shared?.steps);
     }
-    expectCheckout(steps, os === "linux");
+    expectCheckout(steps, false);
     const [source, setup, unit] = steps;
-    if (os === "windows") expect(stepField(source, ["with", "fetch-depth"])).toBe("");
+    expect(stepField(source, ["with", "fetch-depth"]), id).toBe("1");
     expectRequiredStep(setup);
     expect(stepField(setup, ["uses"]), id).toBe(CI_SETUP_ACTION);
     expectRequiredStep(unit);
     expect(stepField(unit, ["shell"]), id).toBe("");
     expect(stepField(unit, ["working-directory"]), id).toBe("");
     expect(stepField(unit, ["env"]), id).toBe("");
-    expect(stepField(unit, ["run"]), id).toBe("bun run test:unit --shard=${{ env.SHARD }}");
+    expect(stepField(unit, ["run"]), id).toBe(
+      "bun run test:unit --project unit --shard=${{ env.SHARD }}",
+    );
+  }
+  for (const { id, name, runner, timeout, fullHistory, project } of DEDICATED_PROJECT_JOBS) {
+    const job = ["jobs", id];
+    expect(ci.getIn([...job, "strategy"]), id).toBeUndefined();
+    expect(ci.getIn([...job, "defaults"]), id).toBeUndefined();
+    expect(ci.getIn([...job, "name"]), id).toBe(name);
+    expect(ci.getIn([...job, "runs-on"]), id).toBe(runner);
+    expect(ci.getIn([...job, "timeout-minutes"]), id).toBe(timeout);
+    const steps = producers.find((producer) => producer.job === id)?.steps ?? [];
+    expect(steps, id).toHaveLength(3);
+    expectCheckout(steps, fullHistory);
+    const [source, setup, runStep] = steps;
+    if (!fullHistory) expect(stepField(source, ["with", "fetch-depth"]), id).toBe("1");
+    expectRequiredStep(setup);
+    expect(stepField(setup, ["uses"]), id).toBe(CI_SETUP_ACTION);
+    expectRequiredStep(runStep);
+    expect(stepField(runStep, ["shell"]), id).toBe("");
+    expect(stepField(runStep, ["working-directory"]), id).toBe("");
+    expect(stepField(runStep, ["env"]), id).toBe("");
+    expect(stepField(runStep, ["run"]), id).toBe(`bun run test:unit --project ${project}`);
   }
   const diagnostic = workflowJobs("probe.yml", probe).find(({ job: id }) => id === "probe");
   expectCheckout(diagnostic?.steps ?? [], true);
@@ -601,7 +653,9 @@ it("Only the manual main workflow saves the two CI layers", () => {
   expect(matrix.items).toHaveLength(1);
   const runners = matrix.get("os", true);
   expect(isSeq(runners) && runners.items.map(String).sort()).toEqual([
+    "macos-15",
     "ubuntu-24.04",
+    "ubuntu-24.04-arm",
     "windows-2025",
   ]);
   const [guard] = writer.steps;
@@ -711,7 +765,9 @@ describe("Bun setup action", () => {
   const setup = steps.findIndex((step) =>
     stepField(step, ["uses"]).startsWith("oven-sh/setup-bun@"),
   );
-  const cache = steps.findIndex((step) => stepField(step, ["uses"]).startsWith("actions/cache@"));
+  const cache = steps.findIndex((step) =>
+    stepField(step, ["uses"]).startsWith("actions/cache/restore@"),
+  );
   const PIN_OUTPUT = "${{ steps.pin.outputs.bun-version }}";
   const CACHE_DIR = stepField(steps[pin], ["env", "CACHE_DIR"]);
 
@@ -721,10 +777,10 @@ describe("Bun setup action", () => {
     expect(cache, "the cache restore runs after setup-bun").toBeGreaterThan(setup);
     expect(stepField(steps[setup], ["with", "bun-version"])).toBe(PIN_OUTPUT);
     expect(stepField(steps[cache], ["with", "key"])).toBe(
-      `\${{ runner.os }}-bun-${PIN_OUTPUT}-\${{ hashFiles('bun.lock') }}`,
+      `bun-packages-\${{ runner.os }}-\${{ runner.arch }}-${PIN_OUTPUT}-\${{ hashFiles('bun.lock') }}`,
     );
     expect(stepField(steps[cache], ["with", "restore-keys"]).trim()).toBe(
-      `\${{ runner.os }}-bun-${PIN_OUTPUT}-`,
+      `bun-packages-\${{ runner.os }}-\${{ runner.arch }}-${PIN_OUTPUT}-`,
     );
     expect(stepField(steps[cache], ["with", "path"])).toBe("${{ steps.pin.outputs.cache-dir }}");
     expect(String(action.getIn(["outputs", "bun-version", "value"]))).toBe(PIN_OUTPUT);
@@ -962,7 +1018,6 @@ describe("SDK check cache", () => {
     "steps.bun.outputs.bun-version",
     "hashFiles('cli/sdk-check/bun.lock')",
   ];
-  const SDK_LOCK_HASH = "${{ hashFiles('cli/sdk-check/bun.lock') }}";
   const EXPRESSION = /\$\{\{(.*?)\}\}/g;
 
   /**
@@ -1016,11 +1071,6 @@ describe("SDK check cache", () => {
     },
     {
       job: "build",
-      step: "Install the SDK check package",
-      sha256: "653985a811b7866dd2991e98cc9395babb81aad923efe99f127fa82da2cd9b6a",
-    },
-    {
-      job: "build",
       step: "Full test gate",
       sha256: "9ca488a35dc17c7538992ce94f66856059397a5e28a1c0fd5a30b55d8f02e523",
     },
@@ -1032,7 +1082,7 @@ describe("SDK check cache", () => {
     {
       job: "build",
       step: "Prove the packed tarball is the tag's content",
-      sha256: "75416024f93c5238c3cec4d576e5697c9f07cb622aa81cc996b1e5f13ee42d5a",
+      sha256: "f8e37320ba12487060df3ecf3e1bb15ea40ec848f61bf3348cd004da3d29a3de",
     },
     {
       job: "build",
@@ -1306,91 +1356,6 @@ describe("SDK check cache", () => {
     expect(releaseStepProblems(releaseSteps(editedRelease(edit)))).toEqual(problems);
   });
 
-  /**
-   * The release job installs the check package from a cache keyed by its own lockfile, and its
-   * `test:ci` then runs the SDK check.
-   */
-  it.each([["release-cli.yml", "build", /^bun install --frozen-lockfile --cwd cli\/sdk-check$/m]])(
-    "restores a cache keyed by cli/sdk-check/bun.lock before the SDK install in %s %s",
-    (file, job, consumer) => {
-      const {
-        ids,
-        uses,
-        runs,
-        paths,
-        keys,
-        restoreKeys,
-        cacheDirs,
-        sdkCache: restore,
-      } = stepFields(file, job);
-      expect(restore, "no cache step keyed by cli/sdk-check/bun.lock").toBeGreaterThanOrEqual(0);
-      const setup = ids.indexOf("bun");
-      expect(uses[setup], "the step with id bun must be the Bun setup action").toBe(SETUP_ACTION);
-      expect(setup, "the Bun setup must run before the SDK cache").toBeLessThan(restore);
-      expect(
-        restoreKeys[restore]?.trim(),
-        "the restore key must be the cache key without the lockfile hash",
-      ).toBe(keys[restore]?.replace(SDK_LOCK_HASH, ""));
-      const install = runs.findIndex((run) => consumer.test(run));
-      expect(install, "no step installs the check package after the cache").toBeGreaterThan(
-        restore,
-      );
-      expect(cacheDirs[install], "the SDK install must use the restored cache").toBe(
-        paths[restore],
-      );
-      const gates = runs.flatMap((run, index) =>
-        /\b(?:check:sdk|test:ci)\b/.test(run) ? [index] : [],
-      );
-      expect(gates.length, "no step runs the SDK check").toBeGreaterThan(0);
-      expect(Math.min(...gates), "a gate runs before the SDK install").toBeGreaterThanOrEqual(
-        install,
-      );
-    },
-  );
-
-  /**
-   * The release install step runs as GitHub runs a `run` block (`bash -e`), with no startup file,
-   * in a folder with a stand-in `bun` that records its arguments. Without the lockfile, a frozen
-   * install would resolve a fresh dependency set, so the step must stop before it starts Bun.
-   */
-  it.skipIf(process.platform === "win32")(
-    "refuses to start Bun in the release job without cli/sdk-check/bun.lock",
-    () => {
-      const { runs } = stepFields("release-cli.yml", "build");
-      const install = runs.find((run) =>
-        /^bun install --frozen-lockfile --cwd cli\/sdk-check$/m.test(run),
-      );
-      if (install === undefined) throw new Error("Missing the SDK check install step");
-      const dir = tempDir("ci-sdk-install-");
-      const bin = join(dir, "bin");
-      mkdirSync(join(dir, "cli", "sdk-check"), { recursive: true });
-      mkdirSync(bin);
-      writeFileSync(join(bin, "bun"), '#!/bin/sh\necho "$@" > "$BUN_CALLS"\n', { mode: 0o755 });
-      const calls = join(dir, "bun-calls");
-      const step = () =>
-        spawnSync("bash", ["--norc", "--noprofile", "-e", "-c", install], {
-          cwd: dir,
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            BASH_ENV: undefined,
-            ENV: undefined,
-            PATH: `${bin}:${process.env["PATH"] ?? ""}`,
-            BUN_CALLS: calls,
-          },
-        });
-      const refused = step();
-      expect(refused.status).toBe(1);
-      expect(refused.stdout).toContain("::error::cli/sdk-check/bun.lock is missing");
-      expect(existsSync(calls), "the step started Bun without the lockfile").toBe(false);
-
-      writeFileSync(join(dir, "cli", "sdk-check", "bun.lock"), "{}\n");
-      const installed = step();
-      expect(installed.status, installed.stderr).toBe(0);
-      expect(readFileSync(calls, "utf8")).toBe("install --frozen-lockfile --cwd cli/sdk-check\n");
-    },
-  );
-
   it("runs check:sdk once in the Full CI Linux job, in its own step, with no SDK cache", () => {
     const { runs, paths, cacheDirs, conditions, sdkCache } = stepFields("parity.yml", "portable");
     expect(String(ci.getIn(["jobs", "portable", "runs-on"]))).toMatch(/^ubuntu-/);
@@ -1406,16 +1371,15 @@ describe("SDK check cache", () => {
     expect(conditions[step], "the SDK step must not be skipped").toBe("");
   });
 
-  it("runs the SDK check of the release job once, inside test:ci", () => {
+  it("runs the SDK check of the release job once, inside test:ci, with no dead SDK pre-install", () => {
     // Every release text is reviewed, and only the gate step runs test:ci, with no condition.
     expect(releaseStepProblems(releaseSteps(load("release-cli.yml")))).toEqual([]);
-    const { runs, conditions, sdkCache: restore } = release;
-    const install = runs.findIndex((run) =>
-      /^bun install --frozen-lockfile --cwd cli\/sdk-check$/m.test(run),
-    );
-    expect([conditions[restore], conditions[install]], "the SDK steps must not be skipped").toEqual(
-      ["", ""],
-    );
+    const { runs, paths, sdkCache } = release;
+    expect(sdkCache, "check:sdk installs from its own new cache").toBe(-1);
+    expect(paths.filter((path) => path.includes("sdk-check"))).toEqual([]);
+    expect(
+      runs.findIndex((run) => /^bun install --frozen-lockfile --cwd cli\/sdk-check$/m.test(run)),
+    ).toBe(-1);
     expect(testCiProblem(scripts.get("test:ci"))).toBeUndefined();
     expect(checkSdkProblem(scripts.get("check:sdk"))).toBeUndefined();
   });

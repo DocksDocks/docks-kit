@@ -5,7 +5,7 @@ import type { PlatformError } from "effect/PlatformError";
 import { bail } from "../bail";
 import type { ProcessStopFailed } from "../engine-native/exec";
 import type { LockAcquireError } from "../engine-native/kitLock";
-import type { ProcessRow, TidyHost, TidyInputs, TidyPlan } from "../engine-native/tidy";
+import type { ProcessRow, TidyCache, TidyHost, TidyInputs, TidyPlan } from "../engine-native/tidy";
 
 const apply = Flag.Boolean("apply").pipe(
   Flag.withDescription("Perform the listed actions"),
@@ -52,7 +52,7 @@ export const runTidy = Effect.fn("runTidy")(function* (
   const [
     { scopedKitLock },
     { tidyApplyLockPath },
-    { actionSubject, actionVerb, applyTidy, planTidy },
+    { actionSubject, actionVerb, applyTidy, createTidyCache, planTidy },
     { buildTidyReport },
   ] = yield* Effect.promise(() =>
     Promise.all([
@@ -67,8 +67,9 @@ export const runTidy = Effect.fn("runTidy")(function* (
     perform: boolean,
     planInputs: TidyInputs,
     planHost: TidyHost,
+    cache?: TidyCache,
   ): Effect.fn.Return<TidyPlan, ProcessStopFailed | PlatformError, FileSystem.FileSystem> {
-    const plan = yield* planTidy(planInputs, planHost);
+    const plan = yield* planTidy(planInputs, planHost, cache);
     for (const action of plan.actions) {
       yield* Console.log(`${actionVerb(action)} ${actionSubject(action)}: ${action.reason}`);
     }
@@ -117,12 +118,14 @@ export const runTidy = Effect.fn("runTidy")(function* (
     );
   });
 
-  const probes = options.report && !options.apply ? previewHost(host) : host;
+  const preview = options.report && !options.apply;
+  const cache = preview ? createTidyCache() : undefined;
+  const probes = preview ? previewHost(host) : host;
   const plan = options.apply
     ? yield* planAndApplyUnderLock(inputs, host)
-    : yield* planAndApply(false, inputs, probes);
+    : yield* planAndApply(false, inputs, probes, cache);
   if (plan === undefined || !options.report) return;
-  const sections = yield* buildTidyReport(inputs, probes, plan.docker);
+  const sections = yield* buildTidyReport(inputs, probes, plan.docker, cache);
   for (const section of sections) {
     yield* Console.log(`== ${section.title}`);
     for (const line of section.lines) yield* Console.log(line);

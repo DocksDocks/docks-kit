@@ -1,14 +1,20 @@
-import { realpathSync, rmSync } from "node:fs";
-import { dirname, isAbsolute, join, relative } from "node:path";
-import { Effect, FileSystem, Option, Schema } from "effect";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { Effect, FileSystem, Option, Result, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { errnoCode, errorMessage } from "./errorText";
 import { p } from "./exec";
 import { nodeError } from "./fileText";
 import { rawPlatform } from "./os";
+import { mutationRegion } from "./signalGuard";
 
 const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const REMOVE_CONCURRENCY = 8;
+
+function pathSplit(): RegExp | string {
+  return rawPlatform() === "win32" ? /[\\/]/ : "/";
+}
 
 class ScratchLabelInvalid extends Schema.TaggedError<
   ScratchLabelInvalid,
@@ -23,11 +29,17 @@ class ScratchOperationFailed extends Schema.TaggedError<
   cause: Schema.Defect(),
 }) {}
 
-const nodeFs = <A>(run: () => A) =>
+const nodeRealPath = (path: string) =>
   Effect.try({
-    try: run,
+    try: () => realpathSync(path),
     catch: (cause) => new ScratchOperationFailed({ message: errorMessage(cause), cause }),
   });
+
+const resolveRealPath = Effect.fnUntraced(function* (path: string) {
+  if (rawPlatform() === "win32") return yield* nodeRealPath(path);
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.realPath(path);
+});
 
 const failureMessage = (error: PlatformError | ScratchOperationFailed): string =>
   error._tag === "PlatformError" ? errorMessage(nodeError(error)) : error.message;
@@ -52,7 +64,14 @@ export function scratchRoot(home: string): string {
   return p(kitCacheDir(home), "scratch");
 }
 
-export const createScratchDir = Effect.fnUntraced(function* (root: string, label: string) {
+export const createScratchDir = Effect.fnUntraced(function* (
+  root: string,
+  label: string,
+): Effect.fn.Return<
+  string,
+  ScratchLabelInvalid | PlatformError | ScratchOperationFailed,
+  FileSystem.FileSystem
+> {
   if (!LABEL_PATTERN.test(label)) {
     return yield* new ScratchLabelInvalid({
       message: "label must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
@@ -63,45 +82,70 @@ export const createScratchDir = Effect.fnUntraced(function* (root: string, label
   yield* fs.chmod(root, 0o700);
   const directory = yield* fs.makeTempDirectory({ directory: root, prefix: `${label}-` });
   yield* fs.chmod(directory, 0o700);
-  return yield* nodeFs(() => realpathSync(directory));
+  return yield* resolveRealPath(directory);
 });
+
+function escapesParent(rel: string): boolean {
+  return rel.split(pathSplit())[0] === ".." || isAbsolute(rel);
+}
 
 export function isSameOrInside(parent: string, child: string): boolean {
   const path = relative(parent, child);
-  return path === "" || (!path.startsWith("..") && !isAbsolute(path));
+  return path === "" || !escapesParent(path);
 }
 
 function isStrictlyInside(parent: string, child: string): boolean {
   const path = relative(parent, child);
-  return path !== "" && !path.startsWith("..") && !isAbsolute(path);
+  return path !== "" && !escapesParent(path);
 }
 
-const realpathOrUndefined = (path: string) =>
-  nodeFs((): string | undefined => realpathSync(path)).pipe(Effect.orElseSucceed(() => undefined));
+const realpathOrUndefined = Effect.fnUntraced(function* (path: string) {
+  return yield* resolveRealPath(path).pipe(Effect.orElseSucceed(() => undefined));
+});
 
 const STICKY = 0o1000;
 const GROUP_OR_OTHER_WRITE = 0o022;
+
+interface PathStat {
+  readonly type: string;
+  readonly uid: Option.Option<number>;
+  readonly mode: number;
+  readonly dev: bigint;
+  readonly ino: Option.Option<bigint>;
+}
+
+function sameFileIdentity(a: PathStat, b: PathStat): boolean {
+  return a.dev === b.dev && Option.getOrUndefined(a.ino) === Option.getOrUndefined(b.ino);
+}
 
 function isTrustedOwner(uid: Option.Option<number>, user: number): boolean {
   return Option.isSome(uid) && (uid.value === user || uid.value === 0);
 }
 
-const untrustedParent = Effect.fnUntraced(function* (path: string, user: number) {
+const untrustedParent = Effect.fnUntraced(function* (
+  path: string,
+  pathInfo: PathStat,
+  user: number,
+) {
   const fs = yield* FileSystem.FileSystem;
   const chain = [path];
   for (let parent = dirname(path); parent !== chain[0]; parent = dirname(parent)) {
     chain.unshift(parent);
   }
-  for (let index = 0; index < chain.length - 1; index++) {
-    const directory = yield* fs.lstat(chain[index] ?? "");
+  const lastIndex = chain.length - 1;
+  let current: PathStat | undefined;
+  for (let index = 0; index < lastIndex; index += 1) {
+    const directory = current ?? (yield* fs.lstat(chain[index]));
+    current = undefined;
     if (directory.type !== "Directory" || !isTrustedOwner(directory.uid, user)) {
       return chain[index];
     }
     if ((directory.mode & GROUP_OR_OTHER_WRITE) === 0) continue;
     const sticky = (directory.mode & STICKY) !== 0;
-    if (!sticky || !isTrustedOwner((yield* fs.lstat(chain[index + 1] ?? "")).uid, user)) {
-      return chain[index];
-    }
+    if (!sticky) return chain[index];
+    const next = index + 1 === lastIndex ? pathInfo : yield* fs.lstat(chain[index + 1]);
+    if (!isTrustedOwner(next.uid, user)) return chain[index];
+    current = next;
   }
   return undefined;
 });
@@ -113,7 +157,7 @@ const isTrustedRoot = Effect.fnUntraced(function* (root: string) {
   const stats = yield* fs.lstat(root);
   if (!isTrustedOwner(stats.uid, user)) return false;
   if ((stats.mode & GROUP_OR_OTHER_WRITE) !== 0 && (stats.mode & STICKY) === 0) return false;
-  return (yield* untrustedParent(root, user)) === undefined;
+  return (yield* untrustedParent(root, stats, user)) === undefined;
 });
 
 export const allowedRemovalRoots = Effect.fnUntraced(function* (input: {
@@ -151,42 +195,169 @@ export const removeTemporaryPath = Effect.fnUntraced(function* (
   operand: string,
   roots: ReadonlyArray<string>,
   home: string,
-) {
-  const refuse = (reason: string): RemovalOutcome => ({ kind: "refused", path: operand, reason });
+  onOutcome?: (outcome: RemovalOutcome) => void,
+): Effect.fn.Return<RemovalOutcome, never, FileSystem.FileSystem> {
+  const record = (outcome: RemovalOutcome): RemovalOutcome => {
+    onOutcome?.(outcome);
+    return outcome;
+  };
+  const refuse = (reason: string): RemovalOutcome =>
+    record({ kind: "refused", path: operand, reason });
   const fs = yield* FileSystem.FileSystem;
 
   const trailing = rawPlatform() === "win32" ? /[\\/]+$/ : /\/+$/;
   const entry = operand.replace(trailing, "") || operand;
-  const linked = yield* fs.lstat(entry).pipe(
-    Effect.map((info) => info.type === "SymbolicLink"),
-    Effect.result,
-  );
-  if (linked._tag === "Failure") {
-    const cause = nodeError(linked.failure);
+  const initial = yield* fs.lstat(entry).pipe(Effect.result);
+  if (Result.isFailure(initial)) {
+    const cause = nodeError(initial.failure);
     return errnoCode(cause) === "ENOENT" ? refuse("does not exist") : refuse(errorMessage(cause));
   }
-  if (linked.success) return refuse("is a symbolic link");
+  if (initial.success.type === "SymbolicLink") return refuse("is a symbolic link");
   return yield* Effect.gen(function* () {
-    const target = yield* nodeFs(() => realpathSync(entry));
+    const target = yield* resolveRealPath(entry);
+    const rechecked = yield* fs.lstat(entry);
+    if (rechecked.type === "SymbolicLink") return refuse("is a symbolic link");
+    if (!sameFileIdentity(initial.success, rechecked)) return refuse("changed during check");
     const root = removalRootOf(target, roots);
     if (root === undefined) {
       return refuse("is outside the scratch root, the system temporary directory, and /var/tmp");
     }
-    if (isSameOrInside(target, (yield* realpathOrUndefined(home)) ?? home)) {
+    const canonicalHome = (yield* realpathOrUndefined(home)) ?? home;
+    if (isSameOrInside(target, canonicalHome)) {
       return refuse("contains the home directory");
     }
-    const stats = yield* fs.stat(target);
+    const stats = entry === target ? rechecked : yield* fs.lstat(target);
+    if (stats.type === "SymbolicLink") return refuse("is a symbolic link");
+    if (!sameFileIdentity(initial.success, stats)) return refuse("changed during check");
     if (process.getuid !== undefined) {
       const user = process.getuid();
       if (Option.getOrUndefined(stats.uid) !== user) return refuse("is owned by another user");
-      const parent = yield* untrustedParent(target, user);
+      const parent = yield* untrustedParent(target, stats, user);
       if (parent !== undefined) {
         return refuse(`has a parent directory that another user can change: ${parent}`);
       }
     }
-    if (stats.dev !== (yield* fs.stat(root)).dev) return refuse("is on another filesystem");
-    yield* nodeFs(() => rmSync(target, { recursive: true, force: false }));
-    const removed: RemovalOutcome = { kind: "removed", path: target };
-    return removed;
+    const rootStats = yield* fs.stat(root);
+    if (stats.dev !== rootStats.dev) return refuse("is on another filesystem");
+    return yield* mutationRegion(
+      fs.remove(target, { recursive: true, force: false }).pipe(
+        Effect.map((): RemovalOutcome => record({ kind: "removed", path: target })),
+        Effect.catch((error) => Effect.succeed(refuse(failureMessage(error)))),
+      ),
+    );
   }).pipe(Effect.catch((error) => Effect.succeed(refuse(failureMessage(error)))));
+});
+
+function comparePathSegments(a: string, b: string): number {
+  const split = pathSplit();
+  const partsA = a.split(split).filter((part) => part !== "");
+  const partsB = b.split(split).filter((part) => part !== "");
+  const limit = Math.min(partsA.length, partsB.length);
+  for (let index = 0; index < limit; index += 1) {
+    if (partsA[index] !== partsB[index]) return partsA[index] < partsB[index] ? -1 : 1;
+  }
+  return partsA.length - partsB.length;
+}
+
+function hasPathOverlap(paths: ReadonlyArray<string>): boolean {
+  const sorted = [...paths].sort(comparePathSegments);
+  for (let index = 1; index < sorted.length; index += 1) {
+    if (isSameOrInside(sorted[index - 1], sorted[index])) return true;
+  }
+  return false;
+}
+
+const hasOverlappingOperands = Effect.fnUntraced(function* (
+  operands: ReadonlyArray<string>,
+  roots: ReadonlyArray<string>,
+) {
+  if (operands.length <= 1) return false;
+  const split = pathSplit();
+  if (operands.some((operand) => operand.split(split).includes(".."))) return true;
+  const fs = yield* FileSystem.FileSystem;
+  const lexical = operands.map((operand) => resolve(operand));
+  if (hasPathOverlap(lexical)) return true;
+  let unresolved = false;
+  const canonical = yield* Effect.forEach(
+    operands,
+    (operand) =>
+      realpathOrUndefined(operand).pipe(
+        Effect.map((resolved) => {
+          if (resolved === undefined) {
+            unresolved = true;
+            return resolve(operand);
+          }
+          return resolved;
+        }),
+      ),
+    { concurrency: REMOVE_CONCURRENCY },
+  );
+  if (unresolved || hasPathOverlap(canonical)) return true;
+  for (let index = 0; index < operands.length; index += 1) {
+    if (lexical[index] === canonical[index]) continue;
+    const parentDirReal = yield* realpathOrUndefined(dirname(lexical[index]));
+    if (
+      parentDirReal === undefined ||
+      join(parentDirReal, basename(lexical[index])) !== canonical[index]
+    ) {
+      return true;
+    }
+    let previous = lexical[index];
+    for (let ancestor = dirname(previous); ancestor !== previous; ancestor = dirname(ancestor)) {
+      previous = ancestor;
+      const ancestorReal = yield* realpathOrUndefined(ancestor);
+      if (ancestorReal === undefined) return true;
+      if (ancestor === ancestorReal) break;
+      const stats = yield* fs.lstat(ancestor).pipe(Effect.orElseSucceed(() => undefined));
+      if (stats === undefined) return true;
+      if (stats.type === "SymbolicLink") {
+        const parentReal = yield* realpathOrUndefined(dirname(ancestor));
+        if (
+          parentReal === undefined ||
+          roots.some((allowedRoot) => isSameOrInside(allowedRoot, parentReal))
+        ) {
+          return true;
+        }
+        const rawTarget = yield* fs.readLink(ancestor).pipe(Effect.orElseSucceed(() => undefined));
+        if (rawTarget === undefined || rawTarget.split(split).includes("..")) return true;
+        const hop = resolve(dirname(ancestor), rawTarget);
+        const hopStats = yield* fs.lstat(hop).pipe(Effect.orElseSucceed(() => undefined));
+        if (hopStats === undefined || hopStats.type !== "Directory") return true;
+        const hopReal = yield* realpathOrUndefined(hop);
+        if (hopReal !== hop || !roots.some((allowedRoot) => isSameOrInside(hopReal, allowedRoot))) {
+          return true;
+        }
+      }
+      if (
+        canonical.some(
+          (other, otherIndex) => otherIndex !== index && isSameOrInside(other, ancestorReal),
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+});
+
+export const removeTemporaryPaths = Effect.fnUntraced(function* (
+  operands: ReadonlyArray<string>,
+  roots: ReadonlyArray<string>,
+  home: string,
+  options?: { readonly onOutcome?: (index: number, outcome: RemovalOutcome) => void },
+): Effect.fn.Return<ReadonlyArray<RemovalOutcome>, never, FileSystem.FileSystem> {
+  if (operands.length === 0) return [];
+  const concurrency = (yield* hasOverlappingOperands(operands, roots)) ? 1 : REMOVE_CONCURRENCY;
+  const onOutcome = options?.onOutcome;
+  return yield* Effect.forEach(
+    operands,
+    (operand, index) =>
+      removeTemporaryPath(
+        operand,
+        roots,
+        home,
+        onOutcome === undefined ? undefined : (outcome) => onOutcome(index, outcome),
+      ),
+    { concurrency },
+  );
 });

@@ -50,6 +50,7 @@ type Resolver = (
 type VersionReader = (
   exec: ProbeExecutor,
   platform: NodeJS.Platform,
+  resolved?: ProbeResult,
 ) => Effect.Effect<string, ProcessStopFailed>;
 
 export interface DependencySpec {
@@ -101,6 +102,7 @@ function bunInstallHint(pf: NodeJS.Platform = rawPlatform()): string {
 }
 
 const MISSING: ProbeResult = { state: "missing" };
+const resolvedCommand = new WeakMap<ProbeResult, string>();
 
 const whichOf = (exec: ProbeExecutor, name: string) => Effect.sync(() => exec.which(name));
 
@@ -108,6 +110,10 @@ const pathProbe =
   (id: string) =>
   (exec: ProbeExecutor): Effect.Effect<ProbeResult> =>
     Effect.gen(function* () {
+      if (exec.commandExists === commandExists && exec.which === which) {
+        const path = yield* whichOf(exec, id);
+        return path === "" ? MISSING : { state: "present", path };
+      }
       if (!(yield* Effect.sync(() => exec.commandExists(id)))) return MISSING;
       const path = yield* whichOf(exec, id);
       const found: ProbeResult = path === "" ? { state: "present" } : { state: "present", path };
@@ -139,9 +145,12 @@ const findBun = (exec: ProbeExecutor, host: HostOs): Effect.Effect<FoundBun | un
 
 const resolveBun: Resolver = (exec, platform) =>
   findBun(exec, hostOs(platformName(platform))).pipe(
-    Effect.map((bun): ProbeResult =>
-      bun === undefined ? MISSING : { state: "present", path: bun.path },
-    ),
+    Effect.map((bun): ProbeResult => {
+      if (bun === undefined) return MISSING;
+      const found: ProbeResult = { state: "present", path: bun.path };
+      resolvedCommand.set(found, bun.command);
+      return found;
+    }),
   );
 
 export const hostProbeExecutor = (hostProcess: HostProcess["Service"]): ProbeExecutor => ({
@@ -181,12 +190,18 @@ export const DEPENDENCIES: Record<ToolId, DependencySpec> = {
   ),
   bun: spec("bun", bunInstallHint, {
     resolve: resolveBun,
-    version: (exec, platform) =>
-      findBun(exec, hostOs(platformName(platform))).pipe(
+    version: (exec, platform, resolved) => {
+      if (resolved !== undefined) {
+        if (resolved.state !== "present") return Effect.succeed("");
+        const command = resolvedCommand.get(resolved);
+        if (command !== undefined) return captureVersion(exec, command);
+      }
+      return findBun(exec, hostOs(platformName(platform))).pipe(
         Effect.flatMap((bun) =>
           bun === undefined ? Effect.succeed("") : captureVersion(exec, bun.command),
         ),
-      ),
+      );
+    },
   }),
 };
 
@@ -204,14 +219,16 @@ export const resolveVersion = Effect.fn("resolveVersion")(function* (
   platform: NodeJS.Platform = rawPlatform(),
 ) {
   const { id, resolve, version, versionArgs } = specification;
-  const present =
+  const probe =
     resolve === undefined
       ? exec.commandExists(id)
-      : (yield* resolve(exec, platform)).state === "present";
-  if (!present) return "";
+        ? ({ state: "present" } as const)
+        : MISSING
+      : yield* resolve(exec, platform);
+  if (probe.state !== "present") return "";
   return yield* version === undefined
-    ? captureVersion(exec, id, versionArgs)
-    : version(exec, platform);
+    ? captureVersion(exec, resolvedCommand.get(probe) ?? id, versionArgs)
+    : version(exec, platform, probe);
 });
 
 export const resolvePath = Effect.fn("resolvePath")(function* (

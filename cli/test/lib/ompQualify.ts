@@ -437,6 +437,7 @@ export function createQualifyFixture() {
       );
     }
     const smokeFile = ".agents/skills/verify/scripts/omp-smoke.ts";
+    const scanFile = ".agents/skills/verify/scripts/smokeRegistryScan.ts";
     let smoke =
       driver === undefined
         ? fixtureDeadlines(readFileSync(join(REPO_DIR, smokeFile), "utf8"), {
@@ -447,16 +448,6 @@ export function createQualifyFixture() {
             CLEANUP_BUDGET_MS: "13_000",
           })
         : [...driver, ""].join("\n");
-    if (driver === undefined)
-      smoke = replaceOnce(
-        smoke,
-        "for (;;) {\n    if (Date.now() >= stopAt) return undefined;",
-        () => `for (let completedPolls = 0; ; completedPolls++) {
-    if (Date.now() >= stopAt) {
-      if (completedPolls === 0) throw new Error("no completed registry poll");
-      return undefined;
-    }`,
-      );
     if (times.stallBarrier)
       smoke = replaceOnce(
         smoke,
@@ -467,6 +458,16 @@ export function createQualifyFixture() {
       "cli/scripts/omp-qualify.ts": qualifier,
       [smokeFile]: smoke,
     };
+    if (driver === undefined)
+      replaced[scanFile] = replaceOnce(
+        readFileSync(join(REPO_DIR, scanFile), "utf8"),
+        "for (;;) {\n    if (Date.now() >= stopAt) return undefined;",
+        () => `for (let completedPolls = 0; ; completedPolls++) {
+    if (Date.now() >= stopAt) {
+      if (completedPolls === 0) throw new Error("no completed registry poll");
+      return undefined;
+    }`,
+      );
     if (times.rootsProbe !== undefined) {
       const file = "cli/src/engine-native/scratch.ts";
       const source = readFileSync(join(REPO_DIR, file), "utf8");

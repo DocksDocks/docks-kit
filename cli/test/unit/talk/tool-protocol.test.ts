@@ -399,4 +399,15 @@ describe("message limit", () => {
     const replyBody = { ...reply, text: "r".repeat(MAX_MESSAGE_BYTES) };
     expect(invalid(decodeReplyBody(overTheWire(replyBody)))).toBeInstanceOf(TalkMessageTooLarge);
   });
+
+  it("rejects decoded payloads whose re-serialized numeric expansion exceeds MAX_MESSAGE_BYTES", () => {
+    const base = sendOfSize(MAX_MESSAGE_BYTES - 160);
+    const baseJson = JSON.stringify(base);
+    const compactNumbers = `[${Array.from({ length: 16 }, () => "1e20").join(",")}]`;
+    const wire = `${baseJson.slice(0, -1)},"extra":${compactNumbers}}`;
+    expect(Buffer.byteLength(wire, "utf8")).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+    const parsed: unknown = JSON.parse(wire);
+    expect(messageBytes(parsed)).toBeGreaterThan(MAX_MESSAGE_BYTES);
+    expect(invalid(decodeDeliverBody(parsed))).toBeInstanceOf(TalkMessageTooLarge);
+  });
 });

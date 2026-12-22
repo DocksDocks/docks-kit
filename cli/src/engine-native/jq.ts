@@ -21,32 +21,11 @@ export function compareCodepoints(a: string, b: string): number {
   }
 }
 
-function isParsedJson(value: unknown): value is Json {
-  const pending: Array<unknown> = [value];
-  while (pending.length > 0) {
-    const item = pending.pop();
-    if (
-      item === null ||
-      typeof item === "boolean" ||
-      typeof item === "number" ||
-      typeof item === "string"
-    ) {
-      continue;
-    }
-    let children: ReadonlyArray<unknown>;
-    if (Array.isArray(item)) children = item;
-    else if (typeof item === "object" && Object.getPrototypeOf(item) === Object.prototype) {
-      children = Object.values(item);
-    } else return false;
-    for (const child of children) pending.push(child);
-  }
-  return true;
-}
+const parseRawJson: (text: string) => Json = JSON.parse;
 
 export function parseJson(text: string): Json | undefined {
   try {
-    const value: unknown = JSON.parse(text);
-    return isParsedJson(value) ? value : undefined;
+    return parseRawJson(text);
   } catch {
     return undefined;
   }

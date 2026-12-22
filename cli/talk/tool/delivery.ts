@@ -335,7 +335,6 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     watch.handoffId === undefined ? watches : asideWatches;
   const isLive = (watch: Watch): boolean =>
     watchesOf(watch).get(watch.handoffId ?? watch.record.messageId) === watch;
-  const allWatches = (): Array<Watch> => [...watches.values(), ...asideWatches.values()];
   const noWatches = (): boolean => watches.size === 0 && asideWatches.size === 0;
 
   const endWatch = (watch: Watch, outcome: WatchEnd): void => {
@@ -350,6 +349,19 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     cursor = undefined;
   };
 
+  const checkWatchMap = (
+    map: Map<string, Watch>,
+    sessionId: string,
+    now: number,
+    found: Set<Watch> | undefined,
+  ): void => {
+    for (const watch of map.values()) {
+      if (sessionId !== watch.sessionId) endWatch(watch, "not-live");
+      else if (found?.has(watch) === true) endWatch(watch, "delivered");
+      else if (now - watch.startedAt >= WATCH_LIMIT_MS) endWatch(watch, "unknown");
+    }
+  };
+
   /**
    * One read of the session for every watch: the entries appended since the
    * last read end their watches `delivered`. A failed read ends them `unknown`.
@@ -360,30 +372,30 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       const entries = host.entries();
       const read = cursorFor(cursor, entries);
       cursor = read;
-      const found = new Set<Watch>();
-      for (let index = read.offset; index < entries.length; index += 1) {
-        const entry = entries[index];
-        const handoffId = talkHandoffId(entry);
-        endReservation(handoffId);
-        const messageId = handoffId === undefined ? talkMessageId(entry) : undefined;
-        const watch =
-          handoffId === undefined
-            ? messageId === undefined
-              ? undefined
-              : watches.get(messageId)
-            : asideWatches.get(handoffId);
-        if (watch !== undefined) found.add(watch);
+      let found: Set<Watch> | undefined;
+      if (read.offset < entries.length) {
+        for (let index = read.offset; index < entries.length; index += 1) {
+          const entry = entries[index];
+          const handoffId = talkHandoffId(entry);
+          endReservation(handoffId);
+          const messageId = handoffId === undefined ? talkMessageId(entry) : undefined;
+          const watch =
+            handoffId === undefined
+              ? messageId === undefined
+                ? undefined
+                : watches.get(messageId)
+              : asideWatches.get(handoffId);
+          if (watch !== undefined) (found ??= new Set()).add(watch);
+        }
+        read.offset = entries.length;
       }
-      read.offset = entries.length;
       const now = clock.elapsed();
-      for (const watch of allWatches()) {
-        if (sessionId !== watch.sessionId) endWatch(watch, "not-live");
-        else if (found.has(watch)) endWatch(watch, "delivered");
-        else if (now - watch.startedAt >= WATCH_LIMIT_MS) endWatch(watch, "unknown");
-      }
+      checkWatchMap(watches, sessionId, now, found);
+      checkWatchMap(asideWatches, sessionId, now, found);
     } catch {
       cursor = undefined;
-      for (const watch of allWatches()) endWatch(watch, "unknown");
+      for (const watch of watches.values()) endWatch(watch, "unknown");
+      for (const watch of asideWatches.values()) endWatch(watch, "unknown");
     }
   };
 
@@ -392,13 +404,18 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     cancelTick = clock.schedule(interval, tick);
   };
 
+  const hasYoungWatch = (now: number): boolean => {
+    for (const watch of watches.values()) if (now - watch.startedAt < ANSWER_WAIT_MS) return true;
+    for (const watch of asideWatches.values())
+      if (now - watch.startedAt < ANSWER_WAIT_MS) return true;
+    return false;
+  };
+
   const tick = (): void => {
     cancelTick = undefined;
     check();
     if (noWatches()) return;
-    const now = clock.elapsed();
-    const young = allWatches().some((watch) => now - watch.startedAt < ANSWER_WAIT_MS);
-    planTick(young ? WATCH_INTERVAL_MS : LATE_WATCH_INTERVAL_MS);
+    planTick(hasYoungWatch(clock.elapsed()) ? WATCH_INTERVAL_MS : LATE_WATCH_INTERVAL_MS);
   };
 
   const checkMicrotasks = async (watch: Watch): Promise<void> => {
