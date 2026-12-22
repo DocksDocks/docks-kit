@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import {
+  Clock,
   Effect,
   Exit,
   Fiber,
@@ -2661,6 +2662,66 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
       );
       expect(generousAnswer).toBe("primary");
       expect(secondary.fake.accepted()).toBe(beforeGenerous);
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it("ignores wall-clock rollback when computing remaining budget for secondary dial stagger", async () => {
+    fresh();
+    try {
+      const stalled = await fake({ mode: "silent" });
+      const secondary = await fake({ mode: "answer", label: "secondary" });
+      writePosixEntry(folder, entryAt(stalled.path));
+      const liveClock = Clock.Clock.defaultValue();
+      let wallClockReads = 0;
+      let deliverStarted = false;
+      let monotonicReads = 0;
+      const currentWallMillis = (): number => {
+        const now = liveClock.currentTimeMillisUnsafe();
+        if (!deliverStarted) return now;
+        wallClockReads += 1;
+        return wallClockReads === 1 && stalled.fake.accepted() === 0 ? now : now - 1_000;
+      };
+      const rollbackClock: Clock.Clock = {
+        currentTimeMillis: Effect.sync(currentWallMillis),
+        currentTimeMillisUnsafe: currentWallMillis,
+        currentTimeNanos: Effect.sync(() => BigInt(currentWallMillis()) * 1_000_000n),
+        currentTimeNanosUnsafe: () => BigInt(currentWallMillis()) * 1_000_000n,
+        monotonicTimeNanos: Effect.sync(() => {
+          if (deliverStarted) monotonicReads += 1;
+          return liveClock.monotonicTimeNanosUnsafe();
+        }),
+        monotonicTimeNanosUnsafe: () => {
+          if (deliverStarted) monotonicReads += 1;
+          return liveClock.monotonicTimeNanosUnsafe();
+        },
+        sleep: (duration) => liveClock.sleep(duration),
+      };
+
+      const answer = await runCase(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const client = yield* makeClient({
+              requestTimeoutMs: 5_000,
+              probeTimeoutMs: 500,
+              secondaryDialStaggerMs: 400,
+            });
+            yield* client.list;
+            deliverStarted = true;
+            return yield* client.request(target, "echo", null, 250);
+          }),
+        ).pipe(
+          Effect.provide(
+            TalkRegistry.layerPosix(folder).pipe(Layer.provide(TalkPosixSystem.layer)),
+          ),
+          Effect.provideService(Clock.Clock, rollbackClock),
+        ),
+      );
+      expect(answer).toBe("secondary");
+      expect(stalled.fake.accepted()).toBeGreaterThanOrEqual(1);
+      expect(secondary.fake.accepted()).toBe(1);
+      expect(monotonicReads).toBeGreaterThanOrEqual(2);
     } finally {
       cleanUp();
     }

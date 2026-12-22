@@ -455,7 +455,7 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
     sockets: Effect.Effect<SocketIndex>,
     timeoutMs: number,
   ) {
-    const startedAt = yield* Clock.currentTimeMillis;
+    const startedAt = yield* Clock.monotonicTimeNanos;
     const key = targetKey(target);
     const fileName = entryFileName(target.instanceId, target.sessionId);
     const first = kept.get(key) ?? Option.getOrUndefined(yield* readEntry(fileName));
@@ -536,7 +536,8 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
             Effect.gen(function* () {
               const connected = yield* Deferred.await(dialed);
               if (connected && secondaryDialStaggerMs > 0) {
-                const remainingMs = timeoutMs - ((yield* Clock.currentTimeMillis) - startedAt);
+                const elapsedMs = Number((yield* Clock.monotonicTimeNanos) - startedAt) / 1_000_000;
+                const remainingMs = timeoutMs - elapsedMs;
                 const staggerMs =
                   remainingMs > secondaryDialStaggerMs * 2 ? secondaryDialStaggerMs : 0;
                 if (staggerMs > 0) {
