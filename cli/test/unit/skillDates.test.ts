@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { commitUtcDate } from "../../scripts/baseDiff";
-import { skillDateFindings, stampSkillDates } from "../../scripts/skillDates";
+import { skillDateFindings, stampSkillDates } from "../../scripts/skill-dates";
 import {
   copyEmptyGitRepo,
   createMinimalGitSandbox,

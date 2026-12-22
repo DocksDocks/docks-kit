@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { extractFrontmatter } from "../../src/skills/frontmatter.ts";
 import { type MarkdownScan, markdownScans } from "./markdownScan.ts";
-import { pluginDir, skillsDir } from "./pluginTree.ts";
+import { pluginDir, SKIPPED_PATHS, skillsDir } from "./pluginTree.ts";
 
 const SKIPPED_NAMES: ReadonlyArray<string> = [
   ".git",
@@ -11,7 +11,6 @@ const SKIPPED_NAMES: ReadonlyArray<string> = [
   ".claude",
   ".codex",
 ];
-const SKIPPED_PATHS: ReadonlyArray<string> = ["cli/dist", "cli/dist-test"];
 
 interface ReferenceEntry {
   readonly name: string;

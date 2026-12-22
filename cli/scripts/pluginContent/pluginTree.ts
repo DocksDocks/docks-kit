@@ -5,6 +5,8 @@ import { SkillFiles } from "../../src/skills/files.ts";
 import { walkSkillFiles } from "../../src/skills/guard.ts";
 import config from "./config.json" with { type: "json" };
 
+export const SKIPPED_PATHS: ReadonlyArray<string> = ["cli/dist", "cli/dist-test"];
+
 export const pluginDir = (repoRoot: string): string => join(repoRoot, config.pluginDir);
 
 export const skillsDir = (repoRoot: string): string => join(pluginDir(repoRoot), "skills");
