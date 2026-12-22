@@ -2,7 +2,7 @@
 name: design-tokenization
 description: "Use when working with colors, Tailwind classes, CSS variables, dark mode, semantic/brand tokens, or theming shadcn/ui, Base UI, or Radix components. Also audits hex literals, soft tints, paired foreground tokens, and Tailwind v4 @source. Not for accessibility semantics/keyboard/ARIA (use accessibility), React composition/effects/RSC (use react-component-patterns), or spacing/motion/radius polish (use make-interfaces-feel-better)."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
 ---
 
 # Design Tokenization
@@ -81,14 +81,20 @@ Every background token has a paired foreground guaranteed legible against it. Th
 
 ```css
 :root {
-  --primary: 222 80% 50%;
-  --on-primary: 0 0% 100%;        /* white on blue */
+  --primary: hsl(222 80% 50%);     /* direct CSS color value (hsl, oklch, or hex) */
+  --on-primary: hsl(0 0% 100%);    /* white on blue */
 }
 .dark {
-  --primary: 222 70% 60%;
-  --on-primary: 222 50% 10%;      /* dark text now reads */
+  --primary: hsl(222 70% 60%);
+  --on-primary: hsl(222 50% 10%);  /* dark text now reads */
+}
+@theme inline {
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
 }
 ```
+
+In Tailwind v4, store complete CSS color values (`hsl(...)`, `oklch(...)`, or `#hex`) directly in `:root` / `.dark` and reference them as `var(--token)` in `@theme inline`. Do not store bare HSL channel triplets or wrap them in `hsl(var(--token))`: direct values work in both Tailwind utilities (including opacity modifiers like `bg-primary/90`) and plain CSS `var(--primary)`.
 
 In components: **never write `bg-primary` without its paired foreground utility** (`text-on-primary` or `text-primary-foreground`, matching the project), unless the surface has no text on it (decorative bar, divider, progress fill).
 
@@ -151,7 +157,7 @@ Four steps. Do not skip the audit: token names proposed without a look at actual
 1. **Audit (read-only)** — run the four greps in `references/audit-and-greps.md` against the project root. Categorize matches: hex-in-app, generic-palette-as-semantic, brand colors hidden as hex, alpha-modifier tints, unpaired backgrounds.
 2. **Propose** — list every distinct hex, group near-duplicates (within ~3% HSL), and produce a token table classified as semantic or brand. Preserve the existing foreground naming. An audit-only or proposal-only request stops after this table. For an implementation request, continue without a blanket confirmation pause; ask only if no project evidence resolves a materially different naming or brand-identity choice.
 3. **Apply** — add tokens to BOTH `:root` and `.dark` in the canonical stylesheet (see `references/canonical-stylesheet.md` for the full shape). Update `@theme inline`. Replace hex in app code. Add paired foregrounds. Convert alpha tints to X-tint triples. Reuse existing components and tokens rather than creating a parallel theme surface.
-4. **Lock** — gate greps 1 and 2 in pre-commit / CI. Greps 3 and 4 need manual review, so keep them in the audit only. Script in `references/audit-and-greps.md`.
+4. **Lock**: wire an optional staged-blob or CI check for generic palette utilities (grep 2), and use a parser-backed linter (such as Stylelint `color-no-hex` or an ESLint/Oxlint AST rule) for hard hex gating. Keep regex text heuristics (including hex grep 1, which cannot reliably distinguish CSS ID selectors or `url(#abc)`, plus greps 3 and 4) audit-only. Script in `references/audit-and-greps.md`.
 
 ## References
 

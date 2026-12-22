@@ -30,7 +30,9 @@ Loop work shows commands, outputs, and captured artifacts. Replace every secret 
 
 ## The 10 ways to build a loop, ranked
 
-Try in roughly this order — earlier methods are usually cheaper and sharper.
+Before user approval (Steps 0 through 4), run only existing read-only checks or tests (no file edits, new test files, or throwaway harnesses). If existing safe read-only evidence cannot reproduce the bug, stop and request narrowly scoped user approval to add a local reproduction proof before creating any file or harness.
+
+Try in roughly this order, as earlier methods are usually cheaper and sharper.
 
 1. **Failing test** at whichever seam reaches the bug (unit, integration, e2e). Cheapest signal you can have.
 2. **curl / HTTP script** against a running dev server. Often 30 seconds to set up; replays cleanly.
@@ -76,7 +78,7 @@ Step 0 is done only when you can name **one command** (a script path, a test inv
 - [ ] **Fast** — seconds, not minutes.
 - [ ] **Agent-runnable** — runs unattended; a human in the loop only through a structured HITL script (method 10).
 
-If you catch yourself reading code to build a theory before this command exists, stop: that is the failure this file prevents. No red-capable command, no Step 2.
+During pre-approval (Steps 0 through 4), build this command only from existing read-only checks or tests. If existing safe read-only evidence cannot produce a red-capable command, stop and request narrowly scoped user approval to add a local reproduction proof rather than writing unapproved files or advancing to Step 2 without a reproduction.
 
 ## Minimise
 
@@ -90,7 +92,7 @@ Stop and say so explicitly. List what you tried (which 3+ methods from the ranke
 
 - (a) Access to whatever environment reproduces it.
 - (b) A redacted captured artifact — HAR file, log dump, core dump, screen recording with timestamps, sentry trace, OpenTelemetry span dump.
-- (c) Permission to add temporary production instrumentation (with a removal commit pre-staged).
+- (c) Narrowly scoped approval to add a local reproduction test, harness, or temporary instrumentation (with a removal commit pre-staged) before writing any file.
 
 Do **not** proceed to hypothesise without a loop. Generating hypotheses against no signal is how you "fix" three things, ship two new bugs, and never know which one of your changes actually mattered.
 
@@ -103,7 +105,7 @@ Do **not** proceed to hypothesise without a loop. Generating hypotheses against 
 | Re-run the same flaky test and hope | Stress-loop 100× to raise the rate, OR pin timing/RNG/clock to make it deterministic |
 | "Reproduced it on my machine" with no captured artifact | Save the inputs (curl command, payload file, env vars) so the loop survives session restart |
 | Perf regression debugged via logs | Logs lie about perf. Establish a baseline measurement (timing harness, `performance.now()`, profiler, query plan), then bisect against the baseline. |
-| Writing the regression test AFTER the fix lands | Write the failing test first (against the loop), watch it fail, then fix, then watch it pass. The order is the contract. |
+| Writing the regression test AFTER the fix lands | Once writes are approved, write the failing test first (against the loop), watch it fail, then fix, then watch it pass. The order is the contract. |
 | HITL "can you click and tell me what happens" | A structured HITL script that captures stdout/network/screenshots automatically and feeds back into the loop |
 
 ## Gotchas

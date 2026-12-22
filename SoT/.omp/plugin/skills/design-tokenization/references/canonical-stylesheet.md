@@ -13,60 +13,60 @@ Reference example of the single canonical stylesheet the design-tokenization ski
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  /* Semantic — intent, not appearance */
-  --background: 0 0% 100%;
-  --on-background: 222 47% 11%;
-  --primary: 222 80% 50%;
-  --on-primary: 0 0% 100%;
-  --destructive: 0 84% 60%;
-  --on-destructive: 0 0% 100%;
-  --destructive-tint: 0 84% 95%;
-  --on-destructive-tint: 0 84% 30%;
-  --destructive-tint-border: 0 84% 85%;
-  --success: 142 71% 45%;
-  --on-success: 0 0% 100%;
-  /* Brand — vendor-fixed, never used for app surfaces */
-  --whatsapp: 142.4 70.2% 48.6%;  /* #25D366 — keep one decimal so the value round-trips to the vendor hex */
-  --on-whatsapp: 0 0% 100%;
-  --stripe: 243 100% 67.8%;       /* #635BFF */
-  --on-stripe: 0 0% 100%;
+  /* Semantic: intent, not appearance. Direct CSS color values for Tailwind v4 (@theme inline); every foreground/background text pair meets >= 4.5:1 WCAG AA contrast (tint borders are decorative non-text edges). */
+  --background: hsl(0 0% 100%);
+  --on-background: hsl(222 47% 11%);
+  --primary: hsl(222 80% 50%);
+  --on-primary: hsl(0 0% 100%);
+  --destructive: hsl(0 74% 42%);
+  --on-destructive: hsl(0 0% 100%);
+  --destructive-tint: hsl(0 84% 95%);
+  --on-destructive-tint: hsl(0 84% 30%);
+  --destructive-tint-border: hsl(0 84% 85%); /* decorative low-contrast tint border, not a text pair */
+  --success: hsl(142 76% 28%);
+  --on-success: hsl(0 0% 100%);
+  /* Brand: vendor-fixed hex directly in the canonical stylesheet, never used for app surfaces */
+  --whatsapp: #25D366;
+  --on-whatsapp: hsl(145 70% 10%);
+  --stripe: #635BFF;
+  --on-stripe: hsl(0 0% 100%);
 }
 
 .dark {
-  /* Every :root token has a .dark counterpart — parity is the contract */
-  --background: 222 47% 11%;
-  --on-background: 0 0% 96%;
-  --primary: 222 70% 60%;
-  --on-primary: 222 50% 10%;
-  --destructive: 0 70% 60%;
-  --on-destructive: 0 0% 100%;
-  --destructive-tint: 0 70% 18%;
-  --on-destructive-tint: 0 70% 80%;
-  --destructive-tint-border: 0 70% 30%;
-  --success: 142 60% 50%;
-  --on-success: 0 0% 100%;
-  --whatsapp: 142.4 70.2% 48.6%;  /* same — vendor-fixed */
-  --on-whatsapp: 0 0% 100%;
-  --stripe: 243 100% 67.8%;       /* same — vendor-fixed */
-  --on-stripe: 0 0% 100%;
+  /* Every :root token has a .dark counterpart: parity is the contract; every foreground/background text pair meets >= 4.5:1 WCAG AA contrast (tint borders are decorative non-text edges). */
+  --background: hsl(222 47% 11%);
+  --on-background: hsl(0 0% 96%);
+  --primary: hsl(222 70% 60%);
+  --on-primary: hsl(222 50% 10%);
+  --destructive: hsl(0 72% 65%);
+  --on-destructive: hsl(0 65% 10%);
+  --destructive-tint: hsl(0 70% 18%);
+  --on-destructive-tint: hsl(0 70% 80%);
+  --destructive-tint-border: hsl(0 70% 30%); /* decorative low-contrast tint border, not a text pair */
+  --success: hsl(142 60% 50%);
+  --on-success: hsl(142 70% 10%);
+  --whatsapp: #25D366;           /* same: vendor-fixed */
+  --on-whatsapp: hsl(145 70% 10%);
+  --stripe: #635BFF;             /* same: vendor-fixed */
+  --on-stripe: hsl(0 0% 100%);
 }
 
 @theme inline {
-  --color-background: hsl(var(--background));
-  --color-on-background: hsl(var(--on-background));
-  --color-primary: hsl(var(--primary));
-  --color-on-primary: hsl(var(--on-primary));
-  --color-destructive: hsl(var(--destructive));
-  --color-on-destructive: hsl(var(--on-destructive));
-  --color-destructive-tint: hsl(var(--destructive-tint));
-  --color-on-destructive-tint: hsl(var(--on-destructive-tint));
-  --color-destructive-tint-border: hsl(var(--destructive-tint-border));
-  --color-success: hsl(var(--success));
-  --color-on-success: hsl(var(--on-success));
-  --color-whatsapp: hsl(var(--whatsapp));
-  --color-on-whatsapp: hsl(var(--on-whatsapp));
-  --color-stripe: hsl(var(--stripe));
-  --color-on-stripe: hsl(var(--on-stripe));
+  --color-background: var(--background);
+  --color-on-background: var(--on-background);
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
+  --color-destructive: var(--destructive);
+  --color-on-destructive: var(--on-destructive);
+  --color-destructive-tint: var(--destructive-tint);
+  --color-on-destructive-tint: var(--on-destructive-tint);
+  --color-destructive-tint-border: var(--destructive-tint-border);
+  --color-success: var(--success);
+  --color-on-success: var(--on-success);
+  --color-whatsapp: var(--whatsapp);
+  --color-on-whatsapp: var(--on-whatsapp);
+  --color-stripe: var(--stripe);
+  --color-on-stripe: var(--on-stripe);
 }
 ```
 
