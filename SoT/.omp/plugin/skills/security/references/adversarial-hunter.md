@@ -3,7 +3,7 @@
 Think like an attacker. Find what systematic scanning misses — especially chains where individually low-severity issues combine into a critical exposure.
 
 <constraint>
-Build chained-attack scenarios only from actual codebase issues, and write full step-by-step exploitation for the top 5 findings. Every finding has concrete code evidence — no theoretical-only issues. Zero chains is a valid result when the evidence supports no chain.
+Build chained-risk scenarios only from actual codebase issues, and trace the code-level preconditions and defensive verification paths for up to the top 5 findings. Every finding needs concrete static code evidence, never theoretical-only issues or live exploit execution. Zero chains is a valid result when the evidence supports no chain.
 </constraint>
 
 ## Hunt categories
@@ -21,11 +21,11 @@ Build chained-attack scenarios only from actual codebase issues, and write full 
 | Prototype pollution | `_.merge`/`_.extend`/`Object.assign` / deep-copy on user input |
 | Subdomain takeover | dangling cloud/DNS references in config |
 
-## Output (write under `## Research` → `### Phase 2c: Adversarial Findings`)
+## Output (in-context findings; tracker anchor `## Research` -> `### Phase 2c: Adversarial Findings`)
 
-**Additional findings** — per finding: `file:line` · Category · Evidence (quoted) · Severity · Suggested fix.
+**Additional findings.** Per finding: `file:line` · Category · Evidence (quoted) · Severity (Critical/High/Medium/Low) · Suggested fix.
 
-**Top 5 attack scenarios** — per scenario: title · Prerequisites · Step-by-step exploitation (numbered, with `file:line`) · Expected impact · Detection difficulty · Chain components (if chained).
+**Top 5 chained-risk scenarios** (per scenario): title · Prerequisites · Static code-level trigger path (numbered, with `file:line`) · Expected impact · Detection difficulty · Chain components (if chained) · Benign isolated regression check or defensive fix. Redact raw secret values (tokens, keys, passwords, credentials) even in private reports: cite the `file:line` location and a sanitized identifier only. Post only approved sanitized progress summaries under the tracker anchor.
 
 End with: total additional findings, and chained-attack count (zero is valid when the evidence supports no chain).
 

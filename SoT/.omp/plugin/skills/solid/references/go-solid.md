@@ -9,7 +9,7 @@
 - [D — Dependency Inversion ("accept interfaces, return structs")](#d--dependency-inversion-accept-interfaces-return-structs)
 - [See Also](#see-also)
 
-Per-language expansion of the parent SKILL.md. Load when the project is Go. Pairs with the universal Decision Tree and `<constraint>` rules in `../SKILL.md`.
+Per-language expansion of the parent `SKILL.md`. Load when the project is Go. Pairs with the `<constraint>` rules, principle indicators, and depth-and-seams checks in [../SKILL.md](../SKILL.md).
 
 Go's small interfaces and lack of inheritance make Interface Segregation idiomatic by default. Design pressure concentrates on SRP (package boundaries), L (interfaces-as-sum-types), and D (interface accept, struct return).
 
@@ -257,7 +257,7 @@ func Checkout(amount int64, charge ChargeFn) (string, error) {
 
 ## See Also
 
-- `../SKILL.md` — universal Decision Tree + constraints + Common Traps
+- [../SKILL.md](../SKILL.md): constraints, principle indicators, and Before a new abstraction
 - Effective Go — Interfaces: https://go.dev/doc/effective_go#interfaces
 - "Accept interfaces, return structs" — https://bryanftan.medium.com/accept-interfaces-return-structs-in-go-d4cab29a301b
 - `golangci-lint` `exhaustive` checker: https://golangci-lint.run/usage/linters/#exhaustive

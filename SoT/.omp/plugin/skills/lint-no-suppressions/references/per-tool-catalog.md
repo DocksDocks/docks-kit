@@ -3,7 +3,7 @@
 ## Contents
 
 - [Universal scope rule](#universal-scope-rule)
-- [ESLint (JavaScript / TypeScript)](#eslint-javascript--typescript)
+- [ESLint / Oxlint (JavaScript / TypeScript)](#eslint--oxlint-javascript--typescript)
 - [TypeScript](#typescript)
 - [mypy (Python)](#mypy-python)
 - [ruff (Python)](#ruff-python)
@@ -28,18 +28,20 @@ Project-level rule-disabling (turning off a rule repo-wide) is the widest blast 
 
 ---
 
-## ESLint (JavaScript / TypeScript)
+## ESLint / Oxlint (JavaScript / TypeScript)
 
 | Syntax | Scope |
 |---|---|
-| `// eslint-disable-next-line <rule>` | Next line only |
-| `// eslint-disable-line <rule>` | Same line (less readable) |
-| `/* eslint-disable <rule> */` … `/* eslint-enable <rule> */` | Block between markers |
-| `/* eslint-disable */` at file top | Whole file (avoid) |
-| `files` + `rules` entry in `eslint.config.js` (flat config; `.eslintrc` `overrides` on ESLint ≤8 only) | Path-glob scope |
+| `// eslint-disable-next-line <rule>` or `// oxlint-disable-next-line <rule>` | Next line only |
+| `// eslint-disable-line <rule>` or `// oxlint-disable-line <rule>` | Same line (less readable) |
+| `/* eslint-disable <rule> */` ... `/* eslint-enable <rule> */` (or `oxlint-disable` / `oxlint-enable`) | Block between markers |
+| `/* eslint-disable */` or `/* oxlint-disable */` at file top | Whole file (avoid) |
+| `files` + `rules` in `eslint.config.js`, or `overrides` in `.oxlintrc.json` / `oxlint.config.ts` | Path-glob scope |
+
+Oxlint honors both `oxlint-disable*` and `eslint-disable*` comments and accepts the same `-- reason` suffix.
 
 ```ts
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- third-party SDK types stale, filed @company/sdk#42
+// oxlint-disable-next-line typescript/no-explicit-any -- third-party SDK types stale, filed @company/sdk#42
 const result = (response as any).data
 ```
 
@@ -88,7 +90,8 @@ Always include the error code in brackets — `# type: ignore` alone silences AL
 | `# noqa: E501` | Specific rule, same line |
 | `# noqa: E501, E731` | Multiple rules, same line |
 | `# noqa` | All rules, same line (avoid) |
-| `[tool.ruff.lint.per-file-ignores]` in `pyproject.toml` | Path-glob → rule-list |
+| `# ruff: noqa` or `# ruff: noqa: F401` at file top | Whole file (avoid) |
+| `[tool.ruff.lint.per-file-ignores]` in `pyproject.toml` | Path-glob to rule-list |
 
 ```python
 x = a_very_long_variable_name + another_long_name * yet_another_factor  # noqa: E501  # formula matches paper notation exactly

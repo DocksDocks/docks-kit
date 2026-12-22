@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  constants,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,7 +15,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import {
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+  win32,
+} from "node:path";
 import { expect, onTestFinished } from "vitest";
 
 import { isObject, type Json, parseJson } from "../../src/engine-native/jq";
@@ -21,12 +33,246 @@ import type { JsonObject } from "../../src/engine-native/sharedTypes";
 import { shellQuote } from "../../../.agents/skills/verify/scripts/smokeLauncher";
 import { socketFileName } from "../../talk/transport/endpoint";
 import { BUN_RUNTIME } from "./cliEntry";
+import { gitEnv } from "./gitFixture";
 import { REPO_DIR } from "./goldenResources";
 import { registerSuiteCleanup } from "./suiteCleanup";
 
 export const WINDOWS = process.platform === "win32";
 export const SCRIPT = join(REPO_DIR, "cli", "scripts", "omp-qualify.ts");
 export const PLATFORM_LINE = "omp-qualify.ts runs on Linux and macOS only";
+
+function normalizeReplacementKey(rawKey: string): string {
+  if (rawKey === "" || rawKey.includes("\0")) {
+    throw new Error(`checkoutCopy replacement path is invalid: ${JSON.stringify(rawKey)}`);
+  }
+  if (
+    isAbsolute(rawKey) ||
+    posix.isAbsolute(rawKey) ||
+    rawKey.startsWith("/") ||
+    (WINDOWS && (win32.isAbsolute(rawKey) || rawKey.startsWith("\\") || /^[A-Za-z]:/.test(rawKey)))
+  ) {
+    throw new Error(`checkoutCopy replacement path must be relative: ${rawKey}`);
+  }
+  const candidate = WINDOWS ? rawKey.replaceAll("\\", "/") : rawKey;
+  if (candidate.split("/").includes("..")) {
+    throw new Error(`checkoutCopy replacement path must not contain "..": ${rawKey}`);
+  }
+  const normalized = posix.normalize(candidate);
+  if (
+    normalized === "" ||
+    normalized === "." ||
+    normalized === ".." ||
+    normalized.startsWith("/") ||
+    normalized.startsWith("../") ||
+    normalized.endsWith("/")
+  ) {
+    throw new Error(`checkoutCopy replacement path is invalid: ${rawKey}`);
+  }
+  if (normalized === "node_modules" || normalized.startsWith("node_modules/")) {
+    throw new Error(`checkoutCopy cannot replace inside node_modules: ${rawKey}`);
+  }
+  return normalized;
+}
+
+function normalizeReplacements(
+  replace: Readonly<Record<string, string | null>>,
+): ReadonlyMap<string, string | null> {
+  const normalized = new Map<string, string | null>();
+  for (const [rawKey, value] of Object.entries(replace)) {
+    const key = normalizeReplacementKey(rawKey);
+    if (normalized.has(key)) {
+      throw new Error(`checkoutCopy received duplicate replacement key: ${rawKey} -> ${key}`);
+    }
+    normalized.set(key, value);
+  }
+  return normalized;
+}
+
+function isStrictlyInside(rootReal: string, candidateReal: string): boolean {
+  const rel = relative(rootReal, candidateReal);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function assertContainedSegments(
+  root: string,
+  rootReal: string,
+  rel: string,
+  side: "source" | "destination",
+  segments: readonly string[],
+  requireDirectory = false,
+): boolean {
+  let current = root;
+  for (let index = 0; index < segments.length; index += 1) {
+    current = join(current, segments[index]);
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (stat === undefined) return false;
+    if (stat.isSymbolicLink()) {
+      throw new Error(`checkoutCopy refuses symlink in ${side}: ${rel}`);
+    }
+    let resolved: string;
+    try {
+      resolved = realpathSync(current);
+    } catch {
+      throw new Error(`checkoutCopy refuses unresolvable path in ${side}: ${rel}`);
+    }
+    if (!isStrictlyInside(rootReal, resolved)) {
+      throw new Error(`checkoutCopy refuses path outside ${side}: ${rel}`);
+    }
+    if (!stat.isDirectory() && (requireDirectory || index < segments.length - 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function assertContainedDir(
+  rootReal: string,
+  dirPath: string,
+  rel: string,
+  side: "source" | "destination",
+): void {
+  let resolved: string;
+  try {
+    resolved = realpathSync(dirPath);
+  } catch {
+    throw new Error(`checkoutCopy refuses unresolvable path in ${side}: ${rel}`);
+  }
+  const contained = rel.includes("/")
+    ? isStrictlyInside(rootReal, resolved)
+    : resolved === rootReal;
+  if (!contained) {
+    throw new Error(`checkoutCopy refuses path outside ${side}: ${rel}`);
+  }
+}
+
+export function copyCheckoutTree(
+  sourceRoot: string,
+  destinationRoot: string,
+  replace: Readonly<Record<string, string | null>> = {},
+): string {
+  const normalized = normalizeReplacements(replace);
+  if (destinationRoot.length === 0) {
+    throw new Error("checkoutCopy requires a non-empty destination");
+  }
+  const destination = resolve(destinationRoot);
+  if (lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`checkoutCopy refuses symlink in destination: ${destinationRoot}`);
+  }
+  mkdirSync(destination, { recursive: true });
+  const sourceRootReal = realpathSync(sourceRoot);
+  const destinationRootReal = realpathSync(destination);
+  for (const [rel] of normalized) {
+    const segments = rel.split("/");
+    assertContainedSegments(sourceRoot, sourceRootReal, rel, "source", segments);
+    assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
+  }
+  const listed = spawnSync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    { cwd: sourceRoot, env: gitEnv(), encoding: "utf8" },
+  );
+  if (listed.error !== undefined) throw listed.error;
+  if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
+  const written = new Set<string>();
+  for (const rawFile of new Set(listed.stdout.split("\0").filter(Boolean))) {
+    const rel = WINDOWS ? rawFile.replaceAll("\\", "/") : rawFile;
+    if (rel === "node_modules" || rel.startsWith("node_modules/")) continue;
+    const segments = rel.split("/");
+    const parentSegments = segments.slice(0, -1);
+    const source = join(sourceRoot, rel);
+    const target = join(destination, rel);
+    const replacement = normalized.get(rel);
+    if (replacement === null) {
+      written.add(rel);
+      continue;
+    }
+    if (replacement !== undefined) {
+      const parentExists = assertContainedSegments(
+        sourceRoot,
+        sourceRootReal,
+        rel,
+        "source",
+        parentSegments,
+        true,
+      );
+      const stat = parentExists ? lstatSync(source, { throwIfNoEntry: false }) : undefined;
+      assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
+      mkdirSync(dirname(target), { recursive: true });
+      assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
+      writeFileSync(target, replacement);
+      if (!WINDOWS && stat !== undefined && stat.isFile()) {
+        chmodSync(target, stat.mode & 0o777);
+      }
+      written.add(rel);
+      continue;
+    }
+    if (!assertContainedSegments(sourceRoot, sourceRootReal, rel, "source", parentSegments, true)) {
+      continue;
+    }
+    if (parentSegments.length > 0) {
+      assertContainedDir(sourceRootReal, dirname(source), rel, "source");
+    }
+    const stat = lstatSync(source, { throwIfNoEntry: false });
+    if (stat === undefined) continue;
+    if (stat.isSymbolicLink()) {
+      let resolved: string;
+      try {
+        resolved = realpathSync(source);
+      } catch {
+        continue;
+      }
+      if (!isStrictlyInside(sourceRootReal, resolved)) continue;
+      const resolvedStat = lstatSync(resolved, { throwIfNoEntry: false });
+      if (resolvedStat === undefined || !resolvedStat.isFile()) continue;
+      assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
+      mkdirSync(dirname(target), { recursive: true });
+      assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
+      try {
+        copyFileSync(resolved, target, constants.COPYFILE_FICLONE);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
+        throw error;
+      }
+      if (!WINDOWS) chmodSync(target, resolvedStat.mode & 0o777);
+      continue;
+    }
+    if (!stat.isFile()) continue;
+    let sourceReal: string;
+    try {
+      sourceReal = realpathSync(source);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
+      throw error;
+    }
+    if (!isStrictlyInside(sourceRootReal, sourceReal)) {
+      throw new Error(`checkoutCopy refuses path outside source: ${rel}`);
+    }
+    assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
+    mkdirSync(dirname(target), { recursive: true });
+    assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
+    try {
+      copyFileSync(sourceReal, target, constants.COPYFILE_FICLONE);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
+      throw error;
+    }
+    if (!WINDOWS) chmodSync(target, stat.mode & 0o777);
+  }
+  for (const [rel, text] of normalized) {
+    if (text === null || written.has(rel)) continue;
+    const segments = rel.split("/");
+    assertContainedSegments(destination, destinationRootReal, rel, "destination", segments);
+    const target = join(destination, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
+    writeFileSync(target, text);
+  }
+  const sourceModules = join(sourceRoot, "node_modules");
+  if (existsSync(sourceModules)) {
+    symlinkSync(sourceModules, join(destination, "node_modules"), WINDOWS ? "junction" : undefined);
+  }
+  return destination;
+}
 
 export const CASE_TIMEOUT_MS = 120_000;
 
@@ -367,25 +613,7 @@ export function createQualifyFixture() {
 
   function checkoutCopy(replace: Readonly<Record<string, string | null>>): string {
     stubCount += 1;
-    const copy = join(root, `${String(stubCount)}-checkout`);
-    const listed = spawnSync(
-      "git",
-      ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-      { cwd: REPO_DIR, encoding: "utf8" },
-    );
-    if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
-    for (const file of new Set(listed.stdout.split("\0").filter(Boolean))) {
-      const source = join(REPO_DIR, file);
-      const target = join(copy, file);
-      if (replace[file] === null || !existsSync(source) || !statSync(source).isFile()) continue;
-      mkdirSync(dirname(target), { recursive: true });
-      const text = replace[file];
-      if (text === undefined) copyFileSync(source, target);
-      else writeFileSync(target, text);
-      chmodSync(target, statSync(source).mode & 0o777);
-    }
-    symlinkSync(join(REPO_DIR, "node_modules"), join(copy, "node_modules"));
-    return copy;
+    return copyCheckoutTree(REPO_DIR, join(root, `${String(stubCount)}-checkout`), replace);
   }
 
   function removeAfterTest(paths: () => readonly string[]): void {

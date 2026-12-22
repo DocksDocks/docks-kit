@@ -9,7 +9,7 @@
 - [D — Dependency Inversion](#d--dependency-inversion)
 - [See Also](#see-also)
 
-Per-language expansion of the parent SKILL.md. Load when the project is TS / JS / Node / browser-based. Pairs with the universal Decision Tree and `<constraint>` rules in `../SKILL.md`.
+Per-language expansion of the parent `SKILL.md`. Load when the project is TS / JS / Node / browser-based. Pairs with the `<constraint>` rules, principle indicators, and depth-and-seams checks in [../SKILL.md](../SKILL.md).
 
 ## S — Single Responsibility
 
@@ -178,7 +178,7 @@ export function createCheckout(gateway: PaymentGateway) {
 // composition root wires the Stripe adapter; tests pass a fake gateway
 ```
 
-Use a `class` with constructor injection only when a DI-container framework requires the shape (class gate case (c) in `type-safety-discipline` §9).
+Use a `class` with constructor injection only when a DI-container framework requires the shape (class gate case (c) in [section 9 of `type-safety-discipline`](skill://type-safety-discipline/SKILL.md#9-classes--narrow-sweet-spot-in-typescript)).
 
 Function-argument form (no DI container needed):
 
@@ -195,6 +195,6 @@ export async function checkout(
 
 ## See Also
 
-- `../SKILL.md` — universal Decision Tree + constraints + Common Traps
-- `type-safety-discipline` skill — discriminated unions, exhaustiveness checking, parse-don't-validate
+- [../SKILL.md](../SKILL.md): constraints, principle indicators, and Before a new abstraction
+- [`skill://type-safety-discipline/SKILL.md`](skill://type-safety-discipline/SKILL.md): discriminated unions, exhaustiveness checking, parse-don't-validate
 - TS discriminated unions: https://www.typescriptlang.org/docs/handbook/2/narrowing.html#discriminated-unions

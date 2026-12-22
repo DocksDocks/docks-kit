@@ -28,7 +28,7 @@ Do not write tests for code without behavior to verify: re-export barrels (`inde
 
 NOT for:
 - Test-first development where the test is the spec (use [test-first.md](test-first.md) when the user asks for test-first work)
-- Structural refactoring itself (use **refactor**; use this skill first only when existing behavior needs characterization)
+- Structural refactoring itself (use the `refactor` skill; use backfill characterization first only when existing behavior needs pinning)
 - Pure smoke tests that only check "does it import" (those tests are noise; write meaningful assertions or skip)
 
 ## The Six-Step Procedure
@@ -39,9 +39,9 @@ These steps run in order.
 
 Read these in order:
 
-1. `package.json` `scripts.test` / `pyproject.toml [tool.pytest]` / `Cargo.toml [dev-dependencies]` / `go.mod` / `pom.xml` or `build.gradle` — the canonical framework declaration
-2. One existing test file from the project (find with `Glob '**/*.test.*'` or `**/*_test.*` or `**/Test*.java`) — captures the project's actual style: assertion library, describe/it vs flat, mock helpers, file naming
-3. Coverage config if present: `vitest.config.*` / `jest.config.*` / `.coveragerc` / `tarpaulin.toml` / `.tarpaulin.toml` / JaCoCo plugin block — tells you which thresholds matter
+1. `package.json` `scripts.test` / `bunfig.toml` / `pyproject.toml [tool.pytest]` / `Cargo.toml [dev-dependencies]` / `go.mod` / `pom.xml` or `build.gradle`: the canonical framework declaration
+2. One existing test file from the project (find with `Glob '**/*.test.*'` or `**/*_test.*` or `**/Test*.java`): captures the project's actual style (assertion library, describe/it vs flat, mock helpers, file naming)
+3. Coverage config if present: `vitest.config.*` / `bunfig.toml` / `jest.config.*` / `.coveragerc` / `tarpaulin.toml` / `.tarpaulin.toml` / JaCoCo plugin block: tells you which thresholds matter
 
 Do not continue without these three reads. Copy the style of the sample, so that the new tests fit the project.
 
@@ -51,7 +51,7 @@ For the path/function the user gave you:
 
 - List every exported function/class/module
 - For each: parameter types, return type, side effects (filesystem, network, DB, env vars), error paths
-- External dependencies that need mocking — distinguish "I/O the test must isolate" vs "pure computation that needs no mock"
+- Dependencies: use real local dependencies when they start in seconds (temporary folder, SQLite, child process, local server; see [test-types.md](test-types.md)); mock only what the test cannot own (paid or remote services, clock, non-deterministic boundaries)
 - Edge cases: null/undefined, boundary values (0, -1, MAX_INT, empty string, empty array), invalid types if the function is dynamically typed, async error paths, concurrent invocations
 - Test kind for each item: choose from the table in [test-types.md](test-types.md).
 
@@ -81,7 +81,7 @@ describe("parseDuration", () => {
 });
 ```
 
-Verify every import path resolves (`Glob` or read the source) BEFORE filling in assertions. A broken import makes every test in the file fail with the same misleading "module not found" — the structure pass surfaces this immediately while you can still cheaply reroute.
+Verify every import path resolves (`Glob` or read the source) BEFORE filling in assertions. A broken import makes every test in the file fail with the same misleading "module not found", so the structure pass surfaces this early. These empty placeholder bodies are temporary for Step 3 only: replace every one with real defect-guarding assertions in Step 4 before running or finishing (and never leave `.todo` or `.skip` stubs, which `docks-kit tests guard` refuses).
 
 ### Step 4 — Implementation pass (fill assertions)
 
@@ -89,7 +89,7 @@ Now write the setup → act → assert per test. Use the inventory from Step 2 a
 
 - The test meets the rule in [test-purpose.md](test-purpose.md)
 - Mock return values match the real function's actual return shape (read the source if unsure — don't guess)
-- Async tests use the framework's async pattern (`await`, `.resolves`/`.rejects`, `tokio::test`, `pytest-asyncio`, `done` callback) — never mix patterns in one test
+- Async tests use the framework's async pattern (`async`/`await`, `.resolves`/`.rejects`, `tokio::test`, `pytest-asyncio`), never mixing patterns in one test or using deprecated `done` callbacks
 - Cleanup happens (close files, reset mocks, restore env vars) — usually `afterEach` / `beforeEach` / `t.Cleanup` / pytest fixture teardown
 
 ### Step 5 — Pre-run verification
@@ -99,18 +99,19 @@ Read the test file you just wrote. For each test, ask:
 - **Would this test fail if the behavior that it names broke?** Check it against [test-purpose.md](test-purpose.md). For example, when the function returns a value, a test that asserts `expect(result).toBeDefined()` passes for any result except `undefined`, `null` included. Assert the value that the contract names; keep `toBeDefined()` only when the contract promises no more than a defined result.
 - **Would this test fail if a critical branch were removed?** If you mock the dependency that contains the branch, the test no longer covers that branch. Redesign — either don't mock, or add a separate test that exercises the real code path.
 - **Are mocks set up to match reality?** Read the real implementation of the mocked function. If your mock returns `{ data: [] }` but the real function returns `[]`, the test passes against the mock but breaks against reality.
-- **Spot-check 5+ file:line references** — every `import` path, every `vi.mock("...")` path, every `from "..."`. Run `Glob` or `Read` on each to confirm.
+- **Verify every import and mock path**: check each `import` path, `vi.mock("...")` / `mock.module("...")` path, and `from "..."` path with `Glob` or `Read` to confirm it resolves.
 
 Reject any test that fails these checks before running the suite.
 
 ### Step 6 — Run, then post-verify
 
-Use the runner the project actually uses — never invent one. Per-framework command surface lives in the matching reference file (`bun run test`, `pnpm test`, `pytest`, `cargo test`, `go test`, `mvn test` / `gradle test`).
+Use the runner the project actually uses, never inventing one. Per-framework command details live in the matching reference file (`vitest run`, `bun test`, `pnpm test`, `pytest`, `cargo test`, `go test`, `mvn test` / `gradle test`).
 
 After the suite passes, do NOT report "tests added" yet. Run the post-verification:
 
-- For each green test, verify the test file is in the suite's discovery glob (project config-dependent — `vitest.config.ts` `include`, `pytest.ini` `testpaths`, etc.)
-- Run with the project's coverage flag if it has one and confirm the new file appears in coverage output
+- On Vitest and Bun (`bun:test`) files, run `docks-kit tests guard` on the changed test files or folders and resolve any finding (see [test-purpose.md](test-purpose.md#forms-that-the-guard-refuses)). For Jest and other frameworks, apply the test-purpose rule in review.
+- Verify the new test file is in the suite's discovery glob (`vitest.config.ts` `include`, `bunfig.toml`, `pytest.ini` `testpaths`, etc.)
+- Run with the project's coverage flag if it has one and confirm the target source file appears in coverage output with the expected branches covered
 
 ## Common Traps
 
