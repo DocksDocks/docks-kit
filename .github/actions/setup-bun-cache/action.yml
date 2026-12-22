@@ -7,8 +7,8 @@ outputs:
 runs:
   using: composite
   steps:
-    # GITHUB_ENV gives the cache folder to every later step of the job; a
-    # step env (the SDK check cache) still overrides it for that step.
+    # GITHUB_ENV gives the cache folder to later steps; a step env can still
+    # override it.
     - id: pin
       shell: bash
       env:
@@ -25,12 +25,12 @@ runs:
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with:
         bun-version: ${{ steps.pin.outputs.bun-version }}
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.pin.outputs.cache-dir }}
-        key: ${{ runner.os }}-bun-${{ steps.pin.outputs.bun-version }}-${{ hashFiles('bun.lock') }}
+        key: bun-packages-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.bun-version }}-${{ hashFiles('bun.lock') }}
         restore-keys: |
-          ${{ runner.os }}-bun-${{ steps.pin.outputs.bun-version }}-
+          bun-packages-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.bun-version }}-
     - name: Install dependencies
       shell: bash
       run: bun install --frozen-lockfile
