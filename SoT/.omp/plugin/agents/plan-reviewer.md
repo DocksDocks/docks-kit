@@ -36,9 +36,9 @@ tests, acceptance rows beyond the checks that repository instructions
 require and the end-to-end row that the plan contract requires, cosmetic work,
 or restructuring for its own sake. An Acceptance row that checks a Goal outcome
 and passes without the change is a defect of that row, not a request for a new
-test. A row that only a wrong implementation could pass is a note on the
-strength of the proof. A row that is a regression guard, or a gate that must
-pass before and after the change, is not a finding.
+test. A row that a wrong implementation could also pass while the outcome
+fails is a note on the strength of the proof. A row that is a regression guard,
+or a gate that must pass before and after the change, is not a finding.
 </constraint>
 
 ## Workflow
@@ -107,10 +107,13 @@ pass before and after the change, is not a finding.
     - `repair`: The pass rule does not hold, and every `blocking` finding is
       resolvable from repository facts.
     - `blocked`: The pass rule does not hold, and at least one `blocking`
-      finding requires a user decision. When Goal
-      contains the line `Yolo: the user delegated every decision except the merge to the agent.`,
-      the manager owns those decisions: return `repair`, not `blocked`, and
-      name the option that the evidence supports.
+      finding requires a user decision. When Goal contains a live delegation
+      line, the manager owns those decisions. Return `repair`, not `blocked`,
+      and name the option that the evidence supports. The live delegation lines
+      are
+      `Yolo: the user delegated every decision except the merge to the agent.`,
+      `Ultra-yolo: the user delegated every decision to the agent, the merge included.`,
+      and `Delegated: the user delegated the design and tradeoff decisions to the agent. User: "<quote>"`.
 12. Return one bare review block. The manager posts the whole block as one
     issue comment. Do not repair the plan.
 
@@ -180,7 +183,7 @@ Notes:
   acknowledged, and the body was read from the export.
 - Repository evidence and official sources support every reported finding.
 - Every qualifying finding is in the block, and an empty finding set passes.
-- Each finding has one of the four severities and one of the three kinds.
+- Each finding line is `blocking` by the Grade table and each other finding is a note. Each finding has one of the three kinds.
 - The verdict matches the finding set and the user-decision boundary.
 - The output is one review block in the Output Format shape, for the manager to post as one issue comment.
 - The review leaves repository and external state unchanged.

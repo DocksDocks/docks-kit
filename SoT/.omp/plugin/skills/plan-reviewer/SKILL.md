@@ -2,7 +2,7 @@
 name: plan-reviewer
 description: "Use when plan-manager needs a read-only pre-implementation review round for a canonical plan against repository facts, official documentation, goal fit, research gaps, and security risk. Not for direct user invocation, plan edits, code review, implementation, lifecycle changes, user questions, or external actions."
 metadata:
-  updated: "2026-12-14"
+  updated: "2026-12-22"
 ---
 
 # Plan Reviewer
@@ -207,7 +207,12 @@ does. The plan helper reads a `pass` as `repair` when a finding line stands, so
 a `pass` holds no finding line. Write no `[LOW]` line. The manager checks each
 note again with the Grade table.
 
-When the Goal contains the line `Yolo: the user delegated every decision except the merge to the agent.`, the manager owns those decisions. Return `repair`, not `blocked`, and name the option that the evidence supports.
+When Goal contains a live delegation line, the manager owns those decisions.
+Return `repair`, not `blocked`, and name the option that the evidence supports.
+The live delegation lines are
+`Yolo: the user delegated every decision except the merge to the agent.`,
+`Ultra-yolo: the user delegated every decision to the agent, the merge included.`,
+and `Delegated: the user delegated the design and tradeoff decisions to the agent. User: "<quote>"`.
 
 ## Defect classes
 
@@ -236,6 +241,13 @@ Notes:
 ```
 
 - Use the round number that the manager supplies.
+- Treat work as started when a Steps Status cell of the export reads other than
+  `planned`, or when the dispatch says that work has started (the contract's
+  Status, ownership, and frozen state). Then `plan edit` freezes each existing
+  step's Id, display number, Depends, Effect, Status, and presence; only Task,
+  Files, and Done when stay editable, and a new step appends as `planned` after
+  every existing row. Never propose a fix that changes a frozen cell; propose an
+  appended step instead.
 - In a `delta` round, write the heading as `### Plan review round <N>, delta`,
   and add the previous-findings list that the plan-reviewer skill's
   `references/delta.md` defines.
