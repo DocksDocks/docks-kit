@@ -1,7 +1,9 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PROTOCOL_VERSION } from "../../../cli/talk/transport/handshake.ts";
+import { encodeEntry, entryFileName } from "../../../cli/talk/transport/registry.ts";
 import {
   describeRegistration,
   registrationJson,
@@ -102,6 +104,80 @@ describe("smokeRegistryScan", () => {
         kind: "final",
         status: "done",
         problem: expect.stringContaining(folder),
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "resolves registration cwd once before polling so symlink retargeting cannot match the new target",
+    async () => {
+      const privateFolder = privateDir();
+      const defaultFolder = privateDir();
+      const targetA = privateDir();
+      const targetB = privateDir();
+      const linkParent = privateDir();
+      const linkedCwd = join(linkParent, "work");
+      symlinkSync(targetA, linkedCwd);
+
+      const writeValidEntry = (instanceId: string, sessionId: string, cwd: string) => {
+        const fileName = entryFileName(instanceId, sessionId);
+        const filePath = join(privateFolder, fileName);
+        writeFileSync(
+          filePath,
+          encodeEntry({
+            version: PROTOCOL_VERSION,
+            instanceId,
+            sessionId,
+            name: "peer",
+            cwd,
+            processId: process.pid,
+            endpoint: {
+              kind: "unix",
+              path: join(privateFolder, `${String(process.pid)}-${instanceId}.sock`),
+            },
+            startTime: Date.now(),
+            secret: "a".repeat(64),
+          }),
+        );
+        chmodSync(filePath, 0o600);
+      };
+
+      const scanPromise = captureScan(
+        JSON.stringify({
+          kind: "attribution",
+          privateFolder,
+          defaultFolder,
+          registration: { processId: process.pid, cwd: linkedCwd },
+          stopAt: Date.now() + 350,
+        }),
+      );
+      await new Promise((done) => setTimeout(done, 50));
+      unlinkSync(linkedCwd);
+      symlinkSync(targetB, linkedCwd);
+      writeValidEntry("1111111111111111", "session-b", targetB);
+
+      const retargeted = await scanPromise;
+      expect(retargeted.code).toBe(0);
+      expect(JSON.parse(retargeted.stdout)).toEqual({ kind: "attribution", status: "none" });
+
+      unlinkSync(linkedCwd);
+      symlinkSync(targetA, linkedCwd);
+      writeValidEntry("2222222222222222", "session-a", targetA);
+      const matched = await captureScan(
+        JSON.stringify({
+          kind: "attribution",
+          privateFolder,
+          defaultFolder,
+          registration: { processId: process.pid, cwd: linkedCwd },
+          stopAt: Date.now() + 1_000,
+        }),
+      );
+      expect(matched.code).toBe(0);
+      expect(JSON.parse(matched.stdout)).toEqual({
+        kind: "attribution",
+        status: "done",
+        problem: "",
+        instanceId: "2222222222222222",
       });
     },
   );

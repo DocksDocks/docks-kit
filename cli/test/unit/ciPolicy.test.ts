@@ -317,19 +317,23 @@ describe("on-demand CI", () => {
     expect(needs.items.map(String).sort()).toEqual(REQUIRED_PRODUCERS);
   });
 
-  it("passes any attempt only when every required job passed", () => {
-    expectRequiredStep(ci.getIn(fullCiStep, true));
-    expect(ci.getIn([...fullCiStep, "shell"])).toBe("node {0}");
-    expect(ci.getIn([...fullCiStep, "env", "RESULTS"])).toBe("${{ toJSON(needs) }}");
-    for (const attempt of ["1", "2", "3"]) expect(decide(complete, attempt)).toBe(0);
-    for (const id of REQUIRED_PRODUCERS) {
-      const { [id]: _omitted, ...incomplete } = complete;
-      expect(decide(incomplete, "2"), `without ${id}`).toBe(1);
-      expectUnsuccessfulResultsRejected(id, "2");
-    }
-    expect(decide({ ...complete, portable: {} }, "2")).toBe(1);
-    expect(decide({ ...complete, extra: { result: "failure" } }, "2")).toBe(1);
-  });
+  it(
+    "passes any attempt only when every required job passed",
+    () => {
+      expectRequiredStep(ci.getIn(fullCiStep, true));
+      expect(ci.getIn([...fullCiStep, "shell"])).toBe("node {0}");
+      expect(ci.getIn([...fullCiStep, "env", "RESULTS"])).toBe("${{ toJSON(needs) }}");
+      for (const attempt of ["1", "2", "3"]) expect(decide(complete, attempt)).toBe(0);
+      for (const id of REQUIRED_PRODUCERS) {
+        const { [id]: _omitted, ...incomplete } = complete;
+        expect(decide(incomplete, "2"), `without ${id}`).toBe(1);
+        expectUnsuccessfulResultsRejected(id, "2");
+      }
+      expect(decide({ ...complete, portable: {} }, "2")).toBe(1);
+      expect(decide({ ...complete, extra: { result: "failure" } }, "2")).toBe(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
   it("rejects empty and option-like probe filters before installing dependencies", () => {
     const validation = ["jobs", "probe", "steps", 0];
@@ -762,7 +766,9 @@ describe("Bun setup action", () => {
   const setup = steps.findIndex((step) =>
     stepField(step, ["uses"]).startsWith("oven-sh/setup-bun@"),
   );
-  const cache = steps.findIndex((step) => stepField(step, ["uses"]).startsWith("actions/cache@"));
+  const cache = steps.findIndex((step) =>
+    stepField(step, ["uses"]).startsWith("actions/cache/restore@"),
+  );
   const PIN_OUTPUT = "${{ steps.pin.outputs.bun-version }}";
   const CACHE_DIR = stepField(steps[pin], ["env", "CACHE_DIR"]);
 

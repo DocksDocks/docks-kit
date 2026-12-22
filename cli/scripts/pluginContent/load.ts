@@ -17,6 +17,7 @@ interface ReferenceEntry {
   readonly name: string;
   readonly path: string;
   readonly isFile: boolean;
+  readonly isSymbolicLink: boolean;
   readonly isDirectory: boolean;
 }
 
@@ -29,6 +30,7 @@ export interface PluginContent {
   readonly skillFiles: ReadonlyArray<string>;
   readonly skillNames: ReadonlyArray<string>;
   readonly skillByName: ReadonlyMap<string, string>;
+  readonly assertPluginDir: () => void;
   readonly bytes: (file: string) => Buffer;
   readonly text: (file: string) => string;
   readonly body: (file: string) => string;
@@ -41,12 +43,27 @@ export interface PluginContent {
 const shown = (root: string, file: string): string =>
   relative(root, file).split(sep).join("/") || file;
 
-function isRegularFile(path: string): boolean {
+function isDirectoryTarget(path: string): boolean {
   try {
-    return statSync(path).isFile();
+    return statSync(path).isDirectory();
   } catch {
     return false;
   }
+}
+
+function readReferencesDir(referencesDir: string): Array<ReferenceEntry> {
+  const entries: Array<ReferenceEntry> = [];
+  for (const child of readdirSync(referencesDir, { withFileTypes: true })) {
+    const childPath = join(referencesDir, child.name);
+    entries.push({
+      name: child.name,
+      path: childPath,
+      isFile: child.isFile(),
+      isSymbolicLink: child.isSymbolicLink(),
+      isDirectory: child.isDirectory(),
+    });
+  }
+  return entries;
 }
 
 export function loadPluginContent(repoRoot: string): PluginContent {
@@ -61,6 +78,9 @@ export function loadPluginContent(repoRoot: string): PluginContent {
       const full = join(dir, entry.name);
       if (entry.isSymbolicLink()) {
         if (inSkills && entry.name === "SKILL.md") skillFiles.push(full);
+        if (inSkills && entry.name === "references" && isDirectoryTarget(full)) {
+          referencesBySkillDir.set(dir, readReferencesDir(full));
+        }
         continue;
       }
       if (entry.isDirectory()) {
@@ -71,17 +91,7 @@ export function loadPluginContent(repoRoot: string): PluginContent {
         const nextSkills =
           (inSkills && entry.name !== "node_modules") || (!inSkills && full === skills);
         if (inSkills && entry.name === "references") {
-          const entries: Array<ReferenceEntry> = [];
-          for (const child of readdirSync(full, { withFileTypes: true })) {
-            const childPath = join(full, child.name);
-            entries.push({
-              name: child.name,
-              path: childPath,
-              isFile: child.isFile() || (child.isSymbolicLink() && isRegularFile(childPath)),
-              isDirectory: child.isDirectory(),
-            });
-          }
-          referencesBySkillDir.set(dir, entries);
+          referencesBySkillDir.set(dir, readReferencesDir(full));
         }
         if (nextMarkdown || nextSkills) walk(full, nextMarkdown, nextSkills);
       } else {
@@ -91,7 +101,13 @@ export function loadPluginContent(repoRoot: string): PluginContent {
     }
   };
 
-  if (existsSync(plugin)) walk(plugin, true, false);
+  let pluginDirError: unknown;
+  try {
+    walk(plugin, true, false);
+  } catch (error) {
+    if (!existsSync(plugin)) pluginDirError = error;
+    else throw error;
+  }
   markdownFiles.sort();
   skillFiles.sort();
 
@@ -151,6 +167,10 @@ export function loadPluginContent(repoRoot: string): PluginContent {
   const referencesEntries = (skillDir: string): ReadonlyArray<ReferenceEntry> =>
     referencesBySkillDir.get(skillDir) ?? [];
 
+  const assertPluginDir = (): void => {
+    if (pluginDirError !== undefined) throw pluginDirError;
+  };
+
   const hasNestedReferences = (skillDir: string): boolean =>
     referencesEntries(skillDir).some((entry) => entry.isDirectory);
 
@@ -163,6 +183,7 @@ export function loadPluginContent(repoRoot: string): PluginContent {
     skillFiles,
     skillNames,
     skillByName,
+    assertPluginDir,
     bytes,
     text,
     body,

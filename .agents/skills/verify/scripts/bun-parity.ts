@@ -34,7 +34,11 @@ const CASES = [
   [["--help"], 0, HELP],
   [["docs", "install"], 0, "# Installing docks-kit"],
   [["sync", "--dry-run"], 0, "--- Sync complete ---"],
-  [["toolchain", "ensure", "bun", "--dry-run"], 0, `[dry-run] bun present (${Bun.version})`],
+  [
+    ["toolchain", "ensure", "bun", "--dry-run"],
+    0,
+    `[dry-run] bun present (${process.versions["bun"] ?? ""})`,
+  ],
   [["sync", "omp", "--dry-run"], 1, 'Unexpected positional argument: "omp"'],
   [["sync", "--dry-run", "--prune"], 2, "unknown flag --prune for 'sync'"],
 ] as const;
@@ -42,6 +46,7 @@ const CASES = [
 type Candidate = readonly [name: string, command: string, prefix: readonly string[]];
 
 const PARALLELISM = Math.max(2, Math.min(8, availableParallelism()));
+const DEFAULT_MAX_BUFFER = 1024 * 1024;
 
 function run(
   command: string,
@@ -72,12 +77,13 @@ function run(
   );
 }
 
-function runAsync(
+export function runAsync(
   command: string,
   args: readonly string[],
   expected: number,
   { cwd, env }: { cwd: string; env: NodeJS.ProcessEnv },
   timeout = 15_000,
+  maxBuffer = DEFAULT_MAX_BUFFER,
 ): Promise<{ readonly stdout: Buffer; readonly stderr: Buffer }> {
   const { promise, resolve, reject } = Promise.withResolvers<{
     readonly stdout: Buffer;
@@ -87,29 +93,74 @@ function runAsync(
     cwd,
     env,
     stdio: ["ignore", "pipe", "pipe"],
+    ...(process.platform !== "win32" ? { detached: true } : {}),
   });
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
-  let timedOut = false;
-  child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
-  child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
-  const timer = setTimeout(() => {
-    timedOut = true;
-    child.kill("SIGKILL");
-  }, timeout);
+  let stdoutBytes = 0;
+  let stderrBytes = 0;
+  let settled = false;
   const call = `${command} ${args.join(" ")} in ${cwd}`;
+  const killProcessTree = (): void => {
+    if (process.platform !== "win32" && child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    } else {
+      child.kill("SIGKILL");
+    }
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    child.unref();
+  };
+  const failOverflow = (): void => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    killProcessTree();
+    const overflow = Object.assign(new Error(`spawn ${command} ENOBUFS`), { code: "ENOBUFS" });
+    reject(new Error(`${call}: ${overflow.message}`, { cause: overflow }));
+  };
+  child.stdout.on("error", () => {});
+  child.stderr.on("error", () => {});
+  child.stdout.on("data", (chunk: Buffer) => {
+    if (settled) return;
+    stdoutBytes += chunk.length;
+    if (stdoutBytes > maxBuffer) {
+      failOverflow();
+      return;
+    }
+    stdoutChunks.push(chunk);
+  });
+  child.stderr.on("data", (chunk: Buffer) => {
+    if (settled) return;
+    stderrBytes += chunk.length;
+    if (stderrBytes > maxBuffer) {
+      failOverflow();
+      return;
+    }
+    stderrChunks.push(chunk);
+  });
+  const timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    killProcessTree();
+    reject(new Error(`${call}: timed out after ${timeout} ms`));
+  }, timeout);
   child.on("error", (error) => {
+    if (settled) return;
+    settled = true;
     clearTimeout(timer);
     reject(new Error(`${call}: ${error.message}`, { cause: error }));
   });
   child.on("close", (status, signal) => {
+    if (settled) return;
+    settled = true;
     clearTimeout(timer);
     const stdout = Buffer.concat(stdoutChunks);
     const stderr = Buffer.concat(stderrChunks);
-    if (timedOut) {
-      reject(new Error(`${call}: timed out after ${timeout} ms`));
-      return;
-    }
     if (signal === null && status === expected) {
       resolve({ stdout, stderr });
       return;
@@ -124,7 +175,20 @@ function runAsync(
   return promise;
 }
 
-async function runPool<T>(items: readonly T[], work: (item: T) => Promise<void>): Promise<void> {
+export async function settleOrdered<T>(tasks: ReadonlyArray<Promise<T>>): Promise<Array<T>> {
+  const settled = await Promise.allSettled(tasks);
+  const values: Array<T> = [];
+  for (const entry of settled) {
+    if (entry.status === "rejected") throw entry.reason;
+    values.push(entry.value);
+  }
+  return values;
+}
+
+export async function runPool<T>(
+  items: readonly T[],
+  work: (item: T) => Promise<void>,
+): Promise<void> {
   const errors: Array<unknown> = Array.from({ length: items.length });
   let next = 0;
   await Promise.all(
@@ -705,7 +769,7 @@ async function compare(root: string): Promise<void> {
   ] as const;
   const [[, sourceCommand, sourcePrefix], ...others] = candidates;
   await runPool(CASES, async ([args, status, marker, help]) => {
-    const [source, ...results] = await Promise.all([
+    const [source, ...results] = await settleOrdered([
       runAsync(sourceCommand, [...sourcePrefix, ...args], status, context),
       ...others.map(([, command, prefix]) =>
         runAsync(command, [...prefix, ...args], status, context),
@@ -750,32 +814,34 @@ async function compare(root: string): Promise<void> {
   await runPool(CURRENT_PACKAGES, (scenario) => checkCurrentPackage(root, native, scenario));
 }
 
-if (process.argv.length > 2) {
-  const usage = "Usage (macOS or Linux): bun .agents/skills/verify/scripts/bun-parity.ts";
-  if (process.argv.length === 3 && process.argv[2] === "--help") {
-    console.log(usage);
-    process.exit(0);
+if (import.meta.main) {
+  if (process.argv.length > 2) {
+    const usage = "Usage (macOS or Linux): bun .agents/skills/verify/scripts/bun-parity.ts";
+    if (process.argv.length === 3 && process.argv[2] === "--help") {
+      console.log(usage);
+      process.exit(0);
+    }
+    console.error(usage);
+    process.exit(2);
   }
-  console.error(usage);
-  process.exit(2);
-}
 
-const tmp = realpathSync(tmpdir());
-if (tmp.includes(":")) {
-  throw new Error('Set TMPDIR to a folder without the PATH delimiter ":"');
+  const tmp = realpathSync(tmpdir());
+  if (tmp.includes(":")) {
+    throw new Error('Set TMPDIR to a folder without the PATH delimiter ":"');
+  }
+  if (tmp.endsWith("/.bun") || tmp.includes("/.bun/")) {
+    throw new Error("Set TMPDIR outside .bun so the updater recognizes the npm fixtures");
+  }
+  if (tmp === REPO || tmp.startsWith(`${REPO}/`)) {
+    throw new Error("Set TMPDIR to a folder outside the checkout");
+  }
+  const root = mkdtempSync(join(tmp, "docks-kit-bun-parity-"));
+  try {
+    await compare(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  console.log(
+    `bun-parity: source, bundle, native and installed match (${CASES.length} cases + checkout updates). Native package updates: ${PACKAGE_UPDATES.length + CURRENT_PACKAGES.length} passed.`,
+  );
 }
-if (tmp.endsWith("/.bun") || tmp.includes("/.bun/")) {
-  throw new Error("Set TMPDIR outside .bun so the updater recognizes the npm fixtures");
-}
-if (tmp === REPO || tmp.startsWith(`${REPO}/`)) {
-  throw new Error("Set TMPDIR to a folder outside the checkout");
-}
-const root = mkdtempSync(join(tmp, "docks-kit-bun-parity-"));
-try {
-  await compare(root);
-} finally {
-  rmSync(root, { recursive: true, force: true });
-}
-console.log(
-  `bun-parity: source, bundle, native and installed match (${CASES.length} cases + checkout updates). Native package updates: ${PACKAGE_UPDATES.length + CURRENT_PACKAGES.length} passed.`,
-);

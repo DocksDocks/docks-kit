@@ -382,22 +382,23 @@ async function runChecks(
       "0",
     ]),
   ]);
-  const rejected = settled.filter(
-    (entry): entry is PromiseRejectedResult => entry.status === "rejected",
+  const [typesSettled, schemasSettled, approvalSettled, catalogSettled, lintSettled] = settled;
+  const stopped = settled.find(
+    (entry): entry is PromiseRejectedResult =>
+      entry.status === "rejected" && entry.reason instanceof Stopped,
   );
-  if (rejected.length > 0) {
-    const stopped = rejected.find((entry) => entry.reason instanceof Stopped);
-    throw (stopped ?? rejected[0]).reason;
-  }
-  const [types, schemas, approvalRun, catalogRun, lint] = settled.flatMap((entry) =>
-    entry.status === "fulfilled" ? [entry.value] : [],
-  );
+  const unwrap = (entry: PromiseSettledResult<BunResult>): BunResult => {
+    if (entry.status === "rejected") throw stopped?.reason ?? entry.reason;
+    return entry.value;
+  };
+  const types = unwrap(typesSettled);
   const typesOk = report(
     types.ok,
     `type check of the extensions and the witness against ${SDK} ${String(fields(sdkManifest).version)}`,
     types.output,
   );
 
+  const schemas = unwrap(schemasSettled);
   let schemasOk = false;
   let schemaLine = `the hygiene tool definitions differ from ${SNAPSHOT}`;
   let schemaOutput = schemas.ok ? `tool-schemas.ts printed:\n${schemas.stdout}` : schemas.output;
@@ -418,9 +419,10 @@ async function runChecks(
     const summary = countResult(name, run.ok, run.stdout);
     return report(summary.ok, summary.line, run.output);
   };
-  const approvalOk = reportCount("approval", approvalRun);
-  const catalogOk = reportCount("catalog", catalogRun);
+  const approvalOk = reportCount("approval", unwrap(approvalSettled));
+  const catalogOk = reportCount("catalog", unwrap(catalogSettled));
 
+  const lint = unwrap(lintSettled);
   const lintOk = report(lint.ok, "type-aware lint of the repository", lint.output);
 
   return pinsOk && typesOk && schemasOk && approvalOk && catalogOk && lintOk;

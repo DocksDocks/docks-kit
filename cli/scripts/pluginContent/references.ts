@@ -73,6 +73,7 @@ function htmlTargetFailure(target: string): string | undefined {
 
 export function checkReferences(repoRoot: string, content?: PluginContent): Array<string> {
   const loaded = content ?? loadPluginContent(repoRoot);
+  loaded.assertPluginDir();
   const failures: Array<string> = [];
   const plugin = loaded.pluginDir;
   const files = loaded.markdownFiles;
@@ -98,7 +99,7 @@ export function checkReferences(repoRoot: string, content?: PluginContent): Arra
     const name = shown(repoRoot, file);
     const skillText = loaded.text(file);
     for (const entry of loaded.referencesEntries(dir)) {
-      if (!entry.isFile) continue;
+      if (!entry.isFile && !(entry.isSymbolicLink && statSync(entry.path).isFile())) continue;
       if (!skillText.includes(entry.name)) {
         failures.push(
           `${name}: orphan reference references/${entry.name} (never mentioned in SKILL.md)`,
@@ -149,6 +150,7 @@ export function checkSkillNames(
   content?: PluginContent,
 ): Array<string> {
   const loaded = content ?? loadPluginContent(repoRoot);
+  loaded.assertPluginDir();
   const known = new Set([...external, ...loaded.skillNames]);
   const failures: Array<string> = [];
   const files = loaded.markdownFiles;
@@ -256,6 +258,7 @@ function codeSpanPointerProblem(plugin: string, file: string, span: string): str
 
 export function checkPointers(repoRoot: string, content?: PluginContent): Array<string> {
   const loaded = content ?? loadPluginContent(repoRoot);
+  loaded.assertPluginDir();
   const plugin = loaded.pluginDir;
   const skills = loaded.skillsDir;
   const names = new Set(loaded.skillNames);

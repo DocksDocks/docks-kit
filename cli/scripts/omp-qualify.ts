@@ -1851,10 +1851,41 @@ function reportFields(launcherVersion: string | null): Record<string, unknown> {
   };
 }
 
+interface ActiveCheck {
+  readonly name: CheckName;
+  readonly settled: Promise<void>;
+  outcome: CheckOutcome | undefined;
+}
+
 /** The check that runs now: its name and its outcome, which an interruption also waits for and reports. */
-const activeChecks = new Map<CheckName, Promise<CheckOutcome>>();
+const activeChecks = new Map<CheckName, ActiveCheck>();
 /** The interruption waits at most this long for the active check to give its stopped result. */
 const ACTIVE_WAIT_MS = 60_000;
+
+function startActiveCheck(name: CheckName, run: () => Promise<CheckOutcome>): ActiveCheck {
+  let promise: Promise<CheckOutcome>;
+  try {
+    promise = run();
+  } catch (error) {
+    promise = Promise.reject(error);
+  }
+  const active: ActiveCheck = {
+    name,
+    outcome: undefined,
+    settled: promise.then(
+      (outcome) => {
+        active.outcome = outcome;
+      },
+      (error) => {
+        active.outcome = invalid(
+          `the check failed unexpectedly: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      },
+    ),
+  };
+  activeChecks.set(name, active);
+  return active;
+}
 
 /**
  * On SIGINT or SIGTERM: set `shutdown.cancelled`, so no program and no check starts; end each running program on the
@@ -1910,18 +1941,22 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
         ...(result.stopReason === undefined ? {} : { reason: result.stopReason }),
       });
   problems.push(...(await releaseFolders([...shutdown.folders], [runId])));
-  const pendingActive = [...activeChecks.entries()];
+  const pendingActive = [...activeChecks.values()];
   if (pendingActive.length > 0) {
-    const resolved = await Promise.race([
-      Promise.all(pendingActive.map(async ([name, outcome]) => [name, await outcome] as const)),
-      new Promise<undefined>((done) => setTimeout(() => done(undefined), ACTIVE_WAIT_MS)),
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled(pendingActive.map((entry) => entry.settled)),
+      new Promise<void>((done) => {
+        waitTimer = setTimeout(done, ACTIVE_WAIT_MS);
+      }),
     ]);
-    if (resolved !== undefined) {
-      for (const [name, outcome] of resolved) outcomes.set(name, outcome);
-    } else {
-      for (const [name] of pendingActive) {
-        outcomes.set(name, invalid("the check did not end after the interruption"));
-      }
+    if (waitTimer !== undefined) clearTimeout(waitTimer);
+    for (const entry of pendingActive) {
+      activeChecks.delete(entry.name);
+      outcomes.set(
+        entry.name,
+        entry.outcome ?? invalid("the check did not end after the interruption"),
+      );
     }
   }
   problems.push(...(await releaseFolders([...shutdown.folders], [runId])));
@@ -1948,11 +1983,11 @@ for (const [signal, code] of [
 
 /** Runs one check as the active check, and records and prints its outcome unless the run was interrupted. */
 async function runCheck(name: CheckName, run: () => Promise<CheckOutcome>): Promise<CheckOutcome> {
-  const promise = run();
-  activeChecks.set(name, promise);
-  const outcome = await promise;
+  const entry = startActiveCheck(name, run);
+  await entry.settled;
   if (interruption !== undefined) await interruption;
   activeChecks.delete(name);
+  const outcome = entry.outcome ?? invalid("the check ended without an outcome");
   outcomes.set(name, outcome);
   console.log(summaryLine(name, outcome));
   return outcome;
@@ -1961,19 +1996,14 @@ async function runCheck(name: CheckName, run: () => Promise<CheckOutcome>): Prom
 const READ_ONLY_CHECKS = new Set<(typeof CHECKS)[number]>(["config", "rules", "discovery"]);
 
 async function runReadOnlyBatch(names: ReadonlyArray<(typeof CHECKS)[number]>): Promise<void> {
-  const entries = names.map((name) => {
-    const promise = RUNNERS[name]();
-    activeChecks.set(name, promise);
-    return [name, promise] as const;
-  });
-  const results = await Promise.all(
-    entries.map(async ([name, promise]) => [name, await promise] as const),
-  );
+  const entries = names.map((name) => startActiveCheck(name, RUNNERS[name]));
+  await Promise.allSettled(entries.map((entry) => entry.settled));
   if (interruption !== undefined) await interruption;
-  for (const [name, outcome] of results) {
-    activeChecks.delete(name);
-    outcomes.set(name, outcome);
-    console.log(summaryLine(name, outcome));
+  for (const entry of entries) {
+    activeChecks.delete(entry.name);
+    const outcome = entry.outcome ?? invalid("the check ended without an outcome");
+    outcomes.set(entry.name, outcome);
+    console.log(summaryLine(entry.name, outcome));
   }
 }
 

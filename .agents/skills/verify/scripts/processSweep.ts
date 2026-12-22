@@ -726,14 +726,16 @@ export async function scanRun(
     stop: "leader",
     platform,
   });
+  const concreteFailure: { value?: { readonly failure: string } } = {};
   const timer = Promise.withResolvers<"cutoff">();
   const timeout = setTimeout(() => timer.resolve("cutoff"), Math.max(0, cutoff - Date.now()));
   const result = await Promise.race([
-    scanWork(listed, match, cutoff, linux, readFile),
+    scanWork(listed, match, cutoff, linux, readFile, concreteFailure),
     timer.promise,
   ]);
   clearTimeout(timeout);
   if (result === "cutoff") {
+    if (concreteFailure.value !== undefined) return concreteFailure.value;
     // The runner ends a late `ps` list within its stop reserve; its result is part of the failure.
     const ps = await listed;
     return { failure: ps.ok ? LATE_SCAN : `${LATE_SCAN}; ps ${ps.failure}` };
@@ -803,6 +805,7 @@ async function scanWork(
   cutoff: number,
   linux: boolean,
   readFile: ProcReader,
+  concreteFailure: { value?: { readonly failure: string } },
 ): Promise<ScanResult> {
   const late: ScanResult = { failure: LATE_SCAN };
   const listed = await listing;
@@ -839,6 +842,20 @@ async function scanWork(
   const outcomes: Array<PidScanOutcome | undefined> = Array.from({ length: pids.length });
   let next = 0;
   let stopEarly = false;
+  let earliestFailure = pids.length;
+  let resolvedPrefix = 0;
+  const earlyDone = Promise.withResolvers<ScanResult>();
+  const advancePrefix = (): void => {
+    while (resolvedPrefix < pids.length) {
+      const outcome = outcomes[resolvedPrefix];
+      if (outcome === undefined) return;
+      if (typeof outcome === "object") {
+        earlyDone.resolve(outcome);
+        return;
+      }
+      resolvedPrefix += 1;
+    }
+  };
   const worker = async (): Promise<void> => {
     while (!stopEarly && next < pids.length) {
       if (Date.now() > cutoff) {
@@ -848,19 +865,34 @@ async function scanWork(
       const index = next++;
       const outcome = await inspectLinuxPid(pids[index], match, ownStart, users, readFile);
       outcomes[index] = outcome;
-      if (typeof outcome === "object") stopEarly = true;
+      if (typeof outcome === "object") {
+        if (index < earliestFailure) {
+          earliestFailure = index;
+          concreteFailure.value = outcome;
+        }
+        stopEarly = true;
+      }
+      advancePrefix();
     }
   };
-  await Promise.all(Array.from({ length: Math.min(PROC_SCAN_CONCURRENCY, pids.length) }, worker));
-  if (Date.now() > cutoff) return late;
-  for (let index = 0; index < pids.length; index += 1) {
-    const outcome = outcomes[index];
-    if (outcome === undefined) return late;
-    if (typeof outcome === "object") return outcome;
-    if (outcome === "confirmed") confirmed.push(pids[index]);
-    else if (outcome === "possible") possible.push(pids[index]);
-  }
-  return Date.now() > cutoff ? late : { confirmed, possible };
+  const allWorkers = Promise.all(
+    Array.from({ length: Math.min(PROC_SCAN_CONCURRENCY, pids.length) }, worker),
+  ).then((): ScanResult => {
+    if (earliestFailure < pids.length) {
+      const failure = outcomes[earliestFailure];
+      if (typeof failure === "object") return failure;
+    }
+    if (Date.now() > cutoff) return late;
+    for (let index = 0; index < pids.length; index += 1) {
+      const outcome = outcomes[index];
+      if (outcome === undefined) return late;
+      if (typeof outcome === "object") return outcome;
+      if (outcome === "confirmed") confirmed.push(pids[index]);
+      else if (outcome === "possible") possible.push(pids[index]);
+    }
+    return Date.now() > cutoff ? late : { confirmed, possible };
+  });
+  return Promise.race([earlyDone.promise, allWorkers]);
 }
 
 /** The problem of the processes of a scan that did not end by the sweep cutoff. */

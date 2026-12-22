@@ -101,11 +101,9 @@ import {
 } from "../../../../cli/talk/transport/folder.ts";
 import {
   type Attributed,
-  attributionPollStep,
   describeRegistration,
   type Registration,
   registrationJson,
-  runScanChild,
 } from "./smokeRegistryScan.ts";
 import {
   PEER_CLOSE_MS,
@@ -222,11 +220,6 @@ const REAL_REGISTRY_FILES = [
   "plugins/package.json",
 ];
 const COMMANDS = ["hooks", "agents", "talk", "talk-ui", "plugin-only", "upgrade"];
-/**
- * The internal command of the registry scan child: `omp-smoke.ts registry-scan <JSON request>`. The smoke starts
- * it for each registry scan (`scanInChild`); a user does not run it.
- */
-const SCAN_COMMAND = "registry-scan";
 
 // ---------- JSON narrowing ----------
 
@@ -265,10 +258,10 @@ const { values: args, positionals } = parseArgs({
   strict: true,
 });
 const command = positionals[0] ?? null;
-const scanChild = command === SCAN_COMMAND && positionals.length === 2;
 if (
   args.help === true ||
-  (!scanChild && (positionals.length > 1 || (command !== null && !COMMANDS.includes(command)))) ||
+  positionals.length > 1 ||
+  (command !== null && !COMMANDS.includes(command)) ||
   (args.scratch === undefined) !== (args.registry === undefined) ||
   (command === "upgrade") !== (args.seed !== undefined)
 ) {
@@ -736,7 +729,6 @@ for (const [signal, code] of [
   ["SIGTERM", 143],
 ] as const) {
   process.on(signal, () => {
-    if (scanChild) process.exit(code);
     stopped ??= reportCleanup().then(() => process.exit(code));
   });
 }
@@ -1262,20 +1254,6 @@ async function defaultTalkFolder(): Promise<string> {
   if (Result.isSuccess(choice)) return choice.success;
   throw new Error(`the default talk registry folder is unknown: ${choice.failure.reason}`);
 }
-
-const attributionPolls = Effect.fn("attributionPolls")(function* (
-  privateFolder: string,
-  defaultFolder: string,
-  registration: Registration,
-  stopAt: number,
-) {
-  for (;;) {
-    if (Date.now() >= stopAt) return undefined;
-    const hit = yield* attributionPollStep(privateFolder, defaultFolder, registration);
-    if (hit !== undefined) return hit;
-    yield* Effect.sleep(POLL_MS);
-  }
-});
 
 /** The scan child starts no poll this long before the deadline, so its result reaches the smoke in time. */
 const SCAN_REPORT_MARGIN_MS = 1_000;
@@ -5137,15 +5115,6 @@ async function talkUiMode(): Promise<{ lines: string[]; registry: string | null 
   results.set("real-state", realStateChanges(realBefore).join("; "));
   return { lines: lines(), registry };
 }
-
-// The registry scan child runs one scan, prints its result, and exits; it makes no scratch folder.
-if (scanChild)
-  process.exit(
-    await runScanChild(positionals[1] ?? "", {
-      attributionPolls,
-      maxTimeoutMs: REGISTRY_TIMEOUT_MS,
-    }),
-  );
 
 let exitCode = 1;
 try {

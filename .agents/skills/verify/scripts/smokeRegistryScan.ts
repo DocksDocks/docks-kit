@@ -147,8 +147,11 @@ const privateEntry = Effect.fn("privateEntry")(function* (
   );
 });
 
-function entriesOfProcess(files: readonly RegistryFile[], registration: Registration): string[] {
-  const realCwd = realOrSame(registration.cwd);
+function entriesOfProcess(
+  files: readonly RegistryFile[],
+  registration: Registration,
+  realCwd: string = realOrSame(registration.cwd),
+): string[] {
   return files
     .filter((file) => {
       const entry = parseJsonText(file.text);
@@ -167,18 +170,18 @@ function leakProblem(
   return `the default talk registry folder ${defaultFolder} holds the entry ${names.join(", ")} of process ${registration.processId} with the folder ${registration.cwd}`;
 }
 
-export const attributionPollStep = Effect.fn("attributionPollStep")(function* (
+const attributionPollStep = Effect.fn("attributionPollStep")(function* (
   privateFolder: string,
   defaultFolder: string,
   registration: Registration,
+  realCwd: string,
 ) {
-  const realCwd = realOrSame(registration.cwd);
   const found = yield* Effect.result(privateEntry(privateFolder, registration, realCwd));
   const leaked = yield* Effect.result(readRegistry(defaultFolder));
   const problems: string[] = [];
   if (Result.isFailure(leaked)) problems.push(leaked.failure);
   else {
-    const names = entriesOfProcess(leaked.success, registration);
+    const names = entriesOfProcess(leaked.success, registration, realCwd);
     if (names.length > 0) problems.push(leakProblem(defaultFolder, names, registration));
   }
   if (Result.isFailure(found)) problems.push(found.failure);
@@ -199,9 +202,10 @@ const defaultAttributionPolls = Effect.fn("attributionPolls")(function* (
   registration: Registration,
   stopAt: number,
 ) {
+  const realCwd = realOrSame(registration.cwd);
   for (;;) {
     if (Date.now() >= stopAt) return undefined;
-    const hit = yield* attributionPollStep(privateFolder, defaultFolder, registration);
+    const hit = yield* attributionPollStep(privateFolder, defaultFolder, registration, realCwd);
     if (hit !== undefined) return hit;
     yield* Effect.sleep(POLL_MS);
   }
@@ -226,28 +230,19 @@ const finalScanProblem = Effect.fn("finalScanProblem")(function* (
     .join("; ");
 });
 
-type AttributionPoller = (
-  privateFolder: string,
-  defaultFolder: string,
-  registration: Registration,
-  stopAt: number,
-) => Effect.Effect<Attribution | undefined, never, TalkPosixSystem>;
-
 function scanProgram(
   request: JsonObject,
-  poller: AttributionPoller,
-  maxTimeoutMs: number,
 ): Effect.Effect<JsonObject, never, TalkPosixSystem> | undefined {
   const defaultFolder = text(request["defaultFolder"]);
   const stopAt = request["stopAt"];
   if (defaultFolder === undefined || typeof stopAt !== "number" || !Number.isFinite(stopAt))
     return undefined;
-  if (stopAt > Date.now() + maxTimeoutMs) return undefined;
+  if (stopAt > Date.now() + REGISTRY_TIMEOUT_MS) return undefined;
   if (request["kind"] === "attribution") {
     const privateFolder = text(request["privateFolder"]);
     const registration = registrationOf(request["registration"]);
     if (privateFolder === undefined || registration === undefined) return undefined;
-    return poller(privateFolder, defaultFolder, registration, stopAt).pipe(
+    return defaultAttributionPolls(privateFolder, defaultFolder, registration, stopAt).pipe(
       Effect.map((attribution): JsonObject =>
         attribution === undefined
           ? { kind: "attribution", status: "none" }
@@ -274,20 +269,10 @@ function scanProgram(
   );
 }
 
-export async function runScanChild(
-  source: string,
-  options?: {
-    readonly attributionPolls?: AttributionPoller;
-    readonly maxTimeoutMs?: number;
-  },
-): Promise<number> {
+export async function runScanChild(source: string): Promise<number> {
   const request = parseJsonText(source);
   if (!isObject(request)) return 2;
-  const program = scanProgram(
-    request,
-    options?.attributionPolls ?? defaultAttributionPolls,
-    options?.maxTimeoutMs ?? REGISTRY_TIMEOUT_MS,
-  );
+  const program = scanProgram(request);
   if (program === undefined) return 2;
   const result = await Effect.runPromise(
     program.pipe(Effect.provide(TalkPosixSystem.layer), Effect.result),

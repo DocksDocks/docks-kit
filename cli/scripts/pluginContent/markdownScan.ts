@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, extname, join } from "node:path";
+import { extname, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export interface MarkdownScan {
@@ -205,19 +205,57 @@ function isRunnable(path: string, windows: boolean): boolean {
   }
 }
 
-function findBun(): string {
-  const pathEnv = process.env["PATH"] ?? "";
-  const windows = process.platform === "win32";
+function windowsSearchDirectory(directory: string): string {
+  return /^[A-Za-z]:$/.test(directory) ? `${directory}.` : directory;
+}
+
+function windowsPathEntries(path: string): Array<string> {
+  const entries: Array<string> = [];
+  let entry = "";
+  let quoted = false;
+  for (const char of path) {
+    if (char === '"') quoted = !quoted;
+    if (char === ";" && !quoted) {
+      entries.push(entry);
+      entry = "";
+    } else {
+      entry += char;
+    }
+  }
+  entries.push(entry);
+  return entries.map((value) =>
+    windowsSearchDirectory(/^".*"$/.test(value) ? value.slice(1, -1) : value),
+  );
+}
+
+export function bunPathCandidates(
+  pathEnv: string,
+  windows: boolean = process.platform === "win32",
+): Array<string> {
   const suffixes = windows ? WINDOWS_SUFFIXES : [""];
-  const dirs = windows
-    ? pathEnv.split(";").map((entry) => entry.replace(/^"|"$/g, ""))
-    : pathEnv.split(delimiter);
+  const dirs = windows ? windowsPathEntries(pathEnv) : pathEnv.split(posix.delimiter);
+  const joinPath = windows ? win32.join : posix.join;
+  const candidates: Array<string> = [];
   for (const dir of dirs) {
     if (dir === "") continue;
     for (const suffix of suffixes) {
-      const candidate = join(dir, `bun${suffix}`);
-      if (isRunnable(candidate, windows)) return candidate;
+      candidates.push(joinPath(dir, `bun${suffix}`));
     }
+  }
+  return candidates;
+}
+
+export function findBun(
+  pathEnv: string = process.env["PATH"] ?? "",
+  options?: {
+    readonly windows?: boolean;
+    readonly isRunnable?: (path: string, windows: boolean) => boolean;
+  },
+): string {
+  const windows = options?.windows ?? process.platform === "win32";
+  const check = options?.isRunnable ?? isRunnable;
+  for (const candidate of bunPathCandidates(pathEnv, windows)) {
+    if (check(candidate, windows)) return candidate;
   }
   return "";
 }

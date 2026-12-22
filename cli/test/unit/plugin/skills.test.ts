@@ -13,6 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import config from "../../../scripts/pluginContent/config.json" with { type: "json" };
 import { loadPluginContent } from "../../../scripts/pluginContent/load.ts";
+import { bunPathCandidates, findBun } from "../../../scripts/pluginContent/markdownScan.ts";
 import {
   findSkillByName,
   findSkillFiles,
@@ -614,6 +615,76 @@ describe("kit plugin skills: references", () => {
       skillFile("accessibility"),
       "broken local link -> references/missing.md",
     );
+  });
+
+  it("checks orphan references and nested folders inside a symlinked references/ directory", () => {
+    const root = copyFixture();
+    const externalRefs = join(root, "linked-refs");
+    plant(root, "linked-refs/orphan-linked.md", "# Linked orphan\n");
+    plant(root, "linked-refs/nested/deep.md", "# Deep\n");
+    const refsPath = join(root, SKILLS, "accessibility", "references");
+    rmSync(refsPath, { recursive: true, force: true });
+    symlinkSync(externalRefs, refsPath, "dir");
+    expectFailure(
+      checkReferences(root),
+      skillFile("accessibility"),
+      "orphan reference references/orphan-linked.md",
+    );
+    expectFailure(
+      checkSkillFrontmatter(root),
+      skillFile("accessibility"),
+      "must stay one level deep",
+    );
+  });
+
+  it("throws ENOENT when references/ holds a broken symbolic link", () => {
+    const root = copyFixture();
+    const refsPath = join(root, SKILLS, "accessibility", "references");
+    mkdirSync(refsPath, { recursive: true });
+    symlinkSync(join(root, "does-not-exist.md"), join(refsPath, "broken.md"));
+    expect(() => checkReferences(root)).toThrow(/ENOENT/);
+  });
+
+  it("throws ENOENT when the plugin folder is missing", () => {
+    const root = mkdtempSync(join(tmpdir(), "kit-plugin-missing-"));
+    fixtures.push(root);
+    expect(() => checkReferences(root)).toThrow(/ENOENT/);
+  });
+
+  it("resolves Windows PATH entries with quoted semicolons and drive-relative roots in order", () => {
+    expect(bunPathCandidates('"C:\\Tools;Stable";D:\\Backup', true)).toEqual([
+      "C:\\Tools;Stable\\bun.exe",
+      "C:\\Tools;Stable\\bun.cmd",
+      "C:\\Tools;Stable\\bun.bat",
+      "C:\\Tools;Stable\\bun",
+      "D:\\Backup\\bun.exe",
+      "D:\\Backup\\bun.cmd",
+      "D:\\Backup\\bun.bat",
+      "D:\\Backup\\bun",
+    ]);
+    expect(bunPathCandidates('C:;"D:";E:\\Bin', true).slice(0, 8)).toEqual([
+      "C:bun.exe",
+      "C:bun.cmd",
+      "C:bun.bat",
+      "C:bun",
+      "D:bun.exe",
+      "D:bun.cmd",
+      "D:bun.bat",
+      "D:bun",
+    ]);
+    expect(
+      findBun('"C:\\Tools;Stable";D:\\Backup', {
+        windows: true,
+        isRunnable: (candidate) =>
+          candidate === "C:\\Tools;Stable\\bun.exe" || candidate === "D:\\Backup\\bun.exe",
+      }),
+    ).toBe("C:\\Tools;Stable\\bun.exe");
+    expect(
+      findBun("C:;D:\\Backup", {
+        windows: true,
+        isRunnable: (candidate) => candidate === "C:bun.exe",
+      }),
+    ).toBe("C:bun.exe");
   });
 
   it("resolves each relative link of each plugin markdown file against its own folder", () => {

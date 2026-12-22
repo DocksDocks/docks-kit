@@ -205,6 +205,7 @@ export function checkSharedTexts(
   content?: PluginContent,
 ): Array<string> {
   const loaded = content ?? loadPluginContent(repoRoot);
+  loaded.assertPluginDir();
   const failures: Array<string> = [];
   const skills = loaded.skillsDir;
   const paths = loaded.markdownFiles;
