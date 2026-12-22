@@ -2,7 +2,9 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { ISSUE_SUMMARY_FIELDS, issueConnectionSelection } from "../../../src/plan/github";
 import { MERGED_EVENT_QUERY } from "../../../src/plan/landing";
+import { PLAN_LABELS } from "../../../src/plan/records";
 import type { StubChange } from "../../fixtures/gh-stub/state";
 import {
   PLAN_CLI_HOST_SUPPORTED,
@@ -823,6 +825,245 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
       expect(postCloseCtx.issue(postClosePlan.number).stateReason).toBe("REOPENED");
       expect(nestedCalls(postCloseCtx)).toStrictEqual([]);
       expect(postCloseCtx.loadState().recorded).toHaveLength(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.each(["before the settle read", "before the pre-write read"] as const)(
+    "archive compensation with an open child reopens cleanly when unrelated commit PR metadata changes %s",
+    (timing) => {
+      const closingOid = "c0ffee0000000000000000000000000000000202";
+      const closedEventFields =
+        "... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid associatedPullRequests(first:100){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}";
+      const repositoryLabels = PLAN_LABELS.map(
+        (name) => `${name.split(":").at(-1)}:label(name:"${name}"){name id}`,
+      ).join(" ");
+      const archiveIssueFields = [
+        "number title body state stateReason url createdAt updatedAt",
+        issueConnectionSelection("labels", "name id"),
+        issueConnectionSelection("assignedActors", "... on Actor{login}"),
+        issueConnectionSelection("comments", "fullDatabaseId body createdAt author{login}"),
+        "",
+        `latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}`,
+        issueConnectionSelection("subIssues", ISSUE_SUMMARY_FIELDS),
+        "",
+      ].join(" ");
+      const archiveSnapshotQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login id} repository(owner:$owner,name:$name){nameWithOwner visibility  ${repositoryLabels} issue(number:$number){${archiveIssueFields}}}}`;
+      const preWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
+      const labelNode = (name: string) => ({
+        name,
+        id: `LA_${Buffer.from(name.toLowerCase(), "utf8").toString("base64url")}`,
+      });
+      const initialUnrelatedPr = {
+        number: 6100,
+        url: "https://github.com/DocksDocks/fixture/pull/6100",
+        state: "OPEN",
+        mergedAt: null,
+        baseRefName: "main",
+        repository: { nameWithOwner: "DocksDocks/fixture" },
+      };
+      const mutatedUnrelatedPrs = [
+        {
+          ...initialUnrelatedPr,
+          state: "CLOSED",
+          baseRefName: "release",
+        },
+        {
+          number: 6101,
+          url: "https://github.com/DocksDocks/fixture/pull/6101",
+          state: "OPEN",
+          mergedAt: null,
+          baseRefName: "feature",
+          repository: { nameWithOwner: "DocksDocks/fixture" },
+        },
+      ];
+      const context = planCliContext();
+      const plan = landedWith(context, TWO, { path: "unattended", confirmed: {} });
+      const childNumber = 703;
+      const body = context.issue(plan.number).body;
+      const snapshotReply = (associatedPrs: ReadonlyArray<Record<string, unknown>>): string =>
+        `${JSON.stringify({
+          data: {
+            viewer: { login: "plan-agent", id: "U_plan-agent" },
+            repository: {
+              nameWithOwner: "DocksDocks/fixture",
+              visibility: "PUBLIC",
+              ...Object.fromEntries(
+                PLAN_LABELS.map((name) => [name.split(":").at(-1) ?? name, labelNode(name)]),
+              ),
+              issue: {
+                number: plan.number,
+                title: "landing files",
+                body,
+                state: "CLOSED",
+                stateReason: "COMPLETED",
+                url: `https://github.com/DocksDocks/fixture/issues/${plan.number}`,
+                createdAt: "2026-08-20T20:00:00Z",
+                updatedAt: "2026-08-21T00:00:02Z",
+                labels: {
+                  nodes: [labelNode("plan"), labelNode("plan:ongoing")],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                assignedActors: {
+                  nodes: [{ login: "plan-agent" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                comments: {
+                  nodes: [],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                latestClosure: {
+                  nodes: [
+                    {
+                      id: `CE_${plan.number}_2`,
+                      createdAt: "2026-08-21T00:00:02Z",
+                      closer: {
+                        __typename: "Commit",
+                        oid: closingOid,
+                        associatedPullRequests: {
+                          nodes: associatedPrs,
+                          pageInfo: { hasNextPage: false, endCursor: null },
+                        },
+                      },
+                    },
+                  ],
+                },
+                subIssues: {
+                  nodes: [
+                    {
+                      number: childNumber,
+                      title: "child reopened after close",
+                      state: "OPEN",
+                      stateReason: "REOPENED",
+                      labels: {
+                        nodes: [{ name: "plan" }, { name: "plan:ongoing" }],
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                      },
+                    },
+                  ],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        })}\n`;
+      const preWriteReply = (associatedPrs: ReadonlyArray<Record<string, unknown>>): string =>
+        `${JSON.stringify({
+          data: {
+            viewer: { login: "plan-agent" },
+            repository: {
+              issue: {
+                id: `I_${plan.number}`,
+                body,
+                state: "CLOSED",
+                stateReason: "COMPLETED",
+                labels: {
+                  nodes: [{ name: "plan" }, { name: "plan:ongoing" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                assignedActors: {
+                  nodes: [{ id: "U_plan-agent", login: "plan-agent" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+                latestClosure: {
+                  nodes: [
+                    {
+                      id: `CE_${plan.number}_2`,
+                      createdAt: "2026-08-21T00:00:02Z",
+                      closer: {
+                        __typename: "Commit",
+                        oid: closingOid,
+                        associatedPullRequests: {
+                          nodes: associatedPrs,
+                          pageInfo: { hasNextPage: false, endCursor: null },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        })}\n`;
+      const snapshotArgs = [
+        "api",
+        "graphql",
+        "-f",
+        `query=${archiveSnapshotQuery}`,
+        "-f",
+        "owner=DocksDocks",
+        "-f",
+        "name=fixture",
+        "-F",
+        `number=${plan.number}`,
+      ];
+      const preWriteArgs = [
+        "api",
+        "graphql",
+        "-f",
+        `query=${preWriteQuery}`,
+        "-f",
+        "owner=DocksDocks",
+        "-f",
+        "name=fixture",
+        "-F",
+        `number=${plan.number}`,
+      ];
+      context.updateState((state) => {
+        state.commits = [
+          {
+            oid: closingOid,
+            associatedPullRequests: [
+              { number: 6100, state: "OPEN", mergedAt: null, baseRefName: "main" },
+            ],
+          },
+        ];
+        state.issues.push({
+          number: childNumber,
+          title: "child reopened after close",
+          body: "<!-- plan-contract: v5 -->\n",
+          state: "CLOSED",
+          stateReason: "COMPLETED",
+          url: `https://github.com/DocksDocks/fixture/issues/${childNumber}`,
+          createdAt: "2026-08-20T20:00:00Z",
+          labels: ["plan"],
+          assignees: ["plan-agent"],
+          comments: [],
+          updatedAt: "2026-08-20T20:00:00Z",
+        });
+        state.afterCloseOnce = {
+          closedEvent: {
+            closer: { __typename: "Commit", oid: closingOid },
+            createdAt: "2026-08-21T00:00:02Z",
+          },
+          otherIssues: {
+            [String(childNumber)]: {
+              state: "OPEN",
+              stateReason: "REOPENED",
+              labels: ["plan", "plan:ongoing"],
+            },
+          },
+        };
+        state.recorded =
+          timing === "before the settle read"
+            ? [
+                { args: snapshotArgs, stdout: snapshotReply([initialUnrelatedPr]) },
+                { args: snapshotArgs, stdout: snapshotReply(mutatedUnrelatedPrs) },
+                { args: preWriteArgs, stdout: preWriteReply(mutatedUnrelatedPrs) },
+              ]
+            : [{ args: preWriteArgs, stdout: preWriteReply(mutatedUnrelatedPrs) }];
+      });
+      context.updateIssue(plan.number, (entry) => {
+        entry.assignees = ["plan-agent"];
+        entry.subIssues = [childNumber];
+      });
+      refuse(archive(context, plan), `archive refused: child #${childNumber} is ongoing`);
+      expect(context.issue(plan.number).state, timing).toBe("OPEN");
+      expect(context.issue(plan.number).stateReason, timing).toBe("REOPENED");
+      expect(context.issue(plan.number).comments?.at(-1)?.body, timing).toBe(
+        `Reopened: child #${childNumber} changed while plan #${plan.number} closed; work continues.`,
+      );
+      expect(context.loadState().recorded, timing).toStrictEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );

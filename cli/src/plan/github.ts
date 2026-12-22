@@ -1287,15 +1287,16 @@ export const currentRepository = Effect.fn("plan.currentRepository")(function* (
   return repository.current;
 });
 
-interface CommitPullRequestsCheck {
-  readonly expected: ReadonlyArray<PullRequestNode>;
+export interface CommitPullRequestCheck {
+  readonly oid: string;
+  readonly expected: PullRequestNode;
   readonly onMismatch: string;
 }
 
 export interface PreWriteOptions {
   readonly children?: boolean;
   readonly closure?: boolean;
-  readonly verifyCommitPullRequests?: CommitPullRequestsCheck;
+  readonly verifyCommitPullRequest?: CommitPullRequestCheck;
 }
 
 export interface PreWriteRead {
@@ -1329,60 +1330,46 @@ const preWriteActorsRefusal = (number: number): PlanRefusal =>
     message: `plan #${number} has more than 100 assignees and cannot be verified in a single GraphQL read before write; reduce them to 100 or fewer and retry`,
   });
 
-const canonicalValue = (value: unknown): unknown => {
-  if (Array.isArray(value)) return value.map(canonicalValue);
-  if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-      .map(([key, entry]) => [key, canonicalValue(entry)]),
-  );
-};
+const decodeAssociatedConnection = malformed(Connection, "associated pull requests");
 
-const pullRequestKey = (closer: PullRequestNode): string =>
-  JSON.stringify([
-    closer.repository.nameWithOwner,
-    closer.number,
-    closer.url,
-    closer.state,
-    closer.mergedAt,
-    closer.baseRefName,
-  ]);
+const samePullRequestIdentity = (
+  candidate: {
+    readonly number: number;
+    readonly repository: { readonly nameWithOwner: string };
+  },
+  expected: {
+    readonly number: number;
+    readonly repository: { readonly nameWithOwner: string };
+  },
+): boolean =>
+  candidate.number === expected.number &&
+  candidate.repository.nameWithOwner === expected.repository.nameWithOwner;
 
-const associatedPullRequestsKey = (value: unknown): string => {
-  if (value === undefined) return "undefined";
-  if (value === null || typeof value !== "object" || Array.isArray(value))
-    return JSON.stringify(value);
-  const rawNodes = field(value, "nodes");
-  if (!Array.isArray(rawNodes)) return JSON.stringify(canonicalValue(value));
-  const rawPageInfo = field(value, "pageInfo");
-  const hasNext = field(rawPageInfo, "hasNextPage");
-  const endCursor = hasNext === true ? field(rawPageInfo, "endCursor") : null;
-  const nodes = rawNodes.map((node) => JSON.stringify(canonicalValue(node))).sort();
-  return JSON.stringify({
-    nodes,
-    hasNextPage: hasNext ?? null,
-    endCursor: endCursor ?? null,
-  });
+export const sameQualifyingPullRequest = (left: PullRequestNode, right: PullRequestNode): boolean =>
+  samePullRequestIdentity(left, right) &&
+  left.url === right.url &&
+  left.state === right.state &&
+  left.mergedAt === right.mergedAt &&
+  left.baseRefName === right.baseRefName;
+
+const hasQualifyingPullRequest = (
+  nodes: ReadonlyArray<PullRequestNode>,
+  expected: PullRequestNode,
+): "matched" | "mismatch" | "absent" => {
+  const matches = nodes.filter((candidate) => samePullRequestIdentity(candidate, expected));
+  if (matches.length === 0) return "absent";
+  return matches.every((candidate) => sameQualifyingPullRequest(candidate, expected))
+    ? "matched"
+    : "mismatch";
 };
 
 const closerKey = (closer: Closer | null | undefined): string => {
   if (closer === undefined) return "none";
   if (closer === null) return "null";
-  if (closer.__typename === "PullRequest") return `pr:${pullRequestKey(closer)}`;
-  if (closer.__typename === "Commit")
-    return `commit:${JSON.stringify([closer.oid, associatedPullRequestsKey(closer.associatedPullRequests)])}`;
+  if (closer.__typename === "PullRequest")
+    return `pr:${JSON.stringify([closer.repository.nameWithOwner, closer.number, closer.url])}`;
+  if (closer.__typename === "Commit") return `commit:${closer.oid}`;
   return "other";
-};
-
-export const sameAssociatedPullRequests = (
-  left: ReadonlyArray<PullRequestNode>,
-  right: ReadonlyArray<PullRequestNode>,
-): boolean => {
-  if (left.length !== right.length) return false;
-  const leftKeys = left.map(pullRequestKey).sort();
-  const rightKeys = right.map(pullRequestKey).sort();
-  return leftKeys.every((key, index) => key === rightKeys[index]);
 };
 
 export const sameCloseEvent = (
@@ -1393,14 +1380,64 @@ export const sameCloseEvent = (
   left?.createdAt === right?.createdAt &&
   closerKey(left?.closer) === closerKey(right?.closer);
 
-const paginatedCommitCloser = (
+type CommitAssociationPage =
+  | {
+      readonly kind: "verified";
+      readonly hasNextPage: boolean;
+      readonly endCursor: string | null;
+    }
+  | {
+      readonly kind: "paginated";
+      readonly commit: Extract<Closer, { readonly __typename: "Commit" }>;
+      readonly endCursor: string;
+    };
+
+const inspectCommitPullRequests = Effect.fn("plan.inspectCommitPullRequests")(function* (
   closeEvent: PlanIssue["closeEvent"],
-): Extract<Closer, { readonly __typename: "Commit" }> | undefined => {
+  check: CommitPullRequestCheck,
+  mismatchMessage: string = check.onMismatch,
+) {
   const closer = closeEvent?.closer;
-  return closer?.__typename === "Commit" && hasNextPage(closer.associatedPullRequests)
-    ? closer
-    : undefined;
-};
+  if (closer?.__typename !== "Commit" || closer.oid !== check.oid)
+    return yield* new PlanRefusal({ message: mismatchMessage });
+  const connection = yield* decodeAssociatedConnection(closer.associatedPullRequests);
+  const cursor = connection.pageInfo.endCursor;
+  if (connection.pageInfo.hasNextPage && (cursor === null || !cursor))
+    return yield* new GraphqlError({
+      message: "gh api graphql returned malformed associated pull requests cursor",
+    });
+  const prs = yield* pullRequestNodes(connection.nodes);
+  const status = hasQualifyingPullRequest(prs, check.expected);
+  if (status === "mismatch") return yield* new PlanRefusal({ message: mismatchMessage });
+  if (status === "matched")
+    return {
+      kind: "verified",
+      hasNextPage: connection.pageInfo.hasNextPage,
+      endCursor: cursor,
+    } satisfies CommitAssociationPage;
+  if (!connection.pageInfo.hasNextPage || cursor === null || !cursor)
+    return yield* new PlanRefusal({ message: mismatchMessage });
+  return {
+    kind: "paginated",
+    commit: closer,
+    endCursor: cursor,
+  } satisfies CommitAssociationPage;
+});
+
+const verifyCommitEvidenceOnPage = Effect.fn("plan.verifyCommitEvidenceOnPage")(function* (
+  closeEvent: PlanIssue["closeEvent"],
+  check: CommitPullRequestCheck,
+  hydratedCursor: string | undefined,
+  mismatchMessage: string,
+) {
+  const page = yield* inspectCommitPullRequests(closeEvent, check, mismatchMessage);
+  if (
+    page.kind === "paginated" &&
+    (hydratedCursor === undefined || page.endCursor !== hydratedCursor)
+  )
+    return yield* new PlanRefusal({ message: mismatchMessage });
+  return page;
+});
 
 interface ParentFacts {
   readonly id: string;
@@ -1431,6 +1468,8 @@ const sameParentFacts = (left: ParentFacts, right: ParentFacts): boolean =>
 const readParentPass = Effect.fn("plan.readParentPass")(function* (
   number: number,
   includeClosure: boolean,
+  commitCheck?: CommitPullRequestCheck,
+  hydratedCommitCursor?: string,
 ) {
   const closureSelection = includeClosure
     ? ` latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${CLOSED_EVENT_FIELDS}}}`
@@ -1443,6 +1482,7 @@ const readParentPass = Effect.fn("plan.readParentPass")(function* (
   let firstFacts: ParentFacts | undefined;
   let firstPageLabels: ReadonlyArray<string> | undefined;
   let after: string | undefined;
+  let stillHydrated = hydratedCommitCursor !== undefined;
   for (;;) {
     const raw = field(
       field(
@@ -1465,6 +1505,19 @@ const readParentPass = Effect.fn("plan.readParentPass")(function* (
     const closeEvent = includeClosure
       ? yield* latestCloser(field(raw, "latestClosure"))
       : undefined;
+    if (commitCheck !== undefined) {
+      const page = yield* verifyCommitEvidenceOnPage(
+        closeEvent,
+        commitCheck,
+        stillHydrated ? hydratedCommitCursor : undefined,
+        CHANGED_REMOTELY,
+      );
+      if (
+        page.kind === "verified" &&
+        (!page.hasNextPage || page.endCursor !== hydratedCommitCursor)
+      )
+        stillHydrated = false;
+    }
     const facts: ParentFacts = {
       id: read.id,
       body: read.body,
@@ -1484,7 +1537,7 @@ const readParentPass = Effect.fn("plan.readParentPass")(function* (
         return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
     }
     labels.push(...pageLabels);
-    if (!labelConnection.pageInfo.hasNextPage) return { ...firstFacts, labels };
+    if (!labelConnection.pageInfo.hasNextPage) return { ...firstFacts, labels, stillHydrated };
     const cursor = labelConnection.pageInfo.endCursor;
     if (cursor === null || !cursor || seen.has(cursor))
       return yield* new GraphqlError({
@@ -1499,9 +1552,16 @@ const readVerifiedParent = Effect.fn("plan.readVerifiedParent")(function* (
   number: number,
   includeClosure: boolean,
   children: ReadonlyArray<IssueSummary>,
+  commitCheck?: CommitPullRequestCheck,
+  hydratedCommitCursor?: string,
 ) {
-  const pass1 = yield* readParentPass(number, includeClosure);
-  const pass2 = yield* readParentPass(number, includeClosure);
+  const pass1 = yield* readParentPass(number, includeClosure, commitCheck, hydratedCommitCursor);
+  const pass2 = yield* readParentPass(
+    number,
+    includeClosure,
+    commitCheck,
+    pass1.stillHydrated ? hydratedCommitCursor : undefined,
+  );
   if (!sameParentFacts(pass1, pass2) || !sameList(pass1.labels, pass2.labels))
     return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
   const fresh: PreWriteRead = {
@@ -1580,17 +1640,26 @@ export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
   const first = yield* readPreWriteOnce(number, options);
   if (first.actorsPaginated || first.facts === undefined)
     return yield* preWriteActorsRefusal(number);
-  const commitCheck = options.verifyCommitPullRequests;
-  const paginatedCommit =
-    commitCheck === undefined ? undefined : paginatedCommitCloser(first.facts.closeEvent);
-  if (commitCheck !== undefined && paginatedCommit !== undefined) {
-    const hydrated = yield* pullRequestNodes(yield* associatedNodes(paginatedCommit));
-    if (!sameAssociatedPullRequests(hydrated, commitCheck.expected))
-      return yield* new PlanRefusal({ message: commitCheck.onMismatch });
+  const commitCheck = options.verifyCommitPullRequest;
+  let hydratedCommitCursor: string | undefined;
+  if (commitCheck !== undefined) {
+    const firstAssociation = yield* inspectCommitPullRequests(first.facts.closeEvent, commitCheck);
+    if (firstAssociation.kind === "paginated") {
+      const hydrated = yield* pullRequestNodes(yield* associatedNodes(firstAssociation.commit));
+      if (hasQualifyingPullRequest(hydrated, commitCheck.expected) !== "matched")
+        return yield* new PlanRefusal({ message: commitCheck.onMismatch });
+      hydratedCommitCursor = firstAssociation.endCursor;
+    }
   }
-  const commitPaginated = paginatedCommit !== undefined;
+  const commitPaginated = hydratedCommitCursor !== undefined;
   if (first.labelsPaginated || first.result === undefined) {
-    const verified = yield* readVerifiedParent(number, options.closure === true, first.children);
+    const verified = yield* readVerifiedParent(
+      number,
+      options.closure === true,
+      first.children,
+      commitCheck,
+      hydratedCommitCursor,
+    );
     if (commitPaginated && !sameParentFacts(first.facts, verified))
       return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
     return verified;
@@ -1604,11 +1673,24 @@ export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
   if (actorConnection.pageInfo.hasNextPage) return yield* preWriteActorsRefusal(number);
   if (labelConnection.pageInfo.hasNextPage) {
     if (commitPaginated) return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
-    return yield* readVerifiedParent(number, options.closure === true, first.children);
+    return yield* readVerifiedParent(
+      number,
+      options.closure === true,
+      first.children,
+      commitCheck,
+      hydratedCommitCursor,
+    );
   }
   const labelNames = (yield* decodeStoredLabels(labelConnection.nodes)).map((label) => label.name);
   const actorNodes = yield* decodePreWriteActors(actorConnection.nodes);
   const closeEvent = options.closure ? yield* latestCloser(field(raw, "latestClosure")) : undefined;
+  if (commitCheck !== undefined)
+    yield* verifyCommitEvidenceOnPage(
+      closeEvent,
+      commitCheck,
+      hydratedCommitCursor,
+      commitPaginated ? CHANGED_REMOTELY : commitCheck.onMismatch,
+    );
   const fresh: PreWriteRead = {
     id: read.id,
     body: read.body,
