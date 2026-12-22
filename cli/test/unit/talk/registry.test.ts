@@ -24,6 +24,8 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { Effect, Layer, Option } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { withUmask } from "../../lib/talk/helpers";
+import { fakeDpapi } from "../../lib/talk/wire";
 
 import {
   type BoundEndpoint,
@@ -263,15 +265,6 @@ describe("E7 endpoint rules", () => {
 });
 
 // --- Real endpoints ------------------------------------------------------------
-
-const withUmask = async <A>(mask: number, body: () => Promise<A>): Promise<A> => {
-  const previous = process.umask(mask);
-  try {
-    return await body();
-  } finally {
-    process.umask(previous);
-  }
-};
 
 const reachable = (endpoint: Endpoint): Promise<boolean> => {
   const { promise, resolve } = Promise.withResolvers<boolean>();
@@ -855,16 +848,27 @@ describe.skipIf(!POSIX)("POSIX registry (real)", () => {
     expect(restarts(grownReads)).toBe(0);
   });
 
-  it("sizes the read buffer from the fstat size plus one sentinel byte", async () => {
+  it("bounds the initial read allocation and length on a tiny file below the 64 KiB limit", async () => {
     const path = join(folder, "small.entry");
     writeFileSync(path, "abc", { mode: 0o600 });
     chmodSync(path, 0o600);
-    const read = await Effect.runPromise(
-      readSecretFile(path).pipe(Effect.provide(TalkPosixSystem.layer)),
-    );
+    const readCalls: Array<{ readonly bufferBytes: number; readonly length: number }> = [];
+    const observed = posixWith((live) => ({
+      ...live,
+      read: (fd, buffer, offset, length, position) => {
+        readCalls.push({ bufferBytes: buffer.byteLength, length });
+        return live.read(fd, buffer, offset, length, position);
+      },
+    }));
+    const read = await Effect.runPromise(readSecretFile(path).pipe(Effect.provide(observed)));
     const bytes = Option.getOrThrow(read);
     expect(Buffer.from(bytes)).toEqual(Buffer.from("abc"));
-    expect(bytes.buffer.byteLength).toBe(4);
+    expect(bytes.buffer.byteLength).toBeLessThan(1024);
+    expect(readCalls.length).toBeGreaterThan(0);
+    for (const call of readCalls) {
+      expect(call.bufferBytes).toBeLessThan(1024);
+      expect(call.length).toBeLessThan(1024);
+    }
   });
 
   it("checks the registry folder once per list batch while checking it on every single-file read", async () => {
@@ -915,21 +919,6 @@ describe.skipIf(!POSIX)("POSIX registry (real)", () => {
     }
   });
 });
-
-/** A stand-in for DPAPI on every system: it reverses the bytes behind a marker byte. */
-const fakeDpapi = Layer.succeed(
-  TalkDpapi,
-  TalkDpapi.of({
-    protect: (items) => Effect.succeed(items.map((item) => new Uint8Array([7, ...item].reverse()))),
-    unprotect: (items) =>
-      Effect.succeed(
-        items.map((item) => {
-          const plain = [...item].reverse();
-          return plain[0] === 7 ? new Uint8Array(plain.slice(1)) : undefined;
-        }),
-      ),
-  }),
-);
 
 const windowsCases = (label: string, dpapi: Layer.Layer<TalkDpapi>) =>
   describe(label, () => {

@@ -18,6 +18,7 @@ import type {
   ReplyBody,
 } from "../../../talk/tool/protocol";
 import type { Target } from "../../../talk/transport/request";
+import { flushMicrotasks, peek } from "../../lib/talk/helpers";
 
 const PENDING_LIMITS = { asks: MAX_QUEUED_MESSAGES, bytes: MAX_QUEUED_BYTES };
 
@@ -48,20 +49,6 @@ afterEach(() => {
   vi.useRealTimers();
   expect(clockErrors).toEqual([]);
 });
-
-const flushMicrotasks = async (): Promise<void> => {
-  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
-};
-
-/** The value of a promise once it settled, read without waiting. */
-const peek = <A>(promise: Promise<A>): { done: boolean; value: A | undefined } => {
-  const state: { done: boolean; value: A | undefined } = { done: false, value: undefined };
-  void promise.then((value) => {
-    state.done = true;
-    state.value = value;
-  });
-  return state;
-};
 
 const stillLive = async (): Promise<boolean> => false;
 
