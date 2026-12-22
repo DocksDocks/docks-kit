@@ -547,6 +547,46 @@ describe("message card (#251 G5)", () => {
     Reflect.deleteProperty(firstMember, "instanceId");
     expect(renderer(message, { expanded: false }, {})).toBeUndefined();
   });
+
+  it("invalidates cached cards when attachment or thread member records are replaced with arrays", async () => {
+    const renderer = makeTalkCardRenderer(await loadUi());
+    const attachments: ReadonlyArray<Attachment> = [
+      { type: "snippet", name: "fix.ts", content: "const a = 1;", language: "ts" },
+    ];
+    const body = deliverBody({ text: "hello", attachments, from: { ...FROM } });
+    const formatted = formatDelivery(body);
+    const originalAttachment = { kind: "snippet", name: "fix.ts" };
+    const originalMember = { instanceId: "aaaaaaaaaaaaaaaa", name: "alice" };
+    const detailAttachments: Array<unknown> = [originalAttachment];
+    const threadMembers: Array<unknown> = [
+      originalMember,
+      { instanceId: "bbbbbbbbbbbbbbbb", name: "bob" },
+    ];
+    const details: Record<string, unknown> = {
+      ...detailsFor("message", body, formatted, undefined),
+      attachments: detailAttachments,
+      thread: {
+        id: "0011223344556677",
+        members: threadMembers,
+      },
+    };
+    const message = messageOf(formatted.content, details);
+
+    expect(cardOf(renderer(message, { expanded: false }, {})).rows).toEqual([
+      "Group thread 0011223344556677: `alice`, `bob`",
+      `Attachment (snippet): ${literal("fix.ts")}`,
+      "hello",
+    ]);
+
+    detailAttachments[0] = Object.assign([], originalAttachment);
+    expect(renderer(message, { expanded: false }, {})).toBeUndefined();
+
+    detailAttachments[0] = originalAttachment;
+    expect(cardOf(renderer(message, { expanded: false }, {})).rows).toHaveLength(3);
+
+    threadMembers[0] = Object.assign([], originalMember);
+    expect(renderer(message, { expanded: false }, {})).toBeUndefined();
+  });
 });
 
 describe("renderer registration (#251 G5)", () => {

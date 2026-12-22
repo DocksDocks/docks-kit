@@ -320,6 +320,11 @@ describe("splitShellSegments", () => {
       "d\\ocker run -d alpine && true",
       "d'ocker' run -d --name=global alpine 2>&1",
       "gi't' st'ash' push && echo global",
+      "git worktree 2>&1 add --detach ../wt HEAD",
+      "git worktree 2>&1 'add' --detach ../wt HEAD",
+      "docks-kit scratch 2>&1 new demo",
+      "pscale branch 2>&1 create db br",
+      '"C:\\bin\\a"t now && true',
     ];
     const ruleSamples = [
       "git worktree add ../wt",
@@ -1884,6 +1889,88 @@ describe("extension handlers", () => {
         { cwd: repo.main },
       );
       expect(additionalContext(quotedGitStashResult)).toContain("git stash entry");
+
+      dockerChecks.answer = (respond) => respond("");
+      await stopText(handlers);
+    });
+
+    it("detects resources when redirections or quoted backslash paths appear in bash commands", async () => {
+      const { handlers } = await load();
+      const scratchPath = resolve("/h/.cache/docks-kit/scratch/demo-ab12");
+
+      const worktreeResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "worktree-redirect",
+          input: { command: "git worktree 2>&1 add --detach ../wt HEAD" },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(worktreeResult)).toContain("worktree");
+      expect(additionalContext(worktreeResult)).toContain(resolve("/w", "../wt"));
+
+      const quotedWorktreeResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "worktree-redirect-quoted",
+          input: { command: "git worktree 2>&1 'add' --detach ../wt HEAD" },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(quotedWorktreeResult)).toContain("worktree");
+      expect(additionalContext(quotedWorktreeResult)).toContain(resolve("/w", "../wt"));
+
+      const scratchResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "scratch-redirect",
+          input: { command: "docks-kit scratch 2>&1 new demo" },
+          content: [{ type: "text", text: `${scratchPath}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(scratchResult)).toContain(scratchPath);
+
+      const branchResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "pscale-redirect",
+          input: { command: "pscale branch 2>&1 create db br" },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(branchResult)).toContain("remote resource");
+
+      const atResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "quoted-backslash-at",
+          input: { command: '"C:\\bin\\a"t now && true' },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(atResult)).toContain("scheduled job or service");
+
+      const dockerRedirectResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "docker-redirect-run",
+          input: { command: "docker 2>&1 run -d alpine" },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(dockerRedirectResult)).toContain(CONTAINER_ID.slice(0, 12));
 
       dockerChecks.answer = (respond) => respond("");
       await stopText(handlers);

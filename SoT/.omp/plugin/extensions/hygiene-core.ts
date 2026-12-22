@@ -48,9 +48,10 @@ const COMMAND_TEXT_LIMIT = 120;
  * resource. Each detection rule below has a word in this pattern.
  */
 export const TRIGGER =
-  /worktree(?:\s|\\\r?\n)+add|compose|docker|scratch(?:\s|\\\r?\n)+new|mktemp|nohup|setsid|disown|(?:(?<![&<>])|(?<!\\)(?:\\\\)*\\&)&(?![&>])|tmux|screen|ngrok|cloudflared|port-forward|ssh|cluster|minikube|multipass|limactl|machine|colima|crontab|\bat\b|systemctl|systemd-run|launchctl|install|(?:^|[\s'"])-g(?![\w-])|global|branches|branch(?:\s|\\\r?\n)+create|vercel|netlify|wrangler|fly(?:\.[eE][xX][eE])?(?:\s|\\\r?\n)|fork|codespace|stash/;
+  /worktree|compose|docker|scratch|mktemp|nohup|setsid|disown|(?:(?<![&<>])|(?<!\\)(?:\\\\)*\\&)&(?![&>])|tmux|screen|ngrok|cloudflared|port-forward|ssh|cluster|minikube|multipass|limactl|machine|colima|crontab|\bat\b|systemctl|systemd-run|launchctl|install|(?:^|[\s'"])-g(?![\w-])|global|branches|branch|vercel|netlify|wrangler|fly|fork|codespace|stash/;
 
 export const QUOTED_OR_ESCAPED = /['"\\]/;
+const STRIP_QUOTES_ONLY = /['"]|\\\r?\n/g;
 const STRIP_QUOTES_AND_ESCAPES = /\\(?:\r?\n)?|['"]/g;
 
 export function stripShellQuotes(command: string): string {
@@ -59,7 +60,10 @@ export function stripShellQuotes(command: string): string {
 
 export function matchesTrigger(command: string): boolean {
   if (TRIGGER.test(command)) return true;
-  return QUOTED_OR_ESCAPED.test(command) && TRIGGER.test(stripShellQuotes(command));
+  if (!QUOTED_OR_ESCAPED.test(command)) return false;
+  return (
+    TRIGGER.test(command.replace(STRIP_QUOTES_ONLY, "")) || TRIGGER.test(stripShellQuotes(command))
+  );
 }
 
 /** The scope of the top-level command; a subshell scope extends it with `/<n>`. */
