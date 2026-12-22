@@ -1751,7 +1751,9 @@ describe("checkout update", () => {
 
       expect(errors).toEqual([]);
       expect(runGit(checkout, ["rev-parse", "HEAD"])).toBe(expectedHead);
-      expect(readFileSync(join(checkout, "README.md"), "utf8")).toBe("v2-from-origin\n");
+      expect(readFileSync(join(checkout, "README.md"), "utf8").replaceAll("\r\n", "\n")).toBe(
+        "v2-from-origin\n",
+      );
       expect(logs.join("\n")).toContain("1 commit(s) from origin/main");
       expectNoPrivateUpdateRefs(checkout, runGit);
     },
