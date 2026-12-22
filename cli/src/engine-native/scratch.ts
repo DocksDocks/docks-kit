@@ -73,7 +73,7 @@ export const createScratchDir = Effect.fnUntraced(function* (
 });
 
 function escapesParent(rel: string): boolean {
-  return rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
+  return rel.split(pathSplit())[0] === ".." || isAbsolute(rel);
 }
 
 export function isSameOrInside(parent: string, child: string): boolean {

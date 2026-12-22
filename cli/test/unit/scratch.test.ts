@@ -931,6 +931,83 @@ describe("removeTemporaryPaths", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "treats literal backslash entries starting with ..\\ as inside their parent on POSIX",
+    async () => {
+      const { scratch, roots, home } = await sandbox();
+
+      const measureMaxInFlight = async (operands: ReadonlyArray<string>) => {
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const outcomes = await run(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            return yield* removeTemporaryPaths(operands, roots, home).pipe(
+              Effect.provideService(
+                FileSystem.FileSystem,
+                FileSystem.FileSystem.of({
+                  ...fs,
+                  remove: (path, options) =>
+                    Effect.acquireUseRelease(
+                      Effect.sync(() => {
+                        inFlight += 1;
+                        if (inFlight > maxInFlight) maxInFlight = inFlight;
+                      }),
+                      () => Effect.yieldNow.pipe(Effect.andThen(fs.remove(path, options))),
+                      () =>
+                        Effect.sync(() => {
+                          inFlight -= 1;
+                        }),
+                    ),
+                }),
+              ),
+            );
+          }),
+        );
+        return { outcomes, maxInFlight };
+      };
+
+      const parentFirst = join(scratch, "bs-parent-first");
+      const escapedChild = join(parentFirst, "..\\a");
+      mkdirSync(escapedChild, { recursive: true });
+      chmodSync(parentFirst, 0o755);
+      const parentFirstResult = await measureMaxInFlight([parentFirst, escapedChild]);
+      expect(parentFirstResult.maxInFlight).toBe(1);
+      expect(parentFirstResult.outcomes).toEqual([
+        { kind: "removed", path: parentFirst },
+        { kind: "refused", path: escapedChild, reason: "does not exist" },
+      ]);
+      expect(existsSync(parentFirst)).toBe(false);
+
+      const childrenFirstParent = join(scratch, "bs-children-first");
+      const childZ = join(childrenFirstParent, "z");
+      const childBackslashX = join(childrenFirstParent, "..\\x");
+      mkdirSync(childZ, { recursive: true });
+      mkdirSync(childBackslashX, { recursive: true });
+      chmodSync(childrenFirstParent, 0o755);
+      const childrenFirstResult = await measureMaxInFlight([
+        childZ,
+        childBackslashX,
+        childrenFirstParent,
+      ]);
+      expect(childrenFirstResult.maxInFlight).toBe(1);
+      expect(childrenFirstResult.outcomes).toEqual([
+        { kind: "removed", path: childZ },
+        { kind: "removed", path: childBackslashX },
+        { kind: "removed", path: childrenFirstParent },
+      ]);
+      expect(existsSync(childrenFirstParent)).toBe(false);
+
+      const directBackslash = join(scratch, "..\\foo");
+      mkdirSync(directBackslash);
+      expect(await run(removeTemporaryPath(directBackslash, roots, home))).toEqual({
+        kind: "removed",
+        path: directBackslash,
+      });
+      expect(existsSync(directBackslash)).toBe(false);
+    },
+  );
+
   it("finishes an active deletion inside mutationRegion on interrupt without starting queued removals", async () => {
     const { scratch, roots, home } = await sandbox();
     const dirs = Array.from({ length: 9 }, (_, index) => {
