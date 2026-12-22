@@ -508,7 +508,7 @@ const gitSection = Effect.fnUntraced(function* (
     );
     const lines: Array<string> = [];
     const worktrees = worktreesResult ?? [];
-    if (mergedResult !== undefined) {
+    if (worktreesResult !== undefined && mergedResult !== undefined) {
       const { ref, merged } = mergedResult;
       const defaultBranch = ref.replace(/^refs\/remotes\/[^/]+\//, "refs/heads/");
       const checkedOut = new Set(

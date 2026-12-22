@@ -220,6 +220,65 @@ describe("buildTidyReport", () => {
   );
 
   it.skipIf(WINDOWS)(
+    "omits merged-branch deletion hints while still reporting stashes when git worktree list persistently fails",
+    async () => {
+      const cache = createTidyCache();
+      const scope: TidyInputs = { ...inputs, repo: sandbox.main };
+      const base = stubHost([]);
+      let worktreeListCalls = 0;
+      let mergedBranchStdout = "";
+      const host: TidyHost = {
+        ...base,
+        git: (args) => {
+          if (args[2] === "worktree" && args[3] === "list") {
+            worktreeListCalls += 1;
+            return Effect.succeed({
+              code: 128,
+              stdout: "",
+              stderr: "persistent git worktree list failure",
+              missing: false,
+            });
+          }
+          if (args[2] === "stash" && args[3] === "list") {
+            return Effect.succeed({
+              code: 0,
+              stdout: "stash@{0}: WIP on main: 1234567 work\nstash@{1}: On main: 89abcdef more\n",
+              stderr: "",
+              missing: false,
+            });
+          }
+          if (args[2] === "branch" && args[3] === "--merged") {
+            return base.git(args).pipe(
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  mergedBranchStdout = result.stdout;
+                }),
+              ),
+            );
+          }
+          return base.git(args);
+        },
+      };
+
+      const tidyPlan = await Effect.runPromise(
+        planTidy(scope, host, cache).pipe(Effect.provide(BunServices.layer)),
+      );
+      expect(tidyPlan.notes).toContain(`git worktree list failed in ${sandbox.main}`);
+      expect(worktreeListCalls).toBe(1);
+
+      const sections = await Effect.runPromise(
+        buildTidyReport(scope, host, NO_DOCKER, cache).pipe(Effect.provide(BunServices.layer)),
+      );
+      const gitLines = sectionLines(sections, "Git");
+      expect(worktreeListCalls).toBe(2);
+      expect(mergedBranchStdout).toContain(`refs/heads/${sandbox.doneBranch}`);
+      expect(gitLines.some((line) => line.includes("local branches merged into"))).toBe(false);
+      expect(gitLines).not.toContain("hint: git branch -d <branch>");
+      expect(gitLines).toContain(`${sandbox.main}: stash entries: 2`);
+    },
+  );
+
+  it.skipIf(WINDOWS)(
     "counts merged branches without a detached head or checked-out refs",
     async () => {
       const detached = createGitSandbox();
