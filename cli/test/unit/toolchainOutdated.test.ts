@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Exit, Fiber, Option, Predicate } from "effect";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
@@ -408,6 +409,41 @@ describe("toolchain outdated", () => {
       for (const fiber of [a, b]) {
         await Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.timeoutOption("2 seconds")));
       }
+    }
+  });
+
+  it("batches cache reads and writes in outdatedReport into one store open each", async () => {
+    const origExec: (this: DatabaseSync, sql: string) => void = Reflect.get(
+      DatabaseSync.prototype,
+      "exec",
+    );
+    let walOpens = 0;
+    const spy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (sql.includes("PRAGMA journal_mode = WAL")) walOpens += 1;
+      return origExec.call(this, sql);
+    });
+    const fetchImpl: FetchLike = async (url) =>
+      jsonResponse({
+        tag_name: url.includes("/repos/oven-sh/bun/")
+          ? `bun-v${verifiedVersion("bun")}`
+          : `v${verifiedVersion("omp")}`,
+      });
+    try {
+      expect(await runReport(makeCtx([]), { refresh: true, fetchImpl })).toBe(0);
+      expect(walOpens).toBe(1);
+
+      walOpens = 0;
+      const cachedFetch = vi.fn<FetchLike>(async () => {
+        throw new Error("expected cache hit");
+      });
+      expect(await runReport(makeCtx([]), { refresh: false, fetchImpl: cachedFetch })).toBe(0);
+      expect(walOpens).toBe(1);
+      expect(cachedFetch).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
     }
   });
 

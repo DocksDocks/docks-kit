@@ -29,8 +29,10 @@ import {
   MIGRATIONS,
   probeKitDb,
   readCache,
+  readCacheEntries,
   withKitDb,
   writeCache,
+  writeCacheEntries,
 } from "../../src/engine-native/kitDb";
 import { KIT_VERSION } from "../../src/kitVersion";
 import { createV1Store, storeSchema } from "../lib/kitStore";
@@ -395,6 +397,99 @@ describe("kit store", () => {
       }
     },
   );
+
+  it("does not block a write checkpoint when another handle holds an active read transaction", async () => {
+    await run(writeCache(home, "toolchain:bun", "1.4.5", NOW));
+    const reader = new DatabaseSync(kitDbFile(home), { readOnly: true });
+    try {
+      reader.exec("BEGIN; SELECT count(*) AS n FROM cache_entry;");
+      const started = performance.now();
+      await run(writeCache(home, "toolchain:node", "24.0.0", NOW));
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(reader.prepare("SELECT key FROM cache_entry ORDER BY key").all()).toEqual([
+        { key: "toolchain:bun" },
+      ]);
+      reader.exec("COMMIT");
+      expect(reader.prepare("SELECT key FROM cache_entry ORDER BY key").all()).toEqual([
+        { key: "toolchain:bun" },
+        { key: "toolchain:node" },
+      ]);
+    } finally {
+      reader.close();
+    }
+  });
+
+  it("batches cache reads and writes in one connection while preserving per-key freshness and v0 migration", async () => {
+    await run(writeCacheEntries(home, [], NOW));
+    expect(existsSync(kitDbFile(home))).toBe(false);
+
+    const origExec: (this: DatabaseSync, sql: string) => void = Reflect.get(
+      DatabaseSync.prototype,
+      "exec",
+    );
+    let walOpens = 0;
+    const spy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (sql.includes("PRAGMA journal_mode = WAL")) walOpens += 1;
+      return origExec.call(this, sql);
+    });
+    try {
+      await run(
+        writeCacheEntries(
+          home,
+          [
+            ["fresh", "1.0.0"],
+            ["stale", "2.0.0"],
+            ["wrong-fp", "3.0.0"],
+            ["future", "4.0.0"],
+          ],
+          NOW,
+        ),
+      );
+      expect(walOpens).toBe(1);
+
+      const db = new DatabaseSync(kitDbFile(home));
+      try {
+        db.prepare("UPDATE cache_entry SET fetched_at = ? WHERE key = 'stale'").run(
+          NOW - DAY_MS - 1,
+        );
+        db.prepare("UPDATE cache_entry SET fingerprint = 'old' WHERE key = 'wrong-fp'").run();
+        db.prepare("UPDATE cache_entry SET fetched_at = ? WHERE key = 'future'").run(NOW + 1);
+      } finally {
+        db.close();
+      }
+
+      walOpens = 0;
+      const hits = await run(
+        readCacheEntries(home, ["fresh", "stale", "wrong-fp", "future", "missing"], DAY_MS, NOW),
+      );
+      expect(walOpens).toBe(1);
+      expect([...hits.entries()]).toEqual([["fresh", "1.0.0"]]);
+    } finally {
+      spy.mockRestore();
+    }
+
+    const v0Home = mkdtempSync(join(tmpdir(), "docks-kit-db-v0-"));
+    try {
+      mkdirSync(join(v0Home, ".docks-kit"));
+      const v0 = new DatabaseSync(kitDbFile(v0Home));
+      v0.exec("PRAGMA journal_mode = WAL; PRAGMA user_version = 0;");
+      v0.close();
+      expect((await run(readCacheEntries(v0Home, ["k"], DAY_MS, NOW))).size).toBe(0);
+      const check = new DatabaseSync(kitDbFile(v0Home), { readOnly: true });
+      try {
+        expect(check.prepare("PRAGMA user_version").get()).toEqual({
+          user_version: MIGRATIONS.length,
+        });
+      } finally {
+        check.close();
+      }
+    } finally {
+      rmSync(v0Home, { recursive: true, force: true });
+    }
+  });
 
   it("fails with the checkpoint error and still closes the handle when the use leaves a transaction open", async () => {
     await run(writeCache(home, "toolchain:bun", "1.4.5", NOW));

@@ -6,6 +6,8 @@ import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import {
   DEPENDENCIES,
+  hostProbeExecutor,
+  resolveDependency,
   resolvePath,
   resolveVersion,
   VERSION_PROBE_LIMIT_MS,
@@ -14,6 +16,7 @@ import {
 import {
   capture,
   HostProcess,
+  liveHostProcess,
   which,
   windowsSearchDirectory,
   type CaptureOutcome,
@@ -425,5 +428,51 @@ describe("DependencyManager registry", () => {
     expect(
       await Effect.runPromise(resolveVersion(DEPENDENCIES.git, answering({ kind: "failed" }))),
     ).toBe("");
+  });
+
+  it("reuses the resolved Bun probe without a second findBun walk", async () => {
+    const whichSpy = vi.fn((name: string) => (name === "bun" ? "/usr/local/bin/bun" : ""));
+    const captureSpy = vi.fn(() => Effect.succeed("1.5.0"));
+    const exec: ProbeExecutor = {
+      commandExists: () => false,
+      capture: captureSpy,
+      which: whichSpy,
+    };
+
+    expect(await Effect.runPromise(resolveVersion(DEPENDENCIES.bun, exec, "linux"))).toBe("1.5.0");
+    expect(whichSpy).toHaveBeenCalledTimes(1);
+    expect(captureSpy).toHaveBeenCalledWith("bun", ["--version"]);
+
+    whichSpy.mockClear();
+    captureSpy.mockClear();
+    expect(
+      await Effect.runPromise(
+        resolveVersion(DEPENDENCIES.bun, exec, "linux", {
+          state: "present",
+          path: "/custom/bin/bun",
+        }),
+      ),
+    ).toBe("1.5.0");
+    expect(whichSpy).not.toHaveBeenCalled();
+    expect(captureSpy).toHaveBeenCalledWith("/custom/bin/bun", ["--version"]);
+  });
+
+  it("walks PATH once in pathProbe for the default hostProbeExecutor", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "docks-deps-probe-"));
+    const previousPath = process.env["PATH"];
+    const tool = join(directory, "git");
+    try {
+      writeFileSync(tool, "#!/bin/sh\nexit 0\n");
+      chmodSync(tool, 0o755);
+      process.env["PATH"] = directory;
+      const result = await Effect.runPromise(
+        resolveDependency(DEPENDENCIES.git, hostProbeExecutor(liveHostProcess), "linux"),
+      );
+      expect(result).toEqual({ state: "present", path: tool });
+    } finally {
+      if (previousPath === undefined) delete process.env["PATH"];
+      else process.env["PATH"] = previousPath;
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

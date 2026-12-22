@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Clock, Effect, FileSystem, Schema, type Scope } from "effect";
+import { Clock, Effect, Exit, FileSystem, Schema, type Scope } from "effect";
 
 import { errorMessage } from "./errorText";
 
@@ -123,23 +123,45 @@ export const scopedKitLock = (
   Effect.acquireRelease(
     Effect.gen(function* () {
       yield* prepareLockFolder(path, privateDirectory);
-      const deadline = (yield* Clock.monotonicTimeNanos) + BigInt(waitMs) * NANOS_PER_MS;
-      for (;;) {
-        const lock = yield* Effect.try({
-          try: () => tryAcquireKitLock(path, { privateDirectory: false }),
-          catch: lockFailure(path),
-        });
-        if (lock !== undefined) return lock;
-        const remaining = deadline - (yield* Clock.monotonicTimeNanos);
-        if (remaining <= 0n) {
-          return yield* new KitLockHeld({
-            path,
-            message: `another docks-kit sync holds ${path}; run sync again after it ends`,
+      const connection = yield* Effect.try({
+        try: () => openLockConnection(path, false),
+        catch: lockFailure(path),
+      });
+      let acquired = false;
+      return yield* Effect.gen(function* () {
+        const deadline = (yield* Clock.monotonicTimeNanos) + BigInt(waitMs) * NANOS_PER_MS;
+        for (;;) {
+          const got = yield* Effect.try({
+            try: () => tryBegin(connection),
+            catch: lockFailure(path),
           });
+          if (got) {
+            heldConnections.add(connection);
+            acquired = true;
+            return { path, connection };
+          }
+          const remaining = deadline - (yield* Clock.monotonicTimeNanos);
+          if (remaining <= 0n) {
+            return yield* new KitLockHeld({
+              path,
+              message: `another docks-kit sync holds ${path}; run sync again after it ends`,
+            });
+          }
+          const sleepMs = Math.min(KIT_LOCK_POLL_MS, Math.ceil(Number(remaining) / 1e6));
+          yield* Effect.interruptible(Effect.sleep(sleepMs));
         }
-        const sleepMs = Math.min(KIT_LOCK_POLL_MS, Math.ceil(Number(remaining) / 1e6));
-        yield* Effect.interruptible(Effect.sleep(sleepMs));
-      }
+      }).pipe(
+        Effect.onExit((exit) =>
+          Exit.isSuccess(exit) && acquired
+            ? Effect.void
+            : Effect.sync(() => {
+                heldConnections.delete(connection);
+                try {
+                  connection.close();
+                } catch {}
+              }),
+        ),
+      );
     }),
     (lock) => Effect.sync(() => releaseKitLock(lock)),
   );

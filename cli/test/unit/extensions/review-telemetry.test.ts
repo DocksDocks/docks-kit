@@ -19,6 +19,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   type Dispatch,
   dispatchRow,
+  openTelemetrySnapshot,
   parseDispatch,
   type RunMessage,
   runUsage,
@@ -375,6 +376,14 @@ describe("telemetryEnabledSince", () => {
     const before = Date.now();
     cli(home, "on");
     expect(telemetryEnabledSince(home)).toBeGreaterThanOrEqual(before);
+
+    const snapshot = openTelemetrySnapshot(kitDbFile(home));
+    try {
+      expect(snapshot.db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 75 });
+    } finally {
+      snapshot.close();
+    }
+
     cli(home, "off");
     expect(telemetryEnabledSince(home)).toBeUndefined();
   });
@@ -553,6 +562,86 @@ describe.skipIf(process.platform === "win32")("the review-telemetry extension", 
       });
       await vi.waitFor(() => expect(recorded(shim.done(), "session-7")).toBe(true), WAIT);
       expect(rows(home)).toStrictEqual([]);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "matches mixed-case subagent names and evicts oldest spawnRoutes entries past the cap",
+    async () => {
+      const home = tempDir("review-telemetry-routes-");
+      cli(home, "on");
+      const shim = recorder(home);
+      const main = await extensionRegistrations<unknown>(EXTENSION);
+      const mixedReviewer = await extensionRegistrations<unknown>(EXTENSION);
+      const evictedReviewer = await extensionRegistrations<unknown>(EXTENSION);
+      const recentReviewer = await extensionRegistrations<unknown>(EXTENSION);
+      const mixedCtx = {
+        agent: { kind: "sub", id: "Mixed", name: "Code-Reviewer", depth: 1, parentId: "MainCase" },
+        sessionManager: { getSessionId: () => "session-case" },
+      };
+      const evictedCtx = {
+        agent: { kind: "sub", id: "Old", name: "code-reviewer", depth: 1, parentId: "Parent-0" },
+        sessionManager: { getSessionId: () => "session-evicted" },
+      };
+      const recentCtx = {
+        agent: { kind: "sub", id: "New", name: "code-reviewer", depth: 1, parentId: "Parent-260" },
+        sessionManager: { getSessionId: () => "session-recent" },
+      };
+      await withEnv(shim.env, async () => {
+        await handler(main, "before_subagent_spawn")(
+          { agent: "Code-Reviewer", patterns: ["case/one:high", "case/two:high"] },
+          { agent: { kind: "main", id: "MainCase", name: "main", depth: 0 } },
+        );
+        await handler(mixedReviewer, "before_agent_start")(
+          { reason: "prompt", prompt: `Review.\n${LINE}\n` },
+          mixedCtx,
+        );
+        const ts1 = Date.now() + 1;
+        await handler(mixedReviewer, "agent_end")(
+          { messages: [{ role: "user", timestamp: ts1 }, assistant(ts1, "gpt-6.2-sol", 100)] },
+          mixedCtx,
+        );
+
+        for (let i = 0; i <= 260; i += 1) {
+          await handler(main, "before_subagent_spawn")(
+            { agent: "code-reviewer", patterns: [`p-${i}/one:high`] },
+            { agent: { kind: "main", id: `Parent-${i}`, name: "main", depth: 0 } },
+          );
+        }
+        await handler(evictedReviewer, "before_agent_start")(
+          { reason: "prompt", prompt: `Review.\n${LINE}\n` },
+          evictedCtx,
+        );
+        await handler(recentReviewer, "before_agent_start")(
+          { reason: "prompt", prompt: `Review.\n${LINE}\n` },
+          recentCtx,
+        );
+        const ts2 = Date.now() + 1;
+        await handler(evictedReviewer, "agent_end")(
+          { messages: [{ role: "user", timestamp: ts2 }, assistant(ts2, "gpt-6.2-sol", 100)] },
+          evictedCtx,
+        );
+        await handler(recentReviewer, "agent_end")(
+          { messages: [{ role: "user", timestamp: ts2 }, assistant(ts2, "gpt-6.2-sol", 100)] },
+          recentCtx,
+        );
+      });
+
+      await vi.waitFor(() => expect(rows(home)).toHaveLength(3), WAIT);
+      const byKey = new Map(rows(home).map((row) => [row["dispatch_key"], row]));
+      expect(byKey.get("session-case")).toMatchObject({
+        intended_route: "case/one:high",
+        fallback_routes: '["case/two:high"]',
+      });
+      expect(byKey.get("session-evicted")).toMatchObject({
+        intended_route: null,
+        fallback_routes: null,
+      });
+      expect(byKey.get("session-recent")).toMatchObject({
+        intended_route: "p-260/one:high",
+        fallback_routes: "[]",
+      });
     },
     SPAWN_TIMEOUT_MS,
   );

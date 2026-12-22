@@ -157,6 +157,32 @@ describe("HostProcess host resolution", () => {
     }
   });
 
+  it("tests the bare name first when it already ends with a Windows suffix and treats backslash paths as explicit", () => {
+    const dir = mkdtempSync(join(tmpdir(), "docks-exec-suffix-"));
+    const tool = join(dir, "bun.exe");
+    const savedPath = process.env["PATH"];
+    try {
+      writeFileSync(tool, "");
+      process.env["PATH"] = dir;
+      vi.mocked(statSync).mockClear();
+
+      expect(which(tool, [".exe", ".cmd", ".bat", ""])).toBe(tool);
+      const checked = vi.mocked(statSync).mock.calls.map(([candidate]) => String(candidate));
+      expect(checked).toEqual([tool]);
+
+      vi.mocked(statSync).mockClear();
+      expect(which("sub\\bun.exe", [".exe", ".cmd", ".bat", ""])).toBe("");
+      const backslashChecked = vi
+        .mocked(statSync)
+        .mock.calls.map(([candidate]) => String(candidate));
+      expect(backslashChecked.every((candidate) => !candidate.startsWith(dir))).toBe(true);
+    } finally {
+      if (savedPath === undefined) delete process.env["PATH"];
+      else process.env["PATH"] = savedPath;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a name a suffix host cannot resolve instead of spawning it", async () => {
     // An empty PATH, so a runner that happens to hold this name cannot answer.
     const result = await withPath([], () =>
@@ -501,15 +527,23 @@ describe("HostProcess time limit", () => {
 
 describe("HostProcess output budget", () => {
   it("gives ENOBUFS and the output so far past the budget of one pipe", async () => {
-    const result = await Effect.runPromise(
+    vi.mocked(childProcess.spawn).mockClear();
+    const resultPromise = Effect.runPromise(
       run(process.execPath, ["-e", "process.stdout.write('x'.repeat(1_153_434))"], {
         stdio: ["ignore", "pipe", "pipe"],
         group: "shared",
         maxOutputBytes: 1024 * 1024,
       }),
     );
+    const call = vi.mocked(childProcess.spawn).mock.results[0];
+    if (call?.type !== "return" || call.value.stdout === null) {
+      throw new Error("test child did not start with stdout pipe");
+    }
+    const pauseSpy = vi.spyOn(call.value.stdout, "pause");
+    const result = await resultPromise;
     expect(result.error).toMatchObject({ code: "ENOBUFS" });
     expect(result.stdout.length).toBe(1024 * 1024);
+    expect(pauseSpy).toHaveBeenCalled();
   });
 
   it("gives ENOBUFS past the budget with no wait for a descendant that holds the pipe", async () => {
@@ -797,6 +831,26 @@ describe.skipIf(!POSIX)("HostProcess stop on interrupt", () => {
 
     expect(performance.now() - started).toBeGreaterThanOrEqual(PROCESS_STOP_GRACE_MS - 100);
     expect(groupRuns(leader)).toBe(false);
+  });
+
+  it("wakes on leader exit instead of sleeping the full poll interval when no descendant remains", async () => {
+    const ready = join(dir, "ready");
+    const fiber = Effect.runFork(
+      run(
+        process.execPath,
+        [
+          "-e",
+          `${lifeline.guard} ${publishPids(ready)} setTimeout(() => {}, ${TEST_TIMEOUT_MS * 2});`,
+        ],
+        { stdio: ["ignore", "pipe", "ignore"] },
+      ),
+    );
+    await vi.waitFor(() => expect(existsSync(ready)).toBe(true), { timeout: TEST_TIMEOUT_MS / 2 });
+    const started = performance.now();
+
+    await Effect.runPromise(Fiber.interrupt(fiber));
+
+    expect(performance.now() - started).toBeLessThan(40);
   });
 });
 

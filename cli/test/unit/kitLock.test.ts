@@ -27,9 +27,12 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
+import { BunServices } from "@effect/platform-bun";
+import { Effect, Exit, Fiber } from "effect";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
-import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
+import { releaseKitLock, scopedKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
@@ -109,6 +112,99 @@ describe("tryAcquireKitLock in one process", () => {
     expect(tryAcquireKitLock(path, {})).toBeUndefined();
     releaseKitLock(first);
     expect(probe(path)).toBe("acquired");
+  });
+
+  it("reuses one connection across scopedKitLock retries and closes it on timeout, error, and interrupt", async () => {
+    const folder = join(sandbox(), "shared");
+    mkdirSync(folder, { mode: 0o755 });
+    chmodSync(folder, 0o755);
+    const path = join(folder, "sync.lock");
+    const holder = tryAcquireKitLock(path, { privateDirectory: false });
+    if (holder === undefined) throw new Error(`expected a free lock at ${path}`);
+
+    const origExec: (this: DatabaseSync, sql: string) => void = Reflect.get(
+      DatabaseSync.prototype,
+      "exec",
+    );
+    const origClose: (this: DatabaseSync) => void = Reflect.get(DatabaseSync.prototype, "close");
+    let busyTimeoutCalls = 0;
+    let closeCalls = 0;
+    const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (sql === "PRAGMA busy_timeout = 0") busyTimeoutCalls += 1;
+      return origExec.call(this, sql);
+    });
+    const closeSpy = vi.spyOn(DatabaseSync.prototype, "close").mockImplementation(function (
+      this: DatabaseSync,
+    ) {
+      closeCalls += 1;
+      return origClose.call(this);
+    });
+    try {
+      const heldExit = await Effect.runPromiseExit(
+        Effect.scoped(scopedKitLock(path, { waitMs: 120, privateDirectory: false })).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+      expect(Exit.isFailure(heldExit) && heldExit.cause.reasons[0]).toMatchObject({
+        error: { _tag: "KitLockHeld" },
+      });
+      expect(busyTimeoutCalls).toBe(1);
+      expect(closeCalls).toBe(1);
+      if (POSIX) expect(statSync(folder).mode & 0o777).toBe(0o755);
+
+      busyTimeoutCalls = 0;
+      closeCalls = 0;
+      const fiber = Effect.runFork(
+        Effect.scoped(scopedKitLock(path, { waitMs: 5_000, privateDirectory: false })).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+      await vi.waitFor(() => expect(busyTimeoutCalls).toBe(1));
+      await Effect.runPromise(Fiber.interrupt(fiber));
+      expect(closeCalls).toBe(1);
+
+      busyTimeoutCalls = 0;
+      closeCalls = 0;
+      execSpy.mockImplementation(function (this: DatabaseSync, sql: string) {
+        if (sql === "PRAGMA busy_timeout = 0") busyTimeoutCalls += 1;
+        if (sql === "BEGIN IMMEDIATE") throw new Error("disk I/O error");
+        return origExec.call(this, sql);
+      });
+      const errExit = await Effect.runPromiseExit(
+        Effect.scoped(scopedKitLock(path, { waitMs: 200, privateDirectory: false })).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+      expect(Exit.isFailure(errExit) && errExit.cause.reasons[0]).toMatchObject({
+        error: { _tag: "LockAcquireError" },
+      });
+      expect(busyTimeoutCalls).toBe(1);
+      expect(closeCalls).toBe(1);
+
+      execSpy.mockImplementation(function (this: DatabaseSync, sql: string) {
+        if (sql === "PRAGMA busy_timeout = 0") busyTimeoutCalls += 1;
+        return origExec.call(this, sql);
+      });
+      busyTimeoutCalls = 0;
+      closeCalls = 0;
+      setTimeout(() => releaseKitLock(holder), 130);
+      await Effect.runPromise(
+        Effect.scoped(scopedKitLock(path, { waitMs: 2_000, privateDirectory: false })).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+      expect(busyTimeoutCalls).toBe(1);
+      expect(closeCalls).toBe(2);
+    } finally {
+      execSpy.mockRestore();
+      closeSpy.mockRestore();
+      try {
+        releaseKitLock(holder);
+      } catch {}
+    }
   });
 });
 
