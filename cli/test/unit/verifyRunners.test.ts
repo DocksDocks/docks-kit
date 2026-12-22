@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import {
   compareCase,
+  probeProcessGroup as parityProbeProcessGroup,
   runAsync as runParityAsync,
   runParityMain,
   runPool,
@@ -26,6 +27,7 @@ import {
 import {
   fetchAttestationJson,
   loadBaseSdkFiles,
+  probeProcessGroup as sdkLockProbeProcessGroup,
   runAsync as runSdkLockAsync,
   runSdkLockMain,
   UnconfirmedTerminationError as SdkLockUnconfirmedTerminationError,
@@ -329,25 +331,38 @@ describe("bun-parity async runner and settlement", () => {
       const pidFile = join(cwd, "pids");
       const markerFile = join(cwd, "marker");
       const started = Date.now();
-      await expect(
-        runParityAsync(
-          "sh",
-          [
-            "-c",
-            `trap '' TERM; (sleep 2; echo done > "${markerFile}") & echo $! >> "${pidFile}"; echo $$ >> "${pidFile}"; sleep 30`,
-          ],
-          0,
-          { cwd, env: { PATH: process.env["PATH"] ?? "" } },
-          500,
-        ),
-      ).rejects.toThrow("timed out after 500 ms");
+      const err = await runParityAsync(
+        "sh",
+        [
+          "-c",
+          `trap '' TERM; (sleep 2; echo done > "${markerFile}") & echo $! >> "${pidFile}"; echo $$ >> "${pidFile}"; sleep 30`,
+        ],
+        0,
+        { cwd, env: { PATH: process.env["PATH"] ?? "" } },
+        500,
+      ).catch((caught: unknown) => caught);
       expect(Date.now() - started).toBeLessThan(4_000);
+      expect(err).toBeInstanceOf(Error);
       const pids = readFileSync(pidFile, "utf8")
         .trim()
         .split("\n")
         .map((line) => Number(line));
       expect(pids.length).toBe(2);
-      for (const pid of pids) expect(pidExists(pid)).toBe(false);
+      const [grandchildPid, directPid] = pids;
+      expect(pidExists(directPid)).toBe(false);
+      if (isLinuxZombie(grandchildPid)) {
+        expect(err).toBeInstanceOf(ParityUnconfirmedTerminationError);
+        if (err instanceof Error) {
+          expect(err.message).toContain("timed out after 500 ms");
+          expect(err.message).toContain("surviving process-group descendants");
+        }
+      } else {
+        expect(err).not.toBeInstanceOf(ParityUnconfirmedTerminationError);
+        if (err instanceof Error) {
+          expect(err.message).toContain("timed out after 500 ms");
+        }
+        expect(pidExists(grandchildPid)).toBe(false);
+      }
       await new Promise((done) => setTimeout(done, 250));
       expect(existsSync(markerFile)).toBe(false);
     },
@@ -400,16 +415,31 @@ describe("bun-parity async runner and settlement", () => {
         64,
       ).catch((error: unknown) => error);
       expect(stubbornErr).toBeInstanceOf(Error);
-      if (stubbornErr instanceof Error) {
-        expect(stubbornErr.message).toContain("ENOBUFS");
-        expect(stubbornErr.cause).toMatchObject({ code: "ENOBUFS" });
-      }
       const pids = readFileSync(pidFile, "utf8")
         .trim()
         .split("\n")
         .map((line) => Number(line));
       expect(pids.length).toBe(2);
-      for (const pid of pids) expect(pidExists(pid)).toBe(false);
+      const [grandchildPid, directPid] = pids;
+      expect(pidExists(directPid)).toBe(false);
+      if (isLinuxZombie(grandchildPid)) {
+        expect(stubbornErr).toBeInstanceOf(ParityUnconfirmedTerminationError);
+        if (stubbornErr instanceof Error) {
+          expect(stubbornErr.message).toContain("ENOBUFS");
+          expect(stubbornErr.message).toContain("surviving process-group descendants");
+          expect(stubbornErr.cause).toBeInstanceOf(Error);
+          if (stubbornErr.cause instanceof Error) {
+            expect(stubbornErr.cause.cause).toMatchObject({ code: "ENOBUFS" });
+          }
+        }
+      } else {
+        expect(stubbornErr).not.toBeInstanceOf(ParityUnconfirmedTerminationError);
+        if (stubbornErr instanceof Error) {
+          expect(stubbornErr.message).toContain("ENOBUFS");
+          expect(stubbornErr.cause).toMatchObject({ code: "ENOBUFS" });
+        }
+        expect(pidExists(grandchildPid)).toBe(false);
+      }
       await new Promise((done) => setTimeout(done, 250));
       expect(existsSync(markerFile)).toBe(false);
     },
@@ -1053,6 +1083,12 @@ void waitUntil(() => false, undefined, 90).then((done) => {
       expect(parityShutdown.stoppedCount).toBe(1);
       if (isLinuxZombie(descendantPid)) {
         expect(liveParityError).toBeInstanceOf(ParityUnconfirmedTerminationError);
+        if (liveParityError instanceof Error) {
+          expect(liveParityError.message).toContain(
+            "surviving process-group descendants after close",
+          );
+          expect(liveParityError.message).not.toContain("process-group probe unavailable");
+        }
         expect(existsSync(cleanedRoot!)).toBe(true);
         expect(parityShutdown.outcome).toBe("unconfirmed");
         expect(parityShutdown.confirmed).toBe(false);
@@ -1098,6 +1134,10 @@ void waitUntil(() => false, undefined, 90).then((done) => {
       expect(sdkShutdown.stoppedCount).toBe(1);
       if (isLinuxZombie(sdkDescendantPid)) {
         expect(liveSdkError).toBeInstanceOf(SdkLockUnconfirmedTerminationError);
+        if (liveSdkError instanceof Error) {
+          expect(liveSdkError.message).toContain("surviving process-group descendants after close");
+          expect(liveSdkError.message).not.toContain("process-group probe unavailable");
+        }
         expect(sdkShutdown.outcome).toBe("unconfirmed");
         expect(sdkShutdown.confirmed).toBe(false);
       } else {
@@ -1929,14 +1969,22 @@ process.exit(code);
 
       const parityRoot = readFileSync(rootFile, "utf8").trim();
       expect(parityRoot.startsWith(tmpRoot)).toBe(true);
-      expect(existsSync(parityRoot)).toBe(false);
       expect(readFileSync(obsFile, "utf8")).toBe("before:exists\nafter:exists\n");
 
       const pidFiles = readdirSync(pidsDir);
       expect(pidFiles.length).toBe(3);
+      const grandchildPid = Number(readFileSync(join(pidsDir, "grandchild"), "utf8").trim());
       for (const file of pidFiles) {
+        if (file === "grandchild") continue;
         const pid = Number(readFileSync(join(pidsDir, file), "utf8").trim());
         expect(pidExists(pid)).toBe(false);
+      }
+      if (isLinuxZombie(grandchildPid)) {
+        expect(existsSync(parityRoot)).toBe(true);
+        expect(stderr).toContain("retaining temporary fixture directory");
+      } else {
+        expect(existsSync(parityRoot)).toBe(false);
+        expect(pidExists(grandchildPid)).toBe(false);
       }
 
       await new Promise((done) => setTimeout(done, 250));
@@ -1968,11 +2016,18 @@ process.exit(code);
       parityNormalController,
     ).catch((caught: unknown) => caught);
     expect(parityNormalErr).toBeInstanceOf(ParityUnconfirmedTerminationError);
+    if (parityNormalErr instanceof Error) {
+      expect(parityNormalErr.message).toContain("process-group probe unavailable");
+      expect(parityNormalErr.message).toContain("kill EIO");
+      expect(parityNormalErr.message).not.toContain("surviving process-group descendants");
+    }
     expect(parityNormalController.confirmed).toBe(false);
     const parityNormalShutdown = await parityNormalController.shutdown();
     expect(parityNormalShutdown.outcome).toBe("unconfirmed");
     expect(parityNormalShutdown.confirmed).toBe(false);
     expect(parityNormalShutdown.stoppedCount).toBe(1);
+    expect(parityNormalShutdown.unconfirmed[0]).toContain("process-group probe unavailable");
+    expect(parityNormalShutdown.unconfirmed[0]).toContain("kill EIO");
 
     const sdkNormalController = new SdkLockController({
       termGraceMs: 25,
@@ -1994,11 +2049,18 @@ process.exit(code);
       sdkNormalController,
     ).catch((caught: unknown) => caught);
     expect(sdkNormalErr).toBeInstanceOf(SdkLockUnconfirmedTerminationError);
+    if (sdkNormalErr instanceof Error) {
+      expect(sdkNormalErr.message).toContain("process-group probe unavailable");
+      expect(sdkNormalErr.message).toContain("kill EIO");
+      expect(sdkNormalErr.message).not.toContain("surviving process-group descendants");
+    }
     expect(sdkNormalController.confirmed).toBe(false);
     const sdkNormalShutdown = await sdkNormalController.shutdown();
     expect(sdkNormalShutdown.outcome).toBe("unconfirmed");
     expect(sdkNormalShutdown.confirmed).toBe(false);
     expect(sdkNormalShutdown.stoppedCount).toBe(1);
+    expect(sdkNormalShutdown.unconfirmed[0]).toContain("process-group probe unavailable");
+    expect(sdkNormalShutdown.unconfirmed[0]).toContain("kill EIO");
 
     let capturedSdkStopChild: ChildProcess | undefined;
     const sdkStopController = new SdkLockController({
@@ -2026,11 +2088,16 @@ process.exit(code);
         sdkStopController,
       ).catch((caught: unknown) => caught);
       expect(sdkStopErr).toBeInstanceOf(SdkLockUnconfirmedTerminationError);
+      if (sdkStopErr instanceof Error) {
+        expect(sdkStopErr.message).toContain("process-group probe unavailable: kill EIO");
+        expect(sdkStopErr.message).not.toContain("surviving process-group descendants");
+      }
       expect(sdkStopController.confirmed).toBe(false);
       const sdkStopShutdown = await sdkStopController.shutdown();
       expect(sdkStopShutdown.outcome).toBe("unconfirmed");
       expect(sdkStopShutdown.confirmed).toBe(false);
       expect(sdkStopShutdown.stoppedCount).toBe(1);
+      expect(sdkStopShutdown.unconfirmed[0]).toContain("process-group probe unavailable: kill EIO");
     } finally {
       await reapChild(capturedSdkStopChild);
     }
@@ -2066,6 +2133,11 @@ process.exit(code);
           { tmpRoot, controller: parityMainController },
         ).catch((error: unknown) => error);
         expect(caught).toBeInstanceOf(ParityUnconfirmedTerminationError);
+        if (caught instanceof Error) {
+          expect(caught.message).toContain("process-group probe unavailable");
+          expect(caught.message).toContain("kill EIO");
+          expect(caught.message).not.toContain("surviving process-group descendants");
+        }
         expect(capturedRoot).toBeDefined();
         expect(existsSync(capturedRoot!)).toBe(true);
         expect(parityMainController.confirmed).toBe(false);
@@ -2077,6 +2149,269 @@ process.exit(code);
         errorSpy.mockRestore();
       }
     }
+  });
+
+  it("distinguishes unavailable group probes from surviving descendants and surfaces probe error details in both runners", async () => {
+    const cwd = tempFolder();
+    const esrch = Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+    const eperm = Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    const eio = Object.assign(new Error("input/output error"), { code: "EIO" });
+    const unexpected = new Error("unexpected kernel status");
+
+    for (const probe of [parityProbeProcessGroup, sdkLockProbeProcessGroup]) {
+      expect(
+        probe(12345, {
+          platform: "linux",
+          killProcessGroup: () => {
+            throw esrch;
+          },
+        }),
+      ).toEqual({ status: "gone" });
+      expect(
+        probe(12345, {
+          platform: "linux",
+          killProcessGroup: () => {},
+        }),
+      ).toEqual({ status: "alive" });
+      expect(
+        probe(12345, {
+          platform: "linux",
+          killProcessGroup: () => {
+            throw eperm;
+          },
+        }),
+      ).toEqual({ status: "unavailable", error: eperm });
+      expect(
+        probe(12345, {
+          platform: "linux",
+          killProcessGroup: () => {
+            throw eio;
+          },
+        }),
+      ).toEqual({ status: "unavailable", error: eio });
+      expect(
+        probe(12345, {
+          platform: "linux",
+          killProcessGroup: () => {
+            throw unexpected;
+          },
+        }),
+      ).toEqual({ status: "unavailable", error: unexpected });
+      expect(
+        probe(12345, {
+          platform: "win32",
+          killProcessGroup: () => {
+            throw eperm;
+          },
+        }),
+      ).toEqual({ status: "gone" });
+    }
+
+    for (const [probeError, expectedFragment] of [
+      [eperm, "EPERM: operation not permitted"],
+      [unexpected, "unexpected kernel status"],
+    ] as const) {
+      const parityCloseController = new ParityController({
+        termGraceMs: 20,
+        killConfirmMs: 30,
+        signalOps: {
+          platform: "linux",
+          killProcessGroup: (_pid, signal) => {
+            if (signal === 0) throw probeError;
+          },
+        },
+      });
+      const parityCloseErr = await runParityAsync(
+        process.execPath,
+        ["-e", "process.exit(0)"],
+        0,
+        { cwd, env: process.env },
+        5_000,
+        undefined,
+        parityCloseController,
+      ).catch((caught: unknown) => caught);
+      expect(parityCloseErr).toBeInstanceOf(ParityUnconfirmedTerminationError);
+      if (parityCloseErr instanceof Error) {
+        expect(parityCloseErr.message).toContain(
+          `process-group probe unavailable: ${expectedFragment}`,
+        );
+        expect(parityCloseErr.message).not.toContain("surviving process-group descendants");
+        expect(parityCloseErr.cause).toBeInstanceOf(Error);
+        if (parityCloseErr.cause instanceof Error) {
+          expect(parityCloseErr.cause.cause).toBe(probeError);
+        }
+      }
+      expect(parityCloseController.confirmed).toBe(false);
+      expect(parityCloseController.unconfirmed[0]).toContain(
+        `process-group probe unavailable: ${expectedFragment}`,
+      );
+
+      let parityTimeoutChild: ChildProcess | undefined;
+      const parityTimeoutController = new ParityController({
+        termGraceMs: 20,
+        killConfirmMs: 30,
+        signalOps: {
+          platform: "linux",
+          onSpawn: (child) => {
+            parityTimeoutChild = child;
+          },
+          killProcessGroup: (_pid, signal) => {
+            if (signal === 0) throw probeError;
+            parityTimeoutChild?.kill(signal);
+          },
+        },
+      });
+      try {
+        const parityTimeoutErr = await runParityAsync(
+          process.execPath,
+          ["-e", "setInterval(() => {}, 1000)"],
+          0,
+          { cwd, env: process.env },
+          50,
+          undefined,
+          parityTimeoutController,
+        ).catch((caught: unknown) => caught);
+        expect(parityTimeoutErr).toBeInstanceOf(ParityUnconfirmedTerminationError);
+        if (parityTimeoutErr instanceof Error) {
+          expect(parityTimeoutErr.message).toContain("timed out after 50 ms");
+          expect(parityTimeoutErr.message).toContain(
+            `process-group probe unavailable: ${expectedFragment}`,
+          );
+          expect(parityTimeoutErr.message).not.toContain("surviving process-group descendants");
+        }
+        expect(parityTimeoutController.confirmed).toBe(false);
+        expect(parityTimeoutController.unconfirmed[0]).toContain(
+          `process-group probe unavailable: ${expectedFragment}`,
+        );
+      } finally {
+        await reapChild(parityTimeoutChild);
+      }
+
+      const sdkCloseController = new SdkLockController({
+        termGraceMs: 20,
+        killConfirmMs: 30,
+        signalOps: {
+          platform: "linux",
+          killProcessGroup: (_pid, signal) => {
+            if (signal === 0) throw probeError;
+          },
+        },
+      });
+      const sdkCloseErr = await runSdkLockAsync(
+        process.execPath,
+        ["-e", "process.exit(0)"],
+        cwd,
+        process.env,
+        5_000,
+        undefined,
+        sdkCloseController,
+      ).catch((caught: unknown) => caught);
+      expect(sdkCloseErr).toBeInstanceOf(SdkLockUnconfirmedTerminationError);
+      if (sdkCloseErr instanceof Error) {
+        expect(sdkCloseErr.message).toContain(
+          `process-group probe unavailable: ${expectedFragment}`,
+        );
+        expect(sdkCloseErr.message).not.toContain("surviving process-group descendants");
+        expect(sdkCloseErr.cause).toBeInstanceOf(Error);
+        if (sdkCloseErr.cause instanceof Error) {
+          expect(sdkCloseErr.cause.cause).toBe(probeError);
+        }
+      }
+      expect(sdkCloseController.confirmed).toBe(false);
+      expect(sdkCloseController.unconfirmed[0]).toContain(
+        `process-group probe unavailable: ${expectedFragment}`,
+      );
+    }
+
+    const parityAliveController = new ParityController({
+      termGraceMs: 20,
+      killConfirmMs: 30,
+      signalOps: {
+        platform: "linux",
+        killProcessGroup: () => {},
+      },
+    });
+    const parityAliveErr = await runParityAsync(
+      process.execPath,
+      ["-e", "process.exit(0)"],
+      0,
+      { cwd, env: process.env },
+      5_000,
+      undefined,
+      parityAliveController,
+    ).catch((caught: unknown) => caught);
+    expect(parityAliveErr).toBeInstanceOf(ParityUnconfirmedTerminationError);
+    if (parityAliveErr instanceof Error) {
+      expect(parityAliveErr.message).toContain("surviving process-group descendants after close");
+      expect(parityAliveErr.message).not.toContain("process-group probe unavailable");
+    }
+
+    let sdkAliveTimeoutChild: ChildProcess | undefined;
+    const sdkAliveTimeoutController = new SdkLockController({
+      termGraceMs: 20,
+      killConfirmMs: 30,
+      signalOps: {
+        platform: "linux",
+        onSpawn: (child) => {
+          sdkAliveTimeoutChild = child;
+        },
+        killProcessGroup: (_pid, signal) => {
+          if (signal === 0) return;
+          sdkAliveTimeoutChild?.kill(signal);
+        },
+      },
+    });
+    try {
+      const sdkAliveTimeoutErr = await runSdkLockAsync(
+        process.execPath,
+        ["-e", "setInterval(() => {}, 1000)"],
+        cwd,
+        process.env,
+        50,
+        undefined,
+        sdkAliveTimeoutController,
+      ).catch((caught: unknown) => caught);
+      expect(sdkAliveTimeoutErr).toBeInstanceOf(SdkLockUnconfirmedTerminationError);
+      if (sdkAliveTimeoutErr instanceof Error) {
+        expect(sdkAliveTimeoutErr.message).toContain("surviving process-group descendants");
+        expect(sdkAliveTimeoutErr.message).not.toContain("process-group probe unavailable");
+      }
+    } finally {
+      await reapChild(sdkAliveTimeoutChild);
+    }
+
+    let transientSawKill = false;
+    const transientParityController = new ParityController({
+      termGraceMs: 20,
+      killConfirmMs: 60,
+      signalOps: {
+        platform: "linux",
+        killProcessGroup: (_pid, signal) => {
+          if (signal === 0) {
+            if (transientSawKill) throw esrch;
+            throw eio;
+          }
+          if (signal === "SIGKILL") transientSawKill = true;
+        },
+      },
+    });
+    const recoveredOut = await runParityAsync(
+      process.execPath,
+      ["-e", 'process.stdout.write("recovered")'],
+      0,
+      { cwd, env: process.env },
+      5_000,
+      undefined,
+      transientParityController,
+    );
+    expect(recoveredOut.stdout.toString()).toBe("recovered");
+    expect(await transientParityController.shutdown()).toEqual({
+      outcome: "terminated",
+      confirmed: true,
+      terminated: true,
+      stoppedCount: 1,
+      unconfirmed: [],
+    });
   });
 
   it("accounts for runner-initiated normal-close descendant kills and post-spawn error kills in both runners", async () => {
@@ -2369,25 +2704,38 @@ describe("sdk-lock-verify async runner and base file loading", () => {
       const pidFile = join(cwd, "pids");
       const markerFile = join(cwd, "marker");
       const started = Date.now();
-      await expect(
-        runSdkLockAsync(
-          "sh",
-          [
-            "-c",
-            `trap '' TERM; (sleep 2; echo done > "${markerFile}") & echo $! >> "${pidFile}"; echo $$ >> "${pidFile}"; sleep 30`,
-          ],
-          cwd,
-          { PATH: process.env["PATH"] ?? "" },
-          500,
-        ),
-      ).rejects.toThrow("did not end within 0.5 s");
+      const err = await runSdkLockAsync(
+        "sh",
+        [
+          "-c",
+          `trap '' TERM; (sleep 2; echo done > "${markerFile}") & echo $! >> "${pidFile}"; echo $$ >> "${pidFile}"; sleep 30`,
+        ],
+        cwd,
+        { PATH: process.env["PATH"] ?? "" },
+        500,
+      ).catch((caught: unknown) => caught);
       expect(Date.now() - started).toBeLessThan(4_000);
+      expect(err).toBeInstanceOf(Error);
       const pids = readFileSync(pidFile, "utf8")
         .trim()
         .split("\n")
         .map((line) => Number(line));
       expect(pids.length).toBe(2);
-      for (const pid of pids) expect(pidExists(pid)).toBe(false);
+      const [grandchildPid, directPid] = pids;
+      expect(pidExists(directPid)).toBe(false);
+      if (isLinuxZombie(grandchildPid)) {
+        expect(err).toBeInstanceOf(SdkLockUnconfirmedTerminationError);
+        if (err instanceof Error) {
+          expect(err.message).toContain("did not end within 0.5 s");
+          expect(err.message).toContain("surviving process-group descendants");
+        }
+      } else {
+        expect(err).not.toBeInstanceOf(SdkLockUnconfirmedTerminationError);
+        if (err instanceof Error) {
+          expect(err.message).toContain("did not end within 0.5 s");
+        }
+        expect(pidExists(grandchildPid)).toBe(false);
+      }
       await new Promise((done) => setTimeout(done, 250));
       expect(existsSync(markerFile)).toBe(false);
     },
@@ -2422,25 +2770,36 @@ describe("sdk-lock-verify async runner and base file loading", () => {
 
       const pidFile = join(cwd, "overflow-pids");
       const markerFile = join(cwd, "overflow-marker");
-      await expect(
-        runSdkLockAsync(
-          "sh",
-          [
-            "-c",
-            `trap '' TERM; (sleep 2; echo done > "${markerFile}") & echo $! >> "${pidFile}"; echo $$ >> "${pidFile}"; printf '%0256d' 0; sleep 30`,
-          ],
-          cwd,
-          env,
-          5_000,
-          64,
-        ),
-      ).rejects.toMatchObject({ code: "ENOBUFS" });
+      const stubbornErr = await runSdkLockAsync(
+        "sh",
+        [
+          "-c",
+          `trap '' TERM; (sleep 2; echo done > "${markerFile}") & echo $! >> "${pidFile}"; echo $$ >> "${pidFile}"; printf '%0256d' 0; sleep 30`,
+        ],
+        cwd,
+        env,
+        5_000,
+        64,
+      ).catch((caught: unknown) => caught);
       const pids = readFileSync(pidFile, "utf8")
         .trim()
         .split("\n")
         .map((line) => Number(line));
       expect(pids.length).toBe(2);
-      for (const pid of pids) expect(pidExists(pid)).toBe(false);
+      const [grandchildPid, directPid] = pids;
+      expect(pidExists(directPid)).toBe(false);
+      if (isLinuxZombie(grandchildPid)) {
+        expect(stubbornErr).toBeInstanceOf(SdkLockUnconfirmedTerminationError);
+        if (stubbornErr instanceof Error) {
+          expect(stubbornErr.message).toContain("ENOBUFS");
+          expect(stubbornErr.message).toContain("surviving process-group descendants");
+          expect(stubbornErr.cause).toMatchObject({ code: "ENOBUFS" });
+        }
+      } else {
+        expect(stubbornErr).not.toBeInstanceOf(SdkLockUnconfirmedTerminationError);
+        expect(stubbornErr).toMatchObject({ code: "ENOBUFS" });
+        expect(pidExists(grandchildPid)).toBe(false);
+      }
       await new Promise((done) => setTimeout(done, 250));
       expect(existsSync(markerFile)).toBe(false);
     },
@@ -2985,9 +3344,16 @@ esac
 
       const pidFiles = readdirSync(pidsDir);
       expect(pidFiles.length).toBe(3);
+      const grandchildPid = Number(readFileSync(join(pidsDir, "grandchild"), "utf8").trim());
       for (const file of pidFiles) {
+        if (file === "grandchild") continue;
         const pid = Number(readFileSync(join(pidsDir, file), "utf8").trim());
         expect(pidExists(pid)).toBe(false);
+      }
+      if (isLinuxZombie(grandchildPid)) {
+        expect(stderr).toContain("child termination could not be confirmed");
+      } else {
+        expect(pidExists(grandchildPid)).toBe(false);
       }
 
       await new Promise((done) => setTimeout(done, 250));
@@ -3808,5 +4174,140 @@ writeFileSync(
     expect(summary).toBeDefined();
     expect(summary).toContain("3 failed");
     expect(summary).not.toContain("incomplete");
+  });
+
+  it("attributes generic abort exceptions to the first combined-signal reason in fetchAttestationJson", async () => {
+    const url = "https://registry.npmjs.org/-/npm/v1/attestations/@test/pkg@1.0.0";
+    const genericAborts = [
+      () => new DOMException("The operation was aborted", "AbortError"),
+      () => Object.assign(new Error("aborted"), { code: "ABORT_ERR" }),
+    ] as const;
+
+    for (const makeAbortError of genericAborts) {
+      const timeoutFirstAbortController = new SdkLockController();
+      const timeoutFirstAbortErr = await fetchAttestationJson(
+        url,
+        25,
+        timeoutFirstAbortController,
+        (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                timeoutFirstAbortController.abort(new Error("later sibling failure"));
+                reject(makeAbortError());
+              },
+              { once: true },
+            );
+          }),
+      ).catch((caught: unknown) => caught);
+      expect(timeoutFirstAbortErr).toBeInstanceOf(Error);
+      expect(timeoutFirstAbortErr).not.toBeInstanceOf(SdkLockStopped);
+      if (timeoutFirstAbortErr instanceof Error) {
+        expect(timeoutFirstAbortErr.message).toBe(`${url} did not answer within 0.025 s`);
+        expect(timeoutFirstAbortErr.cause).toBeInstanceOf(Error);
+      }
+
+      const timeoutFirstInterruptController = new SdkLockController();
+      const timeoutFirstInterruptErr = await fetchAttestationJson(
+        url,
+        25,
+        timeoutFirstInterruptController,
+        (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                void timeoutFirstInterruptController.cancel("SIGINT");
+                reject(makeAbortError());
+              },
+              { once: true },
+            );
+          }),
+      ).catch((caught: unknown) => caught);
+      expect(timeoutFirstInterruptErr).toBeInstanceOf(Error);
+      expect(timeoutFirstInterruptErr).not.toBeInstanceOf(SdkLockStopped);
+      if (timeoutFirstInterruptErr instanceof Error) {
+        expect(timeoutFirstInterruptErr.message).toBe(`${url} did not answer within 0.025 s`);
+      }
+      expect(timeoutFirstInterruptController.interrupted).toBe(true);
+      expect(timeoutFirstInterruptController.exitCode).toBe(130);
+      expect(await timeoutFirstInterruptController.shutdown()).toEqual({
+        outcome: "terminated",
+        confirmed: true,
+        terminated: true,
+        stoppedCount: 0,
+        unconfirmed: [],
+      });
+
+      const controllerFirstAbortController = new SdkLockController();
+      const controllerFirstAbortErr = await fetchAttestationJson(
+        url,
+        25,
+        controllerFirstAbortController,
+        (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                setTimeout(() => reject(makeAbortError()), 45);
+              },
+              { once: true },
+            );
+            controllerFirstAbortController.abort(new Error("earlier sibling failure"));
+          }),
+      ).catch((caught: unknown) => caught);
+      expect(controllerFirstAbortErr).toBeInstanceOf(Error);
+      expect(controllerFirstAbortErr).not.toBeInstanceOf(SdkLockStopped);
+      if (controllerFirstAbortErr instanceof Error) {
+        expect(controllerFirstAbortErr.message).toBe("earlier sibling failure");
+        expect(controllerFirstAbortErr.message).not.toContain("did not answer within");
+      }
+
+      const controllerFirstInterruptController = new SdkLockController();
+      const controllerFirstInterruptErr = await fetchAttestationJson(
+        url,
+        25,
+        controllerFirstInterruptController,
+        (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                setTimeout(() => reject(makeAbortError()), 45);
+              },
+              { once: true },
+            );
+            void controllerFirstInterruptController.cancel("SIGTERM");
+          }),
+      ).catch((caught: unknown) => caught);
+      expect(controllerFirstInterruptErr).toBeInstanceOf(SdkLockStopped);
+      if (controllerFirstInterruptErr instanceof SdkLockStopped) {
+        expect(controllerFirstInterruptErr.signal).toBe("SIGTERM");
+        expect(controllerFirstInterruptErr.exitCode).toBe(143);
+      }
+    }
+
+    const networkErrController = new SdkLockController();
+    const networkErr = Object.assign(new Error("connect ECONNREFUSED"), {
+      code: "ECONNREFUSED",
+    });
+    const caughtNetworkErr = await fetchAttestationJson(
+      url,
+      25,
+      networkErrController,
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              void networkErrController.cancel("SIGINT");
+              reject(networkErr);
+            },
+            { once: true },
+          );
+        }),
+    ).catch((caught: unknown) => caught);
+    expect(caughtNetworkErr).toBe(networkErr);
   });
 });

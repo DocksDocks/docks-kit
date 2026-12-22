@@ -98,6 +98,20 @@ function formatErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function formatProbeError(error: unknown): string {
+  const message = formatErrorMessage(error);
+  if (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    error.code !== ""
+  ) {
+    if (message === "") return error.code;
+    return message.includes(error.code) ? message : `${error.code}: ${message}`;
+  }
+  return message;
+}
+
 class InternalStopError extends Error {
   readonly code?: string;
   constructor(reason: unknown) {
@@ -417,19 +431,29 @@ export class VerifierController {
   }
 }
 
-function isProcessGroupAlive(pid: number, ops?: ProcessSignalOps): boolean {
-  if (ops?.platform === "win32") return false;
-  if (ops?.isGroupAlive !== undefined) return ops.isGroupAlive(pid);
-  if ((ops?.platform ?? process.platform) === "win32") return false;
+type ProcessGroupProbeResult =
+  | { readonly status: "gone" }
+  | { readonly status: "alive" }
+  | { readonly status: "unavailable"; readonly error: unknown };
+
+export function probeProcessGroup(pid: number, ops?: ProcessSignalOps): ProcessGroupProbeResult {
+  if (ops?.platform === "win32") return { status: "gone" };
+  if (ops?.isGroupAlive !== undefined) {
+    return ops.isGroupAlive(pid) ? { status: "alive" } : { status: "gone" };
+  }
+  if ((ops?.platform ?? process.platform) === "win32") return { status: "gone" };
   try {
     if (ops?.killProcessGroup !== undefined) {
       ops.killProcessGroup(pid, 0);
     } else {
       process.kill(-pid, 0);
     }
-    return true;
+    return { status: "alive" };
   } catch (error) {
-    return !(error instanceof Error && "code" in error && error.code === "ESRCH");
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") {
+      return { status: "gone" };
+    }
+    return { status: "unavailable", error };
   }
 }
 
@@ -539,6 +563,7 @@ export function runAsync(
   let terminationConfirmed = true;
   let stopFailure: unknown;
   let hasStopFailure = false;
+  let lastGroupProbe: ProcessGroupProbeResult | undefined;
   let spawned = child.pid !== undefined;
   let exited = false;
   let closed = false;
@@ -548,8 +573,30 @@ export function runAsync(
   let stopPromise: Promise<boolean> | undefined;
   const call = `${command} ${args.join(" ")} in ${cwd}`;
 
-  const isGone = (): boolean =>
-    exited && (child.pid === undefined || !isProcessGroupAlive(child.pid, signalOps));
+  const checkGroupGone = (): boolean => {
+    if (child.pid === undefined) {
+      lastGroupProbe = { status: "gone" };
+      return true;
+    }
+    const probe = probeProcessGroup(child.pid, signalOps);
+    lastGroupProbe = probe;
+    return probe.status === "gone";
+  };
+
+  const isGone = (): boolean => exited && checkGroupGone();
+
+  const probeUnconfirmedDetail = (
+    probe: ProcessGroupProbeResult | undefined,
+  ): string | undefined => {
+    if (probe === undefined) return undefined;
+    if (probe.status === "unavailable") {
+      return `process-group probe unavailable: ${formatProbeError(probe.error)}`;
+    }
+    if (probe.status === "alive") {
+      return "surviving process-group descendants";
+    }
+    return undefined;
+  };
 
   const stopChild = (): Promise<boolean> => {
     if (stopPromise !== undefined) return stopPromise;
@@ -638,10 +685,11 @@ export function runAsync(
           DEFAULT_STOP_OVERHEAD_MS;
       void raceWithDeadline(() => stopping, stopBudgetMs).then((outcome) => {
         if (outcome.status === "resolved") {
-          const detail =
-            !outcome.value && hasStopFailure
+          const detail = !outcome.value
+            ? hasStopFailure
               ? `stop failed: ${formatErrorMessage(stopFailure)}`
-              : undefined;
+              : probeUnconfirmedDetail(lastGroupProbe)
+            : undefined;
           finishReject(terminationReason, outcome.value, detail);
           return;
         }
@@ -763,9 +811,9 @@ export function runAsync(
       finishNormal();
       return;
     }
-    let groupAlive: boolean;
+    let initialProbe: ProcessGroupProbeResult;
     try {
-      groupAlive = isProcessGroupAlive(pid, signalOps);
+      initialProbe = probeProcessGroup(pid, signalOps);
     } catch (error) {
       const baseReason =
         normalError ??
@@ -773,7 +821,8 @@ export function runAsync(
       finishReject(baseReason, false, `stop failed: ${formatErrorMessage(error)}`);
       return;
     }
-    if (!groupAlive) {
+    lastGroupProbe = initialProbe;
+    if (initialProbe.status === "gone") {
       finishNormal();
       return;
     }
@@ -796,8 +845,19 @@ export function runAsync(
         finishNormal();
         return;
       }
+      const finalProbe = lastGroupProbe ?? initialProbe;
+      const probeUnavailable = finalProbe.status === "unavailable";
+      const probeErrorDetail = probeUnavailable ? formatProbeError(finalProbe.error) : undefined;
       const baseReason =
-        normalError ?? new Error(`${call}: surviving process-group descendants after close`);
+        normalError ??
+        (probeUnavailable
+          ? new Error(
+              `${call}: process-group probe unavailable after close (${probeErrorDetail})`,
+              {
+                cause: finalProbe.error,
+              },
+            )
+          : new Error(`${call}: surviving process-group descendants after close`));
       const detail =
         outcome.status === "rejected"
           ? `stop failed: ${formatErrorMessage(outcome.reason)}`
@@ -805,7 +865,9 @@ export function runAsync(
             ? `stop timed out after ${stopBudgetMs} ms`
             : hasStopFailure
               ? `stop failed: ${formatErrorMessage(stopFailure)}`
-              : "surviving process-group descendants after close";
+              : probeUnavailable
+                ? `process-group probe unavailable: ${probeErrorDetail}`
+                : "surviving process-group descendants after close";
       finishReject(baseReason, false, detail);
     });
   });
