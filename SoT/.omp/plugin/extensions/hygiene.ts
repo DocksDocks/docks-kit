@@ -44,7 +44,9 @@ import {
   detectResources,
   type HygieneResource,
   lastAbsoluteLine,
+  matchesTrigger,
   mtimeMs,
+  QUOTED_OR_ESCAPED,
   REPORT_TIMEOUT_MS,
   resourceKey,
   SCRATCH_TIMEOUT_MS,
@@ -54,8 +56,8 @@ import {
   type StashListCache,
   stillExists,
   stopReminder,
+  stripShellQuotes,
   sweepDue,
-  TRIGGER,
 } from "./hygiene-core.ts";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -69,7 +71,6 @@ function installVersion(): string | undefined {
 // ---------------------------------------------------------------- ledger ----
 
 const MAX_REMINDED = 1_024;
-const QUOTED_OR_ESCAPED = /['"\\]/;
 
 /**
  * Module state shared across sessions of one omp process. A pending entry
@@ -125,29 +126,26 @@ function bashCall(
 ): { command: string; cwd: string } | undefined {
   if (event.toolName !== "bash") return undefined;
   const command = event.input?.["command"];
-  if (typeof command !== "string" || !TRIGGER.test(command)) return undefined;
+  if (typeof command !== "string" || !matchesTrigger(command)) return undefined;
   return { command, cwd: ctx.cwd };
 }
 
-function mayReadOutput(command: string): boolean {
-  if (
+function readsOutputText(command: string): boolean {
+  return (
     command.includes("mktemp") ||
     command.includes("scratch") ||
     (command.includes("docker") && command.includes("run"))
-  ) {
-    return true;
-  }
-  return (
-    QUOTED_OR_ESCAPED.test(command) &&
-    (command.includes("docker") ||
-      command.includes("mktemp") ||
-      command.includes("scratch") ||
-      command.includes("docks-kit"))
   );
 }
 
+function mayReadOutput(command: string): boolean {
+  if (readsOutputText(command)) return true;
+  return QUOTED_OR_ESCAPED.test(command) && readsOutputText(stripShellQuotes(command));
+}
+
 function mayStash(command: string): boolean {
-  return command.includes("stash") || (QUOTED_OR_ESCAPED.test(command) && command.includes("git"));
+  if (command.includes("stash")) return true;
+  return QUOTED_OR_ESCAPED.test(command) && stripShellQuotes(command).includes("stash");
 }
 
 /**

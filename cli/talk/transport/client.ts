@@ -442,13 +442,12 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
 
   /**
    * #250 Step 2: the routes of one request. The #249 path dials first: the
-   * kept endpoint and, when that is missing or refuses, the endpoint of a
-   * fresh entry of the pair. Once its first connect settled, each other
-   * socket of the process in `sockets` dials as a slot frees. No route stops
-   * because another one exists before a route completes the mutual proof. The
-   * first route that completes it alone sends the body; at that moment every
-   * other route stops, so its connection closes and its slot, or its wait for
-   * a slot, ends. Without such a route, the result of the #249 path stands.
+   * kept endpoint and, when missing or refused, a fresh entry's endpoint.
+   * After connect fails, or once it ends or 25 ms pass without claiming,
+   * other sockets of the process dial as slots free. No route stops before
+   * one completes the mutual proof. The first to complete it alone sends the
+   * body; every other route then stops, closing its connection and ending its
+   * slot wait. Without such a route, the #249 path result stands.
    */
   const deliver = Effect.fnUntraced(function* (
     target: Target,

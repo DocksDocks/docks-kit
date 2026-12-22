@@ -93,6 +93,8 @@ import {
   cleanupCommand,
   creationReminder,
   detectResources,
+  matchesTrigger,
+  QUOTED_OR_ESCAPED,
   splitShellSegments,
   stopReminder,
   sweepDue,
@@ -170,7 +172,14 @@ function detect(command: string, cwd = "/w", output = "", platform = process.pla
   const detectedAny =
     found.resources.length > 0 || found.notes.length > 0 || found.stashes.length > 0;
   if (detectedAny) {
-    expect(TRIGGER.test(command), "add the command word to TRIGGER in hygiene-core.ts").toBe(true);
+    expect(matchesTrigger(command), "add the command word to TRIGGER in hygiene-core.ts").toBe(
+      true,
+    );
+    if (!QUOTED_OR_ESCAPED.test(command)) {
+      expect(TRIGGER.test(command), "add the command word to TRIGGER in hygiene-core.ts").toBe(
+        true,
+      );
+    }
   }
   return found;
 }
@@ -254,9 +263,11 @@ describe("splitShellSegments", () => {
       "cat <&3",
       "echo hi 2>&& echo ok",
       "echo hi && ls && pwd",
+      "git commit -m 'hello'",
     ];
     for (const command of nonTriggering) {
       expect(TRIGGER.test(command), command).toBe(false);
+      expect(matchesTrigger(command), command).toBe(false);
       expect(detectResources(command, resolve("/w"), "", HOME)).toEqual({
         resources: [],
         notes: [],
@@ -304,6 +315,11 @@ describe("splitShellSegments", () => {
       "bun add foo -'g' | tail",
       "yarn glo'bal' add foo && true",
       "cargo in'stall' ripgrep; true",
+      "fly.exe deploy && echo ok",
+      "d'ocker' run -d alpine 2>&1",
+      "d\\ocker run -d alpine && true",
+      "d'ocker' run -d --name=global alpine 2>&1",
+      "gi't' st'ash' push && echo global",
     ];
     const ruleSamples = [
       "git worktree add ../wt",
@@ -365,7 +381,10 @@ describe("splitShellSegments", () => {
       const found = detectResources(command, resolve("/w"), "", HOME);
       const detectedAny =
         found.resources.length > 0 || found.notes.length > 0 || found.stashes.length > 0;
-      if (detectedAny) expect(TRIGGER.test(command), command).toBe(true);
+      if (detectedAny) {
+        expect(matchesTrigger(command), command).toBe(true);
+        if (!QUOTED_OR_ESCAPED.test(command)) expect(TRIGGER.test(command), command).toBe(true);
+      }
     }
     expect(detect("cmd &").resources).toHaveLength(1);
     expect(detect("cmd&").resources).toHaveLength(1);
@@ -380,6 +399,16 @@ describe("splitShellSegments", () => {
     expect(detect("git worktree 'add' ../wt && true").resources).toHaveLength(1);
     expect(detect("git st'ash' push && true").stashes).toHaveLength(1);
     expect(detect("docker r'un' -d alpine", "/w", `${CONTAINER_ID}\n`).resources).toHaveLength(1);
+    expect(TRIGGER.test("fly.exe deploy && echo ok")).toBe(true);
+    expect(detect("fly.exe deploy && echo ok").resources).toHaveLength(1);
+    expect(detect("d'ocker' run -d alpine 2>&1", "/w", `${CONTAINER_ID}\n`).resources).toHaveLength(
+      1,
+    );
+    expect(detect("d\\ocker run -d alpine && true").notes.length).toBeGreaterThan(0);
+    expect(
+      detect("d'ocker' run -d --name=global alpine 2>&1", "/w", `${CONTAINER_ID}\n`).resources,
+    ).toHaveLength(1);
+    expect(detect("gi't' st'ash' push && echo global").stashes).toHaveLength(1);
   });
 });
 
@@ -1783,23 +1812,98 @@ describe("extension handlers", () => {
         { cwd: "/w" },
       );
       expect(additionalContext(dockerResult)).toContain(CONTAINER_ID.slice(0, 12));
+
+      const flyExeResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "fly-exe",
+          input: { command: "fly.exe deploy && echo ok" },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(flyExeResult)).toContain("remote resource");
+
+      const quotedNameDockerResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "quoted-name-docker",
+          input: { command: "d'ocker' run -d alpine 2>&1" },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(quotedNameDockerResult)).toContain(CONTAINER_ID.slice(0, 12));
+
+      const escapedDockerResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "escaped-docker",
+          input: { command: "d\\ocker run -d alpine && true" },
+          content: [],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(escapedDockerResult)).toContain("detached container");
+
+      const quotedGlobalDockerResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "quoted-global-docker",
+          input: { command: "d'ocker' run -d --name=global alpine 2>&1" },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(quotedGlobalDockerResult)).toContain(CONTAINER_ID.slice(0, 12));
+
+      writeFileSync(join(repo.main, "README"), "quoted git stash global\n");
+      const quotedGitStashCallId = "quoted-git-stash-global";
+      const quotedGitStashCommand = "gi't' st'ash' push && echo global";
+      await handlers.get("tool_call")?.(
+        {
+          toolName: "bash",
+          toolCallId: quotedGitStashCallId,
+          input: { command: quotedGitStashCommand },
+        },
+        { cwd: repo.main },
+      );
+      repo.git(repo.main, "stash", "push", "-q", "-m", "agent quoted global");
+      const quotedGitStashResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: quotedGitStashCallId,
+          input: { command: quotedGitStashCommand },
+          content: [],
+          isError: false,
+        },
+        { cwd: repo.main },
+      );
+      expect(additionalContext(quotedGitStashResult)).toContain("git stash entry");
+
       dockerChecks.answer = (respond) => respond("");
       await stopText(handlers);
     });
   });
 
   it.skipIf(process.platform === "win32")(
-    "revalidates cached resolveDocksKit paths directly and reflects in-place npmInstallVersion changes",
+    "picks up higher-priority docks-kit installs immediately and reflects in-place npmInstallVersion changes",
     async () => {
       const firstBin = sandbox();
       const secondBin = sandbox();
       const firstLauncher = join(firstBin, "docks-kit");
       const secondLauncher = join(secondBin, "docks-kit");
-      writeFileSync(firstLauncher, "#!/bin/sh\necho first\n");
       writeFileSync(secondLauncher, "#!/bin/sh\necho second\n");
-      chmodSync(firstLauncher, 0o755);
       chmodSync(secondLauncher, 0o755);
       vi.stubEnv("PATH", `${firstBin}:${secondBin}`);
+      expect(resolveDocksKit()).toBe(secondLauncher);
+      expect(await runDocksKit(["--version"], undefined, 5_000)).toBe("second\n");
+      writeFileSync(firstLauncher, "#!/bin/sh\necho first\n");
+      chmodSync(firstLauncher, 0o755);
       expect(resolveDocksKit()).toBe(firstLauncher);
       expect(await runDocksKit(["--version"], undefined, 5_000)).toBe("first\n");
       rmSync(firstLauncher);

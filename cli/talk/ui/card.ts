@@ -74,26 +74,36 @@ interface CardData {
   readonly moreLine: string | undefined;
 }
 
+const ABSENT = Symbol("absent");
+
+const propOf = (record: Readonly<Record<string, unknown>>, key: string): unknown =>
+  key in record ? record[key] : ABSENT;
+
 interface CardSnapshot {
   readonly content: unknown;
   readonly details: Readonly<Record<string, unknown>>;
   readonly timestamp: unknown;
+  readonly messageId: unknown;
   readonly kind: unknown;
   readonly sentAt: unknown;
   readonly heldMs: unknown;
   readonly askId: unknown;
+  readonly handoffId: unknown;
   readonly from: Readonly<Record<string, unknown>>;
   readonly fromName: unknown;
   readonly fromCwd: unknown;
+  readonly fromSessionId: unknown;
+  readonly fromInstanceId: unknown;
   readonly body: Readonly<Record<string, unknown>>;
   readonly bodyStart: unknown;
   readonly bodyEnd: unknown;
   readonly attachments: ReadonlyArray<unknown>;
   readonly attachmentKinds: ReadonlyArray<unknown>;
   readonly attachmentNames: ReadonlyArray<unknown>;
-  readonly thread: Readonly<Record<string, unknown>> | undefined;
+  readonly thread: Readonly<Record<string, unknown>> | typeof ABSENT;
   readonly threadId: unknown;
   readonly threadMembers: ReadonlyArray<unknown> | undefined;
+  readonly threadMemberInstanceIds: ReadonlyArray<unknown>;
   readonly threadMemberNames: ReadonlyArray<unknown>;
   readonly data: CardData;
 }
@@ -118,12 +128,13 @@ const snapshotOf = (
     attachmentKinds.push(item["kind"]);
     attachmentNames.push(item["name"]);
   }
-  const rawThread = details["thread"];
-  let thread: Readonly<Record<string, unknown>> | undefined;
+  const rawThread = propOf(details, "thread");
+  let thread: Readonly<Record<string, unknown>> | typeof ABSENT = ABSENT;
   let threadId: unknown;
   let threadMembers: ReadonlyArray<unknown> | undefined;
+  const threadMemberInstanceIds: Array<unknown> = [];
   const threadMemberNames: Array<unknown> = [];
-  if (rawThread !== undefined) {
+  if (rawThread !== ABSENT) {
     if (!isRecord(rawThread)) return undefined;
     const members = rawThread["members"];
     if (!Array.isArray(members)) return undefined;
@@ -132,20 +143,25 @@ const snapshotOf = (
     threadMembers = members;
     for (const member of members) {
       if (!isRecord(member)) return undefined;
+      threadMemberInstanceIds.push(member["instanceId"]);
       threadMemberNames.push(member["name"]);
     }
   }
   return {
     content: message["content"],
     details,
-    timestamp: message["timestamp"],
+    timestamp: propOf(message, "timestamp"),
+    messageId: details["messageId"],
     kind: details["kind"],
     sentAt: details["sentAt"],
-    heldMs: details["heldMs"],
-    askId: details["askId"],
+    heldMs: propOf(details, "heldMs"),
+    askId: propOf(details, "askId"),
+    handoffId: propOf(details, "handoffId"),
     from,
     fromName: from["name"],
     fromCwd: from["cwd"],
+    fromSessionId: from["sessionId"],
+    fromInstanceId: propOf(from, "instanceId"),
     body,
     bodyStart: body["start"],
     bodyEnd: body["end"],
@@ -155,6 +171,7 @@ const snapshotOf = (
     thread,
     threadId,
     threadMembers,
+    threadMemberInstanceIds,
     threadMemberNames,
     data,
   };
@@ -167,26 +184,30 @@ const matchesSnapshot = (
   if (
     message["content"] !== snap.content ||
     message["details"] !== snap.details ||
-    message["timestamp"] !== snap.timestamp
+    propOf(message, "timestamp") !== snap.timestamp
   ) {
     return false;
   }
   const { details } = snap;
   if (
     details["v"] !== 1 ||
+    details["messageId"] !== snap.messageId ||
     details["kind"] !== snap.kind ||
     details["sentAt"] !== snap.sentAt ||
-    details["heldMs"] !== snap.heldMs ||
-    details["askId"] !== snap.askId ||
+    propOf(details, "heldMs") !== snap.heldMs ||
+    propOf(details, "askId") !== snap.askId ||
+    propOf(details, "handoffId") !== snap.handoffId ||
     details["from"] !== snap.from ||
     snap.from["name"] !== snap.fromName ||
     snap.from["cwd"] !== snap.fromCwd ||
+    snap.from["sessionId"] !== snap.fromSessionId ||
+    propOf(snap.from, "instanceId") !== snap.fromInstanceId ||
     details["body"] !== snap.body ||
     snap.body["start"] !== snap.bodyStart ||
     snap.body["end"] !== snap.bodyEnd ||
     details["attachments"] !== snap.attachments ||
     snap.attachments.length !== snap.attachmentKinds.length ||
-    details["thread"] !== snap.thread
+    propOf(details, "thread") !== snap.thread
   ) {
     return false;
   }
@@ -200,7 +221,7 @@ const matchesSnapshot = (
       return false;
     }
   }
-  if (snap.thread !== undefined) {
+  if (snap.thread !== ABSENT) {
     if (
       snap.thread["id"] !== snap.threadId ||
       snap.thread["members"] !== snap.threadMembers ||
@@ -211,7 +232,13 @@ const matchesSnapshot = (
     }
     for (let index = 0; index < snap.threadMemberNames.length; index += 1) {
       const member = snap.threadMembers[index];
-      if (!isRecord(member) || member["name"] !== snap.threadMemberNames[index]) return false;
+      if (
+        !isRecord(member) ||
+        member["instanceId"] !== snap.threadMemberInstanceIds[index] ||
+        member["name"] !== snap.threadMemberNames[index]
+      ) {
+        return false;
+      }
     }
   }
   return true;

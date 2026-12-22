@@ -66,6 +66,16 @@ import {
 import { type Target, newRequestTrace } from "../../../talk/transport/request";
 import { TalkDpapi, sealEntries } from "../../../talk/transport/sealWindows";
 import { TRANSPORT_DEFAULTS, TalkTransport } from "../../../talk/transport/transport";
+import { makeAskStore } from "../../../talk/tool/asks";
+import { ANSWER_WAIT_MS, makeDelivery, talkRequestHandlers } from "../../../talk/tool/delivery";
+import { formatDelivery } from "../../../talk/tool/format";
+import type { TalkClock, TalkHost, TalkMessage } from "../../../talk/tool/host";
+import {
+  DELIVER_KIND,
+  type DeliverBody,
+  MAX_MESSAGE_BYTES,
+  messageBytes,
+} from "../../../talk/tool/protocol";
 import { TalkFileError, TalkPosixSystem } from "../../../talk/transport/trustPosix";
 import { BUN_RUNTIME } from "../../lib/cliEntry";
 import { REPO_DIR } from "../../lib/goldenResources";
@@ -1204,6 +1214,305 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
       );
     } finally {
       hold.resolve();
+      cleanUp();
+    }
+  });
+
+  it("accepts eight exact 524,288-byte aside bodies sent with noncanonical JSON whitespace over the wire without early queuing", async () => {
+    fresh();
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const fastClock: TalkClock = {
+      now: () => Date.now(),
+      elapsed: () => performance.now(),
+      schedule: (delayMs, callback) => {
+        const timer = setTimeout(
+          () => {
+            timers.delete(timer);
+            callback();
+          },
+          delayMs === ANSWER_WAIT_MS ? 10 : delayMs,
+        );
+        timer.unref();
+        timers.add(timer);
+        return () => {
+          timers.delete(timer);
+          clearTimeout(timer);
+        };
+      },
+    };
+    const rawWireFrame = (jsonText: string): Buffer => {
+      const body = Buffer.from(jsonText, "utf8");
+      const header = Buffer.alloc(4);
+      header.writeUInt32BE(body.byteLength);
+      return Buffer.concat([header, body]);
+    };
+    try {
+      await withListener(
+        folder,
+        (real) => real,
+        (listener, registry) =>
+          Effect.gen(function* () {
+            const sent: Array<TalkMessage> = [];
+            const registration = yield* register(listener, "wire-sizing");
+            const host: TalkHost = {
+              isActive: () => true,
+              sessionId: () => registration.sessionId,
+              sessionFile: () => "/sessions/wire-sizing.jsonl",
+              entries: () => [],
+              liveEntries: () => true,
+              isIdle: () => false,
+              hasPendingMessages: () => false,
+              mode: () => "tui",
+              sendMessage: (message) => {
+                sent.push(message);
+              },
+              unseenSessionChange: () => undefined,
+            };
+            const delivery = makeDelivery({
+              host,
+              clock: fastClock,
+              retain: async () => true,
+            });
+            delivery.attach(registration);
+            const asks = makeAskStore(fastClock);
+            for (const [kind, handler] of talkRequestHandlers({
+              receiverFor: (target) =>
+                target.instanceId === registration.instanceId ? delivery : undefined,
+              asks,
+            })) {
+              yield* listener.handle(kind, handler);
+            }
+            const entry = Option.getOrThrow(yield* registry.read(registration.fileName));
+            const raw = yield* promised(() => rawConnect(entry.endpoint));
+            try {
+              const clientNonce = Nonce.make(hex(32));
+              raw.socket.write(
+                frame({
+                  type: "hello",
+                  version: PROTOCOL_VERSION,
+                  instanceId: entry.instanceId,
+                  sessionId: entry.sessionId,
+                  nonce: clientNonce,
+                }),
+              );
+              yield* promised(() => waitFor(() => raw.frames.length >= 1));
+              const challenge = raw.frames[0];
+              if (
+                !Predicate.hasProperty(challenge, "nonce") ||
+                !Predicate.isString(challenge.nonce)
+              ) {
+                throw new Error("expected challenge nonce");
+              }
+              raw.socket.write(
+                frame({
+                  type: "proof",
+                  hmac: computeHmac(Buffer.from(entry.secret, "hex"), {
+                    role: "client",
+                    clientNonce,
+                    listenerNonce: Nonce.make(challenge.nonce),
+                    instanceId: entry.instanceId,
+                    sessionId: entry.sessionId,
+                  }),
+                }),
+              );
+              yield* promised(() => waitFor(() => raw.frames.length >= 2));
+              expect(raw.frames[1]).toEqual({ type: "ready" });
+
+              const exactMaxBody = (index: number): DeliverBody => {
+                const candidate: DeliverBody = {
+                  messageId: index.toString(16).padStart(16, "0"),
+                  from: { name: "a", cwd: "/w", sessionId: "sender" },
+                  text: "",
+                  attachments: [],
+                  sentAt: 1_700_000_000_000,
+                  noWake: false,
+                };
+                const pad = MAX_MESSAGE_BYTES - messageBytes(candidate);
+                return { ...candidate, text: "a".repeat(pad) };
+              };
+
+              for (let index = 1; index <= 8; index += 1) {
+                const body = exactMaxBody(index);
+                expect(messageBytes(body)).toBe(MAX_MESSAGE_BYTES);
+                expect(Buffer.byteLength(formatDelivery(body).content, "utf8")).toBeLessThan(
+                  MAX_MESSAGE_BYTES,
+                );
+                const wireJson = `{"type": "request", "id": ${index}, "kind": "${DELIVER_KIND}", "body": ${" ".repeat(64)}${JSON.stringify(body)}}`;
+                expect(Buffer.byteLength(wireJson, "utf8")).toBeGreaterThan(MAX_MESSAGE_BYTES);
+                raw.socket.write(rawWireFrame(wireJson));
+                const expectedCount = 2 + index;
+                yield* promised(() => waitFor(() => raw.frames.length >= expectedCount));
+                expect(raw.frames[expectedCount - 1]).toEqual({
+                  type: "response",
+                  id: index,
+                  result: {
+                    status: "ok",
+                    body: {
+                      outcome: "submitted",
+                      messageId: body.messageId,
+                      instanceId: registration.instanceId,
+                    },
+                  },
+                });
+              }
+              expect(delivery.reservationCount).toBe(8);
+              expect(sent).toHaveLength(8);
+
+              const ninth = exactMaxBody(9);
+              const ninthJson = `{"type": "request", "id": 9, "kind": "${DELIVER_KIND}", "body": ${" ".repeat(64)}${JSON.stringify(ninth)}}`;
+              raw.socket.write(rawWireFrame(ninthJson));
+              yield* promised(() => waitFor(() => raw.frames.length >= 11));
+              expect(raw.frames[10]).toEqual({
+                type: "response",
+                id: 9,
+                result: {
+                  status: "ok",
+                  body: {
+                    outcome: "queued",
+                    messageId: ninth.messageId,
+                    instanceId: registration.instanceId,
+                  },
+                },
+              });
+            } finally {
+              delivery.detach();
+              raw.socket.destroy();
+            }
+          }),
+      );
+    } finally {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      cleanUp();
+    }
+  });
+
+  it("rejects a wire frame whose raw JSON fits MAX_MESSAGE_BYTES but whose decoded body expands past MAX_MESSAGE_BYTES", async () => {
+    fresh();
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const fastClock: TalkClock = {
+      now: () => Date.now(),
+      elapsed: () => performance.now(),
+      schedule: (delayMs, callback) => {
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          callback();
+        }, delayMs);
+        timer.unref();
+        timers.add(timer);
+        return () => {
+          timers.delete(timer);
+          clearTimeout(timer);
+        };
+      },
+    };
+    const rawWireFrame = (jsonText: string): Buffer => {
+      const body = Buffer.from(jsonText, "utf8");
+      const header = Buffer.alloc(4);
+      header.writeUInt32BE(body.byteLength);
+      return Buffer.concat([header, body]);
+    };
+    try {
+      await withListener(
+        folder,
+        (real) => real,
+        (listener, registry) =>
+          Effect.gen(function* () {
+            const sent: Array<TalkMessage> = [];
+            const registration = yield* register(listener, "wire-expand");
+            const host: TalkHost = {
+              isActive: () => true,
+              sessionId: () => registration.sessionId,
+              sessionFile: () => "/sessions/wire-expand.jsonl",
+              entries: () => [],
+              liveEntries: () => true,
+              isIdle: () => true,
+              hasPendingMessages: () => false,
+              mode: () => "tui",
+              sendMessage: (message) => {
+                sent.push(message);
+              },
+              unseenSessionChange: () => undefined,
+            };
+            const delivery = makeDelivery({
+              host,
+              clock: fastClock,
+              retain: async () => true,
+            });
+            delivery.attach(registration);
+            const asks = makeAskStore(fastClock);
+            for (const [kind, handler] of talkRequestHandlers({
+              receiverFor: (target) =>
+                target.instanceId === registration.instanceId ? delivery : undefined,
+              asks,
+            })) {
+              yield* listener.handle(kind, handler);
+            }
+            const entry = Option.getOrThrow(yield* registry.read(registration.fileName));
+            const raw = yield* promised(() => rawConnect(entry.endpoint));
+            try {
+              const clientNonce = Nonce.make(hex(32));
+              raw.socket.write(
+                frame({
+                  type: "hello",
+                  version: PROTOCOL_VERSION,
+                  instanceId: entry.instanceId,
+                  sessionId: entry.sessionId,
+                  nonce: clientNonce,
+                }),
+              );
+              yield* promised(() => waitFor(() => raw.frames.length >= 1));
+              const challenge = raw.frames[0];
+              if (
+                !Predicate.hasProperty(challenge, "nonce") ||
+                !Predicate.isString(challenge.nonce)
+              ) {
+                throw new Error("expected challenge nonce");
+              }
+              raw.socket.write(
+                frame({
+                  type: "proof",
+                  hmac: computeHmac(Buffer.from(entry.secret, "hex"), {
+                    role: "client",
+                    clientNonce,
+                    listenerNonce: Nonce.make(challenge.nonce),
+                    instanceId: entry.instanceId,
+                    sessionId: entry.sessionId,
+                  }),
+                }),
+              );
+              yield* promised(() => waitFor(() => raw.frames.length >= 2));
+              expect(raw.frames[1]).toEqual({ type: "ready" });
+
+              const baseBody: DeliverBody = {
+                messageId: "00000000000000ff",
+                from: { name: "a", cwd: "/w", sessionId: "sender" },
+                text: "",
+                attachments: [],
+                sentAt: 1_700_000_000_000,
+                noWake: false,
+              };
+              const pad = MAX_MESSAGE_BYTES - 256 - messageBytes(baseBody);
+              const paddedJson = JSON.stringify({ ...baseBody, text: "a".repeat(pad) });
+              const compactNumbers = `[${Array.from({ length: 16 }, () => "1e20").join(",")}]`;
+              const rawBodyJson = `${paddedJson.slice(0, -1)},"extra":${compactNumbers}}`;
+              const wireJson = `{"type":"request","id":1,"kind":"${DELIVER_KIND}","body":${rawBodyJson}}`;
+              expect(Buffer.byteLength(wireJson, "utf8")).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+              expect(messageBytes(JSON.parse(rawBodyJson))).toBeGreaterThan(MAX_MESSAGE_BYTES);
+
+              raw.socket.write(rawWireFrame(wireJson));
+              yield* promised(() => waitFor(() => raw.closedAt !== undefined));
+              expect(raw.frames.filter((received) => received.type === "response")).toEqual([]);
+              expect(sent).toHaveLength(0);
+            } finally {
+              delivery.detach();
+              raw.socket.destroy();
+            }
+          }),
+      );
+    } finally {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
       cleanUp();
     }
   });
