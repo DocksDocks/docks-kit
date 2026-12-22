@@ -17,7 +17,7 @@ import {
 import { TALK_MESSAGE_TYPE, type TalkDetails } from "../../../talk/tool/host";
 import type { DeliverBody, MessageKind, ReplyBody } from "../../../talk/tool/protocol";
 import { COLLAPSED_BODY_LINES, makeTalkCardRenderer } from "../../../talk/ui/card";
-import { type HostModuleLoader, type HostUi, probeHost } from "../../../talk/ui/host";
+import { type FakeNode, fullHost, isFakeNode, loadUi, textOf } from "../../lib/talkFlowHost";
 
 // C9: the spy counts which lines the card cleans; it keeps the real cleaner.
 vi.mock("../../../talk/tool/attachments", async (importOriginal) => {
@@ -27,55 +27,6 @@ vi.mock("../../../talk/tool/attachments", async (importOriginal) => {
 
 // The message card of plan #251 G5: the renderer that the factory registers
 // for `talk` messages, against a fake `jsx` that records each node.
-
-/** One node that the fake `jsx` built: its kind and its props, as given. */
-interface FakeNode {
-  readonly kind: string;
-  readonly props: Readonly<Record<string, unknown>>;
-}
-
-const fakeJsx = (kind: unknown, props: Readonly<Record<string, unknown>>): FakeNode => ({
-  kind: String(kind),
-  props,
-});
-
-const fakeHost: HostModuleLoader = {
-  tui: async () => ({
-    jsx: fakeJsx,
-    signal: (value: unknown) => () => value,
-    isUiNode: () => false,
-  }),
-  width: async () => ({
-    visibleWidth: (text: string) => text.length,
-    truncate: (text: string) => text,
-    wrap: (text: string) => [text],
-  }),
-};
-
-const loadUi = async (): Promise<HostUi> => {
-  const probe = await probeHost(fakeHost);
-  if (probe._tag !== "Ready") throw new Error(`fake host is missing ${probe.missing.join(", ")}`);
-  return probe.ui;
-};
-
-const isFakeNode = (value: unknown): value is FakeNode =>
-  Predicate.hasProperty(value, "kind") &&
-  Predicate.isString(value.kind) &&
-  Predicate.hasProperty(value, "props") &&
-  Predicate.isObject(value.props);
-
-/** The text of a `text` node: its `text` prop, or its spans joined. */
-const textOf = (node: FakeNode): string => {
-  const { text, spans } = node.props;
-  if (Predicate.isString(text)) return text;
-  if (Array.isArray(spans))
-    return spans
-      .map((span: unknown) =>
-        Predicate.hasProperty(span, "t") && Predicate.isString(span.t) ? span.t : "",
-      )
-      .join("");
-  throw new Error(`text node without text: ${JSON.stringify(node.props)}`);
-};
 
 interface Card {
   readonly head: string;
@@ -645,7 +596,7 @@ describe("renderer registration (#251 G5)", () => {
     };
     await makeTalkExtension({
       makeTransport: () => transport,
-      hostModules: fakeHost,
+      hostModules: fullHost(),
       writeError: unused,
     })(pi);
     expect([...renderers.keys()]).toEqual([TALK_MESSAGE_TYPE]);

@@ -1,13 +1,9 @@
-import { Effect, Exit, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
-import {
-  type FrameError,
-  MAX_FRAME_BYTES,
-  encodeFrame,
-  makeFrameDecoder,
-} from "../../../talk/transport/frame";
+import { MAX_FRAME_BYTES, encodeFrame, makeFrameDecoder } from "../../../talk/transport/frame";
+import { failure } from "../../lib/talk/helpers";
 
 // Frame codec of #249 E8: a 4-byte big-endian length, then UTF-8 JSON, with a 1 MiB cap.
 const NUM_RUNS = 500;
@@ -38,13 +34,6 @@ const concat = (parts: ReadonlyArray<Uint8Array>): Uint8Array => {
     offset += part.byteLength;
   }
   return bytes;
-};
-
-const failure = (exit: Exit.Exit<unknown, FrameError>): FrameError => {
-  if (Exit.isSuccess(exit)) throw new Error("expected a failure");
-  const error = exit.cause.reasons.find((reason) => reason._tag === "Fail");
-  if (error === undefined) throw new Error("expected a typed failure");
-  return error.error;
 };
 
 describe("encodeFrame", () => {

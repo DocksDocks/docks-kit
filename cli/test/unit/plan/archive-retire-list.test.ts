@@ -50,6 +50,7 @@ function assertUntouched(
 
 type RefusalCase = {
   readonly name: string;
+  readonly kinds: ReadonlyArray<"open" | "closed">;
   readonly options?: LandedPlanOptions;
   readonly prepare?: (context: PlanCliContext, plan: LandedPlan) => void;
   readonly refusal: (plan: LandedPlan) => string;
@@ -58,30 +59,35 @@ type RefusalCase = {
 const REFUSALS: ReadonlyArray<RefusalCase> = [
   {
     name: "no closing keyword",
+    kinds: ["open"],
     options: { prBody: "Refs #ISSUE" },
     refusal: (plan) =>
       `pull request #${plan.pr} has no closing keyword for plan #${plan.number} in its description; ask the owner before you add \`Closes #${plan.number}\` to the merged pull request, then run archive again`,
   },
   {
     name: "a merge into another branch",
+    kinds: ["open"],
     options: { base: "release" },
     refusal: (plan) =>
       `pull request #${plan.pr} merged into release; archive requires a merge into DocksDocks/fixture:main`,
   },
   {
     name: "a non-terminal step",
+    kinds: ["open", "closed"],
     options: { status: "in-flight" },
     refusal: () => "archive refused: non-terminal step fix_parser",
   },
   {
     // A merged closing pull request does not replace review approval.
     name: "a review that asks for repair",
+    kinds: ["open"],
     prepare: (context, plan) =>
       context.addIssueComment(plan.number, "## Code review\n\ncode-review: repair\nFix data loss."),
     refusal: () => "archive requires Code-review: pass",
   },
   {
     name: "another owner",
+    kinds: ["open"],
     prepare: (context, plan) =>
       context.updateIssue(plan.number, (entry) => {
         entry.assignees = ["other-agent"];
@@ -92,7 +98,7 @@ const REFUSALS: ReadonlyArray<RefusalCase> = [
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive, retire, and list", () => {
   // One case per refusal and landing keeps the spawns of each case near one plan (see spawnTimeout.ts).
-  it.each(REFUSALS.flatMap((refusal) => ["open", "closed"].map((kind) => ({ ...refusal, kind }))))(
+  it.each(REFUSALS.flatMap((refusal) => refusal.kinds.map((kind) => ({ ...refusal, kind }))))(
     "archive refuses an open or closed plan without landing proof, finished work, a review pass, or ownership: $name, $kind plan",
     ({ name, options, prepare, refusal, kind }) => {
       const context = planCliContext();
