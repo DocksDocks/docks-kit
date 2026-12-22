@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { Effect, Exit, FileSystem, Schema } from "effect";
+import { Clock, Effect, Exit, FileSystem, Schema } from "effect";
 
 import { openTelemetrySnapshot } from "../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
 import { KIT_VERSION } from "../kitVersion";
@@ -176,7 +176,7 @@ export const withKitDb = Effect.fnUntraced(function* <A, E, R>(
     (db, exit) => {
       const checkpoint =
         Exit.isSuccess(exit) && (access === "write" || migrated)
-          ? sqlite(() => db.exec("PRAGMA wal_checkpoint(TRUNCATE)"))
+          ? sqlite(() => db.exec("PRAGMA wal_checkpoint(PASSIVE)"))
           : Effect.void;
 
       return Effect.exit(checkpoint).pipe(
@@ -211,31 +211,72 @@ export const probeKitDb = Effect.fnUntraced(function* <A>(
 
 const CACHE_FINGERPRINT = KIT_VERSION;
 
-export const readCache = (home: string, key: string, maxAgeMs: number, now: number) =>
-  withKitDb(home, "read", (db) =>
-    sqlite(() => {
-      const row = db
-        .prepare("SELECT fingerprint, fetched_at, payload FROM cache_entry WHERE key = ?")
-        .get(key);
-      const fetchedAt = row?.["fetched_at"];
-      const payload = row?.["payload"];
-      if (row?.["fingerprint"] !== CACHE_FINGERPRINT) return undefined;
-      if (typeof fetchedAt !== "number" || typeof payload !== "string") return undefined;
-      const age = now - fetchedAt;
-      return age >= 0 && age <= maxAgeMs ? payload : undefined;
-    }),
-  ).pipe(Effect.orElseSucceed(() => undefined));
+export const readCacheEntries = (
+  home: string,
+  keys: ReadonlyArray<string>,
+  maxAgeMs: number,
+  now: number,
+) =>
+  keys.length === 0
+    ? Effect.succeed<ReadonlyMap<string, string>>(new Map())
+    : withKitDb(home, "read", (db) =>
+        sqlite(() => {
+          const hits = new Map<string, string>();
+          const select = db.prepare(
+            "SELECT fingerprint, fetched_at, payload FROM cache_entry WHERE key = ?",
+          );
+          for (const key of keys) {
+            const row = select.get(key);
+            const fetchedAt = row?.["fetched_at"];
+            const payload = row?.["payload"];
+            if (row?.["fingerprint"] !== CACHE_FINGERPRINT) continue;
+            if (typeof fetchedAt !== "number" || typeof payload !== "string") continue;
+            const age = now - fetchedAt;
+            if (age >= 0 && age <= maxAgeMs) hits.set(key, payload);
+          }
+          return hits;
+        }),
+      ).pipe(
+        Effect.map((hits): ReadonlyMap<string, string> => hits ?? new Map()),
+        Effect.orElseSucceed((): ReadonlyMap<string, string> => new Map()),
+      );
 
-export const writeCache = (home: string, key: string, payload: string, now: number) =>
-  withKitDb(home, "write", (db) =>
-    inTransaction(
-      db,
-      sqlite(() => {
-        db.prepare("DELETE FROM cache_entry WHERE fingerprint <> ?").run(CACHE_FINGERPRINT);
-        db.prepare(
-          `INSERT INTO cache_entry (key, fingerprint, fetched_at, payload) VALUES (?, ?, ?, ?)
-ON CONFLICT(key) DO UPDATE SET fingerprint = excluded.fingerprint, fetched_at = excluded.fetched_at, payload = excluded.payload`,
-        ).run(key, CACHE_FINGERPRINT, now, payload);
-      }),
-    ),
-  ).pipe(Effect.ignore);
+export const readCache = (home: string, key: string, maxAgeMs: number, now: number) =>
+  readCacheEntries(home, [key], maxAgeMs, now).pipe(Effect.map((hits) => hits.get(key)));
+
+export const writeCacheEntries = (
+  home: string,
+  entries: ReadonlyArray<readonly [key: string, payload: string]>,
+  fetchedAt: number,
+  now?: number,
+) =>
+  entries.length === 0
+    ? Effect.void
+    : withKitDb(home, "write", (db) =>
+        inTransaction(
+          db,
+          Effect.flatMap(
+            now === undefined ? Clock.currentTimeMillis : Effect.succeed(now),
+            (currentNow) =>
+              sqlite(() => {
+                db.prepare("DELETE FROM cache_entry WHERE fingerprint <> ?").run(CACHE_FINGERPRINT);
+                const upsert = db.prepare(
+                  `INSERT INTO cache_entry (key, fingerprint, fetched_at, payload) VALUES (?, ?, ?, ?)
+ON CONFLICT(key) DO UPDATE SET fingerprint = excluded.fingerprint, fetched_at = excluded.fetched_at, payload = excluded.payload
+WHERE cache_entry.fetched_at < excluded.fetched_at OR cache_entry.fetched_at > ?`,
+                );
+                for (const [key, payload] of entries) {
+                  upsert.run(key, CACHE_FINGERPRINT, fetchedAt, payload, currentNow);
+                }
+              }),
+          ),
+        ),
+      ).pipe(Effect.ignore);
+
+export const writeCache = (
+  home: string,
+  key: string,
+  payload: string,
+  fetchedAt: number,
+  now?: number,
+) => writeCacheEntries(home, [[key, payload]], fetchedAt, now);

@@ -9,8 +9,8 @@ import { mergeOmpModels } from "./ompYaml";
 import {
   deployYaml,
   ensureDirectory,
+  prepareMergedYaml,
   prepareOmpConfig,
-  syncMergedYaml,
   syncWholeFile,
 } from "./ompFileDeploy";
 import { recordOmpFullSync } from "./ompFullSync";
@@ -34,6 +34,11 @@ export const ompSync = Effect.fn("ompSync")(function* (paths: OmpPaths) {
   const ctx = yield* EngineContext;
   const agentDir = paths.agentDir;
   const config = yield* prepareOmpConfig(p(agentDir, "config.yml"));
+  const models = yield* prepareMergedYaml(
+    "SoT/.omp/models.yml",
+    p(agentDir, "models.yml"),
+    mergeOmpModels,
+  );
   yield* bunBootstrap(ctx, ctx.services);
   if (!ctx.dryRun) yield* ensureDirectory(agentDir);
 
@@ -52,7 +57,7 @@ export const ompSync = Effect.fn("ompSync")(function* (paths: OmpPaths) {
     "omp mcp.json synced",
   );
   yield* deployYaml(ctx, config);
-  yield* syncMergedYaml(ctx, "SoT/.omp/models.yml", p(agentDir, "models.yml"), mergeOmpModels);
+  yield* deployYaml(ctx, models);
 
   yield* syncKitPlugin(ctx);
 
