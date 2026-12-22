@@ -25,6 +25,10 @@ const printError = (line: string): Effect.Effect<void> =>
     process.stderr.write(`${line}\n`);
   });
 
+const CHECKOUT_GIT_ENV: NodeJS.ProcessEnv = Object.fromEntries(
+  Object.entries(GIT_ENV).filter(([name]) => name !== "GIT_NO_LAZY_FETCH"),
+);
+
 const runGit = Effect.fn("plan.runGit")(function* (
   args: ReadonlyArray<string>,
   options: ProcessOptions = {},
@@ -32,7 +36,7 @@ const runGit = Effect.fn("plan.runGit")(function* (
   const processes = yield* PlanProcess;
   const result = yield* processes.run("git", [...NO_PROGRAMS, ...args], {
     ...options,
-    env: options.env === undefined ? GIT_ENV : { ...GIT_ENV, ...options.env },
+    env: options.env === undefined ? CHECKOUT_GIT_ENV : { ...CHECKOUT_GIT_ENV, ...options.env },
     encoding: "latin1",
     inheritStderr: true,
   });

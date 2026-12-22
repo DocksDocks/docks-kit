@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,9 @@ import {
   createCommitTreeResolver,
   resolveBaseBlobs,
 } from "../../../src/plan/checkout";
+import { passRecord, strictPlan } from "../../../src/plan/dispositions";
+import { namedPlans } from "../../../src/plan/planListing";
+import { codePlanDiff } from "../../../src/plan/planPass";
 import {
   blockHiddenExample,
   commentDocument,
@@ -24,9 +28,11 @@ import {
   reviewPart,
   unsafeMarkup,
 } from "../../../src/plan/reviews";
+import { blobPatch } from "../../../src/plan/roundGit";
 import {
   HostUptime,
   PlanProcess,
+  PlanRepository,
   ReadConcurrency,
   withProcessScope,
   type ProcessResult,
@@ -54,7 +60,7 @@ describe("plan performance invariants", () => {
           return yield* Effect.forEach(
             [1, 2, 3, 4],
             (index) =>
-              processes.runAsync("sh", ["-c", `sleep 0.08; printf 'ok-%s' '${index}'`], {
+              processes.runAsync("sh", ["-c", `sleep 0.2; printf 'ok-%s' '${index}'`], {
                 env: { PATH: process.env["PATH"] },
               }),
             { concurrency: 4 },
@@ -68,7 +74,7 @@ describe("plan performance invariants", () => {
         "ok-3",
         "ok-4",
       ]);
-      expect(elapsed).toBeLessThan(300);
+      expect(elapsed).toBeLessThan(700);
 
       const isolated = await Effect.runPromise(
         Effect.gen(function* () {
@@ -388,5 +394,486 @@ describe("plan performance invariants", () => {
       body: "Follow-up issue: https://github.com/DocksDocks/fixture/issues/99\rFor: 10\n",
     });
     expect(bareCr && parseReceipt(bareCr)?.kind).toBe("line-break");
+  });
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "settles PlanProcess.runAsync promptly on timeout and overflow even when grandchildren hold pipes",
+    async () => {
+      const timeoutStarted = Date.now();
+      const timed = await Effect.runPromise(
+        Effect.gen(function* () {
+          const processes = yield* PlanProcess;
+          return yield* processes.runAsync("sh", ["-c", "sleep 5; echo x"], {
+            env: { PATH: process.env["PATH"] },
+            timeoutMs: 300,
+          });
+        }).pipe(Effect.provide(PlanProcess.layer)),
+      );
+      expect(timed.error?.code).toBe("ETIMEDOUT");
+      expect(Date.now() - timeoutStarted).toBeLessThan(1_000);
+
+      const overflowStarted = Date.now();
+      const overflow = await Effect.runPromise(
+        Effect.gen(function* () {
+          const processes = yield* PlanProcess;
+          return yield* processes.runAsync(
+            "sh",
+            ["-c", "head -c 2048 /dev/zero | tr '\\0' 'a'; sleep 5"],
+            {
+              env: { PATH: process.env["PATH"] },
+              maxBufferBytes: 256,
+            },
+          );
+        }).pipe(Effect.provide(PlanProcess.layer)),
+      );
+      expect(overflow.error?.code).toBe("ENOBUFS");
+      expect(Date.now() - overflowStarted).toBeLessThan(1_000);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "allocates a fresh ProcessControl per execution of withProcessScope",
+    async () => {
+      const shortWindow: PublicationWindow = {
+        start: { monotonic: 0n, wall: 0, uptime: 0 },
+        milliseconds: 1,
+      };
+      const scoped = withProcessScope(
+        Effect.gen(function* () {
+          const processes = yield* PlanProcess;
+          const before = yield* processes.windowClosed(shortWindow);
+          yield* processes.setWindow(shortWindow);
+          const result = yield* processes.runAsync("sh", ["-c", "printf ok"], {
+            env: { PATH: process.env["PATH"] },
+          });
+          const after = yield* processes.windowClosed(shortWindow);
+          return { before, code: result.error?.code, after };
+        }),
+      );
+      let uptime = 10;
+      const runOnce = () =>
+        Effect.runPromise(
+          scoped.pipe(
+            Effect.provideService(HostUptime, { secondsUnsafe: () => uptime }),
+            Effect.provide(PlanProcess.layer),
+          ),
+        );
+      const first = await runOnce();
+      uptime = 0;
+      const second = await Effect.runPromise(
+        withProcessScope(
+          Effect.gen(function* () {
+            const processes = yield* PlanProcess;
+            const before = yield* processes.windowClosed(shortWindow);
+            return before;
+          }),
+        ).pipe(
+          Effect.provideService(HostUptime, { secondsUnsafe: () => uptime }),
+          Effect.provide(PlanProcess.layer),
+        ),
+      );
+      let call = 0;
+      const reusable = withProcessScope(
+        Effect.gen(function* () {
+          const processes = yield* PlanProcess;
+          const id = (call += 1);
+          if (id === 1) {
+            yield* processes.setWindow(shortWindow);
+            yield* processes.runAsync("sh", ["-c", "printf never"], {
+              env: { PATH: process.env["PATH"] },
+            });
+            return yield* processes.windowClosed(shortWindow);
+          }
+          const clean = yield* processes.runAsync("sh", ["-c", "printf fresh"], {
+            env: { PATH: process.env["PATH"] },
+          });
+          return clean.stdout;
+        }),
+      );
+      uptime = 10;
+      const [firstReuse, secondReuse] = await Effect.runPromise(
+        Effect.gen(function* () {
+          const a = yield* reusable;
+          const b = yield* reusable;
+          return [a, b] as const;
+        }).pipe(
+          Effect.provideService(HostUptime, { secondsUnsafe: () => uptime }),
+          Effect.provide(PlanProcess.layer),
+        ),
+      );
+      expect(first).toStrictEqual({ before: true, code: "ETIMEDOUT", after: true });
+      expect(second).toBe(true);
+      expect(firstReuse).toBe(true);
+      expect(secondReuse).toBe("fresh");
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it("rejects unexplained nonzero exits and non-array errors in readTimelineTrustBatch and namedPlans", async () => {
+    const repo = { host: "github.com", owner: "DocksDocks", name: "fixture" };
+    const validIssue = {
+      url: `https://${repo.host}/${repo.owner}/${repo.name}/issues/1`,
+      assignedActors: { totalCount: 1, nodes: [{ login: "plan-agent" }] },
+      timelineItems: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [],
+      },
+    };
+    const mockFor = (reply: ProcessResult) =>
+      Layer.succeed(
+        PlanProcess,
+        PlanProcess.of({
+          run: () => Effect.succeed(reply),
+          runAsync: () => Effect.succeed(reply),
+          runTimed: () => Effect.die(new Error("unused")),
+          runStartingBy: () => Effect.die(new Error("unused")),
+          setDeadline: () => Effect.void,
+          setWindow: () => Effect.void,
+          windowClosed: () => Effect.succeed(false),
+        }),
+      );
+
+    for (const [label, reply, expectedFailure] of [
+      [
+        "status 1 with valid JSON and no errors",
+        {
+          status: 1,
+          stdout: `${JSON.stringify({ data: { repository: { i1: validIssue } } })}\n`,
+          stderr: "transport failed",
+          error: undefined,
+        },
+        "read-failed",
+      ],
+      [
+        "status null with valid JSON and no errors",
+        {
+          status: null,
+          stdout: `${JSON.stringify({ data: { repository: { i1: validIssue } } })}\n`,
+          stderr: "killed",
+          error: undefined,
+        },
+        "read-failed",
+      ],
+      [
+        "status 0 with errors string",
+        {
+          status: 0,
+          stdout: `${JSON.stringify({ data: { repository: { i1: validIssue } }, errors: "wrong" })}\n`,
+          stderr: "",
+          error: undefined,
+        },
+        "read-errors",
+      ],
+      [
+        "status 1 with errors string",
+        {
+          status: 1,
+          stdout: `${JSON.stringify({ data: { repository: { i1: validIssue } }, errors: "wrong" })}\n`,
+          stderr: "bad error payload",
+          error: undefined,
+        },
+        "read-failed",
+      ],
+    ] as const) {
+      const results = await Effect.runPromise(
+        readTimelineTrustBatch(repo, [{ number: 1, read: "plan #1" }]).pipe(
+          Effect.provideService(ReadConcurrency, 4),
+          Effect.provide(mockFor(reply)),
+        ),
+      );
+      const trust = results.get(1)?.trust;
+      expect(trust?.kind, label).toBe("untrusted");
+      if (trust?.kind === "untrusted") expect(trust.failure, label).toBe(expectedFailure);
+    }
+
+    const planNode = {
+      number: 1,
+      title: "One",
+      state: "OPEN",
+      stateReason: null,
+      body: "<!-- plan-contract: v5 -->\n",
+      createdAt: "2026-08-21T00:00:00Z",
+      updatedAt: "2026-08-21T00:00:00Z",
+      labels: { nodes: [{ name: "plan" }], pageInfo: { hasNextPage: false, endCursor: null } },
+    };
+    const runNamed = (reply: ProcessResult) =>
+      Effect.runPromise(
+        Effect.result(
+          namedPlans([1, 2]).pipe(
+            Effect.provideService(ReadConcurrency, 4),
+            Effect.provide(Layer.merge(mockFor(reply), PlanRepository.layer)),
+          ),
+        ),
+      );
+
+    const erroredAlias = await runNamed({
+      status: 1,
+      stdout: `${JSON.stringify({
+        data: {
+          repository: {
+            nameWithOwner: "DocksDocks/fixture",
+            url: "https://github.com/DocksDocks/fixture",
+            i1: planNode,
+            i2: null,
+          },
+        },
+        errors: [{ path: ["repository", "i2"], message: "Resource not accessible" }],
+      })}\n`,
+      stderr: "gh: Resource not accessible",
+      error: undefined,
+    });
+    expect(erroredAlias._tag).toBe("Failure");
+    if (erroredAlias._tag === "Failure") {
+      expect(erroredAlias.failure._tag).toBe("GraphqlError");
+      expect(erroredAlias.failure.message).toContain("Resource not accessible");
+    }
+
+    for (const [label, reply, expectedTag] of [
+      [
+        "status 1 with valid JSON and no errors",
+        {
+          status: 1,
+          stdout: `${JSON.stringify({
+            data: {
+              repository: {
+                nameWithOwner: "DocksDocks/fixture",
+                url: "https://github.com/DocksDocks/fixture",
+                i1: planNode,
+                i2: planNode,
+              },
+            },
+          })}\n`,
+          stderr: "boom",
+          error: undefined,
+        },
+        "GhError",
+      ],
+      [
+        "status null with valid JSON and no errors",
+        {
+          status: null,
+          stdout: `${JSON.stringify({
+            data: {
+              repository: {
+                nameWithOwner: "DocksDocks/fixture",
+                url: "https://github.com/DocksDocks/fixture",
+                i1: planNode,
+                i2: planNode,
+              },
+            },
+          })}\n`,
+          stderr: "signal",
+          error: undefined,
+        },
+        "GhError",
+      ],
+      [
+        "status 0 with errors string",
+        {
+          status: 0,
+          stdout: `${JSON.stringify({
+            data: {
+              repository: {
+                nameWithOwner: "DocksDocks/fixture",
+                url: "https://github.com/DocksDocks/fixture",
+                i1: planNode,
+                i2: planNode,
+              },
+            },
+            errors: "wrong",
+          })}\n`,
+          stderr: "",
+          error: undefined,
+        },
+        "GraphqlError",
+      ],
+    ] as const) {
+      const outcome = await runNamed(reply);
+      expect(outcome._tag, label).toBe("Failure");
+      if (outcome._tag === "Failure") expect(outcome.failure._tag, label).toBe(expectedTag);
+    }
+  });
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "returns same in codePlanDiff for fresh clones without stored loose blobs",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "plan-diff-fresh-"));
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+      const repo = join(root, "repo");
+      mkdirSync(repo, { recursive: true });
+      runGit(repo, ["init", "-q", "-b", "main"], GIT_ENV);
+      const copy = Buffer.from("<!-- plan-contract: v5 -->\n\n## Goal\n\nSame.\n", "utf8");
+      const blob = createHash("sha1").update(`blob ${copy.length}\0`).update(copy).digest("hex");
+      const pass = { round: 1, blob };
+      const prevCwd = process.cwd();
+      process.chdir(repo);
+      try {
+        const withSections = await Effect.runPromise(
+          codePlanDiff("review-inputs: refused: ", pass, copy).pipe(
+            Effect.provide(PlanProcess.layer),
+          ),
+        );
+        const withoutSections = await Effect.runPromise(
+          codePlanDiff("round-comment: refused: ", pass, copy, {
+            oid: blob,
+            includeSections: false,
+          }).pipe(Effect.provide(PlanProcess.layer)),
+        );
+        expect(withSections).toStrictEqual({ kind: "same", pass });
+        expect(withoutSections).toStrictEqual({ kind: "same", pass });
+      } finally {
+        process.chdir(prevCwd);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "resolves base blobs and symlinks in blob:none and tree:0 partial clones",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "partial-clone-"));
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+      const seed = join(root, "seed");
+      const origin = join(root, "origin.git");
+      mkdirSync(join(seed, "deep"), { recursive: true });
+      runGit(seed, ["init", "-q", "-b", "main"], GIT_ENV);
+      writeFileSync(join(seed, "deep", "rules.md"), "# partial rules\n");
+      symlinkSync("rules.md", join(seed, "deep", "CLAUDE.md"));
+      runGit(seed, ["add", "-A"], GIT_ENV);
+      runGit(seed, ["commit", "-q", "-m", "base"], GIT_ENV);
+      const base = runGit(seed, ["rev-parse", "HEAD"], GIT_ENV).trim();
+      const expected = runGit(seed, ["rev-parse", `${base}:deep/rules.md`], GIT_ENV).trim();
+      runGit(root, ["clone", "--quiet", "--bare", seed, origin], GIT_ENV);
+      runGit(origin, ["config", "uploadpack.allowFilter", "true"], GIT_ENV);
+
+      for (const filter of ["blob:none", "tree:0"]) {
+        const clone = join(root, `clone-${filter.replace(":", "-")}`);
+        runGit(
+          root,
+          ["clone", "--quiet", "--no-checkout", `--filter=${filter}`, `file://${origin}`, clone],
+          GIT_ENV,
+        );
+        const resolved = await Effect.runPromise(
+          resolveBaseBlobs(base, ["deep/rules.md", "deep/CLAUDE.md"], clone).pipe(
+            Effect.provide(PlanProcess.layer),
+          ),
+        );
+        expect(resolved.get("deep/rules.md"), filter).toBe(expected);
+        expect(resolved.get("deep/CLAUDE.md"), filter).toBe(expected);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
+    "keeps blobPatch uncolored and counts lines accurately when color.ui=always",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "blob-patch-color-"));
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+      const repo = join(root, "repo");
+      mkdirSync(repo, { recursive: true });
+      runGit(repo, ["init", "-q", "-b", "main"], GIT_ENV);
+      runGit(repo, ["config", "color.ui", "always"], GIT_ENV);
+      writeFileSync(join(repo, "a.txt"), "one\ntwo\n");
+      writeFileSync(join(repo, "b.txt"), "one\nthree\nfour\n");
+      const oldBlob = runGit(repo, ["hash-object", "-w", "a.txt"], GIT_ENV).trim();
+      const newBlob = runGit(repo, ["hash-object", "-w", "b.txt"], GIT_ENV).trim();
+      const prevCwd = process.cwd();
+      process.chdir(repo);
+      try {
+        const patch = await Effect.runPromise(
+          blobPatch("review-inputs: refused: ", oldBlob, newBlob).pipe(
+            Effect.provide(PlanProcess.layer),
+          ),
+        );
+        expect(patch).toBeDefined();
+        expect(patch?.bytes.toString("latin1")).not.toContain("\u001b[");
+        expect(patch?.lines).toBe(3);
+      } finally {
+        process.chdir(prevCwd);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it("keeps malformed pending-header precedence ahead of conflicting receipts", () => {
+    const planText = [
+      "<!-- plan-contract: v5 -->",
+      "",
+      "## Goal",
+      "",
+      "Keep order.",
+      "",
+      "## Research",
+      "",
+      "Notes.",
+      "",
+      "## Steps",
+      "",
+      "| # | Id | Task | Files | Depends | Effect | Status | Done when |",
+      "|---:|---|---|---|---|---|---|---|",
+      "| 1 | s1 | Do work | a.ts | - | local | todo | Done |",
+      "",
+      "## Acceptance",
+      "",
+      "| ID | Command | Expected |",
+      "|---|---|---|",
+      "| a1 | `true` | Exit 0 |",
+      "",
+      "## Do not touch",
+      "",
+      "None.",
+      "",
+      "## Open questions",
+      "",
+      "None.",
+      "",
+      "## Verification Results",
+      "",
+      "Not run.",
+      "",
+    ].join("\n");
+    const blob = createHash("sha1")
+      .update(`blob ${Buffer.byteLength(planText, "utf8")}\0`)
+      .update(planText, "utf8")
+      .digest("hex");
+    const source = {
+      assignees: [{ login: "plan-agent" }],
+      comments: [
+        {
+          fullDatabaseId: "1",
+          author: { login: "plan-agent" },
+          createdAt: "2026-08-21T00:00:00Z",
+          body: `### Plan review round 3\n\nPlan-review: pass\n\nNone.\n\nReviewed export: plan-review round 3 blob ${blob}`,
+        },
+        {
+          fullDatabaseId: "2",
+          author: { login: "plan-agent" },
+          createdAt: "2026-08-21T00:01:00Z",
+          body: "#### Manager response to round 3\nPlan pass: item 3, round 3\n\nFollow-up issue: pending",
+        },
+        {
+          fullDatabaseId: "3",
+          author: { login: "plan-agent" },
+          createdAt: "2026-08-21T00:02:00Z",
+          body: "Follow-up issue: https://github.com/DocksDocks/fixture/issues/9\nFor: 2",
+        },
+        {
+          fullDatabaseId: "4",
+          author: { login: "plan-agent" },
+          createdAt: "2026-08-21T00:03:00Z",
+          body: "Follow-up issue: https://github.com/DocksDocks/fixture/issues/10\nFor: 2",
+        },
+      ],
+    };
+    expect(() =>
+      passRecord(source, "plan-agent", "plan", 3, {
+        plan: strictPlan(planText, "export"),
+        blob,
+        closures: [],
+        nameWithOwner: "DocksDocks/fixture",
+      }),
+    ).toThrow(/does not start with the pending header/);
   });
 });

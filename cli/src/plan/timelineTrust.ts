@@ -350,20 +350,40 @@ export const readTimelineTrustBatch = Effect.fn("plan.readTimelineTrustBatch")(f
       continue;
     }
 
+    const rawErrors = field(doc, "errors");
+    const repoNode = at(doc, "data", "repository");
+    const hasRepo = typeof repoNode === "object" && repoNode !== null;
     const aliases = new Set(chunk.map((req) => `i${req.number}`));
     const aliasErrors = new Set<string>();
-    let hasGlobalError = false;
-    for (const entry of list(field(doc, "errors"))) {
-      const first = at(entry, "path", "0");
-      const second = text(at(entry, "path", "1"));
-      if (first === "repository" && second !== undefined && aliases.has(second))
-        aliasErrors.add(second);
-      else hasGlobalError = true;
+    let hasGlobalError = rawErrors !== undefined && !Array.isArray(rawErrors);
+    if (Array.isArray(rawErrors)) {
+      for (const entry of rawErrors) {
+        const entryPath = field(entry, "path");
+        const first = Array.isArray(entryPath) ? entryPath[0] : undefined;
+        const second = Array.isArray(entryPath) ? text(entryPath[1]) : undefined;
+        if (
+          typeof entry === "object" &&
+          entry !== null &&
+          typeof field(entry, "message") === "string" &&
+          first === "repository" &&
+          second !== undefined &&
+          aliases.has(second) &&
+          (!hasRepo || field(repoNode, second) === null || field(repoNode, second) === undefined)
+        )
+          aliasErrors.add(second);
+        else hasGlobalError = true;
+      }
     }
 
-    const repoNode = at(doc, "data", "repository");
-    if (hasGlobalError || typeof repoNode !== "object" || repoNode === null) {
-      const failure = hasGlobalError || result.status === 0 ? "read-errors" : "read-failed";
+    const unexplainedNonZero =
+      result.status !== 0 &&
+      (result.status === null ||
+        hasGlobalError ||
+        !Array.isArray(rawErrors) ||
+        aliasErrors.size === 0);
+    if (hasGlobalError || !hasRepo || unexplainedNonZero) {
+      const failure =
+        unexplainedNonZero || (result.status !== 0 && !hasRepo) ? "read-failed" : "read-errors";
       const detail = result.stderr.trim() || `exit ${result.status}`;
       for (const req of chunk) {
         results.set(req.number, {

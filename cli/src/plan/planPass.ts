@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { Effect } from "effect";
 
 import { ROUND_NUMBER } from "./args";
@@ -102,6 +104,12 @@ export interface CodePlanDiffOptions {
   readonly includeSections?: boolean;
 }
 
+const blobOid = (copy: Buffer, hexLength: number): string | undefined => {
+  const algorithm = hexLength === 64 ? "sha256" : hexLength === 40 ? "sha1" : undefined;
+  if (algorithm === undefined) return undefined;
+  return createHash(algorithm).update(`blob ${copy.length}\0`).update(copy).digest("hex");
+};
+
 export const codePlanDiff = Effect.fn("plan.planPass.codePlanDiff")(function* (
   prefix: string,
   pass: PlanPass | undefined,
@@ -112,21 +120,18 @@ export const codePlanDiff = Effect.fn("plan.planPass.codePlanDiff")(function* (
     const noPass: PlanDiff = { kind: "noPass" };
     return noPass;
   }
+  const copyOid = options.oid ?? blobOid(copy, pass.blob.length);
+  if (copyOid !== undefined && copyOid === pass.blob) {
+    const same: PlanDiff = { kind: "same", pass };
+    return same;
+  }
   const includeSections = options.includeSections !== false;
   let exported: Buffer | undefined;
   if (includeSections) {
     exported = yield* storedBlob(prefix, pass.blob);
     if (exported === undefined) return yield* refusal(missingExport(pass), prefix);
-    if (exported.equals(copy)) {
-      const same: PlanDiff = { kind: "same", pass };
-      return same;
-    }
   } else {
     if (!(yield* blobStored(prefix, pass.blob))) return yield* refusal(missingExport(pass), prefix);
-    if (options.oid !== undefined && options.oid === pass.blob) {
-      const same: PlanDiff = { kind: "same", pass };
-      return same;
-    }
   }
   const stored = yield* roundGit(prefix)(["hash-object", "--no-filters", "-w", "--stdin"], {
     input: copy,

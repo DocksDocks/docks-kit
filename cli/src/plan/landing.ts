@@ -21,7 +21,6 @@ import {
   readBoundedFile,
   replayDispositions,
   reviewedExport,
-  strictPlan,
   verifiedReceipts,
   type GateArguments,
 } from "./dispositions";
@@ -333,41 +332,44 @@ const restPagesAsync = (target: Target, route: string) =>
 
 type CheckEffect<A> = Effect.Effect<A, GateStop | PlanFailure, PlanProcess | PlanRepository>;
 
-const ordered3 = <A, B, C>(
+const unwrapResult = <A>(outcome: Result.Result<A, GateStop | PlanFailure>): CheckEffect<A> =>
+  outcome._tag === "Success" ? Effect.succeed(outcome.success) : Effect.fail(outcome.failure);
+
+const prefetch3 = <A, B, C>(
   a: CheckEffect<A>,
   b: CheckEffect<B>,
   c: CheckEffect<C>,
-): CheckEffect<readonly [A, B, C]> =>
+): CheckEffect<readonly [() => CheckEffect<A>, () => CheckEffect<B>, () => CheckEffect<C>]> =>
   Effect.gen(function* () {
     const concurrency = yield* ReadConcurrency;
-    if (concurrency <= 1) return [yield* a, yield* b, yield* c] as const;
+    if (concurrency <= 1) return [() => a, () => b, () => c] as const;
     const [ra, rb, rc] = yield* Effect.all([Effect.result(a), Effect.result(b), Effect.result(c)], {
       concurrency,
     });
-    if (ra._tag === "Failure") return yield* ra.failure;
-    if (rb._tag === "Failure") return yield* rb.failure;
-    if (rc._tag === "Failure") return yield* rc.failure;
-    return [ra.success, rb.success, rc.success] as const;
+    return [() => unwrapResult(ra), () => unwrapResult(rb), () => unwrapResult(rc)] as const;
   });
 
-const ordered4 = <A, B, C, D>(
+const prefetch4 = <A, B, C, D>(
   a: CheckEffect<A>,
   b: CheckEffect<B>,
   c: CheckEffect<C>,
   d: CheckEffect<D>,
-): CheckEffect<readonly [A, B, C, D]> =>
+): CheckEffect<
+  readonly [() => CheckEffect<A>, () => CheckEffect<B>, () => CheckEffect<C>, () => CheckEffect<D>]
+> =>
   Effect.gen(function* () {
     const concurrency = yield* ReadConcurrency;
-    if (concurrency <= 1) return [yield* a, yield* b, yield* c, yield* d] as const;
+    if (concurrency <= 1) return [() => a, () => b, () => c, () => d] as const;
     const [ra, rb, rc, rd] = yield* Effect.all(
       [Effect.result(a), Effect.result(b), Effect.result(c), Effect.result(d)],
       { concurrency },
     );
-    if (ra._tag === "Failure") return yield* ra.failure;
-    if (rb._tag === "Failure") return yield* rb.failure;
-    if (rc._tag === "Failure") return yield* rc.failure;
-    if (rd._tag === "Failure") return yield* rd.failure;
-    return [ra.success, rb.success, rc.success, rd.success] as const;
+    return [
+      () => unwrapResult(ra),
+      () => unwrapResult(rb),
+      () => unwrapResult(rc),
+      () => unwrapResult(rd),
+    ] as const;
   });
 
 const gitCall = Effect.fn("plan.landing.gitCall")(function* (
@@ -726,7 +728,8 @@ const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
   if (concurrency > 1 && checks.length > 0) {
     const distinctRunIds = [...new Set(checks.map((entry) => entry.run))];
     const prefetchedRuns = new Map<string, Result.Result<unknown, GateStop | PlanFailure>>();
-    const prefetchedJobs = new Map<string, Result.Result<unknown, GateStop | PlanFailure>>();
+    const prefetchedJobs: Array<Result.Result<unknown, GateStop | PlanFailure> | undefined> =
+      Array.from({ length: checks.length });
     yield* Effect.forEach(
       [
         ...distinctRunIds.map((runId) =>
@@ -740,14 +743,14 @@ const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
             ),
           ),
         ),
-        ...checks.map(({ id }) => {
+        ...checks.map(({ id }, index) => {
           const checkId = String(id);
           return Effect.result(
             keyedReadAsync(target, `actions/jobs/${checkId}`, [["id", id]]),
           ).pipe(
             Effect.tap((outcome) =>
               Effect.sync(() => {
-                prefetchedJobs.set(checkId, outcome);
+                prefetchedJobs[index] = outcome;
               }),
             ),
           );
@@ -760,19 +763,15 @@ const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
       const hit = prefetchedRuns.get(runId);
       return hit === undefined
         ? keyedReadAsync(target, `actions/runs/${runId}`, [["id", Number(runId)]])
-        : hit._tag === "Success"
-          ? Effect.succeed(hit.success)
-          : Effect.fail(hit.failure);
+        : unwrapResult(hit);
     };
-    const jobReads = (checkId: string, id: number) => {
-      const hit = prefetchedJobs.get(checkId);
+    const jobReads = (index: number, checkId: string, id: number) => {
+      const hit = prefetchedJobs[index];
       return hit === undefined
         ? keyedReadAsync(target, `actions/jobs/${checkId}`, [["id", id]])
-        : hit._tag === "Success"
-          ? Effect.succeed(hit.success)
-          : Effect.fail(hit.failure);
+        : unwrapResult(hit);
     };
-    for (const { checkRun, id, run: runId, job: jobId } of checks) {
+    for (const [index, { checkRun, id, run: runId, job: jobId }] of checks.entries()) {
       const checkId = String(id);
       const notEarlier = (fact: string, action?: Action) =>
         stop(
@@ -841,7 +840,7 @@ const earlierRunsGate = Effect.fn("plan.landing.earlierRunsGate")(function* (
         return yield* notEarlier(
           `has check suite ${verified.suite}, not ${displayed(at(checkRun, "check_suite", "id"), verified.suite)}`,
         );
-      const job = yield* jobReads(checkId, id);
+      const job = yield* jobReads(index, checkId, id);
       const jobAttempt = idOf(at(job, "run_attempt"));
       if (
         idOf(at(job, "run_id")) !== Number(runId) ||
@@ -945,7 +944,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
 ) {
   const pr = Number(options.pr);
   const pullLabel = `pull request ${options.pr}`;
-  const [required, branchInfo, pull] = yield* ordered3(
+  const [readRequired, readBranchInfo, readPull] = yield* prefetch3(
     requiredCheck(target, defaultBranch, true),
     keyedReadAsync(target, `branches/${defaultBranch}`, [["name", defaultBranch]]),
     Effect.flatMap(
@@ -962,6 +961,8 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
       (value) => echoing(value, pullLabel, [["number", pr]]),
     ),
   );
+  const required = yield* readRequired();
+  const branchInfo = yield* readBranchInfo();
   const classic = at(branchInfo, "protection", "required_status_checks");
   if (
     classic !== undefined &&
@@ -970,6 +971,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   )
     return yield* stop(`classic protection of ${defaultBranch} requires checks`);
 
+  const pull = yield* readPull();
   if (at(pull, "headRefOid") !== options.head)
     return yield* stop(
       `pull request ${options.pr} has head ${displayed(at(pull, "headRefOid"), options.head)}, not ${options.head}`,
@@ -995,21 +997,23 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     yield* echoingEach(list(at(suites, "check_suites")), route, [["head_sha", sha]]);
     return at(suites, "total_count");
   });
-  const [mergeSuites, mergeStatusObj, headSuites, statusPagesRaw] = yield* ordered4(
+  const [readMergeSuites, readMergeStatus, readHeadSuites, readStatusPages] = yield* prefetch4(
     suiteCount(merge),
     keyedReadAsync(target, `commits/${merge}/status`, [["sha", merge]]),
     suiteCount(options.head),
     restPagesAsync(target, `commits/${options.head}/status?per_page=100`),
   );
-  const mergeStatuses = at(mergeStatusObj, "total_count");
+  const mergeSuites = yield* readMergeSuites();
+  const mergeStatuses = at(yield* readMergeStatus(), "total_count");
   if (mergeSuites !== 0 || mergeStatuses !== 0)
     return yield* stop(`test merge ${merge} has its own check suites or statuses`);
 
+  const headSuites = yield* readHeadSuites();
   if (typeof headSuites !== "number" || headSuites >= 1000)
     return yield* stop(`the head has ${displayed(headSuites, 0)} check suites`);
 
   const statusRoute = `commits/${options.head}/status?per_page=100`;
-  const statusPages = list(statusPagesRaw);
+  const statusPages = list(yield* readStatusPages());
   yield* echoingEach(statusPages, statusRoute, [["sha", options.head]]);
   const statuses = statusPages.flatMap((page) => list(at(page, "statuses")));
   if (statusPages.length === 0 || at(statusPages[0], "total_count") !== statuses.length)
@@ -1024,13 +1028,13 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   const checkRunsRoute = `commits/${options.head}/check-runs?check_name=${encodeURIComponent(required.context)}&filter=all`;
   const verifiedAttempt = Number(options.attempt);
   const workflowFile = path.posix.basename(options.workflow);
-  const [pagesRaw, run, workflow, jobs] = yield* ordered4(
+  const [readCheckRuns, readRun, readWorkflow, readJobs] = yield* prefetch4(
     restPagesAsync(target, checkRunsRoute),
     keyedReadAsync(target, `actions/runs/${options.run}`, [["id", Number(options.run)]]),
     keyedReadAsync(target, `actions/workflows/${workflowFile}`, [["path", options.workflow]]),
     attemptJobs(target, options.run, verifiedAttempt, true),
   );
-  const pages = list(pagesRaw);
+  const pages = list(yield* readCheckRuns());
   const runs = pages.flatMap((page) => list(at(page, "check_runs")));
   yield* echoingEach(runs, checkRunsRoute, [
     ["head_sha", options.head],
@@ -1039,6 +1043,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
   if (at(pages[0], "total_count") !== runs.length)
     return yield* stop(`the ${required.context} check runs of the head are incomplete`);
   if (runs.length === 0) return yield* stop(`the head has no ${required.context} check run`, BACK);
+  const run = yield* readRun();
   if (at(run, "head_sha") !== options.head)
     return yield* stop(
       `run ${options.run} has head ${displayed(at(run, "head_sha"), options.head)}, not ${options.head}`,
@@ -1065,6 +1070,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(
       `run ${options.run} has path ${displayed(at(run, "path"), options.workflow)}, not ${options.workflow}`,
     );
+  const workflow = yield* readWorkflow();
   if (idOf(at(run, "workflow_id")) === undefined)
     return yield* stop(`run ${options.run} has no valid workflow_id`);
   const workflowId = idOf(at(workflow, "id"));
@@ -1073,6 +1079,8 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(
       `run ${options.run} has workflow_id ${displayed(at(run, "workflow_id"), workflowId)}, not ${workflowId}`,
     );
+
+  const jobs = yield* readJobs();
 
   const isCheckJob = (checkRun: unknown) => (job: unknown) =>
     idOf(at(job, "id")) !== undefined &&
@@ -1212,7 +1220,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     return yield* stop(`job ${recordJobId} logs head ${loggedHead}, not ${options.head}`, BACK);
   if (loggedBase !== options.base)
     return yield* stop(`job ${recordJobId} logs base ${loggedBase}, not ${options.base}`, BACK);
-  const [testMergeCommit, file, readyRead] = yield* ordered3(
+  const [readTestMergeCommit, readWorkflowFile, readReady] = yield* prefetch3(
     keyedReadAsync(target, `commits/${testMerge}`, [["sha", testMerge]]),
     keyedReadAsync(target, `contents/${options.workflow}?ref=${testMerge}`, [
       ["path", options.workflow],
@@ -1221,6 +1229,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
       echoing(value, "the ready-event read", [["repository.pullRequest.number", pr]]),
     ),
   );
+  const testMergeCommit = yield* readTestMergeCommit();
   const parents = list(at(testMergeCommit, "parents")).map((parent) =>
     displayed(at(parent, "sha"), testMerge),
   );
@@ -1230,6 +1239,7 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
       BACK,
     );
 
+  const file = yield* readWorkflowFile();
   const where = `${options.workflow} at ${testMerge}`;
   const content = text(at(file, "content"));
   if (at(file, "type") !== "file" || at(file, "encoding") !== "base64" || content === undefined)
@@ -1248,6 +1258,8 @@ const checksGate = Effect.fn("plan.landing.checksGate")(function* (
     !sameMapping(field(steps[0].step, "env"), RECORD_ENV)
   )
     return yield* stop(`${where} has another ${RECORD_STEP} step`);
+
+  const readyRead = yield* readReady();
 
   const ready = list(at(readyRead, "repository", "pullRequest", "timelineItems", "nodes")).at(-1);
   if (ready === undefined) return yield* stop(`pull request ${options.pr} has no ready event`);
@@ -1432,7 +1444,6 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
     bodyClosures(exported, exportLabel, options.number, nameWithOwner),
   );
   const gated = closures.length > 0;
-  const exportedPlan = gated ? yield* attempt(() => strictPlan(exported, exportLabel)) : undefined;
   if (gated && (options.round === undefined || options.results === undefined))
     return yield* stop(
       `the reviewed export closes ${closures.join(", ")}, so the plan needs --round and --results`,
@@ -1441,18 +1452,16 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
     return yield* stop(
       "the reviewed export closes no other issue, so the plan takes no --round or --results",
     );
-  const liveLabel = `plan #${issue.number}`;
   const live = yield* attempt(() =>
-    bodyClosures(issue.body, liveLabel, options.number, nameWithOwner),
+    bodyClosures(issue.body, `plan #${issue.number}`, options.number, nameWithOwner),
   );
   if ([...live].sort().join(" ") !== [...closures].sort().join(" "))
     return yield* stop(
       `the live Goal closes ${live.join(", ") || "no other issue"}, not ${closures.join(", ") || "no other issue"}`,
     );
-  const livePlan = gated ? yield* attempt(() => strictPlan(issue.body, liveLabel)) : undefined;
   const digest = createHash("sha256").update(issue.body, "utf8").digest("hex");
   let counted = "";
-  if (gated && exportedPlan !== undefined && livePlan !== undefined) {
+  if (gated) {
     yield* filingCheck(target, options.number);
     const gate: GateArguments = {
       issue: String(options.number),
@@ -1462,15 +1471,11 @@ const dispositionsGate = Effect.fn("plan.landing.dispositionsGate")(function* (
       round: Number(options.round),
       resultsFile: options.results,
     };
-    const { results } = yield* replayDispositions(
-      gate,
-      {
-        ...gate,
-        exportFile: bytes.exportFile,
-        resultsFile: bytes.results,
-      },
-      { issue, nameWithOwner, exported: exportedPlan, live: livePlan, closures },
-    );
+    const { results } = yield* replayDispositions(gate, {
+      ...gate,
+      exportFile: bytes.exportFile,
+      resultsFile: bytes.results,
+    });
     if (results === undefined) return yield* stop("the replay returned no results");
     const { outcomes } = results;
     const open = outcomes.filter((outcome) => outcome.kind === "open");

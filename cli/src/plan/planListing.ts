@@ -14,7 +14,7 @@ import {
 } from "./github";
 import { refuse } from "./output";
 import { PlanRepository, ReadConcurrency } from "./services";
-import { at, field, GhError, GraphqlError, list, text, type IssueSummary } from "./types";
+import { field, GhError, GraphqlError, text, type IssueSummary } from "./types";
 
 export const PLAN_LIST_LIMIT = 500;
 const NAMED_PLAN_BATCH_SIZE = 20;
@@ -182,46 +182,82 @@ export const namedPlans = Effect.fn("plan.namedPlans")(function* (numbers: Reado
     );
     const data = field(response, "data");
     const repo = field(data, "repository");
-    const errors = list(field(response, "errors"));
+    const rawErrors = field(response, "errors");
+    const malformedErrors = rawErrors !== undefined && !Array.isArray(rawErrors);
+    const errors = Array.isArray(rawErrors) ? rawErrors : [];
     const errorMessage = (entry: unknown): string => {
       const message = field(entry, "message");
       if (typeof message === "string") return message;
       if (typeof message === "number" || typeof message === "boolean") return String(message);
       return "malformed errors";
     };
-    if (typeof repo !== "object" || repo === null) {
+    const aliases = new Set(chunk.map((number) => `i${number}`));
+    const aliasErrors = new Map<string, unknown>();
+    let firstGlobalError: unknown;
+    const hasRepo = typeof repo === "object" && repo !== null;
+    for (const entry of errors) {
+      const entryPath = field(entry, "path");
+      const first = Array.isArray(entryPath) ? entryPath[0] : undefined;
+      const second = Array.isArray(entryPath) ? text(entryPath[1]) : undefined;
+      if (
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof field(entry, "message") === "string" &&
+        first === "repository" &&
+        second !== undefined &&
+        aliases.has(second) &&
+        (!hasRepo || field(repo, second) === null || field(repo, second) === undefined)
+      ) {
+        if (!aliasErrors.has(second)) aliasErrors.set(second, entry);
+      } else if (firstGlobalError === undefined) {
+        firstGlobalError = entry;
+      }
+    }
+    if (malformedErrors) {
+      if (result.status !== 0)
+        return yield* new GhError({
+          message: `gh api graphql failed: ${result.stderr.trim() || `exit ${result.status}`}`,
+        });
+      return yield* new GraphqlError({
+        message: "gh api graphql returned errors: malformed errors",
+      });
+    }
+    if (
+      result.status !== 0 &&
+      (result.status === null ||
+        !Array.isArray(rawErrors) ||
+        errors.length === 0 ||
+        (firstGlobalError === undefined && aliasErrors.size === 0))
+    )
+      return yield* new GhError({
+        message: `gh api graphql failed: ${result.stderr.trim() || `exit ${result.status}`}`,
+      });
+    if (!hasRepo) {
       if (errors.length > 0) {
         return yield* new GraphqlError({
           message: `gh api graphql returned errors: ${errorMessage(errors[0])}`,
         });
       }
-      if (result.status !== 0)
-        return yield* new GhError({
-          message: `gh api graphql failed: ${result.stderr.trim() || `exit ${result.status}`}`,
-        });
       return yield* new GraphqlError({ message: "gh api graphql returned missing data" });
+    }
+    if (firstGlobalError !== undefined) {
+      return yield* new GraphqlError({
+        message: `gh api graphql returned errors: ${errorMessage(firstGlobalError)}`,
+      });
     }
     firstData ??= data;
     for (const number of chunk) {
       const alias = `i${number}`;
-      const node = field(repo, alias);
-      if (typeof node !== "object" || node === null)
-        return yield* refuse(`issue #${number} was not found`);
-      const aliasError = errors.find(
-        (entry) =>
-          at(entry, "path", "0") === "repository" && text(at(entry, "path", "1")) === alias,
-      );
+      const aliasError = aliasErrors.get(alias);
       if (aliasError !== undefined) {
         return yield* new GraphqlError({
           message: `gh api graphql returned errors: ${errorMessage(aliasError)}`,
         });
       }
+      const node = field(repo, alias);
+      if (typeof node !== "object" || node === null)
+        return yield* refuse(`issue #${number} was not found`);
       nodes.push(node);
-    }
-    if (errors.length > 0) {
-      return yield* new GraphqlError({
-        message: `gh api graphql returned errors: ${errorMessage(errors[0])}`,
-      });
     }
   }
   const selection: Selection = {

@@ -101,14 +101,16 @@ const ProcessScope = Context.Reference<ProcessControl | undefined>("docks-kit/pl
 });
 
 export const withProcessScope = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-  Effect.provideService(effect, ProcessScope, {
-    deadline: undefined,
-    bound: undefined,
-    ranOut: false,
-  });
+  Effect.suspend(() =>
+    Effect.provideService(effect, ProcessScope, {
+      deadline: undefined,
+      bound: undefined,
+      ranOut: false,
+    }),
+  );
 
 export const ReadConcurrency = Context.Reference<number>("docks-kit/plan/ReadConcurrency", {
-  defaultValue: () => (process.env["GH_STUB_STATE"] ? 1 : READ_CONCURRENCY),
+  defaultValue: () => READ_CONCURRENCY,
 });
 
 export interface ProcessOptions {
@@ -255,8 +257,6 @@ export class PlanProcess extends Context.Service<
           let stdoutBytes = 0;
           let stderrBytes = 0;
           let settled = false;
-          let timedOut = false;
-          let overflowed = false;
           let timer: ReturnType<typeof setTimeout> | undefined;
           const finish = (status: number | null, error: ProcessResult["error"]): void => {
             if (settled) return;
@@ -271,36 +271,37 @@ export class PlanProcess extends Context.Service<
               }),
             );
           };
+          const abortChild = (code: "ETIMEDOUT" | "ENOBUFS"): void => {
+            if (settled) return;
+            try {
+              child.kill("SIGKILL");
+            } catch {}
+            child.stdin?.destroy();
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+            finish(null, { code, message: `spawn ${command} ${code}` });
+          };
           if (timeout !== undefined) {
             timer = setTimeout(() => {
-              timedOut = true;
-              try {
-                child.kill("SIGKILL");
-              } catch {}
+              abortChild("ETIMEDOUT");
             }, timeout);
           }
+          child.stdout?.on("error", () => undefined);
           child.stdout?.on("data", (chunk: Buffer) => {
+            if (settled) return;
             stdoutBytes += chunk.length;
             if (stdoutBytes > maxBuffer) {
-              if (!overflowed) {
-                overflowed = true;
-                try {
-                  child.kill("SIGKILL");
-                } catch {}
-              }
+              abortChild("ENOBUFS");
               return;
             }
             stdoutChunks.push(chunk);
           });
+          child.stderr?.on("error", () => undefined);
           child.stderr?.on("data", (chunk: Buffer) => {
+            if (settled) return;
             stderrBytes += chunk.length;
             if (stderrBytes > maxBuffer) {
-              if (!overflowed) {
-                overflowed = true;
-                try {
-                  child.kill("SIGKILL");
-                } catch {}
-              }
+              abortChild("ENOBUFS");
               return;
             }
             stderrChunks.push(chunk);
@@ -309,14 +310,6 @@ export class PlanProcess extends Context.Service<
             finish(null, { code: errnoCode(error), message: error.message });
           });
           child.on("close", (code) => {
-            if (timedOut) {
-              finish(null, { code: "ETIMEDOUT", message: `spawn ${command} ETIMEDOUT` });
-              return;
-            }
-            if (overflowed) {
-              finish(null, { code: "ENOBUFS", message: `spawn ${command} ENOBUFS` });
-              return;
-            }
             finish(code, undefined);
           });
           if (child.stdin !== null) {
@@ -331,6 +324,9 @@ export class PlanProcess extends Context.Service<
               try {
                 child.kill("SIGKILL");
               } catch {}
+              child.stdin?.destroy();
+              child.stdout?.destroy();
+              child.stderr?.destroy();
             }
           });
         });

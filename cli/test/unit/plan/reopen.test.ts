@@ -1115,4 +1115,125 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "reopen revalidates governing facts when pre-write labels paginate past page 1",
+    () => {
+      const closedEventFields =
+        "... on ClosedEvent{createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid associatedPullRequests(first:100){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}";
+      const preWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
+      const labelsPageQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String!){repository(owner:$owner,name:$name){issue(number:$number){${issueConnectionSelection("labels", "name", "", true)}}}}`;
+
+      for (const [label, change, expected] of [
+        [
+          "closer changed during pagination",
+          () => closedBy(null),
+          (number: number) => settleRefusal(number),
+        ],
+        [
+          "foreign owner added during pagination",
+          () => ({ assignees: ["other-agent"] }),
+          (number: number) => `plan #${number} is owned by other-agent`,
+        ],
+      ] as const) {
+        const context = planCliContext();
+        const plan = context.partialMerge(`reopen pagination race: ${label}`, {
+          assignees: ["plan-agent"],
+        });
+        const storedIssue = context.issue(plan.number);
+        context.schedule(
+          plan.number,
+          { afterReads: 0, ...closedBy(plan.closer) },
+          { afterReads: 3, ...change() },
+        );
+        context.updateState((state) => {
+          state.recorded = [
+            {
+              args: [
+                "api",
+                "graphql",
+                "-f",
+                `query=${preWriteQuery}`,
+                "-f",
+                "owner=DocksDocks",
+                "-f",
+                "name=fixture",
+                "-F",
+                `number=${plan.number}`,
+              ],
+              stdout: `${JSON.stringify({
+                data: {
+                  viewer: { login: "plan-agent" },
+                  repository: {
+                    issue: {
+                      id: `I_${plan.number}`,
+                      body: storedIssue.body,
+                      state: "CLOSED",
+                      stateReason: "COMPLETED",
+                      labels: {
+                        nodes: [{ name: "plan" }, { name: "plan:ongoing" }],
+                        pageInfo: { hasNextPage: true, endCursor: "lbl-p1" },
+                      },
+                      assignedActors: {
+                        nodes: [{ id: "U_plan-agent", login: "plan-agent" }],
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                      },
+                      latestClosure: {
+                        nodes: [
+                          {
+                            createdAt: "2026-08-21T00:00:05Z",
+                            closer: {
+                              __typename: "PullRequest",
+                              number: plan.pr,
+                              url: `https://github.com/DocksDocks/fixture/pull/${plan.pr}`,
+                              state: "MERGED",
+                              mergedAt: "2026-08-21T00:00:00Z",
+                              baseRefName: "main",
+                              repository: { nameWithOwner: "DocksDocks/fixture" },
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              })}\n`,
+            },
+            {
+              args: [
+                "api",
+                "graphql",
+                "-f",
+                `query=${labelsPageQuery}`,
+                "-f",
+                "owner=DocksDocks",
+                "-f",
+                "name=fixture",
+                "-F",
+                `number=${plan.number}`,
+                "-f",
+                "after=lbl-p1",
+              ],
+              stdout: `${JSON.stringify({
+                data: {
+                  repository: {
+                    issue: {
+                      labels: {
+                        nodes: [{ name: "extra" }],
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                      },
+                    },
+                  },
+                },
+              })}\n`,
+            },
+          ];
+        });
+        refuse(reopen(context, plan), expected(plan.number));
+        expect(context.issue(plan.number).state, label).toBe("CLOSED");
+        expect(context.writes(), label).toStrictEqual([]);
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

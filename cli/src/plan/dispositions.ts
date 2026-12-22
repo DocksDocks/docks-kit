@@ -74,7 +74,7 @@ import {
 } from "./reviews";
 import { checkCheckout } from "./checkoutProof";
 import { escapeControls, gateReason, refusal, refused, requireGit, runGit } from "./gateGit";
-import { attempt, field, PlanRefusal, type IssueComment, type PlanIssue } from "./types";
+import { attempt, field, PlanRefusal, type IssueComment } from "./types";
 
 const USAGE =
   "dispositions requires an issue, --export, --head, --export-blob, --round, and --list or --results";
@@ -522,12 +522,15 @@ function filingEvidence(
   round: string,
   label: string,
 ): string | undefined {
-  const { lines: urls } = verifiedReceipts(
-    receipts,
-    response.fullDatabaseId,
-    (receipt) => `the receipt ${receipt.comment.fullDatabaseId} after ${label}`,
-    (count) => `${label} has receipts for ${count} follow-up issues`,
-  );
+  const urls = new Set<string>();
+  for (const receipt of receipts) {
+    checkReceipt(
+      receipt,
+      response.fullDatabaseId,
+      `the receipt ${receipt.comment.fullDatabaseId} after ${label}`,
+    );
+    urls.add(receipt.lines[0]);
+  }
 
   if (receipts.length > 0) {
     const mismatch = pendingResponseMismatch(response.body, phase, round);
@@ -1051,18 +1054,9 @@ type DispositionOutcome =
   | { readonly id: string; readonly kind: "rejected"; readonly evidence: string }
   | { readonly id: string; readonly kind: "fixed" | "open"; readonly rows: ReadonlyArray<string> };
 
-export interface VerifiedDispositionsContext {
-  readonly issue: PlanIssue;
-  readonly nameWithOwner: string;
-  readonly exported: ParsedPlan;
-  readonly live: ParsedPlan;
-  readonly closures: ReadonlyArray<string>;
-}
-
 export const replayDispositions = Effect.fn("plan.replayDispositions")(function* (
   gate: GateArguments,
   paths: GateArguments,
-  verified?: VerifiedDispositionsContext,
 ) {
   const override = GIT_OVERRIDES.find((name) => process.env[name] !== undefined);
   if (override !== undefined)
@@ -1072,35 +1066,23 @@ export const replayDispositions = Effect.fn("plan.replayDispositions")(function*
 
   yield* requireGit(45, "the disposition gate");
 
-  const exported =
-    verified?.exported ??
-    (yield* attempt(() =>
-      strictPlan(
-        reviewedExport(gate.exportFile, paths.exportFile, gate.blob),
-        "the reviewed export",
-      ),
-    ));
+  const exported = yield* attempt(() =>
+    strictPlan(reviewedExport(gate.exportFile, paths.exportFile, gate.blob), "the reviewed export"),
+  );
 
-  let issue: PlanIssue;
-  let nameWithOwner: string;
-  let live: ParsedPlan;
-  if (verified !== undefined) {
-    ({ issue, nameWithOwner, live } = verified);
-  } else {
-    const number = yield* attempt(() => parseIssueNumber(gate.issue)).pipe(
-      Effect.mapError((error) => refusal(error.message)),
-    );
-    ({ issue } = yield* readSnapshot(number, { comments: true, parent: true }).pipe(
-      Effect.catchTags({
-        GhError: (error) => Effect.fail(refusal(error.message)),
-        GraphqlError: (error) => Effect.fail(refusal(error.message)),
-      }),
-    ));
-    if (!contractVersion(issue.body))
-      return yield* refusal(`unreadable plan contract: #${issue.number}`);
-    ({ nameWithOwner } = yield* currentRepository());
-    live = yield* attempt(() => strictPlan(issue.body, `plan #${issue.number}`));
-  }
+  const number = yield* attempt(() => parseIssueNumber(gate.issue)).pipe(
+    Effect.mapError((error) => refusal(error.message)),
+  );
+  const { issue } = yield* readSnapshot(number, { comments: true, parent: true }).pipe(
+    Effect.catchTags({
+      GhError: (error) => Effect.fail(refusal(error.message)),
+      GraphqlError: (error) => Effect.fail(refusal(error.message)),
+    }),
+  );
+  if (!contractVersion(issue.body))
+    return yield* refusal(`unreadable plan contract: #${issue.number}`);
+  const { nameWithOwner } = yield* currentRepository();
+  const live = yield* attempt(() => strictPlan(issue.body, `plan #${issue.number}`));
 
   const acceptance = acceptanceRows(exported, issue.number);
   const { closures, launcher } = yield* attempt(() =>

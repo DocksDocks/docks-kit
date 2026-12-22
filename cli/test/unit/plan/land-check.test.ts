@@ -1,16 +1,26 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { BRANCH_GATE_QUERY, TARGET_GATE_QUERY } from "../../../src/plan/landing";
 import type { StubState } from "../../fixtures/gh-stub/state.ts";
 import { ULTRA_LINE, post, postUltra } from "../../lib/plan/grantFixtures";
 import {
+  GH_STUB,
   PLAN_CLI_HOST_SUPPORTED,
   type PlanCliContext,
   type PlanResult,
   planCliContext,
+  shellQuote,
 } from "../../lib/plan/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
@@ -1137,8 +1147,33 @@ function landCheck(
     "--results": land.resultsFile,
     ...flags,
   };
+  const lockBin = join(land.context.scratch, ".git", "gh-lock-bin");
+  mkdirSync(lockBin, { recursive: true });
+  const lockedGh = join(lockBin, "gh");
+  const lockFile = join(lockBin, "gh.flock");
+  const lockDir = join(lockBin, "gh.lock");
+  writeFileSync(
+    lockedGh,
+    [
+      "#!/bin/sh",
+      `if command -v flock >/dev/null 2>&1; then exec flock ${shellQuote(lockFile)} ${shellQuote(GH_STUB)} "$@"; fi`,
+      `lock=${shellQuote(lockDir)}`,
+      'while ! mkdir "$lock" 2>/dev/null; do sleep 0.005; done',
+      "trap 'rmdir \"$lock\" 2>/dev/null' EXIT INT TERM",
+      "status=0",
+      `${shellQuote(GH_STUB)} "$@" || status=$?`,
+      'rmdir "$lock" 2>/dev/null',
+      "trap - EXIT INT TERM",
+      'exit "$status"',
+      "",
+    ].join("\n"),
+  );
+  chmodSync(lockedGh, 0o755);
   return land.context.runWithEnv(
-    { cwd },
+    {
+      cwd,
+      env: { PATH: `${lockBin}${delimiter}${land.context.env["PATH"] ?? ""}` },
+    },
     "land-check",
     String(PLAN),
     ...Object.entries(values).flatMap(([flag, value]) => (value === null ? [] : [flag, value])),
@@ -1340,7 +1375,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
       expect(index(RULESET_READ)).toBeGreaterThanOrEqual(0);
       expect(index(RULESET_READ)).toBeLessThan(filing);
       expect(graphqlBetween(index(RULESET_READ), filing), "the gate 6 snapshot").toBe(true);
-      expect(graphqlBetween(filing, links), "no redundant replay snapshot").toBe(false);
+      expect(graphqlBetween(filing, links), "the replay reads").toBe(true);
       expect(links).toBeLessThan(index(TARGET_READ));
       expect(
         graphqlBetween(index(TARGET_READ), state.calls.length),
@@ -3146,4 +3181,129 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-check", () => {
     ];
     return "the pending response 9102 has no receipt";
   });
+
+  stopCase(
+    "stops at gate 6 when a newer blocked code review lands after the initial gate 6 snapshot",
+    6,
+    NEITHER,
+    (land) => {
+      const existing = land.context.issue(PLAN).comments ?? [];
+      land.context.schedule(PLAN, {
+        afterReads: 1,
+        comments: [
+          ...existing,
+          {
+            id: 9999,
+            author: ACTOR,
+            createdAt: "2026-12-03T16:00:00Z",
+            lastEditedAt: null,
+            body: "### Code review round 2\n\nCode-review: blocked\n\nNone.",
+          },
+        ],
+      });
+      return "code review reads blocked, not pass";
+    },
+  );
+
+  it(
+    "preserves gate 2 first-failure order when workflow, attempt, or check runs fail ahead of later 404 reads",
+    () => {
+      const typoLand = landing();
+      typoLand.evidence.reads.push([
+        "actions/workflows/typo.yml",
+        { status: 1, stderr: "gh: Not Found (HTTP 404)" },
+      ]);
+      expectStop(
+        typoLand,
+        landCheck(typoLand, { "--workflow": ".github/workflows/typo.yml" }),
+        2,
+        `run ${RUN} has path ${WORKFLOW}, not .github/workflows/typo.yml`,
+        ASK,
+      );
+
+      const attemptLand = landing();
+      attemptLand.evidence.reads.push([
+        `actions/runs/${RUN}/attempts/3/jobs?per_page=100`,
+        { status: 1, stderr: "gh: Not Found (HTTP 404)" },
+      ]);
+      expectStop(
+        attemptLand,
+        landCheck(attemptLand, { "--attempt": "3" }),
+        2,
+        `run ${RUN} has attempt 1, not 3`,
+        ASK,
+      );
+
+      const emptyChecksLand = landing();
+      emptyChecksLand.evidence.checkRuns = json([{ total_count: 0, check_runs: [] }]);
+      emptyChecksLand.evidence.run = { status: 1, stderr: "gh: Not Found (HTTP 404)" };
+      emptyChecksLand.evidence.workflow = { status: 1, stderr: "gh: Not Found (HTTP 404)" };
+      emptyChecksLand.evidence.jobs = { status: 1, stderr: "gh: Not Found (HTTP 404)" };
+      expectStop(
+        emptyChecksLand,
+        landCheck(emptyChecksLand),
+        2,
+        `the head has no ${CHECK} check run`,
+        BACK,
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    "preserves an earlier-job read failure when two earlier check runs share the same job id",
+    () => {
+      for (const failFirst of [true, false]) {
+        const land = landing();
+        const dupId = 299;
+        const dupRun = 100;
+        const dupSuite = 8999;
+        const dupCheck = {
+          ...checkRun({ id: dupId, conclusion: "failure" }),
+          details_url: jobUrl(dupRun, dupId),
+          check_suite: { id: dupSuite },
+        };
+        land.evidence.checkRuns = json(checkRuns(checkRun(), dupCheck, dupCheck));
+        const okJob = {
+          id: dupId,
+          run_id: dupRun,
+          run_attempt: 1,
+          name: CHECK,
+          head_sha: HEAD,
+        };
+        const failedJob: Reply = { status: 1, stderr: "job read failed" };
+        land.evidence.reads.push(
+          [
+            `actions/runs/${dupRun}`,
+            json({
+              ...workflowRun(),
+              id: dupRun,
+              conclusion: "failure",
+              check_suite_id: dupSuite,
+              created_at: EARLIER_AT,
+            }),
+          ],
+          [
+            `actions/runs/${dupRun}/attempts/1`,
+            json({
+              id: dupRun,
+              run_attempt: 1,
+              created_at: EARLIER_AT,
+              run_started_at: EARLIER_AT,
+            }),
+          ],
+          [`actions/jobs/${dupId}`, failFirst ? failedJob : json(okJob)],
+          [`actions/jobs/${dupId}`, failFirst ? json(okJob) : failedJob],
+        );
+        expectStop(
+          land,
+          landCheck(land),
+          2,
+          `cannot read actions/jobs/${dupId}: job read failed`,
+          ASK,
+        );
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

@@ -246,22 +246,19 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan write postconditions", () => {
   );
 
   it(
-    "retire verifies stored fields after its label removal and leaves the plan open when an owner goes or a phase label lands",
+    "retire reads the plan again after its label removal and leaves it open when an owner goes, a phase label lands, or the body changes",
     () => {
       const { run, issue, updateState, createPlan } = planCliContext();
-      for (const [name, change, message] of [
-        ["the owner goes", { assignees: [] }, CHANGED],
-        [
-          "a phase label lands",
-          { labels: ["plan", "plan:drafting", "plan:blocked"] },
-          "plan issue labels differ after edit",
-        ],
-      ] satisfies ReadonlyArray<readonly [string, StubChange, string]>) {
+      for (const [name, change] of [
+        ["the owner goes", () => ({ assignees: [] })],
+        ["a phase label lands", () => ({ labels: ["plan", "plan:blocked"] })],
+        ["the body changes", (plan: number) => ({ body: `${issue(plan).body}\nRemote edit.\n` })],
+      ] satisfies ReadonlyArray<readonly [string, (plan: number) => StubChange]>) {
         const plan = createPlan(`retire when ${name}`);
         updateState((state) => {
-          state.beforeMutationOnce = { issue: plan, ...change };
+          state.afterMutationOnce = { issue: plan, ...change(plan) };
         });
-        refuse(run("retire", String(plan), "--reason", "No longer needed"), message);
+        refuse(run("retire", String(plan), "--reason", "No longer needed"), CHANGED);
         expect(issue(plan).state, name).toBe("OPEN");
       }
     },

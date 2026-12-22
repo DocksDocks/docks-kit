@@ -1310,30 +1310,32 @@ const decodeGraphqlPreWrite = malformed(
 );
 const decodePreWriteActors = malformed(Schema.Array(PreWriteActor), ownersMessage);
 
-export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
+const hasNextPage = (connection: unknown): boolean =>
+  field(field(connection, "pageInfo"), "hasNextPage") === true;
+
+const readPreWriteOnce = Effect.fn("plan.readPreWriteOnce")(function* (
   number: number,
-  options: PreWriteOptions = {},
+  options: PreWriteOptions,
 ) {
   const query = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")}${options.children ? ` ${issueConnectionSelection("subIssues", ISSUE_SUMMARY_FIELDS)}` : ""}${options.closure ? ` latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${CLOSED_EVENT_FIELDS}}}` : ""}}}}`;
   const raw = field(field(yield* graphql(query, { number }), "repository"), "issue");
   const read = yield* decodeGraphqlPreWrite(raw);
+  const rawLabels = field(raw, "labels");
+  const rawActors = field(raw, "assignedActors");
+  const rawChildren = options.children ? field(raw, "subIssues") : undefined;
+  let paginated = hasNextPage(rawLabels) || hasNextPage(rawActors) || hasNextPage(rawChildren);
   const labelNames = (yield* decodeStoredLabels(
-    yield* issueNodes(number, field(raw, "labels"), "labels", "name"),
+    yield* issueNodes(number, rawLabels, "labels", "name"),
   )).map((label) => label.name);
   const actorNodes = yield* decodePreWriteActors(
-    yield* issueNodes(
-      number,
-      field(raw, "assignedActors"),
-      "assignedActors",
-      "... on Actor{login} ... on Node{id}",
-    ),
+    yield* issueNodes(number, rawActors, "assignedActors", "... on Actor{login} ... on Node{id}"),
   );
-  const children = options.children
-    ? yield* issueSummaries(
-        yield* issueNodes(number, field(raw, "subIssues"), "subIssues", ISSUE_SUMMARY_FIELDS),
-        "sub-issues",
-      )
-    : [];
+  let children: ReadonlyArray<IssueSummary> = [];
+  if (options.children) {
+    const childNodes = yield* issueNodes(number, rawChildren, "subIssues", ISSUE_SUMMARY_FIELDS);
+    if (childNodes.some((node) => hasNextPage(field(node, "labels")))) paginated = true;
+    children = yield* issueSummaries(childNodes, "sub-issues");
+  }
   const closeEvent = options.closure ? yield* latestCloser(field(raw, "latestClosure")) : undefined;
   const result: PreWriteRead = {
     id: read.id,
@@ -1345,7 +1347,16 @@ export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
     children,
     closeEvent,
   };
-  return result;
+  return { result, paginated };
+});
+
+export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
+  number: number,
+  options: PreWriteOptions = {},
+) {
+  const first = yield* readPreWriteOnce(number, options);
+  if (!first.paginated) return first.result;
+  return (yield* readPreWriteOnce(number, options)).result;
 });
 
 const decodeCreatedLabel = malformed(LabelWithId, "repository labels");

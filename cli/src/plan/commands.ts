@@ -1056,7 +1056,9 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
   if (isClosed(issue)) return yield* refuse(`cannot retire a ${status} plan`);
 
   const remove = labelsToRemove(issue.labels);
+  const wrote = remove.length > 0 || issue.claim === "pending";
   yield* writeIssueIfUnchanged(issue, { remove, verify: true });
+  if (wrote) yield* writeIssueIfUnchanged(issue, { verify: true, phases: [] });
   const { nameWithOwner } = yield* currentRepository();
   yield* closeIssue(nameWithOwner, issue.number, "not planned", scrubDashes(reason));
   yield* printLine(`plan #${issue.number} retired`);
