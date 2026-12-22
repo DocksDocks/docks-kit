@@ -74,136 +74,8 @@ const EAGER_IMPORT = new RegExp(
   "u",
 );
 
-const ASCII_ESCAPE = /[\\`<]/u;
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
-const FILE_EXTENSION = /\.(md|txt|json|ya?ml|tsx?|jsx?)$/u;
-const COMMAND_START = /^[a-z0-9_.]/u;
-const GATE_COMMAND = /[^`\s][ \t]+(check|verify)([ \t]|$)/u;
-
 const anyLine = (text: string, pattern: RegExp): boolean =>
   textLines(text).some((line) => pattern.test(line));
-
-function isClosingFence(line: string, fenceChar: string, minLength: number): boolean {
-  let index = 0;
-  while (index < 3 && line[index] === " ") index += 1;
-  let count = 0;
-  while (line[index + count] === fenceChar) count += 1;
-  if (count < minLength) return false;
-  for (let rest = index + count; rest < line.length; rest += 1) {
-    if (line[rest] !== " " && line[rest] !== "\t") return false;
-  }
-  return true;
-}
-
-interface MarkdownScan {
-  readonly visible: string;
-  readonly codeSpans: ReadonlyArray<string>;
-}
-
-function scanMarkdown(text: string): MarkdownScan {
-  const normalized = text.replace(/\r\n?/gu, "\n");
-  const codeSpans: Array<string> = [];
-  const visibleParts: Array<string> = [];
-  let chunkStart = 0;
-  let i = 0;
-
-  while (i < normalized.length) {
-    if (i === 0 || normalized[i - 1] === "\n") {
-      const lineEnd = normalized.indexOf("\n", i);
-      const end = lineEnd === -1 ? normalized.length : lineEnd;
-      const fence = FENCE_OPEN.exec(normalized.slice(i, end));
-      const marker = fence?.[1];
-      const info = fence?.[2] ?? "";
-      const fenceChar = marker?.[0];
-      if (
-        marker !== undefined &&
-        fenceChar !== undefined &&
-        (fenceChar === "~" || !info.includes("`"))
-      ) {
-        let cursor = lineEnd === -1 ? normalized.length : lineEnd + 1;
-        while (cursor < normalized.length) {
-          const nextEnd = normalized.indexOf("\n", cursor);
-          const nextLineEnd = nextEnd === -1 ? normalized.length : nextEnd;
-          const nextLine = normalized.slice(cursor, nextLineEnd);
-          cursor = nextEnd === -1 ? normalized.length : nextEnd + 1;
-          if (isClosingFence(nextLine, fenceChar, marker.length)) break;
-        }
-        i = cursor;
-        continue;
-      }
-    }
-
-    const ch = normalized[i];
-    if (ch === "\\" && i + 1 < normalized.length && ASCII_ESCAPE.test(normalized[i + 1] ?? "")) {
-      i += 2;
-      continue;
-    }
-
-    if (ch === "`") {
-      let runEnd = i;
-      while (runEnd < normalized.length && normalized[runEnd] === "`") runEnd += 1;
-      const runLen = runEnd - i;
-      let close = -1;
-      let j = runEnd;
-      while (j < normalized.length) {
-        if (normalized[j] === "`") {
-          let k = j;
-          while (k < normalized.length && normalized[k] === "`") k += 1;
-          if (k - j === runLen) {
-            close = j;
-            break;
-          }
-          j = k;
-          continue;
-        }
-        if (normalized[j] === "\n") {
-          let k = j + 1;
-          while (k < normalized.length && (normalized[k] === " " || normalized[k] === "\t")) k += 1;
-          if (k < normalized.length && normalized[k] === "\n") break;
-        }
-        j += 1;
-      }
-      if (close !== -1) {
-        codeSpans.push(normalized.slice(runEnd, close));
-        i = close + runLen;
-      } else {
-        i = runEnd;
-      }
-      continue;
-    }
-
-    if (ch === "<" && normalized.startsWith("<!--", i)) {
-      visibleParts.push(normalized.slice(chunkStart, i));
-      const end = normalized.indexOf("-->", i + 2);
-      if (end === -1) {
-        chunkStart = normalized.length;
-        break;
-      }
-      i = end + 3;
-      chunkStart = i;
-      continue;
-    }
-
-    i += 1;
-  }
-
-  const visible =
-    visibleParts.length === 0
-      ? normalized
-      : `${visibleParts.join("")}${normalized.slice(chunkStart)}`;
-  return { visible, codeSpans };
-}
-
-function isGateCommand(rawSpan: string): boolean {
-  const span = rawSpan.replace(/\n/gu, " ").trim();
-  if (span === "" || FILE_EXTENSION.test(span)) return false;
-  const space = span.search(/[ \t]/u);
-  if (space === -1) return false;
-  const first = span.slice(0, space);
-  if (!COMMAND_START.test(first)) return false;
-  if (first.includes("/") && !first.startsWith("./") && !first.startsWith("../")) return false;
-  return GATE_COMMAND.test(span);
-}
 
 type DocsFiles = Context.Service.Shape<typeof AgentDocsFiles>;
 
@@ -369,12 +241,12 @@ const detectLines = (repo: Repository) =>
     }),
   );
 
-const rootCommandLines = Effect.fnUntraced(function* () {
+const rootCommandLines = Effect.fn("agentFirst.rootCommandLines")(function* () {
   if (!(yield* isFile(ROOT_AGENTS))) return ["FAIL C1 root AGENTS.md missing"];
-  const { visible, codeSpans } = scanMarkdown(asciiLower((yield* readText(ROOT_AGENTS)) ?? ""));
-  if (codeSpans.some(isGateCommand)) return [];
+  const text = asciiLower((yield* readText(ROOT_AGENTS)) ?? "");
+
   const names = (kind: string): boolean =>
-    anyLine(visible, new RegExp(`(^|[^a-z0-9_])${kind}([^a-z0-9_]|$)`, "u"));
+    anyLine(text, new RegExp(`(^|[^a-z0-9_])${kind}([^a-z0-9_]|$)`, "u"));
   return ["build", "test", "lint"]
     .filter((kind) => !names(kind))
     .map(

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
@@ -183,7 +183,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       expectRun(run("agent-first", ["check"], fx), 0, [], listing.stderr.repeat(5));
     });
 
-    it("C1 a missing root AGENTS.md, one that names no test or lint command, and a single verification gate", () => {
+    it("C1 a missing root AGENTS.md, and one that names no test or lint command", () => {
       expectRun(run("agent-first", ["check"], fixture()), 0, [
         "FAIL C1 root AGENTS.md missing",
         C9_NO_SKILL,
@@ -198,56 +198,11 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         ...BASE,
         files: {
           ...BASE_FILES,
-          "AGENTS.md": `# Repo\n\nThe builder tests each linter; the checker verifies it.\n\n${STALE}`,
+          "AGENTS.md": `# Repo\n\nThe builder tests each linter.\n\n${STALE}`,
         },
       });
       // `grep -w`: a kind inside a longer word names no command.
       expectRun(run("agent-first", ["check"], parts), 0, [C1("build"), C1("test"), C1("lint")]);
-      for (const content of [
-        "# Repo\n\nRun `bun run check` before committing.\n",
-        "# Repo\n\nRun ``bun run check`` before committing.\n",
-        "# Repo\n\nRun `make verify` before committing.\n",
-        "# Repo\n\nRun `./docks-kit check` before committing.\n",
-        "# Repo\n\nWrite `<!--` first. Run `bun test`, `x build`, `x lint`. Close with `-->`.\n",
-      ]) {
-        const positive = fixture({
-          ...BASE,
-          files: { ...BASE_FILES, "AGENTS.md": content },
-        });
-        expectRun(run("agent-first", ["check"], positive), 0, []);
-      }
-      const templateFile = readFileSync(
-        new URL(
-          "../../../../SoT/.omp/plugin/skills/agent-first-setup/references/agents-md-template.md",
-          import.meta.url,
-        ),
-        "utf8",
-      );
-      const templateBody = /````markdown\n([\s\S]*?)````/u.exec(templateFile)?.[1] ?? "";
-      expect(templateBody).toContain("<!-- TODO:");
-      for (const content of [
-        "# Repo\n\nCheck spelling and verify names.\n",
-        "# Repo\n\nRun `foo` and check `bar`.\n",
-        "# Repo\n\nRun `foo --verbose\n--all` and check `bar`.\n",
-        "# Repo\n\nSee `docs/quality check notes.md`.\n",
-        "# Repo\n\nSee `quality check notes.md`.\n",
-        "# Repo\n\nSee `docs/quality check notes`.\n",
-        "# Repo\n\nSee `.agents/skills/verify/SKILL.md`.\n",
-        "# Repo\n\nRun `bun run format:check`.\n",
-        "# Repo\n\n<!-- bun run check -->\n",
-        "# Repo\n\n<!-- never closed `make check`\n",
-        templateBody,
-      ]) {
-        const negative = fixture({
-          ...BASE,
-          files: { ...BASE_FILES, "AGENTS.md": content },
-        });
-        expectRun(run("agent-first", ["check"], negative), 0, [
-          C1("build"),
-          C1("test"),
-          C1("lint"),
-        ]);
-      }
     });
 
     it("does not collapse .. across missing directories or symlinks in the read cache", () => {
