@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Effect } from "effect";
+import { Effect, FileSystem } from "effect";
+import { systemError } from "effect/PlatformError";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -23,6 +24,8 @@ import { createGitSandbox, type GitSandbox } from "../lib/gitSandbox";
 
 const HOUR_MS = 3_600_000;
 const WINDOWS = process.platform === "win32";
+const LINUX = process.platform === "linux";
+const DARWIN = process.platform === "darwin";
 const NO_DOCKER: DockerAccess = { kind: "missing", reason: "command not found" };
 const LOCAL_ENDPOINT = "unix:///run/stub/docker.sock";
 
@@ -254,7 +257,7 @@ describe("buildTidyReport", () => {
     },
   );
 
-  it.skipIf(WINDOWS)(
+  it.runIf(LINUX)(
     "reads trash info entries concurrently and reports the earliest deletion date",
     async () => {
       const home = mkdtempSync(join(tmpdir(), "tidy-trash-"));
@@ -300,6 +303,31 @@ describe("buildTidyReport", () => {
       }
     },
   );
+
+  it.runIf(DARWIN)("reports the macOS .Trash size", async () => {
+    const home = mkdtempSync(join(tmpdir(), "tidy-trash-darwin-"));
+    try {
+      const trash = join(home, ".Trash");
+      mkdirSync(trash, { recursive: true });
+      const base = stubHost([]);
+      const host: TidyHost = {
+        ...base,
+        run: (command, args) =>
+          command === "du" && args.at(-1) === trash
+            ? Effect.succeed({
+                code: 0,
+                stdout: `2048\t${trash}\n`,
+                stderr: "",
+                missing: false,
+              })
+            : base.run(command, args),
+      };
+      const sections = await report(host, NO_DOCKER, { ...inputs, home });
+      expect(sectionLines(sections, "Trash")).toEqual([`2.0 MB  ${trash}`]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("measureTempDirectorySizes", () => {
@@ -307,7 +335,7 @@ describe("measureTempDirectorySizes", () => {
     "matches single-path du -sk for disjoint sibling directories and skips vanished entries",
     async () => {
       const real = Effect.runSync(defaultTidyHost.pipe(Effect.provide(HostProcess.layer)));
-      const base = mkdtempSync(join(tmpdir(), "tidy-du-batch-"));
+      const base = mkdtempSync(join(tmpdir(), "tidy-du-single-"));
       try {
         const dirA = join(base, "alpha");
         const dirB = join(base, "beta");
@@ -318,11 +346,11 @@ describe("measureTempDirectorySizes", () => {
         writeFileSync(join(dirB, "b.bin"), Buffer.alloc(128 * 1024, 0x62));
 
         const singleA = Number.parseInt(
-          spawnSync("du", ["-sk", dirA], { encoding: "utf8" }).stdout,
+          spawnSync("du", ["-sk", "--", dirA], { encoding: "utf8" }).stdout,
           10,
         );
         const singleB = Number.parseInt(
-          spawnSync("du", ["-sk", dirB], { encoding: "utf8" }).stdout,
+          spawnSync("du", ["-sk", "--", dirB], { encoding: "utf8" }).stdout,
           10,
         );
         const duCalls: Array<ReadonlyArray<string>> = [];
@@ -340,7 +368,11 @@ describe("measureTempDirectorySizes", () => {
           ),
         );
 
-        expect(duCalls).toEqual([["-sk", "--", dirA, vanished, dirB]]);
+        expect(duCalls).toEqual([
+          ["-sk", "--", dirA],
+          ["-sk", "--", vanished],
+          ["-sk", "--", dirB],
+        ]);
         expect(sizes.get(dirA)).toBe(singleA);
         expect(sizes.get(dirB)).toBe(singleB);
         expect(sizes.has(vanished)).toBe(false);
@@ -351,7 +383,7 @@ describe("measureTempDirectorySizes", () => {
   );
 
   it.skipIf(WINDOWS)(
-    "falls back to single-path du for newline paths and handles inaccessible subdirectories",
+    "measures newline paths and inaccessible subdirectories identically to single-path du",
     async () => {
       const real = Effect.runSync(defaultTidyHost.pipe(Effect.provide(HostProcess.layer)));
       const base = mkdtempSync(join(tmpdir(), "tidy-du-edge-"));
@@ -368,29 +400,113 @@ describe("measureTempDirectorySizes", () => {
         writeFileSync(join(lockedSub, "s.txt"), "secret\n");
         if (process.getuid?.() !== 0) chmodSync(lockedSub, 0o000);
 
-        const duCalls: Array<ReadonlyArray<string>> = [];
-        const host: TidyHost = {
-          ...real,
-          run: (command, args) => {
-            if (command === "du") duCalls.push(args);
-            return real.run(command, args);
-          },
-        };
+        const singlePlain = Number.parseInt(
+          spawnSync("du", ["-sk", "--", plain], { encoding: "utf8" }).stdout,
+          10,
+        );
+        const singleNewline = Number.parseInt(
+          spawnSync("du", ["-sk", "--", newline], { encoding: "utf8" }).stdout,
+          10,
+        );
+        const singleLocked = Number.parseInt(
+          spawnSync("du", ["-sk", "--", locked], { encoding: "utf8" }).stdout,
+          10,
+        );
 
         const sizes = await Effect.runPromise(
-          measureTempDirectorySizes([[plain, newline, locked]], host).pipe(
+          measureTempDirectorySizes([[plain, newline, locked]], real).pipe(
             Effect.provide(BunServices.layer),
           ),
         );
 
-        expect(duCalls.some((args) => args.includes(plain) && args.includes(locked))).toBe(true);
-        expect(duCalls.some((args) => args.length === 3 && args[2] === newline)).toBe(true);
-        expect(sizes.has(plain)).toBe(true);
-        expect(sizes.has(newline)).toBe(true);
-        expect(sizes.has(locked)).toBe(true);
+        expect(sizes.get(plain)).toBe(singlePlain);
+        expect(sizes.get(newline)).toBe(singleNewline);
+        expect(sizes.get(locked)).toBe(singleLocked);
       } finally {
         chmodSync(lockedSub, 0o700);
         rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS)(
+    "does not undercount sibling directories sharing a hard link or nested paths",
+    async () => {
+      const real = Effect.runSync(defaultTidyHost.pipe(Effect.provide(HostProcess.layer)));
+      const base = mkdtempSync(join(tmpdir(), "tidy-du-hardlink-"));
+      try {
+        const dirA = join(base, "hardlink-a");
+        const dirB = join(base, "hardlink-b");
+        const parent = join(base, "parent");
+        const child = join(parent, "child");
+        mkdirSync(dirA);
+        mkdirSync(dirB);
+        mkdirSync(child, { recursive: true });
+        writeFileSync(join(dirA, "shared.bin"), Buffer.alloc(128 * 1024, 0x61));
+        linkSync(join(dirA, "shared.bin"), join(dirB, "shared.bin"));
+        writeFileSync(join(child, "nested.bin"), Buffer.alloc(128 * 1024, 0x62));
+
+        const single = (path: string) =>
+          Number.parseInt(spawnSync("du", ["-sk", "--", path], { encoding: "utf8" }).stdout, 10);
+
+        const sizes = await Effect.runPromise(
+          measureTempDirectorySizes([[dirA, dirB, parent, child]], real).pipe(
+            Effect.provide(BunServices.layer),
+          ),
+        );
+
+        expect(sizes.get(dirA)).toBe(single(dirA));
+        expect(sizes.get(dirB)).toBe(single(dirB));
+        expect(sizes.get(dirB)).toBeGreaterThanOrEqual(128);
+        expect(sizes.get(parent)).toBe(single(parent));
+        expect(sizes.get(child)).toBe(single(child));
+        expect(sizes.get(child)).toBeGreaterThanOrEqual(128);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS)(
+    "fails instead of skipping when lstat returns EACCES or EIO after du failure",
+    async () => {
+      const failedDu = { code: 1, stdout: "", stderr: "cannot access entry", missing: false };
+      const host: TidyHost = {
+        ...stubHost([]),
+        run: () => Effect.succeed(failedDu),
+      };
+
+      for (const [tag, code] of [
+        ["PermissionDenied", "EACCES"],
+        ["Unknown", "EIO"],
+      ] as const) {
+        const target = `/tmp/du-${code.toLowerCase()}`;
+        const failure = await Effect.runPromise(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            return yield* Effect.flip(measureTempDirectorySizes([[target]], host)).pipe(
+              Effect.provideService(
+                FileSystem.FileSystem,
+                FileSystem.FileSystem.of({
+                  ...fs,
+                  lstat: (path) =>
+                    path === target
+                      ? Effect.fail(
+                          systemError({
+                            _tag: tag,
+                            module: "FileSystem",
+                            method: "lstat",
+                            pathOrDescriptor: path,
+                            cause: Object.assign(new Error(code), { code }),
+                          }),
+                        )
+                      : fs.lstat(path),
+                }),
+              ),
+            );
+          }).pipe(Effect.provide(BunServices.layer)),
+        );
+        expect(failure.message).toBe(`du ${target}: cannot access entry`);
       }
     },
   );

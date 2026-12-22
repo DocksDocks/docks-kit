@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 import { Cause, Effect, FileSystem, Option, Schema } from "effect";
 
-import { errorMessage } from "./errorText";
+import { errnoCode, errorMessage } from "./errorText";
 import { nodeError, readTextKeepingBom } from "./fileText";
 import { parseJson } from "./jq";
 import { rawPlatform } from "./os";
@@ -64,7 +64,6 @@ const RECENT_MS = 30 * DAY_MS;
 const TEMP_ENTRY_COUNT = 5;
 const TEMP_ROOTS = ["/tmp", "/var/tmp"] as const;
 const FS_CONCURRENCY = 16;
-const DU_BATCH_SIZE = 48;
 
 const DEV_PROCESS =
   /\b(node|bun|deno|npm|pnpm|yarn|npx|bunx|python[0-9.]*|php|ruby|java|cargo|vite|next|webpack|esbuild|tsc|vitest|jest|playwright|chrome|chromium|mysqld|postgres|redis-server|mongod|ssh|kubectl|cloudflared|ngrok|tail|watch)(?![-\w])/;
@@ -118,6 +117,16 @@ const sizeKb = Effect.fnUntraced(function* (path: string, host: TidyHost) {
   });
 });
 
+const isMissingPath = Effect.fnUntraced(function* (path: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.lstat(path).pipe(
+    Effect.as(false),
+    Effect.catchTag("PlatformError", (error) =>
+      Effect.succeed(error.reason._tag === "NotFound" || errnoCode(nodeError(error)) === "ENOENT"),
+    ),
+  );
+});
+
 const optionalTempSizeKb = Effect.fnUntraced(function* (path: string, host: TidyHost) {
   const result = yield* host.run("du", ["-sk", "--", path]);
   if (result.missing) {
@@ -125,91 +134,22 @@ const optionalTempSizeKb = Effect.fnUntraced(function* (path: string, host: Tidy
   }
   const kb = Number.parseInt(result.stdout.trim().split(/\s+/)[0] ?? "", 10);
   if (Number.isFinite(kb)) return kb;
-  if ((yield* lstatOrUndefined(path)) === undefined) return undefined;
+  if (yield* isMissingPath(path)) return undefined;
   return yield* new ReportSectionFailed({ message: `du ${path}: ${firstLine(result)}` });
 });
-
-function parseDuBatchOutput(stdout: string): Map<string, number> {
-  const sizes = new Map<string, number>();
-  for (const line of stdout.split(/\r?\n/)) {
-    if (line === "") continue;
-    const tab = line.indexOf("\t");
-    if (tab <= 0) continue;
-    const kb = Number.parseInt(line.slice(0, tab).trim(), 10);
-    if (!Number.isFinite(kb)) continue;
-    sizes.set(line.slice(tab + 1), kb);
-  }
-  return sizes;
-}
 
 export const measureTempDirectorySizes = Effect.fnUntraced(function* (
   groups: ReadonlyArray<ReadonlyArray<string>>,
   host: TidyHost,
 ): Effect.fn.Return<Map<string, number>, TidyFailure | ReportSectionFailed, FileSystem.FileSystem> {
-  const chunks: Array<ReadonlyArray<string>> = [];
-  const singles: Array<string> = [];
-  for (const group of groups) {
-    const batchable: Array<string> = [];
-    for (const path of group) {
-      if (path.includes("\n") || path.includes("\r")) singles.push(path);
-      else batchable.push(path);
-    }
-    for (let index = 0; index < batchable.length; index += DU_BATCH_SIZE) {
-      chunks.push(batchable.slice(index, index + DU_BATCH_SIZE));
-    }
-  }
-
-  const measureChunk = Effect.fnUntraced(function* (chunk: ReadonlyArray<string>) {
-    const result = yield* host.run("du", ["-sk", "--", ...chunk]);
-    if (result.missing) {
-      return yield* new ReportSectionFailed({ message: "du is not on PATH" });
-    }
-    const parsed = parseDuBatchOutput(result.stdout);
-    const out = new Map<string, number>();
-    const missing: Array<string> = [];
-    for (const path of chunk) {
-      const kb = parsed.get(path);
-      if (kb !== undefined) out.set(path, kb);
-      else missing.push(path);
-    }
-    if (missing.length > 0) {
-      const fallbackSizes = yield* runBounded(
-        missing.map((path) =>
-          Effect.gen(function* () {
-            if ((yield* lstatOrUndefined(path)) === undefined) return undefined;
-            return yield* optionalTempSizeKb(path, host);
-          }),
-        ),
-        3,
-      );
-      missing.forEach((path, index) => {
-        const kb = fallbackSizes[index];
-        if (kb !== undefined) out.set(path, kb);
-      });
-    }
-    return out;
-  });
-
-  const [chunkMaps, singleSizes] = yield* Effect.all(
-    [
-      runBounded(
-        chunks.map((chunk) => measureChunk(chunk)),
-        3,
-      ),
-      runBounded(
-        singles.map((path) => optionalTempSizeKb(path, host)),
-        3,
-      ),
-    ],
-    { concurrency: "unbounded" },
+  const paths = groups.flat();
+  const sizes = yield* runBounded(
+    paths.map((path) => optionalTempSizeKb(path, host)),
+    3,
   );
-
   const combined = new Map<string, number>();
-  for (const map of chunkMaps) {
-    for (const [path, kb] of map) combined.set(path, kb);
-  }
-  singles.forEach((path, index) => {
-    const kb = singleSizes[index];
+  paths.forEach((path, index) => {
+    const kb = sizes[index];
     if (kb !== undefined) combined.set(path, kb);
   });
   return combined;

@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, FileSystem, Option } from "effect";
+import { Deferred, Effect, FileSystem, Option } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -362,7 +362,7 @@ describe("removeTemporaryPaths", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "caches root ancestor checks once per batch and avoids double-lstat on sticky parents",
+    "revalidates root trust metadata per removal while avoiding double-lstat on sticky parents",
     async () => {
       const { scratch, roots, home } = await sandbox();
       const sticky = join(scratch, "sticky");
@@ -395,8 +395,189 @@ describe("removeTemporaryPaths", () => {
         { kind: "removed", path: first },
         { kind: "removed", path: second },
       ]);
-      expect(counts.get(scratch)).toBe(1);
+      expect(counts.get(scratch)).toBe(2);
       expect(counts.get(sticky)).toBe(2);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses subsequent removals in a batch when a root flips to non-sticky 0777 mid-batch",
+    async () => {
+      const { scratch, roots, home } = await sandbox();
+      const first = join(scratch, "first");
+      const second = join(scratch, "second");
+      mkdirSync(first);
+      mkdirSync(second);
+      const rootFlipped = Deferred.makeUnsafe<void>();
+
+      const outcomes = await run(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          return yield* removeTemporaryPaths([first, second], roots, home).pipe(
+            Effect.provideService(
+              FileSystem.FileSystem,
+              FileSystem.FileSystem.of({
+                ...fs,
+                lstat: (path) =>
+                  path === second
+                    ? Deferred.await(rootFlipped).pipe(Effect.andThen(fs.lstat(path)))
+                    : fs.lstat(path),
+                remove: (path, options) =>
+                  fs
+                    .remove(path, options)
+                    .pipe(
+                      Effect.tap(() =>
+                        path === first
+                          ? Effect.sync(() => chmodSync(scratch, 0o777)).pipe(
+                              Effect.andThen(Deferred.succeed(rootFlipped, undefined)),
+                            )
+                          : Effect.void,
+                      ),
+                    ),
+              }),
+            ),
+          );
+        }),
+      );
+
+      expect(outcomes).toEqual([
+        { kind: "removed", path: first },
+        {
+          kind: "refused",
+          path: second,
+          reason: `has a parent directory that another user can change: ${scratch}`,
+        },
+      ]);
+      expect(existsSync(first)).toBe(false);
+      expect(existsSync(second)).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses an operand swapped into a symlink pointing to an in-root destination mid-resolution",
+    async () => {
+      const { scratch, roots, home } = await sandbox();
+      const operand = join(scratch, "operand");
+      const victim = join(scratch, "victim");
+      mkdirSync(operand);
+      mkdirSync(victim);
+      let swapped = false;
+
+      const outcome = await run(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          return yield* removeTemporaryPath(operand, roots, home).pipe(
+            Effect.provideService(
+              FileSystem.FileSystem,
+              FileSystem.FileSystem.of({
+                ...fs,
+                realPath: (path) => {
+                  if (path === operand && !swapped) {
+                    swapped = true;
+                    rmSync(operand, { recursive: true, force: true });
+                    symlinkSync(victim, operand);
+                  }
+                  return fs.realPath(path);
+                },
+              }),
+            ),
+          );
+        }),
+      );
+
+      expect(outcome).toEqual({
+        kind: "refused",
+        path: operand,
+        reason: "is a symbolic link",
+      });
+      expect(existsSync(victim)).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "serializes canonical symlink overlaps and ..child descendants while removing ..child directly",
+    async () => {
+      const { base, scratch, roots, home } = await sandbox();
+      const rootAlias = join(base, "scratch-alias");
+      symlinkSync(scratch, rootAlias);
+
+      const measureMaxInFlight = async (operands: ReadonlyArray<string>) => {
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const outcomes = await run(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            return yield* removeTemporaryPaths(operands, roots, home).pipe(
+              Effect.provideService(
+                FileSystem.FileSystem,
+                FileSystem.FileSystem.of({
+                  ...fs,
+                  remove: (path, options) =>
+                    Effect.acquireUseRelease(
+                      Effect.sync(() => {
+                        inFlight += 1;
+                        if (inFlight > maxInFlight) maxInFlight = inFlight;
+                      }),
+                      () => Effect.yieldNow.pipe(Effect.andThen(fs.remove(path, options))),
+                      () =>
+                        Effect.sync(() => {
+                          inFlight -= 1;
+                        }),
+                    ),
+                }),
+              ),
+            );
+          }),
+        );
+        return { outcomes, maxInFlight };
+      };
+
+      const realDir = join(scratch, "real");
+      mkdirSync(realDir);
+      const aliasedPair = await measureMaxInFlight([join(rootAlias, "real"), realDir]);
+      expect(aliasedPair.maxInFlight).toBe(1);
+      expect(aliasedPair.outcomes).toEqual([
+        { kind: "removed", path: realDir },
+        { kind: "refused", path: realDir, reason: "does not exist" },
+      ]);
+
+      const parent = join(scratch, "item");
+      const child = join(parent, "child");
+      mkdirSync(child, { recursive: true });
+      const symlinkedNest = await measureMaxInFlight([parent, join(rootAlias, "item", "child")]);
+      expect(symlinkedNest.maxInFlight).toBe(1);
+      expect(symlinkedNest.outcomes).toEqual([
+        { kind: "removed", path: parent },
+        { kind: "refused", path: join(rootAlias, "item", "child"), reason: "does not exist" },
+      ]);
+
+      const dotParent = join(scratch, "dot-parent");
+      const dotChild = join(dotParent, "..child");
+      mkdirSync(dotChild, { recursive: true });
+      const dotNest = await measureMaxInFlight([dotParent, dotChild]);
+      expect(dotNest.maxInFlight).toBe(1);
+      expect(dotNest.outcomes).toEqual([
+        { kind: "removed", path: dotParent },
+        { kind: "refused", path: dotChild, reason: "does not exist" },
+      ]);
+
+      const directDot = join(scratch, "..child");
+      mkdirSync(directDot);
+      expect(await run(removeTemporaryPath(directDot, roots, home))).toEqual({
+        kind: "removed",
+        path: directDot,
+      });
+      expect(existsSync(directDot)).toBe(false);
+
+      const existing = join(scratch, "existing");
+      const missing = join(scratch, "missing-entry");
+      mkdirSync(existing);
+      const withMissing = await measureMaxInFlight([existing, missing]);
+      expect(withMissing.maxInFlight).toBe(1);
+      expect(withMissing.outcomes).toEqual([
+        { kind: "removed", path: existing },
+        { kind: "refused", path: missing, reason: "does not exist" },
+      ]);
     },
   );
 });

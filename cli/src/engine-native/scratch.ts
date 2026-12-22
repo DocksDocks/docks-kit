@@ -67,14 +67,18 @@ export const createScratchDir = Effect.fnUntraced(function* (
   return yield* fs.realPath(directory);
 });
 
+function escapesParent(rel: string): boolean {
+  return rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
+}
+
 export function isSameOrInside(parent: string, child: string): boolean {
   const path = relative(parent, child);
-  return path === "" || (!path.startsWith("..") && !isAbsolute(path));
+  return path === "" || !escapesParent(path);
 }
 
 function isStrictlyInside(parent: string, child: string): boolean {
   const path = relative(parent, child);
-  return path !== "" && !path.startsWith("..") && !isAbsolute(path);
+  return path !== "" && !escapesParent(path);
 }
 
 const realpathOrUndefined = Effect.fnUntraced(function* (path: string) {
@@ -90,21 +94,29 @@ interface PathStat {
   readonly uid: Option.Option<number>;
   readonly mode: number;
   readonly dev: bigint;
+  readonly ino: Option.Option<bigint>;
+}
+
+function sameFileIdentity(a: PathStat, b: PathStat): boolean {
+  return a.dev === b.dev && Option.getOrUndefined(a.ino) === Option.getOrUndefined(b.ino);
 }
 
 function isTrustedOwner(uid: Option.Option<number>, user: number): boolean {
   return Option.isSome(uid) && (uid.value === user || uid.value === 0);
 }
 
-const untrustedParentInChain = Effect.fnUntraced(function* (
-  chain: ReadonlyArray<string>,
+const untrustedParent = Effect.fnUntraced(function* (
+  path: string,
+  pathInfo: PathStat,
   user: number,
-  firstInfo: PathStat | undefined,
-  lastInfo: PathStat,
 ) {
   const fs = yield* FileSystem.FileSystem;
+  const chain = [path];
+  for (let parent = dirname(path); parent !== chain[0]; parent = dirname(parent)) {
+    chain.unshift(parent);
+  }
   const lastIndex = chain.length - 1;
-  let current = firstInfo;
+  let current: PathStat | undefined;
   for (let index = 0; index < lastIndex; index += 1) {
     const directory = current ?? (yield* fs.lstat(chain[index]));
     current = undefined;
@@ -114,42 +126,11 @@ const untrustedParentInChain = Effect.fnUntraced(function* (
     if ((directory.mode & GROUP_OR_OTHER_WRITE) === 0) continue;
     const sticky = (directory.mode & STICKY) !== 0;
     if (!sticky) return chain[index];
-    const next = index + 1 === lastIndex ? lastInfo : yield* fs.lstat(chain[index + 1]);
+    const next = index + 1 === lastIndex ? pathInfo : yield* fs.lstat(chain[index + 1]);
     if (!isTrustedOwner(next.uid, user)) return chain[index];
     current = next;
   }
   return undefined;
-});
-
-const untrustedParent = Effect.fnUntraced(function* (
-  path: string,
-  pathInfo: PathStat,
-  user: number,
-) {
-  const chain = [path];
-  for (let parent = dirname(path); parent !== chain[0]; parent = dirname(parent)) {
-    chain.unshift(parent);
-  }
-  return yield* untrustedParentInChain(chain, user, undefined, pathInfo);
-});
-
-const untrustedParentBetween = Effect.fnUntraced(function* (
-  root: string,
-  rootInfo: PathStat,
-  target: string,
-  targetInfo: PathStat,
-  user: number,
-) {
-  const chain = [target];
-  for (
-    let parent = dirname(target);
-    parent !== root && parent !== chain[0];
-    parent = dirname(parent)
-  ) {
-    chain.unshift(parent);
-  }
-  chain.unshift(root);
-  return yield* untrustedParentInChain(chain, user, rootInfo, targetInfo);
 });
 
 const isTrustedRoot = Effect.fnUntraced(function* (root: string) {
@@ -193,114 +174,47 @@ export type RemovalOutcome =
   | { readonly kind: "removed"; readonly path: string }
   | { readonly kind: "refused"; readonly path: string; readonly reason: string };
 
-interface PreparedRoot {
-  readonly info: Result.Result<PathStat, PlatformError>;
-  readonly symlink: boolean;
-  readonly untrustedAncestor: Result.Result<string | undefined, PlatformError>;
-}
-
-export interface RemovalContext {
-  readonly home: string;
-  readonly roots: ReadonlyArray<string>;
-  readonly preparedRoots: ReadonlyMap<string, PreparedRoot>;
-}
-
-export const prepareRemovalContext = Effect.fnUntraced(function* (
+export const removeTemporaryPath = Effect.fnUntraced(function* (
+  operand: string,
   roots: ReadonlyArray<string>,
   home: string,
-): Effect.fn.Return<RemovalContext, never, FileSystem.FileSystem> {
-  const fs = yield* FileSystem.FileSystem;
-  const canonicalHome = (yield* realpathOrUndefined(home)) ?? home;
-  const user = process.getuid?.();
-  const entries = yield* Effect.forEach(
-    roots,
-    (root): Effect.Effect<readonly [string, PreparedRoot], never, FileSystem.FileSystem> =>
-      Effect.gen(function* () {
-        const lstatResult = yield* Effect.result(fs.lstat(root));
-        if (Result.isFailure(lstatResult)) {
-          return [
-            root,
-            {
-              info: lstatResult,
-              symlink: false,
-              untrustedAncestor: Result.succeed<string | undefined>(undefined),
-            },
-          ];
-        }
-        if (lstatResult.success.type === "SymbolicLink") {
-          const statResult = yield* Effect.result(fs.stat(root));
-          return [
-            root,
-            {
-              info: statResult,
-              symlink: true,
-              untrustedAncestor: Result.succeed<string | undefined>(undefined),
-            },
-          ];
-        }
-        const untrustedAncestor =
-          user === undefined
-            ? Result.succeed<string | undefined>(undefined)
-            : yield* Effect.result(untrustedParent(root, lstatResult.success, user));
-        return [root, { info: lstatResult, symlink: false, untrustedAncestor }];
-      }),
-    { concurrency: REMOVE_CONCURRENCY },
-  );
-  return {
-    home: canonicalHome,
-    roots,
-    preparedRoots: new Map(entries),
-  };
-});
-
-export const removeTemporaryPathWithContext = Effect.fnUntraced(function* (
-  operand: string,
-  context: RemovalContext,
 ): Effect.fn.Return<RemovalOutcome, never, FileSystem.FileSystem> {
   const refuse = (reason: string): RemovalOutcome => ({ kind: "refused", path: operand, reason });
   const fs = yield* FileSystem.FileSystem;
 
   const trailing = rawPlatform() === "win32" ? /[\\/]+$/ : /\/+$/;
   const entry = operand.replace(trailing, "") || operand;
-  const linked = yield* fs.lstat(entry).pipe(
-    Effect.map((info) => info.type === "SymbolicLink"),
-    Effect.result,
-  );
-  if (linked._tag === "Failure") {
-    const cause = nodeError(linked.failure);
+  const initial = yield* fs.lstat(entry).pipe(Effect.result);
+  if (Result.isFailure(initial)) {
+    const cause = nodeError(initial.failure);
     return errnoCode(cause) === "ENOENT" ? refuse("does not exist") : refuse(errorMessage(cause));
   }
-  if (linked.success) return refuse("is a symbolic link");
+  if (initial.success.type === "SymbolicLink") return refuse("is a symbolic link");
   return yield* Effect.gen(function* () {
     const target = yield* fs.realPath(entry);
-    const root = removalRootOf(target, context.roots);
+    const rechecked = yield* fs.lstat(entry);
+    if (rechecked.type === "SymbolicLink") return refuse("is a symbolic link");
+    if (!sameFileIdentity(initial.success, rechecked)) return refuse("changed during check");
+    const root = removalRootOf(target, roots);
     if (root === undefined) {
       return refuse("is outside the scratch root, the system temporary directory, and /var/tmp");
     }
-    if (isSameOrInside(target, context.home)) {
+    const canonicalHome = (yield* realpathOrUndefined(home)) ?? home;
+    if (isSameOrInside(target, canonicalHome)) {
       return refuse("contains the home directory");
     }
-    const stats = yield* fs.lstat(target);
+    const stats = entry === target ? rechecked : yield* fs.lstat(target);
     if (stats.type === "SymbolicLink") return refuse("is a symbolic link");
-    const prepared = context.preparedRoots.get(root);
+    if (!sameFileIdentity(initial.success, stats)) return refuse("changed during check");
     if (process.getuid !== undefined) {
       const user = process.getuid();
       if (Option.getOrUndefined(stats.uid) !== user) return refuse("is owned by another user");
-      let parent: string | undefined;
-      if (prepared === undefined || prepared.symlink) {
-        parent = yield* untrustedParent(target, stats, user);
-      } else {
-        const rootStats = yield* Effect.fromResult(prepared.info);
-        parent =
-          (yield* Effect.fromResult(prepared.untrustedAncestor)) ??
-          (yield* untrustedParentBetween(root, rootStats, target, stats, user));
-      }
+      const parent = yield* untrustedParent(target, stats, user);
       if (parent !== undefined) {
         return refuse(`has a parent directory that another user can change: ${parent}`);
       }
     }
-    const rootStats =
-      prepared !== undefined ? yield* Effect.fromResult(prepared.info) : yield* fs.stat(root);
+    const rootStats = yield* fs.stat(root);
     if (stats.dev !== rootStats.dev) return refuse("is on another filesystem");
     yield* fs.remove(target, { recursive: true, force: false });
     const removed: RemovalOutcome = { kind: "removed", path: target };
@@ -308,18 +222,9 @@ export const removeTemporaryPathWithContext = Effect.fnUntraced(function* (
   }).pipe(Effect.catch((error) => Effect.succeed(refuse(failureMessage(error)))));
 });
 
-export const removeTemporaryPath = Effect.fnUntraced(function* (
-  operand: string,
-  roots: ReadonlyArray<string>,
-  home: string,
-) {
-  const context = yield* prepareRemovalContext(roots, home);
-  return yield* removeTemporaryPathWithContext(operand, context);
-});
-
 function comparePathSegments(a: string, b: string): number {
-  const partsA = a.split(/[\\/]/);
-  const partsB = b.split(/[\\/]/);
+  const partsA = a.split(/[\\/]/).filter((part) => part !== "");
+  const partsB = b.split(/[\\/]/).filter((part) => part !== "");
   const limit = Math.min(partsA.length, partsB.length);
   for (let index = 0; index < limit; index += 1) {
     if (partsA[index] !== partsB[index]) return partsA[index] < partsB[index] ? -1 : 1;
@@ -327,14 +232,30 @@ function comparePathSegments(a: string, b: string): number {
   return partsA.length - partsB.length;
 }
 
-function hasOverlappingOperands(operands: ReadonlyArray<string>): boolean {
+const hasOverlappingOperands = Effect.fnUntraced(function* (operands: ReadonlyArray<string>) {
   if (operands.length <= 1) return false;
-  const sorted = operands.map((operand) => resolve(operand)).sort(comparePathSegments);
+  let unresolved = false;
+  const canonical = yield* Effect.forEach(
+    operands,
+    (operand) =>
+      realpathOrUndefined(operand).pipe(
+        Effect.map((resolved) => {
+          if (resolved === undefined) {
+            unresolved = true;
+            return resolve(operand);
+          }
+          return resolved;
+        }),
+      ),
+    { concurrency: REMOVE_CONCURRENCY },
+  );
+  if (unresolved) return true;
+  const sorted = [...canonical].sort(comparePathSegments);
   for (let index = 1; index < sorted.length; index += 1) {
     if (isSameOrInside(sorted[index - 1], sorted[index])) return true;
   }
   return false;
-}
+});
 
 export const removeTemporaryPaths = Effect.fnUntraced(function* (
   operands: ReadonlyArray<string>,
@@ -342,11 +263,8 @@ export const removeTemporaryPaths = Effect.fnUntraced(function* (
   home: string,
 ): Effect.fn.Return<ReadonlyArray<RemovalOutcome>, never, FileSystem.FileSystem> {
   if (operands.length === 0) return [];
-  const context = yield* prepareRemovalContext(roots, home);
-  const concurrency = hasOverlappingOperands(operands) ? 1 : REMOVE_CONCURRENCY;
-  return yield* Effect.forEach(
-    operands,
-    (operand) => removeTemporaryPathWithContext(operand, context),
-    { concurrency },
-  );
+  const concurrency = (yield* hasOverlappingOperands(operands)) ? 1 : REMOVE_CONCURRENCY;
+  return yield* Effect.forEach(operands, (operand) => removeTemporaryPath(operand, roots, home), {
+    concurrency,
+  });
 });
