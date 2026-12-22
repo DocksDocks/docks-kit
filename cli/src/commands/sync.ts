@@ -1,25 +1,20 @@
 import { Command, Flag } from "effect/cli";
 import { Effect } from "effect";
-import { bail, engine } from "../engine";
-import {
-  HostProcess,
-  SPAWN_SYNC_MAX_OUTPUT,
-  type HostArgumentRefused,
-  type ProcessStopFailed,
-} from "../engine-native/exec";
+import { bail } from "../bail";
+import type { HostArgumentRefused, ProcessStopFailed } from "../engine-native/exec";
 import type { Logger } from "../engine-native/logger";
-import { isNewer } from "../engine-native/toolchain";
-import { isKitCheckout, kitHome } from "../kitHome";
-import { KIT_VERSION } from "../kitVersion";
-import { LoggerService } from "../services";
 
 const kitCheckoutHome = Effect.fnUntraced(function* () {
+  const { isKitCheckout, kitHome } = yield* Effect.promise(() => import("../kitHome"));
   const home = yield* kitHome().pipe(Effect.orElseSucceed(() => undefined));
   if (home === undefined || !(yield* isKitCheckout(home))) return undefined;
   return home;
 });
 
 const updateNudgeWarning = Effect.fnUntraced(function* (home: string) {
+  const { HostProcess, SPAWN_SYNC_MAX_OUTPUT } = yield* Effect.promise(
+    () => import("../engine-native/exec"),
+  );
   const hostProcess = yield* HostProcess;
   const fetch = yield* hostProcess.run("git", ["-C", home, "fetch", "--quiet"], {
     stdio: "ignore",
@@ -46,6 +41,14 @@ const updateNudgeWarning = Effect.fnUntraced(function* (home: string) {
 const KIT_RELEASE_CORE = /^(?:(?:0|[1-9]\d*)\.){2}(?:0|[1-9]\d*)(?:[-+]|$)/;
 
 const installedVersionNudgeWarning = Effect.fnUntraced(function* () {
+  const [{ HostProcess, SPAWN_SYNC_MAX_OUTPUT }, { isNewer }, { KIT_VERSION }] =
+    yield* Effect.promise(() =>
+      Promise.all([
+        import("../engine-native/exec"),
+        import("../engine-native/toolchain"),
+        import("../kitVersion"),
+      ]),
+    );
   const res = yield* (yield* HostProcess).run("docks-kit", ["--version"], {
     stdio: ["ignore", "pipe", "ignore"],
     timeoutMs: 4000,
@@ -130,10 +133,15 @@ export const syncCommand = Command.make(
   },
   (config) =>
     Effect.gen(function* () {
-      if (!config.dryRun) {
-        const logger = yield* LoggerService;
-        yield* runSyncNudges(logger);
-      }
-      yield* engine({ command: "sync", dryRun: config.dryRun, verbose: config.verbose });
+      const [{ engine }, { EngineServicesLive, LoggerService }] = yield* Effect.promise(() =>
+        Promise.all([import("../engine"), import("../services")]),
+      );
+      return yield* Effect.gen(function* () {
+        if (!config.dryRun) {
+          const logger = yield* LoggerService;
+          yield* runSyncNudges(logger);
+        }
+        yield* engine({ command: "sync", dryRun: config.dryRun, verbose: config.verbose });
+      }).pipe(Effect.provide(EngineServicesLive));
     }),
 ).pipe(Command.withDescription("Deploy the SoT to this machine."));

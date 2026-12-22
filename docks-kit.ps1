@@ -55,6 +55,32 @@ function Find-Bun {
   return $null
 }
 
+function Get-BunVersion([string]$BunPath) {
+  $PreviousPreference = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $BunOutput = & $BunPath --version 2>$null
+    if ($LASTEXITCODE -eq 0) {
+      return ([string]($BunOutput -join "`n")).TrimEnd("`r")
+    }
+  } catch {
+    return ''
+  } finally {
+    $ErrorActionPreference = $PreviousPreference
+  }
+  return ''
+}
+
+function Test-SameFileBytes([string]$First, [string]$Second) {
+  if (-not (Test-Path -LiteralPath $First -PathType Leaf) -or -not (Test-Path -LiteralPath $Second -PathType Leaf)) {
+    return $false
+  }
+  if (([IO.FileInfo]::new($First)).Length -ne ([IO.FileInfo]::new($Second)).Length) {
+    return $false
+  }
+  return [Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($First), [IO.File]::ReadAllBytes($Second))
+}
+
 $Bun = Find-Bun
 if ($null -eq $Bun) {
   [Console]::Error.WriteLine('[docks-kit] Bun not found - installing (download-then-run)...')
@@ -77,15 +103,7 @@ if ($null -eq $Bun) {
   }
 }
 
-$DetectedBunVersion = ''
-try {
-  $BunOutput = & $Bun --version 2>$null
-  if ($LASTEXITCODE -eq 0) {
-    $DetectedBunVersion = ([string]($BunOutput -join "`n")).TrimEnd("`r")
-  }
-} catch {
-  $DetectedBunVersion = ''
-}
+$DetectedBunVersion = Get-BunVersion $Bun
 
 $NormalizedBunVersion = $DetectedBunVersion -replace '[-+].*$', ''
 $InstalledBunVersion = $null
@@ -110,9 +128,8 @@ if ($null -ne $InstalledBunVersion -and $null -ne $RequiredBunVersion -and $Inst
 # that changes bun.lock installs the new dependencies.
 $LockFile = Join-Path $RepoDir 'bun.lock'
 $InstallStamp = Join-Path $RepoDir 'node_modules\.docks-kit-bun.lock'
-$StampCurrent = (Test-Path -LiteralPath $InstallStamp -PathType Leaf) -and
-  ((Get-FileHash -LiteralPath $LockFile).Hash -eq (Get-FileHash -LiteralPath $InstallStamp).Hash)
-if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -PathType Container) -or -not $StampCurrent) {
+if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -PathType Container) -or
+    -not (Test-SameFileBytes $LockFile $InstallStamp)) {
   [Console]::Error.WriteLine('[docks-kit] Installing CLI dependencies (bun install --frozen-lockfile)...')
   # The stamp records the lockfile that the install read: a snapshot taken
   # before it, published only after a successful install of an unchanged lock.
@@ -145,14 +162,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'node_modules\effect') -Pat
   # lockfile that went away during the install counts as changed.
   $LockUnchanged = $false
   if (Test-Path -LiteralPath $LockFile -PathType Leaf) {
-    $Sha256 = [Security.Cryptography.SHA256]::Create()
-    try {
-      $SnapshotHash = [BitConverter]::ToString($Sha256.ComputeHash($LockSnapshot))
-      $CurrentHash = [BitConverter]::ToString($Sha256.ComputeHash([IO.File]::ReadAllBytes($LockFile)))
-      $LockUnchanged = $SnapshotHash -eq $CurrentHash
-    } finally {
-      $Sha256.Dispose()
-    }
+    $CurrentLock = [IO.File]::ReadAllBytes($LockFile)
+    $LockUnchanged = ($LockSnapshot.Length -eq $CurrentLock.Length) -and
+      [Linq.Enumerable]::SequenceEqual($LockSnapshot, $CurrentLock)
   }
   if (-not $LockUnchanged) {
     [Console]::Error.WriteLine('[docks-kit] bun.lock changed during the install; run docks-kit again to install it.')

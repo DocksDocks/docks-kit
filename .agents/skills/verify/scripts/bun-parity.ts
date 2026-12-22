@@ -1038,17 +1038,26 @@ fi
 [ "$1" = -C ] && [ "$2" = "$DOCKS_KIT_HOME" ] || exit 1
 shift 2
 cd "$DOCKS_KIT_HOME"
+before=1111111111111111111111111111111111111111
+after=2222222222222222222222222222222222222222
 case "$# $*" in
-  "3 --no-optional-locks status --porcelain") ;;
-  "4 rev-parse --abbrev-ref --symbolic-full-name @{u}") echo origin/main ;;
-  "2 rev-parse HEAD") if [ -f .git/next.ts ]; then echo 1111111; else echo 2222222; fi ;;
-  "2 pull --ff-only")
-    echo pull >> "$EVENTS"
+  "6 --no-optional-locks status --porcelain=v2 --branch --untracked-files=normal --ignore-submodules=none")
+    if [ -f .git/next.ts ]; then oid="$before"; else oid="$after"; fi
+    printf '# branch.oid %s\\n# branch.head main\\n# branch.upstream origin/main\\n# branch.ab +0 -0\\n' "$oid" ;;
+  "4 config --get -- branch.main.remote") echo origin ;;
+  "4 config --get-all -- branch.main.merge") echo refs/heads/main ;;
+  "4 fetch -- origin +refs/heads/main:refs/docks-kit/update-"*) echo pull >> "$EVENTS" ;;
+  "3 rev-parse --verify refs/docks-kit/update-"*"^{commit}") echo "$after" ;;
+  "3 update-ref -d refs/docks-kit/update-"*) ;;
+  "3 symbolic-ref --quiet HEAD") echo refs/heads/main ;;
+  "4 rev-list --left-right --count $before...$after") printf '0\\t1\\n' ;;
+  "7 diff --name-only $before $after -- bun.lock package.json")
+    if [ ! -f .git/source-only ]; then echo package.json; fi ;;
+  "3 merge --ff-only $after")
     if [ -f .git/next.json ]; then /bin/mv .git/next.json package.json; fi
     if [ -f .git/next.ts ]; then /bin/mv .git/next.ts cli/src/main.ts; fi ;;
-  "3 rev-list --count 1111111..2222222") echo 1 ;;
-  "4 diff --name-only 1111111 2222222")
-    if [ -f .git/source-only ]; then echo cli/src/main.ts; else echo package.json; fi ;;
+  "2 rev-parse HEAD")
+    if [ -f .git/next.ts ]; then echo "$before"; else echo "$after"; fi ;;
   *) echo unexpected-git >> "$EVENTS"; exit 1 ;;
 esac
 `;
@@ -1215,8 +1224,13 @@ async function checkCheckout(
     assertBunRecovery(stdout, stderr, label);
     if (mode === "pulled-alias") assert.ok(stderr.includes(entry), label);
     if (head === "changed") {
-      assert.ok(stderr.includes("bun install --frozen-lockfile"), label);
-      assert.ok(stderr.includes(kit), label);
+      if (mode === "missing-bun") {
+        assert.ok(stderr.includes("update aborted before merge:"), label);
+        assert.ok(stderr.includes("'docks-kit update'"), label);
+      } else {
+        assert.ok(stderr.includes("bun install --frozen-lockfile"), label);
+        assert.ok(stderr.includes(kit), label);
+      }
     } else {
       assert.ok(stderr.includes("'docks-kit sync'"), label);
     }

@@ -1,19 +1,8 @@
-import { tmpdir } from "node:os";
-
 import { Argument, Command } from "effect/cli";
 import { Console, Effect } from "effect";
 
-import { bail } from "../engine";
-import { errorMessage } from "../engine-native/errorText";
-import { nodeError } from "../engine-native/fileText";
-import { engineHome } from "../engine-native/home";
-import {
-  allowedRemovalRoots,
-  createScratchDir,
-  removeTemporaryPaths,
-  scratchRoot,
-  type RemovalOutcome,
-} from "../engine-native/scratch";
+import { bail } from "../bail";
+import type { RemovalOutcome } from "../engine-native/scratch";
 
 const action = Argument.String("action").pipe(
   Argument.withDescription("new <label> | remove <path>..."),
@@ -25,6 +14,21 @@ const operands: Argument.Argument<ReadonlyArray<string>> = Argument.String("oper
 
 export const scratchCommand = Command.make("scratch", { action, operands }, (config) =>
   Effect.gen(function* () {
+    const [
+      { tmpdir },
+      { errorMessage },
+      { nodeError },
+      { engineHome },
+      { allowedRemovalRoots, createScratchDir, removeTemporaryPaths, scratchRoot },
+    ] = yield* Effect.promise(() =>
+      Promise.all([
+        import("node:os"),
+        import("../engine-native/errorText"),
+        import("../engine-native/fileText"),
+        import("../engine-native/home"),
+        import("../engine-native/scratch"),
+      ]),
+    );
     const home = engineHome();
     switch (config.action) {
       case "new": {

@@ -3,7 +3,10 @@
 # installs Bun and node_modules when they are missing or bun.lock changed.
 set -euo pipefail
 
-REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
+case "$0" in
+  */*) REPO_DIR="${0%/*}"; [[ -n "$REPO_DIR" ]] || REPO_DIR="/" ;;
+  *) REPO_DIR="." ;;
+esac
 
 # BEGIN GENERATED BUN PIN
 BUN_PIN="1.5.0"
@@ -15,7 +18,8 @@ BUN_FLOOR="1.5.0"
 
 # Reject an unsupported host before the Bun install, so that the user gets
 # one clear message instead of a failed download or a failed source run.
-HOST="$(uname -s)-$(uname -m)"
+HOST="$(uname -sm)"
+HOST="${HOST/ /-}"
 # BEGIN GENERATED HOSTS
 case "$HOST" in
   Linux-x86_64 | Linux-aarch64 | Darwin-arm64) ;;
@@ -30,10 +34,11 @@ esac
 # non-interactive PATH (~/.bun/bin, ~/.local/bin).
 find_bun() {
   local c
-  c="$(command -v bun 2>/dev/null || true)"
-  [[ -n "$c" ]] && { printf '%s\n' "$c"; return 0; }
+  BUN=""
+  c="$(type -P bun 2>/dev/null || true)"
+  [[ -n "$c" ]] && { BUN="$c"; return 0; }
   for c in "${BUN_INSTALL:-$HOME/.bun}/bin/bun" "$HOME/.bun/bin/bun" "$HOME/.local/bin/bun"; do
-    [[ -x "$c" ]] && { printf '%s\n' "$c"; return 0; }
+    [[ -x "$c" ]] && { BUN="$c"; return 0; }
   done
   return 1
 }
@@ -67,7 +72,7 @@ bun_version_at_least() {
   return 1
 }
 
-if ! BUN="$(find_bun)"; then
+if ! find_bun; then
   echo "[docks-kit] Bun not found — installing (download-then-run)..." >&2
   if ! command -v curl >/dev/null 2>&1; then
     echo "[docks-kit] curl missing too. Install Bun manually from https://bun.sh, then run docks-kit again." >&2
@@ -75,13 +80,38 @@ if ! BUN="$(find_bun)"; then
   fi
   # The installer takes a bun-vX.Y.Z release tag as $1. BUN_PIN is generated
   # from the authoring toolchain manifest alongside the embedded payload.
-  tmp_installer=$(mktemp 2>/dev/null || echo "/tmp/bun-install-$$.sh")
-  curl -fsSL https://bun.sh/install -o "$tmp_installer" && bash "$tmp_installer" ${BUN_PIN:+"bun-v$BUN_PIN"} >/dev/null 2>&1 || true
-  rm -f "$tmp_installer"
-  if ! BUN="$(find_bun)"; then
+  tmp_installer=""
+  tmp_log=""
+  cleanup_bootstrap() {
+    if [[ -n "$tmp_installer" ]]; then rm -f "$tmp_installer"; fi
+    if [[ -n "$tmp_log" ]]; then rm -f "$tmp_log"; fi
+  }
+  trap cleanup_bootstrap EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if ! tmp_installer="$(mktemp)"; then
+    echo "[docks-kit] Could not create a temporary file for the Bun installer." >&2
+    exit 1
+  fi
+  if ! tmp_log="$(mktemp)"; then
+    echo "[docks-kit] Could not create a temporary file for the Bun installer log." >&2
+    exit 1
+  fi
+  curl -fsSL https://bun.sh/install -o "$tmp_installer" 2>"$tmp_log" && bash "$tmp_installer" ${BUN_PIN:+"bun-v$BUN_PIN"} >/dev/null 2>>"$tmp_log" || true
+  if ! find_bun; then
+    if [[ -s "$tmp_log" ]]; then
+      while IFS= read -r line || [[ -n "$line" ]]; do
+        printf '%s\n' "$line" >&2
+      done < "$tmp_log"
+    fi
     echo "[docks-kit] Bun install failed. Install Bun manually from https://bun.sh, then run docks-kit again." >&2
     exit 1
   fi
+  cleanup_bootstrap
+  tmp_installer=""
+  tmp_log=""
+  trap - EXIT HUP INT TERM
 fi
 
 BUN_VERSION="$("$BUN" --version 2>/dev/null || true)"
@@ -122,7 +152,10 @@ if needs_install; then
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  lock_snapshot="$(mktemp)"
+  if ! lock_snapshot="$(mktemp)"; then
+    echo "[docks-kit] Could not create a temporary file for the lockfile snapshot." >&2
+    exit 1
+  fi
   cp "$LOCK_FILE" "$lock_snapshot"
   rm -f "$INSTALL_STAMP"
   install_status=0
