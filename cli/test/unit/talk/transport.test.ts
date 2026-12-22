@@ -2674,14 +2674,11 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
       const secondary = await fake({ mode: "answer", label: "secondary" });
       writePosixEntry(folder, entryAt(stalled.path));
       const liveClock = Clock.Clock.defaultValue();
-      let wallClockReads = 0;
       let deliverStarted = false;
       let monotonicReads = 0;
       const currentWallMillis = (): number => {
         const now = liveClock.currentTimeMillisUnsafe();
-        if (!deliverStarted) return now;
-        wallClockReads += 1;
-        return wallClockReads === 1 && stalled.fake.accepted() === 0 ? now : now - 1_000;
+        return deliverStarted && stalled.fake.accepted() > 0 ? now - 1_000 : now;
       };
       const rollbackClock: Clock.Clock = {
         currentTimeMillis: Effect.sync(currentWallMillis),
