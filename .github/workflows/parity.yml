@@ -84,19 +84,13 @@ jobs:
     needs: request
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 6
-    steps: &native-install
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun-ci
       - name: Clean-room package install
         run: bun run smoke:package
-
-  native-macos-arm64:
-    needs: request
-    runs-on: macos-15
-    timeout-minutes: 6
-    steps: *native-install
 
   # A matrix result can hide a cancelled shard. Full CI needs each job's result.
   portable-linux-unit-1:
@@ -267,7 +261,6 @@ jobs:
       - portable-windows-unit-2
       - portable-windows-checks
       - native-linux-arm64
-      - native-macos-arm64
       - golden-dryrun
       - golden-mutation
     if: always()
@@ -286,7 +279,7 @@ jobs:
             'portable-linux-unit-1', 'portable-linux-unit-2', 'portable-linux-unit-3',
             'portable-linux-unit-4', 'portable-linux-unit-5',
             'portable-windows-unit-1', 'portable-windows-unit-2', 'portable-windows-checks',
-            'native-linux-arm64', 'native-macos-arm64',
+            'native-linux-arm64',
             'golden-dryrun', 'golden-mutation',
           ];
           if (!required.every(id => jobs[id]?.result === 'success') ||

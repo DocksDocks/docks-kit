@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { Effect, Schema } from "effect";
+import { type Context, Effect, Schema } from "effect";
 
 import type { FileError } from "../fileOperation";
 import type { SpawnError } from "../plan/types";
@@ -19,7 +19,6 @@ export const AGENT_FIRST_PRUNE: ReadonlyArray<string> = [".git", "node_modules",
 export const SPACE = " \\t\\n\\v\\f\\r";
 const ROOT_AGENTS = "AGENTS.md";
 
-const EXCLUDE_NODE_MODULES = ":(exclude,glob)**/node_modules/**";
 const LISTING_FAILED = "file listing failed (see the message above)";
 
 const MISSING_CODES: ReadonlySet<string | undefined> = new Set(["ENOENT", "ENOTDIR"]);
@@ -78,22 +77,34 @@ const listingError = Effect.fn("agentDocs.listingError")(function* (
   return yield* new CheckError({ message: LISTING_FAILED });
 });
 
-export const byteOrder = (a: string, b: string): number =>
-  Buffer.compare(Buffer.from(a), Buffer.from(b));
+type DocsFiles = Context.Service.Shape<typeof AgentDocsFiles>;
 
-export const isFile = Effect.fn("agentDocs.isFile")(function* (file: string) {
+const SURROGATE = /[\uD800-\uDFFF]/;
+
+export function byteOrder(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!SURROGATE.test(a) && !SURROGATE.test(b)) return a < b ? -1 : 1;
+  return Buffer.compare(Buffer.from(a), Buffer.from(b));
+}
+
+const isFileWith = (files: DocsFiles, file: string): Effect.Effect<boolean> =>
+  Effect.map(files.stat(file), (kind) => kind === "file");
+
+export const isFile = Effect.fnUntraced(function* (file: string) {
   const files = yield* AgentDocsFiles;
-  return (yield* files.stat(file)) === "file";
+  return yield* isFileWith(files, file);
 });
 
-export const isFolder = Effect.fn("agentDocs.isFolder")(function* (file: string) {
+export const isFolder = Effect.fnUntraced(function* (file: string) {
   const files = yield* AgentDocsFiles;
   return (yield* files.stat(file)) === "directory";
 });
 
-export const readFolder = Effect.fn("agentDocs.readFolder")(function* (folder: string) {
-  const files = yield* AgentDocsFiles;
-  return yield* files
+const readFolderWith = (
+  files: DocsFiles,
+  folder: string,
+): Effect.Effect<ReadonlyArray<FolderEntry>, CheckError> =>
+  files
     .readFolder(folder)
     .pipe(
       Effect.catchTag("FileError", (error) =>
@@ -102,12 +113,16 @@ export const readFolder = Effect.fn("agentDocs.readFolder")(function* (folder: s
           : listingError(folder, error),
       ),
     );
+
+export const readFolder = Effect.fnUntraced(function* (folder: string) {
+  const files = yield* AgentDocsFiles;
+  return yield* readFolderWith(files, folder);
 });
 
-export const findEntries = Effect.fn("agentDocs.findEntries")(function* (folder: string) {
+export const findEntries = Effect.fnUntraced(function* (folder: string) {
   const files = yield* AgentDocsFiles;
   if (yield* files.isSymlink(folder)) return [];
-  return [...(yield* readFolder(folder))].sort((a, b) => byteOrder(a.name, b.name));
+  return [...(yield* readFolderWith(files, folder))].sort((a, b) => byteOrder(a.name, b.name));
 });
 
 const CLAUDE_FOLDER = ".claude";
@@ -215,12 +230,12 @@ export const isAgentsLink = Effect.fn("agentDocs.isAgentsLink")(function* (file:
   return agents !== null && (yield* isFile(agents)) && (yield* linkChain(file)).includes(agents);
 });
 
-export const readText = Effect.fn("agentDocs.readText")(function* (
+const readTextWith = (
+  files: DocsFiles,
   file: string,
   encoding: "utf8" | "latin1" = "utf8",
-) {
-  const files = yield* AgentDocsFiles;
-  return yield* files.readFile(file, encoding).pipe(
+): Effect.Effect<string | null, CheckError> =>
+  files.readFile(file, encoding).pipe(
     Effect.catchTag("FileError", (error) => {
       if (MISSING_CODES.has(error.code)) return Effect.succeed(null);
       const shown = recordField(file);
@@ -229,6 +244,13 @@ export const readText = Effect.fn("agentDocs.readText")(function* (
       ).pipe(Effect.andThen(new CheckError({ message: `cannot read ${shown}` })));
     }),
   );
+
+export const readText = Effect.fnUntraced(function* (
+  file: string,
+  encoding: "utf8" | "latin1" = "utf8",
+) {
+  const files = yield* AgentDocsFiles;
+  return yield* readTextWith(files, file, encoding);
 });
 
 export function textLines(text: string): Array<string> {
@@ -339,60 +361,60 @@ interface WalkedEntry {
   readonly kind: EntryKind;
 }
 
-const isPruned = Effect.fn("agentDocs.isPruned")(function* (
-  parent: string,
-  name: string,
-  options: WalkOptions,
-) {
-  if (options.prune.includes(name)) return true;
-  if (!options.caseVariants) return false;
-  const exact = options.prune.find((pruned) => asciiLower(pruned) === asciiLower(name));
-  if (exact === undefined) return false;
-  const files = yield* AgentDocsFiles;
-  return yield* files.sameEntry(path.join(parent, name), path.join(parent, exact));
-});
-
-const walkEntries: (
+const walkEntriesWith: (
+  files: DocsFiles,
   root: string,
   folder: string,
   options: WalkOptions,
   keep: (entry: WalkedEntry) => boolean,
   found: Array<WalkedEntry>,
-) => Effect.Effect<void, CheckError, AgentDocsFiles> = Effect.fn("agentDocs.walkEntries")(
-  function* (
-    root: string,
-    folder: string,
-    options: WalkOptions,
-    keep: (entry: WalkedEntry) => boolean,
-    found: Array<WalkedEntry>,
-  ) {
-    const files = yield* AgentDocsFiles;
-    const absolute = path.join(root, folder);
-    const entries = yield* files
-      .readFolder(absolute)
-      .pipe(Effect.catchTag("FileError", (error) => listingError(folder || ".", error)));
-    for (const entry of entries) {
-      const relative = folder === "" ? entry.name : `${folder}/${entry.name}`;
-      if (entry.kind !== "directory") {
-        const walked: WalkedEntry = { path: relative, kind: entry.kind };
-        if (keep(walked)) found.push(walked);
-      } else if (!(yield* isPruned(absolute, entry.name, options)))
-        yield* walkEntries(root, relative, options, keep, found);
+) => Effect.Effect<void, CheckError> = Effect.fnUntraced(function* (
+  files: DocsFiles,
+  root: string,
+  folder: string,
+  options: WalkOptions,
+  keep: (entry: WalkedEntry) => boolean,
+  found: Array<WalkedEntry>,
+) {
+  const absolute = path.join(root, folder);
+  const entries = yield* files
+    .readFolder(absolute)
+    .pipe(Effect.catchTag("FileError", (error) => listingError(folder || ".", error)));
+  for (const entry of entries) {
+    const relative = folder === "" ? entry.name : `${folder}/${entry.name}`;
+    if (entry.kind !== "directory") {
+      const walked: WalkedEntry = { path: relative, kind: entry.kind };
+      if (keep(walked)) found.push(walked);
+    } else if (!options.prune.includes(entry.name)) {
+      let pruned = false;
+      if (options.caseVariants) {
+        const lower = asciiLower(entry.name);
+        const exact = options.prune.find((name) => asciiLower(name) === lower);
+        if (exact !== undefined) {
+          pruned = yield* files.sameEntry(
+            path.join(absolute, entry.name),
+            path.join(absolute, exact),
+          );
+        }
+      }
+      if (!pruned) yield* walkEntriesWith(files, root, relative, options, keep, found);
     }
-  },
-);
+  }
+});
 
-const walkFiles = Effect.fn("agentDocs.walkFiles")(function* (
+const walkFiles = Effect.fnUntraced(function* (
   root: string,
   pathspecs: ReadonlyArray<string>,
   options: WalkOptions,
   filesOnly: boolean,
 ) {
+  const files = yield* AgentDocsFiles;
   const specs = pathspecs.map(parsePathspec);
   const includes = specs.filter((spec) => !spec.exclude);
   const excludes = specs.filter((spec) => spec.exclude);
   const found: Array<WalkedEntry> = [];
-  yield* walkEntries(
+  yield* walkEntriesWith(
+    files,
     root,
     "",
     options,
@@ -440,20 +462,21 @@ export const listFiles = ({
   });
 };
 
-const fromRoot = (root: string, file: string): string =>
+export const fromRoot = (root: string, file: string): string =>
   path.isAbsolute(file) ? file : `${root}/${file}`;
 
-export const agentsDocs = (listing: Listing): FileListing =>
-  Effect.flatMap(
-    listFiles({
-      ...listing,
-      pathspecs: [`:(glob)**/${ROOT_AGENTS}`, EXCLUDE_NODE_MODULES],
-      excludeStandard: true,
-    }),
-    (files) =>
-      Effect.filter(files, (file) =>
-        file === ROOT_AGENTS ? Effect.succeed(true) : isFile(fromRoot(listing.root, file)),
-      ),
+export const isAgentsMd = (file: string): boolean =>
+  file === ROOT_AGENTS || file.endsWith("/AGENTS.md");
+
+export const inNodeModules = (file: string): boolean =>
+  file.startsWith("node_modules/") || file.includes("/node_modules/");
+
+export const agentsDocs = (root: string, tracked: FileListing): FileListing =>
+  Effect.flatMap(tracked, (files) =>
+    Effect.filter(
+      files.filter((file) => isAgentsMd(file) && !inNodeModules(file)),
+      (file) => (file === ROOT_AGENTS ? Effect.succeed(true) : isFile(fromRoot(root, file))),
+    ),
   );
 
 export const nestedNodes = (docs: FileListing): FileListing =>
@@ -494,7 +517,14 @@ export const legacyContext = Effect.fn("agentDocs.legacyContext")(function* (roo
 
   const found: Array<WalkedEntry> = [];
   const keep = (entry: WalkedEntry): boolean => legacyPlace(entry) !== null;
-  yield* walkEntries(root, "", { prune: CONTEXT_PRUNE, caseVariants: true }, keep, found);
+  yield* walkEntriesWith(
+    files,
+    root,
+    "",
+    { prune: CONTEXT_PRUNE, caseVariants: true },
+    keep,
+    found,
+  );
   for (const entry of found) {
     const place = legacyPlace(entry);
     if (place === "links") {
@@ -565,60 +595,65 @@ const latin1 = (text: string): string => Buffer.from(text, "utf8").toString("lat
 const URL_TEXT = /https?:\/\/[^ )>]*/gu;
 const QUOTED = new RegExp(`"[^"]*"|${latin1("“")}[^${latin1("”")}]*${latin1("”")}`, "gu");
 const STEP_NUMBER = /(phase|step|tier)[ -]?[0-9]+/gu;
-const LINE_ANCHOR = /[A-Za-z0-9_./-]+\.[A-Za-z]+:[0-9]+/u;
+const LINE_ANCHOR_GLOBAL = /[A-Za-z0-9_./-]+\.[A-Za-z]+:[0-9]+/gu;
 const TIME_RELATIVE = /(^|[^a-z])(currently|as of|now has|recently)([^a-z]|$)/u;
 const BARE_COUNT =
   /(^|[^0-9.])[0-9]+ (skills|nodes|files|tests|tables|tabs|commands|agents|plugins|rules)([^a-z]|$)/u;
 
 function lineAnchors(text: string): Array<string> {
+  if (!text.includes(":")) return [];
   const anchors: Array<string> = [];
-  let rest = text;
-  for (let match = LINE_ANCHOR.exec(rest); match !== null; match = LINE_ANCHOR.exec(rest)) {
-    anchors.push(match[0].replace(/:[0-9]+$/u, ""));
-    rest = rest.slice(match.index + match[0].length);
+  LINE_ANCHOR_GLOBAL.lastIndex = 0;
+  for (
+    let match = LINE_ANCHOR_GLOBAL.exec(text);
+    match !== null;
+    match = LINE_ANCHOR_GLOBAL.exec(text)
+  ) {
+    const token = match[0];
+    anchors.push(token.slice(0, token.lastIndexOf(":")));
   }
   return anchors;
 }
 
-const anchorExists = Effect.fn("agentDocs.anchorExists")(function* (anchor: string, file: string) {
-  const files = yield* AgentDocsFiles;
-  return (
-    (yield* files.exists(anchor)) || (yield* files.exists(`${path.posix.dirname(file)}/${anchor}`))
-  );
-});
-
-const scanLine = Effect.fn("agentDocs.scanLine")(function* (
-  file: string,
-  number: number,
-  line: string,
-  label: string,
+const anchorExistsWith = Effect.fnUntraced(function* (
+  files: DocsFiles,
+  anchor: string,
+  folder: string,
 ) {
-  const withoutUrls = line.replace(URL_TEXT, "");
-  const prose = asciiLower(withoutUrls.replace(CODE_SPAN, "").replace(QUOTED, "")).replace(
-    STEP_NUMBER,
-    "",
-  );
-  const findings = (yield* Effect.filter(lineAnchors(withoutUrls), (anchor) =>
-    anchorExists(anchor, file),
-  )).map((anchor) => `${label} line-anchor ${recordField(file)}:${number} (${anchor} exists)`);
-  if (TIME_RELATIVE.test(prose))
-    findings.push(`${label} time-relative ${recordField(file)}:${number}`);
-  if (!prose.includes("verify:") && BARE_COUNT.test(prose))
-    findings.push(`${label} bare-count ${recordField(file)}:${number}`);
-  return findings;
+  return (yield* files.exists(anchor)) || (yield* files.exists(`${folder}/${anchor}`));
 });
 
-export const durableDocScan = (
-  files: ReadonlyArray<string>,
+export const durableDocScan = Effect.fnUntraced(function* (
+  docFiles: ReadonlyArray<string>,
   labels: { readonly findingLabel: string; readonly errorLabel: string },
-): Effect.Effect<ReadonlyArray<string>, SpawnError, AgentDocsFiles> =>
-  eachGuarded(labels.errorLabel, files, (file) =>
+) {
+  const files = yield* AgentDocsFiles;
+  return yield* eachGuarded(labels.errorLabel, docFiles, (file) =>
     Effect.gen(function* () {
-      const text = yield* readText(file, "latin1");
+      const text = yield* readTextWith(files, file, "latin1");
       if (text === null) return [];
+      const shown = recordField(file);
+      const folder = path.posix.dirname(file);
       const lines: Array<string> = [];
-      for (const [number, line] of proseLines(text))
-        lines.push(...(yield* scanLine(file, number, line, labels.findingLabel)));
+      for (const [number, line] of proseLines(text)) {
+        const withoutUrls = line.replace(URL_TEXT, "");
+        for (const anchor of lineAnchors(withoutUrls)) {
+          if (yield* anchorExistsWith(files, anchor, folder)) {
+            lines.push(`${labels.findingLabel} line-anchor ${shown}:${number} (${anchor} exists)`);
+          }
+        }
+        const prose = asciiLower(withoutUrls.replace(CODE_SPAN, "").replace(QUOTED, "")).replace(
+          STEP_NUMBER,
+          "",
+        );
+        if (TIME_RELATIVE.test(prose)) {
+          lines.push(`${labels.findingLabel} time-relative ${shown}:${number}`);
+        }
+        if (!prose.includes("verify:") && BARE_COUNT.test(prose)) {
+          lines.push(`${labels.findingLabel} bare-count ${shown}:${number}`);
+        }
+      }
       return lines;
     }),
   );
+});

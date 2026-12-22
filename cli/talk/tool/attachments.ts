@@ -5,7 +5,7 @@
  * file system: a `file` block shows the name and the content as the sender
  * gave them, the send time, and the words `freshness unknown`.
  */
-import { DateTime, Schema } from "effect";
+import { Schema } from "effect";
 
 const AttachmentName = Schema.NonEmptyString.annotate({
   description: "A label; for a file, the name as the sender gives it",
@@ -193,7 +193,7 @@ export const formatAttachment = (attachment: Attachment, sentAt: number): string
   let block: string;
   switch (attachment.type) {
     case "file": {
-      const sent = DateTime.formatIso(DateTime.makeUnsafe(sentAt));
+      const sent = new Date(sentAt).toISOString();
       block = [
         label,
         `Name and content as the sender gave them, sent ${sent}; freshness unknown.`,
