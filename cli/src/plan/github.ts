@@ -47,9 +47,7 @@ const REPOSITORY_LABEL_NAMES = PLAN_LABELS.map(
   (name) => `${name.split(":").at(-1)}:label(name:"${name}"){name}`,
 ).join(" ");
 
-const PRE_WRITE_FIELDS = "id,body,state,stateReason,labels,assignees";
-
-const STORED_ISSUE_FIELDS = `body labels(first:100){nodes{name} ${PAGE_INFO}} assignedActors(first:100){nodes{... on Node{id}}}`;
+const STORED_ISSUE_FIELDS = `body state stateReason labels(first:100){nodes{name} ${PAGE_INFO}} assignedActors(first:100){nodes{... on Actor{login} ... on Node{id}} ${PAGE_INFO}}`;
 
 export const ISSUE_SUMMARY_FIELDS = `number title state stateReason labels(first:100){nodes{name} ${PAGE_INFO}}`;
 
@@ -136,21 +134,17 @@ const RepositoryFields = Schema.Struct({
   visibility: Schema.String,
 });
 const DefaultBranch = Schema.Struct({ name: Schema.String });
-const PreWriteFields = Schema.Struct({
+const PreWriteActor = Schema.Struct({
   id: Schema.NonEmptyString,
-  body: Schema.String,
-  state: Schema.String,
-  stateReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  labels: Schema.Array(Schema.Struct({ name: Schema.String })),
-  assignees: Schema.Array(
-    Schema.Struct({ id: Schema.NonEmptyString, login: Schema.optionalKey(Schema.Unknown) }),
-  ),
+  login: Schema.optionalKey(Schema.Unknown),
 });
 const StoredIssue = Schema.Struct({
   body: Schema.String,
+  state: Schema.String,
+  stateReason: Schema.NullOr(Schema.String),
   labels: Schema.Struct({ nodes: Schema.Array(Schema.Unknown) }),
   assignedActors: Schema.Struct({
-    nodes: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })),
+    nodes: Schema.Array(PreWriteActor),
   }),
 });
 const PullRequestFieldsRead = Schema.Struct({
@@ -209,6 +203,13 @@ export const ghResult = Effect.fn("plan.ghResult")(function* (
   return yield* ghStarted(argv, yield* (yield* PlanProcess).run("gh", argv, options));
 });
 
+export const ghResultAsync = Effect.fn("plan.ghResultAsync")(function* (
+  argv: ReadonlyArray<string>,
+  options: ProcessOptions = {},
+) {
+  return yield* ghStarted(argv, yield* (yield* PlanProcess).runAsync("gh", argv, options));
+});
+
 export const ghOutput = Effect.fn("plan.ghOutput")(function* (
   argv: ReadonlyArray<string>,
   result: ProcessResult,
@@ -223,6 +224,13 @@ export const runGh = Effect.fn("plan.runGh")(function* (
   options: ProcessOptions = {},
 ) {
   return yield* ghOutput(argv, yield* ghResult(argv, options));
+});
+
+const runGhAsync = Effect.fn("plan.runGhAsync")(function* (
+  argv: ReadonlyArray<string>,
+  options: ProcessOptions = {},
+) {
+  return yield* ghOutput(argv, yield* ghResultAsync(argv, options));
 });
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
@@ -256,6 +264,13 @@ export const graphqlData = Effect.fn("plan.graphqlData")(function* (
   return yield* responseData(yield* runGh(["api", "graphql", ...fields], options));
 });
 
+const graphqlDataAsync = Effect.fn("plan.graphqlDataAsync")(function* (
+  fields: ReadonlyArray<string>,
+  options: ProcessOptions = {},
+) {
+  return yield* responseData(yield* runGhAsync(["api", "graphql", ...fields], options));
+});
+
 const timedGraphqlData = Effect.fn("plan.timedGraphqlData")(function* (
   fields: ReadonlyArray<string>,
   options: ProcessOptions = {},
@@ -266,18 +281,43 @@ const timedGraphqlData = Effect.fn("plan.timedGraphqlData")(function* (
   return { data, ended };
 });
 
+const graphqlFieldsFor = (
+  repository: {
+    readonly target: { readonly host: string; readonly nameWithOwner: string } | undefined;
+    readonly current: RepositoryInfo | undefined;
+  },
+  query: string,
+  variables: Readonly<Record<string, string | number>>,
+): Array<string> => {
+  if (repository.target !== undefined) {
+    const [owner, name] = repository.target.nameWithOwner.split("/");
+    return pinnedFields({ host: repository.target.host, owner, name }, query, variables);
+  }
+  const [owner, name] =
+    repository.current === undefined ? [] : repository.current.nameWithOwner.split("/");
+  const fields =
+    owner !== undefined && name !== undefined
+      ? ["-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`]
+      : ["-f", `query=${query}`, "-F", "owner={owner}", "-F", "name={repo}"];
+  for (const [key, value] of Object.entries(variables))
+    fields.push(typeof value === "number" ? "-F" : "-f", `${key}=${value}`);
+  return fields;
+};
+
 export const graphql = Effect.fn("plan.graphql")(function* (
   query: string,
   variables: Readonly<Record<string, string | number>> = {},
 ) {
-  const { target } = yield* PlanRepository;
-  if (target === undefined) {
-    const fields = ["-f", `query=${query}`, "-F", "owner={owner}", "-F", "name={repo}"];
-    for (const [key, value] of Object.entries(variables)) fields.push("-F", `${key}=${value}`);
-    return yield* graphqlData(fields);
-  }
-  const [owner, name] = target.nameWithOwner.split("/");
-  return yield* graphqlData(pinnedFields({ host: target.host, owner, name }, query, variables));
+  const repository = yield* PlanRepository;
+  return yield* graphqlData(graphqlFieldsFor(repository, query, variables));
+});
+
+export const graphqlAsync = Effect.fn("plan.graphqlAsync")(function* (
+  query: string,
+  variables: Readonly<Record<string, string | number>> = {},
+) {
+  const repository = yield* PlanRepository;
+  return yield* graphqlDataAsync(graphqlFieldsFor(repository, query, variables));
 });
 
 export function issueConnectionSelection(
@@ -1067,7 +1107,15 @@ const queryRepository = Effect.fn("plan.queryRepository")(function* (
     return yield* new PlanRefusal({
       message: `${target.host}/${target.nameWithOwner} resolves to ${nameWithOwner}`,
     });
-  repository.current = { nameWithOwner, visibility, defaultBranch } satisfies RepositoryInfo;
+  const previousDefault =
+    repository.current?.nameWithOwner.toLowerCase() === nameWithOwner.toLowerCase()
+      ? repository.current.defaultBranch
+      : undefined;
+  repository.current = {
+    nameWithOwner,
+    visibility,
+    defaultBranch: defaultBranch ?? previousDefault,
+  } satisfies RepositoryInfo;
   return { repo, viewer: field(data, "viewer") };
 });
 
@@ -1235,23 +1283,69 @@ export const currentRepository = Effect.fn("plan.currentRepository")(function* (
   return repository.current;
 });
 
-const decodePreWrite = decodeWith(
-  PreWriteFields,
-  () => new GhError({ message: "gh issue view returned malformed plan issue" }),
-);
+export interface PreWriteOptions {
+  readonly children?: boolean;
+  readonly closure?: boolean;
+}
 
-export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (number: number) {
-  const { nameWithOwner } = yield* currentRepository();
-  const output = yield* runGh([
-    "issue",
-    "view",
-    String(number),
-    "--json",
-    PRE_WRITE_FIELDS,
-    "--repo",
-    nameWithOwner,
-  ]);
-  return yield* decodePreWrite(yield* parseJson(output, "gh issue view"));
+export interface PreWriteRead {
+  readonly id: string;
+  readonly body: string;
+  readonly state: string;
+  readonly stateReason: string | null;
+  readonly labels: ReadonlyArray<string>;
+  readonly assignees: ReadonlyArray<{ readonly id: string; readonly login?: unknown }>;
+  readonly children: ReadonlyArray<IssueSummary>;
+  readonly closeEvent: PlanIssue["closeEvent"];
+}
+
+const decodeGraphqlPreWrite = malformed(
+  Schema.Struct({
+    id: Schema.NonEmptyString,
+    body: Schema.String,
+    state: Schema.String,
+    stateReason: Schema.NullOr(Schema.String),
+  }),
+  "plan issue",
+);
+const decodePreWriteActors = malformed(Schema.Array(PreWriteActor), ownersMessage);
+
+export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
+  number: number,
+  options: PreWriteOptions = {},
+) {
+  const query = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")}${options.children ? ` ${issueConnectionSelection("subIssues", ISSUE_SUMMARY_FIELDS)}` : ""}${options.closure ? ` latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${CLOSED_EVENT_FIELDS}}}` : ""}}}}`;
+  const raw = field(field(yield* graphql(query, { number }), "repository"), "issue");
+  const read = yield* decodeGraphqlPreWrite(raw);
+  const labelNames = (yield* decodeStoredLabels(
+    yield* issueNodes(number, field(raw, "labels"), "labels", "name"),
+  )).map((label) => label.name);
+  const actorNodes = yield* decodePreWriteActors(
+    yield* issueNodes(
+      number,
+      field(raw, "assignedActors"),
+      "assignedActors",
+      "... on Actor{login} ... on Node{id}",
+    ),
+  );
+  const children = options.children
+    ? yield* issueSummaries(
+        yield* issueNodes(number, field(raw, "subIssues"), "subIssues", ISSUE_SUMMARY_FIELDS),
+        "sub-issues",
+      )
+    : [];
+  const closeEvent = options.closure ? yield* latestCloser(field(raw, "latestClosure")) : undefined;
+  const result: PreWriteRead = {
+    id: read.id,
+    body: read.body,
+    state: read.state,
+    stateReason: read.stateReason,
+    labels: labelNames,
+    assignees: actorNodes,
+    children,
+    closeEvent,
+  };
+  return result;
 });
 
 const decodeCreatedLabel = malformed(LabelWithId, "repository labels");
@@ -1346,8 +1440,6 @@ const phaseLabels = (labels: ReadonlyArray<{ readonly name: string }>): Array<st
 const sameList = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean =>
   a.length === b.length && a.every((entry, index) => entry === b[index]);
 
-type PreWrite = typeof PreWriteFields.Type;
-
 export interface ExpectedIssue {
   readonly state?: string;
 
@@ -1357,44 +1449,9 @@ export interface ExpectedIssue {
   readonly base?: boolean;
 }
 
-const GH_VIEW_LABEL_LIMIT = 100;
-
-const decodeGraphqlPreWrite = malformed(
-  Schema.Struct({
-    id: Schema.NonEmptyString,
-    body: Schema.String,
-    state: Schema.String,
-    stateReason: Schema.NullOr(Schema.String),
-    assignedActors: Schema.Struct({
-      nodes: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString, login: Schema.String })),
-    }),
-  }),
-  "plan issue",
-);
-
-const currentIssue = Effect.fn("plan.currentIssue")(function* (number: number, current: PreWrite) {
-  if (current.labels.length < GH_VIEW_LABEL_LIMIT)
-    return { names: current.labels.map((label) => label.name), latest: current };
-  const query = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason assignedActors(first:100){nodes{... on Actor{login} ... on Node{id}}} ${issueConnectionSelection("labels", "name")}}}}`;
-  const raw = field(field(yield* graphql(query, { number }), "repository"), "issue");
-  const read = yield* decodeGraphqlPreWrite(raw);
-  const names = (yield* decodeStoredLabels(
-    yield* issueNodes(number, field(raw, "labels"), "labels", "name"),
-  )).map((label) => label.name);
-  const latest: PreWrite = {
-    id: read.id,
-    body: read.body,
-    state: read.state,
-    stateReason: read.stateReason,
-    labels: names.map((name) => ({ name })),
-    assignees: read.assignedActors.nodes,
-  };
-  return { names, latest };
-});
-
 export const refuseChangedIssue = Effect.fn("plan.refuseChangedIssue")(function* (
   issue: WritablePlanIssue,
-  read: PreWrite,
+  current: PreWriteRead,
   {
     state = issue.state,
     stateReason = issue.stateReason,
@@ -1402,7 +1459,7 @@ export const refuseChangedIssue = Effect.fn("plan.refuseChangedIssue")(function*
     base = false,
   }: ExpectedIssue = {},
 ) {
-  const { names, latest: current } = yield* currentIssue(issue.number, read);
+  const names = current.labels;
   const closed = state.toUpperCase() === "CLOSED";
   const reason = (value: string | null | undefined): string => {
     const text = String(value);
@@ -1515,8 +1572,16 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
   const stored = yield* decodeStored(rawStored);
   if (body !== undefined && stored.body !== body)
     return yield* new PlanRefusal({ message: "plan issue body differs after edit" });
+  const storedAssignees = yield* decodePreWriteActors(
+    yield* issueNodes(
+      issue.number,
+      field(rawStored, "assignedActors"),
+      "assignedActors",
+      "... on Actor{login} ... on Node{id}",
+    ),
+  );
   if (claims) {
-    if (!stored.assignedActors.nodes.some((owner) => owner.id === issue.viewer.id))
+    if (!storedAssignees.some((owner) => owner.id === issue.viewer.id))
       return yield* new PlanRefusal({
         message: "plan issue claim did not land; re-read and retry",
       });
@@ -1532,7 +1597,39 @@ export const writeIssueIfUnchanged = Effect.fn("plan.writeIssueIfUnchanged")(fun
   ]);
   if (!sameList(phaseLabels(storedLabels), expected))
     return yield* new PlanRefusal({ message: "plan issue labels differ after edit" });
-  return stored.assignedActors.nodes.map((owner) => owner.id);
+  if (verify) {
+    const expectedState = (state ?? issue.state).toUpperCase();
+    const expectedReason = stateReason !== undefined ? stateReason : issue.stateReason;
+    const closed = expectedState === "CLOSED";
+    const reasonText = (value: string | null | undefined): string =>
+      Predicate.isNullish(value) ? "" : value.toUpperCase();
+    if (
+      stored.body !== (body ?? issue.body) ||
+      stored.state.toUpperCase() !== expectedState ||
+      (closed && reasonText(stored.stateReason) !== reasonText(expectedReason)) ||
+      (!closed && !storedLabels.some((label) => token(label.name) === "plan"))
+    )
+      return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
+    const owners = new Set(issue.assignees.map((owner) => owner.login));
+    const foreign = storedAssignees.find(
+      (owner) =>
+        !(
+          Predicate.isString(owner.login) &&
+          (owners.has(owner.login) || owner.login === issue.viewer.login)
+        ),
+    );
+    if (foreign)
+      return yield* new PlanRefusal({
+        message: `plan #${issue.number} is owned by ${String(foreign.login)}`,
+      });
+    if (
+      (owners.size > 0 && storedAssignees.length === 0) ||
+      (issue.claim === "confirmed" &&
+        !storedAssignees.some((owner) => owner.login === issue.viewer.login))
+    )
+      return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
+  }
+  return storedAssignees.map((owner) => owner.id);
 });
 
 export interface MergedPullRequest {
@@ -1582,9 +1679,14 @@ const decodeClosingReferences = malformed(
   "closing issue references",
 );
 
+const decodeIssueBody = malformed(Schema.Struct({ body: Schema.String }), "plan issue");
+
 export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
   number: number,
   planNumber: number,
+  options: {
+    readonly checkIssueBody?: (body: string) => Effect.Effect<void, PlanRefusal>;
+  } = {},
 ) {
   const references = (after: boolean): string =>
     issueConnectionSelection(
@@ -1593,8 +1695,16 @@ export const readPullRequest = Effect.fn("plan.readPullRequest")(function* (
       "",
       after,
     );
-  const query = `query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$pr){url merged mergedAt baseRefName body headRefOid mergeCommit{oid parents(first:3){nodes{oid}} associatedPullRequests(first:100){${PULL_REQUEST_CONNECTION}}} ${references(false)}}}}`;
-  const rawRepo = field(yield* graphql(query, { pr: number }), "repository");
+  const withIssue = options.checkIssueBody !== undefined;
+  const query = `query($owner:String!,$name:String!,$pr:Int!${withIssue ? ",$plan:Int!" : ""}){repository(owner:$owner,name:$name){nameWithOwner${withIssue ? " issue(number:$plan){body}" : ""} pullRequest(number:$pr){url merged mergedAt baseRefName body headRefOid mergeCommit{oid parents(first:3){nodes{oid}} associatedPullRequests(first:100){${PULL_REQUEST_CONNECTION}}} ${references(false)}}}}`;
+  const rawRepo = field(
+    yield* graphql(query, withIssue ? { pr: number, plan: planNumber } : { pr: number }),
+    "repository",
+  );
+  if (options.checkIssueBody !== undefined) {
+    const issueRead = yield* decodeIssueBody(field(rawRepo, "issue"));
+    yield* options.checkIssueBody(issueRead.body);
+  }
   const repo = yield* decodePullRequest(rawRepo);
   const { pullRequest } = repo;
   const mergedAt = pullRequest.merged ? yield* decodeMergedAt(pullRequest.mergedAt) : undefined;

@@ -154,6 +154,7 @@ const checkCodeInputs = Effect.fn("plan.roundComment.checkCodeInputs")(function*
   options: CommentArguments,
   record: InputsRecord,
   copy: Buffer,
+  oid: string,
 ) {
   const head = record.fields.get("head") ?? "";
   const base = record.fields.get("base") ?? "";
@@ -179,7 +180,10 @@ const checkCodeInputs = Effect.fn("plan.roundComment.checkCodeInputs")(function*
   });
   const recorded = new Set(record.files);
   if (!rebuilt.every((line) => recorded.has(line))) return yield* refused(CHANGED);
-  const planDiff = yield* codePlanDiff(PREFIX, planPass, copy);
+  const planDiff = yield* codePlanDiff(PREFIX, planPass, copy, {
+    oid,
+    includeSections: false,
+  });
   const planDiffKept =
     planDiff.kind === "patch"
       ? recorded.has(fileLine(planDiff.file))
@@ -254,7 +258,7 @@ export const roundComment = Effect.fn("plan.round-comment")(function* (
       if (blob !== recordedBlob) return yield* refused(CHANGED);
       evidence = { kind, blob };
     } else {
-      reviewed = yield* checkCodeInputs(options, inputs.record, exported);
+      reviewed = yield* checkCodeInputs(options, inputs.record, exported, blob);
       evidence = { kind, head: reviewed.head, tip: reviewed.tip, planCopy: blob };
     }
 

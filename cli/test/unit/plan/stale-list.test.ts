@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { daysSince } from "../../../src/plan/staleReport";
-import { TIMELINE_TRUST_QUERY } from "../../../src/plan/timelineTrust";
+import { timelineBatchQuery } from "../../../src/plan/timelineTrust";
 import type { StubEvent, StubIssue } from "../../fixtures/gh-stub/state.ts";
 import {
   PLAN_CLI_HOST_SUPPORTED,
@@ -26,66 +26,85 @@ const ago = (days: number): string =>
 const choices = (number: number): string =>
   `resume it, pause it with status ${number} blocked --reason ${PAUSE}, or retire it with retire ${number} --reason <text>`;
 
-const trustRead = (number: number): Array<string> => [
-  "api",
-  "graphql",
-  "--paginate",
-  "--hostname",
-  HOST,
-  "-f",
-  `owner=${OWNER}`,
-  "-f",
-  `repo=${NAME}`,
-  "-F",
-  `n=${number}`,
-  "-f",
-  `query=${TIMELINE_TRUST_QUERY}`,
-];
-
 interface Timeline {
   readonly number: number;
   readonly assignees?: ReadonlyArray<string>;
   readonly comments: ReadonlyArray<{ readonly author: string; readonly createdAt: string }>;
 }
 
-const trustReply = ({ number, assignees = [VIEWER], comments }: Timeline): string =>
-  JSON.stringify({
-    data: {
-      repository: {
-        issue: {
-          url: `https://${HOST}/${OWNER}/${NAME}/issues/${number}`,
-          assignedActors: {
-            totalCount: assignees.length,
-            nodes: assignees.map((login) => ({ login })),
-          },
-          timelineItems: {
-            pageInfo: { hasNextPage: false, endCursor: null },
-            nodes: comments.map((comment, index) => ({
-              __typename: "IssueComment",
-              fullDatabaseId: String(number * 100 + index),
-              author: { login: comment.author },
-              createdAt: comment.createdAt,
-              lastEditedAt: null,
-              body: "Work continues.",
-            })),
-          },
-        },
+const timelineNode = (
+  context: PlanCliContext,
+  { number, assignees = [VIEWER], comments }: Timeline,
+): { readonly labeledEvents: boolean; readonly node: Readonly<Record<string, unknown>> } => {
+  const stored = context.issue(number);
+  const blocked = stored.labels.some((label) => label.toLowerCase() === "plan:blocked");
+  return {
+    labeledEvents: blocked,
+    node: {
+      url: `https://${HOST}/${OWNER}/${NAME}/issues/${number}`,
+      assignedActors: {
+        totalCount: assignees.length,
+        nodes: assignees.map((login) => ({ login })),
       },
+      timelineItems: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: comments.map((comment, index) => ({
+          __typename: "IssueComment",
+          fullDatabaseId: String(number * 100 + index),
+          author: { login: comment.author },
+          createdAt: comment.createdAt,
+          lastEditedAt: null,
+          body: "Work continues.",
+        })),
+      },
+      ...(blocked
+        ? {
+            labeledEvents: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: (stored.events ?? [])
+                .filter((event) => event.event === "labeled")
+                .map((event) => ({
+                  createdAt: event.createdAt ?? stored.updatedAt,
+                  label: event.label ? { name: event.label.name } : null,
+                })),
+            },
+          }
+        : {}),
     },
-  });
+  };
+};
 
 function recordTimelines(
   context: PlanCliContext,
   timelines: ReadonlyArray<Timeline>,
   runs = 1,
 ): void {
+  const ordered = [...timelines].sort((a, b) => a.number - b.number);
+  const built = ordered.map((entry) => ({
+    number: entry.number,
+    ...timelineNode(context, entry),
+  }));
+  const reply = {
+    args: [
+      "api",
+      "graphql",
+      "--hostname",
+      HOST,
+      "-f",
+      `owner=${OWNER}`,
+      "-f",
+      `repo=${NAME}`,
+      "-f",
+      `query=${timelineBatchQuery(built.map(({ number, labeledEvents }) => ({ number, labeledEvents })))}`,
+    ],
+    stdout: `${JSON.stringify({
+      data: {
+        repository: Object.fromEntries(built.map(({ number, node }) => [`i${number}`, node])),
+      },
+    })}\n`,
+  };
   context.updateState((state) => {
-    state.recorded = Array.from({ length: runs }, () =>
-      timelines.map((timeline) => ({
-        args: trustRead(timeline.number),
-        stdout: trustReply(timeline),
-      })),
-    ).flat();
+    state.recorded = Array.from({ length: runs }, () => reply);
   });
 }
 
@@ -211,14 +230,17 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan list --stale", () => {
       expect(result.stdout).toContain(`#${stale}\tplan ${stale}\tidle 30d\tblocked 5d`);
       expect(result.stdout).not.toContain(`#${fresh}\t`);
       const { calls } = context.loadState();
-      expect(calls.filter((args) => args.includes(`query=${TIMELINE_TRUST_QUERY}`))).toEqual(
-        expect.arrayContaining([trustRead(fresh), trustRead(stale), trustRead(invalid)]),
+      const batchQuery = timelineBatchQuery(
+        [fresh, stale, invalid].map((number) => ({ number, labeledEvents: true })),
       );
+      expect(calls.filter((args) => args.includes(`query=${batchQuery}`))).toHaveLength(1);
       expect(
-        calls
-          .filter((args) => args.some((arg) => arg.includes("[LABELED_EVENT]")))
-          .map((args) => args.find((arg) => arg.startsWith("number="))),
-      ).toEqual([`number=${stale}`]);
+        calls.filter(
+          (args) =>
+            args.some((arg) => arg.includes("[LABELED_EVENT]")) &&
+            !args.includes(`query=${batchQuery}`),
+        ),
+      ).toEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );

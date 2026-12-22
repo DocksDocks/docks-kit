@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { MERGED_EVENT_QUERY } from "../../../src/plan/landing";
 import {
   PLAN_CLI_HOST_SUPPORTED,
   type LandedPlan,
@@ -128,8 +129,45 @@ function landConfirm(context: PlanCliContext, pr: number, state: "OPEN" | "MERGE
   };
   const replies = landedReplies(landing);
   if (state === "OPEN") replies.merged = { state, mergeCommit: null };
+  const base = recordedReads(landing, replies);
+  const toRecord = (value: unknown): Record<string, unknown> => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+    return Object.fromEntries(new Map<string, unknown>(Object.entries(value)));
+  };
+  const mergedRaw: unknown = JSON.parse(base[0]?.stdout ?? "{}");
+  const eventRaw: unknown = JSON.parse(base[1]?.stdout ?? "{}");
+  const merged = toRecord(mergedRaw);
+  const eventPr = toRecord(toRecord(toRecord(eventRaw)["data"])["repository"])["pullRequest"];
   context.updateState((stub) => {
-    stub.recorded = recordedReads(landing, replies);
+    stub.recorded = [
+      {
+        args: [
+          "api",
+          "graphql",
+          "--hostname",
+          landing.host,
+          "-f",
+          `owner=${landing.owner}`,
+          "-f",
+          `repo=${landing.name}`,
+          "-F",
+          `number=${pr}`,
+          "-f",
+          `query=${MERGED_EVENT_QUERY}`,
+        ],
+        stdout: `${JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                ...merged,
+                ...toRecord(eventPr),
+              },
+            },
+          },
+        })}\n`,
+      },
+      ...base.slice(2),
+    ];
   });
   return context.runWithEnv(
     {},

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { issueConnectionSelection } from "../../../src/plan/github";
 import type { StubChange, StubReference } from "../../fixtures/gh-stub/state";
 import {
   PLAN_CLI_HOST_SUPPORTED,
@@ -72,6 +73,7 @@ function unmergedRead(plan: PartialMerge, replaced: Readonly<Record<string, unkn
   return {
     repository: {
       nameWithOwner: "DocksDocks/fixture",
+      issue: { body: "<!-- plan-contract: v4 -->\n\n## Goal\n\nWork.\n" },
       pullRequest: {
         url: `https://github.com/DocksDocks/fixture/pull/${plan.pr}`,
         merged: false,
@@ -110,7 +112,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       const context = planCliContext();
       const plan = context.partialMerge("reopen after the close");
       // GitHub records the close on the third read, so the helper pauses 250 ms and 500 ms before it sees it.
-      context.schedule(plan.number, { afterReads: 2, ...closedBy(plan.closer) });
+      context.schedule(plan.number, { afterReads: 3, ...closedBy(plan.closer) });
       const result = reopen(context, plan);
       expectSuccess(result, "reopen");
       expect(result.stdout).toBe(`plan #${plan.number} reopened: ongoing\n`);
@@ -346,8 +348,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
           context
             .loadState()
             .calls.filter(([group, command]) => group === "api" && command === "graphql"),
-          "the pull request is not read",
-        ).toStrictEqual([]);
+          "only the combined pull request and issue body read runs",
+        ).toHaveLength(1);
         expect(context.writes()).toStrictEqual([]);
         expect(stored(context, plan.number)).toStrictEqual(ONGOING);
       },
@@ -557,7 +559,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       context.schedule(
         plan.number,
         { afterReads: 0, ...closedBy(plan.closer) },
-        { afterReads: 2, stateReason: "NOT_PLANNED" },
+        { afterReads: 3, stateReason: "NOT_PLANNED" },
       );
       refuse(reopen(context, plan), "plan issue changed remotely; re-read and retry");
       expect(context.issue(plan.number).state).toBe("CLOSED");
@@ -654,7 +656,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       context.schedule(
         plan.number,
         { afterReads: 0, ...closedBy(plan.closer) },
-        { afterReads: 1, state: "OPEN", stateReason: "REOPENED" },
+        { afterReads: 2, state: "OPEN", stateReason: "REOPENED" },
       );
       const result = reopen(context, plan);
       expectSuccess(result, "reopen a plan reopened meanwhile");
@@ -677,7 +679,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       context.schedule(
         plan.number,
         { afterReads: 0, ...closedBy(plan.closer) },
-        { afterReads: 1, ...closedBy(plan.closer, laterClose) },
+        { afterReads: 2, ...closedBy(plan.closer, laterClose) },
       );
       refuse(reopen(context, plan), settleRefusal(plan.number));
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
@@ -702,7 +704,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       context.schedule(
         plan.number,
         { afterReads: 0, ...closedBy(plan.closer) },
-        { afterReads: 1, stateReason: "NOT_PLANNED" },
+        { afterReads: 2, stateReason: "NOT_PLANNED" },
       );
       refuse(reopen(context, plan), settleRefusal(plan.number));
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
@@ -753,7 +755,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         reopen(context, plan),
         `GitHub has not closed plan #${plan.number} for pull request #${plan.pr} yet; run reopen again once it has`,
       );
-      expect(context.issue(plan.number).graphqlReads).toBe(34);
+      expect(context.issue(plan.number).graphqlReads).toBe(35);
       // The pause starts at 250 ms and doubles up to 2 s between reads; no settle wait follows.
       expect(context.waits()).toStrictEqual([
         250,
@@ -790,7 +792,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         reopen(context, plan),
         `plan #${plan.number} was closed by ${earlier.url} before pull request #${plan.pr} merged; reopen it by hand only if that close was a mistake`,
       );
-      expect(context.issue(plan.number).graphqlReads).toBe(34);
+      expect(context.issue(plan.number).graphqlReads).toBe(35);
       expect(context.waits()).toStrictEqual([
         250,
         500,
@@ -815,7 +817,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       context.schedule(
         plan.number,
         { afterReads: 0, ...closedBy(plan.closer) },
-        { afterReads: 1, assignees: ["other-agent"] },
+        { afterReads: 2, assignees: ["other-agent"] },
       );
       refuse(reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
@@ -838,8 +840,64 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
         assignees: ["plan-agent"],
       });
       context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
+      const storedIssue = context.issue(plan.number);
+      const closedEventFields =
+        "... on ClosedEvent{createdAt closer{__typename ... on PullRequest{number url state mergedAt baseRefName repository{nameWithOwner}} ... on Commit{oid associatedPullRequests(first:100){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}";
+      const preWriteQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")} latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${closedEventFields}}}}}}`;
       context.updateState((state) => {
-        state.issueViewOmitsViewerLoginOnce = plan.number;
+        state.recorded = [
+          {
+            args: [
+              "api",
+              "graphql",
+              "-f",
+              `query=${preWriteQuery}`,
+              "-f",
+              "owner=DocksDocks",
+              "-f",
+              "name=fixture",
+              "-F",
+              `number=${plan.number}`,
+            ],
+            stdout: `${JSON.stringify({
+              data: {
+                viewer: { login: "plan-agent" },
+                repository: {
+                  issue: {
+                    id: `I_${plan.number}`,
+                    body: storedIssue.body,
+                    state: "CLOSED",
+                    stateReason: "COMPLETED",
+                    labels: {
+                      nodes: storedIssue.labels.map((name) => ({ name })),
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                    assignedActors: {
+                      nodes: [{ id: "U_plan-agent" }],
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                    latestClosure: {
+                      nodes: [
+                        {
+                          createdAt: "2026-08-21T00:00:02Z",
+                          closer: {
+                            __typename: "PullRequest",
+                            number: plan.pr,
+                            url: `https://github.com/DocksDocks/fixture/pull/${plan.pr}`,
+                            state: "MERGED",
+                            mergedAt: "2026-08-21T00:00:00Z",
+                            baseRefName: "main",
+                            repository: { nameWithOwner: "DocksDocks/fixture" },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            })}\n`,
+          },
+        ];
       });
       refuse(reopen(context, plan), `plan #${plan.number} is owned by undefined`);
       expect(context.issue(plan.number).state).toBe("CLOSED");
@@ -857,7 +915,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
       context.schedule(
         plan.number,
         { afterReads: 0, ...closedBy(plan.closer) },
-        { afterReads: 2, assignees: ["other-agent"] },
+        { afterReads: 3, assignees: ["other-agent"] },
       );
       refuse(reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
@@ -872,24 +930,33 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // The poll read and the settle read come before the pre-write read (`gh issue view`); each change lands right after
-  // that read, so only the last GraphQL read before the reopen can see it (#213).
-  for (const [name, change] of [
-    ["a new close time", (plan) => closedBy(plan.closer, LATER_CLOSE)],
-    ["a new closer", () => closedBy(null)],
-    ["a body change", () => ({ body: "<!-- plan-contract: v4 -->\n\nChanged remotely.\n" })],
-    ["a phase label change", () => ({ labels: ["plan", "plan:blocked"] })],
-  ] as const satisfies ReadonlyArray<readonly [string, (plan: PartialMerge) => StubChange]>) {
+  for (const [name, change, message] of [
+    ["a new close time", (plan) => closedBy(plan.closer, LATER_CLOSE), settleRefusal],
+    ["a new closer", () => closedBy(null), settleRefusal],
+    [
+      "a body change",
+      () => ({ body: "<!-- plan-contract: v4 -->\n\nChanged remotely.\n" }),
+      () => "plan issue changed remotely; re-read and retry",
+    ],
+    [
+      "a phase label change",
+      () => ({ labels: ["plan", "plan:blocked"] }),
+      () => "plan issue changed remotely; re-read and retry",
+    ],
+  ] as const satisfies ReadonlyArray<
+    readonly [string, (plan: PartialMerge) => StubChange, (number: number) => string]
+  >) {
     it(
-      `reopen refuses ${name} that lands after its pre-write read and writes nothing`,
+      `reopen refuses ${name} that lands after its settle read and writes nothing`,
       () => {
         const context = planCliContext();
-        const plan = context.partialMerge(`${name} after the pre-write read`);
-        context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
-        context.updateState((state) => {
-          state.afterIssueViewOnce = { issue: plan.number, afterReads: 2, ...change(plan) };
-        });
-        refuse(reopen(context, plan), settleRefusal(plan.number));
+        const plan = context.partialMerge(`${name} after the settle read`);
+        context.schedule(
+          plan.number,
+          { afterReads: 0, ...closedBy(plan.closer) },
+          { afterReads: 3, ...change(plan) },
+        );
+        refuse(reopen(context, plan), message(plan.number));
         expect(context.issue(plan.number).state).toBe("CLOSED");
         expect(context.writes()).toStrictEqual([]);
       },
@@ -901,15 +968,12 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
     "reopen refuses a foreign owner that only its last read before the write shows",
     () => {
       const context = planCliContext();
-      const plan = context.partialMerge("claimed after the pre-write read");
-      context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
-      context.updateState((state) => {
-        state.afterIssueViewOnce = {
-          issue: plan.number,
-          afterReads: 2,
-          assignees: ["other-agent"],
-        };
-      });
+      const plan = context.partialMerge("claimed after the settle read");
+      context.schedule(
+        plan.number,
+        { afterReads: 0, ...closedBy(plan.closer) },
+        { afterReads: 3, assignees: ["other-agent"] },
+      );
       refuse(reopen(context, plan), `plan #${plan.number} is owned by other-agent`);
       expect(stored(context, plan.number)).toStrictEqual({
         ...ONGOING,
@@ -923,25 +987,24 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan reopen", () => {
   );
 
   it(
-    "reopen refuses an unassigned plan that only its last read before the write shows owned by the acting login",
+    "reopen admits an unassigned plan claimed by the acting login before its atomic pre-write read",
     () => {
       const context = planCliContext();
-      const plan = context.partialMerge("acting login claims after the pre-write read");
-      context.schedule(plan.number, { afterReads: 0, ...closedBy(plan.closer) });
-      // The pre-write read shows no owner, so the reopen would claim the plan. The acting login is no foreign owner, but
-      // the owners of the last read no longer match the owners that the claim was decided from.
-      context.updateState((state) => {
-        state.afterIssueViewOnce = { issue: plan.number, afterReads: 2, assignees: ["plan-agent"] };
-      });
-      refuse(reopen(context, plan), settleRefusal(plan.number));
+      const plan = context.partialMerge("acting login claims before the atomic pre-write read");
+      context.schedule(
+        plan.number,
+        { afterReads: 0, ...closedBy(plan.closer) },
+        { afterReads: 3, assignees: ["plan-agent"] },
+      );
+      const result = reopen(context, plan);
+      expectSuccess(result, "reopen with acting login claim");
       expect(context.waits()).toStrictEqual([SETTLE_WAIT]);
       expect(stored(context, plan.number)).toStrictEqual({
         ...ONGOING,
-        state: "CLOSED",
-        stateReason: "COMPLETED",
+        stateReason: "REOPENED",
         assignees: ["plan-agent"],
+        comments: [{ author: "plan-agent", body: reopenComment(plan.pr) }],
       });
-      expect(context.writes(), "no reopen, no claim, and no comment").toStrictEqual([]);
     },
     SPAWN_TIMEOUT_MS,
   );

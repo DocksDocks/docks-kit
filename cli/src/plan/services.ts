@@ -1,4 +1,8 @@
-import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
+import {
+  spawn as spawnChild,
+  spawnSync,
+  type SpawnSyncOptionsWithStringEncoding,
+} from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 
@@ -12,6 +16,9 @@ import { FileError, fileOperation } from "../fileOperation";
 import { LateStartError, SpawnError, type RepositoryInfo } from "./types";
 
 export const MAX_OUTPUT_MIB = 256;
+const MAX_OUTPUT_BYTES = MAX_OUTPUT_MIB * 1024 * 1024;
+
+const READ_CONCURRENCY = 5;
 
 export const LANDING_READ_DEADLINE_MS = 120_000;
 
@@ -83,6 +90,27 @@ const windowLeft = (window: PublicationWindow, now: ClockReading): number =>
       ),
   );
 
+export interface ProcessControl {
+  deadline: number | undefined;
+  bound: PublicationWindow | undefined;
+  ranOut: boolean;
+}
+
+const ProcessScope = Context.Reference<ProcessControl | undefined>("docks-kit/plan/ProcessScope", {
+  defaultValue: () => undefined,
+});
+
+export const withProcessScope = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.provideService(effect, ProcessScope, {
+    deadline: undefined,
+    bound: undefined,
+    ranOut: false,
+  });
+
+export const ReadConcurrency = Context.Reference<number>("docks-kit/plan/ReadConcurrency", {
+  defaultValue: () => (process.env["GH_STUB_STATE"] ? 1 : READ_CONCURRENCY),
+});
+
 export interface ProcessOptions {
   readonly cwd?: string;
   readonly input?: string | Uint8Array;
@@ -92,6 +120,7 @@ export interface ProcessOptions {
 
   readonly inheritStderr?: boolean;
   readonly timeoutMs?: number;
+  readonly maxBufferBytes?: number;
 }
 
 export interface ProcessResult {
@@ -111,6 +140,12 @@ export class PlanProcess extends Context.Service<
   PlanProcess,
   {
     readonly run: (
+      command: string,
+      args: ReadonlyArray<string>,
+      options?: ProcessOptions,
+    ) => Effect.Effect<ProcessResult, SpawnError>;
+
+    readonly runAsync: (
       command: string,
       args: ReadonlyArray<string>,
       options?: ProcessOptions,
@@ -142,31 +177,34 @@ export class PlanProcess extends Context.Service<
   static readonly layer = Layer.effect(
     PlanProcess,
     Effect.sync(() => {
-      let deadline: number | undefined;
-      let bound: PublicationWindow | undefined;
-
-      let ranOut = false;
+      const fallback: ProcessControl = { deadline: undefined, bound: undefined, ranOut: false };
+      const control = Effect.map(ProcessScope, (scope) => scope ?? fallback);
       const setDeadline = (ms: number) =>
-        Effect.sync(() => {
-          deadline = ms;
+        Effect.map(control, (scope) => {
+          scope.deadline = ms;
         });
       const setWindow = (window: PublicationWindow | undefined) =>
-        Effect.sync(() => {
-          bound = window;
-          if (window !== undefined) ranOut = false;
+        Effect.map(control, (scope) => {
+          scope.bound = window;
+          if (window !== undefined) scope.ranOut = false;
         });
       const windowClosed = (window: PublicationWindow) =>
-        Effect.map(clockReaders, (readers) => ranOut || windowLeft(window, readers.check()) < 1);
-      const timeoutFor = ({ timeoutMs }: ProcessOptions) => {
-        if (timeoutMs === undefined) return deadline;
-        return deadline === undefined ? timeoutMs : Math.min(deadline, timeoutMs);
+        Effect.gen(function* () {
+          const scope = yield* control;
+          const readers = yield* clockReaders;
+          return scope.ranOut || windowLeft(window, readers.check()) < 1;
+        });
+      const timeoutFor = ({ timeoutMs }: ProcessOptions, scope: ProcessControl) => {
+        if (timeoutMs === undefined) return scope.deadline;
+        return scope.deadline === undefined ? timeoutMs : Math.min(scope.deadline, timeoutMs);
       };
       const spawnOptions = (
         options: ProcessOptions,
-        timeout = timeoutFor(options),
+        scope: ProcessControl,
+        timeout = timeoutFor(options, scope),
       ): SpawnSyncOptionsWithStringEncoding => ({
         encoding: options.encoding ?? "utf8",
-        maxBuffer: MAX_OUTPUT_MIB * 1024 * 1024,
+        maxBuffer: options.maxBufferBytes ?? MAX_OUTPUT_BYTES,
         cwd: options.cwd,
         input: options.input,
         env: options.env,
@@ -192,16 +230,121 @@ export class PlanProcess extends Context.Service<
         };
       };
       const asSpawnError = (error: unknown) => new SpawnError({ message: errorMessage(error) });
+      const spawnAsync = (
+        command: string,
+        args: Array<string>,
+        options: ProcessOptions,
+        timeout: number | undefined,
+      ): Effect.Effect<ProcessResult, SpawnError> =>
+        Effect.callback<ProcessResult, SpawnError>((resume) => {
+          const encoding = options.encoding ?? "utf8";
+          const maxBuffer = options.maxBufferBytes ?? MAX_OUTPUT_BYTES;
+          let child: ReturnType<typeof spawnChild>;
+          try {
+            child = spawnChild(command, args, {
+              cwd: options.cwd,
+              env: options.env,
+              stdio: ["pipe", "pipe", options.inheritStderr === true ? "inherit" : "pipe"],
+            });
+          } catch (error) {
+            resume(Effect.fail(asSpawnError(error)));
+            return undefined;
+          }
+          const stdoutChunks: Array<Buffer> = [];
+          const stderrChunks: Array<Buffer> = [];
+          let stdoutBytes = 0;
+          let stderrBytes = 0;
+          let settled = false;
+          let timedOut = false;
+          let overflowed = false;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const finish = (status: number | null, error: ProcessResult["error"]): void => {
+            if (settled) return;
+            settled = true;
+            if (timer !== undefined) clearTimeout(timer);
+            resume(
+              Effect.succeed({
+                status,
+                stdout: Buffer.concat(stdoutChunks).toString(encoding),
+                stderr: Buffer.concat(stderrChunks).toString(encoding),
+                error,
+              }),
+            );
+          };
+          if (timeout !== undefined) {
+            timer = setTimeout(() => {
+              timedOut = true;
+              try {
+                child.kill("SIGKILL");
+              } catch {}
+            }, timeout);
+          }
+          child.stdout?.on("data", (chunk: Buffer) => {
+            stdoutBytes += chunk.length;
+            if (stdoutBytes > maxBuffer) {
+              if (!overflowed) {
+                overflowed = true;
+                try {
+                  child.kill("SIGKILL");
+                } catch {}
+              }
+              return;
+            }
+            stdoutChunks.push(chunk);
+          });
+          child.stderr?.on("data", (chunk: Buffer) => {
+            stderrBytes += chunk.length;
+            if (stderrBytes > maxBuffer) {
+              if (!overflowed) {
+                overflowed = true;
+                try {
+                  child.kill("SIGKILL");
+                } catch {}
+              }
+              return;
+            }
+            stderrChunks.push(chunk);
+          });
+          child.on("error", (error) => {
+            finish(null, { code: errnoCode(error), message: error.message });
+          });
+          child.on("close", (code) => {
+            if (timedOut) {
+              finish(null, { code: "ETIMEDOUT", message: `spawn ${command} ETIMEDOUT` });
+              return;
+            }
+            if (overflowed) {
+              finish(null, { code: "ENOBUFS", message: `spawn ${command} ENOBUFS` });
+              return;
+            }
+            finish(code, undefined);
+          });
+          if (child.stdin !== null) {
+            child.stdin.on("error", () => undefined);
+            if (options.input !== undefined) child.stdin.end(options.input);
+            else child.stdin.end();
+          }
+          return Effect.sync(() => {
+            if (timer !== undefined) clearTimeout(timer);
+            if (!settled) {
+              settled = true;
+              try {
+                child.kill("SIGKILL");
+              } catch {}
+            }
+          });
+        });
       const run = Effect.fn("PlanProcess.run")(function* (
         command: string,
         args: ReadonlyArray<string>,
         options: ProcessOptions = {},
       ) {
         const argv = [...args];
-        const window = bound;
+        const scope = yield* control;
+        const window = scope.bound;
         if (window === undefined)
           return yield* Effect.try({
-            try: () => spawn(command, argv, spawnOptions(options)),
+            try: () => spawn(command, argv, spawnOptions(options, scope)),
             catch: asSpawnError,
           });
         const readers = yield* clockReaders;
@@ -209,7 +352,7 @@ export class PlanProcess extends Context.Service<
           try: (): ProcessResult => {
             const left = windowLeft(window, readers.check());
             if (left < 1) {
-              ranOut = true;
+              scope.ranOut = true;
               return {
                 status: null,
                 stdout: "",
@@ -218,14 +361,45 @@ export class PlanProcess extends Context.Service<
               };
             }
 
-            const timeout = timeoutFor(options);
+            const timeout = timeoutFor(options, scope);
             const byWindow = timeout === undefined || left < timeout;
-            const result = spawn(command, argv, spawnOptions(options, byWindow ? left : timeout));
-            if (byWindow && result.error?.code === "ETIMEDOUT") ranOut = true;
+            const result = spawn(
+              command,
+              argv,
+              spawnOptions(options, scope, byWindow ? left : timeout),
+            );
+            if (byWindow && result.error?.code === "ETIMEDOUT") scope.ranOut = true;
             return result;
           },
           catch: asSpawnError,
         });
+      });
+      const runAsync = Effect.fn("PlanProcess.runAsync")(function* (
+        command: string,
+        args: ReadonlyArray<string>,
+        options: ProcessOptions = {},
+      ) {
+        const argv = [...args];
+        const scope = yield* control;
+        const window = scope.bound;
+        if (window === undefined)
+          return yield* spawnAsync(command, argv, options, timeoutFor(options, scope));
+        const readers = yield* clockReaders;
+        const left = windowLeft(window, readers.check());
+        if (left < 1) {
+          scope.ranOut = true;
+          return {
+            status: null,
+            stdout: "",
+            stderr: "",
+            error: { code: "ETIMEDOUT", message: `spawn ${command} ETIMEDOUT` },
+          } satisfies ProcessResult;
+        }
+        const timeout = timeoutFor(options, scope);
+        const byWindow = timeout === undefined || left < timeout;
+        const result = yield* spawnAsync(command, argv, options, byWindow ? left : timeout);
+        if (byWindow && result.error?.code === "ETIMEDOUT") scope.ranOut = true;
+        return result;
       });
       const runTimed = Effect.fn("PlanProcess.runTimed")(function* (
         command: string,
@@ -233,7 +407,8 @@ export class PlanProcess extends Context.Service<
         options: ProcessOptions = {},
       ) {
         const argv = [...args];
-        const prepared = spawnOptions(options);
+        const scope = yield* control;
+        const prepared = spawnOptions(options, scope);
         const readers = yield* clockReaders;
         return yield* Effect.try({
           try: () => {
@@ -250,7 +425,8 @@ export class PlanProcess extends Context.Service<
         options: ProcessOptions = {},
       ) {
         const argv = [...args];
-        const prepared = spawnOptions(options);
+        const scope = yield* control;
+        const prepared = spawnOptions(options, scope);
         const readers = yield* clockReaders;
 
         return yield* Effect.try({
@@ -266,6 +442,7 @@ export class PlanProcess extends Context.Service<
       });
       return PlanProcess.of({
         run,
+        runAsync,
         runTimed,
         runStartingBy,
         setDeadline,

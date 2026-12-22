@@ -32,7 +32,6 @@ import {
   ownerIssuesSince,
   preWriteIssue,
   refuseChangedIssue,
-  parseJson,
   pullRequestNodes,
   readPullRequest,
   readRepositorySnapshot,
@@ -812,23 +811,17 @@ interface ChildWork {
   readonly status: string;
 }
 
-const changedChild = Effect.fn("plan.changedChild")(function* (issue: PlanIssue) {
-  const before = childStatuses(issue.children);
-  const now = childStatuses((yield* readSnapshot(issue.number, { children: true })).issue.children);
-  const number = [...now.keys(), ...before.keys()].find(
-    (child) => before.get(child) !== now.get(child),
-  );
-  const work: ChildWork | undefined =
-    number === undefined ? undefined : { number, status: now.get(number) ?? "unlinked" };
-  return work;
-});
-
 const refuseChangedBeforeClose = Effect.fn("plan.refuseChangedBeforeClose")(function* (
   plan: WritablePlanRead,
 ) {
-  if (yield* changedChild(plan.issue))
-    return yield* refuse("plan issue changed remotely; re-read and retry");
-  yield* refuseChangedIssue(plan.issue, yield* preWriteIssue(plan.issue.number));
+  const current = yield* preWriteIssue(plan.issue.number, { children: true });
+  const before = childStatuses(plan.issue.children);
+  const now = childStatuses(current.children);
+  const changed = [...now.keys(), ...before.keys()].some(
+    (child) => before.get(child) !== now.get(child),
+  );
+  if (changed) return yield* refuse("plan issue changed remotely; re-read and retry");
+  yield* refuseChangedIssue(plan.issue, current);
   return undefined;
 });
 
@@ -1063,10 +1056,7 @@ const retirePlan = Effect.fn("plan.retire")(function* (args: ReadonlyArray<strin
   if (isClosed(issue)) return yield* refuse(`cannot retire a ${status} plan`);
 
   const remove = labelsToRemove(issue.labels);
-  const wrote = remove.length > 0 || issue.claim === "pending";
   yield* writeIssueIfUnchanged(issue, { remove, verify: true });
-
-  if (wrote) yield* writeIssueIfUnchanged(issue, { verify: true, phases: [] });
   const { nameWithOwner } = yield* currentRepository();
   yield* closeIssue(nameWithOwner, issue.number, "not planned", scrubDashes(reason));
   yield* printLine(`plan #${issue.number} retired`);
@@ -1367,33 +1357,16 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
     ? (labelIds?.get("plan:ongoing") ?? (yield* createdLabelId("plan:ongoing")))
     : undefined;
 
-  const before = yield* preWriteIssue(issue.number);
+  const before = yield* preWriteIssue(issue.number, { closure: true });
   yield* attempt(() =>
     refuseStuck({
       number: issue.number,
       state: before.state,
-      stateReason: before.stateReason ?? null,
+      stateReason: before.stateReason,
     }),
   );
   const { id, assignees } = yield* refuseChangedIssue(issue, before, { phases, base: true });
-
-  const settled = (yield* readSnapshot(issue.number, { closure: true })).issue;
-  yield* attempt(() => refuseStuck(settled));
-  const known = new Set([...assignees.map((owner) => String(owner.login)), login]);
-  const foreign = settled.assignees.find((owner) => !known.has(owner.login));
-  if (foreign) return yield* refuse(`plan #${issue.number} is owned by ${foreign.login}`);
-  if (
-    !sameCloseEvent(settled.closeEvent, issue.closeEvent) ||
-    settled.state !== before.state ||
-    settled.stateReason !== (before.stateReason ?? null) ||
-    settled.body !== before.body ||
-    !sameSet(settled.labels.map((label) => token(label.name)).filter(isPhaseLabel), phases) ||
-    !hasPlanLabel(settled) ||
-    !sameSet(
-      settled.assignees.map((owner) => owner.login),
-      assignees.map((owner) => String(owner.login)),
-    )
-  )
+  if (!sameCloseEvent(before.closeEvent, issue.closeEvent))
     return yield* refuse(
       `plan #${issue.number} changed during the settle wait; run ${command} again`,
     );
@@ -1590,29 +1563,20 @@ const settleAndReopen = Effect.fn("plan.settleAndReopen")(function* ({
   return undefined;
 });
 
-const refuseChildPlanReopen = Effect.fn("plan.refuseChildPlanReopen")(function* (number: number) {
-  const viewed = yield* parseJson(
-    yield* runGh(["issue", "view", String(number), "--json", "body"]),
-    "gh issue view",
-  );
-  const body = field(viewed, "body");
-  if (typeof body !== "string")
-    return yield* new GhError({ message: "gh issue view returned malformed plan issue" });
-  if (contractVersion(body) === 5)
-    return yield* refuse(
-      `plan #${number} uses child plans; a partial pull request is not allowed (open a child plan with new --parent ${number})`,
-    );
-  return undefined;
-});
-
 const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<string>) {
   const [value, ...flags] = args;
   const pr = (yield* attempt(() => parseOptions(flags, PR_FLAGS))).values.get("--pr");
   if (!value || !pr) return yield* refuse("reopen requires an issue and --pr");
   const number = yield* attempt(() => parseIssueNumber(value));
   const prNumber = yield* attempt(() => parseIssueNumber(pr, "pull request"));
-  yield* refuseChildPlanReopen(number);
-  const pullRequest = yield* readPullRequest(prNumber, number);
+  const pullRequest = yield* readPullRequest(prNumber, number, {
+    checkIssueBody: (body) =>
+      contractVersion(body) === 5
+        ? refuse(
+            `plan #${number} uses child plans; a partial pull request is not allowed (open a child plan with new --parent ${number})`,
+          )
+        : Effect.void,
+  });
   if (!pullRequest.merged)
     return yield* refuse(`pull request #${pullRequest.number} is not merged`);
   if (!pullRequest.closesPlan) {
