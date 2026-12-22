@@ -1663,8 +1663,86 @@ describe.skipIf(WINDOWS)(
         copyCheckoutTree(repo, prebuiltDestTarget, { "inside.txt": "overwrite\n" }),
       ).toThrow(/refuses symlink in destination/);
 
+      expect(() =>
+        copyCheckoutTree(repo, join(sandbox, "copy-null-escape-dir"), {
+          "escape-dir-link/pwn.txt": null,
+        }),
+      ).toThrow(/refuses symlink in source/);
+      expect(() =>
+        copyCheckoutTree(repo, join(sandbox, "copy-null-intree-dir"), {
+          "in-tree-dir-link/pwn.txt": null,
+        }),
+      ).toThrow(/refuses symlink in source/);
+      expect(() =>
+        copyCheckoutTree(repo, join(sandbox, "copy-null-escape-file"), {
+          "abs-escape.txt": null,
+        }),
+      ).toThrow(/refuses symlink in source/);
+      expect(() => copyCheckoutTree(repo, prebuiltDestDir, { "sym-dir/pwn.txt": null })).toThrow(
+        /refuses symlink in destination/,
+      );
+      expect(() => copyCheckoutTree(repo, prebuiltDestTarget, { "inside.txt": null })).toThrow(
+        /refuses symlink in destination/,
+      );
+
+      const omittedCopy = copyCheckoutTree(repo, join(sandbox, "copy-null-valid"), {
+        "nested/keep.txt": null,
+      });
+      expect(existsSync(join(omittedCopy, "nested", "keep.txt"))).toBe(false);
+      expect(readFileSync(join(omittedCopy, "inside.txt"), "utf8")).toBe("inside-v1\n");
+
       expect(readFileSync(outsideFile, "utf8")).toBe("outside-secret\n");
       expect(readFileSync(join(outsideDir, "nested.txt"), "utf8")).toBe("outside-dir-secret\n");
+    });
+
+    it("refuses tracked files whose source or destination parent directory is replaced by a symlink", () => {
+      const sandbox = mkdtempSync(join(root, "parent-symlink-contain-"));
+      const outsideDir = join(sandbox, "outside-docs");
+      mkdirSync(outsideDir, { recursive: true });
+      const outsideNote = join(outsideDir, "note.txt");
+      writeFileSync(outsideNote, "external-secret-note\n");
+
+      const repo = join(sandbox, "repo");
+      mkdirSync(join(repo, "docs"), { recursive: true });
+      const runGit = (...args: ReadonlyArray<string>): void => {
+        const res = spawnSync("git", [...args], { cwd: repo, env: gitEnv(), encoding: "utf8" });
+        expect(res.status, res.stderr).toBe(0);
+      };
+      runGit("init", "-q");
+      writeFileSync(join(repo, "docs", "note.txt"), "tracked-inside-note\n");
+      runGit("add", "docs/note.txt");
+      runGit("commit", "-q", "-m", "tracked docs");
+
+      const prebuiltDestParentLink = join(sandbox, "dest-parent-symlink");
+      mkdirSync(prebuiltDestParentLink, { recursive: true });
+      symlinkSync(outsideDir, join(prebuiltDestParentLink, "docs"));
+      expect(() => copyCheckoutTree(repo, prebuiltDestParentLink)).toThrow(
+        /refuses symlink in destination/,
+      );
+      expect(readFileSync(outsideNote, "utf8")).toBe("external-secret-note\n");
+
+      const prebuiltDestLeafLink = join(sandbox, "dest-leaf-symlink");
+      mkdirSync(join(prebuiltDestLeafLink, "docs"), { recursive: true });
+      symlinkSync(outsideNote, join(prebuiltDestLeafLink, "docs", "note.txt"));
+      expect(() => copyCheckoutTree(repo, prebuiltDestLeafLink)).toThrow(
+        /refuses symlink in destination/,
+      );
+      expect(readFileSync(outsideNote, "utf8")).toBe("external-secret-note\n");
+
+      rmSync(join(repo, "docs"), { recursive: true, force: true });
+      symlinkSync(outsideDir, join(repo, "docs"));
+
+      const refusedCopy = join(sandbox, "copy-after-parent-swap");
+      expect(() => copyCheckoutTree(repo, refusedCopy)).toThrow(/refuses symlink in source/);
+      expect(existsSync(join(refusedCopy, "docs", "note.txt"))).toBe(false);
+
+      expect(() =>
+        copyCheckoutTree(repo, join(sandbox, "copy-after-parent-swap-null"), {
+          "docs/note.txt": null,
+        }),
+      ).toThrow(/refuses symlink in source/);
+
+      expect(readFileSync(outsideNote, "utf8")).toBe("external-secret-note\n");
     });
 
     it("ignores ambient GIT_DIR, GIT_WORK_TREE, and GIT_INDEX_FILE when setting up and copying a repo", () => {

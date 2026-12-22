@@ -83,14 +83,55 @@ function isStrictlyInside(rootReal: string, candidateReal: string): boolean {
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-function assertNoSymlinkSegments(root: string, rel: string, side: string): void {
+function assertContainedSegments(
+  root: string,
+  rootReal: string,
+  rel: string,
+  side: "source" | "destination",
+  segments: readonly string[],
+  requireDirectory = false,
+): boolean {
   let current = root;
-  for (const segment of rel.split("/")) {
-    current = join(current, segment);
+  for (let index = 0; index < segments.length; index += 1) {
+    current = join(current, segments[index]);
     const stat = lstatSync(current, { throwIfNoEntry: false });
-    if (stat?.isSymbolicLink()) {
-      throw new Error(`checkoutCopy refuses symlink ${side}: ${rel}`);
+    if (stat === undefined) return false;
+    if (stat.isSymbolicLink()) {
+      throw new Error(`checkoutCopy refuses symlink in ${side}: ${rel}`);
     }
+    let resolved: string;
+    try {
+      resolved = realpathSync(current);
+    } catch {
+      throw new Error(`checkoutCopy refuses unresolvable path in ${side}: ${rel}`);
+    }
+    if (!isStrictlyInside(rootReal, resolved)) {
+      throw new Error(`checkoutCopy refuses path outside ${side}: ${rel}`);
+    }
+    if (!stat.isDirectory() && (requireDirectory || index < segments.length - 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function assertContainedDir(
+  rootReal: string,
+  dirPath: string,
+  rel: string,
+  side: "source" | "destination",
+): void {
+  let resolved: string;
+  try {
+    resolved = realpathSync(dirPath);
+  } catch {
+    throw new Error(`checkoutCopy refuses unresolvable path in ${side}: ${rel}`);
+  }
+  const contained = rel.includes("/")
+    ? isStrictlyInside(rootReal, resolved)
+    : resolved === rootReal;
+  if (!contained) {
+    throw new Error(`checkoutCopy refuses path outside ${side}: ${rel}`);
   }
 }
 
@@ -100,12 +141,16 @@ export function copyCheckoutTree(
   replace: Readonly<Record<string, string | null>> = {},
 ): string {
   const normalized = normalizeReplacements(replace);
+  if (lstatSync(destinationRoot, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`checkoutCopy refuses symlink in destination: ${destinationRoot}`);
+  }
   mkdirSync(destinationRoot, { recursive: true });
   const sourceRootReal = realpathSync(sourceRoot);
-  for (const [rel, text] of normalized) {
-    if (text === null) continue;
-    assertNoSymlinkSegments(sourceRoot, rel, "in source");
-    assertNoSymlinkSegments(destinationRoot, rel, "in destination");
+  const destinationRootReal = realpathSync(destinationRoot);
+  for (const [rel] of normalized) {
+    const segments = rel.split("/");
+    assertContainedSegments(sourceRoot, sourceRootReal, rel, "source", segments);
+    assertContainedSegments(destinationRoot, destinationRootReal, rel, "destination", segments);
   }
   const listed = spawnSync(
     "git",
@@ -118,6 +163,8 @@ export function copyCheckoutTree(
   for (const rawFile of new Set(listed.stdout.split("\0").filter(Boolean))) {
     const rel = WINDOWS ? rawFile.replaceAll("\\", "/") : rawFile;
     if (rel === "node_modules" || rel.startsWith("node_modules/")) continue;
+    const segments = rel.split("/");
+    const parentSegments = segments.slice(0, -1);
     const source = join(sourceRoot, rel);
     const target = join(destinationRoot, rel);
     const replacement = normalized.get(rel);
@@ -125,10 +172,19 @@ export function copyCheckoutTree(
       written.add(rel);
       continue;
     }
-    const stat = lstatSync(source, { throwIfNoEntry: false });
     if (replacement !== undefined) {
-      assertNoSymlinkSegments(destinationRoot, rel, "in destination");
+      const parentExists = assertContainedSegments(
+        sourceRoot,
+        sourceRootReal,
+        rel,
+        "source",
+        parentSegments,
+        true,
+      );
+      const stat = parentExists ? lstatSync(source, { throwIfNoEntry: false }) : undefined;
+      assertContainedSegments(destinationRoot, destinationRootReal, rel, "destination", segments);
       mkdirSync(dirname(target), { recursive: true });
+      assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
       writeFileSync(target, replacement);
       if (!WINDOWS && stat !== undefined && stat.isFile()) {
         chmodSync(target, stat.mode & 0o777);
@@ -136,6 +192,13 @@ export function copyCheckoutTree(
       written.add(rel);
       continue;
     }
+    if (!assertContainedSegments(sourceRoot, sourceRootReal, rel, "source", parentSegments, true)) {
+      continue;
+    }
+    if (parentSegments.length > 0) {
+      assertContainedDir(sourceRootReal, dirname(source), rel, "source");
+    }
+    const stat = lstatSync(source, { throwIfNoEntry: false });
     if (stat === undefined) continue;
     if (stat.isSymbolicLink()) {
       let resolved: string;
@@ -147,8 +210,9 @@ export function copyCheckoutTree(
       if (!isStrictlyInside(sourceRootReal, resolved)) continue;
       const resolvedStat = lstatSync(resolved, { throwIfNoEntry: false });
       if (resolvedStat === undefined || !resolvedStat.isFile()) continue;
-      assertNoSymlinkSegments(destinationRoot, rel, "in destination");
+      assertContainedSegments(destinationRoot, destinationRootReal, rel, "destination", segments);
       mkdirSync(dirname(target), { recursive: true });
+      assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
       try {
         copyFileSync(resolved, target, constants.COPYFILE_FICLONE);
       } catch (error) {
@@ -159,10 +223,21 @@ export function copyCheckoutTree(
       continue;
     }
     if (!stat.isFile()) continue;
-    assertNoSymlinkSegments(destinationRoot, rel, "in destination");
-    mkdirSync(dirname(target), { recursive: true });
+    let sourceReal: string;
     try {
-      copyFileSync(source, target, constants.COPYFILE_FICLONE);
+      sourceReal = realpathSync(source);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
+      throw error;
+    }
+    if (!isStrictlyInside(sourceRootReal, sourceReal)) {
+      throw new Error(`checkoutCopy refuses path outside source: ${rel}`);
+    }
+    assertContainedSegments(destinationRoot, destinationRootReal, rel, "destination", segments);
+    mkdirSync(dirname(target), { recursive: true });
+    assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
+    try {
+      copyFileSync(sourceReal, target, constants.COPYFILE_FICLONE);
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
       throw error;
@@ -171,9 +246,11 @@ export function copyCheckoutTree(
   }
   for (const [rel, text] of normalized) {
     if (text === null || written.has(rel)) continue;
-    assertNoSymlinkSegments(destinationRoot, rel, "in destination");
+    const segments = rel.split("/");
+    assertContainedSegments(destinationRoot, destinationRootReal, rel, "destination", segments);
     const target = join(destinationRoot, rel);
     mkdirSync(dirname(target), { recursive: true });
+    assertContainedDir(destinationRootReal, dirname(target), rel, "destination");
     writeFileSync(target, text);
   }
   const sourceModules = join(sourceRoot, "node_modules");
