@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 2026-12-22 - docks-kit 0.43.1: omp 19.8.9 and Claude 5.6 models
+
+### Changed
+
+- The omp floor and verified pin move from 19.7.1 to 19.8.9. `docks-kit toolchain check` now reports an omp 19.7.1
+  install as `below-floor`. To upgrade, run `omp update`, or use the manager that owns the install.
+- `SoT/.omp/config.yml` moves all Anthropic role and fallback selectors from `claude-opus-5-5` and
+  `claude-sonnet-5-5` to `claude-opus-5-6` and `claude-sonnet-5-6` at the same thinking levels.
+- `SoT/.omp/config.yml` sets `task.capEffortAtParent: false` so subagents and reviewer fallbacks keep their
+  configured effort levels under omp 19.8.9 instead of taking the parent session's effort ceiling.
+
 ## 2026-12-21 - docks-kit 0.43.0: native startup for installed commands
 
 ### Changed

@@ -57,5 +57,6 @@
   "task.agentServiceTierOverrides.code-reviewer",
   "task.agentServiceTierOverrides.plan-reviewer",
   "task.agentServiceTierOverrides.reviewer",
-  "task.agentServiceTierOverrides.security-reviewer"
+  "task.agentServiceTierOverrides.security-reviewer",
+  "task.capEffortAtParent"
 ]
