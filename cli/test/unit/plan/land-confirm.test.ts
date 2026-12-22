@@ -566,8 +566,6 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("land-confirm", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  // The live process service with a deadline that a loaded runner meets: the child prints `ready` once it ignores
-  // SIGTERM, and it still ends at the deadline (SIGKILL), so the read returns a timeout long before the child's sleep.
   it(
     "ends a timed child that ignores SIGTERM",
     async () => {

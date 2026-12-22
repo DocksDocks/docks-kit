@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
+import { budgetAdvice, parsePlan, scopeChanged } from "../../../src/plan/records";
 import {
   PLAN_CLI_HOST_SUPPORTED,
   type PlanCliContext,
@@ -169,60 +170,39 @@ function scopeAdvice(result: PlanResult): Array<string> {
 }
 
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan budgets", () => {
-  it(
-    "show advises a split for a body above 50,000 bytes and not for a body of 50,000 bytes",
-    () => {
-      const context = planCliContext();
-      const over = context.createPlan("large body", bodyOfSize(50_001));
-      expect(shownAdvice(context, over)).toStrictEqual([
-        "advice: split into child plans: body is 50001 bytes (budget 50000)",
-      ]);
-      const atBudget = context.createPlan("body at budget", bodyOfSize(50_000));
-      expect(shownAdvice(context, atBudget)).toStrictEqual([]);
-      // The budget counts UTF-8 bytes: one two-byte character takes a body of 50,000 characters past it.
-      const multibyte = context.createPlan(
-        "multibyte body",
-        bodyOfSize(50_000).replace("Fix the parser.", "Fix the pars\u00e9r."),
-      );
-      expect(shownAdvice(context, multibyte)).toStrictEqual([
-        "advice: split into child plans: body is 50001 bytes (budget 50000)",
-      ]);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  it("budgetAdvice advises a split for a body above 50,000 bytes and not for a body of 50,000 bytes", () => {
+    const over = bodyOfSize(50_001);
+    expect(budgetAdvice(over, parsePlan(over), 0)).toStrictEqual([
+      "split into child plans: body is 50001 bytes (budget 50000)",
+    ]);
+    const atBudget = bodyOfSize(50_000);
+    expect(budgetAdvice(atBudget, parsePlan(atBudget), 0)).toStrictEqual([]);
+    const multibyte = bodyOfSize(50_000).replace("Fix the parser.", "Fix the pars\u00e9r.");
+    expect(budgetAdvice(multibyte, parsePlan(multibyte), 0)).toStrictEqual([
+      "split into child plans: body is 50001 bytes (budget 50000)",
+    ]);
+  });
+
+  it("budgetAdvice advises a split for 21 steps and not for 20 steps", () => {
+    const over = bodyWithSteps(21);
+    expect(budgetAdvice(over, parsePlan(over), 0)).toStrictEqual([
+      "split into child plans: 21 steps (budget 20)",
+    ]);
+    const atBudget = bodyWithSteps(20);
+    expect(budgetAdvice(atBudget, parsePlan(atBudget), 0)).toStrictEqual([]);
+  });
+
+  it("budgetAdvice advises a split for 61 comments and not for 60 comments", () => {
+    const base = body();
+    const parsed = parsePlan(base);
+    expect(budgetAdvice(base, parsed, 61)).toStrictEqual([
+      "split into child plans: 61 comments (budget 60)",
+    ]);
+    expect(budgetAdvice(base, parsed, 60)).toStrictEqual([]);
+  });
 
   it(
-    "show advises a split for 21 steps and not for 20 steps",
-    () => {
-      const context = planCliContext();
-      expect(shownAdvice(context, context.createPlan("21 steps", bodyWithSteps(21)))).toStrictEqual(
-        ["advice: split into child plans: 21 steps (budget 20)"],
-      );
-      expect(shownAdvice(context, context.createPlan("20 steps", bodyWithSteps(20)))).toStrictEqual(
-        [],
-      );
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "show advises a split for 61 comments and not for 60 comments",
-    () => {
-      const context = planCliContext();
-      const over = context.createPlan("61 comments");
-      addComments(context, over, 61);
-      expect(shownAdvice(context, over)).toStrictEqual([
-        "advice: split into child plans: 61 comments (budget 60)",
-      ]);
-      const atBudget = context.createPlan("60 comments");
-      addComments(context, atBudget, 60);
-      expect(shownAdvice(context, atBudget)).toStrictEqual([]);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "edit advises a split for each budget that the edited plan passes",
+    "edit and show advise a split for each budget that the edited plan passes",
     () => {
       const context = planCliContext();
       const plan = context.createPlan("growing plan", bodyWithSteps(20));
@@ -237,11 +217,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan budgets", () => {
           .replace(stepRow(20), `${stepRow(20)}\n${stepRow(21)}`),
       );
       expectSuccess(edited, "edit past every budget");
-      expect(edited.stdout.split("\n").filter((line) => SPLIT.test(line))).toStrictEqual([
+      const expected = [
         "advice: split into child plans: body is 50001 bytes (budget 50000)",
         "advice: split into child plans: 21 steps (budget 20)",
         "advice: split into child plans: 61 comments (budget 60)",
-      ]);
+      ];
+      expect(edited.stdout.split("\n").filter((line) => SPLIT.test(line))).toStrictEqual(expected);
+      expect(shownAdvice(context, plan)).toStrictEqual(expected);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -293,13 +275,11 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan budgets", () => {
     ],
   ];
   it.each(advisedEdits)(
-    "an edit of a started v5 plan advises a child plan for new rows, new paths, and changed Task or Done when: %s",
+    "scopeChanged detects new rows, new paths, and changed Task or Done when: %s",
     (name, change, start) => {
-      const context = planCliContext();
-      const plan = startedPlan(context, start?.("in-flight"));
-      expect(scopeAdvice(context.edit(plan, change)), name).toStrictEqual([SCOPE(plan)]);
+      const before = (start ?? body)("in-flight");
+      expect(scopeChanged(parsePlan(before), parsePlan(change(before))), name).toBe(true);
     },
-    SPAWN_TIMEOUT_MS,
   );
 
   const quietEdits: Array<
@@ -313,18 +293,13 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan budgets", () => {
     ],
     ["a no-op edit", body, (text: string): string => text],
   ];
-  it.each(quietEdits)(
-    "an edit of a started v5 plan gives no scope advice for %s",
-    (name, start, change) => {
-      const context = planCliContext();
-      const plan = startedPlan(context, start("in-flight"));
-      expect(scopeAdvice(context.edit(plan, change)), name).toStrictEqual([]);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  it.each(quietEdits)("scopeChanged returns false for %s", (name, start, change) => {
+    const before = start("in-flight");
+    expect(scopeChanged(parsePlan(before), parsePlan(change(before))), name).toBe(false);
+  });
 
   it(
-    "an added row gets no scope advice before work starts or on a started v4 plan",
+    "an added row gets scope advice on a started v5 plan and not before work starts or on a started v4 plan",
     () => {
       const context = planCliContext();
       const addRow = (text: string): string =>
@@ -332,6 +307,8 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan budgets", () => {
           /^(\| 1 \| fix_parser .*)$/m,
           "$1\n| 2 | add_docs | Add docs | docs/a.md | - | local | planned | Docs exist |",
         );
+      const started = startedPlan(context);
+      expect(scopeAdvice(context.edit(started, addRow))).toStrictEqual([SCOPE(started)]);
       const unstarted = context.createPlan("unstarted v5 plan");
       expect(scopeAdvice(context.edit(unstarted, addRow))).toStrictEqual([]);
       const legacy = context.createPlan("started v4 plan", body("in-flight", 4));

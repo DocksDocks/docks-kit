@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { hasClosingKeyword } from "../../../src/plan/records";
 import type { StubChange, StubReference } from "../../fixtures/gh-stub/state.ts";
 import {
   PLAN_CLI_HOST_SUPPORTED,
@@ -179,69 +180,38 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive closer", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "archive accepts a repository-qualified closing keyword in mixed case",
-    () => {
-      const context = planCliContext();
-      const plan = context.closedPlan("qualified closing keyword", {
-        prBody: "fIxEs: dOcKsDoCkS/FiXtUrE#ISSUE",
-      });
-      expectSuccess(archive(context, plan), "archive qualified mixed-case keyword");
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  it("hasClosingKeyword accepts repository-qualified, managed-owner, and tab-separated closing keywords", () => {
+    expect(hasClosingKeyword("fIxEs: dOcKsDoCkS/FiXtUrE#7", 7, "DocksDocks/fixture")).toBe(true);
+    expect(hasClosingKeyword("Fixes docks_SHORTCODE/fixture#7", 7, "Docks_shortcode/fixture")).toBe(
+      true,
+    );
+    expect(hasClosingKeyword("Resolves\t#7", 7, "DocksDocks/fixture")).toBe(true);
+  });
 
-  it(
-    "archive accepts a qualified closing keyword of a managed owner",
-    () => {
-      // The owner of a GitHub Enterprise managed user holds `_`, and the qualified reference still names the repository.
-      const context = planCliContext();
-      const plan = context.closedPlan("managed owner closing keyword", {
-        prBody: "Fixes docks_SHORTCODE/fixture#ISSUE",
-      });
-      context.updateState((state) => {
-        const renamed: unknown = JSON.parse(
-          JSON.stringify(state).replaceAll("DocksDocks/fixture", "Docks_shortcode/fixture"),
-        );
-        Object.assign(state, renamed);
-      });
-      expectSuccess(archive(context, plan), "archive a qualified managed-owner keyword");
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it(
-    "archive accepts a closing keyword separated from the reference by a tab",
-    () => {
-      const context = planCliContext();
-      const plan = context.closedPlan("tab-separated closing keyword", {
-        prBody: "Resolves\t#ISSUE",
-      });
-      expectSuccess(archive(context, plan), "archive tab-separated keyword");
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  // Each pull request lists the plan in closingIssuesReferences, as one from the linked branch does; only a closing
-  // keyword in its description proves that it closes the plan. One case per description keeps the spawns of each case
-  // near one plan (see spawnTimeout.ts).
-  const descriptions: Array<[string, string | null]> = [
-    ["number prefix", "Closes #ISSUE0"],
-    ["number suffix", "Closes #ISSUEa"],
-    ["keyword prefix", "notCloses #ISSUE"],
-    ["issue URL", "Closes https://github.com/DocksDocks/fixture/issues/ISSUE"],
-    ["different repository", "Fixes: Another/repo#ISSUE"],
-    ["keyword and reference in separate paragraphs", "Closes:\n\n#ISSUE is still open"],
-    ["keyword and reference on separate lines", "Closes\n#ISSUE"],
-    ["null PR description", null],
+  const descriptions: Array<[string, string]> = [
+    ["number prefix", "Closes #70"],
+    ["number suffix", "Closes #7a"],
+    ["keyword prefix", "notCloses #7"],
+    ["issue URL", "Closes https://github.com/DocksDocks/fixture/issues/7"],
+    ["different repository", "Fixes: Another/repo#7"],
+    ["keyword and reference in separate paragraphs", "Closes:\n\n#7 is still open"],
+    ["keyword and reference on separate lines", "Closes\n#7"],
+    ["empty PR description", ""],
   ];
   it.each(descriptions)(
-    "archive refuses a merged pull request whose description does not prove it closes the plan: %s",
+    "hasClosingKeyword rejects descriptions that do not prove a close: %s",
     (name, prBody) => {
+      expect(hasClosingKeyword(prBody, 7, "DocksDocks/fixture"), name).toBe(false);
+    },
+  );
+
+  it(
+    "archive refuses a merged pull request with a null description",
+    () => {
       const context = planCliContext();
-      const plan = context.closedPlan(name, { prBody });
+      const plan = context.closedPlan("null PR description", { prBody: null });
       refuse(archive(context, plan), noClosingKeyword(plan));
-      expect(context.issue(plan.number).labels, name).toStrictEqual(["plan", "plan:ongoing"]);
+      expect(context.issue(plan.number).labels).toStrictEqual(["plan", "plan:ongoing"]);
     },
     SPAWN_TIMEOUT_MS,
   );
