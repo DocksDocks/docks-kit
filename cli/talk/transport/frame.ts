@@ -23,7 +23,6 @@ export class FrameError extends Schema.TaggedError<FrameError, { readonly brand:
 const JsonText = Schema.fromJsonString(Schema.Unknown);
 const encodeJson = Schema.encodeUnknownEffect(JsonText);
 const decodeJson = Schema.decodeUnknownEffect(JsonText);
-const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 const oversize = (length: number): FrameError =>
@@ -40,11 +39,11 @@ export const encodeFrame = Effect.fnUntraced(function* (value: Schema.Json) {
         new FrameError({ reason: "json", message: `Value is not valid JSON: ${issue.message}` }),
     ),
   );
-  const body = utf8Encoder.encode(text);
-  if (body.byteLength > MAX_FRAME_BYTES) return yield* oversize(body.byteLength);
-  const frame = new Uint8Array(FRAME_HEADER_BYTES + body.byteLength);
-  new DataView(frame.buffer).setUint32(0, body.byteLength);
-  frame.set(body, FRAME_HEADER_BYTES);
+  const length = Buffer.byteLength(text, "utf8");
+  if (length > MAX_FRAME_BYTES) return yield* oversize(length);
+  const frame = Buffer.allocUnsafe(FRAME_HEADER_BYTES + length);
+  frame.writeUInt32BE(length, 0);
+  frame.write(text, FRAME_HEADER_BYTES, length, "utf8");
   return frame;
 });
 
@@ -64,6 +63,11 @@ const decodeBody = Effect.fnUntraced(function* (body: Uint8Array) {
   );
 });
 
+export interface DecodedFrame {
+  readonly value: unknown;
+  readonly bytes: number;
+}
+
 /** Incremental frame reader for one connection. */
 export interface FrameDecoder {
   /**
@@ -71,6 +75,7 @@ export interface FrameDecoder {
    * After a failure, each later push fails with the same error.
    */
   readonly push: (chunk: Uint8Array) => Effect.Effect<ReadonlyArray<unknown>, FrameError>;
+  readonly pushSized: (chunk: Uint8Array) => Effect.Effect<ReadonlyArray<DecodedFrame>, FrameError>;
 }
 
 type DecoderState =
@@ -87,7 +92,7 @@ export const makeFrameDecoder = (): FrameDecoder => {
 
   const read = Effect.fnUntraced(function* (chunk: Uint8Array) {
     if (state._tag === "Failed") return yield* state.error;
-    const values: Array<unknown> = [];
+    const frames: Array<DecodedFrame> = [];
     const end = chunk.byteLength;
     let offset = 0;
     while (offset < end) {
@@ -99,7 +104,7 @@ export const makeFrameDecoder = (): FrameDecoder => {
         if (state.fill < state.bytes.byteLength) break;
         const body = state.bytes;
         state = readingHeader;
-        values.push(yield* decodeBody(body));
+        frames.push({ value: yield* decodeBody(body), bytes: body.byteLength });
         continue;
       }
       const count = Math.min(FRAME_HEADER_BYTES - state.fill, end - offset);
@@ -111,23 +116,29 @@ export const makeFrameDecoder = (): FrameDecoder => {
       const length = headerView.getUint32(0);
       if (length > MAX_FRAME_BYTES) return yield* oversize(length);
       if (end - offset >= length) {
-        values.push(yield* decodeBody(chunk.subarray(offset, offset + length)));
+        frames.push({
+          value: yield* decodeBody(chunk.subarray(offset, offset + length)),
+          bytes: length,
+        });
         offset += length;
         continue;
       }
       state = { _tag: "Body", bytes: new Uint8Array(length), fill: 0 };
     }
-    return values;
+    return frames;
   });
 
-  return {
-    push: (chunk) =>
-      read(chunk).pipe(
-        Effect.tapError((error) =>
-          Effect.sync(() => {
-            if (state._tag !== "Failed") state = { _tag: "Failed", error };
-          }),
-        ),
+  const pushSized = (chunk: Uint8Array) =>
+    read(chunk).pipe(
+      Effect.tapError((error) =>
+        Effect.sync(() => {
+          if (state._tag !== "Failed") state = { _tag: "Failed", error };
+        }),
       ),
+    );
+
+  return {
+    push: (chunk) => Effect.map(pushSized(chunk), (frames) => frames.map((frame) => frame.value)),
+    pushSized,
   };
 };

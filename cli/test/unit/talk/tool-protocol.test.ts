@@ -399,4 +399,17 @@ describe("message limit", () => {
     const replyBody = { ...reply, text: "r".repeat(MAX_MESSAGE_BYTES) };
     expect(invalid(decodeReplyBody(overTheWire(replyBody)))).toBeInstanceOf(TalkMessageTooLarge);
   });
+
+  it("skips re-stringifying when frameBytes is within MAX_MESSAGE_BYTES and checks exact size above it", () => {
+    const wired = overTheWire(run(encodeDeliverBody(send)));
+    const exactMax = overTheWire(run(encodeDeliverBody(sendOfSize(MAX_MESSAGE_BYTES))));
+    const overMax = overTheWire(sendOfSize(MAX_MESSAGE_BYTES + 1));
+    expect(run(decodeDeliverBody(wired, 1024))).toEqual(send);
+    expect(run(decodeDeliverBody(exactMax, MAX_MESSAGE_BYTES + 64))).toEqual(
+      sendOfSize(MAX_MESSAGE_BYTES),
+    );
+    expect(invalid(decodeDeliverBody(overMax, MAX_MESSAGE_BYTES + 64))).toBeInstanceOf(
+      TalkMessageTooLarge,
+    );
+  });
 });

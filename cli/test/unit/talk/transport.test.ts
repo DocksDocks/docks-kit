@@ -34,7 +34,13 @@ import {
 import { TestClock } from "effect/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { type Client, DIAL_SLOTS, makeClient, processAlive } from "../../../talk/transport/client";
+import {
+  type Client,
+  DIAL_SLOTS,
+  SECONDARY_DIAL_STAGGER_MS,
+  makeClient,
+  processAlive,
+} from "../../../talk/transport/client";
 import {
   type Connection,
   MAX_BUFFERED_BYTES,
@@ -417,6 +423,7 @@ describe("withdrawal fence of held requests", () => {
 
   const fakeConnection = (closes: Array<string>): Connection => ({
     read: Effect.never,
+    readSized: Effect.never,
     write: () => Effect.void,
     finish: Effect.void,
     close: Effect.sync(() => {
@@ -581,6 +588,40 @@ describe("frame writes (#260 H5)", () => {
       expect(states).toEqual(["pending"]);
       await waitFor(() => states.length === 2);
       expect(states).toEqual(["pending", "done"]);
+    } finally {
+      close();
+    }
+  });
+
+  it("awaits drain when socket.write returns false while preserving tracked write transitions", async () => {
+    const { socket, close } = await acceptedSocket();
+    try {
+      const connection = await Effect.runPromise(makeConnection(socket));
+      const originalWrite = socket.write.bind(socket);
+      let callbackRef: ((error?: Error | null) => void) | undefined;
+      Reflect.set(socket, "write", (chunk: Uint8Array, cb?: (error?: Error | null) => void) => {
+        originalWrite(chunk);
+        callbackRef = cb;
+        return false;
+      });
+      const states: Array<string> = [];
+      let finished = false;
+      const pending = Effect.runPromise(
+        connection.write({ type: "ping" }, (state) => {
+          states.push(state);
+        }),
+      ).then(() => {
+        finished = true;
+      });
+      await sleep(10);
+      expect(states).toEqual(["pending"]);
+      expect(finished).toBe(false);
+      callbackRef?.(null);
+      expect(states).toEqual(["pending", "done"]);
+      expect(finished).toBe(false);
+      socket.emit("drain");
+      await pending;
+      expect(finished).toBe(true);
     } finally {
       close();
     }
@@ -2010,6 +2051,8 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
             yield* client.list;
             // The test clock holds the deadlines, so the slots stay taken while the test looks.
             const probes = yield* Effect.forkChild(client.probeAll([target, other]));
+            yield* promised(() => waitFor(() => gauge.open === 2));
+            yield* TestClock.adjust(SECONDARY_DIAL_STAGGER_MS);
             yield* promised(() => waitFor(() => gauge.open === DIAL_SLOTS));
             yield* promised(() => sleep(200));
             expect(gauge.max).toBe(DIAL_SLOTS);
@@ -2096,6 +2139,8 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
           Effect.gen(function* () {
             yield* client.list;
             const requesting = yield* track(client.request(target, "echo", null));
+            yield* promised(() => waitFor(() => winner.fake.hellos() === 1));
+            yield* TestClock.adjust(SECONDARY_DIAL_STAGGER_MS);
             yield* promised(() =>
               waitFor(() => gauge.open === DIAL_SLOTS && winner.fake.hellos() === 1),
             );
@@ -2116,6 +2161,43 @@ describe.skipIf(!POSIX)("rebind route and dial slots (in-process client)", () =>
       expect(probed.map((result) => result._tag)).toEqual(["Success"]);
       expect(answer).toBe("winner");
       expect(winner.fake.requests()).toBe(1);
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it("staggers secondary same-PID sockets when primary connects and dials immediately when primary connect fails", async () => {
+    fresh();
+    try {
+      const primary = await fake({ mode: "answer", label: "primary" });
+      const secondary = await fake({ mode: "answer", label: "secondary" });
+      writePosixEntry(folder, entryAt(primary.path));
+      const fastAnswer = await withClient(
+        folder,
+        (client) =>
+          Effect.gen(function* () {
+            yield* client.list;
+            return yield* client.request(target, "echo", null);
+          }),
+        "test",
+      );
+      expect(fastAnswer).toBe("primary");
+      expect(secondary.fake.accepted()).toBe(0);
+
+      closeFake(primary.fake);
+      const missingPrimary = join(folder, socketName(process.pid));
+      writePosixEntry(folder, entryAt(missingPrimary));
+      const fallbackAnswer = await withClient(
+        folder,
+        (client) =>
+          Effect.gen(function* () {
+            yield* client.list;
+            return yield* client.request(target, "echo", null);
+          }),
+        "test",
+      );
+      expect(fallbackAnswer).toBe("secondary");
+      expect(secondary.fake.accepted()).toBeGreaterThanOrEqual(1);
     } finally {
       cleanUp();
     }
@@ -3064,7 +3146,10 @@ describe("talk transport between spawned Bun peers", () => {
               expect(silent.accepted()).toBe(accepted);
               expect((yield* promised(() => status(r))).heldRequests).toBe(DIAL_SLOTS);
               yield* Fiber.interrupt(holders);
-              expect((yield* Effect.flip(probeOne(client, target))).outcome).toBe("not-live");
+              const afterFree = yield* Effect.forkChild(Effect.flip(probeOne(client, target)));
+              yield* promised(() => waitFor(() => silent.accepted() > accepted));
+              yield* TestClock.adjust(SECONDARY_DIAL_STAGGER_MS);
+              expect((yield* Fiber.join(afterFree)).outcome).toBe("not-live");
             }),
           "test",
           reads,

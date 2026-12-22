@@ -46,6 +46,7 @@ import {
 export const DIAL_SLOTS = 8;
 
 const KEPT_ENTRIES = 1_024;
+export const SECONDARY_DIAL_STAGGER_MS = 25;
 
 export interface ClientOptions {
   /** The default timeout of a request. */
@@ -53,6 +54,7 @@ export interface ClientOptions {
   /** The timeout of a probe and of the connect test before pruning. */
   readonly probeTimeoutMs: number;
   readonly keptEntries?: number | undefined;
+  readonly secondaryDialStaggerMs?: number | undefined;
 }
 
 /** A listed registration, without its secret. */
@@ -256,6 +258,7 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
   // The entry of each target that this client listed, retained, or reached last (E8 Client outcomes).
   const kept = new Map<string, RegistryEntry>();
   const keptEntries = options.keptEntries ?? KEPT_ENTRIES;
+  const secondaryDialStaggerMs = options.secondaryDialStaggerMs ?? SECONDARY_DIAL_STAGGER_MS;
   // The dial slots of each target process id and the count of dials that use them.
   const slotPools = new Map<number, { readonly slots: Semaphore.Semaphore; users: number }>();
   let nextRequestId = 0;
@@ -387,13 +390,13 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
     endpoint: Endpoint,
     outgoing: Outgoing,
     take: Effect.Effect<boolean>,
-    dialed: Effect.Effect<void> = Effect.void,
+    dialed: (connected: boolean) => Effect.Effect<void> = () => Effect.void,
   ): Effect.Effect<Attempt> =>
     withDialSlot(
       entry.processId,
       Effect.gen(function* () {
         const socket = yield* Effect.result(connectSocket(endpoint));
-        yield* dialed;
+        yield* dialed(Result.isSuccess(socket));
         if (Result.isFailure(socket)) {
           const { absent, reason } = socket.failure;
           const failure: Attempt = absent
@@ -483,7 +486,7 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
         );
       });
 
-    const path249 = (dialed: Effect.Effect<void>) =>
+    const path249 = (dialed: (connected: boolean) => Effect.Effect<void>) =>
       route((take) =>
         Effect.gen(function* () {
           const outcome = yield* attempt(first, first.endpoint, outgoing, take, dialed);
@@ -505,7 +508,8 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
     const outcome = yield* Effect.scoped(
       Effect.gen(function* () {
         const settled = yield* Deferred.make<Exchange>();
-        const dialed = yield* Deferred.make<void>();
+        const dialed = yield* Deferred.make<boolean>();
+        const primaryEnded = yield* Deferred.make<void>();
         let open = 1 + others.length;
         let fallback: Exchange = { _tag: "Unreachable", reason: "no route answered" };
         const settle = (end: RouteEnd, of249: boolean) =>
@@ -521,13 +525,22 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
             return open === 0 ? Deferred.succeed(settled, fallback) : Effect.void;
           });
         yield* Effect.forkScoped(
-          Effect.flatMap(path249(Deferred.succeed(dialed, undefined)), (end) => settle(end, true)),
+          Effect.flatMap(
+            path249((connected) => Deferred.succeed(dialed, connected)),
+            (end) => Effect.andThen(Deferred.succeed(primaryEnded, undefined), settle(end, true)),
+          ),
         );
         if (others.length > 0) {
           yield* Effect.forkScoped(
-            Effect.andThen(
-              Deferred.await(dialed),
-              Effect.forEach(
+            Effect.gen(function* () {
+              const connected = yield* Deferred.await(dialed);
+              if (connected && secondaryDialStaggerMs > 0) {
+                yield* Effect.raceFirst(Deferred.await(claim), Deferred.await(primaryEnded)).pipe(
+                  Effect.timeoutOption(secondaryDialStaggerMs),
+                );
+                if (Deferred.isDoneUnsafe(claim)) return;
+              }
+              yield* Effect.forEach(
                 others,
                 (endpoint) =>
                   Effect.forkScoped(
@@ -537,8 +550,8 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
                     ),
                   ),
                 { discard: true },
-              ),
-            ),
+              );
+            }),
           );
         }
         return yield* Deferred.await(settled);
@@ -639,9 +652,21 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
       yield* Effect.logWarning(`the socket sweep failed: ${describeFailure(sockets.failure)}`);
       return;
     }
-    for (const socket of sockets.success) {
-      const endpoint: Endpoint = { kind: "unix", path: socket.path };
-      if (named.has(socket.path) || !(yield* gone(socket.processId, endpoint))) continue;
+    const candidates = sockets.success.filter((socket) => !named.has(socket.path));
+    const checked = yield* Effect.forEach(
+      candidates,
+      (socket) => {
+        const endpoint: Endpoint = { kind: "unix", path: socket.path };
+        return Effect.map(gone(socket.processId, endpoint), (dead) => ({
+          socket,
+          endpoint,
+          dead,
+        }));
+      },
+      { concurrency: "unbounded" },
+    );
+    for (const { socket, endpoint, dead } of checked) {
+      if (!dead) continue;
       const removed = yield* Effect.result(registry.removeSocket(endpoint));
       if (Result.isFailure(removed)) {
         yield* Effect.logWarning(
@@ -656,9 +681,15 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
     const peers: Array<Peer> = [];
     const pruned: Array<string> = [];
     const named = new Set<string>();
-    for (const { fileName, entry } of listing.entries) {
+    const checked = yield* Effect.forEach(
+      listing.entries,
+      ({ fileName, entry }) =>
+        Effect.map(gone(entry.processId, entry.endpoint), (dead) => ({ fileName, entry, dead })),
+      { concurrency: "unbounded" },
+    );
+    for (const { fileName, entry, dead } of checked) {
       if (entry.endpoint.kind === "unix") named.add(entry.endpoint.path);
-      if (yield* gone(entry.processId, entry.endpoint)) {
+      if (dead) {
         const removed = yield* Effect.result(
           Effect.andThen(registry.remove(fileName), registry.removeSocket(entry.endpoint)),
         );

@@ -421,6 +421,29 @@ describe("message card (#251 G5)", () => {
       await render({ ...message, content: [{ type: "text", text: "x" }] }, false),
     ).toBeUndefined();
   });
+
+  it("memoizes rendered cards per message and expanded state while preserving undefined on invalid messages", async () => {
+    const renderer = makeTalkCardRenderer(await loadUi());
+    const message = talkMessage("message", FIVE_LINES);
+    vi.mocked(oneLine).mockClear();
+    const firstCollapsed = renderer(message, { expanded: false }, {});
+    const callsAfterFirst = vi.mocked(oneLine).mock.calls.length;
+    expect(callsAfterFirst).toBeGreaterThan(0);
+    const secondCollapsed = renderer(message, { expanded: false }, {});
+    expect(secondCollapsed).toBe(firstCollapsed);
+    expect(vi.mocked(oneLine)).toHaveBeenCalledTimes(callsAfterFirst);
+
+    const firstExpanded = renderer(message, { expanded: true }, {});
+    expect(firstExpanded).not.toBe(firstCollapsed);
+    expect(cardOf(firstExpanded).rows).toEqual(["one", "two", "three", "four", "five"]);
+    const callsAfterExpanded = vi.mocked(oneLine).mock.calls.length;
+    expect(renderer(message, { expanded: true }, {})).toBe(firstExpanded);
+    expect(vi.mocked(oneLine)).toHaveBeenCalledTimes(callsAfterExpanded);
+
+    const legacy = messageOf("text", { messageId: MESSAGE_ID });
+    expect(renderer(legacy, { expanded: false }, {})).toBeUndefined();
+    expect(renderer(legacy, { expanded: false }, {})).toBeUndefined();
+  });
 });
 
 describe("renderer registration (#251 G5)", () => {

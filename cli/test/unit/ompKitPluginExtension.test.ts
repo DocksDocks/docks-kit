@@ -100,7 +100,11 @@ import {
   type DockerTarget,
   type HygieneResource,
 } from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
-import { resolveDocksKit, run } from "../../../SoT/.omp/plugin/extensions/docks-kit-cli-core.ts";
+import {
+  resolveDocksKit,
+  run,
+  runDocksKit,
+} from "../../../SoT/.omp/plugin/extensions/docks-kit-cli-core.ts";
 import { BUN_RUNTIME, cliEntry } from "../lib/cliEntry";
 import {
   EXTENSIONS_DIR,
@@ -239,6 +243,51 @@ describe("splitShellSegments", () => {
       { words: ["cat", "<<", ""], background: false },
       { words: ["echo", "done"], background: false },
     ]);
+  });
+  it("excludes && and redirections from TRIGGER while matching every background command", () => {
+    const nonTriggering = [
+      "git status && git diff",
+      "bun test 2>&1",
+      "make &>log",
+      "make &>>log",
+      "cat <&3",
+      "echo hi 2>&& echo ok",
+      "echo hi && ls && pwd",
+    ];
+    for (const command of nonTriggering) {
+      expect(TRIGGER.test(command), command).toBe(false);
+      expect(detectResources(command, resolve("/w"), "", HOME)).toEqual({
+        resources: [],
+        notes: [],
+        stashes: [],
+      });
+    }
+    const differential = [
+      "cmd &",
+      "cmd&",
+      "make >log 2>&1 &",
+      "make > &",
+      "make & >log",
+      "cmd 'a&b'",
+      'cmd "a&b"',
+      "cmd a\\&b",
+      "cmd \\\n&",
+      "echo a >\\\n&",
+      "echo a &\\\n>",
+      "echo '>'&",
+      "cmd && other &",
+      "cmd &&&",
+      "a&&&b",
+    ];
+    for (const command of differential) {
+      const found = detectResources(command, resolve("/w"), "", HOME);
+      const detectedAny =
+        found.resources.length > 0 || found.notes.length > 0 || found.stashes.length > 0;
+      if (detectedAny) expect(TRIGGER.test(command), command).toBe(true);
+    }
+    expect(detect("cmd &").resources).toHaveLength(1);
+    expect(detect("cmd&").resources).toHaveLength(1);
+    expect(detect("make >log 2>&1 &").resources).toHaveLength(1);
   });
 });
 
@@ -1548,7 +1597,86 @@ describe("extension handlers", () => {
       expect(result).toBeUndefined();
       expect(await stopText(handlers)).not.toContain("git stash");
     });
+
+    it.skipIf(process.platform === "win32")(
+      "deduplicates stashList per gitDir in session_stop and skips commonGitDir when no stash was added",
+      async () => {
+        const { handlers } = await load();
+        const repo = repository();
+        const callsLog = join(repo.base, "git.log");
+        const bin = sandbox();
+        const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+        const gitShim = join(bin, "git");
+        writeFileSync(
+          gitShim,
+          `#!/bin/sh\nprintf '%s\\n' "$*" >> '${callsLog}'\nexec '${realGit}' "$@"\n`,
+        );
+        chmodSync(gitShim, 0o755);
+        vi.stubEnv("PATH", `${bin}:${process.env["PATH"] ?? ""}`);
+
+        await pushAgentStash(handlers, repo);
+        const afterNoop = readFileSync(callsLog, "utf8").trim().split("\n");
+        expect(afterNoop.filter((line) => line.includes("--git-common-dir"))).toHaveLength(0);
+
+        writeFileSync(join(repo.main, "README"), "first\n");
+        await pushAgentStash(handlers, repo);
+        writeFileSync(join(repo.main, "README"), "second\n");
+        await pushAgentStash(handlers, repo);
+
+        writeFileSync(callsLog, "");
+        const text = await stopText(handlers);
+        expect(text.split("\n").filter((line) => line.includes("git stash entry"))).toHaveLength(2);
+        const stopCalls = readFileSync(callsLog, "utf8").trim().split("\n").filter(Boolean);
+        expect(stopCalls.filter((line) => line.includes("stash list"))).toHaveLength(1);
+      },
+    );
+
+    it("skips joining event.content when the command cannot read stdout", async () => {
+      const { handlers } = await load();
+      let contentRead = false;
+      const content = [
+        {
+          type: "text",
+          get text(): string {
+            contentRead = true;
+            return "/tmp/unused";
+          },
+        },
+      ];
+      const result = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "no-stdout-read",
+          input: { command: "git worktree add ../wt" },
+          content,
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(result)).toContain("worktree");
+      expect(contentRead).toBe(false);
+    });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "re-resolves docks-kit once on ENOENT after the cached binary disappears",
+    async () => {
+      const firstBin = sandbox();
+      const secondBin = sandbox();
+      const firstLauncher = join(firstBin, "docks-kit");
+      const secondLauncher = join(secondBin, "docks-kit");
+      writeFileSync(firstLauncher, "#!/bin/sh\necho first\n");
+      writeFileSync(secondLauncher, "#!/bin/sh\necho second\n");
+      chmodSync(firstLauncher, 0o755);
+      chmodSync(secondLauncher, 0o755);
+      vi.stubEnv("PATH", `${firstBin}:${secondBin}`);
+      expect(resolveDocksKit()).toBe(firstLauncher);
+      expect(await runDocksKit(["--version"], undefined, 5_000)).toBe("first\n");
+      rmSync(firstLauncher);
+      expect(await runDocksKit(["--version"], undefined, 5_000)).toBe("second\n");
+      expect(resolveDocksKit()).toBe(secondLauncher);
+    },
+  );
 
   it.each([
     ["npm i -g x", "global install"],

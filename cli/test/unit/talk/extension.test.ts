@@ -32,6 +32,7 @@ import {
   type TalkProcess,
   type TransportFacade,
   type TransportHooks,
+  makeFlowTransport,
   makeTalkExtension,
   makeTalkTransport,
 } from "../../../talk/extension";
@@ -223,6 +224,7 @@ class FakeNetwork {
   readonly requests: Array<{ readonly target: Target; readonly kind: string }> = [];
   readonly answerOutcomes = new Map<string, RequestOutcome>();
   listReads = 0;
+  probeBatches = 0;
   /** Set: each `register` waits for it before it creates the entry. */
   registerGate: Promise<void> | undefined;
   /** Set: each `register` creates and publishes its entry, then waits for it before it answers. */
@@ -438,6 +440,7 @@ class FakeNetwork {
         return { _tag: "Listed", peers };
       },
       probeAll: async (targets, signal, hostError) => {
+        this.probeBatches += 1;
         this.signals.push(signal);
         const gate = this.probeGate;
         this.probeGate = undefined;
@@ -3347,12 +3350,14 @@ describe("group messages (#505)", () => {
     const gamma = await named(bind, "s-gamma", "gamma");
     const sender = await start(bind, "s-sender");
     const before = network.listReads;
+    const probesBefore = network.probeBatches;
     const call = await sender.tool({
       action: "send",
       group: [network.only("s-alpha").instanceId, network.only("s-beta").instanceId, "gamma"],
       message: "x",
     });
     expect(network.listReads - before).toBe(1);
+    expect(network.probeBatches - probesBefore).toBe(1);
     expect(call.ok).toBe(true);
     expect([alpha.sent.length, beta.sent.length, gamma.sent.length]).toEqual([1, 1, 1]);
   });
@@ -5605,5 +5610,45 @@ describe("handover action of the talk tool (#260)", () => {
       expect(await alpha.tool(params)).toEqual({ ok: false, text: old });
     await alpha.command("handover slow");
     expect(alpha.notices.at(-1)).toBe(old);
+  });
+
+  it("composes flowTransport.request beforeBody with life.live", async () => {
+    let seenBeforeBody: (() => boolean) | undefined;
+    const transport: Pick<TransportFacade, "list" | "probeAll" | "request" | "known"> = {
+      list: async () => ({ _tag: "Listed", peers: [] }),
+      probeAll: async () => [],
+      known: async () => undefined,
+      request: async (_target, _kind, _body, _signal, beforeBody) => {
+        seenBeforeBody = beforeBody;
+        return { _tag: "Answered", body: null };
+      },
+    };
+    const controller = new AbortController();
+    let live = true;
+    const flow = makeFlowTransport(transport, {
+      signal: controller.signal,
+      live: () => live,
+    });
+    let callerCalls = 0;
+    let callerAllows = true;
+    await flow.request(
+      { instanceId: "0123456789abcdef", sessionId: "s" },
+      "deliver",
+      null,
+      undefined,
+      () => {
+        callerCalls += 1;
+        return callerAllows;
+      },
+    );
+    expect(seenBeforeBody?.()).toBe(true);
+    expect(callerCalls).toBe(1);
+    callerAllows = false;
+    expect(seenBeforeBody?.()).toBe(false);
+    expect(callerCalls).toBe(2);
+    callerAllows = true;
+    live = false;
+    expect(seenBeforeBody?.()).toBe(false);
+    expect(callerCalls).toBe(2);
   });
 });

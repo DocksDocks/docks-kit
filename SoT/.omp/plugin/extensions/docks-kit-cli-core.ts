@@ -58,18 +58,30 @@ export function run(
   return promise;
 }
 
+const MAX_INSTALL_VERSION_CACHE = 64;
+
+let cachedDocksKit: { readonly pathKey: string; readonly resolved: string } | undefined;
+const installVersionCache = new Map<string, string | undefined>();
+
 export function resolveDocksKit(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): string {
+  const useCache = env === process.env && platform === process.platform;
+  const searchPath = env["PATH"] ?? env["Path"] ?? "";
+  if (useCache && cachedDocksKit !== undefined && cachedDocksKit.pathKey === searchPath) {
+    return cachedDocksKit.resolved;
+  }
   const windows = platform === "win32";
   const paths = windows ? win32 : posix;
-  const searchPath = env["PATH"] ?? env["Path"] ?? "";
   for (const entry of searchPath.split(windows ? ";" : ":")) {
     const directory = entry.replace(/^"(.*)"$/, "$1");
     if (directory === "" || !paths.isAbsolute(directory)) continue;
     const candidate = paths.join(directory, windows ? "docks-kit.exe" : "docks-kit");
-    if (isRunnableFile(candidate, windows)) return candidate;
+    if (isRunnableFile(candidate, windows)) {
+      if (useCache) cachedDocksKit = { pathKey: searchPath, resolved: candidate };
+      return candidate;
+    }
   }
   throw new DocksKitNotOnPath();
 }
@@ -114,20 +126,30 @@ function realPathOf(path: string): string | undefined {
 }
 
 export function npmInstallVersion(packageRoot: string, home: string): string | undefined {
+  const key = `${packageRoot}\0${home}`;
+  if (installVersionCache.has(key)) return installVersionCache.get(key);
+  let resolved: string | undefined;
   const root = realPathOf(packageRoot);
-  if (root === undefined || root === realPathOf(join(home, ".docks-kit", "omp-plugin"))) {
-    return undefined;
+  if (root !== undefined && root !== realPathOf(join(home, ".docks-kit", "omp-plugin"))) {
+    try {
+      const manifest: unknown = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+      const version =
+        typeof manifest === "object" && manifest !== null && "version" in manifest
+          ? manifest.version
+          : undefined;
+      resolved =
+        typeof version === "string" && version !== UNRELEASED_VERSION ? version : undefined;
+    } catch {
+      resolved = undefined;
+    }
   }
-  try {
-    const manifest: unknown = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-    const version =
-      typeof manifest === "object" && manifest !== null && "version" in manifest
-        ? manifest.version
-        : undefined;
-    return typeof version === "string" && version !== UNRELEASED_VERSION ? version : undefined;
-  } catch {
-    return undefined;
+  installVersionCache.set(key, resolved);
+  while (installVersionCache.size > MAX_INSTALL_VERSION_CACHE) {
+    const oldest = installVersionCache.keys().next().value;
+    if (oldest === undefined) break;
+    installVersionCache.delete(oldest);
   }
+  return resolved;
 }
 
 function compareVersions(left: string, right: string): number | undefined {
@@ -153,14 +175,30 @@ function versionNotice(pluginVersion: string, cliVersion: string | undefined): s
     : `The docks-kit-omp plugin is ${pluginVersion}, older than the docks-kit CLI ${cliVersion} on PATH. Tell the user to update the plugin with: omp plugin upgrade docks-kit-omp`;
 }
 
-export async function cliVersionNotice(pluginVersion: string): Promise<string | undefined> {
-  let docksKit: string;
+async function runResolvedDocksKit(
+  args: ReadonlyArray<string>,
+  options: RunOptions,
+): Promise<RunResult> {
+  const first = resolveDocksKit();
   try {
-    docksKit = resolveDocksKit();
-  } catch {
-    return versionNotice(pluginVersion, undefined);
+    return await run(first, args, options);
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+    cachedDocksKit = undefined;
+    const second = resolveDocksKit();
+    if (second === first) throw error;
+    return await run(second, args, options);
   }
-  const result = await run(docksKit, ["--version"], { timeoutMs: VERSION_CHECK_TIMEOUT_MS });
+}
+
+export async function cliVersionNotice(pluginVersion: string): Promise<string | undefined> {
+  let result: RunResult;
+  try {
+    result = await runResolvedDocksKit(["--version"], { timeoutMs: VERSION_CHECK_TIMEOUT_MS });
+  } catch (error) {
+    if (error instanceof DocksKitNotOnPath) return versionNotice(pluginVersion, undefined);
+    throw error;
+  }
   if (result.code !== 0) return undefined;
   return versionNotice(pluginVersion, result.stdout.trim().split("\n")[0]?.trim() ?? "");
 }
@@ -170,7 +208,7 @@ export async function runDocksKit(
   signal: AbortSignal | undefined,
   timeoutMs: number,
 ): Promise<string> {
-  const result = await run(resolveDocksKit(), args, { signal, timeoutMs });
+  const result = await runResolvedDocksKit(args, { signal, timeoutMs });
   const output = [result.stdout.trim(), result.stderr.trim()].filter((text) => text !== "");
   if (result.code === 0) return result.stdout;
   const status = result.code === null ? "was stopped" : `exited with code ${result.code}`;

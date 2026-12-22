@@ -51,6 +51,7 @@ import {
   STAMP_FILE,
   STASH_SNAPSHOT_TIMEOUT_MS,
   stashList,
+  type StashListCache,
   stillExists,
   stopReminder,
   sweepDue,
@@ -74,12 +75,22 @@ function installVersion(): string | undefined {
  * call records the same resource again. A stop applies its result only while
  * the key still holds the exact record that it checked.
  */
-type LedgerEntry = HygieneResource | "reminded";
+const MAX_REMINDED = 1_024;
 /**
  * One omp process shares module state across its sessions, so the main
  * session also sees the resources that its subagents created.
  */
-const ledger = new Map<string, LedgerEntry>();
+const pendingLedger = new Map<string, HygieneResource>();
+const reminded = new Set<string>();
+
+function markReminded(key: string): void {
+  reminded.add(key);
+  while (reminded.size > MAX_REMINDED) {
+    const oldest = reminded.values().next().value;
+    if (oldest === undefined) break;
+    reminded.delete(oldest);
+  }
+}
 
 /**
  * Resource detection creates a fresh object for each creation. A pending stop
@@ -87,7 +98,7 @@ const ledger = new Map<string, LedgerEntry>();
  */
 function recordResource(resource: HygieneResource): void {
   const key = resourceKey(resource);
-  if (ledger.get(key) !== "reminded") ledger.set(key, resource);
+  if (!reminded.has(key)) pendingLedger.set(key, resource);
 }
 
 /**
@@ -136,10 +147,19 @@ function bashCall(
  * list git cannot read in that time gets no snapshot, so the call then
  * records no stash there.
  */
+function mayReadOutput(command: string): boolean {
+  return (
+    command.includes("mktemp") ||
+    command.includes("scratch") ||
+    (command.includes("docker") && command.includes("run"))
+  );
+}
+
 async function stashesBefore(event: ToolCallEvent, ctx: ExtensionContext): Promise<void> {
-  const call = bashCall(event, ctx);
-  if (call === undefined || event.toolCallId === undefined) return;
-  const { stashes } = detectResources(call.command, call.cwd, "", homedir());
+  if (event.toolName !== "bash" || event.toolCallId === undefined) return;
+  const command = event.input?.["command"];
+  if (typeof command !== "string" || !command.includes("stash")) return;
+  const { stashes } = detectResources(command, ctx.cwd, "", homedir());
   if (stashes.length === 0) return;
   const snapshot = new Map<string, ReadonlySet<string>>();
   await Promise.all(
@@ -168,9 +188,14 @@ async function resourceLines(
   if (failed && snapshot === undefined) return [];
   const call = bashCall(event, ctx);
   if (call === undefined) return [];
-  const output = (event.content ?? [])
-    .map((block) => (block.type === "text" && typeof block.text === "string" ? block.text : ""))
-    .join("\n");
+  const output =
+    !failed && mayReadOutput(call.command)
+      ? (event.content ?? [])
+          .map((block) =>
+            block.type === "text" && typeof block.text === "string" ? block.text : "",
+          )
+          .join("\n")
+      : "";
   const detected = detectResources(call.command, call.cwd, output, homedir());
   const resources: Array<HygieneResource> = failed ? [] : detected.resources;
   resources.push(...(await createdStashes(detected.stashes, snapshot)));
@@ -291,17 +316,15 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
   pi.on("session_stop", async (event) => {
     try {
       if (Object.is(event.stop_hook_active, true)) return undefined;
+      if (pendingLedger.size === 0) return undefined;
       // Each check holds the resource as it was when this stop started.
-      const pending: Array<[string, HygieneResource]> = [];
-      for (const [key, entry] of ledger) {
-        if (entry !== "reminded") pending.push([key, entry]);
-      }
-      if (pending.length === 0) return undefined;
+      const pending = [...pendingLedger.entries()];
+      const stashCache: StashListCache = new Map();
       const states = await Promise.all(
         pending.map(async ([key, resource]) => ({
           key,
           resource,
-          exists: await stillExists(resource),
+          exists: await stillExists(resource, stashCache),
         })),
       );
       const verified: Array<HygieneResource> = [];
@@ -309,12 +332,10 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
       for (const { key, resource, exists } of states) {
         // A result says nothing about a record that a call stored after this
         // stop started, and another stop that ended first already reminded.
-        if (ledger.get(key) !== resource) continue;
-        if (!exists) {
-          ledger.delete(key);
-          continue;
-        }
-        ledger.set(key, "reminded");
+        if (pendingLedger.get(key) !== resource) continue;
+        pendingLedger.delete(key);
+        if (!exists) continue;
+        markReminded(key);
         if (resource.kind === "other") unverified.push(resource);
         else verified.push(resource);
       }
@@ -368,10 +389,13 @@ export default function docksKitOmp(pi: ExtensionAPI): void {
     }
     const pending = cliNotice;
     const late = Promise.withResolvers<typeof CHECK_RUNNING>();
-    AbortSignal.timeout(CLI_NOTICE_WAIT_MS).addEventListener("abort", () =>
-      late.resolve(CHECK_RUNNING),
-    );
-    const content = await Promise.race([pending, late.promise]);
+    const timer = setTimeout(() => late.resolve(CHECK_RUNNING), CLI_NOTICE_WAIT_MS);
+    let content: string | undefined | typeof CHECK_RUNNING;
+    try {
+      content = await Promise.race([pending, late.promise]);
+    } finally {
+      clearTimeout(timer);
+    }
     if (content === CHECK_RUNNING) return undefined;
     cliNotice = undefined;
     return content === undefined

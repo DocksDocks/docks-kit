@@ -48,7 +48,7 @@ const COMMAND_TEXT_LIMIT = 120;
  * resource. Each detection rule below has a word in this pattern.
  */
 export const TRIGGER =
-  /worktree\s+add|compose|docker|scratch\s+new|mktemp|nohup|setsid|disown|&|tmux|screen|ngrok|cloudflared|port-forward|ssh|cluster|minikube|multipass|limactl|machine|colima|crontab|\bat\b|systemctl|systemd-run|launchctl|install|(?:^|\s)-g(?:\s|$)|global|branches|branch\s+create|vercel|netlify|wrangler|fly\s|fork|codespace|stash/;
+  /worktree\s+add|compose|docker|scratch\s+new|mktemp|nohup|setsid|disown|(?<![&<>])&(?![&>])|tmux|screen|ngrok|cloudflared|port-forward|ssh|cluster|minikube|multipass|limactl|machine|colima|crontab|\bat\b|systemctl|systemd-run|launchctl|install|(?:^|\s)-g(?:\s|$)|global|branches|branch\s+create|vercel|netlify|wrangler|fly\s|fork|codespace|stash/;
 
 /** The scope of the top-level command; a subshell scope extends it with `/<n>`. */
 const ROOT_SCOPE = "0";
@@ -1803,7 +1803,12 @@ async function commonGitDir(directory: string): Promise<string | undefined> {
   }
 }
 
-export async function stillExists(resource: HygieneResource): Promise<boolean> {
+export type StashListCache = Map<string, Promise<Array<StashEntry> | undefined>>;
+
+export async function stillExists(
+  resource: HygieneResource,
+  stashCache?: StashListCache,
+): Promise<boolean> {
   let exists: boolean | Promise<boolean>;
   switch (resource.kind) {
     case "worktree":
@@ -1829,7 +1834,12 @@ export async function stillExists(resource: HygieneResource): Promise<boolean> {
       // no reminder, the same as dockerListsAny. The read fails mainly when
       // the repository is gone, and its stash list is then gone too. A
       // reminder that the extension cannot check is a possible false reminder.
-      const entries = await stashList([`--git-dir=${resource.gitDir}`], GIT_CHECK_TIMEOUT_MS);
+      let pending = stashCache?.get(resource.gitDir);
+      if (pending === undefined) {
+        pending = stashList([`--git-dir=${resource.gitDir}`], GIT_CHECK_TIMEOUT_MS);
+        stashCache?.set(resource.gitDir, pending);
+      }
+      const entries = await pending;
       exists = entries?.some((entry) => entry.id === resource.id) === true;
       break;
     }
@@ -1856,21 +1866,20 @@ export async function createdStashes(
     directories.map(async (directory): Promise<Array<HygieneResource>> => {
       const before = snapshot.get(directory);
       if (before === undefined) return [];
-      const [entries, gitDir] = await Promise.all([
-        stashList(["-C", directory], GIT_CHECK_TIMEOUT_MS),
-        commonGitDir(directory),
-      ]);
-      if (entries === undefined || gitDir === undefined) return [];
-      return entries
-        .filter((entry) => !before.has(entry.id))
-        .map((entry) => ({
-          kind: "stash",
-          directory,
-          gitDir,
-          id: entry.id,
-          shortId: entry.shortId,
-          message: entry.message.slice(0, COMMAND_TEXT_LIMIT),
-        }));
+      const entries = await stashList(["-C", directory], GIT_CHECK_TIMEOUT_MS);
+      if (entries === undefined) return [];
+      const added = entries.filter((entry) => !before.has(entry.id));
+      if (added.length === 0) return [];
+      const gitDir = await commonGitDir(directory);
+      if (gitDir === undefined) return [];
+      return added.map((entry) => ({
+        kind: "stash",
+        directory,
+        gitDir,
+        id: entry.id,
+        shortId: entry.shortId,
+        message: entry.message.slice(0, COMMAND_TEXT_LIMIT),
+      }));
     }),
   );
   return created.flat();

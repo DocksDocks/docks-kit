@@ -11,7 +11,7 @@
  * `literal`, and each body line goes through `oneLine`, so no peer text can
  * add a line to the header or send a control character to the terminal.
  */
-import { DateTime, Predicate } from "effect";
+import { Predicate } from "effect";
 
 import type { JSXNode } from "@oh-my-pi/pi-tui";
 
@@ -65,24 +65,23 @@ const noteOf = (details: TalkDetails): string | undefined => {
   return details.kind === "ask" ? replyHint(details.askId) : replyNote(details.askId);
 };
 
+const pad2 = (part: number): string => String(part).padStart(2, "0");
+
 /** The renderer of the message card, built with the loaded `jsx` of omp. */
 export const makeTalkCardRenderer = (ui: HostUi): TalkCardRenderer => {
-  const zone = DateTime.zoneMakeLocal();
   const dim = (text: string): JSXNode => ui.jsx("text", { spans: [{ t: text, s: "dim" }] });
+  const collapsedCache = new WeakMap<object, JSXNode | undefined>();
+  const expandedCache = new WeakMap<object, JSXNode | undefined>();
 
-  return (message, options) => {
+  const render = (message: unknown, expanded: boolean): JSXNode | undefined => {
     const decoded = decodeTalkMessage(message);
     if (decoded === undefined) return undefined;
     const { content, details } = decoded;
-    const expanded = Predicate.hasProperty(options, "expanded") && options.expanded === true;
-    const sent = DateTime.toParts(DateTime.makeZonedUnsafe(details.sentAt, { timeZone: zone }));
-    const [month, day, hour, minute] = [sent.month, sent.day, sent.hour, sent.minute].map((part) =>
-      String(part).padStart(2, "0"),
-    );
+    const sent = new Date(details.sentAt);
     const head = [
       `talk ${details.kind} from ${literal(details.from.name)}`,
       literal(details.from.cwd),
-      `${sent.year}-${month}-${day} ${hour}:${minute}`,
+      `${sent.getFullYear()}-${pad2(sent.getMonth() + 1)}-${pad2(sent.getDate())} ${pad2(sent.getHours())}:${pad2(sent.getMinutes())}`,
       ...(details.heldMs === undefined ? [] : [`held ${formatDuration(details.heldMs)}`]),
     ].join(" · ");
     const { shown, hidden } = bodyLines(
@@ -107,5 +106,15 @@ export const makeTalkCardRenderer = (ui: HostUi): TalkCardRenderer => {
       ...(hidden === 0 ? [] : [dim(`… ${hidden} more lines`)]),
     ];
     return ui.jsx("card", { head, children });
+  };
+
+  return (message, options) => {
+    const expanded = Predicate.hasProperty(options, "expanded") && options.expanded === true;
+    if (typeof message !== "object" || message === null) return render(message, expanded);
+    const cache = expanded ? expandedCache : collapsedCache;
+    if (cache.has(message)) return cache.get(message);
+    const rendered = render(message, expanded);
+    cache.set(message, rendered);
+    return rendered;
   };
 };

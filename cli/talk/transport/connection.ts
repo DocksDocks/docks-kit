@@ -10,6 +10,7 @@ import type { Socket } from "node:net";
 import { Cause, Effect, Queue, Schema } from "effect";
 
 import {
+  type DecodedFrame,
   FRAME_HEADER_BYTES,
   type FrameError,
   MAX_FRAME_BYTES,
@@ -37,6 +38,7 @@ export type WriteState = "pending" | "done" | "failed";
 export interface Connection {
   /** The next frame value. */
   readonly read: Effect.Effect<unknown, TalkConnectionClosed | FrameError>;
+  readonly readSized: Effect.Effect<DecodedFrame, TalkConnectionClosed | FrameError>;
   /**
    * Writes one frame. `track` gets `pending` when the socket write starts,
    * then `done` or `failed` from the completion of that write; a closed
@@ -54,11 +56,40 @@ export interface Connection {
   readonly bufferedBytes: () => number;
 }
 
+const waitDrain = (socket: Socket): Effect.Effect<void, TalkConnectionClosed> =>
+  Effect.callback<void, TalkConnectionClosed>((resume) => {
+    if (socket.destroyed || !socket.writable) {
+      resume(Effect.fail(new TalkConnectionClosed({ reason: "the connection closed" })));
+      return Effect.void;
+    }
+    const cleanup = (): void => {
+      socket.off("drain", onDrain);
+      socket.off("close", onClose);
+      socket.off("error", onError);
+    };
+    const onDrain = (): void => {
+      cleanup();
+      resume(Effect.void);
+    };
+    const onClose = (): void => {
+      cleanup();
+      resume(Effect.fail(new TalkConnectionClosed({ reason: "the connection closed" })));
+    };
+    const onError = (error: Error): void => {
+      cleanup();
+      resume(Effect.fail(new TalkConnectionClosed({ reason: error.message })));
+    };
+    socket.once("drain", onDrain);
+    socket.once("close", onClose);
+    socket.once("error", onError);
+    return Effect.sync(cleanup);
+  });
+
 /** Wraps a connected socket. */
 export const makeConnection = Effect.fnUntraced(function* (socket: Socket) {
   const chunks = yield* Queue.unbounded<Uint8Array, TalkConnectionClosed>();
   const decoder = makeFrameDecoder();
-  const ready: Array<unknown> = [];
+  const ready: Array<DecodedFrame> = [];
   let buffered = 0;
   const closed = (reason: string): void => {
     Queue.failCauseUnsafe(chunks, Cause.fail(new TalkConnectionClosed({ reason })));
@@ -73,16 +104,18 @@ export const makeConnection = Effect.fnUntraced(function* (socket: Socket) {
   socket.on("end", () => closed("the peer ended the connection"));
   socket.on("close", () => closed("the connection closed"));
 
-  const read = Effect.gen(function* () {
+  const readSized = Effect.gen(function* () {
     while (ready.length === 0) {
       const chunk = yield* Queue.take(chunks);
       const previous = buffered;
       buffered -= chunk.byteLength;
       if (previous > MAX_BUFFERED_BYTES && buffered <= MAX_BUFFERED_BYTES) socket.resume();
-      for (const value of yield* decoder.push(chunk)) ready.push(value);
+      for (const frame of yield* decoder.pushSized(chunk)) ready.push(frame);
     }
-    return ready.shift();
+    return ready.shift()!;
   });
+
+  const read = Effect.map(readSized, (frame) => frame.value);
 
   const write = Effect.fnUntraced(function* (
     value: Schema.Json,
@@ -93,25 +126,31 @@ export const makeConnection = Effect.fnUntraced(function* (socket: Socket) {
       track?.("failed");
       return yield* new TalkConnectionClosed({ reason: "the connection is closed" });
     }
+    let drained: boolean;
     // An untracked frame, such as a handshake frame or a ping, needs no completion callback.
     if (track === undefined) {
-      socket.write(frame);
+      drained = socket.write(frame);
     } else {
       track("pending");
       // Bun can return false and report EPIPE later, so only the completion tells whether the socket took the bytes.
-      socket.write(frame, (error) => {
+      drained = socket.write(frame, (error) => {
         track(error === undefined || error === null ? "done" : "failed");
       });
     }
+    if (!drained) yield* waitDrain(socket);
     return undefined;
   });
 
   const connection: Connection = {
     read,
+    readSized,
     write,
     finish: Effect.sync(() => {
       socket.end();
-      setTimeout(() => socket.destroy(), FINISH_GRACE_MS).unref();
+      if (socket.destroyed) return;
+      const timer = setTimeout(() => socket.destroy(), FINISH_GRACE_MS);
+      timer.unref();
+      socket.once("close", () => clearTimeout(timer));
     }),
     close: Effect.sync(() => {
       socket.destroy();

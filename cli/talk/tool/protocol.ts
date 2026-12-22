@@ -92,11 +92,9 @@ export type DeliverKind = typeof DeliverKind.Type;
 /** The ask part of a deliver body: the origin flag and the reply address (E6). */
 export const AskRoute = Schema.Struct({ origin: Origin, replyTo: RegistrationPair });
 
-const utf8Encoder = new TextEncoder();
-
 /** The size of a value as UTF-8 JSON, as the frame sends it. */
 export const messageBytes = (value: unknown): number =>
-  utf8Encoder.encode(JSON.stringify(value)).byteLength;
+  Buffer.byteLength(JSON.stringify(value), "utf8");
 
 export const MAX_GROUP_MEMBERS = 16;
 const MAX_THREAD_BYTES = 8192;
@@ -261,7 +259,11 @@ export class TalkMessageTooLarge extends Schema.TaggedError<
   }
 }
 
-const checkSize = (json: unknown): Effect.Effect<void, TalkMessageTooLarge> => {
+const checkSize = (
+  json: unknown,
+  frameBytes?: number,
+): Effect.Effect<void, TalkMessageTooLarge> => {
+  if (frameBytes !== undefined && frameBytes <= MAX_MESSAGE_BYTES) return Effect.void;
   const bytes = messageBytes(json);
   return bytes > MAX_MESSAGE_BYTES
     ? Effect.fail(new TalkMessageTooLarge({ bytes, limit: MAX_MESSAGE_BYTES }))
@@ -271,7 +273,7 @@ const checkSize = (json: unknown): Effect.Effect<void, TalkMessageTooLarge> => {
 /** The JSON form of one body or result, checked by its Schema both ways. */
 interface JsonCodec<A, E> {
   readonly encode: (value: A) => Effect.Effect<Schema.Json, E>;
-  readonly decode: (json: unknown) => Effect.Effect<A, E>;
+  readonly decode: (json: unknown, frameBytes?: number) => Effect.Effect<A, E>;
 }
 
 const codecFor = <S extends Schema.ConstraintCodec<unknown, unknown>>(
@@ -293,8 +295,9 @@ const codecFor = <S extends Schema.ConstraintCodec<unknown, unknown>>(
 const limited = <A>(
   codec: JsonCodec<A, TalkBodyInvalid>,
 ): JsonCodec<A, TalkBodyInvalid | TalkMessageTooLarge> => ({
-  encode: (value) => codec.encode(value).pipe(Effect.tap(checkSize)),
-  decode: (json) => checkSize(json).pipe(Effect.andThen(() => codec.decode(json))),
+  encode: (value) => codec.encode(value).pipe(Effect.tap((json) => checkSize(json))),
+  decode: (json, frameBytes) =>
+    checkSize(json, frameBytes).pipe(Effect.andThen(() => codec.decode(json))),
 });
 
 const deliverBody = limited(codecFor(DeliverBody, "deliver body"));
