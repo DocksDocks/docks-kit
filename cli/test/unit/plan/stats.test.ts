@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
-import { TIMELINE_TRUST_QUERY } from "../../../src/plan/timelineTrust";
+import { namedPlansQuery } from "../../../src/plan/planListing";
+import { timelineBatchQuery } from "../../../src/plan/timelineTrust";
 import { BUN_RUNTIME, cliEntry } from "../../lib/cliEntry";
 import { tempDir } from "../../lib/extensions/harness";
 import { childEnv } from "../../lib/goldenResources";
@@ -29,26 +30,10 @@ const BASE_2 = "b2".repeat(20);
 
 type TimelineNode = Readonly<Record<string, unknown>>;
 
-interface Recorded {
-  readonly args: Array<string>;
-  readonly stdout: string;
+interface TimelineEntry {
+  readonly number: number;
+  readonly issue: Readonly<Record<string, unknown>>;
 }
-
-const timelineRead = (number: number): Array<string> => [
-  "api",
-  "graphql",
-  "--paginate",
-  "--hostname",
-  HOST,
-  "-f",
-  `owner=${OWNER}`,
-  "-f",
-  `repo=${NAME}`,
-  "-F",
-  `n=${number}`,
-  "-f",
-  `query=${TIMELINE_TRUST_QUERY}`,
-];
 
 const time = (minutes: number, start = START): string =>
   new Date(start + minutes * MINUTE).toISOString();
@@ -75,21 +60,89 @@ function timeline(
   number: number,
   nodes: ReadonlyArray<TimelineNode>,
   assignees: ReadonlyArray<string> = [AGENT],
-): Recorded {
-  const issue = {
-    url: `https://${HOST}/${NWO}/issues/${number}`,
-    assignedActors: { totalCount: assignees.length, nodes: assignees.map((login) => ({ login })) },
-    timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes },
-  };
+): TimelineEntry {
   return {
-    args: timelineRead(number),
-    stdout: `${JSON.stringify({ data: { repository: { issue } } })}\n`,
+    number,
+    issue: {
+      url: `https://${HOST}/${NWO}/issues/${number}`,
+      assignedActors: {
+        totalCount: assignees.length,
+        nodes: assignees.map((login) => ({ login })),
+      },
+      timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes },
+    },
   };
 }
 
-function record(context: PlanCliContext, replies: ReadonlyArray<Recorded>): void {
+function record(context: PlanCliContext, entries: ReadonlyArray<TimelineEntry>, runs = 1): void {
+  const ordered = [...entries].sort((a, b) => a.number - b.number);
+  const reply = {
+    args: [
+      "api",
+      "graphql",
+      "--hostname",
+      HOST,
+      "-f",
+      `owner=${OWNER}`,
+      "-f",
+      `repo=${NAME}`,
+      "-f",
+      `query=${timelineBatchQuery(ordered.map((entry) => ({ number: entry.number })))}`,
+    ],
+    stdout: `${JSON.stringify({
+      data: {
+        repository: Object.fromEntries(ordered.map((entry) => [`i${entry.number}`, entry.issue])),
+      },
+    })}\n`,
+  };
   context.updateState((state) => {
-    state.recorded = [...(state.recorded ?? []), ...replies];
+    state.recorded = [...(state.recorded ?? []), ...Array.from({ length: runs }, () => reply)];
+  });
+}
+
+function recordNamed(context: PlanCliContext, numbers: ReadonlyArray<number>): void {
+  const ordered = [...numbers].sort((a, b) => a - b);
+  const repository = Object.fromEntries([
+    ["url", `https://${HOST}/${NWO}`],
+    ["nameWithOwner", NWO],
+    ["hasIssuesEnabled", true],
+    ...ordered.map((number) => {
+      const entry = context.issue(number);
+      return [
+        `i${number}`,
+        {
+          number: entry.number,
+          title: entry.title,
+          state: entry.state,
+          stateReason: entry.stateReason,
+          labels: {
+            nodes: entry.labels.map((name) => ({ name })),
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+          body: entry.body,
+          createdAt: entry.createdAt,
+          updatedAt: entry.updatedAt,
+        },
+      ];
+    }),
+  ]);
+  context.updateState((state) => {
+    state.recorded = [
+      ...(state.recorded ?? []),
+      {
+        args: [
+          "api",
+          "graphql",
+          "-f",
+          `query=${namedPlansQuery(ordered)}`,
+          "-F",
+          "owner={owner}",
+          "-F",
+          "name={repo}",
+        ],
+        stdout: `${JSON.stringify({ data: { repository } })}\n`,
+      },
+    ];
   });
 }
 
@@ -475,6 +528,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
     () => {
       const context = planCliContext();
       const [short, long] = [context.stubPlan(), context.stubPlan()];
+      recordNamed(context, [short, long]);
       record(context, [
         timeline(short, comments(planLoop(1))),
         timeline(long, comments(planLoop(9))),
@@ -501,6 +555,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
       const context = planCliContext();
       const complete = context.stubPlan();
       const open = context.stubPlan();
+      recordNamed(context, [complete, open]);
       record(context, [
         timeline(complete, comments(planLoop(1))),
         timeline(open, comments([...planLoop(1), planRound(2), planRound(3)])),
@@ -547,7 +602,7 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan stats", () => {
           response(4, { decision: landing(HEAD_3) }),
         ]),
       );
-      record(context, [reply, reply]);
+      record(context, [reply], 2);
       const first = context.runWithEnv({}, "stats", "--issue", String(plan));
       const second = context.runWithEnv({}, "stats", "--issue", String(plan));
       expectSuccess(first, "first stats");

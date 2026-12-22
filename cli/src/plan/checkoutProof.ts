@@ -172,16 +172,39 @@ function indexFlags(
 
 export const checkCheckout = Effect.fn("plan.checkoutProof.checkCheckout")(function* (
   head: string,
+  sharedTop?: Buffer,
 ) {
-  for (const [key, advice] of [
-    ["core.worktree", "run the gate in a checkout without it"],
-    ["core.sparseCheckout", "run the gate in a full checkout"],
-    ["core.splitIndex", "run the gate without a split index"],
-  ] as const) {
-    const lookup = yield* gitResult(["config", "--get-all", key], "utf8", [0, 1]);
-    if (lookup.status === 0) return yield* refusal(`the repository sets ${key}; ${advice}`);
+  const forbidden = yield* gitResult(
+    ["config", "--get-regexp", "-z", "^core\\.(worktree|sparsecheckout|splitindex)$"],
+    "utf8",
+    [0, 1],
+  );
+  if (forbidden.status === 0) {
+    const keys = new Set(
+      forbidden.stdout
+        .split("\0")
+        .filter((entry) => entry !== "")
+        .map((entry) => {
+          const newline = entry.indexOf("\n");
+          return (newline < 0 ? entry : entry.slice(0, newline)).toLowerCase();
+        }),
+    );
+    for (const [key, advice] of [
+      ["core.worktree", "run the gate in a checkout without it"],
+      ["core.sparseCheckout", "run the gate in a full checkout"],
+      ["core.splitIndex", "run the gate without a split index"],
+    ] as const) {
+      if (keys.has(key.toLowerCase()))
+        return yield* refusal(`the repository sets ${key}; ${advice}`);
+    }
   }
-  const format = (yield* runGit(["rev-parse", "--show-object-format"])).trim();
+  const revInfo = (yield* runGit(["rev-parse", "--show-object-format", "--show-cdup"])).replace(
+    /\n$/,
+    "",
+  );
+  const revBreak = revInfo.indexOf("\n");
+  const format = (revBreak < 0 ? revInfo : revInfo.slice(0, revBreak)).trim();
+  const cdup = revBreak < 0 ? "" : revInfo.slice(revBreak + 1);
   if (format !== "sha1" && format !== "sha256")
     return yield* refusal(
       `the repository uses the object format ${format}, which the gate does not read`,
@@ -198,7 +221,6 @@ export const checkCheckout = Effect.fn("plan.checkoutProof.checkCheckout")(funct
     return yield* refusal(
       `the checkout holds the submodule ${pathList(gitlinks)}; the disposition gate supports no submodule`,
     );
-  const cdup = (yield* runGit(["rev-parse", "--show-cdup"])).replace(/\n$/, "");
   const atTop = ["-C", cdup === "" ? "." : cdup];
 
   const indexFile = Buffer.from(
@@ -227,10 +249,12 @@ export const checkCheckout = Effect.fn("plan.checkoutProof.checkCheckout")(funct
   }
   for (const file of reviewed.keys()) if (!indexed.has(file)) return yield* indexDiffers(file);
 
-  const top = Buffer.from(
-    (yield* runGit(["rev-parse", "--show-toplevel"], "latin1")).replace(/\n$/, ""),
-    "latin1",
-  );
+  const top =
+    sharedTop ??
+    Buffer.from(
+      (yield* runGit(["rev-parse", "--show-toplevel"], "latin1")).replace(/\n$/, ""),
+      "latin1",
+    );
   yield* attempt(() => checkWorkTree(top, reviewed, format, head));
 
   const folder = yield* attempt(() => {
