@@ -400,16 +400,14 @@ describe("message limit", () => {
     expect(invalid(decodeReplyBody(overTheWire(replyBody)))).toBeInstanceOf(TalkMessageTooLarge);
   });
 
-  it("skips re-stringifying when frameBytes is within MAX_MESSAGE_BYTES and checks exact size above it", () => {
-    const wired = overTheWire(run(encodeDeliverBody(send)));
-    const exactMax = overTheWire(run(encodeDeliverBody(sendOfSize(MAX_MESSAGE_BYTES))));
-    const overMax = overTheWire(sendOfSize(MAX_MESSAGE_BYTES + 1));
-    expect(run(decodeDeliverBody(wired, 1024))).toEqual(send);
-    expect(run(decodeDeliverBody(exactMax, MAX_MESSAGE_BYTES + 64))).toEqual(
-      sendOfSize(MAX_MESSAGE_BYTES),
-    );
-    expect(invalid(decodeDeliverBody(overMax, MAX_MESSAGE_BYTES + 64))).toBeInstanceOf(
-      TalkMessageTooLarge,
-    );
+  it("rejects decoded payloads whose re-serialized numeric expansion exceeds MAX_MESSAGE_BYTES", () => {
+    const base = sendOfSize(MAX_MESSAGE_BYTES - 160);
+    const baseJson = JSON.stringify(base);
+    const compactNumbers = `[${Array.from({ length: 16 }, () => "1e20").join(",")}]`;
+    const wire = `${baseJson.slice(0, -1)},"extra":${compactNumbers}}`;
+    expect(Buffer.byteLength(wire, "utf8")).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+    const parsed: unknown = JSON.parse(wire);
+    expect(messageBytes(parsed)).toBeGreaterThan(MAX_MESSAGE_BYTES);
+    expect(invalid(decodeDeliverBody(parsed))).toBeInstanceOf(TalkMessageTooLarge);
   });
 });

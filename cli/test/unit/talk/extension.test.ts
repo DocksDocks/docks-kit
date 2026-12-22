@@ -3496,6 +3496,60 @@ describe("group messages (#505)", () => {
     expect(network.bodies).toEqual([]);
   });
 
+  it("preserves input-order group resolution errors and distinguishes batch transport failures from member failures", async () => {
+    const bind = factory();
+    await named(bind, "s-alpha", "alpha");
+    const sender = await start(bind, "s-sender");
+    const alphaEntry = network.only("s-alpha");
+    alphaEntry.live = false;
+    const unansweredFirst = await sender.tool({
+      action: "send",
+      group: ["alpha", "missing"],
+      message: "x",
+    });
+    expect(unansweredFirst.ok).toBe(false);
+    expect(unansweredFirst.text).toMatch(
+      /^talk: the group entry `alpha` does not name one live session\./u,
+    );
+
+    const probesBefore = network.probeBatches;
+    const missingFirst = await sender.tool({
+      action: "send",
+      group: ["missing", "alpha"],
+      message: "x",
+    });
+    expect(missingFirst.ok).toBe(false);
+    expect(missingFirst.text).toMatch(
+      /^talk: the group entry `missing` does not name one live session\./u,
+    );
+    expect(network.probeBatches).toBe(probesBefore);
+
+    alphaEntry.live = true;
+    network.probeError = new Error("batch probe boom");
+    const probeFailed = await sender.tool({
+      action: "send",
+      group: ["alpha"],
+      message: "x",
+    });
+    network.probeError = undefined;
+    expect(probeFailed.ok).toBe(false);
+    expect(probeFailed.text).not.toContain(
+      "the group entry `alpha` does not name one live session",
+    );
+    expect(probeFailed.text).toContain("batch probe boom");
+
+    network.listError = new Error("batch list boom");
+    const listFailed = await sender.tool({
+      action: "send",
+      group: ["alpha"],
+      message: "x",
+    });
+    network.listError = undefined;
+    expect(listFailed.ok).toBe(false);
+    expect(listFailed.text).not.toContain("the group entry `alpha` does not name one live session");
+    expect(listFailed.text).toContain("batch list boom");
+  });
+
   it("reports each member with its outcome and its message id, counts the acknowledged copies, and gives the cancel step for a copy without an acknowledgement", async () => {
     const bind = factory();
     await named(bind, "s-ok", "ok");

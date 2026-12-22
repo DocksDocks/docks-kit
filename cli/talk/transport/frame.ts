@@ -63,11 +63,6 @@ const decodeBody = Effect.fnUntraced(function* (body: Uint8Array) {
   );
 });
 
-export interface DecodedFrame {
-  readonly value: unknown;
-  readonly bytes: number;
-}
-
 /** Incremental frame reader for one connection. */
 export interface FrameDecoder {
   /**
@@ -75,7 +70,6 @@ export interface FrameDecoder {
    * After a failure, each later push fails with the same error.
    */
   readonly push: (chunk: Uint8Array) => Effect.Effect<ReadonlyArray<unknown>, FrameError>;
-  readonly pushSized: (chunk: Uint8Array) => Effect.Effect<ReadonlyArray<DecodedFrame>, FrameError>;
 }
 
 type DecoderState =
@@ -92,7 +86,7 @@ export const makeFrameDecoder = (): FrameDecoder => {
 
   const read = Effect.fnUntraced(function* (chunk: Uint8Array) {
     if (state._tag === "Failed") return yield* state.error;
-    const frames: Array<DecodedFrame> = [];
+    const values: Array<unknown> = [];
     const end = chunk.byteLength;
     let offset = 0;
     while (offset < end) {
@@ -104,7 +98,7 @@ export const makeFrameDecoder = (): FrameDecoder => {
         if (state.fill < state.bytes.byteLength) break;
         const body = state.bytes;
         state = readingHeader;
-        frames.push({ value: yield* decodeBody(body), bytes: body.byteLength });
+        values.push(yield* decodeBody(body));
         continue;
       }
       const count = Math.min(FRAME_HEADER_BYTES - state.fill, end - offset);
@@ -116,29 +110,23 @@ export const makeFrameDecoder = (): FrameDecoder => {
       const length = headerView.getUint32(0);
       if (length > MAX_FRAME_BYTES) return yield* oversize(length);
       if (end - offset >= length) {
-        frames.push({
-          value: yield* decodeBody(chunk.subarray(offset, offset + length)),
-          bytes: length,
-        });
+        values.push(yield* decodeBody(chunk.subarray(offset, offset + length)));
         offset += length;
         continue;
       }
       state = { _tag: "Body", bytes: new Uint8Array(length), fill: 0 };
     }
-    return frames;
+    return values;
   });
 
-  const pushSized = (chunk: Uint8Array) =>
-    read(chunk).pipe(
-      Effect.tapError((error) =>
-        Effect.sync(() => {
-          if (state._tag !== "Failed") state = { _tag: "Failed", error };
-        }),
-      ),
-    );
-
   return {
-    push: (chunk) => Effect.map(pushSized(chunk), (frames) => frames.map((frame) => frame.value)),
-    pushSized,
+    push: (chunk) =>
+      read(chunk).pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            if (state._tag !== "Failed") state = { _tag: "Failed", error };
+          }),
+        ),
+      ),
   };
 };

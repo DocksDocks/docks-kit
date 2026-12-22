@@ -162,17 +162,4 @@ describe("makeFrameDecoder", () => {
     expect(failure(Effect.runSyncExit(decoder.push(new Uint8Array())))).toBe(first);
     expect(failure(Effect.runSyncExit(decoder.push(encode(1))))).toBe(first);
   });
-
-  it("reports exact UTF-8 byte lengths through pushSized across chunk boundaries", () => {
-    const decoder = makeFrameDecoder();
-    const first = encode("h\u00e9");
-    const second = encode({ k: "v" });
-    const combined = concat([first, second]);
-    const head = Effect.runSync(decoder.pushSized(combined.subarray(0, first.byteLength + 3)));
-    const tail = Effect.runSync(decoder.pushSized(combined.subarray(first.byteLength + 3)));
-    expect([...head, ...tail]).toEqual([
-      { value: "h\u00e9", bytes: 5 },
-      { value: { k: "v" }, bytes: 9 },
-    ]);
-  });
 });

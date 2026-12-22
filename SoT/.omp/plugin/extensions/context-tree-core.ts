@@ -13,13 +13,13 @@ const GIT_TIMEOUT_MS = 5000;
 // The root of the git repository that holds `dir`. Outside a repository `dir` itself counts as
 // the root, so that no folder is a node below it. git prints the root with `/` separators also on
 // Windows; path.resolve gives it the native form of the folders that it is compared with.
-function repositoryRoot(dir: string): Promise<string> {
+function repositoryRoot(dir: string): Promise<string | undefined> {
   return new Promise((resolve) => {
     execFile(
       "git",
       ["rev-parse", "--show-toplevel"],
       { cwd: dir, encoding: "utf8", timeout: GIT_TIMEOUT_MS },
-      (error, stdout) => resolve(error ? dir : path.resolve(stdout.trim())),
+      (error, stdout) => resolve(error ? undefined : path.resolve(stdout.trim())),
     );
   });
 }
@@ -77,15 +77,6 @@ function nudgeLine(names: ReadonlyArray<string>): string {
   return names.every((name) => PLAIN_NAME.test(name)) ? text : `${text} ${QUOTED_NAMES_NOTE}`;
 }
 
-// The nudge text for the absolute paths of the edited files, or null when no file is inside a
-// node. Each path finds its own repository root, because an agent can edit files in another
-// repository than its session folder `cwd`. A node in the repository of `cwd` is named relative
-// to its root; a node in another repository is named by its absolute path, so that the agent
-// refreshes the right folder. When `cwd` does not exist now (a session folder can be removed),
-// each node is named by its absolute path. The text has one line for each root, in the order of
-// the first path of each root, and each line lists its nodes once, in the order of the paths. The
-// root of each folder is found once for each call, so that many files in one folder start one git
-// call.
 const ROOT_CACHE_TTL_MS = 5_000;
 const ROOT_CACHE_MAX_ENTRIES = 256;
 
@@ -124,8 +115,17 @@ export function createRootCache(
 const envPart = (value: string | undefined): string => (value === undefined ? "\u0001" : value);
 
 const gitEnvKey = (): string =>
-  `${envPart(process.env.GIT_DIR)}\0${envPart(process.env.GIT_WORK_TREE)}\0${envPart(process.env.GIT_CEILING_DIRECTORIES)}`;
+  `${envPart(process.env.GIT_DIR)}\0${envPart(process.env.GIT_WORK_TREE)}\0${envPart(process.env.GIT_COMMON_DIR)}\0${envPart(process.env.GIT_CEILING_DIRECTORIES)}`;
 
+// The nudge text for the absolute paths of the edited files, or null when no file is inside a
+// node. Each path finds its own repository root, because an agent can edit files in another
+// repository than its session folder `cwd`. A node in the repository of `cwd` is named relative
+// to its root; a node in another repository is named by its absolute path, so that the agent
+// refreshes the right folder. When `cwd` does not exist now (a session folder can be removed),
+// each node is named by its absolute path. The text has one line for each root, in the order of
+// the first path of each root, and each line lists its nodes once, in the order of the paths. The
+// root of each folder is found once for each call, so that many files in one folder start one git
+// call.
 export async function nudgeText(
   files: ReadonlyArray<string>,
   cwd: string,
@@ -143,6 +143,7 @@ export async function nudgeText(
         root = Promise.resolve(cached);
       } else {
         root = repositoryRoot(dir).then((resolved) => {
+          if (resolved === undefined) return dir;
           rootCache?.set(key, resolved);
           return resolved;
         });

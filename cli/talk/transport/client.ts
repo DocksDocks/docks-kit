@@ -663,7 +663,7 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
           dead,
         }));
       },
-      { concurrency: "unbounded" },
+      { concurrency: DIAL_SLOTS },
     );
     for (const { socket, endpoint, dead } of checked) {
       if (!dead) continue;
@@ -685,7 +685,7 @@ export const makeClient = Effect.fnUntraced(function* (options: ClientOptions) {
       listing.entries,
       ({ fileName, entry }) =>
         Effect.map(gone(entry.processId, entry.endpoint), (dead) => ({ fileName, entry, dead })),
-      { concurrency: "unbounded" },
+      { concurrency: DIAL_SLOTS },
     );
     for (const { fileName, entry, dead } of checked) {
       if (entry.endpoint.kind === "unix") named.add(entry.endpoint.path);

@@ -101,6 +101,7 @@ import {
   type HygieneResource,
 } from "../../../SoT/.omp/plugin/extensions/hygiene-core.ts";
 import {
+  npmInstallVersion,
   resolveDocksKit,
   run,
   runDocksKit,
@@ -278,8 +279,89 @@ describe("splitShellSegments", () => {
       "cmd && other &",
       "cmd &&&",
       "a&&&b",
+      "echo a\\&& echo ok",
+      "curl http://h/?a=1\\&& ",
+      "echo a\\\\&& echo ok",
+      "echo a\\\\\\&& echo ok",
+      "npm i typescript -g&&tsc -v",
+      "cd app && npm i typescript -g; tsc -v",
+      "(cd x && npm i typescript -g)",
+      "cd a && bun add foo -g|tail",
+      "cd a && pnpm add foo -g 2>&1",
+      "cd r && git worktree \\\n add ../wt",
+      "git worktree 'add' ../wt && true",
+      "git st'ash' push && true",
+      "docker r'un' -d alpine",
+      "pscale branch \\\n create dev && true",
+      "docks-kit scratch \\\n new tmp && true",
+      "docks-kit scratch 'new' tmp; echo ok",
+      "fly \\\n deploy && true",
+      "fly 'deploy' | cat",
+      "(cd app && at now)",
+      "kubectl 'port'-forward pod/a 8080:80 && true",
+      "gh repo 'fork' org/repo && true",
+      "npm i typescript '-g'; echo ok",
+      "bun add foo -'g' | tail",
+      "yarn glo'bal' add foo && true",
+      "cargo in'stall' ripgrep; true",
     ];
-    for (const command of differential) {
+    const ruleSamples = [
+      "git worktree add ../wt",
+      "docker compose up -d",
+      "docker run -d alpine",
+      "docks-kit scratch new tmp",
+      "mktemp -d",
+      "nohup sleep 1",
+      "setsid sleep 1",
+      "tmux new -d",
+      "screen -dm sleep 1",
+      "ngrok http 3000",
+      "cloudflared tunnel --url http://localhost:3000",
+      "kubectl port-forward pod/a 8080:80",
+      "ssh -Nf -L 8080:localhost:80 host",
+      "kind create cluster",
+      "k3d cluster create",
+      "minikube start",
+      "multipass launch",
+      "limactl start",
+      "podman machine start",
+      "colima start",
+      "docker volume create v1",
+      "crontab jobs.txt",
+      "at now",
+      "systemctl --user start svc",
+      "systemd-run --user sleep 1",
+      "launchctl load job.plist",
+      "npm i typescript -g",
+      "bun add foo -g",
+      "pnpm add foo -g",
+      "yarn global add foo",
+      "pip install --user pkg",
+      "cargo install ripgrep",
+      "go install example.com/cmd@latest",
+      "vercel",
+      "supabase branches create dev",
+      "neonctl branches create dev",
+      "pscale branch create dev",
+      "netlify deploy",
+      "wrangler deploy",
+      "fly deploy",
+      "gh repo fork org/repo",
+      "gh codespace create",
+      "git stash push",
+    ];
+    const wrappers = [
+      (cmd: string) => `${cmd}&&echo ok`,
+      (cmd: string) => `cd app && ${cmd}; echo ok`,
+      (cmd: string) => `${cmd}|cat`,
+      (cmd: string) => `(cd app && ${cmd})`,
+      (cmd: string) => `${cmd} 2>&1`,
+      (cmd: string) => `${cmd.replace(" ", " \\\n ")} && true`,
+    ];
+    for (const command of [
+      ...differential,
+      ...ruleSamples.flatMap((sample) => wrappers.map((wrap) => wrap(sample))),
+    ]) {
       const found = detectResources(command, resolve("/w"), "", HOME);
       const detectedAny =
         found.resources.length > 0 || found.notes.length > 0 || found.stashes.length > 0;
@@ -288,6 +370,16 @@ describe("splitShellSegments", () => {
     expect(detect("cmd &").resources).toHaveLength(1);
     expect(detect("cmd&").resources).toHaveLength(1);
     expect(detect("make >log 2>&1 &").resources).toHaveLength(1);
+    expect(detect("echo a\\&& echo ok").resources).toHaveLength(1);
+    expect(detect("curl http://h/?a=1\\&& ").resources).toHaveLength(1);
+    expect(detect("npm i typescript -g&&tsc -v").resources).toHaveLength(1);
+    expect(detect("cd app && npm i typescript -g; tsc -v").resources).toHaveLength(1);
+    expect(detect("(cd x && npm i typescript -g)").resources).toHaveLength(1);
+    expect(detect("cd a && bun add foo -g|tail").resources).toHaveLength(1);
+    expect(detect("cd r && git worktree \\\n add ../wt").resources).toHaveLength(1);
+    expect(detect("git worktree 'add' ../wt && true").resources).toHaveLength(1);
+    expect(detect("git st'ash' push && true").stashes).toHaveLength(1);
+    expect(detect("docker r'un' -d alpine", "/w", `${CONTAINER_ID}\n`).resources).toHaveLength(1);
   });
 });
 
@@ -1656,10 +1748,48 @@ describe("extension handlers", () => {
       expect(additionalContext(result)).toContain("worktree");
       expect(contentRead).toBe(false);
     });
+
+    it("snapshots stashes for quoted git stash commands and reads stdout for quoted docker run commands", async () => {
+      const { handlers } = await load();
+      const repo = repository();
+      writeFileSync(join(repo.main, "README"), "quoted stash\n");
+      const stashCallId = "quoted-stash";
+      const stashCommand = "git st'ash' push -m 'agent quoted' && true";
+      await handlers.get("tool_call")?.(
+        { toolName: "bash", toolCallId: stashCallId, input: { command: stashCommand } },
+        { cwd: repo.main },
+      );
+      repo.git(repo.main, "stash", "push", "-q", "-m", "agent quoted");
+      const stashResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: stashCallId,
+          input: { command: stashCommand },
+          content: [],
+          isError: false,
+        },
+        { cwd: repo.main },
+      );
+      expect(additionalContext(stashResult)).toContain("git stash entry");
+
+      const dockerResult = await handlers.get("tool_result")?.(
+        {
+          toolName: "bash",
+          toolCallId: "quoted-docker",
+          input: { command: "docker r'un' -d alpine" },
+          content: [{ type: "text", text: `${CONTAINER_ID}\n` }],
+          isError: false,
+        },
+        { cwd: "/w" },
+      );
+      expect(additionalContext(dockerResult)).toContain(CONTAINER_ID.slice(0, 12));
+      dockerChecks.answer = (respond) => respond("");
+      await stopText(handlers);
+    });
   });
 
   it.skipIf(process.platform === "win32")(
-    "re-resolves docks-kit once on ENOENT after the cached binary disappears",
+    "revalidates cached resolveDocksKit paths directly and reflects in-place npmInstallVersion changes",
     async () => {
       const firstBin = sandbox();
       const secondBin = sandbox();
@@ -1673,8 +1803,20 @@ describe("extension handlers", () => {
       expect(resolveDocksKit()).toBe(firstLauncher);
       expect(await runDocksKit(["--version"], undefined, 5_000)).toBe("first\n");
       rmSync(firstLauncher);
-      expect(await runDocksKit(["--version"], undefined, 5_000)).toBe("second\n");
       expect(resolveDocksKit()).toBe(secondLauncher);
+      chmodSync(secondLauncher, 0o644);
+      expect(() => resolveDocksKit()).toThrow(/docks-kit is not on PATH/);
+      chmodSync(secondLauncher, 0o755);
+      expect(resolveDocksKit()).toBe(secondLauncher);
+      expect(await runDocksKit(["--version"], undefined, 5_000)).toBe("second\n");
+
+      const pkgRoot = sandbox();
+      const fakeHome = sandbox();
+      expect(npmInstallVersion(pkgRoot, fakeHome)).toBeUndefined();
+      writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ version: "0.43.0" }));
+      expect(npmInstallVersion(pkgRoot, fakeHome)).toBe("0.43.0");
+      writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ version: "0.44.0" }));
+      expect(npmInstallVersion(pkgRoot, fakeHome)).toBe("0.44.0");
     },
   );
 

@@ -86,7 +86,6 @@ export interface Target {
 interface RequestContext {
   readonly registration: Target;
   readonly kind: string;
-  readonly frameBytes?: number | undefined;
 }
 
 /** Answers one request kind. The listener sends the value as the `ok` body. */

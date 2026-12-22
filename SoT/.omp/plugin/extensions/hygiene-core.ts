@@ -48,7 +48,7 @@ const COMMAND_TEXT_LIMIT = 120;
  * resource. Each detection rule below has a word in this pattern.
  */
 export const TRIGGER =
-  /worktree\s+add|compose|docker|scratch\s+new|mktemp|nohup|setsid|disown|(?<![&<>])&(?![&>])|tmux|screen|ngrok|cloudflared|port-forward|ssh|cluster|minikube|multipass|limactl|machine|colima|crontab|\bat\b|systemctl|systemd-run|launchctl|install|(?:^|\s)-g(?:\s|$)|global|branches|branch\s+create|vercel|netlify|wrangler|fly\s|fork|codespace|stash/;
+  /worktree(?:\s|\\\r?\n)+add|compose|docker|scratch(?:\s|\\\r?\n)+new|mktemp|nohup|setsid|disown|(?:(?<![&<>])|(?<!\\)(?:\\\\)*\\&)&(?![&>])|tmux|screen|ngrok|cloudflared|port-forward|ssh|cluster|minikube|multipass|limactl|machine|colima|crontab|\bat\b|systemctl|systemd-run|launchctl|install|(?:^|[\s'"])-g(?![\w-])|global|branches|branch(?:\s|\\\r?\n)+create|vercel|netlify|wrangler|fly(?:\s|\\\r?\n)|fork|codespace|stash|^(?=[^'"\\]*['"\\])[\s\S]*?\b(?:git|docks-kit|npm|bun|pnpm|yarn|pip(?:x|[0-9.]*)?|cargo|go|kubectl|kind|k3d|podman|supabase|neonctl|pscale|fly|gh)\b/;
 
 /** The scope of the top-level command; a subshell scope extends it with `/<n>`. */
 const ROOT_SCOPE = "0";

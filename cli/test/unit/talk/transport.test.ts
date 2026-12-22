@@ -423,7 +423,6 @@ describe("withdrawal fence of held requests", () => {
 
   const fakeConnection = (closes: Array<string>): Connection => ({
     read: Effect.never,
-    readSized: Effect.never,
     write: () => Effect.void,
     finish: Effect.void,
     close: Effect.sync(() => {
@@ -593,7 +592,7 @@ describe("frame writes (#260 H5)", () => {
     }
   });
 
-  it("awaits drain when socket.write returns false while preserving tracked write transitions", async () => {
+  it("does not block or leak drain listeners when socket.write returns false, and preserves tracked write transitions", async () => {
     const { socket, close } = await acceptedSocket();
     try {
       const connection = await Effect.runPromise(makeConnection(socket));
@@ -605,23 +604,16 @@ describe("frame writes (#260 H5)", () => {
         return false;
       });
       const states: Array<string> = [];
-      let finished = false;
-      const pending = Effect.runPromise(
+      const drainBefore = socket.listenerCount("drain");
+      await Effect.runPromise(
         connection.write({ type: "ping" }, (state) => {
           states.push(state);
         }),
-      ).then(() => {
-        finished = true;
-      });
-      await sleep(10);
+      );
       expect(states).toEqual(["pending"]);
-      expect(finished).toBe(false);
+      expect(socket.listenerCount("drain")).toBe(drainBefore);
       callbackRef?.(null);
       expect(states).toEqual(["pending", "done"]);
-      expect(finished).toBe(false);
-      socket.emit("drain");
-      await pending;
-      expect(finished).toBe(true);
     } finally {
       close();
     }
@@ -1119,6 +1111,99 @@ describe.skipIf(!POSIX)("listener lifetime under a test clock (in-process)", () 
           ),
       );
     } finally {
+      cleanUp();
+    }
+  });
+
+  it("withdraws promptly without blocking when a connected peer socket is stalled under backpressure", async () => {
+    fresh();
+    const hold = Promise.withResolvers<void>();
+    try {
+      await withListener(
+        folder,
+        (real) => real,
+        (listener, registry) =>
+          Effect.gen(function* () {
+            let fillCount = 0;
+            let heldCount = 0;
+            const filler = "x".repeat(256 * 1024);
+            yield* listener.handle("fill", () =>
+              Effect.sync(() => {
+                fillCount += 1;
+                return filler;
+              }),
+            );
+            yield* listener.handle("hold", () =>
+              Effect.sync(() => {
+                heldCount += 1;
+              }).pipe(Effect.andThen(Effect.promise(() => hold.promise)), Effect.as("late")),
+            );
+            const registration = yield* register(listener, "stalled");
+            const entry = Option.getOrThrow(yield* registry.read(registration.fileName));
+            if (entry.endpoint.kind !== "unix") throw new Error("expected unix endpoint");
+            const socketPath = entry.endpoint.path;
+            const peerSocket = yield* promised(
+              () =>
+                new Promise<Socket>((resolve, reject) => {
+                  const s = connect(socketPath, () => resolve(s));
+                  s.once("error", reject);
+                }),
+            );
+            try {
+              const peerConn = yield* makeConnection(peerSocket);
+              const clientNonce = Nonce.make(hex(32));
+              yield* peerConn.write({
+                type: "hello",
+                version: PROTOCOL_VERSION,
+                instanceId: entry.instanceId,
+                sessionId: entry.sessionId,
+                nonce: clientNonce,
+              });
+              const challenge = yield* peerConn.read;
+              if (
+                !Predicate.hasProperty(challenge, "nonce") ||
+                !Predicate.isString(challenge.nonce)
+              ) {
+                throw new Error("expected challenge nonce");
+              }
+              yield* peerConn.write({
+                type: "proof",
+                hmac: computeHmac(Buffer.from(entry.secret, "hex"), {
+                  role: "client",
+                  clientNonce,
+                  listenerNonce: Nonce.make(challenge.nonce),
+                  instanceId: entry.instanceId,
+                  sessionId: entry.sessionId,
+                }),
+              });
+              yield* peerConn.read;
+              peerSocket.pause();
+              for (let id = 1; id <= 8; id += 1) {
+                yield* peerConn.write({ type: "request", id, kind: "fill", body: null });
+              }
+              yield* promised(() => waitFor(() => fillCount === 8));
+              const pendingCount = 16;
+              for (let id = 9; id < 9 + pendingCount; id += 1) {
+                yield* peerConn.write({ type: "request", id, kind: "hold", body: null });
+              }
+              yield* statusUntil(
+                listener,
+                (status) => heldCount === pendingCount && status.heldRequests === pendingCount,
+              );
+              const started = Date.now();
+              yield* listener.withdraw(registration);
+              expect(Date.now() - started).toBeLessThan(2_000);
+              const status = yield* listener.status;
+              expect(status.heldRequests).toBe(0);
+              expect(status.registrations).toMatchObject([{ live: false }]);
+            } finally {
+              peerSocket.destroy();
+              hold.resolve();
+            }
+          }),
+      );
+    } finally {
+      hold.resolve();
       cleanUp();
     }
   });

@@ -1196,6 +1196,10 @@ type MatchedGroupEntry =
       readonly kind: "To";
       readonly entry: string;
       readonly peers: ReadonlyArray<ListedPeer>;
+    }
+  | {
+      readonly kind: "Failed";
+      readonly error: TalkToolFailed;
     };
 
 const pairKey = (target: Target): string => `${target.instanceId}\u0000${target.sessionId}`;
@@ -1223,10 +1227,9 @@ const groupMembers = Effect.fnUntraced(function* (
     });
   };
   if (selector._tag === "Group") {
-    const firstEntry = selector.entries[0] ?? "";
     const answer = yield* transportCall("the listing", () =>
       context.transport.list(context.signal),
-    ).pipe(Effect.mapError((error) => entryFailure(firstEntry, error)));
+    );
     const listing = answer._tag === "Listed" ? answer.peers : [];
     const matched: Array<MatchedGroupEntry> = [];
     const probeTargets: Array<Target> = [];
@@ -1237,24 +1240,40 @@ const groupMembers = Effect.fnUntraced(function* (
       seenTargets.add(key);
       probeTargets.push(target);
     };
+    const recordFailure = (entry: string, error: TalkToolFailed): void => {
+      matched.push({ kind: "Failed", error: entryFailure(entry, error) });
+    };
     for (const entry of selector.entries) {
       if (isInstanceId(entry)) {
-        const kept = yield* transportCall("the instance lookup", () =>
-          context.transport.known(entry, context.signal),
-        ).pipe(Effect.mapError((error) => entryFailure(entry, knowing(entry)(error))));
+        const knownResult = yield* Effect.result(
+          transportCall("the instance lookup", () =>
+            context.transport.known(entry, context.signal),
+          ),
+        );
+        if (Result.isFailure(knownResult)) {
+          recordFailure(entry, knowing(entry)(knownResult.failure));
+          break;
+        }
+        const kept = knownResult.success;
         const resolution = resolveInstance(entry, listing, kept === undefined ? [] : [kept]);
         if (resolution._tag === "NotFound") {
-          return yield* fail(
-            answer._tag === "ListFailed"
-              ? `talk: the registry could not be listed (${answer.reason}), and this process kept no entry of the instance ${entry}. Nothing was sent.`
-              : `talk: this process never saw the instance ${entry} (not-found). Run the action list.`,
-            answer._tag === "ListFailed"
-              ? {
-                  instanceId: entry,
-                  diagnostic: `the registry could not be listed: ${answer.reason}`,
-                }
-              : { instanceId: entry, outcome: "not-found" },
-          ).pipe(Effect.mapError((error) => entryFailure(entry, error)));
+          recordFailure(
+            entry,
+            new TalkToolFailed(
+              answer._tag === "ListFailed"
+                ? {
+                    message: `talk: the registry could not be listed (${answer.reason}), and this process kept no entry of the instance ${entry}. Nothing was sent.`,
+                    instanceId: entry,
+                    diagnostic: `the registry could not be listed: ${answer.reason}`,
+                  }
+                : {
+                    message: `talk: this process never saw the instance ${entry} (not-found). Run the action list.`,
+                    instanceId: entry,
+                    outcome: "not-found",
+                  },
+            ),
+          );
+          break;
         }
         const listed = listing.find((peer) => peer.instanceId === entry);
         matched.push({ kind: "Instance", entry, target: resolution.target, listed });
@@ -1263,22 +1282,29 @@ const groupMembers = Effect.fnUntraced(function* (
       }
       if (answer._tag === "ListFailed") {
         const diagnostic = `the registry could not be listed: ${answer.reason}`;
-        return yield* fail(`talk: ${diagnostic}`, { diagnostic }).pipe(
-          Effect.mapError((error) => entryFailure(entry, error)),
-        );
+        recordFailure(entry, new TalkToolFailed({ message: `talk: ${diagnostic}`, diagnostic }));
+        break;
       }
       const match = matchTo(listing, entry);
       if (match._tag === "NoMatch") {
-        return yield* fail(
-          `talk: no listed session matches ${literal(entry)} (not-found). Run the action list.`,
-          { outcome: "not-found" },
-        ).pipe(Effect.mapError((error) => entryFailure(entry, error)));
+        recordFailure(
+          entry,
+          new TalkToolFailed({
+            message: `talk: no listed session matches ${literal(entry)} (not-found). Run the action list.`,
+            outcome: "not-found",
+          }),
+        );
+        break;
       }
       if (match._tag === "AmbiguousPrefix") {
-        return yield* fail(
-          `talk: ${literal(entry)} starts more than one session id. Nothing was sent. Candidates:\n${describePeers(match.peers)}`,
-          { ambiguous: true },
-        ).pipe(Effect.mapError((error) => entryFailure(entry, error)));
+        recordFailure(
+          entry,
+          new TalkToolFailed({
+            message: `talk: ${literal(entry)} starts more than one session id. Nothing was sent. Candidates:\n${describePeers(match.peers)}`,
+            ambiguous: true,
+          }),
+        );
+        break;
       }
       matched.push({ kind: "To", entry, peers: match.peers });
       for (const peer of match.peers) {
@@ -1286,27 +1312,30 @@ const groupMembers = Effect.fnUntraced(function* (
       }
     }
     const hostErrorsByKey = new Map<string, Array<string>>();
-    const probeResults = yield* transportCall("the probes", () =>
-      context.transport.probeAll(probeTargets, context.signal, (pair, reason) => {
-        const key = pairKey(pair);
-        const list = hostErrorsByKey.get(key);
-        if (list === undefined) hostErrorsByKey.set(key, [reason]);
-        else list.push(reason);
-      }),
-    ).pipe(Effect.mapError((error) => entryFailure(firstEntry, error)));
-    if (probeResults.length !== probeTargets.length) {
-      return yield* fail(
-        `talk: the probes gave ${probeResults.length} results for ${probeTargets.length} sessions.`,
-      ).pipe(Effect.mapError((error) => entryFailure(firstEntry, error)));
-    }
     const probeByKey = new Map<string, ProbeResult>();
-    for (let index = 0; index < probeTargets.length; index += 1) {
-      const target = probeTargets[index];
-      const probe = probeResults[index];
-      if (target !== undefined && probe !== undefined) probeByKey.set(pairKey(target), probe);
+    if (probeTargets.length > 0) {
+      const probeResults = yield* transportCall("the probes", () =>
+        context.transport.probeAll(probeTargets, context.signal, (pair, reason) => {
+          const key = pairKey(pair);
+          const list = hostErrorsByKey.get(key);
+          if (list === undefined) hostErrorsByKey.set(key, [reason]);
+          else list.push(reason);
+        }),
+      );
+      if (probeResults.length !== probeTargets.length) {
+        return yield* fail(
+          `talk: the probes gave ${probeResults.length} results for ${probeTargets.length} sessions.`,
+        );
+      }
+      for (let index = 0; index < probeTargets.length; index += 1) {
+        const target = probeTargets[index];
+        const probe = probeResults[index];
+        if (target !== undefined && probe !== undefined) probeByKey.set(pairKey(target), probe);
+      }
     }
     const resolvedMembers: Array<GroupMember> = [];
     for (const item of matched) {
+      if (item.kind === "Failed") return yield* item.error;
       if (item.kind === "Instance") {
         const key = pairKey(item.target);
         const errors = hostErrorsByKey.get(key);

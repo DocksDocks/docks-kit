@@ -499,6 +499,11 @@ describe("context-tree-nudge extension", () => {
       const afterEnvChange = fs.readFileSync(calls, "utf8").split("\n").filter(Boolean);
       expect(afterEnvChange).toHaveLength(4);
     });
+    await withEnv({ ...envBase, GIT_COMMON_DIR: path.join(dirs.main, ".git") }, async () => {
+      expect(nudgeNodes(await handler(event, ctx))).toStrictEqual(["sub"]);
+      const afterCommonDirChange = fs.readFileSync(calls, "utf8").split("\n").filter(Boolean);
+      expect(afterCommonDirChange).toHaveLength(6);
+    });
     await withEnv(envBase, async () => {
       const beforeStateless = fs.readFileSync(calls, "utf8").split("\n").filter(Boolean).length;
       const text = await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main);
@@ -509,6 +514,24 @@ describe("context-tree-nudge extension", () => {
       await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main, expired);
       const afterExpired = fs.readFileSync(calls, "utf8").split("\n").filter(Boolean).length;
       expect(afterExpired).toBe(afterStateless + 2);
+    });
+  });
+
+  it("does not cache failed git root lookups so later edits recover once git succeeds", async () => {
+    const dirs = fixture();
+    const flag = path.join(dirs.root, "fail-once.flag");
+    fs.writeFileSync(flag, "fail");
+    const stubEnv = gitStub(
+      path.join(dirs.root, "git-flaky-stub"),
+      `const fs = require("node:fs");\nif (fs.existsSync(${JSON.stringify(flag)})) process.exit(1);\nrunGit();`,
+    );
+    const cache = createRootCache(60_000);
+    await withEnv({ ...stubEnv, GIT_CEILING_DIRECTORIES: path.dirname(dirs.root) }, async () => {
+      expect(await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main, cache)).toBe(null);
+      fs.unlinkSync(flag);
+      expect(await nudgeText([path.join(dirs.main, "sub/a.txt")], dirs.main, cache)).toContain(
+        "sub",
+      );
     });
   });
 });

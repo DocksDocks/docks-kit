@@ -67,13 +67,163 @@ const noteOf = (details: TalkDetails): string | undefined => {
 
 const pad2 = (part: number): string => String(part).padStart(2, "0");
 
+interface CardData {
+  readonly head: string;
+  readonly dimBefore: ReadonlyArray<string>;
+  readonly bodyText: string | undefined;
+  readonly moreLine: string | undefined;
+}
+
+interface CardSnapshot {
+  readonly content: unknown;
+  readonly details: Readonly<Record<string, unknown>>;
+  readonly timestamp: unknown;
+  readonly kind: unknown;
+  readonly sentAt: unknown;
+  readonly heldMs: unknown;
+  readonly askId: unknown;
+  readonly from: Readonly<Record<string, unknown>>;
+  readonly fromName: unknown;
+  readonly fromCwd: unknown;
+  readonly body: Readonly<Record<string, unknown>>;
+  readonly bodyStart: unknown;
+  readonly bodyEnd: unknown;
+  readonly attachments: ReadonlyArray<unknown>;
+  readonly attachmentKinds: ReadonlyArray<unknown>;
+  readonly attachmentNames: ReadonlyArray<unknown>;
+  readonly thread: Readonly<Record<string, unknown>> | undefined;
+  readonly threadId: unknown;
+  readonly threadMembers: ReadonlyArray<unknown> | undefined;
+  readonly threadMemberNames: ReadonlyArray<unknown>;
+  readonly data: CardData;
+}
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null;
+
+const snapshotOf = (
+  message: Readonly<Record<string, unknown>>,
+  data: CardData,
+): CardSnapshot | undefined => {
+  const details = message["details"];
+  if (!isRecord(details)) return undefined;
+  const from = details["from"];
+  const body = details["body"];
+  const attachments = details["attachments"];
+  if (!isRecord(from) || !isRecord(body) || !Array.isArray(attachments)) return undefined;
+  const attachmentKinds: Array<unknown> = [];
+  const attachmentNames: Array<unknown> = [];
+  for (const item of attachments) {
+    if (!isRecord(item)) return undefined;
+    attachmentKinds.push(item["kind"]);
+    attachmentNames.push(item["name"]);
+  }
+  const rawThread = details["thread"];
+  let thread: Readonly<Record<string, unknown>> | undefined;
+  let threadId: unknown;
+  let threadMembers: ReadonlyArray<unknown> | undefined;
+  const threadMemberNames: Array<unknown> = [];
+  if (rawThread !== undefined) {
+    if (!isRecord(rawThread)) return undefined;
+    const members = rawThread["members"];
+    if (!Array.isArray(members)) return undefined;
+    thread = rawThread;
+    threadId = rawThread["id"];
+    threadMembers = members;
+    for (const member of members) {
+      if (!isRecord(member)) return undefined;
+      threadMemberNames.push(member["name"]);
+    }
+  }
+  return {
+    content: message["content"],
+    details,
+    timestamp: message["timestamp"],
+    kind: details["kind"],
+    sentAt: details["sentAt"],
+    heldMs: details["heldMs"],
+    askId: details["askId"],
+    from,
+    fromName: from["name"],
+    fromCwd: from["cwd"],
+    body,
+    bodyStart: body["start"],
+    bodyEnd: body["end"],
+    attachments,
+    attachmentKinds,
+    attachmentNames,
+    thread,
+    threadId,
+    threadMembers,
+    threadMemberNames,
+    data,
+  };
+};
+
+const matchesSnapshot = (
+  message: Readonly<Record<string, unknown>>,
+  snap: CardSnapshot,
+): boolean => {
+  if (
+    message["content"] !== snap.content ||
+    message["details"] !== snap.details ||
+    message["timestamp"] !== snap.timestamp
+  ) {
+    return false;
+  }
+  const { details } = snap;
+  if (
+    details["v"] !== 1 ||
+    details["kind"] !== snap.kind ||
+    details["sentAt"] !== snap.sentAt ||
+    details["heldMs"] !== snap.heldMs ||
+    details["askId"] !== snap.askId ||
+    details["from"] !== snap.from ||
+    snap.from["name"] !== snap.fromName ||
+    snap.from["cwd"] !== snap.fromCwd ||
+    details["body"] !== snap.body ||
+    snap.body["start"] !== snap.bodyStart ||
+    snap.body["end"] !== snap.bodyEnd ||
+    details["attachments"] !== snap.attachments ||
+    snap.attachments.length !== snap.attachmentKinds.length ||
+    details["thread"] !== snap.thread
+  ) {
+    return false;
+  }
+  for (let index = 0; index < snap.attachmentKinds.length; index += 1) {
+    const item = snap.attachments[index];
+    if (
+      !isRecord(item) ||
+      item["kind"] !== snap.attachmentKinds[index] ||
+      item["name"] !== snap.attachmentNames[index]
+    ) {
+      return false;
+    }
+  }
+  if (snap.thread !== undefined) {
+    if (
+      snap.thread["id"] !== snap.threadId ||
+      snap.thread["members"] !== snap.threadMembers ||
+      snap.threadMembers === undefined ||
+      snap.threadMembers.length !== snap.threadMemberNames.length
+    ) {
+      return false;
+    }
+    for (let index = 0; index < snap.threadMemberNames.length; index += 1) {
+      const member = snap.threadMembers[index];
+      if (!isRecord(member) || member["name"] !== snap.threadMemberNames[index]) return false;
+    }
+  }
+  return true;
+};
+
 /** The renderer of the message card, built with the loaded `jsx` of omp. */
 export const makeTalkCardRenderer = (ui: HostUi): TalkCardRenderer => {
   const dim = (text: string): JSXNode => ui.jsx("text", { spans: [{ t: text, s: "dim" }] });
-  const collapsedCache = new WeakMap<object, JSXNode | undefined>();
-  const expandedCache = new WeakMap<object, JSXNode | undefined>();
+  const collapsedCache = new WeakMap<object, CardSnapshot>();
+  const expandedCache = new WeakMap<object, CardSnapshot>();
 
-  const render = (message: unknown, expanded: boolean): JSXNode | undefined => {
+  const compute = (message: unknown, expanded: boolean): CardData | undefined => {
     const decoded = decodeTalkMessage(message);
     if (decoded === undefined) return undefined;
     const { content, details } = decoded;
@@ -90,31 +240,50 @@ export const makeTalkCardRenderer = (ui: HostUi): TalkCardRenderer => {
     );
     const note = noteOf(details);
     const { thread } = details;
-    const children = [
-      ...(note === undefined ? [] : [dim(note)]),
+    const dimBefore = [
+      ...(note === undefined ? [] : [note]),
       ...(thread === undefined
         ? []
         : [
-            dim(
-              `Group thread ${thread.id}: ${thread.members.map((member) => literal(member.name)).join(", ")}`,
-            ),
+            `Group thread ${thread.id}: ${thread.members.map((member) => literal(member.name)).join(", ")}`,
           ]),
-      ...details.attachments.map((attachment) =>
-        dim(`Attachment (${attachment.kind}): ${literal(attachment.name)}`),
+      ...details.attachments.map(
+        (attachment) => `Attachment (${attachment.kind}): ${literal(attachment.name)}`,
       ),
-      ...(shown.length === 0 ? [] : [ui.jsx("text", { text: shown.join("\n") })]),
-      ...(hidden === 0 ? [] : [dim(`… ${hidden} more lines`)]),
     ];
-    return ui.jsx("card", { head, children });
+    return {
+      head,
+      dimBefore,
+      bodyText: shown.length === 0 ? undefined : shown.join("\n"),
+      moreLine: hidden === 0 ? undefined : `… ${hidden} more lines`,
+    };
+  };
+
+  const buildNode = (data: CardData): JSXNode => {
+    const children = [
+      ...data.dimBefore.map(dim),
+      ...(data.bodyText === undefined ? [] : [ui.jsx("text", { text: data.bodyText })]),
+      ...(data.moreLine === undefined ? [] : [dim(data.moreLine)]),
+    ];
+    return ui.jsx("card", { head: data.head, children });
   };
 
   return (message, options) => {
     const expanded = Predicate.hasProperty(options, "expanded") && options.expanded === true;
-    if (typeof message !== "object" || message === null) return render(message, expanded);
+    if (!isRecord(message)) {
+      const data = compute(message, expanded);
+      return data === undefined ? undefined : buildNode(data);
+    }
     const cache = expanded ? expandedCache : collapsedCache;
-    if (cache.has(message)) return cache.get(message);
-    const rendered = render(message, expanded);
-    cache.set(message, rendered);
-    return rendered;
+    const cached = cache.get(message);
+    if (cached !== undefined && matchesSnapshot(message, cached)) return buildNode(cached.data);
+    const data = compute(message, expanded);
+    if (data === undefined) {
+      cache.delete(message);
+      return undefined;
+    }
+    const snap = snapshotOf(message, data);
+    if (snap !== undefined) cache.set(message, snap);
+    return buildNode(data);
   };
 };

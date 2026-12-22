@@ -422,27 +422,64 @@ describe("message card (#251 G5)", () => {
     ).toBeUndefined();
   });
 
-  it("memoizes rendered cards per message and expanded state while preserving undefined on invalid messages", async () => {
-    const renderer = makeTalkCardRenderer(await loadUi());
+  it("memoizes decoded card data while creating fresh nodes per render and invalidating on in-place mutation", async () => {
+    const disposed = new WeakSet<FakeNode>();
+    const ui = await loadUi();
+    const renderer = makeTalkCardRenderer(ui);
     const message = talkMessage("message", FIVE_LINES);
     vi.mocked(oneLine).mockClear();
+
     const firstCollapsed = renderer(message, { expanded: false }, {});
+    if (!isFakeNode(firstCollapsed)) throw new Error("expected node");
     const callsAfterFirst = vi.mocked(oneLine).mock.calls.length;
     expect(callsAfterFirst).toBeGreaterThan(0);
+
+    disposed.add(firstCollapsed);
     const secondCollapsed = renderer(message, { expanded: false }, {});
-    expect(secondCollapsed).toBe(firstCollapsed);
+    if (!isFakeNode(secondCollapsed)) throw new Error("expected node");
+    expect(secondCollapsed).not.toBe(firstCollapsed);
+    expect(disposed.has(secondCollapsed)).toBe(false);
+    expect(cardOf(secondCollapsed)).toEqual(cardOf(firstCollapsed));
     expect(vi.mocked(oneLine)).toHaveBeenCalledTimes(callsAfterFirst);
 
+    disposed.add(secondCollapsed);
     const firstExpanded = renderer(message, { expanded: true }, {});
-    expect(firstExpanded).not.toBe(firstCollapsed);
+    if (!isFakeNode(firstExpanded)) throw new Error("expected node");
+    expect(firstExpanded).not.toBe(secondCollapsed);
+    expect(disposed.has(firstExpanded)).toBe(false);
     expect(cardOf(firstExpanded).rows).toEqual(["one", "two", "three", "four", "five"]);
     const callsAfterExpanded = vi.mocked(oneLine).mock.calls.length;
-    expect(renderer(message, { expanded: true }, {})).toBe(firstExpanded);
+
+    disposed.add(firstExpanded);
+    const thirdCollapsed = renderer(message, { expanded: false }, {});
+    if (!isFakeNode(thirdCollapsed)) throw new Error("expected node");
+    expect(thirdCollapsed).not.toBe(firstCollapsed);
+    expect(thirdCollapsed).not.toBe(secondCollapsed);
+    expect(disposed.has(thirdCollapsed)).toBe(false);
     expect(vi.mocked(oneLine)).toHaveBeenCalledTimes(callsAfterExpanded);
+
+    const updatedBody = deliverBody({ text: "alpha\nbeta", from: { ...FROM } });
+    const updatedFormatted = formatDelivery(updatedBody);
+    message["content"] = updatedFormatted.content;
+    const rawDetails = message["details"];
+    if (!Predicate.isObject(rawDetails)) throw new Error("expected details");
+    Reflect.set(rawDetails, "body", updatedFormatted.body);
+    Reflect.set(rawDetails, "from", { ...FROM });
+    const afterContentMutation = renderer(message, { expanded: false }, {});
+    expect(cardOf(afterContentMutation).rows).toEqual(["alpha", "beta"]);
+
+    const rawFrom = Reflect.get(rawDetails, "from");
+    if (!Predicate.isObject(rawFrom)) throw new Error("expected from");
+    Reflect.set(rawFrom, "name", "bob");
+    const afterFromMutation = renderer(message, { expanded: false }, {});
+    expect(cardOf(afterFromMutation).head).toBe(header("message", "bob"));
 
     const legacy = messageOf("text", { messageId: MESSAGE_ID });
     expect(renderer(legacy, { expanded: false }, {})).toBeUndefined();
     expect(renderer(legacy, { expanded: false }, {})).toBeUndefined();
+    legacy["content"] = updatedFormatted.content;
+    legacy["details"] = detailsFor("message", updatedBody, updatedFormatted, undefined);
+    expect(cardOf(renderer(legacy, { expanded: false }, {})).rows).toEqual(["alpha", "beta"]);
   });
 });
 

@@ -68,17 +68,14 @@ function installVersion(): string | undefined {
 
 // ---------------------------------------------------------------- ledger ----
 
-/**
- * The stop state of one resource key; a key without an entry is absent. A
- * pending entry holds the latest resource recorded under the key, and a stop
- * names it while it exists. A reminded key stays reminded, also when a later
- * call records the same resource again. A stop applies its result only while
- * the key still holds the exact record that it checked.
- */
 const MAX_REMINDED = 1_024;
+const QUOTED_OR_ESCAPED = /['"\\]/;
+
 /**
- * One omp process shares module state across its sessions, so the main
- * session also sees the resources that its subagents created.
+ * Module state shared across sessions of one omp process. A pending entry
+ * holds the latest resource recorded under its key, and a stop names it while
+ * it exists, applying its result only while the key still holds that exact
+ * record. Reminded keys stay suppressed until evicted past MAX_REMINDED.
  */
 const pendingLedger = new Map<string, HygieneResource>();
 const reminded = new Set<string>();
@@ -94,7 +91,7 @@ function markReminded(key: string): void {
 
 /**
  * Resource detection creates a fresh object for each creation. A pending stop
- * checks that object's identity before it applies its result. Reminded keys stay reminded.
+ * checks that object's identity before it applies its result. Reminded keys stay skipped.
  */
 function recordResource(resource: HygieneResource): void {
   const key = resourceKey(resource);
@@ -132,6 +129,27 @@ function bashCall(
   return { command, cwd: ctx.cwd };
 }
 
+function mayReadOutput(command: string): boolean {
+  if (
+    command.includes("mktemp") ||
+    command.includes("scratch") ||
+    (command.includes("docker") && command.includes("run"))
+  ) {
+    return true;
+  }
+  return (
+    QUOTED_OR_ESCAPED.test(command) &&
+    (command.includes("docker") ||
+      command.includes("mktemp") ||
+      command.includes("scratch") ||
+      command.includes("docks-kit"))
+  );
+}
+
+function mayStash(command: string): boolean {
+  return command.includes("stash") || (QUOTED_OR_ESCAPED.test(command) && command.includes("git"));
+}
+
 /**
  * Before a bash call runs, reads the stash list of each directory where the
  * call can add a stash entry. createdStashes compares it with the list after
@@ -147,18 +165,10 @@ function bashCall(
  * list git cannot read in that time gets no snapshot, so the call then
  * records no stash there.
  */
-function mayReadOutput(command: string): boolean {
-  return (
-    command.includes("mktemp") ||
-    command.includes("scratch") ||
-    (command.includes("docker") && command.includes("run"))
-  );
-}
-
 async function stashesBefore(event: ToolCallEvent, ctx: ExtensionContext): Promise<void> {
   if (event.toolName !== "bash" || event.toolCallId === undefined) return;
   const command = event.input?.["command"];
-  if (typeof command !== "string" || !command.includes("stash")) return;
+  if (typeof command !== "string" || !mayStash(command)) return;
   const { stashes } = detectResources(command, ctx.cwd, "", homedir());
   if (stashes.length === 0) return;
   const snapshot = new Map<string, ReadonlySet<string>>();

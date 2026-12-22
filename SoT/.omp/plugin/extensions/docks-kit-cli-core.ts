@@ -58,10 +58,7 @@ export function run(
   return promise;
 }
 
-const MAX_INSTALL_VERSION_CACHE = 64;
-
 let cachedDocksKit: { readonly pathKey: string; readonly resolved: string } | undefined;
-const installVersionCache = new Map<string, string | undefined>();
 
 export function resolveDocksKit(
   env: NodeJS.ProcessEnv = process.env,
@@ -69,10 +66,11 @@ export function resolveDocksKit(
 ): string {
   const useCache = env === process.env && platform === process.platform;
   const searchPath = env["PATH"] ?? env["Path"] ?? "";
-  if (useCache && cachedDocksKit !== undefined && cachedDocksKit.pathKey === searchPath) {
-    return cachedDocksKit.resolved;
-  }
   const windows = platform === "win32";
+  if (useCache && cachedDocksKit !== undefined && cachedDocksKit.pathKey === searchPath) {
+    if (isRunnableFile(cachedDocksKit.resolved, windows)) return cachedDocksKit.resolved;
+    cachedDocksKit = undefined;
+  }
   const paths = windows ? win32 : posix;
   for (const entry of searchPath.split(windows ? ";" : ":")) {
     const directory = entry.replace(/^"(.*)"$/, "$1");
@@ -83,6 +81,7 @@ export function resolveDocksKit(
       return candidate;
     }
   }
+  if (useCache) cachedDocksKit = undefined;
   throw new DocksKitNotOnPath();
 }
 
@@ -126,30 +125,20 @@ function realPathOf(path: string): string | undefined {
 }
 
 export function npmInstallVersion(packageRoot: string, home: string): string | undefined {
-  const key = `${packageRoot}\0${home}`;
-  if (installVersionCache.has(key)) return installVersionCache.get(key);
-  let resolved: string | undefined;
   const root = realPathOf(packageRoot);
-  if (root !== undefined && root !== realPathOf(join(home, ".docks-kit", "omp-plugin"))) {
-    try {
-      const manifest: unknown = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-      const version =
-        typeof manifest === "object" && manifest !== null && "version" in manifest
-          ? manifest.version
-          : undefined;
-      resolved =
-        typeof version === "string" && version !== UNRELEASED_VERSION ? version : undefined;
-    } catch {
-      resolved = undefined;
-    }
+  if (root === undefined || root === realPathOf(join(home, ".docks-kit", "omp-plugin"))) {
+    return undefined;
   }
-  installVersionCache.set(key, resolved);
-  while (installVersionCache.size > MAX_INSTALL_VERSION_CACHE) {
-    const oldest = installVersionCache.keys().next().value;
-    if (oldest === undefined) break;
-    installVersionCache.delete(oldest);
+  try {
+    const manifest: unknown = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    const version =
+      typeof manifest === "object" && manifest !== null && "version" in manifest
+        ? manifest.version
+        : undefined;
+    return typeof version === "string" && version !== UNRELEASED_VERSION ? version : undefined;
+  } catch {
+    return undefined;
   }
-  return resolved;
 }
 
 function compareVersions(left: string, right: string): number | undefined {

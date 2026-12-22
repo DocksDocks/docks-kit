@@ -183,7 +183,6 @@ interface PlannedFlush {
 /** One message on its way into the session. */
 interface Incoming {
   readonly body: DeliverBody | ReplyBody;
-  readonly frameBytes: number | undefined;
   readonly formatted: Formatted;
   readonly triggerTurn: boolean;
   /** An ask: its reply key, and what makes it pending when the receiver accepts it. */
@@ -261,17 +260,9 @@ export interface TalkDelivery {
   readonly beforeTransition: (event: BeforeTransition) => Promise<void>;
   /** The handler of `session_switch`, `session_branch`, and `session_tree`. */
   readonly afterTransition: (event: AfterTransition) => void;
-  readonly deliver: (
-    registration: Target,
-    body: DeliverBody,
-    frameBytes?: number,
-  ) => Promise<DeliverResult>;
+  readonly deliver: (registration: Target, body: DeliverBody) => Promise<DeliverResult>;
   /** A reply that completed no waiter (E6): a `main` reply becomes a message, a `sub` reply is dropped. */
-  readonly receiveReply: (
-    registration: Target,
-    body: ReplyBody,
-    frameBytes?: number,
-  ) => Promise<ReplyResult>;
+  readonly receiveReply: (registration: Target, body: ReplyBody) => Promise<ReplyResult>;
   readonly cancel: (registration: Target, body: CancelBody) => CancelResult;
 }
 
@@ -633,8 +624,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
     let textBytes: number | undefined;
     let bodyBytes: number | undefined;
     const measureText = (): number => (textBytes ??= utf8Bytes(formatted.content));
-    const measureBody = (): number =>
-      (bodyBytes ??= incoming.frameBytes ?? utf8Bytes(JSON.stringify(incoming.body)));
+    const measureBody = (): number => (bodyBytes ??= utf8Bytes(JSON.stringify(incoming.body)));
     const asideBytes = admission === "aside" ? Math.max(measureText(), measureBody()) : undefined;
     const route = asideBytes !== undefined && !reservationFree(asideBytes) ? "queued" : admission;
     const { body } = incoming;
@@ -784,7 +774,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       removeHold(only);
       if (event.kind === "switch" && event.reason === "new") clearReservations();
     },
-    deliver: async (target, body, frameBytes) => {
+    deliver: async (target, body) => {
       const result = (outcome: DeliverResult["outcome"]): DeliverResult => ({
         outcome,
         messageId: body.messageId,
@@ -799,7 +789,6 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
         return result(
           await accept(target, {
             body,
-            frameBytes,
             formatted: {
               content: formatted.content,
               details: talkDetails(body.kind ?? "message", body, formatted.body, undefined),
@@ -815,7 +804,6 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       return result(
         await accept(target, {
           body,
-          frameBytes,
           formatted: {
             content: formatted.content,
             details: talkDetails("ask", body, formatted.body, key),
@@ -828,7 +816,7 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
         }),
       );
     },
-    receiveReply: async (target, body, frameBytes) => {
+    receiveReply: async (target, body) => {
       const result = (outcome: ReplyResult["outcome"]): ReplyResult => ({
         outcome,
         messageId: body.messageId,
@@ -840,7 +828,6 @@ export const makeDelivery = ({ host, clock, retain }: DeliveryOptions): TalkDeli
       return result(
         await accept(target, {
           body,
-          frameBytes,
           formatted: {
             content: formatted.content,
             details: talkDetails("reply", body, formatted.body, body.askId),
@@ -906,8 +893,8 @@ export const talkRequestHandlers = ({
 }: ReceiverRoutes): ReadonlyArray<readonly [kind: string, handler: RequestHandler]> => [
   [
     DELIVER_KIND,
-    (json, { registration, frameBytes }) =>
-      decodeDeliverBody(json, frameBytes).pipe(
+    (json, { registration }) =>
+      decodeDeliverBody(json).pipe(
         Effect.flatMap((body) => {
           const receiver = receiverFor(registration);
           return receiver === undefined
@@ -916,7 +903,7 @@ export const talkRequestHandlers = ({
                 messageId: body.messageId,
                 instanceId: registration.instanceId,
               })
-            : fromPromise(() => receiver.deliver(registration, body, frameBytes));
+            : fromPromise(() => receiver.deliver(registration, body));
         }),
         Effect.flatMap(encodeDeliverResult),
         Effect.orDie,
@@ -924,8 +911,8 @@ export const talkRequestHandlers = ({
   ],
   [
     REPLY_KIND,
-    (json, { registration, frameBytes }) =>
-      decodeReplyBody(json, frameBytes).pipe(
+    (json, { registration }) =>
+      decodeReplyBody(json).pipe(
         Effect.flatMap((body) => {
           const result = (outcome: ReplyResult["outcome"]): ReplyResult => ({
             outcome,
@@ -936,7 +923,7 @@ export const talkRequestHandlers = ({
           if (asks.complete(body)) return Effect.succeed(result("delivered"));
           const receiver = receiverFor(registration);
           if (receiver !== undefined)
-            return fromPromise(() => receiver.receiveReply(registration, body, frameBytes));
+            return fromPromise(() => receiver.receiveReply(registration, body));
           return Effect.succeed(result(body.origin === "sub" ? "not-found" : "not-live"));
         }),
         Effect.flatMap(encodeReplyResult),

@@ -259,11 +259,7 @@ export class TalkMessageTooLarge extends Schema.TaggedError<
   }
 }
 
-const checkSize = (
-  json: unknown,
-  frameBytes?: number,
-): Effect.Effect<void, TalkMessageTooLarge> => {
-  if (frameBytes !== undefined && frameBytes <= MAX_MESSAGE_BYTES) return Effect.void;
+const checkSize = (json: unknown): Effect.Effect<void, TalkMessageTooLarge> => {
   const bytes = messageBytes(json);
   return bytes > MAX_MESSAGE_BYTES
     ? Effect.fail(new TalkMessageTooLarge({ bytes, limit: MAX_MESSAGE_BYTES }))
@@ -273,7 +269,7 @@ const checkSize = (
 /** The JSON form of one body or result, checked by its Schema both ways. */
 interface JsonCodec<A, E> {
   readonly encode: (value: A) => Effect.Effect<Schema.Json, E>;
-  readonly decode: (json: unknown, frameBytes?: number) => Effect.Effect<A, E>;
+  readonly decode: (json: unknown) => Effect.Effect<A, E>;
 }
 
 const codecFor = <S extends Schema.ConstraintCodec<unknown, unknown>>(
@@ -296,8 +292,7 @@ const limited = <A>(
   codec: JsonCodec<A, TalkBodyInvalid>,
 ): JsonCodec<A, TalkBodyInvalid | TalkMessageTooLarge> => ({
   encode: (value) => codec.encode(value).pipe(Effect.tap((json) => checkSize(json))),
-  decode: (json, frameBytes) =>
-    checkSize(json, frameBytes).pipe(Effect.andThen(() => codec.decode(json))),
+  decode: (json) => checkSize(json).pipe(Effect.andThen(() => codec.decode(json))),
 });
 
 const deliverBody = limited(codecFor(DeliverBody, "deliver body"));

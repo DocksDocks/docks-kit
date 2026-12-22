@@ -387,7 +387,6 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     link: ServedConnection,
     served: Served,
     request: RequestFrame,
-    frameBytes: number,
   ) {
     // A withdrawal that came first ended the set and took the request: the handler does not start.
     if (!link.held.mayStart(request.id)) return;
@@ -400,7 +399,6 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
             body: yield* handler(request.body, {
               registration: { instanceId: served.instanceId, sessionId: served.sessionId },
               kind: request.kind,
-              frameBytes,
             }),
           };
     // A withdrawal answers a held request with `not-live` and takes its claim.
@@ -434,8 +432,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
     served.connections.add(link);
     return yield* Effect.gen(function* () {
       for (;;) {
-        const frame = yield* connection.readSized;
-        const request = yield* decodeRequest(frame.value);
+        const request = yield* Effect.flatMap(connection.read, decodeRequest);
         // A withdrawal ended the set: it admits no more requests.
         if (!link.held.admit(request.id)) continue;
         if (!admitted(served)) {
@@ -444,7 +441,7 @@ export const makeListener = Effect.fnUntraced(function* (options: ListenerOption
           continue;
         }
         yield* Effect.forkChild(
-          answer(link, served, request, frame.bytes).pipe(
+          answer(link, served, request).pipe(
             Effect.catchDefect((defect) =>
               Effect.andThen(
                 Effect.logWarning(`the handler of ${request.kind} failed`, defect),
