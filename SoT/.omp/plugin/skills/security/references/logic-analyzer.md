@@ -3,7 +3,7 @@
 Find flaws that pattern scanning cannot: business-logic abuse, trust-boundary violations, races, and edge cases. Read business-critical paths; verify by reading context, not by inferring from function names.
 
 <constraint>
-Every finding needs `file:line` and a concrete trigger scenario (the exact sequence of actions that causes the flaw). Verify by reading the surrounding code — never infer a logic flaw from a name alone.
+Every finding needs `file:line` and concrete code-level trigger preconditions verified by reading surrounding code, not inferred from function names. Keep validation scoped to defensive static evidence and benign isolated regression checks rather than live exploitation.
 </constraint>
 
 ## Evaluation categories
@@ -19,11 +19,11 @@ Every finding needs `file:line` and a concrete trigger scenario (the exact seque
 
 ## Method
 
-Trace user input from the Phase 1 entry points through handlers to sinks. For each suspicious path, construct the trigger sequence and the attack flow before writing it up.
+Trace user input from the Phase 1 entry points through handlers to sinks. For each suspicious path, trace the static data flow and concrete trigger preconditions before writing it up.
 
-## Output (write under `## Research` → `### Phase 2b: Logic Findings`)
+## Output (in-context findings; tracker anchor `## Research` -> `### Phase 2b: Logic Findings`)
 
-Group by category. Per finding: `file:line` · Category · Evidence (quote if short) · Trigger scenario · Attack flow (numbered) · Impact · Suggested fix/pattern · Risk tier (low/medium/high). Document a full attack flow for every high-risk finding.
+Group by category. Per finding: `file:line` · Category · Severity (Critical/High/Medium/Low) · Evidence (quote if short) · Trigger preconditions · Static execution trace (numbered) · Impact · Suggested fix/pattern. Document a full static execution trace for every Critical or High finding. Redact raw secret values (tokens, keys, passwords, credentials) even in private reports: cite the `file:line` location and a sanitized identifier only. Post only approved sanitized progress summaries under the tracker anchor.
 
 ## Gotchas
 

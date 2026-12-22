@@ -38,9 +38,9 @@ HTTP routes (GET/POST/PUT/PATCH/DELETE → handler), WebSocket handlers, CLI arg
 - **Inter-service**: which services trust each other without re-authentication.
 - **Third-party data**: where external data enters and how (or whether) it is validated.
 
-## Output (write under `## Research` → `### Phase 1: Discovery Results`)
+## Output (in-context map; tracker anchor `## Research` -> `### Phase 1: Discovery Results`)
 
-`Project Profile` · `File Map` (source dirs + counts) · `Security-Critical Areas` (by category, each with `file:line`) · `Entry Points` · `Trust Boundaries`.
+`Project Profile` · `File Map` (source dirs + counts) · `Security-Critical Areas` (by category, each with `file:line`) · `Entry Points` · `Trust Boundaries`. Redact raw secret values (location and sanitized identifier only). In an authorized tracked audit, post only a sanitized progress summary under the anchor and keep full details in context for the private report.
 
 ## Gotcha
 

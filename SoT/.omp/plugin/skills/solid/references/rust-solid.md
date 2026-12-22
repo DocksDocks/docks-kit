@@ -9,7 +9,7 @@
 - [D — Dependency Inversion (trait objects or generics)](#d--dependency-inversion-trait-objects-or-generics)
 - [See Also](#see-also)
 
-Per-language expansion of the parent SKILL.md. Load when the project is Rust. Pairs with the universal Decision Tree and `<constraint>` rules in `../SKILL.md`.
+Per-language expansion of the parent `SKILL.md`. Load when the project is Rust. Pairs with the `<constraint>` rules, principle indicators, and depth-and-seams checks in [../SKILL.md](../SKILL.md).
 
 Rust's type system makes Liskov and Interface Segregation almost-free; the design pressure shifts toward SRP (module organization) and DI (trait objects vs generics).
 
@@ -223,7 +223,7 @@ Generics are the Rust default — pay zero runtime cost. Use `dyn` only when you
 
 ## See Also
 
-- `../SKILL.md` — universal Decision Tree + constraints + Common Traps
-- `type-safety-discipline` references/rust-newtype.md — newtype pattern for ID types
+- [../SKILL.md](../SKILL.md): constraints, principle indicators, and Before a new abstraction
+- [`skill://type-safety-discipline/references/rust-newtype.md`](skill://type-safety-discipline/references/rust-newtype.md): newtype pattern for ID types
 - The Rust Book — Traits: https://doc.rust-lang.org/book/ch10-02-traits.html
 - The Rust Book — Enums: https://doc.rust-lang.org/book/ch06-00-enums.html

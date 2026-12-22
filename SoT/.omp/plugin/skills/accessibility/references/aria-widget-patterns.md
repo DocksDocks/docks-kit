@@ -38,8 +38,8 @@ Prefer native `<dialog>.showModal()` — it implements this whole contract. Hand
 `role="menu"` means an ACTION menu (right-click menu, a toolbar's dropdown of commands).
 
 ```html
-<button aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu">File</button>
-<ul id="file-menu" role="menu" hidden>
+<button type="button" id="file-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu">File</button>
+<ul id="file-menu" role="menu" aria-labelledby="file-btn" hidden>
   <li role="menuitem" tabindex="-1">Rename</li>
   <li role="menuitem" tabindex="-1">Delete</li>
 </ul>
@@ -59,19 +59,24 @@ Prefer native `<dialog>.showModal()` — it implements this whole contract. Hand
 The ARIA 1.2 shape — the input itself carries the combobox role:
 
 ```html
-<input role="combobox" aria-expanded="false" aria-controls="city-list"
+<label for="city-input">City</label>
+<input id="city-input" role="combobox" aria-expanded="false" aria-controls="city-list"
        aria-autocomplete="list" />
-<ul id="city-list" role="listbox" hidden>
-  <li id="city-1" role="option">Lisbon</li>
+<ul id="city-list" role="listbox" aria-label="Cities" hidden>
+  <li id="city-1" role="option" aria-selected="false">Lisbon</li>
 </ul>
 ```
 
-- Keys: ArrowDown opens/moves into the list; Escape closes (second Escape clears);
-  Enter selects and closes; the user keeps typing throughout.
-- Focus NEVER leaves the input — highlight moves via `aria-activedescendant`
-  (see the focus-management reference for scroll caveats).
-- `aria-expanded` flips on the input; the popup can be `listbox`, `grid`, `tree`,
-  or `dialog`.
+- Keys: ArrowDown opens/moves into the popup; Escape closes (second Escape clears for
+  inline popups); Enter selects and closes; the user keeps typing throughout.
+- Focus model depends on popup type:
+  - For `listbox`, `grid`, and `tree` popups, focus stays on the input and highlight moves
+    via `aria-activedescendant` (see the focus-management reference for scroll caveats).
+  - For a `dialog` popup (`aria-haspopup="dialog"`), DOM focus moves INTO the dialog when
+    opened (following the modal dialog key contract), and Escape closes the dialog and
+    restores focus to the combobox input.
+- `aria-expanded` flips on the input; set `aria-haspopup` to match the popup role when
+  using a non-listbox popup (`grid`, `tree`, or `dialog`).
 - Trap: pre-1.2 markup (`role="combobox"` on a wrapper div) — screen-reader support is
   measurably worse; use the input-carries-the-role shape.
 
@@ -79,27 +84,32 @@ The ARIA 1.2 shape — the input itself carries the combobox role:
 
 ```html
 <div role="tablist" aria-label="Settings sections">
-  <button role="tab" id="tab-a" aria-selected="true" aria-controls="panel-a">General</button>
-  <button role="tab" id="tab-b" aria-selected="false" aria-controls="panel-b" tabindex="-1">Billing</button>
+  <button type="button" role="tab" id="tab-a" aria-selected="true" aria-controls="panel-a">General</button>
+  <button type="button" role="tab" id="tab-b" aria-selected="false" aria-controls="panel-b" tabindex="-1">Billing</button>
 </div>
-<div role="tabpanel" id="panel-a" aria-labelledby="tab-a">...</div>
-<div role="tabpanel" id="panel-b" aria-labelledby="tab-b" hidden>...</div>
+<div role="tabpanel" id="panel-a" aria-labelledby="tab-a" tabindex="0">...</div>
+<div role="tabpanel" id="panel-b" aria-labelledby="tab-b" tabindex="0" hidden>...</div>
 ```
 
 - Keys: Left/Right arrows move between tabs (roving tabindex); Tab moves from the active
   tab INTO the visible panel, never to the next tab; Home/End jump to first/last.
-- Activation choice: automatic (panel switches as arrows move — fine when panels render
-  instantly) vs manual (arrow moves focus, Enter/Space activates — use when switching is
-  expensive or destroys form state). Pick one, per APG.
-- Trap: `aria-selected` updated but `tabindex` not roved (or vice versa) — the two must
-  move together with focus.
+- Activation choice (pick one per APG):
+  - **Automatic activation**: arrows rove `tabindex="0"`, move focus, and update
+    `aria-selected` (switching the visible panel) together. Use only when panels render
+    instantly.
+  - **Manual activation**: arrows rove `tabindex="0"` and move focus ONLY; `aria-selected`
+    and the visible panel stay unchanged until Enter or Space activates the focused tab.
+    Use when switching is expensive or resets form state.
+- Trap: in automatic tabs, updating `aria-selected` without roving `tabindex` (or vice
+  versa); in manual tabs, flipping `aria-selected` on arrow focus instead of waiting for
+  Enter or Space.
 
 ## Disclosure
 
 The simplest pattern — a button that toggles content visibility:
 
 ```html
-<button aria-expanded="false" aria-controls="details-1">Show details</button>
+<button type="button" aria-expanded="false" aria-controls="details-1">Show details</button>
 <div id="details-1" hidden>...</div>
 ```
 

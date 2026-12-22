@@ -115,5 +115,5 @@ Categories 3 and 4 satisfy the two-adapter rule by construction (production + te
 
 ## References
 
-- Companion: `fix-workflow/references/feedback-loops.md` — when "no correct test seam exists" surfaces during a bug fix, that's the depth/seam signal escalating into a refactor.
-- Companion: `refactor/references/pre-verifier.md` Check 5 (Over-Engineering) — apply the deletion test + 2-adapter rule there to reject hypothetical-seam proposals.
+- Companion: [`skill://fix-workflow/references/feedback-loops.md`](skill://fix-workflow/references/feedback-loops.md): when "no correct test seam exists" surfaces during a bug fix, that is the depth/seam signal escalating into a refactor.
+- Companion: [`skill://refactor/references/pre-verifier.md`](skill://refactor/references/pre-verifier.md) Check 5 (Over-Engineering): apply the deletion test and two-adapter rule there to reject hypothetical-seam proposals.
