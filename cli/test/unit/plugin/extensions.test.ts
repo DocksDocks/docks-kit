@@ -1,25 +1,23 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import config from "../../../scripts/pluginContent/config.json" with { type: "json" };
 import { checkExtensions } from "../../../scripts/pluginContent/extensions.ts";
 import { SDK, SDK_COMPANIONS, sdkDeclarations } from "../../../scripts/sdk-check.ts";
 import { TALK_ENTRY, TALK_FILE, TALK_OUT_DIR } from "../../../scripts/build-talk.ts";
+import {
+  REPO_ROOT,
+  expectFailure as expectPluginFailure,
+  plant,
+  tempRoot,
+} from "../../lib/plugin/harness.ts";
 
 /**
  * The extension load check of the kit plugin: each `omp.extensions` entry is a
  * file inside the plugin folder that imports without error and has a default
  * function export.
  */
-const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..", "..");
-
-const fixtures: Array<string> = [];
-
-afterEach(() => {
-  for (const root of fixtures.splice(0)) rmSync(root, { recursive: true, force: true });
-});
 
 const GOOD = "export default function extension(): void {}\n";
 
@@ -75,28 +73,20 @@ async function factoriesOutsideWitness(
 
 /** A temporary repository root with a plugin that has `files` and `extensions`. */
 function pluginFixture(files: Readonly<Record<string, string>>, extensions: unknown): string {
-  const root = mkdtempSync(join(tmpdir(), "kit-plugin-extensions-"));
-  fixtures.push(root);
-  const plugin = join(root, config.pluginDir);
-  mkdirSync(plugin, { recursive: true });
-  writeFileSync(
-    join(plugin, "package.json"),
+  const root = tempRoot("kit-plugin-extensions-");
+  plant(
+    root,
+    `${config.pluginDir}/package.json`,
     JSON.stringify({ name: "fixture", type: "module", omp: { extensions } }),
   );
   for (const [name, text] of Object.entries(files)) {
-    const file = join(plugin, name);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, text);
+    plant(root, `${config.pluginDir}/${name}`, text);
   }
   return root;
 }
 
-function expectFailure(failures: ReadonlyArray<string>, entry: string, detail: string): void {
-  expect(
-    failures.some((failure) => failure.includes(`entry ${entry} `) && failure.includes(detail)),
-    `no failure names ${entry} with "${detail}"; failures: ${JSON.stringify(failures)}`,
-  ).toBe(true);
-}
+const expectFailure = (failures: ReadonlyArray<string>, entry: string, detail: string): void =>
+  expectPluginFailure(failures, `entry ${entry} `, detail);
 
 describe("kit plugin extensions", () => {
   it("imports each live manifest extension with a default function export", async () => {

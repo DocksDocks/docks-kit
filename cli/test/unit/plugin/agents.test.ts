@@ -1,42 +1,19 @@
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
 import { checkAgentGuard, scoreAgent, scoreAgents } from "../../../scripts/pluginContent/agents.ts";
 import config from "../../../scripts/pluginContent/config.json" with { type: "json" };
+import {
+  REPO_ROOT,
+  copyFixture as copyPluginFixture,
+  edit,
+  expectFailure,
+} from "../../lib/plugin/harness.ts";
 
-const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..", "..");
 const AGENTS = `${config.pluginDir}/agents`;
 const REVIEWER = `${AGENTS}/code-reviewer.md`;
-
-const fixtures: Array<string> = [];
-
-afterEach(() => {
-  for (const root of fixtures.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
-/** A temporary repository root with a copy of the kit plugin agents. */
-function copyFixture(): string {
-  const root = mkdtempSync(join(tmpdir(), "kit-plugin-agents-"));
-  fixtures.push(root);
-  cpSync(join(REPO_ROOT, AGENTS), join(root, AGENTS), { recursive: true });
-  return root;
-}
-
-function edit(root: string, relative: string, change: (text: string) => string): void {
-  const file = join(root, relative);
-  const before = readFileSync(file, "utf8");
-  const after = change(before);
-  expect(after, `the planted change did not change ${relative}`).not.toBe(before);
-  writeFileSync(file, after);
-}
-
-function expectFailure(failures: ReadonlyArray<string>, file: string, detail: string): void {
-  expect(
-    failures.some((failure) => failure.includes(file) && failure.includes(detail)),
-    `no failure names ${file} with "${detail}"; failures: ${JSON.stringify(failures)}`,
-  ).toBe(true);
-}
+const copyFixture = (): string =>
+  copyPluginFixture({ subdir: "agents", prefix: "kit-plugin-agents-" });
 
 describe("kit plugin agents: live tree", () => {
   it("passes the agent guard", () => {
