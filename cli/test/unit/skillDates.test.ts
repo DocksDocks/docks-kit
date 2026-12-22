@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { commitUtcDate } from "../../scripts/baseDiff";
 import { skillDateFindings, stampSkillDates } from "../../scripts/skillDates";
 import {
   copyEmptyGitRepo,
@@ -220,5 +221,14 @@ describe("skill dates against the merge base with origin/main", () => {
       ],
     });
     expect(read(dir, skillFile("flow"))).toBe(`${flow}${CHANGED}`);
+  });
+
+  it("formats read-only git failure messages without --no-optional-locks", () => {
+    const dir = branchFrom({ README: "base\n" });
+    expect(() => commitUtcDate(dir, "not-a-commit")).toThrow(
+      new RegExp(
+        `^git show -s --format=%ct not-a-commit failed in ${dir.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}: `,
+      ),
+    );
   });
 });
