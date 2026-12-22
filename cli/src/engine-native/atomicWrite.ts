@@ -3,7 +3,7 @@ import { basename, dirname, format, isAbsolute, resolve } from "node:path";
 import { Cause, Effect, Exit, FileSystem, Option, Schema } from "effect";
 import { PlatformError } from "effect/PlatformError";
 
-import { nodeError, pathMissing } from "./fileText";
+import { nodeError } from "./fileText";
 import { processExited } from "./processes";
 import { mutationRegion } from "./signalGuard";
 
@@ -34,7 +34,11 @@ const writeTarget = Effect.fnUntraced(function* (target: string) {
 });
 
 const missingAsNull = <A>(lookup: Effect.Effect<A, PlatformError>) =>
-  Effect.catchIf(lookup, pathMissing, () => Effect.succeed(null));
+  Effect.catchIf(
+    lookup,
+    (error) => error.reason._tag === "NotFound",
+    () => Effect.succeed(null),
+  );
 
 const firstInstallTarget = Effect.fnUntraced(function* (target: string) {
   const fs = yield* FileSystem.FileSystem;

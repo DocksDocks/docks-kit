@@ -5,13 +5,7 @@ import { payloadDisplayPath, payloadText } from "../payload";
 import { CONFIG_IS_STABLE, CONFIG_PATH, type PayloadPath } from "../payloadSource";
 import { replaceFile, replaceFileKeepingOwner } from "./atomicWrite";
 import type { Ctx } from "./engineCtx";
-import {
-  decodeUtf8KeepingBom,
-  pathExists,
-  pathMissing,
-  readBytesIfExists,
-  sameBytes,
-} from "./fileText";
+import { decodeUtf8KeepingBom, pathExists, readBytesIfExists, sameBytes } from "./fileText";
 import { prepareConfig, type OmpYamlInvalid } from "./ompYaml";
 import { mutationRegion } from "./signalGuard";
 
@@ -100,9 +94,19 @@ const readYamlBytes = Effect.fnUntraced(function* (target: string) {
   const fs = yield* FileSystem.FileSystem;
   const exists = yield* fs.stat(target).pipe(
     Effect.as(true),
-    Effect.catchIf(pathMissing, () => Effect.succeed(false)),
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.succeed(false),
+    ),
   );
-  return exists ? yield* readBytesIfExists(target) : undefined;
+  return exists
+    ? yield* fs.readFile(target).pipe(
+        Effect.catchIf(
+          (error) => error.reason._tag === "NotFound",
+          () => Effect.undefined,
+        ),
+      )
+    : undefined;
 });
 
 interface YamlDeployment {

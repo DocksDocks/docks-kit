@@ -28,8 +28,8 @@ import {
 } from "node:path";
 import { expect, onTestFinished } from "vitest";
 
-import { isObject, type Json, parseJson } from "../../src/engine-native/jq";
-import type { JsonObject } from "../../src/engine-native/sharedTypes";
+import { isObject, parseJson } from "../../src/engine-native/jq";
+import type { Json, JsonObject } from "../../src/engine-native/sharedTypes";
 import { shellQuote } from "../../../.agents/skills/verify/scripts/smokeLauncher";
 import { socketFileName } from "../../talk/transport/endpoint";
 import { BUN_RUNTIME } from "./cliEntry";
