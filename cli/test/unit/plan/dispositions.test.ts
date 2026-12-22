@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   renameSync,
   statSync,
   symlinkSync,
@@ -14,7 +15,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { delimiter as PATH_DELIMITER, join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { parseOptions, readFlags, ROUND_NUMBER } from "../../../src/plan/args";
@@ -38,6 +39,7 @@ import {
 import { PlanRefusal, type IssueComment } from "../../../src/plan/types";
 import { ULTRA_LINE, post, postUltra, withGoal } from "../../lib/plan/grantFixtures";
 import {
+  GH_STUB_DIR,
   PLAN_CLI_HOST_SUPPORTED,
   REVIEW_TARGET,
   type PlanCliContext,
@@ -45,7 +47,6 @@ import {
   planCliContext,
   refuse,
 } from "../../lib/plan/harness";
-import { olderGit } from "../../lib/plan/landConfirm";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 // `docks-kit plan dispositions` (contract, Disposition gate). Each case runs the CLI on a scratch repository, the
@@ -2266,7 +2267,16 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
-  it.each([planTextFixtures[2], planTextFixtures[13]])(
+  const planTextCliSmokes = [
+    "inventory prose lines that start with a letter, a backtick, or (",
+    "an HTML block in Research",
+  ].map((name) => {
+    const fixture = planTextFixtures.find((entry) => entry.name === name);
+    if (fixture === undefined) throw new Error(`missing planTextFixtures entry: ${name}`);
+    return fixture;
+  });
+
+  it.each(planTextCliSmokes)(
     "checks the plan text via CLI with $name",
     ({ text, reason }) => {
       const g = gate(planCliContext(), { text });
@@ -2644,6 +2654,60 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  it.each<{
+    readonly label: string;
+    readonly thread: (values: Values) => ReadonlyArray<Entry>;
+    readonly overrides?: Overrides;
+    readonly reason: string;
+  }>([
+    {
+      label: "a code record without a response",
+      thread: codePass(({ S, R }) => [codeRecord(R, S)]),
+      reason: "code review round 1 has no single completion response before its record",
+    },
+    {
+      label: "two complete code responses",
+      thread: codePass(({ S, R }) => [codeResponse(R), codeResponse(R), codeRecord(R, S)]),
+      reason: "code review round 1 has no single completion response before its record",
+    },
+    {
+      label: "a response with two decisions",
+      thread: codePass(({ S, R }) => [`${codeResponse(R)}\n\n${planPassLine()}`, codeRecord(R, S)]),
+      reason: "the pass response to code round 1 does not agree with its record",
+    },
+    {
+      label: "a Follow-up issue line in a record that files nothing",
+      thread: codePass(({ S, R }) => [codeResponse(R), `${codeRecord(R, S)}\n${FOLLOW_UP}`]),
+      reason: `the code pass of round 1 files no follow-up issue, but it holds ${FOLLOW_UP}`,
+    },
+    {
+      label: "a filing record with another URL",
+      thread: (values) =>
+        filingWith(7, `${codeRecord(values.R, values.S, REOPENED, 4)}\n${OTHER_URL}`)(values),
+      overrides: ROUND_3,
+      reason: `the record of code round 3 names ${OTHER_URL}, not ${FOLLOW_UP}`,
+    },
+    {
+      label: "a filing record without a Follow-up issue line",
+      thread: filingWith(3, "Plan pass: item 3, round 3"),
+      overrides: ROUND_3,
+      reason: `the record of plan round 3 names no Follow-up issue line, not ${FOLLOW_UP}`,
+    },
+    {
+      label: "a record with a URL that is no issue URL",
+      thread: filingWith(3, `Plan pass: item 3, round 3\n${PAGE}`),
+      overrides: ROUND_3,
+      reason: `the record of plan round 3 holds ${PAGE}, which names no issue URL`,
+    },
+  ])(
+    "refuses a disposition response check: $label",
+    ({ thread, overrides, reason }) => {
+      const built = gate(planCliContext(), { thread });
+      refused(list(built, overrides), reason);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
   it(
     "refuses a pass response whose Landing names another head",
     () => {
@@ -2903,8 +2967,33 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
     {
       label: "Git older than 2.45",
       thread: unrecorded,
-      env: (g) => olderGit(join(g.context.scratch, ".git", "old-git")),
-      reason: () => "record needs Git 2.45 or later, and git reports git version 2.30.0",
+      env: (g) => {
+        const bin = join(g.context.scratch, ".git", "old-git");
+        mkdirSync(bin);
+        writeFileSync(join(bin, "git"), "#!/bin/sh\necho 'git version 2.44.0'\n", { mode: 0o755 });
+        return {
+          PATH: `${bin}${PATH_DELIMITER}${GH_STUB_DIR}${PATH_DELIMITER}${process.env["PATH"] ?? ""}`,
+        };
+      },
+      reason: () => "record needs Git 2.45 or later, and git reports git version 2.44.0",
+    },
+    {
+      label: "an unknown --phase",
+      thread: unrecorded,
+      args: () => ["--phase", "both", "--round", "1"],
+      reason: () => "invalid --phase: both (use plan or code)",
+    },
+    {
+      label: "a --round with a leading zero",
+      thread: unrecorded,
+      args: () => ["--phase", "code", "--round", "01"],
+      reason: () => "invalid --round: 01",
+    },
+    {
+      label: "a body without a contract marker",
+      thread: unrecorded,
+      live: (text) => text.replace("<!-- plan-contract: v5 -->\n", ""),
+      reason: (g) => `unreadable plan contract: #${g.number}`,
     },
     {
       label: "a plan with another owner",
@@ -3034,21 +3123,33 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan record", () => {
   );
 });
 
-// Git older than 2.45 cannot turn off lazy fetches. This case runs on any Git: its fake git reports 2.30.0, and the
+// Git older than 2.45 cannot turn off lazy fetches. This case runs on any Git: its fake git reports 2.44.0, and the
 // gate refuses before any other git call.
 describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan dispositions on an older Git", () => {
   it(
     "refuses Git older than 2.45 before any other git call",
     () => {
       const g = gate(planCliContext());
-      g.context.updateState((state) => {
-        state.calls = [];
-      });
-      refused(
-        list(g, { env: olderGit(join(g.context.scratch, ".git", "old-git")) }),
-        "the disposition gate needs Git 2.45 or later, and git reports git version 2.30.0",
+      const bin = join(g.context.scratch, ".git", "old-git");
+      mkdirSync(bin);
+      const calls = join(bin, "calls.log");
+      writeFileSync(
+        join(bin, "git"),
+        `#!/bin/sh\necho "$@" >> "$DISPOSITIONS_GIT_LOG"\necho 'git version 2.44.0'\n`,
+        { mode: 0o755 },
       );
-      expect(g.context.loadState().calls).toStrictEqual([]);
+      refused(
+        list(g, {
+          env: {
+            PATH: `${bin}${PATH_DELIMITER}${GH_STUB_DIR}${PATH_DELIMITER}${process.env["PATH"] ?? ""}`,
+            DISPOSITIONS_GIT_LOG: calls,
+          },
+        }),
+        "the disposition gate needs Git 2.45 or later, and git reports git version 2.44.0",
+      );
+      expect(readFileSync(calls, "utf8")).toBe(
+        "-c core.fsmonitor=false -c core.hooksPath=/dev/null --version\n",
+      );
     },
     SPAWN_TIMEOUT_MS,
   );
