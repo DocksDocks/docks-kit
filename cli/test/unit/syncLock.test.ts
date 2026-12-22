@@ -40,10 +40,11 @@ import { Cause, Clock, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option 
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import { runEngineNative } from "../../src/engine-native";
-import { HostProcess, liveHostProcess, p } from "../../src/engine-native/exec";
+import { kitCacheDir } from "../../src/engine-native/cachePaths";
+import { HostProcess, liveHostProcess } from "../../src/engine-native/exec";
 import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
 import { ompPaths } from "../../src/engine-native/ompPaths";
-import { kitCacheDir } from "../../src/engine-native/scratch";
+import { p } from "../../src/engine-native/pathJoin";
 import {
   makeDependencyManager,
   makeEngineServices,

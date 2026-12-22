@@ -23,8 +23,11 @@ import {
 import { hostOs } from "../../src/engine-native/os";
 import * as os from "../../src/engine-native/os";
 import type { Ctx } from "../../src/engine-native";
-import type { BunBootstrapFailure, BunRuntimeState } from "../../src/engine-native/bun";
-import { EngineContext } from "../../src/engine-native/engineCtx";
+import {
+  EngineContext,
+  type BunBootstrapFailure,
+  type BunRuntimeState,
+} from "../../src/engine-native/engineCtx";
 import { ompSync, ompWriteFolders } from "../../src/engine-native/ompSync";
 import {
   makeDependencyManager,

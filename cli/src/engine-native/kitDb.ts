@@ -4,7 +4,7 @@ import { Clock, Effect, Exit, FileSystem, Schema } from "effect";
 import { openTelemetrySnapshot } from "../../../SoT/.omp/plugin/extensions/review-telemetry-core.ts";
 import { KIT_VERSION } from "../kitVersion";
 import { errorMessage } from "./errorText";
-import { p } from "./exec";
+import { p } from "./pathJoin";
 import { pathExists } from "./fileText";
 import { rawPlatform } from "./os";
 

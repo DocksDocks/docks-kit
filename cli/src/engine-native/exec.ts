@@ -9,10 +9,6 @@ import { hostOs, rawPlatform, type HostArgumentRefused, type HostOs, type Invoca
 
 export { HostArgumentRefused } from "./os";
 
-export function p(...parts: Array<string>): string {
-  return parts.join("/");
-}
-
 export const PROCESS_STOP_GRACE_MS = 3000;
 
 const PROCESS_GONE_POLL_MS = 50;

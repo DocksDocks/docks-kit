@@ -34,7 +34,7 @@ vi.mock("../../src/engine-native/bun", async () => {
 
 import { engineFailureDetail } from "../../src/engine";
 import { runEngineNative } from "../../src/engine-native";
-import { recordFailure } from "../../src/engine-native/failures";
+import { recordFailure } from "../../src/engine-native/engineCtx";
 import { makeEngineServices } from "../../src/engine-native/services";
 import { engineLayer } from "../lib/engineRun";
 import { OMP_PATH_ENV_KEYS } from "../../src/engine-native/ompPaths";

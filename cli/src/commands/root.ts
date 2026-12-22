@@ -2,17 +2,7 @@ import { Command, Flag } from "effect/cli";
 import { Console, Effect } from "effect";
 
 import { bail } from "../bail";
-import {
-  FAST,
-  SUMMARY,
-  TIER_CONFLICT,
-  TIER_FLAGS,
-  TIER_USAGE,
-  TIER_WITH_WIZARD,
-  ULTRAFAST,
-} from "../summary";
-
-export { TIER_CONFLICT, TIER_FLAGS, TIER_USAGE, TIER_WITH_WIZARD };
+import { FAST, SUMMARY, TIER_CONFLICT, ULTRAFAST } from "../summary";
 
 const fast = Flag.Boolean(FAST).pipe(
   Flag.withDescription(
@@ -54,7 +44,7 @@ export const rootCommand = Command.make("docks-kit", { fast, ultrafast }, (confi
     ] = yield* Effect.promise(() =>
       Promise.all([
         import("../engine-native/errorText"),
-        import("../engine-native/exec"),
+        import("../engine-native/pathJoin"),
         import("../engine-native/home"),
         import("../engine-native/ompFastMode"),
         import("../engine-native/ompPaths"),

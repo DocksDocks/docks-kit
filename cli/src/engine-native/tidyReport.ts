@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Cause, Effect, FileSystem, Option, Schema } from "effect";
 
 import { errnoCode, errorMessage } from "./errorText";
-import { nodeError, readTextKeepingBom } from "./fileText";
+import { nodeError, pathMissing, readTextKeepingBom } from "./fileText";
 import { parseJson } from "./jq";
 import { rawPlatform } from "./os";
 import { isSameOrInside } from "./scratch";
@@ -122,7 +122,7 @@ const isMissingPath = Effect.fnUntraced(function* (path: string) {
   return yield* fs.lstat(path).pipe(
     Effect.as(false),
     Effect.catchTag("PlatformError", (error) =>
-      Effect.succeed(error.reason._tag === "NotFound" || errnoCode(nodeError(error)) === "ENOENT"),
+      Effect.succeed(pathMissing(error) || errnoCode(nodeError(error)) === "ENOENT"),
     ),
   );
 });

@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Clock, Effect, Exit, FileSystem, Schema, type Scope } from "effect";
 
 import { errorMessage } from "./errorText";
+import { nodeError } from "./fileText";
 
 const KIT_LOCK_POLL_MS = 50;
 
@@ -145,7 +146,7 @@ const prepareLockFolder = Effect.fnUntraced(function* (path: string, privateDire
   const fs = yield* FileSystem.FileSystem;
   return yield* fs
     .makeDirectory(dirname(path), { recursive: true, mode: 0o700 })
-    .pipe(Effect.mapError((error) => lockFailure(path)(error.cause ?? error)));
+    .pipe(Effect.mapError((error) => lockFailure(path)(nodeError(error))));
 });
 
 export const scopedKitLock = (

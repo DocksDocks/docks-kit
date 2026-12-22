@@ -3,8 +3,7 @@ import type { PlatformError } from "effect/PlatformError";
 
 import type { KitHomeInvalid } from "../kitHome";
 import { DependencyManagerService, LoggerService, PlatformService } from "../services";
-import type { BunInstallFolderFailed } from "./bun";
-import { EngineContext, makeCtx, type RunFlags } from "./engineCtx";
+import { EngineContext, makeCtx, type BunInstallFolderFailed, type RunFlags } from "./engineCtx";
 import type { HostProcess, ProcessStopFailed } from "./exec";
 import type { LockAcquireError } from "./kitLock";
 import type { LeaseHeld, LoggerWriteFailed } from "./logger";
