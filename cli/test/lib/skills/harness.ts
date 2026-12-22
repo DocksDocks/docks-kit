@@ -4,9 +4,12 @@
  * so the paths that the output names do not depend on the temporary folder.
  */
 import { join } from "node:path";
+import { Effect } from "effect";
 import { expect } from "vitest";
 
-import { type Fixture, output } from "../agentDocs/harness";
+import { runSkill } from "../../../src/skills/commands";
+import { SkillFiles } from "../../../src/skills/files";
+import { type Fixture, captureInProcess, output } from "../agentDocs/harness";
 import { type CliResult, runCli } from "../cliEntry";
 import { type SkillCommand, runtimeStderr as entryRuntimeStderr } from "./entry";
 
@@ -20,11 +23,28 @@ export function run(
   fx: Fixture,
   sub = "",
 ): CliResult {
-  return runCli(["skill", command, ...args], { cwd: join(fx.dir, sub), env: fx.env });
+  return captureInProcess(join(fx.dir, sub), fx.env, () =>
+    Effect.runSync(runSkill([command, ...args]).pipe(Effect.provide(SkillFiles.layer))),
+  );
 }
 
 /** Run the entry with unmapped words in the fixture folder. */
 export function runWords(words: ReadonlyArray<string>, fx: Fixture): CliResult {
+  return captureInProcess(fx.dir, fx.env, () =>
+    Effect.runSync(runSkill(words).pipe(Effect.provide(SkillFiles.layer))),
+  );
+}
+
+export function runCliSkill(
+  command: SkillCommand,
+  args: ReadonlyArray<string>,
+  fx: Fixture,
+  sub = "",
+): CliResult {
+  return runCli(["skill", command, ...args], { cwd: join(fx.dir, sub), env: fx.env });
+}
+
+export function runCliWords(words: ReadonlyArray<string>, fx: Fixture): CliResult {
   return runCli(["skill", ...words], { cwd: fx.dir, env: fx.env });
 }
 

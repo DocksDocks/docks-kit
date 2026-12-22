@@ -1,13 +1,28 @@
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { BUN_RUNTIME, GH_STUB_ENTRY_ENV } from "../../lib/cliEntry";
+import { createCachedGitTemplate } from "../../lib/gitSandbox";
 import {
   GH_STUB,
   PLAN_CLI_HOST_SUPPORTED,
   type PlanCliContext,
   type PlanResult,
+  assertGhResolvesToStub,
   planCliContext,
+  resolveGhStubDir,
+  shellQuote,
 } from "../../lib/plan/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
@@ -490,4 +505,184 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("the fake gh", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "wraps a preconfigured non-executable JS gh stub cleanly at import time and places the shim outside a colon TMPDIR",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "gh-stub-wrapper-"));
+      try {
+        const jsStub = join(root, "fake-gh.js");
+        writeFileSync(jsStub, 'console.log("wrapped-gh:" + process.argv.slice(2).join(","));\n');
+        chmodSync(jsStub, 0o644);
+        const colonTemp = join(root, "tmp:with:colon");
+        mkdirSync(colonTemp);
+
+        const stubDir = resolveGhStubDir(jsStub, colonTemp);
+        expect(stubDir.includes(delimiter)).toBe(false);
+        const wrappedGh = join(stubDir, "gh");
+        assertGhResolvesToStub(`${stubDir}${delimiter}${process.env["PATH"] ?? ""}`, wrappedGh);
+        const direct = spawnSync(wrappedGh, ["ping", "pong"], { encoding: "utf8" });
+        expect(direct.status, direct.stderr).toBe(0);
+        expect(direct.stdout.trim()).toBe("wrapped-gh:ping,pong");
+
+        const harnessPath = resolve(import.meta.dirname, "../../lib/plan/harness.ts");
+        const importCheck = spawnSync(
+          BUN_RUNTIME,
+          [
+            "-e",
+            `import { GH_STUB_DIR, GH_STUB, assertGhResolvesToStub } from ${JSON.stringify(harnessPath)};
+import { spawnSync } from "node:child_process";
+import { delimiter } from "node:path";
+assertGhResolvesToStub(GH_STUB_DIR + delimiter + (process.env.PATH ?? ""), GH_STUB);
+const r = spawnSync(GH_STUB, ["ok"], { encoding: "utf8" });
+console.log(JSON.stringify({ dir: GH_STUB_DIR, status: r.status, out: r.stdout.trim() }));`,
+          ],
+          {
+            encoding: "utf8",
+            env: { ...process.env, [GH_STUB_ENTRY_ENV]: jsStub, TMPDIR: colonTemp },
+          },
+        );
+        expect(importCheck.status, importCheck.stderr).toBe(0);
+        const imported: { dir: string; status: number; out: string } = JSON.parse(
+          importCheck.stdout,
+        );
+        expect(imported.dir.includes(delimiter)).toBe(false);
+        expect(imported.status).toBe(0);
+        expect(imported.out).toBe("wrapped-gh:ok");
+
+        const wrongBin = join(root, "wrong-bin");
+        mkdirSync(wrongBin);
+        const wrongGh = join(wrongBin, "gh");
+        writeFileSync(wrongGh, "#!/bin/sh\nexit 0\n");
+        chmodSync(wrongGh, 0o755);
+        expect(() =>
+          assertGhResolvesToStub(`${wrongBin}${delimiter}${stubDir}`, wrappedGh),
+        ).toThrow(/PATH resolves gh to/);
+        expect(() => assertGhResolvesToStub(join(root, "empty-bin"), wrappedGh)).toThrow(
+          /PATH does not resolve gh/,
+        );
+
+        const context = planCliContext();
+        const rogueMarker = join(root, "rogue-gh-invoked");
+        writeFileSync(wrongGh, `#!/bin/sh\necho ran > ${JSON.stringify(rogueMarker)}\nexit 0\n`);
+        chmodSync(wrongGh, 0o755);
+        expect(() =>
+          context.runWithEnv(
+            { env: { PATH: `${wrongBin}${delimiter}${context.env["PATH"] ?? ""}` } },
+            "list",
+          ),
+        ).toThrow(/PATH resolves gh to/);
+        expect(() =>
+          context.runWithEnv({ env: { PATH: join(root, "empty-bin") } }, "list"),
+        ).toThrow(/PATH does not resolve gh/);
+        expect(existsSync(rogueMarker)).toBe(false);
+
+        const childCwd = join(root, "child-cwd");
+        const relativeBin = join(childCwd, "bin");
+        mkdirSync(relativeBin, { recursive: true });
+        const relativeGh = join(relativeBin, "gh");
+        writeFileSync(relativeGh, `#!/bin/sh\necho ran > ${JSON.stringify(rogueMarker)}\nexit 0\n`);
+        chmodSync(relativeGh, 0o755);
+        expect(() =>
+          assertGhResolvesToStub(`bin${delimiter}${stubDir}`, wrappedGh, childCwd),
+        ).toThrow(/PATH resolves gh to/);
+        expect(() =>
+          assertGhResolvesToStub(`missing-rel${delimiter}${stubDir}`, wrappedGh, childCwd),
+        ).toThrow(/PATH contains non-absolute segment/);
+        expect(() => assertGhResolvesToStub(`${delimiter}${stubDir}`, wrappedGh, childCwd)).toThrow(
+          /PATH contains non-absolute segment/,
+        );
+        expect(() =>
+          context.runWithEnv(
+            {
+              cwd: childCwd,
+              env: { PATH: `bin${delimiter}${context.env["PATH"] ?? ""}` },
+            },
+            "list",
+          ),
+        ).toThrow(/PATH resolves gh to/);
+
+        const wrapperBin = join(root, "wrapper-bin");
+        mkdirSync(wrapperBin);
+        const wrapperGh = join(wrapperBin, "gh");
+        writeFileSync(wrapperGh, `#!/bin/sh\nexec ${shellQuote(GH_STUB)} "$@"\n`);
+        chmodSync(wrapperGh, 0o755);
+        assertGhResolvesToStub(
+          `${wrapperBin}${delimiter}${context.env["PATH"] ?? ""}`,
+          wrapperGh,
+          childCwd,
+        );
+        const wrappedResult = context.runWithEnv(
+          {
+            expectedGh: wrapperGh,
+            env: { PATH: `${wrapperBin}${delimiter}${context.env["PATH"] ?? ""}` },
+          },
+          "list",
+        );
+        expect(wrappedResult.status, wrappedResult.stderr).toBe(0);
+        expect(() =>
+          context.runWithEnv(
+            {
+              expectedGh: wrapperGh,
+              env: {
+                PATH: `${wrongBin}${delimiter}${wrapperBin}${delimiter}${context.env["PATH"] ?? ""}`,
+              },
+            },
+            "list",
+          ),
+        ).toThrow(/PATH resolves gh to/);
+        expect(() =>
+          assertGhResolvesToStub(`missing-rel${delimiter}${wrapperBin}`, wrapperGh, childCwd),
+        ).toThrow(/PATH contains non-absolute segment/);
+        expect(() =>
+          context.runWithEnv(
+            {
+              cwd: childCwd,
+              expectedGh: wrapperGh,
+              env: {
+                PATH: `missing-rel${delimiter}${wrapperBin}${delimiter}${context.env["PATH"] ?? ""}`,
+              },
+            },
+            "list",
+          ),
+        ).toThrow(/PATH contains non-absolute segment/);
+        expect(existsSync(rogueMarker)).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it("publishes cached git templates atomically only after setup succeeds", () => {
+    const root = mkdtempSync(join(tmpdir(), "atomic-template-"));
+    try {
+      let attempts = 0;
+      const copyTemplate = createCachedGitTemplate((dir) => {
+        attempts += 1;
+        writeFileSync(join(dir, "partial.txt"), "incomplete");
+        if (attempts === 1) throw new Error("setup failed");
+        writeFileSync(join(dir, "complete.txt"), "ok");
+      });
+
+      const firstDest = join(root, "first");
+      mkdirSync(firstDest);
+      expect(() => copyTemplate(firstDest)).toThrow("setup failed");
+      expect(existsSync(join(firstDest, "partial.txt"))).toBe(false);
+
+      const secondDest = join(root, "second");
+      mkdirSync(secondDest);
+      copyTemplate(secondDest);
+      expect(attempts).toBe(2);
+      expect(readFileSync(join(secondDest, "complete.txt"), "utf8")).toBe("ok");
+
+      const thirdDest = join(root, "third");
+      mkdirSync(thirdDest);
+      copyTemplate(thirdDest);
+      expect(attempts).toBe(2);
+      expect(readFileSync(join(thirdDest, "complete.txt"), "utf8")).toBe("ok");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

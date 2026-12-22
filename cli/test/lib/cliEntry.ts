@@ -27,18 +27,30 @@
  * of an installed tarball.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, delimiter, join, resolve } from "node:path";
 
 import { hostOs } from "../../src/engine-native/os";
-import { REPO_DIR, processIsAlive, removeAtExit } from "./goldenResources";
+import { REPO_DIR, isExitFileRetained, processIsAlive, removeAtExit } from "./goldenResources";
 
 /** Env var naming the entry to spawn; set by the shared build, or by hand. */
 export const CLI_ENTRY_ENV = "DOCKS_KIT_TEST_CLI_ENTRY";
 
+export const GH_STUB_ENTRY_ENV = "DOCKS_KIT_TEST_GH_STUB_ENTRY";
+
 const BUILD_SCRIPT = join(REPO_DIR, "cli", "scripts", "build-bundle.ts");
 
 const CLI_SOURCE = join(REPO_DIR, "cli", "src", "main.ts");
+
+export const GH_STUB_SOURCE = join(REPO_DIR, "cli", "test", "fixtures", "gh-stub", "ghStub.ts");
 
 export const GOLDEN_ENGINE_SOURCE = join(REPO_DIR, "cli", "test", "lib", "goldenEngineEntry.ts");
 
@@ -85,6 +97,29 @@ export function buildCliEntry(outFile: string, source = CLI_SOURCE): string {
   return outFile;
 }
 
+export function buildGhStubEntry(outFile: string, source = GH_STUB_SOURCE): string {
+  mkdirSync(BUILD_DIR, { recursive: true });
+  sweepDeadCliEntries();
+  const result = spawnSync(BUN_RUNTIME, ["build", source, "--target=bun", "--outfile", outFile], {
+    cwd: REPO_DIR,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (result.error !== undefined) {
+    throw new Error(`bundling the gh stub failed to spawn: ${String(result.error)}`);
+  }
+  if (result.status !== 0 || !existsSync(outFile)) {
+    const detail = [result.stdout, result.stderr].filter(Boolean).join("\n").trim();
+    throw new Error(`bundling the gh stub failed (exit ${String(result.status)}):\n${detail}`);
+  }
+  const text = readFileSync(outFile, "utf8");
+  if (!text.startsWith("#!")) {
+    writeFileSync(outFile, `#!/usr/bin/env bun\n${text}`);
+  }
+  if (process.platform !== "win32") chmodSync(outFile, 0o755);
+  return outFile;
+}
+
 /** Path for a bundle owned by one process; the pid keeps parallel workers apart. */
 export const processCliEntryPath = (source = CLI_SOURCE): string =>
   join(BUILD_DIR, `${basename(source, ".ts")}-${process.pid}.js`);
@@ -96,6 +131,7 @@ export const processCliEntryPath = (source = CLI_SOURCE): string =>
  * empty directory carries no cost.
  */
 export function removeCliEntry(outFile: string): void {
+  if (isExitFileRetained(outFile)) return;
   rmSync(outFile, { force: true });
 }
 

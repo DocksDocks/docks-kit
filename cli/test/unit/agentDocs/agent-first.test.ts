@@ -47,6 +47,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
   () => {
     it("prints the Step 0 lines with the legacy skills, agents, and settings lines, an ignored nested CLAUDE.md, and no .claude/skills or verify link line, from the root and from a subfolder", () => {
       const fx = fixture({
+        git: true,
         files: {
           "AGENTS.md": ROOT_AGENTS,
           ".gitignore": "CLAUDE.local.md\ngen/\n",
@@ -92,7 +93,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
     });
 
     it("an empty repository", () => {
-      const fx = fixture();
+      const fx = fixture({ git: true });
       expectRun(run("agent-first", ["detect"], fx), 0, [
         fx.dir,
         "root AGENTS.md: missing",
@@ -170,6 +171,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
 
     it.skipIf(IS_ROOT)("keeps Git warnings from each successful listing", () => {
       const fx = fixture({
+        git: true,
         files: { ...BASE_FILES, ".gitignore": "" },
         modes: { ".gitignore": 0o000 },
       });
@@ -184,7 +186,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
     });
 
     it("C1 a missing root AGENTS.md, and one that names no test or lint command", () => {
-      expectRun(run("agent-first", ["check"], fixture()), 0, [
+      expectRun(run("agent-first", ["check"], fixture({ git: true })), 0, [
         "FAIL C1 root AGENTS.md missing",
         C9_NO_SKILL,
         C10_NONE,
@@ -376,6 +378,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
 
     it("C3 a CLAUDE.md next to an AGENTS.md and each .claude/CLAUDE.md fail, a lone CLAUDE.md and a CLAUDE.local.md are findings, an ignored one counts, and no node is hidden", () => {
       const fx = fixture({
+        git: true,
         files: {
           ...BASE_FILES,
           "AGENTS.md": routed(
@@ -417,6 +420,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
 
     it("C4 a finding for each .claude/skills entry (link or folder, broken or not), each .claude/agents/*.md file, and each settings file; dot names are skipped", () => {
       const fx = fixture({
+        git: true,
         files: {
           ...BASE_FILES,
           ".claude/skills/local/SKILL.md": skill("local", '"Use when testing."'),
@@ -528,10 +532,11 @@ The row \`@docs/guide.md\` is a code span.
 
     it("C9 a missing skill and unverified commands; a skill without a .claude/skills/verify link passes", () => {
       const noSkill = fixture({
+        git: true,
         files: { ...BASE_FILES, ".agents/skills/verify/SKILL.md": undefined },
       });
       expectRun(run("agent-first", ["check"], noSkill), 0, [C9_NO_SKILL]);
-      expectRun(run("agent-first", ["check"], fixture({ files: BASE_FILES })), 0, []);
+      expectRun(run("agent-first", ["check"], fixture({ git: true, files: BASE_FILES })), 0, []);
       const marked = fixture({
         ...BASE,
         files: { ...BASE_FILES, ".agents/skills/verify/SKILL.md": MARKED_SKILL },
@@ -572,6 +577,7 @@ The row \`@docs/guide.md\` is a code span.
 
     it("C10 each unusable entry, and no usable template", () => {
       const broken = fixture({
+        git: true,
         files: { ...BASE_FILES, ".github/pull_request_template.md": undefined },
         links: { ".github/pull_request_template.md": "missing.md" },
       });
