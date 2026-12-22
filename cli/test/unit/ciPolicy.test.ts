@@ -48,7 +48,6 @@ const OTHER_PRODUCERS = [
   "portable",
   "portable-windows-checks",
   "native-linux-arm64",
-  "native-macos-arm64",
   "golden-dryrun",
   "golden-mutation",
 ];
