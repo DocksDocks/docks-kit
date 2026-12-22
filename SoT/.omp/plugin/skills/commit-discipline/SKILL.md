@@ -24,7 +24,7 @@ cannot be separate green commits, they are one commit.
 </constraint>
 
 <constraint>
-Never rewrite history that others can have built on. On an unpushed feature branch (commits never pushed to a remote), clean up commits locally with `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash --no-update-refs <base>` (requires Git 2.38+; on older Git, pass `-c rebase.updateRefs=false`) or `git commit --amend` without a force-push. On an already-pushed branch, never rewrite history or run `git push --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/<branch>:<reviewed-remote-sha> <remote> <local-sha>:refs/heads/<branch>` until you first verify `git remote get-url --push --all <remote>` prints **exactly one** URL (refuse if multiple `pushurl` destinations exist or `pushInsteadOf` redirects unexpectedly) and obtain explicit user confirmation in the main session for that exact remote, effective push URL, branch, local SHA, and reviewed remote SHA. Never run that push in a subagent (name the command in your report instead). Never use bare `--force` or `-f`, and never force-push to `main` or `master`.
+Never rewrite history that others can have built on. On an unpushed feature branch (commits never pushed to a remote), clean up commits locally with `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash --no-update-refs <base>` (requires Git 2.38+; on older Git, pass `-c rebase.updateRefs=false`) or `git commit --amend` without a force-push. On an already-pushed branch, never rewrite history or run `git push --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/<branch>:<reviewed-remote-sha> <remote> <local-sha>:refs/heads/<branch>` until you verify `git remote get-url --push --all <remote>` prints **exactly one** URL (refuse if multiple `pushurl` destinations exist or `pushInsteadOf` redirects unexpectedly), obtain explicit user confirmation in the main session for that exact remote, effective push URL, branch, local SHA, and reviewed remote SHA, and re-verify `git remote get-url --push --all <remote>` right before the push so it still prints only that approved URL. Never run that push in a subagent (name the command in your report instead). Never use bare `--force` or `-f`, and never force-push to `main` or `master`.
 </constraint>
 
 ## When to use / when NOT
@@ -150,8 +150,8 @@ NEW_SUBJECT='<new subject>' GIT_EDITOR='sh -c '\''awk "NR==3 {\$0=ENVIRON[\"NEW_
 NEW_SUBJECT='<new subject>' GIT_EDITOR='sh -c '\''awk "NR==3 {\$0=ENVIRON[\"NEW_SUBJECT\"]} {print}" "$1" > "$1.tmp" && mv "$1.tmp" "$1"'\'' _' \
   git commit --fixup=reword:<sha>                                          # ordinary single-line subject only: reword subject, keep body and Verified: trailer
 GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash --no-update-refs <base>   # Git 2.38+ non-interactive single-branch autosquash (older Git: git -c rebase.updateRefs=false rebase -i --autosquash <base>)
-git remote get-url --push --all <remote>                                   # must print exactly one expected push URL before confirming
-git push --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/<branch>:<reviewed-remote-sha> <remote> <local-sha>:refs/heads/<branch>  # exact approved remote, effective push URL, local SHA, destination ref, and reviewed remote SHA; main-session confirmation required
+git remote get-url --push --all <remote>                                   # verify before confirming and re-verify right before pushing: must print only the single approved push URL
+git push --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/<branch>:<reviewed-remote-sha> <remote> <local-sha>:refs/heads/<branch>  # exact approved remote, effective push URL, local SHA, destination ref, and reviewed remote SHA; main-session confirmation required, never in a subagent
 ```
 
 - `--autosquash` matches on the `fixup!`/`squash!`/`amend!` subject prefix
@@ -187,12 +187,14 @@ git push --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/
   `--update-refs` only on an unpushed stack or when every affected branch ref
   has explicit main-session confirmation (checked-out worktrees excluded);
   otherwise keep `--no-update-refs` (Git 2.38+; on older Git, use
-  `-c rebase.updateRefs=false`). Before pushing, run
+  `-c rebase.updateRefs=false`). Before asking for confirmation, run
   `git remote get-url --push --all <remote>` and confirm it prints **exactly
   one** URL (refuse if multiple `pushurl` destinations exist or `pushInsteadOf`
   redirects unexpectedly), then include that exact effective push URL in the
-  explicit main-session confirmation. Push only the explicitly approved
-  `<remote>` (at that single effective push URL) and
+  explicit main-session confirmation. Re-verify
+  `git remote get-url --push --all <remote>` right before the push and abort if
+  its output no longer matches that single approved URL. Push only the
+  explicitly approved `<remote>` (at that single effective push URL) and
   `<local-sha>:refs/heads/<branch>` refspec with
   `--no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/<branch>:<reviewed-remote-sha>`
   so ambient `push.default`, `remote.<r>.push`, `push.followTags`, and submodule
@@ -266,7 +268,7 @@ craft into the PR title/description, which become the squashed message.
 | Gotcha | Consequence | Right move |
 |---|---|---|
 | `git commit -am` as reflex | stages everything tracked — unrelated edits ride along | `git add -p`, review `git diff --cached`, then commit |
-| Amending or rebasing after pushing to a shared branch | collaborators' pulls diverge; their work needs manual rescue | never rewrite shared history; on your own PR branch, first verify `git remote get-url --push --all <remote>` prints exactly one expected URL (refuse if multiple `pushurl` destinations exist or `pushInsteadOf` redirects unexpectedly), rewrite only after explicit main-session confirmation for that exact remote, effective push URL, branch, local SHA, and reviewed remote SHA, and use `git push --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/<branch>:<reviewed-remote-sha> <remote> <local-sha>:refs/heads/<branch>` |
+| Amending or rebasing after pushing to a shared branch | collaborators' pulls diverge; their work needs manual rescue | never rewrite shared history; on your own PR branch, verify `git remote get-url --push --all <remote>` prints exactly one expected URL (refuse if multiple `pushurl` destinations exist or `pushInsteadOf` redirects unexpectedly), rewrite only after explicit main-session confirmation for that exact remote, effective push URL, branch, local SHA, and reviewed remote SHA, re-verify `git remote get-url --push --all <remote>` right before pushing (never in a subagent), and use `git push --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/<branch>:<reviewed-remote-sha> <remote> <local-sha>:refs/heads/<branch>` |
 | Conventional-commit type chosen by vibe (`chore` for a bug fix) | release tooling mis-versions or drops the change from the changelog | `fix`/`feat` per actual effect; check what the repo's tooling parses |
 | PR description = pasted commit list | reviewer gets no narrative, reads the diff cold | write the briefing (what/why, review order, verification) |
 | Force-pushing a rewrite mid-review | reviewer's inline comments detach; they re-review from scratch | push fixup commits during review; after explicit confirmation, fold them at merge time |
