@@ -203,16 +203,19 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       });
       // `grep -w`: a kind inside a longer word names no command.
       expectRun(run("agent-first", ["check"], parts), 0, [C1("build"), C1("test"), C1("lint")]);
-      const checkGate = fixture({
-        ...BASE,
-        files: { ...BASE_FILES, "AGENTS.md": "# Repo\n\nRun `bun run check` before committing.\n" },
-      });
-      expectRun(run("agent-first", ["check"], checkGate), 0, []);
-      const verifyGate = fixture({
-        ...BASE,
-        files: { ...BASE_FILES, "AGENTS.md": "# Repo\n\nRun `make verify` before committing.\n" },
-      });
-      expectRun(run("agent-first", ["check"], verifyGate), 0, []);
+      for (const content of [
+        "# Repo\n\nRun `bun run check` before committing.\n",
+        "# Repo\n\nRun ``bun run check`` before committing.\n",
+        "# Repo\n\nRun `make verify` before committing.\n",
+        "# Repo\n\nRun `./docks-kit check` before committing.\n",
+        "# Repo\n\nWrite `<!--` first. Run `bun test`, `x build`, `x lint`. Close with `-->`.\n",
+      ]) {
+        const positive = fixture({
+          ...BASE,
+          files: { ...BASE_FILES, "AGENTS.md": content },
+        });
+        expectRun(run("agent-first", ["check"], positive), 0, []);
+      }
       const templateFile = readFileSync(
         new URL(
           "../../../../SoT/.omp/plugin/skills/agent-first-setup/references/agents-md-template.md",
@@ -225,8 +228,14 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       for (const content of [
         "# Repo\n\nCheck spelling and verify names.\n",
         "# Repo\n\nRun `foo` and check `bar`.\n",
+        "# Repo\n\nRun `foo --verbose\n--all` and check `bar`.\n",
+        "# Repo\n\nSee `docs/quality check notes.md`.\n",
+        "# Repo\n\nSee `quality check notes.md`.\n",
+        "# Repo\n\nSee `docs/quality check notes`.\n",
         "# Repo\n\nSee `.agents/skills/verify/SKILL.md`.\n",
         "# Repo\n\nRun `bun run format:check`.\n",
+        "# Repo\n\n<!-- bun run check -->\n",
+        "# Repo\n\n<!-- never closed `make check`\n",
         templateBody,
       ]) {
         const negative = fixture({
