@@ -25,6 +25,7 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, Exit, FileSystem, Layer, Option, Result } from "effect";
 import { systemError } from "effect/PlatformError";
 import type { Ctx } from "../../src/engine-native";
+import { readBytesIfExists, readTextIfExists } from "../../src/engine-native/fileText";
 import {
   deployYaml,
   prepareOmpConfig,
@@ -85,29 +86,33 @@ const injectedFault = (method: string, path: string) =>
     cause: Object.assign(new Error(`EIO: injected fault, ${method} '${path}'`), { code: "EIO" }),
   });
 
-const filesFailingWith = (fault: WriteFault) =>
+const filesFailingWith = (fault: WriteFault, matchesPath: (path: string) => boolean = () => true) =>
   Layer.unwrap(
     Effect.map(FileSystem.FileSystem, (real) =>
       FileSystem.layerNoop({
         ...real,
         stat: (path) =>
-          fault === "failed stat" ? Effect.fail(injectedFault("stat", path)) : real.stat(path),
+          fault === "failed stat" && matchesPath(path)
+            ? Effect.fail(injectedFault("stat", path))
+            : real.stat(path),
         writeFile: (path, data, options) =>
-          fault === "half write"
+          fault === "half write" && matchesPath(path)
             ? real
                 .writeFile(path, data.subarray(0, data.length >> 1), options)
                 .pipe(Effect.andThen(Effect.fail(injectedFault("writeFile", path))))
             : real.writeFile(path, data, options),
         writeFileString: (path, data, options) =>
-          fault === "half write"
+          fault === "half write" && matchesPath(path)
             ? real
                 .writeFileString(path, data.slice(0, data.length >> 1), options)
                 .pipe(Effect.andThen(Effect.fail(injectedFault("writeFileString", path))))
             : real.writeFileString(path, data, options),
         link: (from, to) =>
-          fault === "failed link" ? Effect.fail(injectedFault("link", from)) : real.link(from, to),
+          fault === "failed link" && matchesPath(from)
+            ? Effect.fail(injectedFault("link", from))
+            : real.link(from, to),
         rename: (from, to) =>
-          fault === "failed rename"
+          fault === "failed rename" && matchesPath(from)
             ? Effect.fail(injectedFault("rename", from))
             : real.rename(from, to),
       }),
@@ -229,12 +234,34 @@ describe("omp deploy under a failed write", () => {
 
       const exit = await Effect.runPromiseExit(
         syncWholeFile(ctx, "SoT/.omp/AGENTS.md", target, "already", "synced").pipe(
+          Effect.provide(filesFailingWith(fault, (path) => !path.includes(".bak"))),
+        ),
+      );
+
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(readFileSync(target, "utf8")).toBe("user bytes\n");
+      expect(readdirSync(root).sort()).toEqual(["AGENTS.md", "AGENTS.md.bak"]);
+    },
+  );
+
+  it.each<WriteFault>(["half write", "failed rename"])(
+    "keeps the prior backup and whole file when backup write fails with %s",
+    async (fault) => {
+      const root = makeRoot();
+      const target = join(root, "AGENTS.md");
+      const backup = `${target}.bak`;
+      writeFileSync(target, "user bytes\n");
+      writeFileSync(backup, "prior backup\n");
+
+      const exit = await Effect.runPromiseExit(
+        syncWholeFile(ctx, "SoT/.omp/AGENTS.md", target, "already", "synced").pipe(
           Effect.provide(filesFailingWith(fault)),
         ),
       );
 
       expect(Exit.isFailure(exit)).toBe(true);
       expect(readFileSync(target, "utf8")).toBe("user bytes\n");
+      expect(readFileSync(backup, "utf8")).toBe("prior backup\n");
       expect(readdirSync(root).sort()).toEqual(["AGENTS.md", "AGENTS.md.bak"]);
     },
   );
@@ -570,5 +597,68 @@ describe("omp whole-file sync", () => {
     expect(existsSync(`${target}.bak`)).toBe(true);
     expect(readFileSync(`${target}.bak`, "utf8")).toBe("user bytes\n");
     expect(readFileSync(target, "utf8")).toBe("# omp\n");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps an existing backup untouched when refusing a read-only or hardlinked target",
+    async () => {
+      for (const mode of ["readonly", "hardlink"] as const) {
+        const root = makeRoot();
+        const target = join(root, "AGENTS.md");
+        const backup = `${target}.bak`;
+        writeFileSync(target, "user bytes\n");
+        writeFileSync(backup, "earlier backup\n");
+        if (mode === "readonly") chmodSync(target, 0o444);
+        else linkSync(target, join(root, "second-link"));
+
+        const failure = await Effect.runPromise(
+          Effect.flip(syncAgents(target).pipe(Effect.provide(BunServices.layer))),
+        );
+
+        expect(failure._tag).toBe("OmpTargetRefused");
+        expect(readFileSync(backup, "utf8")).toBe("earlier backup\n");
+      }
+    },
+  );
+
+  it("propagates read errors in readBytesIfExists, readTextIfExists, and syncMergedYaml", async () => {
+    const root = makeRoot();
+    const missing = join(root, "missing.yml");
+    const regularFile = join(root, "regular");
+    writeFileSync(regularFile, "x\n");
+    const underFile = join(regularFile, "models.yml");
+
+    expect(
+      await Effect.runPromise(readBytesIfExists(missing).pipe(Effect.provide(BunServices.layer))),
+    ).toBeUndefined();
+    expect(
+      await Effect.runPromise(readTextIfExists(underFile).pipe(Effect.provide(BunServices.layer))),
+    ).toBeUndefined();
+
+    const target = join(root, "models.yml");
+    const failingRead = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          readFile: (path) =>
+            path === target ? Effect.fail(injectedFault("readFile", path)) : real.readFile(path),
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    const readFailure = await Effect.runPromise(
+      Effect.flip(readTextIfExists(target).pipe(Effect.provide(failingRead))),
+    );
+    expect(readFailure.reason._tag).toBe("Unknown");
+
+    const mergeFailure = await Effect.runPromise(
+      Effect.flip(
+        syncMergedYaml(ctx, "SoT/.omp/models.yml", target, (sot) => Result.succeed(sot)).pipe(
+          Effect.provide(failingRead),
+        ),
+      ),
+    );
+    expect(mergeFailure._tag).toBe("PlatformError");
+    expect(existsSync(target)).toBe(false);
   });
 });

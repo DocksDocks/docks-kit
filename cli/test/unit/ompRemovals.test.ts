@@ -630,6 +630,35 @@ describe("retired omp config keys", () => {
     expect(count).toBe(0);
     expect(doc.toJS()).toEqual(parse(source));
   });
+
+  it.each([
+    ["in preview", true],
+    ["before touching config, AGENTS.md, mcp.json, or plugin files", false],
+  ] as const)("rejects invalid models.yml pre-flight %s", async (_case, dryRun) => {
+    const root = mkdtempSync(join(tmpdir(), "omp-models-preflight-"));
+    roots.push(root);
+    const home = join(root, "home");
+    const agent = join(home, ".omp", "agent");
+    mkdirSync(agent, { recursive: true });
+    const configPath = join(agent, "config.yml");
+    const modelsPath = join(agent, "models.yml");
+    writeFileSync(configPath, "userOnly: 1\n");
+    writeFileSync(modelsPath, "[unterminated\n");
+    if (process.platform !== "win32") chmodSync(agent, 0o750);
+    const stdout: Array<string> = [];
+
+    await expect(runOmpSync(home, dryRun, stdout, "")).rejects.toMatchObject({
+      _tag: "OmpYamlInvalid",
+      message: expect.stringMatching(/^Invalid deployed omp models\.yml YAML:/),
+    });
+    expect(stdout.join("")).not.toMatch(/\[dry-run\] (?:merge|prune|cp|install Bun) /);
+    if (process.platform !== "win32") expect(statSync(agent).mode & 0o777).toBe(0o750);
+    expect(readFileSync(configPath, "utf8")).toBe("userOnly: 1\n");
+    expect(existsSync(`${configPath}.bak`)).toBe(false);
+    expect(existsSync(join(agent, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(agent, "mcp.json"))).toBe(false);
+    expect(existsSync(join(home, ".docks-kit"))).toBe(false);
+  });
 });
 
 /** The major and minor parts of `version` as one number, so a major release ends every older retirement. */

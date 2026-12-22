@@ -12,7 +12,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Predicate } from "effect";
+import { Effect, FileSystem, Layer, Predicate } from "effect";
+import { systemError } from "effect/PlatformError";
 
 import type { Ctx } from "../../src/engine-native";
 import { DEPENDENCIES } from "../../src/engine-native/deps";
@@ -218,5 +219,69 @@ describe("omp kit plugin files", () => {
       `[dry-run] sync embedded:SoT/.omp/plugin/ -> ${pluginDir}`,
     ]);
     expect(existsSync(pluginDir)).toBe(false);
+  });
+
+  it("avoids redundant mkdir and chmod on a no-op sync and repairs widened directory permissions", async () => {
+    const ctx = testCtx();
+    await syncPluginFiles(ctx);
+
+    let mkdirs = 0;
+    let chmods = 0;
+    const counting = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          makeDirectory: (path, options) => {
+            mkdirs += 1;
+            return real.makeDirectory(path, options);
+          },
+          chmod: (path, mode) => {
+            chmods += 1;
+            return real.chmod(path, mode);
+          },
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    await Effect.runPromise(syncKitPlugin(ctx).pipe(Effect.provide(counting)));
+    expect(mkdirs).toBe(0);
+    if (process.platform !== "win32") {
+      expect(chmods).toBe(0);
+      const extDir = join(kitPluginDir(ctx.home), "extensions");
+      chmodSync(extDir, 0o755);
+      await syncPluginFiles(ctx);
+      expect(statSync(extDir).mode & 0o777).toBe(0o700);
+    }
+  });
+
+  it("propagates non-missing read errors instead of treating unreadable plugin files as absent", async () => {
+    const ctx = testCtx();
+    const target = join(kitPluginDir(ctx.home), "extensions", "hygiene.ts");
+    const failing = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          readFile: (path) =>
+            path === target
+              ? Effect.fail(
+                  systemError({
+                    _tag: "Unknown",
+                    module: "FileSystem",
+                    method: "readFile",
+                    pathOrDescriptor: path,
+                    cause: Object.assign(new Error(`EIO: injected fault, read '${path}'`), {
+                      code: "EIO",
+                    }),
+                  }),
+                )
+              : real.readFile(path),
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    const failure = await Effect.runPromise(
+      Effect.flip(syncKitPlugin(ctx).pipe(Effect.provide(failing))),
+    );
+    expect(failure._tag).toBe("PlatformError");
   });
 });

@@ -10,10 +10,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Layer } from "effect";
+import { Deferred, Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { installedVersionNudge, updateNudge } from "../../src/commands/sync";
+import { installedVersionNudge, runSyncNudges, updateNudge } from "../../src/commands/sync";
 import {
   HostArgumentRefused,
   HostProcess,
@@ -231,6 +231,38 @@ describe("sync version nudge", () => {
 
     expect(await runVersionNudge(recordingProcess(calls, []))).toBe("");
     expect(calls).toEqual([]);
+  });
+
+  it("runs both nudges concurrently and prints warnings in deterministic order", async () => {
+    const versionFinished = Deferred.makeUnsafe<void>();
+    const started: Array<string> = [];
+    const concurrentProcess = Layer.succeed(
+      HostProcess,
+      HostProcess.of({
+        run: (command, args) => {
+          started.push(command);
+          if (command === "docks-kit") {
+            return Deferred.succeed(versionFinished, undefined).pipe(
+              Effect.as<ProcessResult>({ exitCode: 0, stdout: "0.0.1\n", stderr: "" }),
+            );
+          }
+          if (args[2] === "fetch") {
+            return Deferred.await(versionFinished).pipe(
+              Effect.as<ProcessResult>({ exitCode: 0, stdout: "", stderr: "" }),
+            );
+          }
+          return Effect.succeed<ProcessResult>({ exitCode: 0, stdout: "3\n", stderr: "" });
+        },
+      }),
+    );
+
+    const output = await stderrOf(runSyncNudges, concurrentProcess);
+    const updateIndex = output.indexOf("kit checkout is 3 commit(s) behind");
+    const versionIndex = output.indexOf(olderKit("0.0.1"));
+    expect(started).toContain("git");
+    expect(started).toContain("docks-kit");
+    expect(updateIndex).toBeGreaterThanOrEqual(0);
+    expect(versionIndex).toBeGreaterThan(updateIndex);
   });
 });
 

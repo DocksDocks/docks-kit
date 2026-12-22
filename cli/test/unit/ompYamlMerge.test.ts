@@ -207,4 +207,54 @@ describe("omp YAML merge", () => {
       },
     });
   });
+
+  it("refuses alias rebinding in models.yml and on anchored mapping keys", () => {
+    expect(
+      mergeOmpModels("managed: kit\n", "other: &x old\nmanaged: &x chosen\nref: *x\n"),
+    ).toMatchObject({
+      _tag: "Failure",
+      failure: { _tag: "OmpYamlInvalid", message: expect.stringContaining("*x") },
+    });
+
+    expect(mergeOmpModels("managed: kit\n", "&k first: 1\n&k managed: 2\nref: *k\n")).toMatchObject(
+      {
+        _tag: "Failure",
+        failure: { _tag: "OmpYamlInvalid", message: expect.stringContaining("*k") },
+      },
+    );
+  });
+
+  it("fast-paths round-trip-stable identical models.yml and rejects invalid identical YAML", () => {
+    const sot = read(join(REPO_DIR, "SoT", ".omp"), "models.yml");
+    expect(Result.getOrThrow(mergeOmpModels(sot, sot))).toBe(sot);
+    expect(Result.getOrThrow(mergeOmpModels(sot, sot))).toBe(sot);
+    expect(Result.getOrThrow(mergeOmpModels("a:   1\n", "a:   1\n"))).toBe("a: 1\n");
+    expect(mergeOmpModels("[unterminated\n", "[unterminated\n")).toMatchObject({
+      _tag: "Failure",
+      failure: {
+        _tag: "OmpYamlInvalid",
+        message: expect.stringMatching(/^Invalid deployed omp models\.yml YAML:/),
+      },
+    });
+  });
+
+  it("keeps URLs and shell && without breaking alias checks", () => {
+    const deployed =
+      'url: "https://example.com?a=1&b=2"\ncmd: "echo a && echo b"\nuserOnly: true\n';
+    expect(parse(mergeConfig("managed: true\n", deployed))).toEqual({
+      managed: true,
+      url: "https://example.com?a=1&b=2",
+      cmd: "echo a && echo b",
+      userOnly: true,
+    });
+    expect(
+      mergeOmpModels("managed:\n  key: 1\n", "user: &x 1\nmanaged:\n  ref: *x\n"),
+    ).toMatchObject({
+      _tag: "Failure",
+      failure: {
+        _tag: "OmpYamlInvalid",
+        message: "Unresolved alias (the anchor must be set before the alias): x",
+      },
+    });
+  });
 });
