@@ -101,42 +101,96 @@ function closeOverlay(panel) {
 
 Pressing `Escape` routes directly through `closeOverlay(top)`, so keyboard dismissal follows the exact same hide (`panel.hidden = true`), `syncInert()`, and focus-restore lifecycle as a close button. Because `syncInert()` derives inertness from the topmost stack entry and `openOverlay(panel)` reveals the panel before focusing it, a pre-mounted hidden sibling panel B that was inert while panel A was open becomes visible and interactive when B opens on top, closing B hides B before re-enabling A and restoring focus into A, and closing A hides A before restoring the page (leaving elements that were already `inert` untouched).
 
-Only fall back to a keydown Tab-wrap when you cannot mark siblings inert. On open, reveal the overlay (`panel.hidden = false`) and move initial focus inside it (`focusInitial(panel)` above, falling back to `tabindex="-1"` on the panel itself); Tab wrapping alone never moves focus into the overlay. On dismissal (including `Escape`), hide the panel before restoring focus to the invoker:
+Only fall back to a keydown Tab-wrap when you cannot mark siblings inert. Give the fallback its own self-contained open and close lifecycle (`openTabWrapDialog(panel)` and `closeTabWrapDialog(panel)` below) instead of calling `closeOverlay(panel)` from the `inert` stack. On open, save the invoker, reveal the overlay (`panel.hidden = false`), attach the keydown listener, and move initial focus inside (`[autofocus]`, first focusable child, or `panel` with `tabindex="-1"`), because Tab wrapping alone never moves focus into the overlay. On dismissal (both `Escape` and close-button clicks), call `closeTabWrapDialog(panel)` to remove the listener, hide `panel.hidden = true`, and restore focus to the invoker. When `document.activeElement` is the dialog container (`tabindex="-1"`) or a non-tabbable `[autofocus]` child outside `items`, route `Tab` to the first tabbable item and `Shift+Tab` to the last so focus cannot escape to background controls:
 
 ```js
-// Fallback: wrap Tab/Shift+Tab at the edges of the overlay's tabbables.
-// Move initial focus inside when opened: panel.hidden = false; focusInitial(panel);
+// Standalone Tab-wrap fallback (without inert): self-contained open, close, and Tab-wrap lifecycle
+const tabWrapState = new WeakMap(); // panel -> { invoker: HTMLElement | null, onKeyDown: (e: KeyboardEvent) => void }
+
 function isTabbable(el) {
-  if (el.disabled || el.hasAttribute("hidden") || el.closest("[inert]")) return false;
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.disabled || el.hasAttribute("hidden") || el.closest("[hidden], [inert]")) return false;
+  if (el.tagName === "INPUT" && el.type === "hidden") return false;
   if (el.tabIndex < 0) return false;
   if (el.getClientRects().length === 0) return false;
   const style = getComputedStyle(el);
   return style.visibility !== "hidden" && style.visibility !== "collapse";
 }
 
-panel.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    e.preventDefault();
-    closeOverlay(panel);
-    return;
+function focusTabWrapInitial(panel) {
+  const candidates = [
+    ...panel.querySelectorAll("[autofocus]"),
+    ...panel.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    ),
+  ];
+  for (const el of candidates) {
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.hasAttribute("hidden") || el.closest("[hidden], [inert]")) continue;
+    el.focus();
+    if (document.activeElement === el && panel.contains(document.activeElement)) return;
   }
-  if (e.key !== "Tab") return;
-  const items = [...panel.querySelectorAll(
-    'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-  )].filter(isTabbable);
-  if (items.length === 0) {
-    if (!panel.hasAttribute("tabindex")) panel.tabIndex = -1;
-    panel.focus();
-    e.preventDefault();
-    return;
+  if (!panel.hasAttribute("tabindex")) panel.tabIndex = -1;
+  panel.focus();
+}
+
+function closeTabWrapDialog(panel) {
+  const state = tabWrapState.get(panel);
+  if (!state) return;
+  tabWrapState.delete(panel);
+  document.removeEventListener("keydown", state.onKeyDown);
+  panel.hidden = true;
+  if (
+    state.invoker instanceof HTMLElement &&
+    state.invoker.isConnected &&
+    !state.invoker.closest("[hidden], [inert]")
+  ) {
+    state.invoker.focus();
+    if (document.activeElement === state.invoker) return;
   }
-  const first = items[0], last = items[items.length - 1];
-  if (e.shiftKey && (document.activeElement === first || document.activeElement === panel)) {
-    last.focus(); e.preventDefault();
-  } else if (!e.shiftKey && document.activeElement === last) {
-    first.focus(); e.preventDefault();
-  }
-});
+  document.querySelector('main[tabindex="-1"]')?.focus();
+}
+
+function openTabWrapDialog(panel) {
+  if (tabWrapState.has(panel)) return;
+  const invoker = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const onKeyDown = (e) => {
+    if (e.defaultPrevented) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeTabWrapDialog(panel);
+      return;
+    }
+    if (e.key !== "Tab") return;
+    const items = [
+      ...panel.querySelectorAll(
+        'button, [href], input:not([type="hidden"]), select, textarea, [tabindex]:not([tabindex="-1"])'
+      ),
+    ].filter(isTabbable);
+    if (items.length === 0) {
+      if (!panel.hasAttribute("tabindex")) panel.tabIndex = -1;
+      panel.focus();
+      e.preventDefault();
+      return;
+    }
+    const first = items[0], last = items[items.length - 1];
+    const index = items.indexOf(document.activeElement);
+    if (index === -1) {
+      (e.shiftKey ? last : first).focus();
+      e.preventDefault();
+    } else if (e.shiftKey && index === 0) {
+      last.focus();
+      e.preventDefault();
+    } else if (!e.shiftKey && index === items.length - 1) {
+      first.focus();
+      e.preventDefault();
+    }
+  };
+  tabWrapState.set(panel, { invoker, onKeyDown });
+  panel.hidden = false;
+  document.addEventListener("keydown", onKeyDown);
+  focusTabWrapInitial(panel);
+}
 ```
 
 Box visibility (`getClientRects().length > 0`) alone does not prove tabbability: `disabled`, negative `tabindex`, `inert` ancestors, `hidden`, `visibility: hidden`/`collapse`, `contenteditable`, and shadow DOM all affect focusability. If the project already ships a focus-trap utility or a headless-UI dialog, use that instead of extending the query.
