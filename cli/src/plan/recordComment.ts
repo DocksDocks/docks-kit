@@ -11,7 +11,7 @@ import {
 } from "./args";
 import { argumentBytes } from "./bytes";
 import { goalClosures, passRecord, recordDifference, strictPlan } from "./dispositions";
-import { refusal, requireGit } from "./gateGit";
+import { refusal, requireGit } from "./git";
 import { pinRepository, type PinnedIssue } from "./github";
 import { printLine, writeOut } from "./output";
 import { latestPlanPass, missingExport, storedBlob } from "./planPass";

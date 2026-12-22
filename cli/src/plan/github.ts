@@ -5,17 +5,25 @@ import { Effect, Predicate, Schema } from "effect";
 
 import type { FileError } from "../fileOperation";
 import type { RepoTarget } from "./args";
+import { isCalendarTime } from "./core";
+import {
+  ghFailure,
+  ghResult,
+  graphqlData,
+  graphqlDataAsync,
+  parseJson,
+  runGh,
+  timedGraphqlData,
+} from "./ghClient";
 import { OBJECT_ID } from "./objectId";
 import { PLAN_LABELS, isPhaseLabel, token } from "./records";
 import { stateDirectory } from "./repository";
 import {
-  MAX_OUTPUT_MIB,
   PlanFiles,
   PlanProcess,
   PlanRepository,
   type ClockReading,
   type ProcessOptions,
-  type ProcessResult,
 } from "./services";
 import {
   field,
@@ -68,15 +76,6 @@ export type GhFailure = GhError | GraphqlError | SpawnError;
 export const ParsableTime = Schema.String.check(
   Schema.makeFilter((text: string) => Number.isFinite(Date.parse(text))),
 );
-const CALENDAR_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
-export const isCalendarTime = (text: string): boolean => {
-  const time = Date.parse(text);
-  return (
-    CALENDAR_TIME.test(text) &&
-    Number.isFinite(time) &&
-    new Date(time).toISOString() === text.replace(/:(\d{2})Z$/, ":$1.000Z")
-  );
-};
 const CalendarTime = Schema.String.check(Schema.makeFilter(isCalendarTime));
 const NonBlankString = Schema.String.check(Schema.makeFilter((text: string) => !!text.trim()));
 const PageInfo = Schema.Struct({
@@ -177,113 +176,6 @@ export const malformed = <T>(
     schema,
     () => new GraphqlError({ message: `gh api graphql returned malformed ${name}` }),
   );
-
-const ghCommand = (argv: ReadonlyArray<string>): string => argv.slice(0, 2).join(" ");
-
-export const GH_MISSING = "gh is not installed or not on PATH";
-
-const ghStarted = Effect.fn("plan.ghStarted")(function* (
-  argv: ReadonlyArray<string>,
-  result: ProcessResult,
-) {
-  if (result.error?.code === "ENOENT") return yield* new GhError({ message: GH_MISSING });
-  if (result.error?.code === "ETIMEDOUT")
-    return yield* new GhError({
-      message: `gh ${ghCommand(argv)} did not finish within its deadline`,
-    });
-  if (result.error?.code === "ENOBUFS")
-    return yield* new GhError({
-      message: `gh ${ghCommand(argv)} output exceeded ${MAX_OUTPUT_MIB} MiB`,
-    });
-  if (result.error)
-    return yield* new GhError({ message: `gh ${ghCommand(argv)} failed: ${result.error.message}` });
-  return result;
-});
-
-export const ghResult = Effect.fn("plan.ghResult")(function* (
-  argv: ReadonlyArray<string>,
-  options: ProcessOptions = {},
-) {
-  return yield* ghStarted(argv, yield* (yield* PlanProcess).run("gh", argv, options));
-});
-
-export const ghResultAsync = Effect.fn("plan.ghResultAsync")(function* (
-  argv: ReadonlyArray<string>,
-  options: ProcessOptions = {},
-) {
-  return yield* ghStarted(argv, yield* (yield* PlanProcess).runAsync("gh", argv, options));
-});
-
-export const ghOutput = Effect.fn("plan.ghOutput")(function* (
-  argv: ReadonlyArray<string>,
-  result: ProcessResult,
-) {
-  if (result.status === 0) return result.stdout;
-  const detail = result.stderr.trim() || `exit ${result.status}`;
-  return yield* new GhError({ message: `gh ${ghCommand(argv)} failed: ${detail}` });
-});
-
-export const runGh = Effect.fn("plan.runGh")(function* (
-  argv: ReadonlyArray<string>,
-  options: ProcessOptions = {},
-) {
-  return yield* ghOutput(argv, yield* ghResult(argv, options));
-});
-
-const runGhAsync = Effect.fn("plan.runGhAsync")(function* (
-  argv: ReadonlyArray<string>,
-  options: ProcessOptions = {},
-) {
-  return yield* ghOutput(argv, yield* ghResultAsync(argv, options));
-});
-
-const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
-
-export const parseJson = Effect.fn("plan.parseJson")(function* (output: string, command: string) {
-  return yield* decodeJson(output).pipe(
-    Effect.mapError(() => new GhError({ message: `${command} returned invalid JSON` })),
-  );
-});
-
-const responseData = Effect.fn("plan.responseData")(function* (output: string) {
-  const response = yield* parseJson(output, "gh api graphql");
-  const errors = field(response, "errors");
-  if (!response || (errors !== undefined && (!Array.isArray(errors) || errors.length))) {
-    const message = field(field(errors, "0"), "message");
-    const detail = String(message);
-    return yield* new GraphqlError({
-      message: `gh api graphql returned errors: ${Predicate.isNullish(message) ? "malformed errors" : detail}`,
-    });
-  }
-  const data = field(response, "data");
-  if (!Predicate.isObjectOrArray(data))
-    return yield* new GraphqlError({ message: "gh api graphql returned missing data" });
-  return data;
-});
-
-export const graphqlData = Effect.fn("plan.graphqlData")(function* (
-  fields: ReadonlyArray<string>,
-  options: ProcessOptions = {},
-) {
-  return yield* responseData(yield* runGh(["api", "graphql", ...fields], options));
-});
-
-const graphqlDataAsync = Effect.fn("plan.graphqlDataAsync")(function* (
-  fields: ReadonlyArray<string>,
-  options: ProcessOptions = {},
-) {
-  return yield* responseData(yield* runGhAsync(["api", "graphql", ...fields], options));
-});
-
-const timedGraphqlData = Effect.fn("plan.timedGraphqlData")(function* (
-  fields: ReadonlyArray<string>,
-  options: ProcessOptions = {},
-) {
-  const argv = ["api", "graphql", ...fields];
-  const { result, ended } = yield* (yield* PlanProcess).runTimed("gh", argv, options);
-  const data = yield* responseData(yield* ghOutput(argv, yield* ghStarted(argv, result)));
-  return { data, ended };
-});
 
 const graphqlFieldsFor = (
   repository: {
@@ -734,9 +626,6 @@ function includedResponse(output: string): IncludedResponse | undefined {
   );
   return { status: Number(status[1]), headers, body: lines.slice(blank + 1).join("\n") };
 }
-
-const ghFailure = (result: ProcessResult): string =>
-  result.stderr.trim() || `exit ${result.status}`;
 
 const decodeReaction = Schema.decodeUnknownEffect(
   Schema.fromJsonString(

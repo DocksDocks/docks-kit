@@ -1,7 +1,9 @@
 import { Effect } from "effect";
 
 import { parseOptions } from "./args";
-import { ghResultAsync, parseJson } from "./github";
+import { chunksOf } from "./core";
+import { ghResultAsync, parseJson } from "./ghClient";
+import { classifyGraphqlBatch } from "./graphqlBatch";
 import { printLine } from "./output";
 import { listedPlans, PLAN_LIST_LIMIT } from "./planListing";
 import { blankFencedRegions, closingReferences, REPOSITORY_NAME } from "./records";
@@ -20,7 +22,7 @@ import {
 } from "./reviews";
 import { ReadConcurrency } from "./services";
 import { readTimelineTrustBatch, type TimelineTrust } from "./timelineTrust";
-import { at, attempt, field, type IssueComment, list, sameName, text } from "./types";
+import { at, attempt, field, type IssueComment, sameName, text } from "./types";
 
 interface Location {
   readonly host: string;
@@ -121,9 +123,7 @@ const readStates = Effect.fn("plan.followUps.readStates")(function* (
 ) {
   const states = new Map<number, StateRead>();
   if (numbers.length === 0) return states;
-  const chunks: Array<ReadonlyArray<number>> = [];
-  for (let index = 0; index < numbers.length; index += STATE_BATCH_SIZE)
-    chunks.push(numbers.slice(index, index + STATE_BATCH_SIZE));
+  const chunks = chunksOf(numbers, STATE_BATCH_SIZE);
   const concurrency = yield* ReadConcurrency;
   const replies = yield* Effect.forEach(
     chunks,
@@ -146,13 +146,17 @@ const readStates = Effect.fn("plan.followUps.readStates")(function* (
     const response = yield* parseJson(result.stdout, "gh api graphql").pipe(
       Effect.orElseSucceed(() => undefined),
     );
+    const classified =
+      response === undefined
+        ? undefined
+        : classifyGraphqlBatch(response, {
+            aliases: new Set(chunk.map((number) => `i${number}`)),
+          });
     const failure = result.stderr.trim() || `the state read exited ${result.status}`;
     for (const number of chunk) {
       const alias = `i${number}`;
-      const state = text(at(response, "data", "repository", alias, "state"));
-      const error = list(field(response, "errors")).find(
-        (entry) => at(entry, "path", "1") === alias,
-      );
+      const state = text(at(classified?.repo, alias, "state"));
+      const error = classified?.aliasErrors.get(alias)?.[0];
       states.set(
         number,
         state === undefined

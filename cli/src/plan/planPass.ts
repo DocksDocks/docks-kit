@@ -2,7 +2,7 @@ import { Effect } from "effect";
 
 import { ROUND_NUMBER } from "./args";
 import { planRoundReceipt } from "./dispositions";
-import { refusal } from "./gateGit";
+import { gitBatchCheck, parseCatFileBatchBlobs, refusal } from "./git";
 import { OBJECT_ID } from "./objectId";
 import { parseRawPlan, rawPreamble, stepsWithoutStatus } from "./records";
 import { decidingRecord, type CommentSource } from "./reviews";
@@ -30,10 +30,8 @@ export const blobStored = Effect.fn("plan.planPass.blobStored")(function* (
   prefix: string,
   oid: string,
 ) {
-  const checked = yield* roundGit(prefix)(["cat-file", "--batch-check=%(objecttype)"], {
-    input: Buffer.from(`${oid}\n`, "utf8"),
-  });
-  return checked.stdout.trim() === "blob";
+  const checked = yield* gitBatchCheck("%(objecttype)", [oid], { prefix });
+  return (checked[0] ?? "").trim() === "blob";
 });
 
 export const storedBlob = Effect.fn("plan.planPass.storedBlob")(function* (
@@ -44,14 +42,8 @@ export const storedBlob = Effect.fn("plan.planPass.storedBlob")(function* (
     encoding: "latin1",
     input: Buffer.from(`${oid}\n`, "utf8"),
   })).stdout;
-  const newline = output.indexOf("\n");
-  if (newline < 0) return undefined;
-  const parts = output.slice(0, newline).split(" ");
-  if (parts.length !== 3 || parts[1] !== "blob") return undefined;
-  const size = Number(parts[2]);
-  if (!Number.isSafeInteger(size) || size < 0 || output.length < newline + 1 + size)
-    return undefined;
-  return Buffer.from(output.slice(newline + 1, newline + 1 + size), "latin1");
+  const content = parseCatFileBatchBlobs(output).get(oid);
+  return content === undefined ? undefined : Buffer.from(content, "latin1");
 });
 
 const STATUS_ONLY = "Steps (Status cells only)";

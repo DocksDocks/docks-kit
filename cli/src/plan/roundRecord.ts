@@ -1,31 +1,22 @@
-import { createHash } from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 
-import { Effect, Predicate } from "effect";
+import { Effect } from "effect";
 
-import { workingFolderBytes, type Recovered } from "./bytes";
-import { refusal } from "./gateGit";
 import type { RepoTarget } from "./args";
+import { workingFolderBytes, type Recovered } from "./bytes";
+import { sha256Hex } from "./core";
+import { refusal } from "./git";
 import { reviewPath } from "./repository";
 import type { ReviewKind } from "./reviews";
 import { roundGit, type InputFile } from "./roundGit";
 import { PlanFiles } from "./services";
 import type { FileError } from "../fileOperation";
-import { attempt } from "./types";
 
 const RECORD_VERSION = "review-inputs 1";
 
 const RECORD_FILE = "inputs.txt";
 
-const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
-
 const CHANGED_ENTRY_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "EISDIR"]);
-
-const changedEntry = (error: unknown): boolean =>
-  Predicate.hasProperty(error, "code") &&
-  Predicate.isString(error.code) &&
-  CHANGED_ENTRY_CODES.has(error.code);
 
 export interface RecordedRound {
   readonly target: RepoTarget;
@@ -65,6 +56,7 @@ export const instructionFiles = Effect.fn("plan.roundRecord.instructionFiles")(f
   number: number,
   round: number,
 ) {
+  const files = yield* PlanFiles;
   const reviews = yield* reviewFolder(prefix);
   const working = yield* workingFolderBytes();
   if (!working.ok) return yield* refusal(working.cause, prefix);
@@ -74,49 +66,68 @@ export const instructionFiles = Effect.fn("plan.roundRecord.instructionFiles")(f
   );
   const notFolder = `--instructions ${shown} is not a base-instructions folder of round ${round} in the review folder`;
   const top = Buffer.from(absolute, "latin1");
-  return yield* attempt((): Recovered<ReadonlyArray<InstructionFile>> => {
-    if (path.dirname(absolute) !== path.resolve(reviews) || !pattern.test(path.basename(absolute)))
-      return { ok: false, cause: notFolder };
-    const stats = fs.lstatSync(top, { throwIfNoEntry: false });
-    if (stats === undefined || !stats.isDirectory()) return { ok: false, cause: notFolder };
-    const found: Array<InstructionFile> = [];
-    const walk = (relative: Buffer): string | undefined => {
+  if (path.dirname(absolute) !== path.resolve(reviews) || !pattern.test(path.basename(absolute))) {
+    const failed: Recovered<ReadonlyArray<InstructionFile>> = { ok: false, cause: notFolder };
+    return failed;
+  }
+  const stats = yield* files.lstat(top);
+  if (stats === undefined || !stats.isDirectory) {
+    const failed: Recovered<ReadonlyArray<InstructionFile>> = { ok: false, cause: notFolder };
+    return failed;
+  }
+  const found: Array<InstructionFile> = [];
+  const changedMessage = `--instructions ${shown} changed while it was read`;
+  const walk = (relative: Buffer): Effect.Effect<string | undefined, FileError> =>
+    Effect.gen(function* () {
       const at = relative.length === 0 ? top : Buffer.concat([top, Buffer.from("/"), relative]);
-
-      for (const name of fs.readdirSync(at, { encoding: "buffer" })) {
+      for (const name of yield* files.readDirNames(at)) {
         const inner =
           relative.length === 0 ? name : Buffer.concat([relative, Buffer.from("/"), name]);
         const full = Buffer.concat([top, Buffer.from("/"), inner]);
-        const entry = fs.lstatSync(full);
-        if (entry.isDirectory()) {
-          const failure = walk(inner);
+        const entry = yield* files.lstat(full);
+        if (entry === undefined) return changedMessage;
+        if (entry.isDirectory) {
+          const failure = yield* walk(inner);
           if (failure !== undefined) return failure;
-        } else if (entry.isFile()) {
-          found.push({ path: inner, digest: sha256(fs.readFileSync(full)) });
+        } else if (entry.isFile) {
+          const bytes = yield* files.readBytes(full);
+          if (bytes === undefined) return changedMessage;
+          found.push({ path: inner, digest: sha256Hex(bytes) });
         } else
           return `--instructions ${shown} holds ${inner.toString("utf8")}, which is not a regular file or a folder`;
       }
       return undefined;
+    });
+  const failure = yield* walk(Buffer.alloc(0)).pipe(
+    Effect.catchTag("FileError", (error) =>
+      error.code !== undefined && CHANGED_ENTRY_CODES.has(error.code)
+        ? Effect.succeed(changedMessage)
+        : Effect.fail(error),
+    ),
+  );
+  if (failure !== undefined) {
+    const failed: Recovered<ReadonlyArray<InstructionFile>> = { ok: false, cause: failure };
+    return failed;
+  }
+  if (!found.some((file) => file.path.equals(Buffer.from("MANIFEST")))) {
+    const failed: Recovered<ReadonlyArray<InstructionFile>> = {
+      ok: false,
+      cause: `--instructions ${shown} holds no MANIFEST`,
     };
-    let failure: string | undefined;
-    try {
-      failure = walk(Buffer.alloc(0));
-    } catch (error) {
-      if (!changedEntry(error)) throw error;
-      failure = `--instructions ${shown} changed while it was read`;
-    }
-    if (failure !== undefined) return { ok: false, cause: failure };
-    if (!found.some((file) => file.path.equals(Buffer.from("MANIFEST"))))
-      return { ok: false, cause: `--instructions ${shown} holds no MANIFEST` };
-    return { ok: true, value: found.sort((left, right) => Buffer.compare(left.path, right.path)) };
-  });
+    return failed;
+  }
+  const recovered: Recovered<ReadonlyArray<InstructionFile>> = {
+    ok: true,
+    value: found.sort((left, right) => Buffer.compare(left.path, right.path)),
+  };
+  return recovered;
 });
 
 export const instructionLines = (files: ReadonlyArray<InstructionFile>): Array<string> =>
   files.map((file) => `instruction ${file.digest} ${file.path.toString("hex")}`);
 
 export const fileLine = (file: InputFile): string =>
-  `file ${sha256(file.bytes)} ${file.name}${file.lines === undefined ? "" : ` ${file.lines} lines`}`;
+  `file ${sha256Hex(file.bytes)} ${file.name}${file.lines === undefined ? "" : ` ${file.lines} lines`}`;
 
 function unlessReplaced<A, R>(
   folder: Buffer,
@@ -159,7 +170,10 @@ export const writeInputs = Effect.fn("plan.roundRecord.writeInputs")(function* (
     `${[...header, ...inputs.map(fileLine), ...instructionLines(instructions)].join("\n")}\n`,
     "utf8",
   );
-  const folder = path.join(reviews, `${phase}-${number}-round-${round}-inputs-${sha256(record)}`);
+  const folder = path.join(
+    reviews,
+    `${phase}-${number}-round-${round}-inputs-${sha256Hex(record)}`,
+  );
   const all: ReadonlyArray<InputFile> = [...inputs, { name: RECORD_FILE, bytes: record }];
   const at = (base: string, name: string): Buffer => Buffer.from(path.join(base, name), "latin1");
   const target = Buffer.from(folder, "latin1");
@@ -218,7 +232,7 @@ export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
     held,
     files.regularFileBytes(Buffer.from(path.join(folder, RECORD_FILE), "latin1")),
   );
-  if (record === undefined || sha256(record) !== named[1]) return undefined;
+  if (record === undefined || sha256Hex(record) !== named[1]) return undefined;
   const lines = record.toString("utf8").replace(/\n$/, "").split("\n");
   const expected = recordHeader(recorded);
   if (
@@ -241,7 +255,8 @@ export const readInputs = Effect.fn("plan.roundRecord.readInputs")(function* (
         held,
         files.regularFileBytes(Buffer.from(path.join(folder, file ?? ""), "latin1")),
       );
-      if (file === undefined || bytes === undefined || sha256(bytes) !== digest) return undefined;
+      if (file === undefined || bytes === undefined || sha256Hex(bytes) !== digest)
+        return undefined;
       fileLines.push(line);
       names.add(file);
       if (file === exportName) exported = bytes;
