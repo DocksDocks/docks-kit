@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { hostOs } from "../../src/engine-native/os";
-import { childEnv, stubFolderProblem } from "../lib/goldenResources";
+import { childEnv, removeTree, stubFolderProblem } from "../lib/goldenResources";
 import { floorVersion } from "../lib/toolchainManifest";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
@@ -172,7 +172,8 @@ beforeAll(() => {
 
 afterEach(() => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    const problem = removeTree(root);
+    if (problem !== undefined) throw new Error(problem);
   }
 });
 
