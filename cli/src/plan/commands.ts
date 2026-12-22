@@ -40,6 +40,7 @@ import {
   readSnapshot,
   readWriteSnapshot,
   runGh,
+  sameAssociatedPullRequests,
   sameCloseEvent,
   unlockFiling,
   withBodyFile,
@@ -182,6 +183,7 @@ import {
   type IssueSummary,
   type PlanFailure,
   type PlanIssue,
+  type PullRequestNode,
   type WritablePlanIssue,
 } from "./types";
 
@@ -861,7 +863,10 @@ const reopenForOpenWork = Effect.fn("plan.reopenForOpenWork")(function* (
       stillReopenable: (plan) =>
         attempt(() => {
           refuseStuck(plan.issue);
-          return openWork(plan, snapshot) !== undefined;
+          return {
+            matched: openWork(plan, snapshot) !== undefined,
+            commitPullRequests: undefined,
+          } satisfies ClosureVerification;
         }),
       comment: `Reopened: child #${work.number} changed while plan #${number} closed; work continues.`,
     });
@@ -1303,6 +1308,13 @@ const fileFollowUp = Effect.fn("plan.follow-up")(function* (args: ReadonlyArray<
   );
 });
 
+type ClosureVerification =
+  | { readonly matched: false }
+  | {
+      readonly matched: true;
+      readonly commitPullRequests: ReadonlyArray<PullRequestNode> | undefined;
+    };
+
 const closedByPullRequest = Effect.fn("plan.closedByPullRequest")(function* (
   issue: PlanIssue,
   pullRequest: MergedPullRequest,
@@ -1310,7 +1322,7 @@ const closedByPullRequest = Effect.fn("plan.closedByPullRequest")(function* (
   yield* attempt(() => refuseStuck(issue));
   const { closeEvent } = issue;
   if (!closeEvent || Date.parse(closeEvent.createdAt) < Date.parse(pullRequest.mergedAt))
-    return false;
+    return { matched: false } satisfies ClosureVerification;
   const { closer } = closeEvent;
   const { nameWithOwner } = yield* currentRepository();
   const isPullRequest = (candidate: {
@@ -1318,16 +1330,18 @@ const closedByPullRequest = Effect.fn("plan.closedByPullRequest")(function* (
     readonly repository: { readonly nameWithOwner: string };
   }): boolean =>
     candidate.number === pullRequest.number && candidate.repository.nameWithOwner === nameWithOwner;
-  const fromPullRequest =
-    closer?.__typename === "PullRequest"
-      ? isPullRequest(closer)
-      : closer?.__typename === "Commit" &&
-        (yield* pullRequestNodes(yield* associatedNodes(closer))).some(isPullRequest);
+  let commitPullRequests: ReadonlyArray<PullRequestNode> | undefined;
+  let fromPullRequest = false;
+  if (closer?.__typename === "PullRequest") fromPullRequest = isPullRequest(closer);
+  else if (closer?.__typename === "Commit") {
+    commitPullRequests = yield* pullRequestNodes(yield* associatedNodes(closer));
+    fromPullRequest = commitPullRequests.some(isPullRequest);
+  }
   if (!fromPullRequest)
     return yield* refuse(
       `plan #${issue.number} was closed by ${describeCloser(closer)} after pull request #${pullRequest.number} merged; reopen it by hand only if that close was a mistake`,
     );
-  return true;
+  return { matched: true, commitPullRequests } satisfies ClosureVerification;
 });
 
 interface MutationCall {
@@ -1340,6 +1354,7 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
   plan: WritablePlanRead,
   comment: string,
   command: string,
+  expectedCommitPullRequests?: ReadonlyArray<PullRequestNode>,
 ) {
   const { issue, labelIds } = plan;
   const { login } = issue.viewer;
@@ -1353,7 +1368,18 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
     ? (labelIds?.get("plan:ongoing") ?? (yield* createdLabelId("plan:ongoing")))
     : undefined;
 
-  const before = yield* preWriteIssue(issue.number, { closure: true });
+  const settleRefusal = `plan #${issue.number} changed during the settle wait; run ${command} again`;
+  const before = yield* preWriteIssue(issue.number, {
+    closure: true,
+    ...(expectedCommitPullRequests === undefined
+      ? {}
+      : {
+          verifyCommitPullRequests: {
+            expected: expectedCommitPullRequests,
+            onMismatch: settleRefusal,
+          },
+        }),
+  });
   yield* attempt(() =>
     refuseStuck({
       number: issue.number,
@@ -1362,10 +1388,7 @@ const writeReopen = Effect.fn("plan.writeReopen")(function* (
     }),
   );
   const { id, assignees } = yield* refuseChangedIssue(issue, before, { phases, base: true });
-  if (!sameCloseEvent(before.closeEvent, issue.closeEvent))
-    return yield* refuse(
-      `plan #${issue.number} changed during the settle wait; run ${command} again`,
-    );
+  if (!sameCloseEvent(before.closeEvent, issue.closeEvent)) return yield* refuse(settleRefusal);
   const claims = assignees.length === 0;
   const stored = `{... on Issue{state stateReason assignees(first:100){nodes{id}}}}`;
   const write: ReadonlyArray<MutationCall> = [
@@ -1532,14 +1555,18 @@ const postReopenComment = Effect.fn("plan.postReopenComment")(function* (
 
 interface SettleOptions {
   readonly observed: PlanRead;
+  readonly observedCommitPullRequests?: ReadonlyArray<PullRequestNode>;
   readonly read: () => Effect.Effect<WritablePlanRead, PlanFailure, PlanServices>;
   readonly command: string;
-  readonly stillReopenable: (plan: PlanRead) => Effect.Effect<boolean, PlanFailure, PlanServices>;
+  readonly stillReopenable: (
+    plan: PlanRead,
+  ) => Effect.Effect<ClosureVerification, PlanFailure, PlanServices>;
   readonly comment: string;
 }
 
 const settleAndReopen = Effect.fn("plan.settleAndReopen")(function* ({
   observed,
+  observedCommitPullRequests,
   read,
   command,
   stillReopenable,
@@ -1547,15 +1574,29 @@ const settleAndReopen = Effect.fn("plan.settleAndReopen")(function* ({
 }: SettleOptions) {
   yield* (yield* PlanWaits).sleep(REOPEN_SETTLE_MS);
   const current = yield* read();
+  const verification = yield* stillReopenable(current);
+  const sameCommitPrs =
+    observedCommitPullRequests === undefined && verification.matched
+      ? verification.commitPullRequests === undefined
+      : observedCommitPullRequests !== undefined &&
+        verification.matched &&
+        verification.commitPullRequests !== undefined &&
+        sameAssociatedPullRequests(observedCommitPullRequests, verification.commitPullRequests);
   const sameClose =
-    (yield* stillReopenable(current)) &&
+    verification.matched &&
+    sameCommitPrs &&
     sameCloseEvent(current.issue.closeEvent, observed.issue.closeEvent);
   if (isClosed(current.issue) && (current.status !== "finished" || !sameClose))
     return yield* refuse(
       `plan #${current.issue.number} changed during the settle wait; run ${command} again`,
     );
   if (!isClosed(current.issue)) return current;
-  yield* writeReopen(current, comment, command);
+  yield* writeReopen(
+    current,
+    comment,
+    command,
+    verification.matched ? verification.commitPullRequests : undefined,
+  );
   return undefined;
 });
 
@@ -1585,7 +1626,8 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
   const read = () => readWritablePlan(String(number), { closure: true, labelLookup: true });
   const waits = yield* PlanWaits;
   let observed = yield* read();
-  for (let reads = 1; !(yield* closedByPullRequest(observed.issue, pullRequest)); reads += 1) {
+  let observedClosure = yield* closedByPullRequest(observed.issue, pullRequest);
+  for (let reads = 1; !observedClosure.matched; reads += 1) {
     if (reads === CLOSE_WAIT_READS) {
       if (isClosed(observed.issue))
         return yield* refuse(
@@ -1597,6 +1639,7 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
     }
     yield* waits.sleep(CLOSE_WAIT_PAUSES_MS[Math.min(reads, CLOSE_WAIT_PAUSES_MS.length) - 1]);
     observed = yield* read();
+    observedClosure = yield* closedByPullRequest(observed.issue, pullRequest);
   }
 
   if (!isClosed(observed.issue)) {
@@ -1605,6 +1648,7 @@ const reopenPlan = Effect.fn("plan.reopen")(function* (args: ReadonlyArray<strin
   }
   const current = yield* settleAndReopen({
     observed,
+    observedCommitPullRequests: observedClosure.commitPullRequests,
     read,
     command: "reopen",
     stillReopenable: (plan) => closedByPullRequest(plan.issue, pullRequest),

@@ -673,4 +673,157 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan archive landing proof", () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    "archive on a closed plan and compensating reopen with an open child skip nested associatedPullRequests reads when page 2 fails",
+    () => {
+      const closingOid = "c0ffee0000000000000000000000000000000201";
+      const associatedPage2Query =
+        "query($owner:String!,$name:String!,$oid:String!,$after:String!){repository(owner:$owner,name:$name){commit:object(expression:$oid){... on Commit{associatedPullRequests(first:100,after:$after){nodes{number url state mergedAt baseRefName repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}}";
+      const page2Failure = {
+        args: [
+          "api",
+          "graphql",
+          "-f",
+          `query=${associatedPage2Query}`,
+          "-f",
+          "owner=DocksDocks",
+          "-f",
+          "name=fixture",
+          "-f",
+          `oid=${closingOid}`,
+          "-f",
+          "after=associatedPullRequests:100",
+        ],
+        stderr: "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)\n",
+        status: 1,
+      };
+      const associatedPrs = Array.from({ length: 101 }, (_, index) => ({
+        number: 6000 + index,
+        baseRefName: "main",
+      }));
+      const nestedCalls = (context: PlanCliContext) =>
+        context
+          .loadState()
+          .calls.filter((call) =>
+            call.some((arg) => arg.includes("commit:object(expression:$oid)")),
+          );
+
+      const closedCtx = planCliContext();
+      const closedPlan = landedWith(closedCtx, TWO, { path: "unattended", confirmed: {} });
+      closedCtx.updateState((state) => {
+        state.commits = [{ oid: closingOid, associatedPullRequests: associatedPrs }];
+        state.recorded = [page2Failure];
+      });
+      closedCtx.updateIssue(closedPlan.number, (entry) => {
+        entry.state = "CLOSED";
+        entry.stateReason = "COMPLETED";
+        entry.assignees = ["plan-agent"];
+        entry.timelineItems = [
+          {
+            __typename: "ClosedEvent",
+            closer: { __typename: "Commit", oid: closingOid },
+            createdAt: "2026-08-21T00:00:02Z",
+          },
+        ];
+      });
+      const closedResult = archive(closedCtx, closedPlan);
+      expectSuccess(closedResult, "archive closed plan with 101-PR commit closer");
+      expect(closedResult.stdout).toBe(
+        `plan #${closedPlan.number} finished (closed by ${closedPlan.closer.url})\n`,
+      );
+      expect(closedCtx.issue(closedPlan.number).labels).toStrictEqual(["plan"]);
+      expect(nestedCalls(closedCtx)).toStrictEqual([]);
+      expect(closedCtx.loadState().recorded).toHaveLength(1);
+
+      const openChildCtx = planCliContext();
+      const openChildPlan = landedWith(openChildCtx, TWO, { path: "unattended", confirmed: {} });
+      const openChildNumber = 701;
+      openChildCtx.updateState((state) => {
+        state.commits = [{ oid: closingOid, associatedPullRequests: associatedPrs }];
+        state.recorded = [page2Failure];
+        state.issues.push({
+          number: openChildNumber,
+          title: "still ongoing child",
+          body: "<!-- plan-contract: v5 -->\n",
+          state: "OPEN",
+          stateReason: null,
+          url: `https://github.com/DocksDocks/fixture/issues/${openChildNumber}`,
+          createdAt: "2026-08-20T20:00:00Z",
+          labels: ["plan", "plan:ongoing"],
+          assignees: ["plan-agent"],
+          comments: [],
+          updatedAt: "2026-08-20T20:00:00Z",
+        });
+      });
+      openChildCtx.updateIssue(openChildPlan.number, (entry) => {
+        entry.state = "CLOSED";
+        entry.stateReason = "COMPLETED";
+        entry.assignees = ["plan-agent"];
+        entry.subIssues = [openChildNumber];
+        entry.timelineItems = [
+          {
+            __typename: "ClosedEvent",
+            closer: { __typename: "Commit", oid: closingOid },
+            createdAt: "2026-08-21T00:00:02Z",
+          },
+        ];
+      });
+      refuse(
+        archive(openChildCtx, openChildPlan),
+        `archive refused: child #${openChildNumber} is ongoing`,
+      );
+      expect(openChildCtx.issue(openChildPlan.number).state).toBe("OPEN");
+      expect(openChildCtx.issue(openChildPlan.number).stateReason).toBe("REOPENED");
+      expect(nestedCalls(openChildCtx)).toStrictEqual([]);
+      expect(openChildCtx.loadState().recorded).toHaveLength(1);
+
+      const postCloseCtx = planCliContext();
+      const postClosePlan = landedWith(postCloseCtx, TWO, { path: "unattended", confirmed: {} });
+      const reopenedChildNumber = 702;
+      postCloseCtx.updateState((state) => {
+        state.commits = [{ oid: closingOid, associatedPullRequests: associatedPrs }];
+        state.recorded = [page2Failure];
+        state.issues.push({
+          number: reopenedChildNumber,
+          title: "child reopened after close",
+          body: "<!-- plan-contract: v5 -->\n",
+          state: "CLOSED",
+          stateReason: "COMPLETED",
+          url: `https://github.com/DocksDocks/fixture/issues/${reopenedChildNumber}`,
+          createdAt: "2026-08-20T20:00:00Z",
+          labels: ["plan"],
+          assignees: ["plan-agent"],
+          comments: [],
+          updatedAt: "2026-08-20T20:00:00Z",
+        });
+        state.afterCloseOnce = {
+          closedEvent: {
+            closer: { __typename: "Commit", oid: closingOid },
+            createdAt: "2026-08-21T00:00:02Z",
+          },
+          otherIssues: {
+            [String(reopenedChildNumber)]: {
+              state: "OPEN",
+              stateReason: "REOPENED",
+              labels: ["plan", "plan:ongoing"],
+            },
+          },
+        };
+      });
+      postCloseCtx.updateIssue(postClosePlan.number, (entry) => {
+        entry.assignees = ["plan-agent"];
+        entry.subIssues = [reopenedChildNumber];
+      });
+      refuse(
+        archive(postCloseCtx, postClosePlan),
+        `archive refused: child #${reopenedChildNumber} is ongoing`,
+      );
+      expect(postCloseCtx.issue(postClosePlan.number).state).toBe("OPEN");
+      expect(postCloseCtx.issue(postClosePlan.number).stateReason).toBe("REOPENED");
+      expect(nestedCalls(postCloseCtx)).toStrictEqual([]);
+      expect(postCloseCtx.loadState().recorded).toHaveLength(1);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });

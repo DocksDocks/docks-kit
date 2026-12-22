@@ -56,7 +56,7 @@ const ASSIGNEE_FIELDS = "... on Actor{login}";
 
 const COMMENT_FIELDS = "fullDatabaseId body createdAt author{login}";
 const LABELED_EVENT_FIELDS = "... on LabeledEvent{label{name}}";
-const CLOSED_EVENT_FIELDS = `... on ClosedEvent{createdAt closer{__typename ... on PullRequest{${PULL_REQUEST_FIELDS}} ... on Commit{oid associatedPullRequests(first:100){${PULL_REQUEST_CONNECTION}}}}}`;
+const CLOSED_EVENT_FIELDS = `... on ClosedEvent{id createdAt closer{__typename ... on PullRequest{${PULL_REQUEST_FIELDS}} ... on Commit{oid associatedPullRequests(first:100){${PULL_REQUEST_CONNECTION}}}}}`;
 
 export type GhServices = PlanProcess | PlanRepository;
 
@@ -95,6 +95,7 @@ const CommitFields = Schema.Struct({
   associatedPullRequests: Schema.optionalKey(Schema.Unknown),
 });
 const ClosedEvent = Schema.Struct({
+  id: Schema.NonEmptyString,
   createdAt: ParsableTime,
   closer: Schema.NullOr(Schema.Struct({ __typename: Schema.NonEmptyString })),
 });
@@ -1034,22 +1035,10 @@ const latestCloser = Effect.fn("plan.latestCloser")(function* (latestClosure: un
   let closer: Closer | null = null;
   if (event.closer?.__typename === "PullRequest")
     closer = { __typename: "PullRequest", ...(yield* pullRequestNodes([rawCloser]))[0] };
-  else if (event.closer?.__typename === "Commit") {
-    const commit = yield* decodeCommit(rawCloser);
-    closer = {
-      __typename: "Commit",
-      ...commit,
-      ...(hasNextPage(commit.associatedPullRequests)
-        ? {
-            associatedPullRequests: {
-              nodes: yield* associatedNodes({ __typename: "Commit", ...commit }),
-              pageInfo: { hasNextPage: false, endCursor: null },
-            },
-          }
-        : {}),
-    };
-  } else if (event.closer) closer = { __typename: "Other" };
-  return { closer, createdAt: event.createdAt };
+  else if (event.closer?.__typename === "Commit")
+    closer = { __typename: "Commit", ...(yield* decodeCommit(rawCloser)) };
+  else if (event.closer) closer = { __typename: "Other" };
+  return { id: event.id, closer, createdAt: event.createdAt };
 });
 
 type ViewerFields = "" | "login" | "login id";
@@ -1298,9 +1287,15 @@ export const currentRepository = Effect.fn("plan.currentRepository")(function* (
   return repository.current;
 });
 
+interface CommitPullRequestsCheck {
+  readonly expected: ReadonlyArray<PullRequestNode>;
+  readonly onMismatch: string;
+}
+
 export interface PreWriteOptions {
   readonly children?: boolean;
   readonly closure?: boolean;
+  readonly verifyCommitPullRequests?: CommitPullRequestsCheck;
 }
 
 export interface PreWriteRead {
@@ -1380,11 +1375,32 @@ const closerKey = (closer: Closer | null | undefined): string => {
   return "other";
 };
 
+export const sameAssociatedPullRequests = (
+  left: ReadonlyArray<PullRequestNode>,
+  right: ReadonlyArray<PullRequestNode>,
+): boolean => {
+  if (left.length !== right.length) return false;
+  const leftKeys = left.map(pullRequestKey).sort();
+  const rightKeys = right.map(pullRequestKey).sort();
+  return leftKeys.every((key, index) => key === rightKeys[index]);
+};
+
 export const sameCloseEvent = (
   left: PlanIssue["closeEvent"],
   right: PlanIssue["closeEvent"],
 ): boolean =>
-  left?.createdAt === right?.createdAt && closerKey(left?.closer) === closerKey(right?.closer);
+  left?.id === right?.id &&
+  left?.createdAt === right?.createdAt &&
+  closerKey(left?.closer) === closerKey(right?.closer);
+
+const paginatedCommitCloser = (
+  closeEvent: PlanIssue["closeEvent"],
+): Extract<Closer, { readonly __typename: "Commit" }> | undefined => {
+  const closer = closeEvent?.closer;
+  return closer?.__typename === "Commit" && hasNextPage(closer.associatedPullRequests)
+    ? closer
+    : undefined;
+};
 
 interface ParentFacts {
   readonly id: string;
@@ -1515,6 +1531,7 @@ const readPreWriteOnce = Effect.fn("plan.readPreWriteOnce")(function* (
   if (actorsPaginated)
     return {
       result: undefined,
+      facts: undefined,
       children: [] as ReadonlyArray<IssueSummary>,
       labelsPaginated,
       actorsPaginated,
@@ -1528,28 +1545,32 @@ const readPreWriteOnce = Effect.fn("plan.readPreWriteOnce")(function* (
     if (childNodes.some((node) => hasNextPage(field(node, "labels")))) childrenPaginated = true;
     children = yield* issueSummaries(childNodes, "sub-issues");
   }
+  const actorNodes = yield* decodePreWriteActors(actorConnection.nodes);
+  const closeEvent = options.closure ? yield* latestCloser(field(raw, "latestClosure")) : undefined;
+  const facts: ParentFacts = {
+    id: read.id,
+    body: read.body,
+    state: read.state,
+    stateReason: read.stateReason,
+    assignees: actorNodes,
+    closeEvent,
+  };
   if (labelsPaginated)
     return {
       result: undefined,
+      facts,
       children,
       labelsPaginated,
       actorsPaginated: false,
       childrenPaginated,
     };
   const labelNames = (yield* decodeStoredLabels(labelConnection.nodes)).map((label) => label.name);
-  const actorNodes = yield* decodePreWriteActors(actorConnection.nodes);
-  const closeEvent = options.closure ? yield* latestCloser(field(raw, "latestClosure")) : undefined;
   const result: PreWriteRead = {
-    id: read.id,
-    body: read.body,
-    state: read.state,
-    stateReason: read.stateReason,
+    ...facts,
     labels: labelNames,
-    assignees: actorNodes,
     children,
-    closeEvent,
   };
-  return { result, children, labelsPaginated, actorsPaginated: false, childrenPaginated };
+  return { result, facts, children, labelsPaginated, actorsPaginated: false, childrenPaginated };
 });
 
 export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
@@ -1557,18 +1578,34 @@ export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
   options: PreWriteOptions = {},
 ) {
   const first = yield* readPreWriteOnce(number, options);
-  if (first.actorsPaginated) return yield* preWriteActorsRefusal(number);
-  if (first.labelsPaginated || first.result === undefined)
-    return yield* readVerifiedParent(number, options.closure === true, first.children);
-  if (!first.childrenPaginated) return first.result;
+  if (first.actorsPaginated || first.facts === undefined)
+    return yield* preWriteActorsRefusal(number);
+  const commitCheck = options.verifyCommitPullRequests;
+  const paginatedCommit =
+    commitCheck === undefined ? undefined : paginatedCommitCloser(first.facts.closeEvent);
+  if (commitCheck !== undefined && paginatedCommit !== undefined) {
+    const hydrated = yield* pullRequestNodes(yield* associatedNodes(paginatedCommit));
+    if (!sameAssociatedPullRequests(hydrated, commitCheck.expected))
+      return yield* new PlanRefusal({ message: commitCheck.onMismatch });
+  }
+  const commitPaginated = paginatedCommit !== undefined;
+  if (first.labelsPaginated || first.result === undefined) {
+    const verified = yield* readVerifiedParent(number, options.closure === true, first.children);
+    if (commitPaginated && !sameParentFacts(first.facts, verified))
+      return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
+    return verified;
+  }
+  if (!first.childrenPaginated && !commitPaginated) return first.result;
   const parentQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){id body state stateReason ${issueConnectionSelection("labels", "name")} ${issueConnectionSelection("assignedActors", "... on Actor{login} ... on Node{id}")}${options.closure ? ` latestClosure:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{${CLOSED_EVENT_FIELDS}}}` : ""}}}}`;
   const raw = field(field(yield* graphql(parentQuery, { number }), "repository"), "issue");
   const read = yield* decodeGraphqlPreWrite(raw);
   const labelConnection = yield* decodeLabelConnection(field(raw, "labels"));
   const actorConnection = yield* decodeActorConnection(field(raw, "assignedActors"));
   if (actorConnection.pageInfo.hasNextPage) return yield* preWriteActorsRefusal(number);
-  if (labelConnection.pageInfo.hasNextPage)
+  if (labelConnection.pageInfo.hasNextPage) {
+    if (commitPaginated) return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
     return yield* readVerifiedParent(number, options.closure === true, first.children);
+  }
   const labelNames = (yield* decodeStoredLabels(labelConnection.nodes)).map((label) => label.name);
   const actorNodes = yield* decodePreWriteActors(actorConnection.nodes);
   const closeEvent = options.closure ? yield* latestCloser(field(raw, "latestClosure")) : undefined;
@@ -1582,6 +1619,11 @@ export const preWriteIssue = Effect.fn("plan.preWriteIssue")(function* (
     children: first.children,
     closeEvent,
   };
+  if (
+    commitPaginated &&
+    (!sameParentFacts(first.facts, fresh) || !sameList(first.result.labels, fresh.labels))
+  )
+    return yield* new PlanRefusal({ message: CHANGED_REMOTELY });
   return fresh;
 });
 
