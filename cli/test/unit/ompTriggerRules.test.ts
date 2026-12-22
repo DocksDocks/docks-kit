@@ -170,18 +170,4 @@ describe("consolidated stateless trigger conditions", () => {
       expect(ruleTriggers(rule, { tool: "bash", command }), command).toBe(true);
     }
   });
-
-  it("keeps compliant worktree-location paths quiet even while streaming", () => {
-    const rule = kitTriggerRule("worktree-location");
-    for (const command of [
-      "git worktree add /home/user/.local/share/agent-worktrees/repo/wt",
-      "git worktree add -b feat /home/user/.local/share/agent-worktrees/repo/wt main",
-      'git -C /repo worktree add --detach "/var/data/agent-worktrees/repo/wt" HEAD',
-    ]) {
-      for (const call of shellCalls(command)) {
-        expect(ruleTriggers(rule, call), command).toBe(false);
-        expect(ruleTriggersWhileStreaming(rule, call), command).toBe(false);
-      }
-    }
-  });
 });

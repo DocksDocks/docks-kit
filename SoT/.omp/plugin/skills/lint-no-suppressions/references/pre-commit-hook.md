@@ -56,16 +56,25 @@ while IFS= read -r -d '' f; do
 done < <(git diff --cached --name-only -z --diff-filter=ACMR)
 
 if [ "${#SCAN[@]}" -gt 0 ]; then
+  diff_output="$(git diff --cached --unified=0 -- "${SCAN[@]}")"
+  added_lines="$(printf '%s\n' "$diff_output" | awk '/^\+/ && !/^\+\+\+/')"
   violations=0
-  for pattern in "${SUPPRESSION_PATTERNS[@]}"; do
-    hits="$(git diff --cached --unified=0 -- "${SCAN[@]}" 2>/dev/null \
-            | grep -E '^\+' | grep -v '^+++' | grep -E "$pattern" || true)"
-    if [ -n "$hits" ]; then
-      echo "✗ new suppression: /$pattern/" >&2
-      echo "$hits" | sed 's/^/    /' >&2
-      violations=$((violations + 1))
-    fi
-  done
+  if [ -n "$added_lines" ]; then
+    for pattern in "${SUPPRESSION_PATTERNS[@]}"; do
+      set +e
+      hits="$(printf '%s\n' "$added_lines" | grep -E -- "$pattern")"
+      status=$?
+      set -e
+      if [ "$status" -eq 0 ]; then
+        echo "✗ new suppression: /$pattern/" >&2
+        echo "$hits" | sed 's/^/    /' >&2
+        violations=$((violations + 1))
+      elif [ "$status" -gt 1 ]; then
+        echo "✗ suppression scanner failed (exit $status) for /$pattern/" >&2
+        exit "$status"
+      fi
+    done
+  fi
   [ "$violations" -gt 0 ] && exit 1
 fi
 
@@ -81,16 +90,30 @@ GitHub Actions step:
 ```yaml
 - name: Block new suppressions
   run: |
-    git fetch origin ${{ github.base_ref }} --depth 1
-    git diff --unified=0 origin/${{ github.base_ref }}..HEAD -- \
-      '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.py' '*.go' '*.rs' '*.kt' '*.java' '*.sh' '*.sql' \
-      | grep -E '^\+' | grep -v '^+++' \
-      | grep -E '(eslint-disable|oxlint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck|# *(ruff: *)?noqa|# *type: *ignore|# *pylint: *disable|@SuppressWarnings)' \
-      && { echo "✗ PR adds new suppressions — see .githooks/pre-commit"; exit 1; } \
-      || echo "✓ no new suppressions"
+    set -euo pipefail
+    git fetch origin "${{ github.base_ref }}" --depth 1
+    diff_output="$(git diff --unified=0 "origin/${{ github.base_ref }}..HEAD" -- \
+      '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.py' '*.go' '*.rs' '*.kt' '*.java' '*.sh' '*.sql')"
+    added_lines="$(printf '%s\n' "$diff_output" | awk '/^\+/ && !/^\+\+\+/')"
+    pattern='(eslint-disable|oxlint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck|# *(ruff: *)?noqa|# *type: *ignore|# *pylint: *disable|@SuppressWarnings)'
+    if [ -n "$added_lines" ]; then
+      set +e
+      hits="$(printf '%s\n' "$added_lines" | grep -E -- "$pattern")"
+      status=$?
+      set -e
+      if [ "$status" -eq 0 ]; then
+        echo "✗ PR adds new suppressions; see .githooks/pre-commit" >&2
+        echo "$hits" >&2
+        exit 1
+      elif [ "$status" -gt 1 ]; then
+        echo "✗ suppression scanner failed (exit $status)" >&2
+        exit "$status"
+      fi
+    fi
+    echo "✓ no new suppressions"
 ```
 
-GitLab CI / Circle CI / Bitbucket equivalents follow the same shape: fetch the base ref, diff against it, grep for the patterns in added lines (`^\+` excluding `^+++`).
+GitLab CI / Circle CI / Bitbucket equivalents follow the same shape: fetch the base ref, diff against it, filter added lines (`^\+` excluding `^+++`), and distinguish match (`exit 0`, fail), clean no-match (`exit 1`, pass), and scanner or git failure (`exit >= 2`, fail).
 
 ## Tuning
 

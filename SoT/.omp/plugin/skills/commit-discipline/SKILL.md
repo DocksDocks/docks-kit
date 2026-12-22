@@ -145,8 +145,10 @@ the merge table):
 
 ```bash
 git commit --fixup=<sha>                                   # fix goes into <sha> on autosquash
-git commit --fixup=amend:<sha> -m "<new subject>"          # also replace <sha>'s message without opening an editor
-git commit --fixup=reword:<sha> -m "<new subject>"         # reword ONLY, no content change
+GIT_EDITOR='sh -c '\''h=$(head -n 1 "$1"); printf "%s\n\n%s\n" "$h" "<new subject>" > "$1"'\'' _' \
+  git commit --fixup=amend:<sha>                           # fix staged changes and replace <sha>'s message non-interactively
+GIT_EDITOR='sh -c '\''h=$(head -n 1 "$1"); printf "%s\n\n%s\n" "$h" "<new subject>" > "$1"'\'' _' \
+  git commit --fixup=reword:<sha>                          # reword <sha> only, no content change
 GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash <base>    # non-interactive autosquash; works without a TTY
 git push --force-with-lease                                # already-pushed own PR branch only; explicit main-session confirmation required
 ```
@@ -157,10 +159,14 @@ git push --force-with-lease                                # already-pushed own 
   paraphrased subject will not match).
 - Invoke autosquash non-interactively with
   `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash <base>`. Git versions before
-  2.44 reject `--autosquash` without `-i`, and `-i` without
+  2.44 do not reject `--autosquash` without `-i`; they silently ignore it
+  (`autosquash = 0`) and leave fixup commits unsquashed, while `-i` without
   `GIT_SEQUENCE_EDITOR=:` hangs waiting for an editor in an agent shell.
-- Pass `-m` with `--fixup=amend:<sha>` and `--fixup=reword:<sha>` (or set
-  `GIT_EDITOR=:`) so git does not open an interactive editor.
+- Never pass `-m` or `-F` with `--fixup=amend:<sha>` or `--fixup=reword:<sha>`
+  (Git rejects both), and do not use `GIT_EDITOR=:` when replacing the message
+  (it keeps the old message unchanged). Set `GIT_EDITOR` to a command that
+  preserves line 1 (`amend! <target subject>`) and writes the replacement
+  message after a blank line in `"$1"`, as shown above.
 - On an unpushed stack, or after explicit main-session confirmation on pushed
   branches, `git rebase --update-refs` updates the other branches pointing at
   rebased commits (checked-out worktrees excluded).

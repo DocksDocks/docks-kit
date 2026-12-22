@@ -75,7 +75,7 @@ it("refuses an unknown unit", () => {
 
 ## Guard
 
-Before you report tests as done, run `docks-kit tests guard` on the Vitest and Bun (`bun:test`) test files or folders that you changed. Fix or review each finding as [references/test-purpose.md](references/test-purpose.md#forms-that-the-guard-refuses) says. For Jest (`@jest/globals`, `jest`, or Jest/Jasmine globals, which exit 2 in the guard) and tests in other languages or of other test APIs, apply the test-purpose rule in review.
+Before you report tests as done, run `docks-kit tests guard` on the Vitest and Bun (`bun:test`) test files or folders that you changed. Fix or review each finding as [references/test-purpose.md](references/test-purpose.md#forms-that-the-guard-refuses) says. For Jest and tests in other languages or of other test APIs, apply the test-purpose rule in review. In the guard, only explicit `@jest/globals` or `jest` imports and `fit`/`fdescribe`/`xit`/`xtest`/`xdescribe` globals (without a `bun:test` import) exit 2; a globals-only Jest file using `describe`, `it`, `test`, `expect`, or `jest.fn()` can exit 0 unchecked.
 
 ## Per-framework references
 

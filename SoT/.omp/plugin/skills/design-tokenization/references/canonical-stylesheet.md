@@ -13,40 +13,40 @@ Reference example of the single canonical stylesheet the design-tokenization ski
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  /* Semantic: intent, not appearance. Direct CSS color values for Tailwind v4 (@theme inline). */
+  /* Semantic: intent, not appearance. Direct CSS color values for Tailwind v4 (@theme inline), all >= 4.5:1 WCAG AA normal-text contrast. */
   --background: hsl(0 0% 100%);
   --on-background: hsl(222 47% 11%);
   --primary: hsl(222 80% 50%);
   --on-primary: hsl(0 0% 100%);
-  --destructive: hsl(0 84% 60%);
+  --destructive: hsl(0 74% 42%);
   --on-destructive: hsl(0 0% 100%);
   --destructive-tint: hsl(0 84% 95%);
   --on-destructive-tint: hsl(0 84% 30%);
   --destructive-tint-border: hsl(0 84% 85%);
-  --success: hsl(142 71% 45%);
+  --success: hsl(142 76% 28%);
   --on-success: hsl(0 0% 100%);
   /* Brand: vendor-fixed hex directly in the canonical stylesheet, never used for app surfaces */
   --whatsapp: #25D366;
-  --on-whatsapp: hsl(0 0% 100%);
+  --on-whatsapp: hsl(145 70% 10%);
   --stripe: #635BFF;
   --on-stripe: hsl(0 0% 100%);
 }
 
 .dark {
-  /* Every :root token has a .dark counterpart: parity is the contract */
+  /* Every :root token has a .dark counterpart: parity is the contract, all >= 4.5:1 WCAG AA normal-text contrast */
   --background: hsl(222 47% 11%);
   --on-background: hsl(0 0% 96%);
   --primary: hsl(222 70% 60%);
   --on-primary: hsl(222 50% 10%);
-  --destructive: hsl(0 70% 60%);
-  --on-destructive: hsl(0 0% 100%);
+  --destructive: hsl(0 72% 65%);
+  --on-destructive: hsl(0 65% 10%);
   --destructive-tint: hsl(0 70% 18%);
   --on-destructive-tint: hsl(0 70% 80%);
   --destructive-tint-border: hsl(0 70% 30%);
   --success: hsl(142 60% 50%);
-  --on-success: hsl(0 0% 100%);
+  --on-success: hsl(142 70% 10%);
   --whatsapp: #25D366;           /* same: vendor-fixed */
-  --on-whatsapp: hsl(0 0% 100%);
+  --on-whatsapp: hsl(145 70% 10%);
   --stripe: #635BFF;             /* same: vendor-fixed */
   --on-stripe: hsl(0 0% 100%);
 }

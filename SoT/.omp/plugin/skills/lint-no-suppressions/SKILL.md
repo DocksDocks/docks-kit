@@ -46,9 +46,23 @@ Compare your excuse with this table before you write the comment.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const items = (response as any).data.items;
 
-// GOOD: validate `unknown` at the boundary with a type guard or schema parser (no `as` cast)
+// GOOD: validate `unknown` and every array element at the boundary (no `as` cast)
+interface SearchItem {
+  id: string;
+  title: string;
+}
 interface SearchResponse {
   data: { items: SearchItem[] };
+}
+function isSearchItem(value: unknown): value is SearchItem {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "id" in value &&
+    typeof value.id === "string" &&
+    "title" in value &&
+    typeof value.title === "string"
+  );
 }
 function isSearchResponse(value: unknown): value is SearchResponse {
   return (
@@ -58,7 +72,8 @@ function isSearchResponse(value: unknown): value is SearchResponse {
     typeof value.data === "object" &&
     value.data !== null &&
     "items" in value.data &&
-    Array.isArray(value.data.items)
+    Array.isArray(value.data.items) &&
+    value.data.items.every(isSearchItem)
   );
 }
 if (!isSearchResponse(response)) throw new TypeError("Invalid search response");

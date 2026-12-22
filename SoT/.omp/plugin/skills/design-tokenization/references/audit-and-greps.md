@@ -6,42 +6,62 @@
 - [Lock Script: Pre-commit Hook](#lock-script-pre-commit-hook)
 - [CI Variant (GitHub Actions)](#ci-variant-github-actions)
 
-Universal grep set used by the audit phase. Greps 1 and 2 are locked into the project's pre-commit / CI as the enforcement gate. Greps 3 and 4 have exemptions and false positives that need a human, so they stay audit-only.
+Universal heuristic grep set used by the audit phase. Greps 1 and 2 can be wired into pre-commit or CI as an enforcement gate (with manual review or path allowlists for known false positives). Greps 3 and 4 have broader exemptions and stay audit-only. All patterns use portable POSIX extended regular expression boundaries (`([^a-zA-Z0-9_]|$)` instead of GNU-only `\b`), and the lock script distinguishes scanner errors (`exit >= 2`) from clean no-match (`exit 1`).
 
 ## The Four Audit Greps
 
-Run from the project root before proposing token names. Collect file:line evidence per category.
+Run from the project root before proposing token names. Collect file:line evidence per category and review every hit against context.
 
-### 1. Hex literals in app code
+### 1. Hex literals in app code (heuristic)
 
 ```bash
-grep -rEn '(^|[^a-zA-Z0-9_/])#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b' src/ \
+grep -rEn '(^|[^a-zA-Z0-9_/])#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})([^a-zA-Z0-9_]|$)' src/ \
   --include='*.tsx' --include='*.ts' --include='*.jsx' --include='*.js' \
   --include='*.vue' --include='*.svelte' --include='*.css' \
-  --exclude='index.css' --exclude='globals.css'
+  --exclude='index.css' --exclude='globals.css' \
+  | awk '
+    {
+      orig = $0
+      sub(/^[^:]+:[0-9]+:/, "", $0)
+      gsub(/\/\*[^*]*\*\//, "", $0)
+      sub(/^[[:space:]]*\*([[:space:]]|$).*/, "", $0)
+      gsub(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "", $0)
+      sub(/\/\/.*/, "", $0)
+      if ($0 ~ /(^|[^a-zA-Z0-9_\/])#([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]([0-9a-fA-F]([0-9a-fA-F][0-9a-fA-F]([0-9a-fA-F][0-9a-fA-F])?)?)?)([^a-zA-Z0-9_]|$)/) {
+        print orig
+      }
+    }'
 ```
 
-Matches only valid 3, 4, 6, or 8 digit CSS hex colors (skipping 5/7 digit strings, issue numbers, and URL path fragments) and excludes the canonical stylesheet. Every match is a violation.
+Heuristic for 3, 4, 6, or 8 digit CSS hex colors outside the canonical stylesheet. Stripping single-line `//`, doc-comment `*`, and inline `/* ... */` comments avoids false positives on issue references such as `// Fixes #123`. Caveats: CSS ID selectors (for example `#abc`), SVG `url(#abc)` / `href="#abc"` references, and multi-line block comments can still match and need manual review or scoped allowlisting.
 
-### 2. Generic palette utilities used for semantic roles
+### 2. Generic palette utilities used for semantic roles (heuristic)
 
 ```bash
-grep -rEn '(^|[^a-zA-Z0-9_-])(bg|text|border)-(red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|gray|slate|zinc|neutral|stone)-(50|[1-9]00|950)\b' src/ \
+grep -rEn '(^|[^a-zA-Z0-9_-])(bg|text|border)-(red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|gray|slate|zinc|neutral|stone)-(50|[1-9]00|950)([^a-zA-Z0-9_-]|$)' src/ \
   --include='*.tsx' --include='*.ts' --include='*.jsx' --include='*.js' \
   --include='*.vue' --include='*.svelte'
 ```
 
-Every match needs reclassification: is it semantic (`primary` / `destructive` / `success`) or brand (`whatsapp` / `stripe`)?
+Review each hit to classify it as semantic (`primary` / `destructive` / `success`), brand (`whatsapp` / `stripe`), or an intentional non-UI string.
 
-### 3. Alpha-modifier soft tints
+### 3. Alpha-modifier soft tints (heuristic)
 
 ```bash
-grep -rEn '(^|[^a-zA-Z0-9_-])(bg|text|border)-[a-z-]+/(5|[1-9]0|[1-9]5)\b' src/ \
+grep -rEn '(^|[^a-zA-Z0-9_-])(bg|text|border)-[a-z][a-z0-9-]*/[0-9]{1,3}([^a-zA-Z0-9_]|$)' src/ \
   --include='*.tsx' --include='*.ts' --include='*.jsx' --include='*.js' \
-  | grep -vE '(^|[^a-zA-Z0-9_-])text-(xs|sm|base|lg|xl|[2-9]xl)/'
+  | awk '
+    {
+      orig = $0
+      sub(/^[^:]+:[0-9]+:/, "", $0)
+      gsub(/(^|[^a-zA-Z0-9_-])text-(xs|sm|base|lg|xl|[2-9]xl)\/[0-9a-zA-Z._-]+/, " ", $0)
+      if ($0 ~ /(^|[^a-zA-Z0-9_-])(bg|text|border)-[a-z][a-z0-9-]*\/[0-9][0-9]?[0-9]?([^a-zA-Z0-9_]|$)/) {
+        print orig
+      }
+    }'
 ```
 
-Excludes Tailwind font-size/line-height shorthands such as `text-sm/6`. Hover/active states on the same base token are exempt (for example `hover:bg-primary/90`). Everything else is a soft-tint violation: convert to the X-tint triple.
+Matches arbitrary integer opacities (`/[0-9]{1,3}`) on `bg-*`, `text-*`, and `border-*` utilities. Strips Tailwind typography scale shorthands (such as `text-sm/6`) token-by-token instead of dropping whole lines, so a line containing `text-sm/6 bg-destructive/15` still surfaces `bg-destructive/15`. Hover/active states on the same base token (for example `hover:bg-primary/90`) are exempt on review; convert soft tints to the X-tint triple.
 
 ### 4. Unpaired backgrounds (heuristic)
 
@@ -70,33 +90,63 @@ Mirror as a CI job: client hooks can be bypassed with `--no-verify`.
 
 ```bash
 #!/usr/bin/env bash
-# Block hex/palette drift in app code on commit
+# Block hex/palette drift in app code on commit (heuristic gate)
 set -euo pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
 violations=0
+strip_comments_and_recheck_hex() {
+  awk '
+    {
+      orig = $0
+      sub(/^[^:]+:[0-9]+:/, "", $0)
+      gsub(/\/\*[^*]*\*\//, "", $0)
+      sub(/^[[:space:]]*\*([[:space:]]|$).*/, "", $0)
+      gsub(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "", $0)
+      sub(/\/\/.*/, "", $0)
+      if ($0 ~ /(^|[^a-zA-Z0-9_\/])#([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]([0-9a-fA-F]([0-9a-fA-F][0-9a-fA-F]([0-9a-fA-F][0-9a-fA-F])?)?)?)([^a-zA-Z0-9_]|$)/) {
+        print orig
+      }
+    }'
+}
+
 check() {
   local label="$1"
-  shift
-  local hits
-  hits="$("$@" || true)"
-  if [ -n "$hits" ]; then
-    echo "✗ $label" >&2
-    echo "$hits" | sed 's/^/    /' >&2
-    violations=$((violations + 1))
+  local filter="$2"
+  shift 2
+  local raw hits status
+  set +e
+  raw="$("$@")"
+  status=$?
+  set -e
+  if [ "$status" -gt 1 ]; then
+    echo "✗ scanner failed (exit $status): $label" >&2
+    exit "$status"
+  fi
+  if [ "$status" -eq 0 ]; then
+    if [ "$filter" = "hex" ]; then
+      hits="$(printf '%s\n' "$raw" | strip_comments_and_recheck_hex)"
+    else
+      hits="$raw"
+    fi
+    if [ -n "$hits" ]; then
+      echo "✗ $label" >&2
+      echo "$hits" | sed 's/^/    /' >&2
+      violations=$((violations + 1))
+    fi
   fi
 }
 
 # Patterns match audit greps 1 and 2 above; pass command args directly without eval.
-check "Hex literal in app code" \
-  grep -rEn '(^|[^a-zA-Z0-9_/])#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b' src/ \
+check "Hex literal in app code" "hex" \
+  grep -rEn '(^|[^a-zA-Z0-9_/])#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})([^a-zA-Z0-9_]|$)' src/ \
     --include='*.tsx' --include='*.ts' --include='*.jsx' --include='*.js' \
     --include='*.vue' --include='*.svelte' --include='*.css' \
     --exclude='index.css' --exclude='globals.css'
 
-check "Generic palette used for semantic role" \
-  grep -rEn '(^|[^a-zA-Z0-9_-])(bg|text|border)-(red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|gray|slate|zinc|neutral|stone)-(50|[1-9]00|950)\b' src/ \
+check "Generic palette used for semantic role" "none" \
+  grep -rEn '(^|[^a-zA-Z0-9_-])(bg|text|border)-(red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|gray|slate|zinc|neutral|stone)-(50|[1-9]00|950)([^a-zA-Z0-9_-]|$)' src/ \
     --include='*.tsx' --include='*.ts' --include='*.jsx' --include='*.js' \
     --include='*.vue' --include='*.svelte'
 

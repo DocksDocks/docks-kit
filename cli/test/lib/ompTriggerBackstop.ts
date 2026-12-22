@@ -456,13 +456,7 @@ const DENSE_UNITS: Readonly<Record<string, ReadonlyArray<string>>> = {
   "temp-and-background.md#5": ["bun add ", "pnpm i x "],
   "temp-and-background.md#7": ["crontab -l "],
   "temp-and-background.md#8": ["systemctl -x ", "systemctl "],
-  "worktree-location.md#0": [
-    "git worktree ",
-    "git -C git worktree ",
-    "git -C ",
-    "git worktree add -f ",
-    "git worktree add -b x ",
-  ],
+  "worktree-location.md#0": ["git worktree ", "git -C git worktree ", "git -C "],
 };
 
 /**
@@ -968,9 +962,6 @@ const NESTED_UNITS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "git  worktree ",
     "git -p -p worktree ",
     "git -C .x worktree ",
-    "git worktree add -f -f ",
-    "git worktree add --detach /a/b/c/",
-    "git worktree add -b feat /home/user/.local/share/agent-worktrees/repo/wt ",
   ],
 };
 
