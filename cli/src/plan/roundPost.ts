@@ -1,8 +1,8 @@
 import { Effect } from "effect";
 
-import { refusal } from "./gateGit";
+import { parseJson } from "./ghClient";
+import { refusal } from "./git";
 import {
-  parseJson,
   readAuthorizingIssue,
   readPinnedIssue,
   type PinnedIssue,

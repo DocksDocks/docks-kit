@@ -10,9 +10,9 @@ import {
   type RepoTarget,
 } from "./args";
 import { argumentBytes } from "./bytes";
-import { refusal, requireGit } from "./gateGit";
+import { BRANCH_NAME } from "./core";
+import { refusal, requireGit } from "./git";
 import { pinRepository } from "./github";
-import { BRANCH_NAME } from "./landing";
 import { printLine } from "./output";
 import {
   parseReviewComment,

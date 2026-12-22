@@ -3,6 +3,7 @@ import {
   spawnSync,
   type SpawnSyncOptionsWithStringEncoding,
 } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 
@@ -13,6 +14,7 @@ import { nodeError } from "../engine-native/fileText";
 import { engineHome } from "../engine-native/home";
 import { createScratchDir, scratchRoot } from "../engine-native/scratch";
 import { FileError, fileOperation } from "../fileOperation";
+import type { GitObjectFormat } from "./core";
 import { LateStartError, SpawnError, type RepositoryInfo } from "./types";
 
 export const MAX_OUTPUT_MIB = 256;
@@ -520,6 +522,80 @@ function folderIdentity(path: FilePath): string | undefined {
   return stats.isDirectory() ? `${stats.dev}:${stats.ino}` : undefined;
 }
 
+export interface FileStat {
+  readonly isDirectory: boolean;
+  readonly isFile: boolean;
+  readonly isSymbolicLink: boolean;
+  readonly mode: number;
+}
+
+export type BoundedFileRead =
+  | { readonly kind: "ok"; readonly bytes: Buffer }
+  | { readonly kind: "not-file" }
+  | { readonly kind: "too-large"; readonly size?: number };
+
+const HASH_CHUNK = 1 << 16;
+
+function fileStat(path: FilePath): FileStat | undefined {
+  const stats = fs.lstatSync(path, { throwIfNoEntry: false });
+  if (stats === undefined) return undefined;
+  return {
+    isDirectory: stats.isDirectory(),
+    isFile: stats.isFile(),
+    isSymbolicLink: stats.isSymbolicLink(),
+    mode: stats.mode,
+  };
+}
+
+function fileBlobIdSync(path: FilePath, format: GitObjectFormat): string | undefined {
+  const fd = fs.openSync(path, "r");
+  try {
+    const { size } = fs.fstatSync(fd);
+    const hash = createHash(format).update(`blob ${size}\0`);
+    const chunk = Buffer.allocUnsafe(HASH_CHUNK);
+    let total = 0;
+    for (;;) {
+      const read = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (read === 0) break;
+      total += read;
+      if (total > size) return undefined;
+      hash.update(chunk.subarray(0, read));
+    }
+    return total === size ? hash.digest("hex") : undefined;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function readBoundedSync(path: FilePath, limit: number): BoundedFileRead {
+  let fd: number | undefined;
+  try {
+    const nonBlocking = process.platform === "win32" ? 0 : fs.constants.O_NONBLOCK;
+    fd = fs.openSync(path, fs.constants.O_RDONLY | nonBlocking);
+    const stats = fs.fstatSync(fd);
+    if (!stats.isFile()) return { kind: "not-file" };
+    if (stats.size > limit) return { kind: "too-large", size: stats.size };
+
+    let data = Buffer.allocUnsafe(stats.size + 1);
+    let length = 0;
+    for (;;) {
+      if (length === data.length) {
+        if (length > limit) break;
+        const grown = Buffer.allocUnsafe(Math.min(length * 2, limit + 1));
+        data.copy(grown, 0, 0, length);
+        data = grown;
+      }
+      const read = fs.readSync(fd, data, length, data.length - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    if (length > limit) return { kind: "too-large" };
+    return { kind: "ok", bytes: data.subarray(0, length) };
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 function regularFileBytes(path: FilePath): Buffer | undefined {
   if (!fs.lstatSync(path).isFile()) return undefined;
   const descriptor = fs.openSync(path, REGULAR_FILE_FLAGS);
@@ -530,24 +606,87 @@ function regularFileBytes(path: FilePath): Buffer | undefined {
   }
 }
 
+const corePlanFiles = {
+  entry: (path: Buffer) => fileOperation(() => checkoutEntry(path)),
+  lstat: (path: FilePath) => fileOperation(() => fileStat(path)),
+  readDirNames: (path: FilePath) =>
+    fileOperation((): ReadonlyArray<Buffer> => fs.readdirSync(path, { encoding: "buffer" })),
+  readBytes: (path: FilePath) => unlessMissing(() => fs.readFileSync(path)),
+  regularFileBytes: (path: FilePath) => unlessOtherKind(() => regularFileBytes(path)),
+  readBounded: (path: FilePath, limit: number) => fileOperation(() => readBoundedSync(path, limit)),
+  fileBlobId: (path: FilePath, format: GitObjectFormat) =>
+    fileOperation(() => fileBlobIdSync(path, format)),
+  folderIdentity: (path: FilePath) => unlessOtherKind(() => folderIdentity(path)),
+  folderEntryCount: (path: FilePath) => fileOperation(() => fs.readdirSync(path).length),
+  linkTarget: (path: FilePath) =>
+    unlessMissing(() => fs.readlinkSync(path, { encoding: "buffer" })),
+  symlink: (target: Buffer, path: string) => fileOperation(() => fs.symlinkSync(target, path)),
+  makeTempDir: (prefix: string) => fileOperation(() => fs.mkdtempSync(prefix)),
+  removeEmptyDir: (path: FilePath) => fileOperation(() => fs.rmdirSync(path)),
+  removeFolder: (path: FilePath) =>
+    fileOperation(() => fs.rmSync(path, { recursive: true, force: true })),
+  ensurePrivateDirectory: (path: FilePath) =>
+    fileOperation(() => {
+      fs.mkdirSync(path, { recursive: true, mode: 0o700 });
+      fs.chmodSync(path, 0o700);
+    }),
+  writeFile: (path: FilePath, data: string, mode?: number) =>
+    fileOperation(() =>
+      fs.writeFileSync(path, data, mode === undefined ? "utf8" : { encoding: "utf8", mode }),
+    ),
+  writeBytes: (path: FilePath, data: Uint8Array, mode?: number) =>
+    fileOperation(() => fs.writeFileSync(path, data, mode === undefined ? {} : { mode })),
+  rename: (from: FilePath, to: FilePath) => fileOperation(() => fs.renameSync(from, to)),
+  chmod: (path: FilePath, mode: number) => fileOperation(() => fs.chmodSync(path, mode)),
+  readFile: (path: FilePath) => fileOperation(() => fs.readFileSync(path, "utf8")),
+  createExclusive: (path: string, data: string, mode: number) =>
+    fileOperation(() => {
+      const descriptor = fs.openSync(path, "wx", mode);
+      try {
+        fs.writeFileSync(descriptor, data, "utf8");
+      } finally {
+        fs.closeSync(descriptor);
+      }
+    }),
+  remove: (path: FilePath) => fileOperation(() => fs.rmSync(path, { force: true })),
+};
+
 export class PlanFiles extends Context.Service<
   PlanFiles,
   {
     readonly entry: (path: Buffer) => Effect.Effect<CheckoutEntry, FileError>;
 
+    readonly lstat: (path: FilePath) => Effect.Effect<FileStat | undefined, FileError>;
+
+    readonly readDirNames: (path: FilePath) => Effect.Effect<ReadonlyArray<Buffer>, FileError>;
+
     readonly readBytes: (path: FilePath) => Effect.Effect<Buffer | undefined, FileError>;
 
     readonly regularFileBytes: (path: FilePath) => Effect.Effect<Buffer | undefined, FileError>;
+
+    readonly readBounded: (
+      path: FilePath,
+      limit: number,
+    ) => Effect.Effect<BoundedFileRead, FileError>;
+
+    readonly fileBlobId: (
+      path: FilePath,
+      format: GitObjectFormat,
+    ) => Effect.Effect<string | undefined, FileError>;
 
     readonly folderIdentity: (path: FilePath) => Effect.Effect<string | undefined, FileError>;
 
     readonly folderEntryCount: (path: FilePath) => Effect.Effect<number, FileError>;
 
-    readonly linkTarget: (path: string) => Effect.Effect<Buffer | undefined, FileError>;
+    readonly linkTarget: (path: FilePath) => Effect.Effect<Buffer | undefined, FileError>;
 
     readonly symlink: (target: Buffer, path: string) => Effect.Effect<void, FileError>;
 
     readonly scratchFolder: (label: string) => Effect.Effect<string, FileError>;
+
+    readonly makeTempDir: (prefix: string) => Effect.Effect<string, FileError>;
+
+    readonly removeEmptyDir: (path: FilePath) => Effect.Effect<void, FileError>;
 
     readonly removeFolder: (path: FilePath) => Effect.Effect<void, FileError>;
 
@@ -578,17 +717,17 @@ export class PlanFiles extends Context.Service<
     readonly remove: (path: FilePath) => Effect.Effect<void, FileError>;
   }
 >()("docks-kit/plan/PlanFiles") {
+  static readonly direct = PlanFiles.of({
+    ...corePlanFiles,
+    scratchFolder: () =>
+      Effect.fail(new FileError({ message: "scratchFolder requires FileSystem" })),
+  });
+
   static readonly layer = Layer.effect(
     PlanFiles,
     Effect.map(FileSystem.FileSystem, (fileSystem) =>
       PlanFiles.of({
-        entry: (path) => fileOperation(() => checkoutEntry(path)),
-        readBytes: (path) => unlessMissing(() => fs.readFileSync(path)),
-        regularFileBytes: (path) => unlessOtherKind(() => regularFileBytes(path)),
-        folderIdentity: (path) => unlessOtherKind(() => folderIdentity(path)),
-        folderEntryCount: (path) => fileOperation(() => fs.readdirSync(path).length),
-        linkTarget: (path) => unlessMissing(() => fs.readlinkSync(path, { encoding: "buffer" })),
-        symlink: (target, path) => fileOperation(() => fs.symlinkSync(target, path)),
+        ...corePlanFiles,
 
         scratchFolder: (label) =>
           createScratchDir(scratchRoot(engineHome()), label).pipe(
@@ -601,32 +740,6 @@ export class PlanFiles extends Context.Service<
               });
             }),
           ),
-        removeFolder: (path) =>
-          fileOperation(() => fs.rmSync(path, { recursive: true, force: true })),
-        ensurePrivateDirectory: (path) =>
-          fileOperation(() => {
-            fs.mkdirSync(path, { recursive: true, mode: 0o700 });
-            fs.chmodSync(path, 0o700);
-          }),
-        writeFile: (path, data, mode) =>
-          fileOperation(() =>
-            fs.writeFileSync(path, data, mode === undefined ? "utf8" : { encoding: "utf8", mode }),
-          ),
-        writeBytes: (path, data, mode) =>
-          fileOperation(() => fs.writeFileSync(path, data, mode === undefined ? {} : { mode })),
-        rename: (from, to) => fileOperation(() => fs.renameSync(from, to)),
-        chmod: (path, mode) => fileOperation(() => fs.chmodSync(path, mode)),
-        readFile: (path) => fileOperation(() => fs.readFileSync(path, "utf8")),
-        createExclusive: (path, data, mode) =>
-          fileOperation(() => {
-            const descriptor = fs.openSync(path, "wx", mode);
-            try {
-              fs.writeFileSync(descriptor, data, "utf8");
-            } finally {
-              fs.closeSync(descriptor);
-            }
-          }),
-        remove: (path) => fileOperation(() => fs.rmSync(path, { force: true })),
       }),
     ),
   );

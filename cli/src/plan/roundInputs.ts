@@ -11,7 +11,7 @@ import {
 } from "./args";
 import { argumentBytes } from "./bytes";
 import { gatedBodyReason, planRoundReceipt } from "./dispositions";
-import { refusal, requireGit } from "./gateGit";
+import { gitBatchCheck, refusal, requireGit } from "./git";
 import { pinRepository, type PinnedIssue } from "./github";
 import { printLine, writeOut } from "./output";
 import { contractVersion } from "./records";
@@ -201,15 +201,12 @@ const codeInputs = Effect.fn("plan.roundInputs.codeInputs")(function* (
   read: PinnedIssue,
   header: ReadonlyArray<string>,
 ) {
-  const git = roundGit(PREFIX);
   const { number, round, prev } = options;
   const head = options.head ?? "";
   const base = options.base ?? "";
   const defaultBranch = yield* checkDefaultBranch(PREFIX, read.facts.defaultBranch);
   const commitsToCheck = [head, base, ...(prev === undefined ? [] : [prev])];
-  const commitTypes = (yield* git(["cat-file", "--batch-check=%(objecttype)"], {
-    input: Buffer.from(commitsToCheck.map((commit) => `${commit}\n`).join(""), "utf8"),
-  })).stdout.split("\n");
+  const commitTypes = yield* gitBatchCheck("%(objecttype)", commitsToCheck, { prefix: PREFIX });
   for (const [index, commit] of commitsToCheck.entries()) {
     if (commitTypes[index]?.trim() !== "commit")
       return yield* refusal(`commit ${commit} is not readable`, PREFIX);

@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 
 import { checkCodeRoundComment, planRoundReceipt } from "./dispositions";
-import { refusal } from "./gateGit";
+import { refusal } from "./git";
 import {
   blockHiddenExample,
   commentDocument,
