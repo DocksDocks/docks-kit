@@ -16,6 +16,7 @@ const SHORT_TARGET = /^\.([0-9a-f]{16})$/;
 export interface ReplaceFileOptions {
   readonly mode?: number;
   readonly createOnly?: boolean;
+  readonly sweepStaleTemporaries?: boolean;
 }
 
 const writeTarget = Effect.fnUntraced(function* (target: string) {
@@ -137,12 +138,28 @@ function parseTemporaryName(entry: string): TemporaryName | undefined {
   };
 }
 
+export const isLiveTemporaryFile = Effect.fnUntraced(function* (
+  entry: string,
+  exitedPids: Map<number, boolean> = new Map(),
+) {
+  const parsed = parseTemporaryName(entry);
+  if (parsed === undefined) return false;
+  if (parsed.pid === process.pid) return true;
+  let exited = exitedPids.get(parsed.pid);
+  if (exited === undefined) {
+    exited = yield* processExited(parsed.pid);
+    exitedPids.set(parsed.pid, exited);
+  }
+  return !exited;
+});
+
 const removeStaleTemporaries = Effect.fnUntraced(function* (
   dir: string,
   owns: (target: TemporaryTarget) => boolean,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const entries = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
+  const exitedPids = new Map<number, boolean>();
   for (const entry of entries) {
     const parsed = parseTemporaryName(entry);
     if (parsed === undefined || parsed.pid === process.pid || !owns(parsed.target)) continue;
@@ -151,7 +168,13 @@ const removeStaleTemporaries = Effect.fnUntraced(function* (
       Effect.map((info) => info.type === "File"),
       Effect.orElseSucceed(() => false),
     );
-    if (!regular || !(yield* processExited(parsed.pid))) continue;
+    if (!regular) continue;
+    let exited = exitedPids.get(parsed.pid);
+    if (exited === undefined) {
+      exited = yield* processExited(parsed.pid);
+      exitedPids.set(parsed.pid, exited);
+    }
+    if (!exited) continue;
 
     yield* fs.remove(path).pipe(Effect.ignore);
   }
@@ -164,6 +187,36 @@ const removeStaleTemporariesOf = (file: string) => {
     target.kind === "name" ? target.name === name : target.tag === tag,
   );
 };
+
+export const sweepStaleTemporariesForFiles = Effect.fnUntraced(function* (
+  files: ReadonlyArray<string>,
+  options: { readonly resolved?: boolean } = {},
+) {
+  if (files.length === 0) return;
+  const resolved = options.resolved
+    ? files
+    : yield* Effect.forEach(files, writeTarget, { concurrency: 16 });
+  const byDir = new Map<string, { readonly names: Set<string>; readonly tags: Set<string> }>();
+  for (const file of resolved) {
+    const dir = dirname(file);
+    const name = basename(file);
+    let group = byDir.get(dir);
+    if (group === undefined) {
+      group = { names: new Set(), tags: new Set() };
+      byDir.set(dir, group);
+    }
+    group.names.add(name);
+    group.tags.add(nameTag(name));
+  }
+  yield* Effect.forEach(
+    [...byDir.entries()],
+    ([dir, { names, tags }]) =>
+      removeStaleTemporaries(dir, (target) =>
+        target.kind === "name" ? names.has(target.name) : tags.has(target.tag),
+      ),
+    { concurrency: 16, discard: true },
+  );
+});
 
 function errorSyscall(error: unknown): unknown {
   return typeof error === "object" && error !== null && "syscall" in error
@@ -209,16 +262,25 @@ const replaceWith = <E>(
           failure.error instanceof PlatformError &&
           errorSyscall(nodeError(failure.error)) === "open";
         if (!openFailed) yield* fs.remove(temporary).pipe(Effect.ignore);
-        return yield* written;
+        return yield* Effect.failCause(written.cause);
       }
       if (options.createOnly) {
         yield* fs.remove(temporary).pipe(Effect.retry({ times: 1 }), Effect.ignore);
       }
-      return yield* removeStaleTemporariesOf(file);
+      if (options.sweepStaleTemporaries !== false) {
+        yield* removeStaleTemporariesOf(file);
+      }
+      return file;
     }),
   );
 
 export const replaceFile = (
+  target: string,
+  content: string | Uint8Array,
+  options: ReplaceFileOptions = {},
+) => Effect.asVoid(replaceWith(target, content, options, () => Effect.void));
+
+export const replaceFileTarget = (
   target: string,
   content: string | Uint8Array,
   options: ReplaceFileOptions = {},
@@ -228,4 +290,7 @@ export const replaceFileKeepingOwner = (
   target: string,
   content: string | Uint8Array,
   options: ReplaceFileOptions = {},
-) => replaceWith(target, content, options, (file) => Effect.fail(new OwnerNotKept({ file })));
+) =>
+  Effect.asVoid(
+    replaceWith(target, content, options, (file) => Effect.fail(new OwnerNotKept({ file }))),
+  );
