@@ -2,17 +2,16 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import { Effect, Layer } from "effect";
 import { Command, CliOutput } from "effect/cli";
 
-import { EngineServicesLive } from "./services";
 import { KIT_VERSION } from "./kitVersion";
 import { prepareArgv } from "./argv";
 import { COMMANDS } from "./commands/registry";
 import { rootCommand, TIER_USAGE } from "./commands/root";
-import { OmpYamlReader } from "./engine-native/ompFastMode";
+import { OmpYamlReader } from "./engine-native/ompYamlReader";
 import { runPublicMain } from "./publicRun";
 
 const root = rootCommand.pipe(
   Command.withSubcommands(COMMANDS),
-  Command.provide(Layer.mergeAll(EngineServicesLive, OmpYamlReader.layer)),
+  Command.provide(OmpYamlReader.layer),
 );
 
 const ROOT_USAGE = "docks-kit <subcommand> [flags]";

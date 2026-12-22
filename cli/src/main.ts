@@ -8,9 +8,13 @@ if (process.env.DOCKS_KIT_NATIVE === "trace") {
 const { argv } = process;
 const skipStandaloneSeparator = Bun.isStandaloneExecutable && argv[2] === "--";
 const argsStart = skipStandaloneSeparator ? 3 : 2;
+const argCount = argv.length - argsStart;
 const first = argv[argsStart];
 
-if (argv.length === argsStart + 1 && (first === "--version" || first === "-v")) {
+if (argCount === 0) {
+  const { SUMMARY_TEXT } = await import("./summary");
+  process.stdout.write(SUMMARY_TEXT);
+} else if (argCount === 1 && (first === "--version" || first === "-v")) {
   process.stdout.write(`${KIT_VERSION}\n`);
 } else {
   const { runCli } = await import("./cliMain");

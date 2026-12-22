@@ -127,7 +127,7 @@ describe("update install detection", () => {
         "git",
         `const args = process.argv.slice(2);
 if (args[0] === "--version") process.exit(0);
-if (args.at(-1) === "--porcelain") {
+if (args.includes("status") && args.some((arg) => arg.startsWith("--porcelain"))) {
   process.stdout.write(" M package.json\\n");
   process.exit(0);
 }

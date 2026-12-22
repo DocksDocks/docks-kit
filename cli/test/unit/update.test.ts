@@ -37,6 +37,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -322,7 +323,9 @@ const recordingProcess = (
 
 /** A clean checkout on a branch with an upstream, already at the latest commit. */
 const currentCheckoutStdout = (_command: string, args: ReadonlyArray<string>): string => {
-  if (args.includes("@{u}")) return "origin/main";
+  if (args.includes("status")) {
+    return "# branch.oid 0123456789abcdef0123456789abcdef01234567\n# branch.head main\n# branch.upstream origin/main\n";
+  }
   if (args.at(-1) === "HEAD") return "0123456789abcdef0123456789abcdef01234567";
   return "";
 };
@@ -739,13 +742,14 @@ const BEFORE_HEAD = "0123456789abcdef0123456789abcdef01234567";
 const AFTER_HEAD = "89abcdef0123456789abcdef0123456789abcdef";
 
 /** A clean checkout whose pull moves HEAD and whose diff lists the named files. */
-const movedCheckoutStdout = (touched: ReadonlyArray<string>) => {
-  let headQueries = 0;
+const movedCheckoutStdout = (touched: ReadonlyArray<string>, separator = "\n") => {
   return (_command: string, args: ReadonlyArray<string>): string => {
-    if (args.includes("@{u}")) return "origin/main";
-    if (args.at(-1) === "HEAD") return headQueries++ === 0 ? BEFORE_HEAD : AFTER_HEAD;
+    if (args.includes("status")) {
+      return `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n# branch.upstream origin/main\n`;
+    }
+    if (args.at(-1) === "HEAD") return AFTER_HEAD;
     if (args.includes("--count")) return "1";
-    if (args.includes("--name-only")) return [...touched, "README.md"].join("\n");
+    if (args.includes("--name-only")) return [...touched, "README.md"].join(separator);
     return "";
   };
 };
@@ -1019,6 +1023,40 @@ describe("checkout update", () => {
     expect(calls).toEqual([{ command: "git", args: ["--version"] }]);
     expect(versionOptions).toMatchObject({ timeoutMs: VERSION_PROBE_LIMIT_MS, group: "shared" });
   });
+
+  it("reads clean status, upstream, and pre-pull HEAD in one porcelain v2 call", async () => {
+    const home = scratchRoot("porcelain");
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const calls: Array<RecordedSpawn> = [];
+
+    await Effect.runPromise(
+      updateCheckout(home, true).pipe(
+        Effect.provide(recordingProcess(calls, currentCheckoutStdout)),
+      ),
+    );
+
+    const gitArgs = calls.filter((call) => call.command === "git").map((call) => call.args);
+    expect(gitArgs).toEqual([
+      ["--version"],
+      ["-C", home, "--no-optional-locks", "status", "--porcelain=v2", "--branch"],
+      ["-C", home, "pull", "--ff-only"],
+      ["-C", home, "rev-parse", "HEAD"],
+    ]);
+  });
+
+  it("refuses a checkout whose porcelain v2 status reports no upstream", async () => {
+    const home = scratchRoot("no-upstream");
+    const errors = captureFailure();
+    const calls: Array<RecordedSpawn> = [];
+    const noUpstream = recordingProcess(calls, (_command, args) =>
+      args.includes("status") ? `# branch.oid ${BEFORE_HEAD}\n# branch.head main\n` : "",
+    );
+
+    await expect(
+      Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(noUpstream))),
+    ).rejects.toThrow("process.exit(2)");
+    expect(errors.join("\n")).toContain("current branch has no upstream");
+  });
 });
 
 describe("checkout dependency reinstall", () => {
@@ -1043,6 +1081,96 @@ describe("checkout dependency reinstall", () => {
       ]);
     },
   );
+
+  it("reinstalls on CRLF diff lines and scopes git diff to dependency files", async () => {
+    const home = scratchRoot("deps-crlf");
+    mkdirSync(join(home, "node_modules"), { recursive: true });
+    writeFileSync(join(home, "bun.lock"), "lock-new\n");
+    writeFileSync(join(home, "node_modules", ".docks-kit-bun.lock"), "lock-old\n");
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const calls: Array<RecordedCwdSpawn> = [];
+
+    await Effect.runPromise(
+      updateCheckout(home, true).pipe(
+        Effect.provide(cwdRecordingProcess(calls, movedCheckoutStdout(["bun.lock"], "\r\n"))),
+      ),
+    );
+
+    const diffCall = calls.find((call) => call.args.includes("--name-only"));
+    expect(diffCall?.args).toEqual([
+      "-C",
+      home,
+      "diff",
+      "--name-only",
+      BEFORE_HEAD,
+      AFTER_HEAD,
+      "--",
+      "bun.lock",
+      "package.json",
+    ]);
+    expect(calls.filter(isInstall)).toHaveLength(1);
+    expect(readFileSync(join(home, "node_modules", ".docks-kit-bun.lock"), "utf8")).toBe(
+      "lock-new\n",
+    );
+  });
+
+  it("invalidates the install stamp when bun install fails", async () => {
+    const home = scratchRoot("deps-stamp-fail");
+    mkdirSync(join(home, "node_modules"), { recursive: true });
+    const stamp = join(home, "node_modules", ".docks-kit-bun.lock");
+    writeFileSync(join(home, "bun.lock"), "lock-new\n");
+    writeFileSync(stamp, "lock-old\n");
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    captureFailure();
+    const calls: Array<RecordedCwdSpawn> = [];
+
+    await expect(
+      Effect.runPromise(
+        updateCheckout(home, true).pipe(
+          Effect.provide(
+            cwdRecordingProcess(calls, movedCheckoutStdout(["bun.lock"]), (command, args) =>
+              isInstall({ command, args }) ? 1 : 0,
+            ),
+          ),
+        ),
+      ),
+    ).rejects.toThrow("process.exit(1)");
+
+    expect(existsSync(stamp)).toBe(false);
+  });
+
+  it("refuses to stamp when bun.lock changes during bun install", async () => {
+    const home = scratchRoot("deps-stamp-drift");
+    mkdirSync(join(home, "node_modules"), { recursive: true });
+    const lock = join(home, "bun.lock");
+    const stamp = join(home, "node_modules", ".docks-kit-bun.lock");
+    writeFileSync(lock, "lock-before\n");
+    writeFileSync(stamp, "lock-old\n");
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const errors = captureFailure();
+    const gitOut = movedCheckoutStdout(["bun.lock"]);
+    const processLayer = Layer.succeed(
+      HostProcess,
+      HostProcess.of({
+        run: (command, args) =>
+          Effect.sync((): ProcessResult => {
+            if (isInstall({ command, args })) {
+              expect(existsSync(stamp)).toBe(false);
+              writeFileSync(lock, "lock-mutated\n");
+              return { exitCode: 0, stdout: "", stderr: "" };
+            }
+            return { exitCode: 0, stdout: gitOut(command, args), stderr: "" };
+          }),
+      }),
+    );
+
+    await expect(
+      Effect.runPromise(updateCheckout(home, true).pipe(Effect.provide(processLayer))),
+    ).rejects.toThrow("process.exit(1)");
+
+    expect(errors.join("\n")).toContain("bun.lock changed during the install");
+    expect(existsSync(stamp)).toBe(false);
+  });
 
   it("chains the sync without a reinstall when the pull changes no dependency file", async () => {
     const home = scratchRoot("nodeps");

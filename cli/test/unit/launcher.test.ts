@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -95,6 +96,7 @@ fi
 case "\${1:-}" in
   -s) printf '%s\\n' "\${FAKE_UNAME_S}" ;;
   -m) printf '%s\\n' "\${FAKE_UNAME_M}" ;;
+  -sm) printf '%s %s\\n' "\${FAKE_UNAME_S}" "\${FAKE_UNAME_M}" ;;
   *) exit 2 ;;
 esac
 `,
@@ -251,5 +253,45 @@ describe.skipIf(!POSIX_LAUNCHER_APPLIES)(launcherSuiteLabel, () => {
     expect(readFileSync(join(fixture.root, "bun-install.log"), "utf8")).toBe(
       "install --frozen-lockfile\n".repeat(4),
     );
+  });
+
+  it("prints captured bootstrap stderr when Bun download fails", () => {
+    const root = mkdtempSync(join(tmpdir(), "docks-launcher-bootstrap-"));
+    roots.push(root);
+    const binDir = join(root, "test-bin");
+    mkdirSync(binDir, { recursive: true });
+    for (const command of ["bash", "mktemp", "rm"]) {
+      const target = ["/bin", "/usr/bin", "/usr/local/bin"]
+        .map((dir) => join(dir, command))
+        .find((candidate) => existsSync(candidate));
+      if (target === undefined) throw new Error(`required system command not found: ${command}`);
+      symlinkSync(target, join(binDir, command));
+    }
+    cpSync(join(REPO_DIR, "docks-kit"), join(root, "docks-kit"));
+    chmodSync(join(root, "docks-kit"), 0o755);
+    writeFileSync(
+      join(binDir, "uname"),
+      `#!/bin/bash\ncase "\${1:-}" in\n  -sm) printf 'Linux x86_64\\n' ;;\n  *) exit 2 ;;\nesac\n`,
+    );
+    chmodSync(join(binDir, "uname"), 0o755);
+    writeFileSync(
+      join(binDir, "curl"),
+      "#!/bin/bash\necho 'curl: (22) failed download' >&2\nexit 22\n",
+    );
+    chmodSync(join(binDir, "curl"), 0o755);
+
+    const result = spawnSync("/bin/bash", [join(root, "docks-kit"), "--version"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HOME: root,
+        BUN_INSTALL: join(root, ".bun"),
+        PATH: binDir,
+      },
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("curl: (22) failed download");
+    expect(result.stderr).toContain("Bun install failed");
   });
 });

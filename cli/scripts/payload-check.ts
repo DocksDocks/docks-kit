@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { lstatSync, type Stats } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   folderOf,
@@ -20,9 +20,10 @@ function readProblem(
   root: string,
   path: PayloadPath,
   realFolders: Set<string>,
+  stats: Stats,
 ): string | undefined {
   try {
-    readPayloadFile(root, path, realFolders);
+    readPayloadFile(root, path, realFolders, stats);
     return undefined;
   } catch (error) {
     return `${messageOf(error)}; the CLI cannot load it: make it a readable UTF-8 file, or delete it`;
@@ -53,7 +54,7 @@ export function payloadTrackingProblems(
     const listedPath = read.get(path);
     const readFailure =
       present !== undefined && listedPath !== undefined
-        ? readProblem(root, listedPath, realFolders)
+        ? readProblem(root, listedPath, realFolders, present)
         : undefined;
     if (present === undefined) {
       problems.add(`${path} is missing: restore it, or delete it with git rm`);

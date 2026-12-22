@@ -1,5 +1,6 @@
 import { CliError } from "effect/cli";
-import { Cause, Console, Effect } from "effect";
+import { Cause, Effect } from "effect";
+import { bail } from "./bail";
 import { runEngineNative, type EngineFailure, type EngineOperation } from "./engine-native";
 import { failureText } from "./engine-native/errorText";
 import { nodeError } from "./engine-native/fileText";
@@ -105,6 +106,3 @@ export const engine = (operation: EngineOperation) =>
     }
     return undefined;
   });
-
-export const bail = (message: string, code = 2) =>
-  Console.error(message).pipe(Effect.andThen(Effect.sync(() => process.exit(code))));

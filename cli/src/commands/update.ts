@@ -1,27 +1,12 @@
 import { Command, Flag } from "effect/cli";
 import { Console, Effect } from "effect";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
-import { bail } from "../engine";
-import { isKitCheckout, kitHome } from "../kitHome";
-import {
-  DEPENDENCIES,
-  hostProbeExecutor,
-  resolvePath,
-  VERSION_PROBE_LIMIT_MS,
-} from "../engine-native/deps";
-import {
-  HostProcess,
-  p,
-  resolveForSpawn,
-  SPAWN_SYNC_MAX_OUTPUT,
-  type ProcessOptions,
-} from "../engine-native/exec";
-import { engineHome } from "../engine-native/home";
-import { hasOmpFullSync } from "../engine-native/ompFullSync";
-import { KIT_PLUGIN_NAME } from "../engine-native/ompKitPlugin";
-import { ompPaths } from "../engine-native/ompPaths";
-import { hostOs, type HostOs } from "../engine-native/os";
+import { bail } from "../bail";
+import type { ProcessOptions } from "../engine-native/exec";
+import type { HostOs } from "../engine-native/os";
+
+const joinSlash = (...parts: ReadonlyArray<string>): string => parts.join("/");
 
 const noSync = Flag.Boolean("no-sync").pipe(
   Flag.withDescription("Update the kit only; skip the chained flag-less sync"),
@@ -52,6 +37,9 @@ const runChild = (
   phase: UpdatePhase | "git",
 ) =>
   Effect.gen(function* () {
+    const [{ HostProcess, SPAWN_SYNC_MAX_OUTPUT }, { hostOs }] = yield* Effect.promise(() =>
+      Promise.all([import("../engine-native/exec"), import("../engine-native/os")]),
+    );
     const hostProcess = yield* HostProcess;
     return yield* hostProcess
       .run(command, args, {
@@ -66,7 +54,7 @@ const runChild = (
           if (phase === "git") return bail(refused.message, 2);
           const fix =
             phase.kind === "install" || phase.kind === "sync"
-              ? bunRecovery()
+              ? bunRecovery(hostOs())
               : "fix the package manager command";
           return phaseFailure(phase, `${refused.message} To continue, ${fix}`, 2);
         }),
@@ -77,9 +65,65 @@ const git = (home: string, args: Array<string>, writer = false) =>
   runChild("git", ["-C", home, ...args], { writer }, "git").pipe(
     Effect.map((res) => ({
       ok: res.error === undefined && res.exitCode === 0,
+      stdout: res.stdout,
       out: `${res.stdout}${res.stderr}`.trim(),
     })),
   );
+
+interface PorcelainV2Status {
+  readonly hasLocalChanges: boolean;
+  readonly upstream: string | undefined;
+  readonly headOid: string | undefined;
+}
+
+const parsePorcelainV2Status = (stdout: string): PorcelainV2Status => {
+  let hasLocalChanges = false;
+  let upstream: string | undefined;
+  let headOid: string | undefined;
+  for (const line of stdout.split(/\r?\n/)) {
+    if (line === "") continue;
+    if (line.startsWith("# ")) {
+      if (line.startsWith("# branch.upstream ")) {
+        upstream = line.slice("# branch.upstream ".length).trim();
+      } else if (line.startsWith("# branch.oid ")) {
+        const oid = line.slice("# branch.oid ".length).trim();
+        if (oid !== "" && oid !== "(initial)") headOid = oid;
+      }
+    } else {
+      hasLocalChanges = true;
+    }
+  }
+  return { hasLocalChanges, upstream, headOid };
+};
+
+const readFileBytesIfPresent = (path: string): Buffer | undefined => {
+  try {
+    return readFileSync(path);
+  } catch {
+    return undefined;
+  }
+};
+
+const removeFileIfPresent = (path: string): void => {
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    return;
+  }
+};
+
+const writeInstallStamp = (home: string, snapshot: Buffer): void => {
+  const nodeModules = join(home, "node_modules");
+  if (!existsSync(nodeModules)) return;
+  const stamp = join(nodeModules, ".docks-kit-bun.lock");
+  const temp = join(nodeModules, `.docks-kit-bun.lock.${process.pid}.tmp`);
+  try {
+    writeFileSync(temp, snapshot);
+    renameSync(temp, stamp);
+  } finally {
+    removeFileIfPresent(temp);
+  }
+};
 
 const fileIdentity = (path: string) => {
   try {
@@ -113,6 +157,10 @@ export const windowsBunPath = (candidate: string, cwd: string): string =>
 
 const captureBun = Effect.fnUntraced(function* (originalEntry: () => string | undefined) {
   if (typeof Bun === "undefined" || !Bun.isStandaloneExecutable) return "script" as const;
+  const [{ DEPENDENCIES, hostProbeExecutor, resolvePath }, { HostProcess, resolveForSpawn }] =
+    yield* Effect.promise(() =>
+      Promise.all([import("../engine-native/deps"), import("../engine-native/exec")]),
+    );
   const hostProcess = yield* HostProcess;
   const candidate = yield* resolvePath(DEPENDENCIES.bun, {
     ...hostProbeExecutor(hostProcess),
@@ -143,16 +191,26 @@ const bunUnchanged = (snapshot: NativeBun): boolean => {
 };
 
 const activeTargetHasFullSync = () =>
-  ompPaths({ home: engineHome(), env: process.env, platform: process.platform }).pipe(
-    Effect.flatMap(hasOmpFullSync),
-  );
+  Effect.gen(function* () {
+    const [{ engineHome }, { hasOmpFullSync }, { ompPaths }] = yield* Effect.promise(() =>
+      Promise.all([
+        import("../engine-native/home"),
+        import("../engine-native/ompFullSync"),
+        import("../engine-native/ompPaths"),
+      ]),
+    );
+    return yield* ompPaths({
+      home: engineHome(),
+      env: process.env,
+      platform: process.platform,
+    }).pipe(Effect.flatMap(hasOmpFullSync));
+  });
 
-const bunRecovery = (): string => {
+const bunRecovery = (host: HostOs): string => {
   const advice = "put the absolute directory of a separate Bun executable first on PATH";
-  return hostOs().id === "windows"
-    ? `${advice} (run the updater from a different directory)`
-    : advice;
+  return host.id === "windows" ? `${advice} (run the updater from a different directory)` : advice;
 };
+
 const UNRESOLVED_ROOT =
   "global package update completed, but the updated package root could not be resolved";
 
@@ -185,6 +243,7 @@ const bunExecutable = Effect.fnUntraced(function* (
   phase: UpdatePhase,
 ) {
   if (snapshot === "script") return process.execPath;
+  const { hostOs } = yield* Effect.promise(() => import("../engine-native/os"));
   let reason: string;
   if (snapshot === undefined) {
     reason = "Bun not found";
@@ -210,10 +269,11 @@ const bunExecutable = Effect.fnUntraced(function* (
     }
   }
 
-  return yield* phaseFailure(phase, `${reason} - ${bunRecovery()}`);
+  return yield* phaseFailure(phase, `${reason} - ${bunRecovery(hostOs())}`);
 });
 
 const chainSync = Effect.fnUntraced(function* (bun: string, entry: string, phase: SyncPhase) {
+  const { hostOs } = yield* Effect.promise(() => import("../engine-native/os"));
   const { newHome } = phase;
   const res = yield* runChild(
     bun,
@@ -227,7 +287,7 @@ const chainSync = Effect.fnUntraced(function* (bun: string, entry: string, phase
   if (res.error !== undefined) {
     return yield* phaseFailure(
       phase,
-      `could not start sync with Bun at ${bun}: ${res.error.message} - ${bunRecovery()}`,
+      `could not start sync with Bun at ${bun}: ${res.error.message} - ${bunRecovery(hostOs())}`,
     );
   }
   if (res.exitCode !== 0) return yield* Effect.sync(() => process.exit(res.exitCode ?? 1));
@@ -235,15 +295,20 @@ const chainSync = Effect.fnUntraced(function* (bun: string, entry: string, phase
 });
 
 const printPluginOnlySteps = (newHome?: string) =>
-  Console.log(
-    [
-      "Sync did not run: the active omp target has no full-sync record.",
-      `To update the omp plugin only, run: omp plugin upgrade ${KIT_PLUGIN_NAME}`,
-      newHome === undefined
-        ? "To install the full kit with its omp config, run: docks-kit sync"
-        : `To install the full kit with its omp config: ${movedSyncAdvice(newHome)}`,
-    ].join("\n"),
-  );
+  Effect.gen(function* () {
+    const { KIT_PLUGIN_NAME } = yield* Effect.promise(
+      () => import("../engine-native/ompKitPlugin"),
+    );
+    yield* Console.log(
+      [
+        "Sync did not run: the active omp target has no full-sync record.",
+        `To update the omp plugin only, run: omp plugin upgrade ${KIT_PLUGIN_NAME}`,
+        newHome === undefined
+          ? "To install the full kit with its omp config, run: docks-kit sync"
+          : `To install the full kit with its omp config: ${movedSyncAdvice(newHome)}`,
+      ].join("\n"),
+    );
+  });
 
 type PackageBinEntry =
   | { readonly ok: true; readonly entry: string }
@@ -283,7 +348,7 @@ const packageBinEntry = (home: string): PackageBinEntry => {
 };
 
 const readPackageVersion = (home: string): string => {
-  const doc = readPackageManifest(p(home, "package.json"));
+  const doc = readPackageManifest(joinSlash(home, "package.json"));
   if (doc === null || typeof doc !== "object" || !("version" in doc)) return "";
   return typeof doc.version === "string" ? doc.version : "";
 };
@@ -310,18 +375,21 @@ const capturePackageRoot = (command: string, args: ReadonlyArray<string>, phase:
     })),
   );
 
-const hostPathKey = (value: string, host: HostOs): string =>
-  host.id === "windows"
+const isWindowsHost = (host?: HostOs): boolean =>
+  host !== undefined ? host.id === "windows" : process.platform === "win32";
+
+const hostPathKey = (value: string, host?: HostOs): string =>
+  isWindowsHost(host)
     ? value.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase()
     : value.replace(/\/+$/, "");
 
-export const samePackageHome = (a: string, b: string, host: HostOs = hostOs()): boolean =>
+export const samePackageHome = (a: string, b: string, host?: HostOs): boolean =>
   hostPathKey(a, host) === hostPathKey(b, host);
 
 export const packageManagerForHome = (
   home: string,
   environment: NodeJS.ProcessEnv = process.env,
-  host: HostOs = hostOs(),
+  host?: HostOs,
 ): PackageManager => {
   const normalizedHome = hostPathKey(home, host);
   const underEnvironmentRoot = (name: "BUN_INSTALL_GLOBAL_DIR" | "BUN_INSTALL"): boolean => {
@@ -363,7 +431,7 @@ export const resolveGlobalPackageHome = Effect.fnUntraced(function* <E, R>(
     const root = result.stdout.trim();
     return root === ""
       ? { ok: false, diagnostic: "npm root -g failed: empty output" }
-      : { ok: true, home: p(root, "docks-kit") };
+      : { ok: true, home: joinSlash(root, "docks-kit") };
   }
 
   const globalHeader = result.stdout
@@ -376,7 +444,7 @@ export const resolveGlobalPackageHome = Effect.fnUntraced(function* <E, R>(
       : /^(.*) node_modules(?: \(.*\))?$/.exec(globalHeader)?.[1];
   return globalDir === undefined || globalDir === ""
     ? { ok: false, diagnostic: "bun pm -g ls did not report its global package root" }
-    : { ok: true, home: p(globalDir, "node_modules", "docks-kit") };
+    : { ok: true, home: joinSlash(globalDir, "node_modules", "docks-kit") };
 });
 
 export const packageUpdateResult = (
@@ -399,6 +467,7 @@ export const packageUpdateResult = (
 
 export const updateCheckout = (home: string, skipSync: boolean) =>
   Effect.gen(function* () {
+    const { VERSION_PROBE_LIMIT_MS } = yield* Effect.promise(() => import("../engine-native/deps"));
     const version = yield* runChild(
       "git",
       ["--version"],
@@ -416,25 +485,26 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
       return yield* bail("git not found - cannot update the kit checkout");
     }
 
-    const dirty = yield* git(home, ["--no-optional-locks", "status", "--porcelain"]);
-    if (!dirty.ok) return yield* bail(`git status failed in ${home}: ${dirty.out}`);
-    if (dirty.out !== "") {
+    const status = yield* git(home, [
+      "--no-optional-locks",
+      "status",
+      "--porcelain=v2",
+      "--branch",
+    ]);
+    if (!status.ok) return yield* bail(`git status failed in ${home}: ${status.out}`);
+    const parsed = parsePorcelainV2Status(status.stdout);
+    if (parsed.hasLocalChanges) {
       return yield* bail(
         `kit checkout ${home} has local changes - commit or stash them, then re-run ${updateRetry(skipSync)}`,
       );
     }
-    const upstream = yield* git(home, [
-      "rev-parse",
-      "--abbrev-ref",
-      "--symbolic-full-name",
-      "@{u}",
-    ]);
-    if (!upstream.ok) {
+    if (parsed.upstream === undefined || parsed.upstream === "") {
       return yield* bail(
         "current branch has no upstream - set one (git branch --set-upstream-to) or update manually",
       );
     }
-    const before = (yield* git(home, ["rev-parse", "HEAD"])).out;
+    const upstream = parsed.upstream;
+    const before = parsed.headOid ?? (yield* git(home, ["rev-parse", "HEAD"])).out;
     const entry = join(home, "cli", "src", "main.ts");
     const snapshot = yield* captureBun(() => entry);
     const pull = yield* git(home, ["pull", "--ff-only"], true);
@@ -445,13 +515,25 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
     if (changed) {
       const count = (yield* git(home, ["rev-list", "--count", `${before}..${after}`])).out;
       yield* Console.log(
-        `Updated ${before.slice(0, 7)}..${after.slice(0, 7)} (${count} commit(s) from ${upstream.out}).`,
+        `Updated ${before.slice(0, 7)}..${after.slice(0, 7)} (${count} commit(s) from ${upstream}).`,
       );
 
-      const touched = (yield* git(home, ["diff", "--name-only", before, after])).out.split("\n");
+      const touched = (yield* git(home, [
+        "diff",
+        "--name-only",
+        before,
+        after,
+        "--",
+        "bun.lock",
+        "package.json",
+      ])).out.split(/\r?\n/);
       if (touched.includes("bun.lock") || touched.includes("package.json")) {
         const install: UpdatePhase = { kind: "install", home, skipSync };
         const bun = yield* bunExecutable(snapshot, entry, install);
+        const lockFile = join(home, "bun.lock");
+        const installStamp = join(home, "node_modules", ".docks-kit-bun.lock");
+        const lockSnapshot = readFileBytesIfPresent(lockFile);
+        removeFileIfPresent(installStamp);
         const res = yield* runChild(
           bun,
           ["install", "--frozen-lockfile"],
@@ -468,10 +550,17 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
             `'bun install --frozen-lockfile' failed${detail} - fix the error`,
           );
         }
+        if (lockSnapshot !== undefined) {
+          const currentLock = readFileBytesIfPresent(lockFile);
+          if (currentLock === undefined || !lockSnapshot.equals(currentLock)) {
+            return yield* phaseFailure(install, "bun.lock changed during the install");
+          }
+          writeInstallStamp(home, lockSnapshot);
+        }
       }
     } else {
       yield* Console.log(
-        `Already at the latest version (${after.slice(0, 7)}, upstream ${upstream.out}).`,
+        `Already at the latest version (${after.slice(0, 7)}, upstream ${upstream}).`,
       );
     }
 
@@ -493,7 +582,9 @@ export const updateCheckout = (home: string, skipSync: boolean) =>
 
 export const updatePackage = (home: string, skipSync: boolean) =>
   Effect.gen(function* () {
-    const manager = packageManagerForHome(home);
+    const { hostOs } = yield* Effect.promise(() => import("../engine-native/os"));
+    const host = hostOs();
+    const manager = packageManagerForHome(home, process.env, host);
     const beforeVersion = readPackageVersion(home);
 
     const updateArgs =
@@ -518,7 +609,7 @@ export const updatePackage = (home: string, skipSync: boolean) =>
       if (res.error === undefined) return yield* bail(failure, 1);
       const reason =
         manager === "bun" && snapshot !== "script"
-          ? `could not start bun add at ${executable}: ${res.error.message} - ${bunRecovery()}`
+          ? `could not start bun add at ${executable}: ${res.error.message} - ${bunRecovery(host)}`
           : `${failure}: ${res.error.message} - check the ${manager} installation and PATH`;
       return yield* phaseFailure(add, reason);
     }
@@ -536,11 +627,11 @@ export const updatePackage = (home: string, skipSync: boolean) =>
     const afterVersion = readPackageVersion(updated.home);
     if (afterVersion === "") {
       return yield* bail(
-        `global package update completed, but ${p(updated.home, "package.json")} has no readable version`,
+        `global package update completed, but ${joinSlash(updated.home, "package.json")} has no readable version`,
         1,
       );
     }
-    const sameRoot = samePackageHome(home, updated.home);
+    const sameRoot = samePackageHome(home, updated.home, host);
     const newHome = sameRoot ? undefined : updated.home;
     const result = packageUpdateResult(beforeVersion, afterVersion, sameRoot);
     if (result.message !== "") yield* Console.log(result.message);
@@ -567,20 +658,26 @@ export const updatePackage = (home: string, skipSync: boolean) =>
 
 export const updateCommand = Command.make("update", { noSync }, (config) =>
   Effect.gen(function* () {
-    const home = yield* kitHome().pipe(
-      Effect.catchTag("KitHomeInvalid", (invalid) =>
-        Effect.die(new Error(invalid.message, { cause: invalid.cause })),
-      ),
+    const [{ isKitCheckout, kitHome }, { HostProcess }] = yield* Effect.promise(() =>
+      Promise.all([import("../kitHome"), import("../engine-native/exec")]),
     );
-    if (yield* isKitCheckout(home)) {
-      return yield* updateCheckout(home, config.noSync);
-    }
-    if (home.includes("node_modules")) {
-      return yield* updatePackage(home, config.noSync);
-    }
-    return yield* bail(
-      `kit home ${home} is neither a git checkout nor a global package install - reinstall the kit as a git checkout or with 'bun add -g docks-kit'`,
-    );
+    const run = Effect.gen(function* () {
+      const home = yield* kitHome().pipe(
+        Effect.catchTag("KitHomeInvalid", (invalid) =>
+          Effect.die(new Error(invalid.message, { cause: invalid.cause })),
+        ),
+      );
+      if (yield* isKitCheckout(home)) {
+        return yield* updateCheckout(home, config.noSync);
+      }
+      if (home.includes("node_modules")) {
+        return yield* updatePackage(home, config.noSync);
+      }
+      return yield* bail(
+        `kit home ${home} is neither a git checkout nor a global package install - reinstall the kit as a git checkout or with 'bun add -g docks-kit'`,
+      );
+    });
+    return yield* run.pipe(Effect.provide(HostProcess.layer));
   }),
 ).pipe(
   Command.withDescription(

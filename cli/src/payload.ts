@@ -14,6 +14,12 @@ export function payloadText(path: PayloadPath): string {
 }
 
 export function payloadBytes(path: PayloadPath): Buffer {
+  const reader = files();
+  if (reader.getBytes !== undefined) {
+    const bytes = reader.getBytes(path);
+    if (bytes === undefined) throw new Error(`the payload holds no ${path}`);
+    return bytes;
+  }
   return Buffer.from(payloadText(path));
 }
 

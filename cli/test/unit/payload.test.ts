@@ -17,6 +17,7 @@ import { validVersion } from "../../src/kitVersion";
 import { payloadDisplayPath } from "../../src/payload";
 import {
   fileKindProblem,
+  lazyPayloadFiles,
   payloadSourcePaths,
   readPayloadFile,
   readPayloadFiles,
@@ -71,6 +72,21 @@ describe("SoT payload", () => {
 
   it("labels payload sources as embedded", () => {
     expect(payloadDisplayPath("SoT/toolchain.json")).toBe("embedded:SoT/toolchain.json");
+  });
+
+  it("loads checkout files lazily per path and exposes exact bytes via getBytes", () => {
+    const bytes = Buffer.from("\uFEFF# probe\r\n");
+    write(PLUGIN_FILE, bytes);
+    write("SoT/.omp/plugin/rules/binary.md", Buffer.from([0x23, 0x20, 0xff, 0x0a]));
+
+    const files = lazyPayloadFiles(root);
+
+    expect([...files.keys()]).toContain(PLUGIN_FILE);
+    expect(files.getBytes?.(PLUGIN_FILE)?.equals(bytes)).toBe(true);
+    expect(files.get(PLUGIN_FILE)).toBe("\uFEFF# probe\r\n");
+    expect(() => files.get("SoT/.omp/plugin/rules/binary.md")).toThrow(
+      "SoT/.omp/plugin/rules/binary.md is not valid UTF-8",
+    );
   });
 });
 

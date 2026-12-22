@@ -19,7 +19,10 @@ export type PayloadPath =
   | `${typeof PLUGIN_PAYLOAD_DIR}/${string}`;
 
 export type PayloadFiles = ReadonlyMap<PayloadPath, string>;
-export type PayloadReader = Pick<PayloadFiles, "keys" | "get">;
+
+export interface PayloadReader extends Pick<PayloadFiles, "keys" | "get"> {
+  readonly getBytes?: (path: PayloadPath) => Buffer | undefined;
+}
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -84,19 +87,29 @@ function unreadable(path: PayloadPath, error: unknown): Error {
   return new Error(`${path} cannot be read: ${reason}`, { cause: error });
 }
 
-export function readPayloadFile(
+interface DecodedPayloadEntry {
+  readonly text: string;
+  readonly bytes: Buffer;
+}
+
+function readPayloadEntry(
   root: string,
   path: PayloadPath,
-  realFolders: Set<string> = new Set(),
-): string {
+  realFolders: Set<string>,
+  existingStats?: Stats,
+): DecodedPayloadEntry {
   const folderProblem = realFolderProblem(root, folderOf(path), realFolders);
   if (folderProblem !== undefined) throw new Error(folderProblem);
   const file = join(root, ...path.split("/"));
   let stats: Stats;
-  try {
-    stats = lstatSync(file);
-  } catch (error) {
-    throw unreadable(path, error);
+  if (existingStats !== undefined) {
+    stats = existingStats;
+  } else {
+    try {
+      stats = lstatSync(file);
+    } catch (error) {
+      throw unreadable(path, error);
+    }
   }
   const kindProblem = fileKindProblem(stats);
   if (kindProblem !== undefined) throw new Error(`${path} ${kindProblem}`);
@@ -107,10 +120,19 @@ export function readPayloadFile(
     throw unreadable(path, error);
   }
   try {
-    return STRICT_UTF8.decode(bytes);
+    return { text: STRICT_UTF8.decode(bytes), bytes };
   } catch (error) {
     throw new Error(`${path} is not valid UTF-8`, { cause: error });
   }
+}
+
+export function readPayloadFile(
+  root: string,
+  path: PayloadPath,
+  realFolders: Set<string> = new Set(),
+  existingStats?: Stats,
+): string {
+  return readPayloadEntry(root, path, realFolders, existingStats).text;
 }
 
 export function readPayloadFiles(root: string): PayloadFiles {
@@ -120,6 +142,37 @@ export function readPayloadFiles(root: string): PayloadFiles {
   );
 }
 
+export function lazyPayloadFiles(root: string): PayloadReader {
+  const realFolders = new Set<string>();
+  let paths: ReadonlyArray<PayloadPath> | undefined;
+  let pathSet: ReadonlySet<PayloadPath> | undefined;
+  const cache = new Map<PayloadPath, DecodedPayloadEntry>();
+
+  const ensurePaths = (): ReadonlyArray<PayloadPath> => {
+    if (paths === undefined) {
+      paths = payloadSourcePaths(root);
+      pathSet = new Set(paths);
+    }
+    return paths;
+  };
+
+  const load = (path: PayloadPath): DecodedPayloadEntry | undefined => {
+    const cached = cache.get(path);
+    if (cached !== undefined) return cached;
+    ensurePaths();
+    if (!pathSet?.has(path)) return undefined;
+    const entry = readPayloadEntry(root, path, realFolders);
+    cache.set(path, entry);
+    return entry;
+  };
+
+  return {
+    keys: () => ensurePaths().values(),
+    get: (path) => load(path)?.text,
+    getBytes: (path) => load(path)?.bytes,
+  };
+}
+
 export function payloadFiles(): PayloadReader {
-  return readPayloadFiles(resolve(import.meta.dirname, "..", ".."));
+  return lazyPayloadFiles(resolve(import.meta.dirname, "..", ".."));
 }
