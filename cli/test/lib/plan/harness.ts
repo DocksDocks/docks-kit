@@ -357,6 +357,7 @@ export type PlanCliContext = {
       readonly env?: NodeJS.ProcessEnv;
       readonly cwd?: string;
       readonly deadlineMs?: number;
+      readonly expectedGh?: string;
     },
     ...args: ReadonlyArray<string>
   ) => PlanResult;
@@ -465,12 +466,15 @@ export function planCliContext(): PlanCliContext {
       readonly env?: NodeJS.ProcessEnv;
       readonly cwd?: string;
       readonly deadlineMs?: number;
+      readonly expectedGh?: string;
     },
     ...args: ReadonlyArray<string>
   ): PlanResult {
     const childCwd = options.cwd ?? scratch;
     const env = { ...isolatedEnv, ...options.env };
-    if (PLAN_CLI_HOST_SUPPORTED) assertGhResolvesToStub(env["PATH"] ?? "", GH_STUB, childCwd);
+    if (PLAN_CLI_HOST_SUPPORTED) {
+      assertGhResolvesToStub(env["PATH"] ?? "", options.expectedGh ?? GH_STUB, childCwd);
+    }
     return runPlanCommand(args, {
       cwd: childCwd,
       env,

@@ -22,6 +22,7 @@ import {
   assertGhResolvesToStub,
   planCliContext,
   resolveGhStubDir,
+  shellQuote,
 } from "../../lib/plan/harness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
@@ -600,6 +601,51 @@ console.log(JSON.stringify({ dir: GH_STUB_DIR, status: r.status, out: r.stdout.t
             "list",
           ),
         ).toThrow(/PATH resolves gh to/);
+
+        const wrapperBin = join(root, "wrapper-bin");
+        mkdirSync(wrapperBin);
+        const wrapperGh = join(wrapperBin, "gh");
+        writeFileSync(wrapperGh, `#!/bin/sh\nexec ${shellQuote(GH_STUB)} "$@"\n`);
+        chmodSync(wrapperGh, 0o755);
+        assertGhResolvesToStub(
+          `${wrapperBin}${delimiter}${context.env["PATH"] ?? ""}`,
+          wrapperGh,
+          childCwd,
+        );
+        const wrappedResult = context.runWithEnv(
+          {
+            expectedGh: wrapperGh,
+            env: { PATH: `${wrapperBin}${delimiter}${context.env["PATH"] ?? ""}` },
+          },
+          "list",
+        );
+        expect(wrappedResult.status, wrappedResult.stderr).toBe(0);
+        expect(() =>
+          context.runWithEnv(
+            {
+              expectedGh: wrapperGh,
+              env: {
+                PATH: `${wrongBin}${delimiter}${wrapperBin}${delimiter}${context.env["PATH"] ?? ""}`,
+              },
+            },
+            "list",
+          ),
+        ).toThrow(/PATH resolves gh to/);
+        expect(() =>
+          assertGhResolvesToStub(`missing-rel${delimiter}${wrapperBin}`, wrapperGh, childCwd),
+        ).toThrow(/PATH contains non-absolute segment/);
+        expect(() =>
+          context.runWithEnv(
+            {
+              cwd: childCwd,
+              expectedGh: wrapperGh,
+              env: {
+                PATH: `missing-rel${delimiter}${wrapperBin}${delimiter}${context.env["PATH"] ?? ""}`,
+              },
+            },
+            "list",
+          ),
+        ).toThrow(/PATH contains non-absolute segment/);
         expect(existsSync(rogueMarker)).toBe(false);
       } finally {
         rmSync(root, { recursive: true, force: true });

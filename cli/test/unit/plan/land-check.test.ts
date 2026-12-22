@@ -1172,6 +1172,7 @@ function landCheck(
   return land.context.runWithEnv(
     {
       cwd,
+      expectedGh: lockedGh,
       env: { PATH: `${lockBin}${delimiter}${land.context.env["PATH"] ?? ""}` },
     },
     "land-check",
