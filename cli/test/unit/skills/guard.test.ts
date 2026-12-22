@@ -763,9 +763,10 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
 
   it("matches direct frontFindings, slopFindings, and scoreSkill against parseSkill delegates", () => {
     const now = Date.now();
+    const singleSlop = skillText(BASE_FRONTMATTER, ["A robust check.", ...bodyLines(79)]);
     const samples = [
       skillText(BASE_FRONTMATTER, BASE_BODY),
-      skillText(BASE_FRONTMATTER, ["A robust check.", ...bodyLines(79)]),
+      singleSlop,
       skillText(replaced("description:", "description: Use when: probing"), bodyLines(10)),
       `${[...BASE_FRONTMATTER, "---", ...BASE_BODY].join("\n")}\n`,
     ];
@@ -777,5 +778,13 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
       expect(slopFindingsOf(parsed)).toEqual(slopFindings(content));
       expect(scoreSkillOf(parsed, now)).toBe(scoreSkill(content, now));
     }
+    expect(slopFindings(singleSlop)).toEqual([
+      {
+        level: "warn",
+        rule: "slop",
+        message: "1 slop word(s) in prose (comprehensive/robust/elegant/seamless)",
+      },
+    ]);
+    expect(scoreSkill(singleSlop, now)).toBe(BASE_POINTS - 1);
   });
 });

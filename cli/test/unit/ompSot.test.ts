@@ -81,10 +81,19 @@ describe("SoT omp tree", () => {
   it("keeps Astra off non-reviewers, hides reviewer roles, uncaps effort, and inherits reviewer service tiers", () => {
     const config = ompConfig();
     const roles = configField(config, "modelRoles", isModelRoles);
-    const astraRoles = ["astra", "reviewer", "code_reviewer", "plan_reviewer"];
+    const chains = fallbackChains(config);
+    const reviewerRoles = ["reviewer", "code_reviewer", "plan_reviewer"];
+    const astraRoles = ["astra", ...reviewerRoles];
+    const astraChains = ["fable", ...reviewerRoles];
     expect(
       Object.entries(roles).filter(
-        ([role, selector]) => !astraRoles.includes(role) && selector.includes("-astra"),
+        ([role, selector]) => !astraRoles.includes(role) && /astra/i.test(selector),
+      ),
+    ).toEqual([]);
+    expect(
+      Object.entries(chains).filter(
+        ([role, chain]) =>
+          !astraChains.includes(role) && chain.some((selector) => /astra/i.test(selector)),
       ),
     ).toEqual([]);
     expect(config["modelTags"]).toHaveProperty(["reviewer", "hidden"], true);
