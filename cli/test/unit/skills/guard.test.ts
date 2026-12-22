@@ -760,29 +760,74 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
     );
   });
 
-  it("parseSkill snapshot matches string helpers across valid, slop, and invalid YAML skills", () => {
+  it("parseSkill snapshot matches fixed expectations across valid, slop, and invalid YAML skills", () => {
     const now = Date.now();
     const cases = [
-      skillText(BASE_FRONTMATTER, BASE_BODY),
-      skillText(BASE_FRONTMATTER, ["A robust check.", ...bodyLines(79)]),
-      skillText(replaced("description:", "description: Use when: probing"), bodyLines(10)),
-      `${[...BASE_FRONTMATTER, "---", ...BASE_BODY].join("\n")}\n`,
+      {
+        content: skillText(BASE_FRONTMATTER, BASE_BODY),
+        front: [],
+        slop: [],
+        score: BASE_POINTS,
+      },
+      {
+        content: skillText(BASE_FRONTMATTER, ["A robust check.", ...bodyLines(79)]),
+        front: [],
+        slop: [
+          {
+            level: "warn",
+            rule: "slop",
+            message: "1 slop word(s) in prose (comprehensive/robust/elegant/seamless)",
+          },
+        ],
+        score: BASE_POINTS - 1,
+      },
+      {
+        content: skillText(
+          replaced("description:", "description: Use when: probing"),
+          bodyLines(10),
+        ),
+        front: [
+          {
+            level: "fail",
+            rule: "frontmatter",
+            message:
+              "invalid YAML frontmatter: Nested mappings are not allowed in compact mappings at line 2, column 14",
+          },
+          {
+            level: "warn",
+            rule: "body-length",
+            message: bodyWarning(10),
+          },
+        ],
+        slop: [],
+        score: 2,
+      },
+      {
+        content: `${[...BASE_FRONTMATTER, "---", ...BASE_BODY].join("\n")}\n`,
+        front: [
+          {
+            level: "fail",
+            rule: "frontmatter",
+            message: "the file must start with the YAML frontmatter fence ---",
+          },
+          {
+            level: "warn",
+            rule: "body-length",
+            message: bodyWarning(0),
+          },
+        ],
+        slop: [],
+        score: 2,
+      },
     ];
-    for (const content of cases) {
-      const parsed = parseSkill(content);
-      expect(frontFindingsOf("skills/probe", parsed, now)).toEqual(
-        frontFindings("skills/probe", content, now),
-      );
-      expect(slopFindingsOf(parsed)).toEqual(slopFindings(content));
-      expect(scoreSkillOf(parsed, now)).toEqual(scoreSkill(content, now));
+    for (const item of cases) {
+      const parsed = parseSkill(item.content);
+      expect(frontFindingsOf("skills/probe", parsed, now)).toEqual(item.front);
+      expect(frontFindings("skills/probe", item.content, now)).toEqual(item.front);
+      expect(slopFindingsOf(parsed)).toEqual(item.slop);
+      expect(slopFindings(item.content)).toEqual(item.slop);
+      expect(scoreSkillOf(parsed, now)).toBe(item.score);
+      expect(scoreSkill(item.content, now)).toBe(item.score);
     }
-    const invalidYamlShortBody = skillText(
-      replaced("description:", "description: Use when: probing"),
-      bodyLines(10),
-    );
-    expect(frontFindingsOf("skills/probe", parseSkill(invalidYamlShortBody), now)).toEqual([
-      expect.objectContaining({ level: "fail", rule: "frontmatter" }),
-      expect.objectContaining({ level: "warn", rule: "body-length" }),
-    ]);
   });
 });

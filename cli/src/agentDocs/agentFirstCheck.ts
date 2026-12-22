@@ -15,6 +15,7 @@ import {
 } from "./services";
 import {
   AGENT_FIRST_PRUNE,
+  agentsDocs,
   asciiLower,
   byteOrder,
   CODE_SPAN,
@@ -24,8 +25,11 @@ import {
   eachGuarded,
   type FileListing,
   findEntries,
+  fromRoot,
   guarded,
+  inNodeModules,
   isAgentsLink,
+  isAgentsMd,
   isFile,
   isFolder,
   legacyClaudeEntries,
@@ -70,8 +74,19 @@ const EAGER_IMPORT = new RegExp(
   "u",
 );
 
+const HTML_COMMENT = /<!--[\s\S]*?-->/gu;
+const INLINE_CODE_SPAN = /`([^`\n]*)`/gu;
+const GATE_COMMAND = /[^`\s][ \t]+(check|verify)([ \t]|$)/u;
+
 const anyLine = (text: string, pattern: RegExp): boolean =>
   textLines(text).some((line) => pattern.test(line));
+
+const hasGateCommand = (text: string): boolean => {
+  for (const [, span = ""] of text.matchAll(INLINE_CODE_SPAN)) {
+    if (GATE_COMMAND.test(span)) return true;
+  }
+  return false;
+};
 
 type DocsFiles = Context.Service.Shape<typeof AgentDocsFiles>;
 
@@ -88,10 +103,9 @@ const lineCount = Effect.fnUntraced(function* (file: string) {
   return text === null ? null : countNewlines(text);
 });
 
-const isAgentsMd = (file: string): boolean => file === ROOT_AGENTS || file.endsWith("/AGENTS.md");
 const isSkillMd = (file: string): boolean => file === "SKILL.md" || file.endsWith("/SKILL.md");
-const inNodeModules = (file: string): boolean =>
-  file.startsWith("node_modules/") || file.includes("/node_modules/");
+
+const cacheKey = (root: string, file: string): string => (file === "" ? "" : fromRoot(root, file));
 
 function withReadCache<A, E, R>(
   root: string,
@@ -105,7 +119,7 @@ function withReadCache<A, E, R>(
     const cached: DocsFiles = {
       ...files,
       readFile: (file, encoding) => {
-        const key = `${encoding}\0${path.resolve(root, file)}`;
+        const key = `${encoding}\0${cacheKey(root, file)}`;
         const hit = readCache.get(key);
         if (hit !== undefined) return Effect.succeed(hit);
         return files.readFile(file, encoding).pipe(
@@ -117,7 +131,7 @@ function withReadCache<A, E, R>(
         );
       },
       stat: (file) => {
-        const key = path.resolve(root, file);
+        const key = cacheKey(root, file);
         if (statCache.has(key)) return Effect.succeed(statCache.get(key));
         return files.stat(file).pipe(
           Effect.tap((kind) =>
@@ -128,7 +142,7 @@ function withReadCache<A, E, R>(
         );
       },
       exists: (file) => {
-        const key = path.resolve(root, file);
+        const key = cacheKey(root, file);
         const hit = existsCache.get(key);
         if (hit !== undefined) return Effect.succeed(hit);
         return files.exists(file).pipe(
@@ -161,10 +175,7 @@ interface Listings {
   >;
 }
 
-const fromRoot = (root: string, file: string): string =>
-  path.isAbsolute(file) ? file : `${root}/${file}`;
-
-function repositoryListings(repo: Repository): Listings {
+export function repositoryListings(repo: Repository): Listings {
   const listing: Listing = { root: repo.root, prune: AGENT_FIRST_PRUNE, inGit: repo.inGit };
   const allTracked = listFiles({
     ...listing,
@@ -175,12 +186,7 @@ function repositoryListings(repo: Repository): Listings {
     ],
     excludeStandard: true,
   });
-  const docs: FileListing = Effect.flatMap(allTracked, (files) =>
-    Effect.filter(
-      files.filter((file) => isAgentsMd(file) && !inNodeModules(file)),
-      (file) => (file === ROOT_AGENTS ? Effect.succeed(true) : isFile(fromRoot(repo.root, file))),
-    ),
-  );
+  const docs = agentsDocs(repo.root, allTracked);
   const nodes = nestedNodes(docs);
   return {
     durableDocs: Effect.map(allTracked, (files) =>
@@ -248,11 +254,10 @@ const detectLines = (repo: Repository) =>
 
 const rootCommandLines = Effect.fnUntraced(function* () {
   if (!(yield* isFile(ROOT_AGENTS))) return ["FAIL C1 root AGENTS.md missing"];
-  const text = asciiLower((yield* readText(ROOT_AGENTS)) ?? "");
-
+  const text = asciiLower((yield* readText(ROOT_AGENTS)) ?? "").replace(HTML_COMMENT, "");
+  if (hasGateCommand(text)) return [];
   const names = (kind: string): boolean =>
     anyLine(text, new RegExp(`(^|[^a-z0-9_])${kind}([^a-z0-9_]|$)`, "u"));
-  if (names("check") || names("verify")) return [];
   return ["build", "test", "lint"]
     .filter((kind) => !names(kind))
     .map(

@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { rmSync, writeFileSync, renameSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { repositoryListings } from "../../../src/agentDocs/agentFirstCheck";
 import { AgentDocsServicesLive } from "../../../src/agentDocs/services";
-import { agentsDocs, byteOrder, nestedNodes } from "../../../src/agentDocs/shared";
+import { byteOrder } from "../../../src/agentDocs/shared";
 
 import {
   AGENT_DOCS_HOST_SUPPORTED,
@@ -155,7 +156,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
 
     it("shares plain-tree paths but rechecks files before each use", async () => {
       const fx = fixture({ git: false, files: { "old/AGENTS.md": STALE } });
-      const discover = () => nestedNodes(agentsDocs({ root: fx.dir, prune: [], inGit: false }));
+      const discover = () => repositoryListings({ root: fx.dir, inGit: false }).nodes;
       const current = discover();
       const paths = await Effect.runPromise(
         Effect.gen(function* () {
@@ -197,7 +198,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         ...BASE,
         files: {
           ...BASE_FILES,
-          "AGENTS.md": "# Repo\n\nThe builder tests each linter; the checker verifies it.\n",
+          "AGENTS.md": `# Repo\n\nThe builder tests each linter; the checker verifies it.\n\n${STALE}`,
         },
       });
       // `grep -w`: a kind inside a longer word names no command.
@@ -212,6 +213,86 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         files: { ...BASE_FILES, "AGENTS.md": "# Repo\n\nRun `make verify` before committing.\n" },
       });
       expectRun(run("agent-first", ["check"], verifyGate), 0, []);
+      const templateFile = readFileSync(
+        new URL(
+          "../../../../SoT/.omp/plugin/skills/agent-first-setup/references/agents-md-template.md",
+          import.meta.url,
+        ),
+        "utf8",
+      );
+      const templateBody = /````markdown\n([\s\S]*?)````/u.exec(templateFile)?.[1] ?? "";
+      expect(templateBody).toContain("<!-- TODO:");
+      for (const content of [
+        "# Repo\n\nCheck spelling and verify names.\n",
+        "# Repo\n\nRun `foo` and check `bar`.\n",
+        "# Repo\n\nSee `.agents/skills/verify/SKILL.md`.\n",
+        "# Repo\n\nRun `bun run format:check`.\n",
+        templateBody,
+      ]) {
+        const negative = fixture({
+          ...BASE,
+          files: { ...BASE_FILES, "AGENTS.md": content },
+        });
+        expectRun(run("agent-first", ["check"], negative), 0, [
+          C1("build"),
+          C1("test"),
+          C1("lint"),
+        ]);
+      }
+    });
+
+    it("does not collapse .. across missing directories or symlinks in the read cache", () => {
+      const deadParentRoute = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "AGENTS.md": routed("missing/../AGENTS.md"),
+        },
+      });
+      expectRun(run("agent-first", ["check"], deadParentRoute), 0, [
+        "FAIL C2 dead route in root table: missing/../AGENTS.md",
+      ]);
+
+      const c5RealFirst = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "README.md": "hello\n",
+          "AGENTS.md": `${ROOT_AGENTS}\nSee README.md:3 first.\nSee old/../README.md:3 second.\n`,
+        },
+      });
+      expectRun(run("agent-first", ["check"], c5RealFirst), 0, [
+        "FINDING C5 line-anchor AGENTS.md:7 (README.md exists)",
+      ]);
+
+      const c5MissingFirst = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "README.md": "hello\n",
+          "AGENTS.md": `${ROOT_AGENTS}\nSee old/../README.md:3 first.\nSee README.md:3 second.\n`,
+        },
+      });
+      expectRun(run("agent-first", ["check"], c5MissingFirst), 0, [
+        "FINDING C5 line-anchor AGENTS.md:8 (README.md exists)",
+      ]);
+
+      const c7Symlink = fixture({
+        ...BASE,
+        files: {
+          ...BASE_FILES,
+          "t.md": "one\n",
+          "sub/t.md": "a\nb\nc\n",
+          "AGENTS.md": `${ROOT_AGENTS}\nRead @t.md first.\nRead @link/../t.md second.\nRead @absent/../t.md third.\n`,
+        },
+        dirs: ["sub/dir", "empty/dir"],
+        links: { link: "sub/dir", absent: "empty/dir" },
+      });
+      expectRun(run("agent-first", ["check"], c7Symlink), 0, [
+        "FINDING C7 eager import AGENTS.md:7: @t.md (./t.md, 1 lines, omp expands it when this file loads)",
+        "FINDING C7 eager import AGENTS.md:8: @link/../t.md (./link/../t.md, 3 lines, omp expands it when this file loads)",
+        "FINDING C7 eager import AGENTS.md:9: @absent/../t.md (no file at ./absent/../t.md)",
+      ]);
     });
 
     it("byteOrder matches UTF-8 byte order across ASCII, BMP, and supplementary code points", () => {

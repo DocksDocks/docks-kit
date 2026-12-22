@@ -18,8 +18,6 @@ import {
   type ParsedSkill,
   parseSkill,
   scoreSkill,
-  slopCount,
-  splitLines,
   textField,
 } from "./rubric";
 
@@ -215,10 +213,7 @@ export function slopFindingsOf(skill: ParsedSkill): Array<Finding> {
 }
 
 export function slopFindings(content: string): Array<Finding> {
-  const slop = slopCount(splitLines(content));
-  return slop > 0
-    ? [warn("slop", `${slop} slop word(s) in prose (comprehensive/robust/elegant/seamless)`)]
-    : [];
+  return slopFindingsOf(parseSkill(content));
 }
 
 export const scoreLine = (score: number): string => `  score: ${score}/16 (docks rubric; aim 14+)`;

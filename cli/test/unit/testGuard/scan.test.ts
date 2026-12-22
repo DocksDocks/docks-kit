@@ -508,3 +508,12 @@ it("a refused form is one finding as code and none in a comment, a string, or te
     { numRuns: 100 },
   );
 });
+
+it("scans deeply nested binary expressions without overflowing the stack", () => {
+  expect(scanTestSource(`${"a+".repeat(13_000)}it.skip(1)`, "a.test.ts")).toEqual({
+    findings: [{ line: 1, column: 26_001, form: "unconditional skip" }],
+  });
+  expect(scanTestSource(`var x = ${"a+".repeat(13_000)}it.skip(1)`, "a.test.ts")).toEqual({
+    findings: [{ line: 1, column: 26_009, form: "unconditional skip" }],
+  });
+});

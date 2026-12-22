@@ -1,5 +1,6 @@
 import { parse, type ParserPlugin } from "@babel/parser";
 import type {
+  BlockStatement,
   CallExpression,
   MemberExpression,
   Node,
@@ -7,6 +8,7 @@ import type {
   OptionalCallExpression,
   OptionalMemberExpression,
   Statement,
+  SwitchStatement,
   TSModuleDeclaration,
   VariableDeclaration,
   VariableDeclarator,
@@ -388,24 +390,50 @@ const SKIPPED_KEYS: ReadonlySet<string> = new Set([
   "implements",
 ]);
 
+type WalkStep =
+  | { readonly step: "chain"; readonly node: Node }
+  | { readonly step: "leave"; readonly outer: Map<string, Binding | undefined> | undefined }
+  | { readonly step: "enterFunction"; readonly fn: FunctionNode }
+  | { readonly step: "enterFunctionBlock"; readonly body: BlockStatement }
+  | { readonly step: "enterSwitch"; readonly node: SwitchStatement }
+  | { readonly step: "declarator"; readonly node: VariableDeclarator; readonly offScope: boolean };
+
+type WorkItem = Node | WalkStep;
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
-function forEachChild(node: Node, visit: (child: Node) => void): void {
+function pushChildren(node: Node, stack: Array<WorkItem>): void {
   if (LEAF_TYPES.has(node.type)) return;
   const raw: unknown = node;
   if (!isRecord(raw)) return;
+  const start = stack.length;
   for (const key in raw) {
     if (SKIPPED_KEYS.has(key)) continue;
     const value = raw[key];
     if (Array.isArray(value)) {
       for (let i = 0; i < value.length; i += 1) {
         const item: unknown = value[i];
-        if (isNode(item)) visit(item);
+        if (isNode(item)) stack.push(item);
       }
     } else if (isNode(value)) {
-      visit(value);
+      stack.push(value);
     }
+  }
+  for (let lo = start, hi = stack.length - 1; lo < hi; lo += 1, hi -= 1) {
+    const left = stack[lo];
+    const right = stack[hi];
+    if (left !== undefined && right !== undefined) {
+      stack[lo] = right;
+      stack[hi] = left;
+    }
+  }
+}
+
+function pushReverse(nodes: ReadonlyArray<Node>, stack: Array<WorkItem>): void {
+  for (let i = nodes.length - 1; i >= 0; i -= 1) {
+    const item = nodes[i];
+    if (item !== undefined) stack.push(item);
   }
 }
 
@@ -548,7 +576,8 @@ function blockNames(statements: ReadonlyArray<Statement>): ReadonlyArray<string>
 
 function varNames(node: Node): ReadonlyArray<string> {
   const names: Array<string> = [];
-  const collect = (current: Node): void => {
+  const stack: Array<Node> = [node];
+  for (let current = stack.pop(); current !== undefined; current = stack.pop()) {
     if (
       current.type === "VariableDeclaration" &&
       current.kind === "var" &&
@@ -556,17 +585,34 @@ function varNames(node: Node): ReadonlyArray<string> {
     ) {
       for (const declarator of current.declarations) names.push(...patternNames(declarator.id));
     }
-    forEachChild(current, (child) => {
-      if (
-        !isFunctionNode(child) &&
-        child.type !== "StaticBlock" &&
-        child.type !== "TSModuleBlock"
+    if (LEAF_TYPES.has(current.type)) continue;
+    const raw: unknown = current;
+    if (!isRecord(raw)) continue;
+    for (const key in raw) {
+      if (SKIPPED_KEYS.has(key)) continue;
+      const value = raw[key];
+      if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i += 1) {
+          const item: unknown = value[i];
+          if (
+            isNode(item) &&
+            !isFunctionNode(item) &&
+            item.type !== "StaticBlock" &&
+            item.type !== "TSModuleBlock"
+          ) {
+            stack.push(item);
+          }
+        }
+      } else if (
+        isNode(value) &&
+        !isFunctionNode(value) &&
+        value.type !== "StaticBlock" &&
+        value.type !== "TSModuleBlock"
       ) {
-        collect(child);
+        stack.push(value);
       }
-    });
-  };
-  collect(node);
+    }
+  }
   return names;
 }
 
@@ -625,13 +671,10 @@ class TestScan {
     if (this.bindings.has(name)) this.bindings.set(name, binding);
   }
 
-  private inScope(names: ReadonlyArray<string>, body: () => void): void {
-    const outer = this.shadowed;
+  private enterScope(names: ReadonlyArray<string>, stack: Array<WorkItem>): void {
+    stack.push({ step: "leave", outer: this.shadowed });
     this.shadowed = undefined;
     this.declare(names);
-    body();
-    this.restoreBindings();
-    this.shadowed = outer;
   }
 
   private restoreBindings(): void {
@@ -1046,7 +1089,7 @@ class TestScan {
     }
   }
 
-  private declarator(node: VariableDeclarator, offScope: boolean): void {
+  private declarator(node: VariableDeclarator, offScope: boolean, stack: Array<WorkItem>): void {
     const binding = node.init ? this.runnerBinding(node.init) : undefined;
     if (offScope) {
       if (binding !== undefined && isKnownRunner(binding.at)) {
@@ -1058,7 +1101,7 @@ class TestScan {
     } else if (binding !== undefined && node.id.type === "Identifier") {
       this.rebind(node.id.name, binding);
     }
-    this.walkChildren(node);
+    pushChildren(node, stack);
   }
 
   private imports(statements: ReadonlyArray<Statement>): void {
@@ -1128,40 +1171,49 @@ class TestScan {
     });
   }
 
-  private walkFunction(fn: FunctionNode): void {
-    if ((fn.type === "ObjectMethod" || fn.type === "ClassMethod") && fn.computed) {
-      this.walk(fn.key);
-    }
-    const ownName = fn.type === "FunctionExpression" && fn.id ? [fn.id.name] : [];
-    this.inScope(ownName, () => {
-      this.parameters(fn);
-      for (const param of fn.params) this.walk(param);
-      const body = fn.body;
-      if (body.type === "BlockStatement") {
-        if (this.hasVar) this.declare(varNames(body));
-        this.declare(blockNames(body.body));
-        this.bindRunnerConstants(body.body, true);
-        for (const statement of body.body) this.walk(statement);
-      } else {
-        this.walk(body);
-      }
-    });
+  private enterFunctionBlock(body: BlockStatement, stack: Array<WorkItem>): void {
+    if (this.hasVar) this.declare(varNames(body));
+    this.declare(blockNames(body.body));
+    this.bindRunnerConstants(body.body, true);
+    pushReverse(body.body, stack);
   }
 
-  walk(node: Node, chainLink = false): void {
+  private enterFunctionBody(fn: FunctionNode, stack: Array<WorkItem>): void {
+    const ownName = fn.type === "FunctionExpression" && fn.id ? [fn.id.name] : [];
+    this.enterScope(ownName, stack);
+    this.parameters(fn);
+    const body = fn.body;
+    if (body.type === "BlockStatement") {
+      if (fn.params.length > 0) {
+        stack.push({ step: "enterFunctionBlock", body });
+        pushReverse(fn.params, stack);
+      } else {
+        this.enterFunctionBlock(body, stack);
+      }
+    } else {
+      stack.push(body);
+      pushReverse(fn.params, stack);
+    }
+  }
+
+  private visitNode(node: Node, chainLink: boolean, stack: Array<WorkItem>): void {
     if (isFunctionNode(node)) {
-      this.walkFunction(node);
+      if ((node.type === "ObjectMethod" || node.type === "ClassMethod") && node.computed) {
+        stack.push({ step: "enterFunction", fn: node });
+        stack.push(node.key);
+      } else {
+        this.enterFunctionBody(node, stack);
+      }
       return;
     }
     switch (node.type) {
       case "Program":
-        this.inScope([], () => {
-          this.imports(node.body);
-          this.declare(blockNames(node.body));
-          if (this.hasVar) this.declare(varNames(node));
-          this.bindRunnerConstants(node.body, true);
-          for (const statement of node.body) this.walk(statement);
-        });
+        this.enterScope([], stack);
+        this.imports(node.body);
+        this.declare(blockNames(node.body));
+        if (this.hasVar) this.declare(varNames(node));
+        this.bindRunnerConstants(node.body, true);
+        pushReverse(node.body, stack);
         return;
       case "BlockStatement":
       case "StaticBlock":
@@ -1170,10 +1222,9 @@ class TestScan {
 
         const own =
           node.type === "BlockStatement" || !this.hasVar ? names : [...names, ...varNames(node)];
-        this.inScope(own, () => {
-          this.bindRunnerConstants(node.body, node.type !== "BlockStatement");
-          for (const statement of node.body) this.walk(statement);
-        });
+        this.enterScope(own, stack);
+        this.bindRunnerConstants(node.body, node.type !== "BlockStatement");
+        pushReverse(node.body, stack);
         return;
       }
       case "ForStatement":
@@ -1184,31 +1235,37 @@ class TestScan {
           head?.type === "VariableDeclaration" && head.kind !== "var"
             ? head.declarations.flatMap((declarator) => patternNames(declarator.id))
             : [];
-        this.inScope(names, () => this.walkChildren(node));
+        this.enterScope(names, stack);
+        pushChildren(node, stack);
         return;
       }
       case "CatchClause":
-        this.inScope(patternNames(node.param), () => this.walkChildren(node));
+        this.enterScope(patternNames(node.param), stack);
+        pushChildren(node, stack);
         return;
-      case "SwitchStatement": {
-        this.walk(node.discriminant);
-        const statements = node.cases.flatMap((switchCase) => switchCase.consequent);
-        this.inScope(blockNames(statements), () => {
-          this.bindRunnerConstants(statements, false);
-          for (const switchCase of node.cases) this.walk(switchCase);
-        });
+      case "SwitchStatement":
+        stack.push({ step: "enterSwitch", node });
+        stack.push(node.discriminant);
         return;
-      }
       case "ClassExpression":
-        this.inScope(node.id ? [node.id.name] : [], () => this.walkChildren(node));
+        this.enterScope(node.id ? [node.id.name] : [], stack);
+        pushChildren(node, stack);
         return;
       case "VariableDeclaration": {
         const offScope = node.kind === "var" && !this.scopeVars.has(node);
-        for (const declarator of node.declarations) this.declarator(declarator, offScope);
+        if (node.declarations.length === 1) {
+          const first = node.declarations[0];
+          if (first !== undefined) this.declarator(first, offScope, stack);
+        } else {
+          for (let i = node.declarations.length - 1; i >= 0; i -= 1) {
+            const decl = node.declarations[i];
+            if (decl !== undefined) stack.push({ step: "declarator", node: decl, offScope });
+          }
+        }
         return;
       }
       case "TSModuleDeclaration":
-        if (!isErasedModule(node)) this.walkChildren(node);
+        if (!isErasedModule(node)) pushChildren(node, stack);
         return;
       case "TSImportEqualsDeclaration": {
         const reference = node.moduleReference;
@@ -1225,7 +1282,7 @@ class TestScan {
         if (module !== undefined && NAMED_MODULES.has(module)) {
           this.report(node, `unsupported test API: import ${module}`);
         }
-        this.walkChildren(node);
+        pushChildren(node, stack);
         return;
       }
       case "TSNonNullExpression":
@@ -1233,32 +1290,63 @@ class TestScan {
       case "TSSatisfiesExpression":
       case "TSTypeAssertion":
       case "TSInstantiationExpression":
-        this.walk(node.expression, chainLink);
+        stack.push(chainLink ? { step: "chain", node: node.expression } : node.expression);
         return;
       case "TaggedTemplateExpression":
         if (!chainLink) this.chain(node);
-        this.walk(node.tag, true);
-        for (const expression of node.quasi.expressions) this.walk(expression);
+        pushReverse(node.quasi.expressions, stack);
+        stack.push({ step: "chain", node: node.tag });
         return;
       case "MemberExpression":
       case "OptionalMemberExpression":
         if (!chainLink) this.chain(node);
-        this.walk(node.object, true);
-        if (node.computed) this.walk(node.property);
+        if (node.computed) stack.push(node.property);
+        stack.push({ step: "chain", node: node.object });
         return;
       case "CallExpression":
       case "OptionalCallExpression":
         if (!chainLink) this.chain(node);
-        this.walk(node.callee, true);
-        for (const arg of node.arguments) this.walk(arg);
+        pushReverse(node.arguments, stack);
+        stack.push({ step: "chain", node: node.callee });
         return;
       default:
-        this.walkChildren(node);
+        pushChildren(node, stack);
     }
   }
 
-  private walkChildren(node: Node): void {
-    forEachChild(node, (child) => this.walk(child));
+  walk(root: Node): void {
+    const stack: Array<WorkItem> = [root];
+    for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
+      if ("type" in item) {
+        this.visitNode(item, false, stack);
+        continue;
+      }
+      switch (item.step) {
+        case "chain":
+          this.visitNode(item.node, true, stack);
+          break;
+        case "leave":
+          this.restoreBindings();
+          this.shadowed = item.outer;
+          break;
+        case "enterFunction":
+          this.enterFunctionBody(item.fn, stack);
+          break;
+        case "enterFunctionBlock":
+          this.enterFunctionBlock(item.body, stack);
+          break;
+        case "enterSwitch": {
+          const statements = item.node.cases.flatMap((switchCase) => switchCase.consequent);
+          this.enterScope(blockNames(statements), stack);
+          this.bindRunnerConstants(statements, false);
+          pushReverse(item.node.cases, stack);
+          break;
+        }
+        case "declarator":
+          this.declarator(item.node, item.offScope, stack);
+          break;
+      }
+    }
   }
 }
 

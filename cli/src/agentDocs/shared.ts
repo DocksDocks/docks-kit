@@ -19,7 +19,6 @@ export const AGENT_FIRST_PRUNE: ReadonlyArray<string> = [".git", "node_modules",
 export const SPACE = " \\t\\n\\v\\f\\r";
 const ROOT_AGENTS = "AGENTS.md";
 
-const EXCLUDE_NODE_MODULES = ":(exclude,glob)**/node_modules/**";
 const LISTING_FAILED = "file listing failed (see the message above)";
 
 const MISSING_CODES: ReadonlySet<string | undefined> = new Set(["ENOENT", "ENOTDIR"]);
@@ -463,20 +462,21 @@ export const listFiles = ({
   });
 };
 
-const fromRoot = (root: string, file: string): string =>
+export const fromRoot = (root: string, file: string): string =>
   path.isAbsolute(file) ? file : `${root}/${file}`;
 
-export const agentsDocs = (listing: Listing): FileListing =>
-  Effect.flatMap(
-    listFiles({
-      ...listing,
-      pathspecs: [`:(glob)**/${ROOT_AGENTS}`, EXCLUDE_NODE_MODULES],
-      excludeStandard: true,
-    }),
-    (files) =>
-      Effect.filter(files, (file) =>
-        file === ROOT_AGENTS ? Effect.succeed(true) : isFile(fromRoot(listing.root, file)),
-      ),
+export const isAgentsMd = (file: string): boolean =>
+  file === ROOT_AGENTS || file.endsWith("/AGENTS.md");
+
+export const inNodeModules = (file: string): boolean =>
+  file.startsWith("node_modules/") || file.includes("/node_modules/");
+
+export const agentsDocs = (root: string, tracked: FileListing): FileListing =>
+  Effect.flatMap(tracked, (files) =>
+    Effect.filter(
+      files.filter((file) => isAgentsMd(file) && !inNodeModules(file)),
+      (file) => (file === ROOT_AGENTS ? Effect.succeed(true) : isFile(fromRoot(root, file))),
+    ),
   );
 
 export const nestedNodes = (docs: FileListing): FileListing =>
