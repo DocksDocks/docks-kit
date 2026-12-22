@@ -1,4 +1,12 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
+
+import {
+  frontFindings,
+  frontFindingsOf,
+  slopFindings,
+  slopFindingsOf,
+} from "../../../src/skills/guard";
+import { parseSkill, scoreSkill, scoreSkillOf } from "../../../src/skills/rubric";
 
 import { expectRun, fixture } from "../../lib/agentDocs/harness";
 import {
@@ -750,5 +758,76 @@ describe.skipIf(!SKILLS_HOST_SUPPORTED)("skill guard rules", { timeout: SPAWN_TI
       [failed(1, 0, 0)],
       "FAIL: not a directory: --per-file\n",
     );
+  });
+
+  it("parseSkill snapshot matches fixed expectations across valid, slop, and invalid YAML skills", () => {
+    const now = Date.now();
+    const cases = [
+      {
+        content: skillText(BASE_FRONTMATTER, BASE_BODY),
+        front: [],
+        slop: [],
+        score: BASE_POINTS,
+      },
+      {
+        content: skillText(BASE_FRONTMATTER, ["A robust check.", ...bodyLines(79)]),
+        front: [],
+        slop: [
+          {
+            level: "warn",
+            rule: "slop",
+            message: "1 slop word(s) in prose (comprehensive/robust/elegant/seamless)",
+          },
+        ],
+        score: BASE_POINTS - 1,
+      },
+      {
+        content: skillText(
+          replaced("description:", "description: Use when: probing"),
+          bodyLines(10),
+        ),
+        front: [
+          {
+            level: "fail",
+            rule: "frontmatter",
+            message:
+              "invalid YAML frontmatter: Nested mappings are not allowed in compact mappings at line 2, column 14",
+          },
+          {
+            level: "warn",
+            rule: "body-length",
+            message: bodyWarning(10),
+          },
+        ],
+        slop: [],
+        score: 2,
+      },
+      {
+        content: `${[...BASE_FRONTMATTER, "---", ...BASE_BODY].join("\n")}\n`,
+        front: [
+          {
+            level: "fail",
+            rule: "frontmatter",
+            message: "the file must start with the YAML frontmatter fence ---",
+          },
+          {
+            level: "warn",
+            rule: "body-length",
+            message: bodyWarning(0),
+          },
+        ],
+        slop: [],
+        score: 2,
+      },
+    ];
+    for (const item of cases) {
+      const parsed = parseSkill(item.content);
+      expect(frontFindingsOf("skills/probe", parsed, now)).toEqual(item.front);
+      expect(frontFindings("skills/probe", item.content, now)).toEqual(item.front);
+      expect(slopFindingsOf(parsed)).toEqual(item.slop);
+      expect(slopFindings(item.content)).toEqual(item.slop);
+      expect(scoreSkillOf(parsed, now)).toBe(item.score);
+      expect(scoreSkill(item.content, now)).toBe(item.score);
+    }
   });
 });
