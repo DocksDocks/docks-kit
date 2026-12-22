@@ -360,25 +360,44 @@ async function runChecks(
       : `cli/sdk-check/package.json pins differ from the SDK: ${mismatches.join("; ")}`,
   );
 
-  const types = await bun([
-    "--no-env-file",
-    "--no-install",
-    "check",
-    "--no-script",
-    "-p",
-    checkPackage,
+  const start = (args: ReadonlyArray<string>): Promise<BunResult> => {
+    try {
+      return bun(args);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  };
+  const settled = await Promise.allSettled([
+    start(["--no-env-file", "--no-install", "check", "--no-script", "-p", checkPackage]),
+    start(["--no-env-file", "--no-install", join(checkPackage, "tool-schemas.ts")]),
+    start(["--no-env-file", "--no-install", join(checkPackage, "approval-check.ts")]),
+    start(["--no-env-file", "--no-install", join(checkPackage, "catalog-check.ts")]),
+    start([
+      "--no-env-file",
+      "--no-install",
+      "lint",
+      "--no-script",
+      "--type-aware",
+      "--max-warnings",
+      "0",
+    ]),
   ]);
+  const rejected = settled.filter(
+    (entry): entry is PromiseRejectedResult => entry.status === "rejected",
+  );
+  if (rejected.length > 0) {
+    const stopped = rejected.find((entry) => entry.reason instanceof Stopped);
+    throw (stopped ?? rejected[0]).reason;
+  }
+  const [types, schemas, approvalRun, catalogRun, lint] = settled.flatMap((entry) =>
+    entry.status === "fulfilled" ? [entry.value] : [],
+  );
   const typesOk = report(
     types.ok,
     `type check of the extensions and the witness against ${SDK} ${String(fields(sdkManifest).version)}`,
     types.output,
   );
 
-  const schemas = await bun([
-    "--no-env-file",
-    "--no-install",
-    join(checkPackage, "tool-schemas.ts"),
-  ]);
   let schemasOk = false;
   let schemaLine = `the hygiene tool definitions differ from ${SNAPSHOT}`;
   let schemaOutput = schemas.ok ? `tool-schemas.ts printed:\n${schemas.stdout}` : schemas.output;
@@ -395,27 +414,13 @@ async function runChecks(
   }
   report(schemasOk, schemaLine, schemaOutput);
 
-  const countCheck = async (name: "approval" | "catalog"): Promise<boolean> => {
-    const run = await bun([
-      "--no-env-file",
-      "--no-install",
-      join(checkPackage, `${name}-check.ts`),
-    ]);
+  const reportCount = (name: "approval" | "catalog", run: BunResult): boolean => {
     const summary = countResult(name, run.ok, run.stdout);
     return report(summary.ok, summary.line, run.output);
   };
-  const approvalOk = await countCheck("approval");
-  const catalogOk = await countCheck("catalog");
+  const approvalOk = reportCount("approval", approvalRun);
+  const catalogOk = reportCount("catalog", catalogRun);
 
-  const lint = await bun([
-    "--no-env-file",
-    "--no-install",
-    "lint",
-    "--no-script",
-    "--type-aware",
-    "--max-warnings",
-    "0",
-  ]);
   const lintOk = report(lint.ok, "type-aware lint of the repository", lint.output);
 
   return pinsOk && typesOk && schemasOk && approvalOk && catalogOk && lintOk;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   linkSync,
@@ -13,7 +13,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { bin as packageBin, version } from "../../../../package.json" with { type: "json" };
 
@@ -40,6 +40,8 @@ const CASES = [
 ] as const;
 
 type Candidate = readonly [name: string, command: string, prefix: readonly string[]];
+
+const PARALLELISM = Math.max(2, Math.min(8, availableParallelism()));
 
 function run(
   command: string,
@@ -68,6 +70,78 @@ function run(
   throw new Error(
     `${call}: ${reason}, expected exit ${expected}\n${result.stdout.toString()}${result.stderr.toString()}`,
   );
+}
+
+function runAsync(
+  command: string,
+  args: readonly string[],
+  expected: number,
+  { cwd, env }: { cwd: string; env: NodeJS.ProcessEnv },
+  timeout = 15_000,
+): Promise<{ readonly stdout: Buffer; readonly stderr: Buffer }> {
+  const { promise, resolve, reject } = Promise.withResolvers<{
+    readonly stdout: Buffer;
+    readonly stderr: Buffer;
+  }>();
+  const child = spawn(command, args, {
+    cwd,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const stdoutChunks: Buffer[] = [];
+  const stderrChunks: Buffer[] = [];
+  let timedOut = false;
+  child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+  child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGKILL");
+  }, timeout);
+  const call = `${command} ${args.join(" ")} in ${cwd}`;
+  child.on("error", (error) => {
+    clearTimeout(timer);
+    reject(new Error(`${call}: ${error.message}`, { cause: error }));
+  });
+  child.on("close", (status, signal) => {
+    clearTimeout(timer);
+    const stdout = Buffer.concat(stdoutChunks);
+    const stderr = Buffer.concat(stderrChunks);
+    if (timedOut) {
+      reject(new Error(`${call}: timed out after ${timeout} ms`));
+      return;
+    }
+    if (signal === null && status === expected) {
+      resolve({ stdout, stderr });
+      return;
+    }
+    const reason = signal ? `signal ${signal}` : `exit ${status}`;
+    reject(
+      new Error(
+        `${call}: ${reason}, expected exit ${expected}\n${stdout.toString()}${stderr.toString()}`,
+      ),
+    );
+  });
+  return promise;
+}
+
+async function runPool<T>(items: readonly T[], work: (item: T) => Promise<void>): Promise<void> {
+  const errors: Array<unknown> = Array.from({ length: items.length });
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(PARALLELISM, items.length) }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        try {
+          await work(items[index]);
+        } catch (error) {
+          errors[index] = error;
+        }
+      }
+    }),
+  );
+  for (const error of errors) {
+    if (error !== undefined) throw error;
+  }
 }
 
 const CHECKOUTS = [
@@ -157,11 +231,11 @@ function assertBunRecovery(stdout: Buffer, stderr: Buffer, label: string): void 
   assert.doesNotMatch(stderr.toString(), /unknown command/i, label);
 }
 
-function checkCheckout(
+async function checkCheckout(
   root: string,
   [name, command, prefix]: Candidate,
   [head, mode, status, alias]: (typeof CHECKOUTS)[number],
-): void {
+): Promise<void> {
   const label = `${name}-${head}-${mode}-${status}${alias ? `-${alias}` : ""}`;
   const dir = mkdtempSync(join(root, `${label}-`));
   const cwd = join(dir, "unrelated");
@@ -217,7 +291,10 @@ function checkCheckout(
     };
     dependency("local");
     writeFileSync(join(kit, "package.json"), JSON.stringify({ ...manifest, dependencies }));
-    run(process.execPath, ["install", "--lockfile-only", "--ignore-scripts"], 0, { cwd: kit, env });
+    await runAsync(process.execPath, ["install", "--lockfile-only", "--ignore-scripts"], 0, {
+      cwd: kit,
+      env,
+    });
     if (mode === "stale-lock") dependency("extra");
     writeFileSync(
       join(kit, ".git/next.json"),
@@ -243,7 +320,7 @@ function checkCheckout(
   if (alias === "hardlink") linkSync(command, join(bin, "bun"));
   const args = [...prefix, "update"];
   if (mode === "--no-sync") args.push(mode);
-  const { stdout, stderr } = run(command, args, status, {
+  const { stdout, stderr } = await runAsync(command, args, status, {
     cwd,
     env: external ? { ...env, PARITY_RUNTIME: process.execPath } : env,
   });
@@ -378,11 +455,11 @@ function packageFixture(root: string, manager: "npm" | "bun", label: string) {
   return { dir, cwd, kit, bin, bun, events, env };
 }
 
-function checkCurrentPackage(
+async function checkCurrentPackage(
   root: string,
   native: string,
   [manager, target, mode, status]: (typeof CURRENT_PACKAGES)[number],
-): void {
+): Promise<void> {
   const label = `native-${manager}-current-${target}-${mode}`;
   const { dir, cwd, kit, bin, bun, events, env } = packageFixture(root, manager, label);
   if (mode !== "plugin-only") recordFullSync(env.HOME);
@@ -427,7 +504,7 @@ function checkCurrentPackage(
   }
 
   const args = mode === "--no-sync" ? ["update", mode] : ["update"];
-  const { stdout, stderr } = run(native, args, status, {
+  const { stdout, stderr } = await runAsync(native, args, status, {
     cwd,
     env: {
       ...env,
@@ -462,11 +539,11 @@ function checkCurrentPackage(
   if (mode === "plugin-only") assert.ok(stdout.includes("omp plugin upgrade docks-kit-omp"), label);
 }
 
-function checkPackageUpdate(
+async function checkPackageUpdate(
   root: string,
   native: string,
   [manager, mode, status]: (typeof PACKAGE_UPDATES)[number],
-): void {
+): Promise<void> {
   const label = `native-${manager}-${mode}-${status}`;
   const { dir, cwd, kit, bin, bun, events, env } = packageFixture(root, manager, label);
   if (mode !== "plugin-only") recordFullSync(env.HOME);
@@ -536,7 +613,7 @@ function checkPackageUpdate(
   const beforeRewrite = mode === "rewritten-bun" ? statSync(bun) : undefined;
 
   const args = mode === "--no-sync" ? ["update", mode] : ["update"];
-  const { stdout, stderr } = run(command, args, status, {
+  const { stdout, stderr } = await runAsync(command, args, status, {
     cwd,
     env: {
       ...env,
@@ -591,7 +668,7 @@ function checkPackageUpdate(
   }
 }
 
-function compare(root: string): void {
+async function compare(root: string): Promise<void> {
   const cwd = join(root, "unrelated");
   const home = join(root, "home");
   const kit = join(root, "kit");
@@ -627,8 +704,13 @@ function compare(root: string): void {
     ["installed", bun, [...RUN_FLAGS, installed]],
   ] as const;
   const [[, sourceCommand, sourcePrefix], ...others] = candidates;
-  for (const [args, status, marker, help] of CASES) {
-    const source = run(sourceCommand, [...sourcePrefix, ...args], status, context);
+  await runPool(CASES, async ([args, status, marker, help]) => {
+    const [source, ...results] = await Promise.all([
+      runAsync(sourceCommand, [...sourcePrefix, ...args], status, context),
+      ...others.map(([, command, prefix]) =>
+        runAsync(command, [...prefix, ...args], status, context),
+      ),
+    ]);
     const output = status === 0 ? "stdout" : "stderr";
     const label = `source ${args.join(" ")}`;
     if (marker === version) {
@@ -638,15 +720,17 @@ function compare(root: string): void {
       throw new Error(`${label}: missing ${JSON.stringify(marker)} on ${output}`);
     }
     if (help !== undefined) assert.ok(source.stdout.includes(help), label);
-    for (const [name, command, prefix] of others) {
-      const result = run(command, [...prefix, ...args], status, context);
+    for (let index = 0; index < others.length; index += 1) {
+      const [name] = others[index];
+      const result = results[index];
       for (const stream of ["stdout", "stderr"] as const) {
         if (!source[stream].equals(result[stream])) {
           throw new Error(`${name} ${args.join(" ")}: ${stream} differs from source`);
         }
       }
     }
-  }
+  });
+  const checkoutTasks: Array<readonly [Candidate, (typeof CHECKOUTS)[number]]> = [];
   for (const candidate of candidates) {
     for (const scenario of CHECKOUTS) {
       if (
@@ -658,11 +742,12 @@ function compare(root: string): void {
       ) {
         continue;
       }
-      checkCheckout(root, candidate, scenario);
+      checkoutTasks.push([candidate, scenario]);
     }
   }
-  for (const scenario of PACKAGE_UPDATES) checkPackageUpdate(root, native, scenario);
-  for (const scenario of CURRENT_PACKAGES) checkCurrentPackage(root, native, scenario);
+  await runPool(checkoutTasks, ([candidate, scenario]) => checkCheckout(root, candidate, scenario));
+  await runPool(PACKAGE_UPDATES, (scenario) => checkPackageUpdate(root, native, scenario));
+  await runPool(CURRENT_PACKAGES, (scenario) => checkCurrentPackage(root, native, scenario));
 }
 
 if (process.argv.length > 2) {
@@ -687,7 +772,7 @@ if (tmp === REPO || tmp.startsWith(`${REPO}/`)) {
 }
 const root = mkdtempSync(join(tmp, "docks-kit-bun-parity-"));
 try {
-  compare(root);
+  await compare(root);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

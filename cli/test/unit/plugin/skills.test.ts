@@ -12,12 +12,20 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import config from "../../../scripts/pluginContent/config.json" with { type: "json" };
-import { skillCandidateDirs } from "../../../scripts/pluginContent/pluginTree.ts";
+import { loadPluginContent } from "../../../scripts/pluginContent/load.ts";
+import {
+  findSkillByName,
+  findSkillFiles,
+  pluginDir,
+  skillCandidateDirs,
+  skillsDir,
+} from "../../../scripts/pluginContent/pluginTree.ts";
 import {
   checkDurableAnchors,
   checkReferences,
   checkSkillNames,
   checkPointers,
+  markdownFiles,
   skillRootLinks,
 } from "../../../scripts/pluginContent/references.ts";
 import {
@@ -45,11 +53,16 @@ afterEach(() => {
   for (const root of fixtures.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+const TALK_EXTENSION = join(REPO_ROOT, config.pluginDir, "extensions", "talk.js");
+
 /** A temporary repository root with a copy of the kit plugin folder. */
 function copyFixture(): string {
   const root = mkdtempSync(join(tmpdir(), "kit-plugin-skills-"));
   fixtures.push(root);
-  cpSync(join(REPO_ROOT, config.pluginDir), join(root, config.pluginDir), { recursive: true });
+  cpSync(join(REPO_ROOT, config.pluginDir), join(root, config.pluginDir), {
+    recursive: true,
+    filter: (source) => source !== TALK_EXTENSION,
+  });
   return root;
 }
 
@@ -88,23 +101,25 @@ const minimalSkill = (name: string, description: string, body = "# Body\n"): str
   `---\nname: ${name}\ndescription: "${description}"\nmetadata:\n  updated: "2026-01-01"\n---\n\n${body}`;
 
 describe("kit plugin skills: live tree", () => {
+  const liveContent = loadPluginContent(REPO_ROOT);
+
   it("passes the layout, frontmatter, and report section checks", () => {
-    expect(checkSkillLayout(REPO_ROOT)).toEqual([]);
-    expect(checkSkillFrontmatter(REPO_ROOT)).toEqual([]);
-    expect(checkReportSection(REPO_ROOT)).toEqual([]);
+    expect(checkSkillLayout(REPO_ROOT, liveContent)).toEqual([]);
+    expect(checkSkillFrontmatter(REPO_ROOT, liveContent)).toEqual([]);
+    expect(checkReportSection(REPO_ROOT, undefined, liveContent)).toEqual([]);
   });
 
   it("passes the reference, anchor, transform, and trigger checks", () => {
-    expect(checkReferences(REPO_ROOT)).toEqual([]);
+    expect(checkReferences(REPO_ROOT, liveContent)).toEqual([]);
     expect(checkDurableAnchors(REPO_ROOT)).toEqual([]);
-    expect(checkTransformGuard(REPO_ROOT)).toEqual([]);
-    expect(checkTriggerCollisions(REPO_ROOT)).toEqual([]);
+    expect(checkTransformGuard(REPO_ROOT, undefined, liveContent)).toEqual([]);
+    expect(checkTriggerCollisions(REPO_ROOT, liveContent)).toEqual([]);
   });
 
   it("passes the shared text and skill name checks", () => {
-    expect(checkSharedTexts(REPO_ROOT)).toEqual([]);
-    expect(checkSkillNames(REPO_ROOT)).toEqual([]);
-    expect(checkPointers(REPO_ROOT)).toEqual([]);
+    expect(checkSharedTexts(REPO_ROOT, undefined, liveContent)).toEqual([]);
+    expect(checkSkillNames(REPO_ROOT, undefined, liveContent)).toEqual([]);
+    expect(checkPointers(REPO_ROOT, liveContent)).toEqual([]);
   });
 
   it("gives each skill folder one score row at or above the floor", () => {
@@ -120,6 +135,15 @@ describe("kit plugin skills: live tree", () => {
 
   it("holds no symbolic link at or below either skill root or in the path to it", () => {
     expect(skillRootLinks(REPO_ROOT)).toEqual([]);
+  });
+
+  it("matches single-walk loadPluginContent against individual tree walks", () => {
+    const root = skillsDir(REPO_ROOT);
+    expect(liveContent.skillFiles).toEqual(findSkillFiles(root));
+    expect(liveContent.markdownFiles).toEqual(
+      markdownFiles(pluginDir(REPO_ROOT), new Set()).sort(),
+    );
+    expect(liveContent.skillByName.get("refactor")).toBe(findSkillByName(root, "refactor"));
   });
 });
 
@@ -933,6 +957,23 @@ describe("kit plugin skills: trigger collisions", () => {
       minimalSkill("beta-two", `${surface} Not for gears (use alpha-one).`),
     );
     expect(checkTriggerCollisions(root)).toEqual([]);
+  });
+
+  it("skips skills with disable-model-invocation: true", () => {
+    const root = copyFixture();
+    plant(root, skillFile("alpha-one"), minimalSkill("alpha-one", surface));
+    plant(
+      root,
+      skillFile("beta-two"),
+      `---\nname: beta-two\ndescription: "${surface}"\ndisable-model-invocation: true\nmetadata:\n  updated: "2026-01-01"\n---\n\n# Body\n`,
+    );
+    expect(checkTriggerCollisions(root)).toEqual([]);
+    plant(
+      root,
+      skillFile("gamma-three"),
+      `---\nname: gamma-three\ndescription: "${surface}"\ndisable-model-invocation: false\nmetadata:\n  updated: "2026-01-01"\n---\n\n# Body\n`,
+    );
+    expectFailure(checkTriggerCollisions(root), skillFile("alpha-one"), skillFile("gamma-three"));
   });
 });
 

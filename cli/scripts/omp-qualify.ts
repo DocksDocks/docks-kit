@@ -1145,11 +1145,13 @@ async function configCheck(): Promise<CheckOutcome> {
   if (!("configText" in shipped)) return shipped;
   return withHome("config", async (home) => {
     writeShippedFiles(home, shipped);
-    const list = await home.omp(["config", "list", "--json"]);
+    const [list, scoped] = await Promise.all([
+      home.omp(["config", "list", "--json"]),
+      home.omp(["config", "list", "--scope", "global", "--json"]),
+    ]);
     const listStopped = unfinished("config list --json", list);
     if (listStopped !== undefined) return listStopped;
     const listing = list.code === 0 ? decodeListing(list.stdout) : undefined;
-    const scoped = await home.omp(["config", "list", "--scope", "global", "--json"]);
     const scopedStopped = unfinished("config list --scope global --json", scoped);
     // When both commands fail, the report keeps the record of each one.
     if (scopedStopped !== undefined)
@@ -1850,7 +1852,7 @@ function reportFields(launcherVersion: string | null): Record<string, unknown> {
 }
 
 /** The check that runs now: its name and its outcome, which an interruption also waits for and reports. */
-let active: { readonly name: CheckName; readonly outcome: Promise<CheckOutcome> } | undefined;
+const activeChecks = new Map<CheckName, Promise<CheckOutcome>>();
 /** The interruption waits at most this long for the active check to give its stopped result. */
 const ACTIVE_WAIT_MS = 60_000;
 
@@ -1908,18 +1910,20 @@ async function interrupt(signal: NodeJS.Signals, code: number): Promise<never> {
         ...(result.stopReason === undefined ? {} : { reason: result.stopReason }),
       });
   problems.push(...(await releaseFolders([...shutdown.folders], [runId])));
-  const activeOutcome =
-    active === undefined
-      ? undefined
-      : await Promise.race([
-          active.outcome,
-          new Promise<undefined>((done) => setTimeout(() => done(undefined), ACTIVE_WAIT_MS)),
-        ]);
-  if (active !== undefined)
-    outcomes.set(
-      active.name,
-      activeOutcome ?? invalid("the check did not end after the interruption"),
-    );
+  const pendingActive = [...activeChecks.entries()];
+  if (pendingActive.length > 0) {
+    const resolved = await Promise.race([
+      Promise.all(pendingActive.map(async ([name, outcome]) => [name, await outcome] as const)),
+      new Promise<undefined>((done) => setTimeout(() => done(undefined), ACTIVE_WAIT_MS)),
+    ]);
+    if (resolved !== undefined) {
+      for (const [name, outcome] of resolved) outcomes.set(name, outcome);
+    } else {
+      for (const [name] of pendingActive) {
+        outcomes.set(name, invalid("the check did not end after the interruption"));
+      }
+    }
+  }
   problems.push(...(await releaseFolders([...shutdown.folders], [runId])));
   await Promise.allSettled(shutdown.pending);
   if (problems.length > 0)
@@ -1944,17 +1948,53 @@ for (const [signal, code] of [
 
 /** Runs one check as the active check, and records and prints its outcome unless the run was interrupted. */
 async function runCheck(name: CheckName, run: () => Promise<CheckOutcome>): Promise<CheckOutcome> {
-  active = { name, outcome: run() };
-  const outcome = await active.outcome;
+  const promise = run();
+  activeChecks.set(name, promise);
+  const outcome = await promise;
   if (interruption !== undefined) await interruption;
-  active = undefined;
+  activeChecks.delete(name);
   outcomes.set(name, outcome);
   console.log(summaryLine(name, outcome));
   return outcome;
 }
 
+const READ_ONLY_CHECKS = new Set<(typeof CHECKS)[number]>(["config", "rules", "discovery"]);
+
+async function runReadOnlyBatch(names: ReadonlyArray<(typeof CHECKS)[number]>): Promise<void> {
+  const entries = names.map((name) => {
+    const promise = RUNNERS[name]();
+    activeChecks.set(name, promise);
+    return [name, promise] as const;
+  });
+  const results = await Promise.all(
+    entries.map(async ([name, promise]) => [name, await promise] as const),
+  );
+  if (interruption !== undefined) await interruption;
+  for (const [name, outcome] of results) {
+    activeChecks.delete(name);
+    outcomes.set(name, outcome);
+    console.log(summaryLine(name, outcome));
+  }
+}
+
 const version = await runCheck("version", versionCheck);
-if (version.result === "pass") for (const name of selected) await runCheck(name, RUNNERS[name]);
+if (version.result === "pass") {
+  let index = 0;
+  while (index < selected.length) {
+    if (READ_ONLY_CHECKS.has(selected[index])) {
+      const batch: Array<(typeof CHECKS)[number]> = [];
+      while (index < selected.length && READ_ONLY_CHECKS.has(selected[index])) {
+        batch.push(selected[index]);
+        index += 1;
+      }
+      if (batch.length === 1) await runCheck(batch[0], RUNNERS[batch[0]]);
+      else await runReadOnlyBatch(batch);
+    } else {
+      await runCheck(selected[index], RUNNERS[selected[index]]);
+      index += 1;
+    }
+  }
+}
 const launcherRun = await launcherCall(["--version"]);
 const launcherVersion = firstLine(launcherRun.stdout);
 if (interruption !== undefined) await interruption;

@@ -28,9 +28,9 @@ runs:
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.pin.outputs.cache-dir }}
-        key: ${{ runner.os }}-bun-${{ steps.pin.outputs.bun-version }}-${{ hashFiles('bun.lock') }}
+        key: bun-packages-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.bun-version }}-${{ hashFiles('bun.lock') }}
         restore-keys: |
-          ${{ runner.os }}-bun-${{ steps.pin.outputs.bun-version }}-
+          bun-packages-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.bun-version }}-
     - name: Install dependencies
       shell: bash
       run: bun install --frozen-lockfile

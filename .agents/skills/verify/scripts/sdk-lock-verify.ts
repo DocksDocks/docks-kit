@@ -1,14 +1,16 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { isObject, isObjectOrArray } from "effect/Predicate";
-import { fetchJson, runChild } from "./deadlines.ts";
+import { fetchJson } from "./deadlines.ts";
 
 const OIDC_ISSUER = "https://token.actions.githubusercontent.com";
 const SLSA_V1 = "https://slsa.dev/provenance/v1";
 const CHILD_TIMEOUT_MS = 300_000;
 const FETCH_TIMEOUT_MS = 60_000;
+const VERIFY_CONCURRENCY = 6;
 
 interface LockEntry {
   readonly key: string;
@@ -62,13 +64,49 @@ const childEnv = {
   npm_config_userconfig: npmrc,
 };
 
-function run(
+function runAsync(
   command: string,
   args: ReadonlyArray<string>,
   cwd: string,
   env: Record<string, string> | "inherit" = childEnv,
-): string {
-  return runChild(command, args, cwd, env === "inherit" ? process.env : env, CHILD_TIMEOUT_MS);
+): Promise<string> {
+  const { promise, resolve: done, reject } = Promise.withResolvers<string>();
+  const child = spawn(command, [...args], {
+    cwd,
+    env: env === "inherit" ? process.env : env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  let timedOut = false;
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGKILL");
+  }, CHILD_TIMEOUT_MS);
+  const call = `${command} ${args.join(" ")}`;
+  child.on("error", (error) => {
+    clearTimeout(timer);
+    reject(error);
+  });
+  child.on("close", (status) => {
+    clearTimeout(timer);
+    if (timedOut) {
+      reject(new Error(`${call} did not end within ${CHILD_TIMEOUT_MS / 1000} s`));
+      return;
+    }
+    if (status !== 0) {
+      reject(new Error(`${call} exited ${status}: ${stderr.trim()}`));
+      return;
+    }
+    done(stdout);
+  });
+  return promise;
 }
 
 function lockEntries(text: string): ReadonlyMap<string, LockEntry> {
@@ -91,11 +129,13 @@ function lockEntries(text: string): ReadonlyMap<string, LockEntry> {
   return entries;
 }
 
-function changedEntries(): Array<LockEntry> {
+async function changedEntries(): Promise<Array<LockEntry>> {
   const checkout = process.cwd();
-  const baseManifest: unknown = JSON.parse(
-    run("git", ["show", `${base}:cli/sdk-check/package.json`], checkout, "inherit"),
-  );
+  const [baseManifestText, baseLock] = await Promise.all([
+    runAsync("git", ["show", `${base}:cli/sdk-check/package.json`], checkout, "inherit"),
+    runAsync("git", ["show", `${base}:cli/sdk-check/bun.lock`], checkout, "inherit"),
+  ]);
+  const baseManifest: unknown = JSON.parse(baseManifestText);
   if (baseManifest === null) throw new TypeError("the base cli/sdk-check/package.json is null");
   if (isObject(baseManifest)) {
     for (const section of ["dependencies", "devDependencies"]) {
@@ -106,10 +146,9 @@ function changedEntries(): Array<LockEntry> {
       }
     }
   }
-  const baseLock = run("git", ["show", `${base}:cli/sdk-check/bun.lock`], checkout, "inherit");
   writeFileSync(join(sdk, "package.json"), `${JSON.stringify(baseManifest, null, 2)}\n`);
   writeFileSync(join(sdk, "bun.lock"), baseLock);
-  run(process.execPath, ["install", "--ignore-scripts", "--lockfile-only"], sdk);
+  await runAsync(process.execPath, ["install", "--ignore-scripts", "--lockfile-only"], sdk);
 
   const before = lockEntries(baseLock);
   return [...lockEntries(readFileSync(join(sdk, "bun.lock"), "utf8")).values()].filter((entry) => {
@@ -125,7 +164,7 @@ function changedEntries(): Array<LockEntry> {
 
 let changed: Array<LockEntry>;
 try {
-  changed = changedEntries();
+  changed = await changedEntries();
 } catch (error) {
   console.log(`FAIL lock: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
@@ -135,9 +174,12 @@ async function verify(entry: LockEntry): Promise<string | undefined> {
   if (!entry.name.startsWith(scope)) return `outside ${scope}`;
   if (entry.version !== version) return `version ${entry.version}, not ${version}`;
   const spec = `${entry.name}@${entry.version}`;
-  const packed: unknown = JSON.parse(
-    run("npm", ["pack", spec, "--ignore-scripts", "--json", "--pack-destination", tgz], out),
-  );
+  const [packSettled, attestSettled] = await Promise.allSettled([
+    runAsync("npm", ["pack", spec, "--ignore-scripts", "--json", "--pack-destination", tgz], out),
+    fetchJson(`https://registry.npmjs.org/-/npm/v1/attestations/${spec}`, FETCH_TIMEOUT_MS),
+  ]);
+  if (packSettled.status === "rejected") throw packSettled.reason;
+  const packed: unknown = JSON.parse(packSettled.value);
   if (packed === null) throw new TypeError("npm pack returned null");
   const first = isObjectOrArray(packed) ? packed[0] : undefined;
   const filename = isObject(first) ? first["filename"] : undefined;
@@ -147,10 +189,8 @@ async function verify(entry: LockEntry): Promise<string | undefined> {
   const bytes = readFileSync(file);
   const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
   if (integrity !== entry.integrity) return `tarball ${integrity}, lock ${entry.integrity}`;
-  const response = await fetchJson(
-    `https://registry.npmjs.org/-/npm/v1/attestations/${spec}`,
-    FETCH_TIMEOUT_MS,
-  );
+  if (attestSettled.status === "rejected") throw attestSettled.reason;
+  const response = attestSettled.value;
   if (!response.ok) return `attestations HTTP ${response.status}`;
   if (response.body === null || response.body === undefined)
     throw new TypeError("the npm registry returned no attestations response body");
@@ -166,7 +206,7 @@ async function verify(entry: LockEntry): Promise<string | undefined> {
   const bundle = `${file}.sigstore.json`;
   writeFileSync(bundle, JSON.stringify(slsa["bundle"]));
   const verified: unknown = JSON.parse(
-    run(
+    await runAsync(
       "gh",
       [
         "attestation",
@@ -223,14 +263,24 @@ async function verify(entry: LockEntry): Promise<string | undefined> {
   return undefined;
 }
 
+const problems: Array<string | undefined> = Array.from({ length: changed.length });
+let nextEntry = 0;
+await Promise.all(
+  Array.from({ length: Math.min(VERIFY_CONCURRENCY, changed.length) }, async () => {
+    while (nextEntry < changed.length) {
+      const index = nextEntry++;
+      try {
+        problems[index] = await verify(changed[index]);
+      } catch (error) {
+        problems[index] = error instanceof Error ? error.message : String(error);
+      }
+    }
+  }),
+);
 let failed = 0;
-for (const entry of changed) {
-  let problem: string | undefined;
-  try {
-    problem = await verify(entry);
-  } catch (error) {
-    problem = error instanceof Error ? error.message : String(error);
-  }
+for (let index = 0; index < changed.length; index += 1) {
+  const entry = changed[index];
+  const problem = problems[index];
   if (problem === undefined) {
     console.log(`ok entry ${entry.name}@${entry.version}`);
   } else {
