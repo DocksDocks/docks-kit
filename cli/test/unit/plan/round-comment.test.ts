@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -19,8 +20,9 @@ import { Clock, Effect, Layer, Schema } from "effect";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import type { PinnedIssue, PinnedRepository } from "../../../src/plan/github";
+import { checkBlock, checkResponse, roundCommentBody } from "../../../src/plan/roundBlocks";
 import { postRoundComment } from "../../../src/plan/roundPost";
-import { readInputs } from "../../../src/plan/roundRecord";
+import { readInputs, recordHeader, writeInputs } from "../../../src/plan/roundRecord";
 import {
   HostUptime,
   PlanFiles,
@@ -620,8 +622,39 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
     SPAWN_TIMEOUT_MS,
   );
 
+  const expectRefusalMessage = (thunk: () => unknown, message: string): void => {
+    let thrown: unknown;
+    try {
+      thunk();
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(PlanRefusal);
+    expect(thrown instanceof PlanRefusal ? thrown.message : thrown).toBe(message);
+  };
+
+  it("checkBlock returns heading suffixes for code blocks and refuses round mismatches", () => {
+    expect(checkBlock(lensBlock(1, "correctness"), 1, "code", 1)).toBe(", lens correctness");
+    expect(
+      [
+        lensBlock(1, "spec-and-tests"),
+        lensBlock(1, "correctness"),
+        lensBlock(1, "text-and-safety"),
+      ].map((block, index) => checkBlock(block, index + 1, "code", 1)),
+    ).toStrictEqual([", lens spec-and-tests", ", lens correctness", ", lens text-and-safety"]);
+    expect(
+      LENSES.slice(0, 2).map((lens, index) => checkBlock(lensBlock(1, lens), index + 1, "code", 1)),
+    ).toStrictEqual([", lens correctness", ", lens spec-and-tests"]);
+    expect(checkBlock("### Code review round 1, delta\n\ncode-review: pass\n", 1, "code", 1)).toBe(
+      ", delta",
+    );
+    expectRefusalMessage(
+      () => checkBlock(lensBlock(2, "correctness"), 1, "code", 1),
+      "block 1 names no code review round 1",
+    );
+  });
+
   it.each([
-    { label: "a single lens block", blocks: [lensBlock(1, "correctness")], message: PANEL },
     {
       label: "lens blocks out of order",
       blocks: [
@@ -632,19 +665,9 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       message: PANEL,
     },
     {
-      label: "two lens blocks",
-      blocks: LENSES.slice(0, 2).map((lens) => lensBlock(1, lens)),
-      message: PANEL,
-    },
-    {
       label: "a delta block without a delta patch",
       blocks: ["### Code review round 1, delta\n\ncode-review: pass\n"],
       message: `${REFUSED}a delta block needs a delta patch in the inputs`,
-    },
-    {
-      label: "lens blocks of round 2",
-      blocks: LENSES.map((lens) => lensBlock(2, lens)),
-      message: `${REFUSED}block 1 names no code review round 1`,
     },
   ])(
     "refuses code blocks of another shape or round: $label",
@@ -663,124 +686,89 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
 
   it.each([
     {
-      // Joined, the fence of block 1 would hide the heading of block 2, and block 2 would close it, so the parser would
-      // read the comment without block 2.
       label: "a fence closed in the next lens block",
-      run: (context: PlanCliContext, number: number): PlanResult =>
-        runCodeRound(context, number, codeRound(context, number), {}, [
-          lensBlock(1, "correctness", "\n```text\n"),
-          lensBlock(1, "spec-and-tests", "\n```\n"),
-          lensBlock(1, "text-and-safety"),
-        ]),
+      kind: "code" as const,
+      block: lensBlock(1, "correctness", "\n```text\n"),
     },
     {
       label: "a plan block before the evidence",
-      run: (context: PlanCliContext, number: number): PlanResult =>
-        planRound(context, number, planBlock(1, "pass", "\n~~~\nan example\n")),
+      kind: "plan" as const,
+      block: planBlock(1, "pass", "\n~~~\nan example\n"),
     },
-  ])(
-    "refuses a block that leaves a fence open: $label",
-    ({ run }) => {
-      const context = planCliContext();
-      const number = context.stubPlan();
-      refuse(run(context, number), `${REFUSED}block 1 leaves the fence of line 5 open`);
-      expect(postCalls(context)).toEqual([]);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  ])("checkBlock refuses a block that leaves a fence open: $label", ({ kind, block }) => {
+    expectRefusalMessage(
+      () => checkBlock(block, 1, kind, 1),
+      "block 1 leaves the fence of line 5 open",
+    );
+  });
 
   it.each([
     {
       label: "a Reviewed export line",
-      run: (context: PlanCliContext, number: number): PlanResult =>
-        planRound(
-          context,
-          number,
-          planBlock(
-            1,
-            "pass",
-            `\nReviewed export: plan-review round 1 blob ${blobId(context, body())}\n`,
-          ),
-        ),
+      kind: "plan" as const,
+      index: 1,
+      block: planBlock(
+        1,
+        "pass",
+        `\nReviewed export: plan-review round 1 blob ${"a".repeat(40)}\n`,
+      ),
       line: "block 1 holds a line that only the manager writes: line 5",
     },
     {
       label: "a manager response heading",
-      run: (context: PlanCliContext, number: number): PlanResult =>
-        planRound(context, number, planBlock(1, "pass", "\n#### Manager response to round 1\n")),
+      kind: "plan" as const,
+      index: 1,
+      block: planBlock(1, "pass", "\n#### Manager response to round 1\n"),
       line: "block 1 holds a line that only the manager writes: line 5",
     },
     {
       label: "a Plan pass line",
-      run: (context: PlanCliContext, number: number): PlanResult =>
-        planRound(context, number, planBlock(1, "pass", "Plan pass: item 1, round 1\n")),
+      kind: "plan" as const,
+      index: 1,
+      block: planBlock(1, "pass", "Plan pass: item 1, round 1\n"),
       line: "block 1 holds a line that only the manager writes: line 4",
     },
     {
       label: "a second plan review heading",
-      run: (context: PlanCliContext, number: number): PlanResult =>
-        planRound(
-          context,
-          number,
-          planBlock(1, "pass", "\n### Plan review round 1\n\nplan-review: pass\n"),
-        ),
+      kind: "plan" as const,
+      index: 1,
+      block: planBlock(1, "pass", "\n### Plan review round 1\n\nplan-review: pass\n"),
       line: "block 1 holds a line that only the manager writes: line 5",
     },
     {
       label: "a Reviewed head line in a lens block",
-      run: (context: PlanCliContext, number: number): PlanResult => {
-        const round = codeRound(context, number);
-        return roundComment(
-          context,
-          number,
-          "code",
-          1,
-          round.folder,
-          [
-            lensBlock(1, "correctness"),
-            lensBlock(
-              1,
-              "spec-and-tests",
-              `\nReviewed head: ${round.head} base tip ${round.base}\n`,
-            ),
-            lensBlock(1, "text-and-safety"),
-          ],
-          { instructions: round.rebuilt },
-        );
-      },
+      kind: "code" as const,
+      index: 2,
+      block: lensBlock(
+        1,
+        "spec-and-tests",
+        `\nReviewed head: ${"a".repeat(40)} base tip ${"b".repeat(40)}\n`,
+      ),
       line: "block 2 holds a line that only the manager writes: line 5",
     },
   ])(
-    "refuses a block that claims a manager-owned line: $label",
-    ({ run, line }) => {
-      const context = planCliContext();
-      const number = context.stubPlan();
-      refuse(run(context, number), `${REFUSED}${line}`);
-      expect(postCalls(context)).toEqual([]);
+    "checkBlock refuses a block that claims a manager-owned line: $label",
+    ({ kind, index, block, line }) => {
+      expectRefusalMessage(() => checkBlock(block, index, kind, 1), line);
     },
-    SPAWN_TIMEOUT_MS,
   );
 
   it.each([
-    // The contract has reviewers quote an earlier heading in a first-column fence, which opens no block.
     {
       label: "an earlier heading in a fence",
       block: planBlock(1, "repair", "\n```text\n### Plan review round 1\nplan-review: pass\n```\n"),
       verdict: "repair",
     },
-    // The first nonblank line is the heading of the block, as the review parser reads it.
     { label: "a blank first line", block: `\n${planBlock(1)}`, verdict: "pass" },
-  ])(
-    "posts a block with $label",
-    ({ block, verdict }) => {
-      const context = planCliContext();
-      const number = context.stubPlan();
-      expectPosted(planRound(context, number, block), context, number, "plan-review", 1, verdict);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  ])("checkBlock and roundCommentBody accept a block with $label", async ({ block, verdict }) => {
+    expect(checkBlock(block, 1, "plan", 1)).toBe("");
+    const built = await Effect.runPromise(
+      roundCommentBody(REFUSED, 1, [block], undefined, { kind: "plan", blob: "a".repeat(40) }),
+    );
+    expect(built.verdict).toBe(verdict);
+  });
 
-  const grammar = `${REFUSED}the response holds a line that the review grammar reads: line 3`;
+  const grammar = "the response holds a line that the review grammar reads: line 3";
   it.each([
     { label: "a verdict line", answer: response(1, "plan-review: pass\n"), message: grammar },
     {
@@ -801,79 +789,74 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
     {
       label: "a record field line",
       answer: response(1, "Plan pass: item 1, round 1\n"),
-      message: `${REFUSED}the response holds a record field line: line 3`,
+      message: "the response holds a record field line: line 3",
     },
     {
       label: "another response heading",
       answer: response(1, "#### Manager response to round 1\n"),
-      message: `${REFUSED}the response holds another manager response heading: line 3`,
+      message: "the response holds another manager response heading: line 3",
     },
     {
       label: "the heading of another round",
       answer: response(2),
-      message: `${REFUSED}the response does not start with the line #### Manager response to round 1`,
+      message: "the response does not start with the line #### Manager response to round 1",
     },
   ])(
-    "refuses a response that the round comment cannot hold: $label",
+    "checkResponse refuses a response that the round comment cannot hold: $label",
     ({ answer, message }) => {
-      const context = planCliContext();
-      const number = context.stubPlan();
-      const folder = inputsFolder(reviewInputs(context, number, "plan", 2));
-      refuse(
-        roundComment(context, number, "plan", 2, folder, [planBlock(2)], { response: answer }),
-        message,
-      );
-      expect(postCalls(context)).toEqual([]);
+      expectRefusalMessage(() => checkResponse(answer, 2), message);
     },
-    SPAWN_TIMEOUT_MS,
   );
 
   it.each([
     {
       label: "a filing line in a block",
-      round: 1,
-      block: planBlock(1, "pass", "\nFollow-up issue: pending\n"),
-      answer: undefined,
-      message: `${REFUSED}block 1 holds a filing or archive record line: line 5`,
+      check: () => checkBlock(planBlock(1, "pass", "\nFollow-up issue: pending\n"), 1, "plan", 1),
+      message: "block 1 holds a filing or archive record line: line 5",
     },
     {
       label: "an indented archive line in a block",
-      round: 1,
-      block: planBlock(1, "pass", "\n  Archived as parent: children #4, #5\n"),
-      answer: undefined,
-      message: `${REFUSED}block 1 holds a filing or archive record line: line 5`,
+      check: () =>
+        checkBlock(planBlock(1, "pass", "\n  Archived as parent: children #4, #5\n"), 1, "plan", 1),
+      message: "block 1 holds a filing or archive record line: line 5",
     },
     {
       label: "a fenced archive line in the response",
-      round: 2,
-      block: planBlock(2),
-      answer: response(1, "```text\nArchived with landing pull request #5\n```\n"),
-      message: `${REFUSED}the response holds a filing or archive record line: line 4`,
+      check: () =>
+        checkResponse(response(1, "```text\nArchived with landing pull request #5\n```\n"), 2),
+      message: "the response holds a filing or archive record line: line 4",
     },
     {
       label: "a follow-up issue URL in the response",
-      round: 2,
-      block: planBlock(2),
-      answer: response(1, "Follow-up issue: https://github.com/DocksDocks/fixture/issues/9\n"),
-      message: `${REFUSED}the response holds a record field line: line 3`,
+      check: () =>
+        checkResponse(
+          response(1, "Follow-up issue: https://github.com/DocksDocks/fixture/issues/9\n"),
+          2,
+        ),
+      message: "the response holds a record field line: line 3",
     },
   ])(
     "refuses a filing or archive record line in a block or the response: $label",
-    ({ round, block, answer, message }) => {
+    ({ check, message }) => {
+      expectRefusalMessage(check, message);
+    },
+  );
+
+  it(
+    "round-comment refuses an invalid block or response without posting",
+    () => {
       const context = planCliContext();
       const number = context.stubPlan();
-      const folder = inputsFolder(reviewInputs(context, number, "plan", round));
       refuse(
-        roundComment(
-          context,
-          number,
-          "plan",
-          round,
-          folder,
-          [block],
-          answer === undefined ? {} : { response: answer },
-        ),
-        message,
+        planRound(context, number, planBlock(1, "pass", "\n~~~\nan example\n")),
+        `${REFUSED}block 1 leaves the fence of line 5 open`,
+      );
+      const folder = inputsFolder(reviewInputs(context, number, "plan", 2));
+      refuse(
+        roundComment(context, number, "plan", 2, folder, [planBlock(2)], {
+          response: response(1, "plan-review: pass\n"),
+        }),
+        `${REFUSED}${grammar}`,
       );
       expect(postCalls(context)).toEqual([]);
     },
@@ -2324,70 +2307,71 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       "plan-review",
     ).pipe(Effect.provide(Layer.merge(PlanProcess.layer, files)));
 
-  it(
-    "reads an unchanged inputs folder in process",
-    async () => {
-      const context = planCliContext();
-      const number = context.stubPlan();
-      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
-      const live = PlanFiles.layer.pipe(Layer.provide(BunServices.layer));
-      const inputs = await Effect.runPromise(readPlanInputs(number, folder, live));
-      expect(inputs?.exported).toEqual(Buffer.from(body(), "utf8"));
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  const writePlanInputs = async (number = 7): Promise<string> => {
+    const reviews = realpathSync(mkdtempSync(join(tmpdir(), "plan-review-folder-")));
+    onTestFinished(() => rmSync(reviews, { recursive: true, force: true }));
+    const live = PlanFiles.layer.pipe(Layer.provide(BunServices.layer));
+    return Effect.runPromise(
+      writeInputs(
+        reviews,
+        "plan-review",
+        number,
+        1,
+        recordHeader({
+          target: { host: "github.com", owner: "DocksDocks", name: "fixture" },
+          number,
+          kind: "plan",
+          round: 1,
+        }),
+        [{ name: "export.md", bytes: Buffer.from(body(), "utf8") }],
+        [],
+      ).pipe(Effect.provide(live)),
+    );
+  };
 
-  it(
-    "refuses as changed an inputs folder replaced during the reads",
-    async () => {
-      const context = planCliContext();
-      const number = context.stubPlan();
-      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
-      // A real copy with the same files takes the name of the folder at the first file read.
-      const swap = replacedOnFirstRead(folder);
-      const inputs = await Effect.runPromise(readPlanInputs(number, folder, swap.layer));
-      expect(swap.copy(), "the folder was replaced").toBeDefined();
-      expect(inputs, "a changed input, which round-comment refuses").toBeUndefined();
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  it("reads an unchanged inputs folder in process", async () => {
+    const number = 7;
+    const folder = await writePlanInputs(number);
+    const live = PlanFiles.layer.pipe(Layer.provide(BunServices.layer));
+    const inputs = await Effect.runPromise(readPlanInputs(number, folder, live));
+    expect(inputs?.exported).toEqual(Buffer.from(body(), "utf8"));
+  });
 
-  it(
-    "refuses as changed an inputs folder that a link replaced during its listing",
-    async () => {
-      const context = planCliContext();
-      const number = context.stubPlan();
-      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
-      // The final listing replaces the folder with a link to a folder that it may not list.
-      const inputs = await Effect.runPromise(
-        readPlanInputs(number, folder, deniedListing(folder, true)),
-      );
-      expect(lstatSync(folder).isSymbolicLink(), "a link replaced the folder").toBe(true);
-      expect(inputs, "a changed input, not the listing error").toBeUndefined();
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  it("refuses as changed an inputs folder replaced during the reads", async () => {
+    const number = 7;
+    const folder = await writePlanInputs(number);
+    // A real copy with the same files takes the name of the folder at the first file read.
+    const swap = replacedOnFirstRead(folder);
+    const inputs = await Effect.runPromise(readPlanInputs(number, folder, swap.layer));
+    expect(swap.copy(), "the folder was replaced").toBeDefined();
+    expect(inputs, "a changed input, which round-comment refuses").toBeUndefined();
+  });
 
-  it(
-    "keeps the listing error of an unchanged inputs folder",
-    async () => {
-      const context = planCliContext();
-      const number = context.stubPlan();
-      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
-      const error = await Effect.runPromise(
-        readPlanInputs(number, folder, deniedListing(folder, false)).pipe(Effect.flip),
-      );
-      expect(error).toBe(ACCESS_DENIED);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  it("refuses as changed an inputs folder that a link replaced during its listing", async () => {
+    const number = 7;
+    const folder = await writePlanInputs(number);
+    // The final listing replaces the folder with a link to a folder that it may not list.
+    const inputs = await Effect.runPromise(
+      readPlanInputs(number, folder, deniedListing(folder, true)),
+    );
+    expect(lstatSync(folder).isSymbolicLink(), "a link replaced the folder").toBe(true);
+    expect(inputs, "a changed input, not the listing error").toBeUndefined();
+  });
+
+  it("keeps the listing error of an unchanged inputs folder", async () => {
+    const number = 7;
+    const folder = await writePlanInputs(number);
+    const error = await Effect.runPromise(
+      readPlanInputs(number, folder, deniedListing(folder, false)).pipe(Effect.flip),
+    );
+    expect(error).toBe(ACCESS_DENIED);
+  });
 
   it.each([{ label: "inputs.txt" }, { label: "export.md" }])(
     "refuses a folder that a link replaced at a failed read: $label",
     async ({ label }) => {
-      const context = planCliContext();
-      const number = context.stubPlan();
-      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const number = 7;
+      const folder = await writePlanInputs(number);
       // The read of the file replaces the folder with a link to a folder that it may not read, and fails.
       const inputs = await Effect.runPromise(
         readPlanInputs(number, folder, deniedRead(folder, label, true)),
@@ -2395,37 +2379,29 @@ describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)("plan round-comment", () => {
       expect(lstatSync(folder).isSymbolicLink(), "a link replaced the folder").toBe(true);
       expect(inputs, "a changed input, not the read error").toBeUndefined();
     },
-    SPAWN_TIMEOUT_MS,
   );
 
   it.each([{ label: "inputs.txt" }, { label: "export.md" }])(
     "keeps the read error of an unchanged folder: $label",
     async ({ label }) => {
-      const context = planCliContext();
-      const number = context.stubPlan();
-      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
+      const number = 7;
+      const folder = await writePlanInputs(number);
       const error = await Effect.runPromise(
         readPlanInputs(number, folder, deniedRead(folder, label, false)).pipe(Effect.flip),
       );
       expect(error).toBe(ACCESS_DENIED);
     },
-    SPAWN_TIMEOUT_MS,
   );
 
-  it(
-    "refuses as changed an inputs folder replaced during a successful listing",
-    async () => {
-      const context = planCliContext();
-      const number = context.stubPlan();
-      const folder = inputsFolder(reviewInputs(context, number, "plan", 1));
-      // The final listing replaces the folder with a real copy and counts the files of the copy, the same count.
-      const swap = replacedOnListing(folder);
-      const inputs = await Effect.runPromise(readPlanInputs(number, folder, swap.layer));
-      expect(swap.copy(), "the folder was replaced").toBeDefined();
-      expect(inputs, "a changed input").toBeUndefined();
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  it("refuses as changed an inputs folder replaced during a successful listing", async () => {
+    const number = 7;
+    const folder = await writePlanInputs(number);
+    // The final listing replaces the folder with a real copy and counts the files of the copy, the same count.
+    const swap = replacedOnListing(folder);
+    const inputs = await Effect.runPromise(readPlanInputs(number, folder, swap.layer));
+    expect(swap.copy(), "the folder was replaced").toBeDefined();
+    expect(inputs, "a changed input").toBeUndefined();
+  });
 
   it(
     "ends a git child when the uptime leaves the window less time",

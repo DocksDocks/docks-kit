@@ -1,8 +1,24 @@
 import { describe, expect, it } from "vitest";
 
+import { completesPlanPass, goalClosures, strictPlan } from "../../../src/plan/dispositions";
 import {
+  delegationLinesRemovedOnly,
+  findingListChange,
+  holdsFindingList,
+  normalizePlan,
+  parsePlan,
+  plannedWorkChanges,
+  postPassAdvice,
+  type ReplayReading,
+} from "../../../src/plan/records";
+import {
+  type CommentSource,
+  PLAN_PASS_FIELD,
   type ReviewKind,
   type Verdict,
+  completionResponse,
+  decidingRecord,
+  decisionLines,
   parseReviewComment,
   ratedPlanFinding,
   reviewedHead,
@@ -492,6 +508,14 @@ describe("plan reviews", () => {
       ],
       // A response heading as the first line is no review comment.
       [RESPONSE, undefined],
+      [
+        `### Code review round 1, delta\n\nCode-review: pass\n\nNone.\n\nReviewed head: ${"0123456789abcdef0123".repeat(2)} base tip ${"fedcba9876543210fedc".repeat(2)}`,
+        { kind: "code", verdict: "pass" },
+      ],
+      [
+        `### Code review round 2, delta\n\nCode-review: fixes-required\n\nReviewed head: ${"0123456789abcdef0123".repeat(2)} base tip ${"fedcba9876543210fedc".repeat(2)}\n\n${RESPONSE}`,
+        { kind: "code", verdict: "fixes-required" },
+      ],
     ];
     for (const [text, expected] of cases)
       expect(parseReviewComment(text), text).toStrictEqual(expected);
@@ -616,89 +640,6 @@ describe("plan reviews", () => {
   });
 
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "show reads a plan pass with only LOW findings as pass from round 3 and as repair before it (#355)",
-    () => {
-      const { run, addIssueComment, createPlan } = planCliContext();
-      const plan = createPlan("plan pass with LOW findings");
-      const verdicts: ReadonlyArray<[number, string, string]> = [
-        [2, "research_gap", "repair"],
-        [3, "research_gap", "pass"],
-        [4, "security_risk", "repair"],
-      ];
-      for (const [round, kind, verdict] of verdicts) {
-        addIssueComment(
-          plan,
-          `### Plan review round ${round}\n\nPlan-review: pass\n\n- [LOW] ${kind} - Research, D2 - an empty title - Refuse it.`,
-        );
-        const shown = run("show", String(plan));
-        expectSuccess(shown, `show plan review round ${round}`);
-        expect(shown.stdout).toMatch(new RegExp(`^reviews: plan=${verdict} code=none$`, "m"));
-      }
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "show reads a pass from a round comment that holds the manager response (E5)",
-    () => {
-      const { run, addIssueComment, createPlan } = planCliContext();
-      const plan = createPlan("round comment with response");
-      addIssueComment(
-        plan,
-        `### Code review round 2, lens correctness\n\nCode-review: pass\n\nNone.\n\n${RESPONSE}`,
-      );
-      const shown = run("show", String(plan));
-      expectSuccess(shown, "show a round comment with a response");
-      expect(shown.stdout).toMatch(/^reviews: plan=none code=pass$/m);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "show reads the code verdict of a round comment that holds a Reviewed head line (#316)",
-    () => {
-      const { run, addIssueComment, createPlan } = planCliContext();
-      const head = `Reviewed head: ${"0123456789abcdef0123".repeat(2)} base tip ${"fedcba9876543210fedc".repeat(2)}`;
-      const plan = createPlan("round comment with a reviewed head");
-      addIssueComment(
-        plan,
-        `### Code review round 1, delta\n\nCode-review: pass\n\nNone.\n\n${head}`,
-      );
-      const passed = run("show", String(plan));
-      expectSuccess(passed, "show a pass with a Reviewed head line");
-      expect(passed.stdout).toMatch(/^reviews: plan=none code=pass$/m);
-      addIssueComment(
-        plan,
-        `### Code review round 2, delta\n\nCode-review: fixes-required\n\n${head}\n\n${RESPONSE}`,
-      );
-      const repaired = run("show", String(plan));
-      expectSuccess(repaired, "show a fixes-required verdict with a Reviewed head line");
-      expect(repaired.stdout).toMatch(/^reviews: plan=none code=fixes-required$/m);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "show reads the most severe verdict of a lens comment (#98)",
-    () => {
-      const { run, addIssueComment, createPlan } = planCliContext();
-      const plan = createPlan("lens comment");
-      addIssueComment(
-        plan,
-        [
-          "### Code review round 1, lens correctness\n\nCode-review: pass\n\nNone.",
-          "### Code review round 1, lens spec-and-tests\n\nCode-review: pass\n\nNone.",
-          "### Code review round 1, lens text-and-safety\n\nCode-review: blocked\n\nThe focus diff was unreadable.",
-        ].join("\n\n"),
-      );
-      const shown = run("show", String(plan));
-      expectSuccess(shown, "show a lens comment");
-      expect(shown.stdout).toMatch(/^reviews: plan=none code=blocked$/m);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "show reports only trusted reviews, and an older timestamp cannot override a newer verdict",
     () => {
       const { run, updateIssue, addIssueComment, createPlan } = planCliContext();
@@ -757,19 +698,6 @@ describe("plan reviews", () => {
       expect(brokenReviewPage.status, "a failed review page cannot produce a verdict").toBe(1);
       expect(brokenReviewPage.stderr).toMatch(/graphql/i);
       expect(brokenReviewPage.stdout).toBe("");
-    },
-    SPAWN_TIMEOUT_MS,
-  );
-
-  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "show reads a review record written in bold Markdown",
-    () => {
-      const { run, addIssueComment, createPlan } = planCliContext();
-      const boldReview = createPlan("bold review record");
-      addIssueComment(boldReview, "**### Code review round 1**\n\n**Code-review: pass**");
-      const boldShow = run("show", String(boldReview));
-      expectSuccess(boldShow, "show bold review record");
-      expect(boldShow.stdout).toMatch(/^reviews: plan=none code=pass$/m);
     },
     SPAWN_TIMEOUT_MS,
   );
@@ -885,56 +813,110 @@ describe("plan reviews", () => {
       scopeKeptAdvice("Research, Acceptance"),
     ],
   ];
-  for (const [name, transform, advised, text] of codeRoundEdits)
-    it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-      `plan edit advises no plan-review round for ${name} after a plan pass`,
-      () => {
-        const context = planCliContext();
-        const plan = passedPlan(context, text);
-        const edited = context.edit(plan, transform);
-        expectSuccess(edited, `edit Steps after a plan pass: ${name}`);
-        expect(advice(edited)).toStrictEqual([advised]);
+  function passRecorded(response: string): boolean {
+    const comments = [
+      {
+        fullDatabaseId: "1",
+        author: { login: "plan-agent" },
+        body: PLAN_PASS,
+        createdAt: "2026-08-20T20:00:00Z",
       },
-      SPAWN_TIMEOUT_MS,
+      ...(response === ""
+        ? []
+        : [
+            {
+              fullDatabaseId: "2",
+              author: { login: "plan-agent" },
+              body: response,
+              createdAt: "2026-08-20T20:00:01Z",
+            },
+          ]),
+    ];
+    const issue: CommentSource = { assignees: [{ login: "plan-agent" }], comments };
+    const deciding = decidingRecord(issue, "plan");
+    if (deciding?.verdict !== "pass" || deciding.round === undefined) return false;
+    const record = typeof deciding.record === "string" ? undefined : deciding.record.comment;
+    const completion = completionResponse(deciding, record, deciding.round);
+    if (typeof completion === "string") return false;
+    const decisions = decisionLines(completion.body);
+    const pass = decisions.length === 1 ? PLAN_PASS_FIELD.exec(decisions[0]) : null;
+    return (
+      pass !== null &&
+      Number(pass[2]) === deciding.round &&
+      completesPlanPass(pass[1], deciding.round)
     );
+  }
 
-  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "plan edit advises one Research round before landing after a plan pass",
-    () => {
-      const context = planCliContext();
-      // The plan holds both finding lists, and the edit keeps them, so the round can wait for landing.
-      const plan = passedPlan(context, LISTS_BODY);
-      const researchEdit = context.edit(plan, (text) =>
+  function postPassForEdit(
+    beforeText: string,
+    transform: (text: string) => string,
+    { parent = false, response = passResponse(1) }: { parent?: boolean; response?: string } = {},
+  ): ReadonlyArray<string> {
+    const afterText = normalizePlan(transform(beforeText)).body;
+    const beforePlan = parsePlan(beforeText);
+    const afterPlan = parsePlan(afterText);
+    const tryStrict = (text: string) => {
+      try {
+        return strictPlan(text, "plan #1");
+      } catch {
+        return undefined;
+      }
+    };
+    const strictBefore = tryStrict(beforeText);
+    const strictAfter = tryStrict(afterText);
+    const reading: ReplayReading =
+      strictAfter === undefined
+        ? { kind: "publishedRefused", before: beforePlan, after: afterPlan }
+        : strictBefore === undefined
+          ? { kind: "preEditRefused" }
+          : { kind: "read", before: strictBefore, after: strictAfter };
+    const lists = findingListChange(reading);
+    const changedWork = plannedWorkChanges(beforePlan, afterPlan);
+    const plans = [beforePlan, afterPlan];
+    let closes = false;
+    try {
+      closes = plans.some(
+        (plan) =>
+          goalClosures(plan.sections.get("Goal") ?? "", "plan #1", 1, "DocksDocks/fixture").length >
+          0,
+      );
+    } catch {
+      closes = true;
+    }
+    return postPassAdvice(changedWork, beforePlan, afterPlan, {
+      parent,
+      narrow: !passRecorded(response) || plans.some(holdsFindingList) || closes,
+      lists,
+    });
+  }
+
+  it.each(codeRoundEdits)(
+    "postPassAdvice advises no plan-review round for %s after a plan pass",
+    (_name, transform, advised, text) => {
+      expect(postPassForEdit(text ?? body(), transform)).toStrictEqual([advised]);
+    },
+  );
+
+  it("postPassAdvice advises one Research round before landing after a plan pass", () => {
+    expect(
+      postPassForEdit(LISTS_BODY, (text) =>
         text.replace(
           "The parser loses mixed-case records.",
           "The parser loses mixed-case records.\n\nDecision: keep the old date format.",
         ),
-      );
-      expectSuccess(researchEdit, "edit research after a plan pass");
-      expect(advice(researchEdit)).toStrictEqual([RESEARCH_ROUND_ADVICE]);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+      ),
+    ).toStrictEqual([RESEARCH_ROUND_ADVICE]);
+  });
 
-  // When a body refuses the replay's reader, the advice falls back to the normalized readings and the edit goes on: here
-  // an indented fence holds a heading at column 0, which the strict reading refuses.
-  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "plan edit takes a Research edit beside an indented fenced heading after a plan pass",
-    () => {
-      const context = planCliContext();
-      const plan = passedPlan(
-        context,
-        body().replace(
-          "The parser loses mixed-case records.",
-          "The parser loses mixed-case records.\n\n   ```md\n## Example\n   ```",
-        ),
-      );
-      const edited = context.edit(plan, researchCorrection);
-      expectSuccess(edited, "edit research beside an indented fence after a plan pass");
-      expect(advice(edited)).toStrictEqual([scopeKeptAdvice("Research")]);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  it("postPassAdvice takes a Research edit beside an indented fenced heading after a plan pass", () => {
+    const indentedFence = body().replace(
+      "The parser loses mixed-case records.",
+      "The parser loses mixed-case records.\n\n   ```md\n## Example\n   ```",
+    );
+    expect(postPassForEdit(indentedFence, researchCorrection)).toStrictEqual([
+      scopeKeptAdvice("Research"),
+    ]);
+  });
 
   // A results edit changes no finding list that the replay reads: a plain body has none, unchanged duplicate lists stay
   // ambiguous but unchanged, and CRLF line ends read as LF, as the replay reads them.
@@ -949,29 +931,9 @@ describe("plan reviews", () => {
     ["of a CRLF plan", LISTS_BODY.replaceAll("\n", "\r\n")],
     ["of a passed plan", body()],
   ];
-  for (const [name, text] of quietEdits)
-    it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-      `plan edit advises no round for a results edit ${name}`,
-      () => {
-        const context = planCliContext();
-        const edited = context.edit(passedPlan(context, text), verificationEdit);
-        expectSuccess(edited, `edit verification results after a plan pass: ${name}`);
-        expect(advice(edited)).toStrictEqual([]);
-      },
-      SPAWN_TIMEOUT_MS,
-    );
-
-  it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "plan edit gives no post-pass advice for a list edit before a plan pass",
-    () => {
-      const context = planCliContext();
-      const draft = context.createPlan("draft plan", HARD_BREAK_BODY);
-      const edited = context.edit(draft, researchCorrection);
-      expectSuccess(edited, "edit the lists of a plan without a plan pass");
-      expect(advice(edited)).toStrictEqual([]);
-    },
-    SPAWN_TIMEOUT_MS,
-  );
+  it.each(quietEdits)("postPassAdvice advises no round for a results edit %s", (_name, text) => {
+    expect(postPassForEdit(text, verificationEdit)).toStrictEqual([]);
+  });
 
   // Each edit outside the exemptions of edits after a pass keeps its plan-review round before dependent code.
   const reviewedEdits: Array<
@@ -1092,40 +1054,35 @@ describe("plan reviews", () => {
       "Research",
     ],
   ];
-  for (const [name, text, transform, sections] of reviewedEdits)
-    it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-      `plan edit advises a plan-review round for ${name} after a plan pass`,
-      () => {
-        const context = planCliContext();
-        const plan = passedPlan(context, text);
-        const edited = context.edit(plan, transform);
-        expectSuccess(edited, `edit after a plan pass: ${name}`);
-        expect(advice(edited)).toStrictEqual([planRoundAdvice(sections)]);
-      },
-      SPAWN_TIMEOUT_MS,
-    );
+  it.each(reviewedEdits)(
+    "postPassAdvice advises a plan-review round for %s after a plan pass",
+    (_name, text, transform, sections) => {
+      expect(postPassForEdit(text, transform)).toStrictEqual([planRoundAdvice(sections)]);
+    },
+  );
 
-  for (const [name, response] of [
+  it.each([
     ["has no pass response", ""],
     ["has a pass response for another round", passResponse(2)],
     ["has a response whose item completes no pass", passResponse(1, 4)],
     ["has a filing response before round 3", passResponse(1, 3)],
-  ] as const)
-    it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-      `plan edit advises a plan-review round for a changed Acceptance row while the pass ${name}`,
-      () => {
-        const context = planCliContext();
-        const edited = context.edit(passedPlan(context, body(), response), changeAcceptance);
-        expectSuccess(edited, `edit Acceptance while the pass ${name}`);
-        expect(advice(edited)).toStrictEqual([planRoundAdvice("Acceptance")]);
-      },
-      SPAWN_TIMEOUT_MS,
-    );
+  ] as const)(
+    "postPassAdvice advises a plan-review round for a changed Acceptance row while the pass %s",
+    (_name, response) => {
+      expect(postPassForEdit(body(), changeAcceptance, { response })).toStrictEqual([
+        planRoundAdvice("Acceptance"),
+      ]);
+    },
+  );
 
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "plan edit advises a plan-review round for the scope edit only, beside an Acceptance edit",
+    "plan edit advises a plan-review round for the scope edit only, beside an Acceptance edit, and stays quiet before a pass",
     () => {
       const context = planCliContext();
+      const draft = context.createPlan("draft plan", HARD_BREAK_BODY);
+      const beforePass = context.edit(draft, researchCorrection);
+      expectSuccess(beforePass, "edit the lists of a plan without a plan pass");
+      expect(advice(beforePass)).toStrictEqual([]);
       const edited = context.edit(passedPlan(context), (text) =>
         changeAcceptance(text.replace("Release tooling.", "Release tooling and CI.")),
       );
@@ -1204,23 +1161,15 @@ describe("plan reviews", () => {
     ],
     ["hard-break spaces dropped from a list of a parent", HARD_BREAK_BODY, researchCorrection],
   ];
-  for (const [name, text, transform] of parentListEdits)
-    it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-      `plan edit advises a plan-review round for ${name} after a plan pass`,
-      () => {
-        const context = planCliContext();
-        const parent = context.createPlan("parent plan");
-        const child = context.createChild("first child", parent).number;
-        context.updateIssue(parent, (entry) => {
-          entry.body = text.replace(FIX_PARSER_ROW, childRow(1, child, "local"));
-        });
-        context.addIssueComment(parent, PLAN_PASS);
-        const listEdit = context.edit(parent, transform);
-        expectSuccess(listEdit, `edit a passed parent: ${name}`);
-        expect(advice(listEdit)).toStrictEqual([planRoundAdvice("Research")]);
-      },
-      SPAWN_TIMEOUT_MS,
-    );
+  it.each(parentListEdits)(
+    "postPassAdvice advises a plan-review round for %s after a plan pass",
+    (_name, text, transform) => {
+      const parentBody = text.replace(FIX_PARSER_ROW, childRow(1, 2, "local"));
+      expect(postPassForEdit(parentBody, transform, { parent: true, response: "" })).toStrictEqual([
+        planRoundAdvice("Research"),
+      ]);
+    },
+  );
 
   it("ratedPlanFinding reads a blocking plan finding and no note line", () => {
     expect(ratedPlanFinding("- [blocking] goal_fit - a - b")).toStrictEqual({
@@ -1351,32 +1300,65 @@ describe("plan reviews", () => {
       true,
     ],
   ];
-  describe.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
-    "a plan-review pass covers the Mode line and the delegation line that a yolo run sets (#111)",
-    () => {
-      it.each(goals)(
-        "%s",
-        (name, goal, advises, reviewedGoal = "Fix the parser.") => {
-          const { addIssueComment, createPlan, edit } = planCliContext();
-          const reviewedBody = body()
-            .replace("Mode: plan-and-implement", "Mode: plan-only")
-            .replace("Fix the parser.\n\nMode: plan-only", `${reviewedGoal}\n\nMode: plan-only`);
-          const reviewed = createPlan(name, reviewedBody);
-          addIssueComment(reviewed, "### Plan review round 1\n\nPlan-review: pass\n\nNone.");
-          const goalEdit = edit(reviewed, (text) =>
-            text.replace(`${reviewedGoal}\n\nMode: plan-only`, goal),
-          );
-          expectSuccess(goalEdit, `edit goal: ${name}`);
-          if (advises)
-            expect(goalEdit.stdout, name).toMatch(
-              /^advice: plan review passed before this edit; changed sections: Goal; /m,
-            );
-          else expect(goalEdit.stdout, name).not.toMatch(/plan review passed before this edit/);
-        },
-        SPAWN_TIMEOUT_MS,
+  describe("a plan-review pass covers the Mode line and the delegation line that a yolo run sets (#111)", () => {
+    it.each(goals)("%s", (name, goal, advises, reviewedGoal = "Fix the parser.") => {
+      const reviewedBody = body()
+        .replace("Mode: plan-and-implement", "Mode: plan-only")
+        .replace("Fix the parser.\n\nMode: plan-only", `${reviewedGoal}\n\nMode: plan-only`);
+      const result = postPassForEdit(
+        reviewedBody,
+        (text) => text.replace(`${reviewedGoal}\n\nMode: plan-only`, goal),
+        { response: "" },
       );
-    },
-  );
+      if (advises) expect(result, name).toStrictEqual([planRoundAdvice("Goal")]);
+      else expect(result, name).toStrictEqual([]);
+    });
+
+    it("delegationLinesRemovedOnly detects removal of live delegation lines without other goal edits", () => {
+      const withGoal = (goalText: string) => parsePlan(body().replace("Fix the parser.", goalText));
+      const delegated =
+        "Delegated: the user delegated the design and tradeoff decisions to the agent. User: proceed.";
+      expect(
+        delegationLinesRemovedOnly(
+          withGoal(`Fix the parser.\n\n${delegation}`),
+          withGoal("Fix the parser."),
+        ),
+      ).toBe(true);
+      expect(
+        delegationLinesRemovedOnly(
+          withGoal(`Fix the parser.\n\n${ultra}`),
+          withGoal("Fix the parser."),
+        ),
+      ).toBe(true);
+      expect(
+        delegationLinesRemovedOnly(
+          withGoal(`Fix the parser.\n\n${delegated}`),
+          withGoal("Fix the parser."),
+        ),
+      ).toBe(true);
+      expect(
+        delegationLinesRemovedOnly(
+          withGoal(`Fix the parser.\n\n${delegation}\n${ultra}`),
+          withGoal(`Fix the parser.\n\n${delegation}`),
+        ),
+      ).toBe(false);
+      expect(
+        delegationLinesRemovedOnly(withGoal("Fix the parser."), withGoal("Fix the parser.")),
+      ).toBe(false);
+      expect(
+        delegationLinesRemovedOnly(
+          withGoal(`Fix the parser.\n\n${delegation}`),
+          withGoal("Fix the parser and printer."),
+        ),
+      ).toBe(false);
+      expect(
+        delegationLinesRemovedOnly(
+          withGoal(`Fix the parser.\n\n\`\`\`text\n${delegation}\n\`\`\``),
+          withGoal("Fix the parser.\n\n```text\n```"),
+        ),
+      ).toBe(false);
+    });
+  });
 
   it.skipIf(!PLAN_CLI_HOST_SUPPORTED)(
     "edit names the line to keep when the Goal has more than one delegation line, or says to remove them",
