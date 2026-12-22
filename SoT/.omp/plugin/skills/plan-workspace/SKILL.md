@@ -2,15 +2,14 @@
 name: plan-workspace
 description: "Use when bootstrapping, migrating, auditing, or explicitly refreshing a GitHub-issue plan workspace, its labels, docs/PLAN.md standard, or root routing. Not for deciding, drafting, reviewing, or implementing an individual goal (use plan-manager or plan-reviewer)."
 metadata:
-  updated: "2026-12-20"
+  updated: "2026-12-22"
 ---
 
 # Plans Workspace
 
-Maintain repository-level plan routing.
-This skill owns bootstrap, migration, audit, and explicit refresh, not an
-individual goal. Read the `plan-manager` skill's
-`references/plan-contract.md` for the canonical lifecycle contract.
+Maintain repository-level plan routing: bootstrap, migration, audit, and
+explicit refresh. Read `skill://plan-manager/references/plan-contract.md` for
+the canonical lifecycle contract.
 
 <constraint>
 Classify before writing. Audit is read-only. Refresh requires an explicit
@@ -25,150 +24,68 @@ or inventory `docs/plans/finished/`. Create fresh issues only for titles and
 goals the user restates; derive no content from legacy files.
 </constraint>
 
-## Resolve the repository and tool
+## Resolve repository and classify
 
-Resolve the repository root and name the target with
-`gh repo view --json nameWithOwner,visibility,defaultBranchRef`.
-Stop before writing if the target is unresolved. Audit may report that fact.
-Run the plan helper as `docks-kit plan`, through one launcher for the whole run,
-as the plan contract's Helper commands and output says.
-It is a command of the kit CLI, not a missing project file. Never vendor or
-recreate it. Report the resolved `docks-kit` path or that the command is
-unavailable.
+Resolve repo root and target via
+`gh repo view --json nameWithOwner,visibility,defaultBranchRef` (stop before
+writing if unresolved; audit may report it). Use `docks-kit plan` through one
+launcher for the whole run (the plan contract's Helper commands and output);
+never vendor or recreate it, and report its resolved path or absence.
 
-## Classify
-
-Inspect the standard, routing nodes, root Plans section, pull-request template,
-and project `verify` skill. Detect the template with
-`docks-kit agent-docs pr-template detect`, and the skill from the repository
-root with `docks-kit agent-docs verify-skill detect`.
-[`references/pull-request-template.md`](references/pull-request-template.md)
-and [`references/verify-skill-template.md`](references/verify-skill-template.md)
-describe their lines. A missing or unusable template, a missing skill, and a
-`verify unverified:` line are report items, not drift: name each `unusable`
-line. Report an `ERROR` line as a failed check, not as a missing template or
-skill. Use generated scaffolding outside frozen history to recognize legacy
-workspaces.
+Inspect the standard, routing nodes, root Plans section, pull-request template
+(`docks-kit agent-docs pr-template detect`), and project `verify` skill
+(`docks-kit agent-docs verify-skill detect`). Missing/unusable templates,
+missing skills, and `verify unverified:` lines are report items, not drift;
+report `ERROR` lines as failed checks. Recognize legacy workspaces only from
+generated scaffolding outside frozen history.
 
 | Class | Evidence | Action |
 |---|---|---|
-| LEGACY_MARKDOWN | Recognizable generated tracked-plan scaffolding | Explicit migration only |
-| GREENFIELD | No plan standard or existing issue-backed workspace | Bootstrap |
-| CURRENT | Standard and routing match current guidance | No-op or audit |
-| STALE | Recognizable generated workspace has drift | Explicit refresh only |
-| AMBIGUOUS_CUSTOM | Customized or unrecognized content | Report and stop |
+| `LEGACY_MARKDOWN` | Recognizable generated tracked-plan scaffolding | Explicit migration only |
+| `GREENFIELD` | No plan standard or existing issue-backed workspace | Bootstrap |
+| `CURRENT` | Standard and routing match current guidance | No-op or audit |
+| `STALE` | Recognizable generated workspace has drift | Explicit refresh only |
+| `AMBIGUOUS_CUSTOM` | Customized or unrecognized content | Report and stop |
 
 Legacy classification takes precedence over greenfield. Labels are not a
-bootstrap prerequisite: `new` creates the reserved labels when a plan is filed.
-Do not create a queue. Existing project queues remain outside this lifecycle.
+bootstrap prerequisite (`new` creates them). Do not create a queue. Follow
+[`references/operations.md`](references/operations.md#legacy-claudemd-rules)
+for any `docs/CLAUDE.md`, root `CLAUDE.md`, `.claude/CLAUDE.md`, or
+`CLAUDE.local.md`. Before any write, report each target, proposed action, and
+observed reason (for audit, that report is final).
 
-A legacy `docs/CLAUDE.md` is a second home for instructions. If it holds only
-`@AGENTS.md`, it is redundant generated scaffolding: report it and propose its
-removal. If it holds other content, report it as AMBIGUOUS_CUSTOM and leave it
-in place. omp ignores a `CLAUDE.md` next to an `AGENTS.md`, a
-`.claude/CLAUDE.md` hides the `AGENTS.md` of its folder, and omp does not load
-a `CLAUDE.local.md`. Report each root `CLAUDE.md`, `.claude/CLAUDE.md`, and
-`CLAUDE.local.md`; do not remove it here.
+## Operations
 
-Before mutation, report each target, proposed action, and observed reason.
-For audit, that report is final.
+Follow [`references/operations.md`](references/operations.md) for full steps
+and the generated root `## Plans` block:
 
-## Bootstrap
-
-1. Confirm the operation and resolved repository.
-2. Copy the terminal fence from
-   [`references/plan-md-template.md`](references/plan-md-template.md) into
-   `docs/PLAN.md`. It is a short pointer to the canonical contract.
-3. Route plan work from the root Plans section of step 4; it names
-   `docs/PLAN.md`. Do not create `docs/AGENTS.md` for routing alone. Keep an
-   existing `docs/AGENTS.md` with its unrelated rules, and never create
-   `docs/CLAUDE.md`.
-4. Add the root Plans section below without changing unrelated rules.
-5. Offer to create the pull-request template from
-   [`references/pull-request-template.md`](references/pull-request-template.md).
-   Run its detection first. Offer the template only on
-   `pull-request template: none`: fill in the check command that the root
-   instruction file names, print the draft with each `unusable` line, and ask.
-   When the user accepts, write `.github/pull_request_template.md` only as its
-   write gate (`docks-kit agent-docs pr-template gate`) allows. Never write
-   through a symlink.
-6. Offer to create the project `verify` skill from
-   [`references/verify-skill-template.md`](references/verify-skill-template.md).
-   `plan-manager` runs the end-to-end Acceptance rows of a plan through its
-   flows. Run its Create or re-verify section.
-
-## Migrate or refresh
-
-For explicit migration, identify only recognizable generated scaffolding.
-Leave all legacy plans and directories in place. Ask for the title and goal of
-each goal that should remain live. Use the publication preflight and `new` in
-`plan-manager` for those fresh records. Read each created issue with `show`
-and report its number, URL, and drafting state.
-
-Replace only recognized generated standard and routing sections. Do not
-translate legacy plans or queues. Ambiguous content stops migration rather
-than becoming an inferred contract.
-
-Explicit refresh repairs only recognized stale generated surfaces. Reclassify
-before writing. CURRENT remains a no-op. Refresh never edits issue bodies.
-Migration and refresh delete a legacy `docs/CLAUDE.md` only when it holds only
-`@AGENTS.md`, and only after the pre-mutation report and user confirmation.
-
-## Generated root Plans section
-
-```markdown
-## Plans
-
-Read `docs/PLAN.md` before plan work. The installed docks-kit kit plugin's
-`plan-manager/references/plan-contract.md` is the canonical contract.
-Use `plan-workspace` for setup, main-context `plan-manager` for the six phases,
-and read-only `plan-reviewer` and `code-reviewer` wrappers for review.
-Use direct implementation only for a clear, reversible, low-risk local diff
-with one bounded acceptance path. Otherwise follow the plan-manager decision.
-Plan issues are the live records. Leave `docs/plans/finished/` frozen.
-```
+- **Bootstrap:** copy [`references/plan-md-template.md`](references/plan-md-template.md)
+  to `docs/PLAN.md`, add root `## Plans` without touching unrelated rules (no
+  routing-only `docs/AGENTS.md`, never `docs/CLAUDE.md`), and offer both
+  [`references/pull-request-template.md`](references/pull-request-template.md)
+  and [`references/verify-skill-template.md`](references/verify-skill-template.md).
+- **Migrate:** keep legacy files untouched, file fresh issues only for
+  user-restated titles/goals via `plan-manager` preflight + `new`, and replace
+  only recognized generated scaffolding.
+- **Refresh:** reclassify first, repair only recognized stale generated
+  surfaces (`CURRENT` is a no-op; never edit issue bodies).
 
 ## Verification
 
-Check each changed section: standard pointer, docs routing, absence of a
-legacy `docs/CLAUDE.md`, root routing, the pull-request template, and the
-project `verify` skill. If generated
-content shrinks, account for each removed section in the canonical reference or
-record why it was obsolete.
-Do not discard project-owned rules. Verify links resolve in the installed plugin.
-
-Run these checks from the repository root. Each must print the expected result:
+Account for any net shrink in generated content, preserve project-owned rules,
+and run from repo root:
 
 ```bash
 test -s docs/PLAN.md && echo "PLAN.md present"
 grep -n 'docs/PLAN.md' AGENTS.md               # root routes to the plan pointer
 grep -n '^## Plans' AGENTS.md                  # root Plans section
 find . \( -name .git -o -name node_modules -o -path ./docs/plans/finished \) -prune -o \( -name CLAUDE.md -o -name CLAUDE.local.md \) -print   # no output
+docks-kit agent-docs pr-template detect
+docks-kit agent-docs verify-skill detect
 ```
 
-Run `docks-kit agent-docs pr-template detect`
-([`references/pull-request-template.md`](references/pull-request-template.md)).
-It prints a usable template, or `pull-request template: none` only when the
-user declined the offer or an unusable entry occupies the target. Report an
-`ERROR` line as a failed check.
-
-Run `docks-kit agent-docs verify-skill detect`
-([`references/verify-skill-template.md`](references/verify-skill-template.md)).
-A complete run prints `verify skill: present` and no `verify unverified:` or
-`ERROR` line. Report each other result with its cause:
-
-- `verify skill: missing`: the user declined the offer, the repository has no
-  runnable surface, a question stopped the run, or the operation was a
-  migration or a refresh, which make no offer.
-- A `verify unverified:` line: the user declined to verify the skill again, or
-  a command failed. Name the failed command and its output.
-- An `ERROR` line: a failed check.
-
-For migration, confirm each issue uses a user-restated title and goal, and
-read back its drafting state. Confirm no operation touched or inventoried
-legacy plan files or frozen history. Do not inspect those files to prove this.
-Report changed paths and created issues.
-An audit reports missing or stale surfaces without repairing them.
+Interpret `pr-template detect`, `verify-skill detect`, migration read-back, and
+audit rules per [`references/operations.md`](references/operations.md#verification-checks-and-output).
 
 ## BAD / GOOD
 
@@ -179,6 +96,15 @@ GOOD: Report drift and wait for an explicit refresh request.
 BAD: Parse a legacy plan to create a fresh issue.
 GOOD: Preserve the file and use only the user's restated title and goal.
 ```
+
+## References
+
+| Reference | Load when |
+|---|---|
+| [`references/operations.md`](references/operations.md) | When running Bootstrap, Migrate, or Refresh, handling legacy `CLAUDE.md` files, writing the root `## Plans` block, or interpreting verification output |
+| [`references/plan-md-template.md`](references/plan-md-template.md) | On Bootstrap or Refresh when writing `docs/PLAN.md` |
+| [`references/pull-request-template.md`](references/pull-request-template.md) | On Bootstrap or Refresh when offering or writing `.github/pull_request_template.md` |
+| [`references/verify-skill-template.md`](references/verify-skill-template.md) | On Bootstrap or Refresh when offering, creating, or re-verifying `.agents/skills/verify/SKILL.md` |
 
 ## Report a problem with this skill
 
