@@ -26,6 +26,7 @@ import {
 } from "yaml";
 import { tempDir } from "../lib/extensions/harness";
 import { gitEnv, git as runGit } from "../lib/gitFixture";
+import { readGolden } from "../lib/goldenProveRed";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 import { verifiedVersion } from "../lib/toolchainManifest";
 
@@ -52,7 +53,7 @@ const OTHER_PRODUCERS = [
   "golden-mutation",
 ];
 const UNIT_SHARDS = [
-  { os: "linux", runner: "ubuntu-24.04", count: 5, timeout: 25 },
+  { os: "linux", runner: "ubuntu-24.04", count: 5, timeout: 11 },
   { os: "windows", runner: "windows-2025", count: 2, timeout: 5 },
 ].flatMap(({ os, runner, count, timeout }) =>
   Array.from({ length: count }, (_, index) => ({
@@ -575,6 +576,27 @@ it("Full CI requires each Linux and Windows shard on the first attempt and on re
   expect(probe.getIn(["jobs", "probe", "name"]) ?? "probe").not.toBe("Full CI");
 });
 
+it("checks generated files on Windows only through prepack in portable-windows-checks", () => {
+  const steps = ci.getIn(["jobs", "portable-windows-checks", "steps"], true);
+  if (!isSeq(steps)) throw new Error("Missing portable-windows-checks steps");
+  const runs = steps.items.map((step) => stepField(step, ["run"]));
+  expect(runs.filter((run) => /\bcheck:generated\b/.test(run))).toEqual([]);
+  expect(runs.filter((run) => /\bbun pm pack\b/.test(run))).toHaveLength(1);
+  const manifest: unknown = JSON.parse(readFileSync(join(checkout, "package.json"), "utf8"));
+  const prepack =
+    typeof manifest === "object" &&
+    manifest !== null &&
+    "scripts" in manifest &&
+    typeof manifest.scripts === "object" &&
+    manifest.scripts !== null &&
+    "prepack" in manifest.scripts
+      ? manifest.scripts.prepack
+      : undefined;
+  expect(
+    typeof prepack === "string" ? prepack.split("&&").map((part) => part.trim()) : [],
+  ).toContain("bun run check:generated");
+});
+
 function exerciseCiGuards(guard: unknown, pin: unknown, verify: unknown): void {
   const dir = tempDir("ci-warm-");
   for (const ref of [
@@ -914,14 +936,19 @@ describe("golden prove-red steps", () => {
   const PROVE_RED = "cli/scripts/prove-red.sh";
 
   it.each([
-    ["golden-dryrun", "golden:dryrun"],
-    ["golden-mutation", "golden:mutation"],
-  ])("runs the shared prove-red script in the %s job", (job, script) => {
+    ["golden-dryrun", "golden:dryrun", "dryrun.json"],
+    ["golden-mutation", "golden:mutation", "mutation.json"],
+  ])("runs the shared prove-red script in the %s job", (job, script, goldenFile) => {
     const steps = ci.getIn(["jobs", job, "steps"], true);
     if (!isSeq(steps)) throw new Error(`Missing ${job} steps`);
     const proofs = steps.items.filter((step) => /prove-red/.test(stepField(step, ["run"])));
     expect(proofs.map((step) => stepField(step, ["run"]))).toEqual([`bash ${PROVE_RED} ${script}`]);
     expect(stepField(proofs[0], ["if"])).toBe("");
+    const filter = stepField(proofs[0], ["env", "GOLDEN_FILTER"]);
+    expect(filter).not.toBe("");
+    const golden = readGolden(join(checkout, "cli", "test", "goldens", goldenFile));
+    const matches = Object.keys(golden.cases).filter((label) => new RegExp(filter).test(label));
+    expect(matches).toHaveLength(1);
   });
 
   it.skipIf(process.platform === "win32").each([

@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:f
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { budgetFindings, commentBytes } from "../../scripts/commentBudget";
+import { budgetFindings, commentBytes } from "../../scripts/comment-budget";
 import {
   copyBareGitRepo,
   copyEmptyGitRepo,
