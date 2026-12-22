@@ -2,6 +2,7 @@ import { Result, Schema } from "effect";
 import {
   isAlias,
   isMap,
+  isPair,
   isScalar,
   isSeq,
   parseDocument,
@@ -255,10 +256,26 @@ function hasRetiredPath(root: YAMLMap): boolean {
   return RETIRED_PATHS.some((segments) => hasPath(root, segments));
 }
 
-function allStringKeys(mapping: YAMLMap): boolean {
-  for (const pair of mapping.items) {
-    if (stringKey(pair.key) === undefined) return false;
-    if (isMap(pair.value) && !allStringKeys(pair.value)) return false;
+function isPlainStringKey(key: unknown): boolean {
+  if (typeof key === "string") return true;
+  return isScalar(key) && typeof key.value === "string" && key.tag === undefined;
+}
+
+function allPlainStringKeys(node: unknown): boolean {
+  if (isMap(node)) {
+    for (const pair of node.items) {
+      if (!isPlainStringKey(pair.key) || !allPlainStringKeys(pair.value)) return false;
+    }
+    return true;
+  }
+  if (isSeq(node)) {
+    for (const item of node.items) {
+      if (!allPlainStringKeys(item)) return false;
+    }
+    return true;
+  }
+  if (isPair(node)) {
+    return isPlainStringKey(node.key) && allPlainStringKeys(node.value);
   }
   return true;
 }
@@ -322,11 +339,15 @@ export function prepareConfig(sotText: string, deployedText: string | undefined)
     const config = yield* configDocument(sotText, deployedText);
     const { merged, hadMapping } = config;
     const mergeChanged = merged !== deployedText;
-    if (!hasRetiredPath(config.root)) {
+    const retired = hasRetiredPath(config.root);
+    if (!retired && allPlainStringKeys(config.root)) {
       return { text: merged, mergeChanged, pruned: [], hadMapping };
     }
     const { doc, root } =
       hadMapping && mergeChanged ? yield* parseMapping(merged, "merged omp config.yml") : config;
+    if (!retired) {
+      return { text: merged, mergeChanged, pruned: [], hadMapping };
+    }
     const aliases = mayHaveAliases(merged) ? aliasTargets(root) : undefined;
     const pruned = pruneOmpConfig(root);
     const text = pruned.length === 0 ? merged : yield* yamlText(doc, aliases);
@@ -334,19 +355,12 @@ export function prepareConfig(sotText: string, deployedText: string | undefined)
   });
 }
 
-let stableModelsSot: string | undefined;
-
 export function mergeOmpModels(sotText: string, deployedText: string) {
   return Result.gen(function* () {
     if (deployedText === sotText) {
-      if (stableModelsSot === sotText) return sotText;
       const parsed = yield* parseDeployedDocument(deployedText, "models.yml");
       if (parsed === undefined) return sotText;
-      if (allStringKeys(parsed.root)) {
-        const rendered = yield* yamlText(parsed.doc);
-        if (rendered === sotText) stableModelsSot = sotText;
-        return rendered;
-      }
+      if (allPlainStringKeys(parsed.root)) return yield* yamlText(parsed.doc);
       const { doc, aliases } = yield* mergeMappingDocument(
         sotText,
         parsed.root,

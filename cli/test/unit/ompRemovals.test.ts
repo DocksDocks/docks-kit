@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { isMap, parse, parseDocument } from "yaml";
 
 const mocks = vi.hoisted(() => ({
@@ -27,7 +27,7 @@ vi.mock("../../src/payload", () => ({
   payloadPaths: () => [],
 }));
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Layer, Result } from "effect";
+import { Effect, FileSystem, Layer, Result } from "effect";
 import { EngineContext } from "../../src/engine-native/engineCtx";
 import {
   OMP_RETIRED_VALUES,
@@ -109,6 +109,7 @@ async function runOmpSync(
   dryRun = false,
   stdout: Array<string> = [],
   bun = "bun",
+  fsLayer: Layer.Layer<FileSystem.FileSystem> = BunServices.layer,
 ): Promise<Array<string>> {
   const restore: Record<string, string | undefined> = {};
   for (const key of OMP_PATH_ENV_KEYS) {
@@ -139,7 +140,7 @@ async function runOmpSync(
     await Effect.runPromise(
       Effect.flatMap(ompWriteFolders(), ompSync).pipe(
         Effect.provideService(EngineContext, ctx),
-        Effect.provide(Layer.mergeAll(BunServices.layer, recordingProcess)),
+        Effect.provide(Layer.mergeAll(BunServices.layer, fsLayer, recordingProcess)),
       ),
     );
     return stdout;
@@ -658,6 +659,85 @@ describe("retired omp config keys", () => {
     expect(existsSync(join(agent, "AGENTS.md"))).toBe(false);
     expect(existsSync(join(agent, "mcp.json"))).toBe(false);
     expect(existsSync(join(home, ".docks-kit"))).toBe(false);
+  });
+
+  it("refuses ompSync and preserves concurrent edits when an existing models.yml changes after preflight", async () => {
+    const root = mkdtempSync(join(tmpdir(), "omp-models-concurrent-edit-"));
+    roots.push(root);
+    const home = join(root, "home");
+    const agent = join(home, ".omp", "agent");
+    mkdirSync(agent, { recursive: true });
+    const modelsPath = join(agent, "models.yml");
+    const backupPath = `${modelsPath}.bak`;
+    const agentsPath = join(agent, "AGENTS.md");
+    writeFileSync(modelsPath, "providers:\n  mine:\n    apiKey: old\n");
+    writeFileSync(backupPath, "prior: backup\n");
+
+    let mutated = false;
+    const mutateAfterPreflight = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          rename: (from, to) =>
+            real.rename(from, to).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (!mutated && resolve(to) === resolve(agentsPath)) {
+                    mutated = true;
+                    writeFileSync(modelsPath, "providers:\n  mine:\n    apiKey: concurrent\n");
+                  }
+                }),
+              ),
+            ),
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    await expect(runOmpSync(home, false, [], "bun", mutateAfterPreflight)).rejects.toMatchObject({
+      _tag: "OmpTargetRefused",
+      message: expect.stringContaining("models.yml changed during sync"),
+    });
+    expect(mutated).toBe(true);
+    expect(readFileSync(modelsPath, "utf8")).toBe("providers:\n  mine:\n    apiKey: concurrent\n");
+    expect(readFileSync(backupPath, "utf8")).toBe("prior: backup\n");
+  });
+
+  it("refuses ompSync and preserves a models.yml created after preflight", async () => {
+    const root = mkdtempSync(join(tmpdir(), "omp-models-concurrent-create-"));
+    roots.push(root);
+    const home = join(root, "home");
+    const agent = join(home, ".omp", "agent");
+    mkdirSync(agent, { recursive: true });
+    const modelsPath = join(agent, "models.yml");
+    const agentsPath = join(agent, "AGENTS.md");
+
+    let created = false;
+    const createAfterPreflight = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          rename: (from, to) =>
+            real.rename(from, to).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (!created && resolve(to) === resolve(agentsPath)) {
+                    created = true;
+                    writeFileSync(modelsPath, "providers:\n  mine:\n    apiKey: created\n");
+                  }
+                }),
+              ),
+            ),
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    await expect(runOmpSync(home, false, [], "bun", createAfterPreflight)).rejects.toMatchObject({
+      _tag: "OmpTargetRefused",
+      message: expect.stringContaining("models.yml changed during sync"),
+    });
+    expect(created).toBe(true);
+    expect(readFileSync(modelsPath, "utf8")).toBe("providers:\n  mine:\n    apiKey: created\n");
+    expect(existsSync(`${modelsPath}.bak`)).toBe(false);
   });
 });
 

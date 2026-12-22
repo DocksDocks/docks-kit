@@ -1,20 +1,26 @@
+import { rmdirSync, unlinkSync } from "node:fs";
 import { Effect, FileSystem, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 
 import { KIT_VERSION } from "../kitVersion";
 import { payloadBytes, payloadDisplayPath, payloadPaths } from "../payload";
-import { replaceFileTarget, sweepStaleTemporariesForFiles } from "./atomicWrite";
+import {
+  isLiveTemporaryFile,
+  replaceFileTarget,
+  sweepStaleTemporariesForFiles,
+} from "./atomicWrite";
 import { failureText } from "./errorText";
 import { p } from "./exec";
-import { nodeError, pathExists, readBytesIfExists, readTextIfExists } from "./fileText";
+import { pathExists, pathMissing, readBytesIfExists, readTextIfExists } from "./fileText";
 import type { Ctx } from "./index";
 import { isObject, parseJson } from "./jq";
-import { ensureDirectory } from "./ompFileDeploy";
+import { OmpTargetRefused } from "./ompFileDeploy";
 import { mutationRegion } from "./signalGuard";
 
 export const KIT_PLUGIN_NAME = "docks-kit-omp";
 
 const SOURCE_PREFIX = "SoT/.omp/plugin/";
+const MANIFEST_SOURCE = `${SOURCE_PREFIX}package.json`;
 const PLUGIN_CONCURRENCY = 16;
 
 export class PluginFolderRemoveFailed extends Schema.TaggedError<
@@ -42,6 +48,7 @@ export function kitPluginDir(home: string): string {
 const pruneStale = (
   directory: string,
   targets: ReadonlySet<string>,
+  exitedPids: Map<number, boolean> = new Map(),
 ): Effect.Effect<
   { readonly changed: boolean; readonly remaining: number },
   PlatformError | PluginFolderRemoveFailed | PluginFileRemoveFailed,
@@ -56,36 +63,27 @@ const pruneStale = (
       const entry = p(directory, name);
       const info = yield* fs.lstat(entry);
       if (info.type === "Directory") {
-        const sub = yield* pruneStale(entry, targets);
+        const sub = yield* pruneStale(entry, targets, exitedPids);
         changed = sub.changed || changed;
         if (sub.remaining === 0) {
           yield* mutationRegion(
-            fs.remove(entry).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new PluginFolderRemoveFailed({
-                    path: entry,
-                    message: failureText(nodeError(cause)),
-                    cause,
-                  }),
-              ),
-            ),
+            Effect.try({
+              try: () => rmdirSync(entry),
+              catch: (cause) =>
+                new PluginFolderRemoveFailed({ path: entry, message: failureText(cause), cause }),
+            }),
           );
           remaining -= 1;
           changed = true;
         }
       } else if (!targets.has(entry)) {
+        if (info.type === "File" && (yield* isLiveTemporaryFile(name, exitedPids))) continue;
         yield* mutationRegion(
-          fs.remove(entry).pipe(
-            Effect.mapError(
-              (cause) =>
-                new PluginFileRemoveFailed({
-                  path: entry,
-                  message: failureText(nodeError(cause)),
-                  cause,
-                }),
-            ),
-          ),
+          Effect.try({
+            try: () => unlinkSync(entry),
+            catch: (cause) =>
+              new PluginFileRemoveFailed({ path: entry, message: failureText(cause), cause }),
+          }),
         );
         remaining -= 1;
         changed = true;
@@ -125,6 +123,51 @@ function directoriesTopDown(
   return [...byDepth.keys()].sort((a, b) => a - b).map((depth) => [...(byDepth.get(depth) ?? [])]);
 }
 
+const inspectManagedDirectory = Effect.fnUntraced(function* (dir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const info = yield* fs.lstat(dir).pipe(Effect.catchIf(pathMissing, () => Effect.undefined));
+  return { dir, info };
+});
+
+const ensureManagedDirectories = Effect.fnUntraced(function* (
+  levels: ReadonlyArray<ReadonlyArray<string>>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const inspected = yield* Effect.forEach(levels, (level) =>
+    Effect.forEach(level, inspectManagedDirectory, { concurrency: PLUGIN_CONCURRENCY }).pipe(
+      Effect.tap((entries) =>
+        Effect.gen(function* () {
+          for (const { dir, info } of entries) {
+            if (info?.type === "SymbolicLink") {
+              return yield* new OmpTargetRefused({
+                message: `${dir} is a symbolic link; sync does not manage plugin directories through symbolic links. Remove the link, then run docks-kit sync again`,
+              });
+            }
+          }
+          return undefined;
+        }),
+      ),
+    ),
+  );
+  for (const level of inspected) {
+    yield* Effect.forEach(
+      level,
+      ({ dir, info }) => {
+        if (info !== undefined && info.type === "Directory") {
+          return (info.mode & 0o777) === 0o700 ? Effect.void : mutationRegion(fs.chmod(dir, 0o700));
+        }
+        return mutationRegion(
+          Effect.andThen(
+            fs.makeDirectory(dir, { recursive: true, mode: 0o700 }),
+            fs.chmod(dir, 0o700),
+          ),
+        );
+      },
+      { concurrency: PLUGIN_CONCURRENCY, discard: true },
+    );
+  }
+});
+
 export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
   const { change, echo, verbose } = ctx.services.logger;
   const pluginDir = kitPluginDir(ctx.home);
@@ -140,36 +183,46 @@ export const syncKitPlugin = Effect.fn("syncKitPlugin")(function* (ctx: Ctx) {
   }));
 
   const before = yield* deployedVersion(p(pluginDir, "package.json"));
-  for (const level of directoriesTopDown(pluginDir, files)) {
-    yield* Effect.forEach(level, ensureDirectory, {
+  yield* ensureManagedDirectories(directoriesTopDown(pluginDir, files));
+
+  const payloadFiles = files.filter(({ source }) => source !== MANIFEST_SOURCE);
+  const manifestFile = files.find(({ source }) => source === MANIFEST_SOURCE);
+  const writtenTargets: Array<string> = [];
+  const syncPluginFile = ({ source, target }: (typeof files)[number]) =>
+    Effect.gen(function* () {
+      let content = payloadBytes(source);
+      if (source === MANIFEST_SOURCE) {
+        const manifest: unknown = JSON.parse(content.toString("utf8"));
+        Object.defineProperty(manifest, "version", { value: KIT_VERSION, enumerable: true });
+        content = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
+      }
+      const existing = yield* readBytesIfExists(target);
+      if (existing !== undefined && content.equals(existing)) return;
+
+      yield* mutationRegion(
+        replaceFileTarget(target, content, {
+          mode: 0o600,
+          sweepStaleTemporaries: false,
+        }).pipe(Effect.tap((resolved) => Effect.sync(() => void writtenTargets.push(resolved)))),
+      );
+    });
+
+  yield* Effect.gen(function* () {
+    yield* Effect.forEach(payloadFiles, syncPluginFile, {
       concurrency: PLUGIN_CONCURRENCY,
       discard: true,
     });
-  }
-
-  const written = yield* Effect.forEach(
-    files,
-    ({ source, target }) =>
-      Effect.gen(function* () {
-        let content = payloadBytes(source);
-        if (source === `${SOURCE_PREFIX}package.json`) {
-          const manifest: unknown = JSON.parse(content.toString("utf8"));
-          Object.defineProperty(manifest, "version", { value: KIT_VERSION, enumerable: true });
-          content = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
-        }
-        const existing = yield* readBytesIfExists(target);
-        if (existing !== undefined && content.equals(existing)) return undefined;
-
-        return yield* replaceFileTarget(target, content, {
-          mode: 0o600,
-          sweepStaleTemporaries: false,
-        });
-      }),
-    { concurrency: PLUGIN_CONCURRENCY },
+    if (manifestFile !== undefined) yield* syncPluginFile(manifestFile);
+  }).pipe(
+    Effect.ensuring(
+      Effect.suspend(() =>
+        writtenTargets.length > 0
+          ? sweepStaleTemporariesForFiles(writtenTargets, { resolved: true }).pipe(Effect.ignore)
+          : Effect.void,
+      ),
+    ),
   );
-  const writtenTargets = written.filter((target): target is string => target !== undefined);
   let changed = writtenTargets.length > 0;
-  if (changed) yield* sweepStaleTemporariesForFiles(writtenTargets, { resolved: true });
 
   if (files.length > 0 || (yield* pathExists(pluginDir))) {
     const pruned = yield* pruneStale(pluginDir, new Set(files.map(({ target }) => target)));

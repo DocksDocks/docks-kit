@@ -138,6 +138,21 @@ function parseTemporaryName(entry: string): TemporaryName | undefined {
   };
 }
 
+export const isLiveTemporaryFile = Effect.fnUntraced(function* (
+  entry: string,
+  exitedPids: Map<number, boolean> = new Map(),
+) {
+  const parsed = parseTemporaryName(entry);
+  if (parsed === undefined) return false;
+  if (parsed.pid === process.pid) return true;
+  let exited = exitedPids.get(parsed.pid);
+  if (exited === undefined) {
+    exited = yield* processExited(parsed.pid);
+    exitedPids.set(parsed.pid, exited);
+  }
+  return !exited;
+});
+
 const removeStaleTemporaries = Effect.fnUntraced(function* (
   dir: string,
   owns: (target: TemporaryTarget) => boolean,
@@ -247,7 +262,7 @@ const replaceWith = <E>(
           failure.error instanceof PlatformError &&
           errorSyscall(nodeError(failure.error)) === "open";
         if (!openFailed) yield* fs.remove(temporary).pipe(Effect.ignore);
-        return yield* written;
+        return yield* Effect.failCause(written.cause);
       }
       if (options.createOnly) {
         yield* fs.remove(temporary).pipe(Effect.retry({ times: 1 }), Effect.ignore);

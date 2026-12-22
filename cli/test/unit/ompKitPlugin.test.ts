@@ -1,16 +1,20 @@
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, FileSystem, Layer, Predicate } from "effect";
 import { systemError } from "effect/PlatformError";
@@ -29,6 +33,7 @@ import { payloadText } from "../../src/payload";
 import { TRIGGER_RULE_NAMES } from "../lib/ompTriggerRules";
 
 const roots: Array<string> = [];
+const liveProcesses: Array<ChildProcess> = [];
 
 function testCtx(dryRun = false, stdout: Array<string> = [], stderr: Array<string> = []): Ctx {
   const root = mkdtempSync(join(tmpdir(), "omp-kit-plugin-"));
@@ -63,6 +68,7 @@ function testCtx(dryRun = false, stdout: Array<string> = [], stderr: Array<strin
 }
 
 afterEach(() => {
+  for (const child of liveProcesses.splice(0)) child.kill();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -256,13 +262,13 @@ describe("omp kit plugin files", () => {
 
   it("propagates non-missing read errors instead of treating unreadable plugin files as absent", async () => {
     const ctx = testCtx();
-    const target = join(kitPluginDir(ctx.home), "extensions", "hygiene.ts");
+    const target = p(kitPluginDir(ctx.home), "extensions", "hygiene.ts");
     const failing = Layer.unwrap(
       Effect.map(FileSystem.FileSystem, (real) =>
         FileSystem.layerNoop({
           ...real,
           readFile: (path) =>
-            path === target
+            resolve(path) === resolve(target)
               ? Effect.fail(
                   systemError({
                     _tag: "Unknown",
@@ -283,5 +289,139 @@ describe("omp kit plugin files", () => {
       Effect.flip(syncKitPlugin(ctx).pipe(Effect.provide(failing))),
     );
     expect(failure._tag).toBe("PlatformError");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a managed plugin directory symlink without changing the external directory mode",
+    async () => {
+      const ctx = testCtx();
+      const pluginDir = kitPluginDir(ctx.home);
+      const external = join(ctx.home, "external-skills");
+      mkdirSync(external, { recursive: true });
+      chmodSync(external, 0o755);
+      mkdirSync(pluginDir, { recursive: true });
+      symlinkSync(external, join(pluginDir, "skills"));
+
+      const failure = await Effect.runPromise(
+        Effect.flip(syncKitPlugin(ctx).pipe(Effect.provide(BunServices.layer))),
+      );
+
+      expect(failure._tag).toBe("OmpTargetRefused");
+      expect(statSync(external).mode & 0o777).toBe(0o755);
+      expect(readdirSync(external)).toEqual([]);
+    },
+  );
+
+  it("keeps the prior package.json version when an earlier payload file write fails", async () => {
+    const ctx = testCtx();
+    const pluginDir = kitPluginDir(ctx.home);
+    mkdirSync(pluginDir, { recursive: true });
+    const manifestPath = join(pluginDir, "package.json");
+    writeFileSync(manifestPath, '{ "name": "docks-kit-omp", "version": "0.0.1" }\n');
+    const failedTarget = p(pluginDir, "extensions", "hygiene.ts");
+    const failing = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          rename: (from, to) =>
+            resolve(to) === resolve(failedTarget)
+              ? Effect.fail(
+                  systemError({
+                    _tag: "Unknown",
+                    module: "FileSystem",
+                    method: "rename",
+                    pathOrDescriptor: to,
+                    cause: Object.assign(new Error(`EIO: injected fault, rename '${to}'`), {
+                      code: "EIO",
+                    }),
+                  }),
+                )
+              : real.rename(from, to),
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    const failure = await Effect.runPromise(
+      Effect.flip(syncKitPlugin(ctx).pipe(Effect.provide(failing))),
+    );
+
+    expect(failure._tag).toBe("PlatformError");
+    const manifest: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
+    if (!Predicate.isObject(manifest)) throw new Error("Expected a plugin package manifest");
+    expect(manifest.version).toBe("0.0.1");
+  });
+
+  it("sweeps stale temporaries for written files even when a later plugin write fails", async () => {
+    const ctx = testCtx();
+    const pluginDir = kitPluginDir(ctx.home);
+    const agentsDir = join(pluginDir, "agents");
+    mkdirSync(agentsDir, { recursive: true });
+    const { pid: deadPid } = spawnSync(process.execPath, ["-e", ""]);
+    if (deadPid === undefined || deadPid < 1) throw new Error("expected an exited pid");
+    const stale = join(
+      agentsDir,
+      `code-reviewer.md.${deadPid}.${randomBytes(8).toString("hex")}.tmp`,
+    );
+    writeFileSync(stale, "partial");
+
+    const manifestTarget = p(pluginDir, "package.json");
+    const failing = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          rename: (from, to) =>
+            resolve(to) === resolve(manifestTarget)
+              ? Effect.fail(
+                  systemError({
+                    _tag: "Unknown",
+                    module: "FileSystem",
+                    method: "rename",
+                    pathOrDescriptor: to,
+                    cause: Object.assign(new Error(`EIO: injected fault, rename '${to}'`), {
+                      code: "EIO",
+                    }),
+                  }),
+                )
+              : real.rename(from, to),
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    const failure = await Effect.runPromise(
+      Effect.flip(syncKitPlugin(ctx).pipe(Effect.provide(failing))),
+    );
+
+    expect(failure._tag).toBe("PlatformError");
+    expect(existsSync(stale)).toBe(false);
+  });
+
+  it("keeps live-PID atomic temporaries during pruneStale while pruning dead-PID temporaries", async () => {
+    const ctx = testCtx();
+    const pluginDir = kitPluginDir(ctx.home);
+    const extDir = join(pluginDir, "extensions");
+    mkdirSync(extDir, { recursive: true });
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    liveProcesses.push(child);
+    if (child.pid === undefined) throw new Error("expected a live child pid");
+    const { pid: deadPid } = spawnSync(process.execPath, ["-e", ""]);
+    if (deadPid === undefined || deadPid < 1) throw new Error("expected an exited pid");
+
+    const liveTemp = join(extDir, `hygiene.ts.${child.pid}.${randomBytes(8).toString("hex")}.tmp`);
+    const selfTemp = join(
+      extDir,
+      `hygiene.ts.${process.pid}.${randomBytes(8).toString("hex")}.tmp`,
+    );
+    const deadTemp = join(extDir, `old.ts.${deadPid}.${randomBytes(8).toString("hex")}.tmp`);
+    writeFileSync(liveTemp, "live");
+    writeFileSync(selfTemp, "self");
+    writeFileSync(deadTemp, "dead");
+
+    await syncPluginFiles(ctx);
+
+    expect(existsSync(liveTemp)).toBe(true);
+    expect(existsSync(selfTemp)).toBe(true);
+    expect(existsSync(deadTemp)).toBe(false);
   });
 });

@@ -264,6 +264,78 @@ describe("sync version nudge", () => {
     expect(updateIndex).toBeGreaterThanOrEqual(0);
     expect(versionIndex).toBeGreaterThan(updateIndex);
   });
+
+  it("joins both probes and prefers the update-nudge refusal over a faster version-nudge refusal", async () => {
+    const versionFinished = Deferred.makeUnsafe<void>();
+    let gitCompleted = false;
+    const errors: Array<string> = [];
+    vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
+      errors.push(args.map(String).join(" "));
+    });
+    vi.spyOn(process, "exit").mockImplementation((code) => {
+      throw new Error(`process.exit(${String(code)})`);
+    });
+    const concurrentProcess = Layer.succeed(
+      HostProcess,
+      HostProcess.of({
+        run: (command) => {
+          if (command === "docks-kit") {
+            return Deferred.succeed(versionFinished, undefined).pipe(
+              Effect.andThen(Effect.fail(new HostArgumentRefused({ message: "version refusal" }))),
+            );
+          }
+          return Deferred.await(versionFinished).pipe(
+            Effect.andThen(Effect.sync(() => void (gitCompleted = true))),
+            Effect.andThen(Effect.fail(new HostArgumentRefused({ message: "update refusal" }))),
+          );
+        },
+      }),
+    );
+
+    await expect(stderrOf(runSyncNudges, concurrentProcess)).rejects.toThrow("process.exit(2)");
+    expect(gitCompleted).toBe(true);
+    expect(errors).toEqual(["update refusal"]);
+  });
+
+  it("emits the update-nudge warning before bailing on a faster version-nudge refusal", async () => {
+    const versionFinished = Deferred.makeUnsafe<void>();
+    const errors: Array<string> = [];
+    vi.spyOn(console, "error").mockImplementation((...args: Array<unknown>) => {
+      errors.push(args.map(String).join(" "));
+    });
+    vi.spyOn(process, "exit").mockImplementation((code) => {
+      throw new Error(`process.exit(${String(code)})`);
+    });
+    const stderr: Array<string> = [];
+    const concurrentProcess = Layer.succeed(
+      HostProcess,
+      HostProcess.of({
+        run: (command, args) => {
+          if (command === "docks-kit") {
+            return Deferred.succeed(versionFinished, undefined).pipe(
+              Effect.andThen(Effect.fail(new HostArgumentRefused({ message: "version refusal" }))),
+            );
+          }
+          if (args[2] === "fetch") {
+            return Deferred.await(versionFinished).pipe(
+              Effect.as<ProcessResult>({ exitCode: 0, stdout: "", stderr: "" }),
+            );
+          }
+          return Effect.succeed<ProcessResult>({ exitCode: 0, stdout: "2\n", stderr: "" });
+        },
+      }),
+    );
+
+    await expect(
+      Effect.runPromise(
+        runSyncNudges(
+          makeLogger({ stderr: (chunk) => stderr.push(chunk), progress: () => {} }),
+        ).pipe(Effect.provide(Layer.mergeAll(BunServices.layer, concurrentProcess))),
+      ),
+    ).rejects.toThrow("process.exit(2)");
+    expect(stderr.join("")).toContain("kit checkout is 2 commit(s) behind");
+    expect(errors).toEqual(["version refusal"]);
+  });
 });
 
 describe("public sync version nudge", () => {

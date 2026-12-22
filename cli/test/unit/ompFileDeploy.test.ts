@@ -340,6 +340,7 @@ describe("omp deploy under a failed write", () => {
       const root = makeRoot();
       const target = join(root, "models.yml");
       const file = join(root, "other.yml");
+      writeFileSync(file, "old: 1\n");
       symlinkSync("other.yml", target);
       const files = Layer.unwrap(
         Effect.map(FileSystem.FileSystem, (real) =>
@@ -416,8 +417,9 @@ describe("omp deploy under a failed write", () => {
     ["config.yml", "failed stat"],
     ["config.yml", "half write"],
     ["config.yml", "failed link"],
+    ["models.yml", "failed stat"],
     ["models.yml", "half write"],
-    ["models.yml", "failed rename"],
+    ["models.yml", "failed link"],
   ] as const)("installs no partial %s after a %s", async (file, fault) => {
     const root = makeRoot();
     const target = join(root, file);
@@ -432,6 +434,52 @@ describe("omp deploy under a failed write", () => {
     expect(outcome).toMatchObject({ _tag: "Failure", failure: { reason: { _tag: "Unknown" } } });
     expect(readdirSync(root)).toEqual([]);
   });
+
+  it("keeps a models.yml created during the temporary write instead of overwriting it", async () => {
+    const root = makeRoot();
+    const target = join(root, "models.yml");
+    const install = syncMergedYaml(ctx, "SoT/.omp/models.yml", target, (sotText) =>
+      Result.succeed(sotText),
+    );
+    const result = await Effect.runPromise(
+      Effect.result(install.pipe(Effect.provide(writerBeforePublication(target, "user: 2\n")))),
+    );
+
+    expect(result).toMatchObject({
+      _tag: "Failure",
+      failure: {
+        _tag: "OmpTargetRefused",
+        message: expect.stringContaining(
+          `${target} changed during sync. Check the file, then run docks-kit sync again`,
+        ),
+      },
+    });
+    expect(readFileSync(target, "utf8")).toBe("user: 2\n");
+    expect(existsSync(`${target}.bak`)).toBe(false);
+    expect(readdirSync(root)).toEqual(["models.yml"]);
+  });
+
+  it.each(["config.yml", "models.yml"] as const)(
+    "preserves exact non-UTF-8 bytes in %s.bak",
+    async (file) => {
+      const root = makeRoot();
+      const target = join(root, file);
+      const raw = Buffer.from([
+        0x23, 0x20, 0x63, 0x61, 0x66, 0xe9, 0x0a, 0x75, 0x73, 0x65, 0x72, 0x3a, 0x20, 0x31, 0x0a,
+      ]);
+      writeFileSync(target, raw);
+
+      const effect =
+        file === "config.yml"
+          ? syncConfig(target)
+          : syncMergedYaml(ctx, "SoT/.omp/models.yml", target, (sotText) =>
+              Result.succeed(sotText),
+            );
+      await Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)));
+
+      expect(readFileSync(`${target}.bak`).equals(raw)).toBe(true);
+    },
+  );
 });
 
 describe("omp whole-file sync", () => {
@@ -596,6 +644,33 @@ describe("omp whole-file sync", () => {
 
     expect(existsSync(`${target}.bak`)).toBe(true);
     expect(readFileSync(`${target}.bak`, "utf8")).toBe("user bytes\n");
+    expect(readFileSync(target, "utf8")).toBe("# omp\n");
+  });
+
+  it("backs up an intervening edit made between the initial probe and backup", async () => {
+    const root = makeRoot();
+    const target = join(root, "AGENTS.md");
+    writeFileSync(target, "initial bytes\n");
+    let reads = 0;
+    const editorAfterInitialRead = Layer.unwrap(
+      Effect.map(FileSystem.FileSystem, (real) =>
+        FileSystem.layerNoop({
+          ...real,
+          readFile: (path) => {
+            if (path !== target || reads++ > 0) return real.readFile(path);
+            return real
+              .readFile(path)
+              .pipe(
+                Effect.ensuring(Effect.sync(() => writeFileSync(target, "intervening edit\n"))),
+              );
+          },
+        }),
+      ),
+    ).pipe(Layer.provide(BunServices.layer));
+
+    await Effect.runPromise(syncAgents(target).pipe(Effect.provide(editorAfterInitialRead)));
+
+    expect(readFileSync(`${target}.bak`, "utf8")).toBe("intervening edit\n");
     expect(readFileSync(target, "utf8")).toBe("# omp\n");
   });
 

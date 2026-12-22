@@ -60,39 +60,56 @@ const installedVersionNudgeWarning = Effect.fnUntraced(function* () {
   return `docks-kit on PATH is ${installed}, older than the ${KIT_VERSION} skills that this sync deploys; in the docks-kit repository run every plan command through ./docks-kit, and in any other repository run docks-kit update once ${KIT_VERSION} is released`;
 });
 
+type NudgeOutcome =
+  | { readonly kind: "warning"; readonly message: string }
+  | { readonly kind: "refused"; readonly message: string }
+  | { readonly kind: "none" };
+
 const collectWarning = <R>(
   effect: Effect.Effect<string | undefined, HostArgumentRefused | ProcessStopFailed, R>,
 ) =>
   effect.pipe(
+    Effect.map((message): NudgeOutcome =>
+      message === undefined ? { kind: "none" } : { kind: "warning", message },
+    ),
     Effect.catchTags({
-      HostArgumentRefused: (refused) => bail(refused.message, 2),
-      ProcessStopFailed: (failed) => Effect.succeed<string | undefined>(failed.message),
+      HostArgumentRefused: (refused) =>
+        Effect.succeed<NudgeOutcome>({ kind: "refused", message: refused.message }),
+      ProcessStopFailed: (failed) =>
+        Effect.succeed<NudgeOutcome>({ kind: "warning", message: failed.message }),
     }),
   );
+
+const emitNudgeOutcomes = Effect.fnUntraced(function* (
+  logger: Logger,
+  outcomes: ReadonlyArray<NudgeOutcome>,
+) {
+  for (const outcome of outcomes) {
+    if (outcome.kind === "refused") return yield* bail(outcome.message, 2);
+    if (outcome.kind === "warning") yield* logger.warn(outcome.message);
+  }
+  return undefined;
+});
 
 export const updateNudge = Effect.fn("updateNudge")(function* (logger: Logger) {
   const home = yield* kitCheckoutHome();
   if (home === undefined) return;
-  const warning = yield* collectWarning(updateNudgeWarning(home));
-  if (warning !== undefined) yield* logger.warn(warning);
+  yield* emitNudgeOutcomes(logger, [yield* collectWarning(updateNudgeWarning(home))]);
 });
 
 export const installedVersionNudge = Effect.fn("installedVersionNudge")(function* (logger: Logger) {
   if ((yield* kitCheckoutHome()) === undefined) return;
-  const warning = yield* collectWarning(installedVersionNudgeWarning());
-  if (warning !== undefined) yield* logger.warn(warning);
+  yield* emitNudgeOutcomes(logger, [yield* collectWarning(installedVersionNudgeWarning())]);
 });
 
 export const runSyncNudges = Effect.fn("runSyncNudges")(function* (logger: Logger) {
   const home = yield* kitCheckoutHome();
   if (home === undefined) return;
-  const warnings = yield* Effect.all(
+  const outcomes = yield* Effect.all(
     [collectWarning(updateNudgeWarning(home)), collectWarning(installedVersionNudgeWarning())],
     { concurrency: 2 },
   );
-  for (const warning of warnings) {
-    if (warning !== undefined) yield* logger.warn(warning);
-  }
+  yield* emitNudgeOutcomes(logger, outcomes);
 });
 
 const dryRun = Flag.Boolean("dry-run").pipe(

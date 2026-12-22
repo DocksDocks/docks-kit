@@ -4,7 +4,7 @@ import { Predicate, Result } from "effect";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-import { mergeOmpConfig, mergeOmpModels } from "../../src/engine-native/ompYaml";
+import { mergeOmpConfig, mergeOmpModels, prepareConfig } from "../../src/engine-native/ompYaml";
 
 const REPO_DIR = resolve(import.meta.dirname, "..", "..", "..");
 const RELEASE_HOME = join(
@@ -254,6 +254,34 @@ describe("omp YAML merge", () => {
       failure: {
         _tag: "OmpYamlInvalid",
         message: "Unresolved alias (the anchor must be set before the alias): x",
+      },
+    });
+  });
+
+  it("rejects invalid merged YAML from tagged or non-string keys even without retired paths", () => {
+    expect(prepareConfig("managed: true\n", 'user: { !!float 1.: A, "1": B }\n')).toMatchObject({
+      _tag: "Failure",
+      failure: {
+        _tag: "OmpYamlInvalid",
+        message: expect.stringMatching(/^Invalid merged omp config\.yml YAML:/),
+      },
+    });
+
+    expect(prepareConfig("user:\n  1: A\n", "user:\n  1: B\n")).toMatchObject({
+      _tag: "Failure",
+      failure: {
+        _tag: "OmpYamlInvalid",
+        message: expect.stringMatching(/^Invalid merged omp config\.yml YAML:/),
+      },
+    });
+
+    expect(
+      prepareConfig("managed: true\n", 'items:\n  - { !!float 1.: A, "1": B }\n'),
+    ).toMatchObject({
+      _tag: "Failure",
+      failure: {
+        _tag: "OmpYamlInvalid",
+        message: expect.stringMatching(/^Invalid merged omp config\.yml YAML:/),
       },
     });
   });

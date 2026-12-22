@@ -49,12 +49,18 @@ const refuseUnreplaceable = Effect.fnUntraced(function* (target: string) {
 
 export const ensureDirectory = Effect.fn("ensureDirectory")(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
-  const info = yield* fs.stat(directory).pipe(Effect.catchIf(pathMissing, () => Effect.undefined));
+  const info = yield* fs.lstat(directory).pipe(Effect.catchIf(pathMissing, () => Effect.undefined));
   if (info !== undefined && info.type === "Directory") {
     if ((info.mode & 0o777) !== 0o700) {
       yield* mutationRegion(fs.chmod(directory, 0o700));
     }
     return;
+  }
+  if (info !== undefined && info.type === "SymbolicLink") {
+    const target = yield* fs
+      .stat(directory)
+      .pipe(Effect.catchIf(pathMissing, () => Effect.undefined));
+    if (target !== undefined && target.type === "Directory") return;
   }
   yield* mutationRegion(
     Effect.andThen(
@@ -64,12 +70,9 @@ export const ensureDirectory = Effect.fn("ensureDirectory")(function* (directory
   );
 });
 
-const backupPrivateFile = Effect.fn("backupPrivateFile")(function* (
-  target: string,
-  content?: string | Uint8Array,
-) {
+const backupPrivateFile = Effect.fn("backupPrivateFile")(function* (target: string) {
   const fs = yield* FileSystem.FileSystem;
-  const bytes = content ?? (yield* fs.readFile(target));
+  const bytes = yield* fs.readFile(target);
   yield* replaceFile(`${target}.bak`, bytes, { mode: 0o600 });
 });
 
@@ -100,7 +103,7 @@ export const syncWholeFile = Effect.fn("syncWholeFile")(function* (
   if (needsBackup) yield* refuseUnreplaceable(target);
   yield* mutationRegion(
     Effect.gen(function* () {
-      if (needsBackup) yield* backupPrivateFile(target, existingBytes);
+      if (needsBackup) yield* backupPrivateFile(target);
       yield* replaceFileKeepingOwner(target, content, { mode: 0o600 }).pipe(
         Effect.catchTag("OwnerNotKept", () =>
           Effect.fail(
@@ -172,14 +175,14 @@ export const deployYaml = Effect.fn("deployYaml")(function* (ctx: Ctx, plan: Yam
   const changed = text !== deployed;
 
   if (!ctx.dryRun) {
-    if (sourcePath === CONFIG_PATH && (yield* readYaml(target)) !== deployed) {
+    if ((yield* readYaml(target)) !== deployed) {
       return yield* changedDuringSync(target);
     }
     if (changed) {
-      const createOnly = install && sourcePath === CONFIG_PATH;
+      const createOnly = install;
       yield* mutationRegion(
         Effect.gen(function* () {
-          if (!install) yield* backupPrivateFile(target, deployed);
+          if (!install) yield* backupPrivateFile(target);
           yield* replaceFile(target, text, { mode: 0o600, createOnly }).pipe(
             Effect.catchIf(
               (error) => error.reason._tag === "AlreadyExists" && error.reason.method === "link",
