@@ -23,7 +23,6 @@ export class FrameError extends Schema.TaggedError<FrameError, { readonly brand:
 const JsonText = Schema.fromJsonString(Schema.Unknown);
 const encodeJson = Schema.encodeUnknownEffect(JsonText);
 const decodeJson = Schema.decodeUnknownEffect(JsonText);
-const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 const oversize = (length: number): FrameError =>
@@ -40,11 +39,11 @@ export const encodeFrame = Effect.fnUntraced(function* (value: Schema.Json) {
         new FrameError({ reason: "json", message: `Value is not valid JSON: ${issue.message}` }),
     ),
   );
-  const body = utf8Encoder.encode(text);
-  if (body.byteLength > MAX_FRAME_BYTES) return yield* oversize(body.byteLength);
-  const frame = new Uint8Array(FRAME_HEADER_BYTES + body.byteLength);
-  new DataView(frame.buffer).setUint32(0, body.byteLength);
-  frame.set(body, FRAME_HEADER_BYTES);
+  const length = Buffer.byteLength(text, "utf8");
+  if (length > MAX_FRAME_BYTES) return yield* oversize(length);
+  const frame = Buffer.allocUnsafe(FRAME_HEADER_BYTES + length);
+  frame.writeUInt32BE(length, 0);
+  frame.write(text, FRAME_HEADER_BYTES, length, "utf8");
   return frame;
 });
 

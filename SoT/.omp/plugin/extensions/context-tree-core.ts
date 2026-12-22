@@ -13,13 +13,13 @@ const GIT_TIMEOUT_MS = 5000;
 // The root of the git repository that holds `dir`. Outside a repository `dir` itself counts as
 // the root, so that no folder is a node below it. git prints the root with `/` separators also on
 // Windows; path.resolve gives it the native form of the folders that it is compared with.
-function repositoryRoot(dir: string): Promise<string> {
+function repositoryRoot(dir: string): Promise<string | undefined> {
   return new Promise((resolve) => {
     execFile(
       "git",
       ["rev-parse", "--show-toplevel"],
       { cwd: dir, encoding: "utf8", timeout: GIT_TIMEOUT_MS },
-      (error, stdout) => resolve(error ? dir : path.resolve(stdout.trim())),
+      (error, stdout) => resolve(error ? undefined : path.resolve(stdout.trim())),
     );
   });
 }
@@ -77,6 +77,46 @@ function nudgeLine(names: ReadonlyArray<string>): string {
   return names.every((name) => PLAIN_NAME.test(name)) ? text : `${text} ${QUOTED_NAMES_NOTE}`;
 }
 
+const ROOT_CACHE_TTL_MS = 5_000;
+const ROOT_CACHE_MAX_ENTRIES = 256;
+
+export interface RootCache {
+  readonly get: (key: string) => string | undefined;
+  readonly set: (key: string, root: string) => void;
+}
+
+export function createRootCache(
+  ttlMs = ROOT_CACHE_TTL_MS,
+  maxEntries = ROOT_CACHE_MAX_ENTRIES,
+): RootCache {
+  const entries = new Map<string, { readonly root: string; readonly expiresAt: number }>();
+  return {
+    get(key) {
+      const entry = entries.get(key);
+      if (entry === undefined) return undefined;
+      if (entry.expiresAt <= Date.now()) {
+        entries.delete(key);
+        return undefined;
+      }
+      return entry.root;
+    },
+    set(key, root) {
+      entries.delete(key);
+      entries.set(key, { root, expiresAt: Date.now() + ttlMs });
+      while (entries.size > maxEntries) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+  };
+}
+
+const envPart = (value: string | undefined): string => (value === undefined ? "\u0001" : value);
+
+const gitEnvKey = (): string =>
+  `${envPart(process.env.GIT_DIR)}\0${envPart(process.env.GIT_WORK_TREE)}\0${envPart(process.env.GIT_COMMON_DIR)}\0${envPart(process.env.GIT_CEILING_DIRECTORIES)}`;
+
 // The nudge text for the absolute paths of the edited files, or null when no file is inside a
 // node. Each path finds its own repository root, because an agent can edit files in another
 // repository than its session folder `cwd`. A node in the repository of `cwd` is named relative
@@ -86,26 +126,51 @@ function nudgeLine(names: ReadonlyArray<string>): string {
 // the first path of each root, and each line lists its nodes once, in the order of the paths. The
 // root of each folder is found once for each call, so that many files in one folder start one git
 // call.
-export async function nudgeText(files: ReadonlyArray<string>, cwd: string): Promise<string | null> {
+export async function nudgeText(
+  files: ReadonlyArray<string>,
+  cwd: string,
+  rootCache?: RootCache,
+): Promise<string | null> {
+  if (files.length === 0) return null;
+  const envKey = rootCache === undefined ? "" : gitEnvKey();
   const roots = new Map<string, Promise<string>>();
   const rootOf = (dir: string): Promise<string> => {
     let root = roots.get(dir);
     if (root === undefined) {
-      root = repositoryRoot(dir);
+      const key = `${dir}\0${envKey}`;
+      const cached = rootCache?.get(key);
+      if (cached !== undefined) {
+        root = Promise.resolve(cached);
+      } else {
+        root = repositoryRoot(dir).then((resolved) => {
+          if (resolved === undefined) return dir;
+          rootCache?.set(key, resolved);
+          return resolved;
+        });
+      }
       roots.set(dir, root);
     }
     return root;
   };
+  const dirs = await Promise.all(files.map(existingFolder));
+  const uniqueDirs = [...new Set(dirs)];
+  const dirNodes = new Map<string, { readonly root: string; readonly node: string | null }>();
+  await Promise.all(
+    uniqueDirs.map(async (dir) => {
+      const root = await rootOf(dir);
+      const node = await nearestNode(root, dir);
+      dirNodes.set(dir, { root, node });
+    }),
+  );
   // The root of the session folder, or null when that folder does not resolve.
   let sessionRoot: string | null | undefined;
   const nodesByRoot = new Map<string, string[]>();
-  for (const file of files) {
-    const dir = await existingFolder(file);
-    const root = await rootOf(dir);
-    const node = await nearestNode(root, dir);
-    if (node === null) continue;
+  for (const dir of dirs) {
+    const resolved = dirNodes.get(dir);
+    if (resolved === undefined || resolved.node === null) continue;
     if (sessionRoot === undefined)
       sessionRoot = await fs.promises.realpath(cwd).then(rootOf, () => null);
+    const { root, node } = resolved;
     const name = (root === sessionRoot ? node : path.join(root, node)).split(path.sep).join("/");
     const nodes = nodesByRoot.get(root) ?? [];
     if (!nodes.includes(name)) nodes.push(name);

@@ -7,8 +7,7 @@
  *   tryAcquireKitLock(path: string, options: KitLockOptions): KitLock | undefined; // one try, no wait
  *   releaseKitLock(lock: KitLock): void;
  *
- * A caller that waits polls `tryAcquireKitLock` on its own loop
- * (`scopedKitLock`; the `RACER` fixture below).
+ * `scopedKitLock` closes and reopens on each poll (covered by `RACER` below).
  * The lock is an SQLite `BEGIN IMMEDIATE` transaction on `path`. Another
  * connection, in this process or in another process, cannot take it while the
  * holder keeps it. The OS releases it when the holder process ends.
@@ -17,9 +16,11 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -27,13 +28,18 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
+import { BunServices } from "@effect/platform-bun";
+import { Effect, Exit, Fiber } from "effect";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
-import { releaseKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
+import { releaseKitLock, scopedKitLock, tryAcquireKitLock } from "../../src/engine-native/kitLock";
 import { BUN_RUNTIME } from "../lib/cliEntry";
 import { SPAWN_TIMEOUT_MS } from "../lib/spawnTimeout";
 
 const LOCK_MODULE = resolve(import.meta.dirname, "../../src/engine-native/kitLock.ts");
+const EFFECT_MODULE = import.meta.resolve("effect");
+const BUN_SERVICES_MODULE = import.meta.resolve("@effect/platform-bun");
 const RACERS = 8;
 const POSIX = process.platform !== "win32";
 
@@ -110,35 +116,252 @@ describe("tryAcquireKitLock in one process", () => {
     releaseKitLock(first);
     expect(probe(path)).toBe("acquired");
   });
+
+  it("closes and reopens the lock connection per poll in scopedKitLock on busy, error, and interrupt", async () => {
+    const folder = join(sandbox(), "shared");
+    mkdirSync(folder, { mode: 0o755 });
+    chmodSync(folder, 0o755);
+    const path = join(folder, "sync.lock");
+    const holder = tryAcquireKitLock(path, { privateDirectory: false });
+    if (holder === undefined) throw new Error(`expected a free lock at ${path}`);
+
+    const origExec: (this: DatabaseSync, sql: string) => void = Reflect.get(
+      DatabaseSync.prototype,
+      "exec",
+    );
+    const origClose: (this: DatabaseSync) => void = Reflect.get(DatabaseSync.prototype, "close");
+    let busyTimeoutCalls = 0;
+    let closeCalls = 0;
+    const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (sql === "PRAGMA busy_timeout = 0") busyTimeoutCalls += 1;
+      return origExec.call(this, sql);
+    });
+    const closeSpy = vi.spyOn(DatabaseSync.prototype, "close").mockImplementation(function (
+      this: DatabaseSync,
+    ) {
+      closeCalls += 1;
+      return origClose.call(this);
+    });
+    try {
+      const heldExit = await Effect.runPromiseExit(
+        Effect.scoped(scopedKitLock(path, { waitMs: 120, privateDirectory: false })).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+      expect(Exit.isFailure(heldExit) && heldExit.cause.reasons[0]).toMatchObject({
+        error: { _tag: "KitLockHeld" },
+      });
+      expect(busyTimeoutCalls).toBeGreaterThanOrEqual(2);
+      expect(closeCalls).toBe(busyTimeoutCalls);
+      if (POSIX) expect(statSync(folder).mode & 0o777).toBe(0o755);
+
+      busyTimeoutCalls = 0;
+      closeCalls = 0;
+      const fiber = Effect.runFork(
+        Effect.scoped(scopedKitLock(path, { waitMs: 5_000, privateDirectory: false })).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+      await vi.waitFor(() => expect(busyTimeoutCalls).toBeGreaterThanOrEqual(1));
+      await Effect.runPromise(Fiber.interrupt(fiber));
+      expect(closeCalls).toBe(busyTimeoutCalls);
+
+      busyTimeoutCalls = 0;
+      closeCalls = 0;
+      execSpy.mockImplementation(function (this: DatabaseSync, sql: string) {
+        if (sql === "PRAGMA busy_timeout = 0") busyTimeoutCalls += 1;
+        if (sql === "BEGIN IMMEDIATE") throw new Error("disk I/O error");
+        return origExec.call(this, sql);
+      });
+      const errExit = await Effect.runPromiseExit(
+        Effect.scoped(scopedKitLock(path, { waitMs: 200, privateDirectory: false })).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+      expect(Exit.isFailure(errExit) && errExit.cause.reasons[0]).toMatchObject({
+        error: { _tag: "LockAcquireError" },
+      });
+      expect(busyTimeoutCalls).toBe(1);
+      expect(closeCalls).toBe(1);
+
+      execSpy.mockImplementation(function (this: DatabaseSync, sql: string) {
+        if (sql === "PRAGMA busy_timeout = 0") busyTimeoutCalls += 1;
+        return origExec.call(this, sql);
+      });
+      busyTimeoutCalls = 0;
+      closeCalls = 0;
+      setTimeout(() => releaseKitLock(holder), 130);
+      await Effect.runPromise(
+        Effect.scoped(scopedKitLock(path, { waitMs: 2_000, privateDirectory: false })).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+      expect(busyTimeoutCalls).toBeGreaterThanOrEqual(2);
+      expect(closeCalls).toBe(busyTimeoutCalls + 1);
+    } finally {
+      execSpy.mockRestore();
+      closeSpy.mockRestore();
+      try {
+        releaseKitLock(holder);
+      } catch {}
+    }
+  });
+
+  it("reopens the lock connection within the deadline on SQLITE_IOERR_FSTAT", async () => {
+    const path = join(sandbox(), "deleted.lock");
+    const origExec: (this: DatabaseSync, sql: string) => void = Reflect.get(
+      DatabaseSync.prototype,
+      "exec",
+    );
+    const origClose: (this: DatabaseSync) => void = Reflect.get(DatabaseSync.prototype, "close");
+    let busyTimeoutCalls = 0;
+    let closeCalls = 0;
+    let injectedOnce = false;
+    const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (sql === "PRAGMA busy_timeout = 0") busyTimeoutCalls += 1;
+      if (sql === "BEGIN IMMEDIATE" && !injectedOnce) {
+        injectedOnce = true;
+        throw Object.assign(new Error("disk I/O error"), { errcode: 1802 });
+      }
+      return origExec.call(this, sql);
+    });
+    const closeSpy = vi.spyOn(DatabaseSync.prototype, "close").mockImplementation(function (
+      this: DatabaseSync,
+    ) {
+      closeCalls += 1;
+      return origClose.call(this);
+    });
+    try {
+      await Effect.runPromise(
+        Effect.scoped(scopedKitLock(path, { waitMs: 500, privateDirectory: true })).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+      expect(busyTimeoutCalls).toBe(2);
+      expect(closeCalls).toBe(2);
+      expect(existsSync(path)).toBe(true);
+
+      busyTimeoutCalls = 0;
+      closeCalls = 0;
+      execSpy.mockImplementation(function (this: DatabaseSync, sql: string) {
+        if (sql === "PRAGMA busy_timeout = 0") busyTimeoutCalls += 1;
+        if (sql === "BEGIN IMMEDIATE") {
+          throw Object.assign(new Error("disk I/O error"), { errcode: 1802 });
+        }
+        return origExec.call(this, sql);
+      });
+      const failExit = await Effect.runPromiseExit(
+        Effect.scoped(scopedKitLock(path, { waitMs: 120, privateDirectory: true })).pipe(
+          Effect.provide(BunServices.layer),
+        ),
+      );
+      expect(Exit.isFailure(failExit) && failExit.cause.reasons[0]).toMatchObject({
+        error: { _tag: "LockAcquireError" },
+      });
+      expect(busyTimeoutCalls).toBeGreaterThanOrEqual(2);
+      expect(closeCalls).toBe(busyTimeoutCalls);
+    } finally {
+      execSpy.mockRestore();
+      closeSpy.mockRestore();
+    }
+  });
 });
 
 /**
  * Each racer loads the lock module, prints `ready`, and waits for `go <ms>` on
  * stdin. It spins until the clock reaches `<ms>`, so that all racers start at
- * the same moment. It then tries the lock, and tries again on its own 50 ms
- * loop until the wait from argv ends, prints the result kind, and holds a lock
- * that it took until `release`. So no late racer can find the lock free. The
- * module path comes from argv, so the child loads it with `import()`.
+ * the same moment. It then takes the lock through `scopedKitLock` for the wait
+ * from argv, prints the result kind, and holds it until `release`. So no late
+ * racer can find the lock free. The module path comes from argv, so the child
+ * loads it with `import()`.
  */
 const RACER = `
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-const [modulePath, lockPath, waitMs] = process.argv.slice(2);
-const { releaseKitLock, tryAcquireKitLock } = await import(pathToFileURL(modulePath).href);
+const [modulePath, lockPath, waitMs, effectUrl, bunServicesUrl] = process.argv.slice(2);
+const { scopedKitLock } = await import(pathToFileURL(modulePath).href);
+const { Effect, Exit } = await import(effectUrl);
+const { BunServices } = await import(bunServicesUrl);
 const commands = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 process.stdout.write("ready\\n");
 const go = await commands.next();
 const startAt = Number(String(go.value).split(" ")[1]);
 while (Date.now() < startAt) {}
-const deadline = Date.now() + Number(waitMs);
-let lock = tryAcquireKitLock(lockPath, {});
-while (lock === undefined && Date.now() < deadline) {
-  await Bun.sleep(50);
-  lock = tryAcquireKitLock(lockPath, {});
+const exit = await Effect.runPromiseExit(
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* scopedKitLock(lockPath, { waitMs: Number(waitMs), privateDirectory: true });
+      process.stdout.write("acquired\\n");
+      yield* Effect.promise(() => commands.next());
+    }),
+  ).pipe(Effect.provide(BunServices.layer)),
+);
+if (Exit.isFailure(exit)) {
+  const held = exit.cause.reasons.some(
+    (reason) => reason._tag === "Fail" && reason.error?._tag === "KitLockHeld",
+  );
+  if (!held) throw new Error(String(exit.cause));
+  process.stdout.write("held\\n");
+  await commands.next();
 }
-process.stdout.write((lock === undefined ? "held" : "acquired") + "\\n");
+process.exit(0);
+`;
+
+const BUSY_WAITER = `
+import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+const [modulePath, lockPath, waitMs, effectUrl, bunServicesUrl] = process.argv.slice(2);
+const origExec = Reflect.get(DatabaseSync.prototype, "exec");
+let notifiedBusy = false;
+DatabaseSync.prototype.exec = function (sql) {
+  try {
+    return origExec.call(this, sql);
+  } catch (cause) {
+    if (
+      !notifiedBusy &&
+      sql === "BEGIN IMMEDIATE" &&
+      typeof cause === "object" &&
+      cause !== null &&
+      "errcode" in cause &&
+      typeof cause.errcode === "number" &&
+      (cause.errcode & 0xff) === 5
+    ) {
+      notifiedBusy = true;
+      process.stdout.write("busy\\n");
+    }
+    throw cause;
+  }
+};
+const { scopedKitLock } = await import(pathToFileURL(modulePath).href);
+const { Effect, Exit } = await import(effectUrl);
+const { BunServices } = await import(bunServicesUrl);
+const commands = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+process.stdout.write("ready\\n");
 await commands.next();
-if (lock !== undefined) releaseKitLock(lock);
+const exit = await Effect.runPromiseExit(
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* scopedKitLock(lockPath, { waitMs: Number(waitMs), privateDirectory: true });
+      process.stdout.write("acquired\\n");
+      yield* Effect.promise(() => commands.next());
+    }),
+  ).pipe(Effect.provide(BunServices.layer)),
+);
+if (Exit.isFailure(exit)) {
+  const held = exit.cause.reasons.some(
+    (reason) => reason._tag === "Fail" && reason.error?._tag === "KitLockHeld",
+  );
+  if (!held) throw new Error(String(exit.cause));
+  process.stdout.write("held\\n");
+  await commands.next();
+}
 process.exit(0);
 `;
 
@@ -248,7 +471,9 @@ async function raceOnce(
   count: number,
   waitMs: number,
 ): Promise<Array<string>> {
-  const racers = Array.from({ length: count }, () => startChild(script, lock, [String(waitMs)]));
+  const racers = Array.from({ length: count }, () =>
+    startChild(script, lock, [String(waitMs), EFFECT_MODULE, BUN_SERVICES_MODULE]),
+  );
 
   await expectLines(racers, await Promise.all(racers.map(nextLine)), { ready: true });
   send(racers, `go ${Date.now() + START_DELAY_MS}`);
@@ -336,6 +561,58 @@ describe("tryAcquireKitLock across processes", () => {
       expect(probe(lock)).toBe("held");
       holder.child.kill();
       await holder.closed;
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it.skipIf(!POSIX)(
+    "fails with KitLockHeld when the lock file is replaced by another holder while a waiter polls",
+    async () => {
+      const base = sandbox();
+      const racerScript = join(base, "racer.mjs");
+      const waiterScript = join(base, "waiter.mjs");
+      writeFileSync(racerScript, RACER);
+      writeFileSync(waiterScript, BUSY_WAITER);
+      const lock = join(base, "replace-lock.db");
+      const replacement = join(base, "replacement-lock.db");
+
+      const holderA = startChild(racerScript, lock, ["0", EFFECT_MODULE, BUN_SERVICES_MODULE]);
+      const holderC = startChild(racerScript, replacement, [
+        "0",
+        EFFECT_MODULE,
+        BUN_SERVICES_MODULE,
+      ]);
+      const waiterB = startChild(waiterScript, lock, ["500", EFFECT_MODULE, BUN_SERVICES_MODULE]);
+
+      try {
+        await expectLines(
+          [holderA, holderC, waiterB],
+          await Promise.all([nextLine(holderA), nextLine(holderC), nextLine(waiterB)]),
+          { ready: true },
+        );
+
+        send([holderA], "go 0");
+        await expectLines([holderA], [await nextLine(holderA)], { acquired: true });
+
+        send([holderC], "go 0");
+        await expectLines([holderC], [await nextLine(holderC)], { acquired: true });
+
+        send([waiterB], "go");
+        await expectLines([waiterB], [await nextLine(waiterB)], { busy: true });
+
+        renameSync(replacement, lock);
+        send([holderA], "release");
+        await holderA.closed;
+
+        await expectLines([waiterB], [await nextLine(waiterB)], { held: true });
+        expect(probe(lock)).toBe("held");
+      } finally {
+        const live = [holderA, holderC, waiterB].filter(
+          (one) => one.child.exitCode === null && one.child.signalCode === null,
+        );
+        send(live, "release");
+        await Promise.all([holderA.closed, holderC.closed, waiterB.closed]);
+      }
     },
     SPAWN_TIMEOUT_MS,
   );

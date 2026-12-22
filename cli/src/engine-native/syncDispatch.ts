@@ -99,18 +99,7 @@ const runPipeline = Effect.fn("runPipeline")(function* (omp: OmpPaths) {
   const ctx = yield* EngineContext;
   const { echo, withTerminal } = ctx.services.logger;
 
-  const ompState = yield* withTerminal("Syncing omp...", (lease) =>
-    Effect.suspend(() => {
-      ctx.terminalLease = lease;
-      return ompSync(omp);
-    }).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          ctx.terminalLease = undefined;
-        }),
-      ),
-    ),
-  ).pipe(
+  const ompState = yield* withTerminal("Syncing omp...", () => ompSync(omp)).pipe(
     Effect.catchCause((cause) =>
       Cause.hasInterruptsOnly(cause)
         ? Effect.failCause(cause)
