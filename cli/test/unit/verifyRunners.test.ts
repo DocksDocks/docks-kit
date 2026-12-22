@@ -1,16 +1,36 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { spawn } from "node:child_process";
 import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { BUN_RUNTIME } from "../lib/cliEntry";
+import {
+  compareCase,
   runAsync as runParityAsync,
+  runParityMain,
   runPool,
-  settleOrdered,
+  VerifierController as ParityController,
+  VerifierStopped as ParityStopped,
 } from "../../../.agents/skills/verify/scripts/bun-parity.ts";
 import {
   loadBaseSdkFiles,
   runAsync as runSdkLockAsync,
+  runSdkLockMain,
+  VerifierController as SdkLockController,
+  VerifierStopped as SdkLockStopped,
 } from "../../../.agents/skills/verify/scripts/sdk-lock-verify.ts";
+
+const REPO = resolve(import.meta.dirname, "../../..");
+const BUN_PARITY_SCRIPT = join(REPO, ".agents/skills/verify/scripts/bun-parity.ts");
+const SDK_LOCK_SCRIPT = join(REPO, ".agents/skills/verify/scripts/sdk-lock-verify.ts");
 
 const folders: Array<string> = [];
 
@@ -24,25 +44,70 @@ function tempFolder(): string {
   return dir;
 }
 
+function pidExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "EPERM";
+  }
+}
+
+async function waitForFiles(
+  dir: string,
+  count: number,
+  getDetail?: () => string,
+  timeoutMs = 5_000,
+): Promise<Array<string>> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const entries = existsSync(dir) ? readdirSync(dir) : [];
+    if (entries.length >= count) return entries;
+    await new Promise((done) => setTimeout(done, 20));
+  }
+  const detail = getDetail?.() ?? "";
+  throw new Error(`timed out waiting for ${count} file(s) in ${dir}${detail ? `\n${detail}` : ""}`);
+}
+
+function waitForExit(
+  child: ReturnType<typeof spawn>,
+): Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }> {
+  return new Promise((done, reject) => {
+    child.on("error", reject);
+    child.on("close", (code, signal) => done({ code, signal }));
+  });
+}
+
 describe("bun-parity async runner and settlement", () => {
-  it("waits for all sibling candidates to settle before cleanup and reports errors in candidate order", async () => {
-    const source = Promise.withResolvers<string>();
-    const bundle = Promise.withResolvers<string>();
-    const native = Promise.withResolvers<string>();
+  it("reports source output validation errors before later candidate rejections while waiting for all siblings", async () => {
+    const source = Promise.withResolvers<{ readonly stdout: Buffer; readonly stderr: Buffer }>();
+    const bundle = Promise.withResolvers<{ readonly stdout: Buffer; readonly stderr: Buffer }>();
+    const native = Promise.withResolvers<{ readonly stdout: Buffer; readonly stderr: Buffer }>();
     let nativeFinished = false;
     let cleanedUp = false;
     const settledBeforeCleanup: Array<boolean> = [];
 
+    const candidates = [
+      ["source", "bun", ["src"]],
+      ["bundle", "bun", ["dist"]],
+      ["native", "native", []],
+    ] as const;
+
     const run = (async () => {
       try {
-        await runPool(["case-1"], async () => {
-          await settleOrdered([
-            source.promise,
-            bundle.promise,
-            native.promise.finally(() => {
-              nativeFinished = true;
-            }),
-          ]);
+        await runPool([0], async () => {
+          await compareCase(
+            [["--version"], 0, "1.2.3"],
+            candidates,
+            ([name]) => {
+              if (name === "source") return source.promise;
+              if (name === "bundle") return bundle.promise;
+              return native.promise.finally(() => {
+                nativeFinished = true;
+              });
+            },
+            "1.2.3",
+          );
         });
       } finally {
         settledBeforeCleanup.push(nativeFinished);
@@ -50,40 +115,159 @@ describe("bun-parity async runner and settlement", () => {
       }
     })();
 
-    bundle.reject(new Error("bundle failed first"));
+    bundle.reject(new Error("bundle --version: exit 22, expected exit 0"));
     await new Promise((done) => setTimeout(done, 25));
     expect(cleanedUp).toBe(false);
 
-    source.reject(new Error("source failed second"));
+    source.resolve({ stdout: Buffer.from("9.9.9\n"), stderr: Buffer.alloc(0) });
     await new Promise((done) => setTimeout(done, 25));
     expect(cleanedUp).toBe(false);
 
-    native.resolve("native ok");
-    await expect(run).rejects.toThrow("source failed second");
+    native.resolve({ stdout: Buffer.from("1.2.3\n"), stderr: Buffer.alloc(0) });
+    const error = await run.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    if (error instanceof Error) {
+      expect(error.message).toContain("source --version");
+      expect(error.message).not.toContain("exit 22");
+    }
     expect(settledBeforeCleanup).toEqual([true]);
     expect(cleanedUp).toBe(true);
   });
 
+  it("reports bundle stdout diff errors before later native execution rejections while waiting for all siblings", async () => {
+    const source = Promise.withResolvers<{ readonly stdout: Buffer; readonly stderr: Buffer }>();
+    const bundle = Promise.withResolvers<{ readonly stdout: Buffer; readonly stderr: Buffer }>();
+    const native = Promise.withResolvers<{ readonly stdout: Buffer; readonly stderr: Buffer }>();
+    const installed = Promise.withResolvers<{ readonly stdout: Buffer; readonly stderr: Buffer }>();
+    let installedFinished = false;
+    let cleanedUp = false;
+    const settledBeforeCleanup: Array<boolean> = [];
+
+    const candidates = [
+      ["source", "bun", ["src"]],
+      ["bundle", "bun", ["dist"]],
+      ["native", "native", []],
+      ["installed", "bun", ["installed"]],
+    ] as const;
+
+    const run = (async () => {
+      try {
+        await compareCase(
+          [["--help"], 0, "docks-kit <subcommand> [flags]"],
+          candidates,
+          ([name]) => {
+            if (name === "source") return source.promise;
+            if (name === "bundle") return bundle.promise;
+            if (name === "native") return native.promise;
+            return installed.promise.finally(() => {
+              installedFinished = true;
+            });
+          },
+          "1.2.3",
+        );
+      } finally {
+        settledBeforeCleanup.push(installedFinished);
+        cleanedUp = true;
+      }
+    })();
+
+    native.reject(new Error("native --help: exit 22, expected exit 0"));
+    source.resolve({
+      stdout: Buffer.from("docks-kit <subcommand> [flags]\n"),
+      stderr: Buffer.alloc(0),
+    });
+    bundle.resolve({
+      stdout: Buffer.from("docks-kit <subcommand> [flags] extra\n"),
+      stderr: Buffer.alloc(0),
+    });
+    await new Promise((done) => setTimeout(done, 25));
+    expect(cleanedUp).toBe(false);
+
+    installed.resolve({
+      stdout: Buffer.from("docks-kit <subcommand> [flags]\n"),
+      stderr: Buffer.alloc(0),
+    });
+    await expect(run).rejects.toThrow("bundle --help: stdout differs from source");
+    expect(settledBeforeCleanup).toEqual([true]);
+    expect(cleanedUp).toBe(true);
+  });
+
+  it("reports source execution rejection in candidate order after all siblings settle", async () => {
+    const source = Promise.withResolvers<{ readonly stdout: Buffer; readonly stderr: Buffer }>();
+    const bundle = Promise.withResolvers<{ readonly stdout: Buffer; readonly stderr: Buffer }>();
+    const native = Promise.withResolvers<{ readonly stdout: Buffer; readonly stderr: Buffer }>();
+    let nativeFinished = false;
+    let cleanedUp = false;
+
+    const candidates = [
+      ["source", "bun", ["src"]],
+      ["bundle", "bun", ["dist"]],
+      ["native", "native", []],
+    ] as const;
+
+    const run = (async () => {
+      try {
+        await compareCase(
+          [["--version"], 0, "1.2.3"],
+          candidates,
+          ([name]) => {
+            if (name === "source") return source.promise;
+            if (name === "bundle") return bundle.promise;
+            return native.promise.finally(() => {
+              nativeFinished = true;
+            });
+          },
+          "1.2.3",
+        );
+      } finally {
+        cleanedUp = true;
+      }
+    })();
+
+    bundle.reject(new Error("bundle failed first"));
+    source.reject(new Error("source failed second"));
+    await new Promise((done) => setTimeout(done, 25));
+    expect(cleanedUp).toBe(false);
+
+    native.resolve({ stdout: Buffer.from("1.2.3\n"), stderr: Buffer.alloc(0) });
+    await expect(run).rejects.toThrow("source failed second");
+    expect(nativeFinished).toBe(true);
+    expect(cleanedUp).toBe(true);
+  });
+
   it.skipIf(process.platform === "win32")(
-    "settles near the timeout deadline even when a grandchild retains stdout/stderr",
+    "settles near the timeout deadline and confirms process-group termination even when a grandchild retains stdout/stderr",
     async () => {
       const cwd = tempFolder();
+      const pidFile = join(cwd, "pids");
+      const markerFile = join(cwd, "marker");
       const started = Date.now();
       await expect(
         runParityAsync(
           "sh",
-          ["-c", "sleep 8 & sleep 30"],
+          [
+            "-c",
+            `trap '' TERM; (sleep 2; echo done > "${markerFile}") & echo $! >> "${pidFile}"; echo $$ >> "${pidFile}"; sleep 30`,
+          ],
           0,
           { cwd, env: { PATH: process.env["PATH"] ?? "" } },
           500,
         ),
       ).rejects.toThrow("timed out after 500 ms");
       expect(Date.now() - started).toBeLessThan(4_000);
+      const pids = readFileSync(pidFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => Number(line));
+      expect(pids.length).toBe(2);
+      for (const pid of pids) expect(pidExists(pid)).toBe(false);
+      await new Promise((done) => setTimeout(done, 250));
+      expect(existsSync(markerFile)).toBe(false);
     },
   );
 
   it.skipIf(process.platform === "win32")(
-    "enforces maxBuffer on stdout and stderr with ENOBUFS",
+    "enforces maxBuffer on stdout and stderr with ENOBUFS and confirms termination",
     async () => {
       const cwd = tempFolder();
       const env = { PATH: process.env["PATH"] ?? "" };
@@ -114,26 +298,234 @@ describe("bun-parity async runner and settlement", () => {
         expect(stderrErr.message).toContain("ENOBUFS");
         expect(stderrErr.cause).toMatchObject({ code: "ENOBUFS" });
       }
+
+      const pidFile = join(cwd, "overflow-pids");
+      const markerFile = join(cwd, "overflow-marker");
+      const stubbornErr = await runParityAsync(
+        "sh",
+        [
+          "-c",
+          `trap '' TERM; (sleep 2; echo done > "${markerFile}") & echo $! >> "${pidFile}"; echo $$ >> "${pidFile}"; printf '%0256d' 0; sleep 30`,
+        ],
+        0,
+        { cwd, env },
+        5_000,
+        64,
+      ).catch((error: unknown) => error);
+      expect(stubbornErr).toBeInstanceOf(Error);
+      if (stubbornErr instanceof Error) {
+        expect(stubbornErr.message).toContain("ENOBUFS");
+        expect(stubbornErr.cause).toMatchObject({ code: "ENOBUFS" });
+      }
+      const pids = readFileSync(pidFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => Number(line));
+      expect(pids.length).toBe(2);
+      for (const pid of pids) expect(pidExists(pid)).toBe(false);
+      await new Promise((done) => setTimeout(done, 250));
+      expect(existsSync(markerFile)).toBe(false);
+    },
+  );
+
+  it("removes signal listeners on normal completion and maps SIGTERM to 143", async () => {
+    const tmpRoot = tempFolder();
+    const beforeInt = process.listenerCount("SIGINT");
+    const beforeTerm = process.listenerCount("SIGTERM");
+    const code = await runParityMain(async () => {}, { tmpRoot });
+    expect(code).toBe(0);
+    expect(process.listenerCount("SIGINT")).toBe(beforeInt);
+    expect(process.listenerCount("SIGTERM")).toBe(beforeTerm);
+
+    const controller = new ParityController();
+    await controller.cancel("SIGTERM");
+    expect(controller.exitCode).toBe(143);
+    expect(controller.reason).toBeInstanceOf(ParityStopped);
+    expect(controller.activeCount).toBe(0);
+    await expect(
+      runParityAsync(
+        process.execPath,
+        ["-e", "process.exit(0)"],
+        0,
+        { cwd: tmpRoot, env: { PATH: process.env["PATH"] ?? "" } },
+        5_000,
+        undefined,
+        controller,
+      ),
+    ).rejects.toBeInstanceOf(ParityStopped);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "handles SIGINT on bun-parity process group with exit 130, zero surviving children, and cleanup strictly after termination",
+    async () => {
+      const dir = tempFolder();
+      const tmpRoot = join(dir, "tmp");
+      const readyDir = join(dir, "ready");
+      const pidsDir = join(dir, "pids");
+      const markersDir = join(dir, "markers");
+      const obsFile = join(dir, "obs.txt");
+      const rootFile = join(dir, "root.txt");
+      for (const folder of [tmpRoot, readyDir, pidsDir, markersDir]) {
+        mkdirSync(folder, { recursive: true });
+      }
+
+      const driver = join(dir, "parity-driver.ts");
+      writeFileSync(
+        driver,
+        `import { writeFileSync } from "node:fs";
+import { runAsync, runParityMain, runPool } from ${JSON.stringify(BUN_PARITY_SCRIPT)};
+
+const readyDir = process.env["READY_DIR"]!;
+const pidsDir = process.env["PIDS_DIR"]!;
+const markersDir = process.env["MARKERS_DIR"]!;
+const obsFile = process.env["OBS_FILE"]!;
+const rootFile = process.env["ROOT_FILE"]!;
+const tmpRoot = process.env["TEST_TMP_ROOT"]!;
+
+const code = await runParityMain(
+  async (root, controller) => {
+    writeFileSync(rootFile, root);
+    const graceful = \`
+      trap '
+        if [ -d "$PARITY_ROOT" ]; then echo before:exists >> "$OBS_FILE"; else echo before:missing >> "$OBS_FILE"; fi
+        sleep 0.12
+        if [ -d "$PARITY_ROOT" ]; then echo after:exists >> "$OBS_FILE"; else echo after:missing >> "$OBS_FILE"; fi
+        exit 0
+      ' TERM
+      echo $$ > "$PIDS_DIR/graceful"
+      echo ready > "$READY_DIR/graceful"
+      sleep 2
+      echo done > "$MARKERS_DIR/graceful"
+    \`;
+    const stubborn = \`
+      trap '' TERM
+      (sleep 2; echo done > "$MARKERS_DIR/grandchild") &
+      echo $! > "$PIDS_DIR/grandchild"
+      echo $$ > "$PIDS_DIR/stubborn"
+      echo ready > "$READY_DIR/stubborn"
+      sleep 2
+      echo done > "$MARKERS_DIR/stubborn"
+    \`;
+    await runPool(
+      [graceful, stubborn],
+      async (script) => {
+        await runAsync(
+          "sh",
+          ["-c", script],
+          0,
+          {
+            cwd: root,
+            env: {
+              PATH: process.env["PATH"] ?? "",
+              PARITY_ROOT: root,
+              READY_DIR: readyDir,
+              PIDS_DIR: pidsDir,
+              MARKERS_DIR: markersDir,
+              OBS_FILE: obsFile,
+            },
+          },
+          10_000,
+          undefined,
+          controller,
+        );
+      },
+      controller,
+    );
+  },
+  { tmpRoot },
+);
+process.exit(code);
+`,
+      );
+
+      const verifier = spawn(BUN_RUNTIME, ["--no-env-file", "--no-install", driver], {
+        cwd: dir,
+        env: {
+          ...process.env,
+          READY_DIR: readyDir,
+          PIDS_DIR: pidsDir,
+          MARKERS_DIR: markersDir,
+          OBS_FILE: obsFile,
+          ROOT_FILE: rootFile,
+          TEST_TMP_ROOT: tmpRoot,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: true,
+      });
+      let stderr = "";
+      verifier.stdout.resume();
+      verifier.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      onTestFinished(() => {
+        if (
+          verifier.exitCode === null &&
+          verifier.signalCode === null &&
+          verifier.pid !== undefined
+        ) {
+          try {
+            process.kill(-verifier.pid, "SIGKILL");
+          } catch {}
+        }
+      });
+      const exitPromise = waitForExit(verifier);
+      expect(verifier.pid).toBeDefined();
+
+      await waitForFiles(readyDir, 2, () => stderr);
+      const started = Date.now();
+      process.kill(-verifier.pid!, "SIGINT");
+      const exited = await exitPromise;
+
+      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(exited).toEqual({ code: 130, signal: null });
+
+      const parityRoot = readFileSync(rootFile, "utf8").trim();
+      expect(parityRoot.startsWith(tmpRoot)).toBe(true);
+      expect(existsSync(parityRoot)).toBe(false);
+      expect(readFileSync(obsFile, "utf8")).toBe("before:exists\nafter:exists\n");
+
+      const pidFiles = readdirSync(pidsDir);
+      expect(pidFiles.length).toBe(3);
+      for (const file of pidFiles) {
+        const pid = Number(readFileSync(join(pidsDir, file), "utf8").trim());
+        expect(pidExists(pid)).toBe(false);
+      }
+
+      await new Promise((done) => setTimeout(done, 250));
+      expect(readdirSync(markersDir)).toEqual([]);
     },
   );
 });
 
 describe("sdk-lock-verify async runner and base file loading", () => {
   it.skipIf(process.platform === "win32")(
-    "settles near the timeout deadline even when a grandchild retains stdout/stderr",
+    "settles near the timeout deadline and confirms process-group termination even when a grandchild retains stdout/stderr",
     async () => {
       const cwd = tempFolder();
+      const pidFile = join(cwd, "pids");
+      const markerFile = join(cwd, "marker");
       const started = Date.now();
       await expect(
         runSdkLockAsync(
           "sh",
-          ["-c", "sleep 8 & sleep 30"],
+          [
+            "-c",
+            `trap '' TERM; (sleep 2; echo done > "${markerFile}") & echo $! >> "${pidFile}"; echo $$ >> "${pidFile}"; sleep 30`,
+          ],
           cwd,
           { PATH: process.env["PATH"] ?? "" },
           500,
         ),
       ).rejects.toThrow("did not end within 0.5 s");
       expect(Date.now() - started).toBeLessThan(4_000);
+      const pids = readFileSync(pidFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => Number(line));
+      expect(pids.length).toBe(2);
+      for (const pid of pids) expect(pidExists(pid)).toBe(false);
+      await new Promise((done) => setTimeout(done, 250));
+      expect(existsSync(markerFile)).toBe(false);
     },
   );
 
@@ -163,6 +555,30 @@ describe("sdk-lock-verify async runner and base file loading", () => {
           64,
         ),
       ).rejects.toMatchObject({ code: "ENOBUFS" });
+
+      const pidFile = join(cwd, "overflow-pids");
+      const markerFile = join(cwd, "overflow-marker");
+      await expect(
+        runSdkLockAsync(
+          "sh",
+          [
+            "-c",
+            `trap '' TERM; (sleep 2; echo done > "${markerFile}") & echo $! >> "${pidFile}"; echo $$ >> "${pidFile}"; printf '%0256d' 0; sleep 30`,
+          ],
+          cwd,
+          env,
+          5_000,
+          64,
+        ),
+      ).rejects.toMatchObject({ code: "ENOBUFS" });
+      const pids = readFileSync(pidFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => Number(line));
+      expect(pids.length).toBe(2);
+      for (const pid of pids) expect(pidExists(pid)).toBe(false);
+      await new Promise((done) => setTimeout(done, 250));
+      expect(existsSync(markerFile)).toBe(false);
     },
   );
 
@@ -217,4 +633,182 @@ describe("sdk-lock-verify async runner and base file loading", () => {
       lock: "{}",
     });
   });
+
+  it("removes signal listeners on completion and maps SIGTERM to 143", async () => {
+    const dir = tempFolder();
+    const out = join(dir, "out");
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+    const beforeInt = process.listenerCount("SIGINT");
+    const beforeTerm = process.listenerCount("SIGTERM");
+    const code = await runSdkLockMain(
+      [
+        "--base",
+        "HEAD",
+        "--version",
+        "1.0.0",
+        "--scope",
+        "@test/",
+        "--repo",
+        "o/r",
+        "--workflow",
+        "w.yml",
+        "--source-ref",
+        "refs/heads/main",
+        "--commit",
+        "deadbeef",
+        "--out",
+        out,
+      ],
+      { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env["PATH"] ?? ""}` } },
+    );
+    expect(code).toBe(1);
+    expect(process.listenerCount("SIGINT")).toBe(beforeInt);
+    expect(process.listenerCount("SIGTERM")).toBe(beforeTerm);
+
+    const controller = new SdkLockController();
+    await controller.cancel("SIGTERM");
+    expect(controller.exitCode).toBe(143);
+    expect(controller.reason).toBeInstanceOf(SdkLockStopped);
+    expect(controller.activeCount).toBe(0);
+    await expect(
+      runSdkLockAsync(
+        process.execPath,
+        ["-e", "process.exit(0)"],
+        dir,
+        { PATH: process.env["PATH"] ?? "" },
+        5_000,
+        undefined,
+        controller,
+      ),
+    ).rejects.toBeInstanceOf(SdkLockStopped);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "handles SIGINT on sdk-lock-verify process group with exit 130 and zero surviving children",
+    async () => {
+      const dir = tempFolder();
+      const bin = join(dir, "bin");
+      const out = join(dir, "out");
+      const readyDir = join(dir, "ready");
+      const pidsDir = join(dir, "pids");
+      const markersDir = join(dir, "markers");
+      const obsFile = join(dir, "obs.txt");
+      for (const folder of [bin, readyDir, pidsDir, markersDir]) {
+        mkdirSync(folder, { recursive: true });
+      }
+
+      writeFileSync(
+        join(bin, "git"),
+        `#!/bin/sh
+set -eu
+case "$*" in
+  *package.json)
+    trap '
+      if [ -d "$OUT_DIR" ]; then echo before:exists >> "$OBS_FILE"; else echo before:missing >> "$OBS_FILE"; fi
+      sleep 0.12
+      if [ -d "$OUT_DIR" ]; then echo after:exists >> "$OBS_FILE"; else echo after:missing >> "$OBS_FILE"; fi
+      exit 0
+    ' TERM
+    echo $$ > "$PIDS_DIR/manifest"
+    echo ready > "$READY_DIR/manifest"
+    sleep 2
+    echo done > "$MARKERS_DIR/manifest"
+    ;;
+  *bun.lock)
+    trap '' TERM
+    (sleep 2; echo done > "$MARKERS_DIR/grandchild") &
+    echo $! > "$PIDS_DIR/grandchild"
+    echo $$ > "$PIDS_DIR/lock"
+    echo ready > "$READY_DIR/lock"
+    sleep 2
+    echo done > "$MARKERS_DIR/lock"
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+
+      const verifier = spawn(
+        BUN_RUNTIME,
+        [
+          "--no-env-file",
+          "--no-install",
+          SDK_LOCK_SCRIPT,
+          "--base",
+          "HEAD",
+          "--version",
+          "1.0.0",
+          "--scope",
+          "@test/",
+          "--repo",
+          "o/r",
+          "--workflow",
+          "w.yml",
+          "--source-ref",
+          "refs/heads/main",
+          "--commit",
+          "deadbeef",
+          "--out",
+          out,
+        ],
+        {
+          cwd: dir,
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+            OUT_DIR: out,
+            READY_DIR: readyDir,
+            PIDS_DIR: pidsDir,
+            MARKERS_DIR: markersDir,
+            OBS_FILE: obsFile,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+          detached: true,
+        },
+      );
+      let stderr = "";
+      verifier.stdout.resume();
+      verifier.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      onTestFinished(() => {
+        if (
+          verifier.exitCode === null &&
+          verifier.signalCode === null &&
+          verifier.pid !== undefined
+        ) {
+          try {
+            process.kill(-verifier.pid, "SIGKILL");
+          } catch {}
+        }
+      });
+      const exitPromise = waitForExit(verifier);
+      expect(verifier.pid).toBeDefined();
+
+      await waitForFiles(readyDir, 2, () => stderr);
+      const started = Date.now();
+      process.kill(-verifier.pid!, "SIGINT");
+      const exited = await exitPromise;
+
+      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(exited).toEqual({ code: 130, signal: null });
+      expect(readFileSync(obsFile, "utf8")).toBe("before:exists\nafter:exists\n");
+
+      const pidFiles = readdirSync(pidsDir);
+      expect(pidFiles.length).toBe(3);
+      for (const file of pidFiles) {
+        const pid = Number(readFileSync(join(pidsDir, file), "utf8").trim());
+        expect(pidExists(pid)).toBe(false);
+      }
+
+      await new Promise((done) => setTimeout(done, 250));
+      expect(readdirSync(markersDir)).toEqual([]);
+    },
+  );
 });

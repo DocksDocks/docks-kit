@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import {
   copyFileSync,
   linkSync,
@@ -47,34 +47,194 @@ type Candidate = readonly [name: string, command: string, prefix: readonly strin
 
 const PARALLELISM = Math.max(2, Math.min(8, availableParallelism()));
 const DEFAULT_MAX_BUFFER = 1024 * 1024;
+const DEFAULT_TERM_GRACE_MS = 200;
+const DEFAULT_KILL_CONFIRM_MS = 1_000;
+const POLL_INTERVAL_MS = 15;
 
-function run(
-  command: string,
-  args: readonly string[],
-  expected: number,
-  { cwd, env }: { cwd: string; env: NodeJS.ProcessEnv },
-  timeout = 15_000,
-) {
-  const result = spawnSync(command, args, {
-    cwd,
-    env,
-    timeout,
-    killSignal: "SIGKILL",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  if (!result.error && !result.signal && result.status === expected) return result;
-  const call = `${command} ${args.join(" ")} in ${cwd}`;
-  if (result.error) {
-    const reason =
-      "code" in result.error && result.error.code === "ETIMEDOUT"
-        ? `timed out after ${timeout} ms`
-        : result.error.message;
-    throw new Error(`${call}: ${reason}`, { cause: result.error });
+type VerifierSignal = "SIGINT" | "SIGTERM";
+
+interface RunOutput {
+  readonly stdout: Buffer;
+  readonly stderr: Buffer;
+}
+
+interface ActiveChildHandle {
+  readonly pid: number | undefined;
+  readonly settled: Promise<void>;
+  readonly stop: () => Promise<void>;
+}
+
+interface VerifierControllerOptions {
+  readonly termGraceMs?: number;
+  readonly killConfirmMs?: number;
+}
+
+export class VerifierStopped extends Error {
+  constructor(
+    readonly signal: VerifierSignal,
+    readonly exitCode: number,
+  ) {
+    super(`stopped by ${signal}`);
   }
-  const reason = result.signal ? `signal ${result.signal}` : `exit ${result.status}`;
-  throw new Error(
-    `${call}: ${reason}, expected exit ${expected}\n${result.stdout.toString()}${result.stderr.toString()}`,
-  );
+}
+
+export class VerifierController {
+  readonly termGraceMs: number;
+  readonly killConfirmMs: number;
+  private readonly abortController = new AbortController();
+  private readonly children = new Set<ActiveChildHandle>();
+  private stoppedError: VerifierStopped | undefined;
+  private drainPromise: Promise<void> | undefined;
+
+  constructor(options: VerifierControllerOptions = {}) {
+    this.termGraceMs = options.termGraceMs ?? DEFAULT_TERM_GRACE_MS;
+    this.killConfirmMs = options.killConfirmMs ?? DEFAULT_KILL_CONFIRM_MS;
+  }
+
+  get aborted(): boolean {
+    return this.abortController.signal.aborted;
+  }
+
+  get exitCode(): number | undefined {
+    return this.stoppedError?.exitCode;
+  }
+
+  get reason(): VerifierStopped | undefined {
+    return this.stoppedError;
+  }
+
+  get activeCount(): number {
+    return this.children.size;
+  }
+
+  throwIfAborted(): void {
+    if (this.stoppedError !== undefined) throw this.stoppedError;
+  }
+
+  register(handle: ActiveChildHandle): () => void {
+    this.children.add(handle);
+    if (this.aborted) {
+      void handle.stop();
+    }
+    return () => {
+      this.children.delete(handle);
+    };
+  }
+
+  cancel(signal: VerifierSignal): Promise<void> {
+    if (this.stoppedError === undefined) {
+      const exitCode = signal === "SIGINT" ? 130 : 143;
+      this.stoppedError = new VerifierStopped(signal, exitCode);
+      this.abortController.abort(this.stoppedError);
+    }
+    return this.shutdown();
+  }
+
+  async shutdown(): Promise<void> {
+    if (this.drainPromise !== undefined) {
+      await this.drainPromise;
+    }
+    if (this.children.size === 0) return;
+    const run = (async () => {
+      while (this.children.size > 0) {
+        const snapshot = [...this.children];
+        await Promise.allSettled(
+          snapshot.map(async (handle) => {
+            await handle.stop();
+            await handle.settled;
+          }),
+        );
+        if (snapshot.every((handle) => this.children.has(handle))) break;
+      }
+    })();
+    this.drainPromise = run;
+    try {
+      await run;
+    } finally {
+      if (this.drainPromise === run) {
+        this.drainPromise = undefined;
+      }
+    }
+  }
+
+  installSignalHandlers(onSignal?: (signal: VerifierSignal) => void): () => void {
+    const listeners = new Map<VerifierSignal, () => void>();
+    for (const signal of ["SIGINT", "SIGTERM"] as const) {
+      const listener = () => {
+        void this.cancel(signal);
+        onSignal?.(signal);
+      };
+      listeners.set(signal, listener);
+      process.on(signal, listener);
+    }
+    return () => {
+      for (const [signal, listener] of listeners) {
+        process.off(signal, listener);
+      }
+    };
+  }
+}
+
+function isProcessGroupAlive(pid: number): boolean {
+  if (process.platform === "win32") return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "EPERM";
+  }
+}
+
+function sendGroupSignal(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (process.platform !== "win32" && child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ESRCH") {
+        return;
+      }
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {}
+}
+
+async function waitUntil(
+  check: () => boolean,
+  waitEvent: Promise<void> | undefined,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (check()) return true;
+  if (timeoutMs <= 0) return check();
+  const deadline = Date.now() + timeoutMs;
+  let eventPending = waitEvent !== undefined;
+  if (waitEvent !== undefined) {
+    void waitEvent.then(() => {
+      eventPending = false;
+    });
+  }
+  while (true) {
+    if (check()) return true;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return check();
+    const step = Math.min(POLL_INTERVAL_MS, remaining);
+    await new Promise<void>((done) => {
+      let finished = false;
+      const onDone = (): void => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(t);
+        done();
+      };
+      const t = setTimeout(onDone, step);
+      t.unref?.();
+      if (eventPending && waitEvent !== undefined) {
+        void waitEvent.then(onDone);
+      }
+    });
+  }
 }
 
 export function runAsync(
@@ -84,11 +244,12 @@ export function runAsync(
   { cwd, env }: { cwd: string; env: NodeJS.ProcessEnv },
   timeout = 15_000,
   maxBuffer = DEFAULT_MAX_BUFFER,
-): Promise<{ readonly stdout: Buffer; readonly stderr: Buffer }> {
-  const { promise, resolve, reject } = Promise.withResolvers<{
-    readonly stdout: Buffer;
-    readonly stderr: Buffer;
-  }>();
+  controller?: VerifierController,
+): Promise<RunOutput> {
+  if (controller?.aborted) {
+    return Promise.reject(controller.reason ?? new VerifierStopped("SIGTERM", 143));
+  }
+  const { promise, resolve, reject } = Promise.withResolvers<RunOutput>();
   const child = spawn(command, args, {
     cwd,
     env,
@@ -100,33 +261,90 @@ export function runAsync(
   let stdoutBytes = 0;
   let stderrBytes = 0;
   let settled = false;
+  let terminating = false;
+  let terminationReason: unknown;
+  let exited = false;
+  let closed = false;
+  const exitGate = Promise.withResolvers<void>();
+  const closeGate = Promise.withResolvers<void>();
+  const settledGate = Promise.withResolvers<void>();
+  let stopPromise: Promise<void> | undefined;
   const call = `${command} ${args.join(" ")} in ${cwd}`;
-  const killProcessTree = (): void => {
-    if (process.platform !== "win32" && child.pid !== undefined) {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
+
+  const isGone = (): boolean =>
+    exited && (child.pid === undefined || !isProcessGroupAlive(child.pid));
+
+  const stopChild = (): Promise<void> => {
+    if (stopPromise !== undefined) return stopPromise;
+    stopPromise = (async () => {
+      const termGraceMs = controller?.termGraceMs ?? DEFAULT_TERM_GRACE_MS;
+      const killConfirmMs = controller?.killConfirmMs ?? DEFAULT_KILL_CONFIRM_MS;
+      if (!isGone()) {
+        sendGroupSignal(child, "SIGTERM");
+        await waitUntil(isGone, exitGate.promise, termGraceMs);
       }
-    } else {
-      child.kill("SIGKILL");
-    }
-    child.stdout?.destroy();
-    child.stderr?.destroy();
-    child.unref();
+      if (!isGone()) {
+        sendGroupSignal(child, "SIGKILL");
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        await waitUntil(isGone, exitGate.promise, killConfirmMs);
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
+      if (!closed) {
+        await waitUntil(() => closed, closeGate.promise, 100);
+      }
+    })();
+    return stopPromise;
   };
-  const failOverflow = (): void => {
+
+  const finishReject = (reason: unknown): void => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
-    killProcessTree();
-    const overflow = Object.assign(new Error(`spawn ${command} ENOBUFS`), { code: "ENOBUFS" });
-    reject(new Error(`${call}: ${overflow.message}`, { cause: overflow }));
+    unregister?.();
+    settledGate.resolve();
+    reject(reason);
   };
+
+  const triggerStop = (reason: unknown): Promise<void> => {
+    if (settled) return stopPromise ?? Promise.resolve();
+    if (terminationReason === undefined) {
+      terminationReason = reason;
+    }
+    terminating = true;
+    clearTimeout(timer);
+    child.stdout?.pause();
+    child.stderr?.pause();
+    const stopping = stopChild();
+    void stopping.then(() => {
+      finishReject(terminationReason);
+    });
+    return stopping;
+  };
+
+  const timer = setTimeout(() => {
+    if (settled || terminating) return;
+    void triggerStop(new Error(`${call}: timed out after ${timeout} ms`));
+  }, timeout);
+
+  const unregister = controller?.register({
+    pid: child.pid,
+    settled: settledGate.promise,
+    stop: () => triggerStop(controller.reason ?? new VerifierStopped("SIGTERM", 143)),
+  });
+
+  const failOverflow = (): void => {
+    if (settled || terminating) return;
+    const overflow = Object.assign(new Error(`spawn ${command} ENOBUFS`), { code: "ENOBUFS" });
+    void triggerStop(new Error(`${call}: ${overflow.message}`, { cause: overflow }));
+  };
+
   child.stdout.on("error", () => {});
   child.stderr.on("error", () => {});
   child.stdout.on("data", (chunk: Buffer) => {
-    if (settled) return;
+    if (settled || terminating) return;
     stdoutBytes += chunk.length;
     if (stdoutBytes > maxBuffer) {
       failOverflow();
@@ -135,7 +353,7 @@ export function runAsync(
     stdoutChunks.push(chunk);
   });
   child.stderr.on("data", (chunk: Buffer) => {
-    if (settled) return;
+    if (settled || terminating) return;
     stderrBytes += chunk.length;
     if (stderrBytes > maxBuffer) {
       failOverflow();
@@ -143,22 +361,28 @@ export function runAsync(
     }
     stderrChunks.push(chunk);
   });
-  const timer = setTimeout(() => {
-    if (settled) return;
-    settled = true;
-    killProcessTree();
-    reject(new Error(`${call}: timed out after ${timeout} ms`));
-  }, timeout);
+  child.on("exit", () => {
+    exited = true;
+    exitGate.resolve();
+  });
   child.on("error", (error) => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    reject(new Error(`${call}: ${error.message}`, { cause: error }));
+    exited = true;
+    closed = true;
+    exitGate.resolve();
+    closeGate.resolve();
+    if (terminating) return;
+    finishReject(new Error(`${call}: ${error.message}`, { cause: error }));
   });
   child.on("close", (status, signal) => {
-    if (settled) return;
+    exited = true;
+    closed = true;
+    exitGate.resolve();
+    closeGate.resolve();
+    if (settled || terminating) return;
     settled = true;
     clearTimeout(timer);
+    unregister?.();
+    settledGate.resolve();
     const stdout = Buffer.concat(stdoutChunks);
     const stderr = Buffer.concat(stderrChunks);
     if (signal === null && status === expected) {
@@ -175,25 +399,59 @@ export function runAsync(
   return promise;
 }
 
-export async function settleOrdered<T>(tasks: ReadonlyArray<Promise<T>>): Promise<Array<T>> {
-  const settled = await Promise.allSettled(tasks);
-  const values: Array<T> = [];
-  for (const entry of settled) {
-    if (entry.status === "rejected") throw entry.reason;
-    values.push(entry.value);
+function unwrapSettled<T>(entry: PromiseSettledResult<T>): T {
+  if (entry.status === "rejected") throw entry.reason;
+  return entry.value;
+}
+
+export async function compareCase(
+  [args, status, marker, help]:
+    | readonly [readonly string[], number, string]
+    | readonly [readonly string[], number, string, string],
+  candidates: readonly [Candidate, ...Candidate[]],
+  exec: (candidate: Candidate, args: readonly string[], status: number) => Promise<RunOutput>,
+  expectedVersion = version,
+): Promise<void> {
+  const start = (candidate: Candidate): Promise<RunOutput> => {
+    try {
+      return exec(candidate, args, status);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  };
+  const [sourceSettled, ...otherSettled] = await Promise.allSettled(candidates.map(start));
+  const source = unwrapSettled(sourceSettled);
+  const output = status === 0 ? "stdout" : "stderr";
+  const label = `${candidates[0][0]} ${args.join(" ")}`;
+  if (marker === expectedVersion) {
+    assert.equal(source.stdout.toString(), `${expectedVersion}\n`, label);
+    assert.equal(source.stderr.length, 0, label);
+  } else if (!source[output].includes(marker)) {
+    throw new Error(`${label}: missing ${JSON.stringify(marker)} on ${output}`);
   }
-  return values;
+  if (help !== undefined) assert.ok(source.stdout.includes(help), label);
+  for (let index = 0; index < otherSettled.length; index += 1) {
+    const [name] = candidates[index + 1];
+    const result = unwrapSettled(otherSettled[index]);
+    for (const stream of ["stdout", "stderr"] as const) {
+      if (!source[stream].equals(result[stream])) {
+        throw new Error(`${name} ${args.join(" ")}: ${stream} differs from source`);
+      }
+    }
+  }
 }
 
 export async function runPool<T>(
   items: readonly T[],
   work: (item: T) => Promise<void>,
+  controller?: VerifierController,
 ): Promise<void> {
   const errors: Array<unknown> = Array.from({ length: items.length });
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(PARALLELISM, items.length) }, async () => {
       while (next < items.length) {
+        if (controller?.aborted) break;
         const index = next++;
         try {
           await work(items[index]);
@@ -203,6 +461,7 @@ export async function runPool<T>(
       }
     }),
   );
+  controller?.throwIfAborted();
   for (const error of errors) {
     if (error !== undefined) throw error;
   }
@@ -299,6 +558,7 @@ async function checkCheckout(
   root: string,
   [name, command, prefix]: Candidate,
   [head, mode, status, alias]: (typeof CHECKOUTS)[number],
+  controller?: VerifierController,
 ): Promise<void> {
   const label = `${name}-${head}-${mode}-${status}${alias ? `-${alias}` : ""}`;
   const dir = mkdtempSync(join(root, `${label}-`));
@@ -355,10 +615,18 @@ async function checkCheckout(
     };
     dependency("local");
     writeFileSync(join(kit, "package.json"), JSON.stringify({ ...manifest, dependencies }));
-    await runAsync(process.execPath, ["install", "--lockfile-only", "--ignore-scripts"], 0, {
-      cwd: kit,
-      env,
-    });
+    await runAsync(
+      process.execPath,
+      ["install", "--lockfile-only", "--ignore-scripts"],
+      0,
+      {
+        cwd: kit,
+        env,
+      },
+      15_000,
+      DEFAULT_MAX_BUFFER,
+      controller,
+    );
     if (mode === "stale-lock") dependency("extra");
     writeFileSync(
       join(kit, ".git/next.json"),
@@ -384,10 +652,18 @@ async function checkCheckout(
   if (alias === "hardlink") linkSync(command, join(bin, "bun"));
   const args = [...prefix, "update"];
   if (mode === "--no-sync") args.push(mode);
-  const { stdout, stderr } = await runAsync(command, args, status, {
-    cwd,
-    env: external ? { ...env, PARITY_RUNTIME: process.execPath } : env,
-  });
+  const { stdout, stderr } = await runAsync(
+    command,
+    args,
+    status,
+    {
+      cwd,
+      env: external ? { ...env, PARITY_RUNTIME: process.execPath } : env,
+    },
+    15_000,
+    DEFAULT_MAX_BUFFER,
+    controller,
+  );
   assert.equal(readFileSync(events, "utf8"), `${expected.join("\n")}\n`, label);
   if (mode === "unlaunchable-bun") {
     assert.match(stderr.toString(), /ENOENT|no such file/i, label);
@@ -523,6 +799,7 @@ async function checkCurrentPackage(
   root: string,
   native: string,
   [manager, target, mode, status]: (typeof CURRENT_PACKAGES)[number],
+  controller?: VerifierController,
 ): Promise<void> {
   const label = `native-${manager}-current-${target}-${mode}`;
   const { dir, cwd, kit, bin, bun, events, env } = packageFixture(root, manager, label);
@@ -568,14 +845,22 @@ async function checkCurrentPackage(
   }
 
   const args = mode === "--no-sync" ? ["update", mode] : ["update"];
-  const { stdout, stderr } = await runAsync(native, args, status, {
-    cwd,
-    env: {
-      ...env,
-      PARITY_ENTRY: entry,
-      PARITY_RUNTIME: target === "external" ? process.execPath : undefined,
+  const { stdout, stderr } = await runAsync(
+    native,
+    args,
+    status,
+    {
+      cwd,
+      env: {
+        ...env,
+        PARITY_ENTRY: entry,
+        PARITY_RUNTIME: target === "external" ? process.execPath : undefined,
+      },
     },
-  });
+    15_000,
+    DEFAULT_MAX_BUFFER,
+    controller,
+  );
   assert.equal(
     readFileSync(events, "utf8"),
     expected.length ? `${expected.join("\n")}\n` : "",
@@ -607,6 +892,7 @@ async function checkPackageUpdate(
   root: string,
   native: string,
   [manager, mode, status]: (typeof PACKAGE_UPDATES)[number],
+  controller?: VerifierController,
 ): Promise<void> {
   const label = `native-${manager}-${mode}-${status}`;
   const { dir, cwd, kit, bin, bun, events, env } = packageFixture(root, manager, label);
@@ -677,16 +963,24 @@ async function checkPackageUpdate(
   const beforeRewrite = mode === "rewritten-bun" ? statSync(bun) : undefined;
 
   const args = mode === "--no-sync" ? ["update", mode] : ["update"];
-  const { stdout, stderr } = await runAsync(command, args, status, {
-    cwd,
-    env: {
-      ...env,
-      PARITY_GLOBAL: globalDir,
-      PARITY_ENTRY: entry,
-      PARITY_BUN: bun,
-      PARITY_RUNTIME: mode === "sync" || mode === "removed-home" ? process.execPath : undefined,
+  const { stdout, stderr } = await runAsync(
+    command,
+    args,
+    status,
+    {
+      cwd,
+      env: {
+        ...env,
+        PARITY_GLOBAL: globalDir,
+        PARITY_ENTRY: entry,
+        PARITY_BUN: bun,
+        PARITY_RUNTIME: mode === "sync" || mode === "removed-home" ? process.execPath : undefined,
+      },
     },
-  });
+    15_000,
+    DEFAULT_MAX_BUFFER,
+    controller,
+  );
   if (mode === "sync" || mode === "removed-home") {
     expected.push("runtime", JSON.stringify(["after", cwd, entry, "sync"]));
   } else {
@@ -732,7 +1026,7 @@ async function checkPackageUpdate(
   }
 }
 
-async function compare(root: string): Promise<void> {
+async function compare(root: string, controller: VerifierController): Promise<void> {
   const cwd = join(root, "unrelated");
   const home = join(root, "home");
   const kit = join(root, "kit");
@@ -748,52 +1042,59 @@ async function compare(root: string): Promise<void> {
     [...RUN_FLAGS, join(REPO, "cli/scripts/build-bundle.ts")],
     ["compile", "--no-script", BUNDLE, "--outfile", native],
   ]) {
-    const { stderr } = run(bun, args, 0, context, 180_000);
+    controller.throwIfAborted();
+    const { stderr } = await runAsync(
+      bun,
+      args,
+      0,
+      context,
+      180_000,
+      DEFAULT_MAX_BUFFER,
+      controller,
+    );
     if (stderr.length > 0) process.stderr.write(stderr);
   }
 
+  controller.throwIfAborted();
   const installed = join(kit, packageBin["docks-kit"]);
   mkdirSync(join(kit, "cli/dist"), { recursive: true, mode: 0o700 });
   copyFileSync(join(REPO, packageBin["docks-kit"]), installed);
   copyFileSync(BUNDLE, join(kit, "cli/dist/docks-kit.js"));
-  const traced = run(bun, [...RUN_FLAGS, installed, "--version"], 0, {
-    cwd,
-    env: { ...env, DOCKS_KIT_NATIVE: "trace" },
-  });
+  const traced = await runAsync(
+    bun,
+    [...RUN_FLAGS, installed, "--version"],
+    0,
+    {
+      cwd,
+      env: { ...env, DOCKS_KIT_NATIVE: "trace" },
+    },
+    15_000,
+    DEFAULT_MAX_BUFFER,
+    controller,
+  );
   assert.equal(traced.stderr.toString(), "docks-kit: compiled\n");
-  const candidates = [
+  const candidates: readonly [Candidate, ...Candidate[]] = [
     ["source", bun, [...RUN_FLAGS, SOURCE]],
     ["bundle", bun, [...RUN_FLAGS, BUNDLE]],
     ["native", native, []],
     ["installed", bun, [...RUN_FLAGS, installed]],
-  ] as const;
-  const [[, sourceCommand, sourcePrefix], ...others] = candidates;
-  await runPool(CASES, async ([args, status, marker, help]) => {
-    const [source, ...results] = await settleOrdered([
-      runAsync(sourceCommand, [...sourcePrefix, ...args], status, context),
-      ...others.map(([, command, prefix]) =>
-        runAsync(command, [...prefix, ...args], status, context),
+  ];
+  await runPool(
+    CASES,
+    (parityCase) =>
+      compareCase(parityCase, candidates, ([, command, prefix], args, status) =>
+        runAsync(
+          command,
+          [...prefix, ...args],
+          status,
+          context,
+          15_000,
+          DEFAULT_MAX_BUFFER,
+          controller,
+        ),
       ),
-    ]);
-    const output = status === 0 ? "stdout" : "stderr";
-    const label = `source ${args.join(" ")}`;
-    if (marker === version) {
-      assert.equal(source.stdout.toString(), `${version}\n`, label);
-      assert.equal(source.stderr.length, 0, label);
-    } else if (!source[output].includes(marker)) {
-      throw new Error(`${label}: missing ${JSON.stringify(marker)} on ${output}`);
-    }
-    if (help !== undefined) assert.ok(source.stdout.includes(help), label);
-    for (let index = 0; index < others.length; index += 1) {
-      const [name] = others[index];
-      const result = results[index];
-      for (const stream of ["stdout", "stderr"] as const) {
-        if (!source[stream].equals(result[stream])) {
-          throw new Error(`${name} ${args.join(" ")}: ${stream} differs from source`);
-        }
-      }
-    }
-  });
+    controller,
+  );
   const checkoutTasks: Array<readonly [Candidate, (typeof CHECKOUTS)[number]]> = [];
   for (const candidate of candidates) {
     for (const scenario of CHECKOUTS) {
@@ -809,9 +1110,62 @@ async function compare(root: string): Promise<void> {
       checkoutTasks.push([candidate, scenario]);
     }
   }
-  await runPool(checkoutTasks, ([candidate, scenario]) => checkCheckout(root, candidate, scenario));
-  await runPool(PACKAGE_UPDATES, (scenario) => checkPackageUpdate(root, native, scenario));
-  await runPool(CURRENT_PACKAGES, (scenario) => checkCurrentPackage(root, native, scenario));
+  await runPool(
+    checkoutTasks,
+    ([candidate, scenario]) => checkCheckout(root, candidate, scenario, controller),
+    controller,
+  );
+  await runPool(
+    PACKAGE_UPDATES,
+    (scenario) => checkPackageUpdate(root, native, scenario, controller),
+    controller,
+  );
+  await runPool(
+    CURRENT_PACKAGES,
+    (scenario) => checkCurrentPackage(root, native, scenario, controller),
+    controller,
+  );
+}
+
+export async function runParityMain(
+  work: (root: string, controller: VerifierController) => Promise<void> = compare,
+  options: {
+    readonly tmpRoot?: string;
+    readonly controller?: VerifierController;
+  } = {},
+): Promise<number> {
+  const tmp = realpathSync(options.tmpRoot ?? tmpdir());
+  if (tmp.includes(":")) {
+    throw new Error('Set TMPDIR to a folder without the PATH delimiter ":"');
+  }
+  if (tmp.endsWith("/.bun") || tmp.includes("/.bun/")) {
+    throw new Error("Set TMPDIR outside .bun so the updater recognizes the npm fixtures");
+  }
+  if (tmp === REPO || tmp.startsWith(`${REPO}/`)) {
+    throw new Error("Set TMPDIR to a folder outside the checkout");
+  }
+  const root = mkdtempSync(join(tmp, "docks-kit-bun-parity-"));
+  const controller = options.controller ?? new VerifierController();
+  const removeSignals = controller.installSignalHandlers();
+  let failed: unknown;
+  let hasFailed = false;
+  try {
+    await work(root, controller);
+  } catch (error) {
+    if (!(error instanceof VerifierStopped) && !controller.aborted) {
+      failed = error;
+      hasFailed = true;
+    }
+  } finally {
+    await controller.shutdown();
+    rmSync(root, { recursive: true, force: true });
+    removeSignals();
+  }
+  if (controller.exitCode !== undefined) {
+    return controller.exitCode;
+  }
+  if (hasFailed) throw failed;
+  return 0;
 }
 
 if (import.meta.main) {
@@ -825,22 +1179,8 @@ if (import.meta.main) {
     process.exit(2);
   }
 
-  const tmp = realpathSync(tmpdir());
-  if (tmp.includes(":")) {
-    throw new Error('Set TMPDIR to a folder without the PATH delimiter ":"');
-  }
-  if (tmp.endsWith("/.bun") || tmp.includes("/.bun/")) {
-    throw new Error("Set TMPDIR outside .bun so the updater recognizes the npm fixtures");
-  }
-  if (tmp === REPO || tmp.startsWith(`${REPO}/`)) {
-    throw new Error("Set TMPDIR to a folder outside the checkout");
-  }
-  const root = mkdtempSync(join(tmp, "docks-kit-bun-parity-"));
-  try {
-    await compare(root);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  const code = await runParityMain();
+  if (code !== 0) process.exit(code);
   console.log(
     `bun-parity: source, bundle, native and installed match (${CASES.length} cases + checkout updates). Native package updates: ${PACKAGE_UPDATES.length + CURRENT_PACKAGES.length} passed.`,
   );
