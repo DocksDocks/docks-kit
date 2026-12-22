@@ -1,15 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
   AGENT_DOCS_HOST_SUPPORTED,
   ROOT_AGENTS,
-  expectRun,
   expectUsage,
-  fixture,
   run,
   treeEntries,
 } from "../../lib/agentDocs/harness";
 import type { CliResult } from "../../lib/cliEntry";
+import { type Fixture, createFixture, expectRun } from "../../lib/cliHarness";
 import { SPAWN_TIMEOUT_MS } from "../../lib/spawnTimeout";
 
 const AGENT_PATH = ".claude/agents/rev.md";
@@ -18,12 +19,21 @@ const AGENT_DESCRIPTION = "description: Reviews a diff for bugs.";
 const claudeAgent = (...fields: ReadonlyArray<string>): string =>
   `---\n${fields.join("\n")}\n---\n\nYou review diffs.\n`;
 
+let suiteFx: Fixture | undefined;
+
 // One convert-agent run on a Claude agent file; the run must leave every entry of the fixture as it was.
-function convertAgent(text: string, args: ReadonlyArray<string> = [AGENT_PATH]): CliResult {
-  const fx = fixture({ files: { "AGENTS.md": ROOT_AGENTS, [AGENT_PATH]: text } });
-  const before = treeEntries(fx.dir);
-  const result = run("agent-first", ["convert-agent", ...args], fx);
-  expect(treeEntries(fx.dir), "convert-agent writes no file").toEqual(before);
+function convertAgent(
+  text: string,
+  args: ReadonlyArray<string> = [AGENT_PATH],
+  verifyTree = false,
+): CliResult {
+  if (suiteFx === undefined) throw new Error("convert-agent fixture was not initialized");
+  writeFileSync(join(suiteFx.dir, AGENT_PATH), text);
+  const before = verifyTree ? treeEntries(suiteFx.dir) : undefined;
+  const result = run("agent-first", ["convert-agent", ...args], suiteFx);
+  if (before !== undefined) {
+    expect(treeEntries(suiteFx.dir), "convert-agent writes no file").toEqual(before);
+  }
   return result;
 }
 
@@ -49,6 +59,39 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
   "agent-first convert-agent",
   { timeout: SPAWN_TIMEOUT_MS },
   () => {
+    let cleanupSuite: (() => void) | undefined;
+
+    beforeAll(() => {
+      suiteFx = createFixture(
+        { dirs: [dirname(AGENT_PATH)], files: { "AGENTS.md": ROOT_AGENTS } },
+        (cleanup) => {
+          cleanupSuite = cleanup;
+        },
+      ).fixture;
+    });
+
+    afterEach(() => {
+      if (suiteFx !== undefined) rmSync(join(suiteFx.dir, AGENT_PATH), { force: true });
+    });
+
+    afterAll(() => {
+      const fx = suiteFx;
+      const cleanup = cleanupSuite;
+      suiteFx = undefined;
+      cleanupSuite = undefined;
+      try {
+        if (fx !== undefined) {
+          expect(treeEntries(fx.dir), "convert-agent writes no file").toEqual({
+            "AGENTS.md": ROOT_AGENTS,
+            ".claude": "folder",
+            ".claude/agents": "folder",
+          });
+        }
+      } finally {
+        cleanup?.();
+      }
+    });
+
     it("prints the omp agent text of a simple agent with tools: read, grep, names the dropped model, color, and effort on stderr, and writes no file", () => {
       const result = convertAgent(
         claudeAgent(
@@ -59,6 +102,8 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
           "color: blue",
           "effort: high",
         ),
+        [AGENT_PATH],
+        true,
       );
       expectRun(
         result,

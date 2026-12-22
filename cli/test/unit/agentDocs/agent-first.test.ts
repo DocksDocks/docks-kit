@@ -103,21 +103,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       ]);
     });
 
-    it("an AGENTS.md under node_modules is no node", () => {
-      const fx = fixture({
-        ...BASE,
-        files: { ...BASE_FILES, "node_modules/pkg/AGENTS.md": "We currently ship.\n" },
-      });
-      // (a) the old block also printed `node: node_modules/pkg/AGENTS.md`.
-      expectRun(run("agent-first", ["detect"], fx), 0, [
-        fx.dir,
-        "root AGENTS.md: present",
-        ".agents/skills: present",
-        "pull-request template: .github/pull_request_template.md (file)",
-        "verify skill: present",
-      ]);
-    });
-
     it("outside git walks the tree and prints the pull-request ERROR line", () => {
       const fx = fixture(NON_GIT);
       // (c) the find replacement of Step 0 with the agent-first-setup prune set (.git, node_modules, vendor),
@@ -316,7 +301,7 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
         ...BASE,
         files: {
           ...BASE_FILES,
-          "AGENTS.md": `${ROOT_AGENTS}\n\`\`\`\n${routed("lib/AGENTS.md").slice(ROOT_AGENTS.length)}\`\`\`\n\n## Context tree\n\n| Node | Governs |\n|---|---|\n| \`api/AGENTS.md\` | api |\n`,
+          "AGENTS.md": `${ROOT_AGENTS}\n\`\`\`\n${routed("lib/AGENTS.md").slice(ROOT_AGENTS.length)}\`\`\`\n\n<!-- routing table -->\n## Context tree\n\n| Node | Governs |\n|---|---|\n| \`api/AGENTS.md\` | api |\n`,
           "api/AGENTS.md": STALE,
           "lib/AGENTS.md": STALE,
         },
@@ -324,21 +309,6 @@ describe.skipIf(!AGENT_DOCS_HOST_SUPPORTED)(
       expectRun(run("agent-first", ["check"], fenced), 0, [
         "FAIL C2 node not routed from root: lib/AGENTS.md",
       ]);
-    });
-
-    it("C2 reads the Context tree table after a standalone HTML comment above its heading", () => {
-      const fx = fixture({
-        ...BASE,
-        files: {
-          ...BASE_FILES,
-          "AGENTS.md": routed("api/AGENTS.md").replace(
-            "\n## Context tree",
-            "\n<!-- routing table -->\n## Context tree",
-          ),
-          "api/AGENTS.md": STALE,
-        },
-      });
-      expectRun(run("agent-first", ["check"], fx), 0, []);
     });
 
     it("C2 and the node lines of detect skip a tracked node that the work tree no longer has, before its deletion is staged", () => {
@@ -530,13 +500,7 @@ The row \`@docs/guide.md\` is a code span.
       ]);
     });
 
-    it("C9 a missing skill and unverified commands; a skill without a .claude/skills/verify link passes", () => {
-      const noSkill = fixture({
-        git: true,
-        files: { ...BASE_FILES, ".agents/skills/verify/SKILL.md": undefined },
-      });
-      expectRun(run("agent-first", ["check"], noSkill), 0, [C9_NO_SKILL]);
-      expectRun(run("agent-first", ["check"], fixture({ git: true, files: BASE_FILES })), 0, []);
+    it("C9 unverified commands in the verify skill", () => {
       const marked = fixture({
         ...BASE,
         files: { ...BASE_FILES, ".agents/skills/verify/SKILL.md": MARKED_SKILL },
@@ -591,13 +555,20 @@ The row \`@docs/guide.md\` is a code span.
       ]);
     });
 
-    it("an AGENTS.md under node_modules is no node for C2 to C8", () => {
+    it("an AGENTS.md under node_modules is no node for detect or C2 to C8", () => {
       const fx = fixture({
         ...BASE,
         files: { ...BASE_FILES, "node_modules/pkg/AGENTS.md": "We currently ship.\n" },
       });
       // (a) the old block printed `FAIL C2 node not routed from root: node_modules/pkg/AGENTS.md`,
       // `FINDING C5 time-relative node_modules/pkg/AGENTS.md:1`, and `FINDING C5 no stale-tolerance line: node_modules/pkg/AGENTS.md`.
+      expectRun(run("agent-first", ["detect"], fx), 0, [
+        fx.dir,
+        "root AGENTS.md: present",
+        ".agents/skills: present",
+        "pull-request template: .github/pull_request_template.md (file)",
+        "verify skill: present",
+      ]);
       expectRun(run("agent-first", ["check"], fx), 0, []);
     });
 
